@@ -8,6 +8,7 @@ use zeroize::Zeroizing;
 use super::*;
 use crate::connections::anthropic::tls::{Script, Scripted};
 use crate::connections::model::conn::Connect;
+use crate::connections::model::error::RejectionOrigin;
 use crate::connections::model::sse::SseEvent;
 
 const KEY: &str = "sk-ant-api-synthetic-transport";
@@ -93,8 +94,8 @@ async fn replacement_deadline_bounds_reservation_and_the_last_connect_poll() {
 #[cfg(windows)]
 #[test]
 fn native_route_is_served_with_os_roots() {
-    let native =
-        Transport::native(ModelTuning::default()).expect("production serves the key route");
+    let native = Transport::native(ModelTuning::default(), Budget::default())
+        .expect("production serves the key route");
     assert!(matches!(native.connector, RouteConnector::Native(Some(_))));
 }
 
@@ -150,7 +151,7 @@ async fn a_failed_start_is_not_refunded() {
                 |_: &SseEvent| {}
             )
             .await,
-        Err(Failure::Transport)
+        Err(Failure::Unreachable)
     ));
     assert!(matches!(
         transport
@@ -165,6 +166,75 @@ async fn a_failed_start_is_not_refunded() {
         Err(Failure::Spent)
     ));
     assert_eq!(peer.0.lock().expect("peer").starts, 1);
+}
+
+#[tokio::test]
+async fn a_capped_launch_counts_responses_and_messages_against_one_allowance() {
+    use crate::connections::model::{self, ResponsesBody};
+
+    for messages_first in [false, true] {
+        let caps =
+            crate::connections::model::budget::HostedBudgets::shared(Budget::limited(Some(1)));
+        let responses_peer = Scripted::default();
+        let messages_peer = Scripted::default();
+        let route = Transport {
+            messages: caps.messages,
+            ..Transport::offline(messages_peer.clone(), 0, u32::MAX)
+        };
+        let client = ModelClient::new(responses_peer.clone());
+        let responses = ResponsesBody::new(&json!({"store": false, "stream": true})).unwrap();
+        let bearer = Secret::new(Zeroizing::new("synthetic".to_owned()));
+        let authority = Verified::synthetic(key(), 801).expect("nonzero");
+        let fence = Fence::default();
+        let body = body();
+        let run = Budget::limited(Some(2));
+        let send_responses = || {
+            model::stream(
+                &client,
+                &responses,
+                &bearer,
+                ready(Some(())),
+                &caps.responses,
+                |_: &SseEvent| {},
+            )
+        };
+        let send_messages = || {
+            route.messages(
+                &authority,
+                Offer {
+                    tag: authority.tag,
+                    body: &body,
+                    fence: &fence,
+                    budget: &run,
+                },
+                ready(Some(())),
+                Capture::Nothing,
+                |_: &SseEvent| {},
+            )
+        };
+
+        if messages_first {
+            assert!(matches!(send_messages().await, Err(Failure::Unreachable)));
+            assert!(matches!(
+                send_responses().await,
+                Err(model::error::Failure::Spent)
+            ));
+        } else {
+            assert!(matches!(
+                send_responses().await,
+                Err(model::error::Failure::Unreachable)
+            ));
+            assert_eq!(send_messages().await, Err(Failure::Spent));
+        }
+        assert_eq!(
+            responses_peer.0.lock().unwrap().starts,
+            usize::from(!messages_first)
+        );
+        assert_eq!(
+            messages_peer.0.lock().unwrap().starts,
+            usize::from(messages_first)
+        );
+    }
 }
 
 #[tokio::test]
@@ -338,4 +408,63 @@ async fn queued_catalog_and_unused_messages_grants_cannot_start_after_revocation
     let script = peer.0.lock().expect("peer");
     assert_eq!(script.starts, 0);
     assert_eq!(script.requests, Vec::<Vec<u8>>::new());
+}
+
+/// A 401 closes the key's fence and tells the account in the poll that reads its head, while the
+/// rest of its body is still out and even when the run is then stopped: no later run's request goes
+/// out under that key. Mutation: wait for the body.
+#[tokio::test]
+async fn a_401_retires_its_key_at_the_head_whatever_becomes_of_its_body_or_run() {
+    use std::sync::{Arc, Mutex};
+    use tokio::io::AsyncWriteExt as _;
+
+    let (reader, mut writer) = tokio::io::duplex(1024);
+    let peer = Scripted(Arc::new(Mutex::new(Script {
+        reader: Some(Box::new(reader)),
+        responses: [Vec::new()].into(),
+        ..Script::default()
+    })));
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let heard = Arc::clone(&told);
+    let transport = Transport::offline(peer.clone(), 0, 2).telling(Arc::new(move |tag, origin| {
+        heard.lock().expect("told").push((tag, origin));
+    }));
+    let authority = Verified::synthetic(key(), 801).expect("nonzero");
+    let body = body();
+    let budget = Budget::limited(Some(2));
+    let send = |fence| {
+        transport.messages(
+            &authority,
+            Offer {
+                tag: authority.tag,
+                body: &body,
+                fence,
+                budget: &budget,
+            },
+            ready(Some(())),
+            Capture::Nothing,
+            |_: &SseEvent| {},
+        )
+    };
+    let stopped = Fence::default();
+    let mut call = Box::pin(send(&stopped));
+    let mut step = async || poll_fn(|cx| Poll::Ready(call.as_mut().poll(cx).is_ready())).await;
+    assert!(!step().await);
+    writer
+        .write_all(b"HTTP/1.1 401 Refused\r\nContent-Length: 100\r\n\r\n{")
+        .await
+        .expect("sent");
+    step().await;
+    assert!(!authority.fence.open(), "closed at the head");
+    let once = [(authority.tag, RejectionOrigin::AfterUpload)];
+    assert_eq!(*told.lock().expect("told"), once);
+    stopped.revoke();
+    drop(call);
+
+    let next = Fence::default();
+    assert!(send(&next).await.is_err());
+    assert_eq!(*told.lock().expect("told"), once);
+    let script = peer.0.lock().expect("peer");
+    let posts = script.requests.iter().filter(|bytes| !bytes.is_empty());
+    assert_eq!(posts.count(), 1);
 }

@@ -1,10 +1,10 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::time::Instant;
 
 use kumochi_protocol::message::{
     AccountView, ClaudeCodeView, ConnectionsView, KeyRejection, KeyView,
 };
-use kumochi_shell_core::connections::{Connections, Surface};
+use kumochi_shell_core::connections::{Action, ActionKind, Connections, Provider, Surface};
 use kumochi_shell_core::link::LinkEvent;
 use nsh_core::element::{
     Component, Interactive, IntoElement, NoEvent, ParentElement, Root, Scope, view,
@@ -13,7 +13,8 @@ use nsh_core::{Core, EventKind, MountItem, Points, Size};
 
 use super::{Mode, Mount, Projection, Settings};
 use crate::platform::TextEngine;
-use crate::platform::shell::connections::Admission;
+use crate::platform::shell::connections::{Admission, Input};
+use crate::words::catalog;
 
 struct ProviderRows;
 
@@ -92,8 +93,9 @@ fn reconnect_remounts_an_empty_editor_on_the_same_connections_visit() {
     SESSION.set(Some(Admission(Arc::downgrade(&first))));
     GIVEN.set(Some((Mode::Settings, KeyView::Ready)));
     INLINE.set(Some(Inline {
-        verified: false,
-        busy: false,
+        view: KeyView::Missing,
+        revision: None,
+        attempt: None,
     }));
     core.mount_root(&Root::new::<ProviderRows>(|| ()));
     let initial = core.commit().unwrap().items;
@@ -125,7 +127,7 @@ fn reconnect_remounts_an_empty_editor_on_the_same_connections_visit() {
         assert!(!core.listens(old, EventKind::SubmitEditing));
         let new = field(&items);
         assert_ne!(old, new);
-        assert!(items.iter().any(|item| matches!(item, MountItem::InputValue {id, text, count: 0} if *id == new && text.is_empty())));
+        assert!(items.iter().any(|item| matches!(item, MountItem::InputValue {id, text, count: 0, .. } if *id == new && text.is_empty())));
         old = new;
     }
 }
@@ -142,8 +144,9 @@ fn inline_entry_replaces_only_the_key_actions_and_never_prefills_a_saved_key() {
             core.set_tokens(crate::ui::theme::tokens().expect("product theme"));
             GIVEN.set(Some((mode, KeyView::Ready)));
             INLINE.set(Some(Inline {
-                verified,
-                busy: false,
+                view: KeyView::Ready,
+                revision: verified.then_some(1),
+                attempt: None,
             }));
             core.mount_root(&Root::new::<ProviderRows>(|| ()));
             let items = core.commit().expect("inline connections").items;
@@ -172,9 +175,9 @@ fn inline_entry_replaces_only_the_key_actions_and_never_prefills_a_saved_key() {
             let values = items
                 .iter()
                 .filter_map(|item| match item {
-                    MountItem::InputValue { id, text, count } if id == node => {
-                        Some((text.as_str(), *count))
-                    }
+                    MountItem::InputValue {
+                        id, text, count, ..
+                    } if id == node => Some((text.as_str(), *count)),
                     _ => None,
                 })
                 .collect::<Vec<_>>();
@@ -207,8 +210,63 @@ fn inline_entry_replaces_only_the_key_actions_and_never_prefills_a_saved_key() {
                 })
                 .collect::<Vec<_>>();
             assert!(words.contains(&"Anthropic bills your account for model usage."));
-            assert!(words.contains(&"Only verified keys are saved."));
+            assert!(words.contains(&"Kumochi checks the key with Anthropic before saving it and each time Kumochi starts."));
+            assert!(!words.contains(&"Only verified keys are saved."));
+            assert!(!words.contains(&"Kumochi checks saved keys with Anthropic at startup."));
+            assert!(items.iter().any(|item| matches!(item, MountItem::ViewProps { id, props }
+                if id == node && props.accessibility.hint.as_deref() == Some(config.placeholder.as_str()))));
             assert_eq!(words.contains(&"Verified"), verified);
+        }
+    }
+}
+
+#[test]
+fn the_saved_indicator_requires_a_revision_even_when_rechecking() {
+    use crate::platform::shell::connections::Inline;
+    for (key, notice) in [
+        (KeyView::Checking, "Checking key"),
+        (KeyView::Unconfirmed, "Couldn't confirm the key. Try again."),
+        (
+            KeyView::Rejected(KeyRejection::Refused),
+            "Anthropic didn't accept this API key.",
+        ),
+        (
+            KeyView::UnsupportedPlatform,
+            "Kumochi can't accept a key right now.",
+        ),
+    ] {
+        for revision in [None, Some(1)] {
+            let mut core = Core::new(TextEngine::default(), Size::new(Points(304.), Points(900.)));
+            core.set_tokens(crate::ui::theme::tokens().unwrap());
+            GIVEN.set(Some((Mode::Welcome, key)));
+            INLINE.set(Some(Inline {
+                view: key,
+                revision,
+                attempt: None,
+            }));
+            core.mount_root(&Root::new::<ProviderRows>(|| ()));
+            let items = core.commit().unwrap().items;
+            let placeholder = if revision.is_some() {
+                "••••••••"
+            } else {
+                "Type or paste a key"
+            };
+            assert!(
+                items
+                    .iter()
+                    .any(|item| matches!(item, MountItem::Input {config, ..}
+                if config.sensitive && config.placeholder == placeholder))
+            );
+            let words = items
+                .iter()
+                .filter_map(|item| match item {
+                    MountItem::Text { text, .. } => Some(text.text.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert!(words.contains(&notice), "{key:?}");
+            assert!(!words.contains(&"Verified"));
+            assert!(!words.iter().any(|text| text.contains("paste it again")));
         }
     }
 }
@@ -221,8 +279,9 @@ fn native_observations_update_the_eye_without_replacing_the_field_or_rolling_bac
     core.set_tokens(crate::ui::theme::tokens().expect("product theme"));
     GIVEN.set(Some((Mode::Welcome, KeyView::Ready)));
     INLINE.set(Some(Inline {
-        verified: true,
-        busy: false,
+        view: KeyView::Ready,
+        revision: Some(1),
+        attempt: None,
     }));
     core.mount_root(&Root::new::<ProviderRows>(|| ()));
     let items = core.commit().expect("mounted connections").items;
@@ -278,6 +337,7 @@ fn native_observations_update_the_eye_without_replacing_the_field_or_rolling_bac
     }
     for (epoch, shown) in [(2, true), (1, false), (3, false)] {
         let state = SensitiveState {
+            visit: 1,
             epoch,
             shown,
             filled: true,
@@ -317,8 +377,9 @@ fn disconnect_consent_retires_the_field_but_keeps_the_originating_button() {
     core.set_tokens(crate::ui::theme::tokens().expect("product theme"));
     GIVEN.set(Some((Mode::Settings, KeyView::Ready)));
     INLINE.set(Some(Inline {
-        verified: true,
-        busy: false,
+        view: KeyView::Ready,
+        revision: Some(1),
+        attempt: None,
     }));
     core.mount_root(&Root::new::<ProviderRows>(|| ()));
     let items = core.commit().expect("mounted connections").items;
@@ -435,5 +496,568 @@ fn narrow_connections_keep_all_offered_actions_in_bounds_and_in_tab_order() {
             }
             assert_eq!(labels, expected, "{width}pt, {key:?}");
         }
+    }
+}
+
+thread_local! {
+    static NEXT: Cell<Option<Projection>> = const { Cell::new(None) };
+    static PRESSED: RefCell<Vec<Action>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Settings' Connections: a press on the whole shows `NEXT`, and one on a row's button joins `PRESSED`.
+struct LiveRows;
+
+impl Component for LiveRows {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        let settings = Settings::new(crate::platform::shortcut_section);
+        let send = |input| {
+            if let Input::Press(_, action) = input {
+                PRESSED.with_borrow_mut(|pressed| pressed.push(action));
+            }
+        };
+        view()
+            .on_press(move |(): &()| {
+                settings
+                    .connections
+                    .set(NEXT.take().expect("the next rows"));
+            })
+            .child(Mount::new(|| true, |_| {}).section(settings, || true, send, Mode::Settings))
+    }
+}
+
+#[test]
+fn a_failed_replacement_restores_the_saved_placeholder_ten_seconds_after_the_last_failure() {
+    use crate::platform::shell::connections::Inline;
+    use kumochi_protocol::message::KeyCheckOutcome::{ReadyToSubmit, Rejected, Unverified};
+    use std::time::{Duration, SystemTime};
+    let clock = nsh_core::time::Clock::manual(SystemTime::UNIX_EPOCH);
+    let _entered = clock.enter();
+    let mut core = Core::new(TextEngine::default(), Size::new(Points(332.), Points(900.)));
+    core.set_tokens(crate::ui::theme::tokens().unwrap());
+    core.mount_root(&Root::new::<LiveRows>(|| ()));
+    let initial = core.commit().unwrap().items;
+    let whole = initial
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Create { id, .. } if core.listens(*id, EventKind::Press) => Some(*id),
+            _ => None,
+        })
+        .unwrap();
+    let publish = |core: &mut Core<TextEngine>, attempt| {
+        NEXT.set(Some(Projection {
+            inline: Some(Inline {
+                view: KeyView::Ready,
+                revision: Some(4),
+                attempt,
+            }),
+            ..Projection::default()
+        }));
+        assert!(core.component_event(
+            whole,
+            EventKind::Press,
+            &nsh_core::EventPayload::Press(nsh_core::PressEvent::default())
+        ));
+        core.run_component_tasks();
+        core.commit().map_or_default(|batch| batch.items)
+    };
+    let dots = |items: &[MountItem]| {
+        items.iter().any(|item| {
+            matches!(item, MountItem::Input { config, .. }
+        if config.sensitive && config.placeholder == "••••••••")
+        })
+    };
+    assert!(dots(&publish(&mut core, None)));
+    for (id, outcome, reason) in [
+        (
+            1,
+            Rejected(KeyRejection::Refused),
+            "Anthropic didn't accept this API key.",
+        ),
+        (2, Unverified, "Couldn’t verify this key. Try again."),
+    ] {
+        let checking = publish(&mut core, Some((id, ReadyToSubmit)));
+        assert!(checking.iter().any(
+            |item| matches!(item, MountItem::Text { text, .. } if text.text == "Checking key")
+        ));
+        let failed = publish(&mut core, Some((id, outcome)));
+        assert!(
+            failed
+                .iter()
+                .any(|item| matches!(item, MountItem::Text { text, .. } if text.text == reason))
+        );
+        assert!(!dots(&failed));
+        core.run_component_tasks();
+        clock.advance_to(clock.now() + Duration::from_secs(9));
+        core.run_component_tasks();
+        assert!(!dots(&core.commit().map_or_default(|batch| batch.items)));
+    }
+    clock.advance_to(clock.now() + Duration::from_secs(1));
+    core.run_component_tasks();
+    assert!(dots(&core.commit().unwrap().items));
+}
+
+/// A row's buttons stay mounted, and so keep the focus, while the row's words change, and a press is
+/// for the row as it shows then. Mutation: read the whole row where the buttons are made, or press the
+/// action a button was made with.
+#[test]
+fn a_rows_buttons_stay_while_the_row_says_something_else() {
+    use crate::platform::shell::connections::Inline;
+    let typed = Inline {
+        view: KeyView::Missing,
+        revision: None,
+        attempt: None,
+    };
+    for inline in [None, Some(typed)] {
+        let now = Instant::now();
+        let mut model = Connections::default();
+        model.set_session(Some(1));
+        model.open(Surface::Settings, |_| false);
+        let mut core = Core::new(TextEngine::default(), Size::new(Points(332.), Points(900.)));
+        core.set_tokens(crate::ui::theme::tokens().expect("product theme"));
+        core.mount_root(&Root::new::<LiveRows>(|| ()));
+        let mut items = core.commit().expect("mounted connections").items;
+        let whole = items.iter().find_map(|item| match item {
+            MountItem::Create { id, .. } if core.listens(*id, EventKind::Press) => Some(*id),
+            _ => None,
+        });
+        let whole = whole.expect("the rows' own press");
+        let press = nsh_core::EventPayload::Press(nsh_core::PressEvent::default());
+        let mut mounted = None;
+        let mut checks = Vec::new();
+        for refused in [KeyRejection::Credit, KeyRejection::RateLimited] {
+            let event = LinkEvent::Connections {
+                generation: 1,
+                view: ConnectionsView {
+                    anthropic: KeyView::Rejected(refused),
+                    anthropic_revision: Some(1),
+                    claude_code: ClaudeCodeView::NotFound,
+                },
+            };
+            model.receive(&event, now, |_| false);
+            let rows = model.rows(now);
+            let row = rows.iter().find(|row| row.provider == Provider::ClaudeKey);
+            let row = row.expect("the key's row").clone();
+            NEXT.set(Some(Projection {
+                rows,
+                inline: inline.map(|key| Inline {
+                    view: KeyView::Rejected(refused),
+                    revision: Some(1),
+                    ..key
+                }),
+                ..Projection::default()
+            }));
+            assert!(core.component_event(whole, EventKind::Press, &press));
+            items.extend(core.commit().map_or_default(|batch| batch.items));
+
+            let says = catalog().get(row.notice.expect("why it was refused"));
+            assert!(
+                items.iter().any(
+                    |item| matches!(item, MountItem::Text { text, .. } if text.text.as_str() == says)
+                ),
+                "{says}"
+            );
+            let buttons = [ActionKind::Check, ActionKind::Disconnect].map(|kind| {
+                let action = row.actions.iter().find(|action| action.kind() == kind);
+                let label = catalog().get(action.expect("offered").label());
+                let name = format!("{}, {label}", catalog().get(row.provider.title()));
+                let named = items.iter().rev().find_map(|item| match item {
+                    MountItem::ViewProps { id, props }
+                        if props.accessibility.label.as_deref() == Some(name.as_str()) =>
+                    {
+                        Some(*id)
+                    }
+                    _ => None,
+                });
+                named.unwrap_or_else(|| panic!("no {name}"))
+            });
+            assert_eq!(*mounted.get_or_insert(buttons), buttons, "{says}");
+            assert!(core.listens(buttons[1], EventKind::Press), "{says}");
+            assert!(core.component_event(buttons[0], EventKind::Press, &press));
+            checks.extend(
+                row.actions
+                    .iter()
+                    .find(|action| action.kind() == ActionKind::Check)
+                    .cloned(),
+            );
+        }
+        assert_eq!(PRESSED.take(), checks);
+        assert_ne!(checks[0], checks[1]);
+    }
+}
+
+thread_local! {
+    static ASKED: Cell<Option<(Mode, AccountView)>> = const { Cell::new(None) };
+}
+
+/// Connections with its question, for an account in the view `ASKED` holds. An answer joins
+/// `PRESSED`.
+struct Asking;
+
+impl Component for Asking {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        let (mode, account) = ASKED.take().expect("one account");
+        let now = Instant::now();
+        let mut model = Connections::default();
+        model.set_session(Some(1));
+        model.open(Surface::Settings, |_| false);
+        let event = LinkEvent::Account {
+            generation: 1,
+            view: account,
+        };
+        model.receive(&event, now, |_| false);
+        let settings = Settings::new(crate::platform::shortcut_section);
+        settings.connections.set(Projection {
+            rows: model.rows(now),
+            ..Projection::default()
+        });
+        let send = |input| {
+            if let Input::ConfirmDisconnect(_, action) = input {
+                PRESSED.with_borrow_mut(|pressed| pressed.push(action));
+            }
+        };
+        let mount = Mount::new(|| true, |_| {});
+        view()
+            .child(mount.section(settings, || true, send, mode))
+            .child(mount.confirmation(settings.connections, || true, send))
+    }
+}
+
+fn asking(mode: Mode, account: AccountView) -> (Core<TextEngine>, Vec<MountItem>) {
+    let mut core = Core::new(TextEngine::default(), Size::new(Points(332.), Points(900.)));
+    core.set_tokens(crate::ui::theme::tokens().expect("product theme"));
+    ASKED.set(Some((mode, account)));
+    core.mount_root(&Root::new::<Asking>(|| ()));
+    let items = core.commit().expect("mounted connections").items;
+    (core, items)
+}
+
+fn says(items: &[MountItem], words: &str) -> bool {
+    (items.iter()).any(|item| matches!(item, MountItem::Text { text, .. } if text.text == words))
+}
+
+#[test]
+fn disconnect_explains_only_what_happens_to_this_connection() {
+    use kumochi_shell_core::strings::Text;
+
+    thread_local! {
+        static PROVIDER: Cell<Option<Provider>> = const { Cell::new(None) };
+    }
+    struct Disconnect;
+    impl Component for Disconnect {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            super::confirm(
+                PROVIDER.take().unwrap(),
+                Text::ConnectionDisconnect,
+                || {},
+                || {},
+            )
+        }
+    }
+
+    let explanations = [
+        (Provider::ChatGptPlan, Text::AccountSignOutBody),
+        (Provider::ChatGptPlan, Text::AccountSignOutRegistration),
+        (Provider::ClaudePlan, Text::ClaudeDisconnectBody),
+        (Provider::ClaudeKey, Text::AnthropicRemoveBody),
+        (Provider::GitHub, Text::ConnectionDisconnectHelp),
+    ];
+    for provider in [
+        Provider::ChatGptPlan,
+        Provider::ClaudePlan,
+        Provider::ClaudeKey,
+        Provider::GitHub,
+    ] {
+        let mut core = Core::new(TextEngine::default(), Size::new(Points(332.), Points(480.)));
+        core.set_tokens(crate::ui::theme::tokens().unwrap());
+        PROVIDER.set(Some(provider));
+        core.mount_root(&Root::new::<Disconnect>(|| ()));
+        let items = core.commit().expect("disconnect question").items;
+        for (owner, text) in explanations {
+            assert_eq!(
+                says(&items, &catalog().get(text)),
+                provider == owner,
+                "{provider:?} {text:?}"
+            );
+        }
+    }
+}
+
+/// The question says what its answer does, Cancel sends nothing, and the answer sends the row's own
+/// action. Mutations: ask every one as Disconnect; send on Cancel.
+#[test]
+fn each_chatgpt_question_says_what_its_answer_does() {
+    use kumochi_protocol::message::{Cleanup, PlanState, SavedSignInFailure};
+    let leaving = AccountView::SigningOut {
+        cleanup: Cleanup::Refused,
+        revocation_unconfirmed: false,
+    };
+    let missing = AccountView::SavedSignInUnavailable {
+        reason: SavedSignInFailure::Missing,
+        checkable: true,
+        forget: Some(4),
+        checking: false,
+        revocation_unconfirmed: false,
+    };
+    let ready = AccountView::SignedIn {
+        plan: PlanState::Enabled,
+        email: None,
+        recovery: None,
+    };
+    for (account, control, title, answer) in [
+        (leaving, "Retry", "Retry the ChatGPT sign-out?", "Retry"),
+        (
+            missing,
+            "Forget saved sign-in",
+            "Forget the saved ChatGPT sign-in?",
+            "Forget",
+        ),
+        (
+            ready,
+            "Disconnect",
+            "Disconnect this connection?",
+            "Disconnect",
+        ),
+    ] {
+        let (mut core, mut items) = asking(Mode::Settings, account);
+        let mut press = |label: &str| {
+            let named = items.iter().rev().find_map(|item| match item {
+                MountItem::ViewProps { id, props }
+                    if props.accessibility.label.as_deref() == Some(label) =>
+                {
+                    Some(*id)
+                }
+                _ => None,
+            });
+            let named = named.unwrap_or_else(|| panic!("no {label}"));
+            let press = nsh_core::EventPayload::Press(nsh_core::PressEvent::default());
+            assert!(
+                core.component_event(named, EventKind::Press, &press),
+                "{label}"
+            );
+            let shown = core.commit().map_or_default(|batch| batch.items);
+            items.extend(shown.iter().cloned());
+            shown
+        };
+        let row = format!("ChatGPT plan, {control}");
+        assert!(says(&press(&row), title), "{title}");
+        press("Cancel");
+        assert_eq!(PRESSED.take(), [], "{title}: Cancel sends nothing");
+        assert!(says(&press(&row), title), "{title}");
+        press(answer);
+        let sent = PRESSED.take();
+        let sent: Vec<_> = sent.iter().map(|it| catalog().get(it.label())).collect();
+        assert_eq!(sent, [control]);
+    }
+}
+
+/// Welcome can't end a sign-out, so its row says where the Retry it names is. Mutation: say it in
+/// Settings too, or nowhere.
+#[test]
+fn welcome_says_where_an_unfinished_sign_outs_retry_is() {
+    use kumochi_protocol::message::Cleanup;
+    for (mode, offered) in [(Mode::Settings, true), (Mode::Welcome, false)] {
+        let leaving = AccountView::SigningOut {
+            cleanup: Cleanup::Refused,
+            revocation_unconfirmed: false,
+        };
+        let (_core, items) = asking(mode, leaving);
+        let button = items.iter().any(|item| {
+            matches!(item, MountItem::ViewProps { props, .. }
+                if props.accessibility.label.as_deref() == Some("ChatGPT plan, Retry"))
+        });
+        assert_eq!(button, offered);
+        assert_eq!(
+            says(&items, "Retry is in Settings → Connections."),
+            !offered
+        );
+    }
+}
+
+type CheckedRow = (
+    Provider,
+    Option<crate::platform::shell::connections::Inline>,
+    [LinkEvent; 3],
+    [&'static str; 2],
+);
+
+/// Each kind of row that offers Check, takes it away while it checks, then offers it again: what it
+/// hears for each, and the button's name before and after.
+fn checked_rows() -> [CheckedRow; 4] {
+    use crate::platform::shell::connections::Inline;
+    use kumochi_protocol::message::{AccountRecovery, Cleanup, GitHubLogin, GitHubView, PlanState};
+    let key = |anthropic| LinkEvent::Connections {
+        generation: 1,
+        view: ConnectionsView {
+            anthropic,
+            anthropic_revision: Some(1),
+            claude_code: ClaudeCodeView::NotFound,
+        },
+    };
+    let login = || GitHubLogin::new("example").expect("fixture login");
+    let github = |view| LinkEvent::GitHub {
+        generation: 1,
+        view,
+        received_at: Instant::now(),
+    };
+    let refused = || key(KeyView::Rejected(KeyRejection::Credit));
+    let typed = Inline {
+        view: KeyView::Missing,
+        revision: None,
+        attempt: None,
+    };
+    let key_name = "Anthropic API key, Check connection";
+    let account = |view| LinkEvent::Account {
+        generation: 1,
+        view,
+    };
+    [
+        (
+            Provider::ChatGptPlan,
+            None,
+            [
+                account(AccountView::Busy),
+                account(AccountView::SigningOut {
+                    cleanup: Cleanup::Running,
+                    revocation_unconfirmed: false,
+                }),
+                account(AccountView::SignedIn {
+                    plan: PlanState::Enabled,
+                    email: None,
+                    recovery: Some(AccountRecovery::Retry),
+                }),
+            ],
+            ["ChatGPT plan, Try again", "ChatGPT plan, Retry"],
+        ),
+        (
+            Provider::ClaudeKey,
+            None,
+            [refused(), key(KeyView::Checking), refused()],
+            [key_name; 2],
+        ),
+        (
+            Provider::ClaudeKey,
+            Some(typed),
+            [refused(), key(KeyView::Checking), refused()],
+            [key_name; 2],
+        ),
+        (
+            Provider::GitHub,
+            None,
+            [
+                github(GitHubView::ConnectedUnlisted {
+                    login: login(),
+                    listing: false,
+                }),
+                github(GitHubView::ConnectedUnlisted {
+                    login: login(),
+                    listing: true,
+                }),
+                github(GitHubView::NotVerified { login: login() }),
+            ],
+            ["GitHub, Refresh", "GitHub, Check again"],
+        ),
+    ]
+}
+
+/// Someone who presses Check stays on it while the row checks and offers nothing, and as it comes back
+/// under other words. Until then its name says it's unavailable and a press does nothing, and it goes
+/// once the focus leaves. Mutations: offer only what the row does; keep it without the focus; send its
+/// press; know it by its words; name it the same throughout.
+#[test]
+fn a_focused_check_stays_while_its_row_checks() {
+    for (provider, inline, events, [before, after]) in checked_rows() {
+        let now = Instant::now();
+        let mut model = Connections::default();
+        model.set_session(Some(1));
+        model.open(Surface::Settings, |_| false);
+        let mut core = Core::new(TextEngine::default(), Size::new(Points(332.), Points(900.)));
+        core.set_tokens(crate::ui::theme::tokens().expect("product theme"));
+        core.mount_root(&Root::new::<LiveRows>(|| ()));
+        let mut items = core.commit().expect("mounted connections").items;
+        let whole = items.iter().find_map(|item| match item {
+            MountItem::Create { id, .. } if core.listens(*id, EventKind::Press) => Some(*id),
+            _ => None,
+        });
+        let whole = whole.expect("the rows' own press");
+        let press = nsh_core::EventPayload::Press(nsh_core::PressEvent::default());
+        let mut show =
+            |core: &mut Core<TextEngine>, items: &mut Vec<MountItem>, event: &LinkEvent| {
+                model.receive(event, now, |_| false);
+                let rows = model.rows(now);
+                let row = rows.iter().find(|row| row.provider == provider);
+                let mut offered = row.expect("the row").actions.iter();
+                let offered = offered.find(|it| it.kind() == ActionKind::Check).cloned();
+                NEXT.set(Some(Projection {
+                    rows,
+                    inline,
+                    ..Projection::default()
+                }));
+                assert!(core.component_event(whole, EventKind::Press, &press));
+                items.extend(core.commit().map_or_default(|batch| batch.items));
+                offered
+            };
+        let named = |items: &[MountItem], id| {
+            items.iter().rev().find_map(|item| match item {
+                MountItem::ViewProps { id: it, props } if *it == id => {
+                    props.accessibility.label.as_deref().map(str::to_owned)
+                }
+                MountItem::AccessibilityLabel { id: it, label } if *it == id => {
+                    label.as_deref().map(str::to_owned)
+                }
+                _ => None,
+            })
+        };
+        assert!(show(&mut core, &mut items, &events[0]).is_some());
+        let check = items.iter().rev().find_map(|item| match item {
+            MountItem::ViewProps { id, props }
+                if props.accessibility.label.as_deref() == Some(before) =>
+            {
+                Some(*id)
+            }
+            _ => None,
+        });
+        let check = check.unwrap_or_else(|| panic!("no {before}"));
+        let focus = |core: &mut Core<TextEngine>, items: &mut Vec<MountItem>, states, event| {
+            core.set_states(check, states);
+            core.component_event(check, event, &nsh_core::EventPayload::None);
+            core.run_frame(nsh_core::time::now());
+            items.extend(core.commit().map_or_default(|batch| batch.items));
+        };
+        core.run_frame(nsh_core::time::now());
+        items.extend(core.commit().map_or_default(|batch| batch.items));
+        focus(
+            &mut core,
+            &mut items,
+            nsh_core::tailwind::state::FOCUSED,
+            EventKind::Focus,
+        );
+
+        assert_eq!(show(&mut core, &mut items, &events[1]), None);
+        assert_eq!(named(&items, check), Some(format!("{before}, unavailable")));
+        assert!(core.component_event(check, EventKind::Press, &press));
+        assert_eq!(PRESSED.take(), []);
+
+        let back = show(&mut core, &mut items, &events[2]);
+        assert!(back.is_some());
+        assert_eq!(named(&items, check).as_deref(), Some(after));
+        assert!(core.component_event(check, EventKind::Press, &press));
+        assert_eq!(PRESSED.take(), Vec::from_iter(back));
+
+        assert_eq!(show(&mut core, &mut items, &events[1]), None);
+        assert_eq!(named(&items, check), Some(format!("{after}, unavailable")));
+        focus(&mut core, &mut items, 0, EventKind::Blur);
+        assert!(
+            !core.listens(check, EventKind::Press),
+            "gone with the focus"
+        );
     }
 }

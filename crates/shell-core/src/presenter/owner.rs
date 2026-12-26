@@ -12,6 +12,13 @@ use crate::escape::{RunStop, run_stop};
 use crate::presence::frame_rate::FrameLoop;
 use crate::presenter::{Broken, Completion, Effect, Presenter, Sample};
 
+/// Why the watchdog should wake. An authored rest also wins when another reason is due then.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum WakeKind {
+    AuthoredRest,
+    Ordinary,
+}
+
 /// What the sequences read from the shell that owns the drawing, and do to it.
 pub trait Port {
     type Error: std::fmt::Display;
@@ -65,8 +72,16 @@ pub trait Port {
     fn runs_changed_at(&mut self, now: Instant) -> Result<(), Self::Error>;
     /// Drops the watchdog's timer and arms one for `deadline`, if any, for the session now.
     fn arm(&mut self, deadline: Option<Instant>);
+    /// Updates the watchdog's wait; a port may scope timer precision to an authored rest.
+    fn arm_watchdog(&mut self, wake: Option<(Instant, WakeKind)>) {
+        let deadline = wake.map(|(at, _)| at);
+        if self.armed() != deadline {
+            self.arm(deadline);
+        }
+    }
     /// Sees a failed paint's effects before they apply.
     fn applying(&mut self, _effects: &[Effect]) {}
+    fn recovery_rejected(&mut self) {}
     /// What was drawn stops being current: a scene was cleared, stopped or failed, or the session
     /// ended.
     fn cut(&mut self) {}
@@ -83,12 +98,16 @@ pub trait Port {
     reason = "whether the paint failed, as observe takes it"
 )]
 pub fn ack_paint<P: Port>(p: &mut P, failed: bool) -> Result<(), P::Error> {
+    let previewed = p.presenter().preview().is_some();
     let effects = p.presenter().paint_failed();
     if failed {
         p.applying(&effects);
     }
     if !effects.is_empty() {
         scene_effects(p, Ok(effects));
+    } else if previewed && p.presenter().preview().is_none() {
+        // A stored drawing that failed tells the brain nothing, but the host follows it.
+        draw_changed(p);
     }
     if p.counted()
         && let Some(generation) = p.generation()
@@ -116,18 +135,23 @@ pub fn ack_paint<P: Port>(p: &mut P, failed: bool) -> Result<(), P::Error> {
 }
 
 /// Arms the scene watchdog for the presenter's deadline, or its next wake while nothing moves.
-/// The same deadline keeps the timer it has.
+/// Ports that use ordinary timers only rearm when the deadline changes. A narration too busy to
+/// say when its step is due arms nothing, so its retry starts here.
 #[expect(
     clippy::fn_params_excessive_bools,
     reason = "whether the scene is moving, as the frame reports it"
 )]
 pub fn watchdog<P: Port>(p: &mut P, now: Instant, moving: bool) {
-    let wake = (!moving).then(|| p.presenter().next_wake(now)).flatten();
-    let deadline = p.presenter().deadline().into_iter().chain(wake).min();
-    if p.armed() == deadline {
-        return;
-    }
-    p.arm(deadline);
+    let presenter = p.presenter();
+    let wake = (!moving).then(|| presenter.timed_wake(now)).flatten();
+    let next = presenter
+        .deadline()
+        .map(|at| (at, WakeKind::Ordinary))
+        .into_iter()
+        .chain(wake)
+        .min();
+    p.arm_watchdog(next);
+    p.retry_narration();
 }
 
 /// The watchdog's timer for `deadline` fired, armed in the session `generation`. One rearmed
@@ -156,6 +180,29 @@ pub fn watchdog_fired_at<P: Port>(
     p.runs_changed()
 }
 
+/// Another app was seen in front at `at`: dismiss the overlays on screen by then through the
+/// usual credit, control, cut and redraw sequence.
+pub fn app_switched<P: Port>(p: &mut P, runs: &mut crate::runs::Runs, at: Instant, now: Instant) {
+    let retained = p.presenter().retains_overlay();
+    let effects = crate::escape::app_switched(runs, p.presenter(), at, now);
+    if matches!(&effects, Ok(effects) if effects.is_empty()) {
+        if !retained {
+            return;
+        }
+        // A frozen picture alone has no live ID to clear, but its queued paints must not land.
+        p.cut();
+        p.publish_plain_escape();
+    }
+    scene_effects(p, effects);
+}
+
+/// Dismiss what a receipt since the last switch says was on screen by then. Asked after each of
+/// the painter's events.
+pub fn clear_left_over<P: Port>(p: &mut P, runs: &mut crate::runs::Runs, now: Instant) {
+    let effects = crate::escape::clear_left_over(runs, p.presenter(), now);
+    scene_effects(p, effects);
+}
+
 /// Applies the presenter's effects now, and asks for frames while the drawing moves.
 pub fn scene_effects<P: Port>(p: &mut P, result: Result<Vec<Effect>, Broken>) {
     if scene_effects_at(p, result, Instant::now()) {
@@ -165,7 +212,7 @@ pub fn scene_effects<P: Port>(p: &mut P, result: Result<Vec<Effect>, Broken>) {
 
 /// Applies the presenter's effects in order, cuts once if one cleared, stopped or failed a scene,
 /// then reconciles narration and redraws; true when the drawing moves. A broken stream or a
-/// refused control ends the connection.
+/// refused required control ends the connection.
 pub fn scene_effects_at<P: Port>(
     p: &mut P,
     result: Result<Vec<Effect>, Broken>,
@@ -183,13 +230,22 @@ pub fn scene_effects_at<P: Port>(
     for effect in effects {
         match effect {
             Effect::Credit(bytes) => p.grant(bytes),
+            Effect::Control(message @ ControlToBrain::DismissDrawing { .. }) => {
+                if !p.quitting() && !p.send_control(message) {
+                    tracing::debug!("drawing dismissal was not queued");
+                    p.presenter().forget_dismissal();
+                }
+            }
             Effect::Control(message) => {
                 if p.quitting() && matches!(&message, ControlToBrain::SceneFailed { .. }) {
                     // The quit ends its scenes with the session: whatever failed, the brain
                     // is leaving and never hears it as a failed drawing.
                     continue;
                 }
-                let cleared = matches!(&message, ControlToBrain::ClearDrawing { .. });
+                let cleared = matches!(
+                    &message,
+                    ControlToBrain::ClearDrawing { .. } | ControlToBrain::ClearScenes { .. }
+                );
                 cut |= cleared
                     || matches!(
                         &message,
@@ -221,6 +277,7 @@ pub fn scene_effects_at<P: Port>(
             Effect::Recover(job) => {
                 p.work(move |measure| job.run(measure));
             }
+            Effect::RecoveryRejected => p.recovery_rejected(),
             Effect::Admit(job) => {
                 p.work(move |_| job.run());
             }
@@ -345,11 +402,10 @@ fn reconcile_narration_at<P: Port>(p: &mut P, now: Instant) {
     }
 }
 
-/// Draws the scenes at `now`, retries a waiting narration and lets the open panels follow what
-/// is drawn; true while the drawing moves.
+/// Draws the scenes at `now` and lets the open panels follow what is drawn; true while the
+/// drawing moves.
 pub fn draw_changed_at<P: Port>(p: &mut P, now: Instant) -> bool {
     let moving = draw_current_at(p, now);
-    p.retry_narration();
     p.follow_drawn();
     moving
 }

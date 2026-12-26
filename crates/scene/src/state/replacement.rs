@@ -85,6 +85,21 @@ impl ReplacementAdmission {
         })
     }
 
+    /// Rechecks the same candidate without releasing any victim, keeping its preparation.
+    /// Returns false and leaves the original admission intact if both sets do not fit.
+    pub fn keep_victims(&mut self, global: &GlobalBudget) -> bool {
+        if !self.state.admission_matches(&self.admitted, global)
+            || global
+                .check(Usage::default(), self.admitted.local.usage)
+                .is_err()
+        {
+            return false;
+        }
+        self.victims.clear();
+        self.removed = Usage::default();
+        true
+    }
+
     /// The new scene's first preparation ticket, as [`SceneState::preview`], and the empty layout
     /// it prepares against. Settles nothing.
     /// # Panics

@@ -8,24 +8,30 @@ use kumochi_protocol::message::{
     DataToShell, MAX_DRAW_STEPS_PER_RUN, RunId, SceneHeader, SceneId, ThreadId,
 };
 use kumochi_scene::{
-    Admission, Begin, Budget, CallState, End, ErrorCode, FieldPath, Record, SceneState, Step,
-    StepError, TokenError, Tokenizer, WireId, check_overlay_draw_record, parse_draw_record,
-    parse_screen_draw_record,
+    Admission, Begin, Budget, CallState, DrawRecord, End, ErrorCode, FieldPath, Record, SceneState,
+    Step, StepError, TokenError, Tokenizer, WireId, check_overlay_draw_record, parse_draw_input,
 };
-use serde::Deserialize;
 
 use kumochi_scene::record::Surface;
-use kumochi_scene::screen::without_boxes;
+use kumochi_scene::screen::{drop_authored_style, without_boxes};
 
 use super::io::{Target, Write};
-use super::{Drawing, Fit, Job, LAYOUT_VERSION, Output, Pend, StepWait, Wait};
-use crate::coordinator::{Effect, Stale};
+use super::{
+    Drawing, Fit, Job, LAYOUT_VERSION, Output, Pend, PrivateScene, RedrawPolicy, StepWait, Wait,
+    small,
+};
+use crate::coordinator::{BuildKey, Effect, Stale};
 use crate::dispatch::DrawRecords;
 use crate::engines::CallId;
 
 pub(super) enum CompleteArgs<'a> {
     Raw(&'a [u8]),
-    Checked(DrawRecords),
+    Checked(DrawRecords, RedrawPolicy),
+    Small {
+        build: BuildKey,
+        targets: Vec<PrivateScene>,
+        args: Vec<u8>,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -47,7 +53,7 @@ const DRAWN_RETRY_HINT: &str = "; the steps in drawn are on screen, and earlier 
 const AFTER_RECORDS_NOTE: &str = "; text after the records array was ignored";
 /// Follows a call that drew all its records, so step ids aren't read as the only parts drawn
 /// and the step says aren't repeated as a recap.
-const COMPLETE_NOTE: &str = "; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing, and still answer anything else the user asked";
+const COMPLETE_NOTE: &str = "; every object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing, and still answer anything else the user asked";
 /// Follows a model error once the run drew its whole step budget but still takes calls.
 const FULL_HINT: &str = "; no further step can be drawn in this turn";
 /// What everything on screen together can paint, in shapes a model can plan with. The draw
@@ -135,6 +141,9 @@ pub enum CallError {
     /// picture.
     #[error("drawing.ScreenChanged")]
     ScreenChanged,
+    /// A refusal from the local create/add vocabulary.
+    #[error(transparent)]
+    Small(Box<small::SmallError>),
 }
 
 /// A call that ended: the steps it drew and, unless it completed, why the rest didn't.
@@ -150,6 +159,7 @@ pub struct CallEnd {
     pub drawn: Vec<WireId>,
     /// The step ids it committed whose labels the shell cuts to fit its label page, in order.
     pub shortened: Vec<WireId>,
+    pub(super) anonymous: Vec<(WireId, u32)>,
     /// Why it stopped early.
     pub error: Option<CallError>,
     /// What the run still accepts.
@@ -160,6 +170,7 @@ pub struct CallEnd {
     pub confirmed: bool,
     /// The picture's size, when the call began a screen scene on it.
     pub picture: Option<[u32; 2]>,
+    pub(super) small: Option<Vec<&'static str>>,
 }
 
 /// What a run still accepts once one of its calls ends.
@@ -183,10 +194,19 @@ impl CallEnd {
     /// never rejected field values.
     /// It carries the model's ids, so it's never logged.
     pub fn tool_text(&self) -> String {
-        let drawn: Vec<&str> = self.drawn.iter().map(WireId::as_str).collect();
+        let name = |id: &WireId| {
+            self.anonymous
+                .iter()
+                .find(|(drawn, _)| drawn == id)
+                .map_or_else(
+                    || id.as_str().to_owned(),
+                    |(_, position)| format!("step {position} of this call"),
+                )
+        };
+        let drawn: Vec<_> = self.drawn.iter().map(name).collect();
         let mut text = format!("drawn: [{}]", drawn.join(", "));
         if !self.shortened.is_empty() {
-            let shortened: Vec<&str> = self.shortened.iter().map(WireId::as_str).collect();
+            let shortened: Vec<_> = self.shortened.iter().map(name).collect();
             text.push_str("; labels cut to fit: [");
             text.push_str(&shortened.join(", "));
             text.push(']');
@@ -209,6 +229,7 @@ impl CallEnd {
             }
             text.push_str(&match error {
                 CallError::Step(error) => error.tool_text(),
+                CallError::Small(error) => error.tool_text(),
                 error => error.to_string(),
             });
             text.push_str(match error {
@@ -224,6 +245,12 @@ impl CallEnd {
                 text = format!("{text}; the picture is {width} by {height} pixels");
             }
             text.push_str(match (self.remaining, error) {
+                (_, CallError::Step(step))
+                    if self.small.is_some()
+                        && step.code == ErrorCode::OverBudget(Budget::VisibleScenes) =>
+                {
+                    "; Ask the user to close a drawing to make room."
+                }
                 (Remaining::Nothing, _) => SPENT_HINT,
                 (
                     Remaining::Calls,
@@ -246,11 +273,23 @@ impl CallEnd {
                 }
                 _ => "",
             });
-        } else {
+        } else if self.small.is_none() || !self.drawn.is_empty() {
+            text.push_str(if self.anonymous.is_empty() {
+                "; complete: drawn lists step ids, not object ids"
+            } else {
+                "; complete: drawn identifies steps, not objects"
+            });
             text.push_str(COMPLETE_NOTE);
         }
         if self.picture.is_some() {
             text.push_str(NOT_KEPT_NOTE);
+        }
+        if let Some(notes) = &self.small {
+            for note in notes {
+                text.push_str("; ");
+                text.push_str(note);
+            }
+            text.push_str("; This tool cannot remove existing boxes or arrows.");
         }
         text
     }
@@ -264,6 +303,9 @@ impl CallEnd {
 pub(super) struct Call {
     pub(super) run: RunId,
     pub(super) id: CallId,
+    pub(super) redraw: Option<RedrawPolicy>,
+    /// The build whose round made this compact call.
+    build: Option<BuildKey>,
     thread: ThreadId,
     guard: CallState,
     scene: Bound,
@@ -272,6 +314,7 @@ pub(super) struct Call {
     drawn: Vec<WireId>,
     /// The drawn steps whose labels the shell cuts to fit its label page.
     shortened: Vec<WireId>,
+    anonymous: Vec<(WireId, u32)>,
     /// It started after a failed call of its run: the run's one repair round.
     repair: bool,
     /// A record didn't parse or was past [`MAX_CALL_RECORDS`]: later ones are skipped unparsed.
@@ -292,6 +335,7 @@ pub(super) struct Call {
     pub(super) after_records: bool,
     /// The shell refused one of its steps before the queued cut reached it.
     pub(super) refusal: Option<CallError>,
+    pub(super) small: Option<Vec<&'static str>>,
 }
 
 impl Call {
@@ -329,6 +373,8 @@ pub(super) struct RunLedger {
     /// A call failed, so the next calls are the repair round.
     failed: bool,
     exhausted: bool,
+    /// The round whose compact call was refused for marks on one spot. A later one's are drawn.
+    same_spot: Option<u32>,
     /// The shell refused a step it committed, or the scene holding one.
     pub(super) shell_refused: bool,
     /// A replacement it drew failed before anything of it was shown, so this thread's earlier
@@ -347,6 +393,14 @@ impl RunLedger {
         self.calls > 0 && self.steps == self.refused
     }
 
+    /// Its requests carried protected material for `recipient`; the first one stays.
+    pub(super) fn keep_for(&mut self, recipient: &crate::context::PictureRecipient) {
+        if matches!(self.author, super::Author::Public | super::Author::Local(_)) {
+            let held = std::mem::replace(&mut self.author, super::Author::Unknown);
+            self.author = held.and(super::Author::Private(recipient.clone()));
+        }
+    }
+
     pub(super) const fn untouched(&self) -> bool {
         self.calls == 0 && self.steps == 0
     }
@@ -354,17 +408,6 @@ impl RunLedger {
     pub(super) fn refuse_step(&mut self) {
         self.refused = (self.refused + 1).min(self.steps);
     }
-}
-
-/// The step id a record that didn't parse still names, for the tool result.
-#[derive(Deserialize)]
-struct Named {
-    step: NamedStep,
-}
-
-#[derive(Deserialize)]
-struct NamedStep {
-    id: WireId,
 }
 
 impl Drawing {
@@ -412,25 +455,54 @@ impl Drawing {
                     }
                 };
                 for bytes in records {
-                    self.intake(at, |surface| parse_intake(&bytes, surface), out);
-                }
-                after_records
-            }
-            CompleteArgs::Checked(args) => {
-                let (records, after_records) = args.into_parts();
-                for record in records {
                     self.intake(
                         at,
-                        |surface| {
-                            if matches!(surface, RecordSurface::OverlayOnly) {
-                                check_overlay_draw_record(&record)?;
-                            }
-                            Ok(record)
-                        },
+                        |surface, index| parse_intake(&bytes, surface, index),
                         out,
                     );
                 }
                 after_records
+            }
+            CompleteArgs::Checked(args, redraw) => {
+                self.calls[at].redraw.get_or_insert(redraw);
+                self.intake_checked(at, args, out)
+            }
+            CompleteArgs::Small {
+                build,
+                targets,
+                args,
+            } => {
+                let after_its_round = self
+                    .calls
+                    .iter()
+                    .any(|call| call.build == Some(build) && !call.done);
+                self.calls[at].build = Some(build);
+                self.calls[at].small = Some(Vec::new());
+                let cut_owed = self.cut_pending()
+                    || self.clearing
+                    || self
+                        .queue
+                        .iter()
+                        .any(|job| matches!(job, Job::Cut { .. } | Job::Unseen { .. }));
+                let can_wait = (cut_owed || after_its_round)
+                    && args.len() <= crate::dispatch::MAX_ARGS
+                    && !self.queue.iter().any(
+                        |job| matches!(job, Job::Small { build: owner, .. } if *owner != build),
+                    );
+                if self.settled() && !self.clearing || can_wait {
+                    self.enqueue(
+                        Job::Small {
+                            build,
+                            call: id,
+                            targets,
+                            args,
+                        },
+                        out,
+                    );
+                } else {
+                    self.end(at, Some(small::SmallError::Busy.call_error()), out);
+                }
+                return Ok(());
             }
         };
         self.enqueue(
@@ -444,14 +516,131 @@ impl Drawing {
         Ok(())
     }
 
+    pub(super) fn intake_small(
+        &mut self,
+        at: usize,
+        targets: &[PrivateScene],
+        args: &[u8],
+        out: &mut Output,
+    ) {
+        let Some(records) = self.small_records(at, targets, args, out) else {
+            return;
+        };
+        let run = self.calls[at].run;
+        let call = self.calls[at].id.clone();
+        let queued = self.queue.len();
+        let after_records = self.intake_checked(at, records, out);
+        self.enqueue(
+            Job::Finish {
+                run,
+                call,
+                error: after_records.then_some(CallError::Token(TokenError::AfterRecords)),
+            },
+            out,
+        );
+        let added = self.queue.len() - queued;
+        self.queue.rotate_right(added);
+    }
+
+    fn intake_checked(&mut self, at: usize, args: DrawRecords, out: &mut Output) -> bool {
+        let (records, after_records) = args.into_parts();
+        for record in records {
+            self.intake(
+                at,
+                |surface, _| {
+                    if matches!(surface, RecordSurface::OverlayOnly) {
+                        check_overlay_draw_record(&record.record)
+                            .map_err(|error| error.for_draw_step(record.step_position))?;
+                    }
+                    Ok(record)
+                },
+                out,
+            );
+        }
+        after_records
+    }
+
+    fn small_records(
+        &mut self,
+        at: usize,
+        targets: &[PrivateScene],
+        args: &[u8],
+        out: &mut Output,
+    ) -> Option<DrawRecords> {
+        let call = &self.calls[at];
+        let Some(tag) = self.author_of(call.run).tag() else {
+            self.end(at, Some(small::SmallError::Busy.call_error()), out);
+            return None;
+        };
+        let name = WireId::try_from(format!("small-{}-{}", call.run.0, call.id.as_str()))
+            .expect("the run and host draw call form a bounded scene id");
+        let current = if self.small_targets(call.thread, tag) == targets {
+            targets
+                .iter()
+                .map(|target| {
+                    self.live(target.scene).map(|index| {
+                        let held = &self.scenes[index];
+                        small::Diagram {
+                            state: &held.state,
+                            started_here: held.committers.first() == Some(&Some(call.run)),
+                        }
+                    })
+                })
+                .collect::<Option<Vec<_>>>()
+                .ok_or(small::SmallError::StaleTarget)
+        } else {
+            Err(small::SmallError::StaleTarget)
+        };
+        let (run, round) = (call.run, call.build.map(|build| build.round));
+        let told = self
+            .runs
+            .iter()
+            .find(|ledger| ledger.run == run)
+            .and_then(|ledger| ledger.same_spot);
+        // A round's calls were written together, so only a later round has read the refusal.
+        let same_spot = if told.is_none() || told >= round {
+            small::SameSpot::Refused
+        } else {
+            small::SameSpot::Drawn
+        };
+        match small::create_or_add(args, &name, current, same_spot) {
+            Ok(small::Expansion { plan, notes }) => {
+                self.calls[at].small = Some(notes);
+                match plan {
+                    small::Plan::Draw(records) => Some(records),
+                    small::Plan::Unchanged => {
+                        self.end(at, None, out);
+                        None
+                    }
+                    #[cfg(test)]
+                    small::Plan::Replace(_) => {
+                        self.end(
+                            at,
+                            Some(small::SmallError::RedrawUnavailable.call_error()),
+                            out,
+                        );
+                        None
+                    }
+                }
+            }
+            Err(error) => {
+                if matches!(error, small::SmallError::SameSpot) {
+                    self.ledger(run).same_spot = round;
+                }
+                self.end(at, Some(error.call_error()), out);
+                None
+            }
+        }
+    }
+
     /// One closed record of a streamed call.
     pub(super) fn closed_record(
         &mut self,
         thread: ThreadId,
         run: RunId,
         id: &CallId,
-        index: u32,
-        bytes: &[u8],
+        (index, bytes): (u32, &[u8]),
+        redraw: RedrawPolicy,
         out: &mut Output,
     ) -> Result<(), Stale> {
         let taken = self
@@ -463,7 +652,12 @@ impl Drawing {
             return Err(Stale);
         }
         if let Some(at) = self.call_at(thread, run, id, out)? {
-            self.intake(at, |surface| parse_intake(bytes, surface), out);
+            self.calls[at].redraw.get_or_insert(redraw);
+            self.intake(
+                at,
+                |surface, index| parse_intake(bytes, surface, index),
+                out,
+            );
         }
         Ok(())
     }
@@ -542,23 +736,28 @@ impl Drawing {
                 scene: None,
                 drawn: Vec::new(),
                 shortened: Vec::new(),
+                anonymous: Vec::new(),
                 error: Some(CallError::Exhausted),
                 remaining: Remaining::Nothing,
                 after_records: false,
                 confirmed: false,
                 picture: None,
+                small: None,
             });
             return Ok(None);
         }
         self.calls.push(Call {
             run,
             id: id.clone(),
+            redraw: None,
+            build: None,
             thread,
             guard: CallState::default(),
             scene: Bound::None,
             records: 0,
             drawn: Vec::new(),
             shortened: Vec::new(),
+            anonymous: Vec::new(),
             repair,
             refused: false,
             done: false,
@@ -569,6 +768,7 @@ impl Drawing {
             heard: false,
             after_records: false,
             refusal: None,
+            small: None,
         });
         let at = self.calls.len() - 1;
         if exhausted {
@@ -592,7 +792,7 @@ impl Drawing {
     fn intake(
         &mut self,
         at: usize,
-        record: impl FnOnce(RecordSurface) -> Result<Record, StepError>,
+        record: impl FnOnce(RecordSurface, u32) -> Result<DrawRecord, StepError>,
         out: &mut Output,
     ) {
         let run = self.calls[at].run;
@@ -621,11 +821,13 @@ impl Drawing {
             self.enqueue(job, out);
             return;
         }
-        let job = match record(surface) {
+        let job = match record(surface, call.records - 1) {
             Ok(record) => Job::Record {
                 run,
+                step_position: record.step_position,
+                record: Box::new(record.for_call(run.0, id.as_str())),
                 call: id,
-                record: Box::new(record),
+                wait_for_clear: false,
             },
             Err(error) => {
                 call.refused = true;
@@ -640,7 +842,14 @@ impl Drawing {
     }
 
     /// Runs one record of an open call.
-    pub(super) fn record(&mut self, run: RunId, id: &CallId, record: Record, out: &mut Output) {
+    pub(super) fn record(
+        &mut self,
+        run: RunId,
+        id: &CallId,
+        record: Record,
+        step_position: Option<u32>,
+        out: &mut Output,
+    ) {
         let Some(at) = self.open_call(run, id) else {
             return;
         };
@@ -661,12 +870,18 @@ impl Drawing {
             }
             record => record,
         };
-        if let Err(error) = self.apply(at, record, out) {
-            self.fail(at, CallError::Step(error), out);
+        if let Err(error) = self.apply(at, record, step_position, out) {
+            self.fail(at, CallError::Step(error.for_draw_step(step_position)), out);
         }
     }
 
-    fn apply(&mut self, at: usize, record: Record, out: &mut Output) -> Result<(), StepError> {
+    fn apply(
+        &mut self,
+        at: usize,
+        record: Record,
+        step_position: Option<u32>,
+        out: &mut Output,
+    ) -> Result<(), StepError> {
         if let Record::Begin(begin) = record {
             if matches!(self.calls[at].scene, Bound::None) {
                 return self.begin(at, begin, out);
@@ -675,7 +890,7 @@ impl Drawing {
         }
         self.guard(at, &record)?;
         match record {
-            Record::Step(step) => self.step(at, step, out),
+            Record::Step(step) => self.step(at, step, step_position, out),
             Record::Begin(_) | Record::End(_) => Ok(()),
         }
     }
@@ -718,6 +933,9 @@ impl Drawing {
                 && held.state.header().scene == begin.scene
         });
         if let Some(held) = named {
+            if held.author.hides_from(&self.author_of(run)) {
+                return Err(StepError::new(ErrorCode::SceneCleared));
+            }
             let call = &mut self.calls[at];
             call.guard
                 .accept(&Record::Begin(begin), held.state.header())?;
@@ -779,12 +997,43 @@ impl Drawing {
         clippy::too_many_lines,
         reason = "the stored write and its pending settlement share one read of the run's recipient"
     )]
-    fn step(&mut self, at: usize, step: Step, out: &mut Output) -> Result<(), StepError> {
+    fn step(
+        &mut self,
+        at: usize,
+        mut step: Step,
+        step_position: Option<u32>,
+        out: &mut Output,
+    ) -> Result<(), StepError> {
+        let screen = self.calls[at].picture.is_some();
+        if screen {
+            drop_authored_style(&mut step);
+        }
         let (run, thread) = (self.calls[at].run, self.calls[at].thread);
         let existing = match &self.calls[at].scene {
             Bound::Held(scene) => Some(*scene),
             Bound::None | Bound::New(_) => None,
         };
+        let state = match &self.calls[at].scene {
+            Bound::Held(scene) => self.live(*scene).map(|held| &self.scenes[held].state),
+            Bound::New(state) => Some(&**state),
+            Bound::None => None,
+        };
+        if let Some(rest) = state.and_then(|state| state.without_lone_anims(&step)) {
+            step = rest;
+        }
+        let small = self.calls[at].small.is_some();
+        if !small && self.make_room_for_write(existing, out) {
+            let call = &mut self.calls[at];
+            call.redraw = Some(RedrawPolicy::Legacy);
+            self.queue.push_front(Job::Record {
+                run,
+                call: call.id.clone(),
+                record: Box::new(Record::Step(step)),
+                step_position,
+                wait_for_clear: true,
+            });
+            return Ok(());
+        }
         let ledger = self.ledger(run);
         let full = ledger.steps >= MAX_DRAW_STEPS_PER_RUN;
         let loss_suppressed = ledger.loss_told;
@@ -797,12 +1046,33 @@ impl Drawing {
                     run,
                     call: self.calls[at].id.clone(),
                     record: Box::new(Record::Step(step)),
+                    step_position,
+                    wait_for_clear: false,
                 };
                 self.queue.push_front(job);
                 return Ok(());
             }
         }
         kumochi_scene::refuse_three_dimensional(&step)?;
+        let author = self.author_of(run);
+        // Refuse a direct reference to a hidden scene before evaluating its budget.
+        if let Some(held) = existing.and_then(|scene| self.live(scene))
+            && self.scenes[held].author.hides_from(&author)
+        {
+            return Err(in_step(&step, ErrorCode::SceneCleared));
+        }
+        if !small && self.crowded_out(at, &step, &author)? {
+            let job = Job::Record {
+                run,
+                call: self.calls[at].id.clone(),
+                record: Box::new(Record::Step(step)),
+                step_position,
+                wait_for_clear: false,
+            };
+            self.clear_scenes(&self.hidden_from(&author), out);
+            self.queue.push_front(job);
+            return Ok(());
+        }
         let (scene, target, clear, revision, layout_version) = if let Some(scene) = existing {
             let held = &self.scenes[self
                 .live(scene)
@@ -828,7 +1098,16 @@ impl Drawing {
                 begin: state.header().clone(),
                 layout_version: LAYOUT_VERSION,
             };
-            let victims = self.replacement_victims(thread, header.begin.others);
+            let victims = if small {
+                if self.scenes.iter().filter(|held| !held.gone).count()
+                    >= kumochi_protocol::message::MAX_VISIBLE_SCENES
+                {
+                    return Err(in_step(&step, ErrorCode::OverBudget(Budget::VisibleScenes)));
+                }
+                Vec::new()
+            } else {
+                self.replacement_victims(thread, header.begin.others, &author)
+            };
             let states: Vec<_> = self
                 .scenes
                 .iter()
@@ -849,16 +1128,11 @@ impl Drawing {
             )
         };
         let step = Arc::new(step);
-        let stored = if self.calls[at].picture.is_some() {
+        let stored = if screen {
             Arc::new(without_boxes(&step))
         } else {
             Arc::clone(&step)
         };
-        let author = self
-            .runs
-            .iter()
-            .find(|ledger| ledger.run == run)
-            .map_or(super::Author::Public, |ledger| ledger.author.clone());
         let write = Write::Step {
             thread,
             run,
@@ -875,9 +1149,11 @@ impl Drawing {
             thread,
             scene,
             step,
+            step_position,
             fenced: false,
             clear_requested: false,
             loss_suppressed,
+            redraw: Vec::new(),
             interrupted: None,
             laid: None,
             fit: Fit::Whole,
@@ -887,8 +1163,89 @@ impl Drawing {
         Ok(())
     }
 
+    /// Who reads what `run` draws.
+    pub(super) fn author_of(&self, run: RunId) -> super::Author {
+        self.runs
+            .iter()
+            .find(|ledger| ledger.run == run)
+            .map_or(super::Author::Public, |ledger| ledger.author.clone())
+    }
+
+    /// The visible scenes whose contents are hidden from a run with `author`.
+    pub(super) fn hidden_from(&self, author: &super::Author) -> Vec<SceneId> {
+        self.scenes
+            .iter()
+            .filter(|held| !held.gone && held.author.hides_from(author))
+            .map(|held| held.scene)
+            .collect()
+    }
+
+    /// Whether only scenes hidden from `author` keep the call's next step past a budget all
+    /// scenes share. They then leave the screen, so the model never hears how much they hold.
+    ///
+    /// # Errors
+    /// What the step would hear were they not there, when it fits no better without them.
+    fn crowded_out(
+        &self,
+        at: usize,
+        step: &Step,
+        author: &super::Author,
+    ) -> Result<bool, StepError> {
+        let hidden = self.hidden_from(author);
+        let over = |result: Result<(), StepError>| matches!(result, Err(error) if matches!(error.code, ErrorCode::OverBudget(_)));
+        if hidden.is_empty() {
+            return Ok(false);
+        }
+        let states = |which: &dyn Fn(SceneId) -> bool| -> Vec<&SceneState> {
+            self.scenes
+                .iter()
+                .filter(|held| which(held.scene))
+                .map(|held| &held.state)
+                .collect()
+        };
+        match &self.calls[at].scene {
+            Bound::Held(scene) => {
+                let Some(held) = self.live(*scene).map(|held| &self.scenes[held]) else {
+                    return Ok(false);
+                };
+                let room = self
+                    .global
+                    .without_scenes(&states(&|scene| hidden.contains(&scene)));
+                if !over(held.state.admit_checked(step, &self.global).map(drop)) {
+                    return Ok(false);
+                }
+                held.state.admit_checked(step, &room)?;
+            }
+            Bound::New(state) => {
+                let victims =
+                    self.replacement_victims(self.calls[at].thread, state.header().others, author);
+                let checked = |victims: &[&SceneState]| {
+                    let state = SceneState::begin(state.header().clone())?;
+                    kumochi_scene::ReplacementAdmission::checked(state, step, victims, &self.global)
+                        .map(drop)
+                };
+                if !over(checked(&states(&|scene| victims.contains(&scene)))) {
+                    return Ok(false);
+                }
+                checked(&states(&|scene| {
+                    victims.contains(&scene) || hidden.contains(&scene)
+                }))?;
+            }
+            Bound::None => return Ok(false),
+        }
+        Ok(true)
+    }
+
     /// A step's write committed: the call drew it, in the scene it now holds.
-    pub(super) fn drew(&mut self, run: RunId, id: &CallId, scene: SceneId, step: &Step, fit: Fit) {
+    pub(super) fn drew(
+        &mut self,
+        run: RunId,
+        id: &CallId,
+        scene: SceneId,
+        step: &Step,
+        step_position: Option<u32>,
+        fit: Fit,
+    ) {
         if let Some(ledger) = self.runs.iter_mut().find(|ledger| ledger.run == run) {
             ledger.steps += 1;
         }
@@ -898,21 +1255,27 @@ impl Drawing {
         if let Some(at) = self.open_call(run, id) {
             let call = &mut self.calls[at];
             call.drawn.push(step.id.clone());
+            if let Some(position) = step_position {
+                call.anonymous.push((step.id.clone(), position));
+            }
             if fit == Fit::Cut {
                 call.shortened.push(step.id.clone());
             }
             call.scene = Bound::Held(scene);
             call.last = last.or(call.last);
+            if let Some(build) = call.build {
+                self.retarget(build, scene);
+            }
         }
     }
 
     /// A new scene was stored. The thread's other calls that began its name on the same surface
     /// continue it, as a later call would, or are refused if their header differs.
     pub(super) fn began(&mut self, thread: ThreadId, scene: SceneId, out: &mut Output) {
-        let Some(header) = self
-            .live(scene)
-            .map(|at| self.scenes[at].state.header().clone())
-        else {
+        let Some((header, author)) = self.live(scene).map(|at| {
+            let held = &self.scenes[at];
+            (held.state.header().clone(), held.author.clone())
+        }) else {
             return;
         };
         let rivals: Vec<usize> = (0..self.calls.len())
@@ -931,7 +1294,10 @@ impl Drawing {
             let Bound::New(state) = &self.calls[at].scene else {
                 continue;
             };
-            if state.header().continues(&header) {
+            if author.hides_from(&self.author_of(self.calls[at].run)) {
+                let error = StepError::new(ErrorCode::SceneCleared);
+                self.fail(at, CallError::Step(error), out);
+            } else if state.header().continues(&header) {
                 self.calls[at].scene = Bound::Held(scene);
             } else {
                 let error = StepError::new(ErrorCode::HeaderMismatch);
@@ -954,7 +1320,7 @@ impl Drawing {
         };
         let after_records = error == Some(CallError::Token(TokenError::AfterRecords));
         if (error.is_none() || after_records) && self.calls[at].guard.finish().is_err() {
-            self.record(run, id, Record::End(End {}), out);
+            self.record(run, id, Record::End(End {}), None, out);
         }
         let Some(at) = self.open_call(run, id) else {
             return;
@@ -1029,11 +1395,13 @@ impl Drawing {
             scene,
             drawn: mem::take(&mut call.drawn),
             shortened: mem::take(&mut call.shortened),
+            anonymous: mem::take(&mut call.anonymous),
             error,
             remaining,
             after_records: false,
             confirmed: false,
             picture: call.picture,
+            small: call.small.take(),
         });
     }
 
@@ -1081,6 +1449,20 @@ impl Drawing {
         self.end_early(run, id, error, out);
     }
 
+    /// Forgets an unexpanded call from a withdrawn build. It hasn't written a drawing or result.
+    pub(crate) fn withdraw_small(&mut self, build: BuildKey) -> Option<CallId> {
+        let queued = self
+            .queue
+            .iter()
+            .position(|job| matches!(job, Job::Small { build: owner, .. } if *owner == build))?;
+        let Some(Job::Small { call, .. }) = self.queue.remove(queued) else {
+            unreachable!("the queued compact call was just found");
+        };
+        let at = self.open_call(build.run, &call)?;
+        self.calls[at].done = true;
+        Some(call)
+    }
+
     /// Ends an open call with `error`: its queued records go, and a step of it still being laid
     /// out or written ends it when that settles.
     pub(super) fn end_early(
@@ -1093,7 +1475,9 @@ impl Drawing {
         self.queue.retain(|job| {
             !matches!(job,
                 Job::Record { run: owner, call, .. } | Job::Reject { run: owner, call, .. }
-                | Job::Finish { run: owner, call, .. } if *owner == run && call == id
+                | Job::Finish { run: owner, call, .. }
+                | Job::Small { build: BuildKey { run: owner, .. }, call, .. }
+                if *owner == run && call == id
             )
         });
         let Some(at) = self.open_call(run, id) else {
@@ -1137,6 +1521,9 @@ impl Drawing {
     }
 
     pub(super) fn close(&mut self, run: RunId, loss: super::Loss, out: &mut Output) {
+        if loss == super::Loss::Drop {
+            self.cancel_redraw(run, out);
+        }
         self.closed = self.closed.max(run);
         let closed = self.closed;
         let mut ended: Vec<RunId> = self
@@ -1175,27 +1562,41 @@ impl Drawing {
         self.calls.retain(|call| call.run > closed || !call.done);
         self.runs.retain(|ledger| ledger.run > closed);
         self.queue.retain(|job| match job {
-            Job::ReplyText { key, .. } | Job::Work { key, .. } => key.run > closed,
+            Job::ReplyText { key, .. } | Job::Work { key, .. } | Job::Small { build: key, .. } => {
+                key.run > closed
+            }
             Job::Record { run, .. } | Job::Reject { run, .. } | Job::Finish { run, .. } => {
                 *run > closed
             }
             Job::Cut { .. }
             | Job::Shown { .. }
             | Job::Ready { .. }
+            | Job::Dismiss { .. }
             | Job::Unseen { .. }
             | Job::ClearVisible => true,
         });
     }
 
-    /// `job` would write a new scene's first step.
-    pub(super) fn begins_scene(&self, job: &Job) -> bool {
-        let Job::Record { run, call, record } = job else {
+    /// `job` begins a scene or has to wait for the room it just made.
+    pub(super) fn waits_for_clear(&self, job: &Job) -> bool {
+        if matches!(job, Job::Small { .. }) {
+            return true;
+        }
+        let Job::Record {
+            run,
+            call,
+            record,
+            wait_for_clear,
+            ..
+        } = job
+        else {
             return false;
         };
         matches!(**record, Record::Step(_))
-            && self
-                .open_call(*run, call)
-                .is_some_and(|at| matches!(self.calls[at].scene, Bound::New(_)))
+            && (*wait_for_clear
+                || self
+                    .open_call(*run, call)
+                    .is_some_and(|at| matches!(self.calls[at].scene, Bound::New(_))))
     }
 
     /// The run spent its rejected records or its repair round.
@@ -1241,6 +1642,7 @@ impl Drawing {
                     rejected: 0,
                     failed: false,
                     exhausted: false,
+                    same_spot: None,
                     shell_refused: false,
                     loss: None,
                     loss_told: false,
@@ -1267,18 +1669,13 @@ impl Drawing {
     }
 }
 
-fn parse_intake(bytes: &[u8], surface: RecordSurface) -> Result<Record, StepError> {
-    let parsed = match surface {
-        RecordSurface::OverlayOnly => parse_draw_record(bytes),
-        RecordSurface::ScreenOffered => parse_screen_draw_record(bytes),
-    };
-    parsed.map_err(|mut error| {
-        if error.step.is_none() {
-            error.step = serde_json::from_slice::<Named>(bytes)
-                .ok()
-                .map(|named| named.step.id);
+fn parse_intake(bytes: &[u8], surface: RecordSurface, index: u32) -> Result<DrawRecord, StepError> {
+    parse_draw_input(bytes, index).and_then(|record| {
+        if matches!(surface, RecordSurface::OverlayOnly) {
+            check_overlay_draw_record(&record.record)
+                .map_err(|error| error.for_draw_step(record.step_position))?;
         }
-        error
+        Ok(record)
     })
 }
 

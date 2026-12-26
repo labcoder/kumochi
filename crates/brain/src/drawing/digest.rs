@@ -8,11 +8,12 @@ use kumochi_protocol::message::{SceneId, ThreadId};
 use serde_json::json;
 
 use super::{Author, Drawing, Held, Job};
-use crate::context::PictureRecipient;
+use crate::context::{ConnectionTag, PictureRecipient, Route};
+use crate::coordinator::BuildKey;
 
 /// One private scene's exact state when a protected digest listed it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct PrivateScene {
+pub struct PrivateScene {
     pub(crate) scene: SceneId,
     pub(crate) revision: u32,
     pub(crate) log_len: usize,
@@ -22,13 +23,22 @@ pub(crate) struct PrivateScene {
 /// (first value).
 pub(crate) const DIGEST_CAP: usize = 8 * 1024;
 
-/// One screen-free line and one line for each recipient of a visible screen scene.
+/// One line any model may read, one for each recipient of a visible screen scene, and one for each
+/// local server that drew.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Digest {
     #[cfg(test)]
     all: String,
     off_screen: String,
     screens: Vec<(PictureRecipient, String)>,
+    local: Vec<LocalDigest>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct LocalDigest {
+    tag: ConnectionTag,
+    line: String,
+    targets: Vec<PrivateScene>,
 }
 
 impl Default for Digest {
@@ -38,6 +48,7 @@ impl Default for Digest {
             all: "[]".to_owned(),
             off_screen: "[]".to_owned(),
             screens: Vec::new(),
+            local: Vec::new(),
         }
     }
 }
@@ -50,6 +61,22 @@ impl Digest {
 
     pub(crate) fn off_screen(&self) -> &str {
         &self.off_screen
+    }
+
+    /// The line for a run on the local server `tag` names: what it drew, and what any model may
+    /// read.
+    pub(crate) fn line_on(&self, tag: ConnectionTag) -> &str {
+        self.local
+            .iter()
+            .find(|local| local.tag == tag)
+            .map_or(&self.off_screen, |local| &local.line)
+    }
+
+    pub(crate) fn small_targets_on(&self, tag: ConnectionTag) -> &[PrivateScene] {
+        self.local
+            .iter()
+            .find(|local| local.tag == tag)
+            .map_or(&[], |local| &local.targets)
     }
 
     pub(crate) fn line_for(&self, recipient: &PictureRecipient) -> Option<&str> {
@@ -72,6 +99,7 @@ impl Digest {
             all: line.to_owned(),
             off_screen: line.to_owned(),
             screens: Vec::new(),
+            local: Vec::new(),
         }
     }
 }
@@ -82,8 +110,19 @@ impl fmt::Debug for Digest {
             .screens
             .iter()
             .map(|(_, line)| line.len())
+            .chain(self.local.iter().map(|local| local.line.len()))
             .fold(self.off_screen.len(), usize::max);
         write!(f, "Digest {{ bytes: {bytes} }}")
+    }
+}
+
+impl PrivateScene {
+    fn of(held: &Held) -> Self {
+        Self {
+            scene: held.scene,
+            revision: held.state.revision(),
+            log_len: held.state.recovery_log().len(),
+        }
     }
 }
 
@@ -117,16 +156,33 @@ impl Drawing {
             .filter(|held| held.thread == thread && self.private_visible(held))
             .filter_map(|held| match &held.author {
                 Author::Private(recipient) => Some(recipient),
-                Author::Public | Author::Unknown => None,
+                Author::Public | Author::Local(_) | Author::Unknown | Author::Kept => None,
             })
         {
             if !screens.iter().any(|(kept, _)| kept == recipient) {
                 let line = self.line(thread, |held| {
                     public(held)
+                        || matches!(held.author, Author::Local(tag)
+                            if recipient.route == Route::local(tag))
                         || (self.private_visible(held)
                             && matches!(&held.author, Author::Private(held) if held == recipient))
                 });
                 screens.push((recipient.clone(), line));
+            }
+        }
+        let mut local: Vec<LocalDigest> = Vec::new();
+        for held in self.scenes.iter().filter(|held| held.thread == thread) {
+            if let Author::Local(tag) = held.author
+                && !local.iter().any(|entry| entry.tag == tag)
+            {
+                let line = self.line(thread, |held| {
+                    public(held) || held.author == Author::Local(tag)
+                });
+                local.push(LocalDigest {
+                    tag,
+                    line,
+                    targets: self.small_targets(thread, tag),
+                });
             }
         }
         Digest {
@@ -134,7 +190,53 @@ impl Drawing {
             all: self.line(thread, |_| true),
             off_screen: self.line(thread, public),
             screens,
+            local,
         }
+    }
+
+    /// A call of `build` drew in `scene`: the round's waiting calls take it as it now is. A change
+    /// from anything else never reaches their targets, so it leaves them stale.
+    pub(super) fn retarget(&mut self, build: BuildKey, scene: SceneId) {
+        let Some(held) = self.live(scene).map(|at| &self.scenes[at]) else {
+            return;
+        };
+        // Shapes are a drawing of their own, which no later call adds to.
+        if !held.state.objects().any(|(_, _, kind)| kind == "node") {
+            return;
+        }
+        let now = PrivateScene::of(held);
+        for job in &mut self.queue {
+            if let Job::Small {
+                build: owner,
+                targets,
+                ..
+            } = job
+                && *owner == build
+            {
+                match targets.iter_mut().find(|target| target.scene == scene) {
+                    Some(target) => *target = now,
+                    None => targets.push(now),
+                }
+            }
+        }
+    }
+
+    pub(super) fn small_targets(&self, thread: ThreadId, tag: ConnectionTag) -> Vec<PrivateScene> {
+        self.scenes
+            .iter()
+            .filter(|held| {
+                held.thread == thread
+                    && held.author == Author::Local(tag)
+                    && self.private_visible(held)
+                    && held.state.header().surface == kumochi_scene::record::Surface::Overlay
+                    && held
+                        .state
+                        .objects()
+                        .all(|(_, _, kind)| matches!(kind, "node" | "edge"))
+                    && held.state.objects().any(|(_, _, kind)| kind == "node")
+            })
+            .map(PrivateScene::of)
+            .collect()
     }
 
     pub(crate) fn visible_to(&self, thread: ThreadId, recipient: &PictureRecipient) -> bool {
@@ -157,11 +259,20 @@ impl Drawing {
                     && self.private_visible(held)
                     && matches!(&held.author, Author::Private(held) if held == recipient)
             })
-            .map(|held| PrivateScene {
-                scene: held.scene,
-                revision: held.state.revision(),
-                log_len: held.state.recovery_log().len(),
+            .map(PrivateScene::of)
+            .collect()
+    }
+
+    /// The private scenes `which` picks that some recipient's digest could list now.
+    pub(crate) fn listable(&self, which: impl Fn(SceneId) -> bool) -> Vec<PrivateScene> {
+        self.scenes
+            .iter()
+            .filter(|held| {
+                which(held.scene)
+                    && self.private_visible(held)
+                    && matches!(held.author, Author::Private(_))
             })
+            .map(PrivateScene::of)
             .collect()
     }
 
@@ -176,12 +287,10 @@ impl Drawing {
         !carried.is_empty()
             && carried.iter().all(|expected| {
                 self.scenes.iter().any(|held| {
-                    held.scene == expected.scene
-                        && held.thread == thread
+                    held.thread == thread
                         && self.private_visible(held)
                         && matches!(&held.author, Author::Private(held) if held == recipient)
-                        && held.state.revision() == expected.revision
-                        && held.state.recovery_log().len() == expected.log_len
+                        && PrivateScene::of(held) == *expected
                 })
             })
     }

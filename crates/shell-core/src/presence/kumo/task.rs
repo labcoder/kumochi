@@ -10,6 +10,7 @@ use kumochi_protocol::message::{
 
 use super::{DONE, Facts, Mood, NEEDS_YOU, Run};
 use crate::link::LinkEvent;
+use crate::runs::Runs;
 
 /// A task-list row's state: live work is an overlay, never a saved outcome.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -333,7 +334,15 @@ impl Attention {
     }
 
     /// Projects the label and pose together: a live hop names its own task, then standing returns.
-    pub fn project(&self, facts: Facts, now: Instant, wall: SystemTime) -> Projection<'_> {
+    /// `runs` ends the chat's Thinking: when it's stopped or its answer shows something, which can
+    /// come before or after the brain's word.
+    pub fn project(
+        &self,
+        runs: &Runs,
+        facts: Facts,
+        now: Instant,
+        wall: SystemTime,
+    ) -> Projection<'_> {
         let mut view = Projection {
             facts,
             notice: None,
@@ -343,11 +352,15 @@ impl Attention {
         if !matches!(facts.mood(now), Mood::Ready | Mood::Quiet) {
             return view;
         }
-        if self
-            .last_run
-            .as_ref()
-            .is_some_and(|last| last.live && last.phase == Phase::Thinking)
-        {
+        let thinking = |last: &Announcement| {
+            let thinks = last.phase == Phase::Thinking;
+            if self.main == Some(last.thread) {
+                runs.moving_chat() == Some(last.run) && (thinks || runs.wordless())
+            } else {
+                thinks
+            }
+        };
+        if (self.last_run.as_ref()).is_some_and(|last| last.live && thinking(last)) {
             view.facts.run = Run::Thinking;
         } else if self.working().is_some() {
             view.facts.run = Run::Working;

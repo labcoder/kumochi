@@ -198,7 +198,13 @@ async fn an_idle_worker_killed_from_outside_is_reported_and_replaced() {
     let screen = HoldClient::start(PathBuf::from(WORKER), Arc::clone(&job)).expect("worker");
     let mut losses = screen.lost();
     assert_eq!(screen.ping(until()).await, Ok(()));
-    job.terminate().expect("kill the idle worker");
+    // Only the worker ends, as in a crash: a terminated job would refuse its replacement.
+    let workers = job.helpers().expect("the job's processes");
+    let [worker] = workers.as_slice() else {
+        panic!("one idle worker, not {workers:?}");
+    };
+    worker.terminate().expect("kill the idle worker");
+    assert!(worker.exits_within(PATIENCE).expect("wait"), "it ended");
     let loss = tokio::time::timeout(PATIENCE, losses.recv()).await;
     assert_eq!(
         loss.expect("lost with nothing pending").expect("loss"),

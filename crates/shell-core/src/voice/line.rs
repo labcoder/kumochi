@@ -6,10 +6,14 @@
 //! consumer.
 
 use std::cell::RefCell;
+use std::num::NonZeroU8;
 use std::rc::Rc;
 use std::time::Instant;
 
-use kumochi_protocol::geometry::{MAX_PATH_POINTS, PhysicalPoint, PointerPath};
+use kumochi_protocol::geometry::{
+    MAX_PATH_POINTS, PhysicalPoint, PhysicalRect, PointerPath, TrailSample, VisiblePath,
+    VisiblePoint, trail_alpha,
+};
 use kumochi_protocol::message::GestureId;
 use kumochi_scene::geom::Vec2;
 
@@ -23,6 +27,35 @@ pub const CORE: f32 = 1.5;
 pub const EDGE: f32 = 2.5;
 /// What the brain shrinks a display's picture to fit; it never enlarges one.
 pub const IMAGE_LIMIT: [u32; 2] = [1280, 720];
+
+/// Projects a presented line at its own clock, never the later capture or lease clock.
+/// `None` refuses an impossible snapshot; an empty path means no visible ink.
+#[must_use]
+pub fn visible_path(samples: &[(PhysicalPoint, Instant)], shown: Instant) -> Option<VisiblePath> {
+    if samples.len() > MAX_PATH_POINTS
+        || !samples.is_sorted_by_key(|&(_, born)| born)
+        || samples.last().is_some_and(|&(_, born)| born > shown)
+    {
+        return None;
+    }
+    let mut points: Vec<_> = samples
+        .iter()
+        .enumerate()
+        .filter_map(|(index, &(point, born))| {
+            let age = shown.duration_since(born).as_millis();
+            let alpha = if index + 1 == samples.len() {
+                u8::MAX
+            } else {
+                trail_alpha(u32::try_from(age).unwrap_or(u32::MAX))
+            };
+            NonZeroU8::new(alpha).map(|alpha| VisiblePoint { point, alpha })
+        })
+        .collect();
+    if points.len() < 2 {
+        points.clear();
+    }
+    VisiblePath::try_from(points).ok()
+}
 
 /// The running screen hold's sampler, shared with the overlay's root, which paints its line.
 pub type Held = Rc<RefCell<Option<Sampler>>>;
@@ -97,6 +130,49 @@ impl Sampler {
     /// The physical size of the display the line is drawn on.
     pub const fn display(&self) -> [u32; 2] {
         self.recorder.display().size
+    }
+
+    /// The exact display the sampler was opened against.
+    #[must_use]
+    pub const fn display_bounds(&self) -> PhysicalRect {
+        self.recorder.display()
+    }
+
+    /// Copies the timed points onto a single millisecond clock. The unrecorded pointer end
+    /// shares the last kept birth; while it is the head its opacity does not depend on that birth.
+    pub fn timed(&self, start: Instant, into: &mut Vec<TrailSample>) -> bool {
+        into.clear();
+        let local = |point: PhysicalPoint| {
+            let [x, y] = [0, 1].map(|axis| {
+                u16::try_from(
+                    i64::from(point.0[axis]) - i64::from(self.recorder.display().origin[axis]),
+                )
+                .ok()
+            });
+            Some([x?, y?])
+        };
+        for (point, at) in self.recorder.timed() {
+            let Some(offset) = local(point) else {
+                return false;
+            };
+            into.push(TrailSample {
+                offset,
+                born_ms: u32::try_from(at.saturating_duration_since(start).as_millis())
+                    .unwrap_or(u32::MAX),
+            });
+        }
+        if let (Some(point), Some(last)) = (self.recorder.end(), into.last()) {
+            let Some(offset) = local(point) else {
+                return false;
+            };
+            if offset != last.offset {
+                into.push(TrailSample {
+                    offset,
+                    born_ms: last.born_ms,
+                });
+            }
+        }
+        true
     }
 
     /// Stops sampling and gives the path a release carries, which ends at `pointer`: where

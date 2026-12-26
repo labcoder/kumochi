@@ -91,6 +91,52 @@ fn transform(view: &SceneView, now: u64, name: &str) -> Affine {
 fn rect(name: &str) -> Value {
     json!({"shape":{"id":name,"kind":"rect","box":[0,0,10,10],"enter":"none"}})
 }
+/// Mutations: count every track; count only running ones; count every entrance; count none.
+#[test]
+fn only_motion_that_can_leave_the_resting_card_travels() {
+    let of = |put: Value| {
+        let (mut scene, mut budget, mut view) = fresh();
+        let step = json!({"id":"travels","put":put});
+        activate(&mut scene, &mut budget, &mut view, step, 0);
+        [0, 399, 599, 600].map(|now| view.travels(now))
+    };
+    let track = |track: &str, [from, to]: [Value; 2]| {
+        let line = json!({"line":{"id":"s","from":[0,0],"to":[10,0],"enter":"none"}});
+        let anim = json!({"anim":{"target":"s","track":track,"delay":400,
+            "keys":[[0,from],[200,to]]}});
+        of(json!([line, anim]))
+    };
+    for (name, keys) in [
+        ("x", [json!(0), json!(9)]),
+        ("y", [json!(0), json!(9)]),
+        ("pos", [json!([0, 0]), json!([9, 9])]),
+        ("scale", [json!(1), json!(2)]),
+        ("rotate", [json!(0), json!(90)]),
+    ] {
+        assert_eq!(track(name, keys), [true, true, true, false], "{name}");
+    }
+    for (name, keys) in [
+        ("opacity", [json!(0), json!(1)]),
+        ("draw", [json!(0), json!(1)]),
+        ("color", [json!("#ff0000"), json!("#0000ff")]),
+    ] {
+        assert_eq!(track(name, keys), [false; 4], "{name}");
+    }
+    for (enter, travels) in [
+        ("slide", true),
+        ("fly", true),
+        ("pop", true),
+        ("none", false),
+        ("fade", false),
+        ("draw", false),
+        ("grow", false),
+    ] {
+        let put = json!([{"shape":{"id":"s","kind":"rect","box":[0,0,10,10],
+            "enter":enter,"delay":400,"dur":200}}]);
+        assert_eq!(of(put), [travels, travels, travels, false], "{enter}");
+    }
+}
+
 /// 256 rectangles, `r0` to `r255`.
 fn rects() -> Vec<Value> {
     (0..256).map(|n| rect(&format!("r{n}"))).collect()
@@ -1286,6 +1332,58 @@ fn a_later_set_color_replaces_a_running_color_track_at_activation() {
     }
 }
 
+/// Mutation: the running track or its resting color left on a pie's series, which merges its slices.
+#[test]
+fn a_color_track_leaves_a_pie_s_slices_as_they_are_without_it() {
+    let shown = |kind: &str, series: &[Value], tracked: bool| {
+        let (mut scene, mut budget, mut view) = fresh();
+        let mut put = vec![json!({"chart":{"id":"c","kind":kind,"box":[0,0,300,220],
+            "title":"Revenue","categories":["a","b","c"],"enter":"none"}})];
+        let mut tracks = Vec::new();
+        for (n, data) in series.iter().enumerate() {
+            let target = format!("s{n}");
+            put.push(
+                json!({"series":{"id":target,"in":"c","name":target,"data":data,"enter":"none"}}),
+            );
+            tracks.push(json!({"anim":{"target":target,"track":"color",
+                "keys":[[0,"#203060"],[400,"#797979"]]}}));
+        }
+        if tracked {
+            put.append(&mut tracks);
+        }
+        activate(
+            &mut scene,
+            &mut budget,
+            &mut view,
+            json!({"id":"s","put":put}),
+            0,
+        );
+        let fills: Vec<_> = view.shared_sources().map(|source| source.5).collect();
+        let mut frames: Vec<_> = [0, 200, 400, 1000]
+            .map(|now| sample(&view, now).items().to_vec())
+            .into();
+        let revealed = view.stop(200);
+        let still = cut(&mut scene, &mut budget, &view, revealed);
+        frames.push(sample(&still, 200).items().to_vec());
+        (frames, fills, view.animating(200))
+    };
+    for series in [
+        vec![json!([60, 30, 10])],
+        vec![json!([45, 5]), json!([30, 20])],
+    ] {
+        assert!(
+            shown("pie", &series, true) == shown("pie", &series, false),
+            "{series:?}: the frames, during and after the track and after a cut"
+        );
+    }
+    let bars = [json!([60, 30, 10])];
+    let (tracked, plain) = (shown("bar", &bars, true), shown("bar", &bars, false));
+    assert!(
+        tracked.0.iter().zip(&plain.0).all(|(a, b)| a != b),
+        "a bar still takes the track's color"
+    );
+}
+
 #[test]
 fn finished_tracks_frame_the_same_live_and_after_a_cut() {
     let (mut scene, mut budget, mut view) = fresh();
@@ -1340,6 +1438,51 @@ fn finished_tracks_frame_the_same_live_and_after_a_cut() {
         Affine([1.0, 0.0, 0.0, 1.0, 5.0, 0.0]),
         "a two-play yoyo rests on its first key"
     );
+}
+
+#[test]
+fn a_settled_view_rests_at_its_end_values_and_only_a_later_step_moves() {
+    let (mut scene, mut budget, mut view) = fresh();
+    activate(
+        &mut scene,
+        &mut budget,
+        &mut view,
+        json!({"id":"moving","put":[
+            {"line":{"id":"line","from":[0,0],"to":[10,0]}},
+            {"shape":{"id":"late","kind":"rect","box":[0,20,10,10],"enter":"pop","delay":500}},
+            rect("tracked"),
+            {"anim":{"target":"tracked","track":"x","delay":200,"keys":[[0,0],[1000,100]]}},
+            {"node":{"id":"a","label":"A"}}, {"node":{"id":"b","label":"B"}},
+            {"edge":{"id":"edge","from":"a","to":"b","flow":700}}
+        ]}),
+        0,
+    );
+    let rest = SceneView::new(view.layout(), view.activated());
+    view.settle(100);
+    // The host's first paint came after the setting changed.
+    view.delay_entrance(300);
+    for now in [100, 350, 2000] {
+        assert_eq!(
+            sample(&view, now).items(),
+            sample(&rest, now).items(),
+            "at {now}"
+        );
+        assert!(view.at_rest(now) && !view.animating(now) && !view.travels(now));
+        assert_eq!(view.next_wake(now), None, "at {now}");
+    }
+    assert_eq!(view.stop(100), rest.stop(100), "Esc keeps all of it");
+    assert_eq!(view.first_appearance(), None, "nothing is left to appear");
+
+    let next = json!({"id":"next","put":[
+        {"shape":{"id":"new","kind":"rect","box":[0,0,10,10],"enter":"fade","dur":400}}]});
+    activate(&mut scene, &mut budget, &mut view, next, 2000);
+    let shown = sample(&view, 2200);
+    let (new, kept): (Vec<_>, Vec<_>) = shown
+        .items()
+        .iter()
+        .partition(|item| item.handle == handle(&view, "new"));
+    assert_eq!(new[0].opacity.to_bits(), 0.5_f32.to_bits());
+    assert_eq!(kept, sample(&rest, 0).items().iter().collect::<Vec<_>>());
 }
 
 #[test]

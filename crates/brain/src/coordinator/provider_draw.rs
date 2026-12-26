@@ -126,17 +126,18 @@ impl super::Run {
 }
 
 impl Coordinator {
-    pub(super) fn provider_sources_changed(&mut self, effects: &mut Vec<Effect>) {
+    pub(super) fn drawing_sources_changed(&mut self, effects: &mut Vec<Effect>) {
         let affected = self.current.live().and_then(|run| {
-            if !run
-                .tools
-                .open
-                .iter()
-                .any(|open| open.provider.as_ref().is_some_and(|p| p.owner.is_some()))
+            let build = run.build.as_ref().filter(|build| build.admitted())?;
+            if !self.drawing.has_queued_small(build.key())
+                && !run
+                    .tools
+                    .open
+                    .iter()
+                    .any(|open| open.provider.as_ref().is_some_and(|p| p.owner.is_some()))
             {
                 return None;
             }
-            let build = run.build.as_ref().filter(|build| build.admitted())?;
             let voided = build.voided(build.sources());
             (!voided.is_empty()).then_some((build.key(), voided))
         });
@@ -276,7 +277,7 @@ impl Coordinator {
                 self.provider_invalid(run, call, CallError::Exhausted, effects)?;
                 return Ok(());
             }
-            if let Err(error) = crate::dispatch::validate_draw_record(&bytes) {
+            if let Err(error) = crate::dispatch::validate_draw_record(&bytes, index) {
                 self.provider_invalid(run, call, error, effects)?;
                 return Ok(());
             }
@@ -426,6 +427,7 @@ impl Coordinator {
                 | CallError::OtherDisplay
                 | CallError::ScreenOff
                 | CallError::ScreenChanged => b"screen",
+                CallError::Small(_) => b"local",
             };
             let hash: [u8; 32] = Sha256::new()
                 .chain_update(b"draw-prefix-failure\0")

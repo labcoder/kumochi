@@ -1,8 +1,8 @@
 [workspace]
 resolver = "3"
-members = ["crates/audio", "crates/protocol", "crates/scene", "crates/brain", "crates/shell-core", "crates/render", "crates/shell", "crates/storage", "crates/session", "crates/logging", "crates/shell-nsh", "xtask"]
-# Builds and tests at the workspace root leave out the unshipped NativeShell shell; -p or --workspace adds it.
-default-members = ["crates/audio", "crates/protocol", "crates/scene", "crates/brain", "crates/shell-core", "crates/render", "crates/shell", "crates/storage", "crates/session", "crates/logging", "xtask"]
+members = ["crates/audio", "crates/protocol", "crates/scene", "crates/brain", "crates/attach-seal", "crates/svg-draw", "crates/shell-core", "crates/render", "crates/shell", "crates/storage", "crates/session", "crates/logging", "crates/process", "crates/shell-nsh", "xtask"]
+# Builds and tests at the workspace root leave out the GPUI shell, which no longer ships; -p or --workspace adds it.
+default-members = ["crates/audio", "crates/protocol", "crates/scene", "crates/brain", "crates/attach-seal", "crates/svg-draw", "crates/shell-core", "crates/render", "crates/storage", "crates/session", "crates/logging", "crates/process", "crates/shell-nsh", "xtask"]
 # Vendored third-party crates build as dependencies, not members, so workspace lints skip them.
 exclude = ["vendor"]
 
@@ -14,10 +14,14 @@ license = "AGPL-3.0-only"
 publish = false
 
 [workspace.dependencies]
+bytemuck = "=1.25.2"
+kumochi-attach-seal = { path = "crates/attach-seal" }
 kumochi-audio = { path = "crates/audio" }
+kumochi-process = { path = "crates/process" }
 kumochi-protocol = { path = "crates/protocol" }
 kumochi-scene = { path = "crates/scene" }
 kumochi-shell-core = { path = "crates/shell-core" }
+kumochi-svg-draw = { path = "crates/svg-draw" }
 fluent-bundle = "0.16"
 getrandom = { version = "0.3", features = ["std"] }
 gpui-kit = "0.8.1"
@@ -25,7 +29,7 @@ keyring = { version = "3", features = ["windows-native", "apple-native"] }
 # NativeShell v0.9.0, the approved pin (docs/development/shell-nsh.md); moving it is its own change.
 # The Windows shader renderer opts into recovery paired with the carried wgpu-core.
 nsh-core = { git = "https://github.com/longbridge/nsh", rev = "24aaed6cad66d4456cbaae5145694dd9c1aafae0" }
-nsh-platform-windows = { git = "https://github.com/longbridge/nsh", rev = "24aaed6cad66d4456cbaae5145694dd9c1aafae0", default-features = false, features = ["dx12-shader-recovery"] }
+nsh-platform-windows = { git = "https://github.com/longbridge/nsh", rev = "24aaed6cad66d4456cbaae5145694dd9c1aafae0", default-features = false, features = ["dx12-shader-recovery", "video"] }
 # The macOS backend, for shell-nsh's tests only until the Mac app is wired; its remote-loading code
 # has no features to turn off, so nothing may grant the UI a network host (shell-nsh.md).
 nsh-platform-macos = { git = "https://github.com/longbridge/nsh", rev = "24aaed6cad66d4456cbaae5145694dd9c1aafae0", default-features = false, features = ["shader"] }
@@ -88,7 +92,7 @@ codegen-units = 1
 strip = true
 panic = "abort"
 
-# What `cargo xtask mac-bundle` builds: the Dev edition, optimized. Debug assertions are pinned on
+# What `cargo xtask mac-bundle` builds without `--beta`: the Dev edition, optimized. Debug assertions are pinned on
 # here, whatever `dev` sets, because the Dev names key on them. At opt-level 0 the shell missed
 # frames in every transition.
 [profile.bundle]
@@ -97,6 +101,15 @@ opt-level = 3
 debug-assertions = true
 debug = "line-tables-only"
 incremental = false
+
+# This crate's debug info is too large for Windows' linker: one test object reached 5 GB, and line
+# tables alone overflow the debug file (LNK1140). Only this crate goes without. Its panics still
+# name their file and line, but its backtraces don't.
+[profile.dev.package.kumochi-shell-nsh]
+debug = false
+
+[profile.bundle.package.kumochi-shell-nsh]
+debug = "line-tables-only"
 
 [profile.dev.package.lyon_tessellation]
 debug-assertions = false
@@ -140,6 +153,8 @@ gpui-pre-windows = { path = "vendor/gpui-pre-windows" }
 gpui-pre-macos = { path = "vendor/gpui-pre-macos" }
 # wgpu-core 29.0.4 reporting a device removed under a queue write (docs/development/render.md).
 wgpu-core = { path = "vendor/wgpu-core" }
+# Keep the shared Markdown reader from aborting on adjacent list items and Setext headings.
+markdown = { path = "vendor/markdown" }
 
 [patch."https://github.com/longbridge/nsh"]
 nsh-core = { path = "vendor/nsh-core" }

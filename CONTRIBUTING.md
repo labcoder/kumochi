@@ -20,14 +20,17 @@ Every design, change and review answers these seven questions, briefly:
 crates/protocol/   shared data: Secret, and constants.rs (every product name)
 crates/scene/      the drawing format, validator and layout
 crates/brain/      bin kumochid: the headless process
+crates/attach-seal/ attachment sealing: untrusted image bytes to a bounded JPEG, no shell runtime
+crates/svg-draw/   SVG drawing: a checked SVG to bounded pixels, and the drawing worker's exchange
 crates/shell-core/ what the shell knows and decides; no UI framework in its tree
 crates/render/     the drawing renderer: mesh, frame records, wgpu draw into an image; no UI crate
-crates/shell/      bin kumochi: the GPUI app
-crates/shell-nsh/  the NativeShell shell that will replace the GPUI one (package kumochi-shell-nsh)
+crates/shell/      the old GPUI app, no longer shipped
+crates/shell-nsh/  the app: Kumochi's shell, built on NativeShell (package kumochi-shell-nsh)
 crates/session/    the Mac shell-brain session: Noise handshake and records, no I/O
 crates/audio/      shared signal processing for speech and capture: the streaming resampler
 crates/storage/    protected filesystem operations: the application data roots, the folder check, markers, deletion and model storage
 crates/logging/    the Mac file logger over admitted storage, for either process
+crates/process/    process starts both processes share: the spawn lock, and Windows Job Objects, AppContainer profiles and contained, piped starts
 xtask/             dev tasks in Rust; no scripts in other languages
 docs/development/  how Kumochi works inside
 docs/user/         how people use Kumochi
@@ -44,6 +47,9 @@ The commands are in `AGENTS.md`. CI (`.github/workflows/ci.yml`, Windows) runs f
 - Cloud runs: `cloud-ci` PRs into main, `batch/**` pushes, manual dispatch, daily main checks.
 - For a labelled PR, changes confined to `crates/shell/{src,tests}/` or `crates/shell-nsh/{src,tests}/` (including NativeShell's `theme.json` and `docs/development/shell-nsh.md`) run clippy and tests for the affected shell(s). GPUI runs its Windows vsync test too. Formatting and the workspace policy checks still run.
 - CI checks both the PR's diff from the merge base and what the tested merge changes on main. Both old and new paths count on a rename. Shared code, manifests, the lockfile, workflow edits and any other path select the full suite, as do batches, scheduled and manual runs. A failed comparison fails CI rather than skipping checks.
+- A pull request that changes a file listed in `.github/workflows/windows-11.yml` also runs one test on Windows 11: that a job from `Job::capped` keeps the clipboard from its child, even with a window in front. It doesn't show that a worker is started in such a job.
+- A pull request that changes a file listed in `.github/workflows/windows-11-video.yml` also plays crafted MP4s on Windows 11 and checks that none opens another file or address.
+- `.github/workflows/windows-installer.yml` runs only when started by hand. On a throwaway Windows Server it builds Setup, installs it, checks that the app connects to its brain and quits cleanly, and uninstalls it. Run it when the installer, the uninstaller or the release start-up changes.
 - A change under `vendor/` also selects the pinned NativeShell core and engine library tests in the Windows variants lane. The tests and their separate build cache are skipped when no compared path is under `vendor/`.
 - The full suite checks NativeShell and first light in parallel with the workspace and GPUI vsync tests. Runs on `main` execute the same tests in one job to warm the shared test cache; other refs only restore it. Deny runs for dependency, toolchain, Cargo and CI configuration changes, and on every scheduled or manual run.
 
@@ -93,7 +99,7 @@ Brain and shell work only as a matched pair: a session starts only when both car
 
 - **The control bootstrap is read across builds.** Before the brain compares build ids on the control pipe, it decodes one of `Hello` (tag 0), `QueuedHello` (37) or `QueuedAudioReconnect` (38). It authenticates the shell, and then answers a different build with `BuildMismatch` (control-to-shell tag 1). A shell and a brain from different builds must stay able to tell each other so, including through the shell's second try with the older `Hello` after a refused queued greeting.
 - **`Welcome` is not part of that promise.** `Welcome` (control-to-shell tag 0) answers a pair that matched and is never sent to a mismatched peer. Its shape has changed before. The data pipe opens after `Welcome` and checks its own greeting (`Hello` 0 or `QueuedHello` 9, then `TextMetrics` 10). Nothing promises data traffic between different builds.
-- **Pipe recordings are a second reader.** A debug brain can record the pipe (`crates/protocol/src/tap.rs`, format `KTAP` version 3). The file keeps the payloads of a listed set of content-free control messages and no build id, and `cargo xtask pipe-dump <file>` decodes it with today's types.
+- **Pipe recordings are a second reader.** A debug brain can record the pipe (`crates/protocol/src/tap.rs`, format `KTAP` version 5). The file keeps the payloads of a listed set of content-free control messages and no build id, and `cargo xtask pipe-dump <file>` decodes it with today's types.
 - **A build id does not see everything.** It does not change for uncommitted edits or feature switches, and a target directory shared across checkouts can reuse another checkout's compiled crates, so the id can be right while the code is not (OSC-1817). Build the two programs together.
 
 The rules:

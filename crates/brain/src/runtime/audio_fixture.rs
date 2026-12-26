@@ -9,6 +9,7 @@ use kumochi_protocol::message::{
     ControlToBrain, ControlToShell, Cursor, DataToShell, GestureId, RunId, SceneId, SegmentStart,
     SpeechDecision, SpeechDispatch, SpeechRetirement, StepRef,
 };
+use kumochi_protocol::voice::VoicePart;
 use tokio::sync::Notify;
 
 use crate::connections::account::Worker;
@@ -70,7 +71,7 @@ struct Offline;
 impl Fetch for Offline {
     fn fetch<'a>(
         &'a self,
-        _: kumochi_protocol::voice::VoicePart,
+        _: VoicePart,
         _: &'a tokio::sync::watch::Sender<Progress>,
         _: &'a tokio::sync::watch::Receiver<bool>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), DownloadError>> + Send + 'a>>
@@ -581,7 +582,9 @@ impl AudioProbe {
                     .lock()
                     .expect("the fixture decision recorder is healthy") = Some((*key, *decision));
             }
-            ControlToBrain::Stop { run, .. } | ControlToBrain::StopScenes { run, .. } => {
+            ControlToBrain::Stop { run, .. }
+            | ControlToBrain::StopSpeech { run }
+            | ControlToBrain::StopScenes { run, .. } => {
                 self.stop.store(run.0, Ordering::Release);
             }
             ControlToBrain::KeyDown { gesture, .. } => {
@@ -631,14 +634,19 @@ async fn attach_hold_input(brain: &mut Brain, dir: &Path, probe: Arc<AudioProbe>
     brain.attach_voice(
         dir.join("models"),
         &[],
-        (Some(stt), None, None),
-        [heard, tts, Reports::new().1],
+        (Some(stt), None, None, None),
+        [heard, tts, Reports::new().1, Reports::new().1],
         Arc::new(Offline),
     );
     let (installed, effects) = Installer::start(
-        [Durable::Installed, Durable::Absent, Durable::Absent],
-        [Ok(true); 3],
-        [true, false, false],
+        [
+            Durable::Installed,
+            Durable::Absent,
+            Durable::Absent,
+            Durable::Absent,
+        ],
+        [Ok(true); VoicePart::COUNT],
+        [true, false, false, false],
         &[],
         true,
     );
@@ -746,6 +754,7 @@ pub(crate) async fn brain(dir: &Path, script: &str, tone_chunks: usize) -> Brain
         engine,
         config,
         accounts,
+        crate::connections::model::budget::Budget::messages_from_env(),
         crate::runtime::IssueEpochs::default(),
     )
     .expect("start the fixture Brain");
@@ -771,6 +780,8 @@ pub(crate) async fn brain(dir: &Path, script: &str, tone_chunks: usize) -> Brain
         "the fake model must be ready"
     );
     brain.pump = Some(Pump::new(tts));
-    brain.offline(Input::SpokenReplies { loaded: true });
+    brain.offline(Input::SpokenReplies {
+        language: Some(kumochi_protocol::message::SpokenLanguage::English),
+    });
     brain
 }

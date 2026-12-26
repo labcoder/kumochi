@@ -247,6 +247,15 @@ impl Loop {
 }
 
 impl super::Run {
+    /// Whether a call failed or its drawing was stopped.
+    fn refused(&self, open: &Open) -> bool {
+        matches!(open.output, Some(ToolOutput::Error(_)))
+            || (open.name == ToolName::Draw
+                && self
+                    .ledger
+                    .stopped(&self.model_caller(open.call.clone()).key()))
+    }
+
     /// The admitted build's model call: on the key route its identity carries the logical round,
     /// so an id a later round reuses is a new call; every other route keeps one identity per run.
     pub(super) fn model_caller(&self, call: CallId) -> Caller {
@@ -260,6 +269,13 @@ impl super::Run {
         } else {
             Caller::Model { run, call }
         }
+    }
+
+    fn take_round_calls(&mut self) -> Vec<(CallId, ToolOutput)> {
+        std::mem::take(&mut self.tools.open)
+            .into_iter()
+            .filter_map(|open| Some((open.call, open.output?)))
+            .collect()
     }
 }
 
@@ -358,9 +374,15 @@ impl Coordinator {
             return self.fail(run, Failure::Engine, effects);
         };
         let round = current.build.as_ref().map_or(1, |build| build.key().round);
+        let compact_build = current
+            .build
+            .as_ref()
+            .filter(|build| build.offers_small_draw())
+            .map(super::admission::Build::key);
         let calling = current.tools.calling();
         // A clean draw-only round ends the run: its says were the closing words.
         let closes = calling
+            && compact_build.is_none()
             && current
                 .tools
                 .open
@@ -372,29 +394,27 @@ impl Coordinator {
         if calling && round >= rounds && !closes {
             return self.fail(run, Failure::Budget, effects);
         }
-        current.draw_failed |= current
+        let failed = current
             .tools
             .open
             .iter()
             .any(|open| open.name == ToolName::Draw && !open.clean_draw(&current.draw_calls));
+        current.draw_failed |= failed;
+        let calls = &current.tools.open;
+        let after_error = calls.iter().any(|open| current.refused(open));
+        // A call that had nothing new to draw isn't clean, but nothing refused it.
+        let refused_draw = calls
+            .iter()
+            .any(|open| open.name == ToolName::Draw && current.refused(open));
+        current.refused_draws += u32::from(refused_draw && compact_build.is_some());
         current.finishing = !calling;
         let mut items = std::mem::take(&mut current.tools.items);
         items.sort_by_key(|(index, _)| *index);
         let mut key_calls = std::mem::take(&mut current.tools.key_calls);
         key_calls.sort_by_key(|(index, _)| *index);
         current.tools.item_bytes = 0;
-        let after_error = facts::of(connection.kind).repair_notes
-            && current.tools.open.iter().any(|open| {
-                matches!(open.output, Some(ToolOutput::Error(_)))
-                    || (open.name == ToolName::Draw
-                        && current
-                            .ledger
-                            .stopped(&current.model_caller(open.call.clone()).key()))
-            });
-        let mut calls: Vec<_> = std::mem::take(&mut current.tools.open)
-            .into_iter()
-            .filter_map(|open| Some((open.call, open.output?)))
-            .collect();
+        let after_error = facts::of(connection.kind).repair_notes && after_error;
+        let mut calls = current.take_round_calls();
         let recipient = current.picture_recipient.as_ref();
         let picture_model = recipient.map(|to| to.model.clone());
         if connection.kind == ConnectionKind::AnthropicKey && picture_model.is_some() {
@@ -422,12 +442,10 @@ impl Coordinator {
             text,
             items: items
                 .into_iter()
-                .map(|(_, item)| {
-                    if screen {
-                        crate::drawing::stored_item(item)
-                    } else {
-                        item
-                    }
+                .map(|(_, item)| match (screen, compact_build.is_some()) {
+                    (true, true) => crate::drawing::stored_small_item(item),
+                    (true, false) => crate::drawing::stored_item(item),
+                    (false, _) => item,
                 })
                 .collect(),
             key_calls: key_calls.into_iter().map(|(_, call)| call).collect(),

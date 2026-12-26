@@ -362,12 +362,28 @@ struct Timing {
     enter: Enter,
     flow: u32,
 }
+impl Timing {
+    fn appearance(self, deadline: u64) -> u64 {
+        self.start.min(deadline)
+    }
+}
 const DONE: Timing = Timing {
     start: 0,
     end: 0,
     enter: Enter::None,
     flow: 0,
 };
+
+/// How the source uses the layout's halo paint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SourceHalo {
+    /// No halo.
+    Off,
+    /// The layout's paint.
+    Page,
+    /// Explicit overlay text whose built-in halo may contrast with the base ink.
+    StaticText,
+}
 
 #[derive(Debug)]
 struct Node {
@@ -381,13 +397,17 @@ struct Node {
     opacity: f32,
     inherited: f32,
     paint_scale: f32,
-    halo: bool,
+    halo: SourceHalo,
+    grounded: bool,
     timing: Timing,
     /// Put by the step this view activated, so [`SceneView::delay_entrance`] moves its timing.
     fresh: bool,
     owners: [Option<usize>; 10],
     /// The prepared `set.behind` link, to a live object or a held dropped anchor.
     behind: Option<Handle>,
+    /// Paints in the standalone diagram: the root diagram's subtree, or a root node or edge
+    /// of a container-less one.
+    diagram: bool,
 }
 
 fn slot(track: Track) -> usize {
@@ -431,13 +451,22 @@ fn build_nodes(layout: &LayoutState, timing: impl Fn(&Item) -> Timing) -> Vec<No
         .enumerate()
         .map(|(index, (_, handle))| (*handle, index))
         .collect();
+    let source = |handle: Handle| layout.source(handle);
+    let roots = layout.root_members();
+    let mut diagram: Vec<bool> = Vec::with_capacity(order.len());
     order
         .iter()
         .map(|(_, handle)| {
-            let (item, rest, inherited, label_start, paint_scale, behind) = items[handle];
+            let (item, rest, inherited, label_start, paint_scale, behind, authored) = items[handle];
+            let parent = item.parent.and_then(|parent| index.get(&parent).copied());
+            let own = parent.is_none() && matches!(source(*handle), Some(Op::Diagram(_)));
+            let loose =
+                parent.is_none() && matches!(source(*handle), Some(Op::Node(_) | Op::Edge(_)));
+            let in_diagram = own || parent.is_some_and(|parent| diagram[parent]);
+            diagram.push(in_diagram || (loose && roots >= 2));
             Node {
                 handle: *handle,
-                parent: item.parent.and_then(|parent| index.get(&parent).copied()),
+                parent,
                 primitives: Arc::clone(&item.primitives),
                 label_start,
                 transform: item.transform,
@@ -446,11 +475,19 @@ fn build_nodes(layout: &LayoutState, timing: impl Fn(&Item) -> Timing) -> Vec<No
                 opacity: item.opacity,
                 inherited,
                 paint_scale,
-                halo: item.halo,
+                halo: if !item.halo {
+                    SourceHalo::Off
+                } else if authored {
+                    SourceHalo::StaticText
+                } else {
+                    SourceHalo::Page
+                },
+                grounded: item.grounded,
                 timing: timing(item),
                 fresh: false,
                 owners: [None; 10],
                 behind,
+                diagram: *diagram.last().expect("just pushed"),
             }
         })
         .collect()
@@ -477,6 +514,10 @@ pub struct FrameItem {
     /// Composed scale its rect fallbacks were charged at; a pose that needs more corner pieces
     /// than that scale is refused.
     pub paint_scale: f32,
+    /// Paints in the standalone diagram this picture may back: the root diagram's subtree, or
+    /// a root node or edge of a container-less one. A backing fades with this ink alone, not
+    /// with unrelated art listed beside it.
+    pub diagram: bool,
 }
 impl fmt::Debug for FrameItem {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -520,6 +561,8 @@ pub struct Frame {
     /// Pose storage while no view is bound, reserved for a full view once.
     poses: Vec<Transform>,
     generation: Option<Arc<()>>,
+    /// The scale a screen scene is stably placed at, independent of entrance motion.
+    screen: Option<f32>,
 }
 impl fmt::Debug for Frame {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -542,18 +585,24 @@ impl Frame {
             view: None,
             poses: Vec::with_capacity(MAX_SOLIDS),
             generation: None,
+            screen: None,
         }
     }
     /// Objects in paint order. Use [`Self::paint_items`] for layered painting.
     pub fn items(&self) -> &[FrameItem] {
         &self.items
     }
+    /// Removes items named by sorted handles from this sample only; it retains the view binding.
+    pub fn hide_items(&mut self, hidden: &[Handle]) {
+        self.items
+            .retain(|item| hidden.binary_search(&item.handle).is_err());
+    }
     /// The sampled 3D view, if the scene has one: at most `MAX_VIEWS`.
     pub fn views(&self) -> &[ViewFrame] {
         self.view.as_slice()
     }
-    /// Ordinary geometry followed by edge-label chips and text, without allocation, each with
-    /// the index of its first primitive in [`FrameItem::primitives`].
+    /// Ordinary geometry followed by plated group titles and edge labels, without allocation,
+    /// each with the index of its first primitive in [`FrameItem::primitives`].
     pub fn paint_items(&self) -> impl Iterator<Item = (&FrameItem, usize, &[Prim])> {
         let labels = self.items.iter().map(|item| {
             let start = item.label_start;
@@ -569,6 +618,11 @@ impl Frame {
     pub fn generation(&self) -> Option<&Arc<()>> {
         self.generation.as_ref()
     }
+    /// The scale a screen scene is stably placed at, before the window's own; none for any
+    /// other scene. A frame sampled mid-entrance can draw smaller than this.
+    pub fn screen_scale(&self) -> Option<f32> {
+        self.screen
+    }
     /// Releases shared geometry and the view binding while keeping the reserved capacity.
     /// It may free the last references to replaced primitives, so call it outside paint.
     pub fn clear(&mut self) {
@@ -579,6 +633,7 @@ impl Frame {
             self.poses.clear();
         }
         self.generation = None;
+        self.screen = None;
     }
     /// Requested bytes of the reserved item, world and pose storage; items and the view share
     /// their geometry.
@@ -628,6 +683,11 @@ impl PreparedActivation {
     pub fn view(&self) -> &SceneView {
         let (view, ..) = &*self.0;
         view
+    }
+    /// [Settles](SceneView::settle) the candidate at `now`, so its step appears finished.
+    pub fn settle(&mut self, now: u64) {
+        let (view, ..) = &mut *self.0;
+        view.settle(now);
     }
     /// Requested bytes the installed view owns: its [`SceneView::resident_bytes`].
     pub fn resident_bytes(&self) -> usize {
@@ -684,11 +744,30 @@ impl SceneView {
     }
     /// Every object's handle, the composed scale its rect fallbacks were charged at, its
     /// primitives as the shared list its frames carry, for paint state that outlives a borrow,
-    /// and whether the layout's [halo](LayoutState::halo) paints under its strokes.
-    pub fn shared_sources(&self) -> impl Iterator<Item = (Handle, f32, &Arc<[Prim]>, bool)> {
-        self.nodes
-            .iter()
-            .map(|node| (node.handle, node.paint_scale, &node.primitives, node.halo))
+    /// how the layout's [halo](LayoutState::halo) paints under its ink, the index of its late
+    /// label plate (the list's length if it has none), and whether its labels lie on its own
+    /// [fill](Item::grounded).
+    pub fn shared_sources(
+        &self,
+    ) -> impl Iterator<Item = (Handle, f32, &Arc<[Prim]>, SourceHalo, usize, bool)> {
+        self.nodes.iter().map(|node| {
+            let halo = match node.halo {
+                SourceHalo::StaticText
+                    if node.rest.color.is_some() || node.owners[slot(Track::Color)].is_some() =>
+                {
+                    SourceHalo::Page
+                }
+                halo => halo,
+            };
+            (
+                node.handle,
+                node.paint_scale,
+                &node.primitives,
+                halo,
+                node.label_start,
+                node.grounded,
+            )
+        })
     }
     /// The activated layout, which a cut freezes.
     pub fn layout(&self) -> &LayoutState {
@@ -780,10 +859,7 @@ impl SceneView {
         // shortcut: explicit tracks keep the step clock under delayed parents; revisit when model instructions need parent-relative timing.
         for op in &*source.put {
             if let Op::Anim(anim) = op
-                && let Some(target) = step
-                    .after
-                    .handle(&anim.target)
-                    .or_else(|| step.after.is_three(&anim.target))
+                && let Some(target) = step.after.animated(&anim.target, anim.track)
             {
                 let start = origin(anim.at_word, anim.delay);
                 candidates.push(Live::new(anim, target, start, step.theme()));
@@ -831,7 +907,7 @@ impl SceneView {
             tracks,
             view,
             generation: Arc::new(()),
-            placement: self.placement.for_layout(&step.after),
+            placement: self.placement.for_layout(&step.after, None),
         };
         let bytes =
             view.attributed_bytes() + retired_bytes(&superseded) + crate::layout::heap::ARC_HEADER;
@@ -872,8 +948,11 @@ impl SceneView {
     /// Starts what this view's step put `by` ms later than it was staged: its objects' appearances
     /// and entrances, its tracks and glides, a newly put view's spin and the motion deadline. A
     /// host that painted the activation late begins it there. Carried tracks and earlier objects
-    /// keep their times.
+    /// keep their times, and a view at rest or [settled](Self::settle) has nothing to delay.
     pub fn delay_entrance(&mut self, by: u64) {
+        if self.deadline == 0 {
+            return;
+        }
         for node in self.nodes.iter_mut().filter(|node| node.fresh) {
             node.timing.start = node.timing.start.saturating_add(by);
             node.timing.end = node.timing.end.saturating_add(by);
@@ -887,17 +966,47 @@ impl SceneView {
         self.deadline = self.deadline.saturating_add(by);
     }
 
+    /// Finishes everything this view still owes, a rest from then on: each object in place at its
+    /// end values, entrances, tracks, glides and flows done, and a spin still at the angle it
+    /// showed at `now`. Nothing later delays or restarts it.
+    pub fn settle(&mut self, now: u64) {
+        if let Some(view) = &mut self.view {
+            view.yaw = view.degrees(now, self.deadline);
+            view.spin = None;
+        }
+        for node in &mut self.nodes {
+            node.fresh = false;
+        }
+        self.deadline = 0;
+    }
+
     /// The earliest instant an object this view's step put appears with something to paint,
-    /// clipped to the deadline, or `None` if it put none; carried objects don't count. A host
-    /// whose first sample of the step had nothing to paint samples it no later than this, so a
-    /// late wake can't take the object's first picture part-way into its entrance.
+    /// clipped to the deadline, or `None` if it put none or is settled; carried objects don't
+    /// count. A host whose first sample of the step had nothing to paint samples it no later than
+    /// this, so a late wake can't take the object's first picture part-way into its entrance.
     pub fn first_appearance(&self) -> Option<u64> {
         self.paint
             .iter()
             .map(|&index| &self.nodes[index])
             .filter(|node| node.fresh)
-            .map(|node| node.timing.start.min(self.deadline))
+            .map(|node| node.timing.appearance(self.deadline))
             .min()
+    }
+
+    /// Whether a sample at `now` would select a 2D paint item, including a zero-alpha entrance.
+    pub fn selects_ink_at(&self, now: u64) -> bool {
+        self.placed()
+            && self.paint.iter().any(|&index| {
+                let mut ancestor = Some(index);
+                while let Some(index) = ancestor {
+                    let node = &self.nodes[index];
+                    if now < node.timing.appearance(self.deadline) {
+                        return false;
+                    }
+                    ancestor = node.parent;
+                }
+                true
+            })
     }
 
     /// When the last object this view's step put finishes entering, after parent gating and
@@ -973,6 +1082,19 @@ impl SceneView {
                 || self.tracks.iter().any(|live| {
                     three::slot(live.track).is_some() && live.start() <= now && now < live.end()
                 }))
+    }
+
+    /// Whether ink may be off its resting place at `now`: a track that isn't opacity, draw or color
+    /// still runs or holds its first key, or an entrance still slides, flies or overshoots.
+    pub fn travels(&self, now: u64) -> bool {
+        now < self.deadline
+            && (self.tracks.iter().any(|live| {
+                now < live.end()
+                    && !matches!(live.track, Track::Opacity | Track::Draw | Track::Color)
+            }) || self.nodes.iter().any(|node| {
+                let (_, grown, offset) = entrance_envelope(node.timing.enter);
+                now < node.timing.end && (grown > 1.0 || offset != 0.0)
+            }))
     }
 
     /// Whether nothing still runs or waits to start at `now`, 2D or 3D: no track ending later,

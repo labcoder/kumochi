@@ -12,17 +12,24 @@ use windows_sys::Win32::System::Diagnostics::Debug::RaiseException;
 use windows_sys::Win32::System::Diagnostics::Debug::{
     SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SetErrorMode,
 };
+use windows_sys::Win32::System::ErrorReporting::{WER_FAULT_REPORTING_FLAG_NOHEAP, WerSetFlags};
 #[cfg(debug_assertions)]
 use windows_sys::Win32::System::SystemServices::EXCEPTION_NONCONTINUABLE;
 
 #[cfg(debug_assertions)]
 use super::library::{Library, RawExport};
 
-/// No error dialogs for this process, so a worker that crashes ends at once instead of waiting
-/// on a dialog nobody sees.
+/// No error dialogs for this process, so a worker that crashes ends at once instead of waiting on a
+/// dialog nobody sees. It also asks Windows Error Reporting not to report a crash, and to leave the
+/// heap out of any report it makes. Both are requests: neither covers the stack, a dump kept by an
+/// administrator's `LocalDumps` setting, or one another tool takes.
 pub fn quiet_failures() {
     // SAFETY: sets this process's error mode; it takes and returns plain flags.
     unsafe { SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX) };
+    // SAFETY: sets this process's reporting flags; it takes plain flags.
+    if unsafe { WerSetFlags(WER_FAULT_REPORTING_FLAG_NOHEAP) } < 0 {
+        tracing::debug!("crash reports weren't asked to leave the heap out");
+    }
 }
 
 /// Raises a noncontinuable access violation through Windows. Nothing in Rust handles it, so the

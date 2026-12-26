@@ -2,6 +2,8 @@
 
 pub mod credential;
 pub(crate) mod host_machine;
+#[cfg(speech_leaf_fixture)]
+pub use macos::speech_fixture;
 
 /// A greeting read by its own authenticated pair. Only Unix has such a pair.
 #[cfg(not(unix))]
@@ -175,7 +177,19 @@ impl InstanceLock {
         match *self {}
     }
 
+    pub(crate) fn mark_len(&self, _: &str, _: u64) -> Result<(), Untrusted> {
+        match *self {}
+    }
+
     pub(crate) fn hold_store(&self, _: &[std::ffi::OsString]) -> bool {
+        match *self {}
+    }
+
+    pub(crate) fn hold_erase_authority(&self, _: &[std::ffi::OsString]) -> bool {
+        match *self {}
+    }
+
+    pub(crate) fn erase_authority_held(&self, _: &std::path::Path) -> bool {
         match *self {}
     }
 
@@ -193,7 +207,10 @@ impl InstanceLock {
 pub(crate) type LogInstall = Box<dyn FnOnce() -> Result<Box<dyn Send>, crate::BrainError> + Send>;
 
 #[cfg(not(target_os = "macos"))]
-pub(crate) fn brain_log(lock: &InstanceLock) -> Result<LogInstall, crate::BrainError> {
+pub(crate) fn brain_log(
+    lock: &InstanceLock,
+    _live_budget: Option<u32>,
+) -> Result<LogInstall, crate::BrainError> {
     match *lock {}
 }
 
@@ -271,7 +288,7 @@ pub(crate) use macos::capture::{display_at, screen_capturer};
 #[cfg(target_os = "macos")]
 pub(crate) use macos::claude_install::locate as locate_claude;
 #[cfg(target_os = "macos")]
-pub(crate) use macos::clock::{qpc_at, qpc_left};
+pub(crate) use macos::clock::{qpc_age, qpc_at, qpc_left};
 
 #[cfg(not(target_os = "macos"))]
 pub(crate) fn locate_claude(
@@ -286,11 +303,31 @@ pub(crate) fn locate_claude(
 #[cfg(all(windows, feature = "test-support"))]
 pub use windows::{WindowProbe, WindowSample, WindowSession};
 
+/// The memory this computer has for a local model.
+#[cfg(not(any(windows, target_os = "macos")))]
+pub(crate) fn installed_memory() -> kumochi_protocol::local_tier::Memory {
+    kumochi_protocol::local_tier::Memory::Unknown
+}
+#[cfg(target_os = "macos")]
+pub(crate) use macos::memory::installed_memory;
+#[cfg(windows)]
+pub(crate) use windows::installed_memory;
+
+/// The bytes free on the graphics card, whichever program uses the rest. Only Windows can say.
+#[cfg(not(windows))]
+pub(crate) fn free_card_memory() -> Option<u64> {
+    None
+}
+#[cfg(windows)]
+pub(crate) use windows::free_card_memory;
+
+pub(crate) mod claude;
 mod connected_shell;
 #[cfg(any(windows, target_os = "macos", test))]
 mod counter;
+mod erase_files;
 #[cfg_attr(
-    all(not(windows), not(test)),
+    not(any(windows, test, speech_leaf_fixture)),
     expect(
         dead_code,
         reason = "the Mac speech load policy is its first caller (G4)"
@@ -318,6 +355,7 @@ pub(crate) mod voice_wire;
 #[cfg(windows)]
 mod voice_worker;
 
+pub(crate) use erase_files::{EraseFiles, Removal};
 pub(crate) use model_files::ModelFiles;
 pub(crate) use shell_process::{ShellOwner, Unconfirmed, arm_parent};
 
@@ -401,13 +439,25 @@ pub(crate) use windows::{
 pub(crate) use macos::held_store::bound as store_held;
 
 /// Puts back SQLite's own `open` under a held store, so a test can open around its hook.
-#[cfg(all(test, target_os = "macos", feature = "first-light"))]
+#[cfg(all(test, target_os = "macos"))]
 pub(crate) use macos::held_store::unhook_open as unhook_store_open;
 
 /// Whether this process's store is held in custody's folder; only macOS holds one.
 #[cfg(not(target_os = "macos"))]
 pub(crate) const fn store_held() -> bool {
     false
+}
+
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) use macos::held_store::FAIL_PURGE_SYNC;
+
+/// Orders a held store's name changes before the next write or cleanup receipt. Windows moves
+/// write through, and an unbound Unix scratch replacement carries its own barrier.
+pub(crate) fn confirm_purge(db: &std::path::Path) -> std::io::Result<()> {
+    if store_held() {
+        confirm_file(db)?;
+    }
+    Ok(())
 }
 
 /// Whether nothing is named `path`, not following a link there; an entry that can't be checked
@@ -474,18 +524,22 @@ pub use pipe::{PipeServer, create_owner_only, session_id};
 pub(crate) use process::KillRefused;
 #[cfg(all(target_os = "macos", debug_assertions, feature = "test-support"))]
 pub use process::group_parent_fixture;
+#[cfg(not(windows))]
+pub use process::quiet_failures;
 pub(crate) use process::spawn_if;
 pub use process::{
     ChildPipes, Container, Containment, ContainmentTier, Helper, Job, Launch, Spawned, Stdio,
     containment, launch_detached, spawn, system_env,
 };
-pub(crate) use process::{HelpersJob, admit_helpers};
+pub(crate) use process::{HelpersJob, LeafLaunch, admit_helpers};
+#[cfg(not(target_os = "macos"))]
+pub(crate) use protected::private_dir;
 pub(crate) use protected::{
     Left, PartialFile, Untrusted, check_model_final, create_model_dir, create_model_write,
     discard_model, discard_model_partial, hold_chain, hold_model_chain, hold_model_creation,
     hold_or_create_plain, hold_plain, keep_model_final, mark, mark_len, marker, model_file,
-    model_final, open_model_write, owner_only_dir, private_dir, publish_model, remove_model_entry,
-    remove_tree, resume_model_write, unmark, validate_model_path,
+    model_final, open_model_write, owner_only_dir, publish_model, remove_model_entry, remove_tree,
+    resume_model_write, unmark, validate_model_path,
 };
 pub use runtime_admission::{Mode, admits_parent_bound, supports};
 #[cfg(windows)]
@@ -506,6 +560,7 @@ fn no_launch_mode_has_an_adapter_elsewhere() {
     }
 }
 
+pub(crate) use kumochi_process::DumpExclusion;
 pub(crate) use runtime_admission::{require_mode, serve_speech, serve_voice};
 pub(crate) use session_lock::UnlockOnDrop;
 pub use session_lock::{SessionLock, SessionLockError};
@@ -522,21 +577,6 @@ pub use trust_roots::{NativeStream, TrustRoots, TrustRootsError};
 pub(crate) use trust_roots::{
     NativeTlsError, TrustDiagnostics, connect_native_tls, native_client_tls, native_http_builder,
 };
-#[cfg(windows)]
-pub(crate) use windows::DumpExclusion;
-
-/// A buffer kept out of crash dumps. Only Windows Error Reporting lets a process exclude its own
-/// blocks, so elsewhere no registration is ever made and this can't exist.
-#[cfg(not(windows))]
-#[derive(Debug)]
-pub(crate) enum DumpExclusion {}
-
-#[cfg(not(windows))]
-impl DumpExclusion {
-    pub(crate) fn new(_start: *const u8, _len: usize) -> Option<Self> {
-        None
-    }
-}
 #[cfg(windows)]
 pub(crate) use windows::{PipeClient, bridge_peer, open_bridge, shell_connection};
 
@@ -563,33 +603,8 @@ pub(crate) fn raw_stdout() -> std::io::Result<std::fs::File> {
     Ok(std::io::stdout().as_fd().try_clone_to_owned()?.into())
 }
 
-static SPAWN: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-/// Serializes every process start that can inherit handles. A handle made inheritable for one
-/// child leaks into any other child created while it is, so std `Command` and dependencies that
-/// spawn (the browser launch) take this guard too.
-pub fn spawn_lock() -> std::sync::MutexGuard<'static, ()> {
-    SPAWN
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-pub(crate) fn spawn_lock_until(
-    remaining: &dyn Fn() -> Option<std::time::Duration>,
-) -> std::io::Result<std::sync::MutexGuard<'static, ()>> {
-    loop {
-        let guard = match SPAWN.try_lock() {
-            Ok(guard) => Some(guard),
-            Err(std::sync::TryLockError::Poisoned(error)) => Some(error.into_inner()),
-            Err(std::sync::TryLockError::WouldBlock) => None,
-        };
-        let left = remaining().ok_or(std::io::ErrorKind::Interrupted)?;
-        if let Some(guard) = guard {
-            return Ok(guard);
-        }
-        std::thread::sleep(left.min(std::time::Duration::from_millis(5)));
-    }
-}
+pub use kumochi_process::spawn_lock;
+pub(crate) use kumochi_process::spawn_lock_until;
 
 #[expect(unsafe_code, reason = "calls into the pinned sherpa-onnx C API")]
 #[cfg_attr(
@@ -631,6 +646,8 @@ pub(crate) use windows::{
 };
 #[cfg(all(test, windows))]
 pub(crate) use windows::{DaclEntry, dacl_entries, dacl_sddl, set_dacl, this_user};
+#[cfg(all(windows, draw_replay))]
+pub(crate) use windows::{MARKS_PICTURE, marks_capturer};
 #[cfg(windows)]
 pub use windows::{
     PipeServer, STORE_SWAP, client_image, client_process, config_dir, create_owner_only, data_dir,
@@ -648,11 +665,23 @@ pub(crate) use windows::{profile_dir, user_folders};
 #[cfg(not(windows))]
 pub(crate) const DISPLAY_CAPTURE: bool = false;
 
-/// How long ago a shell's input stamp was taken. Only Windows stamps input with a clock the brain
-/// reads, so elsewhere no age is known.
-// shortcut: off Windows a screen hold always goes voice only; read macOS's clock here once its
-// shell sends screen holds.
-#[cfg(not(windows))]
+/// Whether the screen worker makes the screen marks replay's generated picture. Only Windows has
+/// that capturer; anywhere else a marks hold would capture the screen, so the replay refuses.
+#[cfg(all(not(windows), draw_replay))]
+pub(crate) const MARKS_PICTURE: bool = false;
+
+/// No capturer here makes the marks picture; the brain never asks for one where
+/// [`MARKS_PICTURE`] is false.
+///
+/// # Errors
+/// Always `Unsupported`.
+#[cfg(all(not(windows), draw_replay))]
+pub(crate) fn marks_capturer() -> Result<Box<dyn crate::screen::Capturer>, crate::screen::Failure> {
+    Err(crate::screen::Refusal::Unsupported.into())
+}
+
+/// No shared clock for shell input stamps is implemented here.
+#[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) fn qpc_age(_t_qpc: u64) -> Option<std::time::Duration> {
     None
 }

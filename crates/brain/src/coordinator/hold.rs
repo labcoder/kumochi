@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use kumochi_protocol::message::{
-    ConnectionKind, Content, ControlToShell, GestureId, HeldScreen, HoldFailure, ModelChoice,
-    ModelSlug, RunOrigin, ScreenClass, ThreadId, WorkingTask,
+    AppName, ConnectionKind, Content, ControlToShell, GestureId, HeldScreen, HoldFailure,
+    ModelChoice, ModelSlug, RunOrigin, ScreenClass, ThreadId, WorkingTask,
 };
 
 use super::availability::Arrived;
@@ -63,6 +63,8 @@ pub(crate) enum PictureOrigin {
     Hold(HoldKey),
     /// A typed turn's, which the user chose to include.
     Typed(TypedKey),
+    /// A typed turn's file, which the user attached.
+    Attached(TypedKey),
 }
 
 /// A run's picture with where it came from and the one recipient it may go to, frozen at
@@ -103,7 +105,9 @@ impl super::Run {
             route: self.route.expect("the run has a route"),
             model: ModelSlug::new(model).expect("a slug"),
         };
-        let mut screen = RunScreen::typed(TypedKey { epoch: 0, turn: 1 }, screen, recipient);
+        let picked = super::Picked::of(&screen);
+        let mut screen =
+            RunScreen::picked(TypedKey { epoch: 0, turn: 1 }, picked, screen, recipient);
         screen.told = true;
         self.screen = Some(screen);
     }
@@ -144,11 +148,13 @@ pub struct HoldSnapshot {
     /// The sign-in each kind had ready when the hold began; the hold answers on its choice's.
     pub(crate) arrived: Arrived,
     pub(crate) cancel: Arc<AtomicBool>,
+    /// The app named for the hold's new task as its keys came up.
+    pub(crate) app: Option<AppName>,
 }
 
 impl HoldSnapshot {
     /// The kind the hold answers on: its choice's, else `ChatGPT`'s.
-    fn kind(&self) -> ConnectionKind {
+    pub(crate) fn kind(&self) -> ConnectionKind {
         self.defaults
             .choice
             .as_ref()
@@ -179,6 +185,7 @@ impl PartialEq for HoldSnapshot {
             && self.generation == other.generation
             && self.defaults == other.defaults
             && self.arrived == other.arrived
+            && self.app == other.app
     }
 }
 impl Eq for HoldSnapshot {}
@@ -188,13 +195,7 @@ impl super::Run {
     /// carried an image, which waits for the grant since none of it leaves before that.
     pub(super) fn tell_screen_unless_image(&mut self, effects: &mut Vec<Effect>) {
         let image = self.screen().map(crate::context::Screen::held);
-        if !matches!(
-            image,
-            Some(
-                kumochi_protocol::message::HeldScreen::Attached
-                    | kumochi_protocol::message::HeldScreen::Screen
-            )
-        ) {
+        if !image.is_some_and(kumochi_protocol::message::HeldScreen::is_picture) {
             self.tell_screen(effects);
         }
     }
@@ -214,12 +215,15 @@ impl super::Run {
         })
     }
 
-    /// Whether the run holds a typed turn's picture that no send could have written yet.
+    /// Whether the run holds a typed turn's picture or attached file that no send could have
+    /// written yet.
     pub(super) fn unsent_typed_picture(&self) -> bool {
         self.screen.as_ref().is_some_and(|screen| {
-            matches!(screen.origin, PictureOrigin::Typed(_))
-                && !screen.told
-                && matches!(screen.screen, Screen::Picture(..))
+            matches!(
+                screen.origin,
+                PictureOrigin::Typed(_) | PictureOrigin::Attached(_)
+            ) && !screen.told
+                && screen.screen.is_picture()
         })
     }
 
@@ -228,19 +232,40 @@ impl super::Run {
     pub(super) fn exposed(&self) -> bool {
         self.screen
             .as_ref()
-            .is_some_and(|screen| screen.told && matches!(screen.screen, Screen::Picture(..)))
+            .is_some_and(|screen| screen.told && screen.screen.is_picture())
+    }
+
+    pub(super) fn attached(&self) -> bool {
+        self.screen
+            .as_ref()
+            .is_some_and(|screen| matches!(screen.origin, PictureOrigin::Attached(_)))
+    }
+
+    /// Why the run ends when its picture may no longer go before any send could have written it.
+    pub(super) fn picture_unavailable(&self) -> kumochi_protocol::message::UserError {
+        if self.attached() {
+            kumochi_protocol::message::ErrorKey::ImageUnavailable.into()
+        } else {
+            kumochi_protocol::message::ErrorKey::ScreenUnavailable.into()
+        }
     }
 
     /// Why the run ends when its picture may no longer go after a send may have written it.
     pub(super) fn picture_stopped(&self) -> kumochi_protocol::message::UserError {
-        match self.screen_lost {
-            Some(super::Lost::Generation) => kumochi_protocol::message::UserError::new(
-                kumochi_protocol::message::ErrorKey::ScreenConnectionChanged,
+        use kumochi_protocol::message::ErrorKey;
+        match (self.screen_lost, self.attached()) {
+            (Some(super::Lost::Generation), attached) => kumochi_protocol::message::UserError::new(
+                if attached {
+                    ErrorKey::ImageStopped
+                } else {
+                    ErrorKey::ScreenConnectionChanged
+                },
                 Vec::new(),
                 vec![kumochi_protocol::message::Action::OpenSettings],
             )
             .expect("one action is within the limit"),
-            _ => kumochi_protocol::message::ErrorKey::ScreenPictureStopped.into(),
+            (_, true) => ErrorKey::ImageStopped.into(),
+            (_, false) => ErrorKey::ScreenPictureStopped.into(),
         }
     }
 
@@ -252,7 +277,7 @@ impl super::Run {
         let Some(screen) = self.screen.as_mut().filter(|screen| !screen.told) else {
             return;
         };
-        if !matches!(screen.screen, Screen::Picture(..)) {
+        if !screen.screen.is_picture() {
             return;
         }
         screen.screen = Screen::PictureNotIncluded(ScreenClass::ModelCantSee);
@@ -321,17 +346,23 @@ impl Coordinator {
                 && (run.key_granted || self.code_picture_grants(run.id).next().is_some()))
                 || self.code_digest_grant(run.id)
         }) {
+            let reason = if run.attached() && run.exposed() {
+                kumochi_protocol::message::ErrorKey::ImageScreenOff
+            } else {
+                kumochi_protocol::message::ErrorKey::ScreenUnavailable
+            };
             self.fail_with(
                 run.id,
                 crate::store::Failure::Engine,
-                kumochi_protocol::message::ErrorKey::ScreenUnavailable.into(),
+                reason.into(),
                 effects,
             )
             .expect("the run is current");
         }
     }
 
-    /// Captures the sign-in each kind has ready, without allocating a run or a new thread.
+    /// Captures the sign-in each kind has ready, without allocating a run or a new thread. With none
+    /// ready, a hold that may be for a local model still reads whose it is, to say what's wrong.
     pub(crate) fn prepare_hold(
         &self,
         key: HoldKey,
@@ -343,13 +374,20 @@ impl Coordinator {
         let arrived = self.arrived_now();
         let stale = cancel.load(Ordering::SeqCst)
             || thread.is_some_and(|thread| self.deleting_thread(thread));
-        if stale || arrived.is_empty() {
+        let local = defaults.choice.as_ref();
+        let local = local.is_some_and(|choice| choice.connection == ConnectionKind::LocalChat);
+        if stale || (arrived.is_empty() && thread.is_none() && !local) {
             cancel.store(true, Ordering::SeqCst);
             return Err(if stale {
                 HoldFailure::ChoiceChanged
             } else {
                 HoldFailure::NoConnection
             });
+        }
+        // This read would overtake the change and send the words to the model it replaces.
+        if thread.is_some_and(|thread| self.model_waits(thread)) {
+            cancel.store(true, Ordering::SeqCst);
+            return Err(HoldFailure::Busy);
         }
         // The store sets it again once a pinned choice resolves; native items replay under it.
         defaults.connection = arrived.replay(defaults.choice.as_ref());
@@ -367,6 +405,7 @@ impl Coordinator {
                 defaults,
                 arrived,
                 cancel,
+                app: None,
             },
         }))
     }
@@ -386,12 +425,15 @@ impl Coordinator {
             return Err(());
         }
         let screen = if let Some(screen) = screen {
-            let Ok(route) = self.route_for(snapshot.arrived, snapshot.defaults.choice.as_ref())
-            else {
-                // An admitted hold answers, so its route resolves.
-                snapshot.cancel.store(true, Ordering::SeqCst);
-                return Err(());
-            };
+            let choice = snapshot.defaults.choice.as_ref();
+            // An admitted hold whose model was out when it began has no route, now or later: it
+            // moves without its picture, or ends.
+            let route = self
+                .route_for(&snapshot.arrived, choice)
+                .unwrap_or_else(|_| crate::context::Route {
+                    kind: snapshot.kind(),
+                    tag: snapshot.arrived.replay(choice),
+                });
             Some(RunScreen {
                 screen,
                 origin: PictureOrigin::Hold(snapshot.key),
@@ -414,9 +456,11 @@ impl Coordinator {
             snapshot.thread,
             super::Words::Typed(text),
             super::Start {
+                choice: snapshot.defaults.choice.clone(),
                 hold: Some(snapshot),
                 screen,
                 typed: None,
+                audience: crate::coordinator::Audience::Any,
             },
             &mut effects,
         );
@@ -442,7 +486,7 @@ impl Coordinator {
             return false;
         };
         if current.unsent_typed_picture() {
-            let reason = kumochi_protocol::message::ErrorKey::ScreenUnavailable.into();
+            let reason = current.picture_unavailable();
             self.fail_with(run, crate::store::Failure::Engine, reason, effects)
                 .expect("the run is current");
             return false;
@@ -461,7 +505,8 @@ impl Coordinator {
         let run = self.current.live()?;
         matches!(
             run.screen.as_ref()?.origin,
-            PictureOrigin::Typed(key) if key.epoch == epoch && key.turn <= through
+            PictureOrigin::Typed(key) | PictureOrigin::Attached(key)
+                if key.epoch == epoch && key.turn <= through
         )
         .then_some(run.id)
     }
@@ -482,7 +527,8 @@ impl Coordinator {
         recipient: crate::context::PictureRecipient,
     ) -> Vec<Effect> {
         let mut effects = Vec::new();
-        let screen = RunScreen::typed(TypedKey { epoch: 0, turn }, screen, recipient);
+        let picked = super::Picked::of(&screen);
+        let screen = RunScreen::picked(TypedKey { epoch: 0, turn }, picked, screen, recipient);
         self.start_turn(
             RunOrigin::Typed { turn },
             thread,
@@ -523,13 +569,15 @@ impl Coordinator {
     }
 
     /// Whether `hold` can still answer: its kind's sign-in from when it began is still ready, and
-    /// that kind's catalog lists its choice. A `ChatGPT` hold also replays under that sign-in.
+    /// that kind's catalog lists its choice. A `ChatGPT` hold also replays under that sign-in. One
+    /// whose model is known to be out answers on this computer instead, when it may.
     fn answers(&self, hold: &HoldSnapshot) -> bool {
-        self.answers_on(hold.arrived, &hold.defaults)
+        self.answers_on(&hold.arrived, &hold.defaults)
+            || self.hold_moves(hold, self.availability_of(hold.kind()))
     }
 
     /// Whether a read that took `arrived` and `defaults` still answers on its sign-in now.
-    pub(super) fn answers_on(&self, arrived: Arrived, defaults: &RunSnapshot) -> bool {
+    pub(super) fn answers_on(&self, arrived: &Arrived, defaults: &RunSnapshot) -> bool {
         let choice = defaults.choice.as_ref();
         self.route_for(arrived, choice).is_ok_and(|route| {
             (route.kind != ConnectionKind::ChatGpt || route.tag == defaults.connection)
@@ -548,7 +596,8 @@ impl Coordinator {
     }
 
     /// Whether `kind` becoming `now` fails a pending hold: a real change to the hold's own kind, or
-    /// to any kind while its read, and so its kind, is still out.
+    /// to any kind while its read, and so its kind, is still out. A model going out doesn't when the
+    /// hold may be answered on this computer.
     pub(crate) fn hold_availability_changes(
         &self,
         kind: ConnectionKind,
@@ -556,7 +605,7 @@ impl Coordinator {
         hold: Option<&HoldSnapshot>,
     ) -> bool {
         now.differs_beyond_pictures(self.availability_of(kind))
-            && hold.is_none_or(|hold| hold.kind() == kind)
+            && hold.is_none_or(|hold| hold.kind() == kind && !self.hold_moves(hold, now))
     }
 
     /// Cancels only the real run transferred from this exact hold.
@@ -587,7 +636,12 @@ impl Coordinator {
                 !hold.cancel.load(Ordering::SeqCst)
                     && !self.deleting_thread(run.thread)
                     && run.snapshot.as_ref() == Some(&hold.defaults)
-                    && self.answers(hold)
+                    && run.route.is_none_or(|route| {
+                        route.kind == hold.kind()
+                            && hold.arrived.get(route.kind) == Some(route.tag)
+                            && (route.kind != ConnectionKind::ChatGpt
+                                || route.tag == hold.defaults.connection)
+                    })
             })
         })
     }
@@ -607,8 +661,8 @@ impl Coordinator {
             }
             Input::Engines(
                 kind,
-                super::Availability::Unavailable(_) | super::Availability::Finding,
-            ) => *kind == hold.kind(),
+                now @ (super::Availability::Unavailable(_) | super::Availability::Finding),
+            ) => *kind == hold.kind() && !self.hold_moves(hold, now),
             Input::ShellLost => true,
             _ => false,
         };

@@ -122,7 +122,8 @@ pub enum ErrorKey {
     UnsupportedPlatform,
     /// A debug build's live-check request budget is spent, so nothing was sent.
     LiveBudgetSpent,
-    /// Models on this computer can't answer in this build; nothing was kept or sent.
+    /// No server for models on this computer is saved, or this build has them switched off; nothing
+    /// was kept or sent.
     LocalOff,
     /// The request to the model on this computer didn't finish.
     LocalUnfinished,
@@ -138,9 +139,80 @@ pub enum ErrorKey {
     /// A repeated message can't be sent again: it isn't the thread's newest, its failure doesn't
     /// allow it, or it was repeated already.
     NotRepeatable,
-    /// The task is bound to a local server that was replaced or removed, and a task never moves
-    /// to another one.
+    /// The local server a message was for was replaced or removed, and a run never moves to another
+    /// one.
     LocalMoved,
+    /// The attached image couldn't be read as a whole picture that fits its model. Appended.
+    ImageUnreadable,
+    /// Another attached image was still on its way. Appended.
+    ImageBusy,
+    /// The chat's model changed after the image was attached to go to another. Appended.
+    ImageModelChanged,
+    /// The chat's model can't take images. Appended.
+    ImageModelCantSee,
+    /// The attached image couldn't go with its message, so the message was stopped. Appended.
+    ImageUnavailable,
+    /// The answer was stopped once its attached image could no longer go to its model, after a
+    /// send may already have carried it. Appended.
+    ImageStopped,
+    /// The answer was stopped because showing the screen turned off under it, after a send may
+    /// already have carried its attached image. Appended.
+    ImageScreenOff,
+    /// Nothing accepts connections where the model server on this computer should be. Appended.
+    LocalNotAnswering,
+    /// The model a task was set to isn't the one the model server on this computer serves now, or
+    /// the server doesn't list it. Appended.
+    LocalModelGone,
+    /// Anthropic runs the chosen model only where data is kept for 30 days, and the key's
+    /// organization or workspace has that off. Appended.
+    AnthropicRetention,
+    /// The turn was written for the model on this computer, and a cloud model would have answered
+    /// it by the time the brain took it, so nothing of it was kept or sent. Appended.
+    LocalUnsent,
+    /// The message alone is more than the context of the model on this computer holds, so nothing
+    /// was sent. Appended.
+    LocalTooLong,
+    /// The chosen model runs on Ollama's servers, not on this computer, so nothing was sent.
+    /// Appended.
+    LocalRemote,
+    /// The Ollama on this computer is older than [`crate::constants::OLDEST_OLLAMA`], which can't
+    /// answer. Appended.
+    LocalOllamaOld,
+    /// The plan can't be used right now.
+    ChatGptPlanOffline,
+    /// The app route or requested capability isn't supported.
+    ChatGptUnsupported,
+    /// The request was invalid.
+    ChatGptInvalid,
+    /// An organization or workspace reached its spending limit.
+    AnthropicSpendLimit,
+    /// The account needs billing attention.
+    AnthropicBilling,
+    /// The key lacks permission for this request.
+    AnthropicPermission,
+    /// The message exceeds the request size limit.
+    AnthropicTooLarge,
+    /// The request was invalid.
+    AnthropicInvalid,
+    /// The provider is overloaded.
+    AnthropicBusy,
+    /// Billing needs attention.
+    ClaudeCodeBilling,
+    /// The sign-in wasn't accepted; sign-out isn't confirmed.
+    ClaudeCodeAuth,
+    /// Access was denied for this account.
+    ClaudeCodeAccess,
+    /// A usage limit was reached.
+    ClaudeCodeRateLimited,
+    /// The request was invalid.
+    ClaudeCodeInvalid,
+    /// The provider is overloaded.
+    ClaudeCodeOverloaded,
+    /// A typed message's screen wasn't captured because its display changed after it was sent, so
+    /// nothing was sent on. Appended.
+    ScreenDisplayChanged,
+    /// The same, because its display is mirrored. Appended.
+    ScreenMirrored,
 }
 
 macro_rules! catalog {
@@ -177,6 +249,9 @@ impl ErrorKey {
         SignInNeeded,
         ModelUnavailable,
         RenewalUnconfirmed,
+        ChatGptPlanOffline,
+        ChatGptUnsupported,
+        ChatGptInvalid,
 
         // Anthropic
         AnthropicKeyRejected,
@@ -185,6 +260,13 @@ impl ErrorKey {
         AnthropicRateLimited,
         AnthropicCredit,
         AnthropicAnswerLimit,
+        AnthropicRetention,
+        AnthropicSpendLimit,
+        AnthropicBilling,
+        AnthropicPermission,
+        AnthropicTooLarge,
+        AnthropicInvalid,
+        AnthropicBusy,
 
         // Claude Code
         ClaudeCodeNotFound,
@@ -196,6 +278,12 @@ impl ErrorKey {
         ClaudeCodeUnavailable,
         ClaudeCodeBusy,
         ClaudeCodeDrawAsText,
+        ClaudeCodeBilling,
+        ClaudeCodeAuth,
+        ClaudeCodeAccess,
+        ClaudeCodeRateLimited,
+        ClaudeCodeInvalid,
+        ClaudeCodeOverloaded,
 
         // Voice
         VoiceNoSpace,
@@ -228,6 +316,27 @@ impl ErrorKey {
         NotRepeatable,
         // This computer's newest: the tag order is append-only, so it sits after Chat's.
         LocalMoved,
+
+        // Attached images
+        ImageUnreadable,
+        ImageBusy,
+        ImageModelChanged,
+        ImageModelCantSee,
+        ImageUnavailable,
+        ImageStopped,
+        ImageScreenOff,
+
+        // This computer's newest
+        LocalNotAnswering,
+        LocalModelGone,
+        LocalUnsent,
+        LocalTooLong,
+        LocalRemote,
+        LocalOllamaOld,
+
+        // A typed message's screen
+        ScreenDisplayChanged,
+        ScreenMirrored,
     }
 }
 

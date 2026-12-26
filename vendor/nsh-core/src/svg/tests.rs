@@ -1,3 +1,4 @@
+// Modified for Kumochi: an abort build never calls the renderer (docs/development/shell-nsh.md).
 use std::{io::Write, path::PathBuf, time::Instant};
 
 use super::*;

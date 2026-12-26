@@ -186,6 +186,59 @@ fn esc_on_a_live_run_fences_it_stops_its_speaker_and_kumo_is_ready_once_it_is_qu
     );
 }
 
+/// Mutation: let Kumo's stop come before what is expanded.
+#[test]
+fn esc_closes_what_is_expanded_first_and_stops_kumo_on_the_next_press() {
+    let (mut shell, heard) = spoken();
+    let _ = shell.apply(run_state(5, Phase::Answering));
+    speak(&shell, Some((5, Instant::now() + LONG)));
+    tick(&mut shell, Instant::now());
+    shell.chat.expand(Some(1));
+    let before = shell.chat.version();
+    press(&mut shell, SpeechEscapeOwner::Panel);
+    assert_eq!(shell.chat.expanded(), None);
+    assert_ne!(shell.chat.version(), before, "the view hears of it");
+    assert!(controls(&heard).is_empty() && speaker_stops(&shell).is_empty());
+    press(&mut shell, SpeechEscapeOwner::Panel);
+    assert!(matches!(
+        controls(&heard).as_slice(),
+        [ControlToBrain::Stop { run: RunId(5), .. }]
+    ));
+}
+
+/// The view closes what is expanded a moment after its visit ends or a message is sent, and an Esc
+/// between the two may be meant for Kumo. Mutations: ask only whether something is expanded; leave
+/// out the visit; leave out the sends.
+#[test]
+fn esc_stops_kumo_once_what_was_expanded_is_on_its_way_out() {
+    use crate::platform::shell::chat::{Chat, Input};
+    let ends: [fn(&Chat); 2] = [
+        |chat| chat.fixture_input(&Input::Leave),
+        |chat| chat.fixture_sent(ThreadId(1)),
+    ];
+    for (n, ends) in ends.into_iter().enumerate() {
+        let (mut shell, heard) = spoken();
+        let _ = shell.apply(run_state(5, Phase::Answering));
+        speak(&shell, Some((5, Instant::now() + LONG)));
+        tick(&mut shell, Instant::now());
+        shell
+            .chat
+            .fixture_update(|threads, _| threads.show_for(Some(ThreadId(1))));
+        shell.chat.fixture_input(&Input::Enter);
+        shell.chat.expand(Some(1));
+        assert!(shell.chat.expanded_takes_escape(), "end {n}");
+        ends(&shell.chat);
+        press(&mut shell, SpeechEscapeOwner::Panel);
+        assert!(
+            matches!(
+                controls(&heard).as_slice(),
+                [ControlToBrain::Stop { run: RunId(5), .. }]
+            ),
+            "end {n}"
+        );
+    }
+}
+
 /// Mutations: tell the brain about a tail; stop a tail as a live run.
 #[test]
 fn esc_on_an_ended_runs_tail_stops_only_its_speaker() {
@@ -381,6 +434,7 @@ fn started(shell: &mut Shell, segment: u32) {
         finished: segment.checked_sub(1).map(SegmentId),
         silent: false,
         heard: false,
+        unspoken: [0; kumochi_shell_core::speaker::SEGMENT_WORDS],
     };
     shell.chat.runs_mut().frontier(level, Instant::now());
 }
@@ -494,7 +548,7 @@ fn the_peeks_stop_cuts_a_spoken_reply_as_esc_does_when_plain_esc_is_refused() {
         "the peek's own Stop covers the refused Esc"
     );
     shell.native(
-        NativeEvent::Picked(Pick::Escape(Escape::Stop)),
+        NativeEvent::Picked(Pick::Escape(Escape::Stop, 1)),
         Instant::now(),
     );
     assert_eq!(
@@ -519,7 +573,7 @@ fn the_peek_accepts_speech_only_stop_before_lease_expiry() {
     speak(&shell, Some((5, until)));
     shell.speech.lease = Some((1, RunId(5), until));
 
-    shell.native(NativeEvent::Picked(Pick::Escape(Escape::Stop)), before);
+    shell.native(NativeEvent::Picked(Pick::Escape(Escape::Stop, 1)), before);
     assert_eq!(speaker_stops(&shell), [(RunId(5), true)]);
     assert_eq!(controls(&heard), []);
 }

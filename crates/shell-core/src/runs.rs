@@ -20,21 +20,22 @@ pub use choice::{Choice, MODEL_READ_RETRY, MODEL_READ_TIME, MODEL_WRITE_TIME};
 pub use clear::ClearChatUpdate;
 pub use erase::{EraseStatus, EraseUpdate, Maintenance, Models, NotSent, Notice, Refusal};
 mod hold;
+mod offer;
 pub mod pacing;
 mod repeat;
 mod reply_mood;
 pub mod turn;
 use hold::Hold;
-pub use hold::{HoldRelease, HoldState, ScreenLine, ScreenNotice, ScreenTarget};
+pub use hold::{HoldInk, HoldRelease, HoldState, ScreenLine, ScreenNotice, ScreenTarget};
 pub use repeat::{Asking, RepeatDecision, RepeatRefusal};
 
 use kumochi_protocol::frame::{HEADER_LEN, Pipe};
 use kumochi_protocol::message::{
     Action, AudioSession, Content, ControlToBrain, ControlToShell, DATA_WINDOW, DataToBrain,
     DataToShell, Deleted, ErrorKey, GestureId, Incarnation, MAX_PAGE_BYTES, MAX_PENDING_DELETES,
-    MAX_PENDING_TURNS, MAX_VISIBLE_SCENES, ModelChoice, Phase, RunId, RunOrigin, SceneDescriptor,
-    SceneId, ScreenChoice, TaskRun, TaskRunOutcome, ThreadId, ThreadKind, ThreadRow, UserError,
-    WorkingTask,
+    MAX_PENDING_TURNS, MAX_VISIBLE_SCENES, ModelChoice, ModelName, Phase, RunId, RunOrigin,
+    SavedChoice, SceneDescriptor, SceneId, ScreenChoice, TaskRun, TaskRunOutcome, ThreadId,
+    ThreadKind, ThreadRow, UserError, WorkingTask,
 };
 
 #[cfg(any(test, feature = "test-support"))]
@@ -42,6 +43,7 @@ use crate::drawing::Scene;
 use crate::drawing::{Broken, Chunk, Drawing, Effect};
 use crate::link::SendDenied;
 use crate::speaker::Frontier;
+use crate::voice;
 
 /// The most streamed answer text kept until history replaces it, from the end [guess].
 const TEXT_KEPT: usize = 4096;
@@ -54,14 +56,20 @@ enum AnswerText {
 }
 /// Room in a data frame for a `TextSubmit`'s other fields [guess].
 const SUBMIT_OVERHEAD: usize = 64;
-/// Room for a pictured `TextSubmit`'s other fields, each at its longest encoding.
-const PICTURED_OVERHEAD: usize = 66;
+/// Room for a pictured `TextSubmit`'s other fields, each at its longest encoding, with the model its
+/// words were sent on to.
+const PICTURED_OVERHEAD: usize = 143;
+/// Room for an attached image's `TextSubmit`'s other fields, each at its longest encoding.
+const ATTACHED_OVERHEAD: usize = 87;
 
 /// The room in a data frame a `TextSubmit` choosing `screen` takes besides its text.
 fn overhead(screen: &ScreenChoice) -> usize {
     match screen {
         ScreenChoice::None => SUBMIT_OVERHEAD,
-        ScreenChoice::Include { .. } | ScreenChoice::Screen(_) => PICTURED_OVERHEAD,
+        ScreenChoice::Include { .. } | ScreenChoice::Screen(_) | ScreenChoice::ScreenSentOn(..) => {
+            PICTURED_OVERHEAD
+        }
+        ScreenChoice::Attached(_) | ScreenChoice::AttachedSentOn(_) => ATTACHED_OVERHEAD,
     }
 }
 
@@ -103,8 +111,10 @@ struct PendingStop {
     control_closed: bool,
     data_ended: bool,
 }
-/// Sign-in failures that may restore a submission before its run starts answering.
-const RECONNECT: [ErrorKey; 7] = [
+/// Failures that may restore a submission before its run starts answering, whether or not the brain
+/// kept the turn: a sign-in's, a server on this computer the turn never reached, and an attached
+/// image that could no longer go before any send.
+const RECONNECT: [ErrorKey; 13] = [
     ErrorKey::SessionEnded,
     ErrorKey::AccountRefused,
     ErrorKey::SignInNeeded,
@@ -112,10 +122,36 @@ const RECONNECT: [ErrorKey; 7] = [
     ErrorKey::ClaudeCodeSignedOut,
     ErrorKey::AnthropicKeyRejected,
     ErrorKey::RenewalUnconfirmed,
+    ErrorKey::LocalNotAnswering,
+    ErrorKey::LocalModelGone,
+    ErrorKey::LocalTooLong,
+    ErrorKey::LocalRemote,
+    ErrorKey::LocalOllamaOld,
+    ErrorKey::ImageUnavailable,
+];
+/// Failures of the server on this computer that restore a submission as [`RECONNECT`]'s do, but
+/// that it may have received first: the same key answers a turn that was never sent.
+const UNPROVEN: [ErrorKey; 4] = [
+    ErrorKey::LocalMoved,
+    ErrorKey::LocalUnfinished,
+    ErrorKey::LocalRefused,
+    ErrorKey::LocalUnreadable,
 ];
 /// Refusals the brain gives before it keeps a turn, so its text exists only here and a thread it
-/// named for New was never made.
-const UNKEPT: [ErrorKey; 2] = [ErrorKey::ConfigUnreadable, ErrorKey::LocalOff];
+/// named for New was never made. A box's claimed turn goes by `TurnKept` instead, whatever the error;
+/// the GPUI shell, which goes at cut-over (OSC-874), has only these.
+const UNKEPT: [ErrorKey; 3] = [
+    ErrorKey::ConfigUnreadable,
+    ErrorKey::LocalOff,
+    ErrorKey::LocalUnsent,
+];
+
+/// The words an unanswered clear or erase covers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unconfirmed {
+    Everything,
+    MainChat(ThreadId),
+}
 
 /// Why a turn wasn't sent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -142,8 +178,10 @@ impl From<SendDenied> for Refused {
 /// What the first Esc tells the brain.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stopped {
-    /// The moving run's `Stop`.
+    /// The moving run's `Stop`, once it is fenced.
     pub run: Option<ControlToBrain>,
+    /// A fully written run's `StopSpeech`: the run isn't fenced and its drawing goes on.
+    pub voice: Option<ControlToBrain>,
     /// `CancelPictured` when a stopped turn asked for the screen before its run was named.
     pub pictured: Option<ControlToBrain>,
 }
@@ -244,6 +282,27 @@ impl Shown {
         let reached = self.pacing.revealed() >= self.text.len();
         (text, self.cut && reached && range.end > self.text.len())
     }
+
+    /// The part-relative ranges of visible silent text while the run is paced. Empty once pacing
+    /// opens, when the whole part is named. Final edges stay inside the retained UTF-8 text.
+    pub fn unspoken(&self, part: usize) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
+        let range = self.turn.part(part);
+        let (text, _) = self.part(part);
+        self.pacing.unspoken().filter_map(move |silent| {
+            let start = silent.start.saturating_sub(range.start);
+            let end = silent
+                .end
+                .min(range.end)
+                .saturating_sub(range.start)
+                .min(text.len());
+            if start >= end {
+                return None;
+            }
+            let start = text.ceil_char_boundary(start);
+            let end = text.floor_char_boundary(end);
+            (start < end).then_some(start..end)
+        })
+    }
 }
 
 impl fmt::Debug for Shown {
@@ -342,6 +401,17 @@ struct Live {
     held: Option<GestureId>,
     state_ended: bool,
     data_ended: bool,
+    answer: Answer,
+}
+
+/// How far a live run's answer is, for what a stop of it ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Answer {
+    Writing,
+    /// Only its speech is left.
+    Written,
+    /// Written, and its voice was stopped here.
+    Quieted,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -362,11 +432,17 @@ pub struct Runs {
     hold: Option<Hold>,
     hold_high: u32,
     hold_cancel: Option<GestureId>,
-    /// What the brain last said of screen holds on this connection.
+    /// The standing or correlated state usable on this connection.
     screen_holds: Option<kumochi_protocol::message::ScreenHolds>,
+    screen_offer: offer::Offer,
+    /// Counts what can move a screen target: a selection, a choice, a pending write, the screen
+    /// state or the pair. The shell resolves the target only when it moved.
+    screen_epoch: u64,
     turns_sent: u32,
     /// The newest named run while its output may still arrive.
     live: Option<Live>,
+    /// The newest run that moved to a model on this computer, and that model's name.
+    moved: Option<(RunId, ModelName)>,
     expression: Option<reply_mood::Expression>,
     /// The newest hold's run that a newer run replaced as the live one before both its endings
     /// were in. The screen watch may still show its marks or expect them, so its end is still
@@ -392,6 +468,8 @@ pub struct Runs {
     /// The newest named run's submission, until that run's first terminal `RunState`.
     named: Option<(RunId, Submitted)>,
     recovery: Option<(RunId, Submitted)>,
+    /// The run whose turn the brain said it never kept, just before that run's failure.
+    unkept: Option<RunId>,
     /// How many of the oldest submitted turns Esc cancelled.
     cancelled: usize,
     /// Data frames, with their size, for runs not named yet. Their credit is withheld, so the
@@ -427,6 +505,7 @@ impl fmt::Debug for Runs {
             .field("hold", &self.hold)
             .field("turns_sent", &self.turns_sent)
             .field("live", &self.live)
+            .field("moved", &self.moved)
             .field("replaced", &self.replaced)
             .field("superseded", &self.superseded)
             .field("stopped_by", &self.stopped_by)
@@ -435,6 +514,7 @@ impl fmt::Debug for Runs {
             .field("submitted", &self.submitted)
             .field("named", &self.named)
             .field("recovery", &self.recovery)
+            .field("unkept", &self.unkept)
             .field("cancelled", &self.cancelled)
             .field("held", &self.held.len())
             .field("target", &self.target)
@@ -514,6 +594,7 @@ impl Runs {
         };
         self.durable = thread.is_some();
         self.revision = self.revision.wrapping_add(1);
+        self.selection_moved();
         self.forget_texts(|_| true);
         true
     }
@@ -545,10 +626,25 @@ impl Runs {
         self.choice.choice(self.revision, self.thread())
     }
 
+    /// What a write not settled yet asks for on the target; `None` while none is out.
+    pub fn model_asked(&self) -> Option<SavedChoice> {
+        self.choice.asked(self.revision, self.thread())
+    }
+
+    /// `EventsChanged`: a turn may have set `thread` to the local default it followed, so its choice
+    /// is read again while it's the target; the last answer shows until then.
+    pub fn events_changed(&mut self, thread: ThreadId) {
+        self.choice.sync(self.revision, self.thread());
+        self.choice.changed(thread);
+    }
+
     /// The read the target's choice is owed: after focus, promotion, Kumo's id arriving,
-    /// reconnect, or a write whose answer was lost. Send it on the control pipe.
+    /// reconnect, a change to the chat's stored events, or a write whose answer was lost. Send it on
+    /// the control pipe.
     pub fn model_read(&mut self, now: Instant) -> Option<ControlToBrain> {
         self.choice.sync(self.revision, self.thread());
+        // A read, and a read's retry, move no screen target: only an answer does. Counting
+        // them would resolve the catalog again on every quiet settle.
         self.choice.read(now)
     }
 
@@ -567,18 +663,24 @@ impl Runs {
         now: Instant,
     ) -> Option<ControlToBrain> {
         self.choice.sync(self.revision, self.thread());
-        self.choice.write(choice, now)
+        let write = self.choice.write(choice, now);
+        if write.is_some() {
+            self.screen_moved();
+        }
+        write
     }
 
-    /// A model read or write wasn't sent.
-    pub fn model_unsent(&mut self, message: &ControlToBrain) {
-        self.choice.unsent(message);
+    /// A model read or write wasn't sent. It retries at `MODEL_READ_RETRY`; it moves no screen
+    /// target, since an owed or pending read already reads as unsettled.
+    pub fn model_unsent(&mut self, message: &ControlToBrain, now: Instant) {
+        self.choice.unsent(message, now);
     }
 
     /// A `ThreadModelSet` or `ThreadModelRead` from the current connection.
     pub fn apply_model(&mut self, reply: &ControlToShell, now: Instant) {
         self.choice.sync(self.revision, self.thread());
         self.choice.apply(reply, now);
+        self.screen_moved();
     }
 
     pub fn revision(&self) -> u64 {
@@ -600,6 +702,7 @@ impl Runs {
         let previous = self.thread();
         self.main = Some(main);
         if self.thread() != previous {
+            self.selection_moved();
             self.dismiss_retry();
         }
     }
@@ -610,6 +713,7 @@ impl Runs {
         self.selected_admission = None;
         self.durable = true;
         self.revision = self.revision.wrapping_add(1);
+        self.selection_moved();
         self.forget_texts(|_| true);
     }
 
@@ -888,9 +992,9 @@ impl Runs {
         self.ended.take()
     }
 
-    /// A run is moving that Esc hasn't stopped, or a turn is waiting for its run.
+    /// A run is [`Self::moving`], or a turn is waiting for its run.
     pub fn working(&self) -> bool {
-        self.hold.is_some() || self.stoppable().is_some() || self.submitted.len() > self.cancelled
+        self.hold.is_some() || self.moving().is_some() || self.submitted.len() > self.cancelled
     }
 
     /// Steps are on screen, or a recovery Esc could cancel is under way.
@@ -912,6 +1016,30 @@ impl Runs {
         self.shown.as_ref()
     }
 
+    /// The main chat's live run, until either pipe ends it or it's stopped here.
+    #[must_use]
+    pub fn moving_chat(&self) -> Option<RunId> {
+        self.live
+            .filter(|live| {
+                Some(live.thread) == self.main
+                    && !live.state_ended
+                    && !live.data_ended
+                    && !self.output_fenced(live.run)
+            })
+            .map(|live| live.run)
+    }
+
+    /// Whether the main chat's moving answer shows nothing yet: no words and no work.
+    #[must_use]
+    pub fn wordless(&self) -> bool {
+        self.moving_chat().is_some_and(|run| {
+            let shown = self.shown.as_ref().filter(|shown| shown.run == run);
+            shown.is_none_or(|shown| {
+                shown.turn.groups().is_empty() && shown.part(0).0.trim().is_empty()
+            })
+        })
+    }
+
     pub fn retry_ready(&self, run: RunId) -> bool {
         self.recovery.as_ref().is_some_and(|(owner, submitted)| {
             *owner == run
@@ -923,6 +1051,19 @@ impl Runs {
 
     pub fn dismiss_retry(&mut self) {
         self.recovery = None;
+    }
+
+    /// The model on this computer now answers `run`.
+    pub fn moved_to_local(&mut self, run: RunId, model: ModelName) {
+        self.moved = Some((run, model));
+    }
+
+    /// The model on this computer that is answering, when the live run moved to it.
+    pub fn answering_locally(&self) -> Option<&str> {
+        let (run, model) = self.moved.as_ref()?;
+        self.live
+            .is_some_and(|live| live.run == *run && !live.state_ended && *run > self.fence)
+            .then(|| model.as_str())
     }
 
     /// The notice for a drawing `run` of `thread` that didn't come back. A typed run whose draw
@@ -1026,11 +1167,27 @@ impl Runs {
         pictured.then_some(ControlToBrain::CancelPictured { through: newest })
     }
 
+    /// Whether Esc or Stop cancelled `turn`, which nothing has answered yet.
+    pub fn cancelled(&self, turn: u32) -> bool {
+        (self.submitted.iter().take(self.cancelled)).any(|submitted| submitted.turn == turn)
+    }
+
     /// The moving run, unless Esc has stopped it.
     pub fn stoppable(&self) -> Option<RunId> {
         self.live
             .map(|live| live.run)
-            .filter(|run| *run > self.fence && self.owned_disposition(*run) == RunDisposition::Live)
+            .filter(|&run| !self.output_fenced(run))
+    }
+
+    /// The stoppable run, unless it was fully written and its voice was stopped here: only its
+    /// drawing, which the presenter knows, can still give a stop something to end.
+    pub fn moving(&self) -> Option<RunId> {
+        self.stoppable()
+            .filter(|_| self.live.is_none_or(|live| live.answer != Answer::Quieted))
+    }
+
+    pub fn output_fenced(&self, run: RunId) -> bool {
+        run <= self.fence || self.owned_disposition(run) == RunDisposition::Stopped
     }
 
     /// Whether `run` is the live run and its terminal `RunState` came before its `RunEnd`.
@@ -1138,12 +1295,33 @@ impl Runs {
         })
     }
 
-    /// The first Esc: cancels every turn sent and not yet answered, fences the moving run off,
-    /// keeping what's on screen (a placeholder step has no entrance, so every one shown has
-    /// finished entering), and returns what to tell the brain after. A cancelled turn's `Stop`
-    /// comes from [`Runs::apply_state`] once its run is named.
+    /// Stops only the voice of `run`, whose answer is fully written, and returns its `StopSpeech`.
+    /// The run isn't fenced, so its drawing goes on at its own pace. None for any other run.
+    pub fn quiet_run(&mut self, run: RunId) -> Option<ControlToBrain> {
+        if self.stoppable() != Some(run) {
+            return None;
+        }
+        let live = self
+            .live
+            .as_mut()
+            .filter(|live| live.answer != Answer::Writing)?;
+        live.answer = Answer::Quieted;
+        self.speech_stopped(run);
+        Some(ControlToBrain::StopSpeech { run })
+    }
+
+    /// The first Esc: cancels every turn sent and not yet answered and stops the moving run. One
+    /// fully written loses only its voice, and [`crate::escape::stop_moving`] fences it at a later
+    /// press while its drawing has work left; any other is fenced off, keeping what's on screen (a
+    /// placeholder step has no entrance, so every one shown has finished entering). Returns what to
+    /// tell the brain after. A cancelled turn's `Stop` comes from [`Runs::apply_state`] once its run
+    /// is named.
     pub fn stop(&mut self) -> Stopped {
-        let run = self.stoppable().and_then(|run| self.fence_run(run));
+        let (run, voice) = match (self.moving(), self.live.map(|live| live.answer)) {
+            (Some(run), Some(Answer::Written)) => (None, self.quiet_run(run)),
+            (Some(run), _) => (self.fence_run(run), None),
+            (None, _) => (None, None),
+        };
         let pictured = self
             .submitted
             .iter()
@@ -1155,7 +1333,11 @@ impl Runs {
         self.cancel_hold();
         self.forget_texts(|_| true);
         self.cancelled = self.submitted.len();
-        Stopped { run, pictured }
+        Stopped {
+            run,
+            voice,
+            pictured,
+        }
     }
 
     /// The second Esc, or Esc while nothing moves: clears the drawing, recovery included, and
@@ -1220,7 +1402,12 @@ impl Runs {
     /// # Errors
     /// [`Refused`] says why it wouldn't be sent.
     pub fn pictured_turn(&self, text: &str) -> Result<u32, Refused> {
-        let turn = self.next_turn_with(text, PICTURED_OVERHEAD)?;
+        self.unasked_turn(text, PICTURED_OVERHEAD)
+    }
+
+    /// [`Runs::next_turn_with`], refused while a working task would have to be asked about.
+    fn unasked_turn(&self, text: &str, overhead: usize) -> Result<u32, Refused> {
+        let turn = self.next_turn_with(text, overhead)?;
         if self.hold_warning().is_some() {
             return Err(Refused::Busy);
         }
@@ -1337,8 +1524,8 @@ impl Runs {
         self.pending_stops.clear();
         self.forget_texts(|_| true);
         // A new thread whose first turn the last brain never stored doesn't exist for this one.
-        // shortcut: a new thread stopped or failed before answering loses its target here even
-        // when its turn was stored; a stored-turn ack in RunState would keep it.
+        // shortcut: the GPUI shell doesn't read `TurnKept`, so there a new thread stopped or failed
+        // before answering loses its target here even when its turn was stored; it goes at cut-over.
         if !self.durable {
             self.back_to_kumo();
         }
@@ -1506,9 +1693,28 @@ impl Runs {
         self.connection = Some(generation);
         self.clear.connected(generation);
         self.erase.connected(generation);
-        self.screen_holds = None;
+        self.reset_screen_offer();
         self.turns_sent = 0;
         self.drawing.connected(generation);
+    }
+
+    /// What an unanswered privacy request may have removed: it may have committed before its receipt
+    /// was lost, so a lost brain gives back no words it covers.
+    pub fn unconfirmed(&self) -> Option<Unconfirmed> {
+        if self.erase.pending() {
+            Some(Unconfirmed::Everything)
+        } else {
+            self.unconfirmed_main_chat_clear()
+                .map(Unconfirmed::MainChat)
+        }
+    }
+
+    pub(crate) fn discard_unconfirmed_voice_recovery(&self, voice: &mut voice::State) {
+        match self.unconfirmed() {
+            Some(Unconfirmed::Everything) => voice.forget_recovery(),
+            Some(Unconfirmed::MainChat(thread)) => voice.discard_thread_recovery(thread),
+            None => {}
+        }
     }
 
     /// The link lost the brain: nothing of the runs it knew can arrive any more, and the turns
@@ -1525,13 +1731,14 @@ impl Runs {
         }
         self.clear.disconnected();
         self.erase.disconnected();
-        self.screen_holds = None;
+        self.reset_screen_offer();
         self.detach_preview();
         self.fence = self.fence.max(self.answered);
         if let Some(shown) = &mut self.shown {
             shown.pacing.stopped();
         }
         self.live = None;
+        self.moved = None;
         self.replaced = None;
         self.superseded = None;
         self.stopped_by = None;
@@ -1542,11 +1749,22 @@ impl Runs {
         self.submitted.clear();
         self.named = None;
         self.recovery = None;
+        self.unkept = None;
         self.repeating = None;
         self.cancelled = 0;
         self.held.clear();
         self.gone.clear();
         self.drawing.disconnected();
+    }
+
+    /// The brain never kept `run`'s turn; its failure comes next.
+    pub fn turn_unkept(&mut self, run: RunId) {
+        self.unkept = Some(run);
+    }
+
+    /// The brain kept `run`'s turn, so the thread it named for New is made, however the run ends.
+    pub fn turn_kept(&mut self, run: RunId) {
+        self.durable |= self.selected_admission == Some(run);
     }
 
     /// A `RunState`. A run newer than any before answers only its matching typed turn once,
@@ -1632,6 +1850,7 @@ impl Runs {
                     } else {
                         Target::Task(thread)
                     };
+                    self.selection_moved();
                 }
                 let cancelled = at < self.cancelled;
                 self.answered_one(at);
@@ -1668,6 +1887,7 @@ impl Runs {
                     },
                     state_ended: false,
                     data_ended: false,
+                    answer: Answer::Writing,
                 };
                 if let Some(old) = self.live.replace(live) {
                     if old.held.is_some() {
@@ -1699,6 +1919,7 @@ impl Runs {
             shown.thread = Some(thread);
             shown.done = true;
         }
+        let unkept = phase == Phase::Failed && self.unkept == Some(run);
         if matches!(phase, Phase::Done | Phase::Interrupted | Phase::Failed) {
             self.end(run, |live| live.state_ended = true);
             if let Some(old) = self.superseded.as_mut().filter(|old| old.run == run) {
@@ -1717,9 +1938,12 @@ impl Runs {
                 && self.thread() == Some(thread)
             {
                 if !submitted.answering
-                    && error.is_some_and(|error| {
-                        UNKEPT.contains(&error.key()) || RECONNECT.contains(&error.key())
-                    })
+                    && (unkept
+                        || error.is_some_and(|error| {
+                            [&UNKEPT[..], &RECONNECT, &UNPROVEN]
+                                .iter()
+                                .any(|keys| keys.contains(&error.key()))
+                        }))
                 {
                     applied.restore = submitted.text.filter(|_| !submitted.claimed);
                 } else if error.is_some_and(|error| error.actions().contains(&Action::Retry)) {
@@ -1734,12 +1958,13 @@ impl Runs {
                 .chain(self.named.as_ref().map(|(_, submitted)| submitted))
                 .any(|submitted| submitted.thread == Some(thread));
             if phase == Phase::Failed
-                && error.is_some_and(|error| UNKEPT.contains(&error.key()))
+                && (unkept || error.is_some_and(|error| UNKEPT.contains(&error.key())))
                 && !self.durable
                 && self.target == Target::Task(thread)
                 && !owed
             {
                 self.target = Target::New;
+                self.selection_moved();
             }
         }
         if let Some(pending) = self.pending_stops.get_mut(&run) {
@@ -1856,13 +2081,7 @@ impl Runs {
                     self.answered_from(run);
                 }
             }
-            DataToShell::RunEnd { run } => {
-                self.end_expression_data(run);
-                self.end(run, |live| live.data_ended = true);
-                if let Some(shown) = self.shown.as_mut().filter(|shown| shown.run == run) {
-                    shown.pacing.ended();
-                }
-            }
+            DataToShell::RunEnd { run } => self.end_data(run),
             DataToShell::ReplySpeech { run, spoken } => {
                 if let Some(shown) = self.view(run) {
                     if spoken {
@@ -1880,6 +2099,16 @@ impl Runs {
             } => {
                 if let Some(shown) = self.view(run) {
                     shown.pacing.segment(segment, text_end, Instant::now());
+                }
+            }
+            DataToShell::ReplyUnsegmented {
+                run,
+                text_start,
+                text_end,
+            } => self.reply_unsegmented(run, text_start..text_end),
+            DataToShell::ReplyWritten { run } => {
+                if let Some(live) = self.live.as_mut().filter(|live| live.run == run) {
+                    live.answer = Answer::Written;
                 }
             }
             DataToShell::ReplyMood { run, mood } => self.apply_expression(run, mood),
@@ -1920,6 +2149,23 @@ impl Runs {
         }
     }
 
+    fn end_data(&mut self, run: RunId) {
+        self.end_expression_data(run);
+        self.end(run, |live| live.data_ended = true);
+        if let Some(shown) = self.shown.as_mut().filter(|shown| shown.run == run) {
+            shown.pacing.ended();
+        }
+    }
+
+    fn reply_unsegmented(&mut self, run: RunId, range: std::ops::Range<u32>) {
+        if matches!(self.answer_text, AnswerText::HistoryPrefix)
+            && self.shown.as_ref().is_some_and(|shown| shown.run == run)
+            && let Some(shown) = self.view(run)
+        {
+            shown.pacing.unsegmented(range, &shown.text);
+        }
+    }
+
     /// Output of the live run of the target thread proves the thread stored, since a run's
     /// engine starts only once its turn is; an older run's output proves nothing.
     fn answered_from(&mut self, run: RunId) {
@@ -1950,10 +2196,7 @@ impl Runs {
 
     /// The view `run`'s data goes to, if it isn't fenced or older than the view.
     fn view(&mut self, run: RunId) -> Option<&mut Shown> {
-        if run <= self.fence
-            || self.owned_disposition(run) == RunDisposition::Stopped
-            || self.shown.as_ref().is_some_and(|shown| run < shown.run)
-        {
+        if self.output_fenced(run) || self.shown.as_ref().is_some_and(|shown| run < shown.run) {
             return None;
         }
         if self.shown.as_ref().is_none_or(|shown| run > shown.run) {
@@ -1987,6 +2230,8 @@ fn run_of(message: &DataToShell) -> Option<RunId> {
         | DataToShell::Work { run, .. }
         | DataToShell::ReplySpeech { run, .. }
         | DataToShell::ReplySegment { run, .. }
+        | DataToShell::ReplyUnsegmented { run, .. }
+        | DataToShell::ReplyWritten { run }
         | DataToShell::ReplyMood { run, .. }
         | DataToShell::StepCommit { run, .. }
         | DataToShell::RunEnd { run }

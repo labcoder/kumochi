@@ -56,7 +56,6 @@ impl Shell {
         if self.link.is_quitting() || !self.hold_owned(&held, now) {
             return self.drop_held(&held, None, now);
         }
-        self.hold.state.lost = None;
         let (cut, input) = (Some((run, classified)), Input::Hold(held));
         let steps = (self.hold.barge).cut(&self.hold.gates, now, stamp.session, cut, fresh, input);
         self.apply_barge(steps, now);
@@ -140,15 +139,11 @@ impl Shell {
         }
     }
 
-    /// The box's Stop ends the hold `gesture` it was pressed for while it waits on the drain, so
-    /// stopping the speech never lets it go on.
-    pub(in crate::platform::shell) fn drain_hold_gave_way(
-        &mut self,
-        pair: u64,
-        gesture: GestureId,
-        now: Instant,
-    ) {
-        if self.hold_waiting(pair) == Some(gesture) {
+    /// A Stop ends a hold recognized by its press while it waits on the drain, so stopping the
+    /// speech never lets it go on.
+    pub(in crate::platform::shell) fn drain_hold_gave_way(&mut self, now: Instant) {
+        let held = self.hold.barge.gesture();
+        if let Some(gesture) = held.filter(|held| self.link.hold_stopped(*held)) {
             let steps = self.hold.barge.drop_hold(&self.hold.gates, Some(gesture));
             self.apply_barge(steps, now);
         }
@@ -248,6 +243,11 @@ impl Shell {
                     self.apply_hold([step], now);
                 }
                 BargeStep::Stop(press, stop) => {
+                    let stop = if self.hold.barge.gesture().is_some() {
+                        stop.sparing_the_drawing()
+                    } else {
+                        stop
+                    };
                     let stopped = self.stop_speech_as(press, stop, now);
                     if matches!(stopped, Stopped::Stale | Stopped::Refused) {
                         let failed = self.hold.barge.stop_failed(&self.hold.gates);

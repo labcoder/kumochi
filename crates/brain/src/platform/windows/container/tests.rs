@@ -3,18 +3,21 @@
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
-use std::io::{self, Read as _, Write as _};
+use std::io::{self, BufRead as _, BufReader, Read as _, Write as _};
 use std::net::{TcpListener, TcpStream, ToSocketAddrs as _};
+use std::os::windows::fs::OpenOptionsExt as _;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+use windows_sys::Win32::Foundation::{CloseHandle, ERROR_NOT_SUPPORTED, HANDLE};
 use windows_sys::Win32::Security::{
     GetTokenInformation, TOKEN_INFORMATION_CLASS, TOKEN_QUERY, TokenCapabilities,
     TokenIsAppContainer,
 };
+use windows_sys::Win32::System::Diagnostics::Debug::GetErrorMode;
+use windows_sys::Win32::System::ErrorReporting::WerGetFlags;
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
 use super::Container;
@@ -26,16 +29,31 @@ use crate::test_support::Scratch;
 const PROBE: &str = "platform::windows::container::tests::contained_probe";
 /// Marks where the probe's own arguments start among the test harness's filters.
 const MARK: &str = "container-probe";
+const OPENER: &str = "platform::windows::container::tests::open_probe";
+/// Marks the profile name [`open_probe`] opens.
+const OPEN_MARK: &str = "open-probe";
 /// The five variables a contained child gets, and nothing else.
 const ENVIRONMENT: [&str; 5] = ["LOCALAPPDATA", "SystemRoot", "TEMP", "TMP", "windir"];
 
+/// `ERROR_SHARING_VIOLATION`: someone else has the file.
+const SHARED: i32 = 32;
+
+/// Enough for the probe in a capped job.
+const CAP: usize = 256 * 1024 * 1024;
+
 static NEXT: AtomicU32 = AtomicU32::new(0);
 
-/// A profile of this test's own, deleted when it drops, so a failed test leaves none behind.
+mod clipboard;
+
+/// A profile of this test's own, deleted when it drops, so a failed test leaves none behind. The
+/// container goes first: the profile can't be deleted while it's in use.
 struct Profile {
-    name: String,
     container: Container,
+    name: Name,
 }
+
+/// A test profile's name, which deletes the profile when it drops.
+struct Name(String);
 
 impl Profile {
     fn new() -> Self {
@@ -45,17 +63,20 @@ impl Profile {
             NEXT.fetch_add(1, Ordering::Relaxed)
         );
         let container = Container::open(&name).expect("the profile opens");
-        Self { name, container }
+        Self {
+            container,
+            name: Name(name),
+        }
     }
 }
 
-impl Drop for Profile {
+impl Drop for Name {
     fn drop(&mut self) {
-        let deleted = Container::delete(&self.name);
+        let deleted = Container::delete(&self.0);
         assert!(
             deleted.is_ok() || std::thread::panicking(),
             "profile {} wasn't deleted",
-            self.name
+            self.0
         );
     }
 }
@@ -66,10 +87,17 @@ fn exe() -> PathBuf {
 
 /// Runs the probe in `container` with `mode` and returns its report lines.
 fn probe(container: &Container, mode: &str) -> Vec<String> {
-    let job = Job::new().expect("job");
+    probe_in(&[&Job::new().expect("job")], Some(container), mode)
+}
+
+/// [`probe`] in `jobs`, outermost first, and uncontained without a `container`.
+fn probe_in(jobs: &[&Job], container: Option<&Container>, mode: &str) -> Vec<String> {
     let arg = format!("--exact {PROBE} --ignored --nocapture -q --test-threads=1 {MARK} {mode}");
-    let (process, pipes) =
-        Job::spawn_contained(&exe(), &arg, &[&job], container).expect("a contained start");
+    let (process, pipes) = match container {
+        Some(container) => Job::spawn_contained(&exe(), &arg, jobs, container),
+        None => Job::spawn_piped(&exe(), &arg, jobs),
+    }
+    .expect("the probe starts");
     drop(pipes.stdin);
     let mut stdout = pipes.stdout;
     let (done, ended) = mpsc::channel();
@@ -82,13 +110,21 @@ fn probe(container: &Container, mode: &str) -> Vec<String> {
     let text = ended
         .recv_timeout(Duration::from_secs(30))
         .expect("the probe reports and ends");
-    job.terminate().expect("the job ends");
+    jobs[0].terminate().expect("the job ends");
     drop(process);
     text.lines()
         .filter(|line| {
-            ["ENV ", "TOKEN ", "CONNECT ", "RESOLVE "]
-                .iter()
-                .any(|p| line.starts_with(p))
+            [
+                "ENV ",
+                "FOLDER ",
+                "TOKEN ",
+                "CONNECT ",
+                "RESOLVE ",
+                "CLIPBOARD ",
+                "FAILURES ",
+            ]
+            .iter()
+            .any(|p| line.starts_with(p))
         })
         .map(str::to_owned)
         .collect()
@@ -113,6 +149,8 @@ fn contained_probe() {
     for (name, value) in std::env::vars_os() {
         writeln!(out, "ENV {}={}", name.display(), value.display()).expect("a String takes writes");
     }
+    let folder = std::env::current_dir().expect("a working folder");
+    writeln!(out, "FOLDER {}", folder.display()).expect("a String takes writes");
     writeln!(
         out,
         "TOKEN appcontainer={} capabilities={}",
@@ -125,6 +163,17 @@ fn contained_probe() {
         Err(error) => format!("{:?} {:?}", error.kind(), error.raw_os_error()),
     };
     match (args[at + 1].as_str(), args[at + 2].as_str()) {
+        ("failures", _) => {
+            crate::platform::quiet_failures();
+            // SAFETY: reads this process's error mode.
+            let mode = unsafe { GetErrorMode() };
+            // SAFETY: the pseudo handle needs no closing.
+            let process = unsafe { GetCurrentProcess() };
+            let mut flags = 0;
+            // SAFETY: `process` is this process's pseudo handle and `flags` is writable.
+            let read = unsafe { WerGetFlags(process, &raw mut flags) };
+            writeln!(out, "FAILURES mode={mode:#x} read={read} flags={flags:#x}")
+        }
         ("connect", address) => {
             let address = address.parse().expect("an address");
             let connected = TcpStream::connect_timeout(&address, Duration::from_secs(2));
@@ -133,6 +182,15 @@ fn contained_probe() {
         ("resolve", host) => {
             let resolved = (host, 443).to_socket_addrs();
             writeln!(out, "RESOLVE {}", outcome(resolved.map(drop)))
+        }
+        ("clipboard", expected) => {
+            let [windowless, in_front] = clipboard::attempts(expected);
+            writeln!(out, "CLIPBOARD {windowless}\nCLIPBOARD {in_front}")
+        }
+        ("token", _) => Ok(()),
+        ("wait", _) => {
+            io::stdin().read_to_end(&mut Vec::new()).expect("stdin");
+            Ok(())
         }
         _ => panic!("an unknown probe mode"),
     }
@@ -199,6 +257,12 @@ fn a_contained_child_has_no_capabilities_its_own_environment_and_no_loopback() {
             format!("ENV TMP={own}\\Temp"),
         ]
     );
+    let system = PathBuf::from(std::env::var_os("SystemRoot").expect("Windows")).join("System32");
+    let folder = line(&lines, "FOLDER ").trim_start_matches("FOLDER ");
+    assert!(
+        folder.eq_ignore_ascii_case(&system.display().to_string()),
+        "started in {folder}"
+    );
     assert_eq!(
         line(&lines, "TOKEN "),
         "TOKEN appcontainer=1 capabilities=0"
@@ -209,6 +273,116 @@ fn a_contained_child_has_no_capabilities_its_own_environment_and_no_loopback() {
         Err(io::ErrorKind::WouldBlock)
     );
     TcpStream::connect(address).expect("the brain's own connection");
+}
+
+/// Contained in a capped job, as the sealing and drawing workers are, a process can still ask not to
+/// be reported (`SEM_FAILCRITICALERRORS`, `SEM_NOGPFAULTERRORBOX`) and to have its heap left out
+/// (`WER_FAULT_REPORTING_FLAG_NOHEAP`). It reads the settings back; it shows nothing of what a
+/// report holds. Mutations: either call left out of `quiet_failures`.
+#[test]
+fn a_contained_child_keeps_its_crash_report_settings() {
+    let profile = Profile::new();
+    profile
+        .container
+        .grant_file(&exe())
+        .expect("the test binary granted");
+    let capped = Job::capped(4, CAP).expect("the capped job");
+    let lines = probe_in(&[&capped], Some(&profile.container), "failures only");
+    assert_eq!(
+        line(&lines, "FAILURES "),
+        "FAILURES mode=0x3 read=0 flags=0x1"
+    );
+}
+
+/// The shell can itself be in a job, such as a terminal's, so the job that denies the desktop has
+/// to work inside another. Windows refuses that only when the outer job restricts the desktop too,
+/// and then no process is left.
+#[test]
+fn a_capped_job_starts_a_contained_child_inside_another_job() {
+    let profile = Profile::new();
+    profile
+        .container
+        .grant_file(&exe())
+        .expect("the test binary granted");
+    let outer = Job::new().expect("the outer job");
+    let capped = Job::capped(4, CAP).expect("the capped job");
+    assert!(capped.denies_desktop().expect("the query"));
+    let lines = probe_in(&[&outer, &capped], Some(&profile.container), "token only");
+    assert_eq!(
+        line(&lines, "TOKEN "),
+        "TOKEN appcontainer=1 capabilities=0"
+    );
+    let outer = Job::capped(4, CAP).expect("an outer job with its own restrictions");
+    let capped = Job::capped(4, CAP).expect("the capped job");
+    let arg = format!("--exact {PROBE} --ignored");
+    let refused = Job::spawn_contained(&exe(), &arg, &[&outer, &capped], &profile.container);
+    assert_eq!(
+        refused.map(drop).map_err(|error| error.raw_os_error()),
+        Err(Some(ERROR_NOT_SUPPORTED.cast_signed()))
+    );
+    // The refused start can count in the outer job for a moment while Windows takes it down.
+    let until = Instant::now() + Duration::from_secs(5);
+    while outer.active_processes().expect("the query") > 0 {
+        assert!(Instant::now() < until, "a process stayed in the outer job");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// A child reads a value off the clipboard, and Windows denies it to the same child in a capped
+/// job: contained or not, with the job alone or inside another, windowless or in front. What the
+/// container allows by itself is printed. Windows Server denies some children the opening, which
+/// can't be told from another app keeping the clipboard open, so the last line counts only the
+/// capped children denied the read itself, and in front only those whose window was there then.
+/// CI's Windows 11 job requires all four of each.
+/// Mutation: the capped job sets no restrictions.
+#[test]
+#[ignore = "replaces this session's clipboard and takes its front: cargo test -p kumochi-brain --lib -- --ignored a_capped_job_keeps_the_clipboard"]
+fn a_capped_job_keeps_the_clipboard_from_its_child() {
+    let profile = Profile::new();
+    profile
+        .container
+        .grant_file(&exe())
+        .expect("the test binary granted");
+    let contained = Some(&profile.container);
+    let value = format!("synthetic-{}", std::process::id());
+    let _held = clipboard::Held::new(&value);
+    let front = clipboard::Front::new().expect("a window");
+    let read = |jobs: &[&Job], container| {
+        let own = front.take();
+        let mut lines = probe_in(jobs, container, &format!("clipboard {value}"));
+        lines.retain(|line| line.starts_with("CLIPBOARD "));
+        println!("this test in front: {own}; its child: {lines:?}");
+        assert_eq!(lines.len(), 2);
+        lines
+    };
+    let limited = || Job::limited(4).expect("a job");
+    let capped = || Job::capped(4, CAP).expect("a capped job");
+    println!("no container, no restrictions");
+    let open = read(&[&limited()], None);
+    assert_eq!(open[0], "CLIPBOARD windowless read");
+    println!("contained, no restrictions");
+    read(&[&limited()], contained);
+    let denied =
+        |line: &str, how: &str, step: &str| line == format!("CLIPBOARD {how} denied at {step}");
+    let (mut windowless, mut in_front) = (0, 0);
+    for container in [None, contained] {
+        println!("capped, contained: {}", container.is_some());
+        let alone = read(&[&capped()], container);
+        let nested = read(&[&limited(), &capped()], container);
+        for lines in [alone, nested] {
+            let either = |line, how| denied(line, how, "open") || denied(line, how, "read");
+            assert!(either(&lines[0], "windowless"), "{lines:?}");
+            assert!(
+                either(&lines[1], "front=true") || either(&lines[1], "front=false"),
+                "{lines:?}"
+            );
+            windowless += u32::from(denied(&lines[0], "windowless", "read"));
+            in_front += u32::from(denied(&lines[1], "front=true", "read"));
+        }
+    }
+    println!(
+        "capped children denied the read: {windowless} of 4 windowless, {in_front} of 4 in front"
+    );
 }
 
 /// A grant is read and run, inherited by what the folder holds, and the chain check still holds
@@ -275,14 +449,17 @@ fn a_profiles_delete_never_follows_a_junction_in_its_folder() {
     let canary = scratch.dir().join("canary");
     std::fs::create_dir_all(&canary).expect("a canary folder");
     std::fs::write(canary.join("keep"), b"keep").expect("a canary file");
-    let link = profile.container.folder().join("link");
+    let folder = profile.container.folder().to_owned();
+    let link = folder.join("link");
     junction(&link, &canary);
     assert!(
         link.join("keep").is_file(),
         "the junction reaches the canary"
     );
-    Container::delete(&profile.name).expect("deleted");
-    assert!(!profile.container.folder().exists());
+    let Profile { container, name } = profile;
+    drop(container);
+    Container::delete(&name.0).expect("deleted");
+    assert!(!folder.exists());
     assert_eq!(
         std::fs::read(canary.join("keep")).expect("the canary"),
         b"keep"
@@ -293,14 +470,199 @@ fn a_profiles_delete_never_follows_a_junction_in_its_folder() {
 /// and a second delete finds nothing to do.
 #[test]
 fn a_profile_reopens_and_its_delete_removes_its_folder() {
-    let profile = Profile::new();
-    let again = Container::open(&profile.name).expect("reopened");
-    assert_eq!(again.sid, profile.container.sid);
-    assert_eq!(again.folder, profile.container.folder);
-    assert!(profile.container.folder().is_dir());
-    Container::delete(&profile.name).expect("deleted");
-    assert!(!profile.container.folder().exists());
-    Container::delete(&profile.name).expect("deleted twice");
+    let Profile { container, name } = Profile::new();
+    let again = Container::open(&name.0).expect("reopened");
+    assert_eq!(again, container, "the same SID and folder");
+    let folder = container.folder().to_owned();
+    assert!(folder.is_dir());
+    drop((container, again));
+    Container::delete(&name.0).expect("deleted");
+    assert!(!folder.exists());
+    Container::delete(&name.0).expect("deleted twice");
+}
+
+/// The file that says who uses the profile `name`.
+fn use_file(name: &str) -> PathBuf {
+    crate::platform::windows::local_app_data()
+        .expect("local app data")
+        .join(format!("{name}.in-use"))
+}
+
+/// A profile stays whole while anything uses it: a start that has only opened it, then a worker
+/// whose starter has let go of everything but its job, as a lost shell's does until Windows ends
+/// it. Once that worker has ended the delete goes through, and leaves no use file behind.
+/// Mutations: the worker doesn't inherit the use; the claim shares its file.
+#[test]
+fn a_profile_isnt_deleted_while_a_worker_or_a_start_uses_it() {
+    let Profile { container, name } = Profile::new();
+    let folder = container.folder().to_owned();
+    let kept = folder.join("kept");
+    std::fs::write(&kept, b"kept").expect("a file in the profile's folder");
+    let refused = |by: &str| {
+        let error = Container::delete(&name.0).expect_err(by);
+        assert_eq!(error.raw_os_error(), Some(SHARED), "{by}");
+        assert!(kept.is_file(), "{by} keeps the profile whole");
+    };
+    refused("an open container");
+    container
+        .grant_file(&exe())
+        .expect("the test binary granted");
+    let job = Job::new().expect("job");
+    let arg = format!("--exact {PROBE} --ignored --nocapture -q --test-threads=1 {MARK} wait only");
+    let (worker, pipes) =
+        Job::spawn_contained(&exe(), &arg, &[&job], &container).expect("the worker starts");
+    drop(container);
+    refused("a running worker");
+    assert!(
+        !worker.exits_within(Duration::ZERO).expect("the query"),
+        "the worker ran throughout"
+    );
+    job.terminate().expect("the job ends");
+    drop(pipes);
+    Container::delete(&name.0).expect("deleted once the worker has ended");
+    assert!(!folder.exists());
+    assert!(!use_file(&name.0).exists());
+}
+
+/// A start waits for a delete under way, whichever process or session it's in, then makes the
+/// profile again. Mutation: a start doesn't take the use.
+#[test]
+fn a_start_waits_out_a_delete_under_way() {
+    let Profile { container, name } = Profile::new();
+    drop(container);
+    let claimed = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(use_file(&name.0))
+        .expect("the file alone, as a delete has it");
+    let error = Container::open(&name.0)
+        .map(drop)
+        .expect_err("a delete is under way");
+    assert_eq!(error.raw_os_error(), Some(SHARED));
+    drop(claimed);
+    drop(Container::open(&name.0).expect("opened after it"));
+}
+
+#[test]
+fn a_profile_opened_from_several_threads_at_once_opens_in_each() {
+    let name = format!(
+        "KumochiTest.{}.{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    );
+    let opened: Vec<io::Result<Container>> = std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..8)
+            .map(|_| scope.spawn(|| Container::open(&name)))
+            .collect();
+        threads
+            .into_iter()
+            .map(|thread| thread.join().expect("the open returns"))
+            .collect()
+    });
+    let codes: Vec<_> = opened
+        .iter()
+        .map(|open| open.as_ref().map(drop).map_err(io::Error::raw_os_error))
+        .collect();
+    let same = opened
+        .windows(2)
+        .all(|pair| pair[0].as_ref().ok() == pair[1].as_ref().ok());
+    drop(opened);
+    let deleted = Container::delete(&name);
+    assert_eq!(codes, vec![Ok(()); 8]);
+    assert!(same);
+    deleted.expect("deleted");
+}
+
+#[test]
+#[ignore = "only runs as the profile test's child"]
+fn open_probe() {
+    let args: Vec<String> = std::env::args().collect();
+    let Some(at) = args.iter().position(|arg| arg == OPEN_MARK) else {
+        return;
+    };
+    let mut stdout = io::stdout();
+    stdout.write_all(b"READY\n").expect("stdout");
+    stdout.flush().expect("flush");
+    io::stdin().read_exact(&mut [0]).expect("the start signal");
+    let opened = Container::open_noting(&args[at + 1], &mut |step, code| {
+        println!("RETRIED {step} {code:#010x}");
+    });
+    // A program every container may run already, so nothing is granted. Windows refuses the start
+    // with "file not found" when the profile is only partly made.
+    let started = opened.and_then(|container| {
+        let root = std::env::var_os("SystemRoot").expect("the Windows folder");
+        let program = PathBuf::from(root).join(r"System32\cmd.exe");
+        let job = Job::new()?;
+        Job::spawn_contained(&program, "/c exit", &[&job], &container)
+    });
+    println!(
+        "STARTED {:?}",
+        started.map(drop).map_err(|error| error.raw_os_error())
+    );
+}
+
+/// Six processes, each ready and then started together by one signal, open one fresh profile at
+/// once, in each of four rounds. Each must open it and start a worker in it. The half-made answers
+/// they tried again after go straight to stderr, past the harness's capture, so a passing run
+/// shows which ones the OS gives; a wait for another process's turn isn't one.
+/// Mutation: an open doesn't take the lock.
+#[test]
+fn a_profile_opened_by_several_processes_at_once_starts_a_worker_in_each() {
+    for _ in 0..4 {
+        let name = format!(
+            "KumochiTest.{}.{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        );
+        let job = Job::new().expect("job");
+        let arg = format!(
+            "--exact {OPENER} --ignored --nocapture -q --test-threads=1 {OPEN_MARK} {name}"
+        );
+        let mut children: Vec<_> = (0..6)
+            .map(|_| {
+                let (process, pipes) = Job::spawn_piped(&exe(), &arg, &[&job]).expect("a start");
+                (process, pipes.stdin, BufReader::new(pipes.stdout))
+            })
+            .collect();
+        for (_, _, stdout) in &mut children {
+            let mut line = String::new();
+            while line.trim_end() != "READY" {
+                line.clear();
+                let read = stdout.read_line(&mut line).expect("the child's ready line");
+                assert_ne!(read, 0, "the child ended before it was ready");
+            }
+        }
+        for (_, stdin, _) in &mut children {
+            stdin.write_all(&[1]).expect("the start signal");
+        }
+        let reports: Vec<String> = children
+            .into_iter()
+            .map(|(_process, stdin, mut stdout)| {
+                drop(stdin);
+                let mut text = String::new();
+                stdout
+                    .read_to_string(&mut text)
+                    .expect("the child's report");
+                text
+            })
+            .collect();
+        let deleted = Container::delete(&name);
+        let mut stderr = io::stderr();
+        for retried in reports.iter().flat_map(|text| text.lines()) {
+            if retried.starts_with("RETRIED ") && !retried.starts_with("RETRIED use ") {
+                writeln!(stderr, "{retried}").expect("stderr");
+            }
+        }
+        let started: Vec<&str> = reports
+            .iter()
+            .map(|text| {
+                let line = text.lines().find(|line| line.starts_with("STARTED "));
+                line.unwrap_or("no report")
+            })
+            .collect();
+        assert_eq!(started, vec!["STARTED Ok(())"; 6]);
+        deleted.expect("deleted");
+    }
 }
 
 /// Run by hand on a quiet machine: it touches the network.

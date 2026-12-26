@@ -26,7 +26,7 @@ pub(super) use machine::fixture::Fake as Fixture;
 
 pub(super) struct Windows<'a> {
     pub(super) native: &'a platform::PresenceNative,
-    pub(super) handles: [Option<AnyWindowHandle>; 8],
+    pub(super) handles: [Option<AnyWindowHandle>; 9],
     pub(super) cx: &'a mut gpui_kit::App,
     #[cfg(test)]
     pub(super) fixture: Option<std::rc::Rc<std::cell::RefCell<Fixture>>>,
@@ -208,7 +208,7 @@ impl Presence {
         }
     }
 
-    pub(super) fn exclusion_handles(&self) -> [Option<AnyWindowHandle>; 8] {
+    pub(super) fn exclusion_handles(&self) -> [Option<AnyWindowHandle>; 9] {
         [
             Some(self.dock_window),
             None,
@@ -218,6 +218,7 @@ impl Presence {
             self.settings_panel.as_ref().map(|panel| panel.window),
             self.overlay.window().map(|overlay| overlay.window),
             self.onboarding.as_ref().map(|panel| panel.window),
+            None,
         ]
     }
 

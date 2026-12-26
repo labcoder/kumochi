@@ -3,30 +3,43 @@
 use std::borrow::Cow;
 use std::fmt;
 
-use kumochi_protocol::message::{ErrorKey, PartState, ShortcutChord, WorkingTask};
+use kumochi_protocol::message::{ErrorKey, ModelName, PartState, ShortcutChord, WorkingTask};
 use kumochi_shell_core::escape::Escape;
 use kumochi_shell_core::input::shortcut;
 use kumochi_shell_core::link::Refusal;
 use kumochi_shell_core::presence::geometry::peek::Action;
 use kumochi_shell_core::presence::kumo::Mood;
 use kumochi_shell_core::strings::{Strings, Text};
+use kumochi_shell_core::voice::reply::Written;
 
+use super::peek::Peek;
+use super::reply::Answered;
 use super::{KeysLoss, KeysRole, KeysState, LinkState, Offer, Session, Settings};
 use crate::words::with_catalog;
 
 #[derive(Clone, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent facts of one card, each read by a different part of it"
+)]
 pub(crate) struct PeekCopy {
     pub first: String,
+    /// Line one is a hold's reply, being written over two lines, and how much of it is.
+    pub reply: Option<Written>,
     pub state_end: Option<usize>,
     /// At rest, the shortcut hint that takes the state's place.
     pub hint: Option<Hint>,
     pub second: String,
+    /// The second line is a sentence that takes two lines.
+    pub notice: bool,
     /// The glance row's word says voice is on, so it gets its dot.
     pub dot: bool,
     pub model: String,
     /// The second line is this button.
     pub action: Option<Action>,
     pub destructive: bool,
+    /// The peek isn't asked to be open: a card still closing keeps the words it had.
+    pub closing: bool,
 }
 
 /// The shortcut hint's words around its keycaps.
@@ -67,6 +80,11 @@ impl Default for PeekCopy {
 }
 
 impl PeekCopy {
+    /// Whether a failure's sentence has the card to itself, with no second line under it.
+    pub(crate) fn failed_alone(&self) -> bool {
+        self.destructive && self.second.is_empty()
+    }
+
     pub(crate) fn first_parts(&self) -> (&str, &str) {
         self.state_end
             .and_then(|end| self.first.split_at_checked(end))
@@ -75,7 +93,9 @@ impl PeekCopy {
 
     /// Whether the second line stands on its own: under a hint, the hint's column carries it.
     pub(crate) fn glance(&self) -> bool {
-        self.hint.is_none() && (!self.second.is_empty() || !self.model.is_empty())
+        self.hint.is_none()
+            && (self.reply.is_none() || self.action.is_some())
+            && (!self.second.is_empty() || !self.model.is_empty())
     }
 
     pub(crate) fn preset(mood: Mood) -> Self {
@@ -86,6 +106,7 @@ impl PeekCopy {
                 Glance::default()
             } else {
                 Glance {
+                    chord: Some(shortcut::DEFAULT),
                     voice: Some(if mood == Mood::Quiet {
                         Text::PeekVoiceOff
                     } else {
@@ -111,22 +132,38 @@ impl PeekCopy {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub(super) struct Glance<'a> {
+    /// The chord the hint names; none while none can be heard.
+    chord: Option<ShortcutChord>,
     voice: Option<Text>,
     model: &'a str,
 }
 
+impl Default for Glance<'_> {
+    fn default() -> Self {
+        Self {
+            chord: Some(shortcut::DEFAULT),
+            voice: None,
+            model: "",
+        }
+    }
+}
+
 impl<'a> Glance<'a> {
     pub(super) fn read(session: Option<&Session>, prefs: &'a Settings) -> Self {
+        let unread = Self {
+            chord: prefs.shortcut.named(),
+            ..Self::default()
+        };
         let Some(generation) = session.filter(|pair| pair.open()).map(Session::generation) else {
-            return Self::default();
+            return unread;
         };
         let Some(view) = prefs
             .view()
             .filter(|_| prefs.view_generation() == Some(generation))
         else {
-            return Self::default();
+            return unread;
         };
         let voice = if view.hold_to_talk {
             prefs.speech_input(generation).map(|part| match part {
@@ -142,10 +179,8 @@ impl<'a> Glance<'a> {
         };
         Self {
             voice,
-            model: view
-                .default_model
-                .as_ref()
-                .map_or("", |model| model.model.as_str()),
+            model: prefs.default_model_name().map_or("", ModelName::as_str),
+            ..unread
         }
     }
 
@@ -157,6 +192,8 @@ impl<'a> Glance<'a> {
 #[derive(PartialEq, Eq)]
 pub(super) struct Key<'a> {
     first: Text,
+    /// A hold's unspoken reply, in the state's place.
+    reply: Option<(Cow<'a, str>, Written)>,
     hint: Option<(Text, ShortcutChord)>,
     second: Option<Text>,
     detail: Cow<'a, str>,
@@ -165,6 +202,7 @@ pub(super) struct Key<'a> {
     destructive: bool,
     /// A hold's warning: the working task it stops once sent, empty when unnamed.
     stops: Option<Cow<'a, str>>,
+    closing: bool,
 }
 
 impl Default for Key<'_> {
@@ -186,6 +224,7 @@ impl<'a> Key<'a> {
     fn mood(mood: Mood) -> Self {
         Self {
             first: mood.word(),
+            reply: None,
             hint: None,
             second: None,
             detail: Cow::Borrowed(""),
@@ -193,6 +232,7 @@ impl<'a> Key<'a> {
             action: None,
             destructive: mood == Mood::Failed,
             stops: None,
+            closing: false,
         }
     }
 
@@ -225,6 +265,25 @@ impl<'a> Key<'a> {
                     Some(ErrorKey::UsageLimit) => Text::PeekChatGptLimit,
                     Some(ErrorKey::AnthropicKeyRejected) => Text::PeekAnthropicKeyRejected,
                     Some(ErrorKey::AnthropicCredit) => Text::PeekAnthropicCredit,
+                    Some(ErrorKey::ChatGptPlanOffline) => Text::PeekChatGptPlanOffline,
+                    Some(ErrorKey::ChatGptUnsupported) => Text::PeekChatGptUnsupported,
+                    Some(ErrorKey::ChatGptInvalid) => Text::PeekChatGptInvalid,
+                    Some(ErrorKey::AnthropicSpendLimit) => Text::PeekAnthropicSpendLimit,
+                    Some(ErrorKey::AnthropicBilling) => Text::PeekAnthropicBilling,
+                    Some(ErrorKey::AnthropicPermission) => Text::PeekAnthropicPermission,
+                    Some(ErrorKey::AnthropicTooLarge) => Text::PeekAnthropicTooLarge,
+                    Some(ErrorKey::AnthropicInvalid) => Text::PeekAnthropicInvalid,
+                    Some(ErrorKey::AnthropicBusy) => Text::PeekAnthropicBusy,
+                    Some(ErrorKey::ClaudeCodeBilling) => Text::PeekClaudeCodeBilling,
+                    Some(ErrorKey::ClaudeCodeAuth) => Text::PeekClaudeCodeAuth,
+                    Some(ErrorKey::ClaudeCodeAccess) => Text::PeekClaudeCodeAccess,
+                    Some(ErrorKey::ClaudeCodeRateLimited) => Text::PeekClaudeCodeRateLimited,
+                    Some(ErrorKey::ClaudeCodeInvalid) => Text::PeekClaudeCodeInvalid,
+                    Some(ErrorKey::ClaudeCodeOverloaded) => Text::PeekClaudeCodeOverloaded,
+                    Some(ErrorKey::PlanUnavailable) => Text::PeekPlanUnavailable,
+                    Some(ErrorKey::AccountMisconfigured) => Text::PeekAccountMisconfigured,
+                    Some(ErrorKey::AnthropicRateLimited) => Text::PeekAnthropicRateLimited,
+                    Some(ErrorKey::AnthropicRetention) => Text::PeekAnthropicRetention,
                     Some(ErrorKey::ClaudeCodeSignedOut) => Text::PeekClaudeSignedOut,
                     Some(ErrorKey::ModelUnavailable) => Text::PeekModelUnavailable,
                     Some(ErrorKey::ConnectionNeeded) => Text::PeekConnectionNeeded,
@@ -243,7 +302,6 @@ impl<'a> Key<'a> {
                 key.first,
                 Text::PeekChatGptSignedOut
                     | Text::PeekAnthropicKeyRejected
-                    | Text::PeekAnthropicCredit
                     | Text::PeekClaudeSignedOut
                     | Text::PeekConnectionNeeded
             ) {
@@ -274,8 +332,10 @@ impl<'a> Key<'a> {
                 key.second = glance.voice;
                 key.model = Cow::Borrowed(glance.model);
             }
-            if keys.heard() && matches!(mood, Mood::Ready | Mood::Quiet) {
-                let chord = shortcut::HEARD;
+            if let Some(chord) = glance.chord
+                && keys.heard()
+                && matches!(mood, Mood::Ready | Mood::Quiet)
+            {
                 key.hint = Some((hint_line(glance.voice, chord), chord));
             }
         }
@@ -290,7 +350,7 @@ impl<'a> Key<'a> {
         clippy::fn_params_excessive_bools,
         reason = "whether plain Esc is held, which the pump reads from its Esc role"
     )]
-    pub(super) fn escape(self, control: Option<Escape>, held: bool) -> Self {
+    pub(super) fn escape(self, control: Option<(Escape, u64)>, held: bool) -> Self {
         if held && self.first == Text::KumoSpeaking {
             return Self {
                 first: Text::PeekSpeakingEscape,
@@ -298,26 +358,60 @@ impl<'a> Key<'a> {
             };
         }
         let word = match control {
-            Some(Escape::Stop) => Text::Stop,
-            Some(Escape::Clear) => Text::Clear,
+            Some((Escape::Stop, _)) => Text::Stop,
+            Some((Escape::Clear, _)) => Text::Clear,
             _ => return self,
         };
         Self {
             hint: None,
             second: Some(word),
             model: Cow::Borrowed(""),
-            action: control.map(Action::Escape),
+            action: control.map(|(shown, pair)| Action::Escape(shown, pair)),
             ..self
         }
     }
 
-    /// A screen `line`, such as marks skipped for the answer on screen, takes the glance's place
-    /// on the second line, though never a failure's or a hold's warning that a task still runs.
-    pub(super) fn marks(self, line: Option<Text>) -> Self {
+    /// Shows a hold's unspoken reply, or the word it came to, in the state's place. A new hold's
+    /// warning takes the card back.
+    pub(super) fn answer(self, answered: Option<&'a Answered>) -> Self {
+        let word = answered.and_then(Answered::word);
+        let reply = answered.and_then(Answered::words);
+        let warned = self.destructive || self.second == Some(Text::PeekTaskRunning);
+        if warned || (word.is_none() && reply.is_none()) {
+            return self;
+        }
+        Self {
+            first: word.unwrap_or(self.first),
+            reply,
+            hint: None,
+            second: None,
+            detail: Cow::Borrowed(""),
+            model: Cow::Borrowed(""),
+            ..self
+        }
+    }
+
+    /// Says which model on this computer answers, in place of the default's name.
+    pub(super) fn answered_by(self, local: Option<&'a str>) -> Self {
+        match local {
+            Some(model) if !self.destructive => Self {
+                hint: None,
+                second: Some(Text::PeekLocalAnswering),
+                model: Cow::Borrowed(model),
+                ..self
+            },
+            _ => self,
+        }
+    }
+
+    /// Puts `notice` on the second line, over two lines and without the hint, or else `line`.
+    pub(super) fn glance_line(self, notice: Option<Text>, line: Option<Text>) -> Self {
+        let line = notice.or(line);
         if line.is_none() || self.destructive || self.second == Some(Text::PeekTaskRunning) {
             return self;
         }
         Self {
+            hint: if notice.is_some() { None } else { self.hint },
             second: line,
             model: Cow::Borrowed(""),
             ..self
@@ -328,6 +422,7 @@ impl<'a> Key<'a> {
     pub(super) fn stops(self, task: Option<&'a str>) -> Self {
         match task {
             Some(task) => Self {
+                reply: None,
                 hint: None,
                 second: None,
                 model: Cow::Borrowed(""),
@@ -339,12 +434,25 @@ impl<'a> Key<'a> {
         }
     }
 
-    pub(super) fn changed(self, previous: &mut Key<'static>) -> Option<PeekCopy> {
+    /// Says whether these words come while `peek` isn't asked to be open.
+    pub(super) fn on(self, peek: Option<&Peek>) -> Self {
+        Self {
+            closing: peek.is_some_and(|peek| !peek.asks_open()),
+            ..self
+        }
+    }
+
+    pub(super) fn changed(mut self, previous: &mut Key<'static>) -> Option<PeekCopy> {
+        // Words that stay as the peek closes need no telling.
+        let closing = self.closing;
+        self.closing &= previous.closing;
         if self == *previous {
             return None;
         }
+        self.closing = closing;
         let copy = self.render();
         *previous = Key {
+            reply: (self.reply).map(|(words, at)| (Cow::Owned(words.into_owned()), at)),
             detail: Cow::Owned(self.detail.into_owned()),
             model: Cow::Owned(self.model.into_owned()),
             stops: self.stops.map(|task| Cow::Owned(task.into_owned())),
@@ -355,6 +463,11 @@ impl<'a> Key<'a> {
 
     pub(super) fn status_word(&self) -> Text {
         self.first
+    }
+
+    /// Whether the second line is `text`.
+    pub(super) fn shows(&self, text: Text) -> bool {
+        self.stops.is_none() && self.second == Some(text)
     }
 
     pub(super) fn is_failure(&self) -> bool {
@@ -379,6 +492,7 @@ impl<'a> Key<'a> {
 
     fn render(&self) -> PeekCopy {
         with_catalog(|words| {
+            let local = self.second == Some(Text::PeekLocalAnswering);
             let mut first = self.status_in(words);
             let state_end = if self.detail.is_empty() {
                 None
@@ -388,6 +502,9 @@ impl<'a> Key<'a> {
                 first = sentence;
                 end
             };
+            if let Some((words, _)) = &self.reply {
+                (**words).clone_into(&mut first);
+            }
             let hint = self.hint.map(|(line, chord)| {
                 let (before, after) = words.around_keys(line);
                 Hint {
@@ -399,17 +516,40 @@ impl<'a> Key<'a> {
             });
             PeekCopy {
                 first,
+                reply: (self.reply.as_ref()).map(|(_, written)| *written),
                 state_end,
                 hint,
                 second: match self.stops.as_deref() {
                     Some("") => words.get(Text::PeekHoldStopsUnnamed),
                     Some(task) => words.with_task(Text::PeekHoldStops, task),
+                    None if local => words.with_model(Text::PeekLocalAnswering, &self.model),
                     None => self.second.map_or_else(String::new, |word| words.get(word)),
                 },
+                notice: matches!(
+                    self.second,
+                    Some(
+                        Text::DrawingReplacementFailed
+                            | Text::DrawingNotReturned
+                            | Text::SavedDrawingRejected
+                            | Text::ScreenNotIncludedModel
+                            | Text::ScreenNotIncludedNotReady
+                            | Text::ScreenNotIncludedNothingThere
+                            | Text::ScreenNotIncludedCantShare
+                            | Text::ScreenNotIncludedPictureTooLarge
+                            | Text::ScreenNotIncludedMirrored
+                            | Text::ScreenNotIncludedTurnedOff
+                            | Text::ShowScreenChanged
+                    )
+                ),
                 dot: self.second == Some(Text::PeekVoiceConfigured),
-                model: self.model.clone().into_owned(),
+                model: if local {
+                    String::new()
+                } else {
+                    self.model.clone().into_owned()
+                },
                 action: self.action,
                 destructive: self.destructive,
+                closing: self.closing,
             }
         })
     }
@@ -459,21 +599,50 @@ mod tests {
     use std::time::{Instant, UNIX_EPOCH};
 
     use kumochi_protocol::message::{
-        ConnectionKind, DockPosition, Effort, GestureId, Incarnation, ModelChoice, ModelSlug,
-        Phase, RunId, TaskFact, TaskRun, TaskRunOutcome, TaskState, ThreadId, ThreadKind,
-        ThreadRow, VoiceView,
+        ConnectionKind, DataToShell, DockPosition, Effort, GestureId, Incarnation, ModelChoice,
+        ModelInfo, ModelName, ModelSlug, Phase, RunId, TaskFact, TaskRun, TaskRunOutcome,
+        TaskState, ThreadId, ThreadKind, ThreadRow, VoiceView,
     };
 
     use super::*;
     use crate::platform::shell::{
-        KeyEffect, LinkEvent, LinkHandle, NativeEvent, Next, Owed, Pick, Shell, tests::settings_at,
+        KeyEffect, LinkEvent, LinkHandle, NativeEvent, Next, Owed, Pick, Shell,
+        chat::pick::ModelShown, tests::settings_at,
     };
     use crate::platform::shortcut::names::{CTRL, SECOND, TALK};
 
-    #[cfg(windows)]
     impl PeekCopy {
+        /// What the peek shows for a hold refused with `text`, with everything a glance could add.
+        pub(crate) fn refused_for_tests(text: Text) -> Self {
+            Key::project(
+                Mood::Failed,
+                None,
+                None,
+                Glance {
+                    voice: Some(Text::PeekVoiceConfigured),
+                    model: "Example model",
+                    ..Glance::default()
+                },
+                LinkState::Connected,
+                None,
+                KeysRole::default(),
+                Offer::None,
+                Some(text),
+                None,
+            )
+            .render()
+        }
+
+        /// What the peek shows in `mood` with `notice` on its second line.
+        pub(crate) fn notice_for_tests(mood: Mood, notice: Text) -> Self {
+            Key::mood(mood).glance_line(Some(notice), None).render()
+        }
+
+        #[cfg(windows)]
         pub(crate) fn escape_for_tests(control: Escape) -> Self {
-            Key::mood(Mood::Ready).escape(Some(control), false).render()
+            Key::mood(Mood::Ready)
+                .escape(Some((control, 1)), false)
+                .render()
         }
     }
 
@@ -483,7 +652,7 @@ mod tests {
     fn a_warned_hold_names_the_task_it_stops_in_place_of_the_control() {
         let key = |task| {
             Key::mood(Mood::Listening)
-                .escape(Some(Escape::Stop), false)
+                .escape(Some((Escape::Stop, 1)), false)
                 .stops(task)
                 .render()
         };
@@ -499,7 +668,7 @@ mod tests {
         let plain = key(None);
         assert_eq!(
             (plain.second.as_str(), plain.action),
-            ("Stop", Some(Action::Escape(Escape::Stop)))
+            ("Stop", Some(Action::Escape(Escape::Stop, 1)))
         );
     }
 
@@ -577,6 +746,58 @@ mod tests {
         event
     }
 
+    /// A catalog on `generation` that lists each `[slug, name]`.
+    fn listed(generation: u64, connection: ConnectionKind, models: &[[&str; 2]]) -> LinkEvent {
+        let models = models.iter().map(|[slug, name]| ModelInfo {
+            slug: ModelSlug::new(slug).unwrap(),
+            display_name: ModelName::new(name).unwrap(),
+            supported_efforts: kumochi_protocol::message::EffortSet::new([Effort::Low])
+                .filter(|_| connection == ConnectionKind::ChatGpt),
+        });
+        LinkEvent::Data {
+            generation,
+            message: DataToShell::Models {
+                connection,
+                models: models.collect(),
+                images: None,
+            },
+            bytes: 1,
+        }
+    }
+
+    /// The glance names the default as Chat's button does, by its catalog's name, and says nothing
+    /// until one lists it: a local model's slug is a tag of ours, not a name.
+    /// Mutation: show the saved choice's slug.
+    #[test]
+    fn the_glance_names_the_model_as_chat_does_and_never_by_its_slug() {
+        for (connection, slug, name) in [
+            (
+                ConnectionKind::LocalChat,
+                "local-392cfd2d48d0aba4",
+                "slow-model",
+            ),
+            (ConnectionKind::ChatGpt, "gpt-6-luna", "GPT-6 Luna"),
+        ] {
+            let mut shell = shell();
+            let mut settings = settings(1, slug, true);
+            let LinkEvent::Settings { view, .. } = &mut settings else {
+                unreachable!()
+            };
+            view.default_model.as_mut().unwrap().connection = connection;
+            shell.apply(settings);
+            let model = |shell: &mut Shell| lines(shell).map(|copy| copy.model);
+            assert_eq!(model(&mut shell), None, "nothing lists {slug} yet");
+            shell.apply(listed(1, connection, &[[slug, name]]));
+            assert_eq!(model(&mut shell).as_deref(), Some(name));
+            let ModelShown::Model { name: chip, .. } = shell.settings_chip().model else {
+                panic!("the chip names {slug}")
+            };
+            assert_eq!(chip, name);
+            shell.apply(listed(1, connection, &[]));
+            assert_eq!(model(&mut shell).as_deref(), Some(""));
+        }
+    }
+
     /// Mutation: say it whatever Kumo shows, or whether Esc is held or not.
     #[test]
     fn only_a_speaking_kumo_with_esc_held_says_esc_stops_it() {
@@ -607,10 +828,13 @@ mod tests {
             view: VoiceView {
                 speech_input,
                 spoken_replies: PartState::Ready,
+                multilingual: None,
+                gpu: None,
             },
         };
         shell.apply(voice(1, PartState::Ready));
         assert_eq!(lines(&mut shell), None);
+        shell.apply(listed(1, ConnectionKind::ChatGpt, &[["first"; 2]]));
         shell.apply(settings(1, "first", true));
         assert_lines(
             &mut shell,
@@ -630,6 +854,7 @@ mod tests {
         shell.apply(settings(1, "stale", true));
         shell.apply(voice(1, PartState::Ready));
         assert_eq!(lines(&mut shell), None);
+        shell.apply(listed(2, ConnectionKind::ChatGpt, &[["current"; 2]]));
         shell.apply(settings(2, "current", true));
         assert_lines(
             &mut shell,
@@ -697,6 +922,39 @@ mod tests {
         );
     }
 
+    /// A message that moved to the model on this computer is answered by that one, not the default the
+    /// glance names, until its run ends. Mutation: keep the default's name.
+    #[test]
+    fn a_run_that_moved_names_the_model_on_this_computer_until_it_ends() {
+        let mut shell = shell();
+        shell.apply(listed(1, ConnectionKind::ChatGpt, &[["first"; 2]]));
+        shell.apply(settings(1, "first", true));
+        lines(&mut shell);
+        let phase = |phase| LinkEvent::RunState {
+            generation: 1,
+            run: RunId(7),
+            thread: ThreadId(1),
+            phase,
+            error: None,
+            origin: None,
+        };
+        shell.apply(phase(Phase::Thinking));
+        let before = lines(&mut shell).expect("thinking");
+        assert_eq!(before.model, "first");
+        shell.apply(LinkEvent::MovedToLocal {
+            generation: 1,
+            run: RunId(7),
+            model: ModelName::new("Qwen3 8B").unwrap(),
+        });
+        let local = "Qwen3 8B on this computer is answering.";
+        assert_lines(&mut shell, "Thinking", local, None, false);
+        shell.apply(phase(Phase::Answering));
+        lines(&mut shell);
+        shell.apply(phase(Phase::Done));
+        let after = lines(&mut shell).expect("done");
+        assert_eq!((after.model, after.second), (before.model, before.second));
+    }
+
     /// Mutation: warn whenever Kumo thinks, not only while a task runs.
     #[test]
     fn a_hold_while_kumo_s_chat_thinks_warns_of_no_task() {
@@ -727,6 +985,7 @@ mod tests {
     fn a_hop_labels_its_own_task_until_the_standing_notice_returns() {
         let mut shell = shell();
         let marker = "private-sentinel";
+        shell.apply(listed(1, ConnectionKind::ChatGpt, &[[marker; 2]]));
         shell.apply(settings(1, marker, true));
         shell.apply(phase(Phase::Thinking));
         shell.apply(phase(Phase::Done));
@@ -748,6 +1007,7 @@ mod tests {
                     state,
                 }),
                 last_line: String::new(),
+                app: None,
             })
         };
         shell.apply(LinkEvent::TaskAttention {
@@ -810,13 +1070,28 @@ mod tests {
         shell.apply(fail(1, 7, ErrorKey::AnthropicCredit));
         assert_lines(
             &mut shell,
-            "Your Anthropic account is out of credit.",
-            "Check your connections.",
+            "You're out of API credit. Check Billing in the Claude Console.",
+            "",
             None,
             true,
         );
         shell.apply(fail(1, 6, ErrorKey::SessionEnded));
         assert_eq!(lines(&mut shell), None);
+        shell.apply(fail(1, 8, ErrorKey::AnthropicRetention));
+        assert_eq!(
+            lines(&mut shell).map(|copy| copy.first),
+            Some("This model needs 30-day data retention on.".into())
+        );
+        shell.apply(fail(1, 9, ErrorKey::AnthropicSpendLimit));
+        assert_lines(
+            &mut shell,
+            "You've reached your Anthropic spending limit. Check Spend limits in the Claude Console.",
+            "",
+            None,
+            true,
+        );
+        shell.apply(fail(1, 10, ErrorKey::AnthropicSpendLimit));
+        assert_eq!(lines(&mut shell), None, "the same words stay on screen");
     }
 
     #[test]

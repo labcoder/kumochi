@@ -2,7 +2,7 @@
 //! what the message's row shows while it goes. The page decides whether a message offers a
 //! repeat; this decides only what one click does.
 
-use kumochi_protocol::message::{DataToBrain, EventId, RepeatHow};
+use kumochi_protocol::message::{DataToBrain, EventId, RepeatHow, WorkingTask};
 
 use super::{Runs, Submitted};
 use crate::link::SendDenied;
@@ -13,8 +13,6 @@ use crate::presence::typing::Admission;
 pub enum RepeatRefusal {
     Offline,
     Busy,
-    /// A task is working, and a repeat can't stop it.
-    TaskWorking,
     /// A message sent after the click went first.
     Superseded,
     /// The store wouldn't repeat it, or the page no longer offers it.
@@ -47,6 +45,8 @@ pub enum RepeatDecision {
     Sent,
     /// The pair isn't open to turns yet: decide again at its `TextReady`.
     Wait,
+    /// It would stop this working task: decide again with it confirmed, or drop it.
+    Ask(WorkingTask),
     Refused(RepeatRefusal),
     /// Nothing was asked.
     Ignore,
@@ -123,6 +123,7 @@ impl Runs {
         &mut self,
         admission: Admission,
         offered: impl Fn(EventId) -> Option<RepeatHow>,
+        confirmed: Option<WorkingTask>,
         send: impl FnOnce(DataToBrain) -> Result<(), SendDenied>,
     ) -> RepeatDecision {
         let Some(Repeating::Asked {
@@ -152,8 +153,8 @@ impl Runs {
                 .map_err(|_| RepeatRefusal::Busy),
         };
         let checked = match (checked, self.hold_warning()) {
-            // A repeat never stops a task, so it is refused, not confirmed, while one works.
-            (Ok(_), Some(_)) => Err(RepeatRefusal::TaskWorking),
+            (Ok(_), Some(working)) if confirmed.is_none() => return RepeatDecision::Ask(working),
+            (Ok(_), working) if working != confirmed => Err(RepeatRefusal::Busy),
             (checked, _) => checked,
         };
         let (turn, thread) = match checked {
@@ -165,10 +166,13 @@ impl Runs {
             thread,
             event,
             how,
-            working: None,
+            working: confirmed,
         };
         if let Err(denied) = send(message) {
             return self.refuse_repeat(event, denied.into());
+        }
+        if confirmed.is_some() {
+            self.forget_texts(|_| true);
         }
         self.submitted.push_back(Submitted {
             revision: self.revision,

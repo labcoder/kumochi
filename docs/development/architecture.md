@@ -8,11 +8,11 @@ Kumochi is built in slices. Slice 0 is the skeleton: the two processes, their pi
 
 ## The two processes
 
-Kumochi is a GPUI **shell** and a headless **brain**. The shell owns everything you touch, see and hear. The brain owns history, models and authority. The brain keeps its helpers in a Windows Job Object, so a brain crash never leaves them running.
+Kumochi is a **shell** built on NativeShell and a headless **brain**. The shell owns everything you touch, see and hear. The brain owns history, models and authority. The brain keeps its helpers in a Windows Job Object, so a brain crash never leaves them running.
 
 ```mermaid
 flowchart LR
-  subgraph Shell["kumochi.exe (GPUI)"]
+  subgraph Shell["kumochi.exe (NativeShell)"]
     In["Shortcut and Esc<br/>Raw Input"]
     Au["Mic and speakers<br/>played-sample clock"]
     Co["Conductor"]
@@ -139,7 +139,8 @@ each keep a reference to the writer lock until they finish, and so does each set
 including one the removal pass starts, until its blocking write returns or panics. So neither a
 failed start nor a close that stopped waiting releases it while a writer still runs. After
 serving, it quits or closes the Brain, shuts down the Job off the async thread, and deletes the
-capability in that order.
+capability in that order. Quit and close each box their shutdown future once so the Brain's
+owned state does not enlarge every caller's async frame.
 
 Each of those steps reports what it was seen to do: Confirmed when an explicit success was
 observed before its deadline, Late when it was observed at or after it, Failed on an error, a
@@ -162,6 +163,11 @@ every stage Confirmed after a complete Quit (see below).
 hardens the process, adopts the inherited pair and arms the parent watch. Admission, the stages
 and serving run on one current-thread runtime through one `Root`, which owns the stages, the
 instance attempt and the process services. The parent watch drops only after that runtime has.
+
+Admission checks this process's own entitlements before it takes custody, in every start mode. A
+build that isn't signed for this edition's instance item, as an unsigned or ad hoc one, is
+`Refused` (76) without looking up, making or locking a folder, even while another brain holds
+custody. The shell checks its own the same way before it starts a brain ([ipc](ipc.md)).
 
 Custody is the profile's one writer lock for a parent-bound start. On macOS, acquiring it admits
 the Support folder, opens or privately creates the product folder, locks `session.lock` on the
@@ -191,7 +197,7 @@ recovers, settings that don't parse fall back to read-only defaults, and credent
 the authority's custody tag. A copy with different custody keeps its history but can't use the
 original credentials. Moving the same authority back under the same anchor isn't a copy.
 
-The isolated first-light recovery test exits its fixture child after committing an active run
+The isolated parent-bound recovery test exits its fixture child after committing an active run
 and a pending generation, without dropping either SQLite connection. The next normal open must
 keep the committed event, fail the run with `crash`, and retire the pending generation. This
 tests process loss, not power loss; the credential store and instance item are fakes.
@@ -219,8 +225,10 @@ One resolver serves two funnels:
   sync after a create or delete gets a duplicate of the held folder.
 - **The store's own file operations**, the `platform` functions the store calls for presence,
   length, removal (the background leftover sweep included), adoption's exclusive create,
-  publish, flush and confirm, and the purge's link, flush, removal and WAL check. The purge's
-  move is a held rename in tests; outside them macOS has none, so no purge swaps there yet.
+  publish, flush and confirm, and the purge's link, flush, rename, removal and WAL check.
+  The [purge](store.md) also measures space through the held folder. The store thread checks
+  custody before swapping so a changed folder defers replacement. A move racing that check
+  can never redirect file operations into another profile.
 
 Both resolve a path only if its folder is exactly the product path custody walked and its last
 name is one the store or the authority uses (`store::held_names`, built from the purge's own
@@ -247,8 +255,8 @@ itself, so a link at the WAL name, even a dangling one, blocks the swap.
 
 ```mermaid
 flowchart TD
-  admit["admit: fence, custody, fence, item, READY,<br/>handshake, greeting, fence, claim"]
-  stage["stage: fence, ready, fence, preflight, live check,<br/>erase gate, log, fence, open, accounts, Brain, containment"]
+  admit["admit: fence, entitlement, custody, marker probe, fence, item, READY,<br/>handshake, greeting, fence, claim"]
+  stage["stage: fence, ready, fence, erase gate,<br/>preflight, live check, log, fence, open, accounts, Brain, containment"]
   serve["serve: ShellTuning, then both legs"]
   settle["settle: quit or close, the helpers, the legs,<br/>the item, custody, then the log off the dispatcher"]
   admit --> stage --> serve --> settle
@@ -282,19 +290,21 @@ Settlement has no
 admission deadline. The 5-second handshake caps sit inside the admission clock.
 
 `AdmissionPair` is the seam between that shared driver and the platform's pair: it keys,
-admits, exposes the pair's cell and serves. macOS implements it on the inherited pair; other
+admits, exposes the pair's cell and serves the ordinary or maintenance connection. macOS implements it on the inherited pair; other
 platforms have no pair to make one, and the tests drive the same root with a fake.
 
 | Served, then settled | Result |
 |---|---|
 | Any stage short of Confirmed, a root custody no longer holds, or an incomplete Quit | `Incomplete`, over every other row |
-| An authenticated Quit that completed | `Ok` |
+| An authenticated Quit that completed, or a maintenance quit or handover | `Ok` |
 | Lost, Fatal, Broken or Unavailable, even after a clean close | `Refused` |
 | A refusal before serving | that refusal: `Unsupported`, `Busy`, `Untrusted`, `Retired`, `EraseOwed` or `Refused` |
 
-The production prerequisites, `FirstLight`, are ready only where the support table admits
-parent-bound: the macOS `first-light` Dev build. Everywhere else they refuse at `ready`, and the
-support table refuses before that anyway. On first light:
+The production prerequisites, `Ordinary`, are ready only where the support table admits
+parent-bound: macOS. Everywhere else they refuse at `ready`, and the support table refuses before
+that anyway. The edition is a separate, earlier check: the entry admits only the Dev identity
+(`admits_parent_bound`), so a Gate or Release brain exits 69 before it takes its descriptors.
+On the Mac:
 
 - `preflight` checks the names earlier builds wrote are absent from the Keychain, only after
   authentication, so an unverified caller learns nothing of the brain's credential group
@@ -304,12 +314,15 @@ support table refuses before that anyway. On first light:
   settlement deletes the item; no store, authority, settings file or vault has opened. Every other
   build refuses at `ready` first.
 - `clear` is the erase gate, for the product folder custody holds. A root moved from custody's
-  chain refuses first (`Refused`, 76, and 70 at exit, since settlement then fails the instance),
-  before anything is read or made in it. Then it reads the erase markers through custody's held
-  chain (`AdmittedLock::marker_len`), with no pathname and no descriptor lent. An erase the markers
-  confirm is `EraseOwed` (80), with no brain log line and no store write. A read that fails, a
-  marker it can't admit, or markers for both model choices confirm nothing either way, so they're
-  `Refused` (76), never owed and never nothing owed. Under custody the root can't be missing.
+  chain refuses before any ordinary stage; if it moves after admission, settlement also fails
+  the instance (70). Before READY, the initial probe reads markers through custody's held
+  chain (`AdmittedLock::marker_len`), with no pathname and no descriptor lent. Under custody
+  the root can't be missing. After commit the gate checks that custody is still intact.
+  An owed marker sends a Normal, unscoped start into maintenance before ordinary Keychain preflight
+  or the brain log. Custody lends its held folder to the worker, which has its own vault admission
+  and uses the shared erase. Draw and Scoped starts refuse an owed erase with `EraseOwed` (80).
+  A read that fails, a marker it can't admit, or markers for both model choices are `Refused` (76),
+  never owed and never nothing owed.
 - `log` installs the panic hook and starts deferred scene destruction on the calling thread, so
   the scene service runs before `open` and any intake. Then it makes or admits `logs` through the
   held chain (`AdmittedLock::open_logs`), which refuses a moved root, a link or anything unsafe
@@ -322,15 +335,15 @@ support table refuses before that anyway. On first light:
   the writer thread. A start whose wait was dropped closes its logger off the dispatcher too, but
   with no ordering against custody: an abandoned run never settles. Production runs the root to
   settlement.
-  The shell's first touch has made its own `logs` by then, so an erase-owed start can leave that
-  folder and the shell's line recording 80, its only record of why the start stopped.
+  The shell's first touch has made its own `logs` by then, so a start refused at `clear` with
+  `EraseOwed` can leave that folder and the shell's line recording 80.
 - `open` runs once per process. Custody's held chain must still pass; a root moved from it, or a
   second `open`, refuses before SQLite opens. It reads the erase markers again through custody's
   loan, the same held read and the same answer as `clear`. This recheck comes after the log
   started, so an erase confirmed only here (a marker made since `clear`) ends 80 with the start
   line written. On a normal start the store, authority and settings open
-  what an earlier run left. Authority admission precedes `Store::recover`. Recovery can mark a purge
-  pending; first light has no native free-space or store-swap support to finish one.
+  what an earlier run left. Authority admission precedes `Store::recover`. The store thread
+  resumes any [history cleanup](store.md) left pending after recovery.
   Before SQLite's first call it holds the store in custody's folder (below); a store that can't be
   held, or whose first open didn't go through the hold, refuses as 76. A possible pending erase (`EraseOwed`) or a missing or zero-byte store whose old copy may remain
   (`Retired`) stops the start before SQLite, so neither leaves a store to confirm at settlement.
@@ -347,14 +360,18 @@ support table refuses before that anyway. On first light:
   the crate pins the alias to that rule.
 - `accounts` takes the admitted authority once, without reopening it. The vault sees the
   preflight's latched answer. A valid legacy authority admits history only, not a vault.
-- `containment` is none: no Job and no helpers, so voice, Claude Code, the screen worker and
-  speech stay unavailable. Worker assembly needs Kernel containment, so it can't run here.
-- The engine sends within the budget the prerequisites are given. Production passes no cap
-  (`FirstLight::production`): the macOS shell starts this brain with an empty environment, so
-  `KUMOCHI_LIVE_BUDGET` never reaches it, and a bounded Mac live session is bounded by its brief.
-  OAuth and catalog traffic don't draw on it. Tests inject their own budget and read its shared
-  count. The fixtures that assert no request was sent hold one that counts every request. The
-  draw replay's single run comes from its own receipt, not from this budget.
+- `containment` opens the helpers gate ([processes.md](processes.md), "The helpers lock"). No
+  leaf starts: worker assembly needs Kernel containment, so voice, Claude Code, the screen worker
+  and speech stay unavailable.
+- The engine sends within the budget the prerequisites are given. An approved Mac live check can
+  pass `--live-budget=<count>` to the shell. The owned pair launch passes the validated count to
+  the parent-bound brain in its arguments, not its environment, which stays empty. Responses
+  and Anthropic Messages share the allowance. The brain's start log records the cap, and the
+  shell does not relaunch or offer Retry for a capped brain:
+  a fresh brain would reset the count. An ordinary Mac launch has no cap. The detached Windows
+  path still reads `KUMOCHI_LIVE_BUDGET` in debug builds. OAuth, catalog calls and local inference
+  don't draw on the model-send budget. The draw replay's single run comes from its own receipt,
+  not from this budget.
 
 ## Crates
 
@@ -364,13 +381,15 @@ flowchart TD
   scene["scene<br/>drawing format, validator,<br/>layout, 3D geometry"]
   brain["brain<br/>bin kumochid"]
   core["shell-core<br/>what the shell knows<br/>and decides"]
-  shell["shell<br/>bin kumochi"]
+  shell["shell-nsh<br/>bin kumochi-nsh"]
+  render["render<br/>drawing renderer"]
   xtask["xtask<br/>bench, eval, fixtures"]
   brain --> protocol
   brain --> scene
   shell --> protocol
   shell --> scene
   shell --> core
+  shell --> render
   core --> protocol
   xtask --> protocol
   xtask --> scene
@@ -379,12 +398,12 @@ flowchart TD
 
 `scene` has no GPUI and no tokio. The shell gives it text measurement through a small trait.
 
-`shell-nsh` (bin `kumochi-nsh`) is the NativeShell shell that will replace `shell`. It doesn't
-ship yet, so the diagram leaves it out: [shell-nsh.md](shell-nsh.md).
+`shell-nsh` (bin `kumochi-nsh`) is the app, installed as `kumochi.exe`: [shell-nsh.md](shell-nsh.md).
+`shell` is the old GPUI app. It no longer ships, so the diagram leaves it out.
 
-`render` (`kumochi-render`) is the drawing renderer that shell will host: it builds a view's
+`render` (`kumochi-render`) is the drawing renderer the shell hosts: it builds a view's
 mesh once, writes each frame as records and draws them with wgpu on Direct3D 12 into an image.
-Nothing ships it yet either: [render.md](render.md). `cargo xtask check-core` lists its
+Its page: [render.md](render.md). `cargo xtask check-core` lists its
 dependencies and keeps UI frameworks out of its tree, the way it holds `shell-core`; it bans a
 list of other GPU crate names, checks the wgpu features it lists on Windows and Linux, and keeps
 `wgpu` spelled only on the stage side; `shell-core`'s tree has none. It also lints the
@@ -397,30 +416,40 @@ GPUI; the shell is the crate that does. `cargo xtask check-core` holds that in C
 direct dependencies are a list in `xtask/src/check_core.rs`, so a new one is a reviewed line,
 and the whole tree is searched for a framework's name.
 
-`shell-core::attach` is the file-to-JPEG boundary for chat attachments. It takes bytes, not
-paths, and belongs on a worker, never the UI thread. It admits PNG, JPEG, GIF and WebP by
-content, checks the 25 MiB input limit, then the 8192-pixel side limit and the 16-million-pixel
-area limit on the canvas the header declares, before decoding pixels, and takes only the first
-frame. It composites transparency onto white, applies orientation and fits within 1568 pixels
-per side (1280×720 for the Claude Code seed). It re-encodes at quality 85, with one
-lower-quality retry if needed to fit 2 MiB. The result is a new JPEG in a zeroizing buffer:
-source metadata (EXIF, GPS, XMP, comments) and decoder diagnostics do not leave this boundary,
-and an embedded ICC profile is dropped, so the pixels are read as sRGB. No composer or
-transport calls it yet.
+`kumochi-svg-draw` draws a checked SVG from an answer to bounded pixels. The shell never draws in
+its own process: `shell-core::svg_draw` hands the source to the
+[drawing worker](processes.md#the-drawing-worker) and checks what comes back.
 
-What this layer does not guarantee. It is in-process decoding with best-effort limits, not
-isolation:
+`kumochi-attach-seal` is the file-to-JPEG boundary for chat attachments. It has no shell
+runtime, accounts or UI, and the shell never runs it in its own process:
+`shell-core::attach::seal_file` reads the picked file through one checked handle (see
+[processes.md](processes.md#reading-a-picked-file)), and `seal_in_worker` hands the bytes to the
+sealing worker and re-exports only what its reply carries.
+It takes bytes, not paths, and the call blocks, so it never runs on the UI thread. It admits PNG, JPEG, GIF and WebP by
+content, checks the 25 MiB input limit, then the 8192-pixel side limit and the 16-million-pixel
+area limit on the canvas the header declares, before decoding pixels, and takes one
+still: the first frame, or an animated PNG's default image, which its animation may leave out.
+It composites transparency onto white, applies orientation and fits within 1568 pixels per side
+(1280×720 for the Claude Code seed). It re-encodes at quality 85, with one lower-quality
+retry if needed to fit 2 MiB. The result is a new JPEG in a zeroizing buffer:
+source metadata (EXIF, GPS, XMP, comments) and decoder diagnostics do not leave this boundary,
+and an embedded ICC profile is dropped, so the pixels are read as sRGB.
+
+What this layer does not guarantee on its own, which is why it runs only in the sealing worker:
 
 - **WebP lossless is not bounded by our limits.** `image-webp` builds every Huffman group an
   entropy image names, and the allocation limit does not reach it. A small file can allocate
   far beyond the limits above (an estimate from reading the source, not a measurement: about
   10 MiB of input for several GB). The same decoder runs for lossy WebP alpha. The WebP
   preflight checks only the coded VP8 sizes against the frame.
-- **A codec panic or failed allocation ends the shell.** Release builds use `panic = "abort"`,
+- **A codec panic or failed allocation ends the process that runs it**, so the worker, never
+  the shell. Release builds use `panic = "abort"`,
   so `catch_unwind` cannot contain a panic in the codecs, and an allocation that fails aborts
   the process. Memory safety rests on the codecs, including `zune-jpeg`'s `unsafe` SIMD code.
 - **Only the output is zeroized.** The decoder's copy of the input (with its EXIF), the decoded
-  pixels and the resize buffers are freed without zeroing. There is no dump exclusion for them.
+  pixels and the resize buffers are freed without zeroing, and the worker excludes none of them
+  from dumps. The shell's own copies, the picked bytes and the sealed JPEG, are excluded
+  (processes.md).
 - **The transient memory peak is larger than the 160 MiB allocation limit.** That limit reaches
   PNG and GIF only, and PNG keeps its own 160 MiB budget besides. A 16-million-pixel 16-bit
   RGBA PNG holds the 25 MiB input, up to 160 MiB of PNG buffers and the 128 MiB decoded image,
@@ -432,9 +461,9 @@ isolation:
 - **A truncated JPEG is sealed as a partial picture.** The decoder runs in non-strict mode, so
   a file cut short comes out with the missing part gray instead of being refused.
 
-Before OSC-857's activation PR (part 4) turns sealing on, it must run in a memory-capped,
-killable worker, so a codec abort or a memory bomb takes down only that worker. The
-`shortcut:` comment on `seal_to_fit` names this gate.
+The sealing worker is that memory-capped, killable process, so a codec abort or a memory bomb
+takes down only the worker. The largest images its test makes peaked at 187 MiB on the reference
+machine, under its 512 MiB commit cap. The `shortcut:` comment on `seal_to_fit` names the WebP gap the cap covers.
 
 `kumochi-storage` groups its non-Windows code by OS family. `platform/unix/` holds POSIX
 helpers the macOS adapter shares: descriptor-relative opens and looks that never follow links,
@@ -454,18 +483,16 @@ custody and the entry stay compiled only on the Mac: the shared `unsupported` st
 other Unix targets until a non-Mac adapter exists.
 
 `kumochi-shell-core` groups its platform code the same way: `platform/unix/` builds on every
-Unix target and holds the POSIX pieces (the capture ring, the core-dump limit and the socket pair so far), with Darwin-only modules such
-as process custody gated inside it, while `platform/macos/` keeps what only Darwin has (the
-event tap, CoreAudio capture, privacy links and VoiceOver).
+Unix target and holds the POSIX pieces (the capture ring, the core-dump limit and the socket
+pair so far), with Darwin-only modules gated inside it - process custody, the link and the
+instance adapter stay Mac-only until their Darwin calls split - while `platform/macos/` keeps
+what only Darwin has (the event tap, CoreAudio capture, privacy links and VoiceOver).
 
-The brain reaches every shared protected operation through one facade, `platform/protected.rs`,
-with one signature per operation on every target; Windows-only operations such as `hold_file` stay
-direct calls into `kumochi-storage`. On Windows the facade forwards to `kumochi-storage`. On macOS
-`hold_chain` and `owner_only_dir` forward, `private_dir` has nothing to add to a folder that is
-already private, and the model operations forward to storage's anchored ones (OSC-1509);
-markers, plain holds and generic deletion return `Unsupported` until the erase's native adapters
-are activated, except that an absent marker reads as none, so a profile that never owed anything
-opens. Every target refuses with storage's one `Untrusted`. Its `Unsupported` variant exists
+The brain's `platform/protected.rs` forwards folder checks, plain holds, markers and deletion
+to `kumochi-storage` on Windows and macOS. Mac model operations use storage's anchored checks
+(OSC-1509). Only Windows needs `private_dir` after opening a folder; the Mac checks privacy
+in `owner_only_dir`. `platform/claude.rs` adds the Mac lane's local-chain and private-tree
+checks before a start. Every target refuses with storage's one `Untrusted`. Its `Unsupported` variant exists
 only off Windows, for an operation with no admitted adapter, and `Untrusted::is_unsupported` asks
 for it, so shared code needs no OS branch. A marker is a
 `Marker` on both systems, read with `len` and deleted with `unmark`. Deletion and marker
@@ -597,7 +624,7 @@ sequenceDiagram
 ```
 
 - **Capture happens only on a recognized hold or Include screen.** A tap or double tap never captures. The screen worker refuses any request without a ticket, and no tool can mint one.
-- **Screenshots go only to the model you chose**, and every one sent is saved in the thread.
+- **Screenshots go only to the model you chose.** Kumochi holds each screenshot in memory until the reply ends and never saves it. The thread records only the send outcome, which can indicate that a screenshot may have been sent, not the screenshot itself.
 
 ## Drawings
 
@@ -626,6 +653,10 @@ presentation owners for up to 250 ms while preparing the successor, then select 
 nonempty sample on the same shown host. Capacity pressure releases this visual hold instead
 of refusing an otherwise-fitting successor. Expiry and late failure do not restore old scenes;
 fixed original-thread feedback reports when a replacement failed after removing them.
+
+Single-card dismissal ends that overlay scene, not its run. The brain checks the selected
+scene's commit and cut revisions before retiring it and releasing its paint charges. History keeps
+the original drawing; further work can start a visible card with a fresh scene name.
 
 **3D** uses a CPU depth-buffered raster; the planned shell host paints its BGRA image because
 GPUI on Windows has no depth buffer for element content. Opaque solids write per-sample depth;

@@ -2,12 +2,17 @@
 //! caps is none, the stage builds it once per change and keeps it through a barrier, its slot
 //! is charged once at open, and it draws over every picture.
 
+use kumochi_protocol::{
+    geometry::{DisplayRef, PhysicalRect, TrailSample},
+    message::GestureId,
+};
 use kumochi_shell_core::presenter::fixture::{LIVE, rect};
 use kumochi_shell_core::voice::line::{CORE, EDGE, PINK, WHITE};
+use std::time::Instant;
 
 use super::painter::{presenter_of, shown_host};
 use crate::{
-    FrameBuf, Line, Painter, Renderer,
+    Failure, FrameBuf, HoldLine, Line, Mesh, Painter, Renderer,
     limits::{FRAME_BUFFERS, ROUND_POINTS, ROUND_WIDTH},
     stage::{HOLD_LINE, LineBuf},
 };
@@ -36,6 +41,163 @@ fn carried(buf: &FrameBuf) -> Carried {
 fn the_stage_s_line_is_the_sampler_s_colours_and_widths() {
     let rgb = |[red, green, blue]: [u8; 3]| u32::from_be_bytes([0, red, green, blue]);
     assert_eq!(HOLD_LINE, [(rgb(WHITE), 1.0), (rgb(PINK), CORE / EDGE)]);
+}
+
+#[test]
+fn a_hold_mask_carries_both_radii_and_births_through_a_turn() {
+    let mut mesh = Mesh::new();
+    mesh.hold_mask(&POINTS, &[0, 500, 1_000], 5.0)
+        .expect("a mask for two segments");
+    assert_eq!(
+        mesh.pieces()
+            .iter()
+            .map(|p| (p.color.rgb, p.length.to_bits()))
+            .collect::<Vec<_>>(),
+        [
+            (0xff_14_93, 1.5_f32.to_bits()),
+            (0xff_ff_ff, 2.5_f32.to_bits())
+        ]
+    );
+    assert_eq!((mesh.vertices().len(), mesh.indices().len()), (32, 72));
+    let sample = |i: usize| {
+        let v = mesh.vertices()[i];
+        (
+            [v.at[0], v.at[1], v.along, v.skip, v.reveal].map(f32::to_bits),
+            v.piece,
+        )
+    };
+    for (index, values, piece) in [
+        (0, [-0.5, 0.5, -1.5, -1.5, 0.0], 0),
+        (2, [1.0, 0.5, 0.0, -1.5, 0.0], 0),
+        (4, [5.0, 0.5, 0.0, -1.5, 500.0], 0),
+        (6, [6.5, 0.5, 1.5, -1.5, 500.0], 0),
+        (8, [6.5, 0.5, -1.5, -1.5, 500.0], 0),
+        (14, [6.5, 7.5, 1.5, -1.5, 1_000.0], 0),
+        (16, [-1.5, -0.5, -2.5, -2.5, 0.0], 1),
+    ] {
+        assert_eq!(sample(index), (values.map(f32::to_bits), piece));
+    }
+    assert_eq!(
+        mesh.indices().as_chunks::<18>().0,
+        [
+            [0, 1, 2, 2, 1, 3, 2, 3, 4, 4, 3, 5, 4, 5, 6, 6, 5, 7],
+            [
+                8, 9, 10, 10, 9, 11, 10, 11, 12, 12, 11, 13, 12, 13, 14, 14, 13, 15
+            ],
+            [
+                16, 17, 18, 18, 17, 19, 18, 19, 20, 20, 19, 21, 20, 21, 22, 22, 21, 23
+            ],
+            [
+                24, 25, 26, 26, 25, 27, 26, 27, 28, 28, 27, 29, 28, 29, 30, 30, 29, 31
+            ],
+        ]
+    );
+    assert_eq!(mesh.geometry(), None);
+}
+
+#[test]
+fn a_coincident_hold_mask_pair_uses_the_first_birth() {
+    let mut mesh = Mesh::new();
+    mesh.hold_mask(&[POINTS[0]; 2], &[100, 850], 5.0)
+        .expect("a mask for a disc");
+    assert_eq!((mesh.vertices().len(), mesh.indices().len()), (16, 36));
+    assert!(
+        mesh.vertices()
+            .iter()
+            .all(|v| v.reveal.to_bits() == 100.0_f32.to_bits())
+    );
+}
+
+#[test]
+fn a_hold_mask_refuses_invalid_input_without_leaving_geometry() {
+    let mut mesh = Mesh::new();
+    let births = [0, 500, 1_000];
+    for (points, born, width) in [
+        (&POINTS[..], &births[..2], 5.0),
+        (&POINTS[..2], &births[..], 5.0),
+        (&POINTS[..], &births[..], ROUND_WIDTH.next_up()),
+        (&POINTS[..], &births[..], -1.0),
+        (&POINTS[..], &births[..], f32::NAN),
+        (
+            &[[0.0, 0.0], [2.0, 0.0], [f32::INFINITY, 0.0]],
+            &births[..],
+            5.0,
+        ),
+        (
+            &[[0.0, 0.0], [f32::MAX, 0.0], [-f32::MAX, 0.0]],
+            &births[..],
+            5.0,
+        ),
+    ] {
+        mesh.hold_mask(&POINTS, &births, 5.0)
+            .expect("a previous mask");
+        assert_eq!(mesh.hold_mask(points, born, width), Err(Failure::Build));
+        assert_eq!(
+            (
+                mesh.vertices().len(),
+                mesh.indices().len(),
+                mesh.pieces().len()
+            ),
+            (0, 0, 0)
+        );
+    }
+    for (points, times, width) in [
+        (&POINTS[..0], &births[..0], 5.0),
+        (&POINTS[..1], &births[..1], 5.0),
+        (&POINTS[..], &births[..], 0.0),
+    ] {
+        mesh.hold_mask(points, times, width).expect("no ink");
+        assert_eq!(
+            (
+                mesh.vertices().len(),
+                mesh.indices().len(),
+                mesh.pieces().len()
+            ),
+            (0, 0, 0)
+        );
+    }
+}
+
+#[test]
+fn a_full_retracing_hold_mask_fits_the_reservation_without_allocating() {
+    let mut mesh = Mesh::new();
+    let points: Vec<_> = POINTS[..2]
+        .iter()
+        .copied()
+        .cycle()
+        .take(ROUND_POINTS + 1)
+        .collect();
+    let born = vec![0; points.len()];
+    let (result, activity) = super::allocation::activity(|| {
+        mesh.hold_mask(&points[..ROUND_POINTS], &born[..ROUND_POINTS], ROUND_WIDTH)
+    });
+    assert_eq!(result, Ok(()));
+    assert_eq!(activity, [0, 0]);
+    assert_eq!(
+        (
+            mesh.vertices().len(),
+            mesh.indices().len(),
+            mesh.pieces().len()
+        ),
+        (32_752, 73_692, 2)
+    );
+    assert_eq!(
+        mesh.hold_mask(&points, &born, ROUND_WIDTH),
+        Err(Failure::Build)
+    );
+    assert_eq!(
+        (
+            mesh.vertices().len(),
+            mesh.indices().len(),
+            mesh.pieces().len()
+        ),
+        (0, 0, 0)
+    );
+    mesh.release();
+    let (result, activity) =
+        super::allocation::activity(|| mesh.hold_mask(&points[..2], &born[..2], ROUND_WIDTH));
+    assert_eq!(result, Err(Failure::Build));
+    assert_eq!(activity, [0, 0]);
 }
 
 #[test]
@@ -108,6 +270,52 @@ fn a_line_past_the_round_caps_is_no_line_and_one_at_them_is_carried_whole() {
 }
 
 #[test]
+fn one_fixed_line_reservation_carries_either_format_without_reinterpreting_old_points() {
+    let mut requested = LineBuf::with_capacity(ROUND_POINTS);
+    let mut frame = FrameBuf::new();
+    assert!(requested.set(Some(line())));
+    frame.set_line(&requested);
+    let legacy = Some((&POINTS[..], 4.0));
+    assert_eq!(frame.line().get(), legacy);
+    assert_eq!(frame.line().hold().map(|line| line.samples), None);
+
+    let samples = [TrailSample {
+        offset: [30, 41],
+        born_ms: 76,
+    }; 2];
+    let hold = HoldLine {
+        gesture: GestureId(1),
+        display: DisplayRef(PhysicalRect {
+            origin: [0; 2],
+            size: [100; 2],
+        }),
+        start: Instant::now(),
+        frozen_at: None,
+        samples: &samples,
+        width: 10.0,
+    };
+    let (changed, activity) = super::allocation::activity(|| {
+        let changed = requested.set_hold(hold);
+        frame.set_line(&requested);
+        changed
+    });
+    assert_eq!(
+        (changed, activity, requested.reserved()),
+        (true, [0, 0], 16_384)
+    );
+    assert_eq!(frame.line().get(), None);
+    assert_eq!(
+        frame.line().hold().map(|line| line.samples),
+        Some(&samples[..])
+    );
+
+    assert!(requested.set(Some(line())));
+    frame.set_line(&requested);
+    assert_eq!((frame.line().revision(), frame.line().get()), (3, legacy));
+    assert_eq!(frame.line().hold().map(|line| line.samples), None);
+}
+
+#[test]
 fn no_debug_output_carries_the_line_s_points() {
     let marked = [[31_337.5, 4_242.5]; 3];
     let (renderer, _inbox) = Renderer::linked(|| {});
@@ -159,10 +367,8 @@ mod device {
     };
 
     const BUDGET: u64 = 64 * 1024 * 1024;
-    /// A device's charge at open, worked by hand: 6,001 records of 64 bytes, and the line's slot
-    /// of an edge and a core, each 19 vertices of 28 bytes and 60 indices of 4 a point for 2,048
-    /// points, and 2 pieces of 32.
-    const OPEN: u64 = 6_001 * 64 + 2 * 19 * 2_048 * 28 + 2 * 60 * 2_048 * 4 + 2 * 32;
+    /// A device's charge at open, worked by hand once in `tests::gpu`.
+    const OPEN: u64 = super::super::gpu::OPEN_BYTES;
     const BLUE: [u8; 4] = [0xFF, 0x00, 0x00, 0xFF];
     /// The core's pink, 0xFF1493, as `[B, G, R, A]`.
     const PINK: [u8; 4] = [0x93, 0x14, 0xFF, 0xFF];
@@ -202,7 +408,7 @@ mod device {
         let blue = gpu.upload(&mesh, None).expect("it uploads");
         let mut buf = FrameBuf::new();
         for (scene, built) in [(1, &red), (2, &blue)] {
-            let listed = buf.picture(SceneId(scene), built.geometry(), None, |list| {
+            let listed = buf.picture(SceneId(scene), built.geometry(), None, None, None, |list| {
                 list.push(filler(0, 0, 1))
             });
             assert_eq!(listed, Ok(true));
@@ -283,7 +489,7 @@ mod device {
     ) {
         let mut buf = rig.lease();
         for (scene, view) in (1..).zip(views) {
-            let listed = buf.picture(SceneId(scene), view.id(), None, |list| {
+            let listed = buf.picture(SceneId(scene), view.id(), None, None, None, |list| {
                 list.push(filler_for(view, 0))
             });
             assert_eq!(listed, Ok(true));
@@ -334,7 +540,7 @@ mod device {
     #[test]
     fn the_line_stays_through_a_barrier_until_it_is_cleared_or_the_host_retires() {
         let (mut rig, host, _) = opened();
-        rig.warm.store(true, std::sync::atomic::Ordering::Release);
+        rig.warm.request(crate::stage::Warm::Stage);
         let one = shape(1);
         let mut line = LineBuf::with_capacity(ROUND_POINTS);
         line.set(Some(super::line()));

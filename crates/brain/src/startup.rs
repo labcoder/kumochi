@@ -6,7 +6,7 @@ use std::sync::{Arc, atomic::AtomicBool};
 
 use kumochi_protocol::BUILD_ID;
 use kumochi_protocol::constants::{
-    CREDENTIAL_SERVICE, SCOPED_GATE, SESSION_LOCK, SHELL_EXE, STORE_FILE, VOICE_CONTAINER,
+    CREDENTIAL_SERVICE, SCOPED_GATE, SESSION_LOCK, SHELL_EXE, STORE_FILE,
 };
 use kumochi_protocol::message::{
     CAPABILITY_LEN, Capability, Category, EraseState, Incarnation, Remaining, RunId, ThreadId,
@@ -15,7 +15,7 @@ use kumochi_protocol::message::{
 use crate::config::Config;
 use crate::config::tuning::{OAuthTuning, TokenTuning};
 use crate::connections::authority::{Authority, BoundOpen};
-use crate::connections::model::budget::Budget;
+use crate::connections::model::budget::{Budget, HostedBudgets};
 #[cfg(draw_replay)]
 use crate::connections::model::text_observation::Observation;
 use crate::erase;
@@ -49,7 +49,7 @@ struct OpenedState {
     config: Config,
     replay: Option<Selected>,
     /// The model requests the account engine may send.
-    budget: Budget,
+    budgets: HostedBudgets,
 }
 
 /// What the shared startup stages made so far; every mode's root owns one.
@@ -294,7 +294,11 @@ impl Lifecycle {
     async fn maintain(
         &mut self,
         profile: &Arc<SessionLock>,
-        erase: impl Fn(&Arc<SessionLock>, erase::Models) -> Result<u32, Remaining>
+        erase: impl Fn(
+            &Arc<SessionLock>,
+            erase::Models,
+            &mut erase::Finalization,
+        ) -> Result<u32, Remaining>
         + Clone
         + Send
         + 'static,
@@ -311,7 +315,11 @@ impl Lifecycle {
     async fn serve_erase(
         &mut self,
         profile: &Arc<SessionLock>,
-        erase_profile: impl Fn(&Arc<SessionLock>, erase::Models) -> Result<u32, Remaining>
+        erase_profile: impl Fn(
+            &Arc<SessionLock>,
+            erase::Models,
+            &mut erase::Finalization,
+        ) -> Result<u32, Remaining>
         + Clone
         + Send
         + 'static,
@@ -470,7 +478,7 @@ impl Stages {
             Some(replay) => replay,
             None => engine(
                 opened.config.model_tuning(),
-                std::mem::take(&mut opened.budget),
+                std::mem::take(&mut opened.budgets.responses),
             )?,
         };
         let OpenedState {
@@ -482,7 +490,7 @@ impl Stages {
             scenes,
             config,
             replay: _,
-            budget: _,
+            budgets: HostedBudgets { messages, .. },
         } = self.opened.take().expect("opened state");
         match Brain::new(
             store,
@@ -493,6 +501,7 @@ impl Stages {
             engine,
             config,
             self.accounts.take().expect("started accounts"),
+            messages,
             std::mem::take(&mut self.epochs),
         ) {
             Ok(brain) => {
@@ -539,34 +548,54 @@ enum Checkpoint {
     Helpers,
 }
 
-/// Each erase attempt maintenance runs, off the runtime, with Try again's models choice: its
-/// result as the shell is told it, with the remote sign-outs confirmed as the accepting brain
-/// recorded them.
+/// Each erase attempt maintenance runs, off the runtime, with Try again's models choice.
 fn attempts(
     profile: &Arc<SessionLock>,
-    erase_profile: impl Fn(&Arc<SessionLock>, erase::Models) -> Result<u32, Remaining>
+    erase_profile: impl Fn(
+        &Arc<SessionLock>,
+        erase::Models,
+        &mut erase::Finalization,
+    ) -> Result<u32, Remaining>
     + Clone
     + Send
     + 'static,
 ) -> impl FnMut(erase::Models) -> tokio::task::JoinHandle<EraseState> {
-    let remote_confirmed = erase::remote_confirmed(profile.data_dir());
+    let finalization = Arc::new(std::sync::Mutex::new(erase::Finalization::default()));
     let lock = Arc::clone(profile);
     move |models| {
         let lock = Arc::clone(&lock);
         let erase_profile = erase_profile.clone();
-        tokio::task::spawn_blocking(move || match erase_profile(&lock, models) {
-            Ok(others) => EraseState::Complete {
-                remote_confirmed,
-                others,
-            },
-            Err(remaining) => EraseState::Incomplete { remaining },
+        let finalization = Arc::clone(&finalization);
+        tokio::task::spawn_blocking(move || {
+            if lock.custody().is_some_and(|custody| !custody.intact()) {
+                let mut remaining = Remaining::default();
+                remaining.add(Category::Other);
+                return EraseState::Incomplete { remaining };
+            }
+            let mut finalization = finalization
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match erase_profile(&lock, models, &mut finalization) {
+                Ok(others) => EraseState::Complete {
+                    remote_confirmed: false,
+                    others,
+                },
+                Err(remaining) => EraseState::Incomplete { remaining },
+            }
         })
     }
 }
 
 /// Erases the profile `lock` holds, with the platform's credential store, folders and container,
 /// removing the models when `models` is `Remove`.
-fn erase_profile(lock: &Arc<SessionLock>, models: erase::Models) -> Result<u32, Remaining> {
+fn erase_profile(
+    lock: &Arc<SessionLock>,
+    models: erase::Models,
+    finalization: &mut erase::Finalization,
+) -> Result<u32, Remaining> {
+    if let Some(result) = finalization.resume(lock, models) {
+        return result;
+    }
     let credentials = platform::credential::admitted_store();
     match (erase_roots(lock.data_dir()), credentials) {
         (Ok(profile), Ok(credentials)) => {
@@ -578,7 +607,8 @@ fn erase_profile(lock: &Arc<SessionLock>, models: erase::Models) -> Result<u32, 
                 credentials,
                 stage,
                 CREDENTIAL_SERVICE,
-                || platform::Container::delete(VOICE_CONTAINER),
+                || erase::forget_containers(platform::Container::delete),
+                finalization,
             )
         }
         (roots, credentials) => {
@@ -595,15 +625,18 @@ fn erase_profile(lock: &Arc<SessionLock>, models: erase::Models) -> Result<u32, 
 }
 
 /// The folders an erase of `local` empties besides it, the one check a live request and a
-/// maintenance start share: Claude Code's base must be `local` and the roaming folder apart from
-/// it, as `erase::run` requires. Otherwise what's left: a folder that's missing or misplaced.
+/// maintenance start share: Claude Code's base must be `local`, and the settings folder `local`
+/// itself or apart from it, as `erase::run` requires. Otherwise what's left: a folder that's missing or misplaced.
 pub(crate) fn erase_roots(local: &Path) -> Result<erase::Profile, Category> {
     if SCOPED_GATE {
         return Err(Category::Other);
     }
-    let roaming = platform::config_dir().ok_or(Category::Settings)?;
+    let settings = platform::config_dir().ok_or(Category::Settings)?;
     let claude = native_workers::claude_base().ok_or(Category::ClaudeSignIn)?;
-    let profile = erase::Profile { roaming, claude };
+    let profile = erase::Profile {
+        settings: erase::Settings::of(settings, local),
+        claude,
+    };
     if !profile.fits(local) {
         return Err(Category::Other);
     }
@@ -620,9 +653,7 @@ fn open_state(
     #[cfg(draw_replay)]
     Observation::prepare(exe);
     #[cfg(draw_replay)]
-    let replay = (mode == StartMode::Draw)
-        .then(super::draw_engine)
-        .transpose()?;
+    let replay = super::replay_engine(mode)?;
     #[cfg(not(draw_replay))]
     let replay = {
         let _ = (mode, exe);
@@ -632,7 +663,7 @@ fn open_state(
         || super::open_held(profile, store).map(|(profile, store)| (profile, store, None)),
         platform::config_dir,
         replay,
-        Budget::from_env(),
+        HostedBudgets::detached(),
         acquired,
     )
 }
@@ -647,9 +678,8 @@ fn open_state_held(
     acquired: &mut bool,
 ) -> Result<OpenedState, BrainError> {
     let folder = profile.data_dir().to_owned();
-    // shortcut: a parent-bound start can't run an owed erase, so it refuses to open; run it here
-    // when this platform's credential store can name every entry. Custody's loan reads through
-    // its held chain, as the erase gate did; a test's own lock reads its folder by pathname.
+    // The ordinary open rechecks for an erase recorded after the startup gate. Custody reads
+    // through its held chain; a test's own lock reads its folder by pathname.
     parent_bound::erase_gate(
         &profile
             .custody()
@@ -666,7 +696,7 @@ fn open_state_held(
         },
         || Some(folder),
         replay,
-        budget,
+        HostedBudgets::shared(budget),
         acquired,
     )
 }
@@ -697,7 +727,7 @@ impl OpenedState {
             || super::open_profile(path).map(|(profile, store)| (profile, store, None)),
             config_dir,
             replay,
-            Budget::from_env(),
+            HostedBudgets::detached(),
             acquired,
         )
     }
@@ -707,7 +737,7 @@ impl OpenedState {
         open: impl FnOnce() -> Result<OpenedProfile, BrainError>,
         config_dir: impl FnOnce() -> Option<PathBuf>,
         replay: Option<Selected>,
-        budget: Budget,
+        budgets: HostedBudgets,
         acquired: &mut bool,
     ) -> Result<Self, BrainError> {
         let (profile, mut store, bound) = open().inspect_err(|error| {
@@ -752,7 +782,7 @@ impl OpenedState {
             scenes,
             config,
             replay,
-            budget,
+            budgets,
         })
     }
 }
@@ -780,6 +810,6 @@ fn start_accounts(
     )?;
     opened
         .config
-        .count_in_use(&account.view(), opened.high_water.1);
+        .count_in_use(&account.view(), opened.high_water.1, &opened.profile);
     Ok((account, vault_held))
 }

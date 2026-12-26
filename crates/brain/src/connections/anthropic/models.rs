@@ -1,6 +1,7 @@
 //! Synthetic fixtures follow the public Models API reference, checked 2026-11-05:
 //! <https://platform.claude.com/docs/en/api/models/list>.
-//! Known exact ids use the active-model facts checked on the same date:
+//! Known exact ids use the active-model facts checked on the same date, and on 2026-12-22 for
+//! Opus 5.6, Sonnet 5.6 and Fable 5.2:
 //! <https://platform.claude.com/docs/en/models/overview>,
 //! <https://platform.claude.com/docs/en/build-with-claude/pdf-support>,
 //! <https://platform.claude.com/docs/en/agents-and-tools/tool-use/fine-grained-tool-streaming>,
@@ -10,7 +11,9 @@
 //! Image input alone is the entry's own `capabilities.image_input.supported`, in the same
 //! reference, checked 2026-11-20.
 //! Effort uses the entry's per-level `capabilities.effort` flags in that reference, checked
-//! 2026-12-15. The four known models use adaptive thinking when `thinking` is omitted.
+//! 2026-12-15. The known models use adaptive thinking when `thinking` is omitted; on the three
+//! newest it can't be turned off. The rules their requests must keep:
+//! docs/development/anthropic-messages.md, "Models that refuse a changed history".
 
 use zeroize::Zeroizing;
 
@@ -237,7 +240,13 @@ fn catalog(status: u16, bytes: &[u8]) -> Result<Vec<CatalogModel>, CheckError> {
 fn known(id: &str) -> bool {
     matches!(
         id,
-        "claude-fable-5-1" | "claude-opus-5-5" | "claude-sonnet-5-5" | "claude-haiku-5-5"
+        "claude-fable-5-2"
+            | "claude-opus-5-6"
+            | "claude-sonnet-5-6"
+            | "claude-fable-5-1"
+            | "claude-opus-5-5"
+            | "claude-sonnet-5-5"
+            | "claude-haiku-5-5"
     )
 }
 

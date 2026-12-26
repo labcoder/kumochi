@@ -1,0 +1,8 @@
+flowchart LR
+You[You type] --> Shell(Shell keeps the draft)
+Shell -->|sends| Brain[(Brain)]
+Brain --> Check{Needs the screen?}
+Check -->|yes| Shot[Take one screenshot]
+Check -.->|no| Model
+Shot ==> Model([Model])
+Model -->|streams back| Shell

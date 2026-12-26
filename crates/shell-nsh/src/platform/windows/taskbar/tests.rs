@@ -4,6 +4,9 @@ use TaskbarChoice::{Hidden, Shown};
 const WINDOW: HWND = HWND(std::ptr::without_provenance_mut(1));
 const OTHER: HWND = HWND(std::ptr::without_provenance_mut(2));
 const RESTART: u32 = 0xc123;
+const SHOW_ATTEMPT: TaskbarAttempt = TaskbarAttempt::new(1, 1, Shown);
+const SHOW: Request = Request::Set(Shown, Some(SHOW_ATTEMPT));
+const HIDE: Request = Request::Set(Hidden, None);
 
 fn message(button: &Button, id: u32, value: u32) -> Reply {
     button.message(WINDOW, id, value, RESTART)
@@ -23,9 +26,7 @@ fn accept(button: &Button, op: Op) -> Result<(), WindowError> {
 
 fn shown() -> Button {
     let button = Button::default();
-    button
-        .apply(Request::Set(Shown), |op| accept(&button, op))
-        .unwrap();
+    button.apply(SHOW, |op| accept(&button, op)).unwrap();
     button
 }
 
@@ -85,21 +86,15 @@ fn dispatch_tells_the_pump_and_consumes_close_even_without_it() {
 #[test]
 fn repeated_settings_are_inert_and_only_the_live_button_routes() {
     let button = shown();
-    button
-        .apply(Request::Set(Shown), |_| unreachable!())
-        .unwrap();
+    button.apply(SHOW, |_| unreachable!()).unwrap();
     assert_eq!(button.message(OTHER, WM_CLOSE, 0, RESTART), Reply::Consume);
     assert_eq!(
         button.message(OTHER, WM_NCDESTROY, 0, RESTART),
         Reply::Default
     );
     assert_eq!(message(&button, WM_CLOSE, 0), Reply::Pick(Pick::Quit));
-    button
-        .apply(Request::Set(Hidden), |op| accept(&button, op))
-        .unwrap();
-    button
-        .apply(Request::Set(Hidden), |_| unreachable!())
-        .unwrap();
+    button.apply(HIDE, |op| accept(&button, op)).unwrap();
+    button.apply(HIDE, |_| unreachable!()).unwrap();
     assert_eq!(message(&button, WM_CLOSE, 0), Reply::Consume);
     assert_eq!(message(&button, WM_ACTIVATE, 1), Reply::Consume);
     assert_eq!(message(&button, RESTART, 0), Reply::Consume);
@@ -109,7 +104,7 @@ fn repeated_settings_are_inert_and_only_the_live_button_routes() {
 fn refused_create_or_show_leaves_no_button() {
     let button = Button::default();
     for refused in [Op::Create, Op::Show(WINDOW)] {
-        let result = button.apply(Request::Set(Shown), |op| {
+        let result = button.apply(SHOW, |op| {
             if op == refused {
                 Err(WindowError::NotWin32)
             } else {
@@ -126,7 +121,7 @@ fn refused_create_or_show_leaves_no_button() {
 fn destruction_inside_create_or_show_invalidates_even_a_successful_return() {
     for lost in [Op::Create, Op::Show(WINDOW)] {
         let button = Button::default();
-        let result = button.apply(Request::Set(Shown), |op| {
+        let result = button.apply(SHOW, |op| {
             accept(&button, op)?;
             if op == lost {
                 message(&button, WM_NCDESTROY, 0);
@@ -142,7 +137,7 @@ fn destruction_inside_create_or_show_invalidates_even_a_successful_return() {
 #[test]
 fn failed_rollback_keeps_a_nonrouting_window_for_cleanup() {
     let button = Button::default();
-    let result = button.apply(Request::Set(Shown), |op| match op {
+    let result = button.apply(SHOW, |op| match op {
         Op::Create => accept(&button, op),
         Op::Show(_) | Op::Destroy(_) => Err(WindowError::NotWin32),
         Op::Hide(_) => unreachable!(),
@@ -151,15 +146,13 @@ fn failed_rollback_keeps_a_nonrouting_window_for_cleanup() {
     assert_eq!(button.window.get(), Some(WINDOW));
     assert_eq!(message(&button, WM_CLOSE, 0), Reply::Consume);
     assert_eq!(message(&button, WM_ACTIVATE, 1), Reply::Consume);
-    let removed = button.apply(Request::Set(Hidden), |_| Err(WindowError::NotWin32));
+    let removed = button.apply(HIDE, |_| Err(WindowError::NotWin32));
     assert!(
         matches!(removed, Err(WindowError::NotWin32)),
         "remove failed"
     );
     assert_eq!(message(&button, RESTART, 0), Reply::Consume);
-    button
-        .apply(Request::Set(Hidden), |op| accept(&button, op))
-        .unwrap();
+    button.apply(HIDE, |op| accept(&button, op)).unwrap();
     assert_eq!(button.window.get(), None);
 }
 
@@ -173,7 +166,7 @@ fn destruction_during_restart_cannot_resurrect_or_replace_the_button() {
         assert_eq!(message(&button, RESTART, 0), Reply::Consume);
         assert_eq!(message(&button, 0, 0), Reply::Default);
         message(&button, WM_NCDESTROY, 0);
-        let nested = button.apply(Request::Set(Shown), |_| unreachable!());
+        let nested = button.apply(SHOW, |_| unreachable!());
         assert!(
             matches!(nested, Err(WindowError::NotWin32)),
             "the outer turn still owns the slot"
@@ -189,19 +182,29 @@ fn destruction_during_restart_cannot_resurrect_or_replace_the_button() {
 fn another_explorer_restart_can_recover_a_refused_refresh() {
     for refused in [Op::Hide(WINDOW), Op::Show(WINDOW)] {
         let button = shown();
-        let result = button.apply(Request::Restart, |op| {
+        let result = button.restarted(|op| {
             if op == refused {
                 Err(WindowError::NotWin32)
             } else {
                 accept(&button, op)
             }
         });
-        assert!(matches!(result, Err(WindowError::NotWin32)), "{refused:?}");
+        assert!(
+            matches!(
+                result,
+                Some(NativeEvent::TaskbarRefreshed(attempt, TaskbarRefresh::Refused))
+                    if attempt == SHOW_ATTEMPT
+            ),
+            "{refused:?}"
+        );
         assert_eq!(message(&button, WM_ACTIVATE, 1), Reply::Consume);
         assert_eq!(message(&button, RESTART, 0), Reply::Restart);
-        button
-            .apply(Request::Restart, |op| accept(&button, op))
-            .unwrap();
+        let recovered = button.restarted(|op| accept(&button, op));
+        assert!(matches!(
+            recovered,
+            Some(NativeEvent::TaskbarRefreshed(attempt, TaskbarRefresh::Restored))
+                if attempt == SHOW_ATTEMPT
+        ));
         assert_eq!(message(&button, WM_ACTIVATE, 1), Reply::Pick(Pick::Open));
     }
 }

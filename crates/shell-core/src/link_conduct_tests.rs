@@ -5,8 +5,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::{
-    ControlToBrain, ControlToShell, DataToShell, SceneDescriptorV1, SceneId, SegmentId,
-    SegmentStart, SpeechDecision, StepRef,
+    ControlToBrain, ControlToShell, DataToShell, Phase, RunId, SceneDescriptorV1, SceneId,
+    SegmentId, SegmentStart, SpeechDecision, StepRef, ThreadId, VoicePreviewAction,
+    VoicePreviewState,
 };
 use kumochi_scene::text::Bounded;
 
@@ -109,6 +110,40 @@ fn esc_with_withheld_credit_drains_both_commits_and_releases_without_a_frame() {
     assert!(
         pair.hold_ready(),
         "the exact RunEnd released the stopped run with no UI pass"
+    );
+    assert!(pair.session.open());
+}
+
+/// A late Stop can meet the retiring worker's output lock, which is `Denied::Busy`, not a
+/// refusal: retry only that, as the real caller does. Stop unparks the data reader only, so no
+/// `VoicePreviewReady` follows; the next admission probe sees the release.
+#[test]
+fn a_late_local_stop_releases_the_ended_run_without_a_frame() {
+    use super::policy::{Offered, STOP_RETRY, SpeakerStops, Told};
+
+    let (mut pair, a, _b) = two_scenes("conduct-run-end-withheld");
+    allow(&mut pair, a);
+    pair.taken(a);
+    pair.pcm(0, 0);
+    pair.pcm(1, 0);
+    pair.run_end();
+    let mut stops = SpeakerStops::default();
+    stops.push((), pair.run, Told::Brain);
+    while let Some(((), run, _)) = stops.front() {
+        let stopped = pair
+            .link
+            .handle
+            .output()
+            .stop(pair.session.generation(), run);
+        match stops.offered(stopped, || pair.link.handle.audio_session()) {
+            Offered::Next => assert_eq!(stopped, Ok(())),
+            Offered::Retry { .. } => std::thread::sleep(STOP_RETRY),
+            Offered::End(()) => panic!("the late Stop found the owner busy on every try"),
+        }
+    }
+    assert!(
+        pair.hold_ready(),
+        "the late Stop released the ended run with no UI pass"
     );
     assert!(pair.session.open());
 }
@@ -488,4 +523,69 @@ fn the_input_install_wakes_a_narration_its_only_earlier_pass_deferred() {
     pair.named();
     allow(&mut pair, a);
     assert!(pair.session.open());
+}
+
+/// A Conducted pair lends its idle window to one Plain audition: the registration watcher
+/// delivers the preview's completion, and the next narrated run binds afterwards. Without the
+/// watcher the completion stays in the output owner and no `VoicePreview` event arrives.
+#[test]
+fn a_conducted_pair_auditions_in_its_idle_window_and_returns_to_narration() {
+    let mut pair = Pair::new("conduct-preview-coexistence");
+    pair.esc();
+    pair.reply(&ControlToShell::RunState {
+        run: pair.run,
+        thread: ThreadId(1),
+        phase: Phase::Done,
+        error: None,
+        origin: None,
+    });
+    pair.named();
+    pair.run_end();
+    assert!(pair.hold_ready(), "the idle window is open");
+
+    let session = pair.session.generation();
+    let preview = RunId(pair.run.0 + 1);
+    assert!(
+        pair.link
+            .handle
+            .output()
+            .queued_preview(session, 1, VoicePreviewAction::Play, || true),
+        "an idle conducted pair reserves the audition"
+    );
+    pair.reply(&ControlToShell::VoicePreview {
+        request: 1,
+        state: VoicePreviewState::Started(preview),
+    });
+    let LinkEvent::VoicePreview { request, state, .. } = pair.event() else {
+        panic!("the started preview is announced");
+    };
+    assert_eq!((request, state), (1, VoicePreviewState::Started(preview)));
+
+    assert!(
+        pair.link
+            .handle
+            .output()
+            .queued_preview(session, 1, VoicePreviewAction::Stop, || true)
+    );
+    loop {
+        match pair.link.next_control() {
+            ControlToBrain::SpeechStopped { run, .. } if run == preview => break,
+            _ => {}
+        }
+    }
+    let end = DataToShell::RunEnd { run: preview };
+    pair.send(&end);
+    pair.delivered(&end);
+    pair.reply(&ControlToShell::VoicePreview {
+        request: 1,
+        state: VoicePreviewState::Finished,
+    });
+    let LinkEvent::VoicePreview { request, state, .. } = pair.event() else {
+        panic!("the watcher delivers the completed preview");
+    };
+    assert_eq!((request, state), (1, VoicePreviewState::Finished));
+
+    pair.run = preview;
+    pair.next_run(2);
+    assert!(pair.session.open(), "narration owns the pair again");
 }

@@ -10,7 +10,7 @@ mod removal_tests;
 #[cfg(test)]
 mod tests;
 
-use kumochi_protocol::message::{ErrorKey, PartState, VoiceView};
+use kumochi_protocol::message::{CardVoice, ErrorKey, PartState, VoiceView};
 use kumochi_protocol::voice::VoicePart;
 
 use super::download::{DownloadError, FetchPhase, Progress};
@@ -102,7 +102,7 @@ enum Held {
 enum ActivatingModel {
     Live,
     Lost,
-    LostWhileOff,
+    Unloaded,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -163,8 +163,12 @@ struct Entry {
     token: u64,
     /// Automatic reloads left after a loss: one per install or session.
     retry_left: u8,
+    /// The ask of the latest automatic reload, whose refusal for want of room gives it back.
+    retried: Option<u64>,
     /// The part's handle started; without it the part can't load until restart.
     available: bool,
+    /// The part has files on disk, whole or not, as the runtime last found it.
+    files: bool,
     /// An install waiting for a removal to finish.
     install_after: bool,
     /// Set only in `Phase::Intent`.
@@ -236,7 +240,9 @@ impl Installer {
                 phase: Phase::Idle,
                 token: 0,
                 retry_left: 1,
+                retried: None,
                 available: available[index],
+                files: false,
                 install_after: false,
                 intent: None,
                 models: Vec::new(),
@@ -284,10 +290,35 @@ impl Installer {
     }
 
     pub(crate) fn view(&self) -> VoiceView {
+        // A voice this brain never started has neither a handle nor a model it couldn't release.
+        let multilingual = &self.parts[index(VoicePart::SpokenRepliesMultilingual)];
         VoiceView {
             speech_input: self.parts[index(VoicePart::SpeechInput)].state(),
             spoken_replies: self.parts[index(VoicePart::SpokenReplies)].state(),
+            multilingual: (multilingual.available || !multilingual.models.is_empty())
+                .then(|| multilingual.state()),
+            gpu: self.card_voice(),
         }
+    }
+
+    fn card_voice(&self) -> Option<CardVoice> {
+        let entry = &self.parts[index(VoicePart::SpokenRepliesGpu)];
+        let removing = matches!(
+            entry.phase,
+            Phase::Intent | Phase::Draining | Phase::Deleting | Phase::Clearing
+        );
+        let files = entry.files && !removing;
+        (entry.available || files || !entry.models.is_empty()).then(|| CardVoice {
+            state: entry.state(),
+            setup: entry.available,
+            files,
+        })
+    }
+
+    /// Whether `part` has files on disk now.
+    #[expect(clippy::fn_params_excessive_bools, reason = "what the disk says")]
+    pub(crate) fn found_files(&mut self, part: VoicePart, files: bool) {
+        self.parts[index(part)].files = files;
     }
 
     /// Whether the Activate write for `token` may still be made: a removal since takes it away.
@@ -301,6 +332,14 @@ impl Installer {
     pub(crate) fn ready(&self, part: VoicePart) -> bool {
         let entry = &self.parts[index(part)];
         entry.available && matches!(entry.shown(), Phase::Ready { .. })
+    }
+
+    pub(crate) fn loading_gpu(&self) -> Option<u64> {
+        let entry = &self.parts[index(VoicePart::SpokenRepliesGpu)];
+        let Phase::Loading { ask, .. } = entry.phase else {
+            return None;
+        };
+        (entry.available && entry.durable == Durable::Installed).then_some(ask)
     }
 
     pub(crate) fn load_input_refusal(&self) -> Option<ErrorKey> {
@@ -321,6 +360,16 @@ impl Installer {
             return self.take();
         }
         self.load_installed(VoicePart::SpeechInput)
+    }
+
+    /// A new reply asks again for a GPU voice that's unloaded because the card had no room.
+    pub(crate) fn reload_gpu(&mut self) -> Vec<Effect> {
+        let part = VoicePart::SpokenRepliesGpu;
+        let entry = &self.parts[index(part)];
+        if self.quitting || !entry.available || entry.phase != Phase::Unloaded {
+            return self.take();
+        }
+        self.load_installed(part)
     }
 
     #[expect(
@@ -588,8 +637,8 @@ impl Installer {
 
     /// A handle's report. A loaded fresh install commits before it's ready; a retry of an
     /// installed part needs no new commit. A loss of the current model can start one automatic reload;
-    /// a second loss, like a failed load, is a load failure. A draining part waits for the first
-    /// report that its model is gone.
+    /// a second loss, like a failed load or a ready model that gave way, is a load failure. A
+    /// draining part waits for the first report that its model is gone.
     pub(crate) fn reported(&mut self, part: VoicePart, report: LoadReport) -> Vec<Effect> {
         let LoadReport { ask, event } = report;
         let entry = &mut self.parts[index(part)];
@@ -619,27 +668,28 @@ impl Installer {
                 LoadEvent::Unloaded
                 | LoadEvent::Discarded
                 | LoadEvent::Failed
+                | LoadEvent::NoRoom
                 | LoadEvent::Lost
                 | LoadEvent::ModelPath,
-            ) if current == ask => entry.phase = Phase::Unloaded,
+            )
+            | (Phase::Ready { ask: current }, LoadEvent::NoRoom)
+                if current == ask =>
+            {
+                entry.phase = Phase::Unloaded;
+            }
+            (Phase::Loading { ask: current, .. }, LoadEvent::NoRoom) if current == ask => {
+                if entry.retried == Some(ask) {
+                    entry.retry_left += 1;
+                }
+                self.settle(part, ask, ActivatingModel::Unloaded);
+            }
             (Phase::Ready { ask: current }, LoadEvent::Unloaded)
                 if part == VoicePart::SpeechInput && current == ask =>
             {
                 entry.phase = Phase::Unloaded;
             }
             (Phase::Loading { ask: current, .. }, LoadEvent::Loaded) if current == ask => {
-                if entry.durable == Durable::Installed {
-                    entry.phase = Phase::Ready { ask };
-                } else {
-                    entry.phase = Phase::Committing {
-                        ask,
-                        model: ActivatingModel::Live,
-                    };
-                    self.effects.push(Effect::Activate {
-                        part,
-                        token: entry.token,
-                    });
-                }
+                self.settle(part, ask, ActivatingModel::Live);
             }
             (
                 Phase::Committing {
@@ -651,7 +701,7 @@ impl Installer {
                 entry.phase = Phase::Committing {
                     ask,
                     model: if part == VoicePart::SpeechInput && !self.input_enabled {
-                        ActivatingModel::LostWhileOff
+                        ActivatingModel::Unloaded
                     } else {
                         ActivatingModel::Lost
                     },
@@ -661,6 +711,9 @@ impl Installer {
                 Phase::Loading { ask: current, .. } | Phase::Ready { ask: current },
                 LoadEvent::Lost,
             ) if current == ask => self.lost(part),
+            (Phase::Ready { ask: current }, LoadEvent::Failed) if current == ask => {
+                entry.phase = Phase::Failed(ErrorKey::VoiceLoad);
+            }
             (Phase::Loading { ask: current, .. }, LoadEvent::ModelPath) if current == ask => {
                 entry.phase = Phase::Failed(ErrorKey::VoiceModelPath);
             }
@@ -671,10 +724,27 @@ impl Installer {
             _ => {}
         }
         self.release_off_input(part);
-        if part == VoicePart::SpokenRepliesGpu {
+        if holds_its_files(part) {
             self.advance();
         }
         self.take()
+    }
+
+    /// A finished load's `model`, live or refused for want of room. An install not yet on record
+    /// commits first.
+    fn settle(&mut self, part: VoicePart, ask: u64, model: ActivatingModel) {
+        let entry = &mut self.parts[index(part)];
+        entry.phase = match (entry.durable, model) {
+            (Durable::Installed, ActivatingModel::Live) => Phase::Ready { ask },
+            (Durable::Installed, _) => Phase::Unloaded,
+            _ => {
+                self.effects.push(Effect::Activate {
+                    part,
+                    token: entry.token,
+                });
+                Phase::Committing { ask, model }
+            }
+        };
     }
 
     /// The Activate write's result. What's on disk is mirrored whatever the token; the phase
@@ -705,7 +775,7 @@ impl Installer {
         match (result, model) {
             (Ok(()), ActivatingModel::Live) => entry.phase = Phase::Ready { ask },
             (Ok(()), ActivatingModel::Lost) => self.lost(part),
-            (Ok(()), ActivatingModel::LostWhileOff) => entry.phase = Phase::Unloaded,
+            (Ok(()), ActivatingModel::Unloaded) => entry.phase = Phase::Unloaded,
             (Err(key), _) => {
                 let fresh = self.token();
                 let entry = &mut self.parts[index(part)];
@@ -789,6 +859,7 @@ impl Installer {
         }
         match folder {
             Folder::Missing => {
+                entry.files = false;
                 entry.phase = Phase::Clearing;
                 self.effects.push(Effect::Clear { part });
             }
@@ -861,7 +932,7 @@ impl Installer {
             .filter(|(part, entry)| {
                 entry.available
                     && matches!(entry.phase, Phase::Queued { .. })
-                    && (*part != VoicePart::SpokenRepliesGpu || entry.models.is_empty())
+                    && (!holds_its_files(*part) || entry.models.is_empty())
             })
             .min_by_key(|(_, entry)| entry.token);
         if let Some((part, entry)) = next
@@ -901,6 +972,7 @@ impl Installer {
             return;
         }
         entry.retry_left -= 1;
+        entry.retried = Some(token);
         entry.models.push(token);
         entry.phase = Phase::Loading { prior, ask: token };
         self.effects.push(Effect::Load { part, ask: token });
@@ -917,12 +989,21 @@ impl Installer {
     }
 }
 
+/// Whether `part`'s worker keeps its model files held until it has exited, so a fetch waits for it.
+fn holds_its_files(part: VoicePart) -> bool {
+    matches!(
+        part,
+        VoicePart::SpokenRepliesGpu | VoicePart::SpokenRepliesMultilingual
+    )
+}
+
 /// A part's place in `VoicePart::ALL`.
 pub(crate) fn index(part: VoicePart) -> usize {
     match part {
         VoicePart::SpeechInput => 0,
         VoicePart::SpokenReplies => 1,
         VoicePart::SpokenRepliesGpu => 2,
+        VoicePart::SpokenRepliesMultilingual => 3,
     }
 }
 

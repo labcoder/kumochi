@@ -1,33 +1,44 @@
 //! Kumo's view: one shader box for Kumo and the trail, its word on the card, plain views where no
 //! shader draws, and the task that waits for whatever the presenter asked for.
 
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 use std::sync::Weak;
 use std::time::{Duration, Instant};
 
-use kumochi_protocol::message::AppearanceSettings;
+use kumochi_protocol::message::{AppearanceSettings, ReplyMood};
+use kumochi_shell_core::onboarding::Welcome;
 use kumochi_shell_core::presence::frame_rate::Focus;
-use kumochi_shell_core::presence::geometry::peek::Action;
-use kumochi_shell_core::presence::kumo::{Facts, Mood, Wake};
+use kumochi_shell_core::presence::geometry::peek::{Action, KUMO_SILHOUETTE as SILHOUETTE};
+use kumochi_shell_core::presence::kumo::{DONE, Facts, Mood, Motion, Run, Wake};
 use kumochi_shell_core::voice::level::VoiceLevel;
 use nsh_base::theme;
+use nsh_core::TransformKind;
 use nsh_core::color::{Hsla, Rgba};
 use nsh_core::element::desktop::{displays, window_state};
 use nsh_core::element::{
-    Accessible, AdaptiveColor, AnyElement, IntoElement, Memo, ParentElement, ShaderErrorEvent,
-    Signal, Styled, View, blocking, color, computed, effect, next_frame, px, reduce_motion, shader,
-    shaders_available, signal, spawn, timer, timer_until, untracked, view, when,
+    Accessible, AdaptiveColor, AnimatedNode, AnimatedValue, AnyElement, Element, Idiom,
+    IntoElement, Memo, ParentElement, ShaderErrorEvent, Signal, Styled, View, batch, blocking,
+    cleanup, color, computed, effect, font_scale, idiom, layout_rtl, lifecycle, next_frame, os, px,
+    reduce_motion, shader, shaders_available, signal, spawn, timer, timer_until, untracked, view,
+    when,
 };
+use nsh_core::geometry::{deg, percentage};
+use nsh_core::platform::Lifecycle;
 use nsh_core::shader::{Shader, UniformValue};
 use nsh_core::time::now;
 
-use super::{Input, Place, Preset, Shown, Stage, Words};
+use super::away::{Picture, off_the_peek};
+use super::puffs;
+use super::{DockPlacement, Input, Place, Preset, Shown, Smoke, Stage, Words};
+use crate::platform::shell::pull::{KumoPull, Off};
 use crate::platform::shell::{DockGeometry, PeekCopy, Told};
 use crate::platform::{Os, Timers};
 use crate::ui::card;
 use crate::ui::control::inked;
-use crate::ui::motion::Reveal;
+use crate::ui::motion::{
+    Reveal, greeting_expression, welcome_arrival, welcome_departure, welcome_idle,
+};
 use crate::ui::theme::Tone;
 
 const SOURCE: &str = include_str!("../kumo.wgsl");
@@ -58,9 +69,16 @@ pub(crate) fn displayed_facts(
 /// How long the warm-up's point stays after a chord's key-down: past the 300 ms recognition and
 /// the 180 ms a device and pipeline take (docs/development/kumo.md).
 const WARM_FOR: Duration = Duration::from_secs(1);
-/// How long Kumo waits for the cloud's first shaded frame before showing the plain Kumo: a cold
-/// device took 331 to 392 ms on the reference machine (docs/development/kumo.md).
+/// The first shaded frame took 331–392 ms on a cold device; allow about 100 ms more.
 const FIRST_FRAME_WITHIN: Duration = Duration::from_millis(500);
+
+#[derive(Clone, Copy)]
+pub(super) enum LateFrame {
+    KeepPlain,
+    Underlay,
+    /// Another view shows him until then.
+    Elsewhere,
+}
 
 fn shader_source() -> String {
     let [r, g, b] = COOL_GREY;
@@ -79,18 +97,45 @@ const PALETTE: [Tone; 5] = [
     Tone::KumoShadow,
 ];
 
-/// The body's base and three lobes as the shader joins them, each a centre and half size in body
-/// units, for the plain Kumo.
-const SILHOUETTE: [[f32; 4]; 4] = [
-    [0.01, 0.19, 0.56, 0.19],
-    [-0.542, 0.365, 0.365, 0.365],
-    [-0.021, 0.542, 0.542, 0.542],
-    [0.5625, 0.333, 0.354, 0.354],
-];
+/// The five tones as the theme has them.
+fn shared_palette() -> [AdaptiveColor; 5] {
+    PALETTE.map(tint)
+}
+
+/// `shared` on the peek, the header's cut at the header pose, and the two mixed between: the
+/// dock's Kumo keeps one material as it rises into the panel's header.
+pub(crate) fn mixed(
+    shared: [AdaptiveColor; 5],
+    header: [AdaptiveColor; 5],
+    at: f32,
+) -> [AdaptiveColor; 5] {
+    if at <= 0.0 {
+        return shared;
+    }
+    if at >= 1.0 {
+        return header;
+    }
+    // Oklab, so white to lavender keeps its hue instead of passing through pink.
+    std::array::from_fn(|i| {
+        AdaptiveColor::new(
+            shared[i].light.mix_oklab(header[i].light, 1.0 - at),
+            shared[i].dark.mix_oklab(header[i].dark, 1.0 - at),
+        )
+    })
+}
+
+/// Tint the Day crown off the card and shade its lavender mid so the dome stays lit.
+fn header_palette(
+    [mut top, mut mid, floor, eye, shadow]: [AdaptiveColor; 5],
+) -> [AdaptiveColor; 5] {
+    top.light = top.light.mix_oklab(mid.light, 0.25);
+    mid.light = mid.light.mix_oklab(shadow.light, 0.92);
+    [top, mid, floor, eye, shadow]
+}
 
 /// Kumo on the open peek, mounted and gone with it, and the warm-up after each of the shortcut's
 /// `chords`, which counts its key-downs. `facts` are the same ones the bar reads; `heard` is the
-/// pending hold's level and `spoken` the link speaker's.
+/// pending hold's level and `spoken` the link speaker's. `pulls` says where he is off his perch.
 #[expect(
     clippy::too_many_arguments,
     reason = "the peek's Kumo reads each root-owned signal and level it shows"
@@ -105,21 +150,34 @@ pub(crate) fn on_peek(
     publish: fn(Weak<Action>),
     (heard, spoken): (Signal<VoiceLevel>, VoiceLevel),
     chords: Signal<u64>,
+    pulls: KumoPull,
 ) -> [AnyElement; 2] {
-    let place = computed(move || {
+    let placement = computed(move || {
         let geometry = geometry.get()?;
-        if geometry.preview.is_some()
-            || !reveal.open() && !reveal.panel_requested() && reveal.visible() <= 0.0
-        {
+        if geometry.preview.is_some() {
             return None;
         }
         let width = match preset {
             Some(preset) => Some(theme().number(preset.width.token())?),
             None => None,
         };
-        let (travel, header) = reveal.travel();
-        super::place(geometry, width, travel, header)
+        DockPlacement::new(geometry, width, layout_rtl())
     });
+    let place = computed(move || {
+        if !reveal.open() && !reveal.panel_requested() && reveal.visible() <= 0.0 {
+            return None;
+        }
+        Some(placement.get()?.at(reveal.kumo_travel()))
+    });
+    // He outlives the peek he left, so what draws him does too.
+    let away = signal(false);
+    let told: Rc<dyn Fn(bool)> = Rc::new(move |is| {
+        if away.get_untracked() != is {
+            away.set(is);
+        }
+    });
+    pulls.watch_away(&told);
+    cleanup(move || drop(told));
     // Compiled once, by the warm-up or the first peek, whichever comes first.
     let compiled = Rc::new(OnceCell::new());
     let program = move || {
@@ -168,17 +226,18 @@ pub(crate) fn on_peek(
         )
         .into_element(),
         when(
-            move || place.with(Option::is_some),
+            move || place.with(Option::is_some) || away.get(),
             move || {
                 mounted(
                     facts,
-                    place,
+                    (place, geometry),
                     preset,
                     (program(), appearance),
                     reveal,
                     copy,
                     publish,
                     (heard, spoken.clone()),
+                    pulls.clone(),
                 )
             },
         )
@@ -193,42 +252,101 @@ pub(crate) fn on_peek(
 )]
 fn mounted(
     facts: Memo<Told>,
-    place: Memo<Option<Place>>,
+    (place, geometry): (Memo<Option<Place>>, Signal<Option<DockGeometry>>),
     preset: Option<Preset>,
     (program, appearance): (Option<Shader>, Signal<AppearanceSettings>),
     reveal: Reveal,
     copy: Signal<PeekCopy>,
     publish: fn(Weak<Action>),
     (heard, spoken): (Signal<VoiceLevel>, VoiceLevel),
+    pulls: KumoPull,
 ) -> [AnyElement; 2] {
     let start = now();
     let compiles = program.is_some();
-    let refused = signal(false);
+    let plain_only = signal(false);
     // A memo, so a place that moves and still holds the cloud doesn't step the presenter.
-    let fits = computed(move || place.with(|place| place.is_some_and(Place::drawn)));
+    let lifted = signal(None::<Off>);
+    let fits = computed(move || {
+        lifted.with(Option::is_some) || place.with(|place| place.is_some_and(Place::drawn))
+    });
+    let smoke = computed(move || {
+        if lifted.with(Option::is_some) || !place.with(|p| p.is_some_and(|p| p.puffs[0][3] > 0.0)) {
+            Smoke::Off
+        } else if reveal.panel_at_rest() {
+            Smoke::Panel
+        } else {
+            Smoke::Flow
+        }
+    });
     // Read after the mount too: the platform learns it has no GPU when its first shader mounts.
     let read = move || {
         let mut input = Input::new(
             preset,
             facts.get(),
             reduce_motion(),
-            compiles && !refused.get() && shaders_available() && fits.get(),
+            compiles && !plain_only.get() && shaders_available() && fits.get(),
         );
         if reveal.panel_requested() {
             input.focus = Focus::Ambient;
         }
+        input.smoke = smoke.get();
         input
     };
-    let (words, mood) = staged(read, start, appearance, (heard, spoken));
-    let drawn = computed(move || read().shader);
-    let cloud = cloud(program, place, words, (drawn, refused));
-    let lines = computed(move || match preset {
-        Some(_) => PeekCopy::preset(mood.get()),
-        None => copy.get(),
-    });
+    let (words, mood) = staged(
+        read,
+        start,
+        appearance,
+        (heard, spoken),
+        Some((pulls.clone(), lifted)),
+    );
     let card = computed(move || place.get().map(|p| p.card));
+    let perch = computed(move || {
+        let place = place.get()?;
+        Some(match (lifted.get(), geometry.get()) {
+            (Some(off), Some(geometry)) => {
+                let mut place = place.lifted(off.body, geometry);
+                for [.., alpha] in &mut place.puffs {
+                    *alpha *= off.trail;
+                }
+                place
+            }
+            _ => place,
+        })
+    });
+    let drawn = computed(move || read().shader);
+    let picture = Picture {
+        program: program.clone(),
+        perch,
+        words,
+        drawn,
+    };
+    let away = off_the_peek(lifted, geometry, pulls.clone(), picture.clone());
+    puffs::behind(lifted, pulls, picture, away);
+    let place = on_the_peek(place, perch, away);
+    let cloud = cloud(
+        program,
+        place,
+        words,
+        (drawn, plain_only),
+        LateFrame::KeepPlain,
+        || {},
+    );
+    // Words that come as the peek is asked to close wait until it's asked to open again.
+    let kept = RefCell::new(None);
+    let lines = computed(move || {
+        if preset.is_some() {
+            return PeekCopy::preset(mood.get());
+        }
+        let next = copy.get();
+        if next.closing {
+            return kept.borrow().clone().unwrap_or(next);
+        }
+        kept.replace(Some(next.clone()));
+        next
+    });
     let cloud = view()
         .absolute()
+        .pointer_events(nsh_core::PointerEvents::None)
         .accessibility_elements_hidden(true)
         .opacity(move || reveal.visible())
         .style_with(move |style| {
@@ -245,13 +363,65 @@ fn mounted(
     ]
 }
 
+/// How long the peek's box stays where its trail ended before it goes home. A picture is on screen a
+/// frame or two after it is sent, in the box as that is by then, and nobody sees an empty box wait.
+/// shortcut: a renderer that falls further behind can still show the last trail at home; upgrade to a
+/// word from it if one is seen.
+const CLEARED_IN: Duration = Duration::from_millis(200);
+
+/// What the peek draws of him: all of it until his own window shows him, then the trail he left,
+/// and then nothing, back at his `place`. `perch` follows him.
+fn on_the_peek(
+    place: Memo<Option<Place>>,
+    perch: Memo<Option<Place>>,
+    away: Memo<bool>,
+) -> Memo<Option<Place>> {
+    // Whether the last picture with a trail is off the screen.
+    let cleared = signal(false);
+    let last = Cell::new(None);
+    let shown = computed(move || {
+        let at = perch.get()?;
+        let gone = away.get();
+        let at = if gone { at.vacated() } else { at };
+        if !gone || !at.empty() {
+            last.set(Some(at.frame));
+            return Some(at);
+        }
+        // Its box follows him no further, so the dock isn't drawn again for a picture of nothing.
+        let puffs = [[0.0; 4]; 3];
+        let mut home = Place {
+            puffs,
+            ..place.get()?
+        }
+        .vacated();
+        if !cleared.get() {
+            home.frame = last.get().unwrap_or(home.frame);
+        }
+        Some(home)
+    });
+    effect(move || {
+        let empty = shown.with(|shown| shown.is_some_and(Place::empty));
+        if empty && !cleared.get_untracked() {
+            spawn(async move {
+                timer(CLEARED_IN).await;
+                cleared.set(true);
+            });
+        } else if !empty && cleared.get_untracked() {
+            cleared.set(false);
+        }
+    });
+    shown
+}
+
 /// A mount's stage: the presenter stepped as `read` changes and when the wake it asked for comes,
 /// following `heard` while it listens and `spoken` while it speaks; the words and mood it shows.
+/// With a `pull`, it also steps when that wakes it, and says where the body is off its perch.
 fn staged(
     read: impl Fn() -> Input + Copy + 'static,
     start: Instant,
     appearance: Signal<AppearanceSettings>,
     (heard, spoken): (Signal<VoiceLevel>, VoiceLevel),
+    pull: Option<(KumoPull, Signal<Option<Off>>)>,
 ) -> (Signal<Words>, Signal<Mood>) {
     let first = untracked(read);
     let stage = Rc::new(RefCell::new(Stage::new(
@@ -277,10 +447,39 @@ fn staged(
         }
         next.wake
     };
+    let kicks = signal(0_u64);
+    if let Some((pulls, _)) = &pull {
+        let wake: Rc<dyn Fn()> = Rc::new(move || kicks.update(|count| *count += 1));
+        pulls.mount(&wake);
+        cleanup(move || drop(wake));
+    }
+    let step = move |stage: &RefCell<Stage>, input: Input, now: Instant| {
+        let Some((pulls, lifted)) = &pull else {
+            return show(stage.borrow_mut().step(input, now));
+        };
+        let motion = if input.shader {
+            input.motion
+        } else {
+            Motion::Reduced
+        };
+        let (off, frames) = pulls.sample(now, motion);
+        let next = {
+            let mut stage = stage.borrow_mut();
+            stage.presenter.set_carried(frames);
+            stage.step(input, now)
+        };
+        batch(|| {
+            if lifted.with_untracked(|shown| *shown != off) {
+                lifted.set(off);
+            }
+            show(next)
+        })
+    };
+    let step = Rc::new(step);
     effect(move || {
-        let (input, refresh) = (read(), refresh());
-        let mut wake = show(stage.borrow_mut().step(input, now()));
-        let stage = Rc::clone(&stage);
+        let (input, refresh, _) = (read(), refresh(), kicks.get());
+        let mut wake = step(&stage, input, now());
+        let (stage, step) = (Rc::clone(&stage), Rc::clone(&step));
         // This run's task ends at the effect's next run and when the mount goes, so at most one
         // wake is ever pending and a gone mount leaves none.
         spawn(async move {
@@ -295,42 +494,59 @@ fn staged(
                     }
                     Wake::None => return,
                 };
-                wake = show(stage.borrow_mut().step(input, now));
+                wake = step(&stage, input, now);
             }
         });
     });
     (words, mood)
 }
 
-/// The cloud where shaders draw and `drawn` holds, else the plain Kumo. A pipeline the device
-/// refuses sets `refused`, which `drawn` reads.
-fn cloud(
+/// The cloud where shaders draw and `drawn` holds, else the plain Kumo.
+pub(super) fn cloud(
     program: Option<Shader>,
     place: Memo<Option<Place>>,
     words: Signal<Words>,
-    (drawn, refused): (Memo<bool>, Signal<bool>),
+    (drawn, plain_only): (Memo<bool>, Signal<bool>),
+    late_frame: LateFrame,
+    art_ready: impl Fn() + Copy + 'static,
 ) -> impl IntoElement {
+    // Per theme change, not per frame: the two ends of the palette, mixed by the placement's
+    // header. A memo keeps a runtime token change rerunning the binding with both new.
+    let palettes = computed(move || {
+        let shared = shared_palette();
+        [shared, header_palette(shared)]
+    });
+    let fallback = move || {
+        art_ready();
+        plain(place, words)
+    };
     when(
         move || drawn.get(),
         move || {
             let Some(program) = program.clone() else {
                 return view().into_element();
             };
-            // Kumo waits for its first shaded frame, so the plain Kumo never steps in for one that
-            // comes in time; past the bound it stands in under the cloud until that frame.
-            let ready = signal(false);
             // Every word goes as one uniform: each bound uniform is a binding the pin resolves
             // again when it changes, so one costs fewer allocation requests than eleven.
             let cloud = shader()
                 .source(program)
                 .size_full()
-                .on_error(move |_: &ShaderErrorEvent| refused.set(true))
-                .on_ready(move |(): &()| ready.set(true))
+                .on_error(move |_: &ShaderErrorEvent| plain_only.set(true))
                 .uniform("w", move || {
                     let placed = place.get().unwrap_or_default();
-                    let pose = words.get();
-                    let numbers = pose.packed().into_iter().chain(placed.packed());
-                    let palette = PALETTE.map(|tone| color(tint(tone)).into());
+                    // A picture of nothing is the same in every pose, so none redraws it.
+                    let pose = if placed.empty() {
+                        super::words(&super::FrameState::IDLE)
+                    } else {
+                        words.get()
+                    };
+                    let numbers = pose
+                        .packed(placed.peek_share)
+                        .into_iter()
+                        .chain(placed.packed(pose.drift));
+                    let [shared, header] = palettes.get();
+                    let palette =
+                        mixed(shared, header, placed.header).map(|tone| color(tone).into());
                     let ground = color(theme().background).into();
                     UniformValue::List(
                         numbers
@@ -340,6 +556,7 @@ fn cloud(
                             .collect(),
                     )
                 });
+            let ready = signal(false);
             view()
                 .size_full()
                 .child(when(
@@ -349,20 +566,26 @@ fn cloud(
                         // Ends with the wait, at the first frame or when the mount goes.
                         spawn(async move {
                             timer(FIRST_FRAME_WITHIN).await;
-                            late.set(true);
+                            match late_frame {
+                                LateFrame::KeepPlain => plain_only.set(true),
+                                LateFrame::Underlay => late.set(true),
+                                LateFrame::Elsewhere => {}
+                            }
                         });
-                        when(move || late.get(), move || plain(place, words).absolute())
+                        when(move || late.get(), move || fallback().absolute())
                     },
                 ))
-                .child(cloud)
+                .child(cloud.on_ready(move |(): &()| {
+                    ready.set(true);
+                    art_ready();
+                }))
                 .into_element()
         },
     )
-    .otherwise(move || plain(place, words))
+    .otherwise(fallback)
 }
 
-/// Kumo from plain views, for a machine whose shaders don't draw: the silhouette in one tone and
-/// the pose's eyes, still.
+/// Kumo from plain views: the silhouette in one tone and the pose's eyes.
 fn plain(place: Memo<Option<Place>>, words: Signal<Words>) -> View {
     view()
         .size_full()
@@ -370,12 +593,223 @@ fn plain(place: Memo<Option<Place>>, words: Signal<Words>) -> View {
         .children([0, 1].map(|eye| blob(place, words, Tone::KumoEye, move |words| words.eyes[eye])))
 }
 
-pub(crate) fn welcome_face() -> View {
-    quiet_face(WELCOME)
+/// The mount's own window shows: shown and not minimized, or a mount with no window to report.
+fn window_on_screen() -> Memo<bool> {
+    computed(|| match window_state() {
+        Some(state) => state.visible && !state.minimized,
+        None => !os().is_desktop() || idiom() == Idiom::Terminal,
+    })
 }
 
-/// Kumo's size on Welcome, in points.
-const WELCOME: f32 = 64.0;
+/// Ready's Kumo, which leaves toward the dock once `leaving` says which way it lies.
+pub(crate) fn leaving_face(step: Welcome, leaving: impl Fn() -> Option<[i8; 2]> + 'static) -> View {
+    let [across, down, scale, opacity] = welcome_departure(leaving, window_on_screen());
+    view()
+        .bind_translate_x(&across)
+        .bind_translate_y(&down)
+        .bind_scale(&scale)
+        .bind_opacity(&opacity)
+        .child(welcome_face(step))
+}
+
+pub(crate) fn welcome_face(step: Welcome) -> View {
+    let visible = window_on_screen();
+    let arrival = welcome_arrival(move || visible.get());
+    let (float, blink, look) = welcome_idle(visible);
+    let place = computed(move || Some(guide_place(step)));
+    let down = look.mul(3.0);
+    let art = if step == Welcome::Greeting {
+        greeting_art(place, &greeting_expression(&arrival), &down, &blink)
+    } else {
+        let across = look.mul(if step.field().is_some() { 0.0 } else { 2.5 });
+        plain_welcome_art(place, &across, &down, &blink)
+    };
+    view().items_center().child(
+        view()
+            .style_with(move |style| {
+                let [_, _, width, height] = place.get().unwrap_or_default().frame;
+                style.w(px(width)).h(px(height))
+            })
+            .accessibility_elements_hidden(true)
+            .bind_scale(&arrival)
+            .bind_translate_y(&float)
+            .child(art),
+    )
+}
+
+fn plain_welcome_art(
+    place: Memo<Option<Place>>,
+    across: &AnimatedNode,
+    down: &AnimatedNode,
+    blink: &AnimatedNode,
+) -> View {
+    let words = signal(super::words(&super::FrameState::IDLE));
+    view()
+        .size_full()
+        .children(SILHOUETTE.map(|shape| {
+            greeting_body(
+                plain_piece(place, words, move |_| shape),
+                shape,
+                WelcomeBody::SmallGuide,
+            )
+        }))
+        .children([0, 1].map(|eye| {
+            blob(place, words, Tone::KumoEye, move |words| words.eyes[eye])
+                .bind_translate_x(across)
+                .bind_translate_y(down)
+                .bind_transform(TransformKind::ScaleY, blink)
+        }))
+}
+
+fn greeting_art(
+    place: Memo<Option<Place>>,
+    expression: &AnimatedNode,
+    down: &AnimatedNode,
+    blink: &AnimatedNode,
+) -> View {
+    let words = signal(super::words(&super::FrameState::IDLE));
+    let rise = expression.mul(-4.0).add(down);
+    let left = (expression.mul(-2.5), expression.mul(60.0));
+    let right = (expression.mul(2.5), expression.mul(-60.0));
+    let second_stroke = expression.interpolate(&[0.35, 0.85], &[0.0, 1.0]);
+    view()
+        .size_full()
+        .children(SILHOUETTE.map(|shape| {
+            greeting_body(
+                plain_piece(place, words, move |_| shape),
+                shape,
+                WelcomeBody::Greeting,
+            )
+        }))
+        .child(
+            view()
+                .absolute()
+                .pointer_events(nsh_core::PointerEvents::None)
+                .style_with(move |style| {
+                    let [x, y, unit, _] = place.get().unwrap_or_default().k;
+                    let light = inked(tint(Tone::KumoFloor), tint(Tone::KumoTop), 0.48);
+                    style
+                        .left(px(x - 0.418 * unit))
+                        .top(px(y - 0.784 * unit))
+                        .w(px(0.836 * unit))
+                        .h(px(0.528 * unit))
+                        .bg_radial()
+                        .gradient_from(light)
+                        .gradient_via(light.opacity(0.44))
+                        .gradient_via_position(percentage(0.36))
+                        .gradient_to(light.opacity(0.0))
+                        .gradient_to_position(percentage(0.70))
+                })
+                .opacity(0.0)
+                .bind_opacity(&expression.mul(0.60)),
+        )
+        .children([0, 1].into_iter().flat_map(|eye| {
+            let stroke = |slide, turn| {
+                blob(place, words, Tone::KumoEye, move |words| words.eyes[eye])
+                    .bind_translate_x(slide)
+                    .bind_translate_y(&rise)
+                    .bind_rotate(turn)
+                    .bind_transform(TransformKind::ScaleY, blink)
+            };
+            [
+                stroke(&left.0, &left.1),
+                stroke(&right.0, &right.1).bind_opacity(&second_stroke),
+            ]
+        }))
+}
+
+enum WelcomeBody {
+    SmallGuide,
+    Greeting,
+}
+
+/// Sample one diagonal crown-to-floor ramp in each rounded piece's local coordinates.
+fn greeting_body(
+    piece: View,
+    [across, up, half_width, half_height]: [f32; 4],
+    body: WelcomeBody,
+) -> View {
+    const CROWN: f32 = -1.22;
+    const MID: f32 = -0.53;
+    const FLOOR: f32 = 0.57;
+    let angle = deg(144.0);
+    let (right, down) = angle.0.sin_cos();
+    let down = -down;
+    let center = across * right - up * down;
+    let half = half_width * right + half_height * down;
+    let start = center - half;
+    let end = center + half;
+    let middle = MID.clamp(start, end);
+    piece.style_with(move |style| {
+        let mid = tint(Tone::KumoGreeting);
+        let crown = inked(mid, tint(Tone::KumoTop), 0.32);
+        let sky = inked(mid, tint(Tone::KumoFloor), 0.90);
+        let mut foot = inked(sky, tint(Tone::KumoShadow), 0.23);
+        if matches!(body, WelcomeBody::SmallGuide) {
+            foot.dark = sky.dark;
+        }
+        let sample = |p: f32| {
+            if p <= MID {
+                inked(crown, mid, ((p - CROWN) / (MID - CROWN)).clamp(0.0, 1.0))
+            } else {
+                inked(mid, foot, ((p - MID) / (FLOOR - MID)).clamp(0.0, 1.0))
+            }
+        };
+        style
+            .bg_linear(angle)
+            .gradient_from(sample(start))
+            .gradient_via(sample(middle))
+            .gradient_via_position(percentage((middle - start) / (end - start)))
+            .gradient_to(sample(end))
+    })
+}
+
+fn guide_place(step: Welcome) -> Place {
+    let room = if font_scale() <= 1.0 {
+        window_state().map_or(0.0, |state| {
+            ((f32::from(state.content_bounds.size.height) - 416.0) / 204.0).clamp(0.0, 1.0)
+        })
+    } else {
+        0.0
+    };
+    let (width, row) = if step == Welcome::Greeting {
+        (60.0_f32.mul_add(room, 116.0), 32.0_f32.mul_add(room, 64.0))
+    } else {
+        (16.0_f32.mul_add(room, 96.0), 64.0)
+    };
+    let mut place = quiet_place(width);
+    place.frame[3] = row;
+    place.k[1] = f32::midpoint(row, 2.0 * SILHOUETTE[2][1] * place.k[2]);
+    place.reach = place.k[1] / place.k[2];
+    place
+}
+
+const WELCOME_WIDTH: f32 = 80.0;
+const WELCOME_ROW: f32 = 64.0;
+
+fn voice_place() -> Place {
+    let mut place = quiet_place(WELCOME_WIDTH);
+    place.frame[3] = WELCOME_ROW;
+    place.k[1] -= WELCOME_WIDTH - WELCOME_ROW;
+    place.reach = place.k[1] / place.k[2];
+    place
+}
+
+fn welcome_frame(
+    place: Place,
+    art: impl IntoElement,
+    displayable: impl Fn() -> bool + 'static,
+) -> View {
+    welcome_art_frame(place, art, &welcome_arrival(displayable))
+}
+
+fn welcome_art_frame(place: Place, art: impl IntoElement, arrival: &AnimatedValue) -> View {
+    view().items_center().child(
+        face_box(place, art)
+            .accessibility_elements_hidden(true)
+            .bind_scale(arrival),
+    )
+}
 
 /// Welcome's Kumo on the Voice step: listening while the microphone check does, its light
 /// following `heard` once per frame the cap admits; under reduced motion, the still Listening pose.
@@ -384,11 +818,22 @@ pub(crate) fn listening_face(
     heard: Signal<VoiceLevel>,
     appearance: Signal<AppearanceSettings>,
 ) -> View {
-    live_face(
-        WELCOME,
-        move |shader| welcome_input(listening(), reduce_motion(), shader),
-        appearance,
-        (heard, VoiceLevel::default()),
+    let place = voice_place();
+    let displayable = signal(false);
+    welcome_frame(
+        place,
+        live_art(
+            place,
+            move |shader| welcome_input(listening(), reduce_motion(), shader),
+            appearance,
+            (heard, VoiceLevel::default()),
+            move || {
+                if !displayable.get_untracked() {
+                    displayable.set(true);
+                }
+            },
+        ),
+        move || displayable.get(),
     )
 }
 
@@ -407,8 +852,12 @@ pub(crate) fn header_face(
     heard: Signal<VoiceLevel>,
 ) -> View {
     let facts = kumo.facts;
-    live_face(
-        HEADER,
+    let place = Place {
+        header: 1.0,
+        ..quiet_place(HEADER)
+    };
+    let art = live_art(
+        place,
         // Small beside other content: the header's pace, and no blink at rest.
         move |shader| {
             let mut input = Input::new(None, facts.get(), reduce_motion(), shader);
@@ -417,32 +866,39 @@ pub(crate) fn header_face(
         },
         appearance,
         (heard, kumo.spoken),
-    )
+        || {},
+    );
+    view()
+        .items_center()
+        .child(face_box(place, art).accessibility_elements_hidden(true))
 }
 
 /// Kumo's size in the window's header, in points.
 const HEADER: f32 = 40.0;
 
-/// A still-placed Kumo `size` points square, shaded while `input(shader)` asks for it.
-fn live_face(
-    size: f32,
+/// Kumo at a fixed placement, shaded while `input(shader)` asks for it.
+fn live_art(
+    place: Place,
     input: impl Fn(bool) -> Input + Copy + 'static,
     appearance: Signal<AppearanceSettings>,
     voices: (Signal<VoiceLevel>, VoiceLevel),
-) -> View {
-    let place = computed(move || Some(quiet_place(size)));
+    art_ready: impl Fn() + Copy + 'static,
+) -> impl IntoElement {
+    let place = computed(move || Some(place));
     // Its own compile, beside the peek's: the cost of a second pipeline, measured at the desk.
     let program = Shader::compile(&shader_source()).ok();
     let compiles = program.is_some();
     let refused = signal(false);
     let read = move || input(compiles && !refused.get() && shaders_available());
-    let (words, _) = staged(read, now(), appearance, voices);
+    let (words, _) = staged(read, now(), appearance, voices, None);
     let drawn = computed(move || read().shader);
-    view().items_center().child(
-        view()
-            .size(px(size))
-            .accessibility_elements_hidden(true)
-            .child(cloud(program, place, words, (drawn, refused))),
+    cloud(
+        program,
+        place,
+        words,
+        (drawn, refused),
+        LateFrame::Underlay,
+        art_ready,
     )
 }
 
@@ -456,7 +912,11 @@ pub(crate) fn welcome_input(listening: bool, reduced: bool, shader: bool) -> Inp
         listening,
         ..Facts::READY
     };
-    Input::new(None, Told::only(facts), reduced, shader)
+    let mut input = Input::new(None, Told::only(facts), reduced, shader);
+    if !listening {
+        input.focus = Focus::Ambient;
+    }
+    input
 }
 
 /// A still Kumo `size` points square, its floor's centre and unit as Welcome and About draw it.
@@ -470,16 +930,124 @@ fn quiet_place(size: f32) -> Place {
     }
 }
 
-pub(crate) fn about_face() -> View {
-    quiet_face(160.0)
+/// How About's Kumo rests between his moves: a smile, with Ready's blink.
+const SMILING: Facts = Facts {
+    reply_expression: Some(ReplyMood::Happy),
+    ..Facts::READY
+};
+/// How long he rests, which leaves room for one blink, and how long he stays excited.
+const BETWEEN_MOVES: Duration = Duration::from_secs(4);
+const EXCITED_FOR: Duration = Duration::from_secs(2);
+
+/// About's large Kumo, who smiles, blinks and hops now and then. He is mounted only while `shown`
+/// holds in a window on screen and the app isn't in the background (as when the display is off), so
+/// out of sight he costs nothing, and holds still under reduced motion.
+pub(crate) fn about_face(
+    shown: impl Fn() -> bool + Copy + 'static,
+    appearance: Signal<AppearanceSettings>,
+    heard: Signal<VoiceLevel>,
+) -> View {
+    let place = about_place();
+    let on_screen = window_on_screen();
+    let art = when(
+        move || on_screen.get() && lifecycle() != Lifecycle::Background && shown(),
+        move || {
+            let told = happy_moves();
+            live_art(
+                place,
+                move |shader| {
+                    // The plain Kumo can't ease into a move, so he keeps the one face.
+                    let told = if shader {
+                        told.get()
+                    } else {
+                        Told::only(SMILING)
+                    };
+                    Input::new(None, told, reduce_motion(), shader)
+                },
+                appearance,
+                (heard, VoiceLevel::default()),
+                || {},
+            )
+        },
+    );
+    let [left, top, width, height] = place.frame;
+    let art = view()
+        .absolute()
+        .pointer_events(nsh_core::PointerEvents::None)
+        .left(px(left))
+        .top(px(top))
+        .w(px(width))
+        .h(px(height))
+        .child(art);
+    view().items_center().child(
+        view()
+            .w(px(ABOUT))
+            .h(px(ABOUT))
+            .accessibility_elements_hidden(true)
+            .child(art),
+    )
 }
 
-fn quiet_face(size: f32) -> View {
-    let place = computed(move || Some(quiet_place(size)));
-    let words = signal(super::words(&super::FrameState::IDLE));
-    view()
-        .items_center()
-        .child(view().size(px(size)).child(plain(place, words)))
+/// The square About lays Kumo out in, in points.
+const ABOUT: f32 = 160.0;
+
+/// Kumo where [`quiet_place`] puts him in About's square, in a box that reaches past it on every
+/// side: a hop's light would end in a straight edge at the square's.
+fn about_place() -> Place {
+    let [x, floor, unit, perch] = quiet_place(ABOUT).k;
+    let [half, rise, drop] = super::BOX;
+    Place {
+        frame: [
+            x - half * unit,
+            floor - rise * unit,
+            2.0 * half * unit,
+            (rise + drop) * unit,
+        ],
+        k: [half * unit, rise * unit, unit, perch],
+        reach: rise,
+        ..Place::default()
+    }
+}
+
+/// The smile, with an excited reply's two hops and a finished task's one taking turns over it while
+/// there is a shader to draw them.
+fn happy_moves() -> Signal<Told> {
+    let smiling = Told::only(SMILING);
+    let told = signal(smiling);
+    effect(move || {
+        if reduce_motion() || !shaders_available() {
+            told.set(smiling);
+            return;
+        }
+        // The effect owns the task, so it ends when motion is reduced or the mount goes.
+        spawn(async move {
+            loop {
+                timer(BETWEEN_MOVES).await;
+                told.set(Told::only(Facts {
+                    reply_expression: Some(ReplyMood::Excited),
+                    ..SMILING
+                }));
+                timer(EXCITED_FOR).await;
+                told.set(smiling);
+                timer(BETWEEN_MOVES).await;
+                let at = now();
+                told.set(Told {
+                    facts: Facts {
+                        run: Run::Done(at),
+                        ..SMILING
+                    },
+                    then: Some((at + DONE, SMILING)),
+                });
+                timer(DONE).await;
+            }
+        });
+    });
+    told
+}
+
+fn face_box(place: Place, art: impl IntoElement) -> View {
+    let [_, _, width, height] = place.frame;
+    view().w(px(width)).h(px(height)).child(art)
 }
 
 /// One rounded piece of the plain Kumo: `shape`'s centre and half size in body units.
@@ -489,25 +1057,30 @@ fn blob(
     tone: Tone,
     shape: impl Fn(&Words) -> [f32; 4] + 'static,
 ) -> View {
-    view()
-        .absolute()
-        .bg(move || {
-            let tint = tint(tone);
-            words.with(|words| plain_fill(tint, tone, words))
-        })
-        .style_with(move |style| {
-            let Some(place) = place.get() else {
-                return style.hidden();
-            };
-            let [x, y, unit, _] = place.k;
-            let [across, up, half_width, half_height] = shape(&words.get());
-            style
-                .left(px(x + (across - half_width) * unit))
-                .top(px(y - (up + half_height) * unit))
-                .w(px(2.0 * half_width * unit))
-                .h(px(2.0 * half_height * unit))
-                .rounded(px(half_width.min(half_height) * unit))
-        })
+    plain_piece(place, words, shape).bg(move || {
+        let tint = tint(tone);
+        words.with(|words| plain_fill(tint, tone, words))
+    })
+}
+
+fn plain_piece(
+    place: Memo<Option<Place>>,
+    words: Signal<Words>,
+    shape: impl Fn(&Words) -> [f32; 4] + 'static,
+) -> View {
+    view().absolute().style_with(move |style| {
+        let Some(place) = place.get() else {
+            return style.hidden();
+        };
+        let [x, y, unit, _] = place.k;
+        let [across, up, half_width, half_height] = shape(&words.get());
+        style
+            .left(px(x + (across - half_width) * unit))
+            .top(px(y - (up + half_height) * unit))
+            .w(px(2.0 * half_width * unit))
+            .h(px(2.0 * half_height * unit))
+            .rounded(px(half_width.min(half_height) * unit))
+    })
 }
 
 fn tint(tone: Tone) -> AdaptiveColor {
@@ -567,16 +1140,20 @@ async fn admitted(stage: &RefCell<Stage>, input: Input, refresh: Option<Duration
     }
 }
 
-/// The refresh interval of the display the dock is on, or the primary one's, if either tells.
-fn refresh() -> Option<Duration> {
+/// The refresh interval of the display this window is on, or the primary one's, if either tells.
+pub(crate) fn refresh() -> Option<Duration> {
+    hertz().map(|hertz| Duration::from_secs_f32(hertz.recip()))
+}
+
+/// The refresh rate of the display this window is on, or the primary one's, if either tells.
+pub(super) fn hertz() -> Option<f32> {
     let on = window_state().and_then(|window| window.display);
     let displays = displays();
     let display = displays
         .iter()
         .find(|display| Some(&display.id) == on.as_ref())
         .or_else(|| displays.iter().find(|display| display.primary))?;
-    let hertz = display.refresh_rate.filter(|hertz| *hertz >= 1.0)?;
-    Some(Duration::from_secs_f32(hertz.recip()))
+    display.refresh_rate.filter(|hertz| *hertz >= 1.0)
 }
 
 #[cfg(all(test, windows))]

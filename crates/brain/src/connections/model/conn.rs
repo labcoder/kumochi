@@ -13,7 +13,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf};
 use tokio::time::{Instant, timeout};
 use tokio_rustls::TlsConnector;
 
-use super::error::Failure;
+use super::error::{Failure, RejectionOrigin};
 use super::sse::MAX_STREAM_BYTES;
 use super::wire::{self, Body, Head, MAX_INTERIM_HEADS, Step};
 use crate::config::tuning::ModelTuning;
@@ -147,6 +147,8 @@ pub(in crate::connections) struct ModelConn<Io> {
     /// A write of the request was attempted, so bytes of it may have left, even if no write
     /// returned a count: TLS can write a record and then fail in the same call.
     pub(in crate::connections) may_have_written: bool,
+    /// Once the request is flushed, how many of the unread response bytes came before that.
+    early: Option<usize>,
 }
 
 impl<Io> fmt::Debug for ModelConn<Io> {
@@ -167,6 +169,7 @@ impl<Io: AsyncRead + AsyncWrite + Unpin> ModelConn<Io> {
             interim: 0,
             answer: None,
             may_have_written: false,
+            early: None,
         }
     }
 
@@ -214,9 +217,9 @@ impl<Io: AsyncRead + AsyncWrite + Unpin> ModelConn<Io> {
                 self.may_have_written = true;
                 if written == request.len() {
                     return Pin::new(&mut self.io).poll_flush(cx).map(|flushed| {
-                        flushed
-                            .map(|()| Upload::Flushed)
-                            .map_err(|_| Failure::Transport)
+                        flushed.map_err(|_| Failure::Transport)?;
+                        self.early = Some(self.buf.len());
+                        Ok(Upload::Flushed)
                     });
                 }
                 match ready!(Pin::new(&mut self.io).poll_write(cx, &request[written..])) {
@@ -251,12 +254,22 @@ impl<Io: AsyncRead + AsyncWrite + Unpin> ModelConn<Io> {
             if head.status >= 200 {
                 return Ok(Some(head));
             }
+            self.early = self.early.map(|early| early.saturating_sub(length));
             self.interim += 1;
             if self.interim > MAX_INTERIM_HEADS {
                 return Err(Failure::Protocol);
             }
         }
         Ok(None)
+    }
+
+    /// The most a refusal under the final head just read can prove, which its body may still lower.
+    pub(in crate::connections) fn rejection(&self) -> RejectionOrigin {
+        match self.early {
+            None => RejectionOrigin::Unproven,
+            Some(0) => RejectionOrigin::Whole,
+            Some(_) => RejectionOrigin::AfterUpload,
+        }
     }
 
     /// The length of the body's next data at the front of `buf`, or `None` at its end.

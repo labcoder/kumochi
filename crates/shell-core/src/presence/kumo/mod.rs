@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use crate::link::LinkState;
-use crate::presence::frame_rate::{Focus, FrameLoop, kumo_pace};
+use crate::presence::frame_rate::{Focus, FrameLoop, Pace, kumo_pace};
 use crate::strings::Text;
 use crate::voice::level::VoiceLevel;
 use kumochi_protocol::message::{KumoRate, ReplyMood};
@@ -11,6 +11,7 @@ use kumochi_protocol::message::{KumoRate, ReplyMood};
 mod coverage;
 mod expression;
 mod frame;
+mod lift;
 mod look;
 mod math;
 mod neck;
@@ -18,6 +19,7 @@ mod pull;
 mod raster;
 mod shape;
 pub mod task;
+pub mod trail;
 
 #[cfg(test)]
 mod presenter_tests;
@@ -25,9 +27,10 @@ mod presenter_tests;
 pub use coverage::{Placement as Quad, Span, device_spans, row_hulls};
 pub use expression::{Animator, Mood, Motion};
 pub use frame::{Eye, FrameState};
+pub use lift::{Body, HELD_WIDTH, Lift, PEEK_WIDTH, PERCH_WIDTH, SWING};
 pub use look::Look;
-pub use math::{Vec2, v2};
-pub use neck::{GooMismatch, GooShader, MAX_SCALE, Piece, Rect, SNAP_LEN};
+pub use math::{Rect, Vec2, v2};
+pub use neck::{GooMismatch, GooShader, MAX_SCALE, Piece, SNAP_LEN};
 pub use pull::{CARRY_WIDTH, Pull};
 pub use raster::{Renderer, SizeMismatch};
 pub use shape::Silhouette;
@@ -174,6 +177,8 @@ pub struct Presentation {
     pub state: Mood,
     pub pose: FrameState,
     pub next_wake: Wake,
+    /// Extra eye half-height during a bend reversal, in cloud units.
+    pub lid_support: f32,
 }
 
 impl Presentation {
@@ -196,6 +201,8 @@ struct Accent {
     lean: f32,
     smile: f32,
     droop: f32,
+    lid_bend: f32,
+    lid_weight: f32,
     /// How much further the right lid comes down: Thinking's asymmetry.
     skew: f32,
     /// How much further both lids come down: a sad reply's heavy eyes.
@@ -217,6 +224,8 @@ impl Accent {
         lean: 0.0,
         smile: 0.0,
         droop: 0.0,
+        lid_bend: 0.0,
+        lid_weight: 0.0,
         skew: 0.0,
         lid: 0.0,
         wide: 0.0,
@@ -229,23 +238,34 @@ impl Accent {
     /// What a reply's mood adds to the state it shows over, which shell-core's precedence
     /// keeps to Ready, Quiet or Kumo speaking that reply.
     const fn with_reply(self, mood: ReplyMood) -> Self {
+        let expressive = Self {
+            lid_bend: 0.0,
+            lid_weight: 0.0,
+            ..self
+        };
         match mood {
             ReplyMood::Neutral => self,
             ReplyMood::Happy => Self {
                 smile: 1.0,
                 lift: self.lift + 0.04,
-                ..self
+                ..expressive
             },
             ReplyMood::Sad => Self {
                 droop: 1.0,
                 lid: 0.45,
                 lift: self.lift - 0.035,
-                ..self
+                ..expressive
             },
             ReplyMood::Excited => Self {
                 wide: 1.0,
                 lift: self.lift + EXCITED_LIFT,
-                ..self
+                lid_bend: if self.lid_bend > 0.0 {
+                    -self.lid_bend
+                } else {
+                    0.0
+                },
+                lid_weight: self.lid_weight,
+                ..expressive
             },
         }
     }
@@ -287,14 +307,19 @@ impl Accent {
                 saturation: 0.0,
                 ..plain
             },
-            Mood::Quiet => Self {
-                opacity: 0.8,
-                ..plain
-            },
+            Mood::Quiet => {
+                let lid_bend = 0.055;
+                Self {
+                    opacity: 0.8,
+                    lid_bend,
+                    lid_weight: lid_bend,
+                    ..plain
+                }
+            }
         }
     }
 
-    fn channels(self) -> [f32; 13] {
+    fn channels(self) -> [f32; 14] {
         [
             self.light,
             self.glow,
@@ -302,6 +327,7 @@ impl Accent {
             self.lean,
             self.smile,
             self.droop,
+            self.lid_bend,
             self.skew,
             self.lid,
             self.wide,
@@ -323,6 +349,7 @@ impl Accent {
             eye.lid += self.lid;
             eye.smile = self.smile;
             eye.droop = self.droop;
+            eye.lid_bend = self.lid_bend;
         }
         pose.eyes[1].lid += self.skew;
         pose.mouth = self.mouth * (1.0 + 3.0 * level);
@@ -341,6 +368,7 @@ impl Accent {
             lean,
             smile,
             droop,
+            lid_bend,
             skew,
             lid,
             wide,
@@ -356,6 +384,8 @@ impl Accent {
             lean,
             smile,
             droop,
+            lid_bend,
+            lid_weight: math::mix(self.lid_weight, to.lid_weight, k),
             skew,
             lid,
             wide,
@@ -459,8 +489,11 @@ pub struct Presenter {
     /// How long Ready rests between blinks, or `None` for no blink at rest.
     idle_blink: Option<Duration>,
     blink_at: Option<Instant>,
-    /// Whether the last presentation asked for a frame, so the gap since it steps blinks.
+    /// Whether the pose last presented asked for a frame, so the gap since it steps blinks.
     framed: bool,
+    /// Whether the body moves beside its pose, which draws every refresh, even while the pose
+    /// rests.
+    carried: bool,
     frames: FrameLoop,
 }
 
@@ -484,6 +517,7 @@ impl Presenter {
             idle_blink: Some(IDLE_BLINK),
             blink_at: None,
             framed: false,
+            carried: false,
             frames: FrameLoop::default(),
         }
     }
@@ -492,6 +526,16 @@ impl Presenter {
     /// blink at rest, and any blink under way finishes.
     pub fn set_idle_blink(&mut self, gap: Option<Duration>) {
         self.idle_blink = gap;
+    }
+
+    /// Whether the body moves beside its pose, which then draws on every refresh whatever the
+    /// rate, so it never trails the pointer.
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the body either moves or stays where it is"
+    )]
+    pub fn set_carried(&mut self, carried: bool) {
+        self.carried = carried;
     }
 
     /// Projects what it's `told` into a drawable pose and a wake request, at `now`. Its owner
@@ -591,7 +635,10 @@ impl Presenter {
             pose.rain_secs = now.saturating_duration_since(fell).as_secs_f32();
         }
         self.framed = next_wake == Wake::Frame;
-        if self.framed {
+        if self.carried {
+            next_wake = Wake::Frame;
+        }
+        if next_wake == Wake::Frame {
             self.frames.want(now);
         } else {
             self.frames.idle();
@@ -600,6 +647,7 @@ impl Presenter {
             state,
             pose,
             next_wake,
+            lid_support: 0.25 * (0.5 * accent.lid_weight - accent.lid_bend.abs()).max(0.0),
         }
     }
 
@@ -638,7 +686,7 @@ impl Presenter {
         now: Instant,
         refresh: Option<Duration>,
     ) -> bool {
-        if let Some(pace) = kumo_pace(rate, focus) {
+        if let Some(pace) = self.pace(rate, focus) {
             self.frames.frame(now, pace, refresh).is_some()
         } else {
             self.frames.uncapped_frame(now, refresh);
@@ -649,7 +697,12 @@ impl Presenter {
     /// When the loop stepping at `rate` for `focus` asks for its next display frame; `None` asks at
     /// once, as every frame does uncapped.
     pub fn request_at(&self, rate: KumoRate, focus: Focus) -> Option<Instant> {
-        kumo_pace(rate, focus).and_then(|pace| self.frames.request_at(pace))
+        self.pace(rate, focus)
+            .and_then(|pace| self.frames.request_at(pace))
+    }
+
+    fn pace(&self, rate: KumoRate, focus: Focus) -> Option<Pace> {
+        kumo_pace(rate, focus).filter(|_| !self.carried)
     }
 
     /// What shows at `at` of the way from the last change's accent to `target`.

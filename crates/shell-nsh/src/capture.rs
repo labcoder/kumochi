@@ -1,7 +1,7 @@
 //! The capture exclusion's owner on the engine thread: shell-core's lease, whose window asks the
 //! UI thread answers one surface at a time and whose drawing slot the renderer's host answers for.
 //! A lease is published for the capture it covered: a screen hold's release, or a typed send that
-//! asks for the screen (dormant until typed screen is on, OSC-1105).
+//! asks for the screen.
 
 use std::fmt;
 use std::time::Instant;
@@ -188,13 +188,18 @@ impl Capture {
         Lease::of(self.stand(), self.key?.generation())
     }
 
-    /// The drawing host was opened under `lease`: while that lease stands, its slot is
-    /// snapshotted and excluded before the lease is live again.
-    pub(crate) fn bound(&mut self, lease: LeaseGeneration) {
-        if self.exclusion.owns(lease) {
-            // A refusal is the lease's own: a bound slot revoked it, and a revoked one is restoring.
-            self.exclusion.opened(Slot::Drawing).ok();
+    /// The drawing host `host` was opened under `lease`, which covered it: while that lease
+    /// stands, its slot holds it, to be excluded before the lease is live again and put back
+    /// when the lease ends, even one revoked before its first snapshots are all in. Says whether
+    /// the lease holds it; one already over can't, and its caller puts the host back.
+    pub(crate) fn bound(&mut self, host: HostId, lease: LeaseGeneration) -> bool {
+        let receipt = Receipt::Host(host);
+        if !self.exclusion.owns(lease) {
+            return false;
         }
+        // A refusal is the lease's own: a bound slot revoked it, and a revoked one is restoring.
+        self.exclusion.opened_covered(Slot::Drawing, receipt).ok();
+        self.exclusion.receipt(Slot::Drawing) == Some(&receipt)
     }
 
     /// `lease` failed, as the drawing host's open under it or a release under it: that lease, and

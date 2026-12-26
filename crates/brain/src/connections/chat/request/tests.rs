@@ -4,8 +4,8 @@ use serde_json::json;
 
 use super::*;
 
-fn model() -> ModelSlug {
-    ModelSlug::new("qwen3-4b").expect("slug")
+fn model() -> LocalModelId {
+    LocalModelId::new("qwen3-4b").expect("id")
 }
 
 fn user(text: &str) -> Message<'_> {
@@ -27,8 +27,14 @@ fn sealed(len: usize, fill: &[u8]) -> Jpeg {
 }
 
 fn json_of(messages: &[Message<'_>], tools: &[ToolSchema]) -> Result<String, Refused> {
-    ChatBody::new(&model(), messages, tools)
-        .map(|body| String::from_utf8(body.json().to_vec()).expect("utf-8"))
+    ChatBody::new(
+        &model(),
+        messages,
+        tools,
+        MAX_OUTPUT_TOKENS,
+        Thinking::Unsaid,
+    )
+    .map(|body| String::from_utf8(body.json().to_vec()).expect("utf-8"))
 }
 
 #[test]
@@ -43,8 +49,23 @@ fn a_text_only_body_keeps_its_exact_bytes() {
     assert_eq!(
         json.as_deref(),
         Ok(
-            r#"{"model":"qwen3-4b","messages":[{"role":"system","content":"Be brief."},{"role":"user","content":"Hi \"there\"\r\nHost: evil"}],"stream":true}"#
+            r#"{"model":"qwen3-4b","messages":[{"role":"system","content":"Be brief."},{"role":"user","content":"Hi \"there\"\r\nHost: evil"}],"max_tokens":4096,"stream":true}"#
         )
+    );
+}
+
+#[test]
+fn a_body_told_not_to_think_says_so_last() {
+    let body = ChatBody::new(
+        &model(),
+        &[user("Hi")],
+        &[],
+        MAX_OUTPUT_TOKENS,
+        Thinking::Off,
+    );
+    assert_eq!(
+        body.expect("body").json(),
+        br#"{"model":"qwen3-4b","messages":[{"role":"user","content":"Hi"}],"max_tokens":4096,"stream":true,"reasoning_effort":"none"}"#
     );
 }
 
@@ -80,7 +101,7 @@ fn an_offer_a_call_and_its_result_are_written_in_the_documented_shape() {
             r#"{"model":"qwen3-4b","messages":[{"role":"user","content":"Draw"},"#,
             r#"{"role":"assistant","content":"","tool_calls":[{"id":"call_0","type":"function","function":{"name":"draw","arguments":"{\"shapes\":[]}"}}]},"#,
             r#"{"role":"tool","tool_call_id":"call_0","content":"{\"ok\":true}"}],"#,
-            r#""tools":[{"type":"function","function":{"name":"draw","description":"Draws on the screen.","parameters":{"type":"object"}}}],"stream":true}"#,
+            r#""tools":[{"type":"function","function":{"name":"draw","description":"Draws on the screen.","parameters":{"type":"object"}}}],"max_tokens":4096,"stream":true}"#,
         ))
     );
 }
@@ -95,16 +116,25 @@ fn a_picture_joins_its_user_message_as_one_data_url_part() {
             picture: Some(&picture),
         }],
         &[],
+        MAX_OUTPUT_TOKENS,
+        Thinking::Unsaid,
     )
     .expect("body");
     assert_eq!(
         std::str::from_utf8(pictured.json()),
         Ok(
-            r#"{"model":"qwen3-4b","messages":[{"role":"user","content":[{"type":"text","text":"Look"},{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,/9j/"}}]}],"stream":true}"#
+            r#"{"model":"qwen3-4b","messages":[{"role":"user","content":[{"type":"text","text":"Look"},{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,/9j/"}}]}],"max_tokens":4096,"stream":true}"#
         )
     );
     assert!(pictured.pictured(), "the body says it carries a picture");
-    let plain = ChatBody::new(&model(), &[user("Look")], &[]).expect("body");
+    let plain = ChatBody::new(
+        &model(),
+        &[user("Look")],
+        &[],
+        MAX_OUTPUT_TOKENS,
+        Thinking::Unsaid,
+    )
+    .expect("body");
     assert!(!plain.pictured(), "a body with no picture says so");
 }
 
@@ -122,7 +152,8 @@ fn a_second_picture_or_an_unsealed_one_is_refused() {
         ("unsealed", &[seen(&unsealed)], Err(Refused)),
     ];
     for (row, messages, expected) in rows {
-        let body = ChatBody::new(&model(), messages, &[]).map(|body| body.pictured());
+        let body = ChatBody::new(&model(), messages, &[], MAX_OUTPUT_TOKENS, Thinking::Unsaid)
+            .map(|body| body.pictured());
         assert_eq!(body, expected, "{row}");
     }
 }
@@ -196,7 +227,8 @@ fn a_call_without_its_result_or_a_result_without_its_call_is_refused() {
         ),
     ];
     for (row, messages, built) in rows {
-        let body = ChatBody::new(&model(), messages, &[]).map(|_| ());
+        let body =
+            ChatBody::new(&model(), messages, &[], MAX_OUTPUT_TOKENS, Thinking::Unsaid).map(|_| ());
         assert_eq!(body, if built { Ok(()) } else { Err(Refused) }, "{row}");
     }
 }
@@ -208,11 +240,24 @@ fn the_body_and_the_picture_admit_their_exact_limits_and_refuse_one_byte_more() 
         description: "Draws.",
         parameters: json!({"type": "object"}),
     }];
-    let empty = ChatBody::new(&model(), &[user("")], &tools).expect("body");
+    let empty = ChatBody::new(
+        &model(),
+        &[user("")],
+        &tools,
+        MAX_OUTPUT_TOKENS,
+        Thinking::Unsaid,
+    )
+    .expect("body");
     let room = MAX_REQUEST_BYTES - empty.json().len();
     for (len, fits) in [(room, true), (room + 1, false)] {
         let text = "a".repeat(len);
-        let body = ChatBody::new(&model(), &[user(&text)], &tools);
+        let body = ChatBody::new(
+            &model(),
+            &[user(&text)],
+            &tools,
+            MAX_OUTPUT_TOKENS,
+            Thinking::Unsaid,
+        );
         assert_eq!(
             body.map(|body| body.json().len()).ok(),
             fits.then_some(MAX_REQUEST_BYTES),
@@ -228,6 +273,8 @@ fn the_body_and_the_picture_admit_their_exact_limits_and_refuse_one_byte_more() 
                 picture: Some(&picture),
             }],
             &tools,
+            MAX_OUTPUT_TOKENS,
+            Thinking::Unsaid,
         );
         assert_eq!(
             body.map(|body| body.pictured()),
@@ -261,7 +308,14 @@ fn debug_never_prints_text_arguments_results_or_picture_bytes() {
             output: MARK,
         },
     ];
-    let body = ChatBody::new(&model(), &messages, &[]).expect("body");
+    let body = ChatBody::new(
+        &model(),
+        &messages,
+        &[],
+        MAX_OUTPUT_TOKENS,
+        Thinking::Unsaid,
+    )
+    .expect("body");
     assert!(
         std::str::from_utf8(body.json()).is_ok_and(|json| json.contains(MARK)),
         "the marker reached the body"

@@ -129,6 +129,7 @@ fn job_built(key: JobKey, sources: &[ThreadId]) -> Input {
         result: Ok(Some(JobAsk {
             generation: G,
             built: Built {
+                left_out: false,
                 request: request(),
                 sources: sources.to_vec(),
             },
@@ -645,6 +646,7 @@ fn compact_built(key: JobKey, sources: &[ThreadId]) -> Input {
         result: Ok(Some(JobAsk {
             generation: G,
             built: Built {
+                left_out: false,
                 request: request(),
                 sources: sources.to_vec(),
             },
@@ -832,6 +834,7 @@ fn a_delete_of_a_quoted_task_voids_kumos_compaction() {
             result: Ok(Some(JobAsk {
                 generation: G,
                 built: Built {
+                    left_out: false,
                     request: request(),
                     sources: vec![MAIN, T],
                 },
@@ -957,10 +960,10 @@ fn ready_on(kind: ConnectionKind, tag: u64) -> Input {
             models: vec![ModelInfo {
                 slug: ModelSlug::new("haiku").expect("slug"),
                 display_name: ModelName::new("Haiku").expect("name"),
-                supported_efforts: None,
+                supported_efforts: EffortSet::new([Effort::Low]).filter(|_| kind == CLAUDE),
             }],
             trusted_draw: false,
-            images: Vec::new(),
+            images: Some(Vec::new()),
         }),
     )
 }
@@ -1007,6 +1010,7 @@ fn run_done_on(
             help_instructions: None,
         }),
         result: Ok(Built {
+            left_out: false,
             request: request(),
             sources: vec![T],
         }),
@@ -1145,7 +1149,7 @@ fn a_key_job_whose_model_a_refresh_dropped_ends_unsent_at_the_grant() {
                         supported_efforts: None,
                     })
                     .collect(),
-                images: Vec::new(),
+                images: Some(Vec::new()),
                 trusted_draw: false,
             }),
         ))
@@ -1184,7 +1188,7 @@ fn chatgpt_catalog(tag: u64, model: &str, efforts: Option<EffortSet>) -> Input {
                 supported_efforts: efforts,
             }],
             trusted_draw: false,
-            images: Vec::new(),
+            images: Some(Vec::new()),
         }),
     )
 }
@@ -1195,6 +1199,26 @@ fn chatgpt_choice(effort: Effort) -> ModelChoice {
         model: ModelSlug::new("sparse").unwrap(),
         effort,
     }
+}
+
+#[test]
+fn a_job_cannot_send_after_its_pinned_level_is_withdrawn() {
+    let mut core = reading();
+    let catalog = |level| chatgpt_catalog(0, "sparse", EffortSet::new([level]));
+    core.handle(catalog(Effort::Medium)).unwrap();
+    let job = key(2);
+    let effects = core
+        .handle(job_built_on(job, Some(chatgpt_choice(Effort::High))))
+        .unwrap();
+    assert!(matches!(effects.as_slice(), [Effect::StartJob { .. }]));
+    core.handle(catalog(Effort::Low)).unwrap();
+    assert_eq!(
+        core.handle(ready(job)),
+        Ok(vec![
+            Effect::Rebuild(SendKey::Job(job)),
+            Effect::CancelJob(job)
+        ])
+    );
 }
 
 #[test]

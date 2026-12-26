@@ -5,8 +5,8 @@ use std::time::Instant;
 
 use kumochi_protocol::Secret;
 use kumochi_protocol::message::{
-    AccountOp, AccountView, ClaudeCodeView, Cleanup, ConnectionOp, ControlToBrain, ControlToShell,
-    ErrorKey, GitHubOp, GitHubView, KeyView, PlanState, UserError,
+    AccountOp, AccountView, ClaudeCodeView, Cleanup, ConnectionKind, ConnectionOp, ControlToBrain,
+    ControlToShell, ErrorKey, GitHubOp, GitHubView, KeyView, PlanState, UserError,
 };
 use zeroize::Zeroizing;
 
@@ -15,7 +15,7 @@ use crate::claude_accounts::ClaudeAccounts;
 use crate::github_connections::GitHubConnections;
 use crate::key_paste::{
     Attempt, ClipboardAttempt, KeyPaste, KeyWriteJob, KeyWriteResult, PasteAdmission, Removal,
-    RemovalConfirmation,
+    RemovalConfirmation, SavedKey,
 };
 use crate::link::LinkEvent;
 use crate::platform::clipboard::KeyClipboardResult;
@@ -84,7 +84,7 @@ impl Status {
 
 /// What the control does. Disconnect is only dispatched after user confirmation. `SignIn` starts,
 /// replaces or enables a plan sign-in, starts GitHub's Connect, or first shows Claude Code's notice.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ActionKind {
     PasteKey,
     Check,
@@ -159,6 +159,10 @@ pub enum Surface {
 pub enum Line {
     Text(Text),
     Error(UserError),
+    /// Why Claude Code can't be used, in [`Strings::claude_status`]'s words.
+    ///
+    /// [`Strings::claude_status`]: crate::strings::Strings::claude_status
+    Claude(ClaudeCodeView),
 }
 
 /// A provider's status and the controls currently available.
@@ -419,7 +423,8 @@ impl Connections {
             let (heading, lines) = match provider {
                 Provider::ChatGptPlan => self.account_copy(status),
                 Provider::GitHub => self.github_copy(status),
-                Provider::ClaudePlan | Provider::ClaudeKey => (status.text(), Vec::new()),
+                Provider::ClaudePlan => (status.text(), self.claude_reason(status)),
+                Provider::ClaudeKey => (status.text(), Vec::new()),
             };
             Row {
                 provider,
@@ -435,9 +440,50 @@ impl Connections {
         })
     }
 
+    /// Why Claude Code isn't connected, while nothing is asked of it and it isn't only signed out.
+    /// A request that couldn't be sent has its own notice; what came before it is no reason.
+    fn claude_reason(&self, status: Status) -> Vec<Line> {
+        let reason = self.claude.view.filter(|view| {
+            matches!(status, Status::Empty | Status::Failed)
+                && !self.claude.send_failed
+                && !matches!(
+                    view,
+                    ClaudeCodeView::SignedOut { .. } | ClaudeCodeView::CleanupPending
+                )
+        });
+        reason.map(Line::Claude).into_iter().collect()
+    }
+
     /// The key row's paste, for readers outside Connections: a write in flight holds the erase.
     pub fn key_paste(&self) -> &KeyPaste {
         &self.key
+    }
+
+    /// The saved Anthropic key a check may find replaced; a check alone changes no account.
+    pub fn saved_key(&self) -> SavedKey {
+        self.key.saved_key()
+    }
+
+    /// Whether `kind`'s account is the one its listed models are for. While a change to it is
+    /// asked for, running or unconfirmed, the lists held here may still be the account before.
+    pub fn settled(&self, kind: ConnectionKind) -> bool {
+        match kind {
+            ConnectionKind::ChatGpt => {
+                self.chatgpt.waiting.is_none()
+                    && matches!(self.chatgpt.view, Some(AccountView::SignedIn { .. }))
+            }
+            ConnectionKind::ClaudeCode => {
+                self.claude.pending().is_none()
+                    && matches!(self.claude.view, Some(ClaudeCodeView::Ready { .. }))
+            }
+            ConnectionKind::AnthropicKey => self.key.settled(),
+            ConnectionKind::LocalChat => true,
+        }
+    }
+
+    /// The public link waits for the next account snapshot, not for sign-in to finish.
+    pub fn can_manage_usage(&self) -> bool {
+        self.chatgpt.waiting.is_none()
     }
 
     /// Whether every engine's state has arrived and none is set up, being checked or failing:
@@ -677,6 +723,21 @@ impl Connections {
                     Text::GitHubRefresh
                 }
             }
+            (ActionKind::Check, Intent::ChatGpt(AccountOp::CheckSavedSignIn)) => {
+                Text::AccountCheckAgain
+            }
+            (ActionKind::Check, Intent::ChatGpt(AccountOp::LoadModels)) => Text::AccountLoadModels,
+            (ActionKind::Check, Intent::ChatGpt(AccountOp::Retry))
+                if matches!(self.chatgpt.view, Some(AccountView::Busy)) =>
+            {
+                Text::AccountTryAgain
+            }
+            (ActionKind::Check | ActionKind::Disconnect, Intent::ChatGpt(AccountOp::Retry)) => {
+                Text::Retry
+            }
+            (ActionKind::Disconnect, Intent::ChatGpt(AccountOp::ForgetSavedSignIn(_))) => {
+                Text::AccountForget
+            }
             (ActionKind::Disconnect, _) => Text::ConnectionDisconnect,
             (ActionKind::CancelSignIn, _) => Text::AccountCancel,
             (ActionKind::SignIn, Intent::ReviewClaude) => Text::ClaudeReview,
@@ -731,11 +792,18 @@ impl Connections {
             {
                 Intent::Claude(ConnectionOp::FindClaudeCode)
             }
-            (Provider::ChatGptPlan, ActionKind::Check) => {
-                [AccountOp::CheckSavedSignIn, AccountOp::LoadModels]
-                    .into_iter()
-                    .find(|op| self.chatgpt.allows(*op))
-                    .map(Intent::ChatGpt)?
+            // An unfinished sign-out's Retry finishes it, so Disconnect asks first.
+            (Provider::ChatGptPlan, ActionKind::Check)
+                if !matches!(self.chatgpt.view, Some(AccountView::SigningOut { .. })) =>
+            {
+                [
+                    AccountOp::CheckSavedSignIn,
+                    AccountOp::LoadModels,
+                    AccountOp::Retry,
+                ]
+                .into_iter()
+                .find(|op| self.chatgpt.allows(*op))
+                .map(Intent::ChatGpt)?
             }
             (Provider::ChatGptPlan, ActionKind::Disconnect) => {
                 let op = match self.chatgpt.view {

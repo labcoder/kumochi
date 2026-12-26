@@ -1,6 +1,6 @@
 [package]
 name = "kumochi-shell-nsh"
-description = "Kumochi's NativeShell shell, kumochi-nsh: the shell that will replace the GPUI one."
+description = "Kumochi's shell, kumochi-nsh, built on NativeShell: everything the user sees, hears and touches."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,6 +10,11 @@ publish.workspace = true
 [[bin]]
 name = "kumochi-nsh"
 path = "src/main.rs"
+
+[[test]]
+name = "mac_dock_focus"
+path = "src/platform/macos/typing/focus_check.rs"
+harness = false
 
 [dependencies]
 async-channel = "2"
@@ -29,7 +34,11 @@ time = { version = "0.3.55", features = ["formatting", "local-offset", "macros"]
 tracing.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
+dispatch2 = { version = "=0.3.1", default-features = false, features = ["std"] }
 nsh-platform-macos.workspace = true
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["NSDraggingItem", "NSDraggingSession"] }
+objc2-quartz-core = { version = "=0.3.2", default-features = false, features = ["std", "CATransaction"] }
+rustix = { version = "1", features = ["fs"] }
 
 [target.'cfg(windows)'.dependencies]
 nsh-platform-windows.workspace = true
@@ -71,15 +80,19 @@ kumochi-protocol.workspace = true
 kumochi-shell-core = { workspace = true, features = ["test-support"] }
 # The fake stage the pump's drawing tests answer a painter with.
 kumochi-render = { path = "../render", features = ["test-support"] }
+# Kumo's tests draw with his shader, which only the Windows and Mac platform crates turn on.
+nsh-core = { workspace = true, features = ["shader"] }
 
 [target.'cfg(windows)'.dev-dependencies]
+# The job a drawing worker can't start in.
+kumochi-process.workspace = true
 # The test hooks and display capture the vendored platform crate's own hosting tests use; never
 # in a shipped build (shell-nsh.md).
 nsh-platform-windows = { workspace = true, features = ["test-support"] }
 
 [features]
-# First light's Mac shell: its link takes the lock and log at the brain's READY. Debug builds only;
-# without it the Mac shell exits 69.
+# The Mac debug build's drawing replay and draw timing flag, and the key row's Paste with
+# `key-paste-acceptance`. Debug builds only.
 first-light = ["kumochi-shell-core/first-light"]
 # The Mac key row's Paste, for the owner's acceptance run with `first-light`. Debug builds only.
 key-paste-acceptance = ["kumochi-shell-core/key-paste-acceptance"]

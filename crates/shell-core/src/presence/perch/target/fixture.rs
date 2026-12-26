@@ -1,6 +1,6 @@
 //! The hosts and drags the perch's tests and the carry's tests share.
 
-use crate::platform::host::{HostId, Label, PhysicalRect, WatchGen};
+use crate::platform::host::{Facts, HostFacts, HostId, Label, PhysicalRect, WatchGen};
 use crate::presence::drag::Generation;
 use crate::presence::perch::caption::{Caption, Exclusions, Source, WindowTarget};
 use crate::presence::perch::place::Placement;
@@ -39,6 +39,28 @@ pub fn host(id: HostId, dx: i32) -> WindowTarget {
             source: Source::Inferred,
         },
         exclusions,
+        label: Label::new(&[]),
+    }
+}
+
+/// What a read of `host(id, dx)` finds: 800 × 600 with standard buttons at its right.
+pub fn facts(id: HostId, dx: i32) -> HostFacts {
+    let frame = rect(100 + dx, 200, 900 + dx, 800);
+    HostFacts {
+        id,
+        caption: Facts {
+            per_monitor_v2: true,
+            captioned: true,
+            bounds: frame,
+            frame,
+            work_area: rect(0, 0, 1920, 1040),
+            layout_dpi: 96,
+            monitor_dpi: 96,
+            title_bar: None,
+            buttons: None,
+            top_inset: 31,
+            button_width: 36,
+        },
         label: Label::new(&[]),
     }
 }

@@ -1,3 +1,4 @@
+// Modified for Kumochi: tray menus tracked from the run loop (docs/development/shell-nsh.md).
 //! The window's chrome (`nsh/desktop`): its title, the hidden title bar,
 //! drag regions, the application menu and context menus.
 //!

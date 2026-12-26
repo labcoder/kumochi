@@ -247,7 +247,7 @@ fn a_newer_schema_is_refused() {
         Store::open(&scratch.db()),
         Err(StoreError::NewerSchema {
             found: 99,
-            known: 19
+            known: 23
         })
     ));
 }
@@ -259,12 +259,112 @@ fn user_version(db: &Path) -> i64 {
         .expect("the version")
 }
 
+/// V21 marks who each earlier turn was for: the cloud, except in a task saved on the local route,
+/// where it's the server that task is bound to, or nobody known when it has none.
+#[test]
+fn a_v20_store_learns_who_each_turn_was_for() {
+    let scratch = Scratch::new("schema-v21");
+    let db = store_at(scratch.dir(), 20);
+    let tag = 7u64.to_be_bytes().to_vec();
+    let raw = Connection::open(&db).expect("raw open");
+    raw.execute(
+        "INSERT INTO threads (id, title, created_ms, updated_ms, connection, local_tag)
+         VALUES (12, 'unset', 1, 1, NULL, NULL), (13, 'cloud', 1, 1, 'chatgpt', NULL),
+                (14, 'bound', 1, 1, 'local_chat', ?1), (15, 'unbound', 1, 1, 'local_chat', NULL)",
+        [&tag],
+    )
+    .expect("threads");
+    raw.execute_batch(
+        "INSERT INTO runs (id, thread, state, started_ms)
+         VALUES (2, 12, 'done', 1), (3, 13, 'done', 1), (4, 14, 'done', 1), (5, 15, 'done', 1);",
+    )
+    .expect("runs");
+    drop(raw);
+    drop(Store::open(&db).expect("the store migrates"));
+    let raw = Connection::open(&db).expect("raw open");
+    let marked: Vec<(i64, bool, Option<Vec<u8>>)> = raw
+        .prepare("SELECT id, cloud, local_tag FROM runs ORDER BY id")
+        .expect("prepared")
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .expect("read")
+        .collect::<Result<_, _>>()
+        .expect("rows");
+    assert_eq!(
+        marked,
+        [
+            (2, true, None),
+            (3, true, None),
+            (4, false, Some(tag.clone())),
+            (5, false, None),
+        ]
+    );
+    for (cloud, tag) in [(1, tag), (0, vec![0; 8]), (0, vec![1; 4])] {
+        assert!(
+            raw.execute(
+                "UPDATE runs SET cloud = ?1, local_tag = ?2 WHERE id = 5",
+                rusqlite::params![cloud, tag],
+            )
+            .is_err()
+        );
+    }
+    for sent_on in ["cloud = 1", "local_tag = x'0000000000000007'"] {
+        let both = format!("UPDATE runs SET sent_on = 'chatgpt/m', {sent_on} WHERE id = 5");
+        assert!(raw.execute(&both, []).is_err(), "{sent_on}");
+    }
+}
+
+/// V20 adds the tag table without touching a thread's stored tag, backfills nothing, and
+/// refuses a tag that names no server.
+#[test]
+fn a_v19_store_keeps_its_bound_tags_and_gains_the_tag_table() {
+    let scratch = Scratch::new("schema-v20");
+    let db = store_at(scratch.dir(), 19);
+    let tag = 7u64.to_be_bytes().to_vec();
+    Connection::open(&db)
+        .expect("raw open")
+        .execute(
+            "INSERT INTO threads (title, created_ms, updated_ms, local_tag) VALUES ('bound', 1, 1, ?1)",
+            rusqlite::params![tag],
+        )
+        .expect("a bound thread");
+    drop(Store::open(&db).expect("the store migrates"));
+    assert_eq!(user_version(&db), 23);
+    let raw = Connection::open(&db).expect("raw open");
+    let bound: Option<Vec<u8>> = raw
+        .query_row(
+            "SELECT local_tag FROM threads WHERE title = 'bound'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("the tag");
+    assert_eq!(bound, Some(tag), "the stored tag is untouched");
+    let tags: i64 = raw
+        .query_row("SELECT count(*) FROM local_tags", [], |row| row.get(0))
+        .expect("the table");
+    assert_eq!(tags, 0, "nothing is backfilled");
+    raw.execute(
+        "INSERT INTO local_tags (tag, endpoint, model) VALUES (?1, 'e', 'm')",
+        rusqlite::params![1u64.to_be_bytes().to_vec()],
+    )
+    .expect("a tag");
+    for bad in [vec![0u8; 8], vec![1u8; 4]] {
+        assert!(
+            raw.execute(
+                "INSERT INTO local_tags (tag, endpoint, model) VALUES (?1, 'e', 'm')",
+                rusqlite::params![bad],
+            )
+            .is_err(),
+            "a tag that names no server: {bad:?}"
+        );
+    }
+}
+
 #[test]
 fn a_v11_store_moves_past_every_version_a_pre_lock_build_knows() {
     let scratch = Scratch::new("schema-v11");
     let db = store_at(scratch.dir(), 11);
     drop(Store::open_existing(&db).expect("the existing store"));
-    assert_eq!(user_version(&db), 19);
+    assert_eq!(user_version(&db), 23);
     let cutoffs: i64 = Connection::open(&db)
         .expect("raw open")
         .query_row("SELECT count(*) FROM chatgpt_recovery_context", [], |row| {
@@ -272,6 +372,25 @@ fn a_v11_store_moves_past_every_version_a_pre_lock_build_knows() {
         })
         .expect("the cutoff table exists");
     assert_eq!(cutoffs, 0);
+}
+
+#[test]
+fn a_v21_stores_tasks_are_linked_to_no_app() {
+    let scratch = Scratch::new("schema-v21");
+    let db = store_at(scratch.dir(), 21);
+    Connection::open(&db)
+        .expect("raw open")
+        .execute_batch("INSERT INTO threads (title, created_ms, updated_ms) VALUES ('old', 1, 1)")
+        .expect("an older task");
+    let store = Store::open_existing(&db).expect("the existing store");
+    assert_eq!(user_version(&db), 23);
+    let linked: Option<String> = store
+        .conn
+        .query_row("SELECT app FROM threads WHERE title = 'old'", [], |row| {
+            row.get(0)
+        })
+        .expect("the older task");
+    assert_eq!(linked, None);
 }
 
 #[test]
@@ -312,7 +431,7 @@ fn a_recovered_v12_store_keeps_its_cutoff_at_v13() {
         )
         .expect("a store the recovery operation took to v12");
     let store = Store::open_existing(&db).expect("the recovered store");
-    assert_eq!(user_version(&db), 19);
+    assert_eq!(user_version(&db), 23);
     let row: (Vec<u8>, i64, i64) = store
         .conn
         .query_row("SELECT * FROM chatgpt_recovery_context", [], |row| {
@@ -341,7 +460,7 @@ fn a_store_another_connection_holds_is_not_migrated() {
     assert!(matches!(opened, Err(StoreError::Shared)));
     drop(old);
     drop(Store::open_existing(&db).expect("alone, the store opens"));
-    assert_eq!(user_version(&db), 19);
+    assert_eq!(user_version(&db), 23);
 }
 
 #[test]
@@ -419,7 +538,7 @@ fn a_store_under_the_old_name_is_adopted_once_and_swept_at_each_start() {
     let old = old_name(&db);
     let store = Store::open(&db).expect("the adopted store");
     assert_eq!(titles(&store), ["kept"]);
-    assert_eq!(user_version(&db), 19);
+    assert_eq!(user_version(&db), 23);
     store.leftovers().remove().expect("the old file goes");
     assert!(!old.exists());
     drop(store);
@@ -1125,6 +1244,35 @@ fn a_deletion_that_fails_again_at_start_stays_hidden_and_is_reported() {
     assert_eq!(store.pages().search_ids(MARKER).expect("search").len(), 0);
 }
 
+/// Deleting a linked task takes its app's name out of every file. Mutation: keep the name in a
+/// table the delete doesn't clear.
+#[test]
+fn a_deleted_tasks_app_leaves_every_file() {
+    let scratch = Scratch::new("delete-app");
+    let mut store = Store::open(&scratch.db()).expect("store");
+    let (high, run) = store.high_water().expect("high water");
+    let (task, run) = (ThreadId(high.0 + 1), RunId(run.0 + 1));
+    let app = kumochi_protocol::message::AppName::new(MARKER).expect("a name");
+    store
+        .begin_linked_turn(
+            (task, Some("t"), Some(&app)),
+            run,
+            ("hi", true),
+            None,
+            None,
+            super::threads::Claim::Cloud,
+        )
+        .expect("turn");
+    store.end_run(task, run, &[], RunEnd::Done).expect("ended");
+    assert!(contains_marker(&scratch.db()), "the name was stored");
+    store.begin_delete(task).expect("begin");
+    store.finish_delete(task).expect("finish");
+    assert_eq!(purge(&mut store), Swap::Done);
+    assert!(!contains_marker(&scratch.db()), "found while open");
+    drop(store);
+    assert!(!contains_marker(&scratch.db()), "found after close");
+}
+
 /// The deleted rows are zeroed in every file. At this scale no page splits and no FTS segment
 /// spans two leaves, so it can't see the stale copies that page gaps and `events_fts_idx` keys
 /// keep at real sizes; the purge PR's test covers those.
@@ -1652,6 +1800,26 @@ fn a_link_that_fails_otherwise_keeps_the_old_store() {
         purge_files(&scratch.db()),
         vec![beside(&scratch.db(), ".purge-clean")]
     );
+}
+
+#[test]
+fn a_move_that_took_effect_despite_an_error_keeps_the_old_copy_until_the_sweep() {
+    let scratch = Scratch::new("move-uncertain");
+    let mut store = Store::open(&scratch.db()).expect("store");
+    owed_purge(&mut store);
+    let kept = store.pages().search_ids("kept").unwrap();
+    assert_eq!(kept.len(), 1);
+    let copy = clean_copy(&store);
+    let result = store.swap_with(&copy, |db, old| {
+        crate::platform::link_file(db, old)?;
+        crate::platform::replace_file(&beside(db, ".purge-clean"), db)
+    });
+    assert!(matches!(result, Err(StoreError::Purge(_))));
+    assert!(beside(&scratch.db(), ".purge-old").exists());
+    assert!(!store.purge_pending());
+    assert_eq!(store.pages().search_ids("kept").unwrap(), kept);
+    store.leftovers().remove().unwrap();
+    assert_eq!(purge_files(&scratch.db()), Vec::<PathBuf>::new());
 }
 
 #[test]

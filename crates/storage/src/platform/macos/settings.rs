@@ -117,6 +117,13 @@ pub fn replace_settings(
     text: &[u8],
 ) -> Result<(), SettingsWriteError> {
     let held = product_chain(support, product, true)?.ok_or(Untrusted::Io)?;
+    replace_held_settings(&held, text)
+}
+
+pub(super) fn replace_held_settings(
+    held: &Directories,
+    text: &[u8],
+) -> Result<(), SettingsWriteError> {
     let (name, temp) = leaves()?;
     let folder = held.last()?;
     let user = held.user();
@@ -140,7 +147,7 @@ pub fn replace_settings(
     if let Some((file, _)) = &old {
         inspect_private(file, user, ObjectKind::Regular)?;
     }
-    still_private(&held, &staged, &temp, &identity)?;
+    still_private(held, &staged, &temp, &identity)?;
     let old = old.map(|(_, checked)| checked);
     unchanged(folder, &name, old.as_ref())?;
     if let Err(error) = rename(folder, &temp, &name) {
@@ -162,7 +169,7 @@ pub fn replace_settings(
     }
     #[cfg(test)]
     hook(Point::Last);
-    still_private(&held, &staged, &name, &identity).map_err(|_| SettingsWriteError::Unconfirmed)
+    still_private(held, &staged, &name, &identity).map_err(|_| SettingsWriteError::Unconfirmed)
 }
 
 /// The admitted anchor's chain with the private product folder last; `None` only when `create`

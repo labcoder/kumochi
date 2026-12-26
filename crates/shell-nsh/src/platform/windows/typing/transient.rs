@@ -4,14 +4,17 @@ use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
 
-use kumochi_shell_core::platform::presence::focus;
+use kumochi_shell_core::platform::presence::{self, focus};
 use windows::Win32::Foundation::{CloseHandle, HWND};
 use windows::Win32::System::SystemInformation::{GetSystemWindowsDirectoryW, GetTickCount};
 use windows::Win32::System::Threading::{
     OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::Input::Ime::ImmGetDefaultIMEWnd;
-use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetShellWindow};
+use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
+use windows::Win32::UI::WindowsAndMessaging::{
+    GW_ENABLEDPOPUP, GetClassNameW, GetShellWindow, GetWindow,
+};
 use windows::core::PWSTR;
 
 pub(super) fn event_clock() -> u32 {
@@ -38,6 +41,27 @@ pub(super) fn taskbar(window: HWND) -> bool {
     ]
     .iter()
     .any(|name| name.encode_utf16().eq(class.iter().copied()))
+}
+
+/// Whether `window` takes no input, as while a dialog is open over it.
+pub(super) fn blocked(window: HWND) -> bool {
+    // SAFETY: a plain query of a window's state.
+    !unsafe { IsWindowEnabled(window) }.as_bool()
+}
+
+/// The window that takes input for `panel`: itself, or the dialog open over it. None while neither
+/// does.
+pub(super) fn unblocked(panel: HWND) -> Option<HWND> {
+    if !blocked(panel) {
+        return Some(panel);
+    }
+    // SAFETY: a plain query of the windows `panel` owns. With none enabled it answers `panel`.
+    let dialog = unsafe { GetWindow(panel, GW_ENABLEDPOPUP) }.ok()?;
+    (!blocked(dialog) && presence::shown(dialog) && ours(dialog)).then_some(dialog)
+}
+
+pub(super) fn ours(window: HWND) -> bool {
+    focus::process_of(window) == std::process::id()
 }
 
 pub(super) fn owns(panel: HWND, front: HWND) -> Option<bool> {

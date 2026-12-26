@@ -129,6 +129,20 @@ pub enum SpeechStop {
     Speaker,
     /// The run is fenced and the brain told, then its speaker stops.
     Run,
+    /// As [`Self::Run`], except that a fully written run loses only its voice
+    /// ([`Runs::quiet_run`]).
+    Voice,
+}
+
+impl SpeechStop {
+    /// This stop as Esc or a hold asks it: a typed question ends the old answer's drawing too.
+    #[must_use]
+    pub fn sparing_the_drawing(self) -> Self {
+        match self {
+            Self::Run => Self::Voice,
+            other => other,
+        }
+    }
 }
 
 /// What the shell knows is moving or on screen.
@@ -216,14 +230,26 @@ fn presenter_clears(presenter: &Presenter) -> bool {
 }
 
 /// The run Esc's stop would stop at `now`: the moving run, else the one whose drawing still
-/// moves.
+/// moves. A written run whose voice was stopped here counts only while a drawing has work left.
 pub fn moving_run(runs: &Runs, presenter: &Presenter, now: Instant) -> Option<RunId> {
-    runs.stoppable()
+    runs.moving()
+        .or_else(|| quieted_run(runs, presenter, now))
         .map(|run| drawing_stop_target(presenter, run, now).unwrap_or(run))
         .or_else(|| {
             let moving = presenter.live_work(now);
             presenter.stoppable_run().filter(|_| moving)
         })
+}
+
+/// The written run whose voice was stopped here, while its own drawing has work left for Esc to
+/// end.
+fn quieted_run(runs: &Runs, presenter: &Presenter, now: Instant) -> Option<RunId> {
+    let drawn = presenter
+        .stoppable_run()
+        .filter(|_| presenter.live_work(now));
+    runs.stoppable()
+        .filter(|_| runs.moving().is_none())
+        .filter(|&run| drawn == Some(run))
 }
 
 fn drawing_stop_target(presenter: &Presenter, run: RunId, now: Instant) -> Option<RunId> {
@@ -253,6 +279,8 @@ pub fn run_stop(presenter: &Presenter, message: ControlToBrain, now: Instant) ->
 pub enum MovingStop {
     /// The moving run is fenced; resolve its stop against the drawings at delivery.
     Run(ControlToBrain),
+    /// The moving run is fully written: tell its `StopSpeech`, and leave its drawing.
+    Voice(ControlToBrain),
     /// Only a drawing moves: place the drawings, then [`stop_drawing`].
     Drawing,
     Idle,
@@ -264,11 +292,14 @@ pub fn stop_moving(
     presenter: &Presenter,
     now: Instant,
 ) -> (MovingStop, Option<ControlToBrain>) {
+    let quieted = quieted_run(runs, presenter, now);
     let stopped = runs.stop();
-    let stop = match stopped.run {
-        Some(message) => MovingStop::Run(message),
-        None if presenter.live_work(now) => MovingStop::Drawing,
-        None => MovingStop::Idle,
+    let run = stopped.run.or_else(|| runs.fence_run(quieted?));
+    let stop = match (run, stopped.voice) {
+        (Some(message), _) => MovingStop::Run(message),
+        (None, Some(message)) => MovingStop::Voice(message),
+        (None, None) if presenter.live_work(now) => MovingStop::Drawing,
+        (None, None) => MovingStop::Idle,
     };
     (stop, stopped.pictured)
 }
@@ -310,6 +341,41 @@ pub fn clear(runs: &mut Runs, presenter: &Presenter) -> Cleared {
             AfterClear::Tell(effect.clear)
         },
     }
+}
+
+/// Settle only the presenter's cleared IDs in the runs. Esc's unscoped clear would also cancel
+/// a hold, forget typed recovery and clear unrelated snapshots.
+pub(crate) fn app_switched(
+    runs: &mut Runs,
+    presenter: &mut Presenter,
+    at: Instant,
+    now: Instant,
+) -> Result<Vec<Effect>, Broken> {
+    let effects = presenter.app_switched(at, now)?;
+    Ok(release_cleared(runs, effects))
+}
+
+/// [`app_switched`]'s clear for what a later receipt says was on screen by then.
+pub(crate) fn clear_left_over(
+    runs: &mut Runs,
+    presenter: &mut Presenter,
+    now: Instant,
+) -> Result<Vec<Effect>, Broken> {
+    let effects = presenter.clear_left_over(now)?;
+    Ok(release_cleared(runs, effects))
+}
+
+fn release_cleared(runs: &mut Runs, mut effects: Vec<Effect>) -> Vec<Effect> {
+    let mut credit = 0;
+    for effect in &effects {
+        if let Effect::Control(ControlToBrain::ClearScenes { scene_ids }) = effect {
+            credit += runs.remove_scenes(scene_ids);
+        }
+    }
+    if credit > 0 {
+        effects.insert(0, Effect::Credit(credit));
+    }
+    effects
 }
 
 /// One exact run's stop at the presenter, for a press or a hold that names that run.
@@ -635,14 +701,14 @@ mod tests {
     use super::{
         Activity, AfterClear, AfterPull, Edit, Escape, EscapeHold, Interrupt, Lead, MarkedAnswer,
         MovingStop, Panel, PlainEscape, PlainMatch, Press, RunStop, SpeechEscapeOwner, SpeechPress,
-        SpeechRoute, SpeechStop, TalkEscape, TalkEscapeRefused, clear, decide, local_decision,
-        moving_run, run_stop, stop_drawing, stop_moving,
+        SpeechRoute, SpeechStop, TalkEscape, TalkEscapeRefused, app_switched, clear, decide,
+        local_decision, moving_run, run_stop, stop_drawing, stop_moving,
     };
     use crate::drawing::Chunk;
     use crate::link::output::ActiveRun;
     use crate::presenter::fixture::{
-        FRAME, arrive, begin, commit_as, controls, credit, described, live, presenter, rect,
-        scene_ids, snapshot,
+        FRAME, GENERATION, Shaper, arrive, begin, commit_as, controls, credit, described, live,
+        only_job, presenter, rect, scene_ids, snapshot,
     };
     use crate::runs::Runs;
     use crate::settings::Field;
@@ -675,6 +741,51 @@ mod tests {
             stop_drawing(&mut presenter, now).is_none(),
             "no drawing run to stop"
         );
+    }
+
+    /// Esc for a turn still waiting leaves a written answer with nothing left to draw to end done.
+    /// Mutation: fence a quieted run whether or not a drawing has work left.
+    #[test]
+    fn a_quieted_answer_with_no_drawing_left_gives_esc_nothing_to_stop() {
+        let mut runs = Runs::default();
+        let presenter = presenter();
+        runs.apply_state(ANSWER, ThreadId(1), Phase::Answering, None);
+        runs.apply_data(DataToShell::ReplyWritten { run: ANSWER }, 1);
+        let now = Instant::now();
+        assert!(matches!(
+            stop_moving(&mut runs, &presenter, now).0,
+            MovingStop::Voice(ControlToBrain::StopSpeech { run: ANSWER })
+        ));
+        assert_eq!(moving_run(&runs, &presenter, now), None);
+        assert!(matches!(
+            stop_moving(&mut runs, &presenter, now).0,
+            MovingStop::Idle
+        ));
+        assert!(!runs.output_fenced(ANSWER));
+    }
+
+    /// With an older answer's drawing still moving, the next Esc ends that drawing and leaves the
+    /// quieted answer, which drew nothing, to end done. Mutation: fence a quieted run while any
+    /// drawing has work left.
+    #[test]
+    fn an_older_drawing_does_not_make_a_quieted_answer_count_as_stopped() {
+        let (mut presenter, now) = live();
+        let older = RunId(ANSWER.0 - 1);
+        begin(&mut presenter, MARKED, now);
+        commit_as(&mut presenter, older, MARKED, 0, rect("target"), now).expect("an older drawing");
+        let mut runs = Runs::default();
+        runs.apply_state(ANSWER, ThreadId(1), Phase::Answering, None);
+        runs.apply_data(DataToShell::ReplyWritten { run: ANSWER }, 1);
+        assert!(matches!(
+            stop_moving(&mut runs, &presenter, now).0,
+            MovingStop::Voice(ControlToBrain::StopSpeech { run: ANSWER })
+        ));
+        assert_eq!(moving_run(&runs, &presenter, now), Some(older));
+        assert!(matches!(
+            stop_moving(&mut runs, &presenter, now).0,
+            MovingStop::Drawing
+        ));
+        assert!(!runs.output_fenced(ANSWER));
     }
 
     #[test]
@@ -789,6 +900,61 @@ mod tests {
         );
         assert_eq!(scene_ids(&presenter), Vec::<SceneId>::new());
         assert_eq!(typing_panel_decision(&runs, &presenter), Escape::Dismiss);
+    }
+
+    #[test]
+    fn an_app_switch_with_nothing_shown_does_nothing() {
+        let (mut presenter, now) = live();
+        let mut runs = Runs::default();
+        runs.apply_state(ANSWER, ThreadId(1), Phase::Answering, None);
+        let step = Step {
+            label: "drawing".into(),
+        };
+        let frame = DataToShell::StepCommit {
+            run: ANSWER,
+            scene: MARKED,
+            index: 0,
+            step,
+        };
+        runs.apply_data(frame, 40);
+        begin(&mut presenter, SceneId(8), now);
+        let effects =
+            app_switched(&mut runs, &mut presenter, Instant::now(), now).expect("a switch");
+        assert!(effects.is_empty());
+        assert_eq!(runs.escape_scenes(), Some([Some(MARKED), None, None, None]));
+        assert_eq!(scene_ids(&presenter), [SceneId(8)]);
+        assert_eq!(runs.stoppable(), Some(ANSWER));
+    }
+
+    #[test]
+    fn an_app_switch_mid_answer_clears_its_drawing_and_the_answer_goes_on_drawing() {
+        let mut runs = Runs::default();
+        let (mut presenter, now) = live();
+        runs.apply_state(ANSWER, ThreadId(1), Phase::Answering, None);
+        let draw = |presenter: &mut crate::presenter::Presenter, scene| {
+            begin(presenter, scene, now);
+            let step = commit_as(presenter, ANSWER, scene, 0, rect("a"), now).expect("a step");
+            presenter
+                .completed(only_job(step).run(&mut Shaper), now)
+                .expect("prepared");
+            presenter.advance(GENERATION, now).expect("activate");
+            assert!(presenter.sample_at(now).expect("sample").0.visible);
+            let frames = presenter.frames();
+            frames.borrow_mut().shown = true;
+            assert!(!frames.borrow().paint(|_, _| Ok::<_, ()>(())));
+            assert_eq!(presenter.on_screen(), [Some(scene), None, None, None]);
+        };
+        draw(&mut presenter, MARKED);
+        let effects =
+            app_switched(&mut runs, &mut presenter, Instant::now(), now).expect("a switch");
+        let clear = ControlToBrain::ClearScenes {
+            scene_ids: vec![MARKED],
+        };
+        assert_eq!(effects.len(), 1);
+        assert_eq!(controls(&effects), [&clear], "a clear and no stop");
+        assert_eq!(scene_ids(&presenter), []);
+        assert_eq!(moving_run(&runs, &presenter, now), Some(ANSWER));
+        draw(&mut presenter, SceneId(8));
     }
 
     #[test]

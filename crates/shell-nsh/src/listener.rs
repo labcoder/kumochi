@@ -1,8 +1,9 @@
-//! Routes the one armed key listener to a focused shortcut editor or to the default chord, on the
-//! UI thread, for every system. A press reaches the pump only from the route that rendered it and
-//! an editor whose window is in front; Capture, Practice and the save check focus the keys on that
-//! window, and the default route leases the talk chord once the keys prove neutral. What differs
-//! by system comes through [`Listen`]. How it fits: docs/development/input.md.
+//! Routes the one armed key listener to a focused shortcut editor or to the live chord, the
+//! default or a saved custom one, on the UI thread, for every system. A press reaches the pump only
+//! from the route that rendered it and an editor whose window is in front; Capture, Practice and
+//! the save check focus the keys on that window, and a live route leases its chord once the keys
+//! prove neutral. What differs by system comes through [`Listen`]. How it fits:
+//! docs/development/input.md.
 
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
@@ -11,6 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
 use async_channel::Sender;
+use kumochi_protocol::message::ShortcutChord;
 use kumochi_shell_core::input::shortcut::{
     self as keys, Practice,
     binding::{Action, Listener, Route, Target},
@@ -22,7 +24,6 @@ use crate::platform::keys::Legacy;
 use crate::platform::shell::NativeEvent;
 use crate::platform::shortcut::{ACTIVE, CLOSED_THROUGH, Event, Lease, REQUESTED, Section};
 
-const DEFAULT: Target = Target::Default;
 static NEXT_EPOCH: AtomicU64 = AtomicU64::new(0);
 
 /// Whether the keys' input stayed continuous through what they last heard. A system says so from
@@ -49,11 +50,16 @@ pub(crate) trait Listen: 'static {
     fn reset(keys: &Self::Keys, proxy: Self::Proxy);
     /// Whether every key is proved up now.
     fn neutral(keys: &Self::Keys) -> bool;
-    /// Focuses the keys on `window`. The callback returns the next requested deadline, which
-    /// must be delivered with fresh held-key proof; false if the keys can't focus.
+    /// Hears the saved custom `chord` from any window, until the next reset; false if the keys
+    /// can't.
+    fn listen(keys: &Rc<Self::Keys>, proxy: Self::Proxy, chord: ShortcutChord) -> bool;
+    /// Focuses the keys on `window`, for the practised `chord` if there is one. The callback
+    /// returns the next requested deadline, which must be delivered with fresh held-key proof;
+    /// false if the keys can't focus.
     fn focus(
         keys: &Self::Keys,
         window: &Self::Window,
+        chord: Option<ShortcutChord>,
         tell: impl Fn(keys::Event, Instant) -> Option<Instant> + 'static,
     ) -> bool;
     /// Whether the keys could focus on `window` now; observes nothing.
@@ -110,7 +116,7 @@ impl<L: Listen> Router<L> {
 
     /// Hands an editor's `action` on the route `serial` to the pump. Capture, Try and Restore
     /// pass only from the current route, an editor in front and a `live` press, which retires the
-    /// default's lease; a leave or save passes only from the editor that started the attempt.
+    /// live chord's lease; a leave or save passes only from the editor that started the attempt.
     pub(crate) fn press(
         &self,
         opening: u64,
@@ -172,7 +178,8 @@ impl<L: Listen> Router<L> {
     }
 
     /// Installs `route` unless a newer one came first: the keys reset, then focus on the editor
-    /// it names, or watch for the default's neutral, and the pump hears whether they could.
+    /// it names, hear a custom chord, or watch for a live chord's neutral, and the pump hears
+    /// whether they could.
     pub(crate) fn install(&self, route: Route) {
         if REQUESTED.load(Ordering::SeqCst) != route.serial {
             return;
@@ -200,10 +207,20 @@ impl<L: Listen> Router<L> {
         if matches!(route.target, Target::Off) {
             return;
         }
-        if route.target == DEFAULT {
-            if let Some((keys, _)) = listener {
-                self.observe_neutral(&keys);
+        if route.target.live() {
+            let Some((keys, proxy)) = listener else {
+                return;
+            };
+            if let Target::Custom(chord) = route.target
+                && !L::listen(&keys, proxy, chord)
+            {
+                tell(
+                    &tell_route,
+                    Event::Checked(route.serial, Listener::Unavailable),
+                );
+                return;
             }
+            self.observe_neutral(&keys);
             return;
         }
         let available = listener.is_some_and(|(keys, _)| {
@@ -215,7 +232,7 @@ impl<L: Listen> Router<L> {
                 Target::Capture(owner) if opening == owner => {
                     let capture = RefCell::new(Capture::default());
                     let output = tell_route.clone();
-                    L::focus(&keys, &window, move |event, _| {
+                    L::focus(&keys, &window, None, move |event, _| {
                         let event = editor.event(event);
                         if let Some(outcome) = capture.borrow_mut().observe(event) {
                             tell(&output, Event::Captured(route.serial, outcome));
@@ -226,7 +243,7 @@ impl<L: Listen> Router<L> {
                 Target::Practice(owner, chord) if opening == owner => {
                     let practice = RefCell::new(Practice::new(chord));
                     let output = tell_route.clone();
-                    L::focus(&keys, &window, move |event, at| {
+                    L::focus(&keys, &window, Some(chord), move |event, at| {
                         let event = editor.event(event);
                         let mut practice = practice.borrow_mut();
                         if let Some(outcome) = practice.observe(event, at) {
@@ -236,7 +253,6 @@ impl<L: Listen> Router<L> {
                     })
                 }
                 Target::Check(owner, _) if opening == owner => L::can_focus(&keys, &window),
-                // Global custom recognition remains off until the attended AltGr proof.
                 _ => false,
             }
         });
@@ -267,15 +283,15 @@ impl<L: Listen> Router<L> {
         }
     }
 
-    /// Leases the default chord to a new epoch once `keys` prove neutral on the current default
-    /// route that no lease holds yet, and tells the pump it's ready.
+    /// Leases the live chord to a new epoch once `keys` prove neutral on the current live route
+    /// that no lease holds yet, and tells the pump it's ready.
     fn observe_neutral(&self, keys: &L::Keys) {
         let wired = self.wired.borrow();
         let Some(wired) = wired.as_ref() else {
             return;
         };
         let route = wired.route;
-        if route.target == DEFAULT
+        if route.target.live()
             && REQUESTED.load(Ordering::SeqCst) == route.serial
             && CLOSED_THROUGH.load(Ordering::SeqCst) < route.serial
             && ACTIVE.load(Ordering::SeqCst) == 0
@@ -288,7 +304,7 @@ impl<L: Listen> Router<L> {
     }
 
     /// The keys heard something, after it was delivered: a broken `continuity` ends the
-    /// default's lease, and only a new neutral proof takes one again.
+    /// live chord's lease, and only a new neutral proof takes one again.
     pub(crate) fn heard(&self, continuity: Continuity, keys: &L::Keys) {
         if continuity == Continuity::Broke {
             invalidate();
@@ -296,19 +312,19 @@ impl<L: Listen> Router<L> {
         self.observe_neutral(keys);
     }
 
-    /// The default route's talk chord as the keys see an event.
+    /// The live route's talk chord as the keys see an event.
     pub(crate) fn legacy(&self) -> Legacy {
         match self.wired.borrow().as_ref() {
             None => Legacy::Unwired,
-            Some(wired) if wired.route.target == DEFAULT => {
+            Some(wired) if wired.route.target.live() => {
                 let lease = Lease {
                     serial: wired.route.serial,
                     epoch: ACTIVE.load(Ordering::SeqCst),
                 };
-                if lease.current() {
-                    Legacy::Active(lease)
-                } else {
-                    Legacy::Suspended
+                match wired.route.target {
+                    _ if !lease.current() => Legacy::Suspended,
+                    Target::Custom(_) => Legacy::Custom(lease),
+                    _ => Legacy::Active(lease),
                 }
             }
             Some(_) => Legacy::Suspended,
@@ -316,7 +332,7 @@ impl<L: Listen> Router<L> {
     }
 }
 
-/// Ends the default's lease, if any.
+/// Ends the live chord's lease, if any.
 pub(crate) fn invalidate() {
     ACTIVE.store(0, Ordering::SeqCst);
 }

@@ -1,6 +1,6 @@
 //! Composer visibility, submission and notice policy, without a window or input widget.
 
-use kumochi_protocol::geometry::ReleasePointer;
+use kumochi_protocol::geometry::{DisplayId, ReleasePointer};
 use kumochi_protocol::message::{Content, LeaseGeneration, NoticeRevision, TypedRelease};
 
 use crate::link::{LinkHandle, SendDenied, Session};
@@ -172,6 +172,8 @@ pub fn decide(runs: &Runs, admission: Admission, draft: &str) -> Decision {
 pub struct ScreenCheck {
     /// [`Runs::revision`] when ticked.
     pub target: u64,
+    /// [`Runs::chat_clears`] when ticked.
+    pub clears: u64,
     /// The pair's [`Session::generation`].
     pub pair: u64,
     /// [`LinkHandle::choice_revision`].
@@ -181,17 +183,20 @@ pub struct ScreenCheck {
 }
 
 impl ScreenCheck {
-    /// Whether the check still stands at `now`: another target, pair or link choice clears it.
-    /// A moved offer doesn't; it refuses the send instead.
+    /// Whether the check still stands at `now`: another target, pair or link choice, or its chat
+    /// cleared, clears it. A moved offer doesn't; it refuses the send instead.
     pub fn stands(self, now: Self) -> bool {
-        (self.target, self.pair, self.choice) == (now.target, now.pair, now.choice)
+        Self {
+            notice: now.notice,
+            ..self
+        } == now
     }
 
     /// The check's one use, at a send decided in context `now`. `Now` takes it under the offer
     /// it was ticked under, in the context it was ticked in. A send that would go now or later is
     /// refused otherwise, so a plain send never follows a ticked check: `Ask` because a
     /// replacement carries no screen, and any of the three in a moved context. In its own context
-    /// `Wait` and `Ignore` keep it; `Refused`, or `Ignore` in another context, clears it.
+    /// `Ask`, `Wait` and `Ignore` keep it; `Refused`, or `Ignore` in another context, clears it.
     pub fn take(
         check: &mut Option<Self>,
         now: Self,
@@ -204,7 +209,7 @@ impl ScreenCheck {
                 Some(Ok(Ticked(ticked.notice)))
             }
             Decision::Wait | Decision::Ignore if stands => return None,
-            Decision::Ask(_) if stands => Some(Err(Unpictured::Working)),
+            Decision::Ask(_) if stands => return Some(Err(Unpictured::Working)),
             Decision::Now | Decision::Wait | Decision::Ask(_) => Some(Err(Unpictured::Moved)),
             Decision::Refused(_) | Decision::Ignore => None,
         };
@@ -234,12 +239,14 @@ impl Ticked {
         t_qpc: u64,
         excluded_qpc: u64,
         pointer: ReleasePointer,
+        display: Option<DisplayId>,
     ) -> Pictured {
         Pictured(TypedRelease {
             lease,
             t_qpc,
             excluded_qpc,
             pointer,
+            display,
             notice: self.0,
         })
     }

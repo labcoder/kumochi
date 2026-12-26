@@ -1,3 +1,4 @@
+// Modified for Kumochi: the dev window's clipboard copy (docs/development/shell-nsh.md).
 //! Development host support: connects to the `nsh` dev server, loads every
 //! pushed bundle, forwards logs to the developer's terminal and shows build
 //! and runtime errors on screen.

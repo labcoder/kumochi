@@ -75,6 +75,100 @@ fn confirmed_replacement_appends_a_data_tag() {
 }
 
 #[test]
+fn words_for_a_local_model_append_a_data_tag() {
+    let turn = |working, sent_on| DataToBrain::LocalText {
+        turn: 4,
+        thread: Some(ThreadId(7)),
+        working,
+        sent_on,
+        text: Content::from("x"),
+    };
+    let working = super::WorkingTask {
+        thread: ThreadId(2),
+        run: RunId(3),
+    };
+    let luna = super::ScreenRecipient {
+        connection: super::ConnectionKind::ChatGpt,
+        slug: super::ModelSlug::new("luna").unwrap(),
+    };
+    for (turn, bytes) in [
+        (turn(None, None), &[17, 4, 1, 7, 0, 0, 1, b'x'][..]),
+        (
+            turn(Some(working), None),
+            &[17, 4, 1, 7, 1, 2, 3, 0, 1, b'x'],
+        ),
+        (
+            turn(None, Some(luna)),
+            &[17, 4, 1, 7, 0, 1, 0, 4, b'l', b'u', b'n', b'a', 1, b'x'],
+        ),
+    ] {
+        assert_eq!(postcard::to_allocvec(&turn).unwrap(), bytes);
+        assert_eq!(frame::decode::<DataToBrain>(bytes).unwrap(), turn);
+    }
+}
+
+/// A picture sent with words for a local model appends choice tags 4 and 5, each with the one cloud
+/// model that may have the words.
+#[test]
+fn a_picture_with_words_sent_on_appends_choice_tags() {
+    let luna = super::ScreenRecipient {
+        connection: super::ConnectionKind::ChatGpt,
+        slug: super::ModelSlug::new("luna").unwrap(),
+    };
+    let release = Box::new(typed_release(5, [7, 8], 1));
+    for (screen, bytes) in [
+        (
+            ScreenChoice::AttachedSentOn(luna.clone()),
+            &[1, 1, 4, 0, 4, b'l', b'u', b'n', b'a', 0, 1, b'x'][..],
+        ),
+        (
+            ScreenChoice::ScreenSentOn(release, luna),
+            &[
+                1, 1, 5, 3, 5, 6, 14, 16, 1, 1, 1, 0, 4, b'l', b'u', b'n', b'a', 0, 1, b'x',
+            ],
+        ),
+    ] {
+        let turn = DataToBrain::TextSubmit {
+            turn: 1,
+            screen,
+            thread: None,
+            text: Content::from("x"),
+        };
+        assert_eq!(postcard::to_allocvec(&turn).unwrap(), bytes);
+        assert_eq!(frame::decode::<DataToBrain>(bytes).unwrap(), turn);
+    }
+}
+
+#[test]
+fn a_repeat_sent_on_by_name_appends_a_data_tag() {
+    let repeat = DataToBrain::RepeatSentOn {
+        turn: 4,
+        thread: ThreadId(7),
+        event: super::EventId(9),
+        how: super::RepeatHow::AskAgain,
+        working: None,
+        sent_on: super::ScreenRecipient {
+            connection: super::ConnectionKind::ChatGpt,
+            slug: super::ModelSlug::new("luna").unwrap(),
+        },
+    };
+    let bytes = [18, 4, 7, 9, 1, 0, 0, 4, b'l', b'u', b'n', b'a'];
+    assert_eq!(postcard::to_allocvec(&repeat).unwrap(), bytes);
+    assert_eq!(frame::decode::<DataToBrain>(&bytes).unwrap(), repeat);
+}
+
+#[test]
+fn a_tasks_app_appends_a_data_tag() {
+    let linked = DataToBrain::TaskApp {
+        turn: 4,
+        app: super::AppName::new("Notes").unwrap(),
+    };
+    let bytes = [19, 4, 5, b'N', b'o', b't', b'e', b's'];
+    assert_eq!(postcard::to_allocvec(&linked).unwrap(), bytes);
+    assert_eq!(frame::decode::<DataToBrain>(&bytes).unwrap(), linked);
+}
+
+#[test]
 fn a_repeat_and_its_page_kind_and_refusal_append_their_tags() {
     use super::{
         DeliveryProof, ErrorKey, EventId, HeldScreen, HistoryFailure, HistoryFailureCause,
@@ -113,7 +207,90 @@ fn a_repeat_and_its_page_kind_and_refusal_append_their_tags() {
         [59]
     );
     assert_eq!(postcard::to_allocvec(&ErrorKey::LocalMoved).unwrap(), [60]);
-    assert_eq!(ErrorKey::ALL.last(), Some(&ErrorKey::LocalMoved));
+    for (key, tag) in [
+        (ErrorKey::ImageUnreadable, 61),
+        (ErrorKey::ImageBusy, 62),
+        (ErrorKey::ImageModelChanged, 63),
+        (ErrorKey::ImageModelCantSee, 64),
+        (ErrorKey::ImageUnavailable, 65),
+        (ErrorKey::ImageStopped, 66),
+        (ErrorKey::ImageScreenOff, 67),
+        (ErrorKey::LocalNotAnswering, 68),
+        (ErrorKey::LocalModelGone, 69),
+        (ErrorKey::AnthropicRetention, 70),
+        (ErrorKey::LocalUnsent, 71),
+        (ErrorKey::LocalTooLong, 72),
+        (ErrorKey::LocalRemote, 73),
+        (ErrorKey::LocalOllamaOld, 74),
+        (ErrorKey::ChatGptPlanOffline, 75),
+        (ErrorKey::ChatGptUnsupported, 76),
+        (ErrorKey::ChatGptInvalid, 77),
+        (ErrorKey::AnthropicSpendLimit, 78),
+        (ErrorKey::AnthropicBilling, 79),
+        (ErrorKey::AnthropicPermission, 80),
+        (ErrorKey::AnthropicTooLarge, 81),
+        (ErrorKey::AnthropicInvalid, 82),
+        (ErrorKey::AnthropicBusy, 83),
+        (ErrorKey::ClaudeCodeBilling, 84),
+        (ErrorKey::ClaudeCodeAuth, 85),
+        (ErrorKey::ClaudeCodeAccess, 86),
+        (ErrorKey::ClaudeCodeRateLimited, 87),
+        (ErrorKey::ClaudeCodeInvalid, 88),
+        (ErrorKey::ClaudeCodeOverloaded, 89),
+        (ErrorKey::ScreenDisplayChanged, 90),
+        (ErrorKey::ScreenMirrored, 91),
+    ] {
+        assert_eq!(postcard::to_allocvec(&key).unwrap(), [tag]);
+    }
+    assert_eq!(ErrorKey::ALL.last(), Some(&ErrorKey::ScreenMirrored));
+}
+
+/// The two reasons a hold for the model on this computer is refused are appended: every older reason
+/// keeps its byte, and a build without them refuses theirs instead of reading another reason.
+#[test]
+fn a_local_holds_refusals_append_tags_nine_and_ten_and_an_older_reader_refuses_them() {
+    use super::HoldFailure::{
+        Busy, ChoiceChanged, DecodeFailed, InvalidAudio, LocalNotAnswering, LocalUnavailable,
+        NoConnection, NotLoaded, TimedOut, TooLong, Unavailable,
+    };
+
+    /// `HoldFailure` as builds before the two decode it.
+    #[derive(Debug, serde::Deserialize)]
+    enum OlderFailure {
+        NotLoaded,
+        Busy,
+        Unavailable,
+        InvalidAudio,
+        TooLong,
+        TimedOut,
+        ChoiceChanged,
+        DecodeFailed,
+        NoConnection,
+    }
+
+    let older = [
+        NotLoaded,
+        Busy,
+        Unavailable,
+        InvalidAudio,
+        TooLong,
+        TimedOut,
+        ChoiceChanged,
+        DecodeFailed,
+        NoConnection,
+    ];
+    for (tag, reason) in (0u8..).zip(older) {
+        assert_eq!(postcard::to_allocvec(&reason).unwrap(), [tag]);
+        let read = postcard::from_bytes::<OlderFailure>(&[tag]).unwrap();
+        assert_eq!(format!("{read:?}"), format!("{reason:?}"));
+    }
+    for (tag, reason) in [(9, LocalNotAnswering), (10, LocalUnavailable)] {
+        assert_eq!(postcard::to_allocvec(&reason).unwrap(), [tag]);
+        assert!(matches!(
+            postcard::from_bytes::<OlderFailure>(&[tag]),
+            Err(postcard::Error::SerdeDeCustom)
+        ));
+    }
 }
 
 #[test]
@@ -198,6 +375,7 @@ fn task_titles_stay_out_of_control_diagnostics_and_recordings() {
                 state: super::TaskState::NeedsYou,
             }),
             last_line: String::new(),
+            app: Some(super::AppName::new(title).unwrap()),
         })),
     };
     let payload = postcard::to_allocvec(&message).unwrap();
@@ -239,6 +417,8 @@ fn voice_only_hold_controls_append_tags_without_screen_authority() {
         super::HoldStatus::Failed(super::HoldFailure::ChoiceChanged),
         super::HoldStatus::Failed(super::HoldFailure::DecodeFailed),
         super::HoldStatus::Failed(super::HoldFailure::NoConnection),
+        super::HoldStatus::Failed(super::HoldFailure::LocalNotAnswering),
+        super::HoldStatus::Failed(super::HoldFailure::LocalUnavailable),
     ] {
         let message = ControlToShell::VoiceHoldStatus {
             gesture: GESTURE,
@@ -286,11 +466,12 @@ fn spoken_replies_default_appends_a_redacted_settings_snapshot() {
         microphone: None,
         warn_on_working_quit: true,
         help_instructions: None,
+        spoken_language: crate::message::SpokenLanguage::English,
     });
     let bytes = postcard::to_allocvec(&message).unwrap();
     assert_eq!(bytes[0], 37);
-    round_trip(&message, Pipe::Control, 39);
-    redacted(&message, Direction::ToShell, "SpokenRepliesDefaulted", 39);
+    round_trip(&message, Pipe::Control, 41);
+    redacted(&message, Direction::ToShell, "SpokenRepliesDefaulted", 41);
     let debug = format!("{message:?}");
     assert!(!debug.contains(name));
     assert!(!debug.contains(&format!("{:?}", name.as_bytes())));
@@ -305,33 +486,68 @@ fn fixture_engine_appends_a_fieldless_control_tag() {
 }
 
 #[test]
+fn a_kept_or_unkept_turn_appends_a_control_tag() {
+    for (kept, tag) in [(false, 0), (true, 1)] {
+        let message = ControlToShell::TurnKept {
+            run: super::RunId(5),
+            kept,
+        };
+        assert_eq!(postcard::to_allocvec(&message).unwrap(), [51, 5, tag]);
+        round_trip(&message, Pipe::Control, 3);
+    }
+}
+
+#[test]
 fn screen_hold_states_append_a_redacted_control_tag() {
     let model =
         super::ModelName::new(&"\u{1F600}".repeat(super::MAX_MODEL_NAME_CHARS)).expect("valid");
+    let slug = super::ModelSlug::new(&"a".repeat(super::MAX_SLUG_BYTES)).expect("valid");
+    let offered = 1 + 1 + 2 + 4 * super::MAX_MODEL_NAME_CHARS + 1 + 1 + super::MAX_SLUG_BYTES + 10;
+    let typed = super::ScreenHolds::TypedOnly {
+        model: model.clone(),
+        connection: super::ConnectionKind::ClaudeCode,
+        slug: slug.clone(),
+        revision: super::NoticeRevision(std::num::NonZeroU64::MAX),
+    };
+    assert_eq!(postcard::to_allocvec(&typed).expect("encodes")[0], 2);
     for (state, size) in [
         (
             super::ScreenHolds::On {
                 model,
                 connection: super::ConnectionKind::ClaudeCode,
-                slug: super::ModelSlug::new(&"a".repeat(super::MAX_SLUG_BYTES)).expect("valid"),
+                slug,
                 revision: super::NoticeRevision(std::num::NonZeroU64::MAX),
             },
-            1 + 1 + 2 + 4 * super::MAX_MODEL_NAME_CHARS + 1 + 1 + super::MAX_SLUG_BYTES + 10,
+            offered,
         ),
+        (typed, offered),
         (super::ScreenHolds::Off(super::ScreenOff::ModelCantSee), 3),
         (super::ScreenHolds::Off(super::ScreenOff::NotReady), 3),
         (super::ScreenHolds::Off(super::ScreenOff::Unsupported), 3),
         (super::ScreenHolds::Off(super::ScreenOff::TurnedOff), 3),
+        (
+            super::ScreenHolds::TypedOff(super::ScreenOff::ModelCantSee),
+            3,
+        ),
     ] {
-        let message = ControlToShell::ScreenHolds(state);
+        let message = ControlToShell::ScreenHolds(state.clone());
         assert_eq!(postcard::to_allocvec(&message).expect("encodes")[0], 31);
         round_trip(&message, Pipe::Control, size);
         redacted(&message, Direction::ToShell, "ScreenHolds", size);
+        let reply = ControlToShell::ScreenOfferAnswered(state);
+        assert_eq!(postcard::to_allocvec(&reply).expect("encodes")[0], 49);
+        round_trip(&reply, Pipe::Control, size);
+        redacted(&reply, Direction::ToShell, "ScreenOfferAnswered", size);
     }
     assert_eq!(
         postcard::to_allocvec(&super::ScreenHolds::Off(super::ScreenOff::TurnedOff))
             .expect("encodes"),
         [1, 3]
+    );
+    assert_eq!(
+        postcard::to_allocvec(&super::ScreenHolds::TypedOff(super::ScreenOff::NotReady))
+            .expect("encodes"),
+        [3, 1]
     );
     assert!(postcard::from_bytes::<super::NoticeRevision>(&[0]).is_err());
     assert_eq!(
@@ -356,13 +572,14 @@ fn a_held_screens_outcome_appends_a_redacted_control_tag() {
         ScreenClass::TooLarge,
         ScreenClass::Changed,
         ScreenClass::ModelCantSee,
+        ScreenClass::Mirrored,
     ]
     .into_iter()
     .enumerate()
     {
         assert_eq!(
             postcard::to_allocvec(&class).expect("encodes"),
-            [u8::try_from(index).expect("seven classes")]
+            [u8::try_from(index).expect("eight classes")]
         );
         outcomes.push((HeldScreen::NotIncluded(class), 8));
     }
@@ -373,6 +590,8 @@ fn a_held_screens_outcome_appends_a_redacted_control_tag() {
         (HeldScreen::Screen, 3),
         // History only: no HoldScreen carries it, so it's pinned by its tag alone.
         (HeldScreen::Unsent, 4),
+        // History only, like `Unsent`.
+        (HeldScreen::Image, 5),
     ] {
         assert_eq!(postcard::to_allocvec(&outcome).expect("encodes")[0], tag);
     }
@@ -717,6 +936,51 @@ fn a_pointer_path_holds_at_most_2048_points() {
 }
 
 #[test]
+fn visible_release_appends_a_bounded_content_free_control_tag() {
+    use crate::geometry::{
+        DisplayId, DisplayRef, PhysicalRect, VisiblePath, VisiblePoint, VisibleTrail,
+    };
+    use std::num::NonZeroU8;
+
+    let corner = PhysicalPoint([i32::MIN, i32::MAX]);
+    let sample = VisiblePoint {
+        point: corner,
+        alpha: NonZeroU8::MAX,
+    };
+    let message = ControlToBrain::ScreenReleaseVisible {
+        gesture: GESTURE,
+        lease: LEASE,
+        t_qpc: u64::MAX,
+        excluded_qpc: u64::MAX,
+        pointer: ReleasePointer(corner),
+        display: DisplayId::new(u64::MAX),
+        ink: Box::new(VisibleTrail {
+            display: DisplayRef(PhysicalRect {
+                origin: corner.0,
+                size: [u32::MAX; 2],
+            }),
+            path: VisiblePath::try_from(vec![sample; 2048]).unwrap(),
+        }),
+        notice: Some(super::NoticeRevision(std::num::NonZeroU64::MAX)),
+    };
+    let payload = postcard::to_allocvec(&message).unwrap();
+    assert_eq!(payload[0], 48);
+    round_trip(&message, Pipe::Control, 22_613);
+    redacted(&message, Direction::ToBrain, "ScreenReleaseVisible", 22_613);
+    assert!(!format!("{message:?}").contains(&i32::MIN.to_string()));
+    assert!(!format!("{sample:?}").contains("255"));
+    assert!(postcard::from_bytes::<ControlToBrain>(&payload[..payload.len() - 1]).is_err());
+    for invalid in [
+        vec![(corner, 1_u8)],
+        vec![(corner, 1_u8); 2049],
+        vec![(corner, 1_u8), (corner, 0_u8)],
+    ] {
+        let bytes = postcard::to_allocvec(&invalid).unwrap();
+        assert!(postcard::from_bytes::<VisiblePath>(&bytes).is_err());
+    }
+}
+
+#[test]
 fn where_the_user_pointed_is_absent_from_debug_and_from_the_tap() {
     const IN_PATH: i32 = 1_357_924_680;
     const AT_RELEASE: i32 = -1_246_813_579;
@@ -858,6 +1122,7 @@ fn typed_release(t_qpc: u64, pointer: [i32; 2], notice: u64) -> super::TypedRele
         t_qpc,
         excluded_qpc: t_qpc + 1,
         pointer: ReleasePointer(PhysicalPoint(pointer)),
+        display: crate::geometry::DisplayId::new(notice),
         notice: super::NoticeRevision(std::num::NonZeroU64::new(notice).expect("nonzero")),
     }
 }
@@ -879,7 +1144,7 @@ fn a_typed_screen_appends_choice_tag_two_and_refuses_a_zero_notice() {
     let screen = ScreenChoice::Screen(Box::new(typed_release(5, [7, 8], 1)));
     for (screen, bytes) in [
         (include, &[1, 1, 1, 2, 0, 1, b'x'][..]),
-        (screen, &[1, 1, 2, 3, 5, 6, 14, 16, 1, 0, 1, b'x']),
+        (screen, &[1, 1, 2, 3, 5, 6, 14, 16, 1, 1, 1, 0, 1, b'x']),
     ] {
         assert_eq!(
             postcard::to_allocvec(&submit(screen.clone())).unwrap(),
@@ -888,7 +1153,7 @@ fn a_typed_screen_appends_choice_tag_two_and_refuses_a_zero_notice() {
         assert_eq!(frame::decode::<DataToBrain>(bytes).unwrap(), submit(screen));
     }
     assert!(matches!(
-        frame::decode::<DataToBrain>(&[1, 1, 2, 3, 5, 6, 14, 16, 0, 0, 1, b'x']),
+        frame::decode::<DataToBrain>(&[1, 1, 2, 3, 5, 6, 14, 16, 1, 1, 0, 0, 1, b'x']),
         Err(frame::FrameError::Malformed(_))
     ));
     let largest = DataToBrain::TextSubmit {
@@ -898,6 +1163,7 @@ fn a_typed_screen_appends_choice_tag_two_and_refuses_a_zero_notice() {
             t_qpc: u64::MAX,
             excluded_qpc: u64::MAX,
             pointer: ReleasePointer(PhysicalPoint([i32::MIN, i32::MAX])),
+            display: crate::geometry::DisplayId::new(u64::MAX),
             notice: super::NoticeRevision(std::num::NonZeroU64::MAX),
         })),
         thread: Some(ThreadId(u64::MAX)),
@@ -963,6 +1229,62 @@ fn cancel_pictured_appends_control_tag_forty_four_and_is_tapped_in_full() {
             payload: Some(vec![44, 7]),
         }
     );
+}
+
+/// Taking back an attached turn appends control tag 51, and the tap keeps its field. Mutations: a tag
+/// other than 51; leave it off the content-free list.
+#[test]
+fn withdraw_attached_appends_control_tag_fifty_one_and_is_tapped_in_full() {
+    let withdraw = ControlToBrain::WithdrawAttached { turn: 7 };
+    assert_eq!(postcard::to_allocvec(&withdraw).unwrap(), [51, 7]);
+    round_trip(
+        &ControlToBrain::WithdrawAttached { turn: u32::MAX },
+        Pipe::Control,
+        6,
+    );
+    assert_eq!(
+        Record::of(Pipe::Control, Direction::ToBrain, &withdraw, 2).expect("records"),
+        Record {
+            pipe: Pipe::Control,
+            direction: Direction::ToBrain,
+            op: "WithdrawAttached".to_owned(),
+            len: 2,
+            payload: Some(vec![51, 7]),
+        }
+    );
+}
+
+/// A held task's app appends control tag 52, and neither Debug nor the tap shows the name. A build
+/// without the tag refuses the frame, as this one does a tag it doesn't know or a broken name.
+/// Mutations: a tag other than 52; list it as content-free; take the name unchecked.
+#[test]
+fn a_held_tasks_app_appends_control_tag_fifty_two_and_its_name_is_never_shown() {
+    let named = ControlToBrain::HoldApp {
+        gesture: GestureId(4),
+        app: super::AppName::new("Notes").unwrap(),
+    };
+    let bytes = [52, 4, 5, b'N', b'o', b't', b'e', b's'];
+    assert_eq!(postcard::to_allocvec(&named).unwrap(), bytes);
+    assert_eq!(frame::decode::<ControlToBrain>(&bytes).unwrap(), named);
+    redacted(&named, Direction::ToBrain, "HoldApp", bytes.len());
+    assert!(!format!("{named:?}").contains("Notes"));
+    for (case, refused) in [
+        (
+            "a tag this build doesn't know",
+            &[0x7f, 4, 5, b'N', b'o', b't', b'e', b's'][..],
+        ),
+        ("cut short", &bytes[..bytes.len() - 1]),
+        ("no name", &[52, 4, 0]),
+        ("a name that breaks its rule", &[52, 4, 1, b'-']),
+    ] {
+        assert!(
+            matches!(
+                frame::decode::<ControlToBrain>(refused),
+                Err(frame::FrameError::Malformed(_))
+            ),
+            "{case}"
+        );
+    }
 }
 
 /// B8. The ask for a hold's screen offer appends control tag 45 after `CancelPictured`'s 44, the

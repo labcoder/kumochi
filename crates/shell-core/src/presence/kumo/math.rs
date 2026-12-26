@@ -9,6 +9,13 @@ pub struct Vec2 {
     pub y: f32,
 }
 
+/// A rectangle in logical pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rect {
+    pub origin: Vec2,
+    pub size: Vec2,
+}
+
 /// A point or direction in cloud space: x right, y up, z toward the viewer.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Vec3 {

@@ -8,7 +8,7 @@ use std::fmt;
 use base64::display::Base64Display;
 use base64::engine::general_purpose::STANDARD;
 use kumochi_protocol::Secret;
-use kumochi_protocol::message::ModelSlug;
+use kumochi_protocol::message::LocalModelId;
 use serde::ser::{Serialize, SerializeMap, Serializer};
 use serde_json::{Map, Value};
 use zeroize::Zeroizing;
@@ -168,6 +168,15 @@ impl fmt::Debug for StoredCall {
     }
 }
 
+/// Whether a request says anything about the model thinking first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Thinking {
+    /// Nothing, so the server decides.
+    Unsaid,
+    /// Not to. Only Ollama is told, for a model it says can answer without.
+    Off,
+}
+
 /// Why no body was built; nothing was sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Refused;
@@ -179,7 +188,8 @@ pub(crate) struct ChatBody {
 }
 
 impl ChatBody {
-    /// The streamed request for `model` with `messages`, offering `tools`.
+    /// The streamed request for `model` with `messages`, offering `tools`, for an answer of at most
+    /// `max_tokens`, with `thinking` as said.
     ///
     /// # Errors
     /// [`Refused`] unless each assistant message's calls are answered once each, in order, by
@@ -187,16 +197,20 @@ impl ChatBody {
     /// ends with a user or tool message; for a second picture, one that isn't a sealed capture
     /// within [`JPEG_CAP`], or JSON past [`MAX_REQUEST_BYTES`].
     pub(crate) fn new(
-        model: &ModelSlug,
+        model: &LocalModelId,
         messages: &[Message<'_>],
         tools: &[ToolSchema],
+        max_tokens: u32,
+        thinking: Thinking,
     ) -> Result<Self, Refused> {
         let pictured = checked(messages)?;
         let wire = Wire {
             model: model.as_str(),
             messages,
             tools: Offers(tools),
+            max_tokens,
             stream: true,
+            reasoning_effort: (thinking == Thinking::Off).then_some("none"),
         };
         let len = serialized_len(&wire);
         if len > MAX_REQUEST_BYTES {
@@ -275,13 +289,21 @@ fn checked(messages: &[Message<'_>]) -> Result<bool, Refused> {
     Ok(pictured)
 }
 
+/// The most tokens one round may generate, thinking included [guess]: the largest recorded drawing
+/// (1,128) and the longest recorded thinking before one (1,966) fit together. Without it a round
+/// runs to the server's own limit, which one recorded reasoning run took 213 s to reach.
+pub(crate) const MAX_OUTPUT_TOKENS: u32 = 4096;
+
 #[derive(serde::Serialize)]
 struct Wire<'a> {
     model: &'a str,
     messages: &'a [Message<'a>],
     #[serde(skip_serializing_if = "Offers::is_empty")]
     tools: Offers<'a>,
+    max_tokens: u32,
     stream: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning_effort: Option<&'static str>,
 }
 
 impl Serialize for Message<'_> {

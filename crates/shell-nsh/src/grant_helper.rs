@@ -12,17 +12,19 @@ use kumochi_shell_core::grants::place::{Area, place};
 use kumochi_shell_core::grants::{AttemptId, Grant, Guide};
 use kumochi_shell_core::strings::Text;
 use nsh_base::theme;
+use nsh_core::Cursor;
 use nsh_core::desktop::{
     WindowAttributes, WindowFrame, WindowFrameStyle, WindowKind, WindowLevel, WindowPosition,
     Workspaces,
 };
 use nsh_core::element::desktop::{WindowRef, displays, open_window, window};
 use nsh_core::element::{
-    IntoElement, Owner, ParentElement, SharedString, Signal, SignalEquals, Styled, effect, point,
-    px, signal, signal_with, size, untracked, view,
+    IntoElement, NativeEvent as TileEvent, Owner, ParentElement, Signal, SignalEquals, Styled,
+    effect, native, point, px, signal, signal_with, size, untracked, view,
 };
 
 use crate::platform::shell::NativeEvent;
+use crate::platform::{GRANT_TILE, GRANT_TILE_ENDED, GrantReport};
 use crate::ui::button::{Kind, action};
 use crate::ui::text::{body, caption};
 use crate::words::catalog;
@@ -37,6 +39,16 @@ struct Wanted {
     guide: Guide,
     /// Where System Settings' window is, still and in front; none while it isn't.
     anchor: Option<Area>,
+}
+
+impl Wanted {
+    fn size(self) -> [f32; 2] {
+        if self.guide == Guide::Tile {
+            [SIZE[0], 132.0]
+        } else {
+            SIZE
+        }
+    }
 }
 
 /// Where the helper's window should be.
@@ -56,7 +68,7 @@ fn target(wanted: Option<Wanted>, displays: &[Area]) -> Target {
         None => Target::Closed,
         Some(wanted) => wanted
             .anchor
-            .and_then(|anchor| place(anchor, SIZE, displays))
+            .and_then(|anchor| place(anchor, wanted.size(), displays))
             .map_or(Target::Hidden, Target::At),
     }
 }
@@ -165,7 +177,7 @@ impl Helper {
         let window = self.window.borrow().clone();
         let placed = match (target, window) {
             (Target::At([x, y]), None) => {
-                self.open(x, y);
+                self.open(x, y, wanted.expect("only a wanted helper is placed"));
                 self.window.borrow().is_some()
             }
             (Target::At([x, y]), Some(window)) => {
@@ -196,9 +208,9 @@ impl Helper {
     }
 
     /// Opens the panel at `x`, `y`; a refused open means no helper, and the row has everything.
-    fn open(&self, x: f32, y: f32) {
-        let (wanted, natives) = (self.wanted, self.natives.clone());
-        let [width, height] = SIZE;
+    fn open(&self, x: f32, y: f32, wanted: Wanted) {
+        let natives = self.natives.clone();
+        let [width, height] = wanted.size();
         let opened = open_window(
             window()
                 .id("grant-helper")
@@ -229,25 +241,44 @@ fn areas() -> Vec<Area> {
 }
 
 /// The helper's words for `wanted`, and Not now for the attempt it shows for when pressed.
-fn content(wanted: Signal<Option<Wanted>>, natives: Sender<NativeEvent>) -> impl IntoElement {
+fn content(wanted: Wanted, natives: Sender<NativeEvent>) -> impl IntoElement {
     let strings = catalog();
-    let said = Rc::clone(&strings);
-    let line = move || -> SharedString {
-        let text = match wanted.get().map(|wanted| wanted.guide) {
-            Some(Guide::List) => Text::GrantHelperList,
-            Some(Guide::Switch) => Text::GrantHelperSwitch,
-            Some(Guide::None) | None => return SharedString::default(),
-        };
-        said.with_app(text).into()
+    let line = match wanted.guide {
+        Guide::List => strings.with_app(Text::GrantHelperList),
+        Guide::Tile => strings.with_app(Text::GrantHelperTile),
+        Guide::Switch => strings.with_app(Text::GrantHelperSwitch),
+        Guide::None => String::new(),
     };
+    let dropped = natives.clone();
+    let tile = (wanted.guide == Guide::Tile).then(|| {
+        view()
+            .relative()
+            .h(px(30.0))
+            .px(px(12.0))
+            .justify_center()
+            .rounded_md()
+            .border_1()
+            .border_color(|| theme().border)
+            .bg(|| theme().secondary)
+            .cursor(Cursor::Grab)
+            .child(body(strings.with_app(Text::GrantDragApp)))
+            .child(native(GRANT_TILE).absolute().inset_0().on_native_event(
+                move |event: &TileEvent| {
+                    if event.name.as_ref() == GRANT_TILE_ENDED {
+                        drop(
+                            dropped
+                                .try_send(NativeEvent::Grant(GrantReport::Dropped(wanted.attempt))),
+                        );
+                    }
+                },
+            ))
+    });
     let not_now = action(
         strings.get(Text::ShortcutNotNow),
         Kind::Secondary,
         || false,
         move || {
-            if let Some(wanted) = wanted.get_untracked() {
-                drop(natives.try_send(NativeEvent::GrantNotNow(wanted.attempt)));
-            }
+            drop(natives.try_send(NativeEvent::GrantNotNow(wanted.attempt)));
         },
     );
     view()
@@ -259,7 +290,14 @@ fn content(wanted: Signal<Option<Wanted>>, natives: Sender<NativeEvent>) -> impl
         .rounded(px(10.0))
         .child(body(line))
         .child(caption(strings.get(Text::GrantHelperPassword)))
-        .child(view().flex_row().justify_end().child(not_now))
+        .child(
+            view()
+                .flex_row()
+                .gap(px(8.0))
+                .justify_end()
+                .child(tile.map(|tile| view().flex_1().child(tile)))
+                .child(not_now),
+        )
 }
 
 #[cfg(test)]

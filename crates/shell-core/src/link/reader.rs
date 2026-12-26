@@ -50,6 +50,8 @@ pub fn scene_naming(message: &DataToShell) -> Option<Naming<'_>> {
         | DataToShell::Work { .. }
         | DataToShell::ReplySpeech { .. }
         | DataToShell::ReplySegment { .. }
+        | DataToShell::ReplyUnsegmented { .. }
+        | DataToShell::ReplyWritten { .. }
         | DataToShell::ReplyMood { .. }
         | DataToShell::StepCommit { .. }
         | DataToShell::RunEnd { .. }
@@ -79,6 +81,8 @@ pub(super) enum DataEnd {
     Eof,
     Cancelled,
     Failed,
+    /// An attached turn stopped part way on a pipe that still works, so this side must end it.
+    Partial,
 }
 
 impl DataEnd {

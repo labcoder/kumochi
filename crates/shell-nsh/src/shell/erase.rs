@@ -14,7 +14,6 @@ use kumochi_shell_core::settings::{AppearanceChange, Field, Save, VoiceHost};
 use super::{Act, Next, Offer, Owed, Scenes, Shell};
 use crate::platform::erase::{Page, Press, Screen};
 use crate::platform::settings_view::{GeneralDisplay, PrivacyDisplay, VoiceDisplay, VoicePress};
-use crate::platform::welcome_view::Detail;
 use crate::ui::theme::draws;
 
 impl Shell {
@@ -40,19 +39,23 @@ impl Shell {
             } => {
                 // `Runs` keeps what the answer changed; the page reads it from there. A refusal
                 // reads in the host that asked, or in the app window once that host has closed.
+                let requesting = self.erase_status() == EraseStatus::Requesting;
                 let update =
                     (self.chat.runs_mut()).profile_erased(generation, request, state, maintenance);
                 if matches!(update, Some(EraseUpdate::Restarting)) {
                     self.chat.veto(Veto::Erase);
                 }
                 let answered = update.is_some();
-                if answered
-                    && matches!(self.erase_status(), EraseStatus::Refused(_))
-                    && self.page == Page::Hidden
-                    && self.panel().is_none()
-                    && self.popout().is_none()
-                {
-                    self.show(Page::Refused);
+                if answered && matches!(self.erase_status(), EraseStatus::Refused(_)) {
+                    if requesting {
+                        self.sync_taskbar();
+                    }
+                    if self.page == Page::Hidden
+                        && self.panel().is_none()
+                        && self.popout().is_none()
+                    {
+                        self.show(Page::Refused);
+                    }
                 }
             }
             _ => {}
@@ -117,7 +120,9 @@ impl Shell {
             && !self.inert()
             && match change {
                 AppearanceChange::Backdrop(choice) => draws(self.drawable, choice),
-                AppearanceChange::Look(_) | AppearanceChange::KumoRate(_) => true,
+                AppearanceChange::Look(_)
+                | AppearanceChange::KumoRate(_)
+                | AppearanceChange::DockWidth(_) => true,
             }
             && let Some(session) = self
                 .session
@@ -144,7 +149,9 @@ impl Shell {
             if self.page == Page::Welcome(Welcome::Connect) {
                 self.connections_welcome(Leave::HandOverSignIns);
             }
-            if self.page == Page::Welcome(Welcome::Shortcut) {
+            if let Page::Welcome(step) = self.page
+                && super::grants::grants_in_welcome(step)
+            {
                 self.grant_welcome_left();
             }
         }
@@ -185,13 +192,13 @@ impl Shell {
                 generation,
                 press,
             ),
-            Press::FinishLater { window } => self.finish_later(window),
+            Press::FinishLater { window } => self.finish_later(window, now),
             Press::WelcomeEscape { window } => {
                 if self.window == window
                     && matches!(self.page, Page::Welcome(_))
                     && self.escape(EscapePanel::Onboarding, now)
                 {
-                    self.finish_later(window);
+                    self.finish_later(window, now);
                 }
             }
             Press::TryAgain { offer, models } => {
@@ -207,7 +214,7 @@ impl Shell {
                         }
                     }
                     Page::Refused => self.page = Page::Hidden,
-                    Page::Welcome(_) => self.dismiss_welcome(),
+                    Page::Welcome(_) => self.dismiss_welcome(now),
                     Page::Hidden => {}
                 }
             }
@@ -217,10 +224,10 @@ impl Shell {
     }
 
     /// Welcome's Finish later, or an Esc the order lets close it: not while finishing is saving.
-    fn finish_later(&mut self, window: u64) {
+    fn finish_later(&mut self, window: u64, now: Instant) {
         if self.window == window && matches!(self.page, Page::Welcome(_)) && !self.prefs.finishing()
         {
-            self.dismiss_welcome();
+            self.dismiss_welcome(now);
         }
     }
 
@@ -280,37 +287,13 @@ impl Shell {
             _ => None,
         };
         let assistant = self.prefs.value(Field::Assistant);
-        let mut welcome_name = "";
-        let welcome = match self.page {
-            Page::Welcome(step) => {
-                let mut detail = Detail {
-                    generation: self.prefs.view_generation(),
-                    ..Detail::default()
-                };
-                if step == Welcome::Language {
-                    detail.notice = self.chat.runs().erase_notice();
-                }
-                if let Some(field) = step.field() {
-                    let name = self.prefs.field(field);
-                    detail.saving = name.saving;
-                    detail.error.clone_from(&name.error);
-                    welcome_name = self.prefs.value(field);
-                }
-                if step == Welcome::Ready {
-                    detail.saving = self.prefs.finishing();
-                    detail.finish_error = self.welcome_finish
-                        == super::welcome::FinishOffer::Unsent
-                        || self.prefs.finish_refusal().is_some();
-                }
-                detail
-            }
-            _ => Detail::default(),
-        };
+        let (welcome, welcome_name) = self.welcome_detail();
         let appearance_generation = self.prefs.view_generation().filter(|_| !self.inert());
         let appearance_saving = self.prefs.appearance_saving();
         let appearance_error = self.prefs.appearance_not_saved();
         let voice = self.voice_display();
         let general = self.general_display();
+        let local = self.local_chat.then(|| self.prefs.local_section());
         let (privacy, grants) = (self.privacy_display(), self.grants_display());
         let old = &self.screen;
         if old.page == self.page
@@ -327,6 +310,7 @@ impl Shell {
             && old.voice.as_deref() == Some(&voice)
             && *old.general == general
             && *old.models == models
+            && old.local.as_deref() == local.as_ref()
             && (&*old.privacy, &*old.grants) == (&privacy, &grants)
             && old.about == self.about
         {
@@ -349,6 +333,7 @@ impl Shell {
             voice: Some(std::sync::Arc::new(voice)),
             general: std::sync::Arc::new(general),
             models: std::sync::Arc::new(models),
+            local: local.map(std::sync::Arc::new),
             privacy: std::sync::Arc::new(privacy),
             grants: std::sync::Arc::new(grants),
             about: self.about,
@@ -360,15 +345,21 @@ impl Shell {
     fn general_display(&self) -> GeneralDisplay {
         crate::words::with_catalog(|words| GeneralDisplay {
             login: self.login,
+            taskbar: self.taskbar_display(),
+            position_failed: self.placing.failed(),
             ..GeneralDisplay::new(&self.prefs, words, self.tray.quit_action())
         })
     }
 
     fn privacy_display(&self) -> PrivacyDisplay {
+        let runs = self.chat.runs();
         PrivacyDisplay {
             screen_hold_wired: matches!(self.scenes, Scenes::Drawn(_)) && self.counter.is_some(),
+            screen_recipient: self
+                .current_offer()
+                .and_then(|_| Some(runs.screen_holds()?.for_hold().ok()?.model.clone())),
             folder_failed: self.folder_failed,
-            ..PrivacyDisplay::new(&self.prefs, &self.chat.runs(), self.clear_said)
+            ..PrivacyDisplay::new(&self.prefs, &runs, self.clear_said)
         }
     }
 
@@ -449,15 +440,21 @@ impl Shell {
             {
                 Save::SttUnload(policy)
             }
+            VoicePress::Language(language)
+                if section
+                    .languages
+                    .as_ref()
+                    .is_some_and(|languages| !languages.language.pending) =>
+            {
+                Save::SpokenLanguage(language)
+            }
             VoicePress::Model(intent)
                 if host.offers(intent.action)
-                    && [
-                        section.hearing_you.setup,
-                        section.hearing_you.remove,
-                        section.talking_back.setup,
-                        section.talking_back.remove,
-                    ]
-                    .contains(&Some(intent)) =>
+                    && [&section.hearing_you, &section.talking_back]
+                        .into_iter()
+                        .chain(section.languages.as_ref().map(|languages| &languages.model))
+                        .chain(&section.graphics_card)
+                        .any(|model| [model.setup, model.remove].contains(&Some(intent))) =>
             {
                 Save::Voice(intent)
             }

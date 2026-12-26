@@ -1,8 +1,8 @@
 use std::time::Instant;
 
 use kumochi_protocol::message::{
-    Category, ControlToBrain, ControlToShell, EraseState, KeyStageId, KeyStagePlan, KeyView,
-    Remaining, SceneDescriptor, SceneId, Step, ThreadId,
+    Category, ControlToBrain, ControlToShell, EraseState, Incarnation, KeyStageId, KeyStagePlan,
+    KeyView, Remaining, SceneDescriptor, SceneId, Step, ThreadId,
 };
 use zeroize::Zeroizing;
 
@@ -439,10 +439,7 @@ fn a_maintenance_start_retries_after_incomplete_until_complete() {
     };
     assert_eq!(
         runs.profile_erased(4, Some(2), complete, true),
-        Some(EraseUpdate::Complete {
-            remote_confirmed: false,
-            others: 0
-        })
+        Some(EraseUpdate::Complete { others: 0 })
     );
     assert_eq!(
         status(&runs),
@@ -597,6 +594,50 @@ fn a_late_try_again_never_erases_an_ordinary_profile() {
 }
 
 #[test]
+fn a_maintenance_receipt_survives_handover_and_waits_for_the_fresh_profile() {
+    let mut runs = maintenance(4, EraseState::Erasing);
+    runs.met(Incarnation(10));
+    let complete = EraseState::Complete {
+        remote_confirmed: true,
+        others: 3,
+    };
+    assert_eq!(
+        runs.profile_erased(4, None, complete, true),
+        Some(EraseUpdate::Complete { others: 3 })
+    );
+    assert_eq!(
+        status(&runs),
+        EraseStatus::Maintenance(Maintenance::Opening)
+    );
+    assert_eq!(runs.erase_notice(), None);
+    runs.profile_opened(4);
+    assert_eq!(
+        runs.erase_notice(),
+        None,
+        "maintenance cannot open the profile"
+    );
+
+    runs.disconnected();
+    runs.met(Incarnation(11));
+    runs.connected(5);
+    runs.profile_opened(4);
+    assert_eq!(
+        runs.erase_notice(),
+        None,
+        "the former connection can't open it"
+    );
+    runs.profile_opened(5);
+    assert_eq!(
+        runs.erase_notice(),
+        Some(Notice { others: 3 }),
+        "the new brain didn't need to repeat the receipt"
+    );
+    runs.left_welcome();
+    assert_eq!(runs.profile_erased(5, None, complete, false), None);
+    assert_eq!(runs.erase_notice(), None);
+}
+
+#[test]
 fn an_ordinary_complete_is_a_notice_until_welcome_is_left() {
     let paste = KeyPaste::default();
     let mut runs = ready(3);
@@ -609,18 +650,9 @@ fn an_ordinary_complete_is_a_notice_until_welcome_is_left() {
         };
         assert_eq!(
             runs.profile_erased(3, None, complete, false),
-            Some(EraseUpdate::Complete {
-                remote_confirmed,
-                others
-            })
+            Some(EraseUpdate::Complete { others })
         );
-        assert_eq!(
-            runs.erase_notice(),
-            Some(Notice {
-                remote_confirmed,
-                others
-            })
-        );
+        assert_eq!(runs.erase_notice(), Some(Notice { others }));
     }
     assert_eq!(runs.target(), Target::Task(TASK));
     assert_eq!(runs.scenes().count(), 1);

@@ -19,7 +19,7 @@ fn all_eight_surfaces_restore_their_exact_independent_prior_affinity() {
         (9, CaptureFor::Gesture(GestureId(7)))
     );
     assert!(owner.live(key.generation()), "the granted lease is live");
-    assert_eq!(fake.affinities(), [EXCLUDED; 8]);
+    assert_eq!(fake.affinities(), [EXCLUDED; 9]);
     assert_eq!(owner.cleanup(&mut fake), Ok(()));
     assert_eq!(fake.affinities(), PRIOR);
     assert!(!owner.live(key.generation()), "cleanup ends the grant");
@@ -32,7 +32,7 @@ fn all_eight_surfaces_restore_their_exact_independent_prior_affinity() {
 
 #[test]
 fn every_getter_and_partial_setter_failure_refuses_and_rolls_back() {
-    for index in 0..8 {
+    for index in 0..PRIOR.len() {
         for setter in [false, true] {
             let mut owner = Exclusion::default();
             let mut fake = Fake::new();
@@ -81,7 +81,7 @@ fn rollback_and_final_restore_failures_retain_debt_and_block_regrant() {
         }
         assert_eq!(
             fake.affinities(),
-            [0, EXCLUDED, EXCLUDED, 4, 8, 16, EXCLUDED, 64]
+            [0, EXCLUDED, EXCLUDED, 4, 8, 16, EXCLUDED, 64, 128]
         );
         fake.set_failure = None;
         assert_eq!(
@@ -109,6 +109,7 @@ fn lazy_surface_attachment_preserves_priors_and_retains_failed_cleanup() {
         Slot::Settings,
         Slot::Drawing,
         Slot::Onboarding,
+        Slot::Kumo,
     ] {
         for fail in [false, true] {
             let mut owner = Exclusion::default();
@@ -153,13 +154,13 @@ fn destruction_and_recycled_numbers_never_transfer_a_prior_affinity() {
     let _key = acquire(&mut owner, &mut fake, Instant::now());
     fake.replace(Slot::Drawing, 91);
     assert_eq!(owner.cleanup(&mut fake), Ok(()));
-    assert_eq!(fake.affinities(), [0, 1, EXCLUDED, 4, 8, 16, 91, 64]);
+    assert_eq!(fake.affinities(), [0, 1, EXCLUDED, 4, 8, 16, 91, 64, 128]);
     let _next = acquire(&mut owner, &mut fake, Instant::now());
     fake.replace(Slot::Drawing, 92);
     assert_eq!(owner.attach(Slot::Drawing, &mut fake), Ok(()));
-    assert_eq!(fake.affinities(), [EXCLUDED; 8]);
+    assert_eq!(fake.affinities(), [EXCLUDED; 9]);
     assert_eq!(owner.cleanup(&mut fake), Ok(()));
-    assert_eq!(fake.affinities(), [0, 1, EXCLUDED, 4, 8, 16, 92, 64]);
+    assert_eq!(fake.affinities(), [0, 1, EXCLUDED, 4, 8, 16, 92, 64, 128]);
 }
 
 #[test]
@@ -175,7 +176,7 @@ fn an_unconfirmed_lost_instance_keeps_debt_without_touching_a_recycled_number() 
     });
     assert_eq!(owner.attach(Slot::Drawing, &mut fake), Err(Error::Surface));
     assert_eq!(owner.cleanup(&mut fake), Err(Error::Surface));
-    assert_eq!(fake.affinities(), [0, 1, EXCLUDED, 4, 8, 16, 93, 64]);
+    assert_eq!(fake.affinities(), [0, 1, EXCLUDED, 4, 8, 16, 93, 64, 128]);
     assert!(
         !owner.live(key.generation()),
         "an uncertain surface revokes capture"
@@ -186,14 +187,14 @@ fn an_unconfirmed_lost_instance_keeps_debt_without_touching_a_recycled_number() 
     );
     old.destroyed.set(true);
     assert_eq!(owner.cleanup(&mut fake), Ok(()));
-    assert_eq!(fake.affinities(), [0, 1, EXCLUDED, 4, 8, 16, 93, 64]);
+    assert_eq!(fake.affinities(), [0, 1, EXCLUDED, 4, 8, 16, 93, 64, 128]);
     let next = acquire(&mut owner, &mut fake, Instant::now());
     assert!(
         owner.live(next.generation()),
         "destruction proof releases the slot"
     );
     assert_eq!(owner.cleanup(&mut fake), Ok(()));
-    assert_eq!(fake.affinities(), [0, 1, EXCLUDED, 4, 8, 16, 93, 64]);
+    assert_eq!(fake.affinities(), [0, 1, EXCLUDED, 4, 8, 16, 93, 64, 128]);
 }
 
 #[test]
@@ -218,7 +219,7 @@ fn full_keys_and_the_exact_deadline_fence_local_cleanup() {
         },
     ] {
         assert_eq!(owner.expire(stale, now + LIFETIME, &mut fake), Ok(()));
-        assert_eq!(fake.affinities(), [EXCLUDED; 8]);
+        assert_eq!(fake.affinities(), [EXCLUDED; 9]);
     }
     assert_eq!(
         owner.expire(
@@ -230,7 +231,7 @@ fn full_keys_and_the_exact_deadline_fence_local_cleanup() {
         ),
         Ok(())
     );
-    assert_eq!(fake.affinities(), [EXCLUDED; 8]);
+    assert_eq!(fake.affinities(), [EXCLUDED; 9]);
     assert_eq!(owner.expire(key, now + LIFETIME, &mut fake), Ok(()));
     assert_eq!(fake.affinities(), PRIOR);
     let next = owner
@@ -245,7 +246,7 @@ fn full_keys_and_the_exact_deadline_fence_local_cleanup() {
         owner.live(next.generation()),
         "the stale expiry cannot revoke the successor"
     );
-    assert_eq!(fake.affinities(), [EXCLUDED; 8]);
+    assert_eq!(fake.affinities(), [EXCLUDED; 9]);
     assert_eq!(owner.cleanup(&mut fake), Ok(()));
     assert_eq!(owner.cleanup(&mut fake), Ok(()));
     assert_eq!(fake.affinities(), PRIOR);

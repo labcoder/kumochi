@@ -1,6 +1,7 @@
 use kumochi_protocol::message::{ClearChatOutcome, ControlToBrain, RunId, ThreadId};
 
 use super::{Refused, Runs, run_of};
+use crate::voice;
 
 #[derive(Default)]
 pub(super) struct Clear {
@@ -9,6 +10,8 @@ pub(super) struct Clear {
     pending: Option<Receipt>,
     cleanup: Option<Receipt>,
     history_cleanup_pending: Option<bool>,
+    /// Clears the brain committed.
+    committed: u64,
     pub(super) last_run: Option<RunId>,
 }
 
@@ -100,6 +103,16 @@ impl Runs {
         Ok(())
     }
 
+    /// How often the shown chat was cleared here, so what was offered before a clear can be told from
+    /// what is offered after it. Only the main chat can be cleared.
+    pub fn chat_clears(&self) -> u64 {
+        if self.main.is_some() && self.thread() == self.main {
+            self.clear.committed
+        } else {
+            0
+        }
+    }
+
     /// If this connection is lost now, the host must reread this history before trusting it.
     pub fn unconfirmed_main_chat_clear(&self) -> Option<ThreadId> {
         self.clear.pending.map(|pending| pending.thread)
@@ -110,9 +123,25 @@ impl Runs {
             .is_some_and(|main| self.thread() == Some(main))
     }
 
-    /// Applies each phase once, only to the request and connection that confirmed it.
+    /// Applies a Clear receipt and discards the main thread's held words when the Clear commits.
     #[must_use = "a committed Clear may require cache invalidation and returned credit"]
-    pub fn main_chat_cleared(
+    pub fn apply_main_chat_clear(
+        &mut self,
+        voice: &mut voice::State,
+        generation: u64,
+        request: u32,
+        thread: ThreadId,
+        outcome: ClearChatOutcome,
+    ) -> Option<ClearChatUpdate> {
+        let update = self.main_chat_cleared(generation, request, thread, outcome)?;
+        if let ClearChatUpdate::CleanupPending { thread, .. } = update {
+            voice.discard_thread_recovery(thread);
+        }
+        Some(update)
+    }
+
+    /// Applies each phase once, only to the request and connection that confirmed it.
+    fn main_chat_cleared(
         &mut self,
         generation: u64,
         request: u32,
@@ -149,6 +178,7 @@ impl Runs {
             ClearChatOutcome::Failed => ClearChatUpdate::Failed,
             ClearChatOutcome::CleanupPending { last_run } => {
                 self.clear.cleanup = receipt;
+                self.clear.committed += 1;
                 let credit = self.invalidate_main_runs(thread, last_run);
                 ClearChatUpdate::CleanupPending { thread, credit }
             }

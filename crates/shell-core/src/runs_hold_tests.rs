@@ -3,6 +3,9 @@ use kumochi_protocol::message::{GestureId, ModelName, ScreenChoice, ScreenClass}
 use super::*;
 use crate::strings::Text;
 
+#[path = "runs/offer_tests.rs"]
+mod offer_tests;
+
 fn ready() -> Runs {
     let mut runs = Runs::default();
     runs.met(Incarnation(1));
@@ -495,6 +498,30 @@ fn selection_away_and_back_cancels_pending_and_thinking_holds() {
     }
 }
 
+/// A selection that retires a hold names exactly that gesture's cancel, once; a refused
+/// selection neither retires it nor owes one.
+#[test]
+fn a_selection_names_its_retired_holds_cancel_once_and_a_refusal_owes_none() {
+    let mut runs = ready();
+    assert!(runs.select_thread(Some(ThreadId(9))));
+    recognized(&mut runs, 1);
+    state(&mut runs, 5, 9, 1, Phase::Thinking);
+    assert_eq!(runs.pending_hold_cancel(), None);
+    assert!(runs.confirm_delete(ThreadId(8)));
+    assert!(
+        !runs.select_thread(Some(ThreadId(8))),
+        "a delete slot refuses"
+    );
+    assert_eq!(runs.pending_hold_cancel(), None);
+    assert_eq!(runs.take_hold_cancel(), None);
+    assert!(runs.hold.is_some(), "the refused selection left it");
+    assert!(runs.select_thread(Some(ThreadId(7))));
+    assert_eq!(runs.pending_hold_cancel(), Some(GestureId(1)));
+    assert_eq!(runs.take_hold_cancel(), cancel(1));
+    assert_eq!(runs.pending_hold_cancel(), None);
+    assert_eq!(runs.take_hold_cancel(), None);
+}
+
 #[test]
 fn delete_cancels_without_a_typed_delete_watermark_or_resurrection() {
     let mut runs = ready();
@@ -707,6 +734,7 @@ fn refused_turn_keeps_thinking_hold(other: CompetingTurn) {
                 runs.decide_repeat(
                     Admission::Proceed,
                     |offered| (offered == event).then_some(RepeatHow::TryAgain),
+                    None,
                     send,
                 ) == RepeatDecision::Refused(RepeatRefusal::Busy)
             }
@@ -910,9 +938,11 @@ fn the_standing_notice_gives_way_in_order_and_names_only_the_newest_default() {
         // The same slug on another route is another model.
         (
             on(&luna, &LUNA),
-            ScreenTarget::Default {
-                choice: &KEYED,
+            ScreenTarget::Model {
+                connection: KEYED.connection,
+                slug: &KEYED.model,
                 name: Some(&luna),
+                own: false,
             },
             ScreenNotice::NotReady,
         ),
@@ -934,9 +964,11 @@ fn the_standing_notice_gives_way_in_order_and_names_only_the_newest_default() {
         ),
         (
             off(ScreenOff::ModelCantSee),
-            ScreenTarget::Default {
-                choice: &LUNA,
+            ScreenTarget::Model {
+                connection: LUNA.connection,
+                slug: &LUNA.model,
                 name: None,
+                own: false,
             },
             ScreenNotice::NotReady,
         ),
@@ -952,6 +984,37 @@ fn the_standing_notice_gives_way_in_order_and_names_only_the_newest_default() {
         }
         assert_eq!(runs.screen_notice(target), notice, "{stored:?} {target:?}");
     }
+}
+
+/// A listed own model can't borrow a standing offer, even one for the same route and slug
+/// left over from when it was the default. An unnamed refusal can't be attributed to it either.
+#[test]
+fn an_own_model_needs_its_own_offer() {
+    use kumochi_protocol::message::{ScreenHolds, ScreenOff};
+
+    let mut runs = ready();
+    let luna = shown_to_luna(&mut runs);
+    let own = ScreenTarget::Model {
+        connection: LUNA.connection,
+        slug: &LUNA.model,
+        name: Some(&luna),
+        own: true,
+    };
+    assert_eq!(runs.screen_notice(own), ScreenNotice::NotReady);
+    assert_eq!(
+        runs.begin_screen_hold(GestureId(1), 1, own, seen(&runs)),
+        Ok(ControlToBrain::VoiceHoldRecognized {
+            gesture: GestureId(1),
+            thread: Some(ThreadId(1)),
+            selection: 1,
+        })
+    );
+    runs.set_screen_holds(ScreenHolds::Off(ScreenOff::ModelCantSee));
+    assert_eq!(runs.screen_notice(own), ScreenNotice::NotReady);
+    runs.set_screen_holds(ScreenHolds::Off(ScreenOff::TurnedOff));
+    assert_eq!(runs.screen_notice(own), ScreenNotice::TurnedOff);
+    runs.set_screen_holds(ScreenHolds::Off(ScreenOff::Unsupported));
+    assert_eq!(runs.screen_notice(own), ScreenNotice::Hidden);
 }
 
 /// A hold carries only the offer its caller says its first input was seen under: none is voice
@@ -993,7 +1056,9 @@ fn release() -> HoldRelease {
     use kumochi_protocol::geometry::{PhysicalPoint, PointerPath};
     HoldRelease {
         pointer: PhysicalPoint([-2_345_678, 8_765_432]),
-        path: PointerPath(vec![PhysicalPoint([3_456_789, -9_876_543])]),
+        ink: crate::runs::HoldInk::Opaque(PointerPath(vec![PhysicalPoint([
+            3_456_789, -9_876_543,
+        ])])),
         lease: kumochi_protocol::message::LeaseGeneration(434_343),
         t_qpc: 616_161_616,
         excluded_qpc: 717_171_717,
@@ -1254,6 +1319,16 @@ fn a_release_the_notice_refuses_is_refused_for_good() {
     let not_ready = Some(ScreenLine::NotIncluded(ScreenClass::NotReady));
     for (now, target, line) in [
         (None, ScreenTarget::OwnModel, not_ready),
+        (
+            None,
+            ScreenTarget::Model {
+                connection: LUNA.connection,
+                slug: &LUNA.model,
+                name: Some(&luna),
+                own: true,
+            },
+            not_ready,
+        ),
         // The default just changed, so the stored `On` names the model before it.
         (None, on_sol(&sol), not_ready),
         (None, ScreenTarget::Unsettled, not_ready),
@@ -1451,17 +1526,21 @@ static KEYED: std::sync::LazyLock<ModelChoice> = std::sync::LazyLock::new(|| Mod
 
 /// A target on the default [`LUNA`], named `name` in the shell's catalog.
 fn on_luna(name: &ModelName) -> ScreenTarget<'_> {
-    ScreenTarget::Default {
-        choice: &LUNA,
+    ScreenTarget::Model {
+        connection: LUNA.connection,
+        slug: &LUNA.model,
         name: Some(name),
+        own: false,
     }
 }
 
 /// A target on the default [`SOL`], named `name` in the shell's catalog.
 fn on_sol(name: &ModelName) -> ScreenTarget<'_> {
-    ScreenTarget::Default {
-        choice: &SOL,
+    ScreenTarget::Model {
+        connection: SOL.connection,
+        slug: &SOL.model,
         name: Some(name),
+        own: false,
     }
 }
 
@@ -1482,9 +1561,11 @@ fn an_on_for_another_slug_with_the_default_s_name_is_not_ready() {
         slug: ModelSlug::new("terra-1").expect("valid"),
         revision: kumochi_protocol::message::NoticeRevision::FIRST.next(),
     });
-    let target = ScreenTarget::Default {
-        choice: &terra_2,
+    let target = ScreenTarget::Model {
+        connection: terra_2.connection,
+        slug: &terra_2.model,
         name: Some(&terra),
+        own: false,
     };
     assert_eq!(runs.screen_notice(target), ScreenNotice::NotReady);
     assert_eq!(
@@ -1503,9 +1584,11 @@ fn an_on_for_another_slug_with_the_default_s_name_is_not_ready() {
 fn an_on_for_the_default_s_route_and_slug_names_the_brain_s_model_without_a_catalog_name() {
     let mut runs = ready();
     let luna = shown_to_luna(&mut runs);
-    let target = ScreenTarget::Default {
-        choice: &LUNA,
+    let target = ScreenTarget::Model {
+        connection: LUNA.connection,
+        slug: &LUNA.model,
         name: None,
+        own: false,
     };
     assert_eq!(runs.screen_notice(target), ScreenNotice::On(&luna));
 }
@@ -1624,4 +1707,100 @@ fn a_gesture_s_cancel_leaves_another_hold_and_its_debt() {
     );
     assert_eq!(runs.take_hold_cancel_of(GestureId(2)), cancel(2));
     assert_eq!(runs.take_hold_cancel(), None);
+}
+
+/// A hold on a model that can't be sent images says so from its start, though it's voice only,
+/// while the user's setting is on; every other voice hold has no line. Mutations: leave the line
+/// empty; show one for every refusal.
+#[test]
+fn a_hold_on_a_model_that_cant_see_says_so_from_its_start() {
+    use kumochi_protocol::message::{ModelName, ScreenHolds, ScreenOff};
+    let luna = ModelName::new("GPT-6 Luna").expect("valid");
+    for (stored, text) in [
+        (
+            ScreenHolds::Off(ScreenOff::ModelCantSee),
+            Some(Text::ScreenNotIncludedModel),
+        ),
+        (ScreenHolds::TypedOff(ScreenOff::ModelCantSee), None),
+        (ScreenHolds::Off(ScreenOff::TurnedOff), None),
+        (ScreenHolds::Off(ScreenOff::NotReady), None),
+        (ScreenHolds::Off(ScreenOff::Unsupported), None),
+    ] {
+        let mut runs = ready();
+        runs.set_screen_holds(stored.clone());
+        assert_eq!(
+            runs.begin_screen_hold(GestureId(1), 1, on_luna(&luna), seen(&runs)),
+            Ok(ControlToBrain::VoiceHoldRecognized {
+                gesture: GestureId(1),
+                thread: Some(ThreadId(1)),
+                selection: 1,
+            }),
+            "{stored:?}"
+        );
+        assert_eq!(runs.hold_screen_text(), text, "{stored:?}");
+        assert!(state(&mut runs, 1, 1, 1, Phase::Answering).visible);
+        assert_eq!(runs.hold_screen_text(), None, "it goes with the hold");
+    }
+}
+
+/// A hold whose model can't see says what an armed one does once the user turns sharing off: that
+/// they did, whether a broadcast or an ordered answer brings it, and it stays that way if they turn
+/// it on again. Once a run has the hold its turn is stored with the first reason, so that stays, and
+/// a hold with no line gets none. Mutations: leave the old reason; take the state's own word for a
+/// hold already sent; give every hold the line.
+#[test]
+fn turning_sharing_off_takes_the_reason_of_a_hold_whose_model_cant_see() {
+    use kumochi_protocol::message::{HeldScreen, ModelName, ScreenHolds, ScreenOff};
+    let luna = ModelName::new("GPT-6 Luna").expect("valid");
+    let blind = || ScreenHolds::Off(ScreenOff::ModelCantSee);
+    let off = || ScreenHolds::Off(ScreenOff::TurnedOff);
+    let begun = |runs: &mut Runs, target| {
+        let offer = seen(runs);
+        runs.begin_screen_hold(GestureId(1), 1, target, offer)
+            .expect("held");
+    };
+
+    let mut runs = ready();
+    runs.set_screen_holds(blind());
+    begun(&mut runs, on_luna(&luna));
+    assert_eq!(runs.hold_screen_text(), Some(Text::ScreenNotIncludedModel));
+    runs.set_screen_holds(off());
+    let turned_off = Some(Text::ScreenNotIncludedTurnedOff);
+    assert_eq!(runs.hold_screen_text(), turned_off);
+    runs.set_screen_holds(blind());
+    let late = HeldScreen::NotIncluded(ScreenClass::ModelCantSee);
+    assert!(!runs.hold_screen(GestureId(1), late));
+    assert_eq!(runs.hold_screen_text(), turned_off);
+
+    let now = std::time::Instant::now();
+    let mut runs = ready();
+    let own = ScreenTarget::Model {
+        connection: LUNA.connection,
+        slug: &LUNA.model,
+        name: Some(&luna),
+        own: true,
+    };
+    let ask = |runs: &mut Runs, state| {
+        runs.screen_ask_for::<false>(own, now, |_| true);
+        assert!(runs.screen_answered(1, own, state, now));
+    };
+    ask(&mut runs, blind());
+    begun(&mut runs, own);
+    assert_eq!(runs.hold_screen_text(), Some(Text::ScreenNotIncludedModel));
+    runs.observe_screen_target(ScreenTarget::Unsettled);
+    ask(&mut runs, off());
+    assert_eq!(runs.hold_screen_text(), turned_off);
+
+    let mut runs = ready();
+    runs.set_screen_holds(blind());
+    begun(&mut runs, on_luna(&luna));
+    assert!(state(&mut runs, 1, 1, 1, Phase::Thinking).visible);
+    runs.set_screen_holds(off());
+    assert_eq!(runs.hold_screen_text(), Some(Text::ScreenNotIncludedModel));
+
+    let mut runs = ready();
+    runs.set_screen_holds(blind());
+    begun(&mut runs, ScreenTarget::Unsettled);
+    runs.set_screen_holds(off());
+    assert_eq!(runs.hold_screen_text(), None);
 }

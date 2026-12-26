@@ -1,3 +1,4 @@
+// Modified for Kumochi: omit unsupported file-request details from logs (docs/development/shell-nsh.md).
 //! Local paths ([`nsh_core::file_dialog`]): an open or save panel
 //! (`NSOpenPanel`, `NSSavePanel`), opening a file in its app (`NSWorkspace
 //! openURL:`), showing it selected in Finder
@@ -60,8 +61,8 @@ pub(crate) fn request(surface: &Rc<Surface>, id: u32, request: &FileRequest) {
             Ok(went) => EventPayload::file_answer(id, went.into_iter().collect()),
             Err(error) => EventPayload::file_failed(id, error),
         },
-        other => {
-            log::debug!("macos: file request {other:?} is not supported");
+        _ => {
+            log::debug!("macos: file request is not supported");
             EventPayload::file_failed(id, "not supported")
         }
     };

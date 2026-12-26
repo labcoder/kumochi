@@ -1,3 +1,4 @@
+// Modified for Kumochi: the system's appearance and the always-shown focus setting (docs/development/shell-nsh.md).
 //! What the platform reports about a surface (its size, safe area,
 //! keyboard, appearance, device) and the HTTP requests it carries out: the
 //! data both Rust components and JS read, with or without a JS runtime.

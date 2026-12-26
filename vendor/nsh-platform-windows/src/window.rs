@@ -1,4 +1,4 @@
-// Modified for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
+// Modified for Kumochi: sensitive inputs; which window is active (docs/development/shell-nsh.md).
 //! The Win32 side of a surface: its window, the window procedure, wake-ups
 //! from other threads and the frame ticker.
 //!
@@ -49,9 +49,9 @@ use windows::{
             HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow},
             Input::{
                 KeyboardAndMouse::{
-                    GetAsyncKeyState, GetKeyState, ReleaseCapture, SetCapture, SetFocus,
-                    VIRTUAL_KEY, VK_CONTROL, VK_LBUTTON, VK_LWIN, VK_MBUTTON, VK_MENU, VK_RBUTTON,
-                    VK_RWIN, VK_SHIFT, VK_XBUTTON1, VK_XBUTTON2,
+                    GetActiveWindow, GetAsyncKeyState, GetKeyState, ReleaseCapture, SetCapture,
+                    SetFocus, VIRTUAL_KEY, VK_CONTROL, VK_LBUTTON, VK_LWIN, VK_MBUTTON, VK_MENU,
+                    VK_RBUTTON, VK_RWIN, VK_SHIFT, VK_XBUTTON1, VK_XBUTTON2,
                 },
                 Pointer::{GetPointerInfo, POINTER_INFO},
             },
@@ -790,6 +790,21 @@ pub(crate) fn foreground() -> HWND {
         // SAFETY: plain queries; a handle that is no window answers false.
         .filter(|&h| unsafe { IsWindow(Some(h)).as_bool() && IsWindowVisible(h).as_bool() })
         .unwrap_or_default()
+}
+
+/// Whether `hwnd` is in this thread's active window, or in a background app
+/// in the one that would be. A surface with no window has nothing else active.
+pub(crate) fn is_active(hwnd: HWND) -> bool {
+    if hwnd.is_invalid() {
+        return true;
+    }
+    // SAFETY: a plain query of a window.
+    let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
+    if in_background() {
+        return BACKGROUND_KEY.get() == Some(root);
+    }
+    // SAFETY: a plain query of this thread's active window.
+    unsafe { GetActiveWindow() == root }
 }
 
 /// Brings top-level `hwnd` to the foreground (a press in it, its

@@ -14,7 +14,9 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Window, accesskit::Role, div,
 };
 use kumochi_protocol::message::SttUnload;
-use kumochi_protocol::voice::VoicePart::{self, SpeechInput, SpokenReplies, SpokenRepliesGpu};
+use kumochi_protocol::voice::VoicePart::{
+    self, SpeechInput, SpokenReplies, SpokenRepliesGpu, SpokenRepliesMultilingual,
+};
 use kumochi_shell_core::button::Kind;
 
 fn stt_unload_id(policy: SttUnload) -> &'static str {
@@ -284,8 +286,8 @@ impl SettingsView {
         let strings = cx.global::<Strings>();
         let (id, heading, model) = match part {
             SpeechInput => ("speech-model", Text::SpeechInput, Text::VoiceDefaultModel),
-            // The GPU part has no row of its own yet.
-            SpokenReplies | SpokenRepliesGpu => (
+            // The other two parts have no row of their own here.
+            SpokenReplies | SpokenRepliesGpu | SpokenRepliesMultilingual => (
                 "spoken-replies-model",
                 Text::SpokenReplies,
                 Text::SpokenRepliesModel,

@@ -1,10 +1,13 @@
 //! The screen watch: when a screen scene may be shown, and when it must go. Plain state with
 //! no clock and no operating-system call: the presenter owns one, feeds it events and does what
-//! it answers. It keeps one bit about the screen and nothing about what set it.
+//! it answers. An ordinary screen change ends the watch or marks its expected scene stale.
+//! A click can instead invalidate the capture for this release while keeping activated marks.
+//! The same watch owns the bounded set of dismissed handles for its shown screen scene.
 
 use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::{RunId, SceneId};
+use kumochi_scene::Handle;
 
 /// How long screen marks stay up after their answer ends.
 pub(super) const MARKS_KEPT: Duration = Duration::from_secs(60);
@@ -43,6 +46,12 @@ enum State {
 #[derive(Debug, Default)]
 pub(super) struct Watch {
     state: State,
+    dismissed: Vec<Handle>,
+    /// Whether any screen scene in this watch lifetime has committed its first activation.
+    /// Preserved across successor handoff (`Passing`) and reset on a new arm (`released`).
+    activated: bool,
+    /// A click invalidated capture but left the marks' watch listening.
+    capture_clicked: bool,
     /// The run whose marks were skipped because the screen changed first, until the next
     /// release.
     skipped: Option<RunId>,
@@ -58,6 +67,8 @@ impl Watch {
             changed: false,
             until: now + UNNAMED_KEPT,
         };
+        self.activated = false;
+        self.capture_clicked = false;
         self.skipped = None;
     }
 
@@ -74,6 +85,7 @@ impl Watch {
         {
             if now >= until {
                 self.state = State::Idle;
+                self.activated = false;
             } else if named > after {
                 self.state = State::Expecting {
                     after,
@@ -89,6 +101,7 @@ impl Watch {
     pub(super) fn dropped(&mut self) {
         if matches!(self.state, State::Expecting { .. }) {
             self.state = State::Idle;
+            self.activated = false;
         }
     }
 
@@ -103,14 +116,41 @@ impl Watch {
             }
             State::Showing { .. } => {
                 self.state = State::Idle;
+                self.activated = false;
                 true
             }
             State::Passing { .. } => {
                 self.state = State::Idle;
+                self.activated = false;
                 false
             }
             State::Idle => false,
         }
+    }
+
+    /// A mouse button clicked in another window under `KeepShownMarksOnClick`: invalidates
+    /// capture for this release. Until the first activation commits, this also invalidates the
+    /// watch, including unactivated `Showing` and `Passing`; after that it keeps the marks and
+    /// their successor handoff up.
+    pub(super) fn clicked(&mut self) -> bool {
+        if self.activated {
+            self.capture_clicked = true;
+            false
+        } else {
+            self.changed()
+        }
+    }
+
+    /// Records that `scene`'s first activation has committed in this watch lifetime.
+    pub(super) fn activate(&mut self, scene: SceneId) {
+        if self.shows(scene) {
+            self.activated = true;
+        }
+    }
+
+    /// Whether any screen scene in this watch lifetime has committed its first activation.
+    pub(super) fn activated(&self) -> bool {
+        self.activated
     }
 
     /// A screen scene's first mark, from `run`. True when it is shown, and every other screen
@@ -145,8 +185,25 @@ impl Watch {
             | State::Showing { .. }
             | State::Passing { .. } => return false,
         };
+        if !self.shows(scene) {
+            self.dismissed.clear();
+        }
         self.state = State::Showing { scene, run, ends };
         true
+    }
+
+    pub(super) fn dismiss_mark(&mut self, scene: SceneId, handle: Handle) -> Option<&[Handle]> {
+        if !self.shows(scene) {
+            return None;
+        }
+        if let Err(index) = self.dismissed.binary_search(&handle) {
+            self.dismissed.insert(index, handle);
+        }
+        Some(&self.dismissed)
+    }
+
+    pub(super) fn dismissed_marks(&self, scene: SceneId) -> Option<&[Handle]> {
+        (!self.dismissed.is_empty() && self.shows(scene)).then_some(&self.dismissed)
     }
 
     /// A run ended: its terminal state and its `RunEnd` are both in. A watch expecting that
@@ -170,6 +227,9 @@ impl Watch {
             },
             state => state,
         };
+        if matches!(self.state, State::Idle) {
+            self.activated = false;
+        }
     }
 
     /// Ends a watch whose limit has passed: a shown scene's, or an unnamed release's. True when
@@ -191,6 +251,7 @@ impl Watch {
             return false;
         }
         self.state = State::Idle;
+        self.activated = false;
         shown
     }
 
@@ -217,6 +278,7 @@ impl Watch {
         let shown = self.shows(scene);
         if shown || matches!(self.state, State::Passing { successor, .. } if successor == scene) {
             self.state = State::Idle;
+            self.activated = false;
         }
         shown
     }
@@ -237,6 +299,11 @@ impl Watch {
             self.state,
             State::Expecting { changed: false, .. } | State::Showing { .. } | State::Passing { .. }
         )
+    }
+
+    /// Whether the release still listens and no click has invalidated its capture.
+    pub(super) fn capture_unchanged(&self) -> bool {
+        !self.capture_clicked && self.listening()
     }
 
     pub(super) fn shows(&self, scene: SceneId) -> bool {

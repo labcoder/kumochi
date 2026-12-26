@@ -13,7 +13,7 @@ use kumochi_protocol::constants::CONFIG_FILE;
 use kumochi_protocol::frame;
 use kumochi_protocol::message::{
     ControlToBrain, ControlToShell, DataToShell, ErrorKey, OutputGeneration, PartState, Phase,
-    SettingsOp, VoiceView,
+    SettingsOp, SpokenLanguage, VoiceView,
 };
 use kumochi_protocol::voice::VoicePart;
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -60,14 +60,19 @@ pub(super) async fn released_input(
     brain.attach_voice(
         scratch.dir().join("models"),
         &[],
-        (Some(stt), None, None),
-        [heard, tts, Reports::new().1],
+        (Some(stt), None, None, None),
+        [heard, tts, Reports::new().1, Reports::new().1],
         Arc::<HeldFetch>::clone(&fetch),
     );
     let (installed, effects) = Installer::start(
-        [Durable::Installed, Durable::Absent, Durable::Absent],
-        [true; 3].map(Ok),
-        [true, false, false],
+        [
+            Durable::Installed,
+            Durable::Absent,
+            Durable::Absent,
+            Durable::Absent,
+        ],
+        [true; VoicePart::COUNT].map(Ok),
+        [true, false, false, false],
         &[],
         true,
     );
@@ -184,6 +189,8 @@ async fn connected_key_down_reloads_input_without_a_turn_or_settings_work() {
             key: ErrorKey::VoiceUnavailable,
             installed: false,
         },
+        multilingual: None,
+        gpu: None,
     };
     assert_eq!(
         brain.control_frame(
@@ -216,7 +223,7 @@ async fn connected_key_down_reloads_input_without_a_turn_or_settings_work() {
         Event::Report(
             VoicePart::SpeechInput,
             crate::voice::LoadReport {
-                ask: 4,
+                ask: 5,
                 event: LoadEvent::Loaded
             }
         )
@@ -295,6 +302,8 @@ async fn offline_and_early_key_downs_are_dropped_not_replayed_on_reconnect() {
             key: ErrorKey::VoiceUnavailable,
             installed: false,
         },
+        multilingual: None,
+        gpu: None,
     };
     assert_eq!(queued_control(&mut output), ControlToShell::Voice(idle));
     assert_eq!(output.try_recv(), Err(mpsc::error::TryRecvError::Empty));
@@ -374,7 +383,7 @@ async fn a_lost_reload_notification_keeps_the_started_load_without_retry() {
             Event::Report(
                 VoicePart::SpeechInput,
                 crate::voice::LoadReport {
-                    ask: 4,
+                    ask: 5,
                     event: LoadEvent::Loaded
                 }
             )
@@ -390,7 +399,9 @@ async fn a_lost_reload_notification_keeps_the_started_load_without_retry() {
                 spoken_replies: PartState::Failed {
                     key: ErrorKey::VoiceUnavailable,
                     installed: false
-                }
+                },
+                multilingual: None,
+                gpu: None,
             })
         );
         assert_eq!(output.try_recv(), Err(mpsc::error::TryRecvError::Empty));
@@ -442,14 +453,19 @@ async fn idle_policy_reaches_the_owner_only_after_settings_commit_and_installer_
     brain.attach_voice(
         scratch.dir().join("models"),
         &[],
-        (Some(stt), None, None),
-        [heard, tts, Reports::new().1],
+        (Some(stt), None, None, None),
+        [heard, tts, Reports::new().1, Reports::new().1],
         Arc::<HeldFetch>::clone(&fetch),
     );
     let (installed, effects) = Installer::start(
-        [Durable::Installed, Durable::Absent, Durable::Absent],
-        [true; 3].map(Ok),
-        [true, false, false],
+        [
+            Durable::Installed,
+            Durable::Absent,
+            Durable::Absent,
+            Durable::Absent,
+        ],
+        [true; VoicePart::COUNT].map(Ok),
+        [true, false, false, false],
         &[],
         true,
     );
@@ -576,6 +592,8 @@ fn voice(spoken_replies: PartState) -> ControlToShell {
     ControlToShell::Voice(VoiceView {
         speech_input: NO_SPEECH_INPUT,
         spoken_replies,
+        multilingual: None,
+        gpu: None,
     })
 }
 
@@ -608,8 +626,8 @@ pub(super) fn attach_policy_voice(
     assert_eq!(brain.config.removing(), []);
     let (installed, effects) = Installer::start(
         durable,
-        [whole[0], whole[1], false].map(Ok),
-        [stt.is_some(), tts.is_some(), false],
+        [whole[0], whole[1], false, false].map(Ok),
+        [stt.is_some(), tts.is_some(), false, false],
         &[],
         brain.config.view().hold_to_talk,
     );
@@ -617,8 +635,8 @@ pub(super) fn attach_policy_voice(
     brain.attach_voice(
         PathBuf::new(),
         &[],
-        (stt, tts, None),
-        [stt_reports, tts_reports, Reports::new().1],
+        (stt, tts, None, None),
+        [stt_reports, tts_reports, Reports::new().1, Reports::new().1],
         fetcher,
     );
     brain
@@ -738,8 +756,8 @@ pub(super) fn attach_tts(
     .expect("the owner thread starts");
     let (_, stt_heard) = Reports::new();
     if let Some(models) = models {
-        let reports = [stt_heard, tts_heard, Reports::new().1];
-        brain.attach_voice(models, &[], (None, Some(tts), None), reports, fetcher);
+        let reports = [stt_heard, tts_heard, Reports::new().1, Reports::new().1];
+        brain.attach_voice(models, &[], (None, Some(tts), None, None), reports, fetcher);
     } else {
         let reports = [stt_heard, tts_heard];
         attach_policy_voice(brain, [false, true], (None, Some(tts)), reports, fetcher);
@@ -843,6 +861,8 @@ async fn an_installed_part_loads_at_start_and_the_view_follows_it_after_the_acco
             VoiceView {
                 speech_input: NO_SPEECH_INPUT,
                 spoken_replies: PartState::Loading,
+                multilingual: None,
+                gpu: None,
             }
         );
         release.send(()).expect("the load waits");
@@ -851,6 +871,8 @@ async fn an_installed_part_loads_at_start_and_the_view_follows_it_after_the_acco
             Some(ControlToShell::Voice(VoiceView {
                 speech_input: NO_SPEECH_INPUT,
                 spoken_replies: PartState::Ready,
+                multilingual: None,
+                gpu: None,
             }))
         );
         assert!(spoke(&mut shell).await, "ready with talk-back on speaks");
@@ -864,6 +886,387 @@ async fn an_installed_part_loads_at_start_and_the_view_follows_it_after_the_acco
     assert_eq!(ended, Ended::Lost);
     brain.close().await;
     assert_eq!(loads.load(Ordering::SeqCst), 1);
+}
+
+/// The English voice being ready doesn't promise speech for a reply in another language, and the
+/// next reply follows a change of language.
+#[tokio::test]
+async fn a_run_speaks_only_when_its_languages_own_voice_is_ready() {
+    for (language, changed, speaks) in [
+        ("en", None, true),
+        ("es", None, false),
+        ("fr", None, false),
+        ("pt-BR", None, false),
+        ("en", Some(SpokenLanguage::French), false),
+        ("es", Some(SpokenLanguage::English), true),
+    ] {
+        let scratch = Scratch::new("voice-language");
+        let saved = format!(
+            "installed = [\"spoken-replies\"]\ntalk_back = true\nspoken_language = \"{language}\""
+        );
+        let (mut brain, release, _, _) = attached(&scratch, &saved);
+        let ((control, data), mut shell) = duplex();
+        let mut tap = Tap::from_env();
+        let client = async {
+            opening(&mut shell).await;
+            release.send(()).expect("the load waits");
+            assert!(matches!(
+                shell.control().await,
+                Some(ControlToShell::Voice(_))
+            ));
+            if let Some(changed) = changed {
+                shell
+                    .send(&ControlToBrain::Settings(SettingsOp::SetSpokenLanguage(
+                        changed,
+                    )))
+                    .await;
+                while !matches!(
+                    shell.next_control().await.expect("readable"),
+                    Some(ControlToShell::Settings { answer: true, .. })
+                ) {}
+            }
+            assert_eq!(
+                spoke(&mut shell).await,
+                speaks,
+                "{language}, then {changed:?}"
+            );
+            drop(shell);
+        };
+        let (ended, ()) = tokio::time::timeout(super::PATIENCE, async {
+            tokio::join!(brain.serve(control, data, &mut tap), client)
+        })
+        .await
+        .expect("voice session completes in time");
+        assert_eq!(ended, Ended::Lost);
+        brain.close().await;
+    }
+}
+
+/// A reply keeps the language it started in: a change before its first words neither silences it
+/// nor moves it to a voice that isn't there.
+#[tokio::test]
+async fn a_language_changed_before_a_replys_first_words_waits_for_the_next_reply() {
+    let scratch = Scratch::new("voice-language-admitted");
+    seed_voice_settings(
+        &scratch,
+        "talk_back = true\ninstalled = [\"spoken-replies\"]",
+    );
+    let mut brain = test_support::brain(&scratch, "400 text Hello there.");
+    let (release, _) = attach_tts(&mut brain, None, held_fetch().0);
+    let ((control, data), mut shell) = duplex();
+    let mut tap = Tap::from_env();
+    let client = async {
+        opening(&mut shell).await;
+        release.send(()).expect("the load waits");
+        assert!(matches!(
+            shell.control().await,
+            Some(ControlToShell::Voice(_))
+        ));
+        shell.submit("go").await;
+        shell.state().await;
+        let french = SettingsOp::SetSpokenLanguage(SpokenLanguage::French);
+        shell.send(&ControlToBrain::Settings(french)).await;
+        while !matches!(
+            shell.next_control().await.expect("readable"),
+            Some(ControlToShell::Settings { answer: true, .. })
+        ) {}
+        let mut samples = 0;
+        loop {
+            if let DataToShell::SpeechPcm(pcm) = shell.data().await {
+                samples += pcm.samples.len();
+                if pcm.last.is_some() {
+                    break;
+                }
+            }
+        }
+        assert_eq!(samples, 240, "the English voice says all of it");
+        drop(shell);
+    };
+    let (ended, ()) = tokio::time::timeout(super::PATIENCE, async {
+        tokio::join!(brain.serve(control, data, &mut tap), client)
+    })
+    .await
+    .expect("voice session completes in time");
+    assert_eq!(ended, Ended::Lost);
+    brain.close().await;
+}
+
+/// A loaded voice isn't spoken with until its install is recorded, and Play waits for the voice of
+/// the language it speaks, however ready the English one is.
+#[tokio::test]
+async fn a_loaded_voice_waits_for_its_install_before_a_reply_or_play_uses_it() {
+    use crate::voice::installer::{Durable, Installer};
+    use crate::voice::supertonic::Supertonic;
+    use crate::voice::supertonic::tests::{Command, resident};
+
+    let part = VoicePart::SpokenRepliesMultilingual;
+    let scratch = Scratch::new("voice-uncommitted");
+    seed_voice_settings(&scratch, "spoken_language = \"es\"");
+    let mut brain = test_support::brain(&scratch, "");
+    let (reports, heard) = Reports::new();
+    let tts = TtsHandle::spawn_with(tokio::runtime::Handle::current(), reports, |_: &Path| {
+        Ok(Silence)
+    })
+    .expect("the owner thread starts");
+    let (voice, _requests, commands, mut asked) = resident();
+    brain.attach_voice(
+        PathBuf::new(),
+        &[],
+        (
+            None,
+            Some(tts),
+            None,
+            Some(Supertonic::fixture(commands, voice)),
+        ),
+        [Reports::new().1, heard, Reports::new().1, Reports::new().1],
+        held_fetch().0,
+    );
+    let installed = Durable::Installed;
+    let (started, effects) = Installer::start(
+        [Durable::Absent, installed, Durable::Absent, installed],
+        [Ok(true); VoicePart::COUNT],
+        [false, true, false, true],
+        &[],
+        false,
+    );
+    brain
+        .voice_op(
+            |current| {
+                *current = started;
+                effects
+            },
+            None,
+        )
+        .expect("both voices load");
+    let english = tokio::time::timeout(super::PATIENCE, runtime_voice::next(&mut brain.voice))
+        .await
+        .expect("the English voice loads");
+    brain.voice_event(english, None).expect("reported");
+    let ready = |brain: &Brain| {
+        let voice = brain.voice.as_ref().expect("attached");
+        voice.supertonic_ready().is_some()
+    };
+    assert!(!ready(&brain), "loaded, with its install still open");
+    assert_eq!(brain.preview_sentence(), None);
+
+    let Ok(Command::Load(_, ask)) = asked.try_recv() else {
+        panic!("the other languages' voice is asked to load");
+    };
+    let event = LoadEvent::Loaded;
+    brain
+        .voice_event(Event::Report(part, LoadReport { ask, event }), None)
+        .expect("reported");
+    assert!(ready(&brain));
+    let line = "Hola, así sueno cuando hablo.".to_owned();
+    let play = brain.preview_sentence();
+    assert_eq!(play, Some((line, SpokenLanguage::Spanish)));
+}
+
+async fn installed_gpu_loading(
+    brain: &mut Brain,
+) -> (
+    crate::supervise::fixture::Rig<crate::voice_gpu::supervisor::GpuVoice>,
+    u64,
+) {
+    use crate::voice::gpu::Gpu;
+    use crate::voice::gpu::tests::{Command, resident};
+    use crate::voice::installer::{Durable, Installer};
+    use kumochi_protocol::message::Narration;
+    let (reports, heard) = Reports::new();
+    let tts = TtsHandle::spawn_with(tokio::runtime::Handle::current(), reports, |_: &Path| {
+        Ok(Silence)
+    })
+    .unwrap();
+    let rig = crate::supervise::fixture::start();
+    let (commands, mut asks) = mpsc::unbounded_channel();
+    let gpu = Gpu::fixture(commands.clone(), resident(&rig, &commands));
+    brain.attach_voice(
+        PathBuf::new(),
+        &[],
+        (None, Some(tts), Some(gpu), None),
+        [Reports::new().1, heard, Reports::new().1, Reports::new().1],
+        held_fetch().0,
+    );
+    let (absent, installed) = (Durable::Absent, Durable::Installed);
+    let (started, effects) = Installer::start(
+        [absent, installed, installed, absent],
+        [Ok(true); VoicePart::COUNT],
+        [false, true, true, false],
+        &[],
+        false,
+    );
+    brain
+        .voice_op(
+            |current| {
+                *current = started;
+                effects
+            },
+            None,
+        )
+        .unwrap();
+    let Ok(Command::Load(_, ask)) = asks.try_recv() else {
+        panic!("GPU load")
+    };
+    let english = tokio::time::timeout(super::PATIENCE, runtime_voice::next(&mut brain.voice))
+        .await
+        .unwrap();
+    brain.voice_event(english, None).unwrap();
+    brain
+        .coordinator
+        .register_queued_output(24_000, OutputGeneration(1), Narration::Plain)
+        .unwrap();
+    (rig, ask)
+}
+
+#[tokio::test]
+async fn play_during_an_installed_gpu_load_stops_waiting_on_ready_failure_stop_or_deadline() {
+    use crate::voice::tts::TtsEvent;
+    use kumochi_protocol::message::VoicePreviewAction;
+    use std::time::Duration;
+    use tokio::time::{Instant, pause, resume, timeout, timeout_at};
+
+    for (report, stop) in [
+        (Some(LoadEvent::Loaded), false),
+        (Some(LoadEvent::Failed), false),
+        (Some(LoadEvent::NoRoom), false),
+        (Some(LoadEvent::Loaded), true),
+        (None, false),
+    ] {
+        let scratch = Scratch::new("voice-preview-loading");
+        let mut brain = test_support::brain(&scratch, "");
+        let (mut rig, ask) = installed_gpu_loading(&mut brain).await;
+        pause();
+        let deadline = Instant::now() + Duration::from_millis(400);
+        let effects = brain.coordinator.preview_request(
+            1,
+            VoicePreviewAction::Play,
+            brain.preview_sentence(),
+        );
+        brain.apply(effects, None).unwrap();
+        let pump = brain.pump.as_mut().unwrap();
+        assert!(
+            timeout(Duration::from_millis(350), pump.next())
+                .await
+                .is_err()
+        );
+        if stop {
+            let effects = brain
+                .coordinator
+                .preview_request(1, VoicePreviewAction::Stop, None);
+            brain.apply(effects, None).unwrap();
+        }
+        let at_deadline = if let Some(event) = report {
+            brain
+                .voice_event(
+                    Event::Report(VoicePart::SpokenRepliesGpu, LoadReport { ask, event }),
+                    None,
+                )
+                .unwrap();
+            None
+        } else {
+            timeout_at(deadline, brain.pump.as_mut().unwrap().next())
+                .await
+                .ok()
+        };
+        let pump = brain.pump.as_mut().unwrap();
+        assert_eq!(pump.waiting_for_gpu(), None, "Play waits at most 400 ms");
+        resume();
+        if stop {
+            rig.expect_idle(Duration::from_millis(50)).await;
+            assert!(
+                timeout(Duration::from_millis(50), pump.next())
+                    .await
+                    .is_err()
+            );
+        } else if report == Some(LoadEvent::Loaded) {
+            timeout(super::PATIENCE, rig.next())
+                .await
+                .expect("GPU Speak");
+        } else {
+            let (_, event) = match at_deadline {
+                Some(event) => event,
+                None => timeout(super::PATIENCE, pump.next())
+                    .await
+                    .expect("CPU speaks"),
+            };
+            assert!(matches!(event, TtsEvent::Pcm { .. }));
+        }
+        rig.actor.abort();
+    }
+}
+
+/// A reply asks once, at its first sentence, even if that load is refused before it ends.
+#[tokio::test]
+async fn each_reply_asks_again_for_a_gpu_voice_the_card_had_no_room_for() {
+    use crate::coordinator::Effect as Said;
+    use crate::voice::gpu::Gpu;
+    use crate::voice::gpu::tests::{Command, resident};
+    use crate::voice::installer::{Durable, Installer};
+    use kumochi_protocol::message::{Content, RunId, SegmentId};
+
+    let part = VoicePart::SpokenRepliesGpu;
+    let scratch = Scratch::new("voice-gpu-no-room");
+    seed_voice_settings(&scratch, "talk_back = true");
+    let mut brain = test_support::brain(&scratch, "");
+    let tts = TtsHandle::spawn_with(
+        tokio::runtime::Handle::current(),
+        Reports::new().0,
+        |_: &Path| Ok(Silence),
+    )
+    .expect("the owner thread starts");
+    let rig = crate::supervise::fixture::start();
+    let (commands, mut asked) = mpsc::unbounded_channel();
+    let voice = resident(&rig, &commands);
+    brain.attach_voice(
+        PathBuf::new(),
+        &[],
+        (None, Some(tts), Some(Gpu::fixture(commands, voice)), None),
+        std::array::from_fn(|_| Reports::new().1),
+        held_fetch().0,
+    );
+    let (absent, installed) = (Durable::Absent, Durable::Installed);
+    let (started, effects) = Installer::start(
+        [absent, absent, installed, absent],
+        [Ok(true); VoicePart::COUNT],
+        [false, true, true, false],
+        &[],
+        false,
+    );
+    brain
+        .voice_op(
+            |current| {
+                *current = started;
+                effects
+            },
+            None,
+        )
+        .expect("the GPU voice loads");
+    let Ok(Command::Load(_, mut ask)) = asked.try_recv() else {
+        panic!("the start asks for one load");
+    };
+    for (run, segment) in [(1, 0), (1, 1), (2, 0), (2, 1)] {
+        let event = LoadEvent::NoRoom;
+        let refused = Event::Report(part, LoadReport { ask, event });
+        brain.voice_event(refused, None).expect("reported");
+        brain.speech(Said::Speak {
+            run: RunId(run),
+            segment: SegmentId(segment),
+            rate: 24_000,
+            text: Content::from("Hello.".to_owned()),
+            language: SpokenLanguage::English,
+        });
+        let next = match asked.try_recv() {
+            Ok(Command::Load(_, next)) => Some(next),
+            _ => None,
+        };
+        assert_eq!(
+            next.is_some(),
+            segment == 0,
+            "run {run}, sentence {segment}"
+        );
+        ask = next.unwrap_or(ask);
+    }
+    rig.actor.abort();
 }
 
 #[tokio::test]
@@ -977,6 +1380,8 @@ async fn a_part_with_a_short_file_is_corrupt_and_never_loads() {
                     key: ErrorKey::VoiceCorrupt,
                     installed: true,
                 },
+                multilingual: None,
+                gpu: None,
             }
         );
         assert!(!spoke(&mut shell).await, "nothing loaded speaks");
@@ -1289,8 +1694,8 @@ async fn a_refused_removal_clear_keeps_the_unavailable_owner_and_fetches_nothing
     brain.attach_voice(
         models,
         &stuck,
-        (None, None, None),
-        [stt_heard, tts_heard, Reports::new().1],
+        (None, None, None, None),
+        [stt_heard, tts_heard, Reports::new().1, Reports::new().1],
         shared,
     );
     let ((control, data), mut shell) = duplex();
@@ -1376,6 +1781,8 @@ async fn a_report_that_came_before_a_connection_is_in_its_opening_view() {
             VoiceView {
                 speech_input: NO_SPEECH_INPUT,
                 spoken_replies: PartState::Ready,
+                multilingual: None,
+                gpu: None,
             }
         );
         assert!(spoke(&mut shell).await, "the buffered load is applied");
@@ -1490,8 +1897,8 @@ async fn finishing_onboarding_without_voice_consent_does_not_fetch_even_after_re
             brain.attach_voice(
                 models.clone(),
                 &stuck,
-                (Some(stt), Some(tts), None),
-                [stt_heard, tts_heard, Reports::new().1],
+                (Some(stt), Some(tts), None, None),
+                [stt_heard, tts_heard, Reports::new().1, Reports::new().1],
                 Arc::<HeldFetch>::clone(&fetch),
             );
         }
@@ -1511,6 +1918,8 @@ async fn finishing_onboarding_without_voice_consent_does_not_fetch_even_after_re
                 VoiceView {
                     speech_input: PartState::NotInstalled,
                     spoken_replies: PartState::NotInstalled,
+                    multilingual: None,
+                    gpu: None,
                 }
             );
             if !onboarded {
@@ -1871,7 +2280,7 @@ async fn cancel_fences_an_older_queued_manual_load_but_not_a_fresh_one() {
     assert_eq!(taskbar_answers(&mut output), [false]);
     assert_eq!(
         wanted(),
-        Some(4),
+        Some(5),
         "only the fresh Load goes to the owner after startup"
     );
     release.send(()).expect("release the fresh owner load");
@@ -1883,7 +2292,7 @@ async fn cancel_fences_an_older_queued_manual_load_but_not_a_fresh_one() {
         Event::Report(
             VoicePart::SpeechInput,
             crate::voice::LoadReport {
-                ask: 4,
+                ask: 5,
                 event: LoadEvent::Loaded
             }
         )
@@ -2000,6 +2409,45 @@ async fn cancel_received_during_remove_done_fences_only_older_installs() {
         .send(Err(DownloadError::Refused))
         .expect("finish fixture fetch");
     brain.close().await;
+}
+
+/// A computer without a card for it has no worker for the voice, only its files if there are any.
+#[cfg(windows)]
+#[tokio::test]
+async fn files_of_the_graphics_cards_voice_are_found_where_nothing_runs_it() {
+    let scratch = Scratch::trusted("voice-card-files");
+    let models = stage_root("voice-card-files").join("models");
+    for left in [false, true] {
+        if left {
+            let folder = models.join(VoicePart::SpokenRepliesGpu.dir());
+            drop(crate::platform::create_model_dir(&folder).expect("the part's folder"));
+        }
+        let mut brain = test_support::brain(&scratch, "");
+        let (fetcher, _) = held_fetch();
+        brain.attach_voice(
+            models.clone(),
+            &[],
+            (None, None, None, None),
+            std::array::from_fn(|_| Reports::new().1),
+            fetcher,
+        );
+        brain.find_card_voice();
+        let mut card = None;
+        brain
+            .voice_op(
+                |installer| {
+                    card = installer.view().gpu;
+                    Vec::new()
+                },
+                None,
+            )
+            .expect("no link to fill");
+        assert_eq!(
+            card.map(|card| (card.setup, card.files)),
+            left.then_some((false, true))
+        );
+        brain.close().await;
+    }
 }
 
 /// Row 5: until the intent commits, the part keeps its model and speaks; a refused intent is the
@@ -2191,7 +2639,7 @@ async fn activate_behind_a_removal(
     results.send(Ok(())).expect("the fetch waits");
     release.send(()).expect("the load waits");
     tokio::time::timeout(super::PATIENCE, async {
-        while !brain.voice_activating(VoicePart::SpokenReplies, 4) {
+        while !brain.voice_activating(VoicePart::SpokenReplies, 5) {
             tokio::time::timeout(TICK, brain.idle())
                 .await
                 .expect_err("idle never returns");
@@ -2301,7 +2749,7 @@ async fn removal_diagnostics_exclude_paths_and_report_owner_counts() {
     let diagnostic = timeout_diagnostics(&brain, Some(&disk));
     crate::test_support::assert_no_preview(&diagnostic, test_support::SENTINEL);
     assert!(!diagnostic.contains(&format!("{:?}", test_support::SENTINEL.as_bytes())));
-    assert_eq!(diagnostic.matches("owners: 0").count(), 3);
+    assert_eq!(diagnostic.matches("owners: 0").count(), 4);
     assert_eq!(
         disk_parts(Some(&disk), "installed"),
         Some(DiskParts {
@@ -2311,6 +2759,57 @@ async fn removal_diagnostics_exclude_paths_and_report_owner_counts() {
         })
     );
     brain.close().await;
+}
+
+#[test]
+fn the_gpu_part_stays_owed_until_its_container_is_gone() {
+    use crate::voice::installer::Folder;
+
+    let refused = || Err(std::io::ErrorKind::ResourceBusy.into());
+    let gpu = VoicePart::SpokenRepliesGpu;
+    assert_eq!(
+        crate::runtime::voice::after_delete(gpu, Ok(()), refused),
+        Folder::Refused(ErrorKey::VoiceStorage)
+    );
+    assert_eq!(
+        crate::runtime::voice::after_delete(gpu, Ok(()), || Ok(())),
+        Folder::Missing
+    );
+    assert_eq!(
+        crate::runtime::voice::after_delete(VoicePart::SpokenReplies, Ok(()), refused),
+        Folder::Missing,
+        "only the GPU part has a container"
+    );
+}
+
+/// The start-up sweep drops its result, so it must never delete a container a removal still owes.
+#[tokio::test]
+async fn the_startup_sweep_leaves_an_owed_container_to_its_removal() {
+    for (removing, folder, swept) in [
+        ("[\"spoken-replies-gpu\"]", false, false),
+        ("[\"spoken-replies\"]", false, true),
+        ("[]", false, true),
+        ("[]", true, false),
+    ] {
+        let scratch = Scratch::new("voice-container-sweep");
+        let models = scratch.dir().join("models");
+        std::fs::create_dir_all(&models).expect("scratch folder");
+        if folder {
+            std::fs::create_dir(models.join(VoicePart::SpokenRepliesGpu.dir())).expect("part");
+        }
+        std::fs::write(
+            scratch.dir().join(CONFIG_FILE),
+            format!("[voice]\nremoving = {removing}\n"),
+        )
+        .expect("seeded");
+        let brain = test_support::brain(&scratch, "");
+        assert_eq!(
+            brain.gpu_container_unowned(&models),
+            swept,
+            "removing {removing}, folder {folder}"
+        );
+        brain.close().await;
+    }
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
@@ -2343,8 +2842,8 @@ async fn unsupported_removal_preserves_the_pending_intent_and_refuses_new_work()
     brain.attach_voice(
         models,
         &stuck,
-        (None, None, None),
-        [stt, tts, Reports::new().1],
+        (None, None, None, None),
+        [stt, tts, Reports::new().1, Reports::new().1],
         Arc::<HeldFetch>::clone(&fetch),
     );
     let ((control, data), mut shell) = duplex();

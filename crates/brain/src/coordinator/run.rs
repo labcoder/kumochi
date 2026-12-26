@@ -4,11 +4,13 @@
 
 use std::borrow::Cow;
 use std::fmt;
+use std::time::Duration;
 
 use kumochi_protocol::message::{
     DataToShell, MAX_STEP_LABEL, MAX_STEPS, Phase, RunId, SceneId, Step, ThreadId, Work,
 };
 
+use super::availability::LocalWait;
 use super::gate::Response;
 use super::speech::narration;
 use super::{
@@ -85,6 +87,11 @@ impl Coordinator {
         {
             return self.compact_event(run, event, effects);
         }
+        current.progress.answered = true;
+        // A model's first output may be thinking, which is no word yet.
+        if event != TurnEvent::Began && matches!(current.local_wait, LocalWait::Until(_)) {
+            current.local_wait = LocalWait::Over;
+        }
         if matches!(event, TurnEvent::Finished(Finish::Completed)) && current.tools.all_ready() {
             self.provider_finished(run, effects)?;
             if !self
@@ -128,7 +135,16 @@ impl Coordinator {
             self.start_activity(key, caller.key(), *name, effects);
         }
         let current = self.current(run)?;
+        let small_draw = current
+            .build
+            .as_ref()
+            .is_some_and(admission::Build::offers_small_draw);
         match event {
+            TurnEvent::Began => {
+                if std::mem::take(&mut current.loading) {
+                    self.rearm(run, Duration::ZERO, effects);
+                }
+            }
             TurnEvent::TextDelta(delta) => self.text(key, &delta, effects)?,
             TurnEvent::TextClosed => self.text_closed(key, effects),
             TurnEvent::TextOpened(TextPhase::Commentary) => current.gate.commentary(),
@@ -137,7 +153,8 @@ impl Coordinator {
             TurnEvent::ToolCallStarted {
                 call,
                 name: ToolName::Draw,
-            } if trusted_draw
+            } if !small_draw
+                && trusted_draw
                 && current.draw.is_none()
                 && current
                     .build
@@ -154,7 +171,8 @@ impl Coordinator {
             TurnEvent::ToolCallStarted {
                 call,
                 name: ToolName::Draw,
-            } if !trusted_draw
+            } if !small_draw
+                && !trusted_draw
                 && current
                     .build
                     .as_ref()
@@ -244,9 +262,18 @@ impl Coordinator {
             TurnEvent::Finished(finish) => {
                 current.retain_failed_reply(effects);
                 let failure = super::history_failure::from_finish(key, current, &finish);
+                let proof = match &finish {
+                    Finish::Failed(failed) => super::fallback::Proof::of(
+                        super::history_failure::delivery(key, current, failed),
+                        failed,
+                    ),
+                    _ => None,
+                };
                 current.finish = Some(finish.logged());
                 self.current(run)?.error = self.round_reason(key, finish);
-                self.fail(run, failure, effects)?;
+                if !self.fall_back(failure, proof, effects) {
+                    self.fail(run, failure, effects)?;
+                }
             }
         }
         Ok(())

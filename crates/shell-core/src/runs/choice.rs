@@ -62,6 +62,8 @@ pub(super) struct Tracker {
     read: Option<(u32, Key, Instant)>,
     /// The write in flight, the key it was asked under, and when the shell stops waiting.
     write: Option<(u32, Key, Instant)>,
+    /// What the last write asks for.
+    asked: Option<ModelChoice>,
     /// A read is owed for the current key.
     wanted: bool,
     /// A read failed: the next one waits until then.
@@ -103,14 +105,29 @@ impl Tracker {
         self.wanted = key.is_some();
     }
 
+    /// `thread`'s stored events changed, so its choice is read again, after any read in flight.
+    pub(super) fn changed(&mut self, thread: ThreadId) {
+        self.wanted |= self.key.is_some_and(|key| key.thread == thread);
+    }
+
+    fn follows(&self, selection: u64, thread: ThreadId) -> bool {
+        self.key.is_some_and(|key| {
+            (key.selection, key.thread) == (selection, thread) && self.session == Some(key.session)
+        })
+    }
+
+    /// What a write that isn't settled yet asks for.
+    pub(super) fn asked(&self, selection: u64, thread: Option<ThreadId>) -> Option<SavedChoice> {
+        let out = self.write.is_some() || self.settle_after.is_some();
+        (out && self.follows(selection, thread?))
+            .then(|| (self.asked.clone()).map_or(SavedChoice::Inherit, SavedChoice::Chosen))
+    }
+
     pub(super) fn choice(&self, selection: u64, thread: Option<ThreadId>) -> Choice {
         let Some(thread) = thread else {
             return Choice::NoThread;
         };
-        let current = self.key.is_some_and(|key| {
-            (key.selection, key.thread) == (selection, thread) && self.session == Some(key.session)
-        });
-        if !current || self.write.is_some() || self.settle_after.is_some() {
+        if !self.follows(selection, thread) || self.write.is_some() || self.settle_after.is_some() {
             return Choice::Unknown;
         }
         self.known.clone().unwrap_or(Choice::Unknown)
@@ -167,6 +184,7 @@ impl Tracker {
         }
         let request = self.issue()?;
         self.write = Some((request, key, now + MODEL_WRITE_TIME));
+        self.asked.clone_from(&choice);
         Some(ControlToBrain::ThreadOp(ThreadOp::SetModel {
             request,
             thread: key.thread,
@@ -175,7 +193,9 @@ impl Tracker {
     }
 
     /// The message wasn't sent: a read is owed again, and a write leaves the choice unsettled.
-    pub(super) fn unsent(&mut self, message: &ControlToBrain) {
+    /// Both retry at the same `MODEL_READ_RETRY` deadline as a failed read, so the owner has an
+    /// instant to wake at; nothing else would wake it while the queue stays full.
+    pub(super) fn unsent(&mut self, message: &ControlToBrain, now: Instant) {
         match message {
             ControlToBrain::ReadModel { request, .. }
                 if self.read.is_some_and(|(id, ..)| id == *request) =>
@@ -183,11 +203,14 @@ impl Tracker {
                 self.read = None;
                 self.wanted = true;
             }
-            ControlToBrain::ThreadOp(ThreadOp::SetModel { request, .. }) => {
+            ControlToBrain::ThreadOp(ThreadOp::SetModel { request, .. })
+                if self.write.is_some_and(|(id, ..)| id == *request) =>
+            {
                 self.lose_write(*request);
             }
-            _ => {}
+            _ => return,
         }
+        self.retry_at = Some(now + MODEL_READ_RETRY);
     }
 
     fn lose_write(&mut self, request: u32) {

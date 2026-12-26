@@ -6,8 +6,10 @@ pub(crate) mod gpu;
 pub(crate) mod installer;
 pub(crate) mod pump;
 pub(crate) mod reply;
+mod resident;
 pub(crate) mod segment;
 pub(crate) mod stt;
+pub(crate) mod supertonic;
 pub(crate) mod tts;
 
 /// What became of one load ask. An ask is the installer's token, so a report for an older ask
@@ -16,8 +18,10 @@ pub(crate) mod tts;
 pub(crate) enum LoadEvent {
     /// Loaded and warmed up, and still the newest ask when it finished.
     Loaded,
-    /// The load failed.
+    /// The load failed, or a loaded GPU voice gave way at its own memory budget.
     Failed,
+    /// The graphics card had no room: the load never started, or a loaded voice gave way.
+    NoRoom,
     /// It finished after a newer ask or its unload, so it was freed unused.
     Discarded,
     /// Its model is freed, or the owner never had it.

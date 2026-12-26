@@ -22,11 +22,23 @@ sealed `AnthropicConnect` marker; the Responses connector does not. The Messages
 that marker rather than accepting an arbitrary connector or URL. Tests inspect an in-memory
 ClientHello; they make no provider call.
 
-`ProviderFailure` keeps a bounded private error body and exposes only closed categories,
-recovery advice and localized error keys/actions. Authentication and permission failures ask
-the user to check settings; rate limits and transient failures advise retry later. Billing
-errors map to credit exhaustion, including only the exact documented legacy HTTP 400
-`invalid_request_error` message. Unknown text stays a generic request refusal. Context
+`ProviderFailure` classifies a bounded body once, then drops it. It keeps the status, closed
+category and whether the object was a whole refusal, separately from proof of delivery.
+Only authentication rejects the key. Permission, size and billing failures have separate
+messages. Only the exact legacy 400 credit error says the account ran out of credit.
+
+Two [spending limits](https://platform.claude.com/docs/en/api/rate-limits#spend-limits) look
+like other failures. On a 400 `invalid_request_error` only the documented organization or
+workspace sentence start, at a word boundary, names a customer-set limit. On a 429
+`rate_limit_error` only `error.details.error_code` of `enforced_spend_limit_reached` or
+`contract_spend_limit_reached` names a tier or contract cap. Neither offers a retry of
+a rejected message. Both permit local fallback under the same delivery checks.
+Other rate limits and overload advise retry later.
+
+A 400 `invalid_request_error` with the one sentence Anthropic
+[documents](https://platform.claude.com/docs/en/api/errors) for a model that needs data retention, in
+any letter case, is `AnthropicRetention`. It carries no action, since none opens the model picker;
+the saved message's row in Chat does. Unknown text stays a generic request refusal. Context
 exhaustion in a stop reason is `Exhausted`, with an answer-limit catalog key and no Retry
 action. Premature EOF stays `Truncated`, with connection-retry advice. No error mapping
 retries, changes key state or forwards provider text. A streamed `error` event is classified
@@ -113,8 +125,9 @@ or a connection opens. A refusal before any poll was admitted ends the send as `
 nothing written, and the round as `ReceiptOrdered`, so the unsent receipt decides what follows
 and the stream's end can't read as a truncation. A refusal after an admitted poll ends it as
 `Withheld` and settles it as written, and the coordinator ends the run by why the grant first
-closed; a connection that fails on its own stays `Transport`. The reservation orders writes only:
-it doesn't check who receives the bytes, and it can't recall bytes an admitted poll already handed
+closed; a connection that fails on its own after a write was attempted stays `Transport`. One
+that never opens in time, or closes before any write, ends as `Unreachable`: nothing was sent.
+The reservation orders writes only: it doesn't check who receives the bytes, and it can't recall bytes an admitted poll already handed
 to TLS or the kernel.
 
 Headers and body reads have a 60-second byte-idle deadline; pings reset it. A separate
@@ -123,7 +136,10 @@ approved live gap measurements. Each downstream-capacity wait has its own 60-sec
 unread pings cannot extend it. If content-idle expires during a capacity wait, the failure
 remains Transport rather than BackpressureTimeout. Receiver closure stops the attempt, and dropping the attempt
 cancels all its owned I/O without a producer task. Refusal bodies are bounded to 1 MiB and
-10 seconds. Closed errors expose no provider text or request/key material.
+10 seconds. A 401 is the key's refusal from its status alone and retires the key at its head, so
+its body is never waited for: only one that arrived with the head can prove anything. Only a whole
+Messages error object, with nothing but its `request_id` beside it, in a response that began after
+the flush is `RejectionOrigin::Whole` ([responses.md](responses.md), "What a refusal proves"). Closed errors expose no provider text or request/key material.
 
 Request/error fixtures are explicitly synthetic public-reference shapes, not provider
 recordings. Bounds, redaction, invalid envelopes and narrow credit recognition are tested
@@ -176,12 +192,12 @@ block carries the only `cache_control` breakpoint, so the tools and the instruct
 cached prefix and stay identical across turns. The body has no `thinking` field, so the listed
 models use adaptive thinking. A reply can carry signed thinking blocks before its calls.
 
-The key's checked catalog must still offer the selected model. Its exact advertised effort set
-controls whether the selected level goes on the wire; otherwise the field is omitted and the
-provider chooses its default without rewriting the saved choice. A tool continuation keeps the
-sent prefix, including its effort or absence. The send lease checks the body's explicit effort
-against the current catalog for that exact model, also after picture authorization. A refresh
-that withdraws the effort before the grant drops the body unsent.
+The coordinator admits the selected model and pins the requested effort only if advertised.
+Otherwise it omits the field for the provider default, even if the catalog later adds the
+level. The encoder takes that decision unchanged. A tool continuation keeps the sent prefix,
+including its effort or absence. Withdrawal of the model or explicit level in a ready catalog
+fails with `ModelUnavailable` both before a continuation is built and at the send grant,
+including after picture authorization. The body stays unsent.
 
 The cap is sized from recorded replies, not derived from a bound. At 2,048, Haiku 5.5 spent up to
 1,966 tokens thinking and was cut off before or while writing its `draw` call; the largest drawing
@@ -290,6 +306,36 @@ kept. The next model loses that reasoning, as it loses tool details the answer n
 A reply without a call, a call without exactly one result, or a repeated id within one
 call group builds nothing. A later completed group may reuse an id.
 
+### Models that refuse a changed history
+
+Fable 5.2, Opus 5.6 and Sonnet 5.6 answer a request with a 400 when anything before a thinking
+block it sends back has changed ([prefix checks](https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks));
+the 5.5 models and Fable 5.1 only might. A tool round never changes it: `Conversation` appends to
+the bytes already sent, thinking blocks with empty text included, and a later run sends no thinking
+at all. The other settings these models refuse are ones the body never has: `thinking` turned off,
+a forced `tool_choice`, sampling parameters and a prefilled answer. They do take structured outputs
+and `strict` tools, whose schemas have rules of their own; Kumochi uses neither.
+
+Facts read 2026-12-22 from Anthropic's pages for [Fable 5.2](https://platform.claude.com/docs/en/models/fable-5-2/overview),
+[Opus 5.6](https://platform.claude.com/docs/en/models/opus-5-6/overview) and
+[Sonnet 5.6](https://platform.claude.com/docs/en/models/sonnet-5-6/overview), and from
+[effort](https://platform.claude.com/docs/en/build-with-claude/effort):
+
+| Model | Context | Output | Effort levels | Default | Pictures |
+|---|---|---|---|---|---|
+| `claude-fable-5-2` | 1M tokens | 128K tokens | low, medium, high, xhigh, max | high | yes |
+| `claude-opus-5-6` | 1M tokens | 128K tokens | low, medium, high, xhigh, max | medium | yes |
+| `claude-sonnet-5-6` | 1M tokens | 128K tokens | low, medium, high, xhigh, max | medium | yes |
+
+The table is for readers. The picker's levels and the picture answer come from the key's own
+catalog, and no code holds the token limits: the 512 KiB body and the 8,192-token output cap are
+far under them.
+
+Fable 5.2, Opus 5.6 and the older Fable 5.1 also run only where the key's organization or workspace
+keeps data for 30 days, unless Anthropic exempts it
+([data retention](https://platform.claude.com/docs/en/manage-claude/api-and-data-retention)). The catalog
+doesn't say so; the first request does, as `AnthropicRetention`.
+
 ### The live owner
 
 `live::Live` plays each key round in one call: it builds the body, binds the round's mapper to
@@ -350,9 +396,16 @@ the recipient's image fact and that every private scene its digest lists is stil
 and eligible. A true Key continuation (not a standalone inline compaction rewrite) validates the
 original round-1 carried private scenes and latched authority instead of round 2's fresh digest,
 because the continuation resends round 1's held prefix verbatim.
+A listed scene that the user or the shell clears, or whose card the user closes, is no longer
+checked if it was still as it was listed: that recipient already has it, so the answer goes on and
+the resent prefix still lists it. One that had already changed, failed, been replaced or been pushed
+out keeps stopping the run, whatever clears it afterwards, as does losing the image fact, the
+sign-in or screen sharing.
 The granted send carries a revocable grant too, checked before every write and flush poll in
 `ModelConn::upload` (zero request bytes are written if closed before the first admission; bytes
 already admitted into TLS or kernel buffers cannot be recalled), and closes when the image fact,
 the key's sign-in or the Key picture switch goes, when showing the screen is turned off (removing
 private overlays from outbound digests while keeping them visible locally), when a carried drawing
-changes or queues a failed cut, or when the run ends ([engines](engines.md), Picture grant).
+changes or queues a failed cut, or when the run ends ([engines](engines.md), Picture grant). Taking
+a listed drawing off the screen, by a clear or by closing its card, stops only a first request that
+hasn't been written yet, which is then built again without it. It never stops a continuation.

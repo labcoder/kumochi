@@ -421,6 +421,7 @@ fn a_completed_visible_turn_and_its_reopened_first_page_both_replace_the_preview
         kind: PageEventKind::AssistantText,
         text: format!("distinct stored section {id}"),
         cut: false,
+        written: false,
     });
     answer_history(&owner, &requests, &stored, cx);
     cx.run_until_parked();
@@ -509,6 +510,7 @@ fn actual_page_batches_route_to_one_history_and_grant_current_session_credit_onc
                     kind: PageEventKind::User,
                     text: text.into(),
                     cut: false,
+                    written: false,
                 }],
                 next: None,
             },
@@ -606,6 +608,7 @@ fn unavailable_history_drops_stale_pages_without_crediting_a_replacement_session
             kind: PageEventKind::NoVisual { scene: SceneId(1) },
             text: String::new(),
             cut: false,
+            written: false,
         };
         let page = |request, thread, generation, bytes, events| LinkEvent::Data {
             generation,

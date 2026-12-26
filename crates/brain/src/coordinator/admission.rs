@@ -5,10 +5,12 @@
 
 use std::collections::BTreeSet;
 
-use kumochi_protocol::message::{ConnectionKind, ModelSlug, RunId, ThreadId};
+use kumochi_protocol::message::{
+    ConnectionKind, Effort, ErrorKey, ModelSlug, RunId, ThreadId, UserError,
+};
 
 use super::inline::Inline;
-use super::{Coordinator, Effect, SendKey, Stale, StoreOp};
+use super::{Coordinator, Effect, SendKey, Served, Stale, StoreOp};
 use crate::context::{Built, ConnectionTag, Origin, PictureRecipient, Route, RunSnapshot};
 use crate::engines::anthropic::live::Motion;
 use crate::engines::{CallId, DRAW, RunRequest, ToolName};
@@ -46,6 +48,8 @@ pub struct BuildContext {
     pub(crate) drawings: crate::drawing::Digest,
     pub(crate) picture_models: Vec<(Route, Vec<ModelSlug>)>,
     pub(crate) key_results: Vec<(CallId, crate::dispatch::ToolOutput)>,
+    /// The run's stored rounds that held a refused compact drawing.
+    pub(crate) refused_draws: u32,
 }
 
 impl PartialEq for BuildContext {
@@ -59,6 +63,7 @@ impl PartialEq for BuildContext {
             && self.drawings == other.drawings
             && self.picture_models == other.picture_models
             && self.key_results == other.key_results
+            && self.refused_draws == other.refused_draws
     }
 }
 impl Eq for BuildContext {}
@@ -80,6 +85,7 @@ impl ContextBuilt {
             key: build.key,
             snapshot: None,
             result: Ok(Built {
+                left_out: false,
                 request: crate::context::ModelRequest {
                     choice: None,
                     instructions: String::new(),
@@ -101,6 +107,8 @@ pub enum Unbuilt {
         /// Bytes left for a summary; `None` when the current turn alone doesn't fit.
         room: Option<usize>,
     },
+    /// A local server's context size isn't known yet, so nothing was built to fit it.
+    Unsized,
     /// The read failed, or the stored thread couldn't be built.
     Failed,
 }
@@ -124,7 +132,7 @@ pub(super) struct Build {
     /// Claude Code observed a provider failure while answering this build.
     pub(super) provider_failed: bool,
     /// The admitted request offered the draw tool, or the dev fixture answers (D13-H2).
-    offers_draw: bool,
+    draw: Option<DrawOffer>,
     /// The admitted request carries the hold's image.
     pictured: bool,
     /// The admitted request replays a stored screen draw.
@@ -143,6 +151,22 @@ pub(super) struct Build {
     pub(super) inline: Option<Inline>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DrawOffer {
+    Full,
+    Small,
+}
+
+impl DrawOffer {
+    fn of(tool: &crate::context::ToolSchema) -> Self {
+        if crate::context::window::is_small_draw(tool) {
+            Self::Small
+        } else {
+            Self::Full
+        }
+    }
+}
+
 impl Build {
     pub(super) fn new(
         key: BuildKey,
@@ -157,7 +181,7 @@ impl Build {
             blocked: BTreeSet::new(),
             admitted: false,
             provider_failed: false,
-            offers_draw: false,
+            draw: None,
             pictured: false,
             screen_replay: false,
             screen_digests: Vec::new(),
@@ -184,7 +208,11 @@ impl Build {
     }
 
     pub(super) fn offers_draw(&self) -> bool {
-        self.offers_draw
+        self.draw.is_some()
+    }
+
+    pub(super) fn offers_small_draw(&self) -> bool {
+        self.draw == Some(DrawOffer::Small)
     }
 
     pub(super) fn offered(&self) -> &[ToolName] {
@@ -228,8 +256,11 @@ impl Build {
 }
 
 impl Coordinator {
-    pub(crate) fn key_motion(&self, request: &RunRequest) -> Option<(ConnectionTag, Motion)> {
-        let (route, motion) = match request.key {
+    pub(crate) fn key_motion(
+        &self,
+        request: &RunRequest,
+    ) -> Option<(ConnectionTag, Motion, Option<Effort>)> {
+        let (route, motion, effort) = match request.key {
             SendKey::Build(key) => {
                 let run = self.current.live()?;
                 let build = run.build.as_ref()?;
@@ -247,18 +278,21 @@ impl Coordinator {
                 } else {
                     Motion::Continue
                 };
-                (run.route?, motion)
+                (run.route?, motion, run.effective_effort)
             }
-            SendKey::Job(key) => (self.key_job_route(key, request)?, Motion::Standalone),
+            SendKey::Job(key) => {
+                let (route, effort) = self.key_job_route(key, request)?;
+                (route, Motion::Standalone, effort)
+            }
         };
         (route.kind == ConnectionKind::AnthropicKey && self.refusal(route).is_none())
-            .then_some((route.tag, motion))
+            .then_some((route.tag, motion, effort))
     }
 
     /// The tag of the local route the current run's admitted build answers on, while that route
     /// is still ready under it; `None` for anything else, a job included, since a local run starts
     /// none.
-    pub(crate) fn local_tag(&self, request: &RunRequest) -> Option<ConnectionTag> {
+    pub(crate) fn local_tag(&self, request: &RunRequest) -> Option<super::LocalArrival> {
         let SendKey::Build(key) = request.key else {
             return None;
         };
@@ -271,7 +305,8 @@ impl Coordinator {
             && build.admitted
             && route.kind == ConnectionKind::LocalChat
             && self.refusal(route).is_none())
-        .then_some(route.tag)
+        .then(|| run.arrived.local())
+        .flatten()
     }
 
     /// Starts a new build attempt of the current run's `round`.
@@ -292,7 +327,7 @@ impl Coordinator {
         let (thread, snapshot, arrived) = (
             current.thread,
             current.effective_snapshot(),
-            current.arrived,
+            current.arrived.clone(),
         );
         // A local route sends no key results, so a build already bound to one gathers none for
         // the page reader to drop.
@@ -304,6 +339,7 @@ impl Coordinator {
         } else {
             current.tools.key_results.clone()
         };
+        let refused_draws = current.refused_draws;
         let (drawings, picture_models) = (self.drawing.digest(thread), self.picture_models());
         let mut build = Build::new(key, exposed, None, control.clone());
         build.screen_digests = drawings
@@ -336,6 +372,7 @@ impl Coordinator {
             drawings,
             picture_models,
             key_results,
+            refused_draws,
         })));
     }
 
@@ -405,7 +442,6 @@ impl Coordinator {
         }) {
             return Err(Stale);
         }
-        let first = current.snapshot.is_none() || (current.hold.is_some() && key.round == 1);
         if let Some(snapshot) = snapshot {
             current.snapshot.get_or_insert(snapshot);
         }
@@ -413,16 +449,34 @@ impl Coordinator {
             Ok(made) => Ok(made),
             Err(Unbuilt::TooLarge { room: Some(room) }) => Err(room),
             Err(Unbuilt::TooLarge { room: None }) => {
-                return self.fail(key.run, Failure::Budget, effects);
+                let local = current.snapshot.as_ref().is_some_and(|snapshot| {
+                    let choice = snapshot.choice.as_ref();
+                    choice.is_some_and(|choice| choice.connection == ConnectionKind::LocalChat)
+                });
+                // Only the first round's words never left; a later one ends an answer under way.
+                let reason = match key.round {
+                    1 => ErrorKey::LocalTooLong,
+                    _ => ErrorKey::LocalIncomplete,
+                };
+                return if local {
+                    self.fail_with(key.run, Failure::Engine, reason.into(), effects)
+                } else {
+                    self.fail(key.run, Failure::Budget, effects)
+                };
             }
+            Err(Unbuilt::Unsized) => return self.ask_size(key, effects),
             Err(Unbuilt::Failed) => return self.fail(key.run, Failure::Store, effects),
         };
         let choice = current
             .snapshot
             .as_ref()
             .and_then(|snapshot| snapshot.choice.clone());
-        let (bound, arrived, pinned) = (current.route, current.arrived, current.effective_effort);
-        let route = match bound.map_or_else(|| self.route_for(arrived, choice.as_ref()), Ok) {
+        let (bound, arrived, pinned) = (
+            current.route,
+            current.arrived.clone(),
+            current.effective_effort,
+        );
+        let route = match bound.map_or_else(|| self.route_for(&arrived, choice.as_ref()), Ok) {
             Ok(route) => route,
             Err(_) if self.waits_for_claude_code(key.run, choice.as_ref(), effects) => {
                 return Ok(());
@@ -431,37 +485,31 @@ impl Coordinator {
         };
         let refused = self
             .refusal(route)
+            .or_else(|| self.withdrawn(self.current.live()?))
             .or_else(|| {
-                first
-                    .then(|| self.unlisted(route.kind, choice.as_ref()))
-                    .flatten()
-            })
-            .or_else(|| {
-                let screen = self.current.live()?.screen.as_ref()?;
-                (!screen.goes_to(route, choice.as_ref()))
-                    .then(|| kumochi_protocol::message::ErrorKey::ScreenUnavailable.into())
+                let run = self.current.live()?;
+                (!run.screen.as_ref()?.goes_to(route, choice.as_ref()))
+                    .then(|| run.picture_unavailable())
             });
         if let Some(reason) = refused {
             return self.fail_with(key.run, Failure::Engine, reason, effects);
         }
-        let effective =
-            if bound.is_none() && route.kind == ConnectionKind::ChatGpt && !self.trusted_draw() {
-                let Some(effort) = self.resolve_chatgpt_effort(route, choice.as_ref()) else {
-                    return self.fail_with(
-                        key.run,
-                        Failure::Engine,
-                        super::availability::model_unavailable(),
-                        effects,
-                    );
-                };
-                Some(effort)
-            } else {
-                pinned
-            };
+        let effective = if bound.is_some() {
+            pinned
+        } else {
+            match self.resolve_effort(route, choice.as_ref()) {
+                Ok(effort) => effort,
+                Err(reason) => return self.fail_with(key.run, Failure::Engine, reason, effects),
+            }
+        };
         let current = self.current(key.run)?;
         current.effective_effort = effective;
         current.route = Some(route);
         current.finding = None;
+        if bound.is_none() && route.kind == ConnectionKind::LocalChat {
+            current.loading = true;
+            self.wait_for_local(key.run, effects);
+        }
         // A local task is never summarized.
         if route.kind == ConnectionKind::LocalChat && made.is_err() {
             return self.fail(key.run, Failure::Budget, effects);
@@ -473,6 +521,43 @@ impl Coordinator {
         self.admit_built(key, made, effects)
     }
 
+    /// Asks the local server the run arrived under whether its model runs on this computer and how
+    /// large its context is, before anything is built to fit it. The run's deadline allows for a server
+    /// busy with another answer.
+    fn ask_size(&mut self, key: BuildKey, effects: &mut Vec<Effect>) -> Result<(), Stale> {
+        let current = self.current(key.run)?;
+        let local = current.arrived.local().ok_or(Stale)?;
+        if !self.local_saved(&local) {
+            let moved = super::availability::local_moved();
+            return self.fail_with(key.run, Failure::Engine, moved, effects);
+        }
+        self.wait_for_local(key.run, effects);
+        effects.push(Effect::SizeLocal { key, local });
+        Ok(())
+    }
+
+    /// The local server answered [`Effect::SizeLocal`]: the run's request is built to fit, or to
+    /// fit what a server that gives no size is taken to have.
+    pub(super) fn local_sized(
+        &mut self,
+        key: BuildKey,
+        served: Result<Served, UserError>,
+        effects: &mut Vec<Effect>,
+    ) -> Result<(), Stale> {
+        let current = self.current(key.run)?;
+        if current.build.as_ref().is_none_or(|build| build.key != key) {
+            return Err(Stale);
+        }
+        match served {
+            Ok(served) => {
+                current.arrived.serve(served);
+                self.build(key.run, key.round, effects);
+                Ok(())
+            }
+            Err(reason) => self.fail_with(key.run, Failure::Engine, reason, effects),
+        }
+    }
+
     fn admit_built(
         &mut self,
         key: BuildKey,
@@ -481,10 +566,21 @@ impl Coordinator {
     ) -> Result<(), Stale> {
         let pending = self.pending_deletes();
         let main = self.main_thread;
-        let offers_draw =
-            made.request.tools.iter().any(|tool| tool.name == DRAW) || self.trusted_draw();
+        let draw = made
+            .request
+            .tools
+            .iter()
+            .find(|tool| tool.name == DRAW)
+            .map(DrawOffer::of)
+            .or_else(|| self.trusted_draw().then_some(DrawOffer::Full));
         let current = self.current(key.run)?;
         let thread = current.thread;
+        if made.left_out {
+            effects.push(Effect::Store(StoreOp::NoteOlderLeftOut {
+                thread,
+                run: key.run,
+            }));
+        }
         let mut request = made.request;
         if let (Some(choice), Some(effort)) = (&mut request.choice, current.effective_effort) {
             choice.effort = effort;
@@ -502,7 +598,9 @@ impl Coordinator {
         if current.screen.as_ref().is_some_and(|screen| {
             let attached = match screen.origin {
                 super::PictureOrigin::Hold(_) => crate::context::Attached::Hold,
-                super::PictureOrigin::Typed(_) => crate::context::Attached::Typed,
+                super::PictureOrigin::Typed(_) | super::PictureOrigin::Attached(_) => {
+                    crate::context::Attached::Typed
+                }
             };
             request
                 .add_screen(&screen.screen, pictured, attached)
@@ -511,7 +609,7 @@ impl Coordinator {
             let reason = if !pictured && current.exposed() {
                 current.picture_stopped()
             } else {
-                kumochi_protocol::message::ErrorKey::ScreenUnavailable.into()
+                current.picture_unavailable()
             };
             return self.fail_with(key.run, Failure::Engine, reason, effects);
         }
@@ -529,10 +627,12 @@ impl Coordinator {
         {
             return self.fail(key.run, Failure::Engine, effects);
         }
-        let image =
-            pictured && matches!(current.screen(), Some(crate::context::Screen::Picture(..)));
+        let image = pictured
+            && current
+                .screen()
+                .is_some_and(crate::context::Screen::is_picture);
         let build = current.build.as_mut().expect("the build was just matched");
-        build.offers_draw = offers_draw;
+        build.draw = draw;
         build.pictured = image;
         build.screen_replay = request
             .input
@@ -592,6 +692,11 @@ impl Coordinator {
         let ready = build.blocked.is_empty();
         current.withdraw_work();
         super::reply_mood::withdraw(current, effects);
+        while let Some(call) = self.drawing.withdraw_small(key) {
+            if let Some(draw) = current.draw_calls.iter().find(|draw| draw.call == call) {
+                current.ledger.withdraw_draw(&draw.key);
+            }
+        }
         self.revoke_mcp(key.run, effects);
         self.close_provider_round(key.run, effects);
         if let Ok(current) = self.current(key.run) {

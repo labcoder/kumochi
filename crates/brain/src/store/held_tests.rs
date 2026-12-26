@@ -50,7 +50,7 @@ fn a_v7_store_reopens_at_v8_with_its_runs_screen_unknown() {
         .conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .expect("version");
-    assert_eq!(version, 19);
+    assert_eq!(version, 23);
     assert_eq!(screen(&store, RunId(7)), None);
     assert_eq!(kinds(&store, ThreadId(5)), [PageEventKind::User]);
 }
@@ -68,6 +68,7 @@ fn a_held_turns_screen_is_stored_with_it_and_read_back_on_the_user_turn_only() {
         (not_included(ScreenClass::TooLarge), "too_large"),
         (not_included(ScreenClass::Changed), "changed"),
         (not_included(ScreenClass::ModelCantSee), "model_cant_see"),
+        (not_included(ScreenClass::Mirrored), "mirrored"),
     ] {
         let (thread, run) = held_run(&mut store, Some(held));
         assert_eq!(screen(&store, run).as_deref(), Some(column));
@@ -422,4 +423,50 @@ fn a_pending_picture_never_reads_as_sent_even_before_its_clear() {
         assert_eq!(kinds(&store, thread), [kind]);
         assert_eq!(screen(&store, run), None);
     }
+}
+
+/// An attached image's turn settles as a screen's does, under its own values: pending, granted,
+/// restored, sent, corrected as unsent, and after a restart recovered as sent only once granted.
+/// Mutation: leave the image's values out of any CASE result or list.
+#[test]
+fn an_attached_images_turn_settles_under_its_own_values() {
+    let scratch = Scratch::new("held-image");
+    let mut store = Store::open(&scratch.db()).expect("store");
+    let (thread, run) = held_run(&mut store, Some(HeldScreen::Image));
+    assert_eq!(screen(&store, run).as_deref(), Some("pending_image"));
+    assert_eq!(kinds(&store, thread), [PageEventKind::User]);
+    assert!(store.grant_screen(run).expect("authorized"));
+    assert_eq!(screen(&store, run).as_deref(), Some("granted_image"));
+    store.restore_screen(run).expect("restored");
+    assert_eq!(screen(&store, run).as_deref(), Some("pending_image"));
+    assert!(store.grant_screen(run).expect("authorized again"));
+    store.sent_screen(run).expect("sent");
+    assert_eq!(screen(&store, run).as_deref(), Some("image"));
+    assert_eq!(
+        kinds(&store, thread),
+        [PageEventKind::HeldTurn {
+            screen: HeldScreen::Image
+        }]
+    );
+
+    let (_, unsent) = held_run(&mut store, Some(HeldScreen::Image));
+    store
+        .unsent_screen(unsent, UnsentScreen::Unsent)
+        .expect("corrected");
+    assert_eq!(screen(&store, unsent).as_deref(), Some("unsent"));
+
+    let (_, pending) = held_run(&mut store, Some(HeldScreen::Image));
+    let (granted_thread, granted) = held_run(&mut store, Some(HeldScreen::Image));
+    assert!(store.grant_screen(granted).expect("authorized"));
+    drop(store);
+    let store = reopened(&scratch);
+    assert_eq!(screen(&store, pending), None);
+    assert_eq!(screen(&store, granted).as_deref(), Some("image"));
+    assert_eq!(screen(&store, run).as_deref(), Some("image"));
+    assert_eq!(
+        kinds(&store, granted_thread),
+        [PageEventKind::FailedHeldTurn {
+            screen: HeldScreen::Image
+        }]
+    );
 }

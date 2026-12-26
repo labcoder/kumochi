@@ -84,6 +84,7 @@ mod tests {
                 kind: PageEventKind::Issue { draft: DraftId(9) },
                 text: "title".into(),
                 cut: false,
+                written: false,
             }],
             next: None,
         });

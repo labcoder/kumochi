@@ -5,7 +5,7 @@
 
 use std::fmt;
 
-use super::{Color, Cursor, Failure, GeometryId, index, push};
+use super::{Color, Cursor, Failure, GeometryId, Layer, index, push};
 use crate::limits::{BATCH_TEXT_BYTES, INPUT_OBJECTS, INPUT_POINTS, INPUT_PRIMS, PICTURES};
 
 /// A run of points or text bytes in the input.
@@ -37,6 +37,27 @@ pub enum Align {
     Right,
 }
 
+/// Which paint rings a label's glyphs, or what backs them instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LabelHalo {
+    /// No halo.
+    Off,
+    /// No halo: its item's own fill backs it, so an override that recolours the fill leaves the
+    /// label an ink that reads on it.
+    Filled,
+    /// Use the supplied page paint unchanged.
+    Page,
+    /// Static overlay text may use the other built-in surface.
+    Contrast,
+}
+
+impl LabelHalo {
+    /// Whether a halo rings the glyphs.
+    pub(crate) fn rings(self) -> bool {
+        matches!(self, Self::Page | Self::Contrast)
+    }
+}
+
 /// One primitive's header; points and text live beside it in the input.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Shape {
@@ -48,8 +69,8 @@ pub enum Shape {
         radius: f32,
         /// Pieces per corner, counted at the scale the scene crate charged it at.
         segments: u32,
-        /// Fill colour.
-        fill: Option<Color>,
+        /// Fill colour and whether it is regular ink or the backing for a late label.
+        fill: Option<(Color, Layer)>,
         /// Border colour and width, and whether its part's halo bands it.
         border: Option<(Color, f32, bool)>,
     },
@@ -94,31 +115,15 @@ pub enum Shape {
         max_width: Option<f32>,
         /// Alignment in the wrapping width.
         align: Align,
-        /// Whether its part's halo rings its glyphs.
-        halo: bool,
+        /// How its part's halo rings its glyphs.
+        halo: LabelHalo,
     },
 }
 
 const _: () = assert!(
     size_of::<Shape>() == 52,
-    "a halo is a bit on its shape, so the reserved headers don't grow with it"
+    "the halo choice must not grow the reserved headers"
 );
-
-impl Shape {
-    /// This shape with its border, stroke or glyphs under its part's halo.
-    pub(crate) fn haloed(mut self) -> Self {
-        if let Self::Rect {
-            border: Some((_, _, halo)),
-            ..
-        }
-        | Self::Line { halo, .. }
-        | Self::Text { halo, .. } = &mut self
-        {
-            *halo = true;
-        }
-        self
-    }
-}
 
 /// Geometry is drawing content: the kind only.
 impl fmt::Debug for Shape {

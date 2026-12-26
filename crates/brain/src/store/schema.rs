@@ -6,7 +6,8 @@ use super::StoreError;
 
 /// Each entry moves the schema up one version; append, never edit.
 pub(super) const MIGRATIONS: &[&str] = &[
-    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19,
+    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21,
+    V22, V23,
 ];
 const ORDINARY_VERSION: usize = MIGRATIONS.len();
 /// The newest version a build from before the profile's writer lock knows.
@@ -313,6 +314,48 @@ ALTER TABLE runs ADD COLUMN repeats INTEGER CHECK (repeats > 0);
 ALTER TABLE runs ADD COLUMN repeat TEXT
     CHECK ((repeat IS NULL) = (repeats IS NULL) AND repeat IN ('try_again', 'ask_again'));
 CREATE UNIQUE INDEX runs_repeats ON runs (repeats) WHERE repeats IS NOT NULL;
+";
+
+/// The server each local tag names, so a tag never names a second endpoint or model. Written
+/// with the first turn bound to the tag; older files have none, and an older build refuses this
+/// one rather than ignore the rows.
+const V20: &str = "
+CREATE TABLE local_tags (
+    tag BLOB PRIMARY KEY CHECK (length(tag) = 8 AND tag != zeroblob(8)),
+    endpoint TEXT NOT NULL,
+    model TEXT NOT NULL
+) STRICT;
+";
+
+/// Who each run's turn was stored for: `cloud`, or the local server its `local_tag` names, or the
+/// cloud model `sent_on` names while words written for a local one haven't gone to it. A run with
+/// none is unknown, and no request reads it, so a writer that forgets to say keeps its words here.
+/// Until now only a task saved on the local route could hold a local turn.
+const V21: &str = "
+ALTER TABLE runs ADD COLUMN cloud INTEGER NOT NULL DEFAULT 0 CHECK (cloud IN (0, 1));
+ALTER TABLE runs ADD COLUMN local_tag BLOB CHECK (local_tag IS NULL
+    OR (cloud = 0 AND length(local_tag) = 8 AND local_tag != zeroblob(8)));
+ALTER TABLE runs ADD COLUMN sent_on TEXT CHECK (sent_on IS NULL
+    OR (cloud = 0 AND local_tag IS NULL));
+UPDATE runs SET cloud = 1
+    WHERE thread IN (SELECT id FROM threads WHERE connection IS NOT 'local_chat');
+UPDATE runs SET local_tag = (SELECT local_tag FROM threads WHERE threads.id = runs.thread)
+    WHERE cloud = 0;
+CREATE INDEX runs_not_cloud ON runs (thread) WHERE cloud = 0;
+CREATE INDEX events_no_run ON events (thread)
+    WHERE run IS NULL AND kind IN ('user', 'assistant_text');
+";
+
+/// The app a task was started from, by its own name, never a window's title; NULL for every other
+/// thread. It goes with the row, so deleting the task removes it.
+const V22: &str = "
+ALTER TABLE threads ADD COLUMN app TEXT CHECK (app IS NULL OR kind = 'thread');
+";
+
+/// Whether the person typed or spoke the words of a run's turn. An older turn may hold words Kumochi
+/// composed from a drawing, and nothing says which do, so every older run keeps 0.
+const V23: &str = "
+ALTER TABLE runs ADD COLUMN written INTEGER NOT NULL DEFAULT 0 CHECK (written IN (0, 1));
 ";
 
 /// Brings the schema up to date.

@@ -290,6 +290,20 @@ fn a_shutdown_racing_a_spawn_either_refuses_it_or_reaps_it() {
     assert_eq!(after.to_string(), "the job was shut down");
 }
 
+/// Mutation: `Job::terminate` doesn't refuse, so the later start gets in.
+#[test]
+fn a_terminated_job_refuses_new_workers() {
+    let scratch = Scratch::new("mac-job-terminated");
+    let sleeper = script(&scratch, "sleep.sh", "exec /bin/sleep 30\n");
+    let job = Job::new().expect("job");
+    let (before, _pipes) = spawn(&job, &sleeper);
+    job.terminate().expect("terminate");
+    assert!(!exists(before.pid()), "the registered worker was reaped");
+    let arg = sleeper.to_str().expect("UTF-8");
+    let after = Job::spawn_piped(Path::new(SH), arg, &[&job]).expect_err("refused");
+    assert_eq!(after.to_string(), "the job was shut down");
+}
+
 #[test]
 fn a_worker_that_cant_be_killed_is_reported_not_counted_as_ended() {
     let scratch = Scratch::new("mac-job-unkillable");

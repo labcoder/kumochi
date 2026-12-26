@@ -1,3 +1,4 @@
+// Modified for Kumochi: preserve the last animation sample across retargets (docs/development/shell-nsh.md).
 //! Animation drivers. All are closed-form functions of elapsed time, so the
 //! result does not depend on frame rate or dropped frames.
 
@@ -46,7 +47,7 @@ pub(crate) struct Running {
     velocity: f32,
     /// First frame time (seconds); set on the first step.
     start: Option<f64>,
-    /// The frame time (seconds) of the last step.
+    /// The time of the last sample, including one inherited on retarget.
     last: Option<f64>,
     /// Its start came from its own first step, and no display frame has
     /// followed it yet ([`Running::commit_first_frame`]).
@@ -61,7 +62,12 @@ impl Running {
         self
     }
 
-    /// The frame time (seconds) of its last step: where an animation that
+    pub(crate) fn retargeted_at(mut self, sample: f64) -> Self {
+        self.last = Some(sample);
+        self.starting_at(sample)
+    }
+
+    /// The time (seconds) of its last sample: where an animation that
     /// replaces it starts, holding the value and velocity of that frame.
     pub(crate) fn last_step(&self) -> Option<f64> {
         self.last

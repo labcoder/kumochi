@@ -22,6 +22,7 @@ const MAIN: ThreadId = ThreadId(1);
 const A: ThreadId = ThreadId(10);
 const ELSEWHERE: ThreadId = ThreadId(99);
 const PANEL: Host = Host(1);
+const CLOUD: Reader = Reader::Unknown { local: false };
 const WORKING: WorkingTask = WorkingTask {
     thread: ELSEWHERE,
     run: RunId(900),
@@ -49,6 +50,8 @@ enum Step {
     Take,
     Bounce,
     Leave(Ed),
+    /// The newest field that left hears one more key before it goes read-only.
+    Late,
     /// The newest editor whose takeover hasn't reached it unmounts.
     Unmount,
     Restore(Ed),
@@ -62,11 +65,15 @@ enum Step {
     Refuse,
     WrongRefuse,
     Name,
+    /// The brain says it stored the oldest named turn.
+    Keep,
     Reply,
     Fail(End),
     Show(Shown),
     Veto(Veto),
     Lose,
+    /// A lost brain gives back a hold's words for Kumo's slot.
+    Spoken,
 }
 
 #[derive(Clone, Debug)]
@@ -75,12 +82,17 @@ struct Editor {
     slot: SlotKey,
     source: Source,
     field: Vec<u32>,
+    /// The words of the write it applied last, which late words are merged from.
+    took: Vec<u32>,
     mounted: bool,
     /// False while its entry waits for the writer's snapshot: the view keeps it read-only.
     ready: bool,
     /// Its field is untouched since a clear it declined, or since it took a slot whose parked
     /// words were already sent: a press there must not send them again.
     kept_sent: bool,
+    /// Once it left: where its field stands, counting late keys, and what it still shows until it
+    /// goes read-only.
+    left: Option<(Source, Vec<u32>)>,
 }
 
 /// A sent turn as the test's own ledger keeps it.
@@ -95,6 +107,8 @@ struct Entry {
     home: SlotKey,
     words: Vec<u32>,
     canned: bool,
+    /// Esc ended it: it holds up no press and names no New draft.
+    stopped: bool,
 }
 
 /// A permit waiting for Link, kept as data since a permit is a one-use token.
@@ -137,6 +151,10 @@ struct World {
     shown_twice: Vec<u32>,
     /// Words a veto dropped that a write already on its way may still put in a field.
     withdrawn: Vec<u32>,
+    /// The fill custody has out, its editor and the spoken words only it holds until settled.
+    fill: Option<(WriteId, EditorId, Vec<u32>)>,
+    /// Every fill custody issued: the view applies one only to an empty field.
+    fills: Vec<WriteId>,
     typed: u32,
     writes: Vec<Write>,
     /// The ids of every clear custody issued.
@@ -199,6 +217,7 @@ impl World {
             turn: self.turn + 1,
             working,
             needs_you: &[A],
+            to: CLOUD,
         }
     }
 
@@ -223,6 +242,7 @@ impl World {
 
     fn answer(&mut self) {
         let answered = self.answers.remove(0);
+        self.fill.take_if(|(id, ..)| *id == answered.id);
         if let Some(write) = self.c.answered(answered.id, answered.answer) {
             self.writes.push(write);
         }
@@ -245,11 +265,21 @@ impl World {
             return;
         };
         let clear = self.clears.contains(&write.id);
+        let fill = (self.fill.as_ref())
+            .filter(|(id, ..)| *id == write.id)
+            .map(|(.., words)| words.clone());
         let slot = self.editors[i].slot;
         let took_sent = write.if_at.is_none() && self.unpark_sent(slot);
         let (_, item) = self.slot_words(slot);
         let editor = &mut self.editors[i];
-        if write.if_at.is_some_and(|at| at != editor.source) {
+        // A fill lands only on an empty field.
+        let refused = self.fills.contains(&write.id) && !editor.field.is_empty();
+        // Late words join a field typed on since the write they name, as the box merges them.
+        let late = write.late
+            && write.if_at.is_some_and(|at| {
+                at.editor == editor.id && at.basis == editor.source.basis && editor.ready
+            });
+        if refused || !late && write.if_at.is_some_and(|at| at != editor.source) {
             editor.kept_sent |= clear;
             self.answers.push(Answered {
                 id: write.id,
@@ -259,19 +289,29 @@ impl World {
             });
             return;
         }
-        let old = std::mem::replace(&mut editor.field, parse(&write.words));
+        let words = parse(&write.words);
+        let joined: Vec<u32> = (words.iter().copied())
+            .filter(|w| late && !editor.took.contains(w) && !editor.field.contains(w))
+            .collect();
+        let field = if late {
+            editor.field.iter().copied().chain(joined.clone()).collect()
+        } else {
+            words.clone()
+        };
+        let old = std::mem::replace(&mut editor.field, field);
         editor.kept_sent = took_sent;
         editor.ready = true;
         editor.source = Source {
             editor: editor.id,
             basis: write.generation,
-            edits: 0,
+            edits: u32::from(editor.field != words),
         };
+        editor.took = words;
         let landed: Vec<u32> = editor
             .field
             .iter()
             .copied()
-            .filter(|w| item.contains(w))
+            .filter(|w| item.contains(w) || fill.as_ref().is_some_and(|f| f.contains(w)))
             .collect();
         let source = editor.source;
         // A write replaces the field: what it held and the write doesn't bring back is gone.
@@ -285,6 +325,9 @@ impl World {
             self.shown_twice.remove(at);
         }
         self.shown_twice.extend(&landed);
+        // A late key that joined a field may no longer go missing.
+        self.disposed.retain(|w| !joined.contains(w));
+        self.withdrawn.retain(|w| !joined.contains(w));
         self.answers.push(Answered {
             id: write.id,
             editor: write.editor,
@@ -298,6 +341,8 @@ impl World {
         self.flush();
         let editor = self.editors[i].clone();
         let source = editor.source;
+        // Custody settles its fill at the leave: parked, or the item.
+        self.fill.take_if(|(_, to, _)| *to == editor.id);
         let clear_missed = self.writes.iter().any(|w| {
             w.editor == editor.id && self.clears.contains(&w.id) && w.if_at != Some(source)
         });
@@ -315,8 +360,9 @@ impl World {
         self.editors[i].mounted = false;
         self.writes
             .retain(|w| w.editor != editor.id || w.if_at.is_some());
-        let words = text(&std::mem::take(&mut self.editors[i].field));
-        self.writes.extend(self.c.leave(source, words));
+        let field = std::mem::take(&mut self.editors[i].field);
+        self.editors[i].left = Some((source, field.clone()));
+        self.writes.extend(self.c.leave(source, text(&field)));
     }
 
     fn unpark_sent(&mut self, slot: SlotKey) -> bool {
@@ -463,19 +509,6 @@ impl World {
             replaces: None,
         };
         let sent = self.c.sent(permit, turn, text(&waiting.words));
-        if let Some(turn) = sent.disposed {
-            let disposed = self
-                .ledger
-                .iter()
-                .find(|e| e.pair == waiting.pair && e.turn == turn)
-                .expect("a disposed turn was sent");
-            assert!(
-                disposed.home == waiting.home && disposed.run.is_some(),
-                "only the same slot's named turn is disposed"
-            );
-            let pair = waiting.pair;
-            self.dispose(|entry| entry.pair == pair && entry.turn == turn);
-        }
         let field = self
             .index(waiting.editor)
             .filter(|_| waiting.kind != Kind::Canned)
@@ -529,6 +562,7 @@ impl World {
                 waiting.words
             },
             canned: waiting.kind == Kind::Canned,
+            stopped: false,
         });
     }
 
@@ -574,7 +608,7 @@ impl World {
                     || self
                         .ledger
                         .iter()
-                        .any(|e| e.home == editor.slot && e.run.is_none()),
+                        .any(|e| e.home == editor.slot && e.run.is_none() && !e.stopped),
                 "busy with nothing under way"
             ),
             Pressed::Kept(Keep::Held) => assert!(self.c.held(editor.slot).is_some()),
@@ -656,7 +690,9 @@ impl World {
                 };
                 let facts = self.facts(Some(WORKING));
                 let before = format!("{:?}", self.c);
-                let pressed = self.c.confirm(self.editors[i].source, &offer, &facts);
+                let pressed = self
+                    .c
+                    .confirm(self.editors[i].source, &offer, Kind::Plain, &facts);
                 if matches!(pressed, Pressed::Send(_)) {
                     self.offer = None;
                 }
@@ -687,6 +723,27 @@ impl World {
                 if let Some(i) = self.editor(which) {
                     self.leave(i);
                 }
+            }
+            Step::Late => {
+                self.flush();
+                let Some(i) = self.editors.iter().rposition(|e| e.left.is_some()) else {
+                    return;
+                };
+                // As with typing, the user takes sent words out of the field first.
+                let elsewhere = self.elsewhere();
+                let kept_sent = std::mem::take(&mut self.editors[i].kept_sent);
+                self.typed += 1;
+                // Custody may drop a late key, but no other word.
+                self.disposed.push(self.typed);
+                self.withdrawn.push(self.typed);
+                let Some((source, shows)) = &mut self.editors[i].left else {
+                    return;
+                };
+                shows.retain(|w| !(kept_sent && elsewhere.contains(w)));
+                shows.push(self.typed);
+                source.edits += 1;
+                let late = self.c.late(*source, text(shows));
+                self.writes.extend(late);
             }
             Step::Unmount => {
                 if let Some(i) = self.editors.iter().rposition(|e| e.mounted && !e.ready) {
@@ -759,6 +816,7 @@ impl World {
                 entry.run = Some(run);
                 entry.thread = Some(thread);
                 let (pair, turn, home) = (entry.pair, entry.turn, entry.home);
+                let stopped = entry.stopped;
                 let event = Heard::Named {
                     pair,
                     turn,
@@ -767,7 +825,10 @@ impl World {
                 };
                 let told = self.c.heard(event);
                 let mut moves = Vec::new();
-                if matches!(home, SlotKey::New(_)) && !self.keys.contains(&SlotKey::Task(thread)) {
+                if matches!(home, SlotKey::New(_))
+                    && !stopped
+                    && !self.keys.contains(&SlotKey::Task(thread))
+                {
                     moves.push((home, SlotKey::Task(thread)));
                     self.provisional.push(Provisional {
                         new: home,
@@ -778,6 +839,19 @@ impl World {
                 }
                 self.rehome_all(&moves);
                 self.moves(&told, &moves);
+                self.homes(told, &[]);
+            }
+            Step::Keep => {
+                let Some(at) = self.ledger.iter().position(|e| e.run.is_some()) else {
+                    return;
+                };
+                let entry = self.ledger[at].clone();
+                let (pair, run) = (entry.pair, entry.run.expect("named"));
+                self.provisional
+                    .retain(|p| p.pair != pair || SlotKey::Task(p.thread) != entry.home);
+                self.dispose(|left| left.pair == pair && left.turn == entry.turn);
+                let told = self.c.heard(Heard::Kept { pair, run });
+                self.moves(&told, &[]);
                 self.homes(told, &[]);
             }
             Step::Reply | Step::Fail(_) => {
@@ -815,10 +889,11 @@ impl World {
                         .retain(|p| p.thread != thread || p.pair != entry.pair),
                     _ => {}
                 }
-                let returns =
-                    matches!(step, Step::Fail(End::SignIn | End::Unkept)) && !entry.canned;
+                let returns = matches!(step, Step::Fail(End::Unkept)) && !entry.canned;
                 let told = self.c.heard(event);
-                if returns {
+                let waits = matches!(step, Step::Fail(End::Other)) && !entry.canned;
+                if waits {
+                } else if returns {
                     self.ledger
                         .retain(|left| left.pair != entry.pair || left.turn != entry.turn);
                 } else {
@@ -837,6 +912,17 @@ impl World {
             Step::Show(shown) => assert_eq!(self.c.intent(shown).gesture(), None),
             Step::Veto(veto) => self.veto(veto),
             Step::Lose => self.lose(),
+            Step::Spoken => {
+                self.flush();
+                self.typed += 1;
+                let words = vec![self.typed];
+                if let Some(write) = self.c.spoken_home(SlotKey::Kumo, text(&words), &CLOUD) {
+                    assert!(self.fill.is_none(), "one fill at a time");
+                    self.fill = Some((write.id, write.editor, words));
+                    self.fills.push(write.id);
+                    self.writes.push(write);
+                }
+            }
         }
     }
 
@@ -886,15 +972,22 @@ impl World {
                 edits: 0,
             },
             kept_sent: false,
+            took: Vec::new(),
             field: Vec::new(),
             mounted,
             ready: false,
+            left: None,
         });
     }
 
     fn veto(&mut self, veto: Veto) {
         match veto {
-            Veto::Stop => self.dispose(|_| true),
+            Veto::Stop => {
+                self.dispose(|entry| entry.canned);
+                self.ledger
+                    .iter_mut()
+                    .for_each(|entry| entry.stopped = true);
+            }
             Veto::StopFor { .. } => unreachable!("the model never presses the box's Stop"),
             Veto::Delete(thread) => {
                 let key = SlotKey::Task(thread);
@@ -911,12 +1004,16 @@ impl World {
             }
             Veto::ClearMain => {
                 self.dispose(|entry| entry.home == SlotKey::Kumo);
-                let (_, item) = self.slot_words(SlotKey::Kumo);
+                let (_, mut item) = self.slot_words(SlotKey::Kumo);
+                item.extend(self.fill.take().map_or_default(|(.., words)| words));
                 self.withdrawn.extend(&item);
                 self.disposed.extend(item);
             }
             Veto::Erase => {
                 self.dispose(|_| true);
+                if let Some((.., words)) = self.fill.take() {
+                    self.disposed.extend(words);
+                }
                 for key in self.keys.clone() {
                     let (parked, item) = self.slot_words(key);
                     self.disposed.extend(parked);
@@ -1016,6 +1113,7 @@ impl World {
         for entry in &self.ledger {
             held.extend(&entry.words);
         }
+        held.extend(self.fill.iter().flat_map(|(.., words)| words));
         // A field that left at its permit's source handed its words to the permit.
         for waiting in self.waiting.iter().filter(|w| {
             self.index(w.editor).is_none()
@@ -1138,6 +1236,7 @@ fn an_unnamed_claim_survives_every_short_order() {
         Step::Clear(Ed::First),
         Step::Press(Ed::Latest),
         Step::Leave(Ed::Latest),
+        Step::Late,
         Step::Enter(SlotKey::Kumo),
         Step::Unmount,
         Step::Show(Shown::Overview),
@@ -1154,13 +1253,14 @@ fn a_named_claim_survives_every_short_order() {
     let mut prefix = TYPED_KUMO.to_vec();
     prefix.extend([Step::Name, Step::Type(Ed::First)]);
     let alphabet = [
-        Step::Reply,
-        Step::Fail(End::SignIn),
+        Step::Keep,
+        Step::Fail(End::Unkept),
         Step::Fail(End::Other),
         Step::Press(Ed::Latest),
         Step::Refuse,
         Step::Name,
         Step::Leave(Ed::Latest),
+        Step::Late,
         Step::Enter(SlotKey::Kumo),
         Step::Deliver,
         Step::Answer,
@@ -1192,6 +1292,7 @@ fn a_held_item_survives_every_short_order() {
         Step::Type(Ed::Latest),
         Step::Clear(Ed::Latest),
         Step::Leave(Ed::Latest),
+        Step::Late,
         Step::Enter(SlotKey::Kumo),
         Step::Refuse,
         Step::Veto(Veto::ClearMain),
@@ -1200,6 +1301,37 @@ fn a_held_item_survives_every_short_order() {
         Step::Lose,
     ];
     explore(&world, &alphabet, 5, &mut Vec::new());
+}
+
+/// A lost brain's spoken words reach a box that writes words it took over, with a sent turn's
+/// claim still alive: a fill, a leave before its answer and words coming home meanwhile.
+#[test]
+fn spoken_words_survive_every_short_order() {
+    let mut prefix = TYPED_KUMO.to_vec();
+    prefix.extend([
+        Step::Deliver,
+        Step::Answer,
+        Step::Type(Ed::First),
+        Step::Leave(Ed::First),
+        Step::Enter(SlotKey::Kumo),
+        Step::Deliver,
+    ]);
+    let alphabet = [
+        Step::Spoken,
+        Step::Deliver,
+        Step::Answer,
+        Step::Type(Ed::Latest),
+        Step::Clear(Ed::Latest),
+        Step::Press(Ed::Latest),
+        Step::Leave(Ed::Latest),
+        Step::Late,
+        Step::Enter(SlotKey::Kumo),
+        Step::Restore(Ed::Latest),
+        Step::Refuse,
+        Step::Veto(Veto::ClearMain),
+        Step::Lose,
+    ];
+    explore(&seeded(&prefix), &alphabet, 5, &mut Vec::new());
 }
 
 #[test]
@@ -1216,12 +1348,13 @@ fn a_new_tasks_claim_survives_every_short_order() {
         Step::Name,
         Step::Refuse,
         Step::Fail(End::Unkept),
-        Step::Fail(End::SignIn),
+        Step::Keep,
         Step::Reply,
         Step::Lose,
         Step::Type(Ed::Latest),
         Step::Press(Ed::Latest),
         Step::Leave(Ed::Latest),
+        Step::Late,
         Step::Enter(new),
         Step::Deliver,
         Step::Answer,
@@ -1245,6 +1378,7 @@ fn a_waiting_permit_survives_every_short_order() {
         Step::Press(Ed::Latest),
         Step::Canned(Ed::Latest),
         Step::Leave(Ed::Latest),
+        Step::Late,
         Step::Enter(SlotKey::Kumo),
         Step::Unmount,
         Step::Deliver,
@@ -1272,6 +1406,7 @@ fn a_cards_offer_survives_every_short_order() {
         Step::Type(Ed::Latest),
         Step::Ask(Ed::Latest),
         Step::Leave(Ed::Latest),
+        Step::Late,
         Step::Show(Shown::Detail(task)),
         Step::Enter(task),
         Step::Show(Shown::Overview),

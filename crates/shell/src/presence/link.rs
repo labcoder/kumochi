@@ -19,7 +19,7 @@ use crate::link::{Batch, LinkEvent, LinkState};
 use crate::settings::Update;
 use kumochi_protocol::message::{
     ConnectionsView, Content, ControlToBrain, DataToShell, HeldScreen, PartState, Phase, RunId,
-    RunOrigin, ScreenHolds, ScreenOff, SettingsView, ThreadId, UserError,
+    RunOrigin, ScreenOff, SettingsView, ThreadId, UserError,
 };
 use kumochi_scene::deferred::Deferred;
 use std::time::Instant;
@@ -175,7 +175,7 @@ impl Presence {
                     }
                 }
                 LinkEvent::ScreenHolds { state, .. } => {
-                    let off = matches!(state, ScreenHolds::Off(ScreenOff::TurnedOff));
+                    let off = state.for_hold() == Err(ScreenOff::TurnedOff);
                     self.runs.set_screen_holds(state);
                     // The Privacy tab's help follows the offer's route.
                     self.settings.update(cx, |_, cx| cx.notify());
@@ -252,8 +252,14 @@ impl Presence {
                     }
                 }
                 LinkEvent::MainChatCleared { .. }
+                | LinkEvent::TurnKept { .. }
+                | LinkEvent::ScreenOfferAnswered { .. }
                 | LinkEvent::HistoryCleanupPending { .. }
                 | LinkEvent::LinkPreview { .. }
+                | LinkEvent::MovedToLocal { .. }
+                | LinkEvent::LocalSlow { .. }
+                | LinkEvent::LocalServer { .. }
+                | LinkEvent::LocalModels { .. }
                 | LinkEvent::VoicePreview { .. }
                 | LinkEvent::VoicePreviewReady { .. } => {}
                 LinkEvent::TurnRefused {
@@ -631,8 +637,11 @@ impl Presence {
                 }
                 DataToShell::Work { .. }
                 | DataToShell::ReplySpeech { .. }
-                | DataToShell::ReplySegment { .. } => bytes,
-                DataToShell::Models { connection, models } => {
+                | DataToShell::ReplySegment { .. }
+                | DataToShell::ReplyUnsegmented { .. } => bytes,
+                DataToShell::Models {
+                    connection, models, ..
+                } => {
                     self.settings.update(cx, |state, cx| {
                         state.set_models(connection, models);
                         cx.notify();

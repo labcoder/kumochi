@@ -21,6 +21,7 @@ fn repeat_turn(turn: u32, working: Option<WorkingTask>) -> Input {
         event: EventId(5),
         how: RepeatHow::AskAgain,
         working,
+        sent_on: None,
     }
 }
 
@@ -40,8 +41,9 @@ fn a_repeat_starts_a_run_whose_turn_the_store_writes_from_the_event() {
                 thread: T,
                 run,
                 repeats: (EventId(5), RepeatHow::AskAgain),
-                local_default: crate::config::DefaultIntent::Other,
-                local: None,
+                local_default: crate::config::DefaultIntent::Unknown,
+                audience: crate::coordinator::Audience::Any,
+                local: Err(crate::coordinator::model_unavailable()),
                 replaced: None,
             }),
             thinking,
@@ -123,8 +125,9 @@ fn a_repeat_behind_a_live_run_writes_its_begin_first_and_leaves_the_run_current(
             thread: T,
             run: repeat_run,
             repeats: (EventId(5), RepeatHow::AskAgain),
-            local_default: crate::config::DefaultIntent::Other,
-            local: None,
+            local_default: crate::config::DefaultIntent::Unknown,
+            audience: crate::coordinator::Audience::Any,
+            local: Err(crate::coordinator::model_unavailable()),
             replaced: None,
         })]),
         "the begin is written while the other run keeps running"
@@ -182,6 +185,130 @@ fn the_store_accepting_the_repeat_ends_the_live_run_before_it_names_the_repeat()
 }
 
 #[test]
+fn a_promoted_repeat_notes_the_task_it_stopped_after_its_ending() {
+    let mut core =
+        Coordinator::ready_for_tests(kumochi_protocol::message::ThreadId(1), T, R, Vec::new());
+    let other = other_run(&mut core);
+    core.handle(Input::TurnStored { run: other })
+        .expect("the other turn is stored");
+    let working = core.working_task().expect("another thread works");
+    let repeat_run = RunId(other.0 + 1);
+    core.handle(Input::Repeat {
+        turn: 2,
+        thread: ThreadId(1),
+        event: EventId(5),
+        how: RepeatHow::AskAgain,
+        working: Some(working),
+        sent_on: None,
+    })
+    .expect("the repeat is admitted");
+    let effects = core
+        .handle(Input::TurnStored { run: repeat_run })
+        .expect("the store accepted it");
+    let ending = effects
+        .iter()
+        .position(|effect| {
+            matches!(
+                effect,
+                Effect::Store(StoreOp::EndRun { run, .. }) if *run == other
+            )
+        })
+        .expect("the run's outcome is written");
+    let note = effects
+        .iter()
+        .position(|effect| {
+            matches!(
+                effect,
+                Effect::Store(StoreOp::NoteTaskStopped { thread, task, run })
+                    if *thread == ThreadId(1) && *task == working.thread && *run == other
+            )
+        })
+        .expect("Kumo's note follows the outcome");
+    assert_eq!(
+        effects
+            .iter()
+            .filter(|effect| matches!(effect, Effect::Store(StoreOp::NoteTaskStopped { .. })))
+            .count(),
+        1,
+        "one note for the one stopped task"
+    );
+    assert!(ending < note, "{effects:?}");
+}
+
+/// The admitted repeat's ending and note, written through the store's own thread, leave exactly
+/// one note in Kumo's chat for the task it stopped.
+#[test]
+fn an_admitted_repeats_note_is_persisted_once_after_the_stopped_runs_ending() {
+    use rusqlite::Connection;
+    use tokio::sync::mpsc;
+
+    use crate::runtime::{Schedule, StoreThread};
+    use crate::store::Store;
+    use crate::test_support::{Scratch, custody};
+
+    let mut core = Coordinator::ready_for_tests(ThreadId(1), T, R, Vec::new());
+    let other = other_run(&mut core);
+    core.handle(Input::TurnStored { run: other })
+        .expect("the other turn is stored");
+    let working = core.working_task().expect("another thread works");
+    let repeat_run = RunId(other.0 + 1);
+    // A repeat goes from Kumo's chat, where its note of the stopped task is shown.
+    core.handle(Input::Repeat {
+        turn: 2,
+        thread: ThreadId(1),
+        event: EventId(5),
+        how: RepeatHow::AskAgain,
+        working: Some(working),
+        sent_on: None,
+    })
+    .expect("the repeat is admitted");
+    let effects = core
+        .handle(Input::TurnStored { run: repeat_run })
+        .expect("the store accepted it");
+
+    // The store the ops land in: the stopped run is live there, as the coordinator ended it.
+    let scratch = Scratch::new("repeat-note-persisted");
+    let mut store = Store::open(&scratch.db()).expect("store");
+    store.recover().expect("recovered");
+    assert_eq!(store.main_thread().expect("main"), ThreadId(1));
+    store
+        .begin_turn(working.thread, Some("task"), working.run, "work")
+        .expect("the task's turn");
+    let (acks, _replies) = mpsc::unbounded_channel();
+    let custody = custody(&store);
+    let thread = StoreThread::spawn(store, custody, acks, Schedule::default()).expect("thread");
+    let mut handed = Vec::new();
+    for op in effects.into_iter().filter_map(|effect| match effect {
+        Effect::Store(op) => Some(op),
+        _ => None,
+    }) {
+        let what = match &op {
+            StoreOp::EndRun { run, .. } if *run == other => "ending",
+            StoreOp::NoteTaskStopped { .. } => "note",
+            _ => continue,
+        };
+        handed.push(what);
+        assert!(thread.send(op));
+    }
+    assert_eq!(handed, ["ending", "note"]);
+    thread.close().blocking_recv().expect("closed");
+    let conn = Connection::open(scratch.db()).expect("raw open");
+    let mut notes = conn
+        .prepare("SELECT thread, body FROM events WHERE kind = 'task_stopped'")
+        .expect("query");
+    let notes: Vec<(i64, String)> = notes
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .expect("rows")
+        .collect::<Result<_, _>>()
+        .expect("notes");
+    let expected = format!(r#"{{"thread":{},"run":{}}}"#, working.thread.0, other.0);
+    assert_eq!(
+        notes,
+        [(i64::try_from(ThreadId(1).0).expect("id"), expected)]
+    );
+}
+
+#[test]
 fn a_refused_repeat_is_answered_with_its_turn_and_reason_and_leaves_the_live_run_current() {
     let mut core =
         Coordinator::ready_for_tests(kumochi_protocol::message::ThreadId(1), T, R, Vec::new());
@@ -226,6 +353,44 @@ fn a_stopped_live_run_still_lets_the_admitted_repeat_start() {
     core.handle(Input::TurnStored { run: repeat_run })
         .expect("the store accepted it");
     assert_eq!(core.current_run(), Some(repeat_run));
+}
+
+/// The note belongs to the stopped run's ending, so it is queued with that outcome even when the
+/// repeat never promotes.
+/// Mutation: queue the note in `promote_repeat` instead of `settle`.
+#[test]
+fn a_stop_while_the_repeat_waits_is_noted_with_its_ending() {
+    let mut core =
+        Coordinator::ready_for_tests(kumochi_protocol::message::ThreadId(1), T, R, Vec::new());
+    let other = other_run(&mut core);
+    core.handle(Input::TurnStored { run: other })
+        .expect("the other turn is stored");
+    let working = core.working_task().expect("another thread works");
+    core.handle(repeat_turn(2, Some(working)))
+        .expect("the repeat is admitted");
+    let effects = core
+        .handle(Input::Stop {
+            run: other,
+            revealed: Vec::new(),
+        })
+        .expect("the live run is stopped");
+    let ending = effects
+        .iter()
+        .position(
+            |effect| matches!(effect, Effect::Store(StoreOp::EndRun { run, .. }) if *run == other),
+        )
+        .expect("its outcome is written");
+    let note = effects
+        .iter()
+        .position(|effect| {
+            matches!(
+                effect,
+                Effect::Store(StoreOp::NoteTaskStopped { thread, task, run })
+                    if *thread == T && *task == working.thread && *run == other
+            )
+        })
+        .expect("the note goes with the ending, before any promotion");
+    assert!(ending < note, "{effects:?}");
 }
 
 const ERASE: crate::coordinator::EraseKey = crate::coordinator::EraseKey {
@@ -310,6 +475,7 @@ fn admitting_a_repeat_leaves_the_live_run_current_and_a_refused_turn_changes_not
         event: EventId(5),
         how: RepeatHow::AskAgain,
         working: None,
+        sent_on: None,
     })
     .expect("the repeat is admitted");
     assert_ne!(core.owner_generation(), before, "the owner changed");
@@ -433,6 +599,7 @@ fn clearing_the_main_chat_is_busy_while_a_repeat_admits_there() {
         event: EventId(5),
         how: RepeatHow::AskAgain,
         working: Some(working),
+        sent_on: None,
     })
     .expect("the repeat is admitted");
     let key = ClearMainKey {
@@ -593,5 +760,67 @@ fn a_delete_never_fences_below_a_run_it_already_named() {
     assert!(
         last >= repeat_run,
         "the fence keeps the run the delete already named: {last:?} against {repeat_run:?}"
+    );
+}
+
+/// A repeat admitted under A keeps A's identity when B replaces it under the same tag before
+/// promotion: the promoted run's arrival is A's, so its engine refuses B. Mutation: drop
+/// `arrived.set_local(repeat.local)` and the run picks up B's identity.
+#[test]
+fn a_repeat_keeps_the_identity_it_arrived_under() {
+    use kumochi_protocol::message::{
+        ConnectionKind, Effort, EffortSet, ModelInfo, ModelName, ModelSlug,
+    };
+
+    use crate::connections::local::endpoint::LoopbackEndpoint;
+    use crate::context::ConnectionTag;
+    use crate::coordinator::{Availability, LocalArrival, Ready};
+
+    let mut core =
+        Coordinator::ready_for_tests(kumochi_protocol::message::ThreadId(1), T, R, Vec::new());
+    let server = ModelSlug::new("local-model").expect("slug");
+    let ready = || {
+        Input::Engines(
+            ConnectionKind::LocalChat,
+            Availability::Ready(Ready {
+                connection: ConnectionTag(5),
+                models: vec![ModelInfo {
+                    slug: server.clone(),
+                    display_name: ModelName::new("local model").expect("name"),
+                    supported_efforts: EffortSet::new([Effort::Low]),
+                }],
+                trusted_draw: false,
+                images: Some(Vec::new()),
+            }),
+        )
+    };
+    let arrival = |endpoint: &str| LocalArrival {
+        tag: 5,
+        endpoint: LoopbackEndpoint::for_tests(endpoint),
+        model: kumochi_protocol::message::LocalModelId::new("local-model").expect("id"),
+        screen: false,
+        served: Some(crate::coordinator::Served::plain("local-model")),
+    };
+    let a = arrival("127.0.0.1:1");
+    core.handle(ready()).expect("A is ready");
+    core.set_local_arrival(Some(a.clone()));
+    // A live run keeps the repeat waiting in the owner until its begin is answered.
+    let other = other_run(&mut core);
+    core.handle(Input::TurnStored { run: other })
+        .expect("the other turn is stored");
+    let working = core.working_task().expect("another thread works");
+    core.handle(repeat_turn(2, Some(working)))
+        .expect("the repeat is admitted");
+    core.handle(ready()).expect("B replaces A");
+    core.set_local_arrival(Some(arrival("127.0.0.1:2")));
+    core.handle(Input::TurnStored {
+        run: RunId(other.0 + 1),
+    })
+    .expect("promoted");
+    let live = core.current.live().expect("the repeat is live");
+    assert_eq!(
+        live.arrived.local(),
+        Some(a),
+        "the run kept the identity it arrived under, so its engine refuses B"
     );
 }

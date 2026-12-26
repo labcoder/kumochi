@@ -1,20 +1,25 @@
-//! Status-only speech for the confirmed peek. Windows uses the dock's UI Automation system alert;
-//! a macOS adapter would use an accessibility announcement at medium priority.
+//! Speech for the confirmed peek's status, and for a hold's whole reply. Windows uses the dock's
+//! UI Automation system alert, and macOS an accessibility announcement at medium priority.
 
 use std::fmt;
 use std::num::NonZeroU64;
 use std::sync::{Arc, Weak};
 
-use kumochi_protocol::message::RunId;
+use kumochi_protocol::message::{GestureId, RunId};
 use kumochi_shell_core::strings::Text;
 
-use super::{DockGeometry, copy};
+use super::{DockGeometry, Shell, copy};
+use crate::words::with_catalog;
 
-/// Only the status, never the task or connection detail. The weak witness is revoked as soon as
-/// the reducer stops serving this opening, including on quit before native teardown catches up.
+/// The status, never the task or connection detail, with why a live hold's screen was left out; or
+/// a hold's reply. The weak witness is revoked
+/// as soon as the pump stops serving this opening or reply, including on quit before native
+/// teardown catches up.
+#[derive(Clone)]
 pub(crate) struct Announcement {
     text: String,
-    opening: NonZeroU64,
+    /// The opening a status is of; a reply is said even once the peek has closed.
+    opening: Option<NonZeroU64>,
     live: Weak<()>,
 }
 
@@ -23,7 +28,15 @@ impl Announcement {
     pub(crate) fn fixture(opening: NonZeroU64, live: &Arc<()>) -> Self {
         Self {
             text: "Ready".to_owned(),
-            opening,
+            opening: Some(opening),
+            live: Arc::downgrade(live),
+        }
+    }
+
+    pub(crate) fn reply(text: String, live: &Arc<()>) -> Self {
+        Self {
+            text,
+            opening: None,
             live: Arc::downgrade(live),
         }
     }
@@ -32,8 +45,13 @@ impl Announcement {
         &self.text
     }
 
+    /// Whether it may still be said, or read by a reader that kept it.
+    pub(crate) fn live(&self) -> bool {
+        self.live.strong_count() > 0
+    }
+
     pub(crate) fn is_current(&self, native: Option<NonZeroU64>) -> bool {
-        native == Some(self.opening) && self.live.upgrade().is_some()
+        (self.opening.is_none() || native == self.opening) && self.live()
     }
 }
 
@@ -98,6 +116,16 @@ pub(super) enum PeekVoice {
     Quit,
 }
 
+impl Shell {
+    /// Why the live hold's screen was left out, once its keys are up: said sooner, its open
+    /// microphone could take the words down as the person's own.
+    pub(super) fn reason_to_say(&self) -> Option<(GestureId, Text)> {
+        let pending = self.hold.state.pending.as_ref()?;
+        let released = pending.released().map(|_| pending.token().gesture());
+        (self.chat.runs().hold_screen_reason()).filter(|(hold, _)| released == Some(*hold))
+    }
+}
+
 impl PeekVoice {
     pub(super) fn placed(&mut self, geometry: Option<&DockGeometry>) {
         if matches!(self, Self::Quit) {
@@ -134,7 +162,34 @@ impl PeekVoice {
         };
         spoken.hears(event).then(|| Announcement {
             text: key.status(),
-            opening: *opening,
+            opening: Some(*opening),
+            live: Arc::downgrade(live),
+        })
+    }
+
+    /// Adds `reason`, why a hold's screen was left out, to what the open peek says, the first time it
+    /// shows it for that hold; `heard` is the last hold it did so for.
+    pub(super) fn with_reason(
+        &self,
+        said: Option<Announcement>,
+        key: &copy::Key<'_>,
+        reason: Option<(GestureId, Text)>,
+        heard: &mut Option<GestureId>,
+    ) -> Option<Announcement> {
+        let Self::Open { opening, live, .. } = self else {
+            return said;
+        };
+        let fresh = reason.filter(|&(hold, why)| key.shows(why) && *heard != Some(hold));
+        let Some((hold, why)) = fresh else {
+            return said;
+        };
+        *heard = Some(hold);
+        Some(Announcement {
+            text: with_catalog(|words| {
+                let why = words.get(why);
+                said.map_or_else(|| why.clone(), |said| words.peek_pair(&said.text, &why))
+            }),
+            opening: Some(*opening),
             live: Arc::downgrade(live),
         })
     }

@@ -14,7 +14,7 @@ use crate::{
 // shortcut: callers widen one gap per group for its widest edge label, not per rank pair;
 // upgrade when one long label visibly spreads a whole diagram.
 pub(super) const RANK_GAP: f32 = 72.0;
-const NODE_GAP: f32 = 30.0;
+pub(super) const NODE_GAP: f32 = 30.0;
 const SWEEPS: usize = 4;
 
 /// Node centers in layout space and the bounds of the whole drawing.

@@ -1,20 +1,17 @@
-//! The shell's per-user lock, opened through admitted Application Support storage, and its one
-//! read of the instance capability.
+//! The shell's per-user lock, opened through admitted Application Support storage.
 
 use std::fs::TryLockError;
 use std::path::{Path, PathBuf};
 
 use kumochi_protocol::constants;
-use kumochi_storage::{
-    AdmittedLock, INSTANCE_LEN, InstanceItem, ItemError, ProductFolder, Role, ShellStorage,
-};
+use kumochi_storage::{AdmittedLock, ProductFolder, ShellStorage};
 
 use crate::instance::{FirstTouchError, SessionLockError};
 use crate::platform::ProfileFolder;
 
 /// The profile's folder in Application Support, as [`profile_folder_in`] admits it.
 pub fn profile_folder() -> Option<ProfileFolder> {
-    profile_folder_in(&crate::platform::macos::support_dir().ok()?)
+    profile_folder_in(&kumochi_storage::application_support_dir().ok()?)
 }
 
 /// This product's folder in `support` when it's there and admitted: held through plain names
@@ -29,19 +26,11 @@ fn profile_folder_in(support: &Path) -> Option<ProfileFolder> {
     }
 }
 
-/// Reads the brain's published instance capability into `into`, admitted as the shell.
-///
-/// # Errors
-/// Why the item can't be admitted or read; `into` is filled only on success.
-pub(crate) fn read_instance(into: &mut [u8; INSTANCE_LEN]) -> Result<(), ItemError> {
-    InstanceItem::admit(Role::Shell)?.read(into)
-}
-
 /// Takes `<SHELL_LOCK>.lock` in the product folder without waiting, or returns `None` when
 /// another shell of this user and identity holds it. The storage stays with the lock.
 pub(crate) fn try_acquire_instance_lock()
 -> Result<Option<(AdmittedLock, ShellStorage)>, SessionLockError> {
-    try_acquire_under(crate::platform::macos::support_dir().ok())
+    try_acquire_under(kumochi_storage::application_support_dir().ok())
 }
 
 /// Takes `<SHELL_LOCK>.lock` in the existing product folder under `support` without waiting,

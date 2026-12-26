@@ -4,8 +4,9 @@ use std::time::Instant;
 
 use kumochi_protocol::frame::{self, Pipe};
 use kumochi_protocol::message::{
-    DataToShell, MAX_PAGE_BYTES, MAX_PAGE_ROWS, PageOf, RunId, TaskEdge, TaskFact, TaskResult,
-    TaskSeek, TaskState, TaskTotals, TaskWorking, ThreadCursor, ThreadId, ThreadRow, WorkingTask,
+    DataToShell, MAX_APP_NAME_CHARS, MAX_LAST_LINE_BYTES, MAX_PAGE_BYTES, MAX_PAGE_ROWS,
+    MAX_TITLE_CHARS, PageOf, RunId, TaskEdge, TaskFact, TaskResult, TaskSeek, TaskState,
+    TaskTotals, TaskWorking, ThreadCursor, ThreadId, ThreadRow, WorkingTask,
 };
 use rusqlite::params;
 
@@ -175,6 +176,34 @@ fn walk(store: &Store, search: Option<&str>) -> (Vec<Vec<u64>>, Vec<Vec<u64>>, V
         totals.push(last.totals);
     }
     (forward, back, totals)
+}
+
+/// The longest rows fill a page to its row limit without a name, so the names are what end it early.
+#[test]
+fn a_page_of_the_longest_app_names_ends_early_and_the_walk_still_reads_every_task() {
+    let (_scratch, store, ids) = seeded("task-page-long", 60);
+    store
+        .conn
+        .execute(
+            "INSERT INTO events (thread, kind, text, created_ms)
+             SELECT id, 'user', ?1, 1 FROM threads WHERE kind = 'thread'",
+            ["🌥".repeat(MAX_LAST_LINE_BYTES / 4)],
+        )
+        .expect("long last lines");
+    let sizes = |app: Option<String>| {
+        store
+            .conn
+            .execute(
+                "UPDATE threads SET title = ?1, app = ?2 WHERE kind = 'thread'",
+                params!["🌥".repeat(MAX_TITLE_CHARS), app],
+            )
+            .expect("long names");
+        let (forward, _, _) = walk(&store, None);
+        assert_eq!(forward.concat(), listed(&ids));
+        forward.iter().map(Vec::len).collect::<Vec<_>>()
+    };
+    assert_eq!(sizes(None), [50, 10]);
+    assert_eq!(sizes(Some("𝕒".repeat(MAX_APP_NAME_CHARS))), [40, 20]);
 }
 
 #[test]

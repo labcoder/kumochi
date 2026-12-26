@@ -84,7 +84,7 @@ impl Component for Panel {
     type Event = NoEvent;
 
     fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
-        let wanted = signal(FIRST.take());
+        let wanted = FIRST.take().expect("the shown helper");
         let natives = NATIVES.take().expect("the pump's route");
         content(wanted, natives)
     }
@@ -118,6 +118,9 @@ fn the_helper_says_what_to_do_and_not_now_ends_its_attempt() {
     core.mount_root(&Root::new::<Panel>(|| ()));
     let items = core.commit().expect("the helper mounted").items;
     let texts = texts(&items);
+    assert!(!items.iter().any(
+        |item| matches!(item, MountItem::Component { name, .. } if name.as_ref() == GRANT_TILE)
+    ));
     assert!(
         texts
             .iter()
@@ -146,6 +149,49 @@ fn the_helper_says_what_to_do_and_not_now_ends_its_attempt() {
     assert!(matches!(
         told.try_recv(),
         Ok(NativeEvent::GrantNotNow(id)) if id == shown.attempt
+    ));
+}
+
+#[test]
+fn the_list_tile_keeps_the_add_alternative_and_reports_only_its_drag_ending() {
+    let shown = Wanted {
+        guide: Guide::Tile,
+        ..wanted(Some(SETTINGS))
+    };
+    FIRST.set(Some(shown));
+    let (natives, told) = async_channel::unbounded();
+    NATIVES.set(Some(natives));
+    let [width, height] = shown.size();
+    let mut core = Core::new(ApproxTextEngine, Size::new(Points(width), Points(height)));
+    core.mount_root(&Root::new::<Panel>(|| ()));
+    let items = core.commit().expect("the helper mounted").items;
+    let labels = texts(&items);
+    assert!(labels.iter().any(|label| label == "Drag Kumochi"));
+    assert!(labels.iter().any(|label| label
+        == "Turn on Kumochi in the list. If it isn't there, drag it in or add it with +."));
+    let tile = items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Component { id, name } if name.as_ref() == GRANT_TILE => Some(*id),
+            _ => None,
+        })
+        .expect("native drag tile");
+    assert!(items.iter().any(|item| {
+        matches!(item, MountItem::Frame { id, frame } if *id == tile && frame.size.width.0 >= 100.0 && frame.size.height.0 >= 28.0)
+    }), "the native drag surface covers the tile");
+    let event = |name: &str| EventPayload::Native {
+        name: name.into(),
+        data: nsh_core::JsonValue::Null,
+    };
+    core.component_event(tile, EventKind::NativeEvent, &event("unrelated"));
+    assert!(matches!(
+        told.try_recv(),
+        Err(async_channel::TryRecvError::Empty)
+    ));
+    assert!(core.component_event(tile, EventKind::NativeEvent, &event(GRANT_TILE_ENDED)));
+    assert!(matches!(
+        told.try_recv(),
+        Ok(NativeEvent::Grant(GrantReport::Dropped(id))) if id == shown.attempt
     ));
 }
 

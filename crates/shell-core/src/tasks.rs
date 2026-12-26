@@ -64,7 +64,8 @@ pub enum Sleeping {
 pub const WIDE_FROM: f32 = 720.0;
 
 /// Whether a host `width` points wide lays out wide: Tasks' columns and sidebar, Chat's window
-/// margins and Settings' wide sidebar. The panel is 520, so never.
+/// margins and Settings' wide sidebar. Only a window's host asks: the docked panel never does, however
+/// wide it is.
 pub fn wide(width: f32) -> bool {
     width >= WIDE_FROM
 }

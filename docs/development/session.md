@@ -217,10 +217,14 @@ provisions their identifiers.
   written value reaches Security as `wiped_view`'s no-copy CFData, whose backing is wiped when
   CoreFoundation releases it. The brain's Keychain store hands its values over the same way.
 
-`startup::instance::InstanceAttempt` owns one publication and its `SessionCustody`, the exclusive
-lock on `session.lock` opened on the admitted product folder's descriptor (created privately, with
-no `logs` folder, when it's missing). Busy custody means no attempt exists, so no item call.
-Another edition refuses `NotAdmitted` before any folder lookup.
+`startup::instance::InstanceAttempt` owns one publication and its `SessionCustody`. On macOS
+custody takes the empty `<DATA_DIR>.instance.lock` in the admitted Application Support folder
+before `session.lock` in the product folder. The edition lock stays outside the profile so a
+moved product still excludes publication in a replacement profile until the old owner, including
+any in-flight blocking item call, releases it. Erase leaves the edition lock alone. Custody
+refusal means no item call; another edition refuses `NotAdmitted` before any folder lookup.
+Like the helpers lock, this coordinates Kumochi processes, not another process running as the
+same user that replaces the lock or Support folder.
 
 ```mermaid
 stateDiagram-v2

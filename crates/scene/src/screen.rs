@@ -6,6 +6,7 @@ use crate::{
     record::{Anchor, HighlightStyle, ScreenDisplay, Surface, Target},
     text::{Bounded, Finite},
 };
+use std::num::NonZeroU16;
 
 /// The box every stored screen mark carries in place of the model's: one the format accepts.
 pub const PLACEHOLDER_BOX: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
@@ -45,14 +46,24 @@ pub const ARROW_LENGTH: f32 = 48.0;
 pub const ARROW_HEAD: [f32; 2] = [9.0, 5.0];
 /// Space between a mark's outside and its label, in logical pixels [designer's number].
 pub const LABEL_GAP: f32 = 6.0;
+/// A label's leader stroke width, in logical pixels [placeholder].
+pub const LEADER_STROKE: f32 = 1.0;
 /// A label's inner padding, in logical pixels [placeholder].
 pub const LABEL_PAD: [f32; 2] = [8.0, 5.0];
 
-fn hidden_screen_label_char(ch: char) -> bool {
-    // Unicode 17.0.0: keep Variation_Selector (PropList.txt) out of the
-    // Default_Ignorable_Code_Point ranges (DerivedCoreProperties.txt).
-    if matches!(ch, '\u{180b}'..='\u{180d}' | '\u{180f}' | '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}')
-    {
+/// Whether `ch` only picks the form of the character before it: Unicode 17.0.0's
+/// `Variation_Selector` (PropList.txt).
+#[must_use]
+pub fn variation_selector(ch: char) -> bool {
+    matches!(ch, '\u{180b}'..='\u{180d}' | '\u{180f}' | '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}')
+}
+
+/// Whether `ch` is one a screen label can't hold because it draws nothing.
+#[must_use]
+pub fn hidden_screen_label_char(ch: char) -> bool {
+    // Unicode 17.0.0: keep variation selectors out of the Default_Ignorable_Code_Point ranges
+    // (DerivedCoreProperties.txt).
+    if variation_selector(ch) {
         return false;
     }
     ch.is_control()
@@ -178,6 +189,21 @@ pub fn admit(step: &Step, size: [f32; 2], mut seen: ScreenSeen) -> Result<(), St
     Ok(())
 }
 
+/// Drops what a new Screen step leaves to Kumochi: a highlight's `pad` and `opacity`, and a
+/// callout's `opacity`, `at` and `in`, since its label goes beside its target.
+/// Use on a model's step before admission, not in shared admission or replay.
+pub fn drop_authored_style(step: &mut Step) {
+    for index in 0..step.put.len() {
+        match step.put.get_mut(index) {
+            Some(Op::Highlight(mark)) => (mark.pad, mark.opacity) = (None, None),
+            Some(Op::Callout(label)) => {
+                (label.opacity, label.at, label.parent) = (None, None, None);
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Stamps a model's screen header with the picture's pixel size and the display it shows.
 /// # Errors
 /// Refuses another surface or a model-written display as `Unsupported`, and a written size other
@@ -244,14 +270,12 @@ pub fn without_boxes(step: &Step) -> Step {
     }
 }
 
-/// Canvas units per logical pixel of a stamped screen scene, which sizes its chrome; `None` for
-/// any other scene.
-pub(crate) fn unit(header: &Begin) -> Option<f32> {
+/// Both logical placement scales and the stamped DPI, for physical clearances on screen.
+pub(crate) fn scales(header: &Begin) -> Option<([f32; 2], NonZeroU16)> {
     let display = header
         .display
         .filter(|_| header.surface == Surface::Screen)?;
-    let [x, y] = logical_per_unit(display, header.size?.map(Finite::get))?;
-    Some(1.0 / x.min(y))
+    logical_per_unit(display, header.size?.map(Finite::get))
 }
 
 /// Puts a screen canvas of `size` picture pixels on an overlay covering `overlay`, in the
@@ -261,21 +285,24 @@ pub fn placement(display: ScreenDisplay, size: [f32; 2], overlay: ScreenDisplay)
     if display != overlay {
         return None;
     }
-    let [x, y] = logical_per_unit(display, size)?;
+    let ([x, y], _) = logical_per_unit(display, size)?;
     Some(Affine([x, 0.0, 0.0, y, 0.0, 0.0]))
 }
 
-/// Logical pixels of `display` per canvas unit on each axis, when that is positive and no larger
-/// than a screen scene is prepared for.
-pub(crate) fn logical_per_unit(display: ScreenDisplay, size: [f32; 2]) -> Option<[f32; 2]> {
-    let dpi = f32::from(u16::try_from(display.dpi).ok().filter(|dpi| *dpi > 0)?);
+/// Logical pixels of `display` per canvas unit on each axis and the validated DPI.
+pub(crate) fn logical_per_unit(
+    display: ScreenDisplay,
+    size: [f32; 2],
+) -> Option<([f32; 2], NonZeroU16)> {
+    let dpi = NonZeroU16::new(display.dpi.try_into().ok()?)?;
     let axis = |physical: u32, units: f32| {
         let physical = f32::from(u16::try_from(physical).ok()?);
-        let scale = physical / units * 96.0 / dpi;
+        let scale = physical / units * 96.0 / f32::from(dpi.get());
         (units > 0.0 && scale > 0.0 && scale <= MAX_SCREEN_SCALE).then_some(scale)
     };
-    Some([
+    let scale = [
         axis(display.size[0], size[0])?,
         axis(display.size[1], size[1])?,
-    ])
+    ];
+    Some((scale, dpi))
 }

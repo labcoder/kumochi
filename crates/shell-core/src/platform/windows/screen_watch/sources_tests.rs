@@ -5,18 +5,22 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use async_channel::Receiver;
+use windows::Win32::Foundation::HWND;
+use windows::Win32::UI::Accessibility::HWINEVENTHOOK;
 use windows::Win32::UI::WindowsAndMessaging::{
-    IsWindow, RI_MOUSE_BUTTON_4_DOWN, RI_MOUSE_BUTTON_4_UP, RI_MOUSE_BUTTON_5_DOWN,
-    RI_MOUSE_BUTTON_5_UP, RI_MOUSE_HWHEEL, RI_MOUSE_MIDDLE_BUTTON_DOWN, RI_MOUSE_MIDDLE_BUTTON_UP,
+    EVENT_SYSTEM_FOREGROUND, HSHELL_WINDOWACTIVATED, HSHELL_WINDOWCREATED, IsWindow,
+    RI_MOUSE_BUTTON_4_DOWN, RI_MOUSE_BUTTON_4_UP, RI_MOUSE_BUTTON_5_DOWN, RI_MOUSE_BUTTON_5_UP,
+    RI_MOUSE_HWHEEL, RI_MOUSE_MIDDLE_BUTTON_DOWN, RI_MOUSE_MIDDLE_BUTTON_UP,
     RI_MOUSE_RIGHT_BUTTON_DOWN, RI_MOUSE_RIGHT_BUTTON_UP,
 };
 use windows::core::HSTRING;
 
+use super::super::super::activation;
 use super::{
     Armed, Ending, MOUSE_WATCH, Mouse, Native, Registration, ScreenSources, Shared, Win32, window,
 };
 use crate::input::{Edge, Event, Key, TalkHeld};
-use crate::platform::screen_watch::{Changed, Sources};
+use crate::platform::screen_watch::{Changed, MouseTriggers, Sources, Unstarted};
 
 /// Windows, scripted: every call is logged, and a call named in `fail` fails once. A failed
 /// `registration` is one that couldn't be read.
@@ -28,6 +32,7 @@ struct Fake {
     armed: Rc<RefCell<Option<Changed>>>,
     hook: Rc<Cell<Option<u32>>>,
     installations: Rc<Cell<u32>>,
+    gone: Rc<Cell<bool>>,
 }
 
 impl Fake {
@@ -102,6 +107,10 @@ impl Native for Fake {
         }
         removed
     }
+
+    fn gone(&self) -> bool {
+        self.gone.get()
+    }
 }
 
 fn sources() -> (ScreenSources<Fake>, Fake, Receiver<()>) {
@@ -121,11 +130,162 @@ fn hears(bit: &Changed) -> bool {
 
 const START: [&str; 4] = ["registration", "arm", "register", "hook"];
 
+thread_local! {
+    /// The process the scripted foreground reads.
+    static IN_FRONT: Cell<u32> = const { Cell::new(0) };
+}
+
+fn in_front() -> u32 {
+    IN_FRONT.get()
+}
+
+/// A foreground notice as the hook delivers it, for a window that may be long gone.
+fn notice() {
+    // SAFETY: a synthetic notice; the callback never reads its window.
+    unsafe {
+        super::foreground_changed(
+            HWINEVENTHOOK::default(),
+            EVENT_SYSTEM_FOREGROUND,
+            HWND::default(),
+            0,
+            0,
+            0,
+            0,
+        );
+    }
+}
+
+/// Mutations: drop the start's read of the app in front, or count the notice's own window as
+/// the old callback did.
+#[test]
+fn the_hook_compares_what_is_in_front_with_the_app_the_start_found() {
+    super::super::FRONT.set(in_front);
+    let ours = std::process::id();
+    // Process ids are multiples of four, so none is this test's.
+    let (editor, browser, mail) = (
+        ours.wrapping_add(4),
+        ours.wrapping_add(8),
+        ours.wrapping_add(12),
+    );
+    let (mut sources, _fake, wakes) = sources();
+    IN_FRONT.set(editor);
+    let first = Changed::default();
+    sources
+        .start(first.clone(), TalkHeld::default())
+        .expect("started");
+    assert!(!first.is_set(), "the start's own read is no notice");
+    // Another window of the editor comes forward before the capture: the marks may stay, but
+    // the release may not go.
+    notice();
+    assert!(!first.take() && !first.take_foreground(), "the marks stay");
+    assert!(first.take_click(), "the pending capture is invalidated");
+    IN_FRONT.set(browser);
+    notice();
+    assert!(first.take_foreground(), "another app clears the marks");
+    sources.stop();
+    IN_FRONT.set(mail);
+    notice();
+    assert!(!first.is_set(), "a stopped watch hears nothing");
+
+    // The next watch is over the app in front at its start, not the one the last one ended on.
+    let second = Changed::default();
+    sources
+        .start(second.clone(), TalkHeld::default())
+        .expect("started again");
+    IN_FRONT.set(browser);
+    notice();
+    assert!(second.take_foreground());
+    assert!(!first.is_set());
+    assert_eq!(wakes.len(), 3, "the click, then one switch per watch");
+}
+
+/// Windows sends no foreground notice when a window that opened behind another app first comes
+/// forward; the shell's activation message is the only word of it.
+#[test]
+fn the_shells_activation_clears_the_marks_when_no_notice_comes() {
+    super::super::FRONT.set(in_front);
+    let ours = std::process::id();
+    let (editor, opened_behind) = (ours.wrapping_add(4), ours.wrapping_add(8));
+    let (events, wakes) = super::super::tests::wake();
+    let mut native = Win32 {
+        shared: Arc::default(),
+        hook: None,
+        activations: None,
+    };
+    assert!(!native.hooked(HWINEVENTHOOK::default()));
+    assert!(
+        native.activations.is_none(),
+        "a refused hook leaves nothing"
+    );
+    assert!(native.hook());
+    let bit = Changed::default();
+    IN_FRONT.set(editor);
+    super::super::arm(bit.clone(), events, TalkHeld::default());
+    super::super::seed();
+    let say = |front, code| {
+        IN_FRONT.set(front);
+        if let Some(activations) = &native.activations {
+            activations.say(code);
+        }
+        (bit.is_set(), wakes.len())
+    };
+    assert_eq!(say(ours, HSHELL_WINDOWACTIVATED), (false, 0), "our window");
+    assert_eq!(say(editor, HSHELL_WINDOWACTIVATED), (false, 0), "a return");
+    assert_eq!(
+        say(opened_behind, HSHELL_WINDOWCREATED),
+        (false, 0),
+        "only opened"
+    );
+    assert_eq!(
+        say(opened_behind, HSHELL_WINDOWACTIVATED),
+        (true, 1),
+        "came forward"
+    );
+    assert!(
+        bit.take_foreground() && !bit.is_set(),
+        "only the foreground bit"
+    );
+    super::super::disarm();
+    assert!(native.unhook());
+    assert!(native.activations.is_none(), "nothing listens after a stop");
+}
+
+#[test]
+fn the_marks_make_no_second_listener_while_a_shell_s_own_runs() {
+    static SHELL: fn() = super::super::activated;
+    super::super::FRONT.set(in_front);
+    let (editor, opened_behind) = (std::process::id() + 4, std::process::id() + 8);
+    let (events, wakes) = super::super::tests::wake();
+    let mut native = Win32 {
+        shared: Arc::default(),
+        hook: None,
+        activations: None,
+    };
+    let shell = activation::Listener::new(&SHELL).expect("listening");
+    assert!(native.hook());
+    assert!(native.activations.is_none(), "the shell's passes them on");
+    let bit = Changed::default();
+    IN_FRONT.set(editor);
+    super::super::arm(bit.clone(), events, TalkHeld::default());
+    super::super::seed();
+    IN_FRONT.set(opened_behind);
+    shell.say(HSHELL_WINDOWACTIVATED);
+    assert!(bit.take_foreground());
+    assert_eq!(wakes.len(), 1);
+    super::super::disarm();
+    assert!(native.unhook());
+
+    drop(shell);
+    assert!(native.hook());
+    assert!(native.activations.is_some(), "without one the marks listen");
+    assert!(native.unhook());
+}
+
 #[test]
 fn start_arms_before_it_registers_and_stop_gives_everything_back_once() {
     let (mut sources, fake, wakes) = sources();
     let bit = Changed::default();
-    assert!(sources.start(bit.clone(), TalkHeld::default()));
+    assert_eq!(sources.start(bit.clone(), TalkHeld::default()), Ok(()));
     let acquire: Vec<_> = fake
         .calls()
         .into_iter()
@@ -179,7 +339,10 @@ fn start_refuses_over_another_component_s_mouse_registration_and_takes_nothing()
         let (mut sources, fake, wakes) = sources();
         fake.registration.set(Some(registration));
         let bit = Changed::default();
-        assert!(!sources.start(bit.clone(), TalkHeld::default()));
+        assert_eq!(
+            sources.start(bit.clone(), TalkHeld::default()),
+            Err(Unstarted::NotNow)
+        );
         assert!(
             fake.calls().iter().all(|call| *call == "registration"),
             "a refusal takes no ownership, even temporarily"
@@ -199,7 +362,7 @@ fn start_refuses_over_another_component_s_mouse_registration_and_takes_nothing()
 
         fake.registration.set(None);
         let bit = Changed::default();
-        assert!(sources.start(bit.clone(), TalkHeld::default()));
+        assert_eq!(sources.start(bit.clone(), TalkHeld::default()), Ok(()));
         assert_eq!(fake.registration.get(), Some(Registration::Ours));
         assert!(hears(&bit));
         assert_eq!(wakes.try_recv(), Ok(()));
@@ -210,7 +373,10 @@ fn start_refuses_over_another_component_s_mouse_registration_and_takes_nothing()
 #[test]
 fn a_registration_that_can_t_be_read_stays_owed_until_a_read_settles_it() {
     let (mut sources, fake, _wakes) = sources();
-    assert!(sources.start(Changed::default(), TalkHeld::default()));
+    assert_eq!(
+        sources.start(Changed::default(), TalkHeld::default()),
+        Ok(())
+    );
     fake.calls();
     // The read fails at stop. Nothing says the registration is gone, so it isn't removed
     // unverified and it is still owed.
@@ -222,14 +388,17 @@ fn a_registration_that_can_t_be_read_stays_owed_until_a_read_settles_it() {
     // It fails again at the next start: nothing is armed over it.
     fake.fail.borrow_mut().push("registration");
     let bit = Changed::default();
-    assert!(!sources.start(bit.clone(), TalkHeld::default()));
+    assert_eq!(
+        sources.start(bit.clone(), TalkHeld::default()),
+        Err(Unstarted::NotNow)
+    );
     assert_eq!(fake.calls(), ["registration"]);
     assert!(fake.armed.borrow().is_none());
     assert!(!hears(&bit));
 
     // Then it reads as ours: the removal is retried, and that start goes on.
     let bit = Changed::default();
-    assert!(sources.start(bit.clone(), TalkHeld::default()));
+    assert_eq!(sources.start(bit.clone(), TalkHeld::default()), Ok(()));
     let mut calls = vec!["registration", "remove"];
     calls.extend(START);
     assert_eq!(fake.calls(), calls);
@@ -260,8 +429,9 @@ fn a_step_that_fails_undoes_the_steps_before_it() {
         let (mut sources, fake, wakes) = sources();
         fake.fail.borrow_mut().push(failing);
         let bit = Changed::default();
-        assert!(
-            !sources.start(bit.clone(), TalkHeld::default()),
+        assert_eq!(
+            sources.start(bit.clone(), TalkHeld::default()),
+            Err(Unstarted::NotNow),
             "{failing}"
         );
         assert_eq!(fake.calls(), calls, "{failing}");
@@ -270,7 +440,10 @@ fn a_step_that_fails_undoes_the_steps_before_it() {
         assert!(!hears(&bit), "{failing}");
         assert!(wakes.is_empty());
         // The failure was that start's alone.
-        assert!(sources.start(Changed::default(), TalkHeld::default()));
+        assert_eq!(
+            sources.start(Changed::default(), TalkHeld::default()),
+            Ok(())
+        );
         assert_eq!(fake.calls(), START, "{failing}");
     }
 }
@@ -278,7 +451,10 @@ fn a_step_that_fails_undoes_the_steps_before_it() {
 #[test]
 fn a_removal_that_fails_twice_keeps_the_next_start_from_arming() {
     let (mut sources, fake, _wakes) = sources();
-    assert!(sources.start(Changed::default(), TalkHeld::default()));
+    assert_eq!(
+        sources.start(Changed::default(), TalkHeld::default()),
+        Ok(())
+    );
     fake.calls();
     fake.fail.borrow_mut().extend(["remove", "remove"]);
     sources.stop();
@@ -286,7 +462,10 @@ fn a_removal_that_fails_twice_keeps_the_next_start_from_arming() {
     assert_eq!(fake.registration.get(), Some(Registration::Ours));
 
     let bit = Changed::default();
-    assert!(!sources.start(bit.clone(), TalkHeld::default()));
+    assert_eq!(
+        sources.start(bit.clone(), TalkHeld::default()),
+        Err(Unstarted::NotNow)
+    );
     assert_eq!(
         fake.calls(),
         ["registration", "remove"],
@@ -296,7 +475,7 @@ fn a_removal_that_fails_twice_keeps_the_next_start_from_arming() {
     assert!(!hears(&bit));
 
     let bit = Changed::default();
-    assert!(sources.start(bit.clone(), TalkHeld::default()));
+    assert_eq!(sources.start(bit.clone(), TalkHeld::default()), Ok(()));
     let mut calls = vec!["registration", "remove"];
     calls.extend(START);
     assert_eq!(fake.calls(), calls);
@@ -306,7 +485,10 @@ fn a_removal_that_fails_twice_keeps_the_next_start_from_arming() {
 #[test]
 fn a_registration_another_component_replaced_is_forgotten_not_removed() {
     let (mut sources, fake, wakes) = sources();
-    assert!(sources.start(Changed::default(), TalkHeld::default()));
+    assert_eq!(
+        sources.start(Changed::default(), TalkHeld::default()),
+        Ok(())
+    );
     fake.fail.borrow_mut().push("remove");
     sources.stop();
     assert_eq!(fake.registration.get(), Some(Registration::Ours));
@@ -314,7 +496,10 @@ fn a_registration_another_component_replaced_is_forgotten_not_removed() {
 
     fake.registration.set(Some(Registration::Other));
     let bit = Changed::default();
-    assert!(!sources.start(bit.clone(), TalkHeld::default()));
+    assert_eq!(
+        sources.start(bit.clone(), TalkHeld::default()),
+        Err(Unstarted::NotNow)
+    );
     assert_eq!(fake.registration.get(), Some(Registration::Other));
     assert!(fake.armed.borrow().is_none());
     assert_eq!(fake.hook.get(), None);
@@ -327,7 +512,7 @@ fn a_registration_another_component_replaced_is_forgotten_not_removed() {
 
     fake.registration.set(None);
     let bit = Changed::default();
-    assert!(sources.start(bit.clone(), TalkHeld::default()));
+    assert_eq!(sources.start(bit.clone(), TalkHeld::default()), Ok(()));
     assert!(
         !fake.calls().contains(&"remove"),
         "nothing of ours was left to remove"
@@ -338,11 +523,33 @@ fn a_registration_another_component_replaced_is_forgotten_not_removed() {
     assert!(wakes.is_empty());
 }
 
+/// A mouse thread gone for good still has what a failed stop left given back on the UI thread:
+/// the owed unhook is retried before `Gone` refuses. Mutation: read `gone` before the release.
+#[test]
+fn a_gone_mouse_thread_still_gives_back_what_a_failed_stop_left() {
+    let (mut sources, fake, _wakes) = sources();
+    assert_eq!(
+        sources.start(Changed::default(), TalkHeld::default()),
+        Ok(())
+    );
+    fake.fail.borrow_mut().push("unhook");
+    sources.stop();
+    assert!(fake.hook.get().is_some(), "the failed unhook left the hook");
+    fake.calls();
+    fake.gone.set(true);
+    assert_eq!(
+        sources.start(Changed::default(), TalkHeld::default()),
+        Err(Unstarted::Gone)
+    );
+    assert_eq!(fake.calls(), ["unhook"]);
+    assert_eq!(fake.hook.get(), None);
+}
+
 #[test]
 fn a_hook_that_cannot_be_removed_keeps_the_next_start_from_arming() {
     let (mut sources, fake, wakes) = sources();
     let original = Changed::default();
-    assert!(sources.start(original.clone(), TalkHeld::default()));
+    assert_eq!(sources.start(original.clone(), TalkHeld::default()), Ok(()));
     let original_hook = fake.hook.get().expect("the first foreground hook");
     fake.fail.borrow_mut().extend(["unhook", "unhook"]);
     sources.stop();
@@ -355,7 +562,10 @@ fn a_hook_that_cannot_be_removed_keeps_the_next_start_from_arming() {
     assert!(fake.calls().contains(&"unhook"));
 
     let refused = Changed::default();
-    assert!(!sources.start(refused.clone(), TalkHeld::default()));
+    assert_eq!(
+        sources.start(refused.clone(), TalkHeld::default()),
+        Err(Unstarted::NotNow)
+    );
     assert_eq!(fake.hook.get(), Some(original_hook));
     assert!(fake.armed.borrow().is_none());
     assert_eq!(fake.registration.get(), None);
@@ -371,7 +581,7 @@ fn a_hook_that_cannot_be_removed_keeps_the_next_start_from_arming() {
     );
 
     let next = Changed::default();
-    assert!(sources.start(next.clone(), TalkHeld::default()));
+    assert_eq!(sources.start(next.clone(), TalkHeld::default()), Ok(()));
     assert_ne!(
         fake.hook.get().expect("the new foreground hook"),
         original_hook
@@ -409,7 +619,7 @@ fn a_hook_that_cannot_be_removed_keeps_the_next_start_from_arming() {
 fn dropping_the_sources_stops_them() {
     let (mut sources, fake, _wakes) = sources();
     let bit = Changed::default();
-    assert!(sources.start(bit.clone(), TalkHeld::default()));
+    assert_eq!(sources.start(bit.clone(), TalkHeld::default()), Ok(()));
     fake.calls();
     drop(sources);
     assert_eq!(fake.calls(), ["disarm", "registration", "remove", "unhook"]);
@@ -421,6 +631,7 @@ fn watching(bit: &Changed, at: u32) -> Armed {
         changed: bit.clone(),
         at,
         woke: false,
+        woke_click: false,
     }
 }
 
@@ -487,6 +698,73 @@ fn a_move_ends_at_the_mask_and_a_press_counts_only_over_another_process() {
             "{flags:#x} over another process"
         );
         assert!(!mouse.record(101, flags, || true), "{flags:#x} wakes once");
+    }
+}
+
+#[test]
+fn keep_shown_marks_on_click_splits_button_clicks_from_wheel_and_button_plus_wheel() {
+    let armed_keep = |at| {
+        let bit = Changed::default();
+        let mouse = Mouse {
+            armed: Some(watching(&bit, at)),
+            triggers: MouseTriggers::KeepShownMarksOnClick,
+            ..Mouse::default()
+        };
+        (mouse, bit)
+    };
+    for flags in [
+        LEFT_DOWN,
+        RI_MOUSE_RIGHT_BUTTON_DOWN,
+        RI_MOUSE_MIDDLE_BUTTON_DOWN,
+        RI_MOUSE_BUTTON_4_DOWN,
+        RI_MOUSE_BUTTON_5_DOWN,
+    ] {
+        let (mut mouse, bit) = armed_keep(100);
+        assert!(
+            !mouse.record(100, flags, || false),
+            "{flags:#x} over Kumochi"
+        );
+        assert!(
+            !bit.is_set(),
+            "{flags:#x} over Kumochi leaves both bits clear"
+        );
+        assert!(mouse.record(100, flags, || true), "{flags:#x} wakes once");
+        assert!(bit.is_set(), "{flags:#x} invalidates pending capture");
+        assert!(bit.set(), "{flags:#x} leaves the change bit clear");
+        bit.clear();
+        assert!(!mouse.record(101, flags, || true), "{flags:#x} wakes once");
+        // A click never spends the wheel wake.
+        assert!(
+            mouse.record(102, WHEEL, || true),
+            "wheel still wakes after {flags:#x}"
+        );
+        assert!(!bit.set(), "wheel sets the change bit");
+    }
+    for flags in [
+        WHEEL,
+        RI_MOUSE_HWHEEL,
+        LEFT_DOWN | WHEEL,
+        RI_MOUSE_RIGHT_BUTTON_DOWN | RI_MOUSE_HWHEEL,
+    ] {
+        let (mut mouse, bit) = armed_keep(100);
+        let own_wake = mouse.record(100, flags, || false);
+        assert_eq!(
+            (own_wake, !bit.set()),
+            (false, false),
+            "{flags:#x} over Kumochi"
+        );
+        bit.clear();
+        let foreign_wake = mouse.record(100, flags, || true);
+        assert_eq!(
+            (foreign_wake, !bit.set()),
+            (true, true),
+            "{flags:#x} over another process"
+        );
+        assert!(!mouse.record(101, flags, || true), "{flags:#x} wakes once");
+        assert!(
+            !mouse.record(102, LEFT_DOWN, || true),
+            "click after {flags:#x} does not queue a redundant wake"
+        );
     }
 }
 
@@ -620,6 +898,7 @@ fn a_mouse_thread_that_ends_invalidates_its_armed_watch_once() {
     let native = Win32 {
         shared: Arc::clone(&shared),
         hook: None,
+        activations: None,
     };
     assert!(!native.arm(Changed::default()));
     assert!(shared.pending().is_empty());
@@ -682,14 +961,18 @@ fn the_real_sources_register_the_mouse_to_their_own_window_and_leave_nothing() {
         Registration::None,
         "the mouse must be unregistered before this fixture runs"
     );
-    assert!(sources.start(Changed::default(), TalkHeld::default()));
+    assert_eq!(
+        sources.start(Changed::default(), TalkHeld::default()),
+        Ok(())
+    );
     assert_eq!(sources.native.registration(), Registration::Ours);
     assert!(sources.native.hook.is_some());
     sources.stop();
     assert_eq!(sources.native.registration(), Registration::None);
     assert!(sources.native.hook.is_none());
-    assert!(
+    assert_eq!(
         sources.start(Changed::default(), TalkHeld::default()),
+        Ok(()),
         "again"
     );
     drop(sources);
@@ -701,7 +984,11 @@ fn the_real_sources_register_the_mouse_to_their_own_window_and_leave_nothing() {
     // SAFETY: IsWindow only checks the handle; it never dereferences or changes the window.
     let gone = || !unsafe { IsWindow(Some(target)) }.as_bool();
     assert!(wait(&gone), "the worker's window was destroyed");
-    let probe = Win32 { shared, hook: None };
+    let probe = Win32 {
+        shared,
+        hook: None,
+        activations: None,
+    };
     assert_eq!(probe.registration(), Registration::None);
 }
 
@@ -730,7 +1017,10 @@ fn a_mouse_registration_ends_with_the_worker_s_window() {
         Registration::None,
         "the mouse must be unregistered before this fixture runs"
     );
-    assert!(sources.start(Changed::default(), TalkHeld::default()));
+    assert_eq!(
+        sources.start(Changed::default(), TalkHeld::default()),
+        Ok(())
+    );
     assert_eq!(sources.native.registration(), Registration::Ours);
 
     // The worker's window closes with the registration still made. The `exited` flag is set
@@ -749,9 +1039,43 @@ fn a_mouse_registration_ends_with_the_worker_s_window() {
     );
     sources.stop();
     assert!(sources.native.hook.is_none());
+    // A window its procedure closed can be gone before the thread's end sets `exited`.
     assert!(
-        !sources.start(Changed::default(), TalkHeld::default()),
+        wait(&|| shared.exited.load(Ordering::SeqCst)),
+        "the thread ended"
+    );
+    assert_eq!(
+        sources.start(Changed::default(), TalkHeld::default()),
+        Err(Unstarted::Gone),
         "no thread, no watch"
     );
     assert_eq!(sources.native.registration(), Registration::None);
+}
+
+/// A start before the mouse thread publishes its window, as a fresh app's first screen hold
+/// could make, is refused only for now; one after the thread ended is refused for good. Reads
+/// the process's registrations and registers nothing. Mutation: report a refused arm as `Gone`.
+#[test]
+fn a_start_before_the_mouse_window_is_published_is_refused_only_for_now() {
+    let (wake, _wakes) = super::super::tests::wake();
+    let shared = Arc::new(Shared::default());
+    let native = Win32 {
+        shared: Arc::clone(&shared),
+        hook: None,
+        activations: None,
+    };
+    let mut sources = ScreenSources::over(native, wake);
+    assert_eq!(
+        sources.start(Changed::default(), TalkHeld::default()),
+        Err(Unstarted::NotNow)
+    );
+    assert!(
+        shared.pending().is_empty(),
+        "the refused arm waits for nothing"
+    );
+    shared.exit();
+    assert_eq!(
+        sources.start(Changed::default(), TalkHeld::default()),
+        Err(Unstarted::Gone)
+    );
 }

@@ -1,4 +1,4 @@
-//! Bounded hidden-window observation using the fixture's unchanged raw-input guard.
+//! Bounded hidden-window observation of raw input.
 
 use std::cell::Cell;
 use std::io::{Write as _, stdout};
@@ -20,8 +20,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{HSTRING, PCWSTR};
 
-use super::fixture::raw_devices;
-use super::guard::read_input;
+use super::guard::{raw_devices, read_input};
 
 #[derive(Debug, Clone, Copy)]
 enum Failure {

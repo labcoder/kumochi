@@ -8,8 +8,9 @@ use kumochi_protocol::message::{ControlToBrain, MaxFrameRate, RunId};
 use kumochi_scene::display::TextMeasure;
 
 use super::{
-    Port, ack_paint, completed, draw_changed, end_scene_connection, forget_scene_connection,
-    frame_at, line_changed, overdue, scene_effects_at, stop_run, watchdog_fired,
+    Port, ack_paint, completed, draw_changed, draw_changed_at, end_scene_connection,
+    forget_scene_connection, frame_at, line_changed, overdue, scene_effects_at, stop_run, watchdog,
+    watchdog_fired,
 };
 use crate::escape::stop_drawing;
 use crate::presence::frame_rate::FrameLoop;
@@ -21,6 +22,7 @@ use crate::presenter::{Completion, Effect, Presenter, Sample};
 
 #[derive(Debug, PartialEq)]
 enum Event {
+    Credit(u32),
     Sent(ControlToBrain),
     Told(ControlToBrain),
     Work,
@@ -45,9 +47,11 @@ struct Fake {
     generations: RefCell<VecDeque<Option<u64>>>,
     armed: Option<Instant>,
     refuse_narration: bool,
+    retries: usize,
     repaints: bool,
     runs: Result<(), &'static str>,
     overdue: bool,
+    refuse_control: bool,
     refuse_stop: bool,
     log: Vec<Event>,
 }
@@ -60,9 +64,11 @@ impl Fake {
             generations: RefCell::new(VecDeque::from([Some(GENERATION)])),
             armed: None,
             refuse_narration: false,
+            retries: 0,
             repaints: false,
             runs: Ok(()),
             overdue: false,
+            refuse_control: false,
             refuse_stop: false,
             log: Vec::new(),
         }
@@ -116,7 +122,7 @@ impl Port for Fake {
 
     fn send_control(&mut self, control: ControlToBrain) -> bool {
         self.log.push(Event::Sent(control));
-        true
+        !self.refuse_control
     }
 
     fn send_stop(&mut self, message: ControlToBrain) -> bool {
@@ -128,7 +134,9 @@ impl Port for Fake {
         self.log.push(Event::Told(message));
     }
 
-    fn grant(&mut self, _: u32) {}
+    fn grant(&mut self, bytes: u32) {
+        self.log.push(Event::Credit(bytes));
+    }
 
     fn work(&mut self, _: impl FnOnce(&mut dyn TextMeasure) -> Completion + Send + 'static) {
         self.log.push(Event::Work);
@@ -144,7 +152,9 @@ impl Port for Fake {
         self.refuse_narration && self.connected()
     }
 
-    fn retry_narration(&mut self) {}
+    fn retry_narration(&mut self) {
+        self.retries += 1;
+    }
 
     fn follow_drawn(&mut self) {}
 
@@ -200,7 +210,7 @@ impl Port for Fake {
     }
 }
 
-/// A live scene, drawn and shown.
+/// A live scene, drawn, shown and painted.
 fn shown() -> (Presenter, Instant) {
     let (mut shown, now) = live();
     begin(&mut shown, LIVE, now);
@@ -211,7 +221,84 @@ fn shown() -> (Presenter, Instant) {
     shown.advance(GENERATION, now).expect("activate");
     shown.sample_at(now).expect("a sample");
     shown.frames.borrow_mut().shown = true;
+    assert!(!shown.frames.borrow().paint(|_, _| Ok::<_, ()>(())));
     (shown, now)
+}
+
+#[test]
+fn an_app_switch_settles_only_the_overlays_credit_and_leaves_the_hold_live() {
+    use crate::drawing::Chunk;
+    use crate::runs::{Runs, ScreenTarget};
+    use kumochi_protocol::message::{GestureId, SceneDescriptor, SceneId, ThreadId};
+
+    let (presenter, now) = shown();
+    let mut fake = Fake::new(presenter);
+    let mut runs = Runs::default();
+    runs.connected(GENERATION);
+    runs.settings(ThreadId(1));
+    runs.begin_screen_hold(GestureId(1), 0, ScreenTarget::Unsettled, None)
+        .expect("hold");
+    let other = SceneId(31);
+    for (scene, bytes) in [(LIVE, 17), (other, 29)] {
+        let chunk = Chunk {
+            scene,
+            revision: 0,
+            steps: Vec::new(),
+            last: true,
+            bytes,
+        };
+        assert_eq!(runs.apply_snapshot(GENERATION, chunk), Ok(0));
+    }
+    super::app_switched(&mut fake, &mut runs, Instant::now(), now);
+    assert_eq!(
+        fake.log,
+        [
+            Event::Credit(17),
+            Event::Sent(ControlToBrain::ClearScenes {
+                scene_ids: vec![SceneId(20)],
+            }),
+            Event::Cut,
+            Event::Synced,
+        ]
+    );
+    assert!(runs.working());
+    assert_eq!(runs.take_hold_cancel(), None);
+    let remaining = runs
+        .apply_scenes(&[SceneDescriptor {
+            scene: other,
+            revision: 0,
+            committed: 0,
+        }])
+        .expect("unrelated snapshot");
+    assert_eq!(remaining.credit, 29);
+    assert_eq!(remaining.clear, None);
+    assert_eq!(runs.escape_scenes(), Some([Some(other), None, None, None]));
+}
+
+#[test]
+fn a_switch_drops_a_frozen_picture_without_clearing_an_unknown_successor() {
+    use crate::presenter::fixture::data;
+    use kumochi_protocol::message::{DataToShell, SceneId};
+
+    let (mut presenter, now) = shown();
+    let replacement = DataToShell::ScenesReplaced {
+        scenes: vec![LIVE],
+        successor: SceneId(25),
+    };
+    data(&mut presenter, replacement, now).expect("replacement");
+    assert_eq!(presenter.on_screen(), [Some(LIVE), None, None, None]);
+    let mut fake = Fake::new(presenter);
+    let mut runs = crate::runs::Runs::default();
+    super::app_switched(&mut fake, &mut runs, Instant::now(), now);
+    assert_eq!(fake.presenter.on_screen(), [None; 4]);
+    assert_eq!(&fake.log[..2], &[Event::Cut, Event::Synced]);
+    assert!(
+        matches!(fake.log[2], Event::Arm(Some(_))),
+        "the successor's record stays, bounded by its deadline: {:?}",
+        fake.log
+    );
+    super::app_switched(&mut fake, &mut runs, Instant::now(), now);
+    assert_eq!(fake.log.len(), 3, "nothing more to do");
 }
 
 #[test]
@@ -229,6 +316,16 @@ fn a_watchdog_timer_rearmed_since_or_from_another_session_does_nothing() {
     assert_eq!(watchdog_fired(&mut fake, later, Some(GENERATION)), Ok(()));
     assert_eq!(fake.log.first(), Some(&Event::Arm(None)));
     assert_eq!(fake.log.last(), Some(&Event::Runs));
+}
+
+#[test]
+fn a_watchdog_rearmed_between_frames_retries_a_busy_narration() {
+    let (presenter, now) = shown();
+    let mut fake = Fake::new(presenter);
+    watchdog(&mut fake, now, false);
+    assert_eq!(fake.retries, 1);
+    draw_changed_at(&mut fake, now);
+    assert_eq!(fake.retries, 2, "a frame retries it once");
 }
 
 #[test]
@@ -306,6 +403,87 @@ fn a_stop_without_a_drawing_to_stop_is_told_to_the_brain() {
     };
     stop_run(&mut fake, stop.clone());
     assert_eq!(fake.log, [Event::Told(stop)]);
+}
+
+#[test]
+fn esc_before_the_first_begin_cancels_the_late_step_and_allows_the_next_run() {
+    use crate::escape::{MovingStop, stop_moving};
+    use crate::link::policy::scene_disposition;
+    use crate::presenter::fixture::{
+        FRAME, acknowledge, commit_frame, controls, failed, settle, zero_cut,
+    };
+    use crate::runs::Runs;
+    use kumochi_protocol::message::{DataToShell, Phase, SceneFailure, SceneId, ThreadId};
+    use kumochi_scene::deferred::Deferred;
+
+    let (presenter, now) = live();
+    let mut fake = Fake::new(presenter);
+    let mut runs = Runs::default();
+    runs.connected(GENERATION);
+    let thread = ThreadId(1);
+    runs.apply_state(RUN, thread, Phase::Answering, None);
+    let (MovingStop::Run(stop), None) = stop_moving(&mut runs, &fake.presenter, now) else {
+        panic!("Esc stops the working run");
+    };
+    stop_run(&mut fake, stop);
+    assert_eq!(
+        fake.log,
+        [Event::Told(ControlToBrain::Stop {
+            run: RUN,
+            revealed: Vec::new(),
+        })]
+    );
+
+    let presenter = &mut fake.presenter;
+    runs.apply_state(RUN, thread, Phase::Interrupted, None);
+    begin(presenter, LIVE, now);
+    let commit = |presenter: &mut Presenter, runs: &Runs, frame| {
+        let disposition = scene_disposition(runs, Some(GENERATION), GENERATION, &frame);
+        let effects = presenter
+            .data_with_disposition(GENERATION, Deferred::new(frame, 0), FRAME, disposition, now)
+            .expect("commit arrives on the current pair");
+        settle(presenter, effects, now).expect("the commit mirrors")
+    };
+    let late = commit(presenter, &runs, commit_frame(LIVE, 0, rect("late")));
+    assert!(
+        !late
+            .iter()
+            .any(|effect| matches!(effect, Effect::Prepare(_)))
+    );
+    assert_eq!(controls(&late), [&failed(LIVE, 0, SceneFailure::Cancelled)]);
+    presenter.advance(GENERATION, now).expect("advance");
+    assert!(!presenter.sample_at(now).expect("sample").0.visible);
+    acknowledge(presenter, LIVE, 1, zero_cut(), now).expect("the cut applies");
+    runs.apply_data(DataToShell::RunEnd { run: RUN }, FRAME);
+
+    let run = RunId(RUN.0 + 1);
+    let scene = SceneId(LIVE.0 + 1);
+    runs.apply_state(run, thread, Phase::Answering, None);
+    begin(presenter, scene, now);
+    let next = commit(
+        presenter,
+        &runs,
+        DataToShell::SceneStepCommit {
+            run,
+            scene,
+            index: 0,
+            step: rect("next"),
+            speech: None,
+        },
+    );
+    presenter
+        .completed(only_job(next).run(&mut Shaper), now)
+        .expect("prepared");
+    assert_eq!(
+        controls(&presenter.take_ready()),
+        [&ControlToBrain::StepReady {
+            run,
+            scene,
+            index: 0,
+        }]
+    );
+    presenter.advance(GENERATION, now).expect("advance");
+    assert!(presenter.sample_at(now).expect("sample").0.visible);
 }
 
 #[test]
@@ -387,6 +565,53 @@ fn every_path_that_clears_stops_or_fails_a_shown_scene_cuts_once() {
         run(&mut fake, now);
         assert_eq!(fake.count(&Event::Cut), 1, "{case}: {:?}", fake.log);
     }
+}
+
+/// Mutation: keep it for the drawing's next step.
+#[test]
+fn a_listed_dismissal_the_queue_refuses_is_not_asked_by_a_later_step() {
+    for refused in [true, false] {
+        let (presenter, now) = shown();
+        let mut fake = Fake::new(presenter);
+        assert!(!fake.presenter.frames.borrow().paint(|_, _| Ok::<_, ()>(())));
+        fake.refuse_control = refused;
+        let target = crate::presenter::DismissTarget::Card(LIVE);
+        let asked = fake.presenter.dismiss_listed(target, now);
+        scene_effects_at(&mut fake, asked, now);
+        fake.refuse_control = false;
+        let effects = commit_as(&mut fake.presenter, RUN, LIVE, 1, rect("b"), now);
+        scene_effects_at(&mut fake, effects, now);
+        let sent = |revision| {
+            Event::Sent(ControlToBrain::DismissDrawing {
+                scene: LIVE,
+                revision,
+                cut_revision: 0,
+            })
+        };
+        assert_eq!(fake.count(&sent(1)), 1);
+        assert_eq!(fake.count(&sent(2)), usize::from(!refused), "{refused}");
+    }
+}
+
+#[test]
+fn a_dismissal_the_queue_refuses_leaves_the_current_picture_and_pair_alone() {
+    let (presenter, now) = shown();
+    let mut fake = Fake::new(presenter);
+    fake.refuse_control = true;
+    fake.refuse_stop = true;
+    let dismiss = ControlToBrain::DismissDrawing {
+        scene: LIVE,
+        revision: 1,
+        cut_revision: 0,
+    };
+    scene_effects_at(&mut fake, Ok(vec![Effect::Control(dismiss.clone())]), now);
+    assert_eq!(fake.count(&Event::Sent(dismiss)), 1);
+    assert_eq!(fake.count(&Event::Cut), 0);
+    assert!(fake.connected());
+    assert_eq!(
+        fake.presenter.frames().borrow().on_screen(),
+        [Some(LIVE), None, None, None]
+    );
 }
 
 #[test]

@@ -10,7 +10,8 @@ use nsh_core::NodeId;
 use nsh_core::desktop::{WindowAttributes, WindowPointerEvents};
 
 use super::{binding, dock};
-use crate::platform::panel::{self, Location, Placement, Shaped};
+use crate::platform::ComposerFocus;
+use crate::platform::panel::{self, Location, Shaped};
 use crate::platform::shell::connections::{Host, KeyBinding};
 use crate::platform::shell::{DockGeometry, TypingAsk, TypingEvent};
 
@@ -100,8 +101,8 @@ impl crate::platform::Panels for super::Windows {
         binding::popout_hidden()
     }
 
-    fn popout_restore(current: impl Fn() -> bool) -> bool {
-        binding::restore_popout(current)
+    fn popout_restore(_asked: bool, current: impl Fn() -> bool) -> Option<bool> {
+        Some(binding::restore_popout(current))
     }
 
     fn dock_geometry(opening: u64) -> Option<DockGeometry> {
@@ -112,8 +113,12 @@ impl crate::platform::Panels for super::Windows {
         dock::busy()
     }
 
-    fn frame(opening: u64, position: Position) -> Option<Option<Placement>> {
-        serving::frame(opening, position).map(Result::ok)
+    fn frame(
+        opening: u64,
+        position: Position,
+        permit: Option<kumochi_shell_core::presence::stage::admission::Permit>,
+    ) -> Option<crate::platform::PanelFrame> {
+        serving::frame(opening, position, permit)
     }
 
     fn ensure_shape(opening: u64, due: Instant) -> Option<Shaped> {
@@ -129,16 +134,17 @@ impl crate::platform::Panels for super::Windows {
             .is_some_and(|shown| binding::panel() == Some(shown.window))
     }
 
-    fn show(opening: u64) -> Option<TypingEvent> {
+    fn show(opening: u64, _field: Option<NodeId>) -> Option<(TypingEvent, ComposerFocus)> {
         serving::show(opening, focus::activate, focus::foreground)
+            .map(|event| (event, ComposerFocus::Request))
     }
 
-    fn confirm_field(opening: u64) -> bool {
+    fn confirm_field(opening: u64, _field: Option<NodeId>) -> bool {
         serving::confirm_field(opening)
     }
 
     fn depart(opening: u64) -> Option<Location> {
-        serving::departure(opening)
+        serving::departure(opening, focus::foreground(), focus::activate)
     }
 
     fn hide(ask: &TypingAsk) -> Option<bool> {

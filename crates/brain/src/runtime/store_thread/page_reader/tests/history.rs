@@ -159,7 +159,7 @@ fn active_on(
     })
     .unwrap();
     let effects = core.handle(Input::TurnStored { run: R }).unwrap();
-    let [Effect::Store(StoreOp::BuildContext(build))] = effects.as_slice() else {
+    let [_, Effect::Store(StoreOp::BuildContext(build))] = effects.as_slice() else {
         panic!("build: {effects:?}");
     };
     let key = build.key;
@@ -388,7 +388,7 @@ fn two_barriers_fence_late_success_after_a_calling_source_delete_without_a_tool_
         .into_iter()
         .filter_map(|effect| match effect {
             Effect::Store(StoreOp::BuildContext(build)) => Some(build),
-            Effect::Control(_) => None,
+            Effect::Control(_) | Effect::Data(DataToShell::EventsChanged { .. }) => None,
             other => panic!("rebuild only: {other:?}"),
         })
         .collect::<Vec<_>>();

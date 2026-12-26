@@ -1,3 +1,4 @@
+// Modified for Kumochi: the system's color scheme under the app's appearance; the app's own windows hear it hide and unhide; a text's focused link (docs/development/shell-nsh.md).
 //! Surface-wide commands and the environment: dialogs, announcements,
 //! the clipboard, exiting; the system's settings followed into
 //! [`Environment`].
@@ -467,6 +468,8 @@ fn lifecycle_changed() {
     let mut background = !surfaces.is_empty();
     for surface in &surfaces {
         background &= update(surface) == Lifecycle::Background;
+        // A window covered already hides with the app and says nothing of it.
+        crate::window::states_changed(surface);
     }
     trim_background(background);
 }
@@ -1347,7 +1350,7 @@ fn restore_focus(surface: &Surface, before: &FocusBefore) {
                 crate::text_input::focus(&view);
                 return;
             }
-        } else if crate::input::is_key_stop(&view)
+        } else if crate::input::keeps_focus(&view)
             && crate::popup::make_first_responder(&window, Some(view.ns()))
         {
             return;

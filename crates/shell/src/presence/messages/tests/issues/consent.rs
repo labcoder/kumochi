@@ -53,6 +53,7 @@ fn page(request: u32) -> DataToShell {
             kind: PageEventKind::Issue { draft: DraftId(9) },
             text: "old title".into(),
             cut: false,
+            written: false,
         }],
     }
 }

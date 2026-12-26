@@ -8,7 +8,8 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use kumochi_protocol::message::{
-    ControlToShell, ErrorKey, HoldFailure, HoldStatus, SttUnload, VoicePreviewAction, VoiceView,
+    ControlToShell, ErrorKey, HoldFailure, HoldStatus, SpokenLanguage, SttUnload,
+    VoicePreviewAction, VoiceView,
 };
 use kumochi_protocol::voice::VoicePart;
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -26,6 +27,7 @@ use crate::voice::installer::Durable;
 use crate::voice::installer::{self, Effect, Folder, Installer, RemoveAnswer};
 use crate::voice::pump::Pump;
 use crate::voice::stt::SttHandle;
+use crate::voice::supertonic::{self, Supertonic};
 use crate::voice::tts::TtsHandle;
 
 #[cfg(all(test, windows))]
@@ -36,6 +38,7 @@ pub(crate) struct Voice {
     models: PathBuf,
     stt: Option<SttHandle>,
     gpu: Option<Gpu>,
+    supertonic: Option<Supertonic>,
     /// Each part's reports, in `VoicePart::ALL` order.
     reports: [UnboundedReceiver<LoadReport>; VoicePart::COUNT],
     fetcher: Arc<dyn Fetch>,
@@ -44,7 +47,7 @@ pub(crate) struct Voice {
     /// Each part's delete in flight, in `VoicePart::ALL` order.
     deletes: [Option<Deleting>; VoicePart::COUNT],
     /// What the coordinator was last told about spoken replies.
-    spoken: bool,
+    spoken: Option<SpokenLanguage>,
     pub(super) deferred_talk_back: bool,
 }
 
@@ -57,6 +60,15 @@ impl std::fmt::Debug for Voice {
             .finish_non_exhaustive()
     }
 }
+
+/// The voices' handles, each `None` if it didn't start: speech input, Phonon with the thread that
+/// speaks for every voice, the GPU voice and Supertonic.
+pub(crate) type Handles = (
+    Option<SttHandle>,
+    Option<TtsHandle>,
+    Option<Gpu>,
+    Option<Supertonic>,
+);
 
 #[derive(Debug)]
 struct Fetching {
@@ -118,10 +130,24 @@ pub(super) enum Event {
 }
 
 impl Voice {
+    pub(super) fn loading_gpu(&self) -> Option<u64> {
+        self.installer.loading_gpu()
+    }
+
     pub(super) fn gpu_ready(&self) -> Option<Arc<Resident>> {
         self.gpu
             .as_ref()
             .filter(|_| self.installer.ready(VoicePart::SpokenRepliesGpu))?
+            .voice()
+            .ready()
+    }
+
+    /// The voice for what Phonon can't speak, once its install is recorded, not only loaded.
+    pub(super) fn supertonic_ready(&self) -> Option<Arc<supertonic::Resident>> {
+        self.supertonic
+            .as_ref()
+            .filter(|_| self.installer.ready(VoicePart::SpokenRepliesMultilingual))?
+            .voice()
             .ready()
     }
 
@@ -224,8 +250,9 @@ fn deleted(
 /// Deletes `part`'s folder under `models`, and says whether it's still there. Every folder from the
 /// volume root down to `models` is held while the part's folder is deleted through handles that
 /// never follow a reparse point, so a junction on the way, or a folder someone else could change,
-/// deletes nothing. A folder that's already gone counts as deleted. It blocks, holding
-/// `_profile`, the profile lock's clone, until it ends, so a restart's next brain waits for it.
+/// deletes nothing. A folder that's already gone counts as deleted. The GPU part is gone only once
+/// its worker's container is too. It blocks, holding `_profile`, the profile lock's clone, until
+/// it ends, so a restart's next brain waits for it.
 pub(super) fn delete(
     models: &Path,
     part: VoicePart,
@@ -238,13 +265,20 @@ pub(super) fn delete(
         Err(Untrusted::Missing) => Ok(()),
         Err(error) => Err(error),
     };
+    after_delete(part, deleted, crate::voice_gpu::forget_container)
+}
+
+/// What deleting `part`'s folder left, once `forget_container` has had its turn.
+pub(super) fn after_delete(
+    part: VoicePart,
+    deleted: Result<(), Untrusted>,
+    forget_container: impl FnOnce() -> std::io::Result<()>,
+) -> Folder {
     match deleted {
-        Ok(()) => {
-            if part == VoicePart::SpokenRepliesGpu {
-                crate::voice_gpu::forget_container();
-            }
-            Folder::Missing
+        Ok(()) if part == VoicePart::SpokenRepliesGpu && forget_container().is_err() => {
+            Folder::Refused(ErrorKey::VoiceStorage)
         }
+        Ok(()) => Folder::Missing,
         Err(error) => {
             tracing::warn!(?part, ?error, "a removed voice part wasn't deleted");
             Folder::Refused(if error.is_unsupported() {
@@ -256,8 +290,27 @@ pub(super) fn delete(
     }
 }
 
+/// `part`'s folder under `models` as it is now.
+fn folder(models: &Path, part: VoicePart) -> Folder {
+    match platform::validate_model_path(models)
+        .and_then(|()| platform::hold_model_chain(&models.join(part.dir())))
+    {
+        Err(Untrusted::Missing) => Folder::Missing,
+        Err(error) if error.is_unsupported() => Folder::Refused(ErrorKey::UnsupportedPlatform),
+        Ok(_) | Err(_) => Folder::Present,
+    }
+}
+
 /// Whether every file of `part` under `models` has its manifest size.
 pub(crate) fn whole(models: &Path, part: VoicePart) -> Result<bool, ErrorKey> {
+    whole_with(models, part, platform::ModelFiles::open)
+}
+
+pub(crate) fn whole_with(
+    models: &Path,
+    part: VoicePart,
+    open: impl FnOnce(&Path, &[&str]) -> Result<platform::ModelFiles, Untrusted>,
+) -> Result<bool, ErrorKey> {
     let dir = models.join(part.dir());
     let pins = part
         .files()
@@ -265,7 +318,7 @@ pub(crate) fn whole(models: &Path, part: VoicePart) -> Result<bool, ErrorKey> {
         .chain(part.natives().iter().map(|file| (file.name, file.bytes)))
         .collect::<Vec<_>>();
     let names = pins.iter().map(|(name, _)| *name).collect::<Vec<_>>();
-    let held = match platform::ModelFiles::open(&dir, &names) {
+    let held = match open(&dir, &names) {
         Ok(held) => held,
         Err(Untrusted::Missing) => return Ok(false),
         Err(Untrusted::Reparse | Untrusted::Unsafe) => return Err(ErrorKey::VoiceModelPath),
@@ -297,6 +350,13 @@ impl Brain {
             .is_some_and(|voice| voice.deletes[installer::index(part)].is_some())
     }
 
+    /// Whether the GPU voice's container, if there is one, was left by a folder deleted outside
+    /// Kumochi. A removal still owed deletes its own container and has to hear the result.
+    pub(crate) fn gpu_container_unowned(&self, models: &Path) -> bool {
+        let part = VoicePart::SpokenRepliesGpu;
+        !self.config.removing().contains(&part) && !models.join(part.dir()).exists()
+    }
+
     /// Starts voice at brain start, with no network: installed parts with complete files load
     /// except speech input when Hold to talk is off. `stuck` names the removals whose folders
     /// couldn't be deleted; every other
@@ -307,7 +367,7 @@ impl Brain {
         &mut self,
         models: PathBuf,
         stuck: &[(VoicePart, Folder)],
-        (stt, tts, gpu): (Option<SttHandle>, Option<TtsHandle>, Option<Gpu>),
+        (stt, tts, gpu, supertonic): Handles,
         reports: [UnboundedReceiver<LoadReport>; VoicePart::COUNT],
         fetcher: Arc<dyn Fetch>,
     ) {
@@ -326,7 +386,12 @@ impl Brain {
         let (installer, effects) = Installer::start(
             durable,
             whole,
-            [stt.is_some(), tts.is_some(), gpu.is_some() && tts.is_some()],
+            [
+                stt.is_some(),
+                tts.is_some(),
+                gpu.is_some() && tts.is_some(),
+                supertonic.is_some() && tts.is_some(),
+            ],
             stuck,
             self.config.view().hold_to_talk,
         );
@@ -336,15 +401,25 @@ impl Brain {
             models,
             stt,
             gpu,
+            supertonic,
             reports,
             fetcher,
             fetch: None,
             deletes: std::array::from_fn(|_| None),
-            spoken: false,
+            spoken: None,
             deferred_talk_back: false,
         });
         self.run(effects);
         self.voice_policy();
+    }
+
+    /// Looks for files of the graphics card's voice, which can be removed even where it can't run.
+    pub(crate) fn find_card_voice(&mut self) {
+        if let Some(voice) = &mut self.voice {
+            let part = VoicePart::SpokenRepliesGpu;
+            let files = folder(&voice.models, part) == Folder::Present;
+            voice.installer.found_files(part, files);
+        }
     }
 
     /// Carries out the installer's effects.
@@ -396,6 +471,11 @@ impl Brain {
                                 gpu.load(dir, ask);
                             }
                         }
+                        VoicePart::SpokenRepliesMultilingual => {
+                            if let Some(supertonic) = &voice.supertonic {
+                                supertonic.load(dir, ask);
+                            }
+                        }
                     }
                 }
                 Effect::Unload { part, ask } => match part {
@@ -412,6 +492,11 @@ impl Brain {
                     VoicePart::SpokenRepliesGpu => {
                         if let Some(gpu) = &voice.gpu {
                             gpu.unload(ask);
+                        }
+                    }
+                    VoicePart::SpokenRepliesMultilingual => {
+                        if let Some(supertonic) = &voice.supertonic {
+                            supertonic.unload(ask);
                         }
                     }
                 },
@@ -453,6 +538,12 @@ impl Brain {
         let Some(voice) = &self.voice else {
             return Ok(());
         };
+        if let Some(pump) = &mut self.pump
+            && let Some(ask) = pump.waiting_for_gpu()
+            && voice.loading_gpu() != Some(ask)
+        {
+            pump.start_preview(voice.gpu_ready());
+        }
         let view = voice.installer.view();
         match link {
             Some(link) if view != before => link.control(&ControlToShell::Voice(view)),
@@ -480,7 +571,11 @@ impl Brain {
                 Vec::new()
             }
             Event::Fetched(result) => match voice.fetch.take() {
-                Some(fetch) => voice.installer.fetched(fetch.part, fetch.token, result),
+                Some(fetch) => {
+                    let files = folder(&voice.models, fetch.part) == Folder::Present;
+                    voice.installer.found_files(fetch.part, files);
+                    voice.installer.fetched(fetch.part, fetch.token, result)
+                }
                 None => Vec::new(),
             },
             Event::Deleted(part, done) => match voice.deletes[installer::index(part)].take() {
@@ -503,6 +598,14 @@ impl Brain {
         let before = voice.installer.view();
         let effects = op(&mut voice.installer);
         self.voice_apply(before, effects, link)
+    }
+
+    /// Asks again for a GPU voice the card had no room for. The reply that asks doesn't wait for it.
+    pub(super) fn reload_gpu_voice(&mut self) {
+        if let Some(voice) = &mut self.voice {
+            let effects = voice.installer.reload_gpu();
+            self.run(effects);
+        }
     }
 
     /// A model download is out.
@@ -549,32 +652,37 @@ impl Brain {
     ) -> Option<(RemoveAnswer, VoiceView, Vec<Effect>)> {
         let voice = self.voice.as_mut()?;
         let before = voice.installer.view();
-        let folder = match platform::validate_model_path(&voice.models)
-            .and_then(|()| platform::hold_model_chain(&voice.models.join(part.dir())))
-        {
-            Err(Untrusted::Missing) => Folder::Missing,
-            Err(error) if error.is_unsupported() => Folder::Refused(ErrorKey::UnsupportedPlatform),
-            Ok(_) | Err(_) => Folder::Present,
-        };
+        let folder = folder(&voice.models, part);
         let (answer, effects) = voice.installer.remove(part, folder);
         Some((answer, before, effects))
     }
 
-    /// An installer write's result.
+    /// An installer write's result. A committed removal first stops the speech that needs the
+    /// part, whose audio the shell may hold seconds of. The installer hears the result even when
+    /// the shell can't be told.
     pub(super) fn voice_written(
         &mut self,
         write: VoiceWrite,
         result: Result<(), ErrorKey>,
-        link: Option<&mut Link<'_, '_>>,
+        mut link: Option<&mut Link<'_, '_>>,
     ) -> Result<(), Full> {
-        self.voice_op(
+        let mut stopped = Ok(());
+        if let VoiceWrite::RemoveIntent { part, .. } = write
+            && result.is_ok()
+            && let Some(run) = self.pump.as_ref().and_then(|pump| pump.needing(part))
+            && let Some(effects) = self.handle(Input::VoiceRemoved { run })
+        {
+            stopped = self.apply(effects, link.as_deref_mut()).map_err(|_| Full);
+        }
+        let written = self.voice_op(
             |installer| match write {
                 VoiceWrite::Activate { part, token } => installer.activated(part, token, result),
                 VoiceWrite::RemoveIntent { part, token } => installer.intended(part, token, result),
                 VoiceWrite::RemoveDone(part) => installer.cleared(part, result),
             },
             link,
-        )
+        );
+        stopped.and(written)
     }
 
     /// Quit's voice boundary, before settings drain: no install starts from here on, and the
@@ -599,12 +707,14 @@ impl Brain {
                 SttUnload::Kept
             });
         }
-        let loaded = voice.installer.ready(VoicePart::SpokenReplies)
+        let language = self.config.view().spoken_language;
+        let loaded = voice.installer.ready(VoicePart::speaking(language))
             && self.config.view().talk_back
             && !voice.deferred_talk_back;
-        if loaded != voice.spoken {
-            voice.spoken = loaded;
-            self.offline(Input::SpokenReplies { loaded });
+        let language = loaded.then_some(language);
+        if language != voice.spoken {
+            voice.spoken = language;
+            self.offline(Input::SpokenReplies { language });
         }
     }
 
@@ -625,16 +735,25 @@ impl Brain {
         self.apply(effects, Some(link))
     }
 
-    fn preview_sentence(&self) -> Option<String> {
+    /// The sample in the saved language, once the voice that speaks it is ready.
+    pub(super) fn preview_sentence(&self) -> Option<(String, SpokenLanguage)> {
+        let language = self.config.view().spoken_language;
+        let part = VoicePart::speaking(language);
         if self.pump.is_none()
             || !self
                 .voice
                 .as_ref()
-                .is_some_and(|voice| voice.installer.ready(VoicePart::SpokenReplies))
+                .is_some_and(|voice| voice.installer.ready(part))
         {
             return None;
         }
-        crate::context::localized_line("voice-preview", None)
+        let line = match language {
+            SpokenLanguage::English => "voice-preview",
+            SpokenLanguage::Spanish => "voice-preview-spanish",
+            SpokenLanguage::French => "voice-preview-french",
+            SpokenLanguage::BrazilianPortuguese => "voice-preview-portuguese",
+        };
+        Some((crate::context::localized_line(line, None)?, language))
     }
 
     /// A connection's voice view, after the reports that came while no shell was connected, then

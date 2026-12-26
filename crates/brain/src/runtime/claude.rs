@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 use kumochi_protocol::constants::CLAUDE_QUESTIONS_ENV;
 use kumochi_protocol::message::{
     Action, ClaudeCodeView, ClaudeVersion, ConnectionKind, ConnectionOp, ConnectionsView,
-    ControlToShell, DataToShell, Effort, EffortSet, ErrorKey, ModelChoice, ModelInfo, ModelName,
-    ModelSlug, ThreadId, Unsupported, UserError,
+    ControlToShell, Effort, EffortSet, ErrorKey, ModelChoice, ModelInfo, ModelName, ModelSlug,
+    ThreadId, Unsupported, UserError,
 };
 use tokio::sync::{mpsc, oneshot};
 
@@ -78,9 +78,6 @@ pub(crate) struct Claude {
     cleaning: bool,
     /// The generation a Cancel started: its Status decides whether Kumochi's folder goes.
     cancelled: Option<u64>,
-    /// Whether the last deletion found that the profile may hold a sign-in; `None` while one is
-    /// out, after one failed, before the first, or once a sign-in was asked for since.
-    sign_in_file: Option<bool>,
     /// The launches admitted, until each one's teardown is over and its report, if one is due,
     /// was heard.
     launches: Vec<Held>,
@@ -196,7 +193,6 @@ impl Claude {
             again: false,
             cleaning: false,
             cancelled: None,
-            sign_in_file: None,
             launches: Vec::new(),
             warm: None,
             notes: mpsc::unbounded_channel(),
@@ -269,9 +265,6 @@ impl Claude {
             .is_some_and(|lane| lane.submit(self.generation, work));
         let drained = admitted && self.full && self.view == ClaudeCodeView::Unavailable;
         self.out = admitted.then_some(work);
-        if matches!(work, Work::Disconnect | Work::Cleanup | Work::Login) {
-            self.sign_in_file = None;
-        }
         self.full = !admitted;
         if drained {
             self.view = ClaudeCodeView::Finding;
@@ -340,15 +333,6 @@ impl Claude {
         }
     }
 
-    /// Delete everything's local Disconnect, which runs with Claude Code off too, so its
-    /// deletion tells whether there was a sign-in. False when there's no lane or it refused cleanup.
-    pub(crate) fn disconnect_for_erase(&mut self) -> bool {
-        if self.sign_in == SignInStore::FileWithDacl && !self.cleaning {
-            self.disconnect();
-        }
-        self.lane.is_some() && (self.sign_in != SignInStore::FileWithDacl || self.cleaning)
-    }
-
     fn disconnect(&mut self) {
         // End every launch before the lane deletes the local connection.
         self.revoke_all();
@@ -356,16 +340,6 @@ impl Claude {
         if self.cleaning {
             self.view = ClaudeCodeView::CleanupPending;
         }
-    }
-
-    /// Waits for local Disconnect, then confirms a `FileWithDacl` provider sign-out only when none
-    /// was needed: the profile never asked for a sign-in and its deletion found no sign-in file.
-    /// Kumochi never runs `auth logout`, since the CLI cannot prove custody of the session it would
-    /// end, so any sign-in stays unconfirmed.
-    pub(crate) fn erase_signed_out(&self) -> Option<bool> {
-        (!self.cleaning || self.out.is_none()).then_some(
-            self.sign_in != SignInStore::FileWithDacl || self.sign_in_file == Some(false),
-        )
     }
 
     /// A lane result and, for a failed question, its terminal before the sign-out is published.
@@ -411,8 +385,7 @@ impl Claude {
                     (false, SignInStore::FileWithDacl) => ClaudeCodeView::SignedOut { version },
                 };
             }
-            Ok(Outcome::Removed { sign_in_file }) => {
-                self.sign_in_file = Some(sign_in_file);
+            Ok(Outcome::Removed) => {
                 self.cleaning = false;
                 if self.finds {
                     self.again = true;
@@ -519,7 +492,7 @@ impl Claude {
             })
             .collect();
         self.offer(models.clone());
-        let images = models.iter().map(|model| model.slug.clone()).collect();
+        let images = Some(models.iter().map(|model| model.slug.clone()).collect());
         Availability::Ready(Ready {
             connection: ConnectionTag(epoch.tag),
             models,
@@ -542,11 +515,13 @@ impl Claude {
         self.owed = (!self.models.is_empty()).then(|| self.models.clone());
     }
 
-    fn models_unsent(&mut self) -> Option<DataToShell> {
-        self.owed.take().map(|models| DataToShell::Models {
-            connection: ConnectionKind::ClaudeCode,
-            models,
-        })
+    /// Whether [`Self::models_unsent`] has one to give.
+    pub(super) fn models_owed(&self) -> bool {
+        self.owed.is_some()
+    }
+
+    fn models_unsent(&mut self) -> Option<Vec<ModelInfo>> {
+        self.owed.take()
     }
 
     /// Why runs on Claude Code can't be answered now, with Open Settings: the view's own key, or
@@ -658,6 +633,12 @@ impl Claude {
     /// Whether the generation moved since the last call.
     pub(crate) fn take_picture_loss(&mut self) -> bool {
         std::mem::take(&mut self.picture_loss)
+    }
+
+    /// The generation moved, with no lane to move it.
+    #[cfg(test)]
+    pub(crate) fn lose_pictures_for_tests(&mut self) {
+        self.picture_loss = true;
     }
 
     /// Claude Code's half of the brain's repair of `default_model`, while a launch would be
@@ -1188,7 +1169,7 @@ impl Brain {
     /// Claude Code's models, if the shell hasn't heard them.
     pub(super) fn claude_models(&mut self, link: &mut Link<'_, '_>) -> Result<(), Full> {
         match self.claude.models_unsent() {
-            Some(models) => link.data(&models),
+            Some(models) => self.send_models(link, ConnectionKind::ClaudeCode, models),
             None => Ok(()),
         }
     }

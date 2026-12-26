@@ -11,10 +11,15 @@ publish.workspace = true
 arc-swap = "1"
 async-channel = "2"
 fluent-bundle.workspace = true
-image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+kumochi-attach-seal.workspace = true
+kumochi-process.workspace = true
 kumochi-protocol.workspace = true
 kumochi-scene.workspace = true
+kumochi-svg-draw.workspace = true
 roxmltree = { version = "0.21", default-features = false, features = ["std"] }
+# The parsers of the renderer pinned in crates/svg-draw, so the SVG check reads what it reads.
+simplecss = "0.2.2"
+svgtypes = "0.16.1"
 thiserror.workspace = true
 tracing.workspace = true
 tracing-appender.workspace = true
@@ -38,13 +43,18 @@ objc2 = "=0.6.5"
 objc2-app-kit = { version = "=0.3.2", default-features = false, features = [
     "std",
     "NSAccessibility",
+    "NSAccessibilityProtocols",
     "NSApplication",
+    "NSEvent",
+    "NSGraphics",
     "NSResponder",
     "NSRunningApplication",
     "NSScreen",
     "NSWindow",
     "NSWorkspace",
+    "block2",
     "libc",
+    "objc2-core-foundation",
 ] }
 objc2-core-foundation = { version = "=0.3.2", default-features = false, features = [
     "std",
@@ -58,11 +68,14 @@ objc2-core-foundation = { version = "=0.3.2", default-features = false, features
 ] }
 objc2-foundation = { version = "=0.3.2", default-features = false, features = [
     "std",
+    "NSDate",
     "NSDictionary",
+    "NSEnumerator",
     "NSKeyValueObserving",
     "NSNotification",
     "NSOperation",
     "NSString",
+    "NSTimer",
     "NSURL",
     "block2",
 ] }
@@ -101,11 +114,15 @@ objc2-core-graphics = { version = "=0.3.2", default-features = false, features =
 keyring.workspace = true
 kumochi-storage = { path = "../storage" }
 windows = { version = "0.62", features = [
+    "Wdk_Storage_FileSystem",
+    "Wdk_System_SystemServices",
     "Win32_Foundation",
+    "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_Media_Audio",
     "Win32_Security_Credentials",
     "Win32_Storage_FileSystem",
+    "Win32_Storage_Packaging_Appx",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_DataExchange",
@@ -148,15 +165,26 @@ objc2-foundation = { version = "=0.3.2", default-features = false, features = [
 kumochi-brain = { path = "../brain", features = ["test-support"] }
 
 [target.'cfg(windows)'.dev-dependencies]
+kumochi-process = { workspace = true, features = ["test-support"] }
 kumochi-storage = { path = "../storage", features = ["test-support"] }
+# Real cloud placeholders for the picked-file tests.
+windows = { version = "0.62", features = [
+    "Win32_Storage_CloudFilters",
+    "Win32_System_CorrelationVector",
+] }
 
 [features]
 # The fixtures the shell's tests share with the core's.
 test-support = []
-# First light's link: first touch at READY and no relaunch. Debug builds only.
+# The Mac key row's Paste needs it with `key-paste-acceptance`. Debug builds only.
 first-light = []
 # The Mac key row's Paste, for the owner's acceptance run with `first-light`. Debug builds only.
 key-paste-acceptance = []
+
+[[test]]
+name = "mac_full_screen"
+path = "src/platform/macos/full_screen_check.rs"
+harness = false
 
 # The audio side's voice level per chunk, which `cargo xtask bench voice` runs.
 [[bench]]

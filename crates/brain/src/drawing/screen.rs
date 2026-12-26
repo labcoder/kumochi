@@ -3,11 +3,11 @@
 
 use kumochi_protocol::message::{RunId, SceneId};
 use kumochi_scene::record::Surface;
-use kumochi_scene::screen::{ScreenSeen, admit, stamp, without_boxes};
-use kumochi_scene::{Begin, Record, Tokenizer, parse_screen_draw_record};
+use kumochi_scene::screen::{ScreenSeen, admit, drop_authored_style, stamp, without_boxes};
+use kumochi_scene::{Begin, DrawRecord, Record, Tokenizer, parse_draw_input};
 
 use super::{CallError, Drawing, Output, Pend, Pending, Wait};
-use crate::context::{Geometry, NoCanvas, PictureRecipient};
+use crate::context::{ConnectionTag, Geometry, NoCanvas, PictureRecipient};
 use crate::engines::{DRAW, Opaque};
 
 /// Whether `draw` may mark the user's screen.
@@ -38,10 +38,9 @@ impl Drawing {
         if canvas.is_err() || ledger.canvas != Some(Err(NoCanvas::Changed)) {
             ledger.canvas = Some(canvas);
             if canvas.is_ok()
-                && ledger.author == super::Author::Public
                 && let Some(recipient) = recipient
             {
-                ledger.author = super::Author::Private(recipient.clone());
+                ledger.keep_for(recipient);
             }
         }
     }
@@ -53,9 +52,16 @@ impl Drawing {
         if run > self.closed
             && let Some(recipient) = recipient
         {
+            self.ledger(run).keep_for(recipient);
+        }
+    }
+
+    /// `run` is answered by the local server `tag` names, so what it draws is that server's alone.
+    pub(crate) fn local_author(&mut self, run: RunId, tag: ConnectionTag) {
+        if run > self.closed {
             let ledger = self.ledger(run);
             if ledger.author == super::Author::Public {
-                ledger.author = super::Author::Private(recipient.clone());
+                ledger.author = super::Author::Local(tag);
             }
         }
     }
@@ -83,12 +89,12 @@ impl Drawing {
     }
 
     /// Downgrades every private scene, in-flight private step write, and active protected run
-    /// ledger to `Author::Unknown`, keeping overlays visible locally and preserving `protected`
+    /// ledger to an authorship no model reads, keeping overlays visible locally and preserving `protected`
     /// storage markers while preventing any of them from reaching a model again.
     pub(crate) fn revoke_private(&mut self) {
         for held in &mut self.scenes {
             if !held.gone && matches!(held.author, super::Author::Private(_)) {
-                held.author = super::Author::Unknown;
+                held.author = held.author.revoked();
             }
         }
         if let Some(Pending {
@@ -97,11 +103,11 @@ impl Drawing {
         }) = &mut self.pending
             && matches!(write.author, super::Author::Private(_))
         {
-            write.author = super::Author::Unknown;
+            write.author = write.author.revoked();
         }
         for ledger in &mut self.runs {
             if matches!(ledger.author, super::Author::Private(_)) {
-                ledger.author = super::Author::Unknown;
+                ledger.author = ledger.author.revoked();
             }
         }
     }
@@ -225,6 +231,20 @@ impl Drawing {
 /// admits, and none otherwise; one whose arguments don't read or parse whole keeps none. Any other
 /// item is stored as it came.
 pub(crate) fn stored_item(item: Opaque) -> Opaque {
+    store_draw_item(item, DrawDialect::Full)
+}
+
+pub(crate) fn stored_small_item(item: Opaque) -> Opaque {
+    store_draw_item(item, DrawDialect::Small)
+}
+
+#[derive(Clone, Copy)]
+enum DrawDialect {
+    Full,
+    Small,
+}
+
+fn store_draw_item(item: Opaque, dialect: DrawDialect) -> Opaque {
     let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(item.bytes()) else {
         return item;
     };
@@ -240,26 +260,41 @@ pub(crate) fn stored_item(item: Opaque) -> Opaque {
     }
     let written = value
         .pointer(&arguments)
-        .and_then(serde_json::Value::as_str);
-    let Some(records) = kept(written.unwrap_or_default().as_bytes()) else {
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .as_bytes();
+    if matches!(dialect, DrawDialect::Small) {
+        if super::small::screen_safe(written) {
+            return item;
+        }
+        return with_arguments(&mut value, &arguments, "{}".to_owned()).unwrap_or(item);
+    }
+    let Some(records) = kept(written) else {
         return item;
-    };
-    let mut with = |records: Vec<serde_json::Value>| {
-        *value.pointer_mut(&arguments)? =
-            serde_json::json!({ "records": records }).to_string().into();
-        Opaque::new(serde_json::to_vec(&value).ok()?).ok()
     };
     // shortcut: the last fallback keeps the item as it came, which holds no box only because the
     // Responses parser and the chat mapper each serialise an item before `Opaque::new`, whose only
     // refusal is length, so emptying its arguments shrinks it; recheck for another producer.
-    with(records).or_else(|| with(Vec::new())).unwrap_or(item)
+    with_arguments(
+        &mut value,
+        &arguments,
+        serde_json::json!({ "records": records }).to_string(),
+    )
+    .or_else(|| with_arguments(&mut value, &arguments, r#"{"records":[]}"#.to_owned()))
+    .unwrap_or(item)
+}
+
+fn with_arguments(value: &mut serde_json::Value, arguments: &str, args: String) -> Option<Opaque> {
+    *value.pointer_mut(arguments)? = args.into();
+    Opaque::new(serde_json::to_vec(value).ok()?).ok()
 }
 
 /// The records a `draw` call's arguments are stored with; `None` when the envelope reads whole,
 /// every record parses as the reducer parses it with the screen surface offered, the first is a
 /// `begin`, and none names the screen. Arguments that don't read or parse whole keep nothing, text
 /// after the records array included, and so does any other envelope that isn't a screen `begin`,
-/// steps the screen surface admits and one `end` last; those steps lose their boxes.
+/// steps the screen surface admits for new model output and an optional `end` last; those steps lose
+/// their boxes and the style and label places Kumochi chooses.
 fn kept(args: &[u8]) -> Option<Vec<serde_json::Value>> {
     let mut tokenizer = Tokenizer::new();
     let mut input = args;
@@ -267,37 +302,53 @@ fn kept(args: &[u8]) -> Option<Vec<serde_json::Value>> {
     loop {
         let next = tokenizer
             .next(&mut input)
-            .map(|record| record.map(|record| parse_screen_draw_record(record.bytes)));
+            .map(|record| record.map(|record| parse_draw_input(record.bytes, record.index)));
         match next {
             Ok(Some(Ok(record))) => records.push(record),
             Ok(None) if tokenizer.finish().is_ok() => break,
             _ => return Some(Vec::new()),
         }
     }
-    let screen = |record: &Record| matches!(record, Record::Begin(begin) if begin.surface == Surface::Screen);
-    if matches!(records.first(), Some(Record::Begin(_))) && !records.iter().any(screen) {
+    let screen = |record: &DrawRecord| matches!(&record.record, Record::Begin(begin) if begin.surface == Surface::Screen);
+    if matches!(
+        records.first().map(|input| &input.record),
+        Some(Record::Begin(_))
+    ) && !records.iter().any(screen)
+    {
         return None;
     }
     let last = records.len().saturating_sub(1);
     let mut kept = Vec::new();
-    for (index, record) in records.iter().enumerate() {
+    for (index, input) in records.iter().enumerate() {
+        let record = &input.record;
         let value = match record {
-            Record::Begin(_) if index == 0 && index < last && screen(record) => {
-                serde_json::to_value(record)
-            }
-            Record::Step(step)
-                if index > 0
-                    && index < last
-                    && admit(step, [f32::INFINITY; 2], ScreenSeen::default()).is_ok() =>
-            {
-                serde_json::to_value(Record::Step(without_boxes(step)))
+            Record::Begin(_) if index == 0 && screen(input) => serde_json::to_value(record),
+            Record::Step(step) if index > 0 => {
+                let mut step = step.clone();
+                drop_authored_style(&mut step);
+                if admit(&step, [f32::INFINITY; 2], ScreenSeen::default()).is_err() {
+                    return Some(Vec::new());
+                }
+                serde_json::to_value(Record::Step(without_boxes(&step)))
             }
             Record::End(_) if index > 0 && index == last => serde_json::to_value(record),
             _ => return Some(Vec::new()),
         };
-        let Ok(value) = value else {
+        let Ok(mut value) = value else {
             return Some(Vec::new());
         };
+        if input.step_position.is_some()
+            && let Some(step) = value["step"].as_object_mut()
+        {
+            step.remove("id");
+        }
+        for &slot in input.omitted_ids() {
+            if let Some(op) = value["step"]["put"][slot].as_object_mut() {
+                for object in op.values_mut().filter_map(|object| object.as_object_mut()) {
+                    object.remove("id");
+                }
+            }
+        }
         kept.push(value);
     }
     Some(kept)

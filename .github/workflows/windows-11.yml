@@ -1,0 +1,66 @@
+name: Windows 11
+
+# CI's own runner is Windows Server. This runs one of its tests on Windows 11 too.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/windows-11.yml
+      - crates/process/**
+      - crates/shell-core/src/platform/windows/contained.rs
+      - crates/brain/src/platform/windows/container.rs
+      - crates/brain/src/platform/windows/container/**
+      - crates/brain/src/seal_worker.rs
+      - crates/brain/src/svg_worker.rs
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-11-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  # GitHub's one Windows 11 runner is ARM. We ship x64, so the test is an x64 build, emulated.
+  CARGO_BUILD_TARGET: x86_64-pc-windows-msvc
+
+jobs:
+  clipboard:
+    # The runner is free only while the repository is public.
+    if: ${{ !github.event.repository.private }}
+    name: test (a capped job keeps the clipboard from its child)
+    runs-on: windows-11-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: rustup toolchain install && rustup target add $env:CARGO_BUILD_TARGET
+      - name: Build
+        run: cargo test -p kumochi-brain --locked --lib --no-run
+      # The image has a setup page in front, a shell that takes over once that closes, and a setting
+      # that never lets another app forward. The runner is thrown away, so nothing is put back.
+      - name: Free the front
+        run: |
+          $user = Add-Type -PassThru -Name User -Namespace Win32 -MemberDefinition '[DllImport("user32.dll")] public static extern bool SystemParametersInfoW(uint action, uint a, System.IntPtr b, uint c);'
+          $SPI_SETFOREGROUNDLOCKTIMEOUT = 0x2001
+          if (-not $user::SystemParametersInfoW($SPI_SETFOREGROUNDLOCKTIMEOUT, 0, [IntPtr]::Zero, 0)) { throw "Windows kept its foreground lock" }
+          Set-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon' AutoRestartShell 0
+          Stop-Process -Name explorer, WWAHost, SearchHost, StartMenuExperienceHost -Force -ErrorAction SilentlyContinue
+      # The test counts its capped children itself, and passes when one was denied only the opening or
+      # wasn't in front, so all four of each are required here.
+      - name: Test
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test -p kumochi-brain --locked --lib -- --ignored --exact --nocapture \
+            platform::windows::container::tests::a_capped_job_keeps_the_clipboard_from_its_child 2>&1 \
+            | tee "$RUNNER_TEMP/clipboard.log"
+          want='capped children denied the read: 4 of 4 windowless, 4 of 4 in front'
+          said=$(grep -Fxc "$want" "$RUNNER_TEMP/clipboard.log" || true)
+          [[ "$said" == 1 ]] || { echo "::error::wanted once: $want"; exit 1; }

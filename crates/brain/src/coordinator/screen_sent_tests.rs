@@ -195,7 +195,7 @@ fn a_picture_capability_lost_and_restored_while_authorizing_still_withholds_the_
         panic!("ready route");
     };
     let mut no_images = ready.clone();
-    no_images.images.clear();
+    no_images.images = Some(Vec::new());
     for catalog in [no_images, ready] {
         core.handle(Input::Engines(
             ConnectionKind::ChatGpt,
@@ -402,4 +402,235 @@ fn an_old_send_that_wrote_nothing_clears_only_its_own_stopped_run() {
         ]
     );
     assert_eq!(core.current_run(), Some(next));
+}
+
+/// An attached image's run, built once for the model it was pinned to.
+fn attached_run() -> Coordinator {
+    use crate::context::{PictureRecipient, Route};
+    let mut core = ready_for("captured");
+    let recipient = PictureRecipient {
+        route: Route::chatgpt(0),
+        model: ModelSlug::new("captured").unwrap(),
+    };
+    core.submit_typed_picture(3, Some(T), attached_image(), recipient);
+    core.handle(Input::TurnStored { run: R }).unwrap();
+    assert_eq!(starts(&core.handle(typed_build(&core)).unwrap()), 1);
+    core
+}
+
+/// An attached image's first send waits for its durable grant: the store write goes first with
+/// no transport grant, the grant only after its ack, and a send that may have written marks the
+/// turn's picture sent. Mutation: count only a desktop capture as pictured at the build.
+#[test]
+fn an_attached_image_s_first_send_waits_for_its_durable_grant() {
+    let mut core = attached_run();
+    let effects = core.handle(ask(&core)).unwrap();
+    let [
+        Effect::Store(StoreOp::GrantScreen { lease }),
+        Effect::ArmSendDeadline { .. },
+    ] = effects.as_slice()
+    else {
+        panic!("a store write and its deadline, no transport grant: {effects:?}")
+    };
+    assert!(core.leases.is_empty());
+    let granted = core
+        .handle(Input::ScreenGrantStored {
+            lease: *lease,
+            result: Ok(()),
+        })
+        .unwrap();
+    let lease = lease_of(&granted);
+    let settled = core.handle(Input::SendSettled { lease }).unwrap();
+    assert!(settled.contains(&marked()), "{settled:?}");
+}
+
+/// An attached image's run whose first send holds its transport grant.
+fn attached_granted() -> (Coordinator, LeaseId) {
+    let mut core = attached_run();
+    let lease = match core.handle(ask(&core)).unwrap().as_slice() {
+        [Effect::Store(StoreOp::GrantScreen { lease }), ..] => *lease,
+        effects => panic!("no grant asked: {effects:?}"),
+    };
+    let granted = core
+        .handle(Input::ScreenGrantStored {
+            lease,
+            result: Ok(()),
+        })
+        .unwrap();
+    (core, lease_of(&granted))
+}
+
+/// An attached image whose model stops taking it after a send may have carried it ends its run
+/// with the image's own warning, never the screenshot's. Mutation: give it the screenshot's line.
+#[test]
+fn an_attached_image_lost_after_a_send_ends_with_its_own_warning() {
+    let (mut core, lease) = attached_granted();
+    core.handle(Input::SendSettled { lease }).unwrap();
+    let Input::Engines(kind, Availability::Ready(mut blind)) =
+        held_catalog("captured", Effort::Low)
+    else {
+        unreachable!()
+    };
+    blind.images = Some(Vec::new());
+    let mut effects = core
+        .handle(Input::Engines(kind, Availability::Ready(blind)))
+        .unwrap();
+    core.build(R, 2, &mut effects);
+    effects.extend(core.handle(typed_build(&core)).unwrap_or_default());
+    assert!(started(&effects).is_empty(), "{effects:?}");
+    assert_eq!(
+        super::super::routes::failure(&effects),
+        Some(ErrorKey::ImageStopped.into()),
+        "{effects:?}"
+    );
+}
+
+/// An attached image's send stopped by its own lease with no cause recorded, as a lapsed send
+/// deadline stops one, ends with the image's own warning, not the transport's screenshot line.
+/// Mutation: leave the reason to the transport.
+#[test]
+fn an_attached_image_s_withheld_send_ends_with_its_own_warning() {
+    use crate::connections::model::error::Failure;
+    use crate::engines::{EngineFailure, Finish, TurnEvent};
+    let (mut core, _) = attached_granted();
+    let withheld = TurnEvent::Finished(Finish::Failed(EngineFailure::Stream(Failure::Withheld)));
+    let ended = core.handle(engine(engine_key(&core, R), withheld)).unwrap();
+    assert_eq!(
+        super::super::routes::failure(&ended),
+        Some(ErrorKey::ImageStopped.into()),
+        "{ended:?}"
+    );
+}
+
+/// How many times `effects` make a turn the cloud's.
+fn reached(effects: &[Effect]) -> usize {
+    let written = |effect: &&Effect| matches!(effect, Effect::Store(StoreOp::ReachedCloud { .. }));
+    effects.iter().filter(written).count()
+}
+
+fn captured() -> kumochi_protocol::message::ScreenRecipient {
+    kumochi_protocol::message::ScreenRecipient {
+        connection: ConnectionKind::ChatGpt,
+        slug: ModelSlug::new("captured").unwrap(),
+    }
+}
+
+/// A turn whose words for a local model were sent on to `captured` with a `picked` picture.
+fn sent_on_with(picked: crate::coordinator::Picked) -> Coordinator {
+    use crate::coordinator::{Audience, Picked};
+    let mut core = ready_for("captured");
+    let mut picture = typed_picture(&core, Some(T));
+    picture.sent_on = Some(captured());
+    if picked == Picked::File {
+        picture.screen = attached_image();
+    }
+    picture.picked = picked;
+    let begun = core.handle(Input::TypedPicture(Box::new(picture))).unwrap();
+    assert!(
+        begun.iter().any(|effect| matches!(
+            effect,
+            Effect::Store(StoreOp::BeginTurn { audience: Audience::SentOn(only), written: true, .. })
+                if *only == captured()
+        )),
+        "{begun:?}"
+    );
+    assert_eq!(reached(&begun), 0);
+    core
+}
+
+/// Words for a local model sent on to a cloud model with a picture, the screen's or a file's, are
+/// written as only that model's, and are the cloud's only once a request carrying them may have been
+/// written. Asking the store for its grant isn't it, and nor is that grant, a picture lost, a stop,
+/// another turn or a lost shell before it. Mutations: write either picture's words as anyone's; mark
+/// them when the store is asked, or at the grant.
+#[test]
+fn a_picture_s_words_sent_on_are_the_clouds_only_once_they_may_have_gone() {
+    use crate::coordinator::Picked;
+
+    type Cut = (&'static str, fn() -> Input);
+
+    let cuts: [Cut; 4] = [
+        ("blind", || {
+            let Input::Engines(kind, Availability::Ready(mut blind)) =
+                held_catalog("captured", Effort::Low)
+            else {
+                unreachable!()
+            };
+            blind.images = Some(Vec::new());
+            Input::Engines(kind, Availability::Ready(blind))
+        }),
+        ("stopped", || Input::Stop {
+            run: R,
+            revealed: Vec::new(),
+        }),
+        ("replaced", || Input::Turn {
+            turn: 4,
+            thread: Some(T),
+            text: "now".into(),
+        }),
+        ("shell lost", || Input::ShellLost),
+    ];
+    for picked in [Picked::File, Picked::Screen] {
+        for (name, cut) in cuts {
+            for at in 0..4 {
+                let mut core = sent_on_with(picked);
+                let mut effects = Vec::new();
+                let mut lease = None;
+                if at > 0 {
+                    effects.extend(core.handle(Input::TurnStored { run: R }).unwrap());
+                }
+                let first = (at > 0).then(|| engine_key(&core, R));
+                if at > 1 {
+                    effects.extend(core.handle(typed_build(&core)).unwrap());
+                }
+                if at > 2 {
+                    let asked = core.handle(ask(&core)).unwrap();
+                    lease = asked.iter().find_map(|effect| match effect {
+                        Effect::Store(StoreOp::GrantScreen { lease }) => Some(*lease),
+                        _ => None,
+                    });
+                    assert!(lease.is_some(), "{asked:?}");
+                    effects.extend(asked);
+                }
+                effects.extend(core.handle(cut()).unwrap());
+                if let Some(first) = first {
+                    let key = SendKey::Build(first);
+                    let late = Input::SendReady { key, hold: None };
+                    effects.extend(core.handle(late).unwrap_or_default());
+                }
+                if let Some(lease) = lease {
+                    let result = Ok(());
+                    let stored = Input::ScreenGrantStored { lease, result };
+                    effects.extend(core.handle(stored).unwrap_or_default());
+                }
+                assert_eq!(reached(&effects), 0, "{picked:?} {name} at {at}");
+                assert!(
+                    !(effects.iter()).any(|effect| matches!(effect, Effect::Grant(_))),
+                    "{picked:?} {name} at {at}"
+                );
+            }
+        }
+
+        let mut core = sent_on_with(picked);
+        core.handle(Input::TurnStored { run: R }).unwrap();
+        core.handle(typed_build(&core)).unwrap();
+        let asked = core.handle(ask(&core)).unwrap();
+        assert_eq!(reached(&asked), 0, "{picked:?}: only asked");
+        let Some(Effect::Store(StoreOp::GrantScreen { lease })) = asked.first() else {
+            panic!("no grant asked: {asked:?}")
+        };
+        let (lease, result) = (*lease, Ok(()));
+        let granted = core
+            .handle(Input::ScreenGrantStored { lease, result })
+            .unwrap();
+        assert_eq!(reached(&granted), 0, "{picked:?}: only granted");
+        let lease = lease_of(&granted);
+        let sent = core.handle(Input::SendSettled { lease }).unwrap();
+        let marked = StoreOp::ReachedCloud {
+            run: R,
+            to: captured(),
+        };
+        assert!(sent.contains(&Effect::Store(marked)), "{sent:?}");
+        assert_eq!(reached(&sent), 1);
+    }
 }

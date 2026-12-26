@@ -9,7 +9,7 @@ use kumochi_protocol::message::Category;
 use kumochi_shell_core::link::LinkState;
 use kumochi_shell_core::onboarding::Welcome;
 use kumochi_shell_core::runs::{EraseStatus, Maintenance, Models, NotSent, Refusal};
-use kumochi_shell_core::settings::AppearanceFields;
+use kumochi_shell_core::settings::{AppearanceFields, LocalSection};
 use kumochi_shell_core::strings::Text;
 use nsh_base::{checkbox, theme};
 use nsh_core::LiveRegion;
@@ -29,7 +29,8 @@ use crate::platform::shell::chat::pick::ChipShown;
 use crate::platform::shell::connections;
 use crate::ui::button::{Kind, action};
 use crate::ui::control::focus_ring;
-use crate::ui::question::question;
+use crate::ui::question::{hold_section_keys, question};
+use crate::ui::setting::{large_text, large_text_label_min};
 use crate::ui::text::{body, caption, heading, muted};
 use crate::ui::theme::{Size, length};
 use crate::words::catalog;
@@ -73,6 +74,8 @@ pub(crate) struct Screen {
     pub(crate) general: Arc<GeneralDisplay>,
     /// Settings › Models' chip and its picker.
     pub(crate) models: Arc<ChipShown>,
+    /// Its model server on this computer, where this build has local models.
+    pub(crate) local: Option<Arc<LocalSection>>,
     pub(crate) privacy: Arc<PrivacyDisplay>,
     /// The permission rows, for every page that shows them.
     pub(crate) grants: Arc<GrantsDisplay>,
@@ -98,6 +101,7 @@ impl Default for Screen {
             voice: None,
             general: Arc::default(),
             models: Arc::default(),
+            local: None,
             privacy: Arc::default(),
             grants: Arc::default(),
             about: AboutDisplay::default(),
@@ -360,6 +364,7 @@ fn choice(
                 .focus_visible(focus_ring)
                 .indicator_style(|s| {
                     s.size(px(18.0))
+                        .flex_shrink_0()
                         .items_center()
                         .justify_center()
                         .rounded(px(4.0))
@@ -372,7 +377,7 @@ fn choice(
                         .text_color(|| theme().primary_foreground),
                 )
                 .accessibility_described_by(move || Option::<ElementTarget>::from(described))
-                .child(body(label)),
+                .child(body(label).flex_shrink(1.0).min_w(px(0.0))),
         )
         .child(view().element_ref(&described).child(muted(help)))
 }
@@ -416,6 +421,7 @@ pub(crate) fn content(
             let tell = tell.clone();
             match page.get() {
                 Page::Maintenance => scroll()
+                    .keep_content_mounted()
                     .size_full()
                     .child(
                         view()
@@ -440,6 +446,7 @@ pub(crate) fn content(
                         .into_element()
                 }
                 Page::Refused => scroll()
+                    .keep_content_mounted()
                     .size_full()
                     .child(view().p(pad).child(refused_page(screen, move || {
                         tell(Press::Close { window });
@@ -504,7 +511,7 @@ fn confirmation(
     let close = move || consent.set(None);
     let scope = [
         strings.with_names(Text::EraseScopeHistory, &assistant),
-        strings.with_app(Text::EraseScopeConnections),
+        strings.get(Text::EraseScopeConnections),
         strings.get(Text::EraseScopeSettings),
         strings.with_app(Text::EraseScopeLogs),
     ];
@@ -525,6 +532,7 @@ fn confirmation(
             strings.get(Text::EraseModelsHelp),
         ))
         .child(body(strings.with_app(Text::EraseWarning)));
+    hold_section_keys();
     question(
         strings.get(Text::EraseConfirmTitle),
         details,
@@ -601,12 +609,18 @@ pub(super) fn erase_row(
         .flex_row()
         .items_center()
         .gap(px(12.0))
+        .style_when(large_text, |style| style.flex_wrap().gap_y(px(8.0)))
         .child(
-            view().flex_1().child(body(title)).child(
-                view()
-                    .accessibility_live_region(|| LiveRegion::Polite)
-                    .child(under),
-            ),
+            view()
+                .flex_1()
+                .basis(large_text_label_min)
+                .min_w(px(0.0))
+                .child(body(title))
+                .child(
+                    view()
+                        .accessibility_live_region(|| LiveRegion::Polite)
+                        .child(under),
+                ),
         )
         .children(control)
 }

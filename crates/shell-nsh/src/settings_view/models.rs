@@ -2,12 +2,12 @@
 //! Kumo's default, the value the chip in Kumo's chat writes too.
 
 use kumochi_shell_core::strings::Text;
-use nsh_core::element::{IntoElement, ParentElement, Signal, computed, view};
+use nsh_core::element::{IntoElement, ParentElement, Signal, computed, view, when};
 use nsh_core::overlay::Placement;
 
 use super::super::erase::Screen;
 use super::PreferencePress;
-use crate::ui::picker::model_chip;
+use crate::ui::picker::{ChipHeight, model_chip};
 use crate::ui::setting::{row, title};
 use crate::ui::text::caption;
 use crate::words::catalog;
@@ -20,6 +20,13 @@ pub(super) fn content(
     preference: impl Fn(u64, PreferencePress) + Clone + 'static,
 ) -> impl IntoElement {
     let strings = catalog();
+    let local = preference.clone();
+    let local = move |press| {
+        if let Some(generation) = generation {
+            local(generation, PreferencePress::Local(press));
+        }
+    };
+    let offered = computed(move || screen.with(|s| s.local.is_some()));
     let pick = move |input| {
         if let Some(generation) = generation {
             preference(generation, PreferencePress::Pick(input));
@@ -37,8 +44,13 @@ pub(super) fn content(
                     chip,
                     move || visible() && screen.with(|s| s.appearance_generation.is_some()),
                     Placement::Bottom,
+                    ChipHeight::Label,
                     pick,
                 )
             },
+        ))
+        .child(when(
+            move || offered.get(),
+            move || super::local::section(screen, visible, local.clone()),
         ))
 }

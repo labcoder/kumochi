@@ -9,13 +9,15 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use kumochi_protocol::message::ShortcutChord;
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, WPARAM};
 use windows::Win32::System::RemoteDesktop::{
     NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification, WTSUnRegisterSessionNotification,
 };
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, HKL, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
+    GetAsyncKeyState, HKL, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT,
+    MOD_WIN,
 };
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(
@@ -103,6 +105,7 @@ pub struct Keys {
     escapes: Rc<Escapes>,
     /// Whether a panel is in front, so a plain Esc is the panel's.
     owns_escape: fn() -> bool,
+    dismiss_escape: fn() -> Option<u64>,
     /// Where a left make that skips a re-arm is noted.
     note: Option<fn(&'static str)>,
     /// Refuses the next Esc lease taken for a null window.
@@ -142,10 +145,18 @@ impl Keys {
             layout: Cell::new(None),
             escapes: Rc::default(),
             owns_escape,
+            dismiss_escape: || None,
             note,
             #[cfg(any(test, feature = "test-support"))]
             refuse_talk_escape: Cell::new(false),
         }
+    }
+
+    /// Shares the existing Esc lease with a focused drawing picker, ahead of other owners.
+    #[must_use]
+    pub fn with_dismiss_escape(mut self, owner: fn() -> Option<u64>) -> Self {
+        self.dismiss_escape = owner;
+        self
     }
 
     /// Handles keyboard and lifecycle messages for the proxy. True means the message is
@@ -157,23 +168,42 @@ impl Keys {
     /// # Panics
     /// Never: the low word of the keyboard tick count always fits a `u32`.
     pub fn on_message(&self, hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> bool {
+        self.message(hwnd, message, wparam, lparam, read_key)
+    }
+
+    fn message(
+        &self,
+        hwnd: HWND,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        read: impl FnOnce(LPARAM) -> Result<Option<RawKey>, ()>,
+    ) -> bool {
         // Stamped first, so gesture timing starts at callback entry.
         let mut at = EventTime::new(Instant::now());
         let mut id = None;
         let event = match message {
-            _ if self.plain_escape(message, wparam) => {
+            _ if self.plain_escape(message, wparam)
+                || hotkey::fired(message, wparam, self.escapes.talk.get())
+                || hotkey::fired(message, wparam, self.escapes.custom.get()) =>
+            {
+                let plain = self.plain_escape(message, wparam);
                 if !hwnd.is_invalid() && (self.owns_escape)() {
-                    at.speech_escape_owner = crate::escape::SpeechEscapeOwner::Panel;
+                    if plain {
+                        at.speech_escape_owner = crate::escape::SpeechEscapeOwner::Panel;
+                    }
+                    at.dismiss_escape = (self.dismiss_escape)();
                 }
-                self.physical.borrow_mut().reset();
-                Event::Escape
-            }
-            _ if hotkey::fired(message, wparam, self.escapes.talk.get()) => {
-                self.physical.borrow_mut().reset()
+                if at.dismiss_escape.is_some() {
+                    Event::Escape
+                } else {
+                    let reset = self.physical.borrow_mut().reset();
+                    if plain { Event::Escape } else { reset }
+                }
             }
             WM_INPUT => {
                 at.read_chord = Some(read_chord);
-                let raw = read_key(lparam);
+                let raw = read(lparam);
                 if let Ok(Some((_, raw))) = &raw
                     && matches!(raw.MakeCode, 0x1D | 0x38)
                     && u32::from(raw.Flags) & (RI_KEY_BREAK | RI_KEY_E0 | RI_KEY_E1) == 0
@@ -185,8 +215,20 @@ impl Keys {
                     focused.read(raw, decoded, &self.physical, at.instant);
                 }
                 let Some((event, physical)) = decoded else {
+                    self.rearm_shortcut();
                     return false;
                 };
+                if matches!(
+                    event,
+                    Event::Key {
+                        key: Key::Escape(_),
+                        ..
+                    }
+                ) && (self.owns_escape)()
+                    && (self.dismiss_escape)().is_some()
+                {
+                    return false;
+                }
                 id = physical;
                 event
             }
@@ -199,6 +241,7 @@ impl Keys {
             }
             WM_TIMER if wparam.0 == focused::PRACTICE_TIMER => {
                 self.focused_deadline(at.instant);
+                self.rearm_shortcut();
                 return true;
             }
             WM_INPUT_DEVICE_CHANGE => {
@@ -230,17 +273,51 @@ impl Keys {
             }
             _ => return false,
         };
-        if event.breaks_continuity() {
-            self.shortcut_epoch.set(self.shortcut_epoch.get() + 1);
-            self.focused_lost(at.instant);
-        }
+        self.observe_continuity(event, at.instant);
         self.forward(hwnd, event, id, at);
+        // Last, so a reset in this message can't end what the proof arms.
+        self.rearm_shortcut();
         message == WM_TIMER
             || message == DESKTOP_SWITCHED
             || (message == WM_HOTKEY && self.deliver.get().is_some())
     }
 
-    fn forward(&self, hwnd: HWND, event: Event, id: Option<PhysicalKey>, mut at: EventTime) {
+    /// The registered plain Esc, already claimed by its window: `cancel` stands in for the ordinary
+    /// delivery, and what any Esc does to the keys, the shortcut and the timer still happens.
+    pub fn on_claimed_plain_escape(&self, hwnd: HWND, cancel: impl Fn(EventTime)) {
+        let at = EventTime::new(Instant::now());
+        self.physical.borrow_mut().reset();
+        self.observe_continuity(Event::Escape, at.instant);
+        self.forward_or(hwnd, Event::Escape, None, at, Some(&cancel));
+    }
+
+    fn observe_continuity(&self, event: Event, now: Instant) {
+        if event.breaks_continuity() {
+            self.shortcut_epoch.set(self.shortcut_epoch.get() + 1);
+            self.focused_lost(now);
+        }
+    }
+
+    fn forward(&self, hwnd: HWND, event: Event, id: Option<PhysicalKey>, at: EventTime) {
+        self.forward_or(hwnd, event, id, at, None);
+    }
+
+    /// Forwards `event`; a `claimed` one is told to that instead of the ordinary delivery.
+    fn forward_or(
+        &self,
+        hwnd: HWND,
+        event: Event,
+        id: Option<PhysicalKey>,
+        mut at: EventTime,
+        claimed: Option<&dyn Fn(EventTime)>,
+    ) {
+        screen_watch::heard(event, id, at.dismiss_escape);
+        if at.dismiss_escape.is_some() {
+            if let Some(deliver) = self.deliver.get() {
+                deliver(event, at);
+            }
+            return;
+        }
         let retiring = if self.escapes.talk.get() != 0
             && matches!(
                 event,
@@ -260,8 +337,6 @@ impl Keys {
             0
         };
         at.defer_terminal = retiring != 0;
-        // A rejected gesture make can still signal a foreign edit to the screen watch.
-        screen_watch::heard(event, id);
         if at.repeated_modifier && id.is_none() {
             return;
         }
@@ -271,7 +346,10 @@ impl Keys {
             tracing::debug!(stage = ?InputStage::Native, reason = ?InputReason::DeadlineOverdue, queue, "held speech input boundary");
         }
         let deliver = self.deliver.get();
-        let mut deadline = if let Some(deliver) = deliver {
+        let mut deadline = if let Some(cancel) = claimed {
+            cancel(at);
+            None
+        } else if let Some(deliver) = deliver {
             // `at` stays the event's time; the timer counts from now, since delivery takes time.
             deliver(event, at)
         } else {
@@ -292,7 +370,7 @@ impl Keys {
             if !self.escape_trusted() && !matches!(event, Event::Reset | Event::Escape) {
                 self.mark_coverage_boundary();
                 let reset = self.physical.borrow_mut().lose();
-                screen_watch::heard(reset, None);
+                screen_watch::heard(reset, None, None);
                 deadline = deliver.and_then(|deliver| deliver(reset, at));
             }
         }
@@ -613,12 +691,16 @@ pub struct EscapeHotkey(HWND, i32, Rc<Escapes>, EscapeKind);
 enum EscapeKind {
     Plain,
     Talk,
+    Custom,
 }
 
 #[derive(Default)]
 struct Escapes {
     plain: Cell<i32>,
     talk: Cell<i32>,
+    /// A saved custom chord's. Only its hold's end gives it back: the edges that retire `talk` are
+    /// the default chord's, and a held function key's repeat is one of them.
+    custom: Cell<i32>,
     uncertain: Cell<bool>,
     /// The one id plain Esc takes, every time, for these keys' life. A press Windows queued
     /// before a give-back still matches it, and no hold spends a new id. A talk id is never
@@ -629,7 +711,7 @@ struct Escapes {
 impl Escapes {
     fn id(&self, kind: EscapeKind) -> Option<i32> {
         match kind {
-            EscapeKind::Talk => hotkey::next_id(),
+            EscapeKind::Talk | EscapeKind::Custom => hotkey::next_id(),
             EscapeKind::Plain if self.plain_id.get() != 0 => Some(self.plain_id.get()),
             EscapeKind::Plain => {
                 let id = hotkey::next_id()?;
@@ -643,6 +725,7 @@ impl Escapes {
         match kind {
             EscapeKind::Plain => &self.plain,
             EscapeKind::Talk => &self.talk,
+            EscapeKind::Custom => &self.custom,
         }
     }
 
@@ -702,6 +785,19 @@ impl EscapeHotkey {
         )
     }
 
+    /// Esc with the saved custom `chord`'s modifiers down, on either side.
+    ///
+    /// # Errors
+    /// Fails when another app, this one or Windows itself already holds that combination, as
+    /// Windows holds Ctrl+Esc for Start.
+    pub fn register_with_chord(
+        hwnd: HWND,
+        keys: &Keys,
+        chord: ShortcutChord,
+    ) -> Result<Self, KeysError> {
+        Self::hold(hwnd, keys, EscapeKind::Custom, modifiers(chord))
+    }
+
     fn hold(
         hwnd: HWND,
         keys: &Keys,
@@ -725,6 +821,15 @@ impl EscapeHotkey {
         slot.set(id);
         Ok(Self(hwnd, id, Rc::clone(&keys.escapes), kind))
     }
+}
+
+/// `chord`'s modifiers as a hotkey names them, which doesn't tell the sides apart.
+fn modifiers(chord: ShortcutChord) -> HOT_KEY_MODIFIERS {
+    [MOD_CONTROL, MOD_ALT, MOD_SHIFT, MOD_WIN]
+        .into_iter()
+        .enumerate()
+        .filter(|(family, _)| chord.modifiers() >> (2 * family) & 0b11 != 0)
+        .fold(MOD_NOREPEAT, |held, (_, modifier)| held | modifier)
 }
 
 impl Drop for EscapeHotkey {

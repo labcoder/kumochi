@@ -1,6 +1,6 @@
-//! The Mac's focused listener: the dock's event tap, focused on a shortcut editor's window while
-//! it is key in the active app, behind the shared router. The keys' focused reading is shell-core's
-//! (`MacKeys::focus_shortcut`).
+//! The Mac's listener: the dock's event tap, focused on a shortcut editor's window while it is key
+//! in the active app or hearing the saved custom chord from any app, behind the shared router. Both
+//! readings are shell-core's (`MacKeys::focus_shortcut` and `listen_shortcut`).
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -8,6 +8,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
 use async_channel::Sender;
+use kumochi_protocol::message::ShortcutChord;
 use kumochi_shell_core::input::shortcut::{
     self as shortcut_keys,
     binding::{Action, Route},
@@ -52,13 +53,19 @@ impl Listen for Mac {
         keys.shortcut_neutral()
     }
 
+    fn listen(keys: &Rc<MacKeys>, (): (), chord: ShortcutChord) -> bool {
+        super::keys::follow(chord);
+        keys.listen_shortcut(chord, super::keys::hear)
+    }
+
     fn focus(
         keys: &MacKeys,
         window: &Retained<NSWindow>,
+        chord: Option<ShortcutChord>,
         tell: impl Fn(shortcut_keys::Event, Instant) -> Option<Instant> + 'static,
     ) -> bool {
         let window = window.clone();
-        keys.focus_shortcut(move || in_front(&window), tell)
+        keys.focus_shortcut(chord, move || in_front(&window), tell)
     }
 
     fn can_focus(keys: &MacKeys, window: &Retained<NSWindow>) -> bool {

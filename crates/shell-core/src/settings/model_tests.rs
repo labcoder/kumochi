@@ -1,12 +1,20 @@
+use std::time::Instant;
+
 use kumochi_protocol::message::{
+    AccountView, ChoiceRead, ChoiceRev,
     ConnectionKind::{self, AnthropicKey, ChatGpt, ClaudeCode},
-    Effort, ModelChoice, ModelInfo, ModelName, ModelSlug, ThreadId,
+    ControlToBrain, ControlToShell, Effort, Incarnation, ModelChoice, ModelInfo, ModelName,
+    ModelSlug, PlanState, SavedChoice, ThreadId,
 };
 
 use super::{
     AssistantName, DockPosition, ErrorKey, MaxFrameRate, Settings, SettingsOp, SettingsView,
     Update, UserError,
 };
+use crate::attach::Recipient;
+use crate::connections::Connections;
+use crate::link::LinkEvent;
+use crate::runs::{Runs, ScreenNotice, ScreenTarget};
 use crate::strings::Strings;
 
 fn info(slug: &str) -> ModelInfo {
@@ -46,6 +54,7 @@ fn saved(default_model: ModelChoice) -> SettingsView {
         microphone: None,
         warn_on_working_quit: true,
         help_instructions: None,
+        spoken_language: kumochi_protocol::message::SpokenLanguage::English,
     }
 }
 
@@ -284,49 +293,130 @@ fn the_newest_default_gives_the_notice_its_name_and_marks_a_threads_own_model() 
     assert!(!state.own_model(Some(&choice("m-1", Effort::Low, ConnectionKind::ChatGpt))));
 }
 
-/// S1. What a target runs on for a hold's screen comes from the chat's committed answer: New,
-/// inheriting and the default's slug at any effort are the default; another model, the same slug
-/// on another route and a choice this build can't run are its own; an unread chat, a missing one
-/// and no default are unsettled. Mutations: read `Unknown` as the default; compare the effort;
-/// read `Unavailable` as the default.
+fn answered(result: Option<ChoiceRead>) -> Runs {
+    let now = Instant::now();
+    let mut runs = Runs::default();
+    runs.met(Incarnation(1));
+    runs.connected(1);
+    runs.settings(ThreadId(1));
+    assert!(runs.select_thread(Some(ThreadId(9))));
+    let Some(ControlToBrain::ReadModel { request, thread }) = runs.model_read(now) else {
+        panic!("the task's read");
+    };
+    if let Some(result) = result {
+        let reply = ControlToShell::ThreadModelRead {
+            request,
+            thread,
+            result,
+        };
+        runs.apply_model(&reply, now);
+    }
+    runs
+}
+
+fn own_task() -> (Runs, Settings) {
+    let mut settings = Settings::default();
+    settings.set_view(
+        saved(choice("m-0", Effort::Low, ChatGpt)),
+        Update::Unsolicited,
+    );
+    settings.set_models(ChatGpt, vec![info("m-0")]);
+    settings.set_models(AnthropicKey, vec![info("m-0")]);
+    let runs = answered(Some(ChoiceRead::Found {
+        choice: SavedChoice::Chosen(choice("m-0", Effort::Low, AnthropicKey)),
+        revision: ChoiceRev(1),
+    }));
+    (runs, settings)
+}
+
+#[test]
+fn a_listed_own_model_keeps_the_standing_notice_and_a_voice_only_hold() {
+    use kumochi_protocol::message::{GestureId, NoticeRevision, ScreenHolds};
+
+    let (mut runs, settings) = own_task();
+    runs.set_screen_holds(ScreenHolds::On {
+        connection: ChatGpt,
+        slug: ModelSlug::new("m-0").unwrap(),
+        model: ModelName::new("Default").unwrap(),
+        revision: NoticeRevision::FIRST,
+    });
+    let target = runs.screen_target(&settings);
+    assert_eq!(
+        runs.begin_screen_hold(GestureId(1), 9, target, Some(NoticeRevision::FIRST)),
+        Ok(ControlToBrain::VoiceHoldRecognized {
+            gesture: GestureId(1),
+            thread: Some(ThreadId(9)),
+            selection: 2,
+        })
+    );
+    assert_eq!(runs.screen_notice(target), ScreenNotice::OwnModel);
+    assert_eq!(target, ScreenTarget::OwnModel);
+}
+
+#[test]
+fn the_first_own_ask_needs_its_route_and_a_restored_catalog_needs_a_new_answer() {
+    use kumochi_protocol::message::{NoticeRevision, ScreenHolds, ScreenRecipient};
+
+    let (mut runs, mut settings) = own_task();
+    let now = Instant::now();
+    let ask = |runs: &mut Runs, settings: &Settings| {
+        let mut sent = None;
+        runs.screen_ask(runs.screen_request_target(settings), now, |message| {
+            sent = Some(message);
+            true
+        });
+        sent
+    };
+    let expected = Some(ControlToBrain::ScreenOfferFor(Some(ScreenRecipient {
+        connection: AnthropicKey,
+        slug: ModelSlug::new("m-0").unwrap(),
+    })));
+    settings.set_models(AnthropicKey, vec![]);
+    assert_eq!(ask(&mut runs, &settings), None);
+    settings.set_models(AnthropicKey, vec![info("m-0")]);
+    assert_eq!(ask(&mut runs, &settings), expected);
+
+    settings.set_models(AnthropicKey, vec![]);
+    runs.observe_screen_target(runs.screen_request_target(&settings));
+    settings.set_models(AnthropicKey, vec![info("m-0")]);
+    assert_eq!(ask(&mut runs, &settings), None);
+    let restored = runs.screen_request_target(&settings);
+    let name = ModelName::new("Recipient").unwrap();
+    let on = ScreenHolds::On {
+        connection: AnthropicKey,
+        slug: ModelSlug::new("m-0").unwrap(),
+        model: name.clone(),
+        revision: NoticeRevision::FIRST,
+    };
+    runs.screen_answered(1, restored, on.clone(), now);
+    assert_eq!(runs.screen_notice(restored), ScreenNotice::NotReady);
+    assert_eq!(ask(&mut runs, &settings), expected);
+    runs.screen_answered(1, restored, on, now);
+    let hold = runs.screen_target(&settings);
+    assert_eq!(runs.screen_notice(hold), ScreenNotice::On(&name));
+    assert_eq!(ask(&mut runs, &settings), None);
+}
+
+/// S1. A committed choice different from the default needs its own catalog row by route and
+/// slug. The default at another effort still inherits the standing offer.
 #[test]
 fn a_screen_target_comes_from_the_committed_answer_by_route_and_slug() {
-    use std::time::Instant;
-
-    use kumochi_protocol::message::{
-        ChoiceRead, ChoiceRev, ControlToBrain, ControlToShell, Incarnation, SavedChoice,
-    };
-
-    use crate::runs::{Runs, ScreenTarget};
-
     let luna = choice("m-0", Effort::High, ChatGpt);
     let mut settings = Settings::default();
     settings.set_view(saved(luna.clone()), Update::Unsolicited);
     settings.set_models(ChatGpt, vec![info("m-0"), info("m-1")]);
-    let name = ModelName::new("m-0").expect("name");
-    let default = ScreenTarget::Default {
-        choice: &luna,
-        name: Some(&name),
+    let keyed = ModelInfo {
+        display_name: ModelName::new("Key model").unwrap(),
+        ..info("m-0")
     };
-    let now = Instant::now();
-    let answered = |result: Option<ChoiceRead>| {
-        let mut runs = Runs::default();
-        runs.met(Incarnation(1));
-        runs.connected(1);
-        runs.settings(ThreadId(1));
-        runs.select_thread(Some(ThreadId(9)));
-        let Some(ControlToBrain::ReadModel { request, thread }) = runs.model_read(now) else {
-            panic!("the task's read");
-        };
-        if let Some(result) = result {
-            let reply = ControlToShell::ThreadModelRead {
-                request,
-                thread,
-                result,
-            };
-            runs.apply_model(&reply, now);
-        }
-        runs
+    settings.set_models(AnthropicKey, vec![keyed.clone()]);
+    let name = ModelName::new("m-0").expect("name");
+    let other = info("m-1");
+    let default = ScreenTarget::Model {
+        connection: ChatGpt,
+        slug: &luna.model,
+        name: Some(&name),
+        own: false,
     };
     let found = |choice| {
         Some(ChoiceRead::Found {
@@ -334,39 +424,350 @@ fn a_screen_target_comes_from_the_committed_answer_by_route_and_slug() {
             revision: ChoiceRev(1),
         })
     };
+    let chosen = |slug, route| found(SavedChoice::Chosen(choice(slug, Effort::Low, route)));
     for (answer, target) in [
         (found(SavedChoice::Inherit), default),
+        (chosen("m-0", ChatGpt), default),
         (
-            found(SavedChoice::Chosen(choice("m-0", Effort::Low, ChatGpt))),
-            default,
+            chosen("m-1", ChatGpt),
+            ScreenTarget::Model {
+                connection: ChatGpt,
+                slug: &other.slug,
+                name: Some(&other.display_name),
+                own: true,
+            },
         ),
         (
-            found(SavedChoice::Chosen(choice("m-1", Effort::High, ChatGpt))),
-            ScreenTarget::OwnModel,
+            chosen("m-0", AnthropicKey),
+            ScreenTarget::Model {
+                connection: AnthropicKey,
+                slug: &keyed.slug,
+                name: Some(&keyed.display_name),
+                own: true,
+            },
         ),
-        (
-            found(SavedChoice::Chosen(choice(
-                "m-0",
-                Effort::High,
-                AnthropicKey,
-            ))),
-            ScreenTarget::OwnModel,
-        ),
+        (chosen("m-1", AnthropicKey), ScreenTarget::OwnModel),
+        (chosen("gone", ChatGpt), ScreenTarget::OwnModel),
         (found(SavedChoice::Unavailable), ScreenTarget::OwnModel),
         (None, ScreenTarget::Unsettled),
         (Some(ChoiceRead::Missing), ScreenTarget::Unsettled),
         (Some(ChoiceRead::Failed), ScreenTarget::Unsettled),
     ] {
         let runs = answered(answer.clone());
-        assert_eq!(runs.screen_target(&settings), target, "{answer:?}");
+        assert_eq!(runs.screen_request_target(&settings), target, "{answer:?}");
     }
     let mut new = answered(None);
     assert!(new.select_thread(None));
-    assert_eq!(new.screen_target(&settings), default, "a New chat inherits");
+    assert_eq!(
+        new.screen_request_target(&settings),
+        default,
+        "a New chat inherits"
+    );
     let inherits = answered(found(SavedChoice::Inherit));
     assert_eq!(
-        inherits.screen_target(&Settings::default()),
+        inherits.screen_request_target(&Settings::default()),
         ScreenTarget::Unsettled,
         "no default yet"
     );
+}
+
+/// A default ask reads the saved choice, not the queued pick. Drain the old answer without
+/// naming the pick, and don't ask again until its save succeeds or is refused.
+#[test]
+fn a_correlated_default_waits_for_its_save_before_asking_again() {
+    use kumochi_protocol::message::{NoticeRevision, ScreenHolds, ScreenOff, ScreenRecipient};
+
+    let now = Instant::now();
+    let a = choice("m-0", Effort::Low, ChatGpt);
+    let b = choice("m-1", Effort::Low, ChatGpt);
+    let on = |model: &ModelChoice| ScreenHolds::On {
+        connection: model.connection,
+        slug: model.model.clone(),
+        model: ModelName::new(model.model.as_str()).unwrap(),
+        revision: NoticeRevision::FIRST,
+    };
+    let ask = |runs: &mut Runs, target: ScreenTarget<'_>| {
+        let mut sent = None;
+        runs.screen_ask(target, now, |message| {
+            sent = Some(message);
+            true
+        });
+        sent
+    };
+    let restore = Some(ControlToBrain::ScreenOfferFor(None));
+    for (stale, saved_choice) in [
+        (ScreenHolds::Off(ScreenOff::ModelCantSee), &b),
+        (on(&a), &a),
+    ] {
+        let mut settings = Settings::default();
+        settings.set_view(saved(a.clone()), Update::Unsolicited);
+        settings.set_models(ChatGpt, vec![info("m-0"), info("m-1")]);
+        let mut runs = Runs::default();
+        runs.met(Incarnation(1));
+        runs.connected(1);
+        runs.settings(ThreadId(1));
+        assert!(runs.select_thread(None));
+        let own = ScreenTarget::Model {
+            connection: ChatGpt,
+            slug: &b.model,
+            name: None,
+            own: true,
+        };
+        assert_eq!(
+            ask(&mut runs, own),
+            Some(ControlToBrain::ScreenOfferFor(Some(ScreenRecipient {
+                connection: ChatGpt,
+                slug: b.model.clone(),
+            })))
+        );
+        runs.screen_answered(1, own, on(&b), now);
+        let default = runs.screen_request_target(&settings);
+        assert_eq!(ask(&mut runs, default), restore);
+        assert!(settings.send_model_choice(b.clone(), |_| true));
+        let waiting = runs.screen_request_target(&settings);
+        runs.screen_answered(1, waiting, stale, now);
+        assert_eq!(runs.screen_notice(waiting), ScreenNotice::NotReady);
+        assert_eq!(ask(&mut runs, waiting), None, "no ask while saving");
+        assert_eq!(waiting, ScreenTarget::Unsettled);
+        assert_eq!(runs.screen_ask_due(), None);
+        if saved_choice == &a {
+            settings.error(UserError::from(ErrorKey::SettingsRefused));
+        }
+        settings.set_view(saved(saved_choice.clone()), Update::Answer);
+        let settled = runs.screen_request_target(&settings);
+        assert_eq!(ask(&mut runs, settled), restore);
+        runs.screen_answered(1, settled, on(saved_choice), now);
+        let name = ModelName::new(saved_choice.model.as_str()).unwrap();
+        assert_eq!(runs.screen_notice(settled), ScreenNotice::On(&name));
+        assert_eq!(ask(&mut runs, settled), None);
+    }
+}
+
+/// Once the user presses "Use the default", no picture has a model to go to until the brain says what
+/// the chat now holds, so none can go to the model it had: not when the change's answer is late, nor
+/// after leaving the chat and coming back. Mutation: name the last answer while a change is out.
+#[test]
+fn no_picture_goes_while_a_model_change_is_unanswered() {
+    let now = Instant::now();
+    let mut settings = Settings::default();
+    settings.set_view(
+        saved(choice("m-0", Effort::Low, ChatGpt)),
+        Update::Unsolicited,
+    );
+    settings.set_models(ChatGpt, vec![info("m-0"), info("m-1")]);
+    let both = ["m-0", "m-1"].map(|slug| ModelSlug::new(slug).expect("slug"));
+    settings.set_image_models(ChatGpt, Some(both.to_vec()));
+    let mut accounts = Connections::default();
+    accounts.set_session(Some(1));
+    let signed_in = LinkEvent::Account {
+        generation: 1,
+        view: AccountView::SignedIn {
+            email: None,
+            plan: PlanState::Enabled,
+            recovery: None,
+        },
+    };
+    let _ = accounts.receive(&signed_in, now, |_| true);
+    let known = |slug| {
+        Recipient::Known(kumochi_protocol::message::ScreenRecipient {
+            connection: ChatGpt,
+            slug: ModelSlug::new(slug).expect("slug"),
+        })
+    };
+    let nobody = |runs: &Runs| {
+        assert_eq!(
+            Recipient::of(runs, &settings, &accounts),
+            Recipient::Unknown
+        );
+        assert_eq!(
+            runs.screen_request_target(&settings),
+            ScreenTarget::Unsettled
+        );
+        assert_eq!(runs.screen_target(&settings), ScreenTarget::Unsettled);
+    };
+    for leaves in [false, true] {
+        let mut runs = answered(Some(ChoiceRead::Found {
+            choice: SavedChoice::Chosen(choice("m-1", Effort::Low, ChatGpt)),
+            revision: ChoiceRev(1),
+        }));
+        assert_eq!(Recipient::of(&runs, &settings, &accounts), known("m-1"));
+        runs.set_model(None, now).expect("a write");
+        nobody(&runs);
+        if leaves {
+            assert!(runs.select_thread(None));
+            assert!(runs.select_thread(Some(ThreadId(9))));
+            nobody(&runs);
+        }
+        let late = now + crate::runs::MODEL_WRITE_TIME;
+        let Some(ControlToBrain::ReadModel { request, thread }) = runs.model_read(late) else {
+            panic!("a read after the change");
+        };
+        nobody(&runs);
+        let reply = ControlToShell::ThreadModelRead {
+            request,
+            thread,
+            result: ChoiceRead::Found {
+                choice: SavedChoice::Inherit,
+                revision: ChoiceRev(2),
+            },
+        };
+        runs.apply_model(&reply, late);
+        assert_eq!(Recipient::of(&runs, &settings, &accounts), known("m-0"));
+    }
+}
+
+/// Who an attached image would go to, by the brain's committed answers alone. Mutations: name the
+/// queued default; take an unlisted model as known; ignore the account's change; read an unsaid
+/// answer on images as yes, or as no.
+#[test]
+fn an_attached_images_recipient_is_known_only_from_committed_answers() {
+    let known = |slug| {
+        Recipient::Known(kumochi_protocol::message::ScreenRecipient {
+            connection: ChatGpt,
+            slug: ModelSlug::new(slug).expect("slug"),
+        })
+    };
+    let found = |choice| {
+        Some(ChoiceRead::Found {
+            choice,
+            revision: ChoiceRev(1),
+        })
+    };
+    let own = |slug, effort| found(SavedChoice::Chosen(choice(slug, effort, ChatGpt)));
+    let mut settings = Settings::default();
+    let mut accounts = Connections::default();
+    accounts.set_session(Some(1));
+    let account = |accounts: &mut Connections, view| {
+        let heard = LinkEvent::Account {
+            generation: 1,
+            view,
+        };
+        let _ = accounts.receive(&heard, Instant::now(), |_| true);
+    };
+    let signed_in = AccountView::SignedIn {
+        email: None,
+        plan: PlanState::Enabled,
+        recovery: None,
+    };
+    account(&mut accounts, signed_in.clone());
+    let inherits = answered(found(SavedChoice::Inherit));
+    assert_eq!(
+        Recipient::of(&inherits, &settings, &accounts),
+        Recipient::Unknown
+    );
+    settings.set_view(
+        saved(choice("m-0", Effort::Low, ChatGpt)),
+        Update::Unsolicited,
+    );
+    assert_eq!(
+        Recipient::of(&inherits, &settings, &accounts),
+        Recipient::Unknown,
+        "no catalog lists it yet"
+    );
+    settings.set_models(ChatGpt, vec![info("m-0"), info("m-1")]);
+    account(&mut accounts, AccountView::SigningIn);
+    assert_eq!(
+        Recipient::of(&inherits, &settings, &accounts),
+        Recipient::Unknown,
+        "the list may be the account before's"
+    );
+    account(&mut accounts, signed_in);
+    assert_eq!(
+        Recipient::of(&inherits, &settings, &accounts),
+        Recipient::Unknown,
+        "the brain hasn't said which take an image"
+    );
+    settings.set_image_models(ChatGpt, Some(vec![ModelSlug::new("m-1").expect("slug")]));
+    assert_eq!(
+        Recipient::of(&inherits, &settings, &accounts),
+        Recipient::TextOnly
+    );
+    let both = ["m-0", "m-1"].map(|slug| ModelSlug::new(slug).expect("slug"));
+    settings.set_image_models(ChatGpt, Some(both.to_vec()));
+    for (answer, to) in [
+        (found(SavedChoice::Inherit), known("m-0")),
+        (own("m-1", Effort::Low), known("m-1")),
+        (own("m-1", Effort::High), known("m-1")),
+        (own("gone", Effort::Low), Recipient::Unknown),
+        (found(SavedChoice::Unavailable), Recipient::Missing),
+        (Some(ChoiceRead::Missing), Recipient::Missing),
+        (Some(ChoiceRead::Failed), Recipient::Unknown),
+        (None, Recipient::Unknown),
+    ] {
+        let runs = answered(answer.clone());
+        assert_eq!(Recipient::of(&runs, &settings, &accounts), to, "{answer:?}");
+    }
+
+    // A default write leaves chats that follow it unknown, and one on its own model as it was.
+    let louder = choice("m-0", Effort::High, ChatGpt);
+    assert!(settings.send_model_choice(louder.clone(), |_| true));
+    assert_eq!(
+        Recipient::of(&inherits, &settings, &accounts),
+        Recipient::Unknown
+    );
+    let chosen = answered(own("m-1", Effort::Low));
+    assert_eq!(Recipient::of(&chosen, &settings, &accounts), known("m-1"));
+    settings.set_view(saved(louder), Update::Answer);
+    assert_eq!(Recipient::of(&inherits, &settings, &accounts), known("m-0"));
+    let none = SettingsView {
+        default_model: None,
+        ..saved(choice("m-0", Effort::Low, ChatGpt))
+    };
+    settings.set_view(none, Update::Unsolicited);
+    assert_eq!(
+        Recipient::of(&inherits, &settings, &accounts),
+        Recipient::Missing
+    );
+}
+
+#[test]
+fn the_standing_default_still_tracks_a_queued_pick_without_an_ask() {
+    let mut settings = Settings::default();
+    settings.set_view(
+        saved(choice("m-0", Effort::Low, ChatGpt)),
+        Update::Unsolicited,
+    );
+    let queued = choice("m-1", Effort::Low, ChatGpt);
+    assert!(settings.send_model_choice(queued.clone(), |_| true));
+    let mut runs = Runs::default();
+    assert!(runs.select_thread(None));
+    assert_eq!(
+        runs.screen_target(&settings),
+        ScreenTarget::Model {
+            connection: ChatGpt,
+            slug: &queued.model,
+            name: None,
+            own: false,
+        }
+    );
+}
+
+/// Which models take an image is unknown until a connection's catalog says, then each model's
+/// answer; `None` makes them unknown again, and so do a catalog that doesn't say and a disconnect.
+/// Mutations: read a missing list as "no", keep a list past `None`, a new catalog or a disconnect.
+#[test]
+fn image_models_are_unknown_until_the_brain_says_and_again_once_it_cant() {
+    let mut state = Settings::default();
+    let a = choice("a", Effort::Low, ChatGpt);
+    let b = choice("b", Effort::Low, ChatGpt);
+    let other = choice("a", Effort::Low, AnthropicKey);
+    assert_eq!(state.takes_images(&a), None);
+    state.set_image_models(ChatGpt, Some(vec![ModelSlug::new("a").expect("slug")]));
+    state.set_image_models(AnthropicKey, Some(Vec::new()));
+    assert_eq!(
+        [&a, &b, &other].map(|choice| state.takes_images(choice)),
+        [Some(true), Some(false), Some(false)]
+    );
+    assert_eq!(
+        state.takes_images(&choice("a", Effort::Low, ClaudeCode)),
+        None
+    );
+    state.set_image_models(ChatGpt, None);
+    assert_eq!(state.takes_images(&a), None);
+    assert_eq!(state.takes_images(&other), Some(false));
+    state.set_models(AnthropicKey, vec![info("a")]);
+    assert_eq!(state.takes_images(&other), None);
+    state.set_image_models(AnthropicKey, Some(Vec::new()));
+    state.disconnected();
+    assert_eq!(state.takes_images(&other), None);
 }

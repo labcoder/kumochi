@@ -18,7 +18,7 @@ use crate::{
     layout::heap,
     limits::{MAX_LIVE_OBJECTS, MAX_STEPS},
     mermaid,
-    record::Track,
+    record::{Start, Track},
     text::Bounded,
     three::view::ViewUpdate,
 };
@@ -204,12 +204,26 @@ pub struct Preparation {
     pub(crate) extras: Arc<BTreeMap<usize, mermaid::Extra>>,
     pub(crate) path_scales: BTreeMap<Handle, f32>,
     pub(crate) canvas_size: Option<[f32; 2]>,
-    /// Canvas units per logical pixel on the screen surface, which sizes its chrome.
-    pub(crate) screen: Option<f32>,
+    /// Logical pixels per canvas unit on each axis and DPI on the screen surface.
+    pub(crate) screen: Option<([f32; 2], std::num::NonZeroU16)>,
     /// Views this step changes; only preparation reads them.
     pub(crate) views: Vec<ViewUpdate>,
     retained_bytes: usize,
     pub(crate) original_bytes: usize,
+}
+impl Preparation {
+    /// The ticket a prepared step holds: only preparation reads the sizing facts, so it has none.
+    pub(crate) fn held(&self) -> Self {
+        Self {
+            owner: Arc::clone(&self.owner),
+            step: Arc::clone(&self.step),
+            run: Arc::clone(&self.run),
+            extras: Arc::clone(&self.extras),
+            path_scales: BTreeMap::new(),
+            views: Vec::new(),
+            ..*self
+        }
+    }
 }
 impl fmt::Debug for Preparation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -267,9 +281,6 @@ impl fmt::Debug for SceneState {
 impl SceneState {
     pub(crate) fn preparation_owner(&self) -> Arc<()> {
         Arc::clone(&self.identity)
-    }
-    pub(crate) fn preparation_cut(&self) -> u32 {
-        self.last_cut_revision
     }
     pub(crate) fn preparation_is_current(&self, ticket: &Preparation) -> bool {
         !self.cleared
@@ -365,10 +376,30 @@ impl SceneState {
     pub fn revision(&self) -> u32 {
         self.revision
     }
+    /// The lifetime revision at the last effective cut, or zero before the first cut.
+    pub fn cut_revision(&self) -> u32 {
+        self.last_cut_revision
+    }
     /// Returns the activated prefix, excluding steps dropped by a cut.
     /// Recovery treats every retained step as activated and at rest.
     pub fn activated(&self) -> u32 {
         self.activated
+    }
+    /// Whether an unpainted step can still owe its live narration boundary. A cut drops the
+    /// step's objects, not its queued speech promise. Recovery retires the replayed steps.
+    pub fn has_unshown_speech_start(&self) -> bool {
+        self.steps
+            .range(self.activated.saturating_add(1)..)
+            .any(|(_, stored)| {
+                !stored.retired && {
+                    let step = self.original(stored.event);
+                    step.start == Start::Speech
+                        && step
+                            .say
+                            .as_ref()
+                            .is_some_and(|say| !say.as_str().trim().is_empty())
+                }
+            })
     }
     /// Returns the number of prospectively surviving objects.
     pub fn object_count(&self) -> usize {
@@ -380,6 +411,11 @@ impl SceneState {
         self.objects
             .iter()
             .map(|(id, object)| (id, object.handle, object.kind.name()))
+    }
+
+    /// Returns lifetime object and step IDs, including compiled, removed and cut objects.
+    pub fn reserved_ids(&self) -> impl Iterator<Item = &WireId> {
+        self.reserved.iter().chain(self.step_ids.keys())
     }
 
     /// Returns logical work still charged, including pending removals.
@@ -447,6 +483,40 @@ impl SceneState {
     pub fn handle(&self, id: &WireId) -> Option<Handle> {
         self.objects.get(id).map(|o| o.handle)
     }
+    /// A new step without its animations of objects never drawn in this scene, when it has any
+    /// and what is left changes the drawing and is valid here, whatever the global budget says.
+    /// Otherwise the step stands as written, so a refusal names the positions the model wrote.
+    /// An object since removed is no slip, any other reference to a missing object stays refused,
+    /// and a screen step takes no animation at all.
+    #[must_use]
+    pub fn without_lone_anims(&self, step: &Step) -> Option<Step> {
+        // shortcut: beside a Mermaid, whose node ids are read later, a lone animation is refused.
+        if self.header.surface == crate::record::Surface::Screen
+            || step
+                .put
+                .iter()
+                .any(|op| matches!(op, crate::Op::Mermaid(_)))
+        {
+            return None;
+        }
+        let put: BTreeSet<&WireId> = step
+            .put
+            .iter()
+            .filter_map(object::model)
+            .map(|o| o.id)
+            .collect();
+        let lone = |op: &crate::Op| {
+            matches!(op, crate::Op::Anim(anim)
+                if !put.contains(&anim.target) && !self.reserved.contains(&anim.target))
+        };
+        if !step.put.iter().any(lone) {
+            return None;
+        }
+        let mut rest = step.clone();
+        rest.put.retain(|op| !lone(op));
+        let changes = !(rest.put.is_empty() && rest.set.is_empty() && rest.remove.is_empty());
+        (changes && self.admit_local(&rest, None, WorldCheck::Skip).is_ok()).then_some(rest)
+    }
     /// Returns a kept step by zero-based lifetime commit index.
     pub fn step(&self, index: u32) -> Option<&Step> {
         let stored = self.steps.get(&index.checked_add(1)?)?;
@@ -510,7 +580,7 @@ impl SceneState {
             extras: Arc::clone(&candidate.extras),
             path_scales: candidate.path_scales.clone(),
             canvas_size: self.header.size.map(|size| size.map(crate::Finite::get)),
-            screen: crate::screen::unit(&self.header),
+            screen: crate::screen::scales(&self.header),
             views: candidate.views.clone(),
             retained_bytes: candidate.preparation_bytes,
             original_bytes: candidate.original_bytes,
@@ -558,7 +628,7 @@ impl SceneState {
             extras,
             path_scales,
             canvas_size: self.header.size.map(|size| size.map(crate::Finite::get)),
-            screen: crate::screen::unit(&self.header),
+            screen: crate::screen::scales(&self.header),
             views,
             retained_bytes: preparation_bytes,
             original_bytes,

@@ -5,7 +5,7 @@
 
 use std::fmt::Write as _;
 use std::fs::File;
-use std::io::{self, Read as _, Write as _};
+use std::io::{self, Read as _};
 
 use sha2::{Digest as _, Sha256};
 
@@ -29,7 +29,7 @@ pub(crate) fn check_pin(
     file: &mut File,
     bytes: u64,
     sha256: &str,
-    mut copy: Option<&mut File>,
+    mut copy: Option<&mut dyn io::Write>,
 ) -> Result<(), PinError> {
     if file.metadata().map_err(|_| PinError::Io)?.len() != bytes {
         return Err(PinError::Mismatch);
@@ -48,14 +48,18 @@ pub(crate) fn check_pin(
             copy.write_all(&buffer[..count]).map_err(|_| PinError::Io)?;
         }
     }
-    let mut hex = String::with_capacity(64);
-    for byte in hash.finalize() {
-        write!(hex, "{byte:02x}").expect("writing to a String can't fail");
-    }
-    if hex != sha256 {
+    if hex(&hash.finalize()) != sha256 {
         return Err(PinError::Mismatch);
     }
     Ok(())
+}
+
+pub(super) fn hex(bytes: &[u8]) -> String {
+    let mut text = String::with_capacity(2 * bytes.len());
+    for byte in bytes {
+        write!(text, "{byte:02x}").expect("writing to a String can't fail");
+    }
+    text
 }
 
 #[cfg(test)]

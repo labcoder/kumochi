@@ -2,15 +2,16 @@
 //!
 //! A reduced port of Pele's flowchart parser (MIT; the notice is in THIRD-PARTY-NOTICES.md),
 //! over the forms `Reader` scans. It keeps Pele's membership rule, where a node belongs to
-//! the first group that closes naming it, and refuses recognised syntax outside scene v1's subset
-//! as `Unsupported` instead of dropping it. Unknown header words and refused leading bytes are
-//! also `Unsupported`; D1 does not distinguish another diagram kind from a misspelling.
+//! the first group that closes naming it. Styling, links and titles are skipped unread; other
+//! recognised syntax outside scene v1's subset is refused as `Unsupported`. Unknown header words
+//! and refused leading bytes are also `Unsupported`; D1 does not distinguish another diagram kind
+//! from a misspelling.
 //! Malformed or truncated D1 forms return `Malformed`.
 
-use super::read::{Reader, Stroke, is_word, source_id, text};
+use super::read::{Reader, Stroke, chart, is_word, source_id, split_entity, text};
 use crate::{
     Budget, ErrorCode, Text,
-    limits::MAX_OBJECT_DEPTH,
+    limits::{MAX_LIVE_OBJECTS, MAX_OBJECT_DEPTH},
     record::{Direction, Head, NodeShape},
 };
 use std::collections::BTreeMap;
@@ -22,11 +23,24 @@ pub(super) struct Flow {
     pub reverse: bool,
 }
 
+/// What a name in the source stands for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Named {
+    /// A box this chart adds.
+    New,
+    /// A box an earlier step drew.
+    Drawn,
+    /// One of this chart's groups, at the end of an arrow.
+    Group(usize),
+}
+
 pub(super) struct Node<'a> {
     pub id: &'a str,
+    pub named: Named,
     pub label: Option<Text>,
     pub shape: NodeShape,
-    /// The first group that closed naming this node; `None` is the flowchart's root.
+    /// The first group that closed naming this node, or a named group's parent; `None` is the
+    /// flowchart's root.
     pub owner: Option<usize>,
     /// Where a shape first explicitly declared the node.
     scope: Option<Scope>,
@@ -61,7 +75,13 @@ pub(super) struct Flowchart<'a> {
 impl Flowchart<'_> {
     /// Objects this chart compiles to, its generated root included.
     pub(super) fn objects(&self) -> usize {
-        1 + self.nodes.len() + self.groups.len() + self.edges.len()
+        1 + self
+            .nodes
+            .iter()
+            .filter(|node| node.named == Named::New)
+            .count()
+            + self.groups.len()
+            + self.edges.len()
     }
 }
 
@@ -69,10 +89,21 @@ impl Flowchart<'_> {
 /// stores anything.
 /// # Errors
 /// Returns the first failure; nothing from a failed source is kept.
-pub(super) fn parse(src: &str, budget: usize) -> Result<Flowchart<'_>, ErrorCode> {
+pub(super) fn parse<'a>(
+    src: &'a str,
+    budget: usize,
+    existing: &dyn Fn(&str) -> bool,
+    links: &super::Links<'_>,
+) -> Result<Flowchart<'a>, ErrorCode> {
     let mut parser = Parser {
-        read: Reader { src, pos: 0 },
+        read: Reader {
+            src: chart(src)?,
+            pos: 0,
+        },
         budget,
+        existing,
+        links,
+        pairs: MAX_LIVE_OBJECTS,
         chart: Flowchart {
             flow: Flow {
                 dir: Direction::Down,
@@ -93,9 +124,12 @@ pub(super) fn parse(src: &str, budget: usize) -> Result<Flowchart<'_>, ErrorCode
     Ok(parser.chart)
 }
 
-struct Parser<'a> {
+struct Parser<'a, 'scene> {
     read: Reader<'a>,
     budget: usize,
+    existing: &'scene dyn Fn(&str) -> bool,
+    links: &'scene super::Links<'scene>,
+    pairs: usize,
     chart: Flowchart<'a>,
     nodes: BTreeMap<&'a str, usize>,
     groups: BTreeMap<&'a str, usize>,
@@ -103,7 +137,7 @@ struct Parser<'a> {
     open: Vec<(usize, Vec<usize>)>,
 }
 
-impl<'a> Parser<'a> {
+impl<'a> Parser<'a, '_> {
     fn take(&mut self, count: usize) -> Result<(), ErrorCode> {
         self.budget = self
             .budget
@@ -115,7 +149,7 @@ impl<'a> Parser<'a> {
         self.open.last().map(|(group, _)| *group)
     }
 
-    /// Skips blank and comment lines before the header, refusing configuration.
+    /// Skips blank and comment lines before the header.
     fn prelude(&mut self) -> Result<(), ErrorCode> {
         loop {
             self.read.spaces();
@@ -125,10 +159,8 @@ impl<'a> Parser<'a> {
             }
             if rest.starts_with('\n') {
                 self.read.pos += 1;
-            } else if rest.starts_with("%%{") || rest.starts_with("---") {
-                return Err(ErrorCode::Unsupported);
             } else if rest.starts_with("%%") {
-                self.read.skip_line();
+                self.read.skip_comment()?;
             } else {
                 return Ok(());
             }
@@ -190,11 +222,10 @@ impl<'a> Parser<'a> {
                     self.read.pos += 1;
                     line_start = false;
                 }
-                _ if line_start && self.read.rest().starts_with("%%{") => {
-                    return Err(ErrorCode::Unsupported);
-                }
                 // Only whole-line comments, as Mermaid strips them before parsing.
-                _ if line_start && self.read.rest().starts_with("%%") => self.read.skip_line(),
+                _ if line_start && self.read.rest().starts_with("%%") => {
+                    self.read.skip_comment()?;
+                }
                 _ => {
                     line_start = false;
                     self.statement()?;
@@ -227,23 +258,25 @@ impl<'a> Parser<'a> {
             self.chart.groups[group].flow = Some(flow);
             return Ok(());
         }
-        // Styles, classes, interactions and accessibility text are outside D1.
-        if [
-            "style",
-            "classDef",
-            "class",
-            "click",
-            "linkStyle",
-            "accTitle",
-            "accDescr",
-        ]
-        .iter()
-        .any(|word| self.read.keyword(word))
-            || (self.read.rest().starts_with("call")
-                && self
-                    .read
-                    .peek_at(4)
-                    .is_some_and(|b| b.is_ascii_whitespace()))
+        let rest = self.read.rest();
+        let styling = ["style", "classDef", "class", "linkStyle"];
+        let spaced = |word: &&str| {
+            rest.strip_prefix(*word)
+                .is_some_and(|after| after.starts_with([' ', '\t']))
+        };
+        if styling.iter().any(spaced) || spaced(&"click") {
+            return self.read.skip_styling();
+        }
+        // Mermaid reads a styling word before the `-` or `.` of a longer name, and `call` before
+        // any space or line end, so neither can start a box. Accessibility text is outside D1.
+        let call = rest.strip_prefix("call").is_some_and(|after| {
+            after.is_empty() || after.starts_with(|c: char| c.is_ascii_whitespace())
+        });
+        if call
+            || styling
+                .iter()
+                .chain(&["accTitle", "accDescr"])
+                .any(|word| self.read.keyword(word))
         {
             return Err(ErrorCode::Unsupported);
         }
@@ -281,13 +314,15 @@ impl<'a> Parser<'a> {
         if self.open.len() >= MAX_OBJECT_DEPTH {
             return Err(ErrorCode::TooDeep);
         }
-        self.take(1)?;
         let (id, title) = self.group_header()?;
-        if let Some(id) = id
-            && (self.groups.contains_key(id) || self.nodes.contains_key(id))
-        {
-            // Reopening a group, or sharing an id with a node an edge could join, is outside D1.
+        if id.is_some_and(|id| self.groups.contains_key(id)) {
+            // Reopening a group is outside D1.
             return Err(ErrorCode::Unsupported);
+        }
+        // A name used before its group opens already took the group's slot.
+        let early = id.and_then(|id| self.nodes.get(id).copied());
+        if early.is_none() {
+            self.take(1)?;
         }
         let index = self.chart.groups.len();
         self.chart.groups.push(Group {
@@ -299,8 +334,36 @@ impl<'a> Parser<'a> {
         if let Some(id) = id {
             self.groups.insert(id, index);
         }
+        if let Some(node) = early {
+            self.name_group(node, index)?;
+        }
         self.open.push((index, Vec::new()));
         Ok(())
+    }
+
+    /// Turns a name that arrows used before `group` opened into that group. One that was drawn,
+    /// declared as a box or closed inside another group can't also be this group.
+    fn name_group(&mut self, node: usize, group: usize) -> Result<(), ErrorCode> {
+        let owner = self.group_end(group)?;
+        let node = &mut self.chart.nodes[node];
+        if node.named != Named::New || node.scope.is_some() || node.owner.is_some() {
+            return Err(ErrorCode::Unsupported);
+        }
+        node.named = Named::Group(group);
+        node.owner = owner;
+        Ok(())
+    }
+
+    /// The parent of a group named here, which an arrow meets at its titled frame. Without a title
+    /// there is no frame, and naming it inside a group that doesn't hold it would move it there.
+    fn group_end(&self, group: usize) -> Result<Option<usize>, ErrorCode> {
+        let Group { title, parent, .. } = &self.chart.groups[group];
+        let mut above = *parent;
+        while above != self.scope() {
+            above = self.chart.groups[above.ok_or(ErrorCode::Unsupported)?].parent;
+        }
+        title.as_ref().ok_or(ErrorCode::Unsupported)?;
+        Ok(*parent)
     }
 
     /// `subgraph`, `subgraph id`, `subgraph id[title]` or a quoted header. As in Pele, an
@@ -319,12 +382,17 @@ impl<'a> Parser<'a> {
             self.read.spaces();
             header
         } else {
-            let length = self
-                .read
-                .rest()
-                .find(['[', ';', '\n'])
-                .unwrap_or(self.read.rest().len());
-            let header = &self.read.rest()[..length];
+            // Only the `;` that closes an entity code a label can show doesn't end the statement.
+            let rest = self.read.rest();
+            let mut after = rest;
+            while let Some(next) = after.chars().next().filter(|c| !"[;\n".contains(*c)) {
+                after = match split_entity(after) {
+                    Some((Some(_), after)) => after,
+                    _ => &after[next.len_utf8()..],
+                };
+            }
+            let length = rest.len() - after.len();
+            let header = &rest[..length];
             if header.contains([']', '(', ')', '{', '}', '|', '"']) {
                 return Err(ErrorCode::Malformed);
             }
@@ -334,7 +402,7 @@ impl<'a> Parser<'a> {
         .trim();
         if self.read.peek() == Some(b'[') {
             self.read.pos += 1;
-            let title = self.read.label(b"]")?;
+            let title = self.read.label(&["]"])?;
             return Ok((
                 Some(source_id(header)?),
                 Some(title).filter(|title| !title.as_str().is_empty()),
@@ -369,9 +437,24 @@ impl<'a> Parser<'a> {
             let link = self.read.link()?;
             self.read.spaces();
             let to = self.fan()?;
-            self.take(from.len() * to.len())?;
+            self.pairs = self
+                .pairs
+                .checked_sub(from.len() * to.len())
+                .ok_or(ErrorCode::OverBudget(Budget::LiveObjects))?;
             for &start in &from {
                 for &end in &to {
+                    let a = &self.chart.nodes[start];
+                    let b = &self.chart.nodes[end];
+                    if a.named == Named::Drawn
+                        && b.named == Named::Drawn
+                        && self
+                            .links
+                            .get(&(a.id, b.id))
+                            .is_some_and(|prior| prior.contains(&&link))
+                    {
+                        continue;
+                    }
+                    self.take(1)?;
                     self.chart.edges.push(Edge {
                         from: start,
                         to: end,
@@ -408,22 +491,34 @@ impl<'a> Parser<'a> {
 
     fn node(&mut self) -> Result<usize, ErrorCode> {
         let id = self.read.node_id()?;
-        if self.groups.contains_key(id) {
-            return Err(ErrorCode::Unsupported);
-        }
         let shape = self.read.shape()?;
         if self.read.rest().starts_with(":::") {
-            return Err(ErrorCode::Unsupported);
+            self.read.pos += 3;
+            self.read.node_id()?;
         }
+        let group = self.groups.get(id).copied();
+        let owner = match group {
+            Some(_) if shape.is_some() => return Err(ErrorCode::Unsupported),
+            Some(group) => self.group_end(group)?,
+            None => None,
+        };
         let index = if let Some(&index) = self.nodes.get(id) {
             index
         } else {
-            self.take(1)?;
+            let named = match group {
+                Some(group) => Named::Group(group),
+                None if (self.existing)(id) => Named::Drawn,
+                None => Named::New,
+            };
+            if named == Named::New {
+                self.take(1)?;
+            }
             self.chart.nodes.push(Node {
                 id,
+                named,
                 label: None,
                 shape: NodeShape::Box,
-                owner: None,
+                owner,
                 scope: None,
             });
             self.nodes.insert(id, self.chart.nodes.len() - 1);
@@ -432,7 +527,9 @@ impl<'a> Parser<'a> {
         if let Some((_, named)) = self.open.last_mut() {
             named.push(index);
         }
-        if let Some((shape, label)) = shape {
+        if self.chart.nodes[index].named == Named::New
+            && let Some((shape, label)) = shape
+        {
             self.declare(index)?;
             let node = &mut self.chart.nodes[index];
             node.shape = shape;
@@ -465,8 +562,12 @@ fn flow_of(word: &str) -> Option<Flow> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Stroke, parse};
+    use super::Stroke;
     use crate::{Budget, ErrorCode, Text, record::Head};
+
+    fn parse(src: &str, budget: usize) -> Result<super::Flowchart<'_>, ErrorCode> {
+        super::parse(src, budget, &|_| false, &super::super::Links::new())
+    }
 
     #[test]
     fn directions_titles_and_shapes_are_structural_facts() {
@@ -523,6 +624,13 @@ mod tests {
             Some(ErrorCode::OverBudget(Budget::LiveObjects)),
             "one object over the budget fails"
         );
+        let source = "flowchart LR\nA --> g\nsubgraph g\nend\n";
+        let chart = parse(source, 4).expect("the root, a node, an edge and a group named early");
+        assert_eq!(chart.objects(), 4, "a group named early counts once");
+        assert_eq!(
+            parse(source, 3).err(),
+            Some(ErrorCode::OverBudget(Budget::LiveObjects)),
+        );
     }
 
     #[test]
@@ -552,19 +660,20 @@ mod tests {
                 "flowchart TB\nsubgraph g\ndirection <\nA\nend\n",
                 ErrorCode::Unsupported,
             ),
-            ("flowchart LR\nA ----> B\n", ErrorCode::Unsupported),
-            ("flowchart LR\nA[\"a<br>b\"]\n", ErrorCode::Unsupported),
-            (
-                "flowchart LR\nA --> B[\"test\"]:::hot\n",
-                ErrorCode::Unsupported,
-            ),
+            ("flowchart LR\nA ----o B\n", ErrorCode::Unsupported),
+            ("flowchart LR\nA[\"a<hr>b\"]\n", ErrorCode::Unsupported),
             (
                 "flowchart TB\nsubgraph one\nA[One]\nend\nsubgraph two\nA[Two]\nend\n",
                 ErrorCode::Unsupported,
             ),
-            ("flowchart LR\nA[a &amp; b]\n", ErrorCode::Unsupported),
+            ("flowchart LR\nA[a &copy; b]\n", ErrorCode::Unsupported),
+            ("flowchart LR\ncall", ErrorCode::Unsupported),
+            ("flowchart LR\ncall\r\nA\n", ErrorCode::Unsupported),
+            ("flowchart LR\ncall --> B\n", ErrorCode::Unsupported),
+            ("flowchart LR\nclass-a --> B\n", ErrorCode::Unsupported),
+            ("flowchart LR\nstyle.css --> B\n", ErrorCode::Unsupported),
             (
-                "flowchart LR\nsubgraph g\nA\nend\nA --> g\n",
+                "flowchart LR\nsubgraph g\nA\nend\ng[Box] --> B\n",
                 ErrorCode::Unsupported,
             ),
             (long_label.as_str(), ErrorCode::TooLong),

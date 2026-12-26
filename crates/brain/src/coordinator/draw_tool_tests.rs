@@ -46,7 +46,9 @@ fn offered(sources: Vec<ThreadId>) -> Coordinator {
         panic!("ready");
     };
     ready.trusted_draw = false;
-    ready.images = vec![kumochi_protocol::message::ModelSlug::new("gpt-fixture").expect("slug")];
+    let model = super::routes::info("gpt-fixture");
+    ready.images = Some(vec![model.slug.clone()]);
+    ready.models = vec![model];
     core
 }
 
@@ -62,6 +64,7 @@ fn built(key: BuildKey, sources: Vec<ThreadId>) -> Input {
             help_instructions: None,
         }),
         result: Ok(Built {
+            left_out: false,
             request: crate::context::ModelRequest {
                 tools: crate::context::tools(Origin::Task(T)),
                 ..super::request()
@@ -765,6 +768,7 @@ fn spoken_with_a_tail(sources: Vec<ThreadId>) -> Coordinator {
     let mut core = offered(sources);
     core.current.live_mut().expect("run").reply = Some(crate::voice::reply::Reply::new(
         R,
+        kumochi_protocol::message::SpokenLanguage::English,
         24_000,
         kumochi_protocol::message::OutputGeneration(1),
         crate::voice::reply::ReportMode::Legacy,

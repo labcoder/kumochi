@@ -1,3 +1,4 @@
+// Modified for Kumochi: retain revocation through the window mount.
 //! An app's windows (TS `nsh/desktop`'s `Window`, `WindowRef` and
 //! `currentWindow()`; Rust [`crate::element::desktop::window`]).
 //!
@@ -1131,6 +1132,7 @@ pub enum WindowEvent {
 /// the platform, and what was set since.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct WindowRecord {
+    pub(crate) picks: Option<std::rc::Rc<crate::element::desktop::PickMount>>,
     /// What the platform has.
     pub(crate) sent: WindowAttributes,
     /// Set since the last commit (merged over `sent`).
@@ -1157,6 +1159,7 @@ impl WindowRecord {
         builtin: bool,
     ) -> WindowRecord {
         WindowRecord {
+            picks: None,
             sent: attributes,
             pending: WindowAttributes::default(),
             fitted: None,

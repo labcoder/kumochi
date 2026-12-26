@@ -94,6 +94,11 @@ pub(super) fn owned((id, object): (&WireId, &Object)) -> usize {
         + object.work.data.as_ref().map_or(0, |_| {
             heap::ARC_HEADER + object.work.usage.marks * size_of::<Point>()
         })
+        + object.work.link.as_deref().map_or(0, |link| {
+            heap::ARC_HEADER
+                + size_of_val(link)
+                + link.label.as_ref().map_or(0, |label| label.as_str().len())
+        })
         + object
             .three
             .as_ref()

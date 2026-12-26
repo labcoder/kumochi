@@ -78,11 +78,14 @@ async fn start_screen_picture(brain: &mut Brain) -> (LeaseId, Vec<Effect>) {
             .send(StoreOp::BeginTurn {
                 thread: request.thread,
                 title: None,
+                app: None,
                 run: request.run,
                 text: "words".into(),
+                written: true,
                 screen: Some(kumochi_protocol::message::HeldScreen::Screen),
-                local_default: crate::config::DefaultIntent::Other,
-                local: None,
+                local_default: crate::config::DefaultIntent::Other(None),
+                local: Err(kumochi_protocol::message::ErrorKey::LocalOff.into()),
+                audience: crate::coordinator::Audience::Any,
                 replaced: None,
                 generation: None,
             })
@@ -554,11 +557,14 @@ async fn a_bound_find_keeps_the_round_until_its_picture_settles_unsent() {
             .send(StoreOp::BeginTurn {
                 thread: request.thread,
                 title: None,
+                app: None,
                 run: request.run,
                 text: "words".into(),
+                written: true,
                 screen: Some(kumochi_protocol::message::HeldScreen::Attached),
-                local_default: crate::config::DefaultIntent::Other,
-                local: None,
+                local_default: crate::config::DefaultIntent::Other(None),
+                local: Err(kumochi_protocol::message::ErrorKey::LocalOff.into()),
+                audience: crate::coordinator::Audience::Any,
                 replaced: None,
                 generation: None,
             })

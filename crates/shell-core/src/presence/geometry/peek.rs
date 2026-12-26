@@ -1,15 +1,63 @@
 //! Settled placement and pointer ownership for the bare dock peek.
 
-use kumochi_protocol::message::{DockEdge, DockPosition};
+use kumochi_protocol::message::{DockEdge, DockWidth, Permille};
 
 use super::{Position, along_center, rounded};
 use crate::escape::Escape;
+use crate::presence::kumo::Body;
 use crate::presence::line::machine::RowSpans;
 
 /// The centered second-line button's target, in logical pixels on the card.
 pub const ACTION_WIDTH: f32 = 80.0;
 pub const ACTION_HEIGHT: f32 = 24.0;
 pub const ACTION_TOP: f32 = 50.0;
+/// The top of the card's first line, in logical pixels on the card.
+pub const CARD_TOP: f32 = 27.0;
+/// The card's height under that top at 100% text, less [`CARD_FOOT`].
+pub const CARD_ROOM: f32 = 61.0;
+const CARD_FOOT: f32 = 4.0;
+
+/// The button's width, top and height on a card grown for `text` times the usual text.
+pub fn action_box(text: f32) -> [f32; 3] {
+    [
+        ACTION_WIDTH * text,
+        CARD_TOP + (ACTION_TOP - CARD_TOP) * text,
+        ACTION_HEIGHT * text,
+    ]
+}
+
+/// The system's text size in whole percent, from 100 to the 225 Windows stops at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextSize(u8);
+
+impl Default for TextSize {
+    fn default() -> Self {
+        Self::USUAL
+    }
+}
+
+impl TextSize {
+    pub const USUAL: Self = Self(100);
+
+    /// The nearest text size to `factor` times the usual one.
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::as_conversions,
+        reason = "clamped to 100 through 225"
+    )]
+    pub fn new(factor: f32) -> Self {
+        if factor.is_finite() {
+            Self((factor * 100.0).round().clamp(100.0, 225.0) as u8)
+        } else {
+            Self::default()
+        }
+    }
+
+    pub fn factor(self) -> f32 {
+        f32::from(self.0) / 100.0
+    }
+}
 
 pub(crate) fn pill_depth(scale: f64) -> i32 {
     rounded(6.0 * scale)
@@ -19,7 +67,7 @@ pub(crate) fn pill_depth(scale: f64) -> i32 {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RoundedRect {
     pub rect: [i32; 4],
-    pub radius: f64,
+    pub radius: f32,
 }
 
 /// What a click in the proxy's hit region targets.
@@ -31,6 +79,8 @@ pub enum Hit {
     Peek,
     /// The same visible button must still be shown at both ends of the press.
     Action(Action),
+    /// Kumo himself: a press pulls him off, and its release clicks nothing.
+    Kumo,
 }
 
 /// The peek's one button, on its second line.
@@ -38,8 +88,9 @@ pub enum Hit {
 pub enum Action {
     /// The link's recovery offer.
     Retry(u64),
-    /// Esc's `Stop` or `Clear`, as shown, while Windows refuses plain Esc with a drawing shown.
-    Escape(Escape),
+    /// Esc's `Stop` or `Clear`, as shown, while Windows refuses plain Esc with a drawing shown, and
+    /// the connection it was shown for.
+    Escape(Escape, u64),
 }
 
 /// The hit and input source at one end of a click.
@@ -71,6 +122,7 @@ impl Press {
             Hit::Bar => self.touch_or_pen.then_some(Click::BarTapped),
             Hit::Peek => Some(Click::OpenTyping),
             Hit::Action(action) => Some(Click::Action(action)),
+            Hit::Kumo => None,
         }
     }
 }
@@ -82,8 +134,20 @@ pub enum Visibility {
     Open,
 }
 
-/// The same placement supplies the paint shapes and the hit rows. Kumo and the trail are not
-/// input shapes, and the panel's window owns its own input.
+/// The drawn cloud's width in its own units, whose floor is at 0.
+pub const KUMO_UNITS: f32 = 1.82;
+
+/// The cloud's base and three lobes, each a centre and half size in its units, y up.
+pub const KUMO_SILHOUETTE: [[f32; 4]; 4] = [
+    [0.01, 0.19, 0.56, 0.19],
+    [-0.542, 0.365, 0.365, 0.365],
+    [-0.021, 0.542, 0.542, 0.542],
+    [0.5625, 0.333, 0.354, 0.354],
+];
+
+/// The same placement supplies the paint shapes and the hit rows. Kumo is an input shape only
+/// where [`Shapes::with_kumo_body`] adds him, the trail never is, and the panel's window owns
+/// its own input.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shapes {
     pill: RoundedRect,
@@ -92,13 +156,60 @@ pub struct Shapes {
     panel: RoundedRect,
     band: [i32; 4],
     corridor: [i32; 4],
+    /// Kumo where he takes a press; no width where he takes none.
+    kumo_body: Body,
+    text: TextSize,
 }
 
-/// The usable desktop and, where a dock may sit over the menu, the primary display's top.
+/// The usable desktop and, where a dock may sit over the menu, the primary display's top; then what
+/// the peek and panel are sized for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DockArea {
     pub work: [i32; 4],
     pub top: Option<DisplayTop>,
+    /// The text size the peek and panel grow with.
+    pub text: TextSize,
+    /// How much taller the peek's card is than its usual height, in logical pixels, for the lines a
+    /// wrapped shortcut hint adds.
+    pub taller: u16,
+    pub widths: Widths,
+}
+
+/// How wide the peek and the docked panel are at 100% text, in logical pixels, before the text grows
+/// them and the work area limits them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Widths {
+    pub peek: u16,
+    pub panel: u16,
+}
+
+impl Default for Widths {
+    fn default() -> Self {
+        Self::USUAL
+    }
+}
+
+impl Widths {
+    pub const USUAL: Self = Self {
+        peek: 340,
+        panel: 520,
+    };
+}
+
+impl From<DockWidth> for Widths {
+    fn from(choice: DockWidth) -> Self {
+        match choice {
+            DockWidth::Small => Self::USUAL,
+            DockWidth::Medium => Self {
+                peek: 480,
+                panel: 720,
+            },
+            DockWidth::Large => Self {
+                peek: 600,
+                panel: 900,
+            },
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -119,7 +230,10 @@ impl DisplayTop {
 
 impl From<[i32; 4]> for DockArea {
     fn from(work: [i32; 4]) -> Self {
-        Self { work, top: None }
+        Self {
+            work,
+            ..Self::default()
+        }
     }
 }
 
@@ -133,28 +247,41 @@ impl DockArea {
         }
     }
 
+    /// The card and the panel grown with the text, before the work area limits them. Whole points, as
+    /// they are at 100% text.
+    fn grown(self) -> ([f64; 2], [f64; 2]) {
+        let text = f64::from(self.text.0) / 100.0;
+        let grown = |usual: f64| (usual * text).round();
+        let [card, panel] =
+            [self.widths.peek, self.widths.panel].map(|usual| grown(f64::from(usual)));
+        let foot = f64::from(CARD_TOP + CARD_FOOT) + f64::from(CARD_ROOM) * text;
+        let card_height = foot.round() + f64::from(self.taller);
+        ([card, card_height], [panel, grown(600.0)])
+    }
+
     pub fn envelope_bounds(self, position: Position) -> [i32; 4] {
         self.edge(position.edge_place().0)
     }
 }
 
 impl Position {
-    fn edge_place(self) -> (DockEdge, u16) {
-        let end = DockPosition::MAX_PERMILLE;
+    fn edge_place(self) -> (DockEdge, Permille) {
+        let (end, mid) = (Permille::MAX, Permille::MID);
         match self {
-            Self::TopLeft => (DockEdge::Top, 0),
-            Self::TopCenter | Self::Center => (DockEdge::Top, end / 2),
+            Self::TopLeft => (DockEdge::Top, Permille::ZERO),
+            Self::TopCenter | Self::Center => (DockEdge::Top, mid),
             Self::TopRight => (DockEdge::Top, end),
-            Self::MiddleLeft => (DockEdge::Left, end / 2),
-            Self::MiddleRight => (DockEdge::Right, end / 2),
-            Self::BottomLeft => (DockEdge::Bottom, 0),
-            Self::BottomCenter => (DockEdge::Bottom, end / 2),
+            Self::MiddleLeft => (DockEdge::Left, mid),
+            Self::MiddleRight => (DockEdge::Right, mid),
+            Self::BottomLeft => (DockEdge::Bottom, Permille::ZERO),
+            Self::BottomCenter => (DockEdge::Bottom, mid),
             Self::BottomRight => (DockEdge::Bottom, end),
             Self::Along { edge, permille } => (edge, permille),
         }
     }
 
-    /// Place the dock's shapes in a physical work area at its current scale. Returns `None` if
+    /// Place the dock's shapes in a physical work area at its current scale. The card and panel
+    /// grow with the text, the panel's width to half the work area. Returns `None` if
     /// the inputs are invalid or the edge insets leave no room for the pill, card and panel:
     /// one place yields every shape or none.
     pub fn peek_shapes(self, area: impl Into<DockArea>, scale: f32) -> Option<Shapes> {
@@ -166,10 +293,11 @@ impl Position {
         let right = x.checked_add(width)?;
         y.checked_add(height)?;
         let (edge, permille) = self.edge_place();
+        let ([card_width, card_height], [panel_width, panel_height]) = area.grown();
         let (span, depth, card_span, card_depth, card_inset) = match edge {
-            DockEdge::Top => (width, height, 340.0, 92.0, 64.0),
-            DockEdge::Bottom => (width, height, 340.0, 92.0, 30.0),
-            DockEdge::Left | DockEdge::Right => (height, width, 92.0, 340.0, 30.0),
+            DockEdge::Top => (width, height, card_width, card_height, 64.0),
+            DockEdge::Bottom => (width, height, card_width, card_height, 30.0),
+            DockEdge::Left | DockEdge::Right => (height, width, card_height, card_width, 30.0),
         };
         let scale = f64::from(scale);
         let px = |dp: f64| rounded(dp * scale);
@@ -180,7 +308,9 @@ impl Position {
         }
         let bar_span = top.map_or(span, |t| t.width);
         let center = along_center(bar_span, scale, permille);
-        let bar_start = |size: i32| (center - size / 2).clamp(0, bar_span - size);
+        // Each shape is a window's frame or is laid out from one.
+        let whole = |along: i32| whole(along, scale);
+        let bar_start = |size: i32| whole(center - size / 2).clamp(0, bar_span - size);
         let pill_span = px(64.0).min(bar_span);
         let offset = top.map_or(0, |_| x);
         let rise = match top {
@@ -199,10 +329,11 @@ impl Position {
             return None;
         }
         let panel_inset = px(24.0).checked_sub(rise.min(0))?;
-        let panel_height = px(600.0).min(height - px(48.0));
+        let panel_height = px(panel_height).min(height - px(48.0));
+        let panel_width = px(panel_width).min(whole(width / 2).max(px(520.0)));
         let (panel_span, panel_depth) = match edge {
-            DockEdge::Top | DockEdge::Bottom => (px(520.0), panel_height),
-            DockEdge::Left | DockEdge::Right => (panel_height, px(520.0)),
+            DockEdge::Top | DockEdge::Bottom => (panel_width, panel_height),
+            DockEdge::Left | DockEdge::Right => (panel_height, panel_width),
         };
         let panel_span = panel_span.min(span - 2 * margin);
         let panel_depth = panel_depth.min(depth - panel_inset - margin);
@@ -210,7 +341,8 @@ impl Position {
             return None;
         }
 
-        let start = |size: i32| (center - size / 2 - offset).clamp(margin, span - size - margin);
+        let start =
+            |size: i32| (whole(center - size / 2) - offset).clamp(margin, span - size - margin);
         let band_span = px(96.0).min(bar_span);
         let band_start = bar_start(band_span) - offset;
         let rect = |[along, inward, span, depth]: [i32; 4]| match edge {
@@ -230,7 +362,7 @@ impl Position {
             22.0 * scale,
         );
         let [card_x, card_y, card_width, _] = card.rect;
-        let kumo_x = card_x.checked_add((card_width - kumo) / 2)?;
+        let kumo_x = card_x.checked_add(whole((card_width - kumo) / 2))?;
         kumo_x.checked_add(kumo)?;
         Some(Shapes {
             pill: RoundedRect::new(
@@ -250,11 +382,76 @@ impl Position {
             ),
             band: rect([band_start, -rise, band_span, px(24.0)]),
             corridor: rect([band_start, -rise, band_span, card_inset + rise]),
+            kumo_body: Body::default(),
+            text: area.text,
         })
     }
 }
 
+/// `along` on the nearest whole logical pixel where the scale has them, the only place a Mac's
+/// window sits; unmoved at any other scale.
+fn whole(along: i32, scale: f64) -> i32 {
+    let step = if scale.fract() == 0.0 {
+        rounded(scale)
+    } else {
+        1
+    };
+    along
+        .saturating_add(step / 2)
+        .div_euclid(step)
+        .saturating_mul(step)
+}
+
+/// The columns Kumo's `body` owns in row `y`: from its leftmost part there to its rightmost, the
+/// gaps between them too. The parts are the drawn body's without its soft joins, so on the
+/// peek, at up to 225%, neither outline is over a physical pixel outside the other.
+pub fn body_span(body: Body, y: i32) -> Option<[i32; 2]> {
+    let Body {
+        floor: [x, floor],
+        width,
+    } = body;
+    let unit = width / f64::from(KUMO_UNITS);
+    if unit <= 0.0 {
+        return None;
+    }
+    let up = (floor - f64::from(y) - 0.5) / unit;
+    let mut ends: Option<[f64; 2]> = None;
+    for part in KUMO_SILHOUETTE {
+        let [cx, cy, half, radius] = part.map(f64::from);
+        let dy = up - cy;
+        if up < 0.0 || dy.abs() > radius {
+            continue;
+        }
+        let reach = half - radius + (radius * radius - dy * dy).sqrt();
+        let [left, right] = ends.unwrap_or([cx, cx]);
+        ends = Some([left.min(cx - reach), right.max(cx + reach)]);
+    }
+    let [left, right] = ends?;
+    let [left, right] = [left, right].map(|end| rounded(x + end * unit));
+    (left < right).then_some([left, right])
+}
+
+/// The whole pixels around every row [`body_span`] gives `body`, `[x, y, width, height]`.
+pub fn body_bounds(body: Body) -> [i32; 4] {
+    let [x, floor] = body.floor;
+    let width = body.width.max(0.0);
+    let [left, top] = [x - width, floor - width].map(|side| rounded(side.floor()));
+    let [right, bottom] = [x + width, floor].map(|side| rounded(side.ceil()));
+    [left, top, right - left, bottom - top]
+}
+
 impl Shapes {
+    /// These shapes with Kumo's settled `body` taking its own presses; none takes none.
+    #[must_use]
+    pub fn with_kumo_body(mut self, body: Option<Body>) -> Self {
+        self.kumo_body = body.unwrap_or_default();
+        self
+    }
+
+    fn kumo_span(&self, y: i32) -> Option<[i32; 2]> {
+        body_span(self.kumo_body, y)
+    }
+
     pub fn pill(&self) -> RoundedRect {
         self.pill
     }
@@ -263,7 +460,7 @@ impl Shapes {
         self.card
     }
 
-    /// Kumo's 64-pixel square, centred on the card's upper side. It owns no input pixels.
+    /// Kumo's 64-pixel square, centred on the card's upper side. The square owns no input.
     pub fn kumo(&self) -> [i32; 4] {
         self.kumo
     }
@@ -313,34 +510,37 @@ impl Shapes {
     }
 
     /// Sorted, disjoint, half-open spans in physical screen coordinates. Only the band is owned
-    /// at rest. When open, the corridor already contains the band.
+    /// at rest. When open, the corridor already contains the band, and Kumo can add a third span.
     pub fn row_spans(&self, y: i32, visibility: Visibility) -> RowSpans {
         let mut rows = RowSpans::default();
         if visibility == Visibility::Rest {
             rows[0] = span(self.band, y);
             return rows;
         }
-        match (span(self.corridor, y), self.card.span(y)) {
-            (Some(a), Some(b)) => {
-                let (left, right) = if a[0] <= b[0] { (a, b) } else { (b, a) };
-                if left[1] < right[0] {
-                    rows[0] = Some(left);
-                    rows[1] = Some(right);
-                } else {
-                    rows[0] = Some([left[0], left[1].max(right[1])]);
+        let mut spans = [span(self.corridor, y), self.card.span(y), self.kumo_span(y)];
+        spans.sort_unstable();
+        let mut last = 0;
+        for [left, right] in spans.into_iter().flatten() {
+            match &mut rows[last] {
+                Some(row) if left <= row[1] => row[1] = row[1].max(right),
+                Some(_) => {
+                    last += 1;
+                    rows[last] = Some([left, right]);
                 }
+                row => *row = Some([left, right]),
             }
-            (a, b) => rows[0] = a.or(b),
         }
         rows
     }
 
-    /// Classify a point using the same rows the proxy owns. The band takes precedence over the
-    /// corridor, so clicking the bar never opens the panel.
+    /// Classify a point using the same rows the proxy owns. The band takes precedence over Kumo
+    /// and the corridor, so clicking the bar never opens the panel, and Kumo over what he stands on.
     pub fn hit(&self, [x, y]: [i32; 2], visibility: Visibility) -> Option<Hit> {
         let contains = |[left, right]: [i32; 2]| (left..right).contains(&x);
         if span(self.band, y).is_some_and(contains) {
             Some(Hit::Bar)
+        } else if visibility == Visibility::Open && self.kumo_span(y).is_some_and(contains) {
+            Some(Hit::Kumo)
         } else if visibility == Visibility::Open
             && (self.bar_or_corridor([x, y]) || self.card.span(y).is_some_and(contains))
         {
@@ -364,11 +564,12 @@ impl Shapes {
         {
             let [x, y, width, _] = self.card.rect;
             let px = |dp| rounded(f64::from(dp) * f64::from(scale));
-            let w = px(ACTION_WIDTH).min(width);
+            let [w, top, height] = action_box(self.text.factor()).map(px);
+            let w = w.min(width);
             let left = x + (width - w) / 2;
-            let dy = i64::from(point[1]) - i64::from(y) - i64::from(px(ACTION_TOP));
+            let dy = i64::from(point[1]) - i64::from(y) - i64::from(top);
             if (left..left + w).contains(&point[0])
-                && (0..i64::from(px(ACTION_HEIGHT))).contains(&dy)
+                && (0..i64::from(height)).contains(&dy)
                 && self
                     .card
                     .span(point[1])
@@ -401,10 +602,15 @@ impl Shapes {
 }
 
 impl RoundedRect {
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::as_conversions,
+        reason = "a radius of a few dozen points at a display's scale"
+    )]
     fn new(rect: [i32; 4], radius: f64) -> Self {
         Self {
             rect,
-            radius: radius.min(f64::from(rect[2].min(rect[3])) / 2.0),
+            radius: radius.min(f64::from(rect[2].min(rect[3])) / 2.0) as f32,
         }
     }
 
@@ -412,12 +618,13 @@ impl RoundedRect {
         let [_, top, _, height] = self.rect;
         let [left, right] = span(self.rect, y)?;
         let row = y - top;
-        let dy = self.radius - (f64::from(row.min(height - 1 - row)) + 0.5);
+        let radius = f64::from(self.radius);
+        let dy = radius - (f64::from(row.min(height - 1 - row)) + 0.5);
         if dy <= 0.0 {
             return Some([left, right]);
         }
-        let dx = (self.radius * self.radius - dy * dy).sqrt();
-        let inset = rounded((self.radius - dx - 0.5).ceil().max(0.0));
+        let dx = (radius * radius - dy * dy).sqrt();
+        let inset = rounded((radius - dx - 0.5).ceil().max(0.0));
         (left + inset < right - inset).then_some([left + inset, right - inset])
     }
 }
@@ -429,11 +636,240 @@ fn span([x, y, width, height]: [i32; 4], row: i32) -> Option<[i32; 2]> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Action, Click, DockEdge, DockPosition, Escape, Hit, Position, Press, RoundedRect, RowSpans,
-        Shapes, Visibility,
+        Action, Click, DisplayTop, DockArea, DockEdge, DockWidth, Escape, Hit, Permille, Position,
+        Press, RoundedRect, RowSpans, Shapes, TextSize, Visibility, Widths, body_bounds, body_span,
     };
+    use crate::presence::kumo::Body;
+    use kumochi_protocol::message::DockPosition;
 
     const NONE: RowSpans = [None; 4];
+
+    fn place(value: u16) -> Permille {
+        Permille::new(value).expect("a test permille is within the span")
+    }
+
+    /// Mutations: leave the card at its usual height; grow it over the work area; move its top.
+    #[test]
+    fn a_wrapped_hint_makes_the_card_taller_inside_the_work_area() {
+        let work = [0, 0, 1280, 720];
+        let sides = [
+            Position::TopCenter,
+            Position::BottomCenter,
+            Position::MiddleLeft,
+            Position::MiddleRight,
+        ];
+        for position in sides {
+            let at = |taller| {
+                let area = DockArea {
+                    taller,
+                    ..work.into()
+                };
+                position.peek_shapes(area, 2.0).expect("fits")
+            };
+            let (usual, wrapped, most) = (at(0), at(24), at(u16::MAX));
+            assert_eq!(usual.card.rect[2..], [680, 184]);
+            assert_eq!(wrapped.card.rect[2..], [680, 232], "{position:?}");
+            assert_eq!(wrapped.panel, usual.panel);
+            let [_, y, _, height] = most.card.rect;
+            assert!(y >= 0 && y + height <= 720, "{position:?}: {most:?}");
+        }
+        let top = |taller| {
+            let area = DockArea {
+                taller,
+                ..work.into()
+            };
+            let shapes = Position::TopCenter.peek_shapes(area, 2.0);
+            shapes.expect("fits").card.rect[1]
+        };
+        assert_eq!(top(24), top(0));
+    }
+
+    /// A Mac's window sits only on whole logical pixels: `AppKit` floors a frame's half point,
+    /// so a dock laid out on an odd pixel at 2x never read back where it was asked and its drag
+    /// ended (OSC-1746). The areas, in logical pixels: the display that was seen on, with the
+    /// system's dock on the left and the menu under a camera housing; two short ones that clip
+    /// a side's panel to an odd height, 599 and 479, whose half is no whole pixel; an odd width
+    /// under a housing; and one narrow enough to clip the card to an odd width under Kumo.
+    /// Mutations: start each shape, or Kumo on its card, where its centre and half its size fall.
+    #[test]
+    fn at_a_whole_scale_every_place_puts_every_shape_on_whole_logical_pixels() {
+        let areas = [
+            ([62, 33, 1666, 1084], 1728, Some([771, 956, 32])),
+            ([0, 24, 1280, 647], 1280, None),
+            ([0, 24, 800, 527], 800, None),
+            ([0, 38, 1441, 862], 1441, Some([650, 791, 32])),
+            ([0, 24, 301, 647], 301, None),
+        ];
+        for (scale, factor) in [(2, 2.0), (3, 3.0)] {
+            for (work, width, cutout) in areas {
+                let area = DockArea {
+                    work: work.map(|side| side * scale),
+                    top: Some(DisplayTop {
+                        width: width * scale,
+                        cutout: cutout.map(|housing| housing.map(|side| side * scale)),
+                    }),
+                    ..DockArea::default()
+                };
+                let named = [
+                    Position::TopLeft,
+                    Position::TopCenter,
+                    Position::TopRight,
+                    Position::MiddleLeft,
+                    Position::Center,
+                    Position::MiddleRight,
+                    Position::BottomLeft,
+                    Position::BottomCenter,
+                    Position::BottomRight,
+                ];
+                let along = [
+                    DockEdge::Top,
+                    DockEdge::Bottom,
+                    DockEdge::Left,
+                    DockEdge::Right,
+                ]
+                .into_iter()
+                .flat_map(|edge| {
+                    (0..=Permille::MAX.get()).map(move |permille| Position::Along {
+                        edge,
+                        permille: Permille::new(permille).expect("within the span"),
+                    })
+                });
+                for position in named.into_iter().chain(along) {
+                    let shapes = position.peek_shapes(area, factor).expect("fits");
+                    let bounds = area.envelope_bounds(position);
+                    for rect in [
+                        shapes.pill.rect,
+                        shapes.card.rect,
+                        shapes.kumo,
+                        shapes.panel.rect,
+                        shapes.band,
+                        shapes.corridor,
+                        shapes.envelope(bounds, factor),
+                        shapes.panel_envelope(bounds, factor),
+                    ] {
+                        assert!(
+                            rect.iter().all(|side| side % scale == 0),
+                            "{position:?} in {work:?} at {scale}x: {rect:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// `kumo.wgsl`'s `sd_body`, in its units: how far a point is outside the drawn body.
+    fn drawn(x: f64, y: f64) -> f64 {
+        let smin = |a: f64, b: f64, k: f64| {
+            let h = (k - (a - b).abs()).max(0.0) / k;
+            a.min(b) - h * h * k * 0.25
+        };
+        let q = [(x - 0.01).abs() - 0.54, (y - 0.19).abs() - 0.17];
+        let base = q[0].max(0.0).hypot(q[1].max(0.0)) + q[0].max(q[1]).min(0.0) - 0.02;
+        let lobes = [
+            [-0.542, 0.365, 0.365],
+            [-0.021, 0.542, 0.542],
+            [0.5625, 0.333, 0.354],
+        ];
+        let body = lobes.into_iter().fold(base, |body, [cx, cy, radius]| {
+            smin(body, (x - cx).hypot(y - cy) - radius, 0.05)
+        });
+        -smin(-body, y, 0.03)
+    }
+
+    /// Mutations: a lobe's radius; the floor a row lower.
+    #[test]
+    fn kumo_s_rows_keep_within_a_pixel_of_the_drawn_body() {
+        let side = Position::MiddleLeft
+            .peek_shapes([0, 0, 1440, 900], 1.0)
+            .expect("the display fits it");
+        for (percent, x, floor) in [
+            (100, 900.0, 300.3),
+            (150, 900.25, 300.8),
+            (200, 900.5, 270.06),
+            (225, 900.0, 257.56),
+        ] {
+            let width = 0.64 * f64::from(percent);
+            let floor = [x, floor];
+            let shapes = side.with_kumo_body(Some(Body { floor, width }));
+            let unit = width / 1.82;
+            let outside = |x: i32, y: i32| {
+                let [across, down] = [(x, floor[0]), (y, floor[1])]
+                    .map(|(at, from)| (f64::from(at) + 0.5 - from) / unit);
+                drawn(across, -down) * unit
+            };
+            // Above the card, so a row holds nothing but him.
+            for y in 100..320 {
+                let row = shapes.row_spans(y, Visibility::Open)[0].unwrap_or([900, 900]);
+                for x in (780..row[0]).chain(row[1]..1020) {
+                    assert!(
+                        outside(x, y) >= -1.0,
+                        "drawn, not his: {x}, {y} at {percent}%"
+                    );
+                }
+                if row[0] < row[1] {
+                    let ends = [row[0], row[1] - 1].map(|x| outside(x, y));
+                    assert!(
+                        ends[0].max(ends[1]) <= 1.0,
+                        "his, not drawn: {y} at {percent}%"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Kumo takes only the pixels of his body's outline, over all but the bar, and only when a
+    /// body is given. Mutations: his square; the card before him; him before the bar; him at rest.
+    #[test]
+    fn kumo_owns_his_drawn_body_on_the_open_peek_only_where_he_is_given() {
+        use Visibility::{Open, Rest};
+
+        let body = |x, floor| {
+            Some(Body {
+                floor: [x, floor],
+                width: 64.0,
+            })
+        };
+        let bare = |position: Position| {
+            position
+                .peek_shapes([0, 0, 1440, 900], 1.0)
+                .expect("the display fits it")
+        };
+        let side = bare(Position::MiddleLeft);
+        assert_eq!(side.row_spans(372, Open), NONE);
+        let pulled = side.with_kumo_body(body(200.0, 410.0));
+        assert_eq!(pulled.row_spans(371, Open), NONE, "above his crown");
+        assert_eq!(
+            pulled.row_spans(372, Open),
+            [Some([194, 204]), None, None, None]
+        );
+        assert_eq!(
+            pulled.row_spans(400, Open),
+            [Some([169, 232]), None, None, None]
+        );
+        assert_eq!(pulled.row_spans(372, Rest), NONE);
+        assert_eq!(pulled.hit([194, 372], Rest), None);
+        let hits = [[194, 372], [204, 372], [169, 400], [168, 400]];
+        assert_eq!(
+            hits.map(|at| pulled.hit(at, Open)),
+            [Some(Hit::Kumo), None, Some(Hit::Kumo), None]
+        );
+        assert_eq!(pulled.with_kumo_body(None), side);
+
+        let top = bare(Position::TopCenter);
+        let pulled = top.with_kumo_body(body(720.0, 70.0));
+        assert_eq!(top.hit([720, 40], Open), Some(Hit::Peek));
+        let hits = [[720, 23], [720, 40], [690, 40], [720, 68], [720, 71]];
+        assert_eq!(
+            hits.map(|at| pulled.hit(at, Open)),
+            [Hit::Bar, Hit::Kumo, Hit::Peek, Hit::Kumo, Hit::Peek].map(Some)
+        );
+        assert_eq!(pulled.row_spans(40, Open), top.row_spans(40, Open));
+        let press = Press {
+            hit: Hit::Kumo,
+            touch_or_pen: false,
+        };
+        assert_eq!(press.released_on(Some(press)), None);
+    }
 
     #[test]
     fn the_owned_rects_are_the_band_at_rest_and_the_corridor_and_card_open_and_hold_every_row() {
@@ -511,6 +947,168 @@ mod tests {
         }
     }
 
+    /// The card and panel in points on a taskbar's work area, at 100%, 150%, 200% and 225% text.
+    #[test]
+    fn the_peek_and_panel_grow_with_the_text_inside_the_work_area() {
+        let cards = [[340, 92], [510, 123], [680, 153], [765, 168]];
+        let sized = |[width, height]: [i32; 2], scale: u8, percent: u8| {
+            let area = DockArea {
+                text: TextSize::new(f32::from(percent) / 100.0),
+                ..[0, 0, width, height - 48 * i32::from(scale)].into()
+            };
+            let shapes = [
+                Position::TopCenter,
+                Position::BottomRight,
+                Position::MiddleLeft,
+            ]
+            .map(|at| at.peek_shapes(area, f32::from(scale)).expect("fits"));
+            for shape in shapes {
+                for rect in [shape.card().rect, shape.panel().rect] {
+                    let [x, y, w, h] = rect;
+                    let [_, _, right, bottom] = area.work;
+                    assert!(x >= 0 && y >= 0 && x + w <= right && y + h <= bottom);
+                }
+                assert_eq!(shape.card().rect[3], shapes[0].card().rect[3]);
+            }
+            let points = |[_, _, w, h]: [i32; 4]| [w, h].map(|side| side / i32::from(scale));
+            [
+                points(shapes[0].card().rect),
+                points(shapes[0].panel().rect),
+            ]
+        };
+        for (screen, scale, panels) in [
+            (
+                [1920, 1080],
+                1,
+                [[520, 600], [780, 900], [960, 984], [960, 984]],
+            ),
+            (
+                [2560, 1440],
+                1,
+                [[520, 600], [780, 900], [1040, 1200], [1170, 1344]],
+            ),
+            (
+                [1366, 768],
+                1,
+                [[520, 600], [683, 672], [683, 672], [683, 672]],
+            ),
+        ] {
+            for ((percent, card), panel) in [100, 150, 200, 225].into_iter().zip(cards).zip(panels)
+            {
+                assert_eq!(
+                    sized(screen, scale, percent),
+                    [card, panel],
+                    "{screen:?} at {percent}%"
+                );
+            }
+        }
+        for (percent, card) in [
+            (100, [340, 92]),
+            (150, [510, 123]),
+            (200, [616, 153]),
+            (225, [616, 168]),
+        ] {
+            assert_eq!(
+                sized([1280, 720], 2, percent),
+                [card, [520, 264]],
+                "{percent}%"
+            );
+        }
+    }
+
+    /// Each choice's card and panel, in points: at 100% text, at 200%, and on a display too small to
+    /// tell the wider two apart. Mutations: let the panel's floor follow the choice; let Large pass
+    /// half the work area; leave the card at one width.
+    #[test]
+    fn each_width_choice_sizes_the_peek_and_panel_inside_its_limits() {
+        let widths = |choice: DockWidth, screen: [i32; 2], percent: u8| {
+            let area = DockArea {
+                text: TextSize::new(f32::from(percent) / 100.0),
+                widths: Widths::from(choice),
+                ..[0, 0, screen[0], screen[1]].into()
+            };
+            let [top, side] = [Position::TopCenter, Position::MiddleRight]
+                .map(|at| at.peek_shapes(area, 1.0).expect("fits"));
+            let at = |shapes: Shapes| [shapes.card().rect[2], shapes.panel().rect[2]];
+            assert_eq!(at(top), at(side), "{choice:?} on {screen:?}");
+            at(top)
+        };
+        for (screen, percent, [small, medium, large]) in [
+            ([2560, 1392], 100, [[340, 520], [480, 720], [600, 900]]),
+            ([2560, 1392], 200, [[680, 1040], [960, 1280], [1200, 1280]]),
+            ([1728, 1041], 100, [[340, 520], [480, 720], [600, 864]]),
+            ([1366, 720], 100, [[340, 520], [480, 683], [600, 683]]),
+            ([800, 600], 100, [[340, 520], [480, 520], [600, 520]]),
+        ] {
+            assert_eq!(widths(DockWidth::Small, screen, percent), small);
+            assert_eq!(widths(DockWidth::Medium, screen, percent), medium);
+            assert_eq!(widths(DockWidth::Large, screen, percent), large);
+        }
+    }
+
+    /// At 225% text the wider widths meet the work area's limits: the peek stops at its margins and
+    /// the panel at half. Mutations: drop either limit; limit the width before the text grows it.
+    #[test]
+    fn wider_widths_stop_at_the_work_area_at_the_largest_text() {
+        let medium = Widths {
+            peek: 480,
+            panel: 720,
+        };
+        let large = Widths {
+            peek: 600,
+            panel: 900,
+        };
+        for (screen, widths, card, panel) in [
+            ([1280, 800], medium, 1080, [640, 704]),
+            ([1280, 800], large, 1256, [640, 704]),
+            ([1440, 900], medium, 1080, [720, 804]),
+            ([1440, 900], large, 1350, [720, 804]),
+        ] {
+            let work = [0, 0, screen[0], screen[1] - 48];
+            let area = DockArea {
+                text: TextSize::new(2.25),
+                widths,
+                ..work.into()
+            };
+            for at in [
+                Position::TopLeft,
+                Position::TopCenter,
+                Position::BottomRight,
+                Position::MiddleLeft,
+                Position::MiddleRight,
+            ] {
+                let shapes = at.peek_shapes(area, 1.0).expect("fits");
+                for [x, y, w, h] in [shapes.card().rect, shapes.panel().rect] {
+                    assert!(x >= 12 && x + w <= work[2] - 12, "{screen:?} {at:?}");
+                    assert!(y >= 12 && y + h <= work[3] - 12, "{screen:?} {at:?}");
+                }
+                let side = matches!(at, Position::MiddleLeft | Position::MiddleRight);
+                let across = if side { card.min(work[2] - 42) } else { card };
+                assert_eq!(shapes.card().rect[2..], [across, 168], "{screen:?} {at:?}");
+                assert_eq!(shapes.panel().rect[2..], panel, "{screen:?} {at:?}");
+            }
+        }
+    }
+
+    /// The button's whole drawn box takes the press on a grown card, and nothing past it does.
+    #[test]
+    fn the_peeks_button_takes_presses_over_its_grown_box() {
+        let area = DockArea {
+            text: TextSize::new(2.0),
+            ..[0, 0, 1440, 900].into()
+        };
+        let shapes = Position::TopCenter.peek_shapes(area, 1.0).expect("fits");
+        let hit = |point| {
+            shapes.hit_with_action(point, Visibility::Open, 1.0, Some(Action::Retry(7)))
+                == Some(Hit::Action(Action::Retry(7)))
+        };
+        assert_eq!(shapes.card().rect, [380, 64, 680, 153]);
+        assert!(hit([640, 137]) && hit([799, 184]));
+        for past in [[639, 137], [800, 184], [640, 136], [799, 185]] {
+            assert!(!hit(past), "{past:?}");
+        }
+    }
+
     #[test]
     fn retry_requires_the_same_visible_offer_at_both_ends_of_a_card_press() {
         let shapes = Position::TopCenter
@@ -535,7 +1133,7 @@ mod tests {
                     point,
                     Visibility::Open,
                     1.0,
-                    Some(Action::Escape(Escape::Stop)),
+                    Some(Action::Escape(Escape::Stop, 1)),
                 )
                 .map(|hit| Press {
                     hit,
@@ -746,7 +1344,7 @@ mod tests {
                 ..
             } = case;
             let at = format!("{position:?} at {scale}");
-            let (pill_radius, radius) = (3.0 * f64::from(scale), 22.0 * f64::from(scale));
+            let (pill_radius, radius) = (3.0 * scale, 22.0 * scale);
             let shapes = position.peek_shapes(area, scale).expect("desktop fits");
             assert_eq!(
                 shapes.pill(),
@@ -857,6 +1455,16 @@ mod tests {
                 shape: Shapes::kumo,
                 expected: [max - 64, 0, 64, 64],
             },
+            Boundary {
+                position: Position::Along {
+                    edge: DockEdge::Left,
+                    permille: Permille::ZERO,
+                },
+                refused: ([0, min, 1440, 167], 1.0),
+                accepted: ([0, min + 1, 1440, 167], 1.0),
+                shape: Shapes::kumo,
+                expected: [168, min, 64, 64],
+            },
         ];
         for case in cases {
             let ((refused, at), (accepted, scale)) = (case.refused, case.accepted);
@@ -943,7 +1551,7 @@ mod tests {
                 desk,
                 1.0,
                 DockEdge::Left,
-                0,
+                Permille::ZERO,
                 [5, 44, 6, 64],
                 [168, 0, 64, 64],
                 [30, 64, 340, 92],
@@ -953,7 +1561,7 @@ mod tests {
                 desk,
                 1.0,
                 DockEdge::Right,
-                DockPosition::MAX_PERMILLE,
+                Permille::MAX,
                 [1429, 792, 6, 64],
                 [1208, 714, 64, 64],
                 [1070, 778, 340, 92],
@@ -963,7 +1571,7 @@ mod tests {
                 above_left,
                 1.5,
                 DockEdge::Right,
-                0,
+                Permille::ZERO,
                 [-17, -1284, 9, 96],
                 [-348, -1350, 96, 96],
                 [-555, -1254, 510, 138],
@@ -973,7 +1581,7 @@ mod tests {
                 above_left,
                 1.5,
                 DockEdge::Left,
-                DockPosition::MAX_PERMILLE,
+                Permille::MAX,
                 [-2152, -162, 9, 96],
                 [-1908, -279, 96, 96],
                 [-2115, -183, 510, 138],
@@ -983,7 +1591,7 @@ mod tests {
             let shapes = Position::Along { edge, permille }
                 .peek_shapes(area, scale)
                 .expect("desktop fits");
-            let at = format!("{edge:?} at {permille}, scale {scale}");
+            let at = format!("{edge:?} at {permille:?}, scale {scale}");
             assert_eq!(shapes.kumo(), kumo, "{at}");
             assert_eq!(shapes.card().rect, card, "{at}");
             assert_eq!(shapes.pill().rect, pill, "{at}");
@@ -1057,7 +1665,7 @@ mod tests {
     fn an_along_place_moves_the_pill_card_and_hit_rows_at_fractional_scale() {
         let shapes = Position::from(DockPosition::Along {
             edge: DockEdge::Left,
-            permille: 237,
+            permille: place(237),
         })
         .peek_shapes([-1800, -1125, 1800, 1125], 1.25)
         .expect("desktop fits");
@@ -1167,7 +1775,7 @@ mod tests {
         let area = [0, i32::MIN, 1440, 900];
         let shapes = Position::Along {
             edge: DockEdge::Left,
-            permille: 0,
+            permille: Permille::ZERO,
         }
         .peek_shapes(area, 1.0)
         .expect("fits");
@@ -1189,6 +1797,25 @@ mod tests {
                 None,
                 "{area:?}, {scale}"
             );
+        }
+    }
+
+    /// Mutations: cut the box off at his shoulders or his crown; leave no clear pixel beside him.
+    #[test]
+    fn a_body_s_box_holds_every_row_he_owns_and_clear_pixels_beside_them() {
+        for (x, width) in [(300.0, 32.0), (300.5, 32.0), (-41.25, 48.0), (900.0, 80.0)] {
+            let body = Body {
+                floor: [x, 200.0],
+                width,
+            };
+            let [left, top, across, down] = body_bounds(body);
+            let owned = |y| body_span(body, y);
+            assert_eq!([owned(top - 1), owned(top + down)], [None, None]);
+            let rows: Vec<_> = (top..top + down).filter_map(owned).collect();
+            assert!(rows.len() > 10, "{rows:?}");
+            for [from, to] in rows {
+                assert!(left < from && to < left + across, "{from}..{to}");
+            }
         }
     }
 }

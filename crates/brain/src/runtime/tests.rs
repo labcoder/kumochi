@@ -31,6 +31,8 @@ mod accounts;
 mod anthropic;
 #[path = "ask_tests.rs"]
 mod asks;
+#[path = "attached_tests.rs"]
+mod attached;
 #[cfg(windows)]
 #[path = "claude_publish_tests.rs"]
 mod claude_publish;
@@ -51,6 +53,8 @@ pub(super) mod holds;
 mod jobs;
 #[path = "lease_tests.rs"]
 mod leases;
+#[path = "local_turn_tests.rs"]
+mod local_turns;
 #[path = "loop_tests.rs"]
 mod loops;
 #[path = "page_tests.rs"]
@@ -365,6 +369,33 @@ fn speech_controls_reach_the_coordinator_and_an_output_rate_out_of_bounds_ends_t
 }
 
 #[test]
+fn a_users_clear_and_a_named_one_reach_their_own_inputs_within_the_same_cap() {
+    use kumochi_protocol::message::{MAX_VISIBLE_SCENES, SceneId};
+    let four = vec![SceneId(1); MAX_VISIBLE_SCENES];
+    let five = vec![SceneId(1); MAX_VISIBLE_SCENES + 1];
+    let over = Err(super::Ended::Broken(
+        "more scenes cleared than can be visible",
+    ));
+    for (scene_ids, asked, named) in [
+        (
+            four.clone(),
+            Ok(Some(Input::Clear {
+                scenes: four.clone(),
+            })),
+            Ok(Some(Input::ClearScenes { scenes: four })),
+        ),
+        (five, over.clone(), over),
+    ] {
+        let clear = ControlToBrain::ClearDrawing {
+            scene_ids: scene_ids.clone(),
+        };
+        assert_eq!(super::controls::control_input(clear), asked);
+        let clear = ControlToBrain::ClearScenes { scene_ids };
+        assert_eq!(super::controls::control_input(clear), named);
+    }
+}
+
+#[test]
 fn scene_v1_control_reaches_the_canonical_drawing_consumer() {
     use kumochi_protocol::message::{SceneCuts, SceneFailure};
     let cut = kumochi_protocol::message::SceneCut {
@@ -453,6 +484,8 @@ struct Shell<S> {
     scenes: Option<Vec<SceneDescriptor>>,
     /// Every `Settings` read, in order.
     views: Vec<SettingsView>,
+    /// Each run whose turn it was told the brain kept or not, in order.
+    kept: Vec<(RunId, bool)>,
     /// Control frames other than pings that arrived while it waited on data, for the next
     /// control read.
     held: VecDeque<ControlToShell>,
@@ -470,6 +503,7 @@ impl<S: AsyncRead + AsyncWrite> Shell<S> {
             thread: None,
             scenes: None,
             views: Vec::new(),
+            kept: Vec::new(),
             held: VecDeque::new(),
         }
     }
@@ -545,7 +579,8 @@ impl<S: AsyncRead + AsyncWrite> Shell<S> {
         self.control_out.write_all(&frame).await.expect("sent");
     }
 
-    /// The next control frame for tests unrelated to the global cleanup indicator.
+    /// The next control frame for tests unrelated to the global cleanup indicator. The store's word
+    /// on a turn goes to `kept`.
     async fn next_control(&mut self) -> Result<Option<ControlToShell>, frame::FrameError> {
         loop {
             match self.next_wire_control().await? {
@@ -554,6 +589,7 @@ impl<S: AsyncRead + AsyncWrite> Shell<S> {
                     | ControlToShell::TaskAttention { .. }
                     | ControlToShell::TaskCounts(_),
                 ) => {}
+                Some(ControlToShell::TurnKept { run, kept }) => self.kept.push((run, kept)),
                 other => return Ok(other),
             }
         }
@@ -584,6 +620,7 @@ impl<S: AsyncRead + AsyncWrite> Shell<S> {
                 Some(
                     ControlToShell::Account(_)
                     | ControlToShell::Connections(_)
+                    | ControlToShell::LocalServer(_)
                     | ControlToShell::ScreenHolds(_),
                 ) => {}
                 other => return other,
@@ -629,7 +666,9 @@ impl<S: AsyncRead + AsyncWrite> Shell<S> {
                 ControlToShell::Settings { view, .. } => self.views.push(view),
                 ControlToShell::Account(_)
                 | ControlToShell::Connections(_)
-                | ControlToShell::ScreenHolds(_) => {}
+                | ControlToShell::LocalServer(_)
+                | ControlToShell::ScreenHolds(_)
+                | ControlToShell::DrawingNotReturned { .. } => {}
                 other => panic!("unexpected {other:?}"),
             }
         }
@@ -770,6 +809,7 @@ async fn startup_text_metrics_are_rejected_on_the_live_data_link() {
             &ready,
             1,
             None,
+            &crate::runtime::hold::Uploads::default(),
             None,
             None,
         )
@@ -822,6 +862,7 @@ fn patient_brain_with(scratch: &Scratch, engine: Box<dyn Engine>) -> Brain {
         crate::runtime::Selected::Fixture(engine),
         scratch.config(),
         crate::test_support::accounts(scratch),
+        crate::connections::model::budget::Budget::messages_from_env(),
         crate::runtime::IssueEpochs::default(),
     )
     .expect("brain")
@@ -1199,6 +1240,56 @@ async fn turns_beyond_the_queue_while_the_store_is_behind_end_the_connection() {
     brain.close().await;
 }
 
+/// The app `task` is stored as linked to.
+fn linked_app(scratch: &Scratch, task: u64) -> Option<String> {
+    rusqlite::Connection::open(scratch.db())
+        .expect("reader")
+        .query_row(
+            "SELECT app FROM threads WHERE id = ?1",
+            [i64::try_from(task).expect("small")],
+            |row| row.get(0),
+        )
+        .expect("the task")
+}
+
+/// An app's name reaches the store with the turn it was sent for, takes no place in the turn
+/// queue, and goes with a pair that ends before that turn. Mutation: keep the last name instead
+/// of the next turn's, or keep it past the pair.
+#[tokio::test]
+async fn an_app_is_stored_with_the_task_its_turn_starts() {
+    let scratch = Scratch::new("task-app");
+    let mut brain = test_support::brain(&scratch, "0 text a\n0 text b");
+    let mut tap = Tap::from_env();
+    for (names, submits, stored) in [
+        (vec!["Notes"; 2 * MAX_PENDING_TURNS], false, None),
+        (vec![], true, None),
+        (vec!["Mail", "Notes"], true, Some("Notes")),
+    ] {
+        let ((control, data), mut shell) = duplex();
+        let client = async {
+            for name in names {
+                let named = DataToBrain::TaskApp {
+                    turn: 1,
+                    app: kumochi_protocol::message::AppName::new(name).expect("a name"),
+                };
+                let frame = frame::encode(&named, Pipe::Data).expect("encodes");
+                shell.data_out.write_all(&frame).await.expect("sent");
+            }
+            if submits {
+                shell.submit("go").await;
+                while shell.state().await.1 != Phase::Answering {}
+                let thread = shell.thread.expect("the new task").0;
+                let app = linked_app(&scratch, thread);
+                assert_eq!(app.as_deref(), stored);
+            }
+            drop(shell);
+        };
+        let (ended, ()) = tokio::join!(brain.serve(control, data, &mut tap), client);
+        assert_eq!(ended, Ended::Lost);
+    }
+    brain.close().await;
+}
+
 #[tokio::test]
 async fn a_full_control_queue_still_applies_store_effects() {
     let scratch = Scratch::new("full-control");
@@ -1246,7 +1337,10 @@ async fn a_full_control_queue_still_applies_store_effects() {
     assert_eq!(reply.expect("answered"), Some(Input::RunStored { run }));
     brain.offline(Input::RunStored { run });
     brain.close().await;
-    assert_eq!(outcomes(&scratch), [outcome("interrupted", "stop")]);
+    assert_eq!(
+        outcomes(&scratch),
+        [outcome("interrupted", "connection/stopped/not_sent")]
+    );
 }
 
 /// A lost shell leaves a replaced run whose turn is still being written, and a held turn behind
@@ -1274,7 +1368,7 @@ async fn runs_a_lost_shell_left_reach_the_store_before_another_connects() {
     let scratch = Scratch::new("idle");
     let mut brain = Box::pin(lose_the_shell_mid_write(&scratch)).await;
     let expected = [
-        outcome("interrupted", "replaced"),
+        outcome("interrupted", "connection/replaced/not_sent"),
         outcome("interrupted", "shell_lost"),
     ];
     let stored = async {
@@ -1297,7 +1391,7 @@ async fn closing_stores_what_a_lost_shell_left() {
     assert_eq!(
         outcomes(&scratch),
         [
-            outcome("interrupted", "replaced"),
+            outcome("interrupted", "connection/replaced/not_sent"),
             outcome("interrupted", "shell_lost"),
         ]
     );
@@ -1487,6 +1581,7 @@ async fn a_dormant_typed_screen_turn_is_answered_at_once() {
     };
     let scratch = Scratch::new("typed-screen-dormant");
     let mut brain = test_support::brain(&scratch, "0 text a");
+    brain.holds.refuse_typed_screens();
     let ((control, data), mut shell) = duplex();
     let mut tap = Tap::from_env();
     let client = async {
@@ -1498,6 +1593,7 @@ async fn a_dormant_typed_screen_turn_is_answered_at_once() {
                 t_qpc: 5,
                 excluded_qpc: 6,
                 pointer: ReleasePointer(PhysicalPoint([7, 8])),
+                display: None,
                 notice: NoticeRevision::FIRST,
             })),
             thread: None,
@@ -1524,5 +1620,35 @@ async fn a_dormant_typed_screen_turn_is_answered_at_once() {
     };
     let (ended, ()) = tokio::join!(brain.serve(control, data, &mut tap), client);
     assert_eq!(ended, Ended::Lost);
+    brain.close().await;
+}
+
+/// A send granted for words sent on to its model is told so, and says when it first writes. Mutation:
+/// don't tell it.
+#[tokio::test]
+async fn a_granted_send_knows_it_carries_words_sent_on() {
+    use crate::connections::model::Lease as _;
+    use crate::engines::{Answer, SendGate};
+
+    let scratch = Scratch::new("grant-words-sent-on");
+    let mut brain = test_support::brain(&scratch, "");
+    let (core, key) = crate::coordinator::sent_on_built();
+    *brain.coordinator = core;
+    let gate = SendGate::new(
+        key,
+        std::sync::Arc::clone(&brain.asks),
+        brain.inputs_tx.clone(),
+    );
+    let ask = tokio::spawn(async move { gate.ask().await });
+    let asked = brain.inputs.recv().await.expect("asked");
+    let granted = brain.coordinator.handle(asked).expect("current");
+    brain.apply(granted, None).expect("no link");
+    let Answer::Grant(mut lease) = ask.await.expect("answered") else {
+        panic!("granted");
+    };
+    lease.wrote();
+    let said = brain.inputs.try_recv();
+    assert!(matches!(said, Ok(Input::SendWrote { .. })), "{said:?}");
+    drop(lease);
     brain.close().await;
 }

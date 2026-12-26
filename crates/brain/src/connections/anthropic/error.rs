@@ -1,6 +1,10 @@
 //! Closed recovery from the public errors reference, read 2026-11-05:
 //! <https://platform.claude.com/docs/en/api/errors> (including 402 `billing_error`).
+//! Data retention refusal, read 2026-12-22 in that reference's "Data retention required" and in
+//! <https://platform.claude.com/docs/en/manage-claude/api-and-data-retention>.
 //! Legacy credit text: <https://platform.claude.com/docs/en/about-claude/api-credits-for-subscribers>.
+//! Spend limits: <https://platform.claude.com/docs/en/api/rate-limits#spend-limits> and
+//! <https://platform.claude.com/docs/en/api/messages/create>.
 
 use std::fmt;
 
@@ -14,6 +18,7 @@ use zeroize::Zeroizing;
 use crate::connections::{error::Recovery, http_client::MAX_BODY_BYTES, model};
 
 const CREDIT_MESSAGE: &str = "Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.";
+const RETENTION_MESSAGE: &str = "In order to access this model, your organization or workspace must have data retention enabled.";
 
 /// Provider categories whose text never reaches diagnostics.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,7 +32,15 @@ pub enum Kind {
     /// The provider is overloaded.
     Overloaded,
     /// Billing needs attention.
+    Billing,
+    /// The account is out of API credit.
     Credit,
+    /// A spending limit was reached.
+    SpendLimit,
+    /// The request is too large.
+    TooLarge,
+    /// The model runs only where data is kept for 30 days.
+    Retention,
     /// A transient provider failure.
     Api,
     /// The request cannot be used as sent.
@@ -36,12 +49,12 @@ pub enum Kind {
     Other,
 }
 
-/// One bounded provider refusal. Its body remains private and wiped on drop.
-#[derive(Clone, PartialEq, Eq)]
+/// One bounded provider refusal. Only its classification survives the read.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProviderFailure {
     status: u16,
     kind: Kind,
-    body: Secret<Zeroizing<Vec<u8>>>,
+    whole: bool,
     pub(crate) origin: model::error::RejectionOrigin,
 }
 
@@ -56,12 +69,26 @@ impl ProviderFailure {
             return Err(Failure::Protocol);
         }
         let value = serde_json::from_slice::<Value>(body.expose()).ok();
+        drop(body);
         Ok(Self {
             status,
             kind: classify(status, value.as_ref()),
-            body,
+            whole: value.as_ref().is_some_and(|value| {
+                named(value).is_some()
+                    && value.as_object().is_some_and(|fields| {
+                        fields
+                            .keys()
+                            .all(|field| matches!(field.as_str(), "type" | "error" | "request_id"))
+                    })
+            }),
             origin: model::error::RejectionOrigin::Unproven,
         })
+    }
+
+    /// Whether the body is a whole Messages error object and nothing else: not an answer, one with
+    /// an error beside it, a gateway's page or bytes that stop early.
+    pub(crate) fn is_whole(&self) -> bool {
+        self.whole
     }
 
     /// The HTTP status, or 200 for an SSE refusal.
@@ -89,49 +116,74 @@ impl ProviderFailure {
     #[must_use]
     pub fn user_error(&self) -> UserError {
         let (key, action) = match self.kind {
-            Kind::Authentication | Kind::Permission => {
-                (ErrorKey::AnthropicKeyRejected, Some(Action::OpenSettings))
-            }
-            Kind::Credit => (ErrorKey::AnthropicCredit, Some(Action::OpenSettings)),
+            Kind::Authentication => (ErrorKey::AnthropicKeyRejected, Some(Action::OpenSettings)),
+            Kind::Permission => (ErrorKey::AnthropicPermission, None),
+            Kind::Credit => (ErrorKey::AnthropicCredit, None),
+            Kind::Billing => (ErrorKey::AnthropicBilling, None),
+            Kind::SpendLimit => (ErrorKey::AnthropicSpendLimit, None),
+            Kind::TooLarge => (ErrorKey::AnthropicTooLarge, None),
+            // No wire action opens the model picker; the saved message's row in Chat does.
+            Kind::Retention => (ErrorKey::AnthropicRetention, None),
             Kind::RateLimited => (ErrorKey::AnthropicRateLimited, Some(Action::Retry)),
-            Kind::Overloaded | Kind::Api => (ErrorKey::AnthropicUnreachable, Some(Action::Retry)),
-            Kind::InvalidRequest | Kind::Other => (ErrorKey::RequestRefused, None),
+            Kind::Overloaded => (ErrorKey::AnthropicBusy, Some(Action::Retry)),
+            Kind::Api => (ErrorKey::AnthropicUnreachable, Some(Action::Retry)),
+            Kind::InvalidRequest => (ErrorKey::AnthropicInvalid, None),
+            Kind::Other => (ErrorKey::RequestRefused, None),
         };
         user_error(key, action)
     }
 }
 
+/// The type a Messages error object names, or `None` when `value` isn't one.
+fn named(value: &Value) -> Option<&str> {
+    (value["type"] == "error" && value["error"]["message"].is_string())
+        .then(|| value["error"]["type"].as_str())
+        .flatten()
+}
+
 /// The closed category for a refusal's status and, when it parsed, its JSON.
 fn classify(status: u16, value: Option<&Value>) -> Kind {
-    let kind = value
-        .filter(|value| value["type"] == "error" && value["error"]["message"].is_string())
-        .and_then(|value| value["error"]["type"].as_str());
+    let kind = value.and_then(named);
     match (status, kind) {
         (401, _) | (_, Some("authentication_error")) => Kind::Authentication,
         (403, _) | (_, Some("permission_error")) => Kind::Permission,
-        (402, _) | (_, Some("billing_error")) => Kind::Credit,
-        (400, Some("invalid_request_error"))
-            if value.and_then(|value| value["error"]["message"].as_str())
-                == Some(CREDIT_MESSAGE) =>
+        (402, _) | (_, Some("billing_error")) => Kind::Billing,
+        (413, _) | (_, Some("request_too_large")) => Kind::TooLarge,
+        (429, Some("rate_limit_error"))
+            if matches!(
+                value.and_then(|v| v["error"]["details"]["error_code"].as_str()),
+                Some("enforced_spend_limit_reached" | "contract_spend_limit_reached")
+            ) =>
         {
-            Kind::Credit
+            Kind::SpendLimit
+        }
+        (400, Some("invalid_request_error")) => {
+            match value.and_then(|v| v["error"]["message"].as_str()) {
+                Some(CREDIT_MESSAGE) => Kind::Credit,
+                Some(text) if text.eq_ignore_ascii_case(RETENTION_MESSAGE) => Kind::Retention,
+                Some(text) if spend_limit(text) => Kind::SpendLimit,
+                _ => Kind::InvalidRequest,
+            }
         }
         (429, _) | (_, Some("rate_limit_error")) => Kind::RateLimited,
         (529, _) | (_, Some("overloaded_error")) => Kind::Overloaded,
         (500..=599, _) | (_, Some("api_error" | "timeout_error")) => Kind::Api,
-        (400, _) | (_, Some("invalid_request_error")) => Kind::InvalidRequest,
+        (_, Some("invalid_request_error")) => Kind::InvalidRequest,
         _ => Kind::Other,
     }
 }
 
-impl fmt::Debug for ProviderFailure {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ProviderFailure")
-            .field("status", &self.status)
-            .field("kind", &self.kind)
-            .field("bytes", &self.body.expose().len())
-            .finish_non_exhaustive()
-    }
+fn spend_limit(message: &str) -> bool {
+    [
+        "You have reached your specified API usage limits",
+        "You have reached your specified workspace API usage limits",
+    ]
+    .iter()
+    .any(|start| {
+        message
+            .strip_prefix(start)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', '.', ':', ',']))
+    })
 }
 
 impl fmt::Display for ProviderFailure {
@@ -153,7 +205,9 @@ pub enum Failure {
     Rebuild,
     /// A request budget has been spent.
     Spent,
-    /// I/O failed or stalled.
+    /// No connection opened in time, or it failed before a write was attempted; nothing was sent.
+    Unreachable,
+    /// I/O failed or stalled after a write may have sent some of the request.
     Transport,
     /// The send's own lease stopped admitting writes after one may have written. Only its
     /// picture's grant refuses, so the coordinator names why; it's never sent again on its own.
@@ -182,14 +236,10 @@ impl Failure {
         {
             return Self::Protocol;
         }
-        let Ok(body) = super::request::encode(event, MAX_BODY_BYTES) else {
-            return Self::Protocol;
-        };
-        // The event as already read decides the category; the body only travels, bounded.
         Self::Provider(ProviderFailure {
             status: 200,
             kind: classify(200, Some(event)),
-            body: Secret::new(body),
+            whole: false,
             origin: model::error::RejectionOrigin::Unproven,
         })
     }
@@ -199,7 +249,8 @@ impl Failure {
     pub fn recovery(&self) -> Recovery {
         match self {
             Self::Provider(error) => error.recovery(),
-            Self::Transport
+            Self::Unreachable
+            | Self::Transport
             | Self::Truncated
             | Self::Rebuild
             | Self::Protocol
@@ -216,7 +267,11 @@ impl Failure {
             Self::Credential => {
                 user_error(ErrorKey::AnthropicKeyRejected, Some(Action::OpenSettings))
             }
-            Self::Transport | Self::Truncated | Self::Rebuild | Self::BackpressureTimeout => {
+            Self::Unreachable
+            | Self::Transport
+            | Self::Truncated
+            | Self::Rebuild
+            | Self::BackpressureTimeout => {
                 user_error(ErrorKey::AnthropicUnreachable, Some(Action::Retry))
             }
             Self::Protocol => user_error(ErrorKey::ResponseUnreadable, Some(Action::Retry)),
@@ -240,6 +295,7 @@ impl From<model::error::Failure> for Failure {
             model::error::Failure::Credential => Self::Credential,
             model::error::Failure::Rebuild => Self::Rebuild,
             model::error::Failure::Spent => Self::Spent,
+            model::error::Failure::Unreachable => Self::Unreachable,
             model::error::Failure::Transport => Self::Transport,
             model::error::Failure::Withheld => Self::Withheld,
             model::error::Failure::Incomplete | model::error::Failure::Truncated => Self::Truncated,
@@ -256,6 +312,7 @@ impl fmt::Debug for Failure {
             Self::Credential => f.write_str("Credential"),
             Self::Rebuild => f.write_str("Rebuild"),
             Self::Spent => f.write_str("Spent"),
+            Self::Unreachable => f.write_str("Unreachable"),
             Self::Transport => f.write_str("Transport"),
             Self::Withheld => f.write_str("Withheld"),
             Self::Protocol => f.write_str("Protocol"),

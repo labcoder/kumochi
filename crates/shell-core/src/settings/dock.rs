@@ -28,6 +28,12 @@ impl Settings {
             .or(self.view.as_ref().map(|view| view.dock_position))
     }
 
+    pub fn dock_position_saving(&self) -> bool {
+        self.pending
+            .iter()
+            .any(|pending| matches!(pending.slot, Slot::Dock(_)))
+    }
+
     pub fn send_dock_position(
         &mut self,
         position: DockPosition,

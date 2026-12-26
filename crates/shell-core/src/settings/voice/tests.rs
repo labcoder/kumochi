@@ -11,6 +11,8 @@ fn input_view(speech_input: PartState) -> VoiceView {
     VoiceView {
         speech_input,
         spoken_replies: PartState::Ready,
+        multilingual: None,
+        gpu: None,
     }
 }
 
@@ -35,6 +37,7 @@ pub(in crate::settings) fn saved(policy: SttUnload) -> SettingsView {
         microphone: None,
         warn_on_working_quit: true,
         help_instructions: None,
+        spoken_language: kumochi_protocol::message::SpokenLanguage::English,
     }
 }
 
@@ -560,6 +563,8 @@ fn spoken_replies_setup_tracks_its_own_status_and_needs_an_explicit_request() {
     let view = |spoken_replies| VoiceView {
         speech_input: PartState::Ready,
         spoken_replies,
+        multilingual: None,
+        gpu: None,
     };
     assert!(state.receive_voice(Some(7), 7, view(PartState::NotInstalled)));
     assert_eq!(
@@ -659,6 +664,8 @@ fn only_current_queued_cancel_that_affects_input_requests_local_input_revocation
             VoiceView {
                 speech_input: input,
                 spoken_replies: PartState::Downloading { done: 1, total: 2 },
+                multilingual: None,
+                gpu: None,
             }
         ));
         let save = Save::Voice(state.voice_setup_intent(SpokenReplies).expect("cancel"));
@@ -689,6 +696,8 @@ fn only_the_current_pair_shows_deferred_saved_talk_back_without_settling_prefere
         VoiceView {
             speech_input: PartState::Ready,
             spoken_replies: PartState::Ready,
+            multilingual: None,
+            gpu: None,
         }
     ));
     assert!(state.send_stt_unload(SttUnload::After15Min, |_| true));
@@ -711,6 +720,8 @@ fn only_the_current_pair_shows_deferred_saved_talk_back_without_settling_prefere
         VoiceView {
             speech_input: PartState::Ready,
             spoken_replies: PartState::Ready,
+            multilingual: None,
+            gpu: None,
         }
     ));
     assert_eq!(state.talk_back_choice(), Some(true));
@@ -832,6 +843,8 @@ fn spoken_replies_are_ready_only_once_this_session_reports_them() {
     let loading = VoiceView {
         speech_input: PartState::Ready,
         spoken_replies: PartState::Loading,
+        multilingual: None,
+        gpu: None,
     };
     assert!(state.receive_voice(Some(7), 7, loading));
     assert!(!state.voice_ready(7, SpokenReplies));

@@ -1,21 +1,25 @@
-//! Parakeet through sherpa-onnx's C API, loaded at run time under a fixed policy (see
-//! `docs/development/voice.md`, "Speech input"). The ABI here is shared; only Windows has a load
-//! policy yet (`staging.rs`), so elsewhere nothing constructs [`Sherpa`].
+//! Parakeet and Supertonic through sherpa-onnx's C API, loaded at run time under a fixed policy (see
+//! `docs/development/voice.md`, "Speech input"). Windows stages the DLLs; the Mac fixture checks
+//! this ABI on its resident signed pair and can reuse it across recognizers.
 //!
 //! Nothing here is `Send`: the libraries, the recognizer, its streams and their results all live
 //! on the thread that loaded them, and each guard borrows from the one that made it, so the borrow
 //! checker keeps the native destroy order: result, stream, recognizer, sherpa-onnx, ONNX Runtime.
 
 mod abi;
+#[cfg(test)]
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod arm64_fixture;
 #[cfg(windows)]
 mod staging;
 mod telemetry;
+mod voice;
 // Two attributes, so clippy still sees the module as test code.
 #[cfg(test)]
 #[cfg(windows)]
 pub(crate) mod tests;
 
-use std::ffi::{CStr, CString, c_char};
+use std::ffi::{CStr, CString, c_char, c_void};
 use std::marker::PhantomData;
 use std::mem;
 use std::path::Path;
@@ -23,13 +27,22 @@ use std::ptr::NonNull;
 
 use kumochi_protocol::message::MAX_TRANSCRIPT_BYTES;
 
-use self::abi::{RawRecognizer, RawStream, RecognizerConfig, RecognizerResult};
+use self::abi::{
+    GeneratedAudio, GenerationConfig, RawRecognizer, RawStream, RawTts, RecognizerConfig,
+    RecognizerResult, TtsConfig,
+};
 use super::Untrusted;
 use super::library::{Library, RawExport};
 
+#[cfg(speech_leaf_fixture)]
+pub(crate) use super::speech_fixture::Models;
 pub(crate) use super::speech_wire::NativeError;
+#[cfg(not(speech_leaf_fixture))]
+pub(crate) type Models = Path;
 #[cfg(windows)]
 pub(crate) use staging::staging_root;
+#[cfg(windows)]
+pub(crate) use voice::Voice;
 
 /// Decoder threads [S5].
 const THREADS: i32 = 8;
@@ -53,6 +66,17 @@ type AcceptWaveform = unsafe extern "C-unwind" fn(*const RawStream, i32, *const 
 type DecodeStream = unsafe extern "C-unwind" fn(*const RawRecognizer, *const RawStream);
 type GetResult = unsafe extern "C-unwind" fn(*const RawStream) -> *const RecognizerResult;
 type DestroyResult = unsafe extern "C-unwind" fn(*const RecognizerResult);
+type CreateTts = unsafe extern "C-unwind" fn(*const TtsConfig) -> *const RawTts;
+type DestroyTts = unsafe extern "C-unwind" fn(*const RawTts);
+/// Its progress callback and the callback's argument are always null here.
+type Generate = unsafe extern "C-unwind" fn(
+    *const RawTts,
+    *const c_char,
+    *const GenerationConfig,
+    *const c_void,
+    *mut c_void,
+) -> *const GeneratedAudio;
+type DestroyAudio = unsafe extern "C-unwind" fn(*const GeneratedAudio);
 type StaticStr = unsafe extern "C-unwind" fn() -> *const c_char;
 
 /// The closed table of the C functions Kumochi calls. Its pointers never leave `Sherpa`.
@@ -65,6 +89,10 @@ struct Fns {
     decode_stream: DecodeStream,
     get_result: GetResult,
     destroy_result: DestroyResult,
+    create_tts: CreateTts,
+    destroy_tts: DestroyTts,
+    generate: Generate,
+    destroy_audio: DestroyAudio,
     version: StaticStr,
     git_sha1: StaticStr,
 }
@@ -121,6 +149,31 @@ impl Fns {
                 // const SherpaOnnxOfflineRecognizerResult *)`.
                 unsafe { mem::transmute::<RawExport, DestroyResult>(raw) }
             },
+            create_tts: {
+                let raw = export(c"SherpaOnnxCreateOfflineTts")?;
+                // SAFETY: c-api.h: `const SherpaOnnxOfflineTts *SherpaOnnxCreateOfflineTts(
+                // const SherpaOnnxOfflineTtsConfig *)`.
+                unsafe { mem::transmute::<RawExport, CreateTts>(raw) }
+            },
+            destroy_tts: {
+                let raw = export(c"SherpaOnnxDestroyOfflineTts")?;
+                // SAFETY: c-api.h: `void SherpaOnnxDestroyOfflineTts(const SherpaOnnxOfflineTts *)`.
+                unsafe { mem::transmute::<RawExport, DestroyTts>(raw) }
+            },
+            generate: {
+                let raw = export(c"SherpaOnnxOfflineTtsGenerateWithConfig")?;
+                // SAFETY: c-api.h: `const SherpaOnnxGeneratedAudio *
+                // SherpaOnnxOfflineTtsGenerateWithConfig(const SherpaOnnxOfflineTts *,
+                // const char *, const SherpaOnnxGenerationConfig *, callback, void *)`; the callback
+                // is a nullable function pointer, as wide as a data pointer.
+                unsafe { mem::transmute::<RawExport, Generate>(raw) }
+            },
+            destroy_audio: {
+                let raw = export(c"SherpaOnnxDestroyOfflineTtsGeneratedAudio")?;
+                // SAFETY: c-api.h: `void SherpaOnnxDestroyOfflineTtsGeneratedAudio(
+                // const SherpaOnnxGeneratedAudio *)`.
+                unsafe { mem::transmute::<RawExport, DestroyAudio>(raw) }
+            },
             version: {
                 let raw = export(c"SherpaOnnxGetVersionStr")?;
                 // SAFETY: c-api.h: `const char *SherpaOnnxGetVersionStr()`.
@@ -133,6 +186,28 @@ impl Fns {
             },
         })
     }
+
+    fn check_release(&self) -> Result<(), NativeError> {
+        // SAFETY: c-api.h's `SherpaOnnxGetVersionStr` takes nothing and returns a static string.
+        let version = unsafe { (self.version)() };
+        // SAFETY: c-api.h's `SherpaOnnxGetGitSha1` takes nothing and returns a static string.
+        let git_sha1 = unsafe { (self.git_sha1)() };
+        if version.is_null() || git_sha1.is_null() {
+            return Err(NativeError::Abi);
+        }
+        // SAFETY: non-null, NUL-terminated and static, per c-api.h.
+        let version = unsafe { CStr::from_ptr(version) };
+        // SAFETY: non-null, NUL-terminated and static, per c-api.h.
+        let git_sha1 = unsafe { CStr::from_ptr(git_sha1) };
+        release(version, git_sha1)
+    }
+}
+
+fn release(version: &CStr, git_sha1: &CStr) -> Result<(), NativeError> {
+    if version.to_bytes() != VERSION || git_sha1.to_bytes() != GIT_SHA1 {
+        return Err(NativeError::Abi);
+    }
+    Ok(())
 }
 
 /// sherpa-onnx and the ONNX Runtime it imports, loaded and checked.
@@ -149,6 +224,15 @@ pub(crate) struct Sherpa {
 }
 
 impl Sherpa {
+    #[cfg(speech_leaf_fixture)]
+    pub(in crate::platform) fn resident(
+        ort: Library,
+        sherpa: impl FnOnce() -> Result<Library, NativeError>,
+    ) -> Result<Self, NativeError> {
+        telemetry::disable(&ort)?;
+        Self::new(sherpa()?, ort)
+    }
+
     /// Takes sherpa-onnx and the ONNX Runtime it imports, both loaded under the platform's policy,
     /// and resolves the exports Kumochi calls.
     fn new(sherpa: Library, ort: Library) -> Result<Self, NativeError> {
@@ -161,7 +245,7 @@ impl Sherpa {
                 return Err(error);
             }
         };
-        Ok(Self {
+        let loaded = Self {
             fns,
             _sherpa_dll: Some(sherpa),
             _ort_dll: Some(ort),
@@ -170,29 +254,16 @@ impl Sherpa {
             _release: None,
             #[cfg(all(test, windows))]
             fake: None,
-        })
-    }
-
-    fn check_release(&self) -> Result<(), NativeError> {
-        // SAFETY: c-api.h's `SherpaOnnxGetVersionStr` takes nothing and returns a static string.
-        let version = unsafe { (self.fns.version)() };
-        // SAFETY: c-api.h's `SherpaOnnxGetGitSha1` takes nothing and returns a static string.
-        let git_sha1 = unsafe { (self.fns.git_sha1)() };
-        if version.is_null() || git_sha1.is_null() {
-            return Err(NativeError::Abi);
-        }
-        // SAFETY: non-null, NUL-terminated and static, per c-api.h.
-        let version = unsafe { CStr::from_ptr(version) };
-        // SAFETY: non-null, NUL-terminated and static, per c-api.h.
-        let git_sha1 = unsafe { CStr::from_ptr(git_sha1) };
-        if version.to_bytes() != VERSION || git_sha1.to_bytes() != GIT_SHA1 {
-            return Err(NativeError::Abi);
-        }
-        Ok(())
+        };
+        loaded.fns.check_release()?;
+        Ok(loaded)
     }
 
     /// Creates Parakeet's recognizer from the model files in `models`.
-    pub(crate) fn recognizer(&self, models: &Path) -> Result<Recognizer<'_>, NativeError> {
+    pub(crate) fn recognizer(&self, models: &Models) -> Result<Recognizer<'_>, NativeError> {
+        #[cfg(speech_leaf_fixture)]
+        let (models, held) = models.open(&MODEL_FILES)?;
+        #[cfg(not(speech_leaf_fixture))]
         let held = super::ModelFiles::open(models, &MODEL_FILES).map_err(|error| match error {
             Untrusted::Reparse | Untrusted::Unsafe => NativeError::ModelPath,
             error => untrusted(error),
@@ -375,4 +446,30 @@ fn untrusted(error: Untrusted) -> NativeError {
 fn a_library_without_the_c_api_lacks_its_exports() {
     let library = Library::load(&super::library::tests::system_library()).expect("it loads");
     assert_eq!(Fns::resolve(&library).map(drop), Err(NativeError::Symbol));
+}
+
+#[test]
+fn both_sherpa_release_identifiers_are_required() {
+    assert_eq!(release(c"2.0.1", c"af2d8d81"), Ok(()));
+    assert_eq!(release(c"2.0.0", c"af2d8d81"), Err(NativeError::Abi));
+    assert_eq!(release(c"2.0.1", c"af2d8d80"), Err(NativeError::Abi));
+}
+
+#[cfg(speech_leaf_fixture)]
+#[test]
+fn failed_telemetry_or_a_failed_second_open_never_unloads_the_first_image() {
+    let scratch = crate::scratch::dir("speech-partial");
+    let ort = super::unix::library::tests::cold_image(&scratch, "telemetry");
+    let stopped = Sherpa::resident(Library::speech(&ort).unwrap(), || {
+        panic!("sherpa opened before telemetry was disabled")
+    });
+    assert_eq!(stopped.err(), Some(NativeError::Telemetry));
+    assert!(Library::preloaded(&ort).unwrap());
+    let first = super::unix::library::tests::cold_image(&scratch, "partial");
+    let partial = || {
+        let _first = Library::speech(&first)?;
+        Library::speech(&scratch.join("missing.dylib"))
+    };
+    assert!(partial().is_err());
+    assert!(Library::preloaded(&first).unwrap());
 }

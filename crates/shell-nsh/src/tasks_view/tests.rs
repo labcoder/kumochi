@@ -1,8 +1,9 @@
 use std::cell::RefCell;
 
+use kumochi_protocol::message::AppName;
 use kumochi_protocol::message::{TaskCounts, ThreadId};
 use kumochi_shell_core::custody::{
-    Answer, Custody, EditorId, Entered, Facts, Field, Host, Kind, Pressed, Shown, Source,
+    Answer, Custody, EditorId, Entered, Facts, Field, Host, Kind, Pressed, Reader, Shown, Source,
 };
 use kumochi_shell_core::presence::typing::{Admission, Submission};
 use kumochi_shell_core::presence::wanted::Landing;
@@ -13,8 +14,7 @@ use nsh_core::{Core, EventKind, EventPayload, LiveRegion, MountItem, Points, Siz
 use super::*;
 use crate::platform::TextEngine;
 use crate::platform::shell::chat::boxed::BoxInput;
-use crate::platform::shell::chat::compose::Asking;
-use crate::platform::shell::chat::tasks::{Stopped, StoppedBy};
+use crate::platform::shell::chat::tasks::{CardQuestion, Stopped, StoppedBy};
 use crate::ui::theme as palette;
 use crate::words::catalog;
 
@@ -130,9 +130,9 @@ fn a_narrowed_search_keeps_search_and_never_says_it_matched_nothing() {
     );
 }
 
-struct Overview<const REFUSED: bool = false>;
+struct Overview<const REFUSED: bool = false, const REASON: bool = false>;
 
-impl<const REFUSED: bool> Component for Overview<REFUSED> {
+impl<const REFUSED: bool, const REASON: bool> Component for Overview<REFUSED, REASON> {
     type Props = ();
     type Event = NoEvent;
 
@@ -143,6 +143,7 @@ impl<const REFUSED: bool> Component for Overview<REFUSED> {
             state.told(BoxTold::Unsent {
                 thread: ThreadId(2),
                 text: Text::TurnUnsentKept,
+                reason: REASON.then_some(ErrorKey::LocalUnsent),
             });
         }
         content(state, || false, |_| {})
@@ -275,18 +276,29 @@ fn the_overview_shows_each_group_with_its_count_then_show_sleeping_at_the_foot()
     }
 }
 
+/// The line gives the brain's reason after it, when there is one. Mutations: drop the reason in
+/// `TasksState::told`, or in `notice_line`.
 #[test]
 fn an_unsent_reply_stays_readable_and_distinct_on_its_card() {
-    for look in [palette::Look::Day, palette::Look::Dusk] {
+    let plain = || Root::new::<Overview<true>>(|| ());
+    let reasoned = || Root::new::<Overview<true, true>>(|| ());
+    let kept = "Not sent. Your message is kept.";
+    let why = "Not sent. Your message is kept. The model changed, so this wasn't sent. You wrote \
+               it for the model on this computer.";
+    for (look, root, message) in [
+        (palette::Look::Day, plain(), kept),
+        (palette::Look::Dusk, plain(), kept),
+        (palette::Look::Day, reasoned(), why),
+        (palette::Look::Dusk, reasoned(), why),
+    ] {
         let mut core = Core::new(
             TextEngine::default(),
             Extent::new(Points(520.0), Points(1200.0)),
         );
         core.set_tokens(palette::tokens().expect("the product theme"));
         core.set_appearance(palette::appearance(look));
-        core.mount_root(&Root::new::<Overview<true>>(|| ()));
+        core.mount_root(&root);
         let items = core.commit().expect("the overview mounted").items;
-        let message = "Not sent. Your message is kept.";
         let (node, style) = palette::tests::assert_card_text(&core, &items, look, message, None);
         assert_eq!(style.font_size, Points(12.0));
         let ink = nsh_core::color::Rgba::from(style.color);
@@ -405,6 +417,8 @@ fn a_later_projection_reads_each_cards_time_again() {
     let edit = EventPayload::Text {
         text: "on".into(),
         count: 1,
+        stamp: core.input_stamp(clock),
+        splice: None,
     };
     core.component_event(clock, EventKind::ChangeText, &edit);
     let changed = core.commit().expect("the later projection").items;
@@ -521,9 +535,10 @@ fn nothing_mounts_an_empty_line() {
 
 #[test]
 fn the_search_field_says_search_and_is_named_for_tasks() {
-    let (_, items) = mounted(ready(Vec::new(), 0));
+    let (mut core, items) = mounted(ready(Vec::new(), 0));
     let (field, placeholder) = items
         .iter()
+        .rev()
         .find_map(|item| match item {
             MountItem::Input { id, config } => Some((*id, config.placeholder.clone())),
             _ => None,
@@ -535,6 +550,8 @@ fn the_search_field_says_search_and_is_named_for_tasks() {
         _ => None,
     });
     assert_eq!(label.as_deref(), Some("Search tasks"));
+    let fault = crate::platform::panel::ring_fault(&mut core, field);
+    assert_eq!(fault, None, "its focus ring");
 }
 
 /// Custody where the pump would be, for the card reply fields a test mounts: each post is decided
@@ -559,6 +576,7 @@ fn card_facts() -> Facts<'static> {
         turn: 1,
         working: None,
         needs_you: &[ThreadId(2)],
+        to: Reader::Unknown { local: false },
     }
 }
 
@@ -680,15 +698,26 @@ fn a_cards_refusal_shows_under_it_and_its_sent_reply_closes_it() {
     let pane = state.cards.with_untracked(|cards| cards.reply_pane);
     field.follow(pane.map(|pane| (SlotKey::Task(ThreadId(2)), pane)));
     assert!(field.edited("21 to 25"));
-    field.press();
-    let [TasksInput::Card(ThreadId(2), BoxInput::Press { source, words })] = &pressed.take()[..]
+    field.press(Seen::default());
+    let [
+        TasksInput::Card(
+            ThreadId(2),
+            BoxInput::Press {
+                seen,
+                source,
+                words,
+            },
+        ),
+    ] = &pressed.take()[..]
     else {
         panic!("the field pressed once");
     };
+    assert_eq!(*seen, Seen::default(), "a reply holds no image");
     assert_eq!(words, "21 to 25");
     state.told(BoxTold::Unsent {
         thread: ThreadId(2),
         text: Text::TurnBusy,
+        reason: None,
     });
     let shows = |state: TasksState| {
         (
@@ -701,7 +730,7 @@ fn a_cards_refusal_shows_under_it_and_its_sent_reply_closes_it() {
         shows(state),
         (
             "21 to 25".into(),
-            Some((ThreadId(2), Text::TurnBusy)),
+            Some((ThreadId(2), Text::TurnBusy, None)),
             Some(ThreadId(2))
         )
     );
@@ -759,6 +788,49 @@ impl Component for Replying {
 }
 
 #[test]
+fn a_mounted_reply_reports_only_the_committed_phrase() {
+    let mut core = Core::new(
+        TextEngine::default(),
+        Extent::new(Points(520.0), Points(1200.0)),
+    );
+    core.set_tokens(palette::tokens().expect("the product theme"));
+    core.mount_root(&Root::new::<Replying>(|| ()));
+    let field = reply_field(&core.commit().unwrap().items);
+    let stamp = core.input_stamp(field);
+    let mark =
+        |composing| EventPayload::Map(vec![("composing", nsh_core::PayloadValue::Bool(composing))]);
+    core.component_event(field, EventKind::CompositionChange, &mark(true));
+    let typed = |count, text: &str| EventPayload::Text {
+        text: text.into(),
+        count,
+        stamp,
+        splice: None,
+    };
+    core.component_event(field, EventKind::ChangeText, &typed(1, "に"));
+    core.component_event(field, EventKind::SubmitEditing, &typed(1, "に"));
+    assert_eq!(REPLIED.take(), []);
+    core.component_event(field, EventKind::ChangeText, &typed(2, "日本"));
+    core.component_event(field, EventKind::CompositionChange, &mark(false));
+    core.component_event(field, EventKind::SubmitEditing, &typed(2, "日本"));
+    let replies = REPLIED.take();
+    let [
+        TasksInput::Card(
+            ThreadId(2),
+            BoxInput::Press {
+                source,
+                words,
+                seen,
+            },
+        ),
+    ] = replies.as_slice()
+    else {
+        panic!("one reply")
+    };
+    assert_eq!(*seen, Seen::default());
+    assert_eq!((source.edits, words.as_str()), (1, "日本"));
+}
+
+#[test]
 fn an_open_reply_field_is_named_for_its_task_and_sends_its_words_there() {
     let mut core = Core::new(
         TextEngine::default(),
@@ -794,10 +866,20 @@ fn an_open_reply_field_is_named_for_its_task_and_sends_its_words_there() {
         let typed = EventPayload::Text {
             text: words.into(),
             count: 1,
+            stamp: core.input_stamp(field),
+            splice: None,
         };
         core.component_event(field, EventKind::ChangeText, &typed);
         core.component_event(field, EventKind::SubmitEditing, &typed);
     }
+    // An Enter made on words older than the box's newest write presses nothing.
+    let older = EventPayload::Text {
+        text: "21 to 25".into(),
+        count: 1,
+        stamp: core.input_stamp(field) - 1,
+        splice: None,
+    };
+    core.component_event(field, EventKind::SubmitEditing, &older);
     drop(core.commit());
     let send = pressable(&core, &items, "Send");
     assert!(core.component_event(
@@ -807,12 +889,20 @@ fn an_open_reply_field_is_named_for_its_task_and_sends_its_words_there() {
     ));
     let replies = REPLIED.take();
     let [
-        TasksInput::Card(ThreadId(2), BoxInput::Press { source, words }),
+        TasksInput::Card(
+            ThreadId(2),
+            BoxInput::Press {
+                seen,
+                source,
+                words,
+            },
+        ),
         pressed,
     ] = replies.as_slice()
     else {
         panic!("expected a press from nonblank Enter and one from Send, got {replies:?}");
     };
+    assert_eq!(*seen, Seen::default(), "a reply holds no image");
     assert_eq!(words, "21 to 25");
     assert_eq!(source.edits, 2, "the blank words and then the reply");
     assert_eq!(
@@ -820,12 +910,138 @@ fn an_open_reply_field_is_named_for_its_task_and_sends_its_words_there() {
         &TasksInput::Card(
             ThreadId(2),
             BoxInput::Press {
+                seen: Seen::default(),
                 source: *source,
                 words: "21 to 25".into(),
             }
         ),
         "both gestures pressed the same words at the same source"
     );
+}
+
+type CardStep = Box<dyn FnOnce(TasksState)>;
+
+thread_local! {
+    static CARD_STEPS: std::cell::Cell<Option<async_channel::Sender<CardStep>>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Task 2's reply open over custody's desk; the test runs each step inside the view.
+struct Rejoining;
+
+impl Component for Rejoining {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        let state = TasksState::fixture();
+        state.cards.set(shown());
+        let send = CardDesk::new(state, |_| {}).send();
+        state.toggle(ThreadId(2));
+        let (step, steps) = async_channel::unbounded::<CardStep>();
+        CARD_STEPS.set(Some(step));
+        drop(nsh_core::element::spawn(async move {
+            while let Ok(step) = steps.recv().await {
+                step(state);
+            }
+        }));
+        content(state, || false, send)
+    }
+}
+
+/// A card's reply field leaves its task's slot, refuses a late edit that was already on its way,
+/// then takes the slot back with the task's empty draft: the empty words reach the field once and
+/// replace the refused edit. Mutation: bind the reply's draft as a plain value.
+#[test]
+fn a_reply_that_takes_its_slot_back_replaces_a_refused_late_edit() {
+    let mut core = Core::new(
+        TextEngine::default(),
+        Extent::new(Points(520.0), Points(1200.0)),
+    );
+    core.set_tokens(palette::tokens().expect("the product theme"));
+    core.mount_root(&Root::new::<Rejoining>(|| ()));
+    let field = reply_field(&core.commit().expect("the overview mounted").items);
+    let values = |core: &mut Core<TextEngine>, step: CardStep| {
+        let steps = CARD_STEPS.take().expect("mounted");
+        steps.try_send(step).expect("the view runs steps");
+        CARD_STEPS.set(Some(steps));
+        core.run_component_tasks();
+        let items = core.commit().map_or_default(|batch| batch.items);
+        assert!(
+            !items.iter().any(|i| matches!(i,
+                MountItem::Delete { id } | MountItem::Remove { id } if *id == field)),
+            "the reply field stays"
+        );
+        (items.iter())
+            .filter_map(|i| match i {
+                MountItem::InputValue {
+                    id, text, count, ..
+                } if *id == field => Some((text.clone(), *count)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let pane = std::rc::Rc::new(std::cell::Cell::new(None));
+    let left = values(&mut core, {
+        let pane = std::rc::Rc::clone(&pane);
+        Box::new(move |state| {
+            state
+                .cards
+                .update(|cards| pane.set(cards.reply_pane.take()));
+        })
+    });
+    assert_eq!(left, [], "leaving writes nothing");
+    core.input_changed(field, "x", 1);
+    let late = EventPayload::Text {
+        text: "x".into(),
+        count: 1,
+        stamp: core.input_stamp(field),
+        splice: None,
+    };
+    core.component_event(field, EventKind::ChangeText, &late);
+    let back = values(
+        &mut core,
+        Box::new(move |state| state.cards.update(|cards| cards.reply_pane = pane.get())),
+    );
+    assert_eq!(
+        back,
+        [(String::new(), 1)],
+        "the empty draft replaces the refused edit"
+    );
+}
+
+/// A card's reply field that left its task's slot still takes keys, since each is late words for
+/// that task's draft. Mutation: make the reply field read-only whenever its box doesn't write.
+#[test]
+fn a_reply_field_that_left_its_slot_still_takes_keys() {
+    let mut core = Core::new(
+        TextEngine::default(),
+        Extent::new(Points(520.0), Points(1200.0)),
+    );
+    core.set_tokens(palette::tokens().expect("the product theme"));
+    core.mount_root(&Root::new::<Rejoining>(|| ()));
+    let items = core.commit().expect("the overview mounted").items;
+    let field = reply_field(&items);
+    let editable = |items: &[MountItem]| {
+        items.iter().rev().find_map(|item| match item {
+            MountItem::Input { id, config } if *id == field => Some(config.editable),
+            _ => None,
+        })
+    };
+    assert_eq!(
+        editable(&items),
+        Some(true),
+        "the reply writes its task's draft"
+    );
+    let steps = CARD_STEPS.take().expect("mounted");
+    let left: CardStep = Box::new(|state| {
+        state.cards.update(|cards| cards.reply_pane = None);
+    });
+    steps.try_send(left).expect("the view runs steps");
+    CARD_STEPS.set(Some(steps));
+    core.run_component_tasks();
+    let items = core.commit().map_or_default(|batch| batch.items);
+    assert_eq!(editable(&items), None, "its keys are late words");
 }
 
 thread_local! {
@@ -842,12 +1058,10 @@ impl Component for Questioned {
     fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
         let state = TasksState::fixture();
         state.cards.set(Cards {
-            asking: Some((
-                ThreadId(2),
-                Asking {
-                    task: Some("Pricing notes".into()),
-                },
-            )),
+            asking: Some(CardQuestion {
+                thread: ThreadId(2),
+                working: Some("Pricing notes".into()),
+            }),
             ..shown()
         });
         let send =
@@ -863,6 +1077,7 @@ fn not_now(edits: u32) -> TasksInput {
         ThreadId(2),
         BoxInput::NotNow {
             source: card_source(edits),
+            offer: None,
         },
     )
 }
@@ -951,6 +1166,8 @@ fn editing_a_reply_closes_the_question_that_shows_and_only_that() {
         let typed = EventPayload::Text {
             text: "21 to 26".into(),
             count: 1,
+            stamp: core.input_stamp(reply_field(&items)),
+            splice: None,
         };
         core.component_event(reply_field(&items), EventKind::ChangeText, &typed);
         assert_eq!(CLOSED.take(), closed);
@@ -1024,6 +1241,7 @@ impl Component for Opening {
                 title: "Clouds deck".into(),
                 group: Some(Group::Done),
                 stopped: None,
+                app: None,
             },
             ..shown()
         });
@@ -1031,7 +1249,7 @@ impl Component for Opening {
         overview.toggle(ThreadId(2));
         view()
             .size_full()
-            .child(task_header(head, || false, send))
+            .child(task_header(head, || false, || false, send))
             .child(content(overview, || false, send))
     }
 }
@@ -1103,7 +1321,7 @@ fn next_open_the_task_and_a_card_other_than_needs_you_open_their_task() {
     );
 }
 
-/// Task 4's head, Done, beside a field whose edit drops the task to Earlier.
+/// Task 4's head, Done, beside a field whose edit drops the task to Earlier and links it to Notes.
 struct Headed;
 
 impl Component for Headed {
@@ -1118,12 +1336,13 @@ impl Component for Headed {
                 title: "Clouds deck".into(),
                 group: Some(Group::Done),
                 stopped: None,
+                app: None,
             },
             ..shown()
         });
         view()
             .size_full()
-            .child(task_header(state, || false, |_| {}))
+            .child(task_header(state, || false, || false, |_| {}))
             .child(text_input().label("later").on_change(move |_: &str| {
                 let mut earlier = state.cards.get_untracked();
                 earlier.open = Opened::Task {
@@ -1131,6 +1350,7 @@ impl Component for Headed {
                     title: "Clouds deck".into(),
                     group: Some(Group::Earlier),
                     stopped: None,
+                    app: Some(Box::new(AppName::new("Notes").expect("a name"))),
                 };
                 state.cards.set(earlier);
             }))
@@ -1149,6 +1369,8 @@ fn an_open_task_that_drops_to_earlier_shows_the_overviews_mark_for_it() {
     let mut items = core.commit().expect("the head mounted").items;
     let said = texts(&items);
     assert!(said.contains(&"\u{2713}".to_owned()) && said.contains(&"Done".to_owned()));
+    let linked = |said: &[String]| said.iter().any(|text| text.starts_with("Linked"));
+    assert!(!linked(&said), "a task linked to no app says nothing");
     let later = items
         .iter()
         .find_map(|item| match item {
@@ -1163,6 +1385,8 @@ fn an_open_task_that_drops_to_earlier_shows_the_overviews_mark_for_it() {
     let edit = EventPayload::Text {
         text: "on".into(),
         count: 1,
+        stamp: core.input_stamp(later),
+        splice: None,
     };
     core.component_event(later, EventKind::ChangeText, &edit);
     items.extend(core.commit().expect("the head redrawn").items);
@@ -1172,6 +1396,7 @@ fn an_open_task_that_drops_to_earlier_shows_the_overviews_mark_for_it() {
         !said.contains(&"\u{2713}".to_owned()),
         "Earlier has no mark"
     );
+    assert!(said.contains(&"Linked to Notes".to_owned()), "{said:?}");
 }
 
 #[test]
@@ -1216,6 +1441,7 @@ fn next_is_the_first_task_that_needs_you_other_than_the_open_one() {
         title: String::new(),
         group: None,
         stopped: None,
+        app: None,
     };
     assert_eq!(next(&needs_you(open(2))), Some(ThreadId(5)));
     assert_eq!(next(&needs_you(open(4))), Some(ThreadId(2)));
@@ -1250,6 +1476,7 @@ impl Component for StoppedOpen {
                     by: StoppedBy::Task("Trip to Lisbon".into()),
                     refused: REFUSED.get(),
                 }),
+                app: None,
             },
             ..shown()
         });
@@ -1416,6 +1643,8 @@ fn a_stopped_task_says_what_stopped_it_and_carries_on_once_into_the_box() {
     let edit = EventPayload::Text {
         text: "on".into(),
         count: 1,
+        stamp: core.input_stamp(labelled_input(&items, "pump")),
+        splice: None,
     };
     core.component_event(labelled_input(&items, "pump"), EventKind::ChangeText, &edit);
     let _ = core.commit();
@@ -1519,7 +1748,7 @@ mod detail {
             shell
                 .chat
                 .park_for_tests(kumochi_shell_core::custody::SlotKey::Kumo, "Kumo words");
-            let header = Header::mounted(state.selected(Landing::Tab(Tab::Tasks)));
+            let header = Header::mounted(state.selected(Landing::Tab(Tab::Tasks)), None);
             let tasks = state.tasks();
             tasks.toggle(CARD);
             let chat = header.chat_mount(
@@ -1527,11 +1756,11 @@ mod detail {
                 tasks,
                 move || state.owns(writer).then_some(chat::Host::Panel(1)),
                 natives,
-                state.fence(),
+                state.presses(),
             );
             header.admitted.set(true);
             effect(move || {
-                let notice = tasks.notice.get().map(|(_, text)| text);
+                let notice = tasks.notice.get().map(|(_, text, _)| text);
                 WORDS.with_borrow_mut(|words| words.2 = notice);
             });
             spawn(async move {
@@ -1581,10 +1810,12 @@ mod detail {
             Mount {
                 header,
                 field: element_ref(),
+                editor: crate::platform::box_editor::BoxEditor::new(state.editors()),
                 state,
                 mood: None,
                 settings: None,
                 window: None,
+                dismiss_one: None,
                 kumo: None,
                 chat: Some(chat),
             }
@@ -1622,6 +1853,10 @@ mod detail {
             core: &mut Core<TextEngine>,
             events: Vec<NativeEvent>,
         ) -> Vec<MountItem> {
+            // A later turn of the engine: the display frame the last commit asked for came first.
+            if core.wants_frame() {
+                core.run_frame(nsh_core::time::now());
+            }
             for event in events {
                 let (tasks, composer, _) = self.shell.chat.card_route();
                 match &event {
@@ -1635,7 +1870,7 @@ mod detail {
                 }
                 self.shell.card_panel_input(event, |next| {
                     if let Next::Tasks(cards) = &next {
-                        self.asking = cards.asking.as_ref().map(|(id, _)| *id);
+                        self.asking = cards.asking.as_ref().map(|q| q.thread);
                     }
                     self.posts.try_send(next).expect("mounted view");
                 });
@@ -1643,7 +1878,24 @@ mod detail {
             // Wakes the view's loop, which reads the box's words where signals run.
             (self.posts.try_send(Next::Note("the test reads the box"))).expect("mounted view");
             core.run_component_tasks();
-            core.commit().map_or_else(Vec::new, |batch| batch.items)
+            let items = core.commit().map_or_else(Vec::new, |batch| batch.items);
+            for item in &items {
+                if let MountItem::InputValue {
+                    id,
+                    stamp,
+                    stage: Some(stage),
+                    ..
+                } = item
+                    && stage.claim()
+                {
+                    let shown = nsh_core::InputWrite {
+                        stamp: *stamp,
+                        shown: true,
+                    };
+                    assert!(core.component_event(*id, EventKind::InputWrite, &shown.payload()));
+                }
+            }
+            items
         }
 
         fn turns(&self) -> Vec<DataToBrain> {
@@ -1652,6 +1904,18 @@ mod detail {
                 .filter(|frame| !matches!(frame, DataToBrain::PageRequest { .. }))
                 .collect()
         }
+    }
+
+    /// The rest of the engine's turn after an event: its component tasks, then its one commit.
+    fn turn(core: &mut Core<TextEngine>) -> Vec<MountItem> {
+        core.run_component_tasks();
+        core.commit().map_or_else(Vec::new, |batch| batch.items)
+    }
+
+    /// The engine's next turn, a display frame later.
+    fn next_frame(core: &mut Core<TextEngine>) -> Vec<MountItem> {
+        core.run_frame(nsh_core::time::now());
+        turn(core)
     }
 
     fn press(core: &mut Core<TextEngine>, id: NodeId) {
@@ -1666,6 +1930,8 @@ mod detail {
         let typed = EventPayload::Text {
             text: words.into(),
             count: 1,
+            stamp: core.input_stamp(field),
+            splice: None,
         };
         core.input_changed(field, words, 1);
         assert!(core.component_event(field, EventKind::ChangeText, &typed));
@@ -1686,11 +1952,11 @@ mod detail {
             matches!(
                 panel.controls.try_recv(),
                 Ok(ControlToBrain::ReadModel {
-                    request: 4,
+                    request: 1,
                     thread: ThreadId(1)
                 })
             ),
-            "Kumo's model read retries after three setup settles without a control recorder"
+            "Kumo's model read is queued once, from before the first settle"
         );
         assert!(panel.controls.is_empty());
         type_and_submit(
@@ -1819,6 +2085,7 @@ mod detail {
                     BoxInput::Confirm {
                         source: card_at(),
                         words: "card words".into(),
+                        offer: None,
                     },
                 ),
             ),
@@ -1873,11 +2140,10 @@ mod detail {
         drop(panel.pump(&mut core));
         assert_eq!(words(), ("card words".into(), "Kumo words".into(), None));
         press(&mut core, labelled_input(&items, "Tasks"));
-        let returned = core
-            .commit()
-            .expect("the retained pane shows before another pump turn");
+        drop(turn(&mut core));
+        let returned = next_frame(&mut core);
         assert_ne!(
-            labelled_input(&returned.items, "Start a task"),
+            labelled_input(&returned, "Start a task"),
             labelled_input(&items, "Message Kumo"),
             "New has a field of its own"
         );
@@ -1908,6 +2174,8 @@ mod detail {
         let edit = EventPayload::Text {
             text: "task words".into(),
             count: 1,
+            stamp: core.input_stamp(field),
+            splice: None,
         };
         core.input_changed(field, "task words", 1);
         assert!(core.component_event(field, EventKind::ChangeText, &edit));
@@ -1933,9 +2201,12 @@ mod detail {
         assert_eq!(words(), (String::new(), "task words".into(), None));
         press(&mut core, labelled_input(&items, "Chat"));
         drop(panel.pump(&mut core));
+        // The box enters Kumo's slot at the next frame, once the task's field went read-only.
+        drop(panel.pump(&mut core));
         assert!(chat.card_route() == (None, Some(current.clone()), Open::Task(CARD)));
         assert_eq!(words(), (String::new(), "Kumo words".into(), None));
         press(&mut core, labelled_input(&items, "Tasks"));
+        drop(panel.pump(&mut core));
         drop(panel.pump(&mut core));
         assert!(
             matches!(chat.card_route(), (Some(entered), Some(visit), Open::Task(CARD))
@@ -1948,10 +2219,11 @@ mod detail {
         assert_eq!(first_owner, (Target::Task(CARD), revision, None, false));
     }
 
-    /// Task 3's focused field, left for Kumo's chat, delivers an edit and an Enter late: Kumo's
-    /// words stay Kumo's, nothing is sent, and task 3 keeps its own words. Kumo's own field takes
-    /// the focus, then edits and sends as before. Mutation: mount one field for every address, or
-    /// make it without the old one's focus.
+    /// Task 3's focused field, left for Kumo's chat, delivers an edit and an Enter late: the field
+    /// stays until its box has left, so the edit reaches task 3's draft, Kumo's words stay Kumo's
+    /// and nothing is sent. Kumo's own field takes the focus, then edits and sends as before.
+    /// Mutation: mount one field for every address, make it without the old one's focus, make it
+    /// again before its box leaves, or make it read-only once its box left.
     #[test]
     fn an_old_fields_change_and_submit_touch_only_its_own_draft() {
         let (mut panel, mut core, items, _) = questioned();
@@ -1964,6 +2236,8 @@ mod detail {
         let edit = EventPayload::Text {
             text: "task words".into(),
             count: 1,
+            stamp: core.input_stamp(old),
+            splice: None,
         };
         assert!(core.component_event(old, EventKind::ChangeText, &edit));
         core.set_states(old, nsh_core::tailwind::state::FOCUSED);
@@ -1972,12 +2246,33 @@ mod detail {
         let late = EventPayload::Text {
             text: "task words, late".into(),
             count: 2,
+            stamp: core.input_stamp(old),
+            splice: None,
         };
-        // Queued behind the press in the same turn, before the commit that removes the field: the
-        // node still hears them, and its replaced listeners write nobody's draft.
+        // Queued behind the press in the same turn: its box left, so the edit is late words for
+        // task 3 and the Enter sends nothing.
         core.input_changed(old, "task words, late", 2);
         assert!(core.component_event(old, EventKind::ChangeText, &late));
         assert!(core.component_event(old, EventKind::SubmitEditing, &late));
+        // Its box left, so this turn's commit keeps it listening and typable: a native field that
+        // went read-only would refuse the keys queued before the next frame makes it again, and
+        // those keys are late words for task 3.
+        let left = turn(&mut core);
+        let editable = (left.iter().rev())
+            .find_map(|item| match item {
+                MountItem::Input { id, config } if *id == old => Some(config.editable),
+                _ => None,
+            })
+            .unwrap_or(true);
+        assert!(editable, "the old field takes keys until it goes");
+        let queued = EventPayload::Text {
+            text: "task words, late.".into(),
+            count: 3,
+            stamp: core.input_stamp(old),
+            splice: None,
+        };
+        core.input_changed(old, "task words, late.", 3);
+        assert!(core.component_event(old, EventKind::ChangeText, &queued));
         let kumo = panel.pump(&mut core);
         let field = labelled_input(&kumo, "Message Kumo");
         assert_ne!(field, old, "Kumo's field is made again");
@@ -1989,19 +2284,23 @@ mod detail {
         assert_eq!(made, Some(true), "Kumo's field carries the focus");
         // Kumo's words show once custody's takeover lands.
         let took = panel.pump(&mut core);
-        let shows = (kumo.iter().chain(&took)).find_map(|item| match item {
-            MountItem::InputValue { id, text, .. } if *id == field => Some(text.as_str()),
-            _ => None,
-        });
+        let shows = (kumo.iter().chain(&took))
+            .rev()
+            .find_map(|item| match item {
+                MountItem::InputValue { id, text, .. } if *id == field => Some(text.as_str()),
+                _ => None,
+            });
         assert_eq!(shows, Some("Kumo words"));
         assert_eq!(words().1, "Kumo words");
         assert_eq!(panel.turns(), []);
 
         // After the commit, the old field is gone: its late events reach no node.
-        core.input_changed(old, "task words, later", 3);
+        core.input_changed(old, "task words, later", 4);
         let later = EventPayload::Text {
             text: "task words, later".into(),
-            count: 3,
+            count: 4,
+            stamp: core.input_stamp(old),
+            splice: None,
         };
         assert!(!core.component_event(old, EventKind::ChangeText, &later));
         assert!(!core.component_event(old, EventKind::SubmitEditing, &later));
@@ -2021,7 +2320,7 @@ mod detail {
         press(&mut core, labelled_input(&items, "Tasks"));
         drop(panel.pump(&mut core));
         drop(panel.pump(&mut core));
-        assert_eq!(words().1, "task words");
+        assert_eq!(words().1, "task words, late.");
     }
 }
 
@@ -2037,6 +2336,7 @@ fn an_unsent_reply_says_so_under_its_own_card() {
     state.told(BoxTold::Unsent {
         thread: ThreadId(2),
         text,
+        reason: None,
     });
     let shows = || {
         (
@@ -2044,9 +2344,12 @@ fn an_unsent_reply_says_so_under_its_own_card() {
             state.answering.get_untracked(),
         )
     };
-    assert_eq!(shows(), (Some((ThreadId(2), text)), None));
+    assert_eq!(shows(), (Some((ThreadId(2), text, None)), None));
     state.toggle(ThreadId(5));
-    assert_eq!(shows(), (Some((ThreadId(2), text)), Some(ThreadId(5))));
+    assert_eq!(
+        shows(),
+        (Some((ThreadId(2), text, None)), Some(ThreadId(5)))
+    );
     state.toggle(ThreadId(2));
     assert_eq!(shows(), (None, Some(ThreadId(2))));
 }
@@ -2063,9 +2366,13 @@ fn a_notice_leaves_with_its_card() {
     state.told(BoxTold::Unsent {
         thread: ThreadId(2),
         text,
+        reason: None,
     });
     state.show(shown());
-    assert_eq!(state.notice.get_untracked(), Some((ThreadId(2), text)));
+    assert_eq!(
+        state.notice.get_untracked(),
+        Some((ThreadId(2), text, None))
+    );
     state.show(ready(Vec::new(), 0));
     state.show(shown());
     assert_eq!(state.notice.get_untracked(), None);
@@ -2084,6 +2391,7 @@ fn a_notice_stays_while_the_list_is_not_ready() {
     state.told(BoxTold::Unsent {
         thread: ThreadId(2),
         text,
+        reason: None,
     });
     for list in [List::Offline, List::Loading] {
         state.show(Cards {
@@ -2092,5 +2400,8 @@ fn a_notice_stays_while_the_list_is_not_ready() {
         });
     }
     state.show(shown());
-    assert_eq!(state.notice.get_untracked(), Some((ThreadId(2), text)));
+    assert_eq!(
+        state.notice.get_untracked(),
+        Some((ThreadId(2), text, None))
+    );
 }

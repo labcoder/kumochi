@@ -12,7 +12,7 @@ use kumochi_protocol::message::{
 };
 use zeroize::Zeroize as _;
 
-use super::SPEECH_GRACE;
+use super::{SEGMENT_WORDS, SPEECH_GRACE};
 use crate::voice::level::VoiceLevel;
 
 mod backend;
@@ -107,6 +107,8 @@ pub(crate) struct Speech {
     /// The playback frontier, packed: started and finished as id + 1 (0 for none), heard and
     /// silent.
     frontier: Arc<AtomicU64>,
+    /// Segments that completed with no presented sample, by segment id.
+    unspoken: Arc<[AtomicU64; SEGMENT_WORDS]>,
     changed: async_channel::Sender<()>,
     /// What the speaker plays, shared by every run of one output owner.
     spoken: VoiceLevel,
@@ -124,6 +126,7 @@ impl Speech {
             base: Instant::now(),
             until: Arc::default(),
             frontier: Arc::default(),
+            unspoken: Arc::new(std::array::from_fn(|_| AtomicU64::new(0))),
             changed,
             spoken,
         }
@@ -163,7 +166,9 @@ impl Speech {
         }
     }
 
-    /// Publishes how far playback has got, waking the reader only when it moved.
+    /// Publishes how far playback has got, waking the reader only when it moved. The packed
+    /// frontier and every unspoken word are stored before the wake, so a reader that catches a
+    /// half-updated snapshot is woken again by the change it missed.
     pub(crate) fn reached(&self, level: crate::speaker::Frontier) {
         let mark = |id: Option<SegmentId>| id.map_or(0, |id| u64::from(id.0) + 1);
         let silent = level.silent || self.frontier.load(Ordering::Acquire) >> 63 == 1;
@@ -171,7 +176,15 @@ impl Speech {
             | mark(level.finished) << 32
             | u64::from(level.heard) << 62
             | u64::from(silent) << 63;
-        if self.frontier.swap(packed, Ordering::AcqRel) != packed {
+        let mut changed = self.frontier.swap(packed, Ordering::AcqRel) != packed;
+        for (slot, word) in self.unspoken.iter().zip(level.unspoken) {
+            let before = slot.load(Ordering::Acquire);
+            if word & !before != 0 {
+                let before = slot.fetch_or(word, Ordering::AcqRel);
+                changed |= word & !before != 0;
+            }
+        }
+        if changed {
             let _woken = self.changed.try_send(());
         }
     }
@@ -193,12 +206,17 @@ impl Speech {
                 .and_then(|id| id.checked_sub(1))
                 .map(SegmentId)
         };
+        let mut unspoken = [0; SEGMENT_WORDS];
+        for (word, slot) in unspoken.iter_mut().zip(self.unspoken.iter()) {
+            *word = slot.load(Ordering::Acquire);
+        }
         crate::speaker::Frontier {
             run,
             started: mark(packed),
             finished: mark(packed >> 32 & 0x3fff_ffff),
             silent: packed >> 63 == 1,
             heard: packed >> 62 & 1 == 1,
+            unspoken,
         }
     }
 
@@ -256,6 +274,10 @@ struct Queue {
     discarded: [bool; SEGMENT_SLOTS],
     staged: [bool; SEGMENT_SLOTS],
     unheard: [bool; SEGMENT_SLOTS],
+    /// Segments with a due presentation observation on a physical route.
+    presented: [u64; SEGMENT_WORDS],
+    /// Segments that completed with no presented sample, by segment id.
+    unspoken: [u64; SEGMENT_WORDS],
     samples: VecDeque<i16>,
     segments: VecDeque<Segment>,
     held: Option<Packet>,
@@ -275,6 +297,8 @@ impl Queue {
             discarded: [false; SEGMENT_SLOTS],
             staged: [false; SEGMENT_SLOTS],
             unheard: [false; SEGMENT_SLOTS],
+            presented: [0; SEGMENT_WORDS],
+            unspoken: [0; SEGMENT_WORDS],
             samples: VecDeque::with_capacity(CAPACITY),
             segments: VecDeque::new(),
             held: None,
@@ -307,6 +331,15 @@ impl Queue {
 
     fn has_unheard(&self, id: SegmentId) -> bool {
         usize::try_from(id.0).is_ok_and(|index| self.unheard.get(index) == Some(&true))
+    }
+
+    /// A physical route presented `id`: it is spoken, whatever completes it later.
+    fn note_presented(&mut self, id: SegmentId) {
+        if let Ok(index) = usize::try_from(id.0)
+            && let Some(word) = self.presented.get_mut(index / 64)
+        {
+            *word |= 1_u64 << (index % 64);
+        }
     }
 
     fn note_unheard(&mut self, through: u64) {
@@ -426,6 +459,14 @@ impl Queue {
                 .expect("checked the completed segment");
             let index = usize::try_from(self.completed).expect("bounded segment id");
             self.completed_samples[index] = segment.samples;
+            let id = usize::try_from(segment.id.0).expect("bounded segment id");
+            let presented = self
+                .presented
+                .get(id / 64)
+                .is_some_and(|word| word & (1_u64 << (id % 64)) != 0);
+            if !presented && let Some(word) = self.unspoken.get_mut(id / 64) {
+                *word |= 1_u64 << (id % 64);
+            }
             self.completed += 1;
         }
     }

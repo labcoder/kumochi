@@ -20,6 +20,9 @@ use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension as _};
 use super::{Side, Store, StoreError, checkpoint_now};
 use crate::platform;
 
+#[cfg(test)]
+mod tests;
+
 /// The snapshot, with the deleted rows' leftovers still in it.
 const SNAPSHOT: &str = ".purge-snapshot";
 /// The clean copy that replaces the store.
@@ -213,13 +216,22 @@ impl Store {
         }
     }
 
+    /// Only an open store can confirm that the debt and all its files are gone.
+    pub(crate) fn purge_finished(&self) -> Result<bool, StoreError> {
+        if !self.serving || self.purge_pending || self.leftovers().exist() {
+            return Ok(false);
+        }
+        platform::confirm_purge(&self.path).map_err(StoreError::Purge)?;
+        Ok(true)
+    }
+
     /// Replaces the store's file with the clean copy: empties the WAL, closes the file, moves the
     /// copy over it and reopens. A write since the snapshot keeps the old file, and so does a
-    /// failed move, for example while another process holds the file.
+    /// refused move, for example while another process holds the file.
     ///
     /// # Errors
-    /// Fails when SQLite fails or the copy can't be moved; the old file stays and the purge stays
-    /// owed. Should the reopen fail, whichever file it was, the store is unavailable until
+    /// Fails when SQLite fails or the copy can't be moved. Should confirmation or reopen fail,
+    /// whichever file it was, the store is unavailable until
     /// [`Store::reconnect`] succeeds, and operations fail rather than write anywhere else.
     pub fn swap(&mut self, copied: &Copied) -> Result<Swap, StoreError> {
         self.swap_with(copied, platform::link_file)
@@ -291,10 +303,12 @@ impl Store {
             Err(error) if platform::links_unsupported(&error) => false,
             Err(error) => return Err(error),
         };
-        let moved = platform::replace_file(&sidecar(&self.path, CLEAN), &self.path);
-        // Cheap: the store's own name still holds the data.
+        let clean = sidecar(&self.path, CLEAN);
+        let moved = platform::replace_file(&clean, &self.path);
+        // Only an unused candidate proves a failed move left the original under both names.
         if moved.is_err()
             && linked
+            && matches!(platform::entry_is_file(&clean), Ok(true))
             && let Err(error) = platform::remove_file(&old)
         {
             tracing::warn!(kind = ?error.kind(), code = ?error.raw_os_error(), "the old store's second name stays until the purge removes it");

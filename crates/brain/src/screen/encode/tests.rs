@@ -674,3 +674,108 @@ fn a_mark_on_the_tile_found_in_the_picture_lands_on_that_tile_not_a_neighbour() 
         );
     }
 }
+
+/// A dense form: rows 18 pixels tall, 4-pixel gaps, 120-pixel columns, with the one occupied cell
+/// at [`CELL`] painted red and every other cell grey. Rows and columns continue past the cell on
+/// every side, so it sits amid narrow rows.
+fn dense_form(dpi: u32) -> RawFrame {
+    let [cx, cy] = CELL.origin.map(|side| u32::try_from(side).unwrap());
+    let [cw, ch] = CELL.size;
+    let mut raw = RawFrame::default();
+    let bytes = raw.begin(2560, 1440).unwrap();
+    bytes.as_chunks_mut::<4>().0.fill([20, 20, 24, 255]);
+    let row = |y: u32| (i64::from(y) - i64::from(cy)).rem_euclid(22) < 18;
+    let column = |x: u32| (i64::from(x) - i64::from(cx)).rem_euclid(124) < 120;
+    for y in 0..1440 {
+        if !row(y) {
+            continue;
+        }
+        for x in 0..2560 {
+            if !column(x) {
+                continue;
+            }
+            let inside = x >= cx && x < cx + cw && y >= cy && y < cy + ch;
+            let pixel = if inside {
+                [0, 0, 255, 255]
+            } else {
+                [72, 72, 72, 255]
+            };
+            let at = usize::try_from((y * 2560 + x) * 4).unwrap();
+            bytes[at..at + 4].copy_from_slice(&pixel);
+        }
+    }
+    raw.commit(FrameMeta {
+        capture: CaptureId(1),
+        display: rect([0, 0], [2560, 1440]),
+        dpi,
+        acquired_after_ms: 0,
+    })
+    .unwrap();
+    raw
+}
+
+/// The occupied cell's box on the display.
+const CELL: PhysicalRect = PhysicalRect {
+    origin: [1000, 400],
+    size: [120, 18],
+};
+
+#[test]
+fn a_mark_on_an_occupied_cell_amid_narrow_rows_lands_on_that_cell_after_resizing() {
+    // The model-facing picture is 1280x720; find the occupied cell in it, as a model would.
+    let mut raw = dense_form(96);
+    let first = overview(&sanitize(&mut raw, &MaskSet::new(CaptureId(1))).unwrap()).unwrap();
+    assert_eq!(first.size, [1280, 720]);
+    let red: Vec<_> = decode(&first)
+        .enumerate_pixels()
+        .filter(|(_, _, pixel)| pixel[0] > 160 && pixel[1] < 96 && pixel[2] < 96)
+        .map(|(x, y, _)| [x, y])
+        .collect();
+    let low = |axis: usize| red.iter().map(|at| at[axis]).min().unwrap();
+    let high = |axis: usize| red.iter().map(|at| at[axis]).max().unwrap() + 1;
+    let found = [low(0), low(1), high(0) - low(0), high(1) - low(1)];
+    // At 2:1 the occupied cell is [500, 200, 60, 9]; the JPEG's edges may reach one pixel out.
+    for (got, want) in found.into_iter().zip([500, 200, 60, 9]) {
+        assert!(got.abs_diff(want) <= 1, "{found:?}");
+    }
+    let mut second = dense_form(144);
+    let second = overview(&sanitize(&mut second, &MaskSet::new(CaptureId(1))).unwrap()).unwrap();
+    for (dpi, encoded) in [(96, first), (144, second)] {
+        let geometry = super::super::context::ScreenContext::new(encoded).geometry();
+        assert_eq!(geometry.picture, [1280, 720]);
+        assert_eq!(geometry.display.size, [2560, 1440]);
+        assert_eq!(geometry.display.dpi, dpi);
+        let mark = drawn_mark(geometry, found, dpi);
+        let scale = 96.0 / f32::from(u16::try_from(dpi).unwrap());
+        let logical = |area: PhysicalRect, axis: usize| {
+            let start = f32::from(i16::try_from(area.origin[axis]).unwrap()) * scale;
+            (
+                start,
+                start + f32::from(u16::try_from(area.size[axis]).unwrap()) * scale,
+            )
+        };
+        let (left, right) = logical(CELL, 0);
+        let (top, bottom) = logical(CELL, 1);
+        // The mark's white edge encloses the cell: its hole, the outer edge less its 4-pixel
+        // border, still holds the cell's whole box.
+        let hole = kumochi_scene::geom::Rect {
+            origin: mark.origin + kumochi_scene::geom::Vec2::new(4.0, 4.0),
+            size: mark.size - kumochi_scene::geom::Vec2::new(8.0, 8.0),
+        };
+        assert!(
+            hole.origin.x <= left
+                && hole.origin.y <= top
+                && hole.max().x >= right
+                && hole.max().y >= bottom,
+            "the mark encloses its cell at {dpi} DPI: {hole:?} around {left}..{right} x {top}..{bottom}"
+        );
+        // It is anchored on that cell, not a neighbour: its centre is the cell's, within a
+        // pixel, where the next cell's centre is 22 or 124 logical pixels away.
+        let centre = mark.center();
+        assert!(
+            (centre.x - f32::midpoint(left, right)).abs() <= 1.0
+                && (centre.y - f32::midpoint(top, bottom)).abs() <= 1.0,
+            "the mark is centred on its cell at {dpi} DPI: {centre:?}"
+        );
+    }
+}

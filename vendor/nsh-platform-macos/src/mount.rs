@@ -1,4 +1,4 @@
-// Modified for Kumochi: sensitive input reattachment (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; sensitive input reattachment; release kept text clips; scroll views told of their new size; a text with Tab stops is a view (docs/development/shell-nsh.md).
 //! Applies mount items to the views, in order. Each kind of content has
 //! its module ([`crate::text`], [`crate::image`], [`crate::scroll`],
 //! [`crate::text_input`], [`crate::navigation`], ...); this file only
@@ -160,7 +160,7 @@ impl Mounter {
         if drawn.is_empty() {
             return;
         }
-        let decided: Vec<(NshView, Damage, bool)> = match self.sights.try_borrow_mut() {
+        let mut decided: Vec<(NshView, Damage, bool)> = match self.sights.try_borrow_mut() {
             Ok(mut sights) => {
                 // Nothing moves while it decides (drawing comes after).
                 sights.clear();
@@ -186,13 +186,18 @@ impl Mounter {
                 })
                 .collect(),
         };
-        for (view, damage, shown) in decided {
+        for (view, damage, shown) in decided.extract_if(.., |(_, d, _)| *d != Damage::None) {
             // Put off by an earlier change of the same batch.
             if view.is_stale() {
                 crate::text::drop_raster(&view);
                 continue;
             }
             self.draw_or_wait(&view, damage, shown);
+        }
+        for (view, _, _) in decided {
+            if let Some(layer) = view.reusable_text_clip() {
+                layer.setMasksToBounds(false);
+            }
         }
     }
 
@@ -256,10 +261,7 @@ impl Mounter {
         self.live_resize = on;
         if !on {
             for view in std::mem::take(self.unplaced.get_mut()) {
-                view.set_unplaced(false);
-                if self.alive(&view) {
-                    view.moved();
-                }
+                self.place_waiting(&view);
             }
         }
     }
@@ -301,9 +303,18 @@ impl Mounter {
         drop(planned);
         drop(unplaced);
         for view in shown {
-            view.set_unplaced(false);
-            if self.alive(&view) {
-                view.moved();
+            self.place_waiting(&view);
+        }
+    }
+
+    fn place_waiting(&self, view: &NshView) {
+        view.set_unplaced(false);
+        if self.alive(view) {
+            view.moved();
+            if !self.batching.get()
+                && let Some(layer) = view.reusable_text_clip()
+            {
+                layer.setMasksToBounds(false);
             }
         }
     }
@@ -621,6 +632,7 @@ impl Mounter {
                 // A scroll area's bar reads its position against the
                 // viewport.
                 if old.size != frame.size {
+                    crate::scroll::resized(surface, view);
                     crate::access::scroll_bar::moved(view);
                 }
                 match view.kind() {
@@ -678,10 +690,12 @@ impl Mounter {
                     // A text that draws the same keeps its picture.
                     let raster = raster.filter(|_| damage != Damage::None);
                     crate::text::set(surface, view, text, layout, *content, raster);
+                    // A leaf that gets a link Tab stops at becomes a view.
+                    view.settle_leaf();
                     if let Some(old) = old {
                         crate::transition::text_changed(surface, view, &old, text);
                     }
-                    if damage != Damage::None {
+                    if damage != Damage::None || view.reusable_text_clip().is_some() {
                         self.draw_when_shown(view, damage);
                     }
                     crate::access::text_changed(view);
@@ -829,11 +843,22 @@ impl Mounter {
                     crate::text_input::config(surface, view, config);
                 }
             }
-            MountItem::InputValue { id, text, count } => {
-                let stale = self
-                    .get(*id)
-                    .is_some_and(|view| crate::text_input::value(view, text, *count));
-                if stale {
+            MountItem::InputValue {
+                id,
+                text,
+                count,
+                stamp,
+                stage,
+            } => {
+                let Some(view) = self.get(*id) else {
+                    if let Some(stage) = stage {
+                        surface.event(*id, nsh_core::EventKind::InputWrite, stage.rejected(*stamp));
+                    }
+                    return;
+                };
+                if let Some(stage) = stage {
+                    crate::text_input::staged(surface, view, text, *count, *stamp, stage);
+                } else if crate::text_input::value(view, text, *count, *stamp) {
                     self.stale_values.push(*id);
                 }
             }

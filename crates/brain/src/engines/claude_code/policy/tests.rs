@@ -41,6 +41,25 @@ fn every_mcp_description_reaches_the_model_whole() {
     }
 }
 
+/// Versions before 2.1.280 ignore the switch and cut a description at 4,096 UTF-16 units, so
+/// what they need to mark a screen has to end before that: the rules and one whole example.
+#[test]
+fn an_old_claude_code_still_reads_draws_marking_rules_and_first_screen_example() {
+    let tools = crate::dispatch::mcp_schemas(crate::context::Origin::Kumo);
+    let draw = &tools
+        .iter()
+        .find(|tool| tool.name == "draw")
+        .expect("draw")
+        .description;
+    let (through_fence, rest) = draw.split_once("```json").expect("an example");
+    let (example, _) = rest.split_once("```").expect("closed example");
+    let call: serde_json::Value = serde_json::from_str(example).expect("example JSON");
+    assert_eq!(call["records"][0]["begin"]["surface"], "screen");
+    let end = through_fence.len() + example.len() + "```json```".len();
+    let units = draw[..end].encode_utf16().count();
+    assert!(units <= 4096, "the first screen example ends at {units}");
+}
+
 fn folders() -> OwnedFolders {
     let at = |name: &str| PathBuf::from(format!(r"C:\k\claude-code\{name}"));
     OwnedFolders {

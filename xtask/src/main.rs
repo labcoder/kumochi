@@ -74,56 +74,35 @@ fn usage() -> String {
     format!(
         "usage: cargo xtask <task>
 
-The gate tasks (cold-start, gate-session, hover-gate, measure-gate, hold-gate, bench, slice2-gate) run only
-as the gate identity, never as Kumochi or Kumochi Dev. Unless explicitly prebuilt,
+The gate tasks (cold-start, draw-timing, bench, slice2-gate) run only as the gate identity, never as Kumochi or Kumochi Dev. Unless explicitly prebuilt,
 they build the images they launch:
   cargo run --release --package xtask --features kumochi-protocol/gate-identity -- <task>
 See docs/development/gate-identity.md.
 
 tasks:
   cold-start <path-session.txt> [--prebuilt <shell-sha256> <brain-sha256>]
-                    approved input-free ten-launch cold gate; create-new redirect
-                    stdout and stderr to this file; separate from owner Ready session
-  gate-session <path-session.txt>
-                    approved final-main gate; stdout and stderr must already be
-                    redirected create-new to this file; one real Ready click,
-                    one persistent fixture, at most one hour, no input retries
-  hover-gate <path-session.txt>
-                    the hover phase alone, same redirect rule; injection opens only
-                    after ten minutes with no input on the machine, then the quiet second
-  measure-gate <path-session.txt>
-                    gate-session's measured phases with hover-gate's opener;
-                    no Ready and no feel verdicts
-  hold-gate <path-session.txt> [--nsh] [--prebuilt <shell-sha256> <brain-sha256>] [--speech <models-dir> <natives-dir>]
-                    hover-gate's opener; AltGr row, --speech adds Listening with the microphone;
-                    --nsh marks the pinned pair as NativeShell's and is refused: these trials
-                    need GPUI's observer and input diagnostics
-  draw-timing <path-session.txt> [--narrated <fps> <models-dir> | --nsh] [--prebuilt] <shell-sha256> <brain-sha256>
-                    one offline paint timing trial (90 s plus teardown); --narrated speaks it at a
-                    frame cap into skew.txt, and draw-timing summarize <skew.txt>... adds trials up;
-                    --nsh: the staged shell is NativeShell's, timed by the brain's receipt alone;
+                    ten input-free cold launches against the 400 ms start-up limit;
+                    create-new redirect stdout and stderr to this file; needs PRESENTMON_EXE
+  draw-timing <path-session.txt> [--narrated <fps> <models-dir>] [--gpui] [--prebuilt] <shell-sha256> <brain-sha256>
+                    one offline paint timing trial (90 s plus teardown); --narrated times it to a
+                    silenced voice at a frame cap into skew.txt, and draw-timing summarize
+                    <skew.txt>... adds trials up;
+                    --gpui: the staged shell is the old one, timed by its own observer too;
                     --prebuilt: release Gate replay builds, else Debug Gate; pinned same-build pair;
                     create-new redirection; no input, PresentMon, Cargo, sign-in, or service requests
-  input-fixture     internal bounded separate-process EDIT/Ready fixture
   input-quiet <seconds>
                     observe raw input on a hidden window for 1..120 seconds;
                     class, motion and marker only; no keys/text or injected input
-  bench idle [--duration 1..60] [--baseline <checkout> | --prebuilt <shell-sha256> <brain-sha256> [--nsh]]
-             [--panel | --onboarding] [--paint-check]
+  bench idle [--duration 1..60] [--baseline <checkout> | --prebuilt <shell-sha256> <brain-sha256>]
+             [--onboarding]
                     release idle CPU/private bytes on the reference machine (default 60s)
                     refuses existing product processes; normal-priority launch,
                     30s settle, GetProcessTimes + private bytes, bounded autoquit;
-                    --panel adds GPUI's --smoke and opens its panel; --paint-check
-                    adds GPUI's --input-diagnostics and --settle-after-ms and
-                    requires no dock frame from the settle to Quit; both refuse on
-                    a NativeShell (--nsh) pair;
                     CPU is percent of one core, not the whole machine;
                     three 2s saturated-thread trials calibrate the highest cycle rate
                     before launch; cycles CPU is the gate, GetProcessTimes stays beside it
-                    baseline builds that checkout's images and closes its own shell window
+                    baseline builds and measures that checkout's images
                     prebuilt verifies sibling release Gate images and never starts Cargo
-                    --nsh: the pinned pair is NativeShell's, which takes only the quit
-                    deadline
   bench render      the renderer's hand-over measurement in release on the default adapter:
                     direct present, thread-less turn and stage thread, paced at the refresh
   bench painter     the painter's owner-thread measurement in release: recording alone
@@ -185,9 +164,8 @@ tasks:
   check-vendor      fail unless every crate in vendor/ is what Cargo.lock builds;
                     CI runs it so a GPUI bump can't silently drop a vendored patch
   notices [--check] generate or check the third-party notices for the shipped Windows build
-  package-windows [--shell nsh] <new-output-dir>
+  package-windows <new-output-dir>
                     build the Windows x64 release pair and unsigned installer with NSIS
-                    (--shell nsh: the NativeShell shell, installed as kumochi.exe)
   voice-assets link <models-dir> <natives-dir>
                     verify the voice models and native runtime already on this machine
                     against the manifest, then hardlink them into the dev models folder
@@ -223,14 +201,6 @@ fn main() -> Result<()> {
         #[cfg(windows)]
         Some("bench") => bench::run(args),
         #[cfg(windows)]
-        Some("gate-session") => gate::run(args),
-        #[cfg(windows)]
-        Some("hover-gate") => gate::hover(args),
-        #[cfg(windows)]
-        Some("measure-gate") => gate::measure(args),
-        #[cfg(windows)]
-        Some("hold-gate") => gate::hold(args),
-        #[cfg(windows)]
         Some("draw-timing") => gate::draw_timing(args),
         #[cfg(windows)]
         Some("live") => live::run(args),
@@ -242,8 +212,6 @@ fn main() -> Result<()> {
         Some("cold-start") => gate::cold(args),
         #[cfg(windows)]
         Some("voice-assets") => voice_assets::run(args),
-        #[cfg(windows)]
-        Some("input-fixture") => platform::input_session::fixture(),
         #[cfg(windows)]
         Some("input-quiet") => platform::input_session::quiet(quiet_seconds(args)?),
         #[cfg(not(windows))]

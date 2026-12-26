@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use time::{Date, OffsetDateTime};
 use tracing_subscriber::field::RecordFields;
@@ -112,9 +113,16 @@ impl fmt::Debug for Record {
     }
 }
 
+#[derive(Debug)]
+enum Work {
+    Write(Record),
+    Reopen(mpsc::Sender<Result<(), Error>>),
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum State {
     Open,
+    AwaitingReady,
     SecurityRefused,
     Closing,
     Closed,
@@ -124,7 +132,7 @@ struct Current<L> {
     log: Option<Arc<L>>,
 }
 struct WriterCell<L> {
-    ingress: Mutex<Option<SyncSender<Record>>>,
+    ingress: Mutex<Option<SyncSender<Work>>>,
     current: Mutex<Current<L>>,
     stop: AtomicBool,
     refused: AtomicBool,
@@ -150,12 +158,16 @@ impl<L> WriterCell<L> {
             self.counts.add(ordinary, 1);
             return;
         }
+        self.quiesce(State::SecurityRefused);
+    }
+    fn quiesce(&self, next: State) {
         self.refused.store(true, Ordering::Release);
         if let Some(mut current) = self.current()
             && current.state == State::Open
             && !self.stop.load(Ordering::Acquire)
         {
-            current.state = State::SecurityRefused;
+            current.state = next;
+            current.log = None;
         }
     }
     fn retention(&self, result: Result<Retention, Error>) {
@@ -223,10 +235,13 @@ impl<L> Writer<L> {
             counts: Arc::clone(&cell.counts),
             handled: false,
         };
-        match sender.try_send(record) {
+        match sender.try_send(Work::Write(record)) {
             Ok(()) => cell.counts.add(Count::Submitted, 1),
-            Err(TrySendError::Full(mut record)) => record.finish(Count::Full),
-            Err(TrySendError::Disconnected(mut record)) => record.finish(Count::Disconnected),
+            Err(TrySendError::Full(Work::Write(mut record))) => record.finish(Count::Full),
+            Err(TrySendError::Disconnected(Work::Write(mut record))) => {
+                record.finish(Count::Disconnected);
+            }
+            Err(_) => unreachable!("only a record was submitted"),
         }
     }
 }
@@ -516,6 +531,26 @@ impl<B: Store> Logging<B> {
     pub(crate) fn writer(&self) -> Writer<B::Log> {
         self.writer.clone()
     }
+
+    pub(crate) fn reopen_removed(&self, wait: Duration) -> Result<(), Error> {
+        let (answer, done) = mpsc::channel();
+        self.writer
+            .0
+            .ingress
+            .lock()
+            .map_err(|_| Error::Open(io::ErrorKind::Other))?
+            .as_ref()
+            .ok_or(Error::Open(io::ErrorKind::BrokenPipe))?
+            .try_send(Work::Reopen(answer))
+            .map_err(|error| match error {
+                TrySendError::Full(_) => Error::Open(io::ErrorKind::WouldBlock),
+                TrySendError::Disconnected(_) => Error::Open(io::ErrorKind::BrokenPipe),
+            })?;
+        done.recv_timeout(wait).map_err(|error| match error {
+            mpsc::RecvTimeoutError::Timeout => Error::Open(io::ErrorKind::TimedOut),
+            mpsc::RecvTimeoutError::Disconnected => Error::Open(io::ErrorKind::BrokenPipe),
+        })?
+    }
     /// Publishes the subscriber through `install`, layering `filter` on top of the build's level.
     /// A refused publication closes the owner.
     pub(crate) fn publish(
@@ -635,18 +670,66 @@ fn rollover<B: Store>(store: &mut B, cell: &WriterCell<B::Log>, high_water: &mut
         cell.retention(store.retain(&candidate));
     }
 }
+
+fn reopen_removed<B: Store>(
+    store: &mut B,
+    cell: &WriterCell<B::Log>,
+    day: Date,
+) -> Result<(), Error> {
+    let active = {
+        let current = cell.current().ok_or(Error::Open(io::ErrorKind::Other))?;
+        if cell.stop.load(Ordering::Acquire) {
+            return Err(Error::Open(io::ErrorKind::BrokenPipe));
+        }
+        match current.state {
+            State::Open | State::AwaitingReady => current.log.clone(),
+            State::SecurityRefused => return Err(Error::SecurityRefused),
+            State::Closing | State::Closed => return Err(Error::Open(io::ErrorKind::BrokenPipe)),
+        }
+    };
+    let replacement = store
+        .check_storage()
+        .and_then(|()| match active.as_deref() {
+            Some(log) => store.reopen_removed(log),
+            None => store.open(day).map(Some),
+        })
+        .inspect_err(|_| {
+            cell.quiesce(State::AwaitingReady);
+            cell.counts.add(Count::Open, 1);
+        })?;
+    if let Some(replacement) = replacement {
+        let mut current = cell.current().ok_or(Error::Open(io::ErrorKind::Other))?;
+        if !matches!(current.state, State::Open | State::AwaitingReady)
+            || cell.stop.load(Ordering::Acquire)
+        {
+            return Err(Error::Open(io::ErrorKind::BrokenPipe));
+        }
+        current.log = Some(Arc::new(replacement));
+        current.state = State::Open;
+        cell.refused.store(false, Ordering::Release);
+    }
+    Ok(())
+}
+
 #[expect(
     clippy::needless_pass_by_value,
     reason = "the worker owns the receiver and retires the queue on return or unwind"
 )]
 fn work<B: Store>(
     mut store: B,
-    receiver: Receiver<Record>,
+    receiver: Receiver<Work>,
     cell: &WriterCell<B::Log>,
     mut day: Date,
 ) -> B {
-    while let Ok(mut record) = receiver.recv() {
+    while let Ok(work) = receiver.recv() {
         let _entered = Entered::enter();
+        let mut record = match work {
+            Work::Write(record) => record,
+            Work::Reopen(answer) => {
+                let _answered = answer.send(reopen_removed(&mut store, cell, day));
+                continue;
+            }
+        };
         if cell.stop.load(Ordering::Acquire) {
             record.finish(Count::Discarded);
             continue;
@@ -669,7 +752,7 @@ fn work<B: Store>(
                     Count::Write
                 }
             }
-            State::SecurityRefused => Count::Refused,
+            State::AwaitingReady | State::SecurityRefused => Count::Refused,
             _ => Count::Discarded,
         };
         record.finish(outcome);

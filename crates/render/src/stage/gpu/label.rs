@@ -4,12 +4,14 @@
 use std::fmt;
 
 use super::{FORMAT, GpuFailure, SAMPLES, bytes, stage};
-use crate::stage::{Color, Placed, extent};
+use crate::stage::{Color, LabelHalo, Placed, extent};
 
 /// Words per encoded label: its cell packed in two, its anchor, its ink's column and baseline row
-/// packed in one, its opacity, whether an override recolours it, its colour, and its halo's
-/// colour and opacity.
+/// packed in one, its opacity, its flags, its colour, and its halo's colour and opacity or the
+/// palette's two inks.
 const LABEL_WORDS: usize = 10;
+/// The label flag, as drawing reads it, of one an override leaves readable on its item's fill.
+const FILLED: u32 = 2;
 
 /// A geometry's labels for its upload: where each sits on the page, and the page read in place.
 #[derive(Clone, Copy)]
@@ -210,15 +212,22 @@ pub(super) fn upload(
 }
 
 /// A label as drawing reads it: its cell's corner and size, two `u16`s a word, then its
-/// anchor, its ink's column and baseline row as two `u16`s, opacity, recolour flag and colour,
-/// and the colour and opacity of `halo` when it rings the label, zero when it doesn't.
-fn words(placed: &Placed, halo: Option<Color>) -> [u32; LABEL_WORDS] {
+/// anchor, its ink's column and baseline row as two `u16`s, opacity, its flags (the low bit
+/// recolourable, then [`FILLED`], the high half its raster scale in 8.8 fixed), its colour, and
+/// what is behind it: the colour and opacity of `halo` when it rings the label, the two inks of
+/// that halo's palette for one on its item's own fill, zero for neither.
+pub(crate) fn words(placed: &Placed, halo: Option<Color>) -> [u32; LABEL_WORDS] {
     let [x, y, width, height] = placed.cell.map(u32::from);
     let label = &placed.label;
-    let halo = halo.filter(|_| label.halo).unwrap_or(Color {
-        rgb: 0,
-        opacity: 0.0,
-    });
+    let (filled, behind) = match (halo, label.halo) {
+        (None, _) | (_, LabelHalo::Off) => (0, [0, 0]),
+        (Some(paint), LabelHalo::Filled) => (FILLED, crate::limits::label_inks(paint.rgb)),
+        (Some(paint), LabelHalo::Contrast) if label.recolour => {
+            let ring = crate::limits::text_halo_rgb(label.color.rgb, paint.rgb, paint.opacity);
+            (0, [ring, paint.opacity.to_bits()])
+        }
+        (Some(paint), _) => (0, [paint.rgb, paint.opacity.to_bits()]),
+    };
     [
         x | (y << 16),
         width | (height << 16),
@@ -226,9 +235,9 @@ fn words(placed: &Placed, halo: Option<Color>) -> [u32; LABEL_WORDS] {
         label.anchor[1].to_bits(),
         u32::from(label.left) | (u32::from(label.baseline) << 16),
         label.color.opacity.to_bits(),
-        u32::from(label.recolour),
+        u32::from(label.recolour) | filled | (u32::from(label.scale) << 16),
         label.color.rgb,
-        halo.rgb,
-        halo.opacity.to_bits(),
+        behind[0],
+        behind[1],
     ]
 }

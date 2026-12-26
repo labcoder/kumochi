@@ -11,7 +11,7 @@ struct Uniforms {
 // The pose's words in `w`, as `Words::packed` orders them.
 const POSE: i32 = 0;   // stretch x, y; lift; opacity, how far the body stands out of the ground
 const EYE_L: i32 = 1;  // centre x, y; half width, half height
-const LID_L: i32 = 2;  // lid, smile, droop
+const LID_L: i32 = 2;  // lid, smile, droop, bend (positive down)
 const EYE_R: i32 = 3;
 const LID_R: i32 = 4;
 const LIGHT: i32 = 5;  // the inner light's colour and strength
@@ -143,12 +143,19 @@ fn shade(uv: vec2f) -> vec4f {
         let side = f32(i) * 2.0 - 1.0;
         let eye = eyes[i];
         let lid = lids[i];
-        let ep = p - eye.xy;
-        let ew = eye.z + 0.022 * lid.y;
+        var ep = p - eye.xy;
+        var ew = eye.z + 0.022 * lid.y;
+        var eh = eye.w;
+        if (lid.w != 0.0) {
+          let stroke = abs(lid.w) * 0.25;
+          ew += stroke;
+          eh += stroke;
+          ep.y += lid.w * (1.0 - sq(clamp(ep.x / ew, -1.0, 1.0)));
+        }
         // The lid comes down 1.6 half heights when shut, and its droop lowers the outer corner.
         let slope = 0.9 * lid.z;
-        let cut = (ep.y - eye.w * (1.0 - 1.6 * lid.x) + side * slope * ep.x) / sqrt(1.0 + slope * slope);
-        var d = max(sd_box(ep, vec2f(ew, eye.w), min(ew, eye.w)), cut);
+        let cut = (ep.y - eh * (1.0 - 1.6 * lid.x) + side * slope * ep.x) / sqrt(1.0 + slope * slope);
+        var d = max(sd_box(ep, vec2f(ew, eh), min(ew, eh)), cut);
         // A smile is the pill with a circle bitten from below.
         d = mix(d, max(d, 0.085 - length(ep + vec2f(0.0, 0.07))), lid.y);
         ink = max(ink, clamp(0.5 - d / aa, 0.0, 1.0));

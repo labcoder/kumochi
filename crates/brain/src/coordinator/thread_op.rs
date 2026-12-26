@@ -7,7 +7,7 @@ use super::{Coordinator, Effect, StoreOp};
 use crate::store::TitleSource;
 
 impl Coordinator {
-    pub(super) fn thread_op(&self, op: ThreadOp, effects: &mut Vec<Effect>) {
+    pub(super) fn thread_op(&mut self, op: ThreadOp, effects: &mut Vec<Effect>) {
         let op = match op {
             ThreadOp::Rename { thread, .. } if thread == self.main_thread => {
                 tracing::warn!(thread = thread.0, "a rename of the main thread was refused");

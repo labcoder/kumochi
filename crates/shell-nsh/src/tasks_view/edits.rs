@@ -8,16 +8,18 @@ use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::tasks::Pending;
 use nsh_base::theme;
 use nsh_core::element::{
-    Accessible, Element, FluentBuilder, IntoElement, ParentElement, Styled, effect, element_ref,
-    px, request_animation_frame, signal, view, when,
+    Accessible, Element, FluentBuilder, Interactive, IntoElement, ParentElement, Styled, effect,
+    element_ref, px, request_animation_frame, signal, use_context, view, when,
 };
-use nsh_core::{LiveRegion, SubmitBehavior};
+use nsh_core::{EllipsizeMode, LiveRegion, RevealOptions, SubmitBehavior};
 
 use super::{Face, TasksState, caption};
 use crate::platform::shell::chat::TasksInput;
 use crate::ui::button::{Kind, compact};
+use crate::ui::control::{RING_REACH, focus_ring};
+use crate::ui::focus;
 use crate::ui::question::question;
-use crate::ui::text::{body, heading, muted_on_card};
+use crate::ui::text::{self, before_buttons, body, heading, muted_on_card};
 use crate::ui::theme::{Size, length, text_input};
 use crate::words::catalog;
 
@@ -27,6 +29,7 @@ use crate::words::catalog;
 pub(super) fn name_row(
     state: TasksState,
     open: impl Fn() -> Option<(ThreadId, String)> + Copy + 'static,
+    short: impl Fn() -> bool + Copy + 'static,
     send: impl Fn(TasksInput) + Clone + 'static,
 ) -> impl IntoElement {
     let strings = catalog();
@@ -64,30 +67,42 @@ pub(super) fn name_row(
         strings.get(Text::RenameThread),
         strings.get(Text::TasksDelete),
     );
+    let start = {
+        let report = send.clone();
+        move || {
+            if let Some((id, title)) = open() {
+                name.set(title);
+                renaming.set(Some((id, None)));
+                report(TasksInput::RenameStarted { thread: id });
+            }
+        }
+    };
     view()
         .flex_col()
         .gap(px(4.0))
         .child(when(
             move || !editing(),
             move || {
+                let title = move || open().map_or_default(|(_, title)| title);
                 view()
                     .flex_row()
                     .items_center()
                     .gap(px(8.0))
-                    .child(view().flex_1().min_w(px(0.0)).child(heading(
-                        move || open().map_or_default(|(_, title)| title),
-                        Size::TextTitle,
-                        Size::LeadingTitle,
-                    )))
+                    .child(
+                        view()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .tooltip(text::note(move || title().into()))
+                            .child(
+                                heading(title, Size::TextTitle, Size::LeadingTitle)
+                                    .number_of_lines(move || if short() { 1u32 } else { 2 })
+                                    .text_overflow(EllipsizeMode::Tail),
+                            ),
+                    )
                     .child(
                         compact(rename_label.clone(), Kind::Secondary, || false)
                             .element_ref(&rename)
-                            .on_press(move || {
-                                if let Some((id, title)) = open() {
-                                    name.set(title);
-                                    renaming.set(Some((id, None)));
-                                }
-                            }),
+                            .on_press(start.clone()),
                     )
                     .child(
                         compact(delete_label.clone(), Kind::Destructive, move || {
@@ -112,7 +127,8 @@ pub(super) fn name_row(
 }
 
 /// The open task's name as a field, focused with its words selected: Enter or Save sends them,
-/// Cancel closes it, and the line under it says why the pump didn't send them.
+/// Esc goes to the pump's order, Cancel closes it, and the line under it says why the pump
+/// didn't send them.
 fn editor(
     state: TasksState,
     id: impl Fn() -> Option<ThreadId> + Copy + 'static,
@@ -120,11 +136,14 @@ fn editor(
 ) -> impl IntoElement {
     let strings = catalog();
     let TasksState { renaming, name, .. } = state;
-    let field = element_ref();
+    let (row, field) = (element_ref(), element_ref());
     drop(request_animation_frame(move |_| {
         field.focus();
         field.select_all();
+        row.reveal(RevealOptions::default().animated(false));
     }));
+    let escape = use_context::<focus::Escape>();
+    let ended = send.clone();
     let save = move || {
         if let Some(thread) = id() {
             send(TasksInput::Rename {
@@ -139,6 +158,9 @@ fn editor(
         .gap(px(4.0))
         .child(
             view()
+                .element_ref(&row)
+                .mt(px(-RING_REACH))
+                .pt(px(RING_REACH))
                 .flex_row()
                 .items_center()
                 .gap(px(8.0))
@@ -157,11 +179,19 @@ fn editor(
                             });
                         })
                         .on_submit(move |_: &str| save())
+                        .on_key_press(move |key: &str| {
+                            if key == "Escape"
+                                && let Some(focus::Escape(escape)) = &escape
+                            {
+                                escape();
+                            }
+                        })
                         .flex_1()
                         .h(px(36.0))
                         .px(px(12.0))
                         .rounded(px(10.0))
                         .bg(|| theme().secondary)
+                        .focus_visible(focus_ring)
                         .text_size(|| px(length(Size::TextBody, 14.0)))
                         .line_height(|| px(length(Size::LeadingBody, 20.0))),
                 )
@@ -170,8 +200,14 @@ fn editor(
                         .on_press(pressed),
                 )
                 .child(
-                    compact(strings.get(Text::CancelRename), Kind::Secondary, || false)
-                        .on_press(move || renaming.set(None)),
+                    compact(strings.get(Text::CancelRename), Kind::Secondary, || false).on_press(
+                        move || {
+                            if let Some(thread) = id() {
+                                ended(TasksInput::RenameEnded { thread });
+                            }
+                            renaming.set(None);
+                        },
+                    ),
                 ),
         )
         .child(
@@ -211,14 +247,16 @@ pub(super) fn pending_line(
                 let (said, again) = (Rc::clone(&strings), strings.get(Text::ThreadDeleteAgain));
                 view()
                     .flex_row()
+                    .flex_wrap()
                     .items_center()
                     .gap(px(8.0))
                     .pt(px(6.0))
                     .pl(px(24.0))
                     .child(
-                        caption(move || pending_text(pending()).map_or_default(|t| said.get(t)))
-                            .when(face == Face::List, |line| line.text_color(muted_on_card))
-                            .flex_1(),
+                        before_buttons(caption(move || {
+                            pending_text(pending()).map_or_default(|t| said.get(t))
+                        }))
+                        .when(face == Face::List, |line| line.text_color(muted_on_card)),
                     )
                     .child(when(
                         move || pending() == Pending::DeleteFailed,

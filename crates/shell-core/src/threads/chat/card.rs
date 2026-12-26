@@ -55,6 +55,7 @@ pub fn card(threads: &Threads, facts: CardFacts) -> Option<Card> {
                 | PageEventKind::FailedHeldTurn { .. }
                 | PageEventKind::ConnectionFailed { .. }
                 | PageEventKind::Repeated { .. }
+                | PageEventKind::FailedLocal { .. }
                 | PageEventKind::ModelChanged { .. }
         )
     })?;

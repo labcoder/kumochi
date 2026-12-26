@@ -547,6 +547,7 @@ impl Engine {
             let Some(anchor) = self.anchors.pop_front() else {
                 break;
             };
+            self.queue.note_presented(anchor.segment);
             self.started = self.started.max(Some(anchor.segment));
             self.consume(anchor.through, Evidence::Device, now);
             #[cfg(all(windows, debug_assertions))]

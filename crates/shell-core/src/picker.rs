@@ -8,7 +8,8 @@
 use std::fmt;
 
 use kumochi_protocol::message::{
-    ConnectionKind, Effort, ModelChoice, ModelInfo, ModelName, SavedChoice, effective_effort,
+    ConnectionKind, Effort, ModelChoice, ModelInfo, ModelName, SavedChoice, admit_effort,
+    effective_effort,
 };
 
 use crate::settings::Settings;
@@ -42,14 +43,14 @@ pub const fn effort_name(effort: Effort) -> Text {
 pub enum Chip<'a> {
     /// Nothing is chosen, or no catalog has arrived to name it.
     Unknown,
-    /// The choice as its catalog names it, with its level when the model lists levels.
+    /// The choice as its catalog names it, with the effort the next request would use.
     Model {
         /// The catalog's name for it.
         name: &'a ModelName,
-        /// Its level, none when the model lists none.
-        effort: Option<Effort>,
+        /// The level or provider default, absent on a local model.
+        effort: Option<Text>,
     },
-    /// No catalog lists it any more.
+    /// Its model or required effort isn't offered.
     PickAnother,
 }
 
@@ -63,17 +64,28 @@ pub fn chip<'a>(settings: &'a Settings, choice: Option<&ModelChoice>) -> Chip<'a
         .model_choices()
         .find(|(connection, model)| is(choice, *connection, model))
     {
-        Some((_, model)) => Chip::Model {
-            name: &model.display_name,
-            effort: model.supported_efforts.map(|_| choice.effort),
-        },
+        Some((connection, model)) => {
+            let effort = match admit_effort(connection, model.supported_efforts, choice.effort) {
+                Ok(Some(level)) => Some(effort_name(level)),
+                Ok(None) if connection == ConnectionKind::AnthropicKey => {
+                    Some(Text::EffortProviderDefault)
+                }
+                Ok(None) => None,
+                Err(_) => return Chip::PickAnother,
+            };
+            Chip::Model {
+                name: &model.display_name,
+                effort,
+            }
+        }
         None if settings.model_choices().next().is_none() => Chip::Unknown,
         None => Chip::PickAnother,
     }
 }
 
 /// The conversation's line for a committed choice: the catalog's name, else the model's id, with
-/// its level unless the catalog lists the model without levels.
+/// its level unless the catalog lists the model without levels. A local model no catalog lists has
+/// neither: its slug is a tag, not a name.
 #[must_use]
 pub fn changed_line<'a>(
     strings: &Strings,
@@ -86,6 +98,9 @@ pub fn changed_line<'a>(
     let listed = models
         .find(|(connection, model)| is(choice, *connection, model))
         .map(|(_, model)| model);
+    if listed.is_none() && choice.connection == ConnectionKind::LocalChat {
+        return strings.get(Text::ModelChangedLocal);
+    }
     let name = listed.map_or(choice.model.as_str(), |model| model.display_name.as_str());
     let model = if listed.is_some_and(|model| model.supported_efforts.is_none()) {
         name.to_owned()
@@ -190,7 +205,7 @@ impl Picker {
     ) -> Self {
         let (current, inherits) = match saved {
             SavedChoice::Inherit => (default, true),
-            SavedChoice::Chosen(own) => (Some(own.clone()), false),
+            SavedChoice::Chosen(own) | SavedChoice::Kept(own) => (Some(own.clone()), false),
             SavedChoice::Unavailable => (None, false),
         };
         Self::opened(settings, current, Some(inherits))

@@ -39,7 +39,12 @@ discarding and never admits more input. Stale open results do not settle the clo
 
 The queued worker has a separate retirement report for the brain's synthesis window.
 The NativeShell Voice preview reserves one Plain queue on an idle pair, independent of the
-Talk-back preference. It owns a transient speech ID and cannot displace another run. The ordinary
+Talk-back preference. On a Conducted pair that means between narration runs: the last run's
+exact `RunEnd`, its queued quiet receipt where it owes one, its promise handed off, and no
+pending delivery. A local `Stop` and that `RunEnd` together also hand the promise off, in
+either order. Admission reads the bridge's run-stamped handoff without waiting on its
+state lock. The preview then speaks plainly and exclusively, and narration resumes after
+it. It owns a transient speech ID and cannot displace another run. The ordinary
 queued PCM, retirement, revoke and quiet receipts carry the sample. Terminal control cannot
 release the speaker until its exact data end and a queued quiet receipt. A local deadline ends
 the pair if either goes missing, even when there is no conversation watchdog traffic.
@@ -112,8 +117,8 @@ admitting another turn; a refused live report ends the pair. After an earlier re
 is refused, the original worker can observe its fenced callback for at most 500 ms without
 feeding audio or sending another report. That local proof doesn't release the device permit;
 the backend still owns disposal. Unknown tails still block replacement. An
-absolute startup deadline ends the same pair even while control traffic continues. The Windows
-connected launcher selects queued Conducted, with no Legacy fallback. A Legacy session starts
+absolute startup deadline ends the same pair even while control traffic continues. Both
+Windows shells select queued Conducted when they draw, with no Legacy fallback. A Legacy session starts
 quiet and never opens a playback device; unexpected speech PCM is wiped, credited and dropped.
 
 ## Measured on Windows
@@ -143,11 +148,21 @@ physical route, its playback stopped, or the output bound it with talk-back off.
 move forward. `heard` says every sample the run admitted so far was presented on a physical route,
 at least one was, and no stop was asked; lost, discarded or stopped audio clears it for good. Once
 the brain says the run is done, every segment has retired, so `heard` then means the whole reply
-played: NativeShell ends a hold's peek turn `Spoken` on it. The worker packs them into
-one atomic beside the speech evidence after each step and wakes the output owner's changes
-channel only when the value changed; the audio callback is untouched and nothing allocates.
-`started` is an observation after the fact: a reveal follows the first sound by the worker's
-step, the shell's wake and a paint.
+played: NativeShell ends a hold's peek turn `Spoken` on it. `unspoken` is one bit per segment of
+the run, in four `u64` words: a bit says that segment completed with no presentation observation on
+any route, because it had no audio, was discarded, or its route went away. The timeline marks a
+segment presented before it consumes its first sample, so any observed part, however small,
+prevents the bit from being set. A later segment's speech never clears an earlier segment's bit.
+The worker packs the high-water marks and flags into one atomic, and the four `unspoken` words
+into atomics of their own, beside the speech
+evidence after each step. It wakes the output owner's changes channel when any of them changed, a
+bits-only change included. The audio callback is untouched and nothing allocates. `started` is an
+observation after the fact: a reveal follows the first sound by the worker's step, the shell's
+wake and a paint.
+
+A silent drawing line without a segment has no speaker bit. The shell can name its explicit
+reply-text range alongside the visible skipped segments without changing the worker's evidence
+or exposing text before playback reaches it.
 
 ## Segment gate
 
@@ -201,6 +216,11 @@ fallback even when a device opens as virtual pacing exhausts it. Retirement stil
 keeps the existing rebuild grace. Ready PCM arms the hold during a pending device
 open, so expiry can release it to virtual pacing without another packet; on a reply's first
 open, that pacing still waits for the open or its retry time.
+With no device at all, the first or a replacement, an allowed line is dropped at once and its
+step ends unheard, even before its sound is made, so the next narrated step doesn't wait out
+the sentence in silence. Sound that arrives for it later is taken, credited and never played. While
+a device is opening, a retry included, or being replaced, the line is kept. Ordinary speech keeps
+its virtual pacing.
 Missing owner, backend startup failure and worker exit
 are reported to the pair's bridge, which supplies keyed Unavailable when there's no
 onset to preserve. An ordered Applied for the exact binding lets the bridge send
@@ -212,7 +232,7 @@ full worker mailbox defers the bridge to its next wake without publishing anythi
 whose speaker input isn't installed yet waits for the install's wake. An Allow whose run the
 brain revokes, or whose exact `RunEnd` arrives, before it reaches the worker is dropped without
 a decision, and the pair stays up; a failed command or wire decision still ends it. A queued pair prepared as
-`Conducted` selects the adapter, and the Windows connected launcher prepares that pair.
+`Conducted` selects the adapter, and both Windows shells prepare that pair when they draw.
 
 ## The output owner
 
@@ -241,5 +261,7 @@ Once the brain's Stop has been queued, a queued stop closes admission immediatel
 owner is busy, Presence can offer the same stop again; an undeliverable stop ends the pair.
 If the brain's queue refuses the Stop, Presence signals the matching local worker before
 closing the pair. The signal bypasses the output owner lock and cannot stop a replacement run.
-Esc on a terminal run's audible tail needs only the local stop, not another brain message.
+Esc on a terminal run's audible tail needs only the local stop, not another brain message. The
+drawing isn't stopped: steps still waiting for a sentence take their authored timing
+([ipc.md](ipc.md)).
 Talk-back off also ends a queued pair. The link closes run input before aborting both pipes.

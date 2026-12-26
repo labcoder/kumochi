@@ -2,6 +2,7 @@
 
 use rusqlite::{OptionalExtension as _, params};
 
+use super::threads::LOCAL_THREAD;
 use super::{Store, StoreError, now_ms, sql_id};
 use kumochi_protocol::message::ThreadId;
 
@@ -67,7 +68,10 @@ impl Store {
                 };
                 let live = tx
                     .query_row(
-                        "SELECT 1 FROM threads WHERE id = ?1 AND state = 'live'",
+                        &format!(
+                            "SELECT 1 FROM threads t WHERE t.id = ?1 AND t.state = 'live'
+                             AND (t.kind = 'main' OR NOT {LOCAL_THREAD})"
+                        ),
                         params![target],
                         |_| Ok(()),
                     )

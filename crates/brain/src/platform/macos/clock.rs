@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use super::super::counter::{NANOS, left, stamp};
+use super::super::counter::{NANOS, age, left, stamp};
 
 const CLOCK_MONOTONIC_RAW: std::ffi::c_uint = 4;
 
@@ -24,6 +24,11 @@ fn read_sample(now: u64) -> Option<u64> {
 #[cfg(draw_replay)]
 pub(crate) fn qpc_now() -> Option<u64> {
     counter()
+}
+
+/// Age of a shell stamp on the continuous clock. Zero and future stamps are invalid.
+pub(crate) fn qpc_age(t_qpc: u64) -> Option<Duration> {
+    age(counter()?, NANOS, read_sample(t_qpc)?)
 }
 
 /// Stamp the budget in continuous nanoseconds. Parity with Windows is at admission,

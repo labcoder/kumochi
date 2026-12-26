@@ -2,10 +2,12 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::Instant;
 
 use async_channel::Sender;
 use kumochi_protocol::message::ThreadId;
-use kumochi_shell_core::custody::Field;
+use kumochi_shell_core::attach::AttachId;
+use kumochi_shell_core::custody::{Field, SlotKey};
 use kumochi_shell_core::link::InputFence;
 use kumochi_shell_core::presence::kumo::Mood;
 use kumochi_shell_core::presence::navigation::{
@@ -18,23 +20,28 @@ use kumochi_shell_core::tasks::{self, Open};
 use nsh_core::element::desktop::WindowRef;
 use nsh_core::element::{
     Accessible, ElementRef, Interactive, IntoElement, Memo, Owner, ParentElement, Signal, Stored,
-    Styled, View, cleanup, computed, effect, element_ref, on_key, provide_context, px,
-    request_animation_frame, signal, stored, untracked, view, when,
+    Styled, View, cleanup, computed, effect, element_ref, on_key, pick_path_for, provide_context,
+    px, request_animation_frame, signal, spawn, stored, untracked, view, when,
 };
+use nsh_core::file_dialog::{FileFilter, OpenDialog};
 
 use super::tasks_view::{self, TasksState};
-use super::typing_view;
+use super::typing_view::{self, EndShows, HeaderEnd, ICON_GAP, Presses};
 use crate::platform::box_editor::{BoxEditor, Editors};
 use crate::platform::chat_view::{self, Conversation};
 use crate::platform::settings_view::{self, Settings};
+use crate::platform::shell::chat::attach::FilePicked;
 use crate::platform::shell::chat::boxed::BoxInput;
 use crate::platform::shell::chat::compose::{self, Composer, Told};
 use crate::platform::shell::chat::tasks::{Cards, Opened};
 use crate::platform::shell::{NativeEvent, SettingsPress, chat, connections};
-use crate::ui::button::{Kind, compact};
+use crate::ui::button::{Kind, compact, compact_height, compact_icon};
 use crate::ui::focus;
 use crate::ui::kumo::view::{HeaderKumo, header_face};
 use crate::words::catalog;
+
+/// What the file window offers. The worker decides by the bytes, whatever the name says.
+const IMAGE_FILES: [&str; 5] = ["png", "jpg", "jpeg", "gif", "webp"];
 
 #[derive(Clone, Copy)]
 pub(super) struct ViewState {
@@ -45,8 +52,7 @@ pub(super) struct ViewState {
     composer: Signal<Composer>,
     refusal: Signal<Option<Text>>,
     tasks: TasksState,
-    /// Revokes the hold a box's Stop was pressed for, as it is pressed.
-    fence: Stored<Option<InputFence>>,
+    presses: Stored<Presses>,
 }
 
 impl ViewState {
@@ -61,7 +67,7 @@ impl ViewState {
 
     fn make(chat: Option<Conversation>, fence: Option<InputFence>) -> Self {
         Self {
-            fence: stored(fence),
+            presses: stored(Presses { fence, over: None }),
             navigation: signal(Navigation::default()),
             writer: signal(0),
             chat,
@@ -71,14 +77,19 @@ impl ViewState {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn fixture_refuses(self, text: Text) {
+        self.refusal.set(Some(text));
+    }
+
     /// Each host's box and each card's reply field, as custody's editors.
     pub(super) fn editors(self) -> Editors {
         self.tasks.editors
     }
 
-    /// The view's fence on held input.
-    pub(super) fn fence(self) -> Stored<Option<InputFence>> {
-        self.fence
+    /// What a box's presses use on their way to the pump.
+    pub(super) fn presses(self) -> Stored<Presses> {
+        self.presses
     }
 
     /// The Tasks tab's state, which both hosts share.
@@ -94,15 +105,17 @@ impl ViewState {
         self.tasks.renamed(thread, notice);
     }
 
-    fn box_state(self, admitted: Signal<bool>) -> typing_view::BoxState {
+    fn box_state(self, admitted: Signal<bool>, editor: BoxEditor) -> typing_view::BoxState {
         let (navigation, cards) = (self.navigation, self.tasks.cards);
         let strings = catalog();
         typing_view::BoxState {
-            editor: BoxEditor::new(self.tasks.editors),
+            editor,
             admitted,
             composer: self.composer,
             refusal: self.refusal,
             seat: seat(navigation, cards),
+            presses: self.presses,
+            image_height: signal(px(0.0)),
             hint: computed(move || {
                 cards.with(
                     |c| match (addressed(navigation.get().tab(), &c.open), &c.open) {
@@ -122,15 +135,61 @@ impl ViewState {
         }
     }
 
+    pub(super) fn dock_slot(self, tab: Tab) -> Option<SlotKey> {
+        match self.tasks.cards.with(|c| addressed(tab, &c.open))? {
+            Target::Kumo => Some(SlotKey::Kumo),
+            Target::Task(id) => Some(SlotKey::Task(id)),
+            Target::New => self.composer.with(|c| {
+                let (slot, _) = c.slot?;
+                matches!(slot, SlotKey::New(_)).then_some(slot)
+            }),
+        }
+    }
+
     pub(super) fn composer(self, composer: Composer) {
         self.composer.set(composer);
+    }
+
+    /// Opens the system's file window for one image, over the host whose picture button asked, and
+    /// answers for `id`. With no such host it answers as one that couldn't open. The pick is
+    /// revoked, and answered as cancelled, if that window goes first.
+    pub(super) fn pick_image(self, id: AttachId, natives: Sender<NativeEvent>) {
+        let words = catalog();
+        let picked = self.presses.with(|p| p.over.take()).map(|window| {
+            let images = FileFilter::new(words.get(Text::AttachWindowTypes), IMAGE_FILES);
+            let dialog = OpenDialog::files()
+                .title(words.get(Text::AttachWindowTitle))
+                .filter(images);
+            pick_path_for(&window, dialog)
+        });
+        drop(spawn(async move {
+            let answer = match picked {
+                None => FilePicked::Failed,
+                Some(picked) => match picked.await {
+                    Ok(Some(path)) => FilePicked::File(path),
+                    Ok(None) => FilePicked::Cancelled,
+                    Err(error) => {
+                        tracing::warn!(error, "the image file window didn't open");
+                        FilePicked::Failed
+                    }
+                },
+            };
+            natives
+                .send(NativeEvent::ImagePicked(id, answer))
+                .await
+                .ok();
+        }));
     }
 
     /// Custody's tells for one editor: a box's or a card's reply field.
     pub(super) fn told(self, told: Told) {
         let Told::Box(told) = told;
-        // An accepted send takes the last refusal with it, as an edit does.
-        let sent = matches!(told, chat::boxed::BoxTold::Clear { .. });
+        // An accepted send takes the last refusal with it, as an edit does, and so does the line
+        // that says whose the words were.
+        let sent = matches!(
+            told,
+            chat::boxed::BoxTold::Clear { .. } | chat::boxed::BoxTold::Remind { .. }
+        );
         if self.tasks.editors.field(&told) == Field::Card {
             return self.tasks.told(told);
         }
@@ -156,8 +215,8 @@ impl ViewState {
             Landing::Settings(target) => {
                 navigation.settings(Some(target));
             }
-            Landing::Tab(tab) => {
-                navigation.choose(tab, Intent::Roved);
+            Landing::Tab(_) | Landing::NewTask => {
+                navigation.choose(landing.tab(), Intent::Roved);
             }
         }
         self.navigation.set(navigation);
@@ -175,6 +234,24 @@ impl ViewState {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FieldLanding {
+    OnFocus(Landing),
+    AwaitingSample {
+        landing: Landing,
+        serial: u64,
+        due: Instant,
+    },
+}
+
+impl FieldLanding {
+    pub(super) fn target(self) -> Landing {
+        match self {
+            Self::OnFocus(landing) | Self::AwaitingSample { landing, .. } => landing,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Header {
     pub(super) navigation: Signal<Navigation>,
@@ -188,10 +265,15 @@ pub(super) struct Header {
 pub(super) struct HeaderTargets {
     tabs: [ElementRef; 3],
     sections: settings_view::SectionRefs,
+    deferred_landing: Option<Stored<Option<FieldLanding>>>,
+    pub(super) end: HeaderEnd,
 }
 
 impl Header {
-    pub(super) fn mounted(navigation: Navigation) -> Self {
+    pub(super) fn mounted(
+        navigation: Navigation,
+        deferred_landing: Option<Stored<Option<FieldLanding>>>,
+    ) -> Self {
         Self {
             navigation: signal(navigation),
             admitted: signal(false),
@@ -199,6 +281,8 @@ impl Header {
             targets: Some(HeaderTargets {
                 tabs: std::array::from_fn(|_| element_ref()),
                 sections: settings_view::section_refs(),
+                deferred_landing,
+                end: HeaderEnd::mounted(),
             }),
         }
     }
@@ -211,6 +295,9 @@ impl Header {
     ) {
         if !self.admitted.get_untracked() {
             return;
+        }
+        if let Some(landing) = self.targets.and_then(|targets| targets.deferred_landing) {
+            landing.replace(None);
         }
         let mut navigation = self.navigation.get_untracked();
         let focus = change(&mut navigation);
@@ -242,10 +329,14 @@ pub(super) enum ViewPress {
 pub(super) struct Mount {
     pub(super) header: Header,
     pub(super) field: ElementRef,
+    pub(super) editor: BoxEditor,
     pub(super) state: ViewState,
     pub(super) mood: Option<Signal<Mood>>,
     pub(super) settings: Option<Settings>,
     pub(super) window: Option<WindowRef>,
+    /// The panel's Dismiss one…: its row between the header and the conversation, and its icon in
+    /// the header of a short panel.
+    pub(super) dismiss_one: Option<[View; 2]>,
     /// The header's own Kumo; none where the overlay draws him there.
     pub(super) kumo: Option<HeaderKumo>,
     pub(super) chat: Option<ChatMount>,
@@ -256,7 +347,7 @@ pub(super) struct ChatMount {
     visit: Signal<Option<chat::Visit>>,
     tasks: Signal<Option<chat::Visit>>,
     natives: Sender<NativeEvent>,
-    fence: Stored<Option<InputFence>>,
+    presses: Stored<Presses>,
     /// The conversation shows: on Chat, or on Tasks with a task or a new one open.
     converses: Memo<bool>,
     /// A new task's conversation, which shows what it's for until it has one.
@@ -295,14 +386,14 @@ impl ChatMount {
             }
         }
         let route = Self::editing(mount, |m| m.visit, editors, boxed, NativeEvent::Compose);
-        let stops = mount.map(|m| (m.visit, m.fence));
+        let stops = mount.map(|m| (m.visit, m.presses));
         move |input| match input {
             compose::Input::Stop(stop) => {
                 // With no visit to go with, a Stop does nothing, its hold's input included.
-                if let Some((visit, fence)) = stops
+                if let Some((visit, presses)) = stops
                     && visit.get_untracked().is_some()
                 {
-                    fence.with(|fence| compose::press_stop(stop, fence.as_ref(), &route));
+                    presses.with(|p| compose::press_stop(stop, p.fence.as_ref(), &route));
                 }
             }
             input => route(input),
@@ -327,11 +418,11 @@ impl ChatMount {
         Self::editing(mount, |m| m.tasks, editors, boxed, card)
     }
 
-    /// A custody editor's asks for the visit this host shows. A leave and a write's answer go
-    /// with the last visit it showed when none shows now: custody counts them whatever the visit
-    /// (B3). That visit is plain memory, so an editor leaving after its host's content went still
-    /// reaches it. An entry with no visit to go with is answered as a stale one, so its editor
-    /// asks again once the visit's next projection reaches it.
+    /// A custody editor's asks for the visit this host shows. A leave, late words and a write's
+    /// answer go with the last visit it showed when none shows now: custody counts them whatever
+    /// the visit (B3). That visit is plain memory, so an editor leaving after its host's content
+    /// went still reaches it. An entry with no visit to go with is answered as a stale one, so its
+    /// editor asks again once the visit's next projection reaches it.
     fn editing<T: 'static>(
         mount: Option<&Self>,
         visit: fn(&Self) -> Signal<Option<chat::Visit>>,
@@ -350,7 +441,7 @@ impl ChatMount {
             }
             let any = matches!(
                 boxed(&input),
-                Some(BoxInput::Leave { .. } | BoxInput::Answered { .. })
+                Some(BoxInput::Leave { .. } | BoxInput::Late { .. } | BoxInput::Answered { .. })
             );
             match now.or_else(|| any.then(|| last.borrow().clone())?) {
                 Some(visit) => drop(natives.try_send(event(visit, input))),
@@ -367,8 +458,11 @@ impl ChatMount {
         self,
         header: Header,
         field: ElementRef,
+        moves: chat_view::Moves,
         connections: impl Fn() + 'static,
-    ) -> impl IntoElement {
+        room: typing_view::Room,
+        host: HostKind,
+    ) -> (impl IntoElement, impl IntoElement) {
         let Self {
             conversation,
             visit,
@@ -385,38 +479,52 @@ impl ChatMount {
                 && caught_up.get()
                 && visit.with(Option::is_some)
         };
-        view()
-            .size_full()
-            .style_with(move |s| if active() { s } else { s.hidden() })
-            .accessibility_elements_hidden(move || !active())
-            .child(chat_view::content(
-                conversation,
-                field,
-                active,
-                visit,
-                move |visit, input| {
-                    drop(natives.try_send(NativeEvent::Chat(visit, input)));
-                },
-                connections,
-            ))
+        let (history, recovery) = chat_view::content(
+            conversation,
+            field,
+            active,
+            visit,
+            move |visit, input| {
+                drop(natives.try_send(NativeEvent::Chat(visit, input)));
+            },
+            connections,
+            (moves, room, host),
+        );
+        (
+            view()
+                .flex_grow(1.0)
+                .flex_shrink_0()
+                .flex_col()
+                .style_with(move |s| if active() { s } else { s.hidden() })
+                .accessibility_elements_hidden(move || !active())
+                .child(history),
+            recovery,
+        )
     }
 }
 
 impl Header {
+    /// Whether a conversation shows: Kumo's on Chat, or a task's on Tasks.
+    pub(super) fn converses(self, tasks: TasksState) -> bool {
+        tasks
+            .cards
+            .with(|c| addressed(self.navigation.get().tab(), &c.open).is_some())
+    }
+
+    pub(super) fn selected_tab(self) -> Option<ElementRef> {
+        typing_view::tab_ref(self.targets?.tabs, self.navigation.get_untracked().tab())
+    }
+
     pub(super) fn chat_mount(
         self,
         conversation: Conversation,
         tasks: TasksState,
         host: impl Fn() -> Option<chat::Host> + 'static,
         natives: Sender<NativeEvent>,
-        fence: Stored<Option<InputFence>>,
+        presses: Stored<Presses>,
     ) -> ChatMount {
         let navigation = self.navigation;
-        let converses = computed(move || {
-            tasks
-                .cards
-                .with(|c| addressed(navigation.get().tab(), &c.open).is_some())
-        });
+        let converses = computed(move || self.converses(tasks));
         let fresh = computed(move || {
             tasks
                 .cards
@@ -431,7 +539,8 @@ impl Header {
         });
         let listing = computed(move || navigation.get().tab() == Tab::Tasks);
         let cards = tasks.cards;
-        // Read on each admission, never memoized: a host's cells change with no signal.
+        // Read again at each admission: a host's cells change with no signal, but admission is
+        // one, so the memo `visits` keeps over this is re-read when they change.
         let host = Rc::new(host);
         let on = move |shows: Memo<bool>| {
             let host = Rc::clone(&host);
@@ -478,7 +587,7 @@ impl Header {
             visit,
             tasks,
             natives,
-            fence,
+            presses,
             converses,
             fresh,
             caught_up,
@@ -557,6 +666,15 @@ fn visits(
     visit
 }
 
+pub(super) fn manage_usage(settings: Option<Settings>) -> Memo<bool> {
+    computed(move || settings.is_some_and(|s| s.connections.with(|p| p.can_manage_usage)))
+}
+
+/// Whether the box's chip takes a press, so its picker can open.
+fn picks(composer: Signal<Composer>) -> Memo<bool> {
+    computed(move || composer.with(|c| !c.chip.read_only))
+}
+
 fn body(inactive: impl Fn() -> bool + Copy + 'static) -> View {
     view()
         .absolute()
@@ -565,11 +683,16 @@ fn body(inactive: impl Fn() -> bool + Copy + 'static) -> View {
         .accessibility_elements_hidden(inactive)
 }
 
+/// Which of the two hosts shows the tabs.
 #[derive(Clone, Copy)]
-enum HostKind {
+pub(crate) enum HostKind {
     Panel,
     Window,
 }
+
+/// A window with an arrow out of it.
+const AS_WINDOW: &str = "M9 4 H5 A2 2 0 0 0 3 6 V15 A2 2 0 0 0 5 17 H14 A2 2 0 0 0 16 15 V11 \
+    M12 3 H17 V8 M17 3 L9.5 10.5";
 
 fn host_controls(
     host: HostKind,
@@ -577,29 +700,51 @@ fn host_controls(
     state: ViewState,
     press: impl Fn(ViewPress) + 'static,
     kumo: Option<(HeaderKumo, Settings)>,
-) -> (impl IntoElement, impl IntoElement) {
+    (dismiss, end): (Option<View>, HeaderEnd),
+) -> (
+    impl IntoElement,
+    View,
+    Option<View>,
+    impl IntoElement,
+    HeaderEnd,
+) {
     let floating = matches!(host, HostKind::Window);
     let Header {
         navigation,
         admitted,
         ..
     } = header;
-    let action = compact(
-        catalog().get(if floating {
-            Text::BackToDock
-        } else {
-            Text::OpenAsWindow
-        }),
-        Kind::Secondary,
-        move || !admitted.get(),
-    )
-    .on_press(move || {
+    let name = catalog().get(if floating {
+        Text::BackToDock
+    } else {
+        Text::OpenAsWindow
+    });
+    let off = move || !admitted.get();
+    let press = Rc::new(move || {
         if admitted.get_untracked() {
             let navigation = navigation.get_untracked();
             state.navigation.set(navigation);
             press(ViewPress::Move(navigation.tab()));
         }
     });
+    let shows = move |what| move || end.shows.get() == what;
+    let (label, pressed) = (name.clone(), Rc::clone(&press));
+    let in_words = when(shows(EndShows::Words), move || {
+        let pressed = Rc::clone(&pressed);
+        compact(label.clone(), Kind::Secondary, off).on_press(move || pressed())
+    });
+    let as_icon = when(
+        move || matches!(end.shows.get(), EndShows::BothIcons | EndShows::WindowIcon),
+        move || {
+            let pressed = Rc::clone(&press);
+            view()
+                .style_when(shows(EndShows::BothIcons), |s| s.ms(px(ICON_GAP)))
+                .child(
+                    compact_icon(name.clone(), AS_WINDOW, Kind::Secondary, off)
+                        .on_press(move || pressed()),
+                )
+        },
+    );
     (
         view().size(px(40.0)).children(kumo.map(|(kumo, settings)| {
             when(
@@ -607,14 +752,13 @@ fn host_controls(
                 move || header_face(kumo.clone(), settings.appearance.saved, settings.heard),
             )
         })),
-        // Grows into the room left but never shrinks below the button; the status gives way.
-        view()
-            .flex_grow(1.0)
-            .h_full()
-            .flex_row()
-            .items_center()
-            .child(view().flex_1().h_full().window_drag(floating))
-            .child(action),
+        // The status sits in what drags the pop-out.
+        view().window_drag(floating),
+        dismiss,
+        // A press focuses the button it lands on, except in a `focusable(false)` view: the keys
+        // typed as the box moves hosts stay in the box, and the button stays a Tab stop (B2).
+        view().focusable(false).child(in_words).child(as_icon),
+        end,
     )
 }
 
@@ -632,10 +776,12 @@ impl Mount {
         let Self {
             header,
             field,
+            editor,
             state,
             mood,
             settings,
             window,
+            dismiss_one,
             kumo,
             chat,
         } = self;
@@ -646,6 +792,12 @@ impl Mount {
             targets,
         } = header;
         let targets = targets.expect("a mounted header has its focus targets");
+        let [dismiss_row, dismiss_icon] = dismiss_one.map_or([None, None], |views| views.map(Some));
+        let end = if window.is_some() {
+            targets.end.in_words()
+        } else {
+            targets.end
+        };
         on_key("mod+,", move |_| {
             header.navigate(Some(field), state, |n| n.settings(None));
         });
@@ -685,7 +837,7 @@ impl Mount {
         });
         let (move_host, mount) = (press.clone(), chat.as_ref());
         let compose = ChatMount::composing(mount, state.editors());
-        let boxed = state.box_state(admitted);
+        let boxed = state.box_state(admitted, editor);
         // A box whose last entry was refused enters again as its host's visit begins.
         let visit = mount.map(|m| m.visit);
         effect(move || {
@@ -731,8 +883,46 @@ impl Mount {
         ));
         let dismiss: Rc<dyn Fn()> = Rc::new(dismiss);
         provide_context(focus::Escape(Rc::clone(&dismiss)));
+        let fields = press.clone();
+        provide_context(settings_view::FieldEscape(Rc::new(move |field| {
+            fields(ViewPress::Settings(SettingsPress::Escape(field)));
+        })));
         let stays = Owner::current();
         let carry = overview.clone();
+        let open_connections = move || {
+            header.navigate(Some(field), state, |n| {
+                n.settings(Some(SettingsTarget::Section(Section::Connections)))
+            });
+        };
+        let conversation = chat.as_ref().map(|mount| mount.conversation);
+        // An expanded picture or video is mounted beside this content, not in it, and is no dialog that
+        // would keep Tab and a screen reader to itself.
+        let covered = computed(move || {
+            visit.is_some_and(|visit| visit.with(Option::is_some))
+                && conversation.is_some_and(Conversation::covered)
+        });
+        let room = typing_view::Room::new(&boxed, move || tasks.renaming.with(Option::is_some));
+        let choose = move |tab, intent| {
+            if tab == Tab::Tasks && !inactive(Tab::Tasks) {
+                room.show_heading();
+            }
+            choose(tab, intent);
+        };
+        let (history, recovery) = chat
+            .map(|mount| {
+                mount.content(
+                    header,
+                    field,
+                    chat_view::Moves {
+                        manage_usage: manage_usage(settings),
+                        pick_model: picks(boxed.composer),
+                    },
+                    open_connections,
+                    room,
+                    host,
+                )
+            })
+            .unzip();
         let settings_panel = settings.map(|settings| {
             let (save, delete, connect) = (press.clone(), press.clone(), press);
             let accepts = move || admitted.get() && !inactive(Tab::Settings);
@@ -763,6 +953,8 @@ impl Mount {
         view()
             .size_full()
             .flex_col()
+            .disabled(move || covered.get())
+            .accessibility_elements_hidden(move || covered.get())
             .child(typing_view::header(
                 navigation,
                 admitted,
@@ -773,7 +965,14 @@ impl Mount {
                     move || state.tasks.needs_you(),
                 ),
                 choose,
-                host_controls(host, header, state, move_host, kumo.zip(settings)),
+                host_controls(
+                    host,
+                    header,
+                    state,
+                    move_host,
+                    kumo.zip(settings),
+                    (dismiss_icon, end),
+                ),
             ))
             .child(
                 view()
@@ -794,34 +993,52 @@ impl Mount {
                                     .min_w(px(0.0))
                                     .h_full()
                                     .flex_col()
-                                    .child(when(task_open, move || {
-                                        tasks_view::task_header(tasks, wide, heading.clone())
-                                    }))
-                                    .child(when(task_open, move || {
-                                        tasks_view::stopped_line(tasks, carry.clone(), field)
+                                    .children(dismiss_row.map(|row| {
+                                        view()
+                                            .flex_shrink_0()
+                                            .min_h(move || {
+                                                if end.icons() || room.tight() {
+                                                    px(0.0)
+                                                } else {
+                                                    compact_height()
+                                                }
+                                            })
+                                            .child(row)
                                     }))
                                     .child(
                                         view().flex_1().min_h(px(0.0)).child(typing_view::field(
                                             field,
-                                            boxed,
+                                            &boxed,
                                             wide,
-                                            view()
-                                                .size_full()
-                                                .children(chat.map(|mount| {
-                                                    mount.content(header, field, move || {
-                                                        header.navigate(Some(field), state, |n| {
-                                                            n.settings(Some(
-                                                                SettingsTarget::Section(
-                                                                    Section::Connections,
-                                                                ),
-                                                            ))
-                                                        });
-                                                    })
-                                                }))
-                                                .child(when(
-                                                    move || fresh.is_some_and(|fresh| fresh.get()),
-                                                    tasks_view::new_prompt,
-                                                )),
+                                            (
+                                                [
+                                                    when(task_open, move || {
+                                                        tasks_view::task_header(
+                                                            tasks,
+                                                            wide,
+                                                            move || room.short_name(),
+                                                            heading.clone(),
+                                                        )
+                                                    }),
+                                                    when(task_open, move || {
+                                                        tasks_view::stopped_line(
+                                                            tasks,
+                                                            carry.clone(),
+                                                            field,
+                                                        )
+                                                    }),
+                                                ],
+                                                view()
+                                                    .flex_grow(1.0)
+                                                    .flex_shrink_0()
+                                                    .flex_col()
+                                                    .children(history)
+                                                    .child(when(
+                                                        move || fresh.is_some_and(|f| f.get()),
+                                                        tasks_view::new_prompt,
+                                                    )),
+                                            ),
+                                            (recovery, room),
                                             typing_view::BoxEvents {
                                                 changed: move |_: &str| state.edited(),
                                                 focused,
@@ -864,6 +1081,7 @@ fn preference(generation: u64, press: settings_view::PreferencePress) -> ViewPre
         }
         settings_view::PreferencePress::Grant(press) => SettingsPress::Grant { generation, press },
         settings_view::PreferencePress::Pick(input) => SettingsPress::Pick { generation, input },
+        settings_view::PreferencePress::Local(press) => SettingsPress::Local { generation, press },
         settings_view::PreferencePress::Open(document) => SettingsPress::OpenDocument {
             generation,
             document,

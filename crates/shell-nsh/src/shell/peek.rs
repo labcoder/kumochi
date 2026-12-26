@@ -8,15 +8,19 @@ use kumochi_shell_core::presence::dock::Shown;
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::{DockArea, RoundedRect, Shapes, Visibility};
 use kumochi_shell_core::presence::wanted::{
-    Asker, DockState, Effect, Event, Generation, Landing, Live, PanelReport, PanelStatus,
+    Ask, Asker, DockState, Effect, Event, Generation, Landing, Live, PanelReport, PanelStatus,
     PeekEvent, Surfaces, Tab, WindowReport, WindowStatus,
 };
+use kumochi_shell_core::settings::Save;
 
+use super::escape::EscapeFrom;
+use super::pull::PULL_ENABLED;
 use super::voice_settings::SettingsHost;
 use super::{
     Next, Owed, Request, SettingsPress, Shell, TypingAsk, TypingEvent, WindowAsk, WindowEvent,
 };
 use crate::platform::erase::Page;
+use crate::ui::kumo::pull_body;
 
 /// The ask that shows the window at `landing`, inside the shortcut's lease when one is live.
 fn window_ask(
@@ -38,11 +42,58 @@ fn window_ask(
     })
 }
 
+fn typing_ask(
+    ask: Ask,
+    opening: u64,
+    position: Position,
+    lease: Option<super::ShortcutLease>,
+    session: Option<&Session>,
+) -> Option<TypingAsk> {
+    Some(if ask.from == Asker::BackToDock {
+        TypingAsk::Back {
+            opening,
+            position,
+            tab: ask.tab,
+        }
+    } else if ask.from == Asker::Seated {
+        let shortcut = match lease {
+            Some(shortcut) => Some(super::PairedLease(shortcut, session?.clone())),
+            None => None,
+        };
+        TypingAsk::NewTask {
+            opening,
+            position,
+            shortcut,
+        }
+    } else if let Some(shortcut) = lease {
+        TypingAsk::OpenShortcut {
+            opening,
+            position,
+            shortcut: super::PairedLease(shortcut, session?.clone()),
+        }
+    } else {
+        TypingAsk::Open { opening, position }
+    })
+}
+
+/// Whether `event` is the user asking for Kumochi on another host, or toggling the one shown.
+fn moves_host(event: Event) -> bool {
+    asks_for_chat(event)
+        || matches!(
+            event,
+            Event::OpenWindow(_) | Event::OpenSettings(_) | Event::BackToDock(_)
+        )
+}
+
 /// Whether `event` asks for the chat panel.
 fn asks_for_chat(event: Event) -> bool {
     matches!(
         event,
-        Event::PeekClicked | Event::DoubleTap | Event::TrayClicked | Event::TrayOpen
+        Event::PeekClicked
+            | Event::DoubleTap
+            | Event::SeatedDoubleTap
+            | Event::TrayClicked
+            | Event::TrayOpen
     )
 }
 
@@ -100,6 +151,26 @@ impl DockPicture {
 thread_local! {
     /// The UI thread's last peek opening.
     static LAST_PEEK_OPENING: Cell<u64> = const { Cell::new(0) };
+    /// What the UI thread sizes the dock for: the text, the shortcut hint and the widths. Its desktop
+    /// is never read.
+    static SIZES: Cell<DockArea> = Cell::new(DockArea::default());
+}
+
+/// Changes what the dock is sized for, and says whether that is new. On the UI thread.
+pub(crate) fn sizes_changed(change: impl FnOnce(&mut DockArea)) -> bool {
+    let mut sizes = SIZES.get();
+    change(&mut sizes);
+    SIZES.replace(sizes) != sizes
+}
+
+/// The desktop `area`, with what the UI thread sizes the dock for.
+pub(crate) fn sized(area: impl Into<DockArea>) -> DockArea {
+    let DockArea { work, top, .. } = area.into();
+    DockArea {
+        work,
+        top,
+        ..SIZES.get()
+    }
 }
 
 /// Physical geometry and input ownership accepted together by the UI thread.
@@ -121,6 +192,15 @@ pub(crate) struct DockGeometry {
 }
 
 impl DockGeometry {
+    pub(crate) fn panel_site(self) -> kumochi_shell_core::presence::stage::admission::Site {
+        kumochi_shell_core::presence::stage::admission::Site {
+            position: self.position,
+            work: self.area.work,
+            panel: self.shapes.panel().rect,
+            scale: self.scale.to_bits(),
+        }
+    }
+
     pub(crate) fn new(
         position: Position,
         area: impl Into<DockArea>,
@@ -160,6 +240,22 @@ impl DockGeometry {
         Some(shown)
     }
 
+    /// The shapes that take input. Kumo is one only where he can be pulled.
+    pub(crate) fn input_shapes(self) -> Shapes {
+        if PULL_ENABLED {
+            self.shapes.with_kumo_body(pull_body(self))
+        } else {
+            self.shapes
+        }
+    }
+
+    /// Whether Kumo, pulled off this open peek, is still off it once `new` is confirmed: the same
+    /// opening in the same place.
+    pub(crate) fn keeps_pull(self, new: Self) -> bool {
+        let site = |g: Self| (g.peek_opening, g.position, g.area, g.scale.to_bits());
+        new.peek_open() && site(self) == site(new)
+    }
+
     /// The peek's card is what shows: open, with no panel grown from it and no drag preview.
     pub(crate) fn peek_open(&self) -> bool {
         self.visibility == Some(Visibility::Open) && self.panel.is_none() && self.preview.is_none()
@@ -182,7 +278,6 @@ impl DockGeometry {
 
     #[expect(
         clippy::cast_precision_loss,
-        clippy::cast_possible_truncation,
         clippy::as_conversions,
         reason = "window-local device pixels and their bounded radius fit in layout points"
     )]
@@ -194,7 +289,7 @@ impl DockGeometry {
             (y - top) as f32,
             width as f32,
             height as f32,
-            shape.radius as f32,
+            shape.radius,
         ]
         .map(|value| value / self.scale)
     }
@@ -230,6 +325,8 @@ pub(crate) enum Reopen {
     Owed,
     /// Opened, or a newer window action took its place.
     Done,
+    /// The system never brings an app's windows back, so nothing is kept or read.
+    Never,
 }
 
 #[derive(Debug)]
@@ -238,8 +335,10 @@ struct Mask {
     requested: Presentation,
 }
 
-impl Default for Peek {
-    fn default() -> Self {
+impl Peek {
+    /// A peek that learns of the last run's window from `reopen`: `Unread` where the system can
+    /// bring windows back, `Never` where it can't.
+    pub(super) fn new(reopen: Reopen) -> Self {
         Self {
             surfaces: Surfaces::unplaced(),
             mask: None,
@@ -247,14 +346,21 @@ impl Default for Peek {
             window_hiding: None,
             window_binding_expected: false,
             shortcut: None,
-            reopen: Reopen::Unread,
+            reopen,
             kept: false,
             closing: None,
         }
     }
-}
 
-impl Peek {
+    /// Whether a panel or the window shows in the peek's place, and whether something holds it open.
+    pub(super) fn shows(&self) -> (bool, bool) {
+        (self.surfaces.hosted(), self.surfaces.peek_held())
+    }
+
+    pub(super) fn asks_open(&self) -> bool {
+        self.surfaces.wanted().peek == Some(Visibility::Open)
+    }
+
     fn owns_input(&self, event: Event) -> bool {
         let pixels = self.mask.as_ref().and_then(|mask| mask.confirmed);
         match event {
@@ -286,7 +392,7 @@ impl Peek {
     /// the user pressed is closed already. A quit takes the surfaces without a step, so its close
     /// leaves the window kept for the next start.
     fn keep(&mut self) -> Option<Next> {
-        if matches!(self.reopen, Reopen::Unread | Reopen::Passed) {
+        if matches!(self.reopen, Reopen::Unread | Reopen::Passed | Reopen::Never) {
             return None;
         }
         let open = self
@@ -422,6 +528,19 @@ impl Shell {
                 }
                 return None;
             }
+            WindowEvent::HideUnconfirmed(generation) => {
+                if let Some(peek) = &mut self.peek
+                    && peek
+                        .surfaces
+                        .window()
+                        .is_some_and(|window| window.generation == generation)
+                {
+                    peek.window_hiding = Some(generation);
+                }
+                self.grant_host_dismissed(SettingsHost::Window(generation));
+                self.surface(Event::Window(generation, WindowReport::Closed), now);
+                return None;
+            }
             WindowEvent::Report(generation, report) => {
                 if report == WindowReport::Closed {
                     self.grant_host_dismissed(SettingsHost::Window(generation));
@@ -462,6 +581,14 @@ impl Shell {
         self.surface_from_shortcut(event, now, None);
     }
 
+    /// Shows the stopped link's line again for a press; a press that comes once a quit is accepted
+    /// shows nothing.
+    pub(super) fn show_stopped(&mut self, now: Instant) {
+        if !self.quitting_or_restarting() {
+            self.surface(Event::Peek(PeekEvent::Failed(now)), now);
+        }
+    }
+
     /// This start's profile is open: its link is up, so it owns the instance, an ordinary settings
     /// view came, and no erase is owed or asked.
     pub(super) fn profile_open(&self) -> bool {
@@ -496,22 +623,36 @@ impl Shell {
         }
     }
 
+    /// A double tap while Kumo sits where he was dropped asks for a new task from there.
+    fn seated_or_not(&self, event: Event) -> Event {
+        match event {
+            Event::DoubleTap if self.pulls.dropped() => Event::SeatedDoubleTap,
+            event => event,
+        }
+    }
+
     pub(super) fn surface_from_shortcut(
         &mut self,
         event: Event,
         now: Instant,
         lease: Option<super::ShortcutLease>,
     ) {
+        let event = self.seated_or_not(event);
         let asks_for_chat = asks_for_chat(event);
         // A stopped link arms only Retry and Quit: any open shows the failure's line again.
         if self.link_stopped() && (asks_for_chat || matches!(event, Event::OpenWindow(_))) {
-            self.surface(Event::Peek(PeekEvent::Failed(now)), now);
+            self.show_stopped(now);
+            return;
+        }
+        // The file window belongs to the host it opened over, so that host stays until it closes.
+        if self.picking_image() && moves_host(event) {
             return;
         }
         if self.held(event, now) {
             return;
         }
         let inert = self.inert();
+        let waiting_panel = self.waiting_panel();
         let Some(peek) = &mut self.peek else { return };
         let position = self.placing.shown();
         if !peek.owns_input(event) {
@@ -534,6 +675,9 @@ impl Shell {
         {
             self.owed.push(Owed::Next(Next::Present(want)));
         }
+        let starts_task = event == Event::SeatedDoubleTap && native.is_some();
+        let mut panel_open = None;
+        let mut cancel_wait = false;
         for effect in [native, waited].into_iter().flatten() {
             self.capture.revoke();
             let next = match effect {
@@ -543,28 +687,19 @@ impl Shell {
                     };
                     peek.hiding = None;
                     let opening = opening.id();
-                    Next::Typing(if ask.from == Asker::BackToDock {
-                        TypingAsk::Back {
-                            opening,
-                            position,
-                            tab: ask.tab,
-                        }
-                    } else if let Some((_, shortcut)) =
-                        peek.shortcut.filter(|(id, _)| *id == opening)
-                    {
-                        let Some(pair) = self.session.clone() else {
-                            continue;
-                        };
-                        TypingAsk::OpenShortcut {
-                            opening,
-                            position,
-                            shortcut: super::PairedLease(shortcut, pair),
-                        }
-                    } else {
-                        TypingAsk::Open { opening, position }
-                    })
+                    let lease = peek
+                        .shortcut
+                        .filter(|(id, _)| *id == opening)
+                        .map(|(_, lease)| lease);
+                    panel_open = typing_ask(ask, opening, position, lease, self.session.as_ref())
+                        .map(|ask| (ask, self.owed.len()));
+                    continue;
                 }
                 Effect::HidePanel { opening, restore } => {
+                    if waiting_panel == Some(opening.id()) {
+                        cancel_wait = true;
+                        continue;
+                    }
                     peek.hiding = Some(opening.id());
                     Next::Typing(TypingAsk::Hide {
                         opening: opening.id(),
@@ -595,10 +730,27 @@ impl Shell {
         {
             self.owed.push(Owed::Next(Next::Wake(at)));
         }
+        if cancel_wait {
+            self.cancel_panel_placement();
+        }
+        if let Some((ask, at)) = panel_open {
+            self.place_panel_before_open(ask, at, now);
+        }
+        if starts_task {
+            self.start_linked();
+        }
     }
 
     pub(super) fn typed(&mut self, event: TypingEvent, now: Instant) -> Option<Request> {
         let (id, report) = match event {
+            TypingEvent::PlacementChanged(id) => {
+                self.panel_placement_rejected(id, now);
+                return None;
+            }
+            TypingEvent::Unstarted(id) => {
+                self.typed(TypingEvent::Refused(id), now);
+                return self.typed(TypingEvent::Hidden(id), now);
+            }
             TypingEvent::Hidden(id) => {
                 if let Some(peek) = &mut self.peek
                     && peek.hiding == Some(id)
@@ -612,13 +764,8 @@ impl Shell {
             TypingEvent::Refused(id) => (id, PanelReport::Refused),
             TypingEvent::Deactivated(id, front) => (id, PanelReport::Left(front)),
             TypingEvent::Escape(id) => {
-                if self.panel().is_some_and(|panel| panel.opening.id() == id)
-                    && !self.escape(EscapePanel::Open, now)
-                {
-                    return None;
-                }
-                self.grant_host_dismissed(SettingsHost::Panel(id));
-                (id, PanelReport::Dismissed)
+                self.panel_escape(id, EscapeFrom::Host, now);
+                return None;
             }
             TypingEvent::Settings(id, press) => {
                 if !self.quit
@@ -634,6 +781,9 @@ impl Shell {
         let activated = matches!(report, PanelReport::Activated);
         if let Some(panel) = self.panel().filter(|p| p.opening.id() == id) {
             self.surface(Event::Panel(panel.opening, report), now);
+            if report == PanelReport::Shown {
+                self.forget_panel_placement(id);
+            }
             if activated
                 && self
                     .panel()
@@ -646,6 +796,18 @@ impl Shell {
             }
         }
         None
+    }
+
+    /// Esc in the typing panel's opening `id`, which hides once the press reaches it.
+    pub(super) fn panel_escape(&mut self, id: u64, from: EscapeFrom, now: Instant) {
+        let panel = self.panel().filter(|panel| panel.opening.id() == id);
+        if panel.is_some() && !self.escape_from(EscapePanel::Open, from, now) {
+            return;
+        }
+        self.grant_host_dismissed(SettingsHost::Panel(id));
+        if let Some(panel) = self.panel().filter(|panel| panel.opening.id() == id) {
+            self.surface(Event::Panel(panel.opening, PanelReport::Dismissed), now);
+        }
     }
 
     /// A press in a Settings host; choosing the bar's position may move the dock.
@@ -665,6 +827,13 @@ impl Shell {
             SettingsPress::General { generation, press } => {
                 return self.general_pressed(host, generation, press, now);
             }
+            SettingsPress::Escape(field) => match host {
+                SettingsHost::Panel(id) => self.panel_escape(id, EscapeFrom::Field(field), now),
+                SettingsHost::Window(_) => {
+                    self.escape_from(EscapePanel::Closed, EscapeFrom::Field(field), now);
+                }
+                SettingsHost::Welcome(_) => {}
+            },
             SettingsPress::Privacy { generation, press } => {
                 self.privacy_pressed(host, generation, press);
             }
@@ -676,6 +845,17 @@ impl Shell {
                 let admission = super::voice_settings::Admission { host, generation };
                 if self.settings_admitted(admission) {
                     self.pick(super::chat::pick::PickAt::Settings(admission), input);
+                }
+            }
+            SettingsPress::Local { generation, press } => {
+                let admission = super::voice_settings::Admission { host, generation };
+                if self.local_chat && self.settings_admitted(admission) {
+                    let pair = self
+                        .session
+                        .as_ref()
+                        .filter(|session| session.open() && session.generation() == generation)
+                        .map(|session| (&self.link, session));
+                    self.prefs.apply_save(Save::Local(press), pair);
                 }
             }
             SettingsPress::OpenDocument {
@@ -733,7 +913,7 @@ mod tests {
     #[test]
     fn nothing_of_the_window_is_kept_before_the_record_is_read() {
         let now = Instant::now();
-        let mut peek = Peek::default();
+        let mut peek = Peek::new(Reopen::Unread);
         assert!(
             peek.step(now, Event::OpenWindow(Tab::Chat), false)
                 .1
@@ -752,7 +932,7 @@ mod tests {
         let area = [0, 0, 1440, 900];
         let left_half = Position::Along {
             edge: kumochi_protocol::message::DockEdge::Left,
-            permille: 500,
+            permille: kumochi_protocol::message::Permille::MID,
         };
         let there =
             DockGeometry::new(left_half, area, 1.0, Some(Visibility::Rest)).expect("a geometry");
@@ -795,11 +975,30 @@ mod tests {
         assert_eq!(opening(open.confirmed_after(None)), None);
     }
 
+    /// Mutations: compare the place alone; the opening alone.
+    #[test]
+    fn a_pull_goes_on_only_in_the_same_opening_at_the_same_place() {
+        let open = DockGeometry::new(
+            Position::TopCenter,
+            [0, 0, 2560, 1392],
+            1.0,
+            Some(Visibility::Open),
+        )
+        .expect("a geometry");
+        let pulled = open.confirmed_after(None);
+        assert!(pulled.keeps_pull(open.confirmed_after(Some(pulled))));
+        assert!(!pulled.keeps_pull(open.confirmed_after(None)), "reopened");
+        let area = DockArea::from([0, 0, 2560, 1352]);
+        assert!(!pulled.keeps_pull(DockGeometry { area, ..pulled }));
+        let panel = Some(7);
+        assert!(!pulled.keeps_pull(DockGeometry { panel, ..pulled }));
+    }
+
     #[test]
     fn opening_a_window_does_not_hide_the_panel_until_native_arrival() {
         let now = Instant::now();
         let mut shell = Shell::new(super::super::LinkHandle::detached());
-        let mut peek = Peek::default();
+        let mut peek = Peek::new(Reopen::Unread);
         peek.surfaces.step(now, Event::Dock(DockState::Placed));
         let [Some(Effect::AskPanel { opening, .. }), ..] = peek.surfaces.step(now, Event::TrayOpen)
         else {

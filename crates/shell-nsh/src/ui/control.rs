@@ -92,6 +92,10 @@ pub(crate) fn clear() -> AdaptiveColor {
     AdaptiveColor::TRANSPARENT
 }
 
+/// How far the focus ring reaches past its control. A scroll view needs this much room between
+/// its edges and a control, or the ring goes over the control, where a fill can hide it.
+pub(crate) const RING_REACH: f32 = 2.0 * RING;
+
 /// The keyboard focus ring, drawn outside the control at once, with a gap that shows the surface
 /// under it.
 pub(crate) fn focus_ring(style: StyleRefinement) -> StyleRefinement {

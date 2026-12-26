@@ -12,11 +12,13 @@
 mod activity;
 mod admission;
 mod ask;
+mod attached;
 mod availability;
 mod calls;
 mod cards;
 mod delete;
 mod drawing;
+mod fallback;
 mod gate;
 mod history_failure;
 mod hold;
@@ -24,6 +26,8 @@ mod inline;
 mod job;
 mod lease;
 mod model_choice;
+#[cfg(all(debug_assertions, feature = "test-support"))]
+mod narrated_run;
 mod owner;
 mod preview;
 mod provider_draw;
@@ -36,10 +40,12 @@ mod store_op;
 mod tests;
 #[cfg(test)]
 pub(crate) use tests::mcp::draft::draft_launch;
-#[cfg(test)]
-pub(crate) use tests::routes::pictured_claude_run;
 #[cfg(all(test, windows))]
 pub(crate) use tests::routes::{built_for, pictured_run};
+#[cfg(test)]
+pub(crate) use tests::routes::{pictured_claude_run, sent_on_built};
+#[cfg(test)]
+pub(crate) use tests::speech::speaking;
 mod thread_op;
 mod tools;
 mod typed;
@@ -48,17 +54,21 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::{
-    ConnectionKind, Content, ControlToShell, Cursor, DataToShell, Deleted, Effort, HeldScreen,
-    Narration, OutputGeneration, PageOf, Phase, RunId, SceneId, SegmentId, SpeechDecision,
-    SpeechDispatch, SpeechRetirement, Step, ThreadId, ThreadOp, UserError, WorkingTask,
+    AppName, ConnectionKind, Content, ControlToShell, Cursor, DataToShell, Deleted, Effort,
+    HeldScreen, Narration, OutputGeneration, PageOf, Phase, RunId, RunOrigin, SceneId, SegmentId,
+    SpeechDecision, SpeechDispatch, SpeechRetirement, SpokenLanguage, Step, ThreadId, ThreadOp,
+    UserError, WorkingTask,
 };
 
+use crate::config::DefaultIntent;
+use crate::context::ConnectionTag;
 use crate::engines::{RunRequest, TurnEvent};
 use crate::recall::control::Control as ReadControl;
 use crate::store::{Failure, Interruption, RunEnd, SceneState, UnsentScreen};
 use crate::voice::reply::ReportMode;
 
 pub use admission::{BuildContext, BuildKey, ContextBuilt, Unbuilt};
+pub use attached::{AttachedTurn, ImageFrame, NoImage};
 pub(crate) use availability::PictureRoutes;
 pub(crate) use availability::{Arrived, model_unavailable};
 pub use availability::{Availability, Ready, RefusedKey};
@@ -72,10 +82,12 @@ pub use job::{JobBuilt, JobKey, JobKind, JobOutput, ReadJob};
 pub use lease::{LeaseId, MAX_HOLD, SEND_DEADLINE, ScreenGrantRefusal, SendKey};
 pub(crate) use lease::{PictureGrant, PictureWrite};
 pub use model_choice::ModelRead;
+#[cfg(all(debug_assertions, feature = "test-support"))]
+pub use narrated_run::NarratedRun;
 pub use speech::{DRAIN_STALL, QUIET_TIMEOUT, Synthesized};
-pub use store_op::{LocalArrival, ReplyText, StoreOp, SummaryText};
+pub use store_op::{Audience, LocalArrival, ReplyText, Served, StoreOp, SummaryText};
 pub use tools::{MAX_CALLS, MAX_ROUNDS, RoundItems};
-pub use typed::{TypedPicture, TypedRead, TypedSnapshot, TypedTurn};
+pub use typed::{Picked, TypedPicture, TypedRead, TypedSnapshot, TypedTurn};
 mod page;
 pub use page::PageKey;
 
@@ -216,6 +228,8 @@ pub enum Input {
     /// A typed turn that asked for the screen with a covered release; intercepted by the
     /// runtime's typed screen owner.
     TypedScreen(TypedTurn),
+    /// A typed turn naming its attached image; intercepted by the runtime's upload owner.
+    Attached(AttachedTurn),
     /// A typed screen turn's read; intercepted by the runtime's typed screen owner.
     TypedPrepared {
         /// The turn.
@@ -229,6 +243,8 @@ pub enum Input {
         turn: u32,
         /// The thread to continue, or `None` for a new one.
         thread: Option<ThreadId>,
+        /// Why, when the shell can say more than that the screen wasn't included.
+        reason: Option<kumochi_protocol::message::ErrorKey>,
     },
     /// A typed screen turn refused after the worker's held frame answered its capture.
     TypedRefused {
@@ -236,6 +252,8 @@ pub enum Input {
         turn: u32,
         /// The thread to continue, or `None` for a new one.
         thread: Option<ThreadId>,
+        /// Why, when the shell can say something about it.
+        reason: Option<kumochi_protocol::message::ErrorKey>,
     },
     /// A typed screen turn with its sealed picture, for the recipient its read pinned.
     TypedPicture(Box<TypedPicture>),
@@ -247,6 +265,20 @@ pub enum Input {
         target: Option<ThreadId>,
         /// The working task identified in the confirmation.
         working: WorkingTask,
+        /// What the user typed.
+        text: Content,
+    },
+    /// The user typed a turn for the model on this computer: refused unless that model answers it,
+    /// or the cloud one they sent it on to.
+    LocalTurn {
+        /// The submit's connection-local number.
+        turn: u32,
+        /// The thread to continue, or `None` for a new one.
+        thread: Option<ThreadId>,
+        /// The working task its confirmation named, if it replaces one.
+        working: Option<WorkingTask>,
+        /// The cloud model they sent it on to.
+        sent_on: Option<kumochi_protocol::message::ScreenRecipient>,
         /// What the user typed.
         text: Content,
     },
@@ -262,6 +294,8 @@ pub enum Input {
         how: kumochi_protocol::message::RepeatHow,
         /// The one task it may replace.
         working: Option<WorkingTask>,
+        /// The cloud model the user sent its words on to.
+        sent_on: Option<kumochi_protocol::message::ScreenRecipient>,
     },
     /// The user clicked a labelled 3D part: a turn about it, in its drawing's thread.
     Ask {
@@ -279,6 +313,11 @@ pub enum Input {
         /// Indices of the steps whose entrance had finished.
         revealed: Vec<u32>,
     },
+    /// The shell stopped only the voice of `run`: the run and its drawing go on without it.
+    StopSpeech {
+        /// The run whose speech stopped.
+        run: RunId,
+    },
     /// The engine answering an admitted build produced something.
     Engine {
         /// The exact run, round and attempt that started this engine.
@@ -288,6 +327,13 @@ pub enum Input {
     },
     /// A round's context was built, or failed to be.
     ContextBuilt(ContextBuilt),
+    /// The answer to [`Effect::SizeLocal`].
+    LocalSized {
+        /// The build that waits for it.
+        key: BuildKey,
+        /// What it said, or why the run can't go on.
+        served: Result<Served, UserError>,
+    },
     /// The transport is about to send this build's or job's body and waits for `Grant` or
     /// `Rebuild`.
     SendReady {
@@ -296,13 +342,6 @@ pub enum Input {
         /// How long its lease may go unsettled, for a send that can go out again until a process
         /// tree ends; capped at `MAX_HOLD`. `None` is `SEND_DEADLINE`.
         hold: Option<Duration>,
-    },
-    /// An Anthropic API-key send whose body sets an explicit effort.
-    AnthropicSendReady {
-        /// The build or job.
-        key: SendKey,
-        /// The effort already encoded in the body.
-        effort: Effort,
     },
     /// The ordered store writer answered a picture authorization.
     ScreenGrantStored {
@@ -345,9 +384,16 @@ pub enum Input {
         /// What the store committed.
         result: kumochi_protocol::message::ChoiceRead,
     },
-    /// Kumo's conversation `thread` holds a new note of the default model.
-    DefaultModelNoted {
-        /// Kumo's conversation.
+    /// `thread`'s page changed: a new line, such as the default model's or a stopped task's in
+    /// Kumo's conversation or that older turns were left out, or an ended turn's words that a cloud
+    /// model turned out to have had.
+    LineNoted {
+        /// The conversation it landed in.
+        thread: ThreadId,
+    },
+    /// A committed turn set this task to the local default it followed.
+    TaskSet {
+        /// The task.
         thread: ThreadId,
     },
     /// The shell asked for a thread's committed model choice.
@@ -382,6 +428,11 @@ pub enum Input {
     SignedOut {
         /// The account generation.
         generation: u64,
+    },
+    /// A granted send that carries words sent on to its model is about to write.
+    SendWrote {
+        /// Its lease.
+        lease: LeaseId,
     },
     /// A granted send stopped: it finished, failed, or was dropped.
     SendSettled {
@@ -438,6 +489,15 @@ pub enum Input {
         /// What the shell says about it.
         reason: UserError,
     },
+    /// The store answered [`StoreOp::FallBack`].
+    FellBack {
+        /// The run's conversation.
+        thread: ThreadId,
+        /// The run.
+        run: RunId,
+        /// Whether it's the local server's now; nothing changed otherwise.
+        stored: bool,
+    },
     /// The shell went away.
     ShellLost,
     /// The shell took no data for too long while `run` streamed.
@@ -450,8 +510,13 @@ pub enum Input {
         /// The run.
         run: RunId,
     },
-    /// The shell cleared these scenes locally.
+    /// The user cleared these scenes, and draw calls that have stored no step end with them.
     Clear {
+        /// The scenes, at most four.
+        scenes: Vec<SceneId>,
+    },
+    /// The shell cleared exactly these scenes on its own.
+    ClearScenes {
         /// The scenes, at most four.
         scenes: Vec<SceneId>,
     },
@@ -475,6 +540,8 @@ pub enum Input {
     Retry,
     /// The drawing readiness wait expired while a call waited for the shell.
     ReadyWait,
+    /// [`Coordinator::local_slow_at`] came.
+    LocalSlow,
     /// The user confirmed deleting `thread`.
     Delete {
         /// The thread.
@@ -566,11 +633,16 @@ pub enum Input {
         /// The generation withdrawn.
         generation: OutputGeneration,
     },
-    /// Spoken replies were loaded or unloaded; a run admitted while they're loaded, with an output
-    /// device, speaks its answer.
+    /// The voice `run` speaks with is being removed: the run stops speaking, and its text goes on.
+    VoiceRemoved {
+        /// The run.
+        run: RunId,
+    },
+    /// Whether spoken replies are loaded, and their language, changed; a run admitted while
+    /// they're loaded, with an output device, speaks its whole answer in that language.
     SpokenReplies {
-        /// They're loaded.
-        loaded: bool,
+        /// The language they're loaded for.
+        language: Option<SpokenLanguage>,
     },
     /// The user turned showing the screen off: every run's screen picture is withdrawn.
     ShowScreenOff,
@@ -689,6 +761,14 @@ pub enum Effect {
         /// A bounded result, checked again before queueing.
         reply: Result<Vec<CardRead>, ()>,
     },
+    /// Ask a local server whether its model runs on this computer and how large its context is; it
+    /// reports `LocalSized`. `CancelEngine` ends it.
+    SizeLocal {
+        /// The build that waits for it.
+        key: BuildKey,
+        /// The server its run arrived under.
+        local: LocalArrival,
+    },
     /// Start the engine's round with an admitted build.
     StartEngine {
         /// What the engine answers.
@@ -801,6 +881,8 @@ pub enum Effect {
         rate: u32,
         /// What to say.
         text: Content,
+        /// The language the run was admitted to speak.
+        language: SpokenLanguage,
     },
     /// Let the pump forward `samples` more of `run`'s audio.
     Credit {
@@ -867,11 +949,17 @@ struct Start {
     screen: Option<hold::RunScreen>,
     /// A typed screen turn's read: the sign-ins it saw, and its thread's generation then.
     typed: Option<(availability::Arrived, Option<crate::store::Generation>)>,
+    /// The model it was read for when it was sent.
+    choice: Option<kumochi_protocol::message::ModelChoice>,
+    /// Who may answer it.
+    audience: Audience,
 }
 
-/// What a new turn's user event holds: words just typed, or a stored message's words again.
+/// What a new turn's user event holds: words the person just typed or spoke, words Kumochi composed
+/// for them, or a stored message's words again.
 enum Words {
     Typed(Content),
+    Composed(Content),
     Repeat(
         kumochi_protocol::message::EventId,
         kumochi_protocol::message::RepeatHow,
@@ -891,6 +979,8 @@ struct Run {
     turn_stored: bool,
     /// The turn's write, held until every older run's outcome is queued.
     begin: Option<StoreOp>,
+    /// The default it was sent under; `None` only until the input that started it is applied.
+    default: Option<DefaultIntent>,
     answering: bool,
     /// Streamed text not yet stored; it's stored with the next step or the outcome.
     unstored: ReplyText,
@@ -911,12 +1001,13 @@ struct Run {
     /// What the run read when its first build began, reused by every later build.
     snapshot: Option<crate::context::RunSnapshot>,
     /// Resolved once before the first send; the raw snapshot still fences held input.
-    effective_effort: Option<kumochi_protocol::message::Effort>,
+    effective_effort: Option<Effort>,
     hold: Option<HoldSnapshot>,
     /// The run's picture, or why it has none, which every request of the run carries.
     screen: Option<hold::RunScreen>,
-    /// The run took up a screen hold's picture, so while marks are on every round stores its
-    /// native items without boxes, even after the picture is withdrawn or can't be drawn on.
+    /// The run took up a picture, a capture's or an attached image's, so while marks are on every
+    /// round stores its native items without boxes, even after the picture is withdrawn or can't
+    /// be drawn on.
     pictured: bool,
     /// Why the hold's picture may never go again, the first cause kept. Every later build reads it.
     screen_lost: Option<Lost>,
@@ -931,9 +1022,13 @@ struct Run {
     arrived: availability::Arrived,
     /// What the run answers on, from its first admitted build on.
     route: Option<crate::context::Route>,
+    /// The cloud model the user sent its words on to, until that model has them.
+    sent_on: Option<kumochi_protocol::message::ScreenRecipient>,
     /// The sources of the builds admitted since its first round's, which a key round carries on.
     sent: Vec<ThreadId>,
     key_granted: bool,
+    /// Includes inline compaction, which pins `ChatGPT` but proves nothing about delivery.
+    chatgpt_granted: bool,
     /// The recipient of the protected material, a picture or a protected digest, an admitted
     /// request of this run carried: everything the run authors is that recipient's.
     picture_recipient: Option<crate::context::PictureRecipient>,
@@ -942,6 +1037,13 @@ struct Run {
     key_digest: Option<lease::KeyDigest>,
     /// A typed turn that arrived while Claude Code was being found, until it binds or is released.
     finding: Option<availability::Finding>,
+    /// Whether the local server may still be loading its model: until the run's first output, its
+    /// deadline holds [`FIRST_OUTPUT`](crate::connections::local::FIRST_OUTPUT) more.
+    loading: bool,
+    /// Its wait for a word from the model on this computer.
+    local_wait: availability::LocalWait,
+    /// Its one move from a cloud model to the model on this computer, once it starts.
+    fallback: Option<fallback::Move>,
     /// The round that compacted inline since the run's last admitted build.
     compacted: Option<u32>,
     /// The draw call the engine's steps stream in, once it starts.
@@ -949,6 +1051,8 @@ struct Run {
     draw_calls: Vec<provider_draw::DrawCall>,
     /// A stored round held a draw that wasn't clean, so later rounds keep their closing round.
     draw_failed: bool,
+    /// Its stored rounds that held a refused compact drawing.
+    refused_draws: u32,
     provider_calls: Vec<crate::dispatch::LedgerKey>,
     /// Why the run failed, for the shell.
     error: Option<UserError>,
@@ -982,6 +1086,8 @@ struct TurnProgress {
     speech_hints: speech::Hints,
     mood: reply_mood::Opening,
     wrote_reply: bool,
+    /// The engine answered the user's turn, with text or without.
+    answered: bool,
     paragraph: Paragraph,
     /// The first grant that could have sent the user's turn, not an inline compaction.
     first_grant: Option<BuildKey>,
@@ -1066,6 +1172,9 @@ struct Ending {
     drew_nothing: bool,
     /// It settles a repeat's stored begin that the shell was never told about.
     unnamed: bool,
+    /// The thread whose turn stopped this run for a repeat: Kumo's note is written after the
+    /// outcome.
+    stopped_in: Option<ThreadId>,
 }
 
 impl Ending {
@@ -1096,6 +1205,11 @@ impl Run {
         self.build.as_ref().is_some_and(admission::Build::admitted)
     }
 
+    /// The shell hears of it: it goes on, or ended with that shell there.
+    fn told(&self) -> bool {
+        (self.ending.as_ref()).is_none_or(|ending| ending.notify == Notify::Shell)
+    }
+
     fn outstanding(&self) -> bool {
         !self.turn_stored || self.acked < self.sent() || self.tools.writing()
     }
@@ -1112,9 +1226,6 @@ pub struct Coordinator {
     drawing_held: Vec<(ThreadId, DataToShell, Option<RunId>)>,
     /// Whether `draw` may mark the user's screen: [`crate::drawing::SCREEN_MARKS`].
     screen_marks: crate::drawing::ScreenMarks,
-    /// Whether the saved default names the local server, which no edit changes while no build
-    /// serves it; each turn carries it to the store.
-    pub(crate) local_default: crate::config::DefaultIntent,
     /// `[tuning.runs]`, set once at start.
     pub(crate) tuning: crate::config::tuning::RunTuning,
     /// Never deleted or renamed.
@@ -1156,6 +1267,8 @@ pub struct Coordinator {
     model_choices: model_choice::ModelChoices,
     /// The turns taken on this connection.
     turns_read: u32,
+    /// The app named for a typed turn's new task, until the next typed turn or the pair's end.
+    task_app: Option<(u32, AppName)>,
     /// A delete on this connection was refused, so its thread wasn't hidden.
     refused_delete: bool,
     /// Build attempts started, so each has its own serial.
@@ -1168,10 +1281,18 @@ pub struct Coordinator {
     transport_failed: bool,
     /// Whether each kind's runs can be answered, and on which sign-in.
     availability: crate::connections::facts::PerKind<Availability>,
+    /// The local server ready now: its tag and the identity it has. Kept here because a
+    /// `Ready` speaks only for a sign-in's tag, and an arriving turn records the full identity.
+    local_arrival: Option<LocalArrival>,
+    /// Why each kind's models were never listed, when that's known: a turn refused for a model that
+    /// isn't listed may then fall back, as one for a model that's gone never does.
+    unread: crate::connections::facts::PerKind<Option<kumochi_protocol::message::FallbackReason>>,
     /// Whether the account's sign-in keeps `ChatGPT`'s history from a turn, as it last said.
     chatgpt_fenced: bool,
     /// Which routes may carry a picture.
     pictures: availability::PictureRoutes,
+    /// The kinds whose availability changed since the runtime last took them.
+    images_owed: crate::connections::facts::PerKind<bool>,
     /// The one background job.
     job: Option<job::Job>,
     /// The signed-in account's generation, while one can send.
@@ -1182,8 +1303,8 @@ pub struct Coordinator {
     output: Option<(u32, OutputGeneration, ReportMode)>,
     /// The newest generation the shell withdrew on this connection; it never announces again.
     withdrawn: Option<OutputGeneration>,
-    /// Spoken replies are loaded.
-    spoken: bool,
+    /// The language spoken replies are loaded for.
+    spoken: Option<SpokenLanguage>,
     /// The registered queued pair's narration; `None` on a Legacy pair or before registration.
     narration: Option<Narration>,
     preview: preview::Preview,
@@ -1209,6 +1330,8 @@ struct Begun {
     run: RunId,
     thread: ThreadId,
     begin: Option<StoreOp>,
+    sent_on: Option<kumochi_protocol::message::ScreenRecipient>,
+    default: Option<DefaultIntent>,
     arrived: Arrived,
     control: ReadControl,
     hold: Option<HoldSnapshot>,
@@ -1232,7 +1355,6 @@ impl Coordinator {
             drawing_held: Vec::new(),
             drawing_reply: None,
             screen_marks: crate::drawing::SCREEN_MARKS,
-            local_default: crate::config::DefaultIntent::Other,
             tuning: crate::config::tuning::RunTuning::default(),
             main_thread,
             last_thread,
@@ -1268,15 +1390,19 @@ impl Coordinator {
                 }
             }),
             chatgpt_fenced: false,
+            local_arrival: None,
+            unread: crate::connections::facts::PerKind::default(),
             pictures: availability::PictureRoutes::SHIPPED,
+            images_owed: crate::connections::facts::PerKind::default(),
             job: None,
             account: None,
             signed_out: None,
             output: None,
             withdrawn: None,
-            spoken: false,
+            spoken: None,
             narration: None,
             preview: preview::Preview::default(),
+            task_app: None,
         }
     }
 
@@ -1291,11 +1417,6 @@ impl Coordinator {
         let mut core = Self::new(main_thread, last_thread, last_run, scenes);
         core.availability[ConnectionKind::ChatGpt] = Availability::Ready(Ready::fixture());
         core
-    }
-
-    #[cfg(test)]
-    pub(crate) fn availability(&self, kind: ConnectionKind) -> &Availability {
-        &self.availability[kind]
     }
 
     /// How many owner changes happened, so a watcher can notice one.
@@ -1346,6 +1467,12 @@ impl Coordinator {
         self.ending.len()
     }
 
+    /// The app's name that came with the typed turn taken next, and the turn it's for. A turn that
+    /// came with none clears an earlier one's.
+    pub(crate) fn name_app(&mut self, app: Option<(u32, AppName)>) {
+        self.task_app = app;
+    }
+
     /// Acts on one input, once a bound Claude Code launch that lost its authority is revoked, so
     /// the input can't start more of its work.
     ///
@@ -1376,6 +1503,7 @@ impl Coordinator {
         match input {
             Input::HoldPrepared { .. }
             | Input::TypedScreen(_)
+            | Input::Attached(_)
             | Input::TypedPrepared { .. }
             | Input::IssueWritten { .. }
             | Input::ClearMainChat { .. }
@@ -1455,14 +1583,22 @@ impl Coordinator {
             }
             Input::CardsRead { cards, reply } => return Ok(vec![Effect::Cards { cards, reply }]),
             Input::Turn { turn, thread, text } => {
-                self.typed(turn, thread, None, text, &mut effects);
+                self.typed(turn, thread, None, (text, Audience::Any), &mut effects);
             }
-            Input::ScreenTurn { turn, thread } => {
+            Input::ScreenTurn {
+                turn,
+                thread,
+                reason,
+            } => {
                 let owed = Some(kumochi_protocol::message::CaptureFailure::Cancelled);
-                self.screen_turn(turn, thread, owed, &mut effects);
+                self.screen_turn(turn, thread, owed, reason, &mut effects);
             }
-            Input::TypedRefused { turn, thread } => {
-                self.screen_turn(turn, thread, None, &mut effects);
+            Input::TypedRefused {
+                turn,
+                thread,
+                reason,
+            } => {
+                self.screen_turn(turn, thread, None, reason, &mut effects);
             }
             Input::TypedPicture(picture) => self.typed_picture(*picture, &mut effects),
             Input::ReplaceTask {
@@ -1470,14 +1606,31 @@ impl Coordinator {
                 target,
                 working,
                 text,
-            } => self.typed(turn, target, Some(working), text, &mut effects),
+            } => self.typed(
+                turn,
+                target,
+                Some(working),
+                (text, Audience::Any),
+                &mut effects,
+            ),
+            Input::LocalTurn {
+                turn,
+                thread,
+                working,
+                sent_on,
+                text,
+            } => {
+                let audience = sent_on.map_or(Audience::Local, Audience::SentOn);
+                self.typed(turn, thread, working, (text, audience), &mut effects);
+            }
             Input::Repeat {
                 turn,
                 thread,
                 event,
                 how,
                 working,
-            } => self.repeated(turn, thread, (event, how), working, &mut effects),
+                sent_on,
+            } => self.repeated(turn, thread, (event, how), working, sent_on, &mut effects),
             Input::Ask {
                 turn,
                 scene,
@@ -1506,13 +1659,15 @@ impl Coordinator {
                     &mut effects,
                 );
             }
+            Input::StopSpeech { run } => {
+                let current = self.current(run)?;
+                speech::revoke(current, crate::voice::reply::Revoker::Shell, &mut effects);
+            }
             Input::Engine { key, event } => self.engine(key, event, &mut effects)?,
             Input::ContextBuilt(built) => self.context_built(built, &mut effects)?,
+            Input::LocalSized { key, served } => self.local_sized(key, served, &mut effects)?,
             Input::SendReady { key, hold } => {
-                self.request_send(key, hold, None, &mut effects);
-            }
-            Input::AnthropicSendReady { key, effort } => {
-                self.request_send(key, None, Some(effort), &mut effects);
+                self.request_send(key, hold, &mut effects);
             }
             Input::ScreenGrantStored { lease, result } => {
                 self.screen_grant_stored(lease, result, &mut effects)?;
@@ -1538,7 +1693,7 @@ impl Coordinator {
                 thread,
                 result,
             } => self.model_set(session, request, thread, result, &mut effects),
-            Input::DefaultModelNoted { thread } => {
+            Input::LineNoted { thread } | Input::TaskSet { thread } => {
                 effects.push(Effect::Data(DataToShell::EventsChanged { thread }));
             }
             Input::ReadModel { request, thread } => self.read_model(request, thread, &mut effects),
@@ -1554,6 +1709,7 @@ impl Coordinator {
             } => self.inline_written(key, &mut effects)?,
             Input::SignedIn { generation } => self.signed_in(generation, &mut effects)?,
             Input::SignedOut { generation } => self.signed_out(generation, &mut effects)?,
+            Input::SendWrote { lease } => self.send_wrote(lease, &mut effects)?,
             Input::SendSettled { lease } => self.send_settled(lease, false, &mut effects)?,
             Input::SendUnsent { lease } => self.send_settled(lease, true, &mut effects)?,
             Input::SendDeadline { lease } => self.send_deadline(lease, &mut effects)?,
@@ -1575,7 +1731,16 @@ impl Coordinator {
                 }
                 self.store_failed(run, Some(reason), &mut effects)?;
             }
+            Input::FellBack {
+                thread,
+                run,
+                stored: true,
+            } => self.fell_back(thread, run, &mut effects)?,
+            Input::FellBack {
+                run, stored: false, ..
+            } => self.not_moved(run, &mut effects)?,
             Input::ShellLost => {
+                self.drawing_input(crate::drawing::Input::RedrawDisconnected, &mut effects)?;
                 self.preview_lost(&mut effects);
                 self.begin_model_session();
                 for (_, _, end) in &mut self.drawing_held {
@@ -1607,6 +1772,8 @@ impl Coordinator {
                             run: repeat.run,
                             thread: repeat.thread,
                             begin: None,
+                            sent_on: repeat.sent_on,
+                            default: repeat.default,
                             arrived: self.arrived_now(),
                             control: ReadControl::new(Instant::now() + self.tuning.wall_clock),
                             hold: None,
@@ -1655,30 +1822,22 @@ impl Coordinator {
                 }
             }
             Input::Clear { scenes } => {
-                if let Some(carried) = self
-                    .current
-                    .live_mut()
-                    .and_then(|run| run.key_digest.as_mut())
-                    && carried
-                        .scenes
-                        .iter()
-                        .any(|held| scenes.contains(&held.scene))
-                {
-                    carried.revoked = true;
-                }
+                self.clears_from_key_digest(|scene| scenes.contains(&scene));
                 self.drawing_clear(scenes.clone(), &mut effects);
+                self.clear(&scenes, &mut effects);
+            }
+            Input::ClearScenes { scenes } => {
+                self.clears_from_key_digest(|scene| scenes.contains(&scene));
+                let input = crate::drawing::Input::ClearScenes {
+                    scenes: scenes.clone(),
+                };
+                self.drawing_input(input, &mut effects)?;
                 self.clear(&scenes, &mut effects);
             }
             Input::ScenesCleared { scenes, ok: true } => self.cleared(&scenes),
             Input::ScenesCleared { scenes, ok: false } => self.clear_failed(&scenes),
             Input::ClearVisible => {
-                if let Some(carried) = self
-                    .current
-                    .live_mut()
-                    .and_then(|run| run.key_digest.as_mut())
-                {
-                    carried.revoked = true;
-                }
+                self.clears_from_key_digest(|_| true);
                 self.drawing_input(crate::drawing::Input::ClearVisible, &mut effects)?;
                 self.clear_visible(&mut effects);
             }
@@ -1689,13 +1848,14 @@ impl Coordinator {
                 self.ready_armed = false;
                 self.drawing_input(crate::drawing::Input::ReadyWait, &mut effects)?;
             }
+            Input::LocalSlow => self.local_slow(&mut effects),
             input @ (Input::Delete { .. } | Input::Deleted { .. }) => {
                 self.deletion(&input, &mut effects)?;
-                self.provider_sources_changed(&mut effects);
+                self.drawing_sources_changed(&mut effects);
             }
             Input::MainChatStored { key, outcome } => {
                 self.main_chat_stored(key, outcome, &mut effects)?;
-                self.provider_sources_changed(&mut effects);
+                self.drawing_sources_changed(&mut effects);
             }
             Input::ThreadOp(op) => self.thread_op(op, &mut effects),
             Input::Engines(kind, now) => self.available(kind, now, &mut effects),
@@ -1708,11 +1868,18 @@ impl Coordinator {
                         then,
                         Some(
                             crate::dispatch::Then::Created { .. }
-                                | crate::dispatch::Then::IssueDrafted
+                                | crate::dispatch::Then::IssueDrafted(_)
                         )
                     );
                     if refresh {
                         effects.push(Effect::Control(ControlToShell::ThreadsChanged));
+                    }
+                    // A run still going has its page read again as it ends; read sooner, the card
+                    // would stand above live text that came before it.
+                    if let Some(crate::dispatch::Then::IssueDrafted(thread)) = then
+                        && self.current(key.run).is_err()
+                    {
+                        effects.push(Effect::Data(DataToShell::EventsChanged { thread }));
                     }
                     match self.call_committed(&key, then, &mut effects) {
                         Err(Stale) if refresh => {}
@@ -1749,6 +1916,7 @@ impl Coordinator {
             }
             input @ (Input::AudioOutput { .. }
             | Input::AudioOutputUnavailable { .. }
+            | Input::VoiceRemoved { .. }
             | Input::SpokenReplies { .. }
             | Input::Tts { .. }
             | Input::SpeechProgress { .. }
@@ -1792,6 +1960,11 @@ impl Coordinator {
         found.turn_stored = true;
         if let Some(hold) = &found.hold {
             effects.push(Effect::HoldStored(hold.key));
+        } else if found.told() {
+            effects.push(Effect::Control(ControlToShell::TurnKept {
+                run,
+                kept: true,
+            }));
         }
         if found.ending.is_some() {
             self.settle(run, effects);
@@ -1861,14 +2034,13 @@ impl Coordinator {
             (*self.claude_code() == Availability::Finding).then_some(availability::Finding::Due);
         let mut arrived = self.arrived_now();
         // The store bound the thread to the tag the begin carried, so the run reads that one.
-        arrived.set(
-            kumochi_protocol::message::ConnectionKind::LocalChat,
-            repeat.local,
-        );
+        arrived.set_local(repeat.local.clone(), repeat.local_ready);
         let run = self.begun(Begun {
             run: repeat.run,
             thread: repeat.thread,
             begin: None,
+            sent_on: repeat.sent_on,
+            default: repeat.default,
             arrived,
             control,
             hold: None,
@@ -1890,14 +2062,13 @@ impl Coordinator {
         effects: &mut Vec<Effect>,
     ) {
         let mut arrived = self.arrived_now();
-        arrived.set(
-            kumochi_protocol::message::ConnectionKind::LocalChat,
-            repeat.local,
-        );
+        arrived.set_local(repeat.local.clone(), repeat.local_ready);
         let mut run = self.begun(Begun {
             run: repeat.run,
             thread: repeat.thread,
             begin: None,
+            sent_on: repeat.sent_on.clone(),
+            default: repeat.default.clone(),
             arrived,
             control: ReadControl::new(Instant::now() + self.tuning.wall_clock),
             hold: None,
@@ -1918,6 +2089,7 @@ impl Coordinator {
             stored: false,
             drew_nothing: false,
             unnamed: true,
+            stopped_in: None,
         });
         let id = run.id;
         self.ending.push(run);
@@ -2009,16 +2181,43 @@ impl Coordinator {
         &mut self,
         turn: u32,
         thread: Option<ThreadId>,
-        text: Content,
+        (words, audience): (Words, Audience),
         effects: &mut Vec<Effect>,
     ) -> RunId {
         self.start_turn(
             kumochi_protocol::message::RunOrigin::Typed { turn },
             thread,
-            Words::Typed(text),
-            Start::default(),
+            words,
+            Start {
+                audience,
+                ..Start::default()
+            },
             effects,
         )
+    }
+
+    /// The thread a turn goes in. A new one comes with its title and the app named for this turn,
+    /// which a hold brings as `held_app`.
+    fn place(
+        &mut self,
+        thread: Option<ThreadId>,
+        words: &Words,
+        origin: RunOrigin,
+        held_app: Option<AppName>,
+    ) -> (ThreadId, Option<Content>, Option<AppName>) {
+        if let Some(thread) = thread {
+            return (thread, None, None);
+        }
+        self.last_thread = ThreadId(self.last_thread.0 + 1);
+        let (Words::Typed(text) | Words::Composed(text)) = words else {
+            return (self.last_thread, None, None);
+        };
+        let app = self
+            .task_app
+            .take_if(|(turn, _)| origin == RunOrigin::Typed { turn: *turn })
+            .map(|(_, app)| app)
+            .or(held_app);
+        (self.last_thread, Some(title(text).into()), app)
     }
 
     fn start_turn(
@@ -2033,6 +2232,8 @@ impl Coordinator {
             mut hold,
             screen,
             typed,
+            choice,
+            audience,
         } = start;
         debug_assert!(
             self.current.repeat().is_none(),
@@ -2050,16 +2251,8 @@ impl Coordinator {
         });
         self.last_run = RunId(self.last_run.0 + 1);
         let run = self.last_run;
-        let (thread, title) = if let Some(thread) = thread {
-            (thread, None)
-        } else {
-            self.last_thread = ThreadId(self.last_thread.0 + 1);
-            let title = match &words {
-                Words::Typed(text) => Some(title(text).into()),
-                Words::Repeat(..) => None,
-            };
-            (self.last_thread, title)
-        };
+        let held_app = hold.as_mut().and_then(|hold| hold.app.take());
+        let (thread, title, app) = self.place(thread, &words, origin, held_app);
         if let Some(hold) = &mut hold {
             hold.defaults.origin = admission::origin(thread, self.main_thread);
         }
@@ -2069,10 +2262,10 @@ impl Coordinator {
         }
         let arrived = hold
             .as_ref()
-            .map(|hold| hold.arrived)
-            .or(typed.map(|(arrived, _)| arrived))
+            .map(|hold| hold.arrived.clone())
+            .or(typed.clone().map(|(arrived, _)| arrived))
             .unwrap_or_else(|| self.arrived_now());
-        let local = arrived.get(ConnectionKind::LocalChat);
+        let local = self.local_for(&arrived);
         let local_screen = |tag| {
             screen.as_ref().is_some_and(|screen| {
                 screen.route
@@ -2083,17 +2276,21 @@ impl Coordinator {
                     && self.pictured(screen.route, screen.model.as_ref())
             })
         };
+        let written = matches!(words, Words::Typed(_));
         let begin = match words {
-            Words::Typed(text) => StoreOp::BeginTurn {
+            Words::Typed(text) | Words::Composed(text) => StoreOp::BeginTurn {
                 thread,
                 title,
+                app,
                 run,
                 text,
+                written,
                 screen: screen.as_ref().map(|screen| screen.screen.held()),
-                local_default: self.local_default,
-                local: local.map(|tag| LocalArrival {
-                    tag: tag.0,
-                    screen: local_screen(tag),
+                local_default: DefaultIntent::Unknown,
+                audience,
+                local: local.map(|local| LocalArrival {
+                    screen: local_screen(ConnectionTag(local.tag)),
+                    ..local
                 }),
                 replaced,
                 generation: typed.and_then(|(_, generation)| generation),
@@ -2102,8 +2299,9 @@ impl Coordinator {
                 thread,
                 run,
                 repeats: (event, how),
-                local_default: self.local_default,
-                local: local.map(|tag| tag.0),
+                local_default: DefaultIntent::Unknown,
+                audience,
+                local,
                 replaced,
             },
         };
@@ -2112,7 +2310,9 @@ impl Coordinator {
         let started = self.begun(Begun {
             run,
             thread,
+            sent_on: begin.sent_on(),
             begin: Some(begin),
+            default: choice.map(DefaultIntent::from),
             arrived,
             control,
             hold,
@@ -2152,6 +2352,8 @@ impl Coordinator {
             run,
             thread,
             begin,
+            sent_on,
+            default,
             arrived,
             control,
             hold,
@@ -2164,6 +2366,7 @@ impl Coordinator {
             thread,
             turn_stored: begin.is_none(),
             begin,
+            default,
             answering: false,
             unstored: ReplyText::default(),
             gate: gate::ReplyGate::default(),
@@ -2179,22 +2382,28 @@ impl Coordinator {
             hold,
             pictured: screen
                 .as_ref()
-                .is_some_and(|screen| matches!(screen.screen, crate::context::Screen::Picture(..))),
+                .is_some_and(|screen| screen.screen.is_picture()),
             screen_lost: None,
             grant_closed: None,
             screen,
             build: None,
             arrived,
             route: None,
+            sent_on,
             sent: Vec::new(),
             key_granted: false,
+            chatgpt_granted: false,
             picture_recipient: None,
             key_digest: None,
             finding,
+            loading: false,
+            local_wait: availability::LocalWait::default(),
+            fallback: None,
             compacted: None,
             draw: None,
             draw_calls: Vec::new(),
             draw_failed: false,
+            refused_draws: 0,
             provider_calls: Vec::new(),
             error: None,
             finish: None,
@@ -2208,17 +2417,81 @@ impl Coordinator {
             ending: None,
             reply: self
                 .output
-                .filter(|_| self.spoken && !self.preview_busy())
-                .map(|(rate, generation, mode)| {
-                    crate::voice::reply::Reply::new(run, rate, generation, mode)
+                .zip(self.spoken)
+                .filter(|_| !self.preview_busy())
+                .map(|((rate, generation, mode), language)| {
+                    crate::voice::reply::Reply::new(run, language, rate, generation, mode)
                 }),
         }
     }
 
+    /// Whether a turn just started and needs the default it was sent under.
+    pub(crate) fn wants_default(&self) -> bool {
+        self.ending
+            .iter()
+            .chain(self.current.owned())
+            .any(|run| run.default.is_none())
+            || self
+                .current
+                .repeat()
+                .is_some_and(|repeat| repeat.default.is_none())
+    }
+
+    /// Gives the turns just started the default they were sent under, `now`. Called as each
+    /// input's effects are applied, before anything can change it.
+    pub(crate) fn sent_under(&mut self, now: &DefaultIntent) {
+        let runs = self.ending.iter_mut().chain(self.current.owned_mut());
+        for default in runs.map(|run| &mut run.default) {
+            default.get_or_insert_with(|| now.clone());
+        }
+        if let Some(repeat) = self.current.repeat_mut() {
+            repeat.default.get_or_insert_with(|| now.clone());
+        }
+    }
+
+    /// The default `run`'s turn was sent under.
+    pub(crate) fn default_of(&self, run: RunId) -> Option<&DefaultIntent> {
+        let mut runs = self.ending.iter().chain(self.current.owned());
+        match runs.find(|held| held.id == run) {
+            Some(held) => held.default.as_ref(),
+            None => self
+                .current
+                .repeat()
+                .filter(|repeat| repeat.run == run)
+                .and_then(|repeat| repeat.default.as_ref()),
+        }
+    }
+
+    /// Whether a change of `thread`'s model, asked for when `newest` was the newest run, waits: for a
+    /// turn held back from the store, or for one whose first build hasn't read its model yet, the one
+    /// its turn was stored for. That one is waited for when the user sent it on to a cloud model by
+    /// name, or when a local server was saved as it arrived, since the change may then cross between
+    /// the two. Later builds keep what was read. A turn newer than the change never holds it back.
+    fn turn_waits(&self, thread: ThreadId, newest: RunId) -> bool {
+        (self.current.live()).is_some_and(|run| {
+            run.thread == thread
+                && run.id <= newest
+                && run.snapshot.is_none()
+                && (run.sent_on.is_some() || run.arrived.local().is_some())
+        }) || self
+            .ending
+            .iter()
+            .chain(self.current.owned())
+            .any(|run| run.thread == thread && run.id <= newest && run.begin.is_some())
+            || self.current.repeat().is_some_and(|repeat| {
+                repeat.thread == thread
+                    && repeat.run <= newest
+                    && (repeat.begin.is_some()
+                        || repeat.sent_on.is_some()
+                        || repeat.local.is_some())
+            })
+    }
+
     /// Queues held turns whose older runs all have their outcomes queued, so the store keeps a
     /// thread's events in run order and a replacement's engine starts only after its predecessor
-    /// is stored.
+    /// is stored. A turn goes after every change of its thread's model asked for before it.
     fn begin_turns(&mut self, effects: &mut Vec<Effect>) {
+        self.release_model_sets(effects);
         let oldest_unwritten = self
             .ending
             .iter()
@@ -2243,6 +2516,7 @@ impl Coordinator {
     /// The oldest unanswered operation of `run` failed: the turn, a step, or the outcome.
     /// A run whose turn or write wasn't stored fails; `reason`, when the store refused the turn,
     /// goes with the failure an already ending run is told, so a stopped run's shell learns it too.
+    /// The shell is told first when it was the turn itself that wasn't kept.
     fn store_failed(
         &mut self,
         run: RunId,
@@ -2265,8 +2539,20 @@ impl Coordinator {
             }));
             return Ok(());
         }
-        if self.find(run)?.begin.is_some() {
+        let found = self.find(run)?;
+        if found.begin.is_some() {
             return Err(Stale);
+        }
+        // A run may have failed, and said so, before its turn's write did: the word and a failure go
+        // together, so it fails again.
+        let again = !found.turn_stored
+            && (found.ending.as_ref())
+                .is_some_and(|ending| matches!(ending.outcome, RunEnd::Failed(_)));
+        if !found.turn_stored && found.told() {
+            effects.push(Effect::Control(ControlToShell::TurnKept {
+                run,
+                kept: false,
+            }));
         }
         if let Ok(current) = self.current(run) {
             if !current.outstanding() {
@@ -2294,14 +2580,13 @@ impl Coordinator {
         // one tells it once it's released.
         let tell_end = ending.notify == Notify::Shell
             && !ending.quieting
-            && !ending.failed
-            && !matches!(ending.outcome, RunEnd::Failed(_));
+            && (again || !ending.failed && !matches!(ending.outcome, RunEnd::Failed(_)));
         if tell_end {
             effects.push(Effect::Control(ControlToShell::RunState {
                 run: id,
                 thread,
                 phase: Phase::Failed,
-                error: reason,
+                error: reason.or_else(|| ended.error.clone()),
                 origin: None,
             }));
         }
@@ -2353,6 +2638,7 @@ impl Coordinator {
         notify: Notify,
         effects: &mut Vec<Effect>,
     ) {
+        let outcome = history_failure::proven_end(&run, outcome);
         if let RunEnd::Failed(failure) = outcome {
             log_failure(run.id, failure, run.finish);
         }
@@ -2384,7 +2670,11 @@ impl Coordinator {
         let drew_nothing = outcome == RunEnd::Done && self.drawing.drew_nothing(run.id);
         let loss = match outcome {
             RunEnd::Interrupted(
-                Interruption::Stop | Interruption::Replaced | Interruption::Deleted,
+                Interruption::Stop
+                | Interruption::StoppedUnsent
+                | Interruption::Replaced
+                | Interruption::ReplacedUnsent
+                | Interruption::Deleted,
             ) => crate::drawing::Loss::Drop,
             RunEnd::Done
             | RunEnd::Interrupted(Interruption::ShellLost | Interruption::ViewStalled)
@@ -2414,6 +2704,14 @@ impl Coordinator {
             && outcome != RunEnd::Done
             && !quieting
             && self.drawing.pending_for(run.id);
+        // A run an admitting repeat stopped carries the note its turn's thread shows, written
+        // with its outcome however it settles.
+        let stopped_in = self.current.repeat().and_then(|repeat| {
+            repeat
+                .stopped
+                .filter(|(_, stopped)| *stopped == run.id)
+                .map(|_| repeat.thread)
+        });
         if notify == Notify::Shell && outcome != RunEnd::Done && !quieting {
             let phase = terminal(outcome);
             if deferred_data {
@@ -2435,6 +2733,7 @@ impl Coordinator {
             stored: false,
             drew_nothing,
             unnamed: false,
+            stopped_in,
         });
         let id = run.id;
         self.ending.push(run);
@@ -2460,6 +2759,7 @@ impl Coordinator {
             return;
         };
         ending.written = true;
+        let stopped_in = ending.stopped_in;
         let tell_end = std::mem::take(&mut ending.deferred_data) && ending.notify == Notify::Shell;
         if let (Some(revealed), Some(scene)) = (&ending.revealed, scene)
             && !ending.trimmed
@@ -2484,6 +2784,13 @@ impl Coordinator {
             self.data_end(run, thread, effects);
         }
         effects.push(Effect::Store(op));
+        if let Some(note) = stopped_in {
+            effects.push(Effect::Store(StoreOp::NoteTaskStopped {
+                thread: note,
+                task: thread,
+                run,
+            }));
+        }
         self.promote_repeat(effects);
     }
 

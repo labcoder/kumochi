@@ -46,8 +46,8 @@ use std::time::Duration;
 use kumochi_protocol::frame::{self, Pipe};
 use kumochi_protocol::message::DataToBrain::{Hello, QueuedHello, TextMetrics};
 use kumochi_protocol::message::{
-    AudioSession, ClearChatOutcome, ConnectionKind, ControlToBrain, ControlToShell, DATA_WINDOW,
-    DataToBrain, DataToShell, Deleted, MAX_PENDING_TURNS, MAX_VISIBLE_SCENES, RunId,
+    AppName, AudioSession, ClearChatOutcome, ConnectionKind, ControlToBrain, ControlToShell,
+    DATA_WINDOW, DataToBrain, DataToShell, Deleted, MAX_PENDING_TURNS, MAX_VISIBLE_SCENES, RunId,
     SceneDescriptor, SceneId, ScreenChoice, SegmentStart, SpeechPcm, ThreadId, Transcript,
 };
 use kumochi_protocol::tap::{Direction, Tapped as _};
@@ -62,8 +62,8 @@ use crate::connections::account::Input as AccountInput;
 use crate::context::{ConnectionTag, Origin, RunSnapshot};
 use crate::coordinator::{Availability, Ready};
 use crate::coordinator::{
-    BuildContext, BuildKey, Coordinator, Effect, Input, JobKey, JobKind, LeaseId, MainChatStored,
-    SendKey, StoreOp, Synthesized,
+    BuildContext, BuildKey, Coordinator, Effect, ImageFrame, Input, JobKey, JobKind, LeaseId,
+    MainChatStored, ScreenGrantRefusal, SendKey, StoreOp, Synthesized,
 };
 use crate::engines::responses::AccessAsk;
 use crate::engines::{self, Answer, Asks, Cancel, Engine, SendGate, SendLease};
@@ -234,6 +234,9 @@ pub(crate) enum Selected {
     Fixture(Box<dyn Engine>),
     #[cfg(draw_replay)]
     DrawReplay(Box<dyn Engine>),
+    /// The drawing replay that answers a screen hold's generated picture with recorded marks.
+    #[cfg(draw_replay)]
+    DrawMarks(Box<dyn Engine>),
     /// The account's engine answers, so runs need a usable account. Its rounds ask for the
     /// bearer on `asks`.
     Account {
@@ -260,6 +263,11 @@ pub(crate) struct Brain {
     fixture: Option<Ready>,
     #[cfg(debug_assertions)]
     fixture_engine: bool,
+    /// The screen marks replay is selected: the screen worker makes each hold's picture, and every
+    /// hold is answered with its fixed words instead of the speech model's, so an unattended
+    /// lane's hold with no words still starts a run.
+    #[cfg(draw_replay)]
+    pub(crate) marks: bool,
     /// Store replies, never paused.
     inputs_tx: mpsc::UnboundedSender<Input>,
     inputs: mpsc::UnboundedReceiver<Input>,
@@ -269,7 +277,7 @@ pub(crate) struct Brain {
     /// The current run's round, aborted when its `Cancel` drops.
     round: Option<(RunId, Cancel)>,
     key_round: Option<(BuildKey, Arc<engines::anthropic::live::Live>)>,
-    /// The local server the local route answers on; none in a shipped build (`LOCAL_CHAT`).
+    /// The local server the local route answers on; none while `LOCAL_CHAT` is off.
     local: local::Local,
     /// The key attempts the newest run may still start, kept across its rebuilds.
     key_allowance: engines::anthropic::live::Allowance,
@@ -408,16 +416,19 @@ impl Brain {
         engine: Selected,
         config: Config,
         mut account: Accounts,
+        messages_budget: crate::connections::model::budget::Budget,
         issue_epochs: IssueEpochs,
     ) -> Result<Self, (std::io::Error, Box<Accounts>)> {
         account.github.restore_default(config.github_default());
         account.github.tuning = config.github_tuning();
         let connections = &mut account.connections;
         if !kumochi_protocol::constants::SCOPED_GATE {
-            connections.configure_transport(config.model_tuning());
+            connections.configure_transport(config.model_tuning(), messages_budget);
         }
         #[cfg(debug_assertions)]
         let mut fixture_engine = false;
+        #[cfg(draw_replay)]
+        let mut marks = false;
         #[cfg(any(
             test,
             debug_assertions,
@@ -440,6 +451,20 @@ impl Brain {
                 mpsc::unbounded_channel().1,
                 Some(Ready::draw_replay()),
             ),
+            // Its model takes a picture: the worker makes it, never a capture.
+            #[cfg(draw_replay)]
+            Selected::DrawMarks(engine) => {
+                marks = true;
+                let mut ready = Ready::draw_replay();
+                ready.images = Some(
+                    ready
+                        .models
+                        .iter()
+                        .map(|model| model.slug.clone())
+                        .collect(),
+                );
+                (engine, mpsc::unbounded_channel().1, Some(ready))
+            }
             #[cfg(not(feature = "gate-fixture"))]
             Selected::Account { engine, asks } => (engine, asks, None),
             // A Gate build's fixture route replaces the account's engine: ready with no account,
@@ -482,7 +507,6 @@ impl Brain {
         let drawing_scenes = store.drawing_scenes();
         let mut coordinator = Coordinator::new(main_thread, last_thread, last_run, scenes);
         coordinator.tuning = config.run_tuning();
-        coordinator.local_default = config.local_intent();
         coordinator.configure_drawing(config.drawing_tuning());
         let recovery_clears = coordinator.restore_drawings(drawing_scenes);
         // The accounts go back with the error, so their owner can still close them.
@@ -507,6 +531,8 @@ impl Brain {
             fixture,
             #[cfg(debug_assertions)]
             fixture_engine,
+            #[cfg(draw_replay)]
+            marks,
             inputs_tx,
             inputs,
             engine_tx,
@@ -561,6 +587,9 @@ impl Brain {
         brain
             .availability_changed(None)
             .expect("offline effects cannot fill a shell queue");
+        brain
+            .check_saved_server(None)
+            .expect("offline effects cannot fill a shell queue");
         Ok(brain)
     }
 
@@ -600,6 +629,7 @@ impl Brain {
             Input::Engines(chatgpt, self.account.availability())
         };
         self.hold_fence(&input);
+        self.coordinator.set_unread(chatgpt, self.account.unread());
         let effects = self
             .coordinator
             .handle(input)
@@ -660,7 +690,12 @@ impl Brain {
     fn control_taken(&self, input: &Input) {
         if matches!(
             input,
-            Input::Stop { .. } | Input::Clear { .. } | Input::Delete { .. } | Input::ThreadOp(_)
+            Input::Stop { .. }
+                | Input::StopSpeech { .. }
+                | Input::Clear { .. }
+                | Input::ClearScenes { .. }
+                | Input::Delete { .. }
+                | Input::ThreadOp(_)
         ) {
             // A test that stopped listening doesn't matter.
             self.observer.send(Seen::ControlApplied).ok();
@@ -693,10 +728,9 @@ impl Brain {
     ) -> Pin<Box<dyn Future<Output = Shutdown> + Send>> {
         Box::pin(async move {
             self.settings_owed = Some(settings::Owed::default());
-            self.local.cancel_check();
-            if !self.signing_out() {
-                self.claude.stop();
-            }
+            self.local.stop();
+            let owned_erase = self.profile.custody().is_some() && self.erase_ended().is_some();
+            self.claude.stop();
             self.offline(Input::ShellLost);
             self.voice_quit();
             self.pump_settings_offline();
@@ -746,18 +780,14 @@ impl Brain {
             .unwrap_or(false);
             let store = self.close_store(deadline).await;
             let settings = self.drain_settings_by(deadline).await;
-            // The sign-outs' cap is their own; what's left closes in its usual time after them.
-            let deadline = if self.signing_out() {
-                self.finish_sign_outs().await;
-                deadline.max(Instant::now() + close_wait())
-            } else {
-                deadline
-            };
             let claude = self.close_claude(deadline).await;
-            let account = self
-                .account
-                .close(deadline, Instant::now() + REFRESH_WAIT)
-                .await;
+            let refresh_by = Instant::now() + REFRESH_WAIT;
+            let refresh_by = if owned_erase {
+                refresh_by.min(deadline)
+            } else {
+                refresh_by
+            };
+            let account = self.account.close(deadline, refresh_by).await;
             let quit = if cleared && !undeleted && filing_in_time {
                 Quit::Complete
             } else {
@@ -782,41 +812,43 @@ impl Brain {
     /// closes. At the next start, runs still active in the store become `failed(crash)`;
     /// committed outcomes stay, and uncommitted work may be lost. Reports what each later stage
     /// was seen to do.
-    pub(crate) async fn close(mut self) -> Shutdown {
-        self.settings_owed = Some(settings::Owed::default());
-        self.local.cancel_check();
-        let deadline = Instant::now() + close_wait();
-        self.voice_quit();
-        self.pump_settings_offline();
-        self.finish_filing(deadline).await;
-        let settled = tokio::time::timeout(close_wait(), async {
-            while self.coordinator.ending_runs() > 0 {
-                let Some(input) = self.inputs.recv().await else {
-                    break;
-                };
-                self.offline(input);
+    pub(crate) fn close(mut self) -> Pin<Box<dyn Future<Output = Shutdown> + Send>> {
+        Box::pin(async move {
+            self.settings_owed = Some(settings::Owed::default());
+            self.local.stop();
+            let deadline = Instant::now() + close_wait();
+            self.voice_quit();
+            self.pump_settings_offline();
+            self.finish_filing(deadline).await;
+            let settled = tokio::time::timeout(close_wait(), async {
+                while self.coordinator.ending_runs() > 0 {
+                    let Some(input) = self.inputs.recv().await else {
+                        break;
+                    };
+                    self.offline(input);
+                }
+            })
+            .await;
+            if settled.is_err() {
+                let ending = self.coordinator.ending_runs();
+                tracing::warn!(ending, "closing before the store confirmed every run");
+            }
+            // Its own wait from here, unlike Quit's one deadline.
+            let store = self.close_store(Instant::now() + close_wait()).await;
+            let settings = self.drain_settings_by(deadline).await;
+            let claude = self.close_claude(deadline).await;
+            let account = self
+                .account
+                .close(deadline, Instant::now() + REFRESH_WAIT)
+                .await;
+            Shutdown {
+                quit: None,
+                store,
+                settings,
+                claude,
+                account,
             }
         })
-        .await;
-        if settled.is_err() {
-            let ending = self.coordinator.ending_runs();
-            tracing::warn!(ending, "closing before the store confirmed every run");
-        }
-        // Its own wait from here, unlike Quit's one deadline.
-        let store = self.close_store(Instant::now() + close_wait()).await;
-        let settings = self.drain_settings_by(deadline).await;
-        let claude = self.close_claude(deadline).await;
-        let account = self
-            .account
-            .close(deadline, Instant::now() + REFRESH_WAIT)
-            .await;
-        Shutdown {
-            quit: None,
-            store,
-            settings,
-            claude,
-            account,
-        }
     }
 
     /// Closes the store thread by `deadline`. Its receipt proves SQLite closed, not that its
@@ -1001,7 +1033,6 @@ impl Brain {
                 Input::ScreenGrantStored {
                     lease,
                     result: result.and_then(|()| {
-                        use crate::coordinator::ScreenGrantRefusal;
                         if !before_deadline || !engines::waiting(&self.asks, lease.key) {
                             Err(ScreenGrantRefusal::Expired)
                         } else if stale_claude_launch {
@@ -1220,6 +1251,7 @@ impl Brain {
         let room = Notify::new();
         let quit = Cell::new(None);
         let pcm = self.holds.ingress();
+        let uploads = self.holds.uploads();
         let registration =
             (audio == AudioSession::QueuedRequired).then_some(Cell::new(Registration::Awaiting));
         let registration = registration.as_ref();
@@ -1255,6 +1287,7 @@ impl Brain {
                 &ready,
                 self.epoch,
                 Some(&pcm),
+                &uploads,
                 registration,
                 fence,
             );
@@ -1474,6 +1507,7 @@ impl Brain {
         }
         let mut history_cleanup = self.store.as_ref().map(StoreThread::history_cleanup);
         let mut reported_cleanup = None;
+        let upload_opened = self.holds.upload_opened();
         loop {
             if self.hold_voice_changed(&mut link).is_err() {
                 return Ended::Lost;
@@ -1500,6 +1534,10 @@ impl Brain {
             let first_pcm = self.pump.as_ref().and_then(Pump::first_pcm_deadline);
             let first_pcm_due = first_pcm.is_some_and(|due| due.at <= Instant::now());
             let send_due = self.next_send_deadline();
+            let local_slow_at = self.coordinator.local_slow_at();
+            // Here too, since a biased select can leave the timer's arm unpolled.
+            self.holds.expire_upload();
+            let upload_due = self.holds.upload_deadline();
             let take_engine = link.queue.borrow().bytes() < DATA_CAP;
             let owes_preview = take_engine && link.queue.borrow().owes_preview();
             let streams_preview = link.queue.borrow().streams_preview();
@@ -1599,7 +1637,10 @@ impl Brain {
                     continue;
                 }
                 Some(input) = pages.recv(), if !first_pcm_due => input,
-                Some(input) = turns.recv(), if take_turns => input,
+                Some(turn) = turns.recv(), if take_turns => {
+                    self.coordinator.name_app(turn.app);
+                    turn.input
+                }
                 event = hold::next(&mut self.holds) => match event {
                     hold::Event::Typed(event) => match self.typed_event(event, &mut link) {
                         Ok(Some(input)) => input,
@@ -1640,6 +1681,7 @@ impl Brain {
                     Input::ReadyWait
                 }
                 () = sleep_until(send_due) => self.send_deadline_passed(),
+                () = sleep_until(local_slow_at) => Input::LocalSlow,
                 (run, event) = next_tts(&mut self.pump), if take_engine => tts_input(run, event),
                 event = voice::next(&mut self.voice) => {
                     if self.voice_event(event, Some(&mut link)).is_err()
@@ -1658,6 +1700,11 @@ impl Brain {
                     let at = first.map(|(at, _)| at).expect("a quiet timer fired");
                     Input::QuietTimeout { run: self.quiet.swap_remove(at).0 }
                 }
+                () = sleep_until(upload_due) => {
+                    self.holds.expire_upload();
+                    continue;
+                }
+                () = upload_opened.notified() => continue,
                 () = sleep_until(self.model_reads_at) => {
                     self.model_reads_at = None;
                     Input::ModelReadsDue
@@ -1696,9 +1743,20 @@ impl Brain {
                     Ok(None) => continue,
                     Err(Full) => return Ended::Lost,
                 },
+                Input::TypedPrepared { key, result } if self.reads_attached(key) => {
+                    match self.attached_prepared(key, result) {
+                        Some(input) => input,
+                        None => continue,
+                    }
+                }
                 Input::TypedPrepared { key, result } => match self.typed_prepared(key, result) {
                     Some(input) => input,
                     None => continue,
+                },
+                Input::Attached(attached) => match self.attached_turn(attached, &mut link) {
+                    Ok(Some(input)) => input,
+                    Ok(None) => continue,
+                    Err(Full) => return Ended::Lost,
                 },
                 input => input,
             };
@@ -1774,8 +1832,9 @@ impl Brain {
             link.control(&ControlToShell::FixtureEngineActive)
                 .map_err(|Full| Ended::Lost)?;
         }
-        if let Some(models) = self.account.connections.models_unsent() {
-            link.data(&models).map_err(|Full| Ended::Lost)?;
+        self.key_models(link).map_err(|Full| Ended::Lost)?;
+        if self.config.local_server().is_some() {
+            self.tell_local(Some(link)).map_err(|Full| Ended::Lost)?;
         }
         self.claude.connected();
         self.claude_models(link).map_err(|Full| Ended::Lost)?;
@@ -1914,21 +1973,36 @@ impl Brain {
         Input::SendDeadline { lease }
     }
 
-    /// A run's first build takes the names and default model as they are now, so a rename
-    /// applies from the next run.
+    /// A run's first build takes the names as they are now, so a rename applies from the next run,
+    /// and the default model its turn was sent under; one sent before there was any takes today's.
     fn seed(&self, build: &mut BuildContext) {
         let origin = build.origin;
-        build.snapshot.get_or_insert_with(|| RunSnapshot {
-            // The build reads the run's choice and sets the tag its kind arrived with.
-            connection: ConnectionTag(0),
-            ..self.snapshot(origin)
+        let sent = self.coordinator.default_of(build.key.run);
+        build.snapshot.get_or_insert_with(|| {
+            let now = self.snapshot(origin);
+            RunSnapshot {
+                // The build reads the run's choice and sets the tag its kind arrived with.
+                connection: ConnectionTag(0),
+                choice: sent.and_then(|sent| sent.choice().cloned()).or(now.choice),
+                ..now
+            }
         });
     }
 
-    /// Seeds a build, or a job's read with the names and default model now and the compaction
-    /// threshold.
+    /// Seeds a turn's write with the default it was sent under, a build, or a job's read with the names and
+    /// default model now and the compaction threshold.
     fn seed_op(&self, op: &mut StoreOp) {
         match op {
+            StoreOp::BeginTurn {
+                run, local_default, ..
+            }
+            | StoreOp::BeginRepeat {
+                run, local_default, ..
+            } => {
+                if let Some(sent) = self.coordinator.default_of(*run) {
+                    local_default.clone_from(sent);
+                }
+            }
             StoreOp::BuildContext(build) => self.seed(build),
             StoreOp::ReadJob(read) => {
                 read.snapshot = Some(self.snapshot(read.origin));
@@ -1978,32 +2052,96 @@ impl Brain {
         }
     }
 
+    /// The default a run takes: the one the settings save, else [`Brain::implied_default`].
+    pub(super) fn default_choice(&self) -> crate::store::choice::StoredChoice {
+        use crate::store::choice::StoredChoice;
+        match self.implied_default() {
+            Some(model) => StoredChoice::Valid {
+                connection: ConnectionKind::LocalChat,
+                model: model.clone(),
+                effort: Some(kumochi_protocol::message::Effort::Low),
+            },
+            None => self.config.default_choice(),
+        }
+    }
+
+    /// The saved model on this computer, while the settings save no default and there's no
+    /// `ChatGPT` account to choose one.
+    pub(super) fn implied_default(&self) -> Option<&kumochi_protocol::message::ModelSlug> {
+        let stands_in = matches!(
+            self.config.default_choice(),
+            crate::store::choice::StoredChoice::Absent
+        ) && matches!(
+            self.account.view(),
+            kumochi_protocol::message::AccountView::SignedOut { .. }
+        );
+        self.local.slug.as_ref().filter(|_| stands_in)
+    }
+
+    /// The default model now. An invalid one runs nothing: with no choice, a run's model check
+    /// refuses it.
+    fn default_model(&self) -> Option<kumochi_protocol::message::ModelChoice> {
+        self.default_choice().default_model()
+    }
+
+    /// The default a turn sent now is sent under.
+    fn sent_default(&self) -> crate::config::DefaultIntent {
+        self.config.local_intent(self.default_choice())
+    }
+
     /// What a run's first build, or a job's read, takes: the names and default model now.
     fn snapshot(&self, origin: Origin) -> RunSnapshot {
         let view = self.config.view();
-        // An invalid default runs nothing: with no choice, a run's model check refuses it.
-        let choice = match self.config.default_choice() {
-            crate::store::choice::StoredChoice::Absent
-            | crate::store::choice::StoredChoice::Invalid => None,
-            crate::store::choice::StoredChoice::Valid {
-                connection,
-                model,
-                effort,
-            } => Some(kumochi_protocol::message::ModelChoice {
-                connection,
-                model,
-                effort: effort.unwrap_or(kumochi_protocol::message::Effort::Low),
-            }),
-        };
         RunSnapshot {
             origin,
             assistant: view.assistant_name.clone(),
             user: view.user_name.clone(),
             help_instructions: view.help_instructions.clone(),
-            choice,
+            choice: self.default_model(),
             // shortcut: a job records no connection yet; 13b tags it with the one it used.
             connection: ConnectionTag(0),
         }
+    }
+
+    /// Sends `connection`'s catalog with which of its models take an image now, as one message
+    /// that can't disagree with itself, and keeps both for [`Self::images_changed`].
+    fn send_models(
+        &self,
+        link: &mut Link<'_, '_>,
+        connection: ConnectionKind,
+        models: Vec<kumochi_protocol::message::ModelInfo>,
+    ) -> Result<(), Full> {
+        let images = self.coordinator.image_models(connection, &models);
+        link.data(&DataToShell::Models {
+            connection,
+            models: models.clone(),
+            images: images.clone(),
+        })?;
+        link.catalogs[connection] = Some((models, images));
+        Ok(())
+    }
+
+    /// Sends `connection`'s last catalog again when only its image answer changed: a catalog
+    /// still owed carries the new answer itself.
+    fn images_changed(
+        &self,
+        link: &mut Link<'_, '_>,
+        connection: ConnectionKind,
+    ) -> Result<(), Full> {
+        let owed = match connection {
+            ConnectionKind::ChatGpt => self.account.models_owed(),
+            ConnectionKind::AnthropicKey => self.account.connections.models_owed(),
+            ConnectionKind::ClaudeCode => self.claude.models_owed(),
+            ConnectionKind::LocalChat => false,
+        };
+        let Some((models, sent)) = link.catalogs[connection].as_ref().filter(|_| !owed) else {
+            return Ok(());
+        };
+        if self.coordinator.image_models(connection, models) == *sent {
+            return Ok(());
+        }
+        let models = models.clone();
+        self.send_models(link, connection, models)
     }
 
     /// Applies effects in order. Frames go to `link`, or nowhere without a shell. Once the
@@ -2016,6 +2154,10 @@ impl Brain {
         effects: Vec<Effect>,
         mut link: Option<&mut Link<'_, '_>>,
     ) -> Result<(), Ended> {
+        if self.coordinator.wants_default() {
+            let now = self.sent_default();
+            self.coordinator.sent_under(&now);
+        }
         let shell = link.is_some();
         let mut full = false;
         let mut broken = None;
@@ -2184,6 +2326,15 @@ impl Brain {
                     let cancel = engines::start(engine, request, self.engine_tx.clone(), gate);
                     self.round = Some((run, cancel));
                 }
+                Effect::SizeLocal { key, local } => {
+                    let sized = self.size_local(key, local, link.as_deref_mut());
+                    if let Ok(asking) = sized {
+                        self.round = Some((key.run, asking));
+                    } else {
+                        full = true;
+                        link = None;
+                    }
+                }
                 Effect::StartJob { job, kind, request } => self.start_job(job, kind, request),
                 Effect::CancelJob(job) => drop(self.job.take_if(|(held, _)| *held == job)),
                 Effect::Grant(lease) => {
@@ -2195,8 +2346,9 @@ impl Brain {
                         };
                         self.claude.picture_granted(lease.key, kind, grant.clone());
                     }
-                    let granted =
-                        SendLease::new(lease, self.inputs_tx.clone()).with_picture(picture);
+                    let granted = SendLease::new(lease, self.inputs_tx.clone())
+                        .with_picture(picture)
+                        .with_words(self.coordinator.carries_words(lease));
                     engines::answer(&self.asks, lease.key, Answer::Grant(granted));
                 }
                 Effect::Rebuild(key) => {
@@ -2298,6 +2450,14 @@ impl Brain {
                 | Effect::ArmQuiet { .. }) => self.speech(speech),
             }
         }
+        // Without a shell they're dropped: the next one hears each answer with its catalog.
+        for kind in self.coordinator.take_image_models() {
+            if let Some(shell) = link.as_deref_mut()
+                && self.images_changed(shell, kind).is_err()
+            {
+                full = true;
+            }
+        }
         if let Some(reason) = broken.filter(|_| shell) {
             return Err(Ended::Broken(reason));
         }
@@ -2313,11 +2473,26 @@ impl Brain {
                 segment,
                 rate,
                 text,
+                language,
             } => {
                 if let Some(pump) = &mut self.pump {
+                    let opens = !pump.serves(run);
                     pump.set_output(self.coordinator.output_mode());
-                    let gpu = self.voice.as_ref().and_then(voice::Voice::gpu_ready);
-                    pump.speak(run, segment, rate, text.into_string(), gpu);
+                    let voice = self.voice.as_ref();
+                    let gpu = voice.and_then(voice::Voice::gpu_ready);
+                    let supertonic = voice.and_then(voice::Voice::supertonic_ready);
+                    pump.set_supertonic(supertonic.as_ref());
+                    if opens
+                        && self.coordinator.has_preview(run)
+                        && let Some(ask) = voice.and_then(voice::Voice::loading_gpu)
+                    {
+                        pump.wait_for_gpu(run, segment, rate, text, language, ask);
+                        return;
+                    }
+                    pump.speak(run, segment, rate, text.into_string(), language, gpu);
+                    if opens {
+                        self.reload_gpu_voice();
+                    }
                 } else {
                     let made = Synthesized::Failed { run: true };
                     let failed = self.inputs_tx.send(Input::Tts { run, segment, made });
@@ -2382,11 +2557,22 @@ fn descriptor(state: &SceneState) -> SceneDescriptor {
 
 /// A typed turn or an ask about a part, in the order the shell sent them: each is numbered and
 /// answered once.
-type Turn = Input;
+#[derive(Debug, PartialEq)]
+struct Turn {
+    /// The app named just before it, and the turn that name is for.
+    app: Option<(u32, AppName)>,
+    input: Input,
+}
 
-/// Queues a turn without waiting for the core; a shell that outruns the queue is broken.
-fn take(turns: &mpsc::Sender<Turn>, turn: Turn) -> Option<Ended> {
-    match turns.try_send(turn) {
+/// Queues a turn, with the app named just before it, without waiting for the core; a shell that
+/// outruns the queue is broken.
+fn take(
+    turns: &mpsc::Sender<Turn>,
+    app: &mut Option<(u32, AppName)>,
+    input: Input,
+) -> Option<Ended> {
+    let app = app.take();
+    match turns.try_send(Turn { app, input }) {
         Ok(()) => None,
         Err(TrySendError::Full(_)) => Some(Ended::Broken("turns sent faster than taken")),
         Err(TrySendError::Closed(_)) => Some(Ended::Lost),
@@ -2411,13 +2597,16 @@ async fn read_data<const WATCH_FATAL: bool>(
     ready: &Notify,
     epoch: u64,
     pcm: Option<&hold::Ingress>,
+    uploads: &hold::Uploads,
     registration: Option<&Cell<Registration>>,
     fence: Option<&Fence>,
 ) -> Ended {
     #[cfg(all(windows, debug_assertions, feature = "test-support"))]
     let probe = audio_fixture::probe();
+    // The app named for the next typed turn.
+    let mut linked = None;
     loop {
-        let message = ipc::read::<DataToBrain>(pipe, Pipe::Data).await;
+        let message = ipc::read_data(pipe).await;
         if kumochi_protocol::constants::SCOPED_GATE
             && let Ok(Some(frame)) = &message
             && !matches!(
@@ -2524,8 +2713,14 @@ async fn read_data<const WATCH_FATAL: bool>(
             Ok(Some(
                 DataToBrain::TextSubmit { .. }
                 | DataToBrain::ReplaceTask { .. }
+                | DataToBrain::LocalText { .. }
                 | DataToBrain::Repeat { .. }
-                | DataToBrain::AskAbout { .. },
+                | DataToBrain::RepeatSentOn { .. }
+                | DataToBrain::TaskApp { .. }
+                | DataToBrain::AskAbout { .. }
+                | DataToBrain::ImageBegin { .. }
+                | DataToBrain::ImageChunk { .. }
+                | DataToBrain::ImageAbort { .. },
             )) if !Registration::admits(registration) => {
                 return Ended::Broken("turn before queued audio registration");
             }
@@ -2535,24 +2730,88 @@ async fn read_data<const WATCH_FATAL: bool>(
                 thread,
                 ..
             })) => {
-                if let Some(ended) = take(turns, Input::ScreenTurn { turn, thread }) {
+                uploads.lock().close(turn, tokio::time::Instant::now());
+                let refused = Input::ScreenTurn {
+                    turn,
+                    thread,
+                    reason: None,
+                };
+                if let Some(ended) = take(turns, &mut linked, refused) {
                     return ended;
                 }
             }
             Ok(Some(DataToBrain::TextSubmit {
                 turn,
-                screen: ScreenChoice::Screen(release),
+                screen: screen @ (ScreenChoice::Screen(_) | ScreenChoice::ScreenSentOn(..)),
                 thread,
                 text,
             })) => {
+                uploads.lock().close(turn, tokio::time::Instant::now());
+                let (release, sent_on) = match screen {
+                    ScreenChoice::Screen(release) => (release, None),
+                    ScreenChoice::ScreenSentOn(release, to) => (release, Some(to)),
+                    _ => unreachable!("the arm takes only these"),
+                };
                 let typed = crate::coordinator::TypedTurn {
                     turn,
                     thread,
                     text,
                     release,
+                    sent_on,
                 };
-                if let Some(ended) = take(turns, Input::TypedScreen(typed)) {
+                if let Some(ended) = take(turns, &mut linked, Input::TypedScreen(typed)) {
                     return ended;
+                }
+            }
+            Ok(Some(DataToBrain::TextSubmit {
+                turn,
+                screen: screen @ (ScreenChoice::Attached(_) | ScreenChoice::AttachedSentOn(_)),
+                thread,
+                text,
+            })) => {
+                let sent_on = matches!(screen, ScreenChoice::AttachedSentOn(_));
+                let (ScreenChoice::Attached(to) | ScreenChoice::AttachedSentOn(to)) = screen else {
+                    unreachable!("the arm takes only these")
+                };
+                let image = uploads
+                    .lock()
+                    .submit(turn, to.connection, tokio::time::Instant::now());
+                let attached = crate::coordinator::AttachedTurn {
+                    turn,
+                    thread,
+                    text,
+                    to,
+                    sent_on,
+                    image,
+                };
+                if let Some(ended) = take(turns, &mut linked, Input::Attached(attached)) {
+                    return ended;
+                }
+            }
+            // Taken here, never queued, so an upload waits behind no turn and a submit holds only
+            // what arrived before it.
+            Ok(Some(DataToBrain::ImageBegin { turn, len })) => {
+                if let Err(broken) = uploads
+                    .lock()
+                    .frame(ImageFrame::Begin { turn, len }, tokio::time::Instant::now())
+                {
+                    return Ended::Broken(broken);
+                }
+            }
+            Ok(Some(DataToBrain::ImageChunk { turn, bytes })) => {
+                if let Err(broken) = uploads.lock().frame(
+                    ImageFrame::Chunk { turn, bytes },
+                    tokio::time::Instant::now(),
+                ) {
+                    return Ended::Broken(broken);
+                }
+            }
+            Ok(Some(DataToBrain::ImageAbort { turn })) => {
+                if let Err(broken) = uploads
+                    .lock()
+                    .frame(ImageFrame::Abort { turn }, tokio::time::Instant::now())
+                {
+                    return Ended::Broken(broken);
                 }
             }
             Ok(Some(DataToBrain::TextSubmit {
@@ -2561,7 +2820,27 @@ async fn read_data<const WATCH_FATAL: bool>(
                 thread,
                 text,
             })) => {
-                if let Some(ended) = take(turns, Input::Turn { turn, thread, text }) {
+                uploads.lock().close(turn, tokio::time::Instant::now());
+                if let Some(ended) = take(turns, &mut linked, Input::Turn { turn, thread, text }) {
+                    return ended;
+                }
+            }
+            Ok(Some(DataToBrain::LocalText {
+                turn,
+                thread,
+                working,
+                sent_on,
+                text,
+            })) => {
+                uploads.lock().close(turn, tokio::time::Instant::now());
+                let input = Input::LocalTurn {
+                    turn,
+                    thread,
+                    working,
+                    sent_on,
+                    text,
+                };
+                if let Some(ended) = take(turns, &mut linked, input) {
                     return ended;
                 }
             }
@@ -2571,8 +2850,10 @@ async fn read_data<const WATCH_FATAL: bool>(
                 working,
                 text,
             })) => {
+                uploads.lock().close(turn, tokio::time::Instant::now());
                 if let Some(ended) = take(
                     turns,
+                    &mut linked,
                     Input::ReplaceTask {
                         turn,
                         target,
@@ -2590,26 +2871,55 @@ async fn read_data<const WATCH_FATAL: bool>(
                 how,
                 working,
             })) => {
+                uploads.lock().close(turn, tokio::time::Instant::now());
                 if let Some(ended) = take(
                     turns,
+                    &mut linked,
                     Input::Repeat {
                         turn,
                         thread,
                         event,
                         how,
                         working,
+                        sent_on: None,
                     },
                 ) {
                     return ended;
                 }
+            }
+            Ok(Some(DataToBrain::RepeatSentOn {
+                turn,
+                thread,
+                event,
+                how,
+                working,
+                sent_on,
+            })) => {
+                uploads.lock().close(turn, tokio::time::Instant::now());
+                let input = Input::Repeat {
+                    turn,
+                    thread,
+                    event,
+                    how,
+                    working,
+                    sent_on: Some(sent_on),
+                };
+                if let Some(ended) = take(turns, &mut linked, input) {
+                    return ended;
+                }
+            }
+            Ok(Some(DataToBrain::TaskApp { turn, app })) => {
+                linked = Some((turn, app));
             }
             Ok(Some(DataToBrain::AskAbout {
                 turn,
                 scene,
                 element,
             })) => {
+                uploads.lock().close(turn, tokio::time::Instant::now());
                 if let Some(ended) = take(
                     turns,
+                    &mut linked,
                     Input::Ask {
                         turn,
                         scene,
@@ -2743,6 +3053,12 @@ async fn write_data(
 struct Full;
 
 /// One connection's outgoing side.
+/// A catalog as a pair heard it, with which of its models take an image.
+type Catalog = (
+    Vec<kumochi_protocol::message::ModelInfo>,
+    Option<Vec<kumochi_protocol::message::ModelSlug>>,
+);
+
 struct Link<'a, 't> {
     out: &'a mpsc::Sender<Vec<u8>>,
     queue: &'a RefCell<DataQueue>,
@@ -2755,6 +3071,8 @@ struct Link<'a, 't> {
     text_metrics: Option<TextMetricsV1>,
     /// The snapshots still to send, once `Scenes` has gone.
     recovery: Option<Recovery>,
+    /// Each connection's catalog and image answer as this pair last heard them.
+    catalogs: crate::connections::facts::PerKind<Option<Catalog>>,
     /// Page replies waiting for room in the data queue.
     held_pages: VecDeque<Input>,
     /// Where this pair's private key frame is armed, when it can carry one.
@@ -2778,6 +3096,7 @@ impl<'a, 't> Link<'a, 't> {
             queued_talk_back: None,
             text_metrics: None,
             recovery: None,
+            catalogs: crate::connections::facts::PerKind::default(),
             held_pages: VecDeque::new(),
             intercept: None,
         }
@@ -2793,7 +3112,11 @@ impl<'a, 't> Link<'a, 't> {
             }
             Err(error) => {
                 tracing::error!(%error, "a control message didn't encode");
-                if matches!(message, ControlToShell::QueuedAudioRegistered(_)) {
+                if matches!(
+                    message,
+                    ControlToShell::QueuedAudioRegistered(_)
+                        | ControlToShell::ScreenOfferAnswered(_)
+                ) {
                     Err(Full)
                 } else {
                     Ok(())
@@ -2858,6 +3181,8 @@ impl<'a, 't> Link<'a, 't> {
             | DataToShell::Work { run, .. }
             | DataToShell::ReplySpeech { run, .. }
             | DataToShell::ReplySegment { run, .. }
+            | DataToShell::ReplyUnsegmented { run, .. }
+            | DataToShell::ReplyWritten { run }
             | DataToShell::ReplyMood { run, .. }
             | DataToShell::StepCommit { run, .. }
             | DataToShell::RunEnd { run }
@@ -2945,14 +3270,18 @@ async fn next_tts(pump: &mut Option<Pump>) -> (RunId, TtsEvent) {
     }
 }
 
-/// A TTS event as the coordinator takes it. A model that isn't loaded, or failed to load, can't
-/// speak the rest of the run either.
-fn tts_input(run: RunId, event: TtsEvent) -> Input {
+/// A TTS event as the coordinator takes it. A model that isn't loaded, failed to load or doesn't
+/// speak the language, or a GPU voice that failed partway through a run, can't speak the rest of
+/// the run either.
+pub(crate) fn tts_input(run: RunId, event: TtsEvent) -> Input {
     let (segment, made) = match event {
         TtsEvent::Pcm { segment, samples } => (segment, Synthesized::Audio(samples)),
         TtsEvent::Done { segment, .. } => (segment, Synthesized::Done),
         TtsEvent::Failed { segment, error } => {
-            let run = matches!(error, TtsError::NotLoaded | TtsError::Load);
+            let run = matches!(
+                error,
+                TtsError::NotLoaded | TtsError::Load | TtsError::Language | TtsError::GpuVoice
+            );
             (segment, Synthesized::Failed { run })
         }
     };

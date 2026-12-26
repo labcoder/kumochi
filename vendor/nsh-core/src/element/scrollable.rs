@@ -224,6 +224,11 @@ pub trait Scrollable: Element {
         self.listen_scroll(EventKind::Refresh, listener.into_listener(), events::unit)
     }
 
+    /// Include movement revealing the focus in [`Self::on_reader_scroll`].
+    fn reader_focus(self, on: bool) -> Self {
+        self.set_scroll_prop(Prop::Scroll(ScrollProp::ReaderFocus(on)))
+    }
+
     /// Opts a named viewport into native reader movement samples on supporting hosts.
     /// Change `scope` when the same node starts a new reader session; `None` opts out.
     /// Change the viewport's `native_id` when its row mapping changes. Mark each row's

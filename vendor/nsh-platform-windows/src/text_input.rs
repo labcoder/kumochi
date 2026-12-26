@@ -1,4 +1,4 @@
-// Modified for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; what an edit replaced; sensitive inputs; a held return submits once; text size changes at fixed DPI; Tab keeps a multiline field's selection; a closed dialog's opener gets the focus as its window does (docs/development/shell-nsh.md).
 //! Text inputs: Windows' own text box, a windowless RichEdit control
 //! ([`crate::richedit`]), hosted in the input's view at the content box the
 //! core laid out (inside padding and border) and drawn with Direct2D into
@@ -81,7 +81,7 @@ use std::{
 
 use nsh_core::{
     Bounds, Color, EventKind, EventPayload, InputConfig, NodeId, PayloadValue, Points,
-    SubmitBehavior, TextAlign,
+    SubmitBehavior, TextAlign, ValueFate,
     geometry::{Point, Size},
     tailwind::state,
     text_edit::{clip_chars, key_of, pasted},
@@ -156,7 +156,7 @@ use windows_numerics::{Matrix3x2, Vector2};
 use crate::{
     input::{KeyEvent, KeyOrigin, Modifiers, PointerKind},
     render::{DrawCx, rect_f},
-    richedit::{self, Editor, Props},
+    richedit::{self, Editor, Props, Typed},
     surface::Surface,
     view::{Hosted, ItemPointer, NshView, WeakView},
 };
@@ -220,6 +220,14 @@ struct CachedDrawn {
     list: ID2D1CommandList,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FormatKey {
+    scale_bits: u32,
+    height: i32,
+    spacing: i16,
+    line_pitch: i32,
+}
+
 /// The native side of an input view ([`crate::view::ViewState::input`]),
 /// and the RichEdit control it hosts.
 pub(crate) struct InputState {
@@ -253,12 +261,14 @@ pub(crate) struct InputState {
     origin: Cell<(i32, i32)>,
     client_transform: Cell<richedit::ClientTransform>,
     scale: Cell<f32>,
-    /// The scale the text's format was last pushed at, and whether a
-    /// composition held a push back.
-    applied_format: Cell<Option<u32>>,
+    /// The format last pushed onto existing text, and whether a composition held a push back.
+    applied_format: Cell<Option<FormatKey>>,
     format_push_pending: Cell<bool>,
     /// User edits reported to the engine.
     count: Cell<u32>,
+    /// The stamp of the last app value the field shows (`MountItem::InputValue`), reported with
+    /// each edit so the app can tell an edit made on its newest write; 0 before any.
+    shown_stamp: Cell<u64>,
     /// The text as last reported to the engine (or set by it).
     reported_text: RefCell<String>,
     /// Selection as last reported (UTF-16).
@@ -271,10 +281,11 @@ pub(crate) struct InputState {
     /// The composition as last reported (`onCompositionChange`): its text
     /// while one is in progress.
     composed: RefCell<Option<String>>,
-    /// A value from JS (text, count) that arrived while the IME composed,
-    /// applied when the composition ends: replacing the text under a
-    /// composition would drop it without the IME knowing.
-    pending: RefCell<Option<(String, u32)>>,
+    /// A value from JS (text, count, stamp) that arrived while the IME
+    /// composed, applied when the composition ends: replacing the text under
+    /// a composition would drop it without the IME knowing.
+    pending: RefCell<Option<(String, u32, u64)>>,
+    rejected: Cell<Option<u64>>,
     /// Changes RichEdit reports are the field's own (a JS value).
     programmatic: Cell<bool>,
     /// The animated text color, if a native animation sets one.
@@ -418,12 +429,14 @@ impl InputState {
                 applied_format: Cell::new(None),
                 format_push_pending: Cell::new(false),
                 count: Cell::new(0),
+                shown_stamp: Cell::new(0),
                 reported_text: RefCell::default(),
                 reported: Cell::new((0, 0)),
                 reported_caret: Cell::new(Bounds::default()),
                 composing: Cell::new(None),
                 composed: RefCell::new(None),
                 pending: RefCell::new(None),
+                rejected: Cell::new(None),
                 programmatic: Cell::new(false),
                 anim_color: Cell::new(None),
                 focused: Cell::new(false),
@@ -767,6 +780,9 @@ impl InputState {
     /// The placeholder, laid out (trimmed with an ellipsis on one line),
     /// paired with its measured height (points).
     fn placeholder_layout(&self) -> Option<(IDWriteTextLayout, f32)> {
+        if self.is_sensitive() && self.is_composing() {
+            return None;
+        }
         if let Some((l, h)) = &*self.placeholder.borrow() {
             return Some((l.clone(), *h));
         }
@@ -937,7 +953,12 @@ impl InputState {
             if old != RECT::default() {
                 e.shift_caret(client.left - old.left, client.top - old.top);
             }
+            let settles = resized != 0 && self.multiline() && !self.is_composing();
+            let caret = settles.then(|| self.caret_in_view(e)).flatten();
             e.update(|p| p.client = client, TXTBIT_CLIENTRECTCHANGE | resized);
+            if settles {
+                self.settle_scroll(e, caret);
+            }
         } else if transform_changed {
             // The client rectangle stayed put (e.g. a zoom around the field's
             // origin), but client-to-screen mapping changed for TSF/IME.
@@ -1103,6 +1124,23 @@ impl InputState {
         } else {
             target_lcid
         };
+        let line = if config.multiline {
+            line_pitch(style)
+        } else {
+            self.line_height()
+        };
+        let key = FormatKey {
+            scale_bits: s.to_bits(),
+            height: (style.font_size.0 * s * twips).round() as i32,
+            spacing: (style.letter_spacing.0 * s * twips).round() as i16,
+            line_pitch: (line * s * twips).round() as i32,
+        };
+        let changed = self.applied_format.get().is_some_and(|old| old != key);
+        let viewport = (changed && !composing && config.multiline).then(|| {
+            let mut scroll = windows::Win32::Foundation::POINT::default();
+            e.send(EM_GETSCROLLPOS, 0, &mut scroll as *mut _ as isize);
+            (scroll, self.caret_in_view(e))
+        });
         e.update(
             |p| {
                 let cf = &mut p.char_format;
@@ -1124,7 +1162,7 @@ impl InputState {
                     | CFM_COLOR
                     | CFM_SPACING
                     | CFM_LCID;
-                cf.Base.yHeight = (style.font_size.0 * s * twips).round() as i32;
+                cf.Base.yHeight = key.height;
                 // The weight alone: with CFM_BOLD in the mask too, RichEdit
                 // takes the bold effect over wWeight, and no CFE_BOLD meant
                 // every weight drew at 400 (#4715).
@@ -1135,7 +1173,7 @@ impl InputState {
                     Default::default()
                 };
                 cf.Base.crTextColor = colorref(color);
-                cf.sSpacing = (style.letter_spacing.0 * s * twips).round() as i16;
+                cf.sSpacing = key.spacing;
                 copy_face_name(&mut cf.Base.szFaceName, &resolved.gdi_name);
                 cf.Base.bCharSet = ANSI_CHARSET;
                 cf.lcid = effective_lcid.unwrap_or(0);
@@ -1159,13 +1197,8 @@ impl InputState {
                 // own is taller for some fonts (Maple Mono NF CN), which put
                 // the text and the caret below the center, cut off at the
                 // bottom, while the placeholder drawn here stayed centered.
-                let line = if config.multiline {
-                    line_pitch(style)
-                } else {
-                    self.line_height()
-                };
                 pf.bLineSpacingRule = 4;
-                pf.dyLineSpacing = (line * s * twips).round() as i32;
+                pf.dyLineSpacing = key.line_pitch;
                 p.bits = bits;
                 p.max_length = limit;
                 p.scroll = scroll_flags(&config);
@@ -1178,23 +1211,13 @@ impl InputState {
                 | TXTBIT_MAXLENGTHCHANGE
                 | TXTBIT_SCROLLBARCHANGE,
         );
-        // The props are only the default format: an existing run or
-        // paragraph keeps the one it was made with, so a scale change is
-        // pushed onto it too (#1760, #1764).
-        let key = s.to_bits();
-        match self.applied_format.get() {
-            // The first apply has no text made at another scale to fix.
-            None => self.applied_format.set(Some(key)),
-            Some(applied) if applied != key => {
-                if composing {
-                    // The composition owns the text: pushed when it ends.
-                    self.format_push_pending.set(true);
-                } else {
-                    self.push_scale_to_text(e);
-                    self.applied_format.set(Some(key));
-                }
+        if changed && composing {
+            self.format_push_pending.set(true);
+        } else {
+            if changed {
+                self.push_scale_to_text(e);
             }
-            Some(_) => {}
+            self.applied_format.set(Some(key));
         }
         if self.use_gdi.get() == resolved.gdi_custom {
             self.font_generation.set(generation);
@@ -1238,13 +1261,48 @@ impl InputState {
             e.send(EM_SETLANGOPTIONS, 0, want as isize);
         }
         self.update_client_on(e);
+        if let Some((mut scroll, caret)) = viewport {
+            e.send(EM_SETSCROLLPOS, 0, &mut scroll as *mut _ as isize);
+            self.settle_scroll(e, caret);
+        }
+    }
+
+    /// The caret's place in the text, while a focused field shows it.
+    fn caret_in_view(&self, e: &Editor) -> Option<u32> {
+        let (start, end) = e.selection();
+        let client = e.props().client;
+        (self.focused.get()
+            && start == end
+            && (client.top..client.bottom).contains(&e.position(end).y))
+        .then_some(end)
+    }
+
+    /// Fits several lines' scroll to a new layout: moved just enough to show
+    /// the line of `caret`, and never past the last line at the box's bottom.
+    fn settle_scroll(&self, e: &Editor, caret: Option<u32>) {
+        let mut scroll = windows::Win32::Foundation::POINT::default();
+        e.send(EM_GETSCROLLPOS, 0, &mut scroll as *mut _ as isize);
+        let mut y = scroll.y;
+        if let Some(at) = caret {
+            let client = e.props().client;
+            let line = line_pitch(&self.config.borrow().style) * self.scale.get().max(0.01);
+            let last = (client.bottom - line.ceil() as i32).max(client.top);
+            let top = e.position(at).y;
+            y += top - top.clamp(client.top, last);
+        }
+        y = y.min(e.scroll_limit()).max(0);
+        if y != scroll.y {
+            scroll.y = y;
+            e.send(EM_SETSCROLLPOS, 0, &mut scroll as *mut _ as isize);
+            e.mark_visual_dirty();
+        }
     }
 
     /// Pushes the scale-dependent format (text size, spacing and line
     /// pitch) onto the text RichEdit already laid out: the host props are
     /// only the default format, and an existing run or paragraph keeps the
     /// one it was made with (#1760, #1764). Nothing enters the undo stack,
-    /// and the selection and the scroll go back as they were.
+    /// and the selection goes back as it was.
     fn push_scale_to_text(&self, e: &Editor) {
         let (cf, pf) = {
             let p = e.props();
@@ -1260,11 +1318,7 @@ impl InputState {
             pf.dyLineSpacing = p.para_format.dyLineSpacing;
             (cf, pf)
         };
-        // Read before the format changes: the position is a pixel offset
-        // that the new line height would move under.
         let (start, end) = e.selection();
-        let mut scroll = windows::Win32::Foundation::POINT::default();
-        e.send(EM_GETSCROLLPOS, 0, &mut scroll as *mut _ as isize);
         e.without_undo(|| {
             e.send(
                 EM_SETCHARFORMAT,
@@ -1277,7 +1331,6 @@ impl InputState {
                     e.send(EM_SETPARAFORMAT, 0, &pf as *const _ as isize);
                     let restored = e.try_set_selection(start, end) || e.try_set_selection(end, end);
                     debug_assert!(restored, "the selection could not be put back");
-                    e.send(EM_SETSCROLLPOS, 0, &mut scroll as *mut _ as isize);
                 }
             } else {
                 e.send(EM_SETPARAFORMAT, 0, &pf as *const _ as isize);
@@ -2446,7 +2499,9 @@ fn caret_bounds(view: &NshView, input: &InputState) -> Bounds<Points> {
 /// Reports the composition if it started, changed or ended since last
 /// reported (and JS listens).
 fn report_composition(surface: &Surface, view: &NshView, input: &InputState) {
-    let now = input.composed_text();
+    let now = input.composed_text().or_else(|| {
+        (input.rejected.get().is_some() && input.composing.get().is_some()).then(String::new)
+    });
     if *input.composed.borrow() != now {
         input.composed.replace(now.clone());
         send(surface, view, EventKind::CompositionChange, || {
@@ -2459,10 +2514,20 @@ fn report_composition(surface: &Surface, view: &NshView, input: &InputState) {
 }
 
 /// Reports the committed text with a new edit count if it differs from what
-/// the engine has.
-fn report_text(surface: &Surface, view: &NshView, input: &InputState) -> bool {
+/// the engine has, or if `typed` replaced a range of it with the same text in a field whose
+/// app follows stamps: a plain field's app hears of its text only when it changes.
+fn report_text(
+    surface: &Surface,
+    view: &NshView,
+    input: &InputState,
+    typed: Option<Typed>,
+) -> bool {
     let text = input.committed_text();
-    if *input.reported_text.borrow() == text {
+    let units = |text: &str| text.encode_utf16().count() as u32;
+    let had = units(&input.reported_text.borrow());
+    let splice = typed.and_then(|typed| typed.splice(had, units(&text)));
+    let stamp = input.shown_stamp.get();
+    if (splice.is_none() || stamp == 0) && *input.reported_text.borrow() == text {
         return false;
     }
     let count = input.count.get() + 1;
@@ -2473,7 +2538,7 @@ fn report_text(surface: &Surface, view: &NshView, input: &InputState) -> bool {
     surface.event(
         view.id(),
         EventKind::ChangeText,
-        EventPayload::Text { text, count },
+        EventPayload::Text { text, count, stamp, splice },
     );
     true
 }
@@ -2503,24 +2568,34 @@ fn process(surface: &Surface, view: &NshView, input: &InputState) -> bool {
         // The commit's `onChangeText`, then the composition's end; any
         // composition started since belongs to the next span, not the commit.
         input.composing.set(started);
-        changed = report_text(surface, view, input);
+        changed = report_text(surface, view, input, None);
         input.composing.set(None);
         report_composition(surface, view, input);
     }
     if started.is_some() {
         input.composing.set(started);
     }
-    if (notes.changed || started.is_some()) && !input.programmatic.get() {
+    if (notes.changed || notes.typed.is_some() || started.is_some())
+        && !input.programmatic.get()
+    {
         if input.composing.get().is_some() {
             report_composition(surface, view, input);
         } else {
-            changed |= report_text(surface, view, input);
+            // What the edit messages of this turn replaced, when nothing else changed in it.
+            changed |= report_text(surface, view, input, notes.typed);
         }
     }
     if !input.is_composing() {
+        if let Some(stamp) = input.rejected.take() {
+            let result = nsh_core::InputWrite {
+                stamp,
+                shown: false,
+            };
+            surface.event(view.id(), EventKind::InputWrite, result.payload());
+        }
         let pending = input.pending.borrow_mut().take();
-        if let Some((text, count)) = pending {
-            set_value(view, input, &text, count);
+        if let Some((text, count, stamp)) = pending {
+            set_value(view, input, &text, count, stamp, None);
         }
         let target_lcid = locale_to_lcid(input.config.borrow().locale);
         // A scale change the composition held back is pushed now.
@@ -2548,6 +2623,14 @@ fn process(surface: &Surface, view: &NshView, input: &InputState) -> bool {
         input.follow_limit();
     }
     input.keep_left();
+    if (notes.changed || notes.selection || notes.composition_end)
+        && input.multiline()
+        && !input.is_composing()
+    {
+        // Modified for Kumochi: RichEdit follows the caret by whole lines, which passes the last
+        // one's place at the bottom of a box that holds part of a line.
+        input.with_editor(|e| input.settle_scroll(e, None));
+    }
     if notes.changed || notes.selection {
         input.wake_caret();
         report_selection(surface, view, input);
@@ -2556,13 +2639,19 @@ fn process(surface: &Surface, view: &NshView, input: &InputState) -> bool {
     }
     input.report_scroll();
     view.changed();
+    // What this turn changed since it looked is the field's own doing.
+    input.with_editor(Editor::forget_typed);
     changed
 }
 
 /// Replaces the selection with `text`, cut to what `maxLength` leaves room
 /// for ([`InputState::fit`]); undo takes it back.
 fn replace_selection(input: &InputState, text: &str) {
-    let wide: Vec<u16> = input.fit(text).encode_utf16().chain(Some(0)).collect();
+    replace_uncut(input, input.fit(text));
+}
+
+fn replace_uncut(input: &InputState, text: &str) {
+    let wide: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
     uncut(input, || {
         input.send(EM_REPLACESEL, 1, wide.as_ptr() as isize);
     });
@@ -2604,8 +2693,9 @@ fn submit(surface: &Rc<Surface>, view: &NshView, input: &InputState, blur: bool)
     }
     let text = input.text();
     let count = input.count.get();
+    let stamp = input.shown_stamp.get();
     send(surface, view, EventKind::SubmitEditing, || {
-        EventPayload::Text { text, count }
+        EventPayload::Text { text, count, stamp, splice: None }
     });
     if blur && !input.is_sensitive() {
         set_focus(surface, None);
@@ -2764,7 +2854,8 @@ fn place(view: &NshView, input: &Rc<InputState>) {
 /// While the IME composes, the value waits for the composition to end
 /// (the newest one; whether it is stale is decided then). True when it
 /// is dropped as stale now: a selection JS set with it is stale too.
-pub(crate) fn value(view: &NshView, text: &str, count: u32) -> bool {
+/// The field reports `stamp` with its edits once it shows the text.
+pub(crate) fn value(view: &NshView, text: &str, count: u32, stamp: u64) -> bool {
     let Some(input) = input_of(view) else {
         return false;
     };
@@ -2773,20 +2864,73 @@ pub(crate) fn value(view: &NshView, text: &str, count: u32) -> bool {
         return false;
     }
     if input.is_composing() {
-        input.pending.replace(Some((text.to_owned(), count)));
+        input.pending.replace(Some((text.to_owned(), count, stamp)));
         return false;
     }
     let stale = count < input.count.get();
-    set_value(view, &input, text, count);
+    set_value(view, &input, text, count, stamp, None);
     stale
+}
+
+pub(crate) fn staged(
+    surface: &Surface,
+    view: &NshView,
+    text: &str,
+    count: u32,
+    stamp: u64,
+    stage: &nsh_core::InputStage,
+) {
+    let reject = || surface.event(view.id(), EventKind::InputWrite, stage.rejected(stamp));
+    let Some(input) = input_of(view).filter(|input| !input.is_sensitive()) else {
+        return reject();
+    };
+    if input.migration_blocked() {
+        process(surface, view, &input);
+    }
+    if input.is_composing() {
+        stage.cancel();
+        input.rejected.set(Some(stamp));
+        report_composition(surface, view, &input);
+        return;
+    }
+    if count != input.count.get()
+        || input.editor.borrow().is_none()
+        || text.contains('\0')
+        || !stage.claim()
+    {
+        return reject();
+    }
+    let previous = input.shown_stamp.get();
+    set_value(view, &input, text, count, stamp, stage.join);
+    if *input.reported_text.borrow() != text {
+        input.shown_stamp.set(previous);
+        stage.failed();
+        return reject();
+    }
+    let result = nsh_core::InputWrite { stamp, shown: true };
+    surface.event(view.id(), EventKind::InputWrite, result.payload());
 }
 
 /// Applies JS's `text` unless the user edited since JS saw `count`. The
 /// caret goes to the end of the new text.
-fn set_value(view: &NshView, input: &InputState, text: &str, count: u32) {
-    if count < input.count.get() || input.text() == text {
-        input.reported_text.replace(text.to_owned());
-        return;
+fn set_value(
+    view: &NshView,
+    input: &InputState,
+    text: &str,
+    count: u32,
+    stamp: u64,
+    join: Option<nsh_core::InputSplice>,
+) {
+    match ValueFate::of(count, input.count.get(), input.text() == text) {
+        ValueFate::Shown => {
+            // An edit the field hasn't reported is part of what the app now takes as shown.
+            input.with_editor(Editor::forget_typed);
+            input.reported_text.replace(text.to_owned());
+            input.shown_stamp.set(stamp);
+            return;
+        }
+        ValueFate::Stale => return,
+        ValueFate::Apply => {}
     }
     if input.editor.borrow().is_none() {
         return;
@@ -2794,17 +2938,31 @@ fn set_value(view: &NshView, input: &InputState, text: &str, count: u32) {
     input.record_retries.set(0);
     input.programmatic.set(true);
     // The app's value is never cut to `maxLength`, as on every platform.
-    uncut(input, || {
-        input.with_editor(|e| e.set_text(text));
-    });
+    let selection = join.map(|edit| edit.selection(input.selection()));
+    if selection.is_some() {
+        input.send(EM_STOPGROUPTYPING, 0, 0);
+        input.send(EM_SETSEL, 0, -1);
+        replace_uncut(input, &text.replace('\n', "\r"));
+        input.send(EM_STOPGROUPTYPING, 0, 0);
+    } else {
+        uncut(input, || {
+            input.with_editor(|e| e.set_text(text));
+        });
+    }
     if !text.is_empty()
         && let Some(lcid) = input.applied_lcid.get()
     {
         let len = text.encode_utf16().count() as u32;
         input.with_editor(|e| e.set_range_lcid(0, len, lcid));
     }
-    input.send(EM_SETSEL, usize::MAX >> 1, -1);
+    if let Some((start, end)) = selection {
+        input.send(EM_SETSEL, start as usize, end as isize);
+    } else {
+        input.send(EM_SETSEL, usize::MAX >> 1, -1);
+    }
+    input.with_editor(Editor::forget_typed);
     input.programmatic.set(false);
+    input.shown_stamp.set(stamp);
     input.reported_text.replace(input.text());
     if let Some(surface) = surface_of(view) {
         process(&surface, view, input);
@@ -2873,8 +3031,8 @@ pub(crate) fn focus(view: &NshView) {
 
 /// Focuses `view` without a press (`focus()`, `autoFocus`): with
 /// `selectTextOnFocus`, its whole text selected as the focus arrives. A
-/// press's own handling decides after it ([`pointer`]); Tab selects all
-/// anyway ([`tab_to`]).
+/// press's own handling decides after it ([`pointer`]); Tab selects a
+/// one-line field's text anyway ([`tab_to`]).
 fn focus_selecting(surface: &Rc<Surface>, view: &NshView) {
     let arrives = focused(surface).as_ref() != Some(view);
     set_focus(surface, Some(view));
@@ -2904,12 +3062,17 @@ pub(crate) fn blur_all(surface: &Rc<Surface>) {
     set_focus(surface, None);
 }
 
-/// Focuses `view`, reached with Tab: as in Windows' dialogs, its text is
-/// selected.
+/// Focuses `view`, reached with Tab: as in Windows' dialogs, a one-line
+/// field's text is selected. One with several lines keeps its caret and
+/// selection, so the next key doesn't replace a whole draft.
 pub(crate) fn tab_to(view: &NshView) {
     let Some(surface) = surface_of(view) else {
         return;
     };
+    if input_of(view).is_some_and(|i| i.multiline()) {
+        focus_selecting(&surface, view);
+        return;
+    }
     set_focus(&surface, Some(view));
     if let Some(input) = input_of(view)
         && input.focused.get()
@@ -2997,6 +3160,7 @@ pub(crate) fn window_focus(surface: &Rc<Surface>, focused_window: bool) {
     }
     if focused_window {
         update_ime(surface);
+        crate::navigation::window_activated(surface);
     }
     blink::update();
 }
@@ -3530,6 +3694,9 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent, origin: KeyOrigin) ->
                     }
                 }
                 Some(_) if input.is_sensitive() && !before_shortcuts(event) => {}
+                // A held return submits once, and never a field the focus moved to under it
+                // (Modified for Kumochi).
+                Some(_) if event.repeat => {}
                 Some(blur) => submit(surface, &view, &input, blur),
             }
             true
@@ -3832,6 +3999,368 @@ mod tests {
                 "the explicit format is gone at {scale}x"
             );
         }
+    }
+
+    #[test]
+    fn a_draft_returns_to_one_line_after_text_size_shrinks_at_fixed_dpi() {
+        let surface = Surface::new(Default::default());
+        let (view, input) = multiline(&surface, 20.0, (460.0, 20.0));
+        let text_size = |scale: f32| {
+            let mut cfg = input.config.borrow().clone();
+            cfg.style.font_size = Points(14.0 * scale);
+            cfg.style.line_height = Points(20.0 * scale);
+            config(&surface, &view, &cfg);
+            resize(&view, (460.0, cfg.style.line_height.0));
+        };
+        let press = |vk, modifiers| {
+            send_key(&input, vk, modifiers);
+            process(&surface, &view, &input);
+        };
+        let words = "selected words and unselected words";
+        let retype = || {
+            let ctrl = Modifiers {
+                ctrl: true,
+                ..Default::default()
+            };
+            press(0x41, ctrl);
+            press(VK_DELETE.0, Modifiers::default());
+            assert_eq!(input.text(), "");
+            for c in words.chars() {
+                char_input(&surface, &c.to_string());
+            }
+            press(VK_HOME.0, Modifiers::default());
+            let shift = Modifiers {
+                shift: true,
+                ..Default::default()
+            };
+            for _ in 0..14 {
+                press(VK_RIGHT.0, shift);
+            }
+            assert_eq!(input.text(), words);
+            assert_eq!(input.selection(), (0, 14));
+            assert_eq!(line_count(&input), 1);
+        };
+        text_size(1.0);
+        focus(&view);
+        retype();
+        let top = || editor(&input).position(0).y - input.client().top;
+        let before = top();
+        assert_eq!(input.text_scroll(), Some((0, 0)));
+        for edit in [true, false] {
+            text_size(1.5);
+            if edit {
+                char_input(&surface, "x");
+                assert_eq!(input.text(), "x and unselected words");
+                retype();
+            }
+            text_size(1.0);
+            assert_eq!(line_count(&input), 1);
+            assert_eq!(input.text_scroll(), Some((0, 0)), "retyped: {edit}");
+            assert_eq!(top(), before, "retyped: {edit}");
+            assert_eq!(input.selection(), (0, 14));
+            assert_eq!(input.text(), words);
+        }
+        destroyed(&surface);
+    }
+
+    fn typed_draft(surface: &Rc<Surface>, words: &str) -> (NshView, Rc<InputState>) {
+        let (view, input) = multiline(surface, 20.0, (460.0, 120.0));
+        let mut cfg = input.config.borrow().clone();
+        cfg.locale = Some(nsh_core::platform::Locale::EN_US);
+        cfg.style.font_size = Points(14.0);
+        cfg.style.color = Color(0xf5f3_ffff);
+        cfg.selection_color = Some(Color(0x6659_e9ff));
+        config(surface, &view, &cfg);
+        focus(&view);
+        for c in words.chars() {
+            char_input(surface, &c.to_string());
+        }
+        assert_eq!(input.text(), words);
+        (view, input)
+    }
+
+    fn selected_format(input: &InputState) -> windows::Win32::UI::Controls::RichEdit::CHARFORMAT2W {
+        use windows::Win32::UI::Controls::RichEdit::{
+            CHARFORMAT2W, EM_GETCHARFORMAT, SCF_SELECTION,
+        };
+        let mut cf = CHARFORMAT2W::default();
+        cf.Base.cbSize = size_of::<CHARFORMAT2W>() as u32;
+        input.send(
+            EM_GETCHARFORMAT,
+            SCF_SELECTION as usize,
+            &mut cf as *mut _ as isize,
+        );
+        cf
+    }
+
+    #[test]
+    fn a_draft_changes_ink_from_dusk_to_day() {
+        let surface = Surface::new(Default::default());
+        let (view, input) = typed_draft(&surface, "words");
+        let ink = |at| {
+            input.send(EM_SETSEL, at, at as isize + 1);
+            selected_format(&input).Base.crTextColor
+        };
+        assert_eq!(ink(0), colorref(Color(0xf5f3_ffff)));
+        input.send(EM_SETSEL, 5, 5);
+        let mut cfg = input.config.borrow().clone();
+        cfg.style.color = Color(0x1b1a_2bff);
+        cfg.selection_color = Some(Color(0x8174_edff));
+        config(&surface, &view, &cfg);
+        assert_eq!(input.text(), "words");
+        assert_eq!(ink(3), colorref(cfg.style.color));
+        destroyed(&surface);
+    }
+
+    #[test]
+    fn a_draft_keeps_the_typing_position_in_view_when_text_grows() {
+        check_growing_draft(false);
+        check_growing_draft(true);
+    }
+
+    #[test]
+    fn a_draft_keeps_its_caret_and_selection_when_tab_returns_to_it() {
+        let surface = Surface::new(Default::default());
+        let (draft, input) = typed_draft(&surface, "words to keep");
+        let name = NshView::new(6, nsh_core::ViewKind::Input);
+        name.state_mut().frame.origin = Point::new(Points(20.0), Points(200.0));
+        name.insert_before(&surface.root, None);
+        create(&surface, &name);
+        config(&surface, &name, &InputConfig::default());
+        resize(&name, (460.0, 20.0));
+        value(&name, "Kumo", 1, 0);
+        let line = input_of(&name).expect("the one-line field");
+        let tab = |shift| {
+            let event = KeyEvent {
+                vk: 0x09,
+                down: true,
+                repeat: false,
+                modifiers: Modifiers {
+                    shift,
+                    ..Default::default()
+                },
+                scan: 0,
+                extended: false,
+                sys: false,
+                translated: false,
+                time: None,
+            };
+            assert!(crate::input::tab(&surface, &event));
+        };
+        for (start, end) in [(0, 5), (5, 5)] {
+            for shift in [false, true] {
+                set_selection(&draft, start, end);
+                set_selection(&name, 4, 4);
+                tab(shift);
+                assert_eq!(focused(&surface).as_ref(), Some(&name));
+                assert_eq!(line.selection(), (0, 4), "one line, shift {shift}");
+                tab(shift);
+                assert_eq!(focused(&surface).as_ref(), Some(&draft));
+                assert_eq!(input.selection(), (start, end), "the draft, shift {shift}");
+            }
+        }
+        char_input(&surface, "!");
+        assert_eq!(input.text(), "words! to keep");
+        destroyed(&surface);
+    }
+
+    fn check_growing_draft(inactive: bool) {
+        let surface = Surface::new(Default::default());
+        let words = "a line of words that wraps in the draft ".repeat(20);
+        let (view, input) = typed_draft(&surface, &words);
+        let end = words.len() as u32;
+        let visible = || {
+            assert!(line_count(&input) > 6);
+            assert_eq!(input.selection(), (end, end));
+            let client = input.client();
+            let y = editor(&input).position(end).y;
+            let scroll = scrolled(&input);
+            assert!(scroll > 0);
+            assert!(
+                (client.top..client.bottom).contains(&y),
+                "caret at {y}, client {client:?}, scrolled {scroll}, active {}",
+                input.active.get()
+            );
+        };
+        visible();
+        if inactive {
+            window_focus(&surface, false);
+            assert!(!input.active.get());
+            visible();
+        }
+        let mut cfg = input.config.borrow().clone();
+        cfg.style.font_size = Points(21.0);
+        cfg.style.line_height = Points(30.0);
+        config(&surface, &view, &cfg);
+        resize(&view, (460.0, 120.0));
+        visible();
+        if inactive {
+            window_focus(&surface, true);
+            assert!(input.active.get());
+            visible();
+        }
+        assert_eq!(input.text(), words);
+        scroll_to(&view, Points(0.0));
+        assert_eq!(scrolled(&input), 0);
+        assert!(editor(&input).position(end).y >= input.client().bottom);
+        cfg.style.font_size = Points(14.0);
+        cfg.style.line_height = Points(20.0);
+        config(&surface, &view, &cfg);
+        assert_eq!(scrolled(&input), 0);
+        assert_eq!(input.selection(), (end, end));
+        destroyed(&surface);
+    }
+
+    /// Gives the field a text size, then the height its layout takes there.
+    fn text_size(surface: &Rc<Surface>, view: &NshView, scale: f32, height: f32) {
+        let mut cfg = input_of(view).expect("the draft").config.borrow().clone();
+        cfg.style.font_size = Points(14.0 * scale);
+        cfg.style.line_height = Points(20.0 * scale);
+        config(surface, view, &cfg);
+        resize(view, (460.0, height));
+    }
+
+    /// The pixels left blank under the draft's last line.
+    fn blank_below(input: &InputState, scale: f32) -> i32 {
+        let last = editor(input).position(input.units().len() as u32).y;
+        input.client().bottom - (last + (20.0 * scale) as i32)
+    }
+
+    fn check_filled_box(from: (f32, f32), to: (f32, f32)) {
+        let surface = Surface::new(Default::default());
+        let words = "a line of words that wraps in the draft ".repeat(20);
+        let (view, input) = typed_draft(&surface, &words);
+        text_size(&surface, &view, from.0, from.1);
+        assert_eq!(blank_below(&input, from.0), 0, "at {from:?}");
+        text_size(&surface, &view, to.0, to.1);
+        assert!(scrolled(&input) > 0);
+        assert_eq!(blank_below(&input, to.0), 0, "{from:?} to {to:?}");
+        char_input(&surface, "x");
+        assert_eq!(input.text(), format!("{words}x"));
+        assert_eq!(blank_below(&input, to.0), 0, "typed at {to:?}");
+        destroyed(&surface);
+    }
+
+    #[test]
+    fn a_draft_fills_its_box_after_text_shrinks() {
+        check_filled_box((1.5, 120.0), (1.0, 120.0));
+        check_filled_box((1.5, 120.0), (1.0, 80.0));
+    }
+
+    #[test]
+    fn a_draft_fills_a_box_that_grows_with_its_text() {
+        let surface = Surface::new(Default::default());
+        let words = "a line of words that wraps in the draft ".repeat(5);
+        let (view, input) = typed_draft(&surface, &words);
+        text_size(&surface, &view, 1.0, 80.0);
+        assert_eq!(scrolled(&input), 0);
+        text_size(&surface, &view, 1.5, 115.0);
+        assert!(scrolled(&input) > 0);
+        assert_eq!(blank_below(&input, 1.5), 0);
+        destroyed(&surface);
+        check_filled_box((1.0, 80.0), (1.5, 120.0));
+    }
+
+    /// The box holds two lines and two thirds of a third.
+    #[test]
+    fn a_draft_fills_its_box_as_lines_are_typed() {
+        let surface = Surface::new(Default::default());
+        let (view, input) = typed_draft(&surface, "");
+        text_size(&surface, &view, 2.25, 120.0);
+        for (line, word) in ["a", "b", "c", "d", "e"].into_iter().enumerate() {
+            if line > 0 {
+                replace_selection(&input, "\r");
+                process(&surface, &view, &input);
+            }
+            if line > 2 {
+                assert_eq!(blank_below(&input, 2.25), 0, "after line break {line}");
+            }
+            char_input(&surface, word);
+            if line > 2 {
+                assert_eq!(blank_below(&input, 2.25), 0, "after {word}");
+            }
+        }
+        assert_eq!(input.text(), "a\nb\nc\nd\ne");
+        destroyed(&surface);
+    }
+
+    /// Its end can come alone, after its last edit was reported. Mutation: fill the box only as the
+    /// text or the selection changes.
+    #[test]
+    fn a_draft_fills_its_box_when_a_composition_ends_alone() {
+        let surface = Surface::new(Default::default());
+        let (view, input) = typed_draft(&surface, "");
+        text_size(&surface, &view, 2.25, 120.0);
+        for (line, word) in ["a", "b", "c"].into_iter().enumerate() {
+            if line > 0 {
+                replace_selection(&input, "\r");
+                process(&surface, &view, &input);
+            }
+            char_input(&surface, word);
+        }
+        input.with_editor(Editor::start_composition);
+        replace_selection(&input, "\r");
+        process(&surface, &view, &input);
+        assert!(blank_below(&input, 2.25) > 0, "left alone while composing");
+        input.with_editor(Editor::end_composition);
+        process(&surface, &view, &input);
+        assert_eq!(blank_below(&input, 2.25), 0);
+        assert_eq!(input.text(), "a\nb\nc\n");
+        destroyed(&surface);
+    }
+
+    #[test]
+    fn a_draft_scrolled_off_its_caret_moves_only_to_fill_its_box() {
+        let surface = Surface::new(Default::default());
+        let words = "a line of words that wraps in the draft ".repeat(20);
+        let (view, input) = typed_draft(&surface, &words);
+        text_size(&surface, &view, 1.5, 120.0);
+        scroll_to(&view, Points(40.0));
+        text_size(&surface, &view, 1.0, 80.0);
+        assert_eq!(scrolled(&input), 40);
+        text_size(&surface, &view, 1.5, 120.0);
+        input.send(EM_SETSEL, 0, 0);
+        process(&surface, &view, &input);
+        scroll_to(&view, Points(360.0));
+        assert_eq!(blank_below(&input, 1.5), 0);
+        text_size(&surface, &view, 1.0, 120.0);
+        assert_eq!(blank_below(&input, 1.0), 0);
+        assert_eq!(input.selection(), (0, 0));
+        destroyed(&surface);
+    }
+
+    #[test]
+    fn a_draft_applies_the_latest_text_size_after_composition() {
+        use windows::Win32::UI::Controls::RichEdit::EM_GETPARAFORMAT;
+        let surface = Surface::new(Default::default());
+        let (view, input) = typed_draft(&surface, "ab");
+        input.with_editor(Editor::start_composition);
+        replace_selection(&input, "n");
+        process(&surface, &view, &input);
+        for scale in [1.25, 1.5] {
+            let mut cfg = input.config.borrow().clone();
+            cfg.style.font_size = Points(14.0 * scale);
+            cfg.style.line_height = Points(20.0 * scale);
+            config(&surface, &view, &cfg);
+            assert_eq!(input.composed_text().as_deref(), Some("n"));
+            assert_eq!(input.selection(), (3, 3));
+            assert_eq!(input.committed_text(), "ab");
+        }
+        input.send(EM_SETSEL, 2, 3);
+        replace_selection(&input, "ん");
+        input.with_editor(Editor::end_composition);
+        process(&surface, &view, &input);
+        assert_eq!(input.committed_text(), "abん");
+        assert_eq!(input.selection(), (3, 3));
+        input.send(EM_SETSEL, 0, 1);
+        let height = selected_format(&input).Base.yHeight;
+        let mut pf = PARAFORMAT2::default();
+        pf.Base.cbSize = size_of::<PARAFORMAT2>() as u32;
+        input.send(EM_GETPARAFORMAT, 0, &mut pf as *mut _ as isize);
+        let twips = 1440.0 / richedit::dpi(surface.hwnd());
+        assert_eq!(height, (21.0 * twips).round() as i32);
+        assert_eq!(pf.dyLineSpacing, (30.0 * twips).round() as i32);
+        destroyed(&surface);
     }
 
     #[test]
@@ -4153,7 +4682,7 @@ mod tests {
         let mut text = String::new();
         for (count, c) in "你好世界，再见".chars().enumerate() {
             text.push(c);
-            value(&view, &text, count as u32 + 1);
+            value(&view, &text, count as u32 + 1, 0);
             let caret = e.position(input.selection().1);
             assert!(
                 at_corner(caret),
@@ -4274,6 +4803,8 @@ mod tests {
                     EventPayload::Text {
                         text: "你".into(),
                         count: 1,
+                        stamp: 0,
+                        splice: None,
                     },
                 ),
                 (
@@ -4286,7 +4817,7 @@ mod tests {
 
         // Replacing a selection while composing reports only the composition
         // text until commit.
-        value(&view, "ab", 1);
+        value(&view, "ab", 1, 0);
         surface.take_events();
         input.send(EM_SETSEL, 1, 2);
         input.with_editor(Editor::take_notes);
@@ -4316,6 +4847,8 @@ mod tests {
                     EventPayload::Text {
                         text: "a你".into(),
                         count: 2,
+                        stamp: 0,
+                        splice: None,
                     },
                 ),
                 (
@@ -4354,6 +4887,485 @@ mod tests {
         assert_eq!(input.count.get(), 2);
     }
 
+    fn edits(surface: &Surface) -> Vec<EventPayload> {
+        (surface.take_events().into_iter())
+            .filter(|(_, kind, _)| *kind == EventKind::ChangeText)
+            .map(|(_, _, payload)| payload)
+            .collect()
+    }
+
+    /// An edit that said no range.
+    fn unsaid(text: &str, count: u32, stamp: u64) -> EventPayload {
+        EventPayload::Text {
+            text: text.into(),
+            count,
+            stamp,
+            splice: None,
+        }
+    }
+
+    /// An edit that replaced `start..end` of the text before it with `inserted` units.
+    fn typed(text: &str, count: u32, stamp: u64, replaced: (u32, u32, u32)) -> EventPayload {
+        let (start, end, inserted) = replaced;
+        EventPayload::Text {
+            text: text.into(),
+            count,
+            stamp,
+            splice: Some(nsh_core::InputSplice {
+                start,
+                end,
+                inserted,
+            }),
+        }
+    }
+
+    /// Each edit carries the stamp of the last app value the field showed. A value the user typed
+    /// past leaves the text and the stamp as they were, and the field reports nothing again for
+    /// it; a value the field already shows takes its stamp though it is stale. Mutation: stamp
+    /// the field with a stale value, or report the field's text again after one.
+    #[test]
+    fn an_edit_reports_the_stamp_of_the_value_the_field_shows() {
+        let surface = Surface::new(Default::default());
+        surface.record_events();
+        let view = NshView::new(7, nsh_core::ViewKind::Input);
+        create(&surface, &view);
+        let input = input_of(&view).expect("input");
+
+        assert!(!value(&view, "ab", 0, 3));
+        edits(&surface);
+        input.send(EM_SETSEL, 2, 2);
+        replace_selection(&input, "c");
+        process(&surface, &view, &input);
+        assert_eq!(edits(&surface), [typed("abc", 1, 3, (2, 2, 1))]);
+
+        assert!(value(&view, "xy", 0, 4), "made before the edit");
+        assert_eq!(input.text(), "abc");
+        process(&surface, &view, &input);
+        assert_eq!(edits(&surface), [], "nothing to report again");
+        input.send(EM_SETSEL, 3, 3);
+        replace_selection(&input, "d");
+        process(&surface, &view, &input);
+        assert_eq!(edits(&surface), [typed("abcd", 2, 3, (3, 3, 1))]);
+
+        assert!(!value(&view, "xy", 2, 5));
+        assert_eq!(input.text(), "xy");
+        input.send(EM_SETSEL, 2, 2);
+        replace_selection(&input, "z");
+        process(&surface, &view, &input);
+        assert_eq!(edits(&surface), [typed("xyz", 3, 5, (2, 2, 1))]);
+
+        assert!(value(&view, "xyz", 0, 6), "stale, and already shown");
+        input.send(EM_SETSEL, 3, 3);
+        replace_selection(&input, "!");
+        process(&surface, &view, &input);
+        assert_eq!(edits(&surface), [typed("xyz!", 4, 6, (3, 3, 1))]);
+    }
+
+    /// Each edit says the range of the text before it that it replaced, in UTF-16 units, and
+    /// how much it put there (OSC-1852): letters typed together, a letter typed over itself,
+    /// which leaves the text the same and is an edit still, a paste over part of the words, an
+    /// emoji and the Backspace that takes it, Delete, and a value set through UI Automation.
+    /// Undo, and two edits apart before the field looks, change the text and say no range.
+    /// Mutations: report an edit only when the text differs, count characters, take the caret
+    /// for the range, or join edits that didn't follow one another.
+    #[test]
+    fn a_draft_edit_says_the_range_it_replaced() {
+        let surface = Surface::new(Default::default());
+        surface.record_events();
+        let view = NshView::new(7, nsh_core::ViewKind::Input);
+        create(&surface, &view);
+        let input = input_of(&view).expect("input");
+        assert!(!value(&view, "a", 0, 1));
+        edits(&surface);
+        let key = |letter: char| {
+            for unit in letter.encode_utf16(&mut [0; 2]) {
+                input.send(WM_CHAR, *unit as usize, 1);
+            }
+        };
+        let select = |start: usize, end: isize| {
+            input.send(EM_SETSEL, start, end);
+        };
+        let reported = || {
+            process(&surface, &view, &input);
+            edits(&surface)
+        };
+
+        "pple".chars().for_each(key);
+        assert_eq!(reported(), [typed("apple", 1, 1, (1, 1, 4))]);
+        select(0, 1);
+        key('a');
+        assert_eq!(reported(), [typed("apple", 2, 1, (0, 1, 1))]);
+        select(3, 5);
+        replace_selection(&input, "le pie");
+        assert_eq!(reported(), [typed("apple pie", 3, 1, (3, 5, 6))]);
+        select(9, 9);
+        key('\u{1F600}');
+        assert_eq!(
+            reported(),
+            [typed("apple pie\u{1F600}", 4, 1, (9, 9, 2))]
+        );
+        send_key(&input, VK_BACK.0, Modifiers::default());
+        assert_eq!(reported(), [typed("apple pie", 5, 1, (9, 11, 0))]);
+        select(0, 0);
+        send_key(&input, VK_DELETE.0, Modifiers::default());
+        assert_eq!(reported(), [typed("pple pie", 6, 1, (0, 1, 0))]);
+        assert!(set_accessible_value(&surface, &view, "new"));
+        assert_eq!(edits(&surface), [typed("new", 7, 1, (0, 8, 3))]);
+
+        input.send(EM_UNDO, 0, 0);
+        assert_eq!(reported(), [unsaid("pple pie", 8, 1)]);
+        select(0, 0);
+        key('x');
+        select(9, 9);
+        key('y');
+        assert_eq!(reported(), [unsaid("xpple piey", 9, 1)]);
+    }
+
+    /// A composition says no range: the field can't tell one that committed from one that was
+    /// cancelled, so it reports the text when it changed and nothing of what was replaced,
+    /// whether the field saw it start or it came and went between two looks. The app's own
+    /// write is no edit: it reports nothing, and the edit after it says only its own range.
+    /// Mutations: say the range a composition began on, or count a staged write's replacement
+    /// as the user's.
+    #[test]
+    fn a_draft_composition_says_no_range() {
+        let surface = Surface::new(Default::default());
+        surface.record_events();
+        let view = NshView::new(7, nsh_core::ViewKind::Input);
+        create(&surface, &view);
+        let input = input_of(&view).expect("input");
+        assert!(!value(&view, "ab", 0, 1));
+        edits(&surface);
+
+        input.send(EM_SETSEL, 0, 2);
+        input.with_editor(Editor::take_notes);
+        input.with_editor(Editor::start_composition);
+        replace_selection(&input, "a");
+        process(&surface, &view, &input);
+        input.send(EM_SETSEL, 0, 1);
+        replace_selection(&input, "xy");
+        input.with_editor(Editor::end_composition);
+        process(&surface, &view, &input);
+        assert_eq!(edits(&surface), [unsaid("xy", 1, 1)]);
+
+        let stage = nsh_core::InputStage::new(Some(nsh_core::InputSplice {
+            start: 0,
+            end: 1,
+            inserted: 0,
+        }));
+        staged(&surface, &view, "y", 1, 2, &stage);
+        assert_eq!(input.text(), "y");
+        assert_eq!(edits(&surface), []);
+        input.send(EM_SETSEL, 1, 1);
+        replace_selection(&input, "c");
+        process(&surface, &view, &input);
+        assert_eq!(edits(&surface), [typed("yc", 2, 2, (1, 1, 1))]);
+
+        // Started and ended before the field looked.
+        input.with_editor(Editor::start_composition);
+        replace_selection(&input, "!");
+        input.with_editor(Editor::end_composition);
+        process(&surface, &view, &input);
+        assert_eq!(edits(&surface), [unsaid("yc!", 3, 2)]);
+    }
+
+    /// A composition that ends on the words it began over, as one cancelled over a selection
+    /// does, is no edit: it reports nothing, the count stays, and the app's value that waited
+    /// for it is shown. Mutation: report a composition's end as a range of the same text.
+    #[test]
+    fn a_draft_composition_that_puts_the_words_back_reports_nothing() {
+        let surface = Surface::new(Default::default());
+        surface.record_events();
+        let view = NshView::new(7, nsh_core::ViewKind::Input);
+        create(&surface, &view);
+        let input = input_of(&view).expect("input");
+        assert!(!value(&view, "ab", 0, 1));
+        edits(&surface);
+
+        input.send(EM_SETSEL, 0, 1);
+        input.with_editor(Editor::take_notes);
+        input.with_editor(Editor::start_composition);
+        replace_selection(&input, "x");
+        process(&surface, &view, &input);
+        assert!(!value(&view, "new", 0, 2), "held while composing");
+        input.send(EM_SETSEL, 0, 1);
+        replace_selection(&input, "a");
+        input.with_editor(Editor::end_composition);
+        process(&surface, &view, &input);
+        assert_eq!(edits(&surface), []);
+        assert_eq!(input.count.get(), 0);
+        assert_eq!(input.text(), "new", "the held value is shown");
+        assert_eq!(input.shown_stamp.get(), 2);
+    }
+
+    /// A composition that ends as the next begins over a selection says no range: the text
+    /// reported then lacks the words the new one took, so where the first began no longer says
+    /// what it replaced. Mutation: say the range the first composition began on.
+    #[test]
+    fn a_draft_composition_that_ends_as_the_next_begins_says_no_range() {
+        let surface = Surface::new(Default::default());
+        surface.record_events();
+        let view = NshView::new(7, nsh_core::ViewKind::Input);
+        create(&surface, &view);
+        let input = input_of(&view).expect("input");
+        assert!(!value(&view, "abc", 0, 1));
+        edits(&surface);
+
+        input.send(EM_SETSEL, 1, 1);
+        input.with_editor(Editor::take_notes);
+        input.with_editor(Editor::start_composition);
+        replace_selection(&input, "XY");
+        process(&surface, &view, &input);
+        input.with_editor(Editor::end_composition);
+        input.send(EM_SETSEL, 4, 5);
+        input.with_editor(Editor::start_composition);
+        replace_selection(&input, "Z");
+        process(&surface, &view, &input);
+        assert_eq!(edits(&surface), [unsaid("aXYb", 1, 1)]);
+        input.with_editor(Editor::end_composition);
+        process(&surface, &view, &input);
+        assert_eq!(edits(&surface), [unsaid("aXYbZ", 2, 1)]);
+    }
+
+    /// A letter typed and undone before the field looks leaves the text as it was: the field
+    /// reports nothing, where the letter's range alone would say the words were typed over.
+    /// Mutation: keep what an edit message replaced though another change followed it.
+    #[test]
+    fn a_draft_edit_undone_before_the_field_looks_reports_nothing() {
+        let surface = Surface::new(Default::default());
+        surface.record_events();
+        let view = NshView::new(7, nsh_core::ViewKind::Input);
+        create(&surface, &view);
+        let input = input_of(&view).expect("input");
+        assert!(!value(&view, "aa", 0, 1));
+        edits(&surface);
+
+        input.send(EM_SETSEL, 0, 0);
+        input.send(WM_CHAR, 'a' as usize, 1);
+        assert_eq!(input.text(), "aaa");
+        input.send(EM_UNDO, 0, 0);
+        assert_eq!(input.text(), "aa");
+        process(&surface, &view, &input);
+        assert_eq!(edits(&surface), []);
+        assert_eq!(input.count.get(), 0);
+    }
+
+    /// An app value that matches what the field shows, an edit it hasn't reported included, is
+    /// taken as shown: that edit is dropped with what it replaced, not reported under the new
+    /// stamp, and the next edit says only its own range. Mutation: move the stamp and keep the
+    /// range of the edit the value overtook.
+    #[test]
+    fn a_draft_value_already_shown_drops_the_edit_it_overtook() {
+        let surface = Surface::new(Default::default());
+        surface.record_events();
+        let view = NshView::new(7, nsh_core::ViewKind::Input);
+        create(&surface, &view);
+        let input = input_of(&view).expect("input");
+        assert!(!value(&view, "a", 0, 1));
+        edits(&surface);
+
+        input.send(EM_SETSEL, 1, 1);
+        input.send(WM_CHAR, 'a' as usize, 1);
+        assert!(!value(&view, "aa", 0, 2));
+        process(&surface, &view, &input);
+        assert_eq!(edits(&surface), []);
+        assert_eq!(input.shown_stamp.get(), 2);
+        input.send(WM_CHAR, 'b' as usize, 1);
+        process(&surface, &view, &input);
+        assert_eq!(edits(&surface), [typed("aab", 1, 2, (2, 2, 1))]);
+    }
+
+    /// Only a field whose app follows stamps hears of the same text typed over itself: a plain
+    /// field, like a search, reports nothing when its text didn't change. Mutation: report a
+    /// same-text edit to every field.
+    #[test]
+    fn a_draft_edit_that_leaves_a_plain_field_the_same_reports_nothing() {
+        let surface = Surface::new(Default::default());
+        surface.record_events();
+        let view = NshView::new(7, nsh_core::ViewKind::Input);
+        create(&surface, &view);
+        let input = input_of(&view).expect("input");
+        assert!(!value(&view, "ab", 0, 0));
+        edits(&surface);
+
+        input.send(EM_SETSEL, 0, 1);
+        input.send(WM_CHAR, 'a' as usize, 1);
+        process(&surface, &view, &input);
+        assert_eq!(edits(&surface), []);
+        assert_eq!(input.count.get(), 0);
+        input.send(WM_CHAR, 'c' as usize, 1);
+        process(&surface, &view, &input);
+        assert_eq!(edits(&surface), [typed("acb", 1, 0, (1, 1, 1))]);
+    }
+
+    /// Numbers that don't add up say no range: a selection the text didn't lose. Mutation:
+    /// report whatever the selection said.
+    #[test]
+    fn a_draft_range_that_does_not_add_up_is_not_reported() {
+        let run = |start, end, caret| Typed::Run { start, end, caret };
+        let said = |start, end, inserted| {
+            Some(nsh_core::InputSplice {
+                start,
+                end,
+                inserted,
+            })
+        };
+        // Everything selected, the paragraph's end with it, and typed over.
+        assert_eq!(run(0, 3, 1).splice(2, 1), said(0, 2, 1));
+        // A letter typed over the next one, and a key that did nothing.
+        assert_eq!(run(1, 1, 2).splice(3, 3), said(1, 2, 1));
+        assert_eq!(run(1, 1, 1).splice(3, 3), None);
+        assert_eq!(run(0, 2, 0).splice(3, 3), None);
+        assert_eq!(run(4, 4, 5).splice(3, 9), None);
+        assert_eq!(Typed::Apart.splice(3, 4), None);
+    }
+
+    #[test]
+    fn a_staged_write_during_an_empty_mark_reports_the_cancellation() {
+        let surface = Surface::new(Default::default());
+        surface.record_events();
+        let view = NshView::new(7, nsh_core::ViewKind::Input);
+        view.state_mut()
+            .events
+            .set(EventKind::CompositionChange, true);
+        create(&surface, &view);
+        let input = input_of(&view).expect("input");
+        input.with_editor(Editor::start_composition);
+        let stage = nsh_core::InputStage::new(None);
+        staged(&surface, &view, "fill", 0, 3, &stage);
+        input.with_editor(Editor::end_composition);
+        process(&surface, &view, &input);
+        assert_eq!(
+            surface.take_events(),
+            [
+                (
+                    7,
+                    EventKind::CompositionChange,
+                    composition_payload(true, "")
+                ),
+                (
+                    7,
+                    EventKind::CompositionChange,
+                    composition_payload(false, "")
+                ),
+                (
+                    7,
+                    EventKind::InputWrite,
+                    nsh_core::InputWrite {
+                        stamp: 3,
+                        shown: false
+                    }
+                    .payload()
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_staged_write_rejects_after_the_commit_on_the_old_stamp() {
+        let surface = Surface::new(Default::default());
+        surface.record_events();
+        let view = NshView::new(7, nsh_core::ViewKind::Input);
+        create(&surface, &view);
+        let input = input_of(&view).expect("input");
+        value(&view, "ab", 0, 2);
+        input.send(EM_SETSEL, 1, 2);
+        input.with_editor(Editor::take_notes);
+        input.with_editor(Editor::start_composition);
+        replace_selection(&input, "に");
+        process(&surface, &view, &input);
+        surface.take_events();
+        let stage = nsh_core::InputStage::new(None);
+        staged(&surface, &view, "", 0, 3, &stage);
+        assert_eq!(input.text(), "aに");
+        assert!(
+            !surface
+                .take_events()
+                .iter()
+                .any(|(_, k, _)| *k == EventKind::InputWrite)
+        );
+        input.send(EM_SETSEL, 1, 2);
+        replace_selection(&input, "日本");
+        input.with_editor(Editor::end_composition);
+        process(&surface, &view, &input);
+        process(&surface, &view, &input);
+        let events: Vec<_> = surface
+            .take_events()
+            .into_iter()
+            .filter(|(_, k, _)| matches!(k, EventKind::ChangeText | EventKind::InputWrite))
+            .collect();
+        assert_eq!(
+            events,
+            [
+                (7, EventKind::ChangeText, unsaid("a日本", 1, 2)),
+                (
+                    7,
+                    EventKind::InputWrite,
+                    nsh_core::InputWrite {
+                        stamp: 3,
+                        shown: false
+                    }
+                    .payload()
+                ),
+            ]
+        );
+        assert_eq!(input.text(), "a日本");
+    }
+
+    #[test]
+    fn a_staged_join_keeps_the_selection_and_is_undoable() {
+        let surface = Surface::new(Default::default());
+        surface.record_events();
+        let view = NshView::new(7, nsh_core::ViewKind::Input);
+        create(&surface, &view);
+        let input = input_of(&view).expect("input");
+        value(&view, "a😀日本", 0, 2);
+        input.send(EM_SETSEL, 3, 5);
+        let stage = nsh_core::InputStage::new(Some(nsh_core::InputSplice {
+            start: 0,
+            end: 0,
+            inserted: 1,
+        }));
+        staged(&surface, &view, "!a😀日本", 0, 3, &stage);
+        assert_eq!(input.selection(), (4, 6));
+        assert_eq!(input.text(), "!a😀日本");
+        assert_eq!(input.shown_stamp.get(), 3);
+        input.send(EM_UNDO, 0, 0);
+        assert_eq!(input.text(), "a😀日本");
+    }
+
+    /// A value that arrives while an input method composes waits for the composition; a commit
+    /// that changed the text makes it stale, so the commit and the edits after it carry the stamp
+    /// from before (OSC-1873: the app sends its words again over the whole composition).
+    /// Mutation: apply the held value whatever the commit did.
+    #[test]
+    fn a_value_held_by_a_composition_is_dropped_once_the_commit_changed_the_text() {
+        let surface = Surface::new(Default::default());
+        surface.record_events();
+        let view = NshView::new(7, nsh_core::ViewKind::Input);
+        create(&surface, &view);
+        let input = input_of(&view).expect("input");
+
+        assert!(!value(&view, "ab", 0, 2));
+        edits(&surface);
+        input.send(EM_SETSEL, 2, 2);
+        input.with_editor(Editor::take_notes);
+        input.with_editor(Editor::start_composition);
+        replace_selection(&input, "n");
+        process(&surface, &view, &input);
+        assert!(!value(&view, "app", 0, 3), "held while composing");
+        input.send(EM_SETSEL, 2, 3);
+        replace_selection(&input, "\u{4f60}");
+        input.with_editor(Editor::end_composition);
+        process(&surface, &view, &input);
+        assert_eq!(edits(&surface), [unsaid("ab\u{4f60}", 1, 2)]);
+        assert_eq!(input.text(), "ab\u{4f60}", "the held value is dropped");
+        input.send(EM_SETSEL, 3, 3);
+        replace_selection(&input, "!");
+        process(&surface, &view, &input);
+        assert_eq!(edits(&surface), [typed("ab\u{4f60}!", 2, 2, (3, 3, 1))]);
+    }
+
     #[test]
     fn a_commit_followed_at_once_by_the_next_composition_reports_both() {
         let surface = Surface::new(Default::default());
@@ -4387,7 +5399,7 @@ mod tests {
             ..Default::default()
         };
         config(&surface, &view, &cfg);
-        value(&view, "ab", 0);
+        value(&view, "ab", 0, 0);
         // Stamp surrounding runs with a different sentinel LCID so we can prove
         // coalesced and ended-unseen commits retarget only the committed spans.
         input.with_editor(|e| e.set_range_lcid(0, 2, 0x0804));
@@ -4426,6 +5438,8 @@ mod tests {
                     EventPayload::Text {
                         text: "a你b".into(),
                         count: 1,
+                        stamp: 0,
+                        splice: None,
                     },
                 ),
                 (
@@ -4458,6 +5472,8 @@ mod tests {
                     EventPayload::Text {
                         text: "a你好b".into(),
                         count: 2,
+                        stamp: 0,
+                        splice: None,
                     },
                 ),
                 (
@@ -4492,6 +5508,8 @@ mod tests {
                 EventPayload::Text {
                     text: "a你好!b".into(),
                     count: 3,
+                    stamp: 0,
+                    splice: None,
                 },
             )]
         );
@@ -4510,7 +5528,7 @@ mod tests {
         input.with_editor(Editor::start_composition);
         replace_selection(&input, "n");
         process(&surface, &view, &input);
-        value(&view, "from-js", 0);
+        value(&view, "from-js", 0, 0);
         assert_eq!(input.text(), "n");
 
         // Cancel the first composition and immediately start a second one in
@@ -4605,7 +5623,7 @@ mod tests {
     fn a_resized_field_wraps_its_lines_at_its_new_width() {
         let surface = Surface::new(Default::default());
         let (view, input) = multiline(&surface, 20.0, (300.0, 100.0));
-        value(&view, WRAPPING, 1);
+        value(&view, WRAPPING, 1, 0);
         let e = editor(&input);
         let inside = |input: &InputState| {
             let client = input.client();
@@ -4653,7 +5671,7 @@ mod tests {
         let pressed = |first: (f32, f32)| {
             let surface = Surface::new(Default::default());
             let (view, input) = multiline(&surface, 20.0, first);
-            value(&view, WRAPPING, 1);
+            value(&view, WRAPPING, 1, 0);
             resize(&view, (300.0, 60.0));
             for kind in [PointerKind::Down, PointerKind::Up] {
                 let event = ItemPointer {
@@ -4687,7 +5705,7 @@ mod tests {
     fn end_goes_to_the_end_of_the_line_shown() {
         let surface = Surface::new(Default::default());
         let (view, input) = multiline(&surface, 20.0, (120.0, 140.0));
-        value(&view, WRAPPING, 1);
+        value(&view, WRAPPING, 1, 0);
         resize(&view, (300.0, 60.0));
         focus_editor(&input);
         input.send(EM_SETSEL, 0, 0);
@@ -4725,7 +5743,7 @@ mod tests {
             let surface = Surface::new(Default::default());
             let (view, input) = multiline(&surface, line_height, (300.0, 400.0));
             let lines = ["你好世界", "hello", "你好 world", "世界"].join("\n");
-            value(&view, &lines, 1);
+            value(&view, &lines, 1, 0);
             let mut text = AttributedText::default();
             text.push(
                 &lines,
@@ -4767,7 +5785,7 @@ mod tests {
         };
         let surface = Surface::new(Default::default());
         let (view, input) = multiline(&surface, 20.0, (300.0, 40.0));
-        value(&view, "你好世界", 1);
+        value(&view, "你好世界", 1, 0);
         assert_eq!((input.client().left, input.client().top), (20, 30));
         // A composer laid out 50 points higher (the list above it shrank).
         view.state_mut().frame.origin.y = Points(-20.0);
@@ -4903,6 +5921,20 @@ mod tests {
     /// the same D2D / GDI rendering path as [`InputState::record`], and returns
     /// its alpha plane and ink bounding box `(left, top, right, bottom)`.
     fn render_input(input: &InputState) -> (Vec<u8>, Option<InkBounds>) {
+        let alpha: Vec<u8> = render_pixels(input).iter().map(|p| p[3]).collect();
+        let mut bounds: Option<InkBounds> = None;
+        for (i, _) in alpha.iter().enumerate().filter(|&(_, &a)| a > 40) {
+            let (x, y) = (i as u32 % 360, i as u32 / 360);
+            bounds = Some(match bounds {
+                None => (x, y, x, y),
+                Some((l, t, r, b)) => (l.min(x), t.min(y), r.max(x), b.max(y)),
+            });
+        }
+        (alpha, bounds)
+    }
+
+    /// The field drawn on a clear 360 × 120 target: premultiplied BGRA.
+    fn render_pixels(input: &InputState) -> Vec<[u8; 4]> {
         use windows::Win32::Graphics::{
             Direct2D::{
                 Common::{
@@ -5020,26 +6052,16 @@ mod tests {
             )
             .expect("CopyFromBitmap");
             let mapped = read.Map(D2D1_MAP_OPTIONS_READ).expect("Map");
-            let mut alpha = Vec::with_capacity((w * h) as usize);
-            let mut bounds: Option<(u32, u32, u32, u32)> = None;
+            let mut pixels = Vec::with_capacity((w * h) as usize);
             for y in 0..h {
                 let row = std::slice::from_raw_parts(
                     mapped.bits.add((y * mapped.pitch) as usize),
                     (w * 4) as usize,
                 );
-                for x in 0..w {
-                    let a = row[(x * 4 + 3) as usize];
-                    alpha.push(a);
-                    if a > 40 {
-                        bounds = Some(match bounds {
-                            None => (x, y, x, y),
-                            Some((l, t, r, b)) => (l.min(x), t.min(y), r.max(x), b.max(y)),
-                        });
-                    }
-                }
+                pixels.extend(row.chunks_exact(4).map(|p| [p[0], p[1], p[2], p[3]]));
             }
             read.Unmap().expect("Unmap");
-            (alpha, bounds)
+            pixels
         }
     }
 
@@ -5065,7 +6087,7 @@ mod tests {
             &view,
             Bounds::new(Point::default(), Size::new(Points(340.0), Points(100.0))),
         );
-        value(&view, text, 1);
+        value(&view, text, 1, 0);
         (view, input, cfg)
     }
 
@@ -5094,6 +6116,69 @@ mod tests {
         cfg.selection_color = None;
         config(&surface, &view, &cfg);
         assert!(!acetate_off(&input));
+    }
+
+    /// What RichEdit draws for selected text: the field's own pair, exactly,
+    /// and the system's while a contrast theme is on, by the real setting
+    /// again once Windows tells of a change.
+    #[test]
+    fn an_explicit_selection_color_draws_as_set_until_a_contrast_theme() {
+        use windows::Win32::Graphics::Gdi::{COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, GetSysColor};
+        let surface = Surface::new(Default::default());
+        let (view, input, mut cfg) = make_input_with_family(&surface, 507, "Segoe UI", "MMMM");
+        cfg.style.font_size = Points(48.0);
+        cfg.style.color = Color(0xf5f3_ffff);
+        cfg.selection_color = Some(Color(0x6659_e9ff));
+        config(&surface, &view, &cfg);
+        focus_editor(&input);
+        set_selection(&view, 0, 4);
+        // The selection's fill, its commonest color, and whether the ink shows on it.
+        let drawn = |ink: COLORREF| {
+            let pixels = render_pixels(&input);
+            let mut counts = std::collections::HashMap::new();
+            for p in pixels.iter().filter(|p| p[3] == 255) {
+                *counts.entry([p[2], p[1], p[0]]).or_insert(0) += 1;
+            }
+            let near = |p: &[u8; 3]| {
+                let ink = ink.0.to_le_bytes();
+                p.iter().zip(ink).all(|(&a, b)| a.abs_diff(b) <= 8)
+            };
+            let inked = counts.keys().any(near);
+            let fill = counts
+                .into_iter()
+                .max_by_key(|&(_, n)| n)
+                .expect("a selection")
+                .0;
+            (
+                COLORREF(u32::from_le_bytes([fill[0], fill[1], fill[2], 0])),
+                inked,
+            )
+        };
+        let ink = colorref(cfg.style.color);
+        let own = (colorref(Color(0x6659_e9ff)), true);
+        let real = crate::system::high_contrast();
+        crate::system::simulate_high_contrast(false);
+        assert_eq!(drawn(ink), own);
+
+        crate::system::simulate_high_contrast(true);
+        // SAFETY: plain queries.
+        let (back, text) = unsafe {
+            (
+                GetSysColor(COLOR_HIGHLIGHT),
+                GetSysColor(COLOR_HIGHLIGHTTEXT),
+            )
+        };
+        let system = (COLORREF(back), true);
+        assert_eq!(drawn(COLORREF(text)), system);
+
+        crate::system::simulate_high_contrast(!real);
+        crate::system::settings_changed(&surface);
+        let (ink, pair) = if real {
+            (COLORREF(text), system)
+        } else {
+            (ink, own)
+        };
+        assert_eq!(drawn(ink), pair);
     }
 
     #[test]
@@ -5368,6 +6453,8 @@ mod tests {
                 id: 30,
                 text: "a".into(),
                 count: 0,
+                stamp: 0,
+                stage: None,
             },
         ]);
         let view = surface.mounter.borrow().views.get(30).unwrap();
@@ -5381,6 +6468,8 @@ mod tests {
                 id: 30,
                 text: "A".into(),
                 count: 0,
+                stamp: 0,
+                stage: None,
             },
             MountItem::Command {
                 id: 30,
@@ -5401,6 +6490,84 @@ mod tests {
         assert_eq!(input.selection(), (1, 1));
         // The focus map outlives the test: it must not hold the view.
         blur_all(&surface);
+    }
+
+    /// Closing a window frees the text services of the field in it, the
+    /// focused one too, though the RichEdit library stays loaded.
+    #[test]
+    fn a_closed_windows_focused_field_is_released() {
+        use nsh_core::{
+            Command, MountItem, ViewKind,
+            desktop::{DesktopCommand, OpenWindow, WindowAttributes, WindowKind, WindowOptions},
+        };
+        let app = crate::app::AppView::new(None, Default::default()).unwrap();
+        let surface = app.surface();
+        let apply = |items: &[MountItem]| {
+            let mut m = surface.mounter.borrow_mut();
+            for item in items {
+                m.apply(surface, item);
+            }
+            m.end_batch(surface);
+        };
+        let mut open = OpenWindow::default();
+        open.options = WindowOptions::new("closing");
+        open.options.attributes = WindowAttributes::for_kind(WindowKind::Normal);
+        apply(&[
+            MountItem::Create {
+                id: 40,
+                kind: ViewKind::Modal,
+            },
+            MountItem::Insert {
+                parent: nsh_core::ROOT_ID,
+                child: 40,
+                before: None,
+            },
+            MountItem::Command {
+                id: 40,
+                command: Command::Desktop(Box::new(DesktopCommand::OpenWindow(Box::new(open)))),
+            },
+            MountItem::Create {
+                id: 41,
+                kind: ViewKind::Input,
+            },
+            MountItem::Insert {
+                parent: 40,
+                child: 41,
+                before: None,
+            },
+            MountItem::Input {
+                id: 41,
+                config: Box::default(),
+            },
+            MountItem::InputContent {
+                id: 41,
+                content: Bounds::new(Point::default(), Size::new(Points(200.0), Points(40.0))),
+            },
+        ]);
+        assert!(crate::app_window::is_window(surface, 40));
+        let released = Rc::new(Cell::new(false));
+        {
+            let view = surface.mounter.borrow().views.get(41).unwrap();
+            focus(&view);
+            let input = input_of(&view).unwrap();
+            assert!(input.focused.get());
+            input.send(WM_CHAR, 'a' as usize, 1);
+            assert_eq!(input.text(), "a");
+            editor(&input).set_drop_probe(released.clone());
+        }
+        assert!(!released.get());
+
+        apply(&[
+            MountItem::Remove { id: 40 },
+            MountItem::Delete { id: 41 },
+            MountItem::Delete { id: 40 },
+        ]);
+        let closed = !crate::app_window::is_window(surface, 40);
+        let freed = released.get();
+        // SAFETY: the test app host window.
+        let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::DestroyWindow(app.hwnd()) };
+        assert!(closed);
+        assert!(freed, "nothing keeps a closed window's field");
     }
 
     #[test]
@@ -5469,7 +6636,7 @@ mod tests {
         input.follow(&view);
 
         // Editing the text marks RichEdit dirty and re-records once.
-        value(&view, "Updated text", 2);
+        value(&view, "Updated text", 2, 0);
         draw_once();
         assert_eq!(input.record_count.get(), after_focus + 1);
 
@@ -5934,6 +7101,8 @@ mod tests {
                 EventPayload::Text {
                     text: "a你b".into(),
                     count: 1,
+                    stamp: 0,
+                    splice: None,
                 },
             )]
         );
@@ -6201,7 +7370,7 @@ mod tests {
             &view,
             Bounds::new(Point::default(), Size::new(Points(200.0), Points(40.0))),
         );
-        value(&view, "Hello world", 1);
+        value(&view, "Hello world", 1, 0);
         focus(&view);
         set_selection(&view, 5, 5);
 
@@ -6302,7 +7471,7 @@ mod tests {
         // cannot identify the edited span: only the actual inserted run must get
         // `0x0411`, neighboring sentinel runs (`0x0804`) stay untouched, and
         // single-step undo remains intact.
-        value(&view, "骨骨", input.count.get());
+        value(&view, "骨骨", input.count.get(), 0);
         input.with_editor(|e| e.set_range_lcid(0, 2, 0x0804));
         assert_eq!(lcid_at(&input, 0), 0x0804);
         assert_eq!(lcid_at(&input, 1), 0x0804);

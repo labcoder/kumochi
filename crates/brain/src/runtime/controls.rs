@@ -234,10 +234,23 @@ fn reaches_out(message: &ControlToBrain) -> bool {
 pub(super) fn control_input(message: ControlToBrain) -> Result<Option<Input>, Ended> {
     Ok(match message {
         ControlToBrain::Stop { run, revealed } => Some(Input::Stop { run, revealed }),
-        ControlToBrain::ClearDrawing { scene_ids } if scene_ids.len() > MAX_VISIBLE_SCENES => {
+        ControlToBrain::StopSpeech { run } => Some(Input::StopSpeech { run }),
+        ControlToBrain::ClearDrawing { scene_ids } | ControlToBrain::ClearScenes { scene_ids }
+            if scene_ids.len() > MAX_VISIBLE_SCENES =>
+        {
             return Err(Ended::Broken("more scenes cleared than can be visible"));
         }
         ControlToBrain::ClearDrawing { scene_ids } => Some(Input::Clear { scenes: scene_ids }),
+        ControlToBrain::ClearScenes { scene_ids } => Some(Input::ClearScenes { scenes: scene_ids }),
+        ControlToBrain::DismissDrawing {
+            scene,
+            revision,
+            cut_revision,
+        } => Some(Input::Drawing(crate::drawing::Input::Dismiss {
+            scene,
+            revision,
+            cut_revision,
+        })),
         ControlToBrain::SceneFailed { scene } => {
             Some(Input::Drawing(crate::drawing::Input::SceneFailed { scene }))
         }
@@ -310,7 +323,9 @@ pub(super) fn control_input(message: ControlToBrain) -> Result<Option<Input>, En
         | ControlToBrain::FocusHint { .. }
         | ControlToBrain::ExclusionLapsed { .. }
         | ControlToBrain::ScreenHoldRecognized { .. }
-        | ControlToBrain::ScreenRelease { .. }) => {
+        | ControlToBrain::ScreenRelease { .. }
+        | ControlToBrain::ScreenReleaseVisible { .. }
+        | ControlToBrain::HoldApp { .. }) => {
             tracing::debug!(op = message.op(), "hold control ignored");
             None
         }
@@ -366,8 +381,9 @@ pub(super) fn control_input(message: ControlToBrain) -> Result<Option<Input>, En
         | ControlToBrain::ScreenOfferFor(_)
         | ControlToBrain::LinkPreview { .. }
         | ControlToBrain::CancelLinkPreview { .. }
-        // The typed screen owner records it first.
-        | ControlToBrain::CancelPictured { .. } => None,
+        // The typed picture owner records them first. A pair that ended keeps no upload to withdraw.
+        | ControlToBrain::CancelPictured { .. }
+        | ControlToBrain::WithdrawAttached { .. } => None,
     })
 }
 
@@ -424,6 +440,13 @@ impl Brain {
         ) {
             // The disconnected shell cannot start a read, mark a task opened or hear an erase's
             // answer.
+            return;
+        }
+        if let ControlToBrain::CancelPictured { through } = message {
+            if let Some(effects) = self.cancel_pictured(through) {
+                let applied = self.apply(effects, None);
+                debug_assert!(applied.is_ok(), "applying without a shell can't fail");
+            }
             return;
         }
         if let ControlToBrain::AccountOp(op) = message {

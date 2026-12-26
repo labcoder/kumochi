@@ -2,7 +2,8 @@
 //! and events for a run that already ended.
 
 use kumochi_protocol::message::{
-    Action, ControlToShell, ErrorKey, MAX_STEP_LABEL, Phase, UserError,
+    Action, ControlToShell, DeliveryProof, ErrorKey, HistoryFailure, HistoryFailureCause,
+    MAX_STEP_LABEL, Phase, UserError,
 };
 
 use super::{
@@ -97,7 +98,16 @@ fn a_truncated_failed_or_interrupted_round_fails_its_active_run() {
         (Finish::Interrupted, None),
     ] {
         let mut core = started();
-        let mut ends = ends_failed(Failure::Engine);
+        // The fixture was granted nothing, so only a missing bearer proves the turn wasn't sent.
+        let end = if finish == Finish::Failed(EngineFailure::Access(None)) {
+            Failure::Connection(HistoryFailure {
+                cause: HistoryFailureCause::Refused,
+                delivery: DeliveryProof::NotSent,
+            })
+        } else {
+            Failure::Engine
+        };
+        let mut ends = ends_failed(end);
         if let Some(reason) = reason {
             ends[1] = reason;
         }

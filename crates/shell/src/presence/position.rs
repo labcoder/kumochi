@@ -161,6 +161,7 @@ fn panel_bounds(bounds: Option<[i32; 4]>, layout: Layout, area: [i32; 4]) -> Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kumochi_protocol::message::Permille;
 
     #[test]
     fn observer_preserves_the_launch_seed_while_normal_snapshots_restore() {
@@ -195,7 +196,7 @@ mod tests {
     fn legacy_gpui_restores_the_named_position_nearest_an_along_choice() {
         let choice = Some(DockPosition::Along {
             edge: kumochi_protocol::message::DockEdge::Bottom,
-            permille: 827,
+            permille: Permille::new(827).expect("within the span"),
         });
         assert_eq!(
             restored_position(choice, Some(7), RestoreMode::Saved),

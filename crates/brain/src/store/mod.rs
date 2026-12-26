@@ -7,6 +7,15 @@
 //! replaces the file with a clean copy, so no copy of the deleted text survives in page gaps or
 //! FTS index keys (architecture v1 §6.4).
 
+/// Every `runs.screen` value whose picture may still go or may have gone: a pending or granted
+/// one, of each origin, as an SQL list.
+macro_rules! unsettled {
+    () => {
+        "('pending_attached', 'pending_screen', 'pending_image',
+          'granted_attached', 'granted_screen', 'granted_image')"
+    };
+}
+
 mod actions;
 #[cfg(test)]
 mod actions_tests;
@@ -62,9 +71,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kumochi_protocol::constants;
 use kumochi_protocol::message::{
-    Deleted, HeldScreen, HistoryFailure, RunId, ThreadId, WorkingTask,
+    AppName, Deleted, HeldScreen, HistoryFailure, RunId, ThreadId, WorkingTask,
 };
-use rusqlite::{Connection, OpenFlags, OptionalExtension as _, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension as _, TransactionBehavior, params};
 
 pub use drawing::DrawingRecovery;
 pub use held::UnsentScreen;
@@ -78,8 +87,9 @@ pub(crate) use repeat::Begun;
 pub(crate) use scenes::cleared_body;
 pub use scenes::{SceneState, SceneTarget};
 pub use side::Side;
-pub(crate) use threads::LocalBind;
+use threads::LOCAL_THREAD;
 pub use threads::TitleSource;
+pub(crate) use threads::{Claim, LocalBind, LocalClaim, Reader};
 
 /// Why the store failed.
 #[derive(thiserror::Error)]
@@ -285,6 +295,19 @@ impl ToolCallEvent {
     }
 }
 
+/// What a `fell_back` event's body holds: the line that says a model on this computer took a turn a
+/// cloud model couldn't.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct FellBack {
+    pub(crate) why: kumochi_protocol::message::FallbackReason,
+    pub(crate) from: kumochi_protocol::message::ConnectionKind,
+    pub(crate) model: kumochi_protocol::message::ModelName,
+    /// Its hold's screenshot didn't go with it.
+    #[serde(default)]
+    pub(crate) without_screen: bool,
+}
+
 /// An event to append. Its `Debug` shows only the kind, so a log line can't carry content.
 #[derive(Clone, Copy)]
 pub struct NewEvent<'a> {
@@ -320,8 +343,12 @@ pub enum RunEnd {
 pub enum Interruption {
     /// The user pressed Esc or Stop.
     Stop,
+    /// The user pressed Esc or Stop before any grant could carry the turn's words.
+    StoppedUnsent,
     /// A new turn began.
     Replaced,
+    /// A new turn began before any grant could carry this one's words.
+    ReplacedUnsent,
     /// The shell went away.
     ShellLost,
     /// The shell stopped taking data.
@@ -448,6 +475,9 @@ impl Store {
         if retired(path) {
             return Err(StoreError::Retired);
         }
+        if !purge::missing(&purge::old(path)) {
+            crate::platform::confirm_purge(path).map_err(StoreError::Purge)?;
+        }
         // At startup a busy file, at any step, means another connection holds it.
         let (conn, purge_pending) = admit(path, create).map_err(|error| match error {
             StoreError::Sql(sql)
@@ -487,6 +517,7 @@ impl Store {
 
     /// Opens the file again, reading its owed purge, while the side connections are held.
     fn reopen(&mut self) -> Result<(), StoreError> {
+        crate::platform::confirm_purge(&self.path).map_err(StoreError::Purge)?;
         let conn = connect(&self.path, OpenFlags::empty())?;
         schema::require_current(&conn)?;
         self.purge_pending = owes(&conn)?;
@@ -503,6 +534,11 @@ impl Store {
     /// Whether a deletion's purge is still owed.
     pub fn purge_pending(&self) -> bool {
         self.purge_pending
+    }
+
+    /// Whether the live file is confirmed and open after a swap.
+    pub(crate) fn serving(&self) -> bool {
+        self.serving
     }
 
     /// The recovery scan (architecture v1 §2.3): runs left active become `failed(crash)`,
@@ -566,6 +602,7 @@ impl Store {
 
     /// Stores a user turn in one transaction: the thread when `title` names a new one, the run,
     /// and the user's text. Ids come from the caller and must be above [`Store::high_water`].
+    /// The turn isn't marked as the person's words: only [`Store::begin_linked_turn`] can say so.
     ///
     /// # Errors
     /// Fails with [`StoreError::NoThread`] when an existing thread isn't live, and with
@@ -612,26 +649,73 @@ impl Store {
         screen: Option<HeldScreen>,
         replaced: Option<WorkingTask>,
     ) -> Result<(), StoreError> {
+        self.begin_routed_turn((thread, title), run, text, screen, replaced, Claim::Cloud)
+            .map(|_| ())
+    }
+
+    /// [`Store::begin_turn_replacing`] for whom `claim` names. A turn a local server can't take
+    /// writes nothing, the new thread included, and the answer says why; any other is always
+    /// [`LocalBind::Bound`].
+    ///
+    /// # Errors
+    /// As [`Store::begin_turn`].
+    pub(crate) fn begin_routed_turn(
+        &mut self,
+        (thread, title): (ThreadId, Option<&str>),
+        run: RunId,
+        text: &str,
+        screen: Option<HeldScreen>,
+        replaced: Option<WorkingTask>,
+        claim: Claim<'_>,
+    ) -> Result<LocalBind, StoreError> {
+        let words = (text, false);
+        self.begin_linked_turn((thread, title, None), run, words, screen, replaced, claim)
+    }
+
+    /// [`Store::begin_routed_turn`], with the app the thread `title` makes is linked to, and
+    /// whether the person typed or spoke `text`.
+    ///
+    /// # Errors
+    /// As [`Store::begin_turn`].
+    pub(crate) fn begin_linked_turn(
+        &mut self,
+        (thread, title, app): (ThreadId, Option<&str>, Option<&AppName>),
+        run: RunId,
+        (text, written): (&str, bool),
+        screen: Option<HeldScreen>,
+        replaced: Option<WorkingTask>,
+        claim: Claim<'_>,
+    ) -> Result<LocalBind, StoreError> {
         let (thread, run) = (
             sql_id(thread.0, StoreError::NoThread)?,
             sql_id(run.0, StoreError::NoRun)?,
         );
         let now = now_ms();
-        let tx = self.conn.transaction()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         if let Some(title) = title {
             let inserted = tx.execute(
-                "INSERT INTO threads (id, title, created_ms, updated_ms)
-                 SELECT ?1, ?2, ?3, ?3
+                "INSERT INTO threads (id, title, created_ms, updated_ms, app)
+                 SELECT ?1, ?2, ?3, ?3, ?4
                  WHERE ?1 > coalesce((SELECT seq FROM sqlite_sequence WHERE name = 'threads'), 0)",
-                params![thread, title, now],
+                params![thread, title, now, app.map(AppName::as_str)],
             )?;
             if inserted == 0 {
                 return Err(StoreError::StaleId);
             }
         }
-        insert_turn(&tx, (thread, run, replaced), text, screen, now)?;
+        if let Some(local) = claim.local() {
+            let bind = threads::bind_local(&tx, thread, local)?;
+            if bind != LocalBind::Bound {
+                return Ok(bind);
+            }
+        }
+        note_left_out(&tx, thread, claim, now)?;
+        let words = (text, written);
+        insert_turn(&tx, (thread, run, replaced), claim, words, screen, now)?;
         tx.commit()?;
-        Ok(())
+        Ok(LocalBind::Bound)
     }
 
     /// Appends a run's last `events` and ends it, in one transaction, so its outcome is never
@@ -665,7 +749,9 @@ impl Store {
                 "interrupted",
                 Some(match why {
                     Interruption::Stop => "stop",
+                    Interruption::StoppedUnsent => history_failure::STOPPED_UNSENT,
                     Interruption::Replaced => "replaced",
+                    Interruption::ReplacedUnsent => history_failure::REPLACED_UNSENT,
                     Interruption::ShellLost => "shell_lost",
                     Interruption::ViewStalled => "view_stalled",
                     Interruption::Deleted => "deleted",
@@ -721,11 +807,13 @@ impl Store {
             insert_events(&tx, thread, run, events, now)?;
         }
         let ended = tx.execute(
-            "UPDATE runs SET state = ?3, reason = ?4, ended_ms = ?5,
-             screen = CASE WHEN ?6 AND screen IN (
-                 'pending_attached', 'pending_screen', 'granted_attached', 'granted_screen'
-             ) THEN ?7 ELSE screen END
-             WHERE id = ?1 AND thread = ?2 AND state = 'active'",
+            concat!(
+                "UPDATE runs SET state = ?3, reason = ?4, ended_ms = ?5,
+                 screen = CASE WHEN ?6 AND screen IN ",
+                unsettled!(),
+                " THEN ?7 ELSE screen END
+                 WHERE id = ?1 AND thread = ?2 AND state = 'active'"
+            ),
             params![
                 run,
                 thread,
@@ -812,7 +900,8 @@ impl Store {
 
     /// Deletion's first transaction: from here the thread is hidden, can't be sent as context,
     /// and takes no new work, and a task leaves an untitled note in Kumo's conversation, so its
-    /// title still leaves the files with it. Returns its new generation; anything stamped with an
+    /// title still leaves the files with it. A note of a task no cloud request was told of says so,
+    /// and only the user sees it. Returns its new generation; anything stamped with an
     /// older one is stale. Call [`Store::finish_delete`] once its producers are stopped.
     ///
     /// # Errors
@@ -834,9 +923,13 @@ impl Store {
             .ok_or(StoreError::NoThread)?;
         if kind == "thread" {
             tx.execute(
-                "INSERT INTO events (thread, run, kind, created_ms)
-                 SELECT id, NULL, 'task_deleted', ?1 FROM threads WHERE kind = 'main'",
-                params![now_ms()],
+                &format!(
+                    "INSERT INTO events (thread, run, kind, body, created_ms)
+                     SELECT m.id, NULL, 'task_deleted',
+                         (SELECT '{{\"hidden\":true}}' FROM threads t WHERE t.id = ?2 AND {LOCAL_THREAD}),
+                         ?1 FROM threads m WHERE m.kind = 'main'"
+                ),
+                params![now_ms(), thread],
             )?;
         }
         self.side.prepare_card_removal(&tx, thread)?();
@@ -1002,23 +1095,52 @@ fn touch(conn: &Connection, thread: i64, now: i64) -> Result<bool, StoreError> {
     )? == 1)
 }
 
-/// A turn's run, with what a hold carried into it, and its user text, in a live thread, then
-/// Kumo's note when the run it replaced was a task's.
+/// A `turns_left_out` line when the requests of a turn stored as `claim` leave out the turn just
+/// before it.
+fn note_left_out(
+    conn: &Connection,
+    thread: i64,
+    claim: Claim<'_>,
+    now: i64,
+) -> Result<(), StoreError> {
+    let tag = claim
+        .local()
+        .and_then(|local| threads::local_tag(local.tag));
+    conn.execute(
+        "INSERT INTO events (thread, run, kind, created_ms)
+         SELECT thread, NULL, 'turns_left_out', ?3 FROM runs
+         WHERE id = (SELECT max(id) FROM runs WHERE thread = ?1)
+         AND cloud = 0 AND (?2 IS NULL OR (local_tag IS NOT ?2 AND sent_on IS NULL))",
+        params![thread, tag, now],
+    )?;
+    Ok(())
+}
+
+/// A turn's run, marked with who it's for, what a hold carried into it and whether the person wrote
+/// its words, and its user text, in a live thread, then Kumo's note when the run it replaced was a
+/// task's.
 fn insert_turn(
     conn: &Connection,
     (thread, run, replaced): (i64, i64, Option<WorkingTask>),
-    text: &str,
+    claim: Claim<'_>,
+    (text, written): (&str, bool),
     screen: Option<HeldScreen>,
     now: i64,
 ) -> Result<(), StoreError> {
     if !touch(conn, thread, now)? {
         return Err(StoreError::NoThread);
     }
+    let (cloud, local_tag, sent_on) = match claim {
+        Claim::Cloud => (true, None, None),
+        Claim::SentOn(to) => (false, None, Some(threads::sent_on(to.connection, &to.slug))),
+        Claim::Local(local) => (false, threads::local_tag(local.tag), None),
+    };
+    let screen = screen.map(held::begun);
     let inserted = conn.execute(
-        "INSERT INTO runs (id, thread, state, started_ms, screen)
-         SELECT ?1, ?2, 'active', ?3, ?4
+        "INSERT INTO runs (id, thread, state, started_ms, screen, cloud, local_tag, sent_on, written)
+         SELECT ?1, ?2, 'active', ?3, ?4, ?5, ?6, ?7, ?8
          WHERE ?1 > coalesce((SELECT seq FROM sqlite_sequence WHERE name = 'runs'), 0)",
-        params![run, thread, now, screen.map(held::begun)],
+        params![run, thread, now, screen, cloud, local_tag, sent_on, written],
     )?;
     if inserted == 0 {
         return Err(StoreError::StaleId);
@@ -1032,32 +1154,50 @@ fn insert_turn(
         None,
         now,
     )?;
-    note_stopped_task(conn, thread, replaced, now)
+    note_stopped_task(conn, thread, replaced, now)?;
+    Ok(())
 }
 
 /// Kumo's note that a turn in its thread stopped a working task: written only for the exact run
 /// the coordinator named as replaced, when it is stored ended `replaced` in a task. Run ids can be
-/// issued again after a restart, so nothing is inferred from them.
+/// issued again after a restart, so nothing is inferred from them. Whether it was written.
 fn note_stopped_task(
     conn: &Connection,
     thread: i64,
     replaced: Option<WorkingTask>,
     now: i64,
-) -> Result<(), StoreError> {
+) -> Result<bool, StoreError> {
     let Some((Ok(task), Ok(stopped))) =
         replaced.map(|r| (i64::try_from(r.thread.0), i64::try_from(r.run.0)))
     else {
-        return Ok(());
+        return Ok(false);
     };
-    conn.execute(
+    let written = conn.execute(
         "INSERT INTO events (thread, run, kind, body, created_ms)
          SELECT ?1, NULL, 'task_stopped', json_object('thread', s.thread, 'run', s.id), ?4
          FROM runs s JOIN threads t ON t.id = s.thread AND t.kind = 'thread'
-         WHERE s.id = ?3 AND s.thread = ?2 AND s.state = 'interrupted' AND s.reason = 'replaced'
+         WHERE s.id = ?3 AND s.thread = ?2 AND s.state = 'interrupted'
+         AND s.reason IN ('replaced', 'connection/replaced/not_sent')
          AND EXISTS (SELECT 1 FROM threads m WHERE m.id = ?1 AND m.kind = 'main')",
         params![thread, task, stopped, now],
     )?;
-    Ok(())
+    Ok(written > 0)
+}
+
+impl Store {
+    /// Kumo's note that a turn in `thread` stopped `task`'s working run, written after that
+    /// run's outcome is stored. Nothing is written unless the run is stored ended `replaced` in
+    /// a task thread and `thread` is Kumo's chat. Whether it was written.
+    pub(crate) fn note_task_stopped(
+        &mut self,
+        thread: ThreadId,
+        task: ThreadId,
+        run: RunId,
+    ) -> Result<bool, StoreError> {
+        let thread = sql_id(thread.0, StoreError::NoThread)?;
+        let stopped = WorkingTask { thread: task, run };
+        note_stopped_task(&self.conn, thread, Some(stopped), now_ms())
+    }
 }
 
 fn insert_event(

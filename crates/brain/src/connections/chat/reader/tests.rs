@@ -676,6 +676,31 @@ fn reasoning_is_dropped_and_only_the_answer_is_handed_out() {
     assert_eq!(read(&[stream.as_bytes()]), ("Hi".to_owned(), Ok(End::Stop)));
 }
 
+/// A role or a delta that says nothing isn't the model's first output; each kind of output is.
+#[test]
+fn only_what_the_model_produced_is_heard() {
+    let of = |delta: &str| chunk(&format!(r#"{{"index":0,"delta":{delta}}}"#));
+    for (stream, heard) in [
+        (": keep-alive\n\n".to_owned(), false),
+        (of(r#"{"role":"assistant"}"#), false),
+        (of(r#"{"role":"assistant","content":""}"#), false),
+        (of(r#"{"content":null,"reasoning":""}"#), false),
+        (of(r#"{"reasoning_content":"","tool_calls":[]}"#), false),
+        (of("{}"), false),
+        (of(r#"{"reasoning":"hm"}"#), true),
+        (of(r#"{"reasoning_content":"hm"}"#), true),
+        (delta("Hi"), true),
+        (calls(&start(0, "a", "draw")), true),
+        (STOP.to_owned(), true),
+    ] {
+        let mut reader = Reader::default();
+        reader
+            .feed(stream.as_bytes(), &mut |_| ControlFlow::Continue(()))
+            .expect("valid");
+        assert_eq!(reader.heard(), heard, "{stream}");
+    }
+}
+
 #[test]
 fn data_after_done_fails_in_the_same_read_or_a_later_one() {
     let hi = delta("Hi");

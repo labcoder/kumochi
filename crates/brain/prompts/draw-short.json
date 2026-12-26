@@ -1,0 +1,77 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "records": {
+      "items": {
+        "oneOf": [
+          {"additionalProperties":false,"properties":{"begin":{"additionalProperties":false,"properties":{"alt":{"$ref":"#/$defs/Text"},"others":{"enum":["clear","keep"]},"scene":{"$ref":"#/$defs/Id"},"size":{"$ref":"#/$defs/Point"},"surface":{"enum":["overlay","screen"]},"title":{"$ref":"#/$defs/Text"},"v":{"const":1}},"required":["scene","alt"],"type":"object"}},"required":["begin"],"type":"object"},
+          {
+            "additionalProperties": false,
+            "properties": {
+              "step": {
+                "additionalProperties": false,
+                "properties": {
+                  "id": {"$ref":"#/$defs/Id"},
+                  "put": {
+                    "items": {
+                      "oneOf": [
+                        {"type":"object","properties":{"line":{"type":"object","properties":{"at_word":{"type":"integer"},"bend":{"type":"number"},"color":{"$ref":"#/$defs/Color"},"dash":{"type":"boolean"},"delay":{"type":"integer"},"dur":{"type":"integer"},"enter":{"enum":["none","fade","draw","pop","slide","grow","fly"]},"from":{"$ref":"#/$defs/Anchor"},"head":{"enum":["none","end","start","both"]},"id":{"type":"string"},"in":{"type":"string"},"opacity":{"type":"number"},"to":{"$ref":"#/$defs/Anchor"},"via":{"items":{"items":{"type":"number"},"type":"array"},"type":"array"},"width":{"type":"number"}},"required":["id","from","to"],"additionalProperties":false}},"required":["line"],"additionalProperties":false},
+                        {"type":"object","properties":{"arrow":{"type":"object","properties":{"at_word":{"type":"integer"},"bend":{"type":"number"},"color":{"$ref":"#/$defs/Color"},"dash":{"type":"boolean"},"delay":{"type":"integer"},"dur":{"type":"integer"},"enter":{"enum":["none","fade","draw","pop","slide","grow","fly"]},"from":{"$ref":"#/$defs/Anchor"},"head":{"enum":["none","end","start","both"]},"id":{"type":"string"},"in":{"type":"string"},"opacity":{"type":"number"},"to":{"$ref":"#/$defs/Anchor"},"via":{"items":{"items":{"type":"number"},"type":"array"},"type":"array"},"width":{"type":"number"}},"required":["id","from","to"],"additionalProperties":false}},"required":["arrow"],"additionalProperties":false},
+                        {"type":"object","properties":{"path":{"type":"object","properties":{"at":{"$ref":"#/$defs/Anchor"},"at_word":{"type":"integer"},"color":{"$ref":"#/$defs/Color"},"d":{"type":"string"},"dash":{"type":"boolean"},"delay":{"type":"integer"},"dur":{"type":"integer"},"enter":{"enum":["none","fade","draw","pop","slide","grow","fly"]},"fill":{"$ref":"#/$defs/Color"},"id":{"type":"string"},"in":{"type":"string"},"opacity":{"type":"number"},"scale":{"type":"number"},"width":{"type":"number"}},"required":["id","d"],"additionalProperties":false}},"required":["path"],"additionalProperties":false},
+                        {"type":"object","properties":{"shape":{"type":"object","properties":{"at":{"$ref":"#/$defs/Anchor"},"at_word":{"type":"integer"},"box":{"items":{"type":"number"},"type":"array"},"color":{"$ref":"#/$defs/Color"},"dash":{"type":"boolean"},"delay":{"type":"integer"},"dur":{"type":"integer"},"enter":{"enum":["none","fade","draw","pop","slide","grow","fly"]},"fill":{"$ref":"#/$defs/Color"},"id":{"type":"string"},"in":{"type":"string"},"kind":{"enum":["rect","ellipse","circle","polygon"]},"label":{"type":"string"},"opacity":{"type":"number"},"points":{"items":{"items":{"type":"number"},"type":"array"},"type":"array"},"r":{"type":"number"},"radius":{"type":"number"},"size":{"items":{"type":"number"},"type":"array"},"width":{"type":"number"}},"required":["id","kind"],"additionalProperties":false}},"required":["shape"],"additionalProperties":false},
+                        {"type":"object","properties":{"text":{"type":"object","properties":{"align":{"enum":["left","center","right"]},"at":{"$ref":"#/$defs/Anchor"},"at_word":{"type":"integer"},"bold":{"type":"boolean"},"color":{"$ref":"#/$defs/Color"},"delay":{"type":"integer"},"dur":{"type":"integer"},"enter":{"enum":["none","fade","draw","pop","slide","grow","fly"]},"id":{"type":"string"},"in":{"type":"string"},"max_width":{"type":"number"},"opacity":{"type":"number"},"size":{"type":"number"},"text":{"type":"string"}},"required":["id","at","text"],"additionalProperties":false}},"required":["text"],"additionalProperties":false},
+                        {"type":"object","properties":{"callout":{"type":"object","properties":{"at":{"$ref":"#/$defs/Anchor"},"at_word":{"type":"integer"},"color":{"$ref":"#/$defs/Color"},"delay":{"type":"integer"},"dur":{"type":"integer"},"enter":{"enum":["none","fade","draw","pop","slide","grow","fly"]},"id":{"type":"string"},"in":{"type":"string"},"max_width":{"type":"number"},"opacity":{"type":"number"},"side":{"enum":["center","top","bottom","left","right","top-left","top-right","bottom-left","bottom-right"]},"target":{"anyOf":[{"items":{"type":"number"},"type":"array"},{"additionalProperties":false,"properties":{"ref":{"type":"string"}},"required":["ref"],"type":"object"},{"additionalProperties":false,"properties":{"box":{"items":{"type":"number"},"type":"array"}},"required":["box"],"type":"object"}]},"text":{"type":"string"}},"required":["id","target","text"],"additionalProperties":false}},"required":["callout"],"additionalProperties":false},
+                        {"type":"object","properties":{"highlight":{"type":"object","properties":{"at_word":{"type":"integer"},"color":{"$ref":"#/$defs/Color"},"delay":{"type":"integer"},"dur":{"type":"integer"},"enter":{"enum":["none","fade","draw","pop","slide","grow","fly"]},"id":{"type":"string"},"in":{"type":"string"},"opacity":{"type":"number"},"pad":{"type":"number"},"style":{"enum":["ring","box","spotlight","underline","marker","arrow"]},"target":{"anyOf":[{"items":{"type":"number"},"type":"array"},{"additionalProperties":false,"properties":{"ref":{"type":"string"}},"required":["ref"],"type":"object"},{"additionalProperties":false,"properties":{"box":{"items":{"type":"number"},"type":"array"}},"required":["box"],"type":"object"}]}},"required":["id","target"],"additionalProperties":false}},"required":["highlight"],"additionalProperties":false},
+                        {"type":"object","properties":{"diagram":{"type":"object","properties":{"at_word":{"type":"integer"},"box":{"items":{"type":"number"},"type":"array"},"color":{"$ref":"#/$defs/Color"},"delay":{"type":"integer"},"dir":{"enum":["right","down"]},"dur":{"type":"integer"},"enter":{"enum":["none","fade","draw","pop","slide","grow","fly"]},"id":{"type":"string"},"in":{"type":"string"},"opacity":{"type":"number"},"title":{"type":"string"}},"required":["id"],"additionalProperties":false}},"required":["diagram"],"additionalProperties":false},
+                        {"type":"object","properties":{"node":{"type":"object","properties":{"at_word":{"type":"integer"},"color":{"$ref":"#/$defs/Color"},"delay":{"type":"integer"},"dur":{"type":"integer"},"enter":{"enum":["none","fade","draw","pop","slide","grow","fly"]},"id":{"type":"string"},"in":{"type":"string"},"label":{"type":"string"},"opacity":{"type":"number"},"shape":{"enum":["box","round","pill","diamond","circle","cylinder","note"]},"sub":{"type":"string"}},"required":["id","label"],"additionalProperties":false}},"required":["node"],"additionalProperties":false},
+                        {"type":"object","properties":{"edge":{"type":"object","properties":{"at_word":{"type":"integer"},"color":{"$ref":"#/$defs/Color"},"dash":{"type":"boolean"},"delay":{"type":"integer"},"dur":{"type":"integer"},"enter":{"enum":["none","fade","draw","pop","slide","grow","fly"]},"flow":{"type":"integer"},"from":{"type":"string"},"id":{"type":"string"},"in":{"type":"string"},"label":{"type":"string"},"opacity":{"type":"number"},"to":{"type":"string"}},"required":["from","to"],"additionalProperties":false}},"required":["edge"],"additionalProperties":false},
+                        {"type":"object","properties":{"table":{"type":"object","properties":{"align":{"items":{"enum":["left","center","right"]},"type":"array"},"at_word":{"type":"integer"},"box":{"items":{"type":"number"},"type":"array"},"color":{"$ref":"#/$defs/Color"},"cols":{"items":{"type":"string"},"type":"array"},"delay":{"type":"integer"},"dur":{"type":"integer"},"enter":{"enum":["none","fade","draw","pop","slide","grow","fly"]},"id":{"type":"string"},"in":{"type":"string"},"opacity":{"type":"number"},"title":{"type":"string"}},"required":["id","cols"],"additionalProperties":false}},"required":["table"],"additionalProperties":false},
+                        {"type":"object","properties":{"row":{"type":"object","properties":{"at_word":{"type":"integer"},"cells":{"items":{"anyOf":[{"type":"string"},{"type":"number"},{"type":"boolean"}]},"type":"array"},"color":{"$ref":"#/$defs/Color"},"delay":{"type":"integer"},"dur":{"type":"integer"},"emphasis":{"type":"boolean"},"enter":{"enum":["none","fade","draw","pop","slide","grow","fly"]},"id":{"type":"string"},"in":{"type":"string"},"opacity":{"type":"number"}},"required":["id","in","cells"],"additionalProperties":false}},"required":["row"],"additionalProperties":false},
+                        {"type":"object","properties":{"chart":{"type":"object","properties":{"at_word":{"type":"integer"},"box":{"items":{"type":"number"},"type":"array"},"categories":{"items":{"type":"string"},"type":"array"},"color":{"$ref":"#/$defs/Color"},"delay":{"type":"integer"},"dur":{"type":"integer"},"enter":{"enum":["none","fade","draw","pop","slide","grow","fly"]},"id":{"type":"string"},"in":{"type":"string"},"kind":{"enum":["bar","line","area","scatter","pie"]},"opacity":{"type":"number"},"stacked":{"type":"boolean"},"title":{"type":"string"},"x":{"additionalProperties":false,"properties":{"label":{"type":"string"},"max":{"type":"number"},"min":{"type":"number"},"scale":{"enum":["linear","log"]},"unit":{"type":"string"}},"type":"object"},"y":{"additionalProperties":false,"properties":{"label":{"type":"string"},"max":{"type":"number"},"min":{"type":"number"},"scale":{"enum":["linear","log"]},"unit":{"type":"string"}},"type":"object"}},"required":["id"],"additionalProperties":false}},"required":["chart"],"additionalProperties":false},
+                        {"type":"object","properties":{"series":{"type":"object","properties":{"at_word":{"type":"integer"},"color":{"$ref":"#/$defs/Color"},"data":{"items":{"anyOf":[{"type":"number"},{"items":{"type":"number"},"type":"array"}]},"type":"array"},"delay":{"type":"integer"},"dur":{"type":"integer"},"enter":{"enum":["none","fade","draw","pop","slide","grow","fly"]},"id":{"type":"string"},"in":{"type":"string"},"name":{"type":"string"},"opacity":{"type":"number"}},"required":["id","in","data"],"additionalProperties":false}},"required":["series"],"additionalProperties":false},
+                        {"type":"object","properties":{"anim":{"type":"object","properties":{"at_word":{"type":"integer"},"delay":{"type":"integer"},"ease":{"enum":["linear","in","out","inout","spring"]},"keys":{"items":{"items":{"anyOf":[{"type":"number"},{"type":"array","items":{"type":"number"}},{"type":"string"}]},"type":"array"},"type":"array"},"repeat":{"type":"integer"},"target":{"type":"string"},"track":{"enum":["x","y","pos","opacity","scale","rotate","draw","color"]},"yoyo":{"type":"boolean"}},"required":["target","track","keys"],"additionalProperties":false}},"required":["anim"],"additionalProperties":false},
+                        {"type":"object","properties":{"mermaid":{"type":"object","properties":{"in":{"type":"string"},"src":{"type":"string"}},"required":["in","src"],"additionalProperties":false}},"required":["mermaid"],"additionalProperties":false}
+                      ]
+                    },
+                    "type": "array",
+                    "maxItems": 856
+                  },
+                  "remove": {"items":{"$ref":"#/$defs/Id"},"type":"array","maxItems":600},
+                  "say": {"$ref":"#/$defs/Text"},
+                  "set": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {"behind":{"$ref":"#/$defs/Id"},"cells":{"$ref":"#/$defs/Cells"},"color":{"$ref":"#/$defs/Color"},"data":{"$ref":"#/$defs/Data"},"emphasis":{"type":"boolean"},"label":{"$ref":"#/$defs/Text"},"target":{"$ref":"#/$defs/Id"},"text":{"$ref":"#/$defs/Text"}},
+                      "required": ["target"],
+                      "type": "object"
+                    },
+                    "type": "array",
+                    "maxItems": 600
+                  },
+                  "start": {"anyOf":[{"enum":["speech","now"]},{"additionalProperties":false,"properties":{"after":{"$ref":"#/$defs/Id"},"ms":{"type":"integer"}},"required":["after","ms"],"type":"object"}]}
+                },
+                "type": "object"
+              }
+            },
+            "required": ["step"],
+            "type": "object"
+          },
+          {"additionalProperties":false,"properties":{"end":{"additionalProperties":false,"type":"object"}},"required":["end"],"type":"object"}
+        ]
+      },
+      "type": "array",
+      "maxItems": 66
+    }
+  },
+  "required": ["records"],
+  "type": "object",
+  "$defs": {
+    "Text": {"type":"string"},
+    "Id": {"type":"string"},
+    "Color": {"type":"string"},
+    "Anchor": {"anyOf":[{"type":"array","items":{"type":"number"}},{"type":"object","properties":{"ref":{"type":"string"}},"required":["ref"],"additionalProperties":false}]},
+    "Point": {"type":"array","items":{"type":"number"}},
+    "Data": {"type":"array","items":{"anyOf":[{"type":"number"},{"$ref":"#/$defs/Point"}]}},
+    "Cells": {"type":"array","items":{"anyOf":[{"$ref":"#/$defs/Text"},{"type":"number"},{"type":"boolean"}]}}
+  }
+}

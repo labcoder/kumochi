@@ -1,0 +1,6 @@
+Package: wuff 0.2.10
+Source repository: https://github.com/nicoburns/wuff
+Revision: 0bb77cb3448100b8f560abf796014c8b85d75e23
+License source: https://raw.githubusercontent.com/nicoburns/wuff/0bb77cb3448100b8f560abf796014c8b85d75e23/LICENSE
+License SHA-256: 4b373ba4395e35d44ba1f41202c179b57ca3c5ba5e4a1aaafa1547aede7e1eb7
+The published crate omits this upstream license file; the text is retained unchanged.

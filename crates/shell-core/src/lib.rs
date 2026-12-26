@@ -28,10 +28,12 @@ mod allocation;
 mod scratch;
 
 pub mod accounts;
+pub mod app_switch;
 pub mod attach;
 pub mod button;
 pub mod chat_notice;
 pub mod claude_accounts;
+pub mod clip;
 pub mod connections;
 pub mod credential;
 pub mod custody;
@@ -44,6 +46,7 @@ pub mod instance;
 pub mod key_paste;
 pub mod link;
 pub mod logging;
+pub mod mermaid_svg;
 pub mod onboarding;
 pub mod picker;
 pub mod platform;
@@ -56,9 +59,11 @@ pub mod speaker;
 pub mod startup;
 pub mod strings;
 pub mod svg_check;
+pub mod svg_draw;
 pub mod tasks;
 pub mod threads;
 pub mod voice;
+mod worker;
 
 /// Pins the two constants: the brain's helper target ends half a second before the shell's Quit
 /// grace. It checks the budget only, not how long a teardown takes.

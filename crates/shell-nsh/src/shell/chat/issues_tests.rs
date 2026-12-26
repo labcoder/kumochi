@@ -62,6 +62,7 @@ fn listed(cut_title: Option<&str>) -> (Shown, u32) {
         run: None,
         kind: PageEventKind::Issue { draft: DRAFT },
         text: cut_title.unwrap_or("Crash on resume").into(),
+        written: false,
         cut: cut_title.is_some(),
     }])
 }
@@ -549,6 +550,108 @@ fn file_issue_sends_one_consent_with_the_offered_approval() {
     assert_eq!(controls(&s.heard), [], "a second press finds nothing");
 }
 
+#[test]
+fn the_file_issue_confirmation_can_scroll_to_its_consequence() {
+    use crate::platform::chat_view::{Conversation, Moves, content};
+    use nsh_core::element::{
+        Component, Environment, IntoElement, NoEvent, ParentElement, Root, Scope, Styled, computed,
+        element_ref, signal, view,
+    };
+    use nsh_core::geometry::{point, px, size};
+    use nsh_core::platform::{Idiom, Os};
+    use nsh_core::{Core, MountItem};
+    use std::cell::RefCell;
+
+    thread_local! {
+        static OFFER: RefCell<Option<Shown>> = const { RefCell::new(None) };
+    }
+    struct FileIssue;
+    impl Component for FileIssue {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            let offer = OFFER.take().expect("the issue offer");
+            let (history, recovery) = content(
+                Conversation::new(offer.shell.chat.clone()),
+                element_ref(),
+                || true,
+                signal(Some(offer.visit)),
+                |_, _| panic!("reading the confirmation sends nothing"),
+                || panic!("reading the confirmation opens nothing"),
+                (
+                    Moves {
+                        manage_usage: computed(|| false),
+                        pick_model: computed(|| false),
+                    },
+                    crate::platform::typing_view::Room::fixture(),
+                    crate::platform::surface_view::HostKind::Panel,
+                ),
+            );
+            view().size_full().child(history).child(recovery)
+        }
+    }
+    let (offer, _) = offered();
+    OFFER.set(Some(offer));
+    let window = size(px(520.0), px(360.0));
+    let mut core = Core::new(crate::platform::TextEngine::default(), window);
+    core.set_tokens(crate::ui::theme::tokens().expect("product theme"));
+    core.set_font_scale(2.25);
+    core.set_environment(Environment {
+        window,
+        font_scale: 2.25,
+        idiom: Idiom::Desktop,
+        os: Os::Windows,
+        ..Environment::default()
+    });
+    core.mount_root(&Root::new::<FileIssue>(|| ()));
+    let items = core.commit().expect("file issue question").items;
+    let label = catalog().get(Text::IssueConsentTitle);
+    let viewport = items
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            MountItem::ViewProps { id, props }
+                if props.accessibility.role == nsh_core::AccessibilityRole::Group
+                    && props.accessibility.label.as_deref() == Some(label.as_str())
+                    && props.focus_stop(false) =>
+            {
+                Some(*id)
+            }
+            _ => None,
+        })
+        .expect("the review copy takes keyboard focus");
+    let clip = core.measure(viewport).expect("the question's viewport");
+    let tail = catalog().get(Text::IssueConsentConsequence);
+    let tail = items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Text { id, text, .. } if text.text == tail => Some(*id),
+            _ => None,
+        })
+        .expect("the consequence stays mounted");
+    let bottom = |core: &Core<_>| {
+        let text = core.measure(tail).expect("mounted consequence");
+        text.page.y + text.frame.size.height
+    };
+    let (end, boundary) = (
+        items
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                MountItem::ScrollContent { id, size } if *id == viewport => {
+                    Some(size.height - clip.frame.size.height)
+                }
+                _ => None,
+            })
+            .expect("the review copy scrolls"),
+        clip.page.y + clip.frame.size.height,
+    );
+    assert!(bottom(&core) > boundary);
+    core.set_scroll_offset(viewport, point(px(0.0), end), 0);
+    assert!(bottom(&core) <= boundary + px(0.5));
+}
+
 /// A type-bypass regression: only the offered question's own press can file.
 #[test]
 fn a_file_press_before_the_offer_files_nothing() {
@@ -733,6 +836,7 @@ fn review_to_file_rearms_the_pressed_card_of_two() {
         kind: PageEventKind::Issue { draft },
         text: "Saved".into(),
         cut: false,
+        written: false,
     };
     let (mut s, cards) = listed_page(vec![event(4, DRAFT), event(5, other)]);
     for (draft, version, hash) in [(DRAFT, 6, HASH), (other, 3, ContentHash([9; 32]))] {

@@ -97,6 +97,8 @@ fn the_recorded_calls_draw_and_each_refusal_names_only_its_code_and_field() {
     for recorded in RECORDED {
         assert_eq!(check(recorded.as_bytes()), Verdict::Drawn(1));
     }
+    let lone = r#"{"records":[{"begin":{"scene":"s","surface":"overlay","title":"t","alt":"a"}},{"step":{"id":"a","put":[{"shape":{"id":"b","kind":"rect","box":[0,0,9,9]}},{"anim":{"target":"ghost","track":"x","keys":[[0,0],[9,9]]}}]}}]}"#;
+    assert_eq!(check(lone.as_bytes()), Verdict::Drawn(1));
     let refused = |code: &str, field: &str| Verdict::Refused(code.to_owned(), field.to_owned());
     for (arguments, want) in [
         (
@@ -133,8 +135,9 @@ fn the_recorded_y_squared_call_opens_upward() {
     let recorded: serde_json::Value =
         serde_json::from_str(RECORDED[1]).expect("the recorded call is JSON");
     let begin = serde_json::to_vec(&recorded["records"][0]).expect("the begin record");
-    let Record::Begin(begin) =
-        crate::dispatch::validate_draw_record(&begin).expect("a typed begin")
+    let Record::Begin(begin) = crate::dispatch::validate_draw_record(&begin, 0)
+        .expect("a typed begin")
+        .record
     else {
         panic!("the recorded scene begins");
     };
@@ -143,8 +146,9 @@ fn the_recorded_y_squared_call_opens_upward() {
     let mut view = SceneView::new(&LayoutState::new(&state), 0);
     let mut frame = Frame::new();
     let step = recorded["records"][1].to_string();
-    let Record::Step(step) =
-        crate::dispatch::validate_draw_record(step.as_bytes()).expect("a typed step")
+    let Record::Step(step) = crate::dispatch::validate_draw_record(step.as_bytes(), 1)
+        .expect("a typed step")
+        .record
     else {
         panic!("the recorded step is a step");
     };

@@ -5,23 +5,29 @@
 use std::fmt;
 use std::time::Instant;
 
-use kumochi_protocol::message::{ControlToBrain, GestureId, RunId, RunOrigin, WorkingTask};
+use kumochi_protocol::message::{
+    AppName, ControlToBrain, DataToShell, ErrorKey, GestureId, Phase, RunId, RunOrigin, UserError,
+    WorkingTask,
+};
+use kumochi_protocol::voice::VoicePart;
+use kumochi_shell_core::attach;
 use kumochi_shell_core::escape::{self, MovingStop};
 use kumochi_shell_core::link::{InputFence, LinkEvent, Session};
 use kumochi_shell_core::picker::Picker;
 use kumochi_shell_core::presence::typing::{self, Decision, ScreenCheck, Submission};
 use kumochi_shell_core::presenter::owner::{self, Port};
-use kumochi_shell_core::runs::{Runs, TaskReplacement};
-use kumochi_shell_core::strings::Text;
+use kumochi_shell_core::runs::{Applied, TaskReplacement};
+use kumochi_shell_core::strings::{Strings, Text};
 
 use kumochi_shell_core::custody::{self, Heard, Offer, Pane, SlotKey, Source, Veto, Why};
 
 use super::super::{Next, Owed, Scenes, Shell};
+use super::attach::{AttachInput, Chip, ImageShown, Seen};
 use super::boxed::{BoxInput, BoxTold, Boxes};
 use super::canned::{Canned, Issuer};
 use super::model::ChipTarget;
 use super::pick::{self, ChipShown, PickInput};
-use super::screen_send::ScreenSend;
+use super::screen_send::{ScreenInput, ScreenSend, ScreenShown};
 use super::{Chat, Visit};
 
 /// What the box asks of the pump.
@@ -33,15 +39,12 @@ pub(crate) enum Input {
     Stop(StopFor),
     /// The model chip and its picker.
     Pick(PickInput),
-    /// The screen check ticked or unticked.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the view ticks it once typed screen is offered (OSC-1105 E)"
-        )
-    )]
-    ScreenCheck(bool),
+    /// The screen button and its chip.
+    Screen(ScreenInput),
+    /// The picture button and the image's chip.
+    Attach(AttachInput),
+    /// The remove button of the app the new task in that draft is linked to.
+    Unlink(SlotKey),
     /// A box mounted as an input custody editor.
     Box(BoxInput),
 }
@@ -52,7 +55,9 @@ impl fmt::Debug for Input {
             Self::Edited => f.write_str("Edited"),
             Self::Stop(stop) => f.debug_tuple("Stop").field(stop).finish(),
             Self::Pick(input) => f.debug_tuple("Pick").field(input).finish(),
-            Self::ScreenCheck(on) => f.debug_tuple("ScreenCheck").field(on).finish(),
+            Self::Screen(input) => f.debug_tuple("Screen").field(input).finish(),
+            Self::Attach(input) => f.debug_tuple("Attach").field(input).finish(),
+            Self::Unlink(slot) => f.debug_tuple("Unlink").field(slot).finish(),
             Self::Box(input) => f.debug_tuple("Box").field(input).finish(),
         }
     }
@@ -65,13 +70,13 @@ pub(crate) enum Told {
     Box(BoxTold),
 }
 
-/// The work shown at the press. A released hold can still own its run while another gesture
-/// waits for that run's speech to drain.
+/// The work shown at the press. The holds it ends are the link's to say
+/// ([`InputFence::stop_holds`]): a released hold can still own its run while another gesture waits
+/// for that run's speech to drain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct StopFor {
     pub(crate) pair: u64,
     pub(crate) hold: Option<GestureId>,
-    pub(crate) waiting_hold: Option<GestureId>,
     pub(crate) run: Option<RunId>,
     pub(crate) newest: u32,
     pub(crate) waiting: Option<u64>,
@@ -88,7 +93,6 @@ impl StopFor {
             hold: (custody.holding())
                 .filter(|(_, held)| *held == pair)
                 .map(|(gesture, _)| gesture),
-            waiting_hold: shell.hold_waiting(pair),
             run: m.runs.stoppable(),
             newest: m.runs.newest_submission(),
             waiting: custody.waiting(),
@@ -101,21 +105,27 @@ impl StopFor {
     }
 }
 
-/// The box's Stop on its way to the pump, with a visit to go with: the hold it was pressed for
-/// stops taking input now, before the pump hears the press, and the press is posted.
+/// The box's Stop on its way to the pump, with a visit to go with: every hold recognized by now on
+/// the connection it was shown for ends before the pump hears the press, not just those the box had
+/// shown.
 pub(crate) fn press_stop(stop: StopFor, fence: Option<&InputFence>, post: impl FnOnce(Input)) {
-    if let Some((gesture, fence)) = stop.waiting_hold.or(stop.hold).zip(fence) {
-        fence.revoke(gesture);
+    if let Some(fence) = fence {
+        fence.stop_holds(stop.pair);
     }
     post(Input::Stop(stop));
 }
 
 /// What the box shows from the pump's state.
 #[derive(Clone, Default, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is a fact of its own that the box reads alone"
+)]
 pub(crate) struct Composer {
     /// A pair is open, so Send can be pressed.
     pub(crate) online: bool,
-    /// This chat's own turn works, so Stop shows instead of Send.
+    /// This chat's own turn works, or a hold waits on the speech it cut, so Stop shows instead of
+    /// Send.
     pub(crate) working: bool,
     /// What Stop stops, while it shows.
     pub(crate) stop: Option<StopFor>,
@@ -129,6 +139,58 @@ pub(crate) struct Composer {
     pub(crate) slot: Option<(SlotKey, Pane)>,
     /// Why that slot holds an unsent item, shown with Restore.
     pub(crate) held: Option<Why>,
+    /// The brain's reason for turning that item down.
+    pub(crate) held_for: Option<ErrorKey>,
+    /// A hold's picture was lost with words of that item.
+    pub(crate) held_pictured: bool,
+    /// What to say of that slot's draft while it is words that came back, untouched.
+    pub(crate) given_back: Option<Said>,
+    pub(crate) drawing_notice: Option<Text>,
+    /// That slot's image and the picture button; none where no image can be attached.
+    pub(crate) image: Option<ImageShown>,
+    /// The app that slot's new task is linked to.
+    pub(crate) app: Option<AppName>,
+    /// The screen button and its chip; none where no typed message can include the screen.
+    pub(crate) screen: Option<ScreenShown>,
+}
+
+/// A line beside the box: the shell's own, or the brain's reason in the words of its error.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Said {
+    Text(Text),
+    Error(ErrorKey),
+    /// The same of a hold's words, whose picture wasn't kept.
+    ErrorPictured(ErrorKey),
+}
+
+impl From<Text> for Said {
+    fn from(text: Text) -> Self {
+        Self::Text(text)
+    }
+}
+
+impl Said {
+    pub(crate) fn words(self, strings: &Strings) -> String {
+        match self {
+            Self::Text(text) => strings.get(text),
+            Self::Error(key) => strings.error(&key.into()),
+            Self::ErrorPictured(key) => and_picture(strings, &strings.error(&key.into())),
+        }
+    }
+}
+
+/// `said` of a hold's words, then that its picture wasn't kept.
+pub(crate) fn and_picture(strings: &Strings, said: &str) -> String {
+    format!("{said} {}", strings.get(Text::PictureNotKept))
+}
+
+/// `text` about words that are kept, then the brain's reason for turning them down.
+pub(crate) fn kept_line(strings: &Strings, text: Text, reason: Option<ErrorKey>) -> String {
+    let kept = strings.get(text);
+    match reason {
+        Some(key) => format!("{kept} {}", strings.error(&key.into())),
+        None => kept,
+    }
 }
 
 /// What ends the message box's second row.
@@ -141,15 +203,36 @@ pub(crate) enum Trailing {
 }
 
 impl Composer {
-    /// Stop while this chat's turn works; otherwise the keys until the box holds words, then Send.
+    /// The image and the included screen this shows, as a press made on them carries them.
+    pub(crate) fn seen(&self) -> Seen {
+        Seen {
+            screen: (self.screen.as_ref()).and_then(|screen| screen.included),
+            ..self.image.as_ref().map_or_default(ImageShown::seen)
+        }
+    }
+
+    /// Stop while this chat's turn works; otherwise the keys until the box holds words or an image,
+    /// then Send.
     pub(crate) fn trailing(&self, draft: &str) -> Trailing {
         if self.working {
             Trailing::Stop
-        } else if draft.trim().is_empty() {
+        } else if draft.trim().is_empty() && !self.holds_image() {
             Trailing::Keys
         } else {
             Trailing::Send
         }
+    }
+
+    fn holds_image(&self) -> bool {
+        self.image
+            .as_ref()
+            .is_some_and(|image| image.chip.is_some())
+    }
+
+    /// Whether an image is there, or nearly, for words that aren't.
+    pub(crate) fn awaits_words(&self) -> bool {
+        let chip = self.image.as_ref().and_then(|image| image.chip.as_ref());
+        matches!(chip, Some((_, Chip::Preparing | Chip::Ready(_))))
     }
 }
 
@@ -158,12 +241,16 @@ impl Composer {
 pub(crate) struct Asking {
     /// The working task's title, when a page names its exact run.
     pub(crate) task: Option<String>,
+    /// The offer this question was rendered for: an answer carries it back, and only the
+    /// question that asked it takes it.
+    pub(crate) offer: Option<Offer>,
 }
 
 impl fmt::Debug for Asking {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Asking")
             .field("task_len", &self.task.as_ref().map(String::len))
+            .field("offer", &self.offer)
             .finish()
     }
 }
@@ -179,6 +266,13 @@ impl fmt::Debug for Composer {
             .field("chip", &self.chip)
             .field("slot", &self.slot)
             .field("held", &self.held)
+            .field("held_for", &self.held_for)
+            .field("held_pictured", &self.held_pictured)
+            .field("given_back", &self.given_back)
+            .field("drawing_notice", &self.drawing_notice)
+            .field("image", &self.image)
+            .field("app", &self.app)
+            .field("screen", &self.screen)
             .finish()
     }
 }
@@ -196,6 +290,13 @@ impl Question {
     fn working(&self) -> WorkingTask {
         match self {
             Self::Boxed(_, offer, _) | Self::Canned(_, offer, _) => offer.working(),
+        }
+    }
+
+    /// The offer this question answers: a press carries it back so a stale one can't settle it.
+    pub(super) fn offer(&self) -> Offer {
+        match self {
+            Self::Boxed(_, offer, _) | Self::Canned(_, offer, _) => *offer,
         }
     }
 
@@ -217,19 +318,38 @@ pub(super) struct Compose {
     /// The canned press waiting for its pair's `TextReady`, and once custody resumed it.
     pub(super) canned: Option<Canned>,
     pub(super) resumed: Option<(Canned, custody::Ticket)>,
+    /// The repeat a row holds back until the user sends its words on.
+    pub(super) repeat_line: Option<super::canned::RepeatLine>,
     /// Why the last Carry on wasn't sent, for the control that pressed it.
     pub(super) carried: Option<(Issuer, Text)>,
     /// The pair, turn and control of the newest Carry on sent, whose refusal says so.
     pub(super) carrying: Option<(u64, u32, Issuer)>,
     pub(super) told: Vec<Told>,
+    /// Each conversation's attached image.
+    pub(super) attached: attach::Attachments,
     /// The screen check, ticked under the offer it stands for.
     pub(super) screen: Option<ScreenCheck>,
+    /// The conversation whose message the check was last ticked for.
+    pub(super) screen_at: Option<SlotKey>,
+    /// Conversations whose draft lost its check, each until its own box ticks or unticks, or the
+    /// draft is sent: a press that sends nothing leaves it. The check can go while no box shows, and
+    /// the person hears it once back there.
+    pub(super) screen_gone: Vec<SlotKey>,
+    /// A test's own switch, in place of the build's.
+    #[cfg(test)]
+    pub(super) typed_screen: Option<bool>,
+    /// What the newest pictured press pointed at, until its send goes on: it can wait for its pair
+    /// or for speech to end, and the pointer may be on another display by then.
+    pub(super) aim: Option<super::screen_send::Aim>,
     /// A pictured send waiting for its cover and the screen watch.
     pub(super) covering: Option<super::screen_send::ScreenSend>,
-    /// The pair, turn and pressing box of the newest pictured send written, whose refusal says so.
-    pub(super) pictured: Option<(u64, u32, custody::EditorId)>,
+    /// The newest pictured send written, until it is refused.
+    pub(super) pictured: Option<super::screen_send::Pictured>,
+    /// The conversation a pictured send the person stopped came home to, and the check it used,
+    /// until the field answers for its words.
+    pub(super) stopped: Option<(SlotKey, ScreenCheck)>,
     /// What the box was last told, while a visit shows it.
-    shown: Option<Composer>,
+    pub(super) shown: Option<Composer>,
     /// The model picker while it's open, and what its chip edited when it opened.
     pub(super) picker: Option<(ChipTarget, Picker)>,
 }
@@ -238,6 +358,18 @@ impl Compose {
     /// No question or cover stands, so a new send may be decided.
     pub(super) fn free(&self) -> bool {
         self.asking.is_none() && self.covering.is_none()
+    }
+
+    /// The check a message includes the screen under: ticked, or its send's own while that covers.
+    pub(super) fn included(&self) -> Option<ScreenCheck> {
+        (self.screen).or_else(|| self.covering.as_ref().map(ScreenSend::check))
+    }
+
+    /// Whether `slot`'s message has an image, or a file window is choosing one: a message carries
+    /// one picture, so not the screen too.
+    pub(super) fn imaged(&self, slot: Option<SlotKey>) -> bool {
+        let shown = slot.is_some_and(|slot| self.attached.shown(slot).is_some());
+        self.attached.picking() || shown
     }
 }
 
@@ -280,6 +412,13 @@ impl Shell {
         self.session.clone().filter(Session::open)
     }
 
+    /// Whether `generation` is the pair the shell holds, open or not. A closed one stays held until
+    /// its loss is heard, so what its brain said first still settles the turns sent on it. Sends and
+    /// output ask [`Self::open_session`].
+    pub(super) fn holds_pair(&self, generation: u64) -> bool {
+        (self.session.as_ref()).is_some_and(|session| session.generation() == generation)
+    }
+
     pub(crate) fn compose(&mut self, visit: &Visit, input: Input, now: Instant) {
         if let Input::Box(input) = input {
             return self.box_input(visit, input, super::boxed::Route::Box, now);
@@ -300,14 +439,17 @@ impl Shell {
                 }
             }
             Input::Pick(input) => self.pick(pick::PickAt::Chat, input),
-            Input::ScreenCheck(on) => self.tick_screen(on),
+            Input::Screen(input) => self.screen_input(input),
+            Input::Attach(input) => self.attach_input(input),
+            Input::Unlink(slot) => self.chat.0.borrow_mut().unlink(slot),
             Input::Stop(_) | Input::Box(_) => {}
         }
     }
 
     /// Asks the draw-timing fixture's question once the pair admits turns, the brain has answered
     /// the replay's model, and a drawing stage has made its device, as a typed send would, with no
-    /// box to answer.
+    /// box to answer. A narrated one also waits for the brain's voice, or its steps would fall back
+    /// to silence.
     pub(in crate::platform::shell) fn ask_fixture(&mut self) {
         let Some(ask) = self.fixture else {
             return;
@@ -325,6 +467,13 @@ impl Shell {
         let Some(session) = self.open_session() else {
             return;
         };
+        if matches!(&self.scenes, Scenes::Drawn(drawings) if drawings.times_speech())
+            && !self
+                .prefs
+                .voice_ready(session.generation(), VoicePart::SpokenReplies)
+        {
+            return;
+        }
         let admission = typing::admit(&self.link, Some(&session));
         let mut m = self.chat.0.borrow_mut();
         if !matches!(typing::decide(&m.runs, admission, ask), Decision::Now) {
@@ -377,6 +526,7 @@ impl Shell {
         let moving = working || !matches!(stop, MovingStop::Idle);
         self.drive(|driver| match stop {
             MovingStop::Run(message) => owner::stop_run(driver, message),
+            MovingStop::Voice(message) => driver.tell(message),
             MovingStop::Drawing => {
                 driver.place();
                 match escape::stop_drawing(driver.presenter(), now) {
@@ -394,9 +544,9 @@ impl Shell {
 
     /// The box's Stop, delivered: it stops only the work it was pressed for. On the pair it was
     /// pressed on, the run proven to be that work is fenced and stopped by name first, with its own
-    /// drawing and speaker; then the hold it was pressed for alone is retired, and the turns sent
-    /// by then are cancelled. Later turns, and another hold, keep going. A press whose visit is
-    /// gone retires only its hold.
+    /// drawing and speaker; then a hold recognized by the press is retired, and the turns sent by
+    /// then are cancelled. Later turns and holds keep going. A press whose visit is gone retires
+    /// only its hold.
     fn stop_for(&mut self, stop: StopFor, visit: Option<&Visit>) {
         self.stop_for_pair(stop, visit);
         // A cancel is retried and a stop is not, so the press's own stops go first.
@@ -406,14 +556,11 @@ impl Shell {
     /// [`Self::stop_for`]'s stops, before the preview cancels they yield to.
     fn stop_for_pair(&mut self, stop: StopFor, visit: Option<&Visit>) {
         let now = Instant::now();
-        if let Some(gesture) = stop.waiting_hold {
-            self.drain_hold_gave_way(stop.pair, gesture, now);
-        }
-        let holds = [stop.hold, stop.waiting_hold];
+        self.drain_hold_gave_way(now);
         let hold = self
             .chat
             .custody(|custody| custody.holding())
-            .filter(|(gesture, pair)| *pair == stop.pair && holds.contains(&Some(*gesture)))
+            .filter(|(gesture, pair)| *pair == stop.pair && self.link.hold_stopped(*gesture))
             .map(|(gesture, _)| gesture);
         let end_hold = |chat: &Chat| {
             if let Some(gesture) = hold {
@@ -449,7 +596,7 @@ impl Shell {
         if let Some(session) = session.clone() {
             let fenced = {
                 let mut m = self.chat.0.borrow_mut();
-                let run = holds
+                let run = [stop.hold, hold]
                     .into_iter()
                     .find_map(|gesture| m.runs.stoppable_for(stop.run, stop.newest, gesture));
                 run.and_then(|run| m.runs.fence_run(run))
@@ -484,7 +631,7 @@ impl Shell {
             }
             m.runs.stop()
         };
-        for stop in [stop.run, stop.pictured].into_iter().flatten() {
+        for stop in [stop.run, stop.voice, stop.pictured].into_iter().flatten() {
             if !self.tell_stop(session.clone(), stop) {
                 tracing::warn!("couldn't send a typed run's stop");
             }
@@ -492,11 +639,37 @@ impl Shell {
         true
     }
 
-    /// The pair's turn answers that only the box's sends start.
-    pub(crate) fn compose_heard(&mut self, event: &LinkEvent) {
+    /// The pair's answers to the box's turns. `ran` is what `Runs` applied of a run state, which they do
+    /// only on an open pair: read once for both, so a pair closing meanwhile can't split them.
+    pub(crate) fn compose_heard(&mut self, event: &LinkEvent, ran: Option<&Applied>) {
+        let shown = self.chat.custody(|custody| {
+            custody.shown_stored(
+                |pair, run, hold| event.shows_stored(pair, run, hold),
+                |pair, thread| event.lists(pair, thread),
+            )
+        });
+        for (pair, run, gesture) in shown {
+            self.chat.runs_mut().turn_kept(run);
+            if let Some(gesture) = gesture {
+                self.hold.state.stored(pair, gesture);
+            }
+        }
         match *event {
+            // Home already, or stored: the loss mustn't say they are lost.
+            LinkEvent::Data {
+                generation,
+                message: DataToShell::HoldWords { gesture, .. },
+                ..
+            } if self.holds_pair(generation)
+                && (self.chat)
+                    .custody(|custody| custody.hears(gesture, generation))
+                    .is_none() =>
+            {
+                self.hold.state.discard_recovery(gesture);
+            }
             LinkEvent::TextReady { generation } => {
-                (self.chat.0.borrow_mut()).box_heard(Some(Heard::Ready { pair: generation }));
+                let ready = Heard::Ready { pair: generation };
+                (self.chat.0.borrow_mut()).box_heard(Some(ready), None);
                 self.canned_resumed();
             }
             LinkEvent::RunState {
@@ -506,13 +679,27 @@ impl Shell {
                 phase,
                 ref error,
                 origin,
-            } if self
-                .open_session()
-                .is_some_and(|s| s.generation() == generation) =>
-            {
-                let heard = Runs::heard(generation, run, thread, phase, error.as_ref(), origin);
+            } if self.holds_pair(generation) => {
                 let mut m = self.chat.0.borrow_mut();
-                m.box_heard(heard);
+                let mut spoken = None;
+                if ran.is_none() {
+                    let custody = &mut m.compose.boxes.custody;
+                    if let Some(RunOrigin::Hold { gesture }) = origin {
+                        custody.hold_named(gesture, generation, run, thread);
+                    }
+                    spoken =
+                        (custody.spoken_as(generation, run)).filter(|_| phase != Phase::Thinking);
+                }
+                let heard = (m.runs)
+                    .heard(generation, run, thread, phase, error.as_ref(), origin)
+                    .map(|heard| if ran.is_some() { heard } else { heard.late() });
+                m.box_heard(heard, error.as_ref().map(UserError::key));
+                // Stored, or its words are here: the loss mustn't say they are lost.
+                if let Some(gesture) = spoken
+                    && m.compose.boxes.custody.hears(gesture, generation) != Some(false)
+                {
+                    self.hold.state.discard_recovery(gesture);
+                }
                 if let Some(RunOrigin::Typed { turn }) = origin {
                     m.carry_on_named(generation, turn);
                 }
@@ -522,24 +709,28 @@ impl Shell {
                 turn,
                 thread,
                 ref reason,
-            } if self
-                .open_session()
-                .is_some_and(|s| s.generation() == generation) =>
-            {
+            } if self.holds_pair(generation) => {
                 let mut m = self.chat.0.borrow_mut();
+                let stopped = m.runs.cancelled(turn);
                 // Every turn sent here is claimed, so custody brings its words home; `Runs` only
                 // settles its ledger.
                 drop(m.runs.refused(turn, thread, reason.as_ref()));
                 m.carry_on_refused(generation, turn);
-                m.box_heard(Some(Heard::Refused {
+                let refused = Heard::Refused {
                     pair: generation,
                     turn,
                     target: thread,
-                }));
-                let pictured = (m.compose.pictured).take_if(|p| (p.0, p.1) == (generation, turn));
-                if let Some((_, _, editor)) = pictured {
-                    let text = Text::TypedScreenFailed;
-                    m.tell(super::boxed::BoxTold::Kept { editor, text });
+                };
+                let home = m.box_heard(Some(refused), reason.as_ref().map(UserError::key));
+                let pictured =
+                    (m.compose.pictured).take_if(|p| (p.pair, p.turn) == (generation, turn));
+                if let Some(pictured) = pictured.filter(|_| reason.is_none()) {
+                    if stopped {
+                        m.compose.stopped = home.map(|slot| (slot, pictured.check));
+                    } else {
+                        let (editor, text) = (pictured.editor, Text::TypedScreenFailed);
+                        m.tell(super::boxed::BoxTold::Kept { editor, text });
+                    }
                 }
                 m.refresh();
             }
@@ -547,15 +738,9 @@ impl Shell {
         }
     }
 
-    /// Closes a question or held send its visit, target, pair or task no longer backs, and owes
-    /// the box what changed.
-    pub(super) fn compose_settle(&mut self, now: Instant) {
+    /// Closes input the visit, target, pair or task no longer backs before intent follows it.
+    pub(super) fn settle_compose_input(&mut self) {
         self.screen_settle();
-        let online = self.open_session().is_some();
-        let stops = !matches!(
-            self.escape_decision(escape::Panel::Open, now),
-            escape::Escape::Dismiss
-        );
         // Read under a shared borrow: admission reads the runs too.
         let asking = {
             let m = self.chat.0.borrow();
@@ -575,7 +760,6 @@ impl Shell {
                     }
             })
         };
-        let target = self.chip_settle();
         let mut m = self.chat.0.borrow_mut();
         if !asking {
             m.close_question();
@@ -583,41 +767,84 @@ impl Shell {
         if m.visit.is_none() {
             m.compose.picker = None;
         }
-        let open = self.open_session().map(|session| session.generation());
-        m.box_settle(open);
+        m.box_settle(self.session.as_ref().map(Session::generation));
         m.canned_settle();
+    }
+
+    /// Owes the box what changed, after input returned to the visible conversation.
+    pub(super) fn compose_settle(&mut self, now: Instant) {
+        let open = self.open_session().map(|session| session.generation());
+        let online = open.is_some();
+        let stops = !matches!(
+            self.escape_decision(escape::Panel::Open, now),
+            escape::Escape::Dismiss
+        );
+        let target = self.chip_settle();
+        let offered = self.screen_offered();
+        let mut m = self.chat.0.borrow_mut();
         let boxed = m.follow_box();
+        let backing = self.attach_now(&m);
+        m.attach_settle(&backing);
         let slot = match boxed {
             custody::Shown::Chat => Some(SlotKey::Kumo),
             custody::Shown::Detail(slot) => Some(slot),
             custody::Shown::Overview => None,
         };
-        let custody = &m.compose.boxes.custody;
-        let (slot, held) = (
-            slot.map(|slot| (slot, custody.pane())),
-            slot.and_then(|slot| custody.held(slot)),
+        let drawing_notice = slot
+            .filter(|_| !m.runs.maintenance_connection())
+            .and_then(|slot| {
+                let thread = match slot {
+                    SlotKey::Kumo => m
+                        .threads
+                        .settings
+                        .as_ref()
+                        .map(|settings| settings.main_thread),
+                    SlotKey::Task(thread) => Some(thread),
+                    SlotKey::New(_) => None,
+                };
+                self.drawing_notice(thread)
+            });
+        let image = slot.and_then(|slot| m.image_shown(slot, &backing));
+        let app = slot.and_then(|slot| m.compose.boxes.app(slot).cloned());
+        let screen = slot.and_then(|_| m.screen_shown(offered));
+        let drafts = &m.compose.boxes;
+        let (slot, held, held_for, held_pictured, given_back) = (
+            slot.map(|slot| (slot, drafts.custody.pane())),
+            slot.and_then(|slot| drafts.custody.held(slot)),
+            slot.and_then(|slot| drafts.custody.held_for(slot)),
+            slot.is_some_and(|slot| drafts.custody.held_pictured(slot)),
+            slot.and_then(|slot| drafts.given_back(slot)),
         );
-        // Another task's run asks before it stops, so Send stays for it.
-        let working = online && m.runs.working() && m.runs.hold_warning().is_none();
+        // Another task's run asks before it stops, so Send stays for it. A hold's cut fences the run
+        // it stops at once, so while that hold waits for the quiet it is the work.
+        let runs = m.runs.working() && m.runs.hold_warning().is_none();
         let stop = open
-            .filter(|_| working)
+            .filter(|&pair| runs || self.hold_waiting(pair).is_some())
             .map(|pair| StopFor::shown(pair, self, &m));
         let shown = Composer {
             online: online && !m.runs.maintenance_connection(),
-            working,
+            working: stop.is_some(),
             stop,
             stops,
             asking: m.compose.asking.as_ref().map(|(_, question)| Asking {
                 task: m.working_name(question.working()).map(str::to_owned),
+                offer: Some(question.offer()),
             }),
             chip: pick::chat_chip(
                 &self.prefs,
-                &m.runs.model_choice(),
+                &m.chip_choice(),
                 target,
                 m.compose.picker.as_ref().map(|(_, picker)| picker),
             ),
             slot,
             held,
+            held_for,
+            held_pictured,
+            given_back,
+            drawing_notice,
+            image,
+            app,
+            screen,
         };
         let told = std::mem::take(&mut m.compose.told);
         // Told again on each visit, so no box shows what was true before it was hidden.
@@ -642,9 +869,91 @@ impl Shell {
         m.compose.shown.as_ref().and_then(|shown| shown.slot)
     }
 
+    /// What the last composer says of the box's draft, and why its slot holds an unsent item.
+    pub(crate) fn box_says_for_tests(&self) -> (Option<Said>, Option<Why>) {
+        let m = self.chat.0.borrow();
+        let shown = m.compose.shown.as_ref().expect("the box shows");
+        (shown.given_back, shown.held)
+    }
+
+    /// Attaches an image to `slot` as its button will while `slot` shows and its model is `to`:
+    /// being prepared, or sealed with `result`.
+    pub(crate) fn attach_for_tests(
+        &self,
+        slot: SlotKey,
+        to: &kumochi_protocol::message::ScreenRecipient,
+        result: Option<Result<attach::Attachment, attach::SealError>>,
+    ) {
+        let (id, now) = self.pick_for_tests(slot, to);
+        let mut m = self.chat.0.borrow_mut();
+        let attached = &mut m.compose.attached;
+        let file = attach::Picked::File(std::path::Path::new("chart.png"));
+        assert!(attached.picked(id, file, &now).is_some());
+        if let Some(result) = result {
+            attached.sealed(id, result);
+        }
+        m.attach_changed(slot);
+    }
+
+    /// Opens the file window for `slot` as its button will while `slot` shows and its model is `to`,
+    /// and leaves it open.
+    pub(crate) fn pick_for_tests(
+        &self,
+        slot: SlotKey,
+        to: &kumochi_protocol::message::ScreenRecipient,
+    ) -> (attach::AttachId, attach::Context) {
+        let mut m = self.chat.0.borrow_mut();
+        let now = attach::Context {
+            shown: Some(slot),
+            to: attach::Recipient::Known(to.clone()),
+            ..self.attach_now(&m)
+        };
+        let attached = &mut m.compose.attached;
+        if let Some((id, attach::Shown::Preparing)) = attached.shown(slot) {
+            attached.remove(slot, id);
+        }
+        let over = attached.shown(slot).map(|(id, _)| id);
+        let id = attached.pick(slot, over, &now).expect("a file window");
+        m.attach_changed(slot);
+        (id, now)
+    }
+
+    /// What a press of the box on `slot` would be now.
+    pub(crate) fn attached_for_tests(&self, slot: SlotKey) -> attach::Press {
+        let m = self.chat.0.borrow();
+        m.compose.attached.press(slot, &self.attach_now(&m))
+    }
+
+    /// Whether `slot`'s next words would go linked to an app.
+    pub(crate) fn links_for_tests(&self, slot: SlotKey) -> bool {
+        self.chat.0.borrow().compose.boxes.app(slot).is_some()
+    }
+
+    /// Takes `slot`'s image off as its chip's button will.
+    pub(crate) fn remove_attached_for_tests(&self, slot: SlotKey) {
+        let mut m = self.chat.0.borrow_mut();
+        let (id, _) = m.compose.attached.shown(slot).expect("an image");
+        assert!(m.compose.attached.remove(slot, id));
+        m.attach_changed(slot);
+    }
+
+    /// Who an image picked in the box now would go to.
+    pub(crate) fn recipient_for_tests(&self) -> attach::Recipient {
+        self.attach_now(&self.chat.0.borrow()).to
+    }
+
     /// The composer the view was last told.
     pub(crate) fn composer_for_tests(&self) -> Option<Composer> {
         self.chat.0.borrow().compose.shown.clone()
+    }
+
+    /// The offer of the question the pump holds now, which its buttons answer.
+    pub(crate) fn asking_offer_for_tests(&self) -> Option<Offer> {
+        let m = self.chat.0.borrow();
+        m.compose
+            .asking
+            .as_ref()
+            .map(|(_, question)| question.offer())
     }
 
     /// A Stop pressed now on the open pair, whether or not the box shows one.
@@ -653,6 +962,11 @@ impl Shell {
             .open_session()
             .map_or(0, |session| session.generation());
         let m = self.chat.0.borrow();
-        Input::Stop(StopFor::shown(pair, self, &m))
+        let mut pressed = None;
+        let fence = self.link.input_fence();
+        press_stop(StopFor::shown(pair, self, &m), Some(&fence), |input| {
+            pressed = Some(input);
+        });
+        pressed.expect("a Stop is posted")
     }
 }

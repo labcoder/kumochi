@@ -6,7 +6,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use kumochi_protocol::constants::DEFAULT_ASSISTANT_NAME;
 use kumochi_protocol::message::{
-    ControlToBrain, Deleted, Phase, RunId, TaskCounts, TaskRunOutcome, TaskSeek, ThreadId,
+    AppName, ControlToBrain, Deleted, Phase, RunId, TaskCounts, TaskRunOutcome, TaskSeek, ThreadId,
     ThreadOp, ThreadRow,
 };
 use kumochi_shell_core::custody::{EditorId, Offer, Pane, Source};
@@ -21,7 +21,6 @@ use kumochi_shell_core::threads::{Paging, Turn};
 
 use super::super::{Next, Owed, Shell};
 use super::Visit;
-use super::compose::Asking;
 
 /// How long typing rests before a search is read.
 pub(crate) const SEARCH_DELAY: Duration = Duration::from_millis(150);
@@ -37,6 +36,22 @@ pub(super) struct Question {
     source: Source,
     offer: Offer,
     replacement: TaskReplacement,
+}
+
+/// What the card shows. The pump keeps the offer and matches answers by visit and editor.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct CardQuestion {
+    pub(crate) thread: ThreadId,
+    pub(crate) working: Option<String>,
+}
+
+impl fmt::Debug for CardQuestion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CardQuestion")
+            .field("thread", &self.thread)
+            .field("working_len", &self.working.as_ref().map(String::len))
+            .finish()
+    }
 }
 
 /// The page turns the tab offers, for the placement they were offered in: a press carries them
@@ -101,7 +116,7 @@ pub(crate) struct Cards {
     /// The assistant's name, for the Delete… question's note.
     pub(crate) assistant: String,
     /// The Needs you card whose reply asks first because another task works, and that task.
-    pub(crate) asking: Option<(ThreadId, Asking)>,
+    pub(crate) asking: Option<CardQuestion>,
     /// The pump's stamp for `open`, new each time it changes, so a detail entry names the pane
     /// it saw: Task A, the overview, then Task A again is another pane.
     pub(crate) pane: u64,
@@ -199,6 +214,8 @@ pub(crate) enum Opened {
         group: Option<Group>,
         /// Its latest run was stopped, so it can carry on.
         stopped: Option<Stopped>,
+        /// The app it was started from, boxed to keep the posted message small.
+        app: Option<Box<AppName>>,
     },
 }
 
@@ -239,12 +256,14 @@ impl fmt::Debug for Opened {
                 title,
                 group,
                 stopped,
+                app,
             } => f
                 .debug_struct("Task")
                 .field("id", id)
                 .field("title_len", &title.len())
                 .field("group", group)
                 .field("stopped", &stopped.as_ref().map(|s| s.run))
+                .field("app", app)
                 .finish(),
         }
     }
@@ -327,9 +346,38 @@ pub(super) struct Pump {
     pub(super) held_until: Option<(u64, Instant)>,
     /// The reader's turn whose read is out, until it lands or ends.
     turned: Option<Sent>,
+    /// The task whose rename editor is open, as the view reported it: Esc reaches that edit
+    /// while it is the task shown, whether or not its field has the focus.
+    renaming: Option<ThreadId>,
 }
 
 impl Pump {
+    /// `thread`'s rename editor opened.
+    pub(super) fn rename_started(&mut self, thread: ThreadId) {
+        self.renaming = Some(thread);
+    }
+
+    /// `thread`'s editor closed without an answer; another task's leaves this one.
+    pub(super) fn rename_ended(&mut self, thread: ThreadId) {
+        if self.renaming == Some(thread) {
+            self.renaming = None;
+        }
+    }
+
+    /// The thread whose open rename editor Esc reaches, and clears: only while it is the task
+    /// shown, since a task change hides the editor.
+    pub(super) fn renaming(&self) -> Option<ThreadId> {
+        let thread = self.renaming?;
+        matches!(self.open, Open::Task(id) if id == thread).then_some(thread)
+    }
+
+    /// Takes the open rename, for Esc's cancel of it.
+    pub(super) fn rename_cancelled(&mut self) -> Option<ThreadId> {
+        let thread = self.renaming()?;
+        self.renaming = None;
+        Some(thread)
+    }
+
     /// Whether `thread`'s card shows under Needs you, where its reply answers in place.
     pub(super) fn needs_you(&self, thread: ThreadId) -> bool {
         self.told.needs_you(thread)
@@ -408,14 +456,33 @@ impl Pump {
 }
 
 impl Shell {
+    /// The Tasks tab goes to New for the app Kumo was dropped on, linked to it if its name was found
+    /// and to nothing if not.
+    pub(in crate::platform::shell) fn start_linked(&mut self) {
+        match self.pulls.take_dropped() {
+            Some(app) => self.chat.link_new(app),
+            None => self.chat.unlink_new(),
+        }
+        self.retarget(|m| {
+            m.overview.show(Open::New);
+            m.overview.dirty = true;
+            if m.tasks.is_some() {
+                m.intend(Tab::Tasks);
+            }
+        });
+    }
+
+    /// Settles the task intent before either view projects its input.
+    pub(super) fn follow_task_intent(&mut self, now: Instant) {
+        self.deletes_due(now);
+        if let Some(row) = self.retarget(super::Model::follow_intent) {
+            self.acknowledge(&row);
+        }
+    }
+
     /// Reads a search whose typing rested, and posts the overview when what it shows changed.
     /// Only a link event other than streamed data, a list reply or a Tasks input projects again.
     pub(super) fn tasks_settle(&mut self, now: Instant) {
-        self.deletes_due(now);
-        let done = self.chat.0.borrow_mut().follow_intent();
-        if let Some(row) = done {
-            self.acknowledge(&row);
-        }
         let mut m = self.chat.0.borrow_mut();
         if m.overview.held_until.is_some_and(|(_, at)| now >= at) && m.browse.tasks_held() {
             m.hold_list(now);
@@ -466,6 +533,11 @@ impl Shell {
                         .find(|(_, cards)| cards.iter().any(|card| card.row.id == id))
                         .map(|(group, _)| *group),
                     stopped: m.stopped(id),
+                    app: m
+                        .browse
+                        .row(id)
+                        .and_then(|row| row.app.clone())
+                        .map(Box::new),
                 },
             },
             named: m.overview.named,
@@ -564,12 +636,12 @@ impl super::Model {
     }
 
     /// The card whose reply asks the one-task question, with the working task it would stop.
-    fn asking(&self) -> Option<(ThreadId, Asking)> {
+    fn asking(&self) -> Option<CardQuestion> {
         let (asked, thread) = self.overview.asked.as_ref().zip(self.lent)?;
-        let task = self
+        let working = self
             .working_name(asked.replacement.working())
             .map(str::to_owned);
-        Some((thread, Asking { task }))
+        Some(CardQuestion { thread, working })
     }
 
     /// The reply's question still shows on its visit, its draft is unspent, and Runs would send it.
@@ -580,16 +652,31 @@ impl super::Model {
         })
     }
 
+    /// Custody took back the name a run gave New's task, since no brain kept its turn: the tab that
+    /// has it open shows New, where its words went. A tab that shows moves input's target with it.
+    pub(super) fn task_unmade(&mut self, thread: ThreadId) {
+        if self.overview.open != Open::Task(thread) {
+            return;
+        }
+        self.overview.show(Open::New);
+        if self.tasks.is_some() && self.runs.target() == Target::Task(thread) {
+            self.intend(Tab::Tasks);
+        }
+        self.overview.named = true;
+        self.overview.dirty = true;
+    }
+
     /// Named, refused, unsent or dropped with the pair: input follows the tab's intent again,
     /// which compares the target first, so a move made meanwhile stays. Returns the open task's
     /// row while a completion it shows may still need acknowledging.
-    fn follow_intent(&mut self) -> Option<ThreadRow> {
+    pub(super) fn follow_intent(&mut self) -> Option<ThreadRow> {
         let stands = self.question_stands();
         if !stands && self.overview.asked.take().is_some() {
             self.overview.dirty = true;
         }
         if self.lent.is_some() && !stands && !self.holds_carry_on() && !self.runs.turn_owed() {
             self.lent = None;
+            self.runs.screen_recheck();
             let tab = if self.tasks.is_some() {
                 Tab::Tasks
             } else {
@@ -632,13 +719,20 @@ impl super::Model {
                 .custody
                 .decline(asked.source, &asked.offer);
         }
-        self.lent = None;
+        if self.lent.take().is_some() {
+            self.runs.screen_recheck();
+        }
         self.intend(Tab::Tasks);
     }
 
     /// A card's reply asks its one-task question, which Esc closes before it stops anything.
     pub(super) fn card_asks(&self) -> bool {
         self.overview.asked.is_some()
+    }
+
+    /// Where the card's open question was asked.
+    pub(super) fn card_question(&self) -> Option<Source> {
+        self.overview.asked.as_ref().map(|asked| asked.source)
     }
 
     /// Esc on a card's question: it closes as its Not now does. False when none was open.
@@ -738,7 +832,7 @@ impl super::Model {
     /// Whether a card's press goes on to custody: only from a Needs you card on the overview
     /// `visit` shows, with words. Otherwise why it goes nothing further: busy while another
     /// reply holds input's target, and nothing to say while its own question waits. It moves
-    /// nothing; [`Self::card_lend`] does once custody lets it go.
+    /// nothing; the shell lends the target once custody lets it go.
     pub(super) fn card_ready(
         &mut self,
         visit: &Visit,
@@ -762,20 +856,6 @@ impl super::Model {
             return Err(Some(Text::TurnBusy));
         }
         Ok(())
-    }
-
-    /// A card's reply custody let go or asks about lends input's target to its task until the
-    /// brain answers the turn, so the turn keeps its thread; a settle gives it back once nothing
-    /// holds it. False when the task can't be targeted.
-    pub(super) fn card_lend(&mut self, thread: ThreadId) -> bool {
-        if self.lent == Some(thread) {
-            return true;
-        }
-        let lends = self.lent.is_none() && self.runs.select_thread(Some(thread));
-        if lends {
-            self.lent = Some(thread);
-        }
-        lends
     }
 }
 

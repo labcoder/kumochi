@@ -67,9 +67,14 @@ async fn a_failed_load_request_cannot_delete_or_reinstall_until_its_worker_exit_
     )
     .expect("owner starts");
     let (mut installer, effects) = Installer::start(
-        [Durable::Installed, Durable::Absent, Durable::Absent],
-        [true; 3].map(Ok),
-        [true, true, false],
+        [
+            Durable::Installed,
+            Durable::Absent,
+            Durable::Absent,
+            Durable::Absent,
+        ],
+        [true; 4].map(Ok),
+        [true, true, false, false],
         &[],
         true,
     );
@@ -85,10 +90,10 @@ async fn a_failed_load_request_cannot_delete_or_reinstall_until_its_worker_exit_
     assert!(matches!(request, SpeechRequest::Load { .. }));
     assert_eq!(
         installer.remove(SpeechInput, Folder::Present),
-        (RemoveAnswer::Intent { token: 4 }, Vec::new())
+        (RemoveAnswer::Intent { token: 5 }, Vec::new())
     );
     assert_eq!(
-        installer.intended(SpeechInput, 4, Ok(())),
+        installer.intended(SpeechInput, 5, Ok(())),
         [Effect::Unload {
             part: SpeechInput,
             ask: 1
@@ -125,10 +130,99 @@ async fn a_failed_load_request_cannot_delete_or_reinstall_until_its_worker_exit_
         installer.reported(SpeechInput, lost),
         [Effect::Delete {
             part: SpeechInput,
-            token: 4
+            token: 5
         }]
     );
     assert_eq!(installer.reported(SpeechInput, lost), []);
+}
+
+#[tokio::test]
+async fn a_speak_answers_its_pcm_and_refuses_bad_text_and_bad_audio() {
+    let (inner, mut requests) = supervise::detached::<Speech>();
+    let speech = SpeechHandle {
+        inner,
+        deadlines: DEADLINES,
+    };
+    let longest = MAX_SPOKEN_BYTES;
+    for (reply, want) in [
+        (
+            SpeechReply::Spoken {
+                rate: 44_100,
+                pcm: vec![1, 0, 0xff, 0xff],
+            },
+            Ok((44_100, vec![1, -1])),
+        ),
+        (
+            SpeechReply::Spoken {
+                rate: 48_000,
+                pcm: vec![0; longest],
+            },
+            Ok((48_000, vec![0; longest / 2])),
+        ),
+        (
+            SpeechReply::Spoken {
+                rate: 8_000,
+                pcm: vec![0; 8_000 * 30 * 2],
+            },
+            Ok((8_000, vec![0; 8_000 * 30])),
+        ),
+        (
+            SpeechReply::Spoken {
+                rate: 8_000,
+                pcm: vec![0; (8_000 * 30 + 1) * 2],
+            },
+            Err(SpeechError::Native(NativeError::Synthesis)),
+        ),
+        (
+            SpeechReply::Spoken {
+                rate: 48_001,
+                pcm: vec![0; 2],
+            },
+            Err(SpeechError::Native(NativeError::Synthesis)),
+        ),
+        (
+            SpeechReply::Spoken {
+                rate: 44_100,
+                pcm: Vec::new(),
+            },
+            Err(SpeechError::Native(NativeError::Synthesis)),
+        ),
+        (
+            SpeechReply::Spoken {
+                rate: 44_100,
+                pcm: vec![1, 0, 0xff],
+            },
+            Err(SpeechError::Native(NativeError::Synthesis)),
+        ),
+        (
+            SpeechReply::Spoken {
+                rate: 0,
+                pcm: vec![1, 0],
+            },
+            Err(SpeechError::Native(NativeError::Synthesis)),
+        ),
+        (SpeechReply::NotLoaded, Err(SpeechError::NotLoaded)),
+        (SpeechReply::Loaded, Err(SpeechError::WorkerLost)),
+    ] {
+        let answered = async {
+            let (request, answer) = next(&mut requests).await;
+            let SpeechRequest::Speak { text, language } = request else {
+                panic!("a Speak");
+            };
+            assert_eq!((&*text, language), ("Olá.", SpokenLanguage::French));
+            answer.send(Ok((reply, Generation(0)))).expect("answered");
+        };
+        let (spoken, ()) = tokio::join!(
+            speech.speak("Olá.".to_owned(), SpokenLanguage::French),
+            answered
+        );
+        assert_eq!(spoken, want);
+    }
+    assert_eq!(
+        speech.speak(" ".to_owned(), SpokenLanguage::French).await,
+        Err(SpeechError::Native(NativeError::Input))
+    );
+    assert!(requests.try_recv().is_err(), "bad text is never sent");
 }
 
 /// A supervisor made fatal without a new exit, as when an idle worker's exit goes unconfirmed or a

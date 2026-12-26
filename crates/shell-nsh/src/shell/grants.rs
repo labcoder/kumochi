@@ -11,10 +11,10 @@ use kumochi_shell_core::presence::role::Report;
 
 use super::voice_settings::{Admission, SettingsHost};
 use super::{KeysLoss, KeysState, Next, Owed, Shell};
+use crate::platform::GrantReport;
 use crate::platform::erase::Page as Shown;
 use crate::platform::grants_view::{GrantRow, GrantsDisplay};
 use crate::platform::shortcut::keys_wired_for;
-use crate::platform::{GrantReport, Grants as _, Os};
 
 /// A mounted shortcut section's lease on the presses it sends: the section revokes it when it
 /// unmounts or its window loses focus, on the UI thread, whatever its host still passes on.
@@ -94,8 +94,16 @@ pub(crate) enum GrantPress {
 pub(super) enum GrantPage {
     /// Settings' Shortcut section, in the dock's panel or the app window.
     Settings(Admission),
-    /// Welcome's Shortcut page.
-    Welcome { window: u64, generation: u64 },
+    /// A Welcome page that draws permissions.
+    Welcome {
+        window: u64,
+        generation: u64,
+        step: Welcome,
+    },
+}
+
+pub(super) fn grants_in_welcome(step: Welcome) -> bool {
+    matches!(step, Welcome::Permissions | Welcome::Shortcut)
 }
 
 /// The open attempt's press: its row, the page and the mounted section's claim that drew it.
@@ -109,11 +117,14 @@ pub(super) struct Pressed {
 
 impl Shell {
     /// The rows this build can use: a grant the backend gates, for a feature that's wired.
-    pub(super) fn usable_grants(report: Report) -> Grants {
-        let usable: Vec<Grant> = Os::GATED
+    pub(super) fn usable_grants(gated: &[Grant], report: Report) -> Grants {
+        let usable: Vec<Grant> = gated
             .iter()
             .copied()
-            .filter(|&grant| grant != Grant::Keys || keys_wired_for(report))
+            .filter(|grant| match grant {
+                Grant::Keys => keys_wired_for(report),
+                Grant::Microphone | Grant::Screen => false,
+            })
             .collect();
         Grants::new(&usable)
     }
@@ -131,11 +142,16 @@ impl Shell {
                 }
                 admission.generation
             }
-            GrantPage::Welcome { window, generation } => {
+            GrantPage::Welcome {
+                window,
+                generation,
+                step,
+            } => {
                 if self.quit
                     || self.inert()
                     || window != self.window
-                    || self.page != Shown::Welcome(Welcome::Shortcut)
+                    || !grants_in_welcome(step)
+                    || self.page != Shown::Welcome(step)
                     || self.prefs.view_generation() != Some(generation)
                 {
                     return false;
@@ -197,7 +213,7 @@ impl Shell {
         self.grant_effects(effects);
     }
 
-    /// Welcome's Shortcut page left, by Continue, Back or closing Welcome: the attempt it pressed
+    /// A Welcome page with grants left, by Continue, Back or closing Welcome: the attempt it pressed
     /// for ends, handed off or not, so neither a return to the page nor its helper outlives it.
     pub(super) fn grant_welcome_left(&mut self) {
         let welcome = |pressed: &Pressed| matches!(pressed.page, GrantPage::Welcome { .. });
@@ -294,6 +310,7 @@ impl Shell {
                 self.publish_shortcut();
                 return;
             }
+            GrantReport::Dropped(id) => self.grants.dropped(id),
             GrantReport::Unread(grant, read) => self.grants.unread(grant, read),
         };
         self.grant_effects(effects);
@@ -385,6 +402,7 @@ mod tests {
         let page = GrantPage::Welcome {
             window: shell.window,
             generation: 1,
+            step: Welcome::Shortcut,
         };
         (shell, page)
     }
@@ -418,6 +436,56 @@ mod tests {
         shell.grants.row(Grant::Keys).and_then(|row| row.open)
     }
 
+    #[test]
+    fn welcome_permissions_refreshes_then_hands_off_and_leaving_retires_the_helper() {
+        use crate::platform::welcome_view::WelcomeInput;
+
+        let (mut shell, _) = shell();
+        let step = Welcome::Permissions;
+        shell.show(Shown::Welcome(step));
+        let window = shell.window;
+        let tell = |shell: &mut Shell, press| {
+            shell.welcome_pressed(window, 1, step, WelcomeInput::Grant(press));
+            effects(shell)
+        };
+        let [Effect::Read(Grant::Keys, read)] = tell(&mut shell, GrantPress::Check)[..] else {
+            panic!("show reads the row before any press");
+        };
+        shell.grant_told(GrantReport::Read(Grant::Keys, read, Some(OFF)));
+        assert_eq!(effects(&mut shell), []);
+        let state = shell.grants_display().rows[0].state;
+        assert_eq!(state.seen, OFF);
+        let visit = Visit::new(10);
+        let ask = GrantPress::Ask {
+            grant: Grant::Keys,
+            revision: state.revision,
+            how: How::Settings,
+            visit: visit.claim(),
+        };
+        let [Effect::Read(Grant::Keys, read)] = tell(&mut shell, ask.clone())[..] else {
+            panic!("the button checks again before asking");
+        };
+        shell.grant_told(GrantReport::Read(Grant::Keys, read, Some(OFF)));
+        let [Effect::Ask(id, Grant::Keys, How::Settings)] = effects(&mut shell)[..] else {
+            panic!("the fresh read permits the handoff");
+        };
+        shell.grant_told(GrantReport::Asked(id, Ok(Route::Settings(Guide::List))));
+        assert_eq!(
+            effects(&mut shell),
+            [
+                Effect::Follow(id),
+                Effect::Helper(Some((id, Grant::Keys, Guide::List)))
+            ]
+        );
+        shell.welcome_pressed(window, 1, step, WelcomeInput::Continue);
+        assert_eq!(shell.page, Shown::Welcome(Welcome::Voice));
+        assert_eq!(
+            effects(&mut shell),
+            [Effect::Helper(None), Effect::Release(id, End::Dismissed)]
+        );
+        assert_eq!(tell(&mut shell, ask), []);
+    }
+
     /// A press reads first, its read asks, and the shortcut section draws the opened handoff.
     /// Mutations: ask without the read; owe nothing; leave the section's row stale.
     #[test]
@@ -434,13 +502,10 @@ mod tests {
             attempt,
             Ok(Route::Settings(Guide::List)),
         ));
-        assert_eq!(
-            effects(&mut shell),
-            [
-                Effect::Follow(attempt),
-                Effect::Helper(Some((attempt, Grant::Keys, Guide::List)))
-            ]
-        );
+        let handoff = effects(&mut shell);
+        assert_eq!(handoff.len(), 2);
+        assert!(handoff.contains(&Effect::Follow(attempt)));
+        assert!(handoff.contains(&Effect::Helper(Some((attempt, Grant::Keys, Guide::List)))));
         assert_eq!(open(&shell), Some((attempt, Open::Settings(Guide::List))));
         let row = shell.grants.row(Grant::Keys);
         assert_eq!(shell.shortcut, shell.shortcut.granting(row));
@@ -449,10 +514,27 @@ mod tests {
             [Effect::Show(attempt)]
         );
         shell.grant_pressed(page, GrantPress::NotNow(attempt));
+        let ended = effects(&mut shell);
+        assert_eq!(ended.len(), 2);
+        assert!(ended.contains(&Effect::Helper(None)));
+        assert!(ended.contains(&Effect::Release(attempt, End::NotNow)));
+    }
+
+    #[test]
+    fn only_gated_grants_with_wired_features_have_rows() {
+        use kumochi_shell_core::presence::role::Role;
+
+        let gated = [Grant::Microphone, Grant::Keys, Grant::Screen];
+        let rows = |gated_by_platform: &[Grant], report| {
+            let grants = Shell::usable_grants(gated_by_platform, report);
+            gated.map(|grant| grants.row(grant).is_some())
+        };
         assert_eq!(
-            effects(&mut shell),
-            [Effect::Helper(None), Effect::Release(attempt, End::NotNow)]
+            rows(&gated, Report::wired(&[Role::Keys])),
+            [false, true, false]
         );
+        assert_eq!(rows(&gated, Report::wired(&[])), [false; 3]);
+        assert_eq!(rows(&[], Report::wired(&[Role::Keys])), [false; 3]);
     }
 
     /// An attempt handed to System Settings, with the helper it opened.
@@ -532,6 +614,25 @@ mod tests {
             shell.owed.is_empty(),
             "a stale attempt's reports change nothing"
         );
+    }
+
+    #[test]
+    fn a_tile_end_refreshes_only_its_handoff_and_is_not_permission() {
+        let (mut shell, page) = shell();
+        let attempt = handed(&mut shell, page);
+        shell.grant_told(GrantReport::Dropped(attempt));
+        let [Effect::Read(Grant::Keys, read)] = effects(&mut shell)[..] else {
+            panic!("one read for this handoff");
+        };
+        assert_eq!(open(&shell), Some((attempt, Open::Settings(Guide::List))));
+        shell.grant_told(GrantReport::Read(Grant::Keys, read, Some(OFF)));
+        assert_eq!(effects(&mut shell), []);
+        assert_eq!(open(&shell), Some((attempt, Open::Settings(Guide::List))));
+        shell.grant_helper_dismissed(attempt);
+        effects(&mut shell);
+        shell.grant_told(GrantReport::Dropped(attempt));
+        assert_eq!(effects(&mut shell), []);
+        assert_eq!(open(&shell), None);
     }
 
     /// A handoff ends when the page that pressed it is dismissed, another of its host's sections
@@ -664,6 +765,7 @@ mod tests {
         let stale = GrantPage::Welcome {
             window: shell.window,
             generation: 2,
+            step: Welcome::Shortcut,
         };
         assert_eq!(press(&mut shell, stale, How::Main), []);
         shell.page = Shown::Welcome(Welcome::Voice);

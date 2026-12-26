@@ -87,15 +87,61 @@ Quartz is live while AppKit's screens change only when its run loop delivers the
 screen-parameters notification, so the reader refuses as `Lagging` a primary screen whose frame
 isn't Quartz's primary display at the origin, and the dock reads again on that notification
 (`DisplayWatch`). One read gives the work area, the scale and the primary display's height in
-points, which flips the dock's frame back to AppKit's bottom-left points. The mapping takes Quartz
-displays (top-left global points, each mode's pixel size and whether it mirrors) and maps them onto physical pixels with one integer scale. It refuses the
-same arrangements the screen worker's `capture/layout.rs` refuses: none, mirrored, a fractional
-or mixed scale, a fractional or overflowing rectangle, or overlapping displays. It also refuses an
-arrangement with no display at the Quartz origin. So the shell never places onto a desktop whose
-picture the worker would refuse. A pointer is given to its display in points, before scaling. The same mapping gives the
-NativeShell hold its pointer (`cursor`, a null-source `CGEvent`'s location) and the primary
-display with the desktop's scale (`primary_display`), each read from Quartz on any thread with no
-permission, and none on an arrangement it refuses. `TransparencyWatch` follows Reduce
+points, which flips the dock's frame back to AppKit's bottom-left points.
+
+**The Mac's physical pixels.** macOS has no desktop-wide pixel space, so Kumochi builds the one
+Windows gives it. `kumochi_protocol::geometry::quartz::displays` takes Quartz's displays
+(top-left global points, each mode's pixel size) and maps each at its own whole scale. The
+screen worker's `capture/layout.rs` calls the same function, so a physical point names the same
+pixel to both.
+
+- A display's pixels are its own: its points times its scale. A MacBook at 2× beside an
+  ordinary monitor at 1× maps both.
+- Quartz arranges displays in points, so pixel rectangles don't tile once scales differ. Each
+  origin is the Quartz origin times the **largest scale on the desktop**. Every pixel rectangle
+  then lies inside its point rectangle at that scale, and those don't overlap. The primary is at
+  the Quartz origin, so it is `[0, 0, pixels]` whatever sits beside it, and a desktop with one
+  scale maps as points times that scale everywhere.
+- A display below the largest scale leaves a gap beside and below it. A pixel there is on no
+  display, like one past the desktop's edge. Nothing produces one: a point is given to its
+  display in points, before scaling, and then to that display's pixels: the product is rounded
+  on the display's own scale first and `Display::offset`, whole pixels, moves it to its place
+  after, so a point at a display's edge can't round across it. The offset also holds for a
+  window hanging off its display.
+- A display that doesn't map is left out alone: a fractional scale, a mode that can't be read,
+  a fractional or overflowing rectangle, or points another display already covers. The last is
+  a software mirror's copy; the display at the Quartz origin is decided first, so a copy never
+  displaces it. With hardware mirroring Quartz lists the set's one display, which maps like any
+  other.
+- One left out because its origin doesn't fit decides nothing for the others: it neither sets
+  the largest scale nor wins an overlap. A display that does map at a scale so large that
+  another's origin no longer fits beside it still leaves that other out. And a display taken
+  out at one largest scale stays out if deciding the rest again lowers that scale to one it
+  would fit. No real desktop is near those numbers.
+- Only a primary that doesn't map refuses the desktop (`UnsupportedLayout`). The primary is the
+  first display Quartz lists at its origin. The dock then has nowhere to go until the next
+  screen-parameters notification, as for `Lagging`; no other display is ever taken for the
+  primary, not even a mirror's copy over the same points while the primary's own mode can't be
+  read.
+
+```mermaid
+flowchart LR
+    Q[Quartz displays, in points] --> M[quartz::displays]
+    M --> D[shell-core Desktop: primary, work area, pointer]
+    M --> C[screen worker: display under a point, seal check]
+    D --> P[dock, peek, stage, marks: the primary only]
+    C --> X[capture at that display's own DPI]
+```
+
+The same mapping gives the
+NativeShell hold its pointer (`cursor`, a null-source `CGEvent`'s location) on its own display's
+pixels and the primary
+display with its scale (`primary_display`), each read from Quartz on any thread with no
+permission. The pointer has none on a display that doesn't map, and neither has one while the
+primary doesn't. Distances across two displays at different scales mean nothing. A hold's line
+never crosses: it keeps only the points on its own display. Only the dead zone of a hold that
+starts on another display is measured across two.
+`TransparencyWatch` follows Reduce
 Transparency on the main thread for the dock's backdrop.
 The work area comes from AppKit's bottom-left `visibleFrame`, flipped against the primary display
 and rounded inwards to whole pixels; a frame that is empty or leaves the primary display has no work area.
@@ -136,9 +182,10 @@ usable band. A resize can refit the drawing within that same band rather than ju
 panel, even if the dock re-anchors after the resize arrives. A change to the work-area origin or
 scale starts with a fresh choice. If no band is usable, retry with only the dock and peek reserved,
 then use the inset work area as a last resort. On a display too small for both, an open panel
-can cover a drawing and its entrance can play unseen. Opening or closing a panel updates
-placement before the next paint;
-when the dock lands, panels re-anchor before the stage is recomputed. While a drawing is on
+can cover a drawing and its entrance can play unseen. NativeShell reserves overlapping Chat
+glass before admission, and `stage::admission` gives its new pose up to 100 ms to present
+([the typing panel](shell-nsh.md#the-typing-panel)). When the dock lands, panels re-anchor
+before the stage is recomputed. While a drawing is on
 screen it keeps its stage as long as that stage still fits inside the newly chosen one, or
 inside its own band's stage, for the same work area, dock layout and scale. The second check
 matters beside a corner dock, where closing a panel can make another band the largest. A drawing that stays put is easier to follow than one
@@ -148,8 +195,10 @@ to a panel, a dock move or a display change can re-place it, and a drawing that 
 screen takes the best stage at that moment. "On screen" means any scene the presenter holds,
 including one that hasn't painted yet. A reconnect counts as a cleared screen, so recovered
 drawings take the best stage. A drawing that replaces one still held takes the kept stage,
-which may be smaller than the best one, until the screen clears. The typing panel
-retains its accepted size when re-anchored, like Threads and Settings.
+which may be smaller than the best one, until the screen clears. So does one added beside a held
+drawing: after a panel closes, a second drawing can be drawn smaller than the freed room needs, and
+one that was made smaller while the panel was open stays that size until the stage next changes.
+The typing panel retains its accepted size when re-anchored, like Threads and Settings.
 A retained GPUI display observer refreshes the dock's scale and anchor,
 the drawing stage and a shown overlay's bounds after display changes. Existing views snap
 to the new stage; their scene clocks and prepared geometry stay intact. See
@@ -275,17 +324,8 @@ set or peak memory. `--duration 1..60` shortens a harness smoke check, not an ac
 open; a gate launch is otherwise onboarded.
 The task checks that the same shell, brain and both workers survive the sample and waits for all
 four to exit. Run only in an agreed quiet window; the benchmark sends no input.
-`--baseline <checkout>` builds and samples older Gate source with the same counters; the checkout
-must have NativeShell, and both quit through `--quit-after-ms`. `--panel` and `--paint-check` pass a GPUI shell's flags, so they
-take only `--prebuilt` GPUI images.
-`--panel` opens the shell's panel programmatically before settling, so the sample
-includes the panel's steady-state resources rather than only the dock before any panel opens.
-Current and baseline measurements both omit input diagnostics and use the same thirty-second
-settle. For a separate dock-paint check on the current shell, add `--paint-check` (also works
-with `--prebuilt`, not `--baseline`). That run passes `--input-diagnostics` and
-`--settle-after-ms=30000`, checks that the shell started the interval, and fails unless
-`dock paints settled=N` at Quit reports zero. Don't compare its instrumented CPU or memory
-rows against an ordinary baseline.
+`--baseline <checkout>` builds and samples older Gate source with the same counters and settle; the
+checkout must have NativeShell, and both quit through `--quit-after-ms`.
 
 Geometry tests cover all anchors, negative work-area origins, edge containment, the
 hidden-panel boundary and the overlay. Transparency, cross-process click-through, native
@@ -345,8 +385,18 @@ The caller gives each bind its deadline. Once bound, `Binding::ask` mints the bo
 - `Shown` (`Hidden`, `At` or `Uncertain`) changes only on the answer to the request out: a
   `Place`'s before its deadline, a `Hide`'s whenever it comes. A stale or duplicate id changes
   nothing.
+- With no request out, the shell's word of where the dock shows now counts too (`refreshed`: a
+  display change or a drag's end moved or dropped it). A dock that left its place that way had no
+  `Hide` asked: the system dropped it and nobody chose to, so it is wanted there again, once.
+  If that `Place` fails the dock stays `Uncertain`, and a second word that it's gone asks nothing.
+  During Kumo's pull the want waits for the let-go, and a newer want replaces it. A shell on its
+  way out stops the placing instead, so a quit asks nothing back.
 - At its deadline a `Place` has failed for good: the dock is `Uncertain`, a `Hide` goes out behind
   it unless something newer is wanted, and a late `Done` is dropped.
+- A person's move is asked with `pick`, the saved place and the recovery of a dropped dock with
+  `want`. `failed` says the newest pick was answered with a failure or went unanswered, until the
+  person picks again or the dock reaches a place; automatic placements never set it, and a stopped
+  dock keeps it. Settings says so under **Bar position**.
 - A `Hide` is an undo, so it has no deadline: it waits for its answer or the surface's end, and a
   newer want waits behind it.
 - A `Refused` or `Gone` answer, the window's destruction and the quit stop it: what is out ends
@@ -435,7 +485,8 @@ flowchart LR
   [pointer's line](#a-screen-holds-pointer-line) instead. When the picture isn't included,
   the line under the status says why, in place of the settings notice; when it is, nothing
   shows and history carries its icon. The typing panel shows the same line when no voice
-  status does. A hold that is voice only from the start shows nothing.
+  status does. A hold that is voice only from the start shows nothing,
+  unless its model can't be sent images: then the line says so from the start.
   `Presence::refresh_screen` pushes the line after link events and dock refreshes; it
   compares first, so a batch that changes nothing allocates nothing.
 - **Screen note.** The same refresh tells the conversation's model (`Threads::screen_sees`)
@@ -478,7 +529,12 @@ band and pass-through beyond it are desk checks.
 Shell core places every shape of the dock from one edge. `Position::peek_shapes` takes the saved
 place, the physical work area and the current scale, and returns all the shapes or none: an area
 too small for any of them refuses the whole place. Centres are computed in physical pixels and
-rounded once. Sizes below are logical pixels.
+rounded once. Where the scale is a whole number, each shape then starts on the whole logical
+pixel nearest to where its centre and half its size put it, so every shape is on whole logical
+pixels as long as the work area is. A shape an odd number of logical pixels long, such as a
+side's panel clipped to 599, sits half a pixel off the centre. That's the only place a Mac's
+window sits: AppKit floors a frame's half point, so a dock laid out on an odd pixel at 2x never
+read back where it was asked. At other scales nothing is moved. Sizes below are logical pixels.
 
 - **Bar.** The pill is 64 × 6, normally 5 from its edge, upright on the side edges. Along-edge positions run
   left to right or top to bottom between the 76 centre insets, which keep the bar's ends 44 from
@@ -489,15 +545,33 @@ rounded once. Sizes below are logical pixels.
   stays on the top edge even over a side inset. The card and panel still fit within the work area.
 - **Band and corridor.** The band is 96 × 24 against the edge around the bar. The corridor is the
   band's width from the edge to the card.
-- **Peek.** The 340 × 92 card, radius 22, is 64 from a top edge and 30 from the others, centred on
-  the bar and pushed to stay 12 inside the work area. On a work area too small for it, the card
+- **Widths.** `DockArea::widths` holds the peek's and panel's widths at 100% text, and `Widths` is
+  the one place that turns the saved Panel width into them. The text size multiplies them. The panel
+  then opens at no more than half the work area, or 520 where half is less, and the peek inside the
+  work area less its margins, so two choices can come out equal on a small display. GPUI never sets
+  them and keeps Small's.
+
+  | Panel width | Peek | Panel |
+  |---|---|---|
+  | Small | 340 | 520 |
+  | Medium, the default | 480 | 720 |
+  | Large | 600 | 900 |
+
+- **Peek.** The card, 480 × 92 at Medium, radius 22, is 64 from a top edge and 30 from the others, centred on
+  the bar and pushed to stay 12 inside the work area. It grows with the text size: its width, and the
+  61 of its height that hold words, while the 31 above and below them stay. A wrapped shortcut hint
+  adds its lines (`DockArea::taller`). On a work area too small for it, the card
   shrinks to what fits inside those margins (140 × 110 gives a 116 × 34 card) rather than leave it.
-- **Kumo.** A 64 square centred on the card's upper side. Kumo is a picture and owns no input pixels.
+- **Kumo.** A 64 square centred on the card's upper side. Kumo owns no input pixels while his pull
+  is off ([kumo.md](kumo.md#the-pull)). With it on, each row is his from the cloud's left edge to its
+  right, over the corridor and card. That outline leaves out the drawn body's soft joins, and on the
+  peek it stays within a physical pixel of it, either way.
   On a side edge, the card moves down only as far as needed to make room for Kumo above it,
   stopping at the card's lower margin if the work area is too short for both. The bar stays put,
   and Kumo keeps the same place on the card at either end. A place whose Kumo square would
   leave the coordinate range is refused.
-- **Panel.** 520 wide, at most 600 tall and never taller than the work area less 48, radius 22,
+- **Panel.** 720 wide at Medium and at most 600 tall, both times the text size, radius 22. It is never taller
+  than the work area less 48, nor wider than half the work area, or 520 where half is less. It is
   24 from the edge, centred on the bar and kept 12 inside the work area.
 
 The bare peek shows the saved centre-of-screen position at top centre without changing the
@@ -550,8 +624,9 @@ Only `Surfaces` asks for a hide, and the hide names its opening.
 
 - **The peek's holders.** `PeekHolders` tracks the pointer and a voice turn, each on its own, and one
   deadline that every holder only extends, so none ever shortens another. Leaving the owned rows
-  gives 260 ms of grace, a touch or pen tap on the bar six seconds, a spoken turn's end 1.5 s and a
-  failed one's six seconds; a turn dropped before anything was said gives none. A tick carries
+  gives 260 ms of grace, a touch or pen tap on the bar six seconds, a spoken turn's end 1.5 s, a
+  failed one's six seconds, and one that ends on words the time they take to read
+  (`Ending::Read`); a turn dropped before anything was said gives none. A tick carries
   only the clock, so a late timer closes nothing whose deadline still runs. The dock owns no pixel
   under a fullscreen app, once the panel reports `Shown`, or while the window is shown and not
   minimized. Showing the panel or the window, and entering or leaving fullscreen, releases the
@@ -561,9 +636,11 @@ Only `Surfaces` asks for a hide, and the hide names its opening.
 - **Requests to type.** Only a click inside the open peek, the shortcut's double tap, the tray's
   icon or Open command and the window's "Back to the dock" make one; a hover, a tap or click on the bar, voice and
   every report never do. While a window exists, minimized or not, every request but "Back to the
-  dock" shows that window on the asked tab instead. The double tap does nothing under a
-  fullscreen app; an unknown fullscreen state counts as clear. Esc restores the previous app
-  only for a peek click or a double tap, never for a tray ask.
+  dock" shows that window on the asked tab instead. A double tap while Kumo sits on an app
+  (`SeatedDoubleTap`) asks for the New task box, with the keyboard in it
+  ([kumo](kumo.md#the-seat)). The double tap does nothing under a fullscreen app; an unknown
+  fullscreen state counts as clear. Esc restores the previous app only for a peek click or a
+  double tap, never for a tray ask.
 - **Leaving.** A departure to another app closes the panel only after its activation. The tray's
   icon closes a wanted panel, and a tray click within 250 ms of a departure's close is that same
   gesture and does nothing. A fullscreen report closes the docked panel itself and leaves the
@@ -709,6 +786,31 @@ the answer text, and hands it the steps it lets through.
   and held chunks go.
 - Scene ids, revisions and counts are the only things it reports; its errors never carry labels.
 
+### A stored drawing shown again
+
+`presenter/preview.rs` shows one stored drawing from history ([the stream](ipc.md#a-stored-scene-for-history))
+with no fifth renderer slot. `Presenter::show_preview` takes the whole log only while nothing
+live owns the host: a connection in the live phase with no scene, admission, held frame,
+retirement or worker job, and the dropper running; otherwise it answers `Busy`. A log of another
+layout version or not an overlay is `Unshowable`. The log replays on recovery's own job, off the
+UI thread, and its final still installs only if the host is still idle and the still fits the
+same 64 MiB residency and paint limits a live scene gets; it paints at rest, beside nothing.
+
+- It is never live membership: `on_screen()` leaves it out, so no history row reads as shown,
+  and nothing about it reaches the brain, the model, speech or the logs.
+- It follows the host's stage. A dock or panel change moves the still onto the new stage in
+  place, as a live drawing's view is moved, and its next sample reports the change.
+- Live work comes first. The first data frame naming a live scene, Clear (Esc's or the brain's),
+  a failed paint and the connection's end each end it; its replay is cancelled and its frame and
+  view go to the dropper. A replay answered after its end installs nothing.
+- The shell keeps it to what the histories want: an ask revoked by a thread switch, a delete, a
+  main Clear, an erase or the connection's end takes it down at the next settle, and one the
+  presenter ended or refused marks the row's ask unavailable. A page that no longer names the
+  row revokes only an ask still waiting for its read slot: a sent or shown preview ends with the
+  visit, the thread or the connection, not with a later page.
+- A failed paint of it tells the brain nothing, but `owner::ack_paint` samples again, so the
+  host follows it down in the same turn.
+
 An Esc press that revoked a pending hold's input belongs to that hold, and to the run the
 hold became, once the hold is torn down. It never goes on to the ordinary Esc action, so it
 leaves the drawing up. The teardown can be applied before the press is:
@@ -770,6 +872,65 @@ held-word recovery only for its own gesture, leaving a newer hold's copy recover
 
 [ipc](ipc.md#scenes-and-recovery) has the recovery states and the install rules.
 
+### Clearing drawings on an app switch
+
+The pump keeps one `app_switch::Over` for its whole life and gives it each `NativeEvent::Front`,
+the process of the window in front. When `Over::front` says that is another app than the last one,
+the drawings shown over that one go, through `presenter::owner::app_switched`. Because it is fed
+all along, a drawing first shown while the panel is in front already has its app: the last other
+one seen. A switch before any drawing shows only moves that app.
+
+Only a drawing that was on screen over the last app goes. `Front` carries when the platform read
+which app is in front, not when the event that prompted the read came. Each scene keeps when a
+frame of it was first presented, taken as the present returned, through later steps, cuts and
+hosts. One presented by the switch, or at the same instant, goes, at once or when that frame's receipt
+arrives, since the pump may hear the two in either order. One first presented after it stays, so a
+drawing still being admitted, prepared or painted shows over the new app; so does the successor of a
+frozen picture, though the picture goes. The platform sees a switch slightly after it happens, and a
+drawing first presented in between goes too. A stored drawing shown again from history goes the way Hide takes
+it: its row offers it again, and the brain hears nothing.
+
+If clearing a drawing on an app switch cuts a hold's frozen frame before capture completes, the
+release gives up the picture and sends the words alone.
+
+Each platform only reports, and nothing polls:
+
+- **Windows** reports from the dock's fullscreen watch, whose foreground hook runs for the shell's
+  life ([Fullscreen](shell-nsh.md#fullscreen-on-the-primary-display)). It reads the window in front
+  when an event is delivered, never the event's own window, which may since have closed or been
+  recycled, and reports a process only when it changes. Windows sends no event when a window that
+  opened behind the app in front first comes forward, so the watch also owns an
+  `ActivationListener` from its start to its stop
+  ([The screen watch's sources](#the-screen-watchs-sources)). The shell's message only prompts the
+  same read, when no event has read that window yet. If the listener can't be made, a warning is
+  logged and the hooks carry on alone.
+- **The Mac** reports from `platform::macos::foreground`: the frontmost application at the start,
+  then at each `NSWorkspaceDidActivateApplicationNotification`, on the main thread. It refuses to
+  start on any other thread. It stops with the backdrop watch as the quit starts, which a binding
+  that doesn't retire in time can't skip.
+
+Neither is the screen watch's hook, which feeds the same comparison into its own foreground bit
+([The screen watch's sources](#the-screen-watchs-sources)).
+
+`front` compares known foreign processes, not windows. Neither an unknown owner (0) nor
+Kumochi's own windows change the comparison, so the panel taking the front and handing it back
+dismisses nothing. A taskbar or switcher window owned by another process counts, even if the user
+cancels Alt+Tab. `AppSwitch` and the Windows `platform::foreground` hook, which would listen only
+while an overlay shows, have no caller.
+
+`presenter::owner::app_switched` goes through `escape::app_switched` and the same
+`scene_effects` dispatch as Esc. The presenter clears those overlays with their own
+admissions, remembering them across reconnects. The runs release matching snapshot
+credit first, not the hold, typed recovery or unrelated drawings. `ClearScenes` names the
+removed scenes for the brain's history. A replacement whose successor was already cleared removes
+its victims without a handoff. Frozen pictures keep their surface until the successor paints:
+a local cut drops the stage's retained overlays without dropping a screen successor's first-paint
+guard. If the successor paints first, advancing its next step ends the handoff before resetting
+the paint record. Screen marks keep their own watch. No stop or fence goes out:
+the run can draw a new scene, but a cleared scene cannot resume. A draw call that has stored no
+step yet goes on, since `ClearScenes` ends only what it names
+([Two clears](ipc.md#scenes-and-recovery)); the user's Clear and Stop still end it.
+
 ### The drawing owner's sequencing
 
 `presenter/owner.rs` in shell-core holds the shell's sequencing of the presenter, with no GPUI
@@ -777,6 +938,9 @@ import: the order a paint is acknowledged in (`ack_paint`: a failure's effects f
 `StepShown` while the paint counts, then the first paint's start) and the scene watchdog's arming
 (`watchdog`, and `watchdog_fired` or `watchdog_fired_at` at the timer's own time, which do nothing
 once the deadline or the session has changed).
+The watchdog also tells the port whether that instant ends an authored rest: a future motion
+boundary or an authored `after` start, not an admission, expiry, or a later speech onset. The
+port's default keeps its existing deadline-only timer.
 It also dispatches the presenter's effects in order (`scene_effects_at`: a broken stream or a
 refused control ends the connection, and a consumption that ends the session stops the dispatch),
 applies a worker's completion after the effects already ready (`completed`), routes a stop
@@ -792,9 +956,9 @@ frame callbacks and syncs the overlay. `Presence` keeps thin wrappers named `pai
 `frame_at` arms the window's next frame or idles the loop.
 
 Two port hooks serve a shell that paints through the renderer's `Painter`; the GPUI driver keeps
-both empty defaults. `Port::cut` runs once per dispatch that sends a `ClearDrawing`, `StopScenes`,
-`StepFailed` or `SceneFailed`, and when the connection is forgotten (`forget_scene_connection`,
-public so a shell's own link end can call it). Hooking the dispatch rather than its callers means
+both empty defaults. `Port::cut` runs once per dispatch that sends a `ClearDrawing`, `ClearScenes`,
+`StopScenes`, `StepFailed` or `SceneFailed`, and when the connection is forgotten
+(`forget_scene_connection`, public so a shell's own link end can call it). Hooking the dispatch rather than its callers means
 every clear, stop and failed scene cuts, whichever path made it: `stop_run`, Esc's stop, a failed
 step or paint, a refusal or a refused send. A `StepFailed` always carries the scene's stop point,
 so it always cuts. A scene the brain removes sends nothing, so it doesn't cut; the next frame
@@ -921,6 +1085,19 @@ Points are physical desktop pixels, and the overlay covers the primary display f
 desktop's origin, so a point needs only the display's scale to become the overlay's logical
 pixels. A point is drawn at its pixel's centre, where the painter puts it.
 
+NativeShell freezes the sampled trail at the native key-up instant without adding the release
+pointer. A cursor read completed at or after that instant makes the release voice-only, even if
+its queued tick was due earlier. The receipt budget also begins at key-up, not when the pump
+hears the event. The trail stays opaque for
+1,000 ms and fades to zero at 1,500 ms; the newest point remains opaque. Expired points
+are removed before either drawing or sending anything derived from them. A lone point
+has no ink. The stage receipt must match the release's frozen frame, and the display and scale
+must still match; refused or unconfirmed ink is voice only. The frozen image remains unchanged
+until the capture seals or ends, then fading continues from the frozen clock. A valid release on
+another display captures that display without ink from the primary. If a primary frame is still
+out, the secondary release waits for the mask decision under the same key-up deadline; refusal
+or timeout is voice only. GPUI still uses the legacy opaque producer.
+
 **While the keys are down** (`presence/voice.rs`). A hold whose recognition went out as
 `ScreenHoldRecognized` starts a sampler from where the pointer was read at recognition. A hold
 whose pointer couldn't be read then still sends the screen, with no line.
@@ -995,12 +1172,18 @@ of 2, 256 and 2,048 points, and a sampler's worst case of a new point on every f
 
 Screen marks stay up only while nothing may have changed the screen
 ([Screen scenes in the shell](scene.md#screen-scenes-in-the-shell)). What tells the
-watch on Windows is shell-core's `platform/windows/screen_watch.rs`, beside the `Sources` trait
-it implements, so any shell can start it. The GPUI shell makes it with a wake (`Wake`, an
+watch on Windows is shell-core's `platform/windows/screen_watch.rs`, and on the Mac
+`platform/macos/screen_watch.rs` ([The Mac's sources](#the-macs-sources)), each beside the
+`Sources` trait it implements, so any shell can start it. The GPUI shell makes it with a wake (`Wake`, an
 `Arc<dyn Fn()>`) that queues a `PresenceEvent::ScreenWoke`, and `Presenter::watch_sources`
 installs it once when a Windows presence is created. The shell's keyboard arm, proxy and overlay
 call its `heard` and `changed`.
-The Windows platform guard stays: other platforms install no source, so the watch refuses
+Which bit an event sets is one rule for every system, `platform/screen_watch/rule.rs`: a
+held talk key's repeats, the app the watch began over, and a click or a foreground notice that
+only refuses a pending capture. Each system's module reads what its system knows (the app or
+window in front, its process) and hands it to that rule. The rule is built for Windows and the Mac,
+the systems with sources.
+The GPUI shell's Windows guard stays: it installs no source elsewhere, so there the watch refuses
 and a screen scene is skipped. There is no evidence-only feature or launch switch. The
 former check-shipped task was removed with its now-empty evidence-feature list; clean builds
 still use the shell and brain packages with default features, with release validation separate
@@ -1013,22 +1196,33 @@ screen scene that arrives all the same is skipped.
 
 Every source does one thing: it sets the watch's bit and calls the wake, which carries nothing.
 The call allocates nothing; what the wake queues is the shell's, and the GPUI shell's queues a
-`PresenceEvent::ScreenWoke`, which may allocate. The keys, the window in front and the proxy's
-messages queue at most one wake while a watch listens, because the presenter's read of a set
-bit ends the watch. The mouse thread queues at most one for each arm, however often its bit is
-read and set again, and that one can arrive after the watch has stopped. The event loop
+`PresenceEvent::ScreenWoke`, which may allocate. The keys, the app in front and the proxy's
+messages queue at most one wake per bit (change, foreground, click) between the presenter's reads:
+a source wakes only when it sets a bit that was clear, and the read of a change or foreground
+bit ends the watch. The mouse thread queues at most one wake per arm in GPUI, or at most one click wake and one
+wheel wake per arm under NativeShell's `KeepShownMarksOnClick`, however often its bit is read
+and set again, and a queued wake can arrive after the watch has stopped. The event loop
 answers with `Presenter::source_woke`. Which key it was, where the pointer was and which
 window came forward stay inside the module and are never logged. An answer a source can't get
-counts as a change: a record that can't be read, a window that can't be named.
+counts as a change: a record that can't be read, a window under the pointer or in front for a
+key that can't be named. The app in front is the exception: an unknown owner is the moment
+between two activations, and the next notice names the app.
 
 | Source | Heard by | Registered | Counts when |
 |---|---|---|---|
 | Keys | The proxy's keyboard Raw Input, as `Keys::on_message` reduced it | Always; inert unless a watch is armed | A key goes down while another process's window is in front, unless it repeats a talk key the released hold still had down |
 | Lock, desktop switch, suspend, lost keys | The same adapter's `Reset` | Always; inert unless armed | Always |
 | Display and scaling | `WM_DISPLAYCHANGE` on the proxy, `WM_DPICHANGED` on the overlay's subclass | Always; inert unless armed | Always |
-| Window in front | One `EVENT_SYSTEM_FOREGROUND` hook, out of context, so on the UI thread | `start` to `stop` | The window is another process's |
-| Mouse | Raw Input to a message-only window on the `screen-watch` thread | `start` to `stop` | A button goes down or the wheel turns while the window under the pointer is another process's. A move ends after one read and one mask |
+| App in front | One `EVENT_SYSTEM_FOREGROUND` hook, out of context, so on the UI thread, and the shell's activation message (`activation::Listener`); `start` also reads what is in front once, which is no notice | `start` to `stop` | The process in front when the notice is delivered (never the notice's own window) is another app than the one in front at `start`, under `app_switch::Over`: the foreground bit. Any other notice from outside Kumochi sets the click bit, which refuses a pending capture and keeps shown marks; each kept notice logs `screen watch kept marks through a foreground change` with only `ours`, `unknown` or `same or first` |
+| Mouse | Raw Input to a message-only window on the `screen-watch` thread | `start` to `stop` | The wheel turns or a button goes down while the window under the pointer is another process's; under NativeShell's `MouseTriggers::KeepShownMarksOnClick`, button clicks still invalidate pending capture without dismissing marks that are already shown. A move ends after one read and one mask |
 
+- **A window that opened behind** (`activation.rs`) gets its `EVENT_SYSTEM_FOREGROUND` as it opens
+  and none when it first really comes forward. The shell's activation message comes then too, so
+  a message-only window registered with `RegisterShellHookWindow` hears it and reads the front.
+  It can only clear: another app in front sets the foreground bit, and anything else sets
+  nothing. Most switches bring both signals, in either order, and either one clears. If Windows
+  refuses the window, the watch runs on the hook alone and logs a warning. Under NativeShell the
+  dock's listener runs already and passes each message on, so the watch makes none.
 - **The mouse thread** (`screen_watch/sources.rs`) is spawned once with the sources and lives
   as long as the process. A mouse can report thousands of times a second, and with its own
   window as the target none of those records reaches the UI's queue or the proxy. Arming and
@@ -1076,7 +1270,55 @@ nothing; the other sees the registration go with the window. An isolated native 
 also exercised watch start and stop and mark expiry. These tests did not use real input or
 run a normal product session.
 
+### The Mac's sources
+
+`platform/macos/screen_watch.rs` holds the same contract with what macOS tells an app that has
+Input Monitoring and nothing more. Everything is heard on the main thread, nothing runs on a
+timer, and no source asks for a permission. Every source but the keys is attached at `start`
+and dropped at `stop`, all or none.
+
+| Source | Heard by | Registered | Counts when |
+|---|---|---|---|
+| Keys | The hold's own event tap (`macos/keys.rs`), which hands each event it decodes to the rule before the hold's delivery. There is no second tap | While the tap lives; inert unless a watch is armed | A key goes down while none of Kumochi's windows is key (`NSApplication.keyWindow`). The tap decodes no repeat, so a held talk key adds nothing |
+| Sleep, session, lost keys | The tap's `Reset`: will-sleep, the session resigning, a disabled tap, a revoked grant, the tap's drop. The watch adds no notice of its own for the first two | While the tap lives | Always |
+| Mouse | One global monitor (`NSEvent.addGlobalMonitorForEvents`) of button-down and scroll. AppKit sends it only other apps' events | `start` to `stop` | A scroll is a change. A press sets the click bit under `KeepShownMarksOnClick`, the change bit otherwise. A move, a drag and a button coming up aren't in the mask |
+| App in front | `NSWorkspaceDidActivateApplicationNotification`; `start` also reads the frontmost app once, which is no notice | `start` to `stop` | As on Windows, under `app_switch::Over`. The frontmost app is read when the notice is delivered |
+| Space, screens asleep | `NSWorkspaceActiveSpaceDidChangeNotification`, screens-did-sleep | `start` to `stop` | Always, as a change: the app in front can be the same on the next Space, over another desktop |
+| Display | `DisplayWatch` (`NSApplicationDidChangeScreenParametersNotification`) | `start` to `stop` | Always |
+
+- **`start`** says `NotNow`, and attaches nothing, unless the tap hears what is typed
+  (`keys::hears`): it lives, it still has its keys, its port is enabled, Input Monitoring reads
+  granted now, and secure input is off. The grant and the port are read without asking and
+  without acting: a revoke or a disabled port can come before its notice does. A quiet keyboard
+  says nothing otherwise, and one of Kumochi's panels hands the keys back to the app behind it
+  with no notice. It says `NotNow` too off the main thread or when AppKit gives no monitor. It
+  never says `Gone`: secure input passes, and keys lost for good already fail the release in
+  the pump (`KeysLost`).
+- **No held key is exempt.** Windows arms the rule with the talk keys the release still had
+  down, whose repeats are the hold's. The Mac's tap decodes no repeat, and a key that came up
+  between the release and the start was heard by no watch, so the Mac arms with none: the next
+  press of any key is a fresh one.
+- **One watch, one route.** `start` makes the closure its sources report to and hands them only a
+  weak reference. `stop` drops the closure with the sources, so a notice or an event that
+  arrives later reaches nothing, and never a newer watch's bit. The tests drive this with a
+  scripted `Native`: a whole and a partial start, a deaf tap, a stale report after a
+  replacement, and what `stop` and a drop leave attached.
+- **Another window of the app in front.** A person brings one forward with a key or a press,
+  which is heard. macOS tells nobody when one comes forward by itself, and nothing here polls.
+  So NativeShell's pump reads the frontmost ordinary window of another app at the release and
+  again before that release's first mark (`Watch::FRONT_WINDOW`, shell-core's
+  `macos::front_window`: the window list's number, owner and layer, never a title), and reports
+  a difference with `Presenter::screen_changed`. Once the marks show, the window is forgotten
+  and nothing is read again. The read gives none when the list is empty or
+  one of its entries can't be read, since that entry may be the window in front; the list holds
+  only windows on screen, so the optional on-screen flag isn't asked for. A window it can't
+  read counts as changed. What this leaves over is in
+  [screen.md](screen.md#what-the-macs-screen-watch-leaves-over).
+
 ## Held words after a lost brain
+
+NativeShell keeps a hold's words in custody instead (custody.md, "The spoken path"): there this slot has no
+words and only says that a pending hold was lost. The rest is the GPUI shell's.
 
 `Voice.recovery` is one slot, created when a hold is accepted and separate from the
 microphone hold's teardown. It records `Stamp.session`, the gesture, the target thread and
@@ -1093,9 +1335,11 @@ selection revision, whether the hold asked for a picture, and the words once a m
 - A held run's `Failed` or `Interrupted` drops it too, matched by the hold's gesture or by the
   run its Thinking named, so a run that wasn't stored never gives its words back, even after
   Answering ended the microphone hold. Another run's failure leaves a newer hold's slot alone.
+- The shared voice owner does not recover words covered by a privacy request that may have
+  committed before the link ended. A refused request does not block recovery.
 - Its lifetime is bounded by events, not time: a receipt that never comes keeps the one
-  bounded copy until the next accepted hold, Esc, cancel, quit, a failed or stopped run, or the
-  first loss.
+  bounded copy until the next accepted hold, Esc, cancel, quit, a privacy clear, a failed or
+  stopped run, or the first loss.
 - At the first `LinkEvent::State` loss, `recover_hold` runs before `cancel_voice`, the session
   is cleared and `Runs::disconnected` drops the main thread. It puts the words into the
   composer only when the target is the same thread (not `None`) and selection revision, a
@@ -1116,32 +1360,174 @@ a loss before that shows the plain notice.
 The perch (C2b) drops Kumo on another app's title bar. C2b-1 adds the reads and the geometry.
 C2b-2's carry calls them; kumo.md, "The carry", says how.
 
-- `platform::host` holds the plain data: `PhysicalRect`, `HostId`, `WatchGen`, `HostChange`,
-  the raw caption `Facts` and `Label`. A `Label` is another app's window title, so it's screen
-  text. It sits in an inline buffer of 64 UTF-16 units, cut at a unit boundary without half of a
-  surrogate pair, and its `Debug` prints only its length. Nothing logs it or sends it to the brain.
+- `platform::host` in shell-core holds the plain data and the calls both shells make, with
+  one meaning on Windows and the Mac: `host_at(point)` is the window of another app under a
+  point, `read(id)` is that same window again, and `watch_host(id, w, heard)` tells `heard` each
+  `HostChange`, tagged `w`, until the watch drops. Each of those is the UI thread's, and nothing
+  runs while no watch is alive. The data is `PhysicalRect`, `HostId`, `WatchGen`, `HostChange`,
+  the raw caption `Facts`, `Reading` and `Label`. A `Label` is another app's window title on
+  Windows and the app's name on the Mac, so it's screen text. It sits in an inline buffer of 64
+  UTF-16 units, cut at a unit boundary without half of a surrogate pair, and its `Debug` prints
+  only its length. Nothing logs it or sends it to the brain.
+- `app_name(id)` is the name of the app that window belongs to, for a task to be
+  [linked to](store.md#the-app-a-task-is-linked-to). It can wait on a file, so it's never called on
+  the UI thread. It's never the window's title: an app with no name, or one `AppName` refuses, has
+  none. On the Mac it's the label's name. On Windows it's what the Start menu's list calls a packaged
+  app, and nothing if the list has none. Any other program's is the description in its file, in
+  the language that file names first; a program that runs from a share has none, since reading its
+  file would reach the network. A Store app's window sits in a frame of the system's own process,
+  so its name comes from the app's window inside. Programs that run on a shared runtime, such as
+  Java's, are named by that runtime.
+  Nothing calls it yet.
+- `read` answers `Seen` with fresh facts, `Covered` while the window is still that window but
+  isn't on screen here, or nothing once it's gone or can't be proved to be that window. A
+  `Moved` follows under the watch when `Covered` ends, so a reader only reads after a change.
+  A `HostId` alone can be reused by the system; the watch, which hears the window go, is what
+  proves a later read is of the same one.
 - `platform::windows::host::host_at` walks the z-order under a point, skipping Kumochi's own
   windows and any hidden, minimized, cloaked or click-through ones. The desktop and the
   taskbars end the walk with no host. It reads the window rectangle, the DWM frame, the
-  monitor's work area and effective DPI, the host's own DPI, the title bar, DWM's caption-button
-  bounds, and the standard top inset and button width. A host without `WS_CAPTION` gets a
+  work area and effective DPI of the monitor under the frame's top row, the host's own DPI, the
+  title bar, DWM's caption-button bounds, and the standard top inset and button width. The top
+  row picks the monitor because a window across two monitors, one above the other, sits on
+  the one its title bar is on, wherever most of it is. A host without `WS_CAPTION` gets a
   standard resizable window's metrics at its DPI instead of its own zero inset. The title comes
   from `GetWindowTextW`, which for another process's window reads the copy the system keeps
   and sends no message into that app's thread.
-- `watch_host` installs five out-of-context `SetWinEventHook`s (location change, minimize,
-  hide, cloak and destroy), filtered to the host's process and thread. They deliver
-  `PresenceEvent::HostChanged { w, change }` on the UI thread's message loop. If any hook fails,
+- On Windows `read` checks that the handle is still that process's and thread's and that the
+  window is shown, and never answers `Covered`: a hidden, minimized or cloaked host is gone.
+- On Windows `watch_host` installs six out-of-context `SetWinEventHook`s (location change,
+  coming to the foreground, minimize, hide, cloak and destroy), filtered to the host's process
+  and thread. They call
+  `heard` on the UI thread's message loop, and a listener may drop its own watch there. The GPUI
+  shell's listener queues `PresenceEvent::HostChanged { w, change }`. If any hook fails,
   the ones before it are removed in reverse order. Dropping the watch unhooks every hook before
-  its route is cleared. A hook that `UnhookWinEvent` refuses stays in its route, marked no
-  longer live so its callback sends nothing, and keeps that slot taken; the next `watch_host`
-  retries it, and the slot frees only once every hook is gone.
+  its route is cleared. Its listener leaves the route at once and is released only after the
+  routes are free again, so a listener that owns another watch can be dropped with it. A hook
+  that `UnhookWinEvent` refuses stays in its route, which holds no listener by then, so its
+  callback sends nothing; it keeps that slot taken, the next `watch_host` retries it, and the
+  slot frees only once every hook is gone.
+- `platform::macos::host` reads the system's window list, which asks for no permission: each
+  window's number, owner's process, layer, bounds and on-screen flag, and no other field. It
+  never reads a window's title, the owner's name from the list, or pixels, and a test fails if
+  an entry is asked for any other key. The label is the app's own name, as the Dock shows it.
+  The rules are plain functions in `platform/mac_host.rs`, so every system's tests run them.
+  `host_at` takes the frontmost window on layer 0 that isn't Kumochi's; the menu bar, the Dock
+  and overlays sit on higher layers and are passed over. The list says nothing of a window's
+  own title bar, so the facts describe a standard one: a 28-point bar across the top with the
+  three buttons in its left 80 points, with the work area of the display under the title bar.
+  A window that fills its display is full screen
+  and has no caption. A window shorter than 28 points or narrower than 80 can't hold that bar,
+  so it has no facts and gets no drop; the bar and buttons told are always inside the frame.
+  A watched host resized that small reads as gone, not `Covered`: it's the window's own size,
+  not something in its way. The Mac's facts are in the Mac dock's units, not display pixels:
+  desktop points times the primary's scale on every display, with both DPIs at 96 times that
+  scale. `host_at` takes its point in the same units, as the Mac dock gives its pointer, and
+  the Mac seat, their only user, ends in `AppKit` points, so one division by the primary's
+  scale places him and he is the same size in points on every display. On a display of
+  another scale these aren't its pixels: they are never compared with `Desktop::physical`,
+  the pointer read from it, or the screen worker's pixels. An edge between two units, as on a
+  2x display beside a 1x primary, goes inward for the window and the work area alike, so a
+  window zoomed to its work area is exactly that area. Only a desktop whose primary doesn't
+  map (`presence::desktop`) has no hosts at all. shortcut: an app that
+  draws its own title bar is read as a standard one, so on such an app Kumo may sit a little
+  high or low, or be offered
+  where the app has its own controls; and a drop can be offered on a title bar under a system
+  banner. Reading the real bar needs Accessibility, which Kumochi doesn't ask for here.
+- The Mac's list has no notices, so its `watch_host` looks at its one window on a run-loop
+  timer and tells `Moved` when its bounds change and `Gone` once it's unlisted or another
+  process's. A perch can last hours, so a still window is looked at four times a second: one
+  look costs about 0.2 ms on macOS 26.5 (measured), under 0.1% of a core. The watch looks at the
+  main screen's rate only while the window may be changing: while a mouse button is down, and
+  for half a second after a mouse button goes down anywhere, the front app changes, the active
+  Space changes, or a look tells a change. The press monitor needs no permission and hears only
+  that a button went down, never where, and never a key. shortcut: a window moved or raised by
+  the keyboard or by another app is seen up to a quarter of a second late.
+- A closed Mac window leaves the list, and on macOS 26.5 so do a minimized one and the windows
+  of an app hidden with Command-H, so each is `Gone` at the first look that finds it unlisted,
+  with no second wait. A hidden app's windows leave within 20 ms (measured). A closing or
+  minimizing window stays listed for about 0.3 s while the system fades or shrinks it
+  (measured). So that he doesn't ride it into the Dock, a change of size with no mouse button
+  down is held: the watch tells nothing until the bounds have been the same for 100 ms, then
+  tells one `Moved`, and a window that leaves the list meanwhile is `Gone` at once. He stays
+  where he sat until then, and the same covers a window sliding into a tile or a zoom. The
+  system's steps are up to 33 ms apart (measured), so two equal looks aren't enough. A window
+  still changing after 1 second is an app resizing itself: it's told and followed again, and
+  nothing is held until it has been still for 100 ms, whatever the mouse does meanwhile. A
+  resize by hand has a button down and is followed step by step, and a press during a hold
+  ends it.
+  While a Space slides away its windows are still on screen for a moment with their title
+  bars on no display; `read` answers `Covered` for that too, so a Space switch never reads as
+  gone. A window that stays listed but leaves the screen is told as `Moved`, and `read` answers
+  `Covered`: on macOS 26.5 that is a window left on another Space, and the workspace's Space
+  notice arrives in the same millisecond (measured with a window going full screen). The list
+  alone doesn't promise that on every macOS, so the watch hears that notice: with one inside
+  750 ms either side, the window is on another Space and the watch waits for it, telling
+  `Moved` when it's back; with none, it's told as `Gone` when the 750 ms end, and a notice that
+  comes later changes nothing. A watch that starts on a window already off screen waits the
+  same 750 ms for its notice. shortcut: a Space change inside the 750 ms for any other reason
+  keeps the window too; the list can't tell the two apart. A change of the displays is told as
+  `Moved` as well, since the same bounds can read as other facts, or stop being `Covered`,
+  once the screens settle. So is Kumochi being shown again after it was hidden, since a window of
+  ours that was hidden before that stays hidden. Only macOS 26.5 is measured. `HostId` is the window's number and
+  its process, with no thread.
+- `place_above(own, id)` puts windows of ours directly above the host in the stacking order,
+  so the system itself hides them when another window covers the host, and shows them over the
+  host otherwise. `own` lists them front to back, by handle on Windows and by number on the Mac,
+  and they keep that order: a second call for a second window would only swap the two. It never
+  activates or focuses a window, and does nothing when ours are already there. Neither system
+  keeps ours there when the host comes forward: the watch tells a `Moved`, and the owner of our
+  window calls `place_above` again after its `read`. Our window must be an ordinary one while
+  it's placed. On the Mac a floating window's level wins and it shows over every window
+  (measured), so that is refused.
+- On Windows `place_above` is one `SetWindowPos` behind the window just above the host
+  (`platform/windows/above.rs`), then one for each further window of ours, right behind the one
+  before it. Our window ends in the host's band: when the window just
+  above an ordinary host is always-on-top, as the taskbar is, ours goes to the top of the
+  ordinary windows rather than behind that one, where it would become always-on-top and show
+  over everything. Most often the window just above a host is a hidden input window its own
+  thread keeps over it, ordinary like the host, and ours goes right behind that (seen on
+  Windows 11 with a real app in front). For the same reason ours counts as placed only when
+  it's just above the host
+  and in its band: the last always-on-top window sits just above the first ordinary one.
+  Nothing is ordered unless the host is still that process's and thread's window and ours is
+  the calling thread's own, and the order is read again after the call: when it can't be
+  confirmed `place_above` fails, and ours may have moved. The watch's foreground hook tells the
+  host coming forward. shortcut: a host raised without becoming the foreground window isn't
+  heard. shortcut: for a host with nothing ordinary above it ours is sent to the top of the
+  ordinary windows, and Windows doesn't always put a window there for a thread that isn't in
+  front (seen with hidden test windows only); `place_above` then fails and ours isn't placed.
+- On the Mac `place_above` is `orderWindow(.above, relativeTo:)` with the host's window number
+  (`platform/macos/above.rs`), which works across apps with no permission and changes neither
+  the front app nor the key window (measured on macOS 26.5). The watch's look reads the
+  on-screen list once, about 0.3 ms, for both the host's entry and the nearest window of ours in
+  front of it, and tells `Moved` when either changes. So a host raised by a click is seen at the
+  screen's rate, since the press starts the fast looks, and our window can be under it for a
+  frame; a host raised by the keyboard or another app is seen within a quarter of a second.
+  The look asks for a window of ours in front, not for the window directly above: while a host
+  is recorded or shared, macOS keeps a small window of the host's app directly above it, which
+  comes forward with it (measured on macOS 26.5), so the window directly above says nothing of
+  a raise. For the same reason `place_above` orders nothing while ours is the nearest of ours
+  in front of the host, whatever stands between the two, and never fights for the place
+  directly above. Of several, each has to be the nearest of ours in front of the next. `AppKit`
+  says nothing of an order that didn't take, so `stands_above(own, id)` reads the list again for a
+  caller that has to know. An order reaches the list only once `AppKit`'s transaction is
+  committed, so that caller flushes it first (measured on macOS 26.5). The list can also keep one
+  of ours where it stood for a third of a second after it is hidden, so `AppKit` says whether ours
+  are up and the list only how they stand. `place_above` therefore shows one that is hidden; with
+  Kumochi itself hidden the shell doesn't ask it to (`platform/macos/handle.rs`). A host that isn't on screen is refused, so a caller that last read it on
+  screen can't order against it as its Space slides away. shortcut: another app's window that ends up between ours and the host, as
+  when all our windows are brought forward at once, covers the host and not ours until the
+  host is next raised.
 - `presence::perch::caption` applies §10.4's caption rules. When the reported title bar and
-  buttons agree, the caption is the bar left of the leftmost exclusion. Otherwise it's the
+  buttons agree, the caption is the bar's widest run clear of every exclusion, so buttons can be on
+  either side. Otherwise it's the
   standard band, scaled from host units by `monitor_dpi / layout_dpi` and rounded up, cut to the
   frame and the work area. For a host without a caption, the band runs from the frame's top
-  (revision 12's guess). A usable reported button always stays an exclusion, and while the two
+  (revision 12's guess). A reported button always stays an exclusion, cut to the frame, and while the two
   DPIs differ it's read both as physical pixels and as host units.
-- `presence::perch::place` sits the body above the title bar if the work area has room, and
+- `presence::perch::place` holds two placements. NativeShell's `stand` has no card; kumo.md, "The
+  seat", describes it. GPUI's `place` sits the body above the title bar if the work area has room, and
   otherwise just below the caption inside the frame, with the card beside the body. Sizes
   convert at the host monitor's scale. A placement counts only if the body and the card stay
   in the work area and 4 px clear of every exclusion along the whole straight settle from the

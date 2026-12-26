@@ -39,6 +39,7 @@ fn row(id: u64, state: TaskState, activity: i64, said: &str) -> ThreadRow {
             state,
         }),
         last_line: said.to_owned(),
+        app: None,
     }
 }
 

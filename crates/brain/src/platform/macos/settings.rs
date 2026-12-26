@@ -8,6 +8,7 @@ use kumochi_protocol::constants::CONFIG_FILE;
 use kumochi_storage::{AcquisitionError, SettingsWriteError, replace_settings};
 
 use super::super::{SettingsRead, SettingsWrite};
+use super::instance::InstanceLock;
 
 /// The text of `config.toml` in `dir`; `None` only when the product folder or the file is
 /// missing under an admitted anchor.
@@ -31,7 +32,26 @@ pub(crate) fn write_settings(path: &Path, text: &[u8]) -> Result<(), SettingsWri
         .and(path.parent())
         .and_then(split)
         .ok_or_else(|| SettingsWrite::Unchanged(io::ErrorKind::InvalidInput.into()))?;
-    replace_settings(support, product, text).map_err(|error| match error {
+    replace_settings(support, product, text).map_err(write_error)
+}
+
+pub(crate) fn write_held_settings(
+    lock: &InstanceLock,
+    path: &Path,
+    text: &[u8],
+) -> Result<(), SettingsWrite> {
+    if path.file_name().is_none_or(|name| name != CONFIG_FILE)
+        || path.parent() != Some(lock.product())
+    {
+        return Err(SettingsWrite::Unchanged(io::ErrorKind::InvalidInput.into()));
+    }
+    lock.erase_storage()
+        .replace_settings(text)
+        .map_err(write_error)
+}
+
+fn write_error(error: SettingsWriteError) -> SettingsWrite {
+    match error {
         SettingsWriteError::Unchanged(AcquisitionError::Open(kind)) => {
             SettingsWrite::Unchanged(kind.into())
         }
@@ -39,7 +59,7 @@ pub(crate) fn write_settings(path: &Path, text: &[u8]) -> Result<(), SettingsWri
             SettingsWrite::Unchanged(io::ErrorKind::PermissionDenied.into())
         }
         SettingsWriteError::Unconfirmed => SettingsWrite::Unconfirmed,
-    })
+    }
 }
 
 fn split(dir: &Path) -> Option<(&Path, &str)> {

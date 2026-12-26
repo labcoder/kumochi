@@ -1,3 +1,4 @@
+// Modified for Kumochi: SVG behind the svg feature (docs/development/shell-nsh.md).
 //! Image views: loading (`asset:/`, files, HTTP; `data:` URIs and `blob:`
 //! URLs, whose bytes the source carries), decoding into
 //! Direct2D bitmaps, drawing with the resize mode, tint, blur and

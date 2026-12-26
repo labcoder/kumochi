@@ -3,9 +3,11 @@
 //! thread, the surface wgpu makes on it, the alpha mode it composites with and the step that
 //! configures it; whether the system removed a device, and the watch that wakes the stage thread
 //! when a device finished its work or is gone; the stage thread's host: its wake, timer and wait,
-//! its messages, the refresh, and the host window; DirectWrite's or Core Text's shaping for the
+//! its messages, the refresh, the heaps' give-back, and the host window; DirectWrite's or Core Text's shaping for the
 //! owner side's measure; and the label raster.
 //! Every unsafe block of the stage side, and the measure's, lives here.
+
+use std::time::Duration;
 
 #[cfg(windows)]
 #[expect(
@@ -36,6 +38,18 @@ pub const HOSTS: bool = self::macos::HOSTING;
 #[cfg(not(any(windows, target_os = "macos")))]
 pub const HOSTS: bool = false;
 
+/// Asks the system to take back memory the process's heaps keep after it is freed; false when the
+/// system refuses, which costs nothing but the memory.
+#[cfg(windows)]
+pub(crate) const GIVE_BACK: Option<fn() -> bool> = Some(self::windows::give_back);
+/// None: only Windows' heaps were measured keeping what a drawing freed.
+#[cfg(not(windows))]
+pub(crate) const GIVE_BACK: Option<fn() -> bool> = None;
+
+/// Extra time to prove a hidden panel is gone on a system that destroys it off the stage thread.
+pub(crate) const RETIRE_PROOF_GRACE: Duration =
+    Duration::from_secs(if cfg!(target_os = "macos") { 2 } else { 0 });
+
 #[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) use self::host::Window;
 #[cfg(not(windows))]
@@ -60,7 +74,14 @@ pub(crate) use self::windows::{Raster, Shaper, Visual, Watch, removed, surface};
 pub(crate) use self::windows::{Signal, Timer, Window, dispatch, refresh, wait};
 
 #[cfg(any(windows, target_os = "macos"))]
-use crate::limits::{LABEL_HEIGHT, LABEL_LINE, LABEL_WIDTH};
+use crate::limits::{LABEL_HALO, LABEL_HEIGHT, LABEL_LINE, LABEL_WIDTH, label_cell};
+
+#[cfg(any(windows, target_os = "macos"))]
+use super::{
+    Align, Color, Label, LabelHalo, Shape,
+    label::{LabelPlan, ScaleCell, baseline, colour_glyphs},
+    units,
+};
 
 /// What woke the stage thread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,6 +125,17 @@ pub(crate) enum Weight {
 #[cfg(not(target_os = "macos"))]
 pub fn retire_all() {}
 
+#[cfg(not(target_os = "macos"))]
+impl Window {
+    /// The stage owns the window here, so its destruction can be proved on this turn.
+    pub(crate) fn retire(
+        &mut self,
+        _: std::time::Instant,
+    ) -> std::ops::ControlFlow<bool, std::time::Instant> {
+        std::ops::ControlFlow::Break(self.destroy())
+    }
+}
+
 /// Direct3D 12, which no build here enables, so the open answers `NoAdapter`.
 #[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) const BACKEND: wgpu::Backends = wgpu::Backends::DX12;
@@ -132,6 +164,8 @@ pub(crate) struct Fit {
     width: f32,
     /// Where the label wraps: as asked, or at [`LABEL_WIDTH`] when it is wider unwrapped.
     pub(crate) wrap: Option<f32>,
+    /// Whether the page's width, not the ask, set the wrap.
+    capped: bool,
 }
 
 /// What a label keeps of its laid lines, and the size the measure answers.
@@ -141,6 +175,11 @@ pub(crate) struct Kept {
     pub(crate) lines: f32,
     /// Whether lines past them are cut, so the last kept one ends in an ellipsis.
     pub(crate) cut: bool,
+    /// Whether the page's width set the wrap, narrower than the text or the ask.
+    pub(crate) capped: bool,
+    /// Whether the kept lines are taller than the page, so the last is clipped by it: a single
+    /// line taller than the page has no cut, as it has no line past it to mark.
+    pub(crate) clipped: bool,
     /// As wide as the text, but no wider than the wrap, and as tall as the kept lines.
     pub(crate) size: [f32; 2],
 }
@@ -154,12 +193,18 @@ impl Fit {
 
     /// A label of `line`-tall lines, `width` wide unwrapped, asked to wrap at `wrap`.
     pub(crate) fn new(line: f32, width: f32, wrap: Option<f32>) -> Self {
+        let capped = width > LABEL_WIDTH && wrap.is_none_or(|wrap| wrap >= LABEL_WIDTH);
         let wrap = if width > LABEL_WIDTH {
             Some(wrap.map_or(LABEL_WIDTH, |wrap| wrap.min(LABEL_WIDTH)))
         } else {
             wrap
         };
-        Self { line, width, wrap }
+        Self {
+            line,
+            width,
+            wrap,
+            capped,
+        }
     }
 
     /// What a label laid out in `lines` lines at the wrap keeps; none past `u16::MAX` lines.
@@ -169,6 +214,8 @@ impl Fit {
         Some(Kept {
             lines: kept,
             cut: kept < lines,
+            capped: self.capped,
+            clipped: self.line * kept > LABEL_HEIGHT,
             size: [
                 self.wrap.map_or(self.width, |wrap| wrap.min(self.width)),
                 (self.line * kept).min(LABEL_HEIGHT),
@@ -177,18 +224,72 @@ impl Fit {
     }
 }
 
-/// A count of pixels the caller has already rounded, as the sheet stores it, if it fits.
 #[cfg(any(windows, target_os = "macos"))]
-#[expect(
-    clippy::as_conversions,
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "a whole value, checked to be in range first"
-)]
-fn whole(value: f32) -> Option<u16> {
-    (0.0..=f32::from(u16::MAX))
-        .contains(&value)
-        .then_some(value as u16)
+pub(crate) struct NativeLayout<T> {
+    pub(crate) data: T,
+    pub(crate) left: f32,
+    pub(crate) ascent: f32,
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) struct Shaped<T> {
+    pub(crate) layout: NativeLayout<T>,
+    pub(crate) size: [f32; 2],
+    pub(crate) limited: bool,
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) fn shape_label<T>(
+    text: &str,
+    shape: Shape,
+    page_halo: Option<Color>,
+    text16: &mut Vec<u16>,
+    native: impl FnOnce(&[u16], f32, Weight, Option<f32>, Align) -> Option<Shaped<T>>,
+) -> Option<LabelPlan<NativeLayout<T>>> {
+    let Shape::Text {
+        origin,
+        size,
+        bold,
+        color,
+        max_width,
+        align,
+        halo,
+        ..
+    } = shape
+    else {
+        return None;
+    };
+    let weight = if bold { Weight::Bold } else { Weight::Regular };
+    let halo = page_halo.map_or(LabelHalo::Off, |_| halo);
+    let ring = halo.rings();
+    units(text, text16);
+    let shaped = native(text16, size, weight, max_width, align);
+    text16.fill(0);
+    let Shaped {
+        layout,
+        size,
+        limited,
+    } = shaped?;
+    let cell = label_cell(size, if ring { LABEL_HALO } else { 0 })?;
+    let [left, top] = cell.inset;
+    let label = Label {
+        baseline: baseline(layout.ascent, top)?,
+        left,
+        anchor: [origin[0] + layout.left, origin[1] + layout.ascent],
+        color,
+        recolour: !colour_glyphs(text),
+        halo,
+        scale: 256,
+    };
+    Some(LabelPlan {
+        size: cell.size,
+        scaled: (!ring && !limited).then_some(ScaleCell {
+            size,
+            ascent: layout.ascent,
+        }),
+        label,
+        layout,
+    })
 }
 
 /// Without DirectWrite or Core Text there is no shaper: no value of this type is ever made, so
@@ -230,36 +331,81 @@ impl Shaper {
     }
 }
 
-/// Without Direct2D or Core Graphics there is no label raster: no value of this type is ever made,
-/// so the first label of every geometry answers `Label`.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum RasterInitError {
+    #[error("label raster unavailable")]
+    Unavailable,
+    #[cfg(windows)]
+    #[error("initial label page clear refused")]
+    InitialClear,
+}
+
+impl RasterInitError {
+    pub(crate) fn retryable(&self) -> bool {
+        match self {
+            Self::Unavailable => false,
+            #[cfg(windows)]
+            Self::InitialClear => true,
+        }
+    }
+}
+
+/// Without Direct2D or Core Graphics only a test can lend a page to the stage.
 #[cfg(not(any(windows, target_os = "macos")))]
-pub(crate) enum Raster {}
+pub(crate) enum Raster {
+    #[cfg(test)]
+    Test(Box<dyn super::LabelPage<Layout = u16>>),
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+impl Raster {
+    pub(crate) fn extend(
+        &mut self,
+        sheet: &mut super::Sheet,
+        input: &super::BuildInput,
+        part: super::Part<'_>,
+        scale: f32,
+    ) -> Result<(), super::Failure> {
+        super::draw_labels(self, sheet, input, part, scale)
+    }
+}
 
 #[cfg(not(any(windows, target_os = "macos")))]
 impl Raster {
-    /// None: this system has no raster.
-    pub(crate) fn new(_: &str) -> Option<Self> {
-        None
+    /// This system has no raster.
+    pub(crate) fn new(_: &str) -> Result<Self, RasterInitError> {
+        Err(RasterInitError::Unavailable)
     }
 
-    /// Never reached: no raster exists.
+    #[cfg_attr(
+        not(test),
+        expect(unused_variables, reason = "only a test can supply a page")
+    )]
     pub(crate) fn extend(
         &mut self,
-        _: &mut super::Sheet,
-        _: &super::BuildInput,
-        _: super::Part<'_>,
+        sheet: &mut super::Sheet,
+        input: &super::BuildInput,
+        part: super::Part<'_>,
+        scale: f32,
     ) -> Result<(), super::Failure> {
-        match *self {}
+        match *self {
+            #[cfg(test)]
+            Self::Test(ref mut page) => super::draw_labels(&mut **page, sheet, input, part, scale),
+        }
     }
 
-    /// Never reached: no raster exists.
-    pub(crate) fn wipe(&mut self) {
-        match *self {}
+    pub(crate) fn wipe(&mut self) -> bool {
+        match *self {
+            #[cfg(test)]
+            Self::Test(ref mut page) => page.wipe(),
+        }
     }
 
-    /// Never reached: no raster exists.
     pub(crate) fn page<T>(&mut self, _: u16, _: impl FnOnce(&mut [u8], u32) -> T) -> Option<T> {
-        match *self {}
+        match *self {
+            #[cfg(test)]
+            Self::Test(_) => panic!("no device to read the page"),
+        }
     }
 }
 

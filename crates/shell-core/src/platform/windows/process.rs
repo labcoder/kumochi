@@ -1,19 +1,22 @@
 //! Starting the brain.
 
 use std::io;
+use std::os::windows::io::{AsHandle as _, AsRawHandle as _, FromRawHandle as _, OwnedHandle};
 use std::os::windows::process::CommandExt as _;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::Instant;
 
 use kumochi_protocol::constants::{GATE_SHELL_ARG, PARENT_BOUND};
-use windows::Win32::Foundation::ERROR_ACCESS_DENIED;
+use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, HANDLE};
 use windows::Win32::System::Threading::{
-    CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS,
+    CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CreateEventW, DETACHED_PROCESS, INFINITE,
+    SetEvent, WaitForMultipleObjects,
 };
+use windows::core::PCWSTR;
 
-use crate::platform::child::{ChildOwner, Exit, Observation, Os, Report, SpawnWord};
+use crate::platform::child::{ChildOwner, Exit, ExitWatch, Observation, Os, Report, SpawnWord};
 use crate::platform::{Failed, LinkError, Unconnected};
 
 struct GateChild {
@@ -21,6 +24,7 @@ struct GateChild {
     pid: Arc<OnceLock<u32>>,
     process: Option<Child>,
     deadline: Instant,
+    stop_watch: Weak<OwnedHandle>,
 }
 
 fn spawn_before(deadline: Instant, spawn: impl FnOnce() -> io::Result<Child>) -> io::Result<Child> {
@@ -36,7 +40,7 @@ impl Os for GateChild {
     }
 
     fn spawn(&mut self) -> io::Result<()> {
-        let child = spawn_before(self.deadline, || self.command.spawn())?;
+        let child = spawn_before(self.deadline, || spawn_locked(&mut self.command))?;
         self.pid
             .set(child.id())
             .expect("the owner spawns just once");
@@ -54,8 +58,42 @@ impl Os for GateChild {
         }
     }
 
+    fn exit_watch(&mut self) -> Option<ExitWatch> {
+        // Its own handle, so the owner's reap can close the child's while this one waits.
+        let process = self
+            .process
+            .as_ref()?
+            .as_handle()
+            .try_clone_to_owned()
+            .ok()?;
+        // SAFETY: an unnamed, initially unsignalled manual-reset event.
+        let stop = unsafe { CreateEventW(None, true, false, PCWSTR::null()) }.ok()?;
+        // SAFETY: CreateEventW returned a valid handle that we own.
+        let stop = Arc::new(unsafe { OwnedHandle::from_raw_handle(stop.0) });
+        self.stop_watch = Arc::downgrade(&stop);
+        Some(Box::new(move || {
+            let handles = [
+                HANDLE(process.as_raw_handle()),
+                HANDLE(stop.as_raw_handle()),
+            ];
+            // SAFETY: both distinct handles stay open for the wait.
+            let _signalled = unsafe { WaitForMultipleObjects(&handles, false, INFINITE) };
+        }))
+    }
+
     fn kill(&mut self) -> io::Result<()> {
         Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
+impl Drop for GateChild {
+    fn drop(&mut self) {
+        if let Some(stop) = self.stop_watch.upgrade() {
+            // SAFETY: this is our manual-reset event, which stays open while borrowed.
+            if let Err(error) = unsafe { SetEvent(HANDLE(stop.as_raw_handle())) } {
+                tracing::error!(code = %error.code(), "couldn't stop the brain child exit watch");
+            }
+        }
     }
 }
 
@@ -75,6 +113,7 @@ pub(crate) fn launch_gate(
         pid: Arc::clone(&pid),
         process: None,
         deadline,
+        stop_watch: Weak::new(),
     };
     let not_started = |error| Failed {
         error: LinkError::Launch(error),
@@ -100,7 +139,7 @@ pub(crate) fn launch_gate(
 /// Fails when the process can't be created.
 pub(crate) fn launch_detached(exe: &Path) -> io::Result<Child> {
     let base = DETACHED_PROCESS.0 | CREATE_NEW_PROCESS_GROUP.0;
-    let spawn = |flags: u32| command(exe).creation_flags(flags).spawn();
+    let spawn = |flags: u32| spawn_locked(command(exe).creation_flags(flags));
     // A job that forbids breakaway refuses the flag; then the brain stays in that job.
     let child = match spawn(base | CREATE_BREAKAWAY_FROM_JOB.0) {
         Err(e) if e.raw_os_error() == Some(win32_code(ERROR_ACCESS_DENIED.0)) => spawn(base),
@@ -118,6 +157,17 @@ fn command(exe: &Path) -> Command {
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     command
+}
+
+/// Starts `command` holding [`kumochi_process::spawn_lock`], so it inherits no handle another
+/// start, such as the sealing worker's, has made inheritable.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the one std start in the shell, under the lock"
+)]
+fn spawn_locked(command: &mut Command) -> io::Result<Child> {
+    let _spawning = kumochi_process::spawn_lock();
+    command.spawn()
 }
 
 fn win32_code(code: u32) -> i32 {

@@ -13,6 +13,7 @@ use kumochi_shell_core::platform::presence::{self, CleanupFailure, Proxy, Window
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::Visibility;
 use kumochi_shell_core::presence::line::machine::ROW_SPANS;
+pub(super) mod handle;
 mod pointer;
 use kumochi_shell_core::presence::surface::{Failure, Outcome, SurfaceId};
 use pointer::Pointer;
@@ -24,7 +25,10 @@ use super::keys::KeysUi;
 use super::tray::TrayState;
 use super::watch::Display;
 use crate::drawing::Anchor;
-use crate::platform::shell::peek::DockPicture;
+use kumochi_shell_core::platform::host::HostId;
+
+use crate::platform::shell::peek::{DockPicture, sized};
+use crate::platform::shell::seat::Perched;
 use crate::platform::shell::tray::Ticket as TrayTicket;
 use crate::platform::shell::{DockGeometry, NativeEvent, Presentation};
 
@@ -62,6 +66,8 @@ enum Turn {
 #[derive(Clone, Copy)]
 enum Change {
     Display,
+    /// What the dock is sized for: neither a display change nor the end of a drag.
+    Sizes,
     Present(Presentation),
     Admit(u64, Position),
     Preview(Preview),
@@ -104,8 +110,8 @@ impl DockUi {
         let destroyed = Rc::new(Cell::new(false));
         let tray = Rc::new(TrayState::new());
         let keys = KeysUi::new().map(Rc::new);
-        let display = Rc::new(Display::default());
-        let pointer = Rc::new(Pointer::new(surface, keys.as_deref()));
+        let display = Rc::new(Display::told());
+        let pointer = Rc::new(Pointer::new(surface, keys.clone()));
         let messages: presence::Messages = {
             let pointer = Rc::clone(&pointer);
             let display = Rc::clone(&display);
@@ -188,10 +194,19 @@ impl DockUi {
         self.pointer.set(Some(g));
     }
 
+    /// Whether the dock is sized for another area than it has, and the pointer lets it take that.
+    fn outgrown(&self) -> bool {
+        self.confirmed.is_some_and(|g| {
+            let g = self.picture.current().place(g);
+            self.pointer.area(g) != g.area
+        })
+    }
+
     fn upload(&mut self, g: DockGeometry) -> Result<(), WindowError> {
+        let shapes = g.input_shapes();
         let spans = |y| {
             g.visibility
-                .map_or([None; ROW_SPANS], |v| g.shapes.row_spans(y, v))
+                .map_or([None; ROW_SPANS], |v| shapes.row_spans(y, v))
         };
         let bounds = g.proxy;
         match self.proxy.reshape(bounds, spans) {
@@ -241,6 +256,7 @@ impl DockUi {
                 && binding::bounds(window) == Some(g.envelope)
                 && binding::bounds(self.proxy.hwnd()) == Some(g.proxy)
             {
+                binding::quit_on_top(self.proxy.hwnd());
                 self.placed = true;
                 self.confirm(g);
                 self.tray.position.set(g.position.standard_index());
@@ -297,7 +313,7 @@ fn geometry(
 ) -> Option<DockGeometry> {
     DockGeometry::new(
         position,
-        presence::primary_work_area().ok()?,
+        sized(presence::primary_work_area().ok()?),
         presence::scale(window).ok()?,
         visibility,
     )
@@ -314,6 +330,28 @@ pub(super) fn present(want: Presentation) {
 pub(super) fn admit_panel(ticket: u64, position: Position) -> Option<DockGeometry> {
     current(Change::Admit(ticket, position));
     panel_geometry(ticket).filter(|g| g.position == position)
+}
+
+pub(super) fn admit_placed_panel(
+    ticket: u64,
+    position: Position,
+    permit: Option<kumochi_shell_core::presence::stage::admission::Permit>,
+) -> Result<Option<DockGeometry>, kumochi_shell_core::presence::stage::admission::SiteChanged> {
+    let position = if let Some(permit) = permit {
+        let held = DOCK.take();
+        let g = held.as_ref().and_then(|ui| ui.confirmed);
+        DOCK.set(held);
+        let Some(g) = g else {
+            return Ok(None);
+        };
+        if !permit.allows(ticket, g.panel_site(), std::time::Instant::now()) {
+            return Err(kumochi_shell_core::presence::stage::admission::SiteChanged);
+        }
+        g.position
+    } else {
+        position
+    };
+    Ok(admit_panel(ticket, position))
 }
 
 pub(super) fn panel_geometry(ticket: u64) -> Option<DockGeometry> {
@@ -383,6 +421,14 @@ pub(super) fn display_changed(surface: SurfaceId, window: HWND) {
     update(surface, window, Change::Display);
 }
 
+/// Fits the placed dock to what it is sized for, unless the pointer holds it; an open turn does so
+/// as it ends.
+fn place_again() {
+    if !busy() {
+        current(Change::Sizes);
+    }
+}
+
 fn apply(held: &mut Option<DockUi>, window: HWND, change: Change) -> Outcome {
     if let Some(ui) = held.as_mut() {
         match change {
@@ -404,14 +450,15 @@ fn apply(held: &mut Option<DockUi>, window: HWND, change: Change) -> Outcome {
             Change::Preview(Preview::Settle(stamp)) => {
                 ui.pointer.settle(stamp);
             }
-            Change::Preview(Preview::Refresh) => {}
+            Change::Sizes if !ui.outgrown() => return Outcome::Done,
+            Change::Preview(Preview::Refresh) | Change::Sizes => {}
         }
         let shown = ui.read_shown(window);
         if let (Some(old), Some(position)) = (ui.confirmed, ui.wanted) {
             let Some(g) = DockGeometry::shown(
                 position,
                 ui.pointer.preview(),
-                old.area,
+                ui.pointer.area(ui.picture.current().place(old)),
                 old.scale,
                 ui.picture.current().peek,
             ) else {
@@ -508,6 +555,8 @@ fn with_dock(
             Change::Present(want)
         } else if let Some(preview) = PENDING_PREVIEW.take() {
             Change::Preview(preview)
+        } else if held.as_ref().is_some_and(DockUi::outgrown) {
+            Change::Sizes
         } else {
             break;
         };
@@ -588,7 +637,11 @@ pub(super) fn offer(id: Option<u64>) -> Option<bool> {
 }
 
 /// Arms the dock's tray menu for `ticket`. `None` while a turn holds the dock, to ask again.
-pub(super) fn tray_menu(ticket: TrayTicket, at: [i32; 2], escape: Option<Escape>) -> Option<bool> {
+pub(super) fn tray_menu(
+    ticket: TrayTicket,
+    at: [i32; 2],
+    escape: Option<(Escape, u64)>,
+) -> Option<bool> {
     if busy() {
         return None;
     }
@@ -611,15 +664,20 @@ pub(super) fn forget() {
     }
 }
 
-/// A drawing's plain Esc may have been given back: the dock's keys that kept it lose its proxy.
-pub(super) fn escape_given_back() {
-    // shortcut: a turn holding the dock skips this check, and the next ask or drag end makes it; check at the turn's end if a refused hold there shows.
+/// The dock's pointer and proxy, unless a turn holds the dock.
+fn dock_pointer() -> Option<(Rc<Pointer>, HWND)> {
     let ui = DOCK.take();
     let live = ui
         .as_ref()
         .map(|ui| (Rc::clone(&ui.pointer), ui.proxy.hwnd()));
     DOCK.set(ui);
-    if let Some((pointer, proxy)) = live {
+    live
+}
+
+/// A drawing's plain Esc may have been given back: the dock's keys that kept it lose its proxy.
+pub(super) fn escape_given_back() {
+    // shortcut: a turn holding the dock skips this check, and the next ask or drag end makes it; check at the turn's end if a refused hold there shows.
+    if let Some((pointer, proxy)) = dock_pointer() {
         pointer.escape_given_back(proxy);
     }
 }
@@ -630,12 +688,7 @@ pub(super) fn rebuild() -> bool {
     if busy() {
         return false;
     }
-    let ui = DOCK.take();
-    let live = ui
-        .as_ref()
-        .map(|ui| (Rc::clone(&ui.pointer), ui.proxy.hwnd()));
-    DOCK.set(ui);
-    if let Some((pointer, proxy)) = live {
+    if let Some((pointer, proxy)) = dock_pointer() {
         pointer.refuse_live_proxy(proxy);
     }
     true
@@ -670,8 +723,56 @@ impl crate::platform::Dock for super::Windows {
         present(want);
     }
 
+    fn place_again() {
+        place_again();
+    }
+
     fn settle(id: u64) {
         preview(Preview::Settle(id));
+    }
+
+    fn grant_pull(stamp: u64) -> bool {
+        let Some((pointer, proxy)) =
+            dock_pointer().filter(|(_, proxy)| proxy_window() == Some(*proxy))
+        else {
+            return false;
+        };
+        pointer.grant_pull(proxy, stamp);
+        true
+    }
+
+    fn cancel_pull() {
+        if let Some((pointer, _)) = dock_pointer() {
+            pointer.cancel_pull();
+        }
+    }
+
+    fn place_kumo(frame: [i32; 4], _scale: f32) -> bool {
+        binding::place_kumo(frame)
+    }
+
+    fn place_puffs(frame: [i32; 4], _scale: f32) -> bool {
+        binding::place_puffs(frame)
+    }
+
+    fn stand_kumo(host: Option<HostId>) -> bool {
+        binding::stand_kumo(host)
+    }
+
+    fn hide_kumo() {
+        binding::hide_kumo();
+    }
+
+    fn grip_kumo(grip: Option<(HostId, Perched)>) -> bool {
+        handle::grip(grip)
+    }
+
+    fn tell(event: NativeEvent) {
+        binding::tell(event);
+    }
+
+    fn natives() -> Option<Sender<NativeEvent>> {
+        binding::natives()
     }
 
     fn offer(id: Option<u64>) -> Option<bool> {
@@ -687,7 +788,7 @@ impl crate::platform::Dock for super::Windows {
     fn tray_menu(
         ticket: TrayTicket,
         at: [i32; 2],
-        escape: Option<Escape>,
+        escape: Option<(Escape, u64)>,
         root: nsh_core::element::Owner,
         natives: &Sender<NativeEvent>,
     ) {
@@ -735,6 +836,7 @@ pub(super) mod tests {
     use super::super::keys::tests as keys;
     use super::super::tray::tests::NOTIFY;
     use super::*;
+    use crate::platform::shell::peek::sizes_changed;
     use crate::platform::shell::{KeyEffect, Pick};
 
     pub(super) const DOCK_SURFACE: SurfaceId = SurfaceId {
@@ -1124,6 +1226,128 @@ pub(super) mod tests {
         });
     }
 
+    /// The heights the dock was told placed at since last asked, with no display change told.
+    fn fitted(told: &async_channel::Receiver<NativeEvent>) -> Vec<u16> {
+        std::iter::from_fn(|| told.try_recv().ok())
+            .filter_map(|event| match event {
+                NativeEvent::DockPlaced(Some(g)) => Some(g.area.taller),
+                NativeEvent::DockPlaced(None)
+                | NativeEvent::Display(_)
+                | NativeEvent::ScreenWoke => panic!("only its height changed"),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The peek's words need a card `taller` than usual.
+    fn needs(taller: u16) {
+        assert!(sizes_changed(|sizes| sizes.taller = taller));
+        place_again();
+    }
+
+    /// Mutation: place it as a display change does.
+    #[test]
+    fn a_new_height_alone_tells_no_display_change() {
+        let (notices, told) = async_channel::unbounded();
+        binding::watch(notices);
+        with_peek(|window, _, opening| {
+            while told.try_recv().is_ok() {}
+            needs(24);
+            assert_eq!(fitted(&told), [24]);
+            assert_eq!(shown_opening(), opening, "the peek stays open");
+            inside(DOCK_SURFACE, window, Outcome::Done, || needs(0));
+            assert_eq!(fitted(&told), [0], "an open turn fits it as it ends");
+        });
+    }
+
+    /// Mutations: fit it mid-drag; end the drag; keep the first height; don't fit it as the drag
+    /// ends.
+    #[test]
+    fn a_dragged_dock_takes_the_newest_height_only_once_it_is_let_go() {
+        use windows::Win32::UI::WindowsAndMessaging::WM_LBUTTONUP;
+
+        with_bound_drag(|_, proxy, told| {
+            while told.try_recv().is_ok() {}
+            needs(24);
+            needs(48);
+            assert_eq!(told.try_recv().err(), Some(TryRecvError::Empty));
+            assert!(pointer::native::TIMER.get().is_some(), "the drag goes on");
+            drag_message(proxy, WM_LBUTTONUP, 209);
+            let Ok(NativeEvent::BarReleased { stamp, .. }) = told.try_recv() else {
+                panic!("the drop is told");
+            };
+            assert_eq!(fitted(told), [0; 0], "a drop waits for its replay");
+            preview(Preview::Settle(stamp));
+            assert_eq!(fitted(told), [48]);
+            sizes_changed(|sizes| sizes.taller = 0);
+        });
+    }
+
+    /// Mutation: don't fit it as a drag is lost.
+    #[test]
+    fn a_lost_drag_lets_the_waiting_height_in() {
+        use windows::Win32::UI::WindowsAndMessaging::WM_RBUTTONUP;
+
+        with_bound_drag(|_, proxy, told| {
+            while told.try_recv().is_ok() {}
+            needs(24);
+            drag_message(proxy, WM_RBUTTONUP, 209);
+            assert_eq!(fitted(told), [24]);
+            sizes_changed(|sizes| sizes.taller = 0);
+        });
+    }
+
+    /// Mutation: fit it as capture goes, before the click is told.
+    #[test]
+    fn a_click_that_lets_a_new_height_in_is_told_first() {
+        use pointer::native::TELL_LOSS;
+        use windows::Win32::UI::WindowsAndMessaging::{WM_LBUTTONDOWN, WM_LBUTTONUP};
+
+        let (notices, told) = async_channel::unbounded();
+        binding::watch(notices);
+        with_peek(|_, _, _| {
+            let proxy = PROXY.with_borrow(|live| live.as_ref().expect("bound proxy").0);
+            drag_message(proxy, WM_LBUTTONDOWN, 202);
+            assert!(pointer::native::TIMER.get().is_some(), "capture began");
+            while told.try_recv().is_ok() {}
+            needs(24);
+            assert_eq!(told.try_recv().err(), Some(TryRecvError::Empty));
+            TELL_LOSS.set(true);
+            drag_message(proxy, WM_LBUTTONUP, 202);
+            TELL_LOSS.set(false);
+            assert!(matches!(told.try_recv(), Ok(NativeEvent::PeekClicked)));
+            assert_eq!(fitted(&told), [24]);
+            sizes_changed(|sizes| sizes.taller = 0);
+        });
+    }
+
+    /// Mutations: fit it under the pointer; don't fit it as the pointer leaves.
+    #[test]
+    fn an_open_peek_under_the_pointer_takes_its_height_once_that_leaves() {
+        use windows::Win32::UI::Controls::WM_MOUSELEAVE;
+        use windows::Win32::UI::WindowsAndMessaging::WM_MOUSEMOVE;
+
+        let (notices, told) = async_channel::unbounded();
+        binding::watch(notices);
+        with_peek(|_, _, opening| {
+            let proxy = PROXY.with_borrow(|live| live.as_ref().expect("bound proxy").0);
+            drag_message(proxy, WM_MOUSEMOVE, 202);
+            while told.try_recv().is_ok() {}
+            needs(24);
+            assert_eq!(told.try_recv().err(), Some(TryRecvError::Empty));
+            drag_message(proxy, WM_MOUSELEAVE, 0);
+            assert!(matches!(
+                told.try_recv(),
+                Ok(NativeEvent::Pointer(
+                    kumochi_shell_core::presence::wanted::PeekEvent::HoverLeft
+                ))
+            ));
+            assert_eq!(fitted(&told), [24]);
+            assert_eq!(shown_opening(), opening, "the peek stays open");
+            sizes_changed(|sizes| sizes.taller = 0);
+        });
+    }
+
     fn with_bound_drag(check: impl FnOnce(HWND, HWND, &async_channel::Receiver<NativeEvent>)) {
         use windows::Win32::UI::WindowsAndMessaging::{WM_LBUTTONDOWN, WM_MOUSEMOVE};
 
@@ -1171,8 +1395,8 @@ pub(super) mod tests {
                     &said,
                     None,
                     now + Duration::from_secs(60),
-                    |target, word| {
-                        assert_eq!((target, word), (window, "Ready"));
+                    |target, said| {
+                        assert_eq!((target, said.text()), (window, "Ready"));
                         calls.set(calls.get() + 1);
                         Ok(())
                     },
@@ -1212,6 +1436,46 @@ pub(super) mod tests {
             let third = shown_opening();
             assert_ne!(second, third);
             assert_eq!(binding::bounds(window), bounds);
+        });
+    }
+
+    /// A hold's reply is said with the peek closed, unlike a status, and an alert a reader still
+    /// holds names nothing once the reply is revoked. Mutations: say it only with the peek open;
+    /// check the witness only before raising.
+    #[test]
+    fn a_reply_is_said_past_the_peek_and_unread_once_revoked() {
+        use std::sync::Arc;
+        use windows::Win32::System::Variant::VARIANT;
+        use windows::Win32::UI::Accessibility::UIA_NamePropertyId;
+        use windows::core::BSTR;
+
+        use super::super::announce::{Alert, deliver};
+        use crate::platform::shell::Announcement;
+
+        with_peek(|window, _, opening| {
+            let live = Arc::new(());
+            let status = Announcement::fixture(opening, &live);
+            let reply = Announcement::reply("Yes.".to_owned(), &live);
+            let due = Instant::now() + Duration::from_secs(60);
+            presence::hide(window).expect("hidden without moving");
+            assert_eq!(peek_opening(), PeekOpening::Closed);
+            let closed = deliver(&status, None, due, |_, _| panic!("a closed peek's status"));
+            assert_eq!(closed, Some(true));
+            let alert = Cell::new(None);
+            let said = deliver(&reply, None, due, |window, said| {
+                alert.set(Some(Alert::provider(window, said)));
+                Ok(())
+            });
+            assert_eq!(said, Some(true));
+            let alert = alert.take().expect("raised");
+            // SAFETY: the alert is live, on the thread that made it.
+            let name = || unsafe { alert.GetPropertyValue(UIA_NamePropertyId) };
+            assert_eq!(name().ok(), Some(VARIANT::from(BSTR::from("Yes."))));
+            drop(live);
+            assert_eq!(binding::bound(), Some(window));
+            assert_eq!(name().ok(), None);
+            let revoked = deliver(&reply, None, due, |_, _| panic!("a revoked reply"));
+            assert_eq!(revoked, Some(true));
         });
     }
 
@@ -1369,7 +1633,7 @@ pub(super) mod tests {
     }
 
     fn drag_from_hidden_proxy(ui: &DockUi, told: &async_channel::Receiver<NativeEvent>) {
-        use kumochi_protocol::message::{DockEdge, DockPosition};
+        use kumochi_protocol::message::{DockEdge, DockPosition, Permille};
         use windows::Win32::Foundation::{LPARAM, WPARAM};
         use windows::Win32::UI::Controls::WM_MOUSELEAVE;
         use windows::Win32::UI::WindowsAndMessaging::{
@@ -1393,7 +1657,7 @@ pub(super) mod tests {
             ui.pointer.preview(),
             Some(Position::Along {
                 edge: DockEdge::Top,
-                permille: 505
+                permille: Permille::new(505).expect("within the span")
             })
         );
         send(WM_MOUSELEAVE, 0, 0);
@@ -1417,7 +1681,7 @@ pub(super) mod tests {
             ui.pointer.preview(),
             Some(Position::Along {
                 edge: DockEdge::Bottom,
-                permille: 500
+                permille: Permille::MID
             })
         );
         ui.pointer.settle(stamp);

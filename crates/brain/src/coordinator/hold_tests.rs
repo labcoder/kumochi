@@ -51,7 +51,7 @@ fn read(core: &Coordinator, thread: Option<ThreadId>) -> HoldRead {
     read
 }
 
-fn prepared(core: &Coordinator, thread: Option<ThreadId>) -> HoldSnapshot {
+pub(super) fn prepared(core: &Coordinator, thread: Option<ThreadId>) -> HoldSnapshot {
     let mut snapshot = read(core, thread).snapshot;
     snapshot.generation = thread.map(|_| Generation(0));
     snapshot
@@ -127,11 +127,14 @@ fn new_hold_allocates_only_at_submit_with_real_origin_and_no_typed_watermark() {
         Effect::Store(StoreOp::BeginTurn {
             thread: T,
             title: Some("exact recognized words".into()),
+            app: None,
             run: R,
             text: "exact recognized words".into(),
+            written: true,
             screen: None,
-            local_default: crate::config::DefaultIntent::Other,
-            local: None,
+            local_default: crate::config::DefaultIntent::Unknown,
+            local: Err(crate::coordinator::model_unavailable()),
+            audience: crate::coordinator::Audience::Any,
             replaced: None,
             generation: None,
         })
@@ -194,8 +197,10 @@ fn preparation_refuses_pending_delete_unavailable_or_cancelled_without_revival()
             }
             _ => unreachable!(),
         };
+        // A task may be on a local model, so only its read says why nothing can answer.
+        let thread = (failure != HoldFailure::NoConnection).then_some(T);
         assert_eq!(
-            core.prepare_hold(KEY, Some(T), 12, defaults(), Arc::clone(&cancel)),
+            core.prepare_hold(KEY, thread, 12, defaults(), Arc::clone(&cancel)),
             Err(failure)
         );
         core.availability[ConnectionKind::ChatGpt] = Availability::Ready(Ready::fixture());
@@ -232,7 +237,7 @@ fn stale_cancel_connection_pending_delete_and_unread_target_create_no_turn() {
                     connection: ConnectionTag(0),
                     models: Vec::new(),
                     trusted_draw: false,
-                    images: Vec::new(),
+                    images: Some(Vec::new()),
                 });
             }
             _ => unreachable!(),
@@ -295,7 +300,7 @@ fn pinned_choice_survives_delayed_build_but_still_gets_the_first_catalog_check()
                     Vec::new()
                 },
                 trusted_draw: false,
-                images: vec![ModelSlug::new("captured").unwrap()],
+                images: Some(vec![ModelSlug::new("captured").unwrap()]),
             }),
         ))
         .unwrap();
@@ -509,7 +514,7 @@ fn a_held_runs_screen_goes_with_its_request_or_fails_the_run() {
                     ]),
                 }],
                 trusted_draw: false,
-                images: vec![ModelSlug::new("captured").unwrap()],
+                images: Some(vec![ModelSlug::new("captured").unwrap()]),
             }),
         ))
         .unwrap();
@@ -520,6 +525,7 @@ fn a_held_runs_screen_goes_with_its_request_or_fails_the_run() {
             unreachable!()
         };
         done.result = Ok(Built {
+            left_out: false,
             request: ModelRequest {
                 choice: Some(ModelChoice {
                     connection,
@@ -597,6 +603,7 @@ fn a_held_runs_image_stays_out_of_inline_compaction_and_follows_its_turn_after()
                 JobAsk {
                     generation: Generation(5),
                     built: Built {
+                        left_out: false,
                         request: request(summary.clone()),
                         sources: vec![T],
                     },
@@ -633,6 +640,7 @@ fn a_held_runs_image_stays_out_of_inline_compaction_and_follows_its_turn_after()
             key: rebuilt,
             snapshot: None,
             result: Ok(Built {
+                left_out: false,
                 request: request(vec![note.clone(), user.clone()]),
                 sources: vec![T],
             }),
@@ -656,6 +664,7 @@ fn screened(key: BuildKey, sources: &[ThreadId]) -> Input {
         key,
         snapshot: None,
         result: Ok(Built {
+            left_out: false,
             request: ModelRequest {
                 choice: Some(choice("captured", Effort::High)),
                 instructions: String::new(),
@@ -729,11 +738,14 @@ fn a_held_turn_stores_its_screen_before_any_build_can_start() {
             Effect::Store(StoreOp::BeginTurn {
                 thread: T,
                 title: None,
+                app: None,
                 run: R,
                 text: "words".into(),
+                written: true,
                 screen: held,
-                local_default: crate::config::DefaultIntent::Other,
-                local: None,
+                local_default: crate::config::DefaultIntent::Unknown,
+                local: Err(crate::coordinator::model_unavailable()),
+                audience: crate::coordinator::Audience::Any,
                 replaced: None,
                 generation: None,
             })
@@ -823,6 +835,13 @@ fn a_held_turn_whose_write_fails_sends_nothing_and_fails_the_run() {
             ..
         })
     )));
+    assert!(
+        effects.contains(&Effect::Control(ControlToShell::TurnKept {
+            run: R,
+            kept: false
+        })),
+        "its words are the shell's to give back"
+    );
     assert_eq!(core.current_run(), None);
     assert_eq!(core.handle(Input::TurnStored { run: R }), Err(Stale));
 }
@@ -1009,6 +1028,22 @@ fn a_picture_its_route_cant_take_goes_as_model_cant_see_before_any_send() {
 }
 
 /// `kind` under `tag`, Ready with "captured", listing `images` as taking pictures.
+/// The made-up endpoint local tests record: no test connects to it.
+fn endpoint() -> crate::connections::local::endpoint::LoopbackEndpoint {
+    crate::connections::local::endpoint::LoopbackEndpoint::for_tests("127.0.0.1:1")
+}
+
+/// Records the local server's identity as the runtime does beside its Ready report.
+fn local_arrived(core: &mut Coordinator, tag: u64) {
+    core.set_local_arrival(Some(crate::coordinator::LocalArrival {
+        tag,
+        endpoint: endpoint(),
+        model: kumochi_protocol::message::LocalModelId::new("captured").unwrap(),
+        screen: false,
+        served: Some(crate::coordinator::Served::plain("captured")),
+    }));
+}
+
 fn local_ready(kind: ConnectionKind, tag: u64, images: &[&str]) -> Input {
     Input::Engines(
         kind,
@@ -1020,10 +1055,12 @@ fn local_ready(kind: ConnectionKind, tag: u64, images: &[&str]) -> Input {
                 supported_efforts: EffortSet::new([Effort::High]),
             }],
             trusted_draw: false,
-            images: images
-                .iter()
-                .map(|slug| ModelSlug::new(slug).unwrap())
-                .collect(),
+            images: Some(
+                images
+                    .iter()
+                    .map(|slug| ModelSlug::new(slug).unwrap())
+                    .collect(),
+            ),
         }),
     )
 }
@@ -1046,6 +1083,7 @@ fn local_hold(
     core.set_pictures(pictures);
     core.handle(local_ready(ConnectionKind::LocalChat, 0, images))
         .unwrap();
+    local_arrived(&mut core, 0);
     let StoreOp::ReadHold(read) = core
         .prepare_hold(
             KEY,
@@ -1079,11 +1117,11 @@ fn local_build(core: &Coordinator) -> Input {
 }
 
 /// What the `BeginTurn` among `effects` tells the store of the local server.
-fn local_arrival(effects: &[Effect]) -> Option<crate::coordinator::LocalArrival> {
+fn local_arrival(effects: &[Effect]) -> crate::coordinator::LocalArrival {
     effects
         .iter()
         .find_map(|effect| match effect {
-            Effect::Store(StoreOp::BeginTurn { local, .. }) => Some(*local),
+            Effect::Store(StoreOp::BeginTurn { local, .. }) => local.clone().ok(),
             _ => None,
         })
         .expect("a BeginTurn")
@@ -1128,10 +1166,13 @@ fn a_held_screen_goes_to_a_local_server_only_while_it_takes_pictures() {
         let taken = switch && listed;
         let kept = crate::coordinator::LocalArrival {
             tag: 0,
+            endpoint: endpoint(),
+            model: kumochi_protocol::message::LocalModelId::new("captured").unwrap(),
             screen: taken,
+            served: Some(crate::coordinator::Served::plain("captured")),
         };
         let case = format!("{switch} {listed} {pictured}");
-        assert_eq!(local_arrival(&submitted), Some(kept), "{case}");
+        assert_eq!(local_arrival(&submitted), kept, "{case}");
         if pictured && !taken {
             let effects = core
                 .handle(Input::TurnRefused {
@@ -1187,6 +1228,7 @@ fn a_local_task_keeps_only_a_picture_frozen_for_its_own_server() {
         for ready in [ConnectionKind::LocalChat, ConnectionKind::AnthropicKey] {
             core.handle(local_ready(ready, 0, &["captured"])).unwrap();
         }
+        local_arrived(&mut core, 0);
         let recipient = PictureRecipient {
             route: Route {
                 kind,
@@ -1197,9 +1239,12 @@ fn a_local_task_keeps_only_a_picture_frozen_for_its_own_server() {
         let effects = core.submit_typed_picture(3, Some(T), image(), recipient);
         let kept = crate::coordinator::LocalArrival {
             tag: 0,
+            endpoint: endpoint(),
+            model: kumochi_protocol::message::LocalModelId::new("captured").unwrap(),
             screen: taken,
+            served: Some(crate::coordinator::Served::plain("captured")),
         };
-        assert_eq!(local_arrival(&effects), Some(kept), "{kind:?} {tag}");
+        assert_eq!(local_arrival(&effects), kept, "{kind:?} {tag}");
     }
 }
 
@@ -1261,7 +1306,7 @@ fn held_catalog(model: &str, effort: Effort) -> Input {
                 supported_efforts: EffortSet::new([effort]),
             }],
             trusted_draw: false,
-            images: vec![ModelSlug::new(model).unwrap()],
+            images: Some(vec![ModelSlug::new(model).unwrap()]),
         }),
     )
 }
@@ -1270,6 +1315,39 @@ fn ready_for(model: &str) -> Coordinator {
     let mut core = fresh();
     core.handle(held_catalog(model, Effort::Low)).unwrap();
     core
+}
+
+#[test]
+fn a_held_chatgpt_turn_checks_its_catalog_only_until_the_first_grant() {
+    for granted in [false, true] {
+        let mut core = ready_for("captured");
+        core.submit_hold(prepared(&core, Some(T)), "words".into(), None)
+            .unwrap();
+        core.handle(Input::TurnStored { run: R }).unwrap();
+        let build = engine_key(&core, R);
+        core.handle(screened(build, &[T])).unwrap();
+        let ask = || Input::SendReady {
+            key: SendKey::Build(build),
+            hold: None,
+        };
+        if granted {
+            let effects = core.handle(ask()).unwrap();
+            let [Effect::Grant(lease), ..] = effects.as_slice() else {
+                panic!("the first request is granted")
+            };
+            core.handle(Input::SendSettled { lease: *lease }).unwrap();
+        }
+        core.handle(held_catalog("different", Effort::Low)).unwrap();
+        let effects = core.handle(ask()).unwrap();
+        assert_eq!(
+            super::routes::failure(&effects),
+            (!granted).then(crate::coordinator::availability::model_unavailable)
+        );
+        assert_eq!(
+            effects.iter().any(|e| matches!(e, Effect::Grant(_))),
+            granted
+        );
+    }
 }
 
 #[test]
@@ -1293,7 +1371,13 @@ fn held_round_one_reentry_keeps_its_granted_effort_and_raw_fence() {
     };
     let started = core.handle(screened(first, &[T, B])).unwrap();
     assert_eq!(body(&started)["reasoning"]["effort"], "low");
-    core.handle(held_catalog("captured", Effort::Medium))
+    let Input::Engines(kind, Availability::Ready(mut refreshed)) =
+        held_catalog("captured", Effort::Medium)
+    else {
+        unreachable!()
+    };
+    refreshed.models[0].supported_efforts = EffortSet::new([Effort::Low, Effort::Medium]);
+    core.handle(Input::Engines(kind, Availability::Ready(refreshed)))
         .unwrap();
     core.handle(Input::Delete {
         thread: B,
@@ -1550,11 +1634,14 @@ fn a_turn_still_queued_behind_an_older_run_is_stored_withdrawn() {
         effects.contains(&Effect::Store(StoreOp::BeginTurn {
             thread: T,
             title: None,
+            app: None,
             run: NEXT,
             text: "second".into(),
+            written: true,
             screen: Some(HeldScreen::Withdrawn),
-            local_default: crate::config::DefaultIntent::Other,
-            local: None,
+            local_default: crate::config::DefaultIntent::Unknown,
+            local: Err(crate::coordinator::model_unavailable()),
+            audience: crate::coordinator::Audience::Any,
             replaced: Some(kumochi_protocol::message::WorkingTask { thread: T, run: R }),
             generation: None,
         })),
@@ -1584,11 +1671,14 @@ fn a_turn_still_queued_when_its_run_ends_is_stored_with_no_picture() {
         effects.contains(&Effect::Store(StoreOp::BeginTurn {
             thread: T,
             title: None,
+            app: None,
             run: NEXT,
             text: "second".into(),
+            written: true,
             screen: Some(HeldScreen::Unsent),
-            local_default: crate::config::DefaultIntent::Other,
-            local: None,
+            local_default: crate::config::DefaultIntent::Unknown,
+            local: Err(crate::coordinator::model_unavailable()),
+            audience: crate::coordinator::Audience::Any,
             replaced: Some(kumochi_protocol::message::WorkingTask { thread: T, run: R }),
             generation: None,
         })),
@@ -1775,6 +1865,7 @@ fn an_inline_compaction_s_grant_leaves_a_held_image_untold() {
                     JobAsk {
                         generation: Generation(5),
                         built: crate::context::Built {
+                            left_out: false,
                             request: request(),
                             sources: vec![T],
                         },
@@ -1849,6 +1940,8 @@ fn an_inline_compaction_s_grant_leaves_a_held_image_untold() {
     }
 }
 
+#[path = "interruption_tests.rs"]
+mod interruptions;
 #[path = "screen_sent_tests.rs"]
 mod sent;
 
@@ -1993,6 +2086,42 @@ fn a_picture_goes_only_to_the_account_frozen_with_it() {
     }
 }
 
+/// Signed out and in as someone else while the shell still holds the old catalog's image answer:
+/// a picture for the new sign-in goes nowhere until its own listing says the model takes one,
+/// and the answer the shell hears with the catalog is unknown meanwhile. Mutation: keep the old
+/// sign-in's image fact across the change.
+#[test]
+fn a_new_sign_in_takes_no_picture_on_the_old_catalogs_answer() {
+    use crate::context::{PictureRecipient, Route};
+    let mut core = ready_for("captured");
+    let Input::Engines(kind, Availability::Ready(mut other)) =
+        held_catalog("captured", Effort::Low)
+    else {
+        unreachable!()
+    };
+    core.handle(Input::Engines(
+        kind,
+        Availability::Unavailable(crate::coordinator::availability::sign_in_needed()),
+    ))
+    .unwrap();
+    other.connection = ConnectionTag(1);
+    other.images = None;
+    let catalog = other.models.clone();
+    core.handle(Input::Engines(kind, Availability::Ready(other)))
+        .unwrap();
+    assert_eq!(core.image_models(kind, &catalog), None);
+    let recipient = PictureRecipient {
+        route: Route::chatgpt(1),
+        model: ModelSlug::new("captured").unwrap(),
+    };
+    core.submit_typed_picture(3, Some(T), image(), recipient);
+    core.handle(Input::TurnStored { run: R }).unwrap();
+    let effects = core.handle(typed_build(&core)).unwrap();
+    assert_eq!(started(&effects).len(), 0);
+    assert!(screen_unavailable(&effects));
+    assert_eq!(core.current_run(), None);
+}
+
 /// A typed picture whose frozen model stops taking pictures before any send wrote it is lost for
 /// good: when the catalog takes it again, the run fails rather than going without it, and its Try
 /// again starts a run with no screenshot (D1). Mutation: strip the unsent typed picture instead.
@@ -2013,7 +2142,7 @@ fn a_typed_picture_lost_to_its_recipient_stays_lost() {
     else {
         unreachable!()
     };
-    blind.images.clear();
+    blind.images = Some(Vec::new());
     core.handle(Input::Engines(kind, Availability::Ready(blind)))
         .unwrap();
     core.handle(held_catalog("captured", Effort::Low)).unwrap();
@@ -2027,6 +2156,7 @@ fn a_typed_picture_lost_to_its_recipient_stays_lost() {
         event: EventId(5),
         how: RepeatHow::TryAgain,
         working: None,
+        sent_on: None,
     })
     .unwrap();
     assert!(core.current_run().is_some());
@@ -2053,7 +2183,7 @@ fn a_typed_picture_lost_at_its_send_fails_the_run() {
     else {
         unreachable!()
     };
-    blind.images.clear();
+    blind.images = Some(Vec::new());
     core.handle(Input::Engines(kind, Availability::Ready(blind)))
         .unwrap();
     let effects = core
@@ -2071,7 +2201,45 @@ fn a_typed_picture_lost_at_its_send_fails_the_run() {
         )),
         "{effects:?}"
     );
+    assert!(
+        effects.iter().any(|effect| matches!(
+            effect,
+            Effect::Store(StoreOp::EndRun {
+                run: R,
+                end: crate::store::RunEnd::Failed(crate::store::Failure::Connection(
+                    kumochi_protocol::message::HistoryFailure {
+                        cause: kumochi_protocol::message::HistoryFailureCause::Refused,
+                        delivery: kumochi_protocol::message::DeliveryProof::NotSent,
+                    }
+                )),
+                screen: Some(crate::store::UnsentScreen::Unsent),
+                ..
+            })
+        )),
+        "saved as not sent, with its picture unsent: {effects:?}"
+    );
     assert_eq!(core.current_run(), None);
+}
+
+/// Words sent with a picture for the model on this computer are only for it, so a switch to a cloud
+/// model that reaches the store first refuses them too. Mutation: give them to any model.
+#[test]
+fn a_local_pictures_words_are_only_for_the_local_model() {
+    use crate::coordinator::Audience;
+    for (kind, only) in [
+        (ConnectionKind::LocalChat, Audience::Local),
+        (ConnectionKind::ChatGpt, Audience::Any),
+    ] {
+        let mut core = ready_for("captured");
+        let mut picture = typed_picture(&core, Some(T));
+        picture.recipient.route.kind = kind;
+        let effects = core.handle(Input::TypedPicture(Box::new(picture))).unwrap();
+        let begun = effects.iter().find_map(|effect| match effect {
+            Effect::Store(StoreOp::BeginTurn { audience, .. }) => Some(audience),
+            _ => None,
+        });
+        assert_eq!(begun, Some(&only), "{kind:?}");
+    }
 }
 
 /// Typed turn 3's sealed picture on `thread`, read on `captured` as the store would.
@@ -2089,7 +2257,36 @@ fn typed_picture(core: &Coordinator, thread: Option<ThreadId>) -> super::super::
         text: "words".into(),
         screen: image(),
         recipient,
+        picked: super::super::Picked::Screen,
+        sent_on: None,
     }
+}
+
+/// A picture sent before "Use the default" was pressed can arrive after it. While that change waits
+/// for an earlier turn, the picture's model is still read, and its run keeps the one it was sent to.
+/// Mutation: refuse the read, or start the run on the default.
+#[test]
+fn a_picture_sent_before_a_waiting_model_change_keeps_its_model() {
+    let mut core = ready_for("captured");
+    core.set_local_arrival(Some(super::availability::local_server()));
+    core.handle(Input::Turn {
+        turn: 1,
+        thread: Some(T),
+        text: "before".into(),
+    })
+    .unwrap();
+    core.handle(Input::TurnStored { run: R }).unwrap();
+    let change = core.handle(Input::ThreadOp(ThreadOp::SetModel {
+        request: 1,
+        thread: T,
+        choice: None,
+    }));
+    assert_eq!(change, Ok(Vec::new()), "it waits for the first message");
+    let picture = typed_picture(&core, Some(T));
+    core.handle(Input::TypedPicture(Box::new(picture))).unwrap();
+    let run = core.current_run().expect("the picture's run");
+    let sent = core.default_of(run).expect("the model it was sent under");
+    assert_eq!(sent.choice(), Some(&choice("captured", Effort::Low)));
 }
 
 /// A typed turn's picture starts its run on the sign-ins its read saw, and its turn is written
@@ -2105,7 +2302,7 @@ fn a_typed_picture_starts_its_run_as_its_read_saw_it() {
             connection: ConnectionTag(9),
             models: Vec::new(),
             trusted_draw: false,
-            images: Vec::new(),
+            images: Some(Vec::new()),
         }),
     ))
     .unwrap();
@@ -2116,10 +2313,17 @@ fn a_typed_picture_starts_its_run_as_its_read_saw_it() {
             generation,
             screen,
             ..
-        }) => Some((*local, *generation, screen.is_some())),
+        }) => Some((local.clone(), *generation, screen.is_some())),
         _ => None,
     });
-    assert_eq!(begun, Some((None, Some(Generation(5)), true)));
+    assert_eq!(
+        begun,
+        Some((
+            Err(kumochi_protocol::message::ErrorKey::LocalNotAnswering.into()),
+            Some(Generation(5)),
+            true
+        ))
+    );
     assert!(matches!(
         core.current_screen(),
         Some(crate::context::Screen::Picture(..))
@@ -2206,4 +2410,184 @@ fn a_typed_picture_goes_with_its_own_line() {
         .collect();
     assert_eq!(lines.len(), 1);
     assert!(lines[0].contains("They chose to include it"), "{lines:?}");
+}
+
+/// A typed picture's request is a hold's, but for the line saying who included it. Mutation: put a
+/// typed picture's image or line anywhere else.
+#[test]
+fn a_typed_pictures_request_is_a_holds_but_for_its_line() {
+    use crate::context::{Attached, InputItem, PictureRecipient, Role, Route};
+    let request = |typed: bool| {
+        let mut core = ready_for("captured");
+        if typed {
+            let recipient = PictureRecipient {
+                route: Route::chatgpt(0),
+                model: ModelSlug::new("captured").unwrap(),
+            };
+            core.submit_typed_picture(3, Some(T), image(), recipient);
+        } else {
+            let hold = prepared(&core, Some(T));
+            core.submit_hold(hold, "words".into(), Some(image()))
+                .unwrap();
+        }
+        core.handle(Input::TurnStored { run: R }).unwrap();
+        let effects = core.handle(typed_build(&core)).unwrap();
+        (effects.into_iter())
+            .find_map(|effect| match effect {
+                Effect::StartEngine { request } => Some(request.request),
+                _ => None,
+            })
+            .expect("the request starts")
+    };
+    let line = |attached| InputItem::Message {
+        role: Role::Developer,
+        text: crate::context::screen_picture_line(1280, 720, attached).unwrap(),
+    };
+    let (mut typed, hold) = (request(true), request(false));
+    let at = (typed.input.iter()).position(|item| *item == line(Attached::Typed));
+    typed.input[at.expect("its line")] = line(Attached::Hold);
+    assert!(typed == hold, "{typed:?}\n{hold:?}");
+}
+
+/// A file the user attached, as its run carries it.
+fn attached_image() -> crate::context::Screen {
+    let jpeg = crate::test_support::sealed_jpeg(8, 8);
+    crate::context::Screen::Image(crate::context::Jpeg::sealed(
+        zeroize::Zeroizing::new(jpeg),
+        [8, 8],
+        None,
+    ))
+}
+
+/// Whether `effects` fail run `R` with `ImageUnavailable`.
+fn image_unavailable(effects: &[Effect]) -> bool {
+    effects.iter().any(|effect| {
+        matches!(
+            effect,
+            Effect::Control(ControlToShell::RunState { run: R, error: Some(error), .. })
+                if error.key() == kumochi_protocol::message::ErrorKey::ImageUnavailable
+        )
+    })
+}
+
+/// An attached image's first request carries it with its own line, never the screen's, and the
+/// turn is not told until a grant: its picture waits for durable authorization. Turning showing
+/// the screen off leaves it, since it isn't the screen. Mutations: classify the image as told at the
+/// first request; withdraw every picture when the screen goes off; give it the screenshot's line.
+#[test]
+fn an_attached_image_goes_with_its_own_line_and_waits_for_its_grant() {
+    use crate::context::{InputItem, PictureRecipient, Route};
+    let mut core = ready_for("captured");
+    let recipient = PictureRecipient {
+        route: Route::chatgpt(0),
+        model: ModelSlug::new("captured").unwrap(),
+    };
+    core.submit_typed_picture(3, Some(T), attached_image(), recipient);
+    core.handle(Input::TurnStored { run: R }).unwrap();
+    let effects = core.handle(typed_build(&core)).unwrap();
+    let [input] = started(&effects).try_into().expect("one request");
+    let line = crate::context::localized_line("image-attached", None).unwrap();
+    let lines: Vec<_> = input
+        .iter()
+        .filter_map(|item| match item {
+            InputItem::Message {
+                role: crate::context::Role::Developer,
+                text,
+            } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(lines.contains(&line.as_str()), "{lines:?}");
+    assert!(
+        !lines
+            .iter()
+            .any(|text| text.contains("screenshot of the user's screen"))
+    );
+    assert_eq!(
+        input
+            .iter()
+            .filter(|item| matches!(item, InputItem::Image(_)))
+            .count(),
+        1
+    );
+    let carried = core
+        .current
+        .live()
+        .unwrap()
+        .carried()
+        .expect("still to be granted");
+    assert_eq!(
+        carried.outcome,
+        kumochi_protocol::message::HeldScreen::Image
+    );
+    assert!(matches!(
+        carried.origin,
+        super::super::PictureOrigin::Attached(_)
+    ));
+
+    let effects = core.handle(Input::ShowScreenOff).unwrap();
+    assert!(!image_unavailable(&effects) && !screen_unavailable(&effects));
+    assert!(matches!(
+        core.current_screen(),
+        Some(crate::context::Screen::Image(_))
+    ));
+    assert_eq!(core.current_run(), Some(R));
+}
+
+/// An attached image whose model stops taking pictures before any send fails its run with the
+/// image's own line, and its turn reads unsent, as a typed screen turn's would. Mutation: strip the
+/// image and go on, or fail with the screen's line.
+#[test]
+fn an_attached_image_lost_before_any_send_fails_its_run() {
+    use crate::context::{PictureRecipient, Route};
+    use crate::store::UnsentScreen;
+    let mut core = ready_for("captured");
+    let recipient = PictureRecipient {
+        route: Route::chatgpt(0),
+        model: ModelSlug::new("captured").unwrap(),
+    };
+    core.submit_typed_picture(3, Some(T), attached_image(), recipient);
+    core.handle(Input::TurnStored { run: R }).unwrap();
+    let Input::Engines(kind, Availability::Ready(mut blind)) =
+        held_catalog("captured", Effort::Low)
+    else {
+        unreachable!()
+    };
+    blind.images = Some(Vec::new());
+    core.handle(Input::Engines(kind, Availability::Ready(blind)))
+        .unwrap();
+    let effects = core.handle(typed_build(&core)).unwrap();
+    assert_eq!(started(&effects).len(), 0);
+    assert!(image_unavailable(&effects));
+    assert!(!screen_unavailable(&effects));
+    assert_eq!(core.current_run(), None);
+    assert!(
+        effects.iter().any(|effect| matches!(
+            effect,
+            Effect::Store(StoreOp::EndRun {
+                screen: Some(UnsentScreen::Unsent),
+                ..
+            })
+        )),
+        "{effects:?}"
+    );
+}
+
+/// An attached image pinned to one account fails its run with its own line when the first build
+/// finds another, before any request starts. Mutation: fail it with the screen's line.
+#[test]
+fn an_attached_image_for_another_account_fails_with_its_own_line() {
+    use crate::context::{PictureRecipient, Route};
+    let mut core = ready_for("captured");
+    let recipient = PictureRecipient {
+        route: Route::chatgpt(1),
+        model: ModelSlug::new("captured").unwrap(),
+    };
+    core.submit_typed_picture(3, Some(T), attached_image(), recipient);
+    core.handle(Input::TurnStored { run: R }).unwrap();
+    let effects = core.handle(typed_build(&core)).unwrap();
+    assert_eq!(started(&effects).len(), 0);
+    assert!(image_unavailable(&effects), "{effects:?}");
+    assert!(!screen_unavailable(&effects));
+    assert_eq!(core.current_run(), None);
 }

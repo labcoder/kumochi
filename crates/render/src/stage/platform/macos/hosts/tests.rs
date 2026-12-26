@@ -8,22 +8,22 @@ use std::{
     rc::Rc,
     sync::{
         Arc, Mutex, PoisonError,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc,
     },
     thread,
     time::{Duration, Instant},
 };
 
-use dispatch2::DispatchSemaphore;
+use dispatch2::{DispatchSemaphore, DispatchTime};
 use kumochi_protocol::geometry::WindowRef;
 use objc2::MainThreadMarker;
 use objc2_foundation::{NSNotification, NSNotificationCenter, ns_string};
 
-use super::{Hosts, Occlusion, Op, Opener, Panel, Posted, Remote, Reply};
+use super::{Hosts, Occlusion, Op, Opener, Panel, Posted, Remote, Reply, proof_delay};
 use crate::limits::MAIN_OP_DEADLINE;
-use crate::stage::Stack;
 use crate::stage::platform::macos::panel::Observer;
+use crate::stage::{RETIRE_PROOF_GRACE, Stack};
 
 /// What every fake panel did, in order: the act and the panel's number.
 type Log = Arc<Mutex<Vec<(&'static str, u64)>>>;
@@ -33,7 +33,7 @@ type Log = Arc<Mutex<Vec<(&'static str, u64)>>>;
 /// `shown`: none when it doesn't read ordered in, else whether the system reads it visible.
 struct Fake {
     number: u64,
-    closes: bool,
+    closes: Arc<AtomicBool>,
     shown: Option<bool>,
     log: Log,
 }
@@ -74,7 +74,7 @@ impl Panel for Fake {
 
     fn close(&mut self) -> bool {
         self.note("close");
-        self.closes
+        self.closes.load(Ordering::Relaxed)
     }
 }
 
@@ -82,7 +82,7 @@ impl Panel for Fake {
 fn opener(log: &Log, number: u64) -> Opener {
     open(Fake {
         number,
-        closes: true,
+        closes: Arc::new(AtomicBool::new(true)),
         shown: Some(true),
         log: Arc::clone(log),
     })
@@ -92,7 +92,7 @@ fn opener(log: &Log, number: u64) -> Opener {
 fn stuck(log: &Log, number: u64) -> Opener {
     open(Fake {
         number,
-        closes: false,
+        closes: Arc::new(AtomicBool::new(false)),
         shown: Some(true),
         log: Arc::clone(log),
     })
@@ -129,7 +129,7 @@ fn drain(queue: &Queue, hosts: &mut Hosts) {
         let Some(posted) = next else {
             return;
         };
-        hosts.run(main(), posted);
+        assert!(hosts.run(main(), posted).is_none());
     }
 }
 
@@ -151,7 +151,7 @@ fn post_open<P: Fn(Posted)>(remote: &mut Remote<P>, opener: Opener) -> u64 {
 /// Runs the next queued op on `hosts`, as main would.
 fn step(queue: &Queue, hosts: &mut Hosts) {
     let posted = queue.borrow_mut().pop_front().expect("an op is queued");
-    hosts.run(main(), posted);
+    assert!(hosts.run(main(), posted).is_none());
 }
 
 /// The newest answer in `remote`'s slot.
@@ -213,14 +213,18 @@ fn a_stale_place_after_a_newer_open_does_nothing() {
         Some((hide, Reply::Ran(true))),
         "the current generation's op runs"
     );
-    hosts.run(
-        main(),
-        Posted {
-            lane: Arc::clone(&stage.lane),
-            generation: 1,
-            ticket: queued,
-            op: Op::Place(None),
-        },
+    assert!(
+        hosts
+            .run(
+                main(),
+                Posted {
+                    lane: Arc::clone(&stage.lane),
+                    generation: 1,
+                    ticket: queued,
+                    op: Op::Place(None),
+                },
+            )
+            .is_none()
     );
     assert_eq!(
         acts(&log),
@@ -235,7 +239,7 @@ fn a_stale_place_after_a_newer_open_does_nothing() {
 }
 
 #[test]
-fn a_destroy_that_times_out_is_not_gone_and_its_late_gone_is_ignored() {
+fn a_destroy_that_times_out_closes_when_run_but_cannot_prove_timely_retirement() {
     let (queue, log, mut hosts) = (Queue::default(), Log::default(), Hosts::default());
     let mut stage = remote(&queue);
     post_open(&mut stage, opener(&log, 1));
@@ -257,14 +261,14 @@ fn a_destroy_that_times_out_is_not_gone_and_its_late_gone_is_ignored() {
     );
     assert_eq!(
         last(&stage),
-        Some((2, Reply::Gone)),
-        "the late drain answers the destroy, the second op, gone"
+        Some((2, Reply::Ran(false))),
+        "the late drain cleaned the panel but cannot return timely proof"
     );
     let open = post_open(&mut stage, opener(&log, 2));
     assert_eq!(
         answered(&stage, open),
         None,
-        "the retired generation's gone answers nothing newer"
+        "the retired generation's answer proves nothing newer"
     );
     drain(&queue, &mut hosts);
     assert_eq!(
@@ -272,6 +276,36 @@ fn a_destroy_that_times_out_is_not_gone_and_its_late_gone_is_ignored() {
         Some(Reply::Ran(true)),
         "the open's own answer"
     );
+}
+
+#[test]
+fn the_last_proof_has_time_to_answer_before_the_deadline() {
+    let now = Instant::now();
+    let ms = Duration::from_millis;
+    assert_eq!(proof_delay(now, now + RETIRE_PROOF_GRACE), Some(ms(8)));
+    assert_eq!(proof_delay(now, now + ms(8)), Some(ms(7)));
+    assert_eq!(proof_delay(now, now + ms(2)), Some(ms(1)));
+    assert_eq!(proof_delay(now, now + ms(1)), None);
+    assert_eq!(proof_delay(now, now), None);
+}
+
+#[test]
+fn retirement_proof_wakes_but_an_older_answer_cannot_overwrite_the_newer_one() {
+    let mut stage = remote(&Queue::default());
+    let wake = DispatchSemaphore::new(0);
+    stage.wake(&wake);
+    let until = Instant::now() + RETIRE_PROOF_GRACE;
+    let older = stage.begin_destroy(until);
+    let pending = stage.begin_destroy(until);
+    assert_eq!(stage.poll_destroy(pending), None);
+    stage.lane.destroyed(pending.ticket, Reply::Gone, until);
+    assert_eq!(wake.wait(DispatchTime::NOW), 0);
+    assert!(stage.news());
+    assert_eq!(stage.poll_destroy(pending), Some(true));
+    stage.lane.destroyed(older.ticket, Reply::Ran(false), until);
+    assert_ne!(wake.wait(DispatchTime::NOW), 0);
+    assert!(!stage.news());
+    assert_eq!(stage.poll_destroy(pending), Some(true));
 }
 
 #[test]
@@ -300,8 +334,8 @@ fn an_open_that_times_out_retires_its_generation() {
     assert_eq!(acts(&log), [], "the late open makes no panel");
     assert_eq!(
         last(&stage),
-        Some((2, Reply::Gone)),
-        "the retire's destroy, the second op, finds no panel"
+        Some((2, Reply::Ran(false))),
+        "the retire's destroy came after the spent grace"
     );
 }
 
@@ -326,13 +360,78 @@ fn an_open_whose_opener_fails_holds_nothing() {
 }
 
 #[test]
+fn a_closed_panel_still_held_on_main_does_not_finish_the_retire() {
+    let (queue, log, mut hosts) = (Queue::default(), Log::default(), Hosts::default());
+    let mut stage = remote(&queue);
+    let released = Arc::new(AtomicBool::new(false));
+    post_open(
+        &mut stage,
+        open(Fake {
+            number: 1,
+            closes: Arc::clone(&released),
+            shown: Some(true),
+            log: Arc::clone(&log),
+        }),
+    );
+    drain(&queue, &mut hosts);
+    let destroy = stage.begin_destroy(Instant::now() + Duration::from_secs(5));
+    let posted = queue.borrow_mut().pop_front().expect("destroy was posted");
+    let retry = hosts
+        .run(main(), posted)
+        .expect("the proof needs another turn");
+    assert_eq!(
+        stage.poll_destroy(destroy),
+        None,
+        "the proof is still pending"
+    );
+    assert_eq!(hosts.entries.len(), 1, "main still holds the closed panel");
+    released.store(true, Ordering::Relaxed);
+    assert!(
+        hosts.run(main(), retry).is_none(),
+        "the retry proved it gone"
+    );
+    assert_eq!(
+        stage.poll_destroy(destroy),
+        Some(true),
+        "the same retire got its proof"
+    );
+    let next = post_open(&mut stage, opener(&log, 2));
+    drain(&queue, &mut hosts);
+    assert_eq!(
+        answered(&stage, next),
+        Some(Reply::Ran(true)),
+        "a new host can open"
+    );
+}
+
+#[test]
+fn a_proof_after_its_deadline_does_not_finish_a_timed_out_retire() {
+    let (queue, log, mut hosts) = (Queue::default(), Log::default(), Hosts::default());
+    let mut stage = remote(&queue);
+    post_open(&mut stage, opener(&log, 1));
+    drain(&queue, &mut hosts);
+    let past = Instant::now()
+        .checked_sub(Duration::from_millis(1))
+        .expect("the previous millisecond exists");
+    let destroy = stage.begin_destroy(past);
+    assert_eq!(stage.poll_destroy(destroy), Some(false));
+    step(&queue, &mut hosts);
+    assert!(hosts.entries.is_empty(), "main cleaned up the late panel");
+    assert_eq!(
+        stage.poll_destroy(destroy),
+        Some(false),
+        "the late proof is not timely"
+    );
+}
+
+#[test]
 fn a_destroy_main_cannot_verify_stays_not_gone() {
     let (queue, log, mut hosts) = (Queue::default(), Log::default(), Hosts::default());
     let mut stage = remote(&queue);
     post_open(&mut stage, stuck(&log, 1));
     drain(&queue, &mut hosts);
-    stage.retire();
-    let again = stage.retire();
+    stage.begin_destroy(Instant::now());
+    let again = stage.begin_destroy(Instant::now()).ticket;
     drain(&queue, &mut hosts);
     assert_eq!(
         acts(&log),
@@ -423,7 +522,7 @@ fn retire_all_keeps_a_panel_main_still_finds() {
         Some((hide, Reply::Ran(false))),
         "an op after quit fails at once while the panel is still found"
     );
-    let destroy = stage.retire();
+    let destroy = stage.begin_destroy(Instant::now()).ticket;
     step(&queue, &mut hosts);
     assert_eq!(
         acts(&log),
@@ -525,7 +624,7 @@ fn a_show_keeps_what_the_system_reads_not_a_constant() {
         &mut stage,
         open(Fake {
             number: 1,
-            closes: true,
+            closes: Arc::new(AtomicBool::new(true)),
             shown: Some(false),
             log: Arc::clone(&log),
         }),
@@ -581,7 +680,7 @@ fn a_show_not_ordered_in_answers_false_and_keeps_no_occlusion() {
         &mut stage,
         open(Fake {
             number: 1,
-            closes: true,
+            closes: Arc::new(AtomicBool::new(true)),
             shown: None,
             log: Arc::clone(&log),
         }),

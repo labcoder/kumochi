@@ -1,4 +1,4 @@
-// Modified for Kumochi: ordered native reader scroll samples; sensitive inputs (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; ordered native reader scroll samples; sensitive inputs; retained scroll content; a video's open file; a list row or passage kept in place without ending a scroll (docs/development/shell-nsh.md).
 use std::sync::Arc;
 
 use crate::{
@@ -285,8 +285,9 @@ events! {
     BackProgress = "onBackProgress" as "": "A step of the system's back gesture that no modal takes, while the app listens (root only; Android 14 and later; payload: [`BackProgressEvent::payload`], `phase`, `progress` and `edge`).",
     FloatingCursor = "onFloatingCursor" as "": "The keyboard's trackpad (UIKit's floating cursor: the space bar held, two fingers on an iPad's keyboard) started, moved or ended on an input that listens, and leaves the input's own caret where it is: a Rust component that draws the caret itself, such as `RichEditor`, moves it (iOS 17 and later; payload: `phase`, `\"start\"`, `\"move\"` or `\"end\"`; `position`, but at the end, the trackpad's point in the input, which moves as the finger does).",
     Ready = "onReady": "A shader fill or effect drew its first frame for the current source (no payload; reported by the backend, once per source).",
-    SensitiveChange = "onSensitiveChange" as "": "A sensitive input's state changed (payload: `filled`, `shown`, `epoch`; never its text).",
+    SensitiveChange = "onSensitiveChange" as "": "A sensitive input's state changed (payload: `filled`, `shown`, `epoch`, `visit`; never its text).",
     PasteRequest = "onPasteRequest" as "": "The user pasted into an input whose `pasteBehavior` is `Request` (no payload; nothing was read).",
+    InputWrite = "onInputWrite" as "": "A staged input write finished (payload: `stamp`, `shown`).",
 }
 
 /// What an input holds, for the system's autofill and suggestions
@@ -1342,7 +1343,7 @@ impl FileContents {
 }
 
 /// Data delivered with an event.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum EventPayload {
     /// No data.
     None,
@@ -1399,6 +1400,12 @@ pub enum EventPayload {
         /// based on an older edit is stale and must not overwrite newer
         /// typing.
         count: u32,
+        /// The stamp of the last app value the input showed when it reported
+        /// this ([`StampedValue`]); 0 before any stamped value, and for an
+        /// input whose value is plain.
+        stamp: u64,
+        /// What the edit replaced, when the input knows ([`StampedEdit::splice`]).
+        splice: Option<InputSplice>,
     },
     /// Touches (`onTouch`).
     Touch(Box<TouchEvent>),
@@ -1488,6 +1495,45 @@ pub enum EventPayload {
     },
     /// A JSON value handed to JS as it is ([`EventKind::Host`]).
     Json(crate::JsonValue),
+}
+
+impl std::fmt::Debug for EventPayload {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        macro_rules! debug_payload {
+            ($($tuple:ident),+; $($named:ident { $($field:ident),+ }),+ $(,)?) => {
+                match self {
+                    Self::None => f.write_str("None"),
+                    Self::FileRequest { id, paths, error } => f
+                        .debug_struct("FileRequest")
+                        .field("id", id)
+                        .field("path_count", &paths.len())
+                        .field("failed", &error.is_some())
+                        .finish(),
+                    // An input's text is the user's: its length (Modified for Kumochi).
+                    Self::Text { text, count, stamp, splice } => f
+                        .debug_struct("Text")
+                        .field("len", &text.len())
+                        .field("count", count)
+                        .field("stamp", stamp)
+                        .field("splice", splice)
+                        .finish(),
+                    $(Self::$tuple(value) => f.debug_tuple(stringify!($tuple)).field(value).finish(),)+
+                    $(Self::$named { $($field),+ } => f.debug_struct(stringify!($named))
+                        $(.field(stringify!($field), $field))+.finish(),)+
+                }
+            };
+        }
+
+        debug_payload!(
+            Value, Map, Layout, Scroll, Image, Touch, Mouse, ContextMenu, Wheel, Pinch,
+            Key, Press, FileDrop, FileContents, Paste, TextDrop, TextLayout, Window, Json;
+            Pan { origin, translation, velocity_x, velocity_y, value_x, value_y },
+            PanCancelled { origin, translation, velocity_x, velocity_y, value_x, value_y },
+            Error { message }, FileDropAt { uris, page_position },
+            Picked { id, files }, Audio { id, event }, CanvasImage { id, result },
+            Native { name, data },
+        )
+    }
 }
 
 impl EventPayload {
@@ -2133,12 +2179,18 @@ pub enum ImageProp {
 /// A behavior property of a scroll view or list.
 #[derive(Debug, Clone, PartialEq, HostProps)]
 pub enum ScrollProp {
+    /// Keeps content mounted for this viewport's lifetime.
+    #[prop(internal, once)]
+    KeepContentMounted,
     /// `pagingEnabled`: stops at multiples of the viewport.
     #[prop(js = "pagingEnabled", on = SCROLLING)]
     Paging(bool),
     /// The Rust viewport listens for committed reader movement.
     #[prop(internal, reset = ScrollProp::ReaderScope(None))]
     ReaderScope(Option<u64>),
+    /// Include movement revealing the focus in the viewport's reader samples.
+    #[prop(internal, reset = ScrollProp::ReaderFocus(false))]
+    ReaderFocus(bool),
     /// `snapToInterval`: stops at multiples of this length (0: off).
     #[prop(js = "snapToInterval", on = SCROLLING)]
     SnapInterval(Points),
@@ -3032,6 +3084,18 @@ pub enum Command {
         /// Extra distance from that position.
         view_offset: Points,
     },
+    /// Move a list by what puts an item `from_top` below the start of its
+    /// viewport (resolved by the core into the list's `ScrollBy`; never
+    /// mounted): unlike a scroll to it, a gesture or glide goes on.
+    KeepIndex {
+        /// The item.
+        index: u32,
+        /// Where the item starts in the viewport.
+        from_top: Points,
+    },
+    /// Keep the passage below a resizing view in the first visible row.
+    /// Resolved into the list's `ScrollBy`, never mounted.
+    KeepBelow(NodeId),
     /// Zoom a zoomable scroll view to `scale`, with the content point
     /// (`x`, `y`) (points, unzoomed) in the middle of the viewport, or
     /// around the viewport's middle.
@@ -3662,6 +3726,200 @@ pub fn dialog_default_button(buttons: &[DialogButton]) -> Option<usize> {
         .rposition(|b| b.style == DialogButtonStyle::Default)
 }
 
+/// An input's text as a Rust app's writes give it. The core takes it as [`Prop::Value`]; a new
+/// `stamp` (a new write) always reaches the input, with the text the core holds, though the text
+/// did not change. The input shows the stamp's text unless the user typed since the core last saw
+/// it, and each edit it reports carries the stamp it showed then ([`StampedEdit`]), so an app can
+/// tell an edit made on its write from one made on older text. Stamp 0 is "not stamped".
+#[derive(Clone, PartialEq, Eq)]
+pub struct StampedValue {
+    /// The text.
+    pub text: String,
+    /// The write the text is from: a new stamp is a new write.
+    pub stamp: u64,
+    /// Only staged writes ask the native field for a result.
+    pub stage: Option<InputStage>,
+}
+
+/// A replacement in UTF-16 units, relative to the input's text before it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InputSplice {
+    /// First replaced position.
+    pub start: u32,
+    /// Position just past the replacement.
+    pub end: u32,
+    /// Length inserted.
+    pub inserted: u32,
+}
+
+impl InputSplice {
+    /// An insertion at a caret or the far edge stays outside the selection.
+    pub fn selection(self, (a, b): (u32, u32)) -> (u32, u32) {
+        let map = |p: u32, other| {
+            if p < self.start || p == self.start && p >= other {
+                p
+            } else {
+                self.start + self.inserted + p.saturating_sub(self.end)
+            }
+        };
+        (map(a, b), map(b, a))
+    }
+
+    /// The one replacement that covers this one and then `next`, which is relative to the text
+    /// this one made: text between the two counts as replaced by itself.
+    pub fn then(self, next: Self) -> Option<Self> {
+        let made = self.start.checked_add(self.inserted)?;
+        let start = self.start.min(next.start);
+        let end = self.end.checked_add(next.end.max(made) - made)?;
+        let grown = |edit: Self| {
+            Some(i64::from(edit.inserted) - i64::from(edit.end.checked_sub(edit.start)?))
+        };
+        let inserted = i64::from(end.checked_sub(start)?) + grown(self)? + grown(next)?;
+        let inserted = u32::try_from(inserted).ok()?;
+        start.checked_add(inserted)?;
+        Some(Self {
+            start,
+            end,
+            inserted,
+        })
+    }
+}
+
+/// One native delivery. A field that leaves before receiving the result can
+/// still distinguish an accepted write from one it must cancel.
+#[derive(Clone, Debug)]
+pub struct InputStage {
+    /// A join keeps the selection and is undoable; other writes reset the field.
+    pub join: Option<InputSplice>,
+    state: Arc<std::sync::atomic::AtomicU8>,
+}
+
+impl PartialEq for InputStage {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.state, &other.state)
+    }
+}
+
+impl Eq for InputStage {}
+
+impl InputStage {
+    /// A new, undecided delivery.
+    pub fn new(join: Option<InputSplice>) -> Self {
+        Self {
+            join,
+            state: Arc::default(),
+        }
+    }
+
+    /// Claim immediately before applying, unless the owner already left.
+    pub fn claim(&self) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.state.compare_exchange(0, 1, Relaxed, Relaxed).is_ok()
+    }
+
+    /// Cancel while possible, returning whether the field already accepted it.
+    pub fn cancel(&self) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.state.compare_exchange(0, 2, Relaxed, Relaxed) == Err(1)
+    }
+
+    pub(crate) fn shown(&self) -> bool {
+        self.state.load(std::sync::atomic::Ordering::Relaxed) == 1
+    }
+
+    /// The native editor refused the replacement after it was claimed.
+    pub fn failed(&self) {
+        self.state.store(2, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Report a failed delivery.
+    pub fn rejected(&self, stamp: u64) -> EventPayload {
+        InputWrite {
+            stamp,
+            shown: self.cancel(),
+        }
+        .payload()
+    }
+}
+
+/// The result of one staged value, in native edit order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InputWrite {
+    /// The value's stamp.
+    pub stamp: u64,
+    /// Whether the field accepted the value.
+    pub shown: bool,
+}
+
+impl InputWrite {
+    /// Preserves all 64 bits of the stamp through the event map.
+    pub fn payload(self) -> EventPayload {
+        EventPayload::Map(vec![
+            ("stamp", PayloadValue::Str(self.stamp.to_string())),
+            ("shown", PayloadValue::Bool(self.shown)),
+        ])
+    }
+}
+
+/// What an app's value does to an input, on every platform.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ValueFate {
+    /// The input already shows the text: it takes the stamp and nothing else.
+    Shown,
+    /// The input shows the text from now on.
+    Apply,
+    /// The user typed since the app saw the input's edits: it keeps its text and its stamp, and
+    /// reports nothing again (it reported that text already).
+    Stale,
+}
+
+impl ValueFate {
+    /// A value sent when the core had seen `count` of the input's edits, to an input the user
+    /// edited `typed` times; `equal` when the input already shows its text.
+    pub fn of(count: u32, typed: u32, equal: bool) -> Self {
+        if equal {
+            Self::Shown
+        } else if count < typed {
+            Self::Stale
+        } else {
+            Self::Apply
+        }
+    }
+}
+
+/// An edit of an input bound with [`StampedValue`]: its whole text, and the stamp of the last
+/// value the input showed when the user made it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct StampedEdit {
+    /// The whole text.
+    pub text: String,
+    /// The stamp the input showed.
+    pub stamp: u64,
+    /// The range of the text before the edit that it replaced, and how much it put there: an
+    /// edit that types `a` over a selected `a` says so, though the text is the same. `None`
+    /// when the input can't say, never a guess from the two texts.
+    pub splice: Option<InputSplice>,
+}
+
+impl std::fmt::Debug for StampedEdit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StampedEdit")
+            .field("len", &self.text.len())
+            .field("stamp", &self.stamp)
+            .field("splice", &self.splice)
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for StampedValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StampedValue")
+            .field("len", &self.text.len())
+            .field("stamp", &self.stamp)
+            .finish()
+    }
+}
+
 /// A non-style property of a host node.
 #[derive(Debug, Clone, PartialEq, HostProps)]
 pub enum Prop {
@@ -3885,6 +4143,8 @@ pub enum Prop {
     /// `value`: the text, controlled by JS.
     #[prop(js = "value", on = INPUT, shared)]
     Value(String),
+    /// The text as a Rust app's writes give it ([`StampedValue`]).
+    StampedValue(StampedValue),
     /// `defaultValue`: the initial text.
     #[prop(js = "defaultValue", once, on = INPUT)]
     DefaultValue(String),
@@ -4328,6 +4588,8 @@ pub enum NativeProp {
     /// What a web view or video loads, as Rust sets it (TS sets `src`,
     /// `html` and `baseUrl`).
     Source(WebSource),
+    /// The open file a video plays, in place of a URL (Rust only).
+    File(crate::VideoFile),
     /// `src` of a web view or video: the URL it loads.
     #[prop(js = "src", on = WEBVIEW | VIDEO, shared)]
     Src(Option<Arc<str>>),
@@ -4658,8 +4920,12 @@ mod tests {
                 Some((name, value.parse().ok()?))
             })
             .collect();
-        // Kumochi's sensitive input appends these; Android has no sensitive editors to send them.
-        let kumochi = [EventKind::SensitiveChange, EventKind::PasteRequest];
+        // Kumochi's desktop input events have no Android equivalents.
+        let kumochi = [
+            EventKind::SensitiveChange,
+            EventKind::PasteRequest,
+            EventKind::InputWrite,
+        ];
         for (index, kind) in EventKind::ALL.iter().enumerate() {
             if kumochi.contains(kind) {
                 continue;

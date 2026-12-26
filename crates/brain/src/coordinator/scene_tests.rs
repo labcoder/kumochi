@@ -9,7 +9,7 @@ use super::{
     R, S, T, ack, commit_in_scene, committed, delta, draw_call, draw_step, end_run,
     end_run_clearing, engine, run_end, started, state, step,
 };
-use crate::coordinator::{Coordinator, Effect, Input, StoreOp};
+use crate::coordinator::{Coordinator, Effect, Input, SendKey, StoreOp};
 use crate::engines::{Finish, TurnEvent};
 use crate::store::{Failure, Interruption, RunEnd, SceneState, SceneTarget};
 
@@ -139,6 +139,32 @@ fn a_clear_leaves_the_set_at_once_and_counts_only_once_durable() {
     );
     assert!(core.settled());
     assert_eq!(core.retry_clears(), Vec::new());
+}
+
+#[test]
+fn a_named_clear_leaves_the_set_like_the_users_and_a_second_receipt_writes_nothing() {
+    let mut core =
+        Coordinator::ready_for_tests(ThreadId(1), ThreadId(3), RunId(9), visible(&[1, 2]));
+    let clear = || Input::ClearScenes {
+        scenes: vec![SceneId(1)],
+    };
+    let revoke = Effect::RevokeScenes {
+        scenes: vec![SceneId(1)],
+    };
+    assert_eq!(
+        core.handle(clear()),
+        Ok(vec![revoke.clone(), clear_scenes(&[1])])
+    );
+    assert_eq!(ids(&core), [2]);
+    assert_eq!(core.handle(clear()), Ok(vec![revoke.clone()]));
+    core.handle(Input::ScenesCleared {
+        scenes: vec![SceneId(1)],
+        ok: true,
+    })
+    .expect("never stale");
+    assert!(core.settled());
+    assert_eq!(core.handle(clear()), Ok(vec![revoke]), "already durable");
+    assert_eq!(ids(&core), [2]);
 }
 
 #[test]
@@ -294,6 +320,9 @@ fn a_stop_drops_steps_waiting_for_the_scene_and_the_run_settles() {
 #[test]
 fn a_replacement_drops_steps_waiting_for_the_scene_and_the_run_settles() {
     let (mut core, mut effects) = waiting();
+    let key = SendKey::Build(super::engine_key(&core, R));
+    core.handle(Input::SendReady { key, hold: None })
+        .expect("current");
     let next = core
         .handle(Input::Turn {
             turn: 1,

@@ -1461,6 +1461,7 @@ async fn a_run_after_the_newest_run_was_deleted_and_purged_can_still_be_stopped(
         assert_eq!(shell.scenes().await, []);
         shell.submit("again").await;
         let (run, _) = shell.state().await;
+        while shell.state().await != (run, Phase::Answering) {}
         shell.stop(run).await;
         while shell.state().await != (run, Phase::Interrupted) {}
         drop(shell);

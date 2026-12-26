@@ -34,9 +34,9 @@ fn a_kept_layout_spaces_a_fallback_line_at_the_faces_line() {
         .shaped(&text16, 14.0, Weight::Regular, None, Align::Left)
         .expect("it lays out");
     assert!(
-        (shaped.ascent - ASCENT).abs() < 1e-3,
+        (shaped.layout.ascent - ASCENT).abs() < 1e-3,
         "the ascent is {}",
-        shaped.ascent
+        shaped.layout.ascent
     );
     assert!(
         (shaped.size[1] - 2.0 * LINE).abs() < 1e-3,
@@ -62,7 +62,12 @@ fn a_kept_layout_spaces_a_fallback_line_at_the_faces_line() {
     }
     #[cfg(target_os = "macos")]
     {
-        let baselines: Vec<f32> = shaped.lines.iter().map(|(_, [_, down])| *down).collect();
+        let baselines: Vec<f32> = shaped
+            .layout
+            .data
+            .iter()
+            .map(|(_, [_, down])| *down)
+            .collect();
         assert_eq!(baselines.len(), 2, "one line each");
         assert!(
             (baselines[0] - ASCENT).abs() < 1e-3 && (baselines[1] - ASCENT - LINE).abs() < 1e-3,

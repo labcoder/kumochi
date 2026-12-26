@@ -1,9 +1,10 @@
 //! Where a perched Kumo sits on its host, and the no-room check. Every size converts at the
-//! host monitor's scale, and the check covers the whole straight settle from the drop, not only
-//! where it ends.
+//! host monitor's scale. `place` fits the body with its card and checks the whole straight settle
+//! from the drop; `stand` fits the body alone.
 
-use super::caption::WindowTarget;
-use crate::platform::host::PhysicalRect;
+use super::caption::{WindowTarget, geometry};
+use crate::platform::host::{Facts, HostFacts, PhysicalRect};
+use crate::presence::kumo::{Body, PERCH_WIDTH};
 
 /// Logical pixels nothing of Kumo's comes nearer an exclusion than, and the card's gap.
 const CLEARANCE: i32 = 4;
@@ -58,6 +59,66 @@ pub(crate) fn place(target: &WindowTarget, from: [i32; 2], extents: Extents) -> 
         })
     })
     .find(|placement| clear(target, *placement, from, clearance))
+}
+
+/// What the drawn cloud reaches from its floor's centre in any pose, in widths: half across, and up.
+const REACH: [f64; 2] = [0.52, 0.68];
+
+/// Where a card-less Kumo stands on a window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Spot {
+    At(Body),
+    /// The screen cuts off the part of its title bar he needs.
+    OffScreen,
+    /// It has no place for him: full screen, no caption, or a title bar too small for him.
+    Nowhere,
+}
+
+/// Stands Kumo on the window's top edge, or on its title bar's bottom edge when the screen has no
+/// room above. He keeps to the window's middle as far as its buttons and the screen's sides let
+/// him, at its display's scale.
+// shortcut: a borderless window filling the work area reads as full screen, so one maximized
+// without a caption gets no Kumo; a full-screen fact from the platform is the upgrade.
+pub(crate) fn stand(facts: &HostFacts) -> Spot {
+    let raw = &facts.caption;
+    let (frame, work_area) = (raw.frame, raw.work_area);
+    if !raw.captioned && frame.contains(work_area) {
+        return Spot::Nowhere;
+    }
+    let uncut = Facts {
+        work_area: frame,
+        ..*raw
+    };
+    let Some(bar) = geometry(&uncut).map(|geometry| geometry.caption.rect) else {
+        return Spot::Nowhere;
+    };
+    let scale = f64::from(raw.monitor_dpi) / 96.0;
+    let width = PERCH_WIDTH * scale;
+    let side = REACH[0] * width + f64::from(CLEARANCE) * scale;
+    let across = |bar: PhysicalRect| [f64::from(bar.left) + side, f64::from(bar.right) - side];
+    let [low, high] = across(bar);
+    if low > high {
+        return Spot::Nowhere;
+    }
+    let seen = bar.intersect(work_area);
+    let [low, high] = across(seen);
+    if !seen.usable() || low > high {
+        return Spot::OffScreen;
+    }
+    let highest = f64::from(work_area.top) + REACH[1] * width;
+    let edges = [frame.top, seen.bottom].map(f64::from);
+    let Some(floor) = edges.into_iter().find(|&edge| edge >= highest) else {
+        return if seen == bar {
+            Spot::Nowhere
+        } else {
+            Spot::OffScreen
+        };
+    };
+    let middle = f64::midpoint(f64::from(frame.left), f64::from(frame.right));
+    Spot::At(Body {
+        floor: [middle.clamp(low, high), floor],
+        width,
+    })
 }
 
 fn sized(left: i32, top: i32, width: i32, height: i32) -> PhysicalRect {

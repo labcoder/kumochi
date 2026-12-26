@@ -8,16 +8,18 @@ use kumochi_shell_core::tasks::{self, Group, List, Open, Pending, Sleeping};
 use kumochi_shell_core::threads::Turn;
 
 use kumochi_protocol::message::{RunOrigin, ScreenChoice};
+use kumochi_shell_core::attach::{self, Press};
 use kumochi_shell_core::custody::{Answer, EditorId, Entered, SlotKey, Source, Write};
 use kumochi_shell_core::presence::typing::{Admission, Submission};
 use kumochi_shell_core::runs::Target;
 use kumochi_shell_core::strings::Text;
 
 use super::*;
+use crate::platform::shell::chat::attach::Seen;
 use crate::platform::shell::chat::boxed::{BoxInput, BoxTold};
 use crate::platform::shell::chat::compose::{self, Told};
 use crate::platform::shell::chat::tasks::{
-    Card, CardLine, Cards, Opened, Pager, SEARCH_DELAY, Stopped, StoppedBy, Turned,
+    Card, CardLine, CardQuestion, Cards, Opened, Pager, SEARCH_DELAY, Stopped, StoppedBy, Turned,
 };
 use crate::platform::shell::chat::{self, Host, TasksInput, Visit};
 use crate::words::catalog;
@@ -34,6 +36,20 @@ pub(super) fn list(request: u32) -> DataToBrain {
             seek: TaskSeek::First,
         },
     }
+}
+
+/// The Tasks page reads `sent` holds, as (request, words searched, seek): the page redacts its
+/// words in Debug, so tests read them out here.
+fn task_reads(sent: &Receiver<DataToBrain>) -> Vec<(u32, Option<String>, TaskSeek)> {
+    (reads(sent).into_iter())
+        .map(|frame| match frame {
+            DataToBrain::PageRequest {
+                request,
+                page: PageOf::Tasks { search, seek },
+            } => (request, search, seek),
+            other => panic!("{other:?}"),
+        })
+        .collect()
 }
 
 #[test]
@@ -73,6 +89,7 @@ fn the_tasks_tab_reads_the_list_while_shown_and_its_replies_are_credited() {
                 choice: None,
                 task: None,
                 last_line: String::new(),
+                app: None,
             }],
         ),
         bytes: 30,
@@ -190,6 +207,10 @@ pub(super) fn wall_ms() -> i64 {
     i64::try_from(since.as_millis()).expect("fits")
 }
 
+fn app(name: &str) -> kumochi_protocol::message::AppName {
+    kumochi_protocol::message::AppName::new(name).expect("a name")
+}
+
 pub(super) fn task(id: u64, state: TaskState, activity: i64) -> ThreadRow {
     ThreadRow {
         id: ThreadId(id),
@@ -206,6 +227,7 @@ pub(super) fn task(id: u64, state: TaskState, activity: i64) -> ThreadRow {
             state,
         }),
         last_line: String::new(),
+        app: None,
     }
 }
 
@@ -408,11 +430,16 @@ fn the_overview_and_a_search_carry_no_words_into_debug() {
             }],
         )],
         searched: Some(MARK.into()),
+        asking: Some(CardQuestion {
+            thread: ThreadId(2),
+            working: Some(MARK.into()),
+        }),
         open: Opened::Task {
             id: ThreadId(2),
             title: MARK.into(),
             group: Some(Group::NeedsYou),
             stopped: None,
+            app: None,
         },
         ..Cards::default()
     };
@@ -426,7 +453,7 @@ fn the_overview_and_a_search_carry_no_words_into_debug() {
     };
     let answer = || {
         let words = MARK.into();
-        TasksInput::Card(ThreadId(2), BoxInput::Press { source, words })
+        replied(ThreadId(2), source, words)
     };
     let shown = [
         format!("{:?}", answer()),
@@ -750,6 +777,41 @@ fn a_refused_card_turn_whose_field_closed_comes_home_through_custody() {
     assert_eq!(typed(&sent), [text_submit(1, 3, "21 to 25")]);
 }
 
+/// A card says the brain's own reason for a reply it turned down, and so does the task's box once
+/// it shows the words. Mutation: tell the card only that the reply is kept.
+#[test]
+fn a_refused_card_turn_says_the_brains_reason() {
+    let (mut shell, visit, _sent) = answerable();
+    assert_eq!(
+        answer(&mut shell, &visit, 3, "21 to 25"),
+        [(ThreadId(3), Submission::Sent)]
+    );
+    drop(card_leaves(&mut shell, &visit, ThreadId(3)));
+    let _ = shell.apply(LinkEvent::TurnRefused {
+        generation: 1,
+        turn: 1,
+        thread: Some(ThreadId(3)),
+        reason: Some(ErrorKey::LocalUnsent.into()),
+    });
+    shell.chat_settle(Instant::now());
+    let told = shell.owed.drain(..).find_map(|owed| match owed {
+        Owed::Next(Next::Compose(Told::Box(BoxTold::Unsent {
+            thread,
+            text,
+            reason,
+        }))) => Some((thread, text, reason)),
+        _ => None,
+    });
+    assert_eq!(
+        told,
+        Some((
+            ThreadId(3),
+            Text::TurnUnsentKept,
+            Some(ErrorKey::LocalUnsent)
+        ))
+    );
+}
+
 /// A card's reply holds its task until the brain names the run, so the task's own box, opened
 /// meanwhile, waits too: Busy, and nothing more is sent. The lent target and custody's claim on
 /// the task each hold it, so the mutation is both: let a box press while a card lends the target,
@@ -790,7 +852,7 @@ fn two_posted_replies_to_one_draft_send_once_even_if_the_run_finishes_between_th
     let source = card_typed(&mut shell, &visit, ThreadId(3), "21 to 25").expect("the card writes");
     for _ in 0..2 {
         let words = "21 to 25".into();
-        let reply = TasksInput::Card(ThreadId(3), BoxInput::Press { source, words });
+        let reply = replied(ThreadId(3), source, words);
         native
             .try_send(NativeEvent::Tasks(visit.clone(), reply))
             .expect("unbounded");
@@ -838,8 +900,100 @@ fn a_blank_reply_never_moves_the_target() {
     assert_eq!(revision(&shell), before, "no switch to the task and back");
 }
 
+/// A card's reply is told whose its words were by its task's own model, whatever the box's is.
+/// Mutation: read the box's reader for a card, or take a row with no choice for a cloud one.
+#[test]
+fn a_cards_local_reply_gets_the_line_before_a_cloud_model_gets_it() {
+    use kumochi_protocol::message::ConnectionKind;
+
+    let (mut shell, visit, sent) = answerable();
+    let _ = shell.apply(default("here", ConnectionKind::LocalChat));
+    assert_eq!(
+        answer(&mut shell, &visit, 3, "mine"),
+        [(ThreadId(3), Submission::Sent)]
+    );
+    assert!(
+        reads(&sent).contains(&DataToBrain::LocalText {
+            turn: 1,
+            thread: Some(ThreadId(3)),
+            working: None,
+            sent_on: None,
+            text: "mine".into(),
+        }),
+        "marked for the local model"
+    );
+    let _ = shell.apply(LinkEvent::TurnRefused {
+        generation: 1,
+        turn: 1,
+        thread: Some(ThreadId(3)),
+        reason: None,
+    });
+    assert_eq!(card_told(&mut shell, &visit, Does::Settle).0, [unsent()]);
+    let _ = shell.apply(default("gpt-a", ConnectionKind::ChatGpt));
+    let (source, words) = card_field(&mut shell, &visit, ThreadId(3)).expect("the card writes");
+    assert_eq!(words, "mine");
+    let mut press = |input| {
+        let input = TasksInput::Card(ThreadId(3), input);
+        let _ = shell.native(NativeEvent::Tasks(visit.clone(), input), Instant::now());
+        shell.chat_settle(Instant::now());
+        std::mem::take(&mut shell.owed)
+            .into_iter()
+            .find_map(|owed| match owed {
+                Owed::Next(Next::Compose(Told::Box(BoxTold::Remind { line, model, .. }))) => {
+                    Some((line, model))
+                }
+                _ => None,
+            })
+    };
+    let (line, model) = press(BoxInput::Press {
+        source,
+        words: words.clone(),
+        seen: Seen::default(),
+    })
+    .expect("the line");
+    assert_eq!(model, "gpt-a");
+    assert_eq!(typed(&sent), []);
+    let told = press(BoxInput::PressAgain {
+        source,
+        words,
+        line,
+        seen: Seen::default(),
+    });
+    assert_eq!(told, None);
+    assert_eq!(
+        reads(&sent),
+        [DataToBrain::LocalText {
+            turn: 2,
+            thread: Some(ThreadId(3)),
+            working: None,
+            sent_on: Some(kumochi_protocol::message::ScreenRecipient {
+                connection: ConnectionKind::ChatGpt,
+                slug: kumochi_protocol::message::ModelSlug::new("gpt-a").expect("a slug"),
+            }),
+            text: "mine".into(),
+        }],
+        "only for the model the line named"
+    );
+}
+
+/// Settings whose default model is `slug` on `connection`.
+fn default(slug: &str, connection: kumochi_protocol::message::ConnectionKind) -> LinkEvent {
+    use kumochi_protocol::message::{Effort, ModelChoice, ModelSlug};
+
+    let mut event = settings_at(1, DockPosition::Center);
+    let LinkEvent::Settings { view, .. } = &mut event else {
+        unreachable!("settings_at gives settings");
+    };
+    view.default_model = Some(ModelChoice {
+        model: ModelSlug::new(slug).expect("a slug"),
+        effort: Effort::Low,
+        connection,
+    });
+    event
+}
+
 /// The card whose reply asks the one-task question, with what it asks.
-type Question = Option<(ThreadId, compose::Asking)>;
+type Question = Option<CardQuestion>;
 
 thread_local! {
     /// The card reply fields a test mounted, by task: the source custody knows each at, and its
@@ -959,6 +1113,21 @@ fn card_words(thread: u64) -> String {
     })
 }
 
+/// A reply's press on `words` from `thread`'s card.
+fn replied(
+    thread: ThreadId,
+    source: kumochi_shell_core::custody::Source,
+    words: String,
+) -> TasksInput {
+    let seen = Seen::default();
+    let press = BoxInput::Press {
+        source,
+        words,
+        seen,
+    };
+    TasksInput::Card(thread, press)
+}
+
 /// What the pump told card replies after `does`, each field applying custody's writes, and the
 /// question the overview, if posted again, shows.
 fn card_told(
@@ -972,20 +1141,34 @@ fn card_told(
             PRESSED.set(Some(thread));
             card_typed(shell, visit, thread, words).map(|source| {
                 let words = words.into();
-                TasksInput::Card(thread, BoxInput::Press { source, words })
+                replied(thread, source, words)
             })
         }
         Does::NotNow(thread) => {
             let thread = ThreadId(thread);
-            card_field(shell, visit, thread)
-                .map(|(source, _)| TasksInput::Card(thread, BoxInput::NotNow { source }))
+            card_field(shell, visit, thread).map(|(source, _)| {
+                TasksInput::Card(
+                    thread,
+                    BoxInput::NotNow {
+                        source,
+                        offer: None,
+                    },
+                )
+            })
         }
         Does::Confirm(thread, words) => {
             let thread = ThreadId(thread);
             PRESSED.set(Some(thread));
             card_typed(shell, visit, thread, words).map(|source| {
                 let words = words.into();
-                TasksInput::Card(thread, BoxInput::Confirm { source, words })
+                TasksInput::Card(
+                    thread,
+                    BoxInput::Confirm {
+                        source,
+                        words,
+                        offer: None,
+                    },
+                )
             })
         }
         Does::Tasks(input) => Some(input),
@@ -1016,7 +1199,7 @@ fn card_told(
             {
                 panic!("a card's refusal is told by its task, not its field");
             }
-            Owed::Next(Next::Compose(Told::Box(BoxTold::Unsent { thread, text }))) => {
+            Owed::Next(Next::Compose(Told::Box(BoxTold::Unsent { thread, text, .. }))) => {
                 told.push((thread, Submission::Refused(text)));
             }
             Owed::Next(Next::Compose(Told::Box(BoxTold::Resume(ticket))))
@@ -1054,7 +1237,21 @@ fn card_told(
 
 /// Task 3's and task 5's cards while task 4's run 4 works.
 fn answerable_over_task_4() -> (Shell, Visit, Receiver<DataToBrain>) {
-    let (mut shell, visit, sent) = tasks_shown();
+    let (shell, visit, sent, _) = answerable_over_task_4_recorded();
+    (shell, visit, sent)
+}
+
+/// [`answerable_over_task_4`], with the controls recorded from before the first settle, so the
+/// chat's model read is queued once instead of refused and retried.
+fn answerable_over_task_4_recorded() -> (
+    Shell,
+    Visit,
+    Receiver<DataToBrain>,
+    Receiver<ControlToBrain>,
+) {
+    let (mut link, sent) = LinkHandle::recording();
+    let controls = link.record_controls();
+    let (mut shell, visit, sent) = shown_on((link, sent));
     let now = wall_ms();
     listed(
         &mut shell,
@@ -1076,13 +1273,12 @@ fn answerable_over_task_4() -> (Shell, Visit, Receiver<DataToBrain>) {
     });
     shell.chat_settle(Instant::now());
     shell.owed.clear();
-    (shell, visit, sent)
+    (shell, visit, sent, controls)
 }
 
 impl Shell {
     pub(crate) fn card_panel() -> (Self, Receiver<DataToBrain>, Receiver<ControlToBrain>) {
-        let (mut shell, _, sent) = answerable_over_task_4();
-        let controls = shell.link.record_controls();
+        let (shell, _, sent, controls) = answerable_over_task_4_recorded();
         (shell, sent, controls)
     }
 
@@ -1098,12 +1294,13 @@ impl Shell {
 #[test]
 fn a_reply_while_another_task_works_asks_first_and_not_now_sends_nothing() {
     let (mut shell, visit, sent) = answerable_over_task_4();
-    let asking = compose::Asking {
-        task: Some("task 4".into()),
+    let asking = CardQuestion {
+        thread: ThreadId(3),
+        working: Some("task 4".into()),
     };
     assert_eq!(
         card_told(&mut shell, &visit, Does::Press(3, "21 to 25")),
-        (vec![], Some(Some((ThreadId(3), asking))))
+        (vec![], Some(Some(asking)))
     );
     assert_eq!(target(&shell), Target::Task(ThreadId(3)));
     assert_eq!(
@@ -1120,13 +1317,14 @@ fn a_reply_while_another_task_works_asks_first_and_not_now_sends_nothing() {
 #[test]
 fn another_cards_reply_closes_a_question_its_field_left() {
     let (mut shell, visit, sent) = answerable_over_task_4();
-    let asking = || compose::Asking {
-        task: Some("task 4".into()),
+    let asking = CardQuestion {
+        thread: ThreadId(5),
+        working: Some("task 4".into()),
     };
     drop(card_told(&mut shell, &visit, Does::Press(3, "21 to 25")));
     assert_eq!(
         card_told(&mut shell, &visit, Does::Press(5, "yes")),
-        (vec![], Some(Some((ThreadId(5), asking()))))
+        (vec![], Some(Some(asking)))
     );
     assert_eq!(target(&shell), Target::Task(ThreadId(5)));
     assert_eq!(
@@ -1201,17 +1399,68 @@ fn a_cards_send_and_stop_it_replaces_the_working_task_once() {
     assert_eq!(target(&shell), Target::Task(ThreadId(3)));
 }
 
+/// A card's reply never goes while its task's image waits in its own box, whatever the image's
+/// state, and never takes it. Mutation: choose the press's kind for the box only.
+#[test]
+fn a_cards_reply_waits_while_its_task_holds_an_image() {
+    const TASK: SlotKey = SlotKey::Task(ThreadId(3));
+    let (mut shell, visit, sent) = answerable();
+    drop(card_field(&mut shell, &visit, ThreadId(3)));
+    for result in [
+        None,
+        Some(Err(attach::SealError::Lost)),
+        Some(Ok(attach::sealed_for_tests())),
+    ] {
+        shell.attach_for_tests(TASK, &an_image_model(), result);
+        assert_eq!(
+            answer(&mut shell, &visit, 3, "21 to 25"),
+            [(ThreadId(3), Submission::Refused(Text::AttachInTask))]
+        );
+        assert_eq!(typed(&sent), []);
+        assert_eq!(target(&shell), Target::Kumo, "input was lent to no task");
+        assert_ne!(shell.attached_for_tests(TASK), Press::Plain, "it stays");
+    }
+}
+
+/// A card asks about its plain reply, then its task gets an image: Send and stop it sends nothing.
+/// Mutation: answer the question with the kind it was asked under, and leave it open.
+#[test]
+fn a_cards_send_and_stop_it_sends_nothing_once_its_task_holds_an_image() {
+    let (mut shell, visit, sent) = answerable_over_task_4();
+    drop(card_told(&mut shell, &visit, Does::Press(3, "21 to 25")));
+    let image = Some(Ok(attach::sealed_for_tests()));
+    shell.attach_for_tests(SlotKey::Task(ThreadId(3)), &an_image_model(), image);
+    let (_, asking) = card_told(&mut shell, &visit, Does::Settle);
+    assert_eq!(asking, Some(None), "the question closed at once");
+    let replace = Does::Confirm(3, "21 to 25");
+    let (told, _) = card_told(&mut shell, &visit, replace);
+    assert_eq!(
+        told,
+        [(ThreadId(3), Submission::Refused(Text::AttachInTask))]
+    );
+    assert_eq!(typed(&sent), []);
+    assert_eq!(target(&shell), Target::Kumo);
+}
+
+fn an_image_model() -> kumochi_protocol::message::ScreenRecipient {
+    kumochi_protocol::message::ScreenRecipient {
+        connection: kumochi_protocol::message::ConnectionKind::ChatGpt,
+        slug: kumochi_protocol::message::ModelSlug::new("a").expect("a slug"),
+    }
+}
+
 /// A card's question closes once the task it would stop no longer works, input returns to Kumo,
 /// and the reply then goes as any other. Mutation: keep a question that no longer stands.
 #[test]
 fn a_cards_question_closes_once_the_working_task_ends() {
     let (mut shell, visit, sent) = answerable_over_task_4();
-    let asking = compose::Asking {
-        task: Some("task 4".into()),
+    let asking = CardQuestion {
+        thread: ThreadId(3),
+        working: Some("task 4".into()),
     };
     assert_eq!(
         card_told(&mut shell, &visit, Does::Press(3, "21 to 25")),
-        (vec![], Some(Some((ThreadId(3), asking))))
+        (vec![], Some(Some(asking)))
     );
     let _ = shell.apply(LinkEvent::RunState {
         generation: 1,
@@ -1279,12 +1528,13 @@ fn only_a_needs_you_card_on_the_shown_tab_answers_in_place() {
     for card in [4, 3] {
         drop(card_field(&mut shell, &visit, ThreadId(card)).expect("the card writes"));
     }
-    let asking = compose::Asking {
-        task: Some("task 4".into()),
+    let asking = CardQuestion {
+        thread: ThreadId(3),
+        working: Some("task 4".into()),
     };
     assert_eq!(
         card_told(&mut shell, &visit, Does::Press(3, "21 to 25")),
-        (vec![], Some(Some((ThreadId(3), asking))))
+        (vec![], Some(Some(asking)))
     );
     let selected = revision(&shell);
     assert_eq!(
@@ -1346,19 +1596,14 @@ fn words_committed_while_no_visit_was_current_are_searched_once_the_tab_is_enter
     let entered = TasksInput::Enter(" lisbon ".into());
     let _ = shell.native(NativeEvent::Tasks(back, entered), at);
     shell.chat_settle(at);
-    assert_eq!(reads(&sent), [list(2)], "the visit reads the list it shows");
+    assert_eq!(
+        task_reads(&sent),
+        [(2, Some("lisbon".into()), TaskSeek::First)],
+        "the visit reads the list it shows, for the words it carries, trimmed"
+    );
     listed(&mut shell, 2, vec![task(2, TaskState::Done, wall_ms())]);
     let _ = cards_posted(&mut shell, at + SEARCH_DELAY);
-    assert_eq!(
-        reads(&sent),
-        [DataToBrain::PageRequest {
-            request: 3,
-            page: PageOf::Tasks {
-                search: Some("lisbon".into()),
-                seek: TaskSeek::First,
-            },
-        }]
-    );
+    assert_eq!(task_reads(&sent), [], "nothing searches again at the delay");
 }
 
 #[test]
@@ -1387,6 +1632,29 @@ fn an_enter_with_the_words_searched_or_pending_searches_nothing_again() {
     assert_eq!(search_wakes(&mut shell), 0, "already pending");
 }
 
+/// Enter carries the field's words: a search still pending from typing is read at once for the
+/// entered words, so the visit never reads the old list, and nothing searches again at the delay.
+/// Mutation: show the old list and let the pending search win later.
+#[test]
+fn an_enter_carries_its_words_so_the_old_list_is_never_read() {
+    let (mut shell, visit, sent) = tasks_shown();
+    listed(&mut shell, 1, vec![task(2, TaskState::Done, wall_ms())]);
+    drop(cards_posted(&mut shell, Instant::now()));
+    let at = Instant::now();
+    let typed = TasksInput::Search("porto".into());
+    let _ = shell.native(NativeEvent::Tasks(visit.clone(), typed), at);
+    let entered = TasksInput::Enter("porto".into());
+    let _ = shell.native(NativeEvent::Tasks(visit, entered), at);
+    shell.chat_settle(at);
+    assert_eq!(
+        task_reads(&sent),
+        [(2, Some("porto".into()), TaskSeek::First)],
+        "the one read is for the entered words"
+    );
+    let _ = cards_posted(&mut shell, at + SEARCH_DELAY);
+    assert_eq!(task_reads(&sent), [], "nothing searches again at the delay");
+}
+
 /// The tab listing task 3 (Needs you) and task 4 (Done just now), whose controls the test reads.
 pub(super) fn openable() -> (
     Shell,
@@ -1409,6 +1677,20 @@ pub(super) fn openable() -> (
     drop(cards_posted(&mut shell, Instant::now()));
     drop(reads(&sent));
     (shell, visit, sent, heard)
+}
+
+#[test]
+fn an_open_task_says_the_app_its_row_is_linked_to() {
+    let (mut shell, visit, _sent) = shown_on(LinkHandle::recording());
+    let mut linked = task(4, TaskState::Done, wall_ms());
+    linked.app = Some(app("Notes"));
+    listed(&mut shell, 1, vec![linked]);
+    let opened = intend(
+        &mut shell,
+        &visit,
+        TasksInput::Open(Open::Task(ThreadId(4))),
+    );
+    assert!(matches!(opened, Some(Opened::Task { app: Some(said), .. }) if *said == app("Notes")));
 }
 
 /// Sends the tab's intent, and returns what the overview last said is open.
@@ -1480,6 +1762,7 @@ fn a_card_opens_its_task_once_and_leaving_the_tab_returns_input_to_kumo() {
             title: "task 4".into(),
             group: Some(Group::Done),
             stopped: None,
+            app: None,
         })
     );
     assert_eq!(target(&shell), Target::Task(ThreadId(4)));
@@ -1510,6 +1793,7 @@ fn a_card_opens_its_task_once_and_leaving_the_tab_returns_input_to_kumo() {
                 kind: kumochi_protocol::message::PageEventKind::User,
                 text: "Make the deck".into(),
                 cut: false,
+                written: false,
             }],
             next: None,
         },
@@ -1850,12 +2134,13 @@ fn a_hidden_card_reply_cannot_take_another_cards_question() {
     let (mut shell, visit, sent) = answerable_over_task_4();
     // Card 5's field took its slot while the overview showed, so its later press is posted.
     drop(card_field(&mut shell, &visit, ThreadId(5)).expect("card 5 writes"));
-    let question = compose::Asking {
-        task: Some("task 4".into()),
+    let question = CardQuestion {
+        thread: ThreadId(3),
+        working: Some("task 4".into()),
     };
     assert_eq!(
         card_told(&mut shell, &visit, Does::Press(3, "21 to 25")),
-        (vec![], Some(Some((ThreadId(3), question))))
+        (vec![], Some(Some(question)))
     );
     let selected = revision(&shell);
     let opened = intend(
@@ -1972,6 +2257,13 @@ fn typed_in_box(shell: &mut Shell, words: &str) {
     box_press(shell, &visit, words);
 }
 
+/// The box at `source` unmounts holding `words`.
+fn leave_box(shell: &mut Shell, visit: &Visit, source: Source, words: &str) {
+    let words = words.into();
+    let left = compose::Input::Box(BoxInput::Leave { source, words });
+    let _ = shell.native(NativeEvent::Compose(visit.clone(), left), Instant::now());
+}
+
 /// A fresh box editor mounted on the slot the pump shows `visit` now, its takeover applied.
 fn box_field(shell: &mut Shell, visit: &Visit) -> kumochi_shell_core::custody::Source {
     box_took(shell, visit).0
@@ -2040,6 +2332,7 @@ fn box_press_at(
 ) {
     let source = kumochi_shell_core::custody::Source { edits: 1, ..at };
     let press = BoxInput::Press {
+        seen: Seen::default(),
         source,
         words: words.into(),
     };
@@ -2159,7 +2452,7 @@ fn a_new_task_becomes_its_task_when_named_and_one_left_unnamed_returns_to_the_ov
 /// shows New again, holding the words as not sent. Mutation: home an unkept end as delivered.
 #[test]
 fn a_new_task_s_refused_first_turn_gives_its_words_back_to_new() {
-    use kumochi_shell_core::custody::{SlotKey, Why};
+    use kumochi_shell_core::custody::Why;
     let (mut shell, visit, _sent, _) = openable();
     let _ = intend(&mut shell, &visit, TasksInput::Open(Open::New));
     typed_in_box(&mut shell, "plan the trip");
@@ -2176,7 +2469,18 @@ fn a_new_task_s_refused_first_turn_gives_its_words_back_to_new() {
     shell.chat_settle(Instant::now());
     shell.owed.clear();
     let off = Some(kumochi_protocol::message::ErrorKey::LocalOff.into());
+    let _ = shell.apply(LinkEvent::TurnKept {
+        generation: 1,
+        run: RunId(9),
+        kept: false,
+    });
     let _ = shell.apply(state(Phase::Failed, off));
+    assert_eq!(new_again(&mut shell), Some(Why::NotSent));
+}
+
+/// The box shows New again: why it holds an unsent item.
+fn new_again(shell: &mut Shell) -> Option<kumochi_shell_core::custody::Why> {
+    use kumochi_shell_core::custody::SlotKey;
     shell.chat_settle(Instant::now());
     let shown = shell.owed.iter().rev().find_map(|owed| match owed {
         Owed::Next(Next::Composer(shown)) => Some((shown.slot, shown.held)),
@@ -2185,7 +2489,470 @@ fn a_new_task_s_refused_first_turn_gives_its_words_back_to_new() {
     let Some((Some((SlotKey::New(_), _)), held)) = shown else {
         panic!("the box shows New again: {shown:?}");
     };
-    assert_eq!(held, Some(Why::NotSent));
+    held
+}
+
+/// A new task whose first turn the brain never kept was never made, whatever the error: the box is
+/// New's again, not a task's nobody can open. Mutation: return New only for the known refusals.
+#[test]
+fn a_new_task_the_brain_never_kept_gives_its_words_back_to_new() {
+    use kumochi_protocol::message::ErrorKey;
+    use kumochi_shell_core::custody::Why;
+    for error in [
+        None,
+        Some(ErrorKey::ModelUnavailable),
+        Some(ErrorKey::LocalMoved),
+    ] {
+        let (mut shell, visit, _sent, _) = openable();
+        let _ = intend(&mut shell, &visit, TasksInput::Open(Open::New));
+        typed_in_box(&mut shell, "plan the trip");
+        shell.chat_settle(Instant::now());
+        let state = |phase, error: Option<ErrorKey>| LinkEvent::RunState {
+            generation: 1,
+            run: RunId(9),
+            thread: ThreadId(9),
+            phase,
+            error: error.map(Into::into),
+            origin: Some(RunOrigin::Typed { turn: 1 }),
+        };
+        let _ = shell.apply(state(Phase::Thinking, None));
+        shell.chat_settle(Instant::now());
+        shell.owed.clear();
+        let _ = shell.apply(LinkEvent::TurnKept {
+            generation: 1,
+            run: RunId(9),
+            kept: false,
+        });
+        let _ = shell.apply(state(Phase::Failed, error));
+        assert_eq!(new_again(&mut shell), Some(Why::NotSent), "{error:?}");
+    }
+}
+
+/// A new task whose first turn the brain kept stays open, even when that turn then fails with an error
+/// that otherwise comes before the turn is kept. Mutation: go by the error.
+#[test]
+fn a_new_task_the_brain_kept_stays_open_whatever_the_error() {
+    use kumochi_protocol::message::ErrorKey;
+    use kumochi_shell_core::custody::SlotKey;
+    let (mut shell, visit, _sent, _) = openable();
+    let _ = intend(&mut shell, &visit, TasksInput::Open(Open::New));
+    typed_in_box(&mut shell, "plan the trip");
+    shell.chat_settle(Instant::now());
+    let state = |phase, error: Option<ErrorKey>| LinkEvent::RunState {
+        generation: 1,
+        run: RunId(9),
+        thread: ThreadId(9),
+        phase,
+        error: error.map(Into::into),
+        origin: Some(RunOrigin::Typed { turn: 1 }),
+    };
+    let _ = shell.apply(state(Phase::Thinking, None));
+    let _ = shell.apply(LinkEvent::TurnKept {
+        generation: 1,
+        run: RunId(9),
+        kept: true,
+    });
+    let _ = shell.apply(state(Phase::Failed, Some(ErrorKey::LocalOff)));
+    shell.chat_settle(Instant::now());
+    let slot = shell.box_slot_for_tests().map(|(slot, _)| slot);
+    assert_eq!(slot, Some(SlotKey::Task(ThreadId(9))));
+}
+
+/// A task its brain named and was lost before saving was never made: Tasks opens New, where its
+/// words wait once, whether it is opened while the brain is away or after, and nothing is sent. One
+/// the brain kept is still the task. Mutations: keep the tab on the lost task; forget a kept one;
+/// follow it only while the tab is away, or only while it shows.
+#[test]
+fn a_task_lost_before_it_was_saved_opens_as_new_with_its_words() {
+    use kumochi_protocol::message::Incarnation;
+    use kumochi_shell_core::link::Session;
+    for (kept, away, back) in [
+        (false, true, true),
+        (false, true, false),
+        (false, false, false),
+        (true, true, true),
+        (true, true, false),
+    ] {
+        let case = format!("kept {kept}, away {away}, back {back}");
+        let (mut shell, visit, sent, _) = openable();
+        let _ = intend(&mut shell, &visit, TasksInput::Open(Open::New));
+        typed_in_box(&mut shell, "plan the trip");
+        shell.chat_settle(Instant::now());
+        assert_eq!(typed(&sent).len(), 1, "{case}");
+        let _ = shell.apply(LinkEvent::RunState {
+            generation: 1,
+            run: RunId(9),
+            thread: ThreadId(9),
+            phase: Phase::Thinking,
+            error: None,
+            origin: Some(RunOrigin::Typed { turn: 1 }),
+        });
+        shell.chat_settle(Instant::now());
+        assert_eq!(target(&shell), Target::Task(ThreadId(9)), "{case}");
+        if kept {
+            let _ = shell.apply(LinkEvent::TurnKept {
+                generation: 1,
+                run: RunId(9),
+                kept: true,
+            });
+        }
+        if away {
+            let _ = intend(&mut shell, &visit, TasksInput::Leave);
+        }
+        shell.owed.clear();
+        let _ = shell.apply(LinkEvent::State(LinkState::Reconnecting));
+        shell.chat_settle(Instant::now());
+        if back {
+            let next = Session::detached(2, Incarnation(2));
+            let _ = shell.apply(LinkEvent::Connected(next));
+            let _ = shell.apply(settings_at(2, DockPosition::Center));
+            shell.chat_settle(Instant::now());
+        }
+        let opened = if away {
+            let again = Visit::new(Host::Panel(1));
+            let opened = intend(&mut shell, &again, TasksInput::Enter(String::new()));
+            opened.expect("the tab shows")
+        } else {
+            (shell.owed.iter().rev())
+                .find_map(|owed| match owed {
+                    Owed::Next(Next::Tasks(cards)) => Some(cards.open.clone()),
+                    _ => None,
+                })
+                .expect("the page changes")
+        };
+        let slot = shell.box_slot_for_tests().map(|(slot, _)| slot);
+        if kept {
+            let task = matches!(
+                opened,
+                Opened::Task {
+                    id: ThreadId(9),
+                    ..
+                }
+            );
+            assert!(task, "{case}: {opened:?}");
+            assert_eq!(slot, Some(SlotKey::Task(ThreadId(9))), "{case}");
+        } else {
+            assert_eq!(opened, Opened::New, "{case}");
+            let Some(slot @ SlotKey::New(_)) = slot else {
+                panic!("{case}: New's box shows: {slot:?}");
+            };
+            let custody = |shell: &Shell, slot| shell.chat.custody(|c| c.held(slot));
+            let lost = Some(kumochi_shell_core::custody::Why::DeliveryUnknown);
+            assert_eq!(custody(&shell, slot), lost, "{case}");
+            assert_eq!(custody(&shell, SlotKey::Kumo), None, "{case}");
+            let task = SlotKey::Task(ThreadId(9));
+            assert_eq!(custody(&shell, task), None, "{case}");
+        }
+        assert_eq!(typed(&sent), [], "{case}: nothing is sent by itself");
+    }
+}
+
+/// A new task the brain lists is stored with the message that made it, so its row queued behind the
+/// close settles that message though the receipt was lost, whether the task was named before the close or
+/// behind it. Another task's row settles nothing. Mutation: hear only a receipt.
+#[test]
+fn a_new_task_listed_behind_the_pairs_close_keeps_its_message() {
+    use kumochi_shell_core::custody::Why;
+    for named in [true, false] {
+        for (listed, stored) in [(9, true), (4, false)] {
+            let case = format!("named {named}, listed {listed}");
+            let (mut shell, visit, sent, _) = openable();
+            let _ = intend(&mut shell, &visit, TasksInput::Open(Open::New));
+            typed_in_box(&mut shell, "plan the trip");
+            shell.chat_settle(Instant::now());
+            assert_eq!(typed(&sent).len(), 1, "{case}");
+            let drafted = shell.box_slot_for_tests().map(|(slot, _)| slot);
+            let name = |shell: &mut Shell| {
+                let _ = shell.apply(LinkEvent::RunState {
+                    generation: 1,
+                    run: RunId(9),
+                    thread: ThreadId(9),
+                    phase: Phase::Thinking,
+                    error: None,
+                    origin: Some(RunOrigin::Typed { turn: 1 }),
+                });
+                shell.chat_settle(Instant::now());
+            };
+            if named {
+                name(&mut shell);
+            }
+            shell.session.as_ref().expect("pair 1 is up").close();
+            let _ = shell.native(NativeEvent::Tick, Instant::now());
+            if !named {
+                name(&mut shell);
+            }
+            let row = task(listed, TaskState::NeedsYou, wall_ms());
+            let _ = shell.apply(LinkEvent::TaskAttention {
+                generation: 1,
+                task: Some(Box::new(row)),
+                completed: None,
+            });
+            let _ = shell.apply(LinkEvent::State(LinkState::Reconnecting));
+            shell.chat_settle(Instant::now());
+            let slot = shell.box_slot_for_tests().map(|(slot, _)| slot);
+            let made = SlotKey::Task(ThreadId(9));
+            let shown = if named && stored { Some(made) } else { drafted };
+            assert_eq!(slot, shown, "{case}");
+            let held = |slot| shell.chat.custody(|custody| custody.held(slot));
+            let waits = (!stored).then_some(Why::DeliveryUnknown);
+            assert_eq!(held(slot.expect("a box shows")), waits, "{case}");
+            assert_eq!(typed(&sent), [], "{case}: nothing is sent by itself");
+        }
+    }
+}
+
+/// A new task saved just before its pair closed is saved, though its receipt is read behind the
+/// close: its words come home nowhere, and the tab stays on it if its name was read before. With no
+/// receipt they wait in New once. Mutations: hear a receipt only on an open pair; make New the task
+/// a closed pair names.
+#[test]
+fn a_new_tasks_receipt_queued_behind_the_pairs_close_keeps_it_made() {
+    use kumochi_protocol::message::Incarnation;
+    use kumochi_shell_core::custody::Why;
+    use kumochi_shell_core::link::Session;
+    for (named, kept) in [(true, true), (false, true), (true, false), (false, false)] {
+        let case = format!("named {named}, kept {kept}");
+        let (mut shell, visit, sent, _) = openable();
+        let _ = intend(&mut shell, &visit, TasksInput::Open(Open::New));
+        typed_in_box(&mut shell, "plan the trip");
+        shell.chat_settle(Instant::now());
+        assert_eq!(typed(&sent).len(), 1, "{case}");
+        let drafted = shell.box_slot_for_tests().map(|(slot, _)| slot);
+        let name = |shell: &mut Shell| {
+            let _ = shell.apply(LinkEvent::RunState {
+                generation: 1,
+                run: RunId(9),
+                thread: ThreadId(9),
+                phase: Phase::Thinking,
+                error: None,
+                origin: Some(RunOrigin::Typed { turn: 1 }),
+            });
+            shell.chat_settle(Instant::now());
+        };
+        if named {
+            name(&mut shell);
+        }
+        shell.session.as_ref().expect("pair 1 is up").close();
+        let _ = shell.native(NativeEvent::Tick, Instant::now());
+        shell.chat_settle(Instant::now());
+        if !named {
+            name(&mut shell);
+        }
+        if kept {
+            let _ = shell.apply(LinkEvent::TurnKept {
+                generation: 1,
+                run: RunId(9),
+                kept: true,
+            });
+            shell.chat_settle(Instant::now());
+        }
+        let _ = shell.apply(LinkEvent::State(LinkState::Reconnecting));
+        shell.chat_settle(Instant::now());
+        let slot = shell.box_slot_for_tests().map(|(slot, _)| slot);
+        let made = SlotKey::Task(ThreadId(9));
+        let shown = if named && kept { Some(made) } else { drafted };
+        assert_eq!(slot, shown, "{case}");
+        let held = |slot| shell.chat.custody(|custody| custody.held(slot));
+        let waits = (!kept).then_some(Why::DeliveryUnknown);
+        assert_eq!(held(slot.expect("a box shows")), waits, "{case}");
+        assert_eq!(held(made).filter(|_| slot != Some(made)), None, "{case}");
+        let next = Session::detached(2, Incarnation(2));
+        let _ = shell.apply(LinkEvent::Connected(next));
+        let _ = shell.apply(settings_at(2, DockPosition::Center));
+        shell.chat_settle(Instant::now());
+        let after = if named && kept {
+            Target::Task(ThreadId(9))
+        } else {
+            Target::Kumo
+        };
+        assert_eq!(target(&shell), after, "{case}: with the next brain");
+        assert_eq!(typed(&sent), [], "{case}: nothing is sent by itself");
+    }
+}
+
+/// A pair that closes while its run's name is read makes the tab and its draft the task together, so
+/// the loss takes both back to New. Mutation: ask again whether the pair is open for the draft.
+#[test]
+fn a_pair_closing_as_a_name_is_read_moves_the_tab_and_its_draft_together() {
+    use kumochi_shell_core::custody::Why;
+    let (mut shell, visit, sent, _) = openable();
+    let _ = intend(&mut shell, &visit, TasksInput::Open(Open::New));
+    typed_in_box(&mut shell, "plan the trip");
+    shell.chat_settle(Instant::now());
+    assert_eq!(typed(&sent).len(), 1);
+    let drafted = shell.box_slot_for_tests().map(|(slot, _)| slot);
+    let name = LinkEvent::RunState {
+        generation: 1,
+        run: RunId(9),
+        thread: ThreadId(9),
+        phase: Phase::Thinking,
+        error: None,
+        origin: Some(RunOrigin::Typed { turn: 1 }),
+    };
+    let applied = shell.chat_heard(&name);
+    shell.session.as_ref().expect("pair 1 is up").close();
+    shell.compose_heard(&name, applied.as_ref());
+    shell.chat_settle(Instant::now());
+    let slot = |shell: &Shell| shell.box_slot_for_tests().map(|(slot, _)| slot);
+    assert_eq!(slot(&shell), Some(SlotKey::Task(ThreadId(9))));
+    let _ = shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    shell.chat_settle(Instant::now());
+    assert_eq!(slot(&shell), drafted, "back in New");
+    let held = |slot| shell.chat.custody(|custody| custody.held(slot));
+    assert_eq!(
+        held(drafted.expect("a box shows")),
+        Some(Why::DeliveryUnknown)
+    );
+}
+
+/// The same for a spoken new task left for Chat before the loss: Tasks opens New, and its box has
+/// the words once. Mutation: keep the tab on the lost task.
+#[test]
+fn a_spoken_task_lost_before_it_was_saved_opens_as_new_with_its_words() {
+    use kumochi_protocol::message::{DataToShell, GestureId, Incarnation};
+    const WORDS: &str = "plan the trip";
+    let (mut shell, visit, sent, _heard) = openable();
+    let _ = intend(&mut shell, &visit, TasksInput::Open(Open::New));
+    let chat = Visit::new(Host::Panel(1));
+    let enter = NativeEvent::Chat(chat.clone(), chat::Input::Enter);
+    let _ = shell.native(enter, Instant::now());
+    let source = box_field(&mut shell, &chat);
+    hold_tests::thinking_in(&mut shell, ThreadId(9));
+    shell.chat_settle(Instant::now());
+    assert_eq!(target(&shell), Target::Task(ThreadId(9)));
+    let _ = shell.apply(LinkEvent::Data {
+        generation: 1,
+        message: DataToShell::HoldWords {
+            gesture: GestureId(1),
+            words: WORDS.into(),
+        },
+        bytes: 40,
+    });
+    leave_box(&mut shell, &chat, source, "");
+    let _ = intend(&mut shell, &visit, TasksInput::Leave);
+    let _ = shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    shell.chat_settle(Instant::now());
+    let next = kumochi_shell_core::link::Session::detached(2, Incarnation(2));
+    let _ = shell.apply(LinkEvent::Connected(next));
+    let _ = shell.apply(settings_at(2, DockPosition::Center));
+    drop(reads(&sent));
+    let again = Visit::new(Host::Panel(1));
+    assert_eq!(
+        intend(&mut shell, &again, TasksInput::Enter(String::new())),
+        Some(Opened::New)
+    );
+    let (source, words) = box_took(&mut shell, &chat);
+    assert_eq!(words, WORDS);
+    let (slot, _) = shell.box_slot_for_tests().expect("New's box");
+    let waits = shell.chat.custody(|custody| custody.held(slot));
+    assert_eq!(waits, None, "no second copy waits behind Restore");
+    leave_box(&mut shell, &chat, source, WORDS);
+    let _ = intend(&mut shell, &again, TasksInput::Leave);
+    assert_eq!(box_took(&mut shell, &chat).1, "", "and not in Kumo's");
+    assert_eq!(typed(&sent), [], "nothing is sent by itself");
+}
+
+/// A spoken task the brain saved stays the tab's, though its receipt came before its name and the
+/// brain was then lost with the tab away. Mutation: forget the early receipt.
+#[test]
+fn a_spoken_task_saved_before_it_was_named_stays_the_tab_s_when_the_brain_is_lost() {
+    use kumochi_protocol::message::{DataToShell, GestureId, Incarnation};
+    let gesture = GestureId(1);
+    let (mut shell, visit, _sent, _heard) = openable();
+    let _ = intend(&mut shell, &visit, TasksInput::Open(Open::New));
+    let chat = Visit::new(Host::Panel(1));
+    let enter = NativeEvent::Chat(chat.clone(), chat::Input::Enter);
+    let _ = shell.native(enter, Instant::now());
+    let source = box_field(&mut shell, &chat);
+    hold_tests::sent(&mut shell);
+    let _ = shell.apply(LinkEvent::Data {
+        generation: 1,
+        message: DataToShell::HoldStored { gesture },
+        bytes: 40,
+    });
+    let _ = shell.apply(LinkEvent::RunState {
+        generation: 1,
+        run: RunId(5),
+        thread: ThreadId(9),
+        phase: Phase::Thinking,
+        error: None,
+        origin: Some(RunOrigin::Hold { gesture }),
+    });
+    shell.chat_settle(Instant::now());
+    assert_eq!(target(&shell), Target::Task(ThreadId(9)));
+    leave_box(&mut shell, &chat, source, "");
+    let _ = intend(&mut shell, &visit, TasksInput::Leave);
+    let _ = shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    shell.chat_settle(Instant::now());
+    let next = kumochi_shell_core::link::Session::detached(2, Incarnation(2));
+    let _ = shell.apply(LinkEvent::Connected(next));
+    let _ = shell.apply(settings_at(2, DockPosition::Center));
+    let again = Visit::new(Host::Panel(1));
+    let opened = intend(&mut shell, &again, TasksInput::Enter(String::new()));
+    let kept = matches!(opened, Some(Opened::Task { id, .. }) if id == ThreadId(9));
+    assert!(kept, "{opened:?}");
+}
+
+/// The tab that shows a lost task goes from New to the list once another brain is up, as New always
+/// does, and never back to the task. Mutation: leave input's target on the lost task.
+#[test]
+fn a_tab_showing_a_lost_task_ends_on_the_list_with_the_next_brain() {
+    let (mut shell, visit, _sent, _) = openable();
+    let _ = intend(&mut shell, &visit, TasksInput::Open(Open::New));
+    typed_in_box(&mut shell, "plan the trip");
+    shell.chat_settle(Instant::now());
+    let _ = shell.apply(LinkEvent::RunState {
+        generation: 1,
+        run: RunId(9),
+        thread: ThreadId(9),
+        phase: Phase::Thinking,
+        error: None,
+        origin: Some(RunOrigin::Typed { turn: 1 }),
+    });
+    shell.chat_settle(Instant::now());
+    let _ = shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    let opened = |shell: &mut Shell| cards_posted(shell, Instant::now()).pop().map(|c| c.open);
+    assert_eq!(opened(&mut shell), Some(Opened::New));
+    assert_eq!(target(&shell), Target::New);
+    let next =
+        kumochi_shell_core::link::Session::detached(2, kumochi_protocol::message::Incarnation(2));
+    let _ = shell.apply(LinkEvent::Connected(next));
+    let _ = shell.apply(settings_at(2, DockPosition::Center));
+    assert_eq!(opened(&mut shell), Some(Opened::Overview));
+    assert_eq!(target(&shell), Target::Kumo);
+}
+
+/// A new task whose turn the brain turned down while the tab was away opens as New again.
+/// Mutation: keep the tab on the task that was never made.
+#[test]
+fn a_new_task_turned_down_while_the_tab_is_away_opens_as_new() {
+    let (mut shell, visit, _sent, _) = openable();
+    let _ = intend(&mut shell, &visit, TasksInput::Open(Open::New));
+    typed_in_box(&mut shell, "plan the trip");
+    shell.chat_settle(Instant::now());
+    let state = |phase| LinkEvent::RunState {
+        generation: 1,
+        run: RunId(9),
+        thread: ThreadId(9),
+        phase,
+        error: None,
+        origin: Some(RunOrigin::Typed { turn: 1 }),
+    };
+    let _ = shell.apply(state(Phase::Thinking));
+    shell.chat_settle(Instant::now());
+    let _ = intend(&mut shell, &visit, TasksInput::Leave);
+    let _ = shell.apply(LinkEvent::TurnKept {
+        generation: 1,
+        run: RunId(9),
+        kept: false,
+    });
+    let _ = shell.apply(state(Phase::Failed));
+    shell.chat_settle(Instant::now());
+    let again = Visit::new(Host::Panel(1));
+    assert_eq!(
+        intend(&mut shell, &again, TasksInput::Enter(String::new())),
+        Some(Opened::New)
+    );
 }
 
 #[test]
@@ -2339,6 +3106,35 @@ fn carry_on_sends_one_turn_into_the_stopped_task() {
     assert_eq!(carry_on_told(&mut shell), (None, 0));
 }
 
+/// A Carry on whose task the model on this computer answers says so, as a typed send does.
+/// Mutation: send it with no reader.
+#[test]
+fn carry_on_for_a_local_model_is_marked_for_it() {
+    let (mut shell, visit, sent) = stopped_open();
+    let local = kumochi_protocol::message::ConnectionKind::LocalChat;
+    let _ = shell.apply(default("here", local));
+    let _ = shell.native(
+        NativeEvent::Tasks(visit, TasksInput::CarryOn),
+        Instant::now(),
+    );
+    assert_eq!(
+        reads(&sent)
+            .into_iter()
+            .filter(|frame| matches!(
+                frame,
+                DataToBrain::LocalText { .. } | DataToBrain::TextSubmit { .. }
+            ))
+            .collect::<Vec<_>>(),
+        [DataToBrain::LocalText {
+            turn: 1,
+            thread: Some(ThreadId(3)),
+            working: None,
+            sent_on: None,
+            text: "Carry on.".into(),
+        }]
+    );
+}
+
 /// A Carry on holds its task's slot as a send does: the task's box pressed right after is kept
 /// busy, and goes once the brain names the carry-on's run. Mutation: give the Carry on's permit
 /// back unsent instead of `sent`.
@@ -2485,6 +3281,7 @@ fn carried_on_over_task_4() -> (Shell, Visit, Receiver<DataToBrain>, Vec<DataToB
     let confirm = BoxInput::Confirm {
         source: field,
         words: "box words".into(),
+        offer: shell.asking_offer_for_tests(),
     };
     let _ = shell.native(
         NativeEvent::Compose(visit.clone(), compose::Input::Box(confirm)),
@@ -2571,15 +3368,24 @@ fn carry_on_while_another_task_works_asks_first_and_names_the_task_it_stopped() 
         let _ = shell.native(event, Instant::now());
     };
     assert_eq!(press(&mut shell), (vec![], Some(true)));
-    answer(&mut shell, BoxInput::NotNow { source: field });
+    let offer = shell.asking_offer_for_tests();
+    answer(
+        &mut shell,
+        BoxInput::NotNow {
+            source: field,
+            offer,
+        },
+    );
     assert_eq!(box_told(&mut shell), (vec![], Some(false)));
     assert_eq!(press(&mut shell), (vec![], Some(true)));
     let words = "box words".into();
+    let offer = shell.asking_offer_for_tests();
     answer(
         &mut shell,
         BoxInput::Confirm {
             source: field,
             words,
+            offer,
         },
     );
     assert_eq!(carry_on_told(&mut shell), (None, 0));
@@ -2624,6 +3430,7 @@ fn carry_on_while_another_task_works_asks_first_and_names_the_task_it_stopped() 
                 by: StoppedBy::Task("sentinel name".into()),
                 refused: Some(Text::TurnBusy),
             }),
+            app: Some(Box::new(app("sentinel app"))),
         }
     );
     assert!(!debug.contains("sentinel"), "{debug}");
@@ -2671,6 +3478,7 @@ fn a_task_card_reply_is_applied_and_frees_its_slot() {
             kind: PageEventKind::Issue { draft: DraftId(7) },
             text: "Saved title".into(),
             cut: false,
+            written: false,
         }],
         next: None,
     }));
@@ -2824,6 +3632,149 @@ fn esc_or_a_clear_takes_back_a_card_reply_waiting_for_its_pair() {
     }
 }
 
+/// The shown task's rename editor opened, as the view reports it.
+fn rename_started(shell: &mut Shell, visit: &Visit, thread: ThreadId) {
+    let event = NativeEvent::Tasks(visit.clone(), TasksInput::RenameStarted { thread });
+    let _ = shell.native(event, Instant::now());
+    shell.owed.clear();
+}
+
+/// The tasks the pump answered a rename for in what it owes, draining it.
+fn renames_closed(shell: &mut Shell) -> Vec<ThreadId> {
+    std::mem::take(&mut shell.owed)
+        .into_iter()
+        .filter_map(|owed| match owed {
+            Owed::Next(Next::Renamed(thread, None)) => Some(thread),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Esc in the rename editor is one layer of the pump's order, whether or not the field has the
+/// focus: a moving answer takes the press first and the editor keeps its draft, only a press
+/// that reaches the editor closes it, and the panel dismisses after. Mutation: close the editor
+/// ahead of the order, or leave the editor out of the order once the field is unfocused.
+#[test]
+fn esc_in_the_rename_editor_follows_the_pumps_order() {
+    let (mut shell, visit, _sent, heard) = openable();
+    let _ = intend(
+        &mut shell,
+        &visit,
+        TasksInput::Open(Open::Task(ThreadId(4))),
+    );
+    typed_in_box(&mut shell, "first");
+    shell.chat_settle(Instant::now());
+    let _ = shell.apply(first_turn_on(4, Phase::Thinking));
+    rename_started(&mut shell, &visit, ThreadId(4));
+    // The first press goes to the moving answer: the editor keeps its draft.
+    assert!(!shell.escape(kumochi_shell_core::escape::Panel::Open, Instant::now()));
+    assert_eq!(renames_closed(&mut shell), []);
+    assert!(
+        std::iter::from_fn(|| heard.try_recv().ok())
+            .any(|control| matches!(control, ControlToBrain::Stop { .. })),
+        "the press stops the answer"
+    );
+    // The answer ends; the next press reaches the editor and closes it, not the panel.
+    let _ = shell.apply(first_turn_on(4, Phase::Done));
+    assert!(!shell.escape(kumochi_shell_core::escape::Panel::Open, Instant::now()));
+    assert_eq!(renames_closed(&mut shell), [ThreadId(4)]);
+    assert!(
+        shell.escape(kumochi_shell_core::escape::Panel::Open, Instant::now()),
+        "with the editor closed, the panel dismisses"
+    );
+}
+
+/// A rename hidden with the Tasks tab is not Esc's layer: the press dismisses Chat instead of
+/// discarding the draft, which is still in the editor on return. Mutation: keep the rename layer
+/// while the visit is not current.
+#[test]
+fn a_hidden_rename_is_not_escs_layer() {
+    let (mut shell, visit, _sent, _heard) = openable();
+    let _ = intend(
+        &mut shell,
+        &visit,
+        TasksInput::Open(Open::Task(ThreadId(4))),
+    );
+    rename_started(&mut shell, &visit, ThreadId(4));
+    let _ = intend(&mut shell, &visit, TasksInput::Leave);
+    assert!(
+        shell.escape(kumochi_shell_core::escape::Panel::Open, Instant::now()),
+        "Chat dismisses"
+    );
+    assert_eq!(renames_closed(&mut shell), [], "the draft stays");
+}
+
+/// Settings text that never saved is out of view on Tasks, so Esc in a rename closes that rename and
+/// the text stays; an Esc from another app cancels neither. Mutations: put any unsaved Settings text
+/// ahead of the rename; route the other app's Esc as the host's.
+#[test]
+fn esc_in_a_rename_leaves_an_unsaved_settings_draft() {
+    let (mut shell, visit, _sent, _heard) = openable();
+    shell.prefs.change_help("Answer in Spanish.");
+    let _ = intend(
+        &mut shell,
+        &visit,
+        TasksInput::Open(Open::Task(ThreadId(4))),
+    );
+    rename_started(&mut shell, &visit, ThreadId(4));
+    shell.key_escape(
+        kumochi_shell_core::escape::SpeechEscapeOwner::Outside,
+        Instant::now(),
+    );
+    assert_eq!(renames_closed(&mut shell), [], "nobody is in it there");
+    assert!(!shell.escape(kumochi_shell_core::escape::Panel::Open, Instant::now()));
+    assert_eq!(renames_closed(&mut shell), [ThreadId(4)]);
+    assert_eq!(shell.prefs.help_value(), "Answer in Spanish.");
+}
+
+/// A recovering drawing is still a drawing for Esc while a rename is open: the press clears it
+/// and keeps the editor, as the typing panel's own order has it. Mutation: decide the press as
+/// the rename layer alone, as passing Rename to the decision did.
+#[test]
+fn a_recovering_drawing_clears_before_the_rename_cancels() {
+    use kumochi_render::fixture as scenes;
+    use kumochi_shell_core::presenter::owner::Port;
+    use kumochi_shell_core::presenter::{fixture as present, owner};
+
+    let (mut shell, visit, _sent, _heard) = openable();
+    let _ = intend(
+        &mut shell,
+        &visit,
+        TasksInput::Open(Open::Task(ThreadId(4))),
+    );
+    let jobs = crate::drawing::tests::Jobs::default();
+    let (painter, _stage) = scenes::painter();
+    let drawings = Drawings::new(
+        crate::drawing::tests::staged(),
+        painter,
+        crate::drawing::tests::queued(&jobs),
+        crate::drawing::tests::system_dark,
+    );
+    shell.scenes = Scenes::Drawn(Box::new(drawings));
+    let now = Instant::now();
+    let held = shell
+        .drive(|driver| {
+            let result = present::arrive(
+                driver.presenter(),
+                present::snapshot(SceneId(1), present::rect("held")),
+                now,
+            );
+            owner::scene_effects_at(driver, result, now);
+            driver.presenter().holds_recovery()
+        })
+        .unwrap_or(false);
+    assert!(held, "the snapshot's chunks are held");
+    rename_started(&mut shell, &visit, ThreadId(4));
+    assert!(!shell.escape(kumochi_shell_core::escape::Panel::Open, now));
+    assert_eq!(renames_closed(&mut shell), [], "the editor keeps its draft");
+    assert!(
+        shell
+            .drive(|driver| !driver.presenter().holds_recovery())
+            .unwrap_or(false),
+        "the recovering drawing cleared"
+    );
+}
+
 /// Esc on a card's question closes it as its Not now does: task 4 keeps working, nothing is sent,
 /// the words stay, input returns to Kumo, and a late Send and stop it sends nothing. Only the next
 /// Esc stops task 4. Mutation: leave a card's question out of Esc's order.
@@ -2892,9 +3843,9 @@ fn a_reply_custody_keeps_lends_nothing() {
 }
 
 /// Esc, or the task's delete once the brain confirms it, ends a card's turn the brain hasn't
-/// named: the lend goes back to Kumo once, a late refusal brings nothing home, and the delete
-/// goes once. Mutation: keep a lend
-/// while its card's vetoed turn is owed.
+/// named: the lend goes back to Kumo once, and the delete goes once. A late refusal brings the
+/// words home after Esc, never after the delete. Mutation: keep a lend while its card's vetoed turn
+/// is owed.
 #[test]
 fn esc_or_a_delete_ends_an_unnamed_card_turn_and_its_lend() {
     for delete in [false, true] {
@@ -2933,9 +3884,10 @@ fn esc_or_a_delete_ends_an_unnamed_card_turn_and_its_lend() {
             thread: Some(ThreadId(3)),
             reason: None,
         });
+        let refused = (ThreadId(3), Submission::Refused(Text::TurnUnsentKept));
         assert_eq!(
             card_told(&mut shell, &visit, Does::Settle).0,
-            [],
+            Vec::from_iter((!delete).then_some(refused)),
             "delete {delete}"
         );
         assert!(!shell.chat.runs_mut().turn_owed(), "delete {delete}");
@@ -3012,12 +3964,13 @@ fn a_card_reply_reads_the_working_task_beside_its_own_task() {
     let (mut shell, visit, sent) = answerable_over_task_4();
     drop(card_field(&mut shell, &visit, ThreadId(3)).expect("the card writes"));
     assert!(shell.chat.runs_mut().select_thread(Some(ThreadId(4))));
-    let asking = compose::Asking {
-        task: Some("task 4".into()),
+    let asking = CardQuestion {
+        thread: ThreadId(3),
+        working: Some("task 4".into()),
     };
     assert_eq!(
         card_told(&mut shell, &visit, Does::Press(3, "21 to 25")),
-        (vec![], Some(Some((ThreadId(3), asking))))
+        (vec![], Some(Some(asking)))
     );
     assert_eq!(target(&shell), Target::Task(ThreadId(3)));
     assert_eq!(typed(&sent), []);
@@ -3346,4 +4299,259 @@ fn losing_the_tasks_host_cancels_its_listening_hold_in_the_same_settle() {
         .filter(|sent| *sent == ControlToBrain::GestureCancel { gesture: HOLD })
         .count();
     assert_eq!((shell.hold.state.live(HOLD), cancels), (false, 1));
+}
+
+/// Answers the newest control read on `heard` with `choice`, and settles.
+fn answer_read(
+    shell: &mut Shell,
+    heard: &Receiver<kumochi_protocol::message::ControlToBrain>,
+    choice: kumochi_protocol::message::SavedChoice,
+) {
+    use kumochi_protocol::message::{ChoiceRead, ChoiceRev, ControlToShell};
+    let (request, thread) = std::iter::from_fn(|| heard.try_recv().ok())
+        .find_map(|sent| match sent {
+            kumochi_protocol::message::ControlToBrain::ReadModel { request, thread } => {
+                Some((request, thread))
+            }
+            _ => None,
+        })
+        .expect("a model read");
+    let generation = shell.session.as_ref().expect("connected").generation();
+    let reply = ControlToShell::ThreadModelRead {
+        request,
+        thread,
+        result: ChoiceRead::Found {
+            choice,
+            revision: ChoiceRev(1),
+        },
+    };
+    let _ = shell.apply(LinkEvent::ModelChoice { generation, reply });
+    shell.chat_settle(Instant::now());
+}
+
+/// Closing the Tasks panel retargets inside the settle, and the request for the chat it
+/// returns to goes out in that same settle, not only at the next hold.
+/// Mutation: schedule the request before the retarget.
+#[test]
+fn leaving_the_tasks_panel_schedules_the_chat_request_in_the_same_settle() {
+    let (mut shell, visit, _sent, heard) = openable();
+    answer_read(
+        &mut shell,
+        &heard,
+        kumochi_protocol::message::SavedChoice::Inherit,
+    );
+    let _ = intend(
+        &mut shell,
+        &visit,
+        TasksInput::Open(Open::Task(ThreadId(3))),
+    );
+    shell.chat_settle(Instant::now());
+    answer_read(
+        &mut shell,
+        &heard,
+        kumochi_protocol::message::SavedChoice::Inherit,
+    );
+    assert!(
+        shell
+            .native(
+                NativeEvent::Typing(TypingEvent::Deactivated(1, Front::Other)),
+                Instant::now()
+            )
+            .is_none()
+    );
+    shell.chat_settle(Instant::now());
+    assert_eq!(shell.chat.runs().target(), Target::Kumo, "the panel left");
+    let read = std::iter::from_fn(|| heard.try_recv().ok()).any(|sent| {
+        matches!(
+            sent,
+            kumochi_protocol::message::ControlToBrain::ReadModel { thread, .. }
+                if thread == ThreadId(1)
+        )
+    });
+    assert!(read, "the returned chat is read in this settle");
+}
+
+/// A finished answer whose task is left and opened again gives way to the saved one, which puts a
+/// card drafted during it in its place, whether or not the saved page had landed before. Mutation:
+/// don't tell the reopened conversation its answer ended.
+#[test]
+fn a_reopened_tasks_finished_answer_gives_way_to_the_saved_one() {
+    use kumochi_protocol::message::{DraftId, EventId, PageEvent, PageEventKind};
+    use kumochi_shell_core::threads::chat::{Notice, RowKey};
+
+    let event = |id, run, kind, text: &str| PageEvent {
+        id: EventId(id),
+        created_ms: 0,
+        run,
+        kind,
+        text: text.into(),
+        cut: false,
+        written: false,
+    };
+    let data = |message| LinkEvent::Data {
+        generation: 1,
+        message,
+        bytes: 10,
+    };
+    let run = RunId(7);
+    let said = Some(run);
+    let asked = vec![event(1, None, PageEventKind::User, "Make the deck")];
+    let saved = vec![
+        event(4, said, PageEventKind::AssistantText, "Second."),
+        event(
+            3,
+            said,
+            PageEventKind::Issue { draft: DraftId(7) },
+            "A title",
+        ),
+        event(2, said, PageEventKind::AssistantText, "First."),
+        asked[0].clone(),
+    ];
+    for landed in [false, true] {
+        let (mut shell, visit, sent, _) = openable();
+        let answer = |shell: &mut Shell, events: &[PageEvent]| {
+            shell.chat_settle(Instant::now());
+            for frame in reads(&sent) {
+                if let DataToBrain::PageRequest {
+                    request,
+                    page: PageOf::Events { thread, .. },
+                } = frame
+                    && thread == ThreadId(4)
+                {
+                    let _ = shell.apply(data(DataToShell::Page {
+                        request,
+                        thread,
+                        events: events.to_vec(),
+                        next: None,
+                    }));
+                }
+            }
+        };
+        let open = |shell: &mut Shell, open| {
+            let _ = intend(shell, &visit, TasksInput::Open(open));
+        };
+        open(&mut shell, Open::Task(ThreadId(4)));
+        answer(&mut shell, &asked);
+        let _ = shell.apply(first_turn_on(4, Phase::Answering));
+        let _ = shell.apply(data(DataToShell::AssistantText {
+            run,
+            delta: "First.Second.".into(),
+        }));
+        let _ = shell.apply(data(DataToShell::RunEnd { run }));
+        let _ = shell.apply(first_turn_on(4, Phase::Done));
+        if landed {
+            answer(&mut shell, &saved);
+        }
+        open(&mut shell, Open::Overview);
+        open(&mut shell, Open::Task(ThreadId(4)));
+        answer(&mut shell, &saved);
+        answer(&mut shell, &saved);
+        let keys: Vec<RowKey> = shell
+            .chat
+            .read(|_, rows, _| rows.rows().iter().map(|(key, _)| *key).collect());
+        assert_eq!(
+            keys[1..],
+            [
+                RowKey::Event(EventId(1)),
+                RowKey::Event(EventId(2)),
+                RowKey::Notice(Notice::Issue, Some(EventId(3))),
+                RowKey::Event(EventId(4)),
+            ],
+            "{landed}"
+        );
+    }
+}
+
+/// Drops Kumo on an app as the seat `revision`, off any other, and finds its name to be `app`.
+fn drop_kumo(shell: &mut Shell, revision: u64, app: Option<&str>) {
+    use crate::platform::shell::pointer::PullInput;
+    use crate::platform::shell::{pull, seat::Perched};
+    use kumochi_shell_core::presence::geometry::{Position, peek::Visibility};
+
+    let now = Instant::now();
+    let peek = crate::platform::shell::DockGeometry::new(
+        Position::Center,
+        [0, 0, 800, 600],
+        1.0,
+        Some(Visibility::Open),
+    );
+    shell.native(NativeEvent::Perched(None), now);
+    shell.pulls = pull::KumoPull::enabled();
+    shell.pulls.placed(peek, now);
+    assert!(
+        shell
+            .pulls
+            .grab(revision, pull::Origin::Dock, [400, 60], now)
+    );
+    let body = kumochi_shell_core::presence::kumo::Body {
+        floor: [300.0, 200.0],
+        width: 32.0,
+    };
+    let landed = PullInput::Landed(Perched { revision, body });
+    shell.native(NativeEvent::Pull(revision, landed), now);
+    if let Some(app) = app {
+        let app = kumochi_protocol::message::AppName::new(app).expect("a name");
+        shell.native(NativeEvent::KumoApp(revision, app), now);
+    }
+    owed(shell);
+}
+
+/// Mutations: open Kumo's chat; link before the panel is asked for; keep an older app's link; let one
+/// drop start two tasks.
+#[test]
+fn a_double_tap_while_kumo_sits_on_an_app_opens_a_new_task_linked_to_it_once() {
+    let (mut shell, visit, _sent) = shown_on(LinkHandle::recording());
+    let now = Instant::now();
+    let tap = |shell: &mut Shell| {
+        let keys = NativeEvent::Keys {
+            stamp: 1,
+            effect: KeyEffect::OpenInput,
+        };
+        assert!(shell.native(keys, now).is_none());
+        owed(shell)
+    };
+    let close = |shell: &mut Shell, visit: &Visit, opening| {
+        shell.native(NativeEvent::Tasks(visit.clone(), TasksInput::Leave), now);
+        shell.native(NativeEvent::Typing(TypingEvent::Escape(opening)), now);
+        shell.chat_settle(now);
+        owed(shell);
+    };
+    let arrive = |shell: &mut Shell, opening| {
+        active(shell, opening);
+        let visit = Visit::new(Host::Panel(opening));
+        let enter = TasksInput::Enter(String::new());
+        shell.native(NativeEvent::Tasks(visit.clone(), enter), now);
+        shell.native(
+            NativeEvent::Chat(visit.clone(), crate::platform::shell::chat::Input::Enter),
+            now,
+        );
+        shell.chat_settle(now);
+        let shown = shell.composer_for_tests().expect("the box shows");
+        assert!(matches!(shown.slot, Some((SlotKey::New(_), _))));
+        (visit, shown.app.map(String::from))
+    };
+    close(&mut shell, &visit, 1);
+
+    drop_kumo(&mut shell, 4, Some("Notes"));
+    shell.native(NativeEvent::Fullscreen(Primary::Fullscreen), now);
+    assert_eq!(tap(&mut shell), Vec::<String>::new(), "nothing opens");
+    shell.native(NativeEvent::Fullscreen(Primary::Clear), now);
+    owed(&mut shell);
+    assert_eq!(
+        tap(&mut shell),
+        ["NewTask { opening: 2, position: Center, shortcut: None }"]
+    );
+    let (visit, app) = arrive(&mut shell, 2);
+    assert_eq!(app.as_deref(), Some("Notes"));
+    close(&mut shell, &visit, 2);
+    assert_eq!(tap(&mut shell), ["Open { opening: 3, position: Center }"]);
+    shell.native(NativeEvent::Typing(TypingEvent::Escape(3)), now);
+    shell.native(NativeEvent::Typing(TypingEvent::Refused(3)), now);
+
+    drop_kumo(&mut shell, 9, None);
+    assert_eq!(
+        tap(&mut shell),
+        ["NewTask { opening: 4, position: Center, shortcut: None }"]
+    );
+    assert_eq!(arrive(&mut shell, 4).1, None, "no name, and not Notes");
 }

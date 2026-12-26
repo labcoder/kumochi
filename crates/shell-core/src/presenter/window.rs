@@ -16,7 +16,7 @@ use std::{
 use kumochi_protocol::message::{RunId, SceneId};
 use kumochi_scene::{deferred::Deferred, layout::PreparedStep, limits::MAX_RESIDENT_BYTES};
 
-use super::{Broken, DrawKey, DrawTiming, Effect, Out, Presenter, Ready};
+use super::{Broken, DrawKey, DrawTiming, Effect, Motion, Out, Presenter, Ready};
 
 /// Why nothing was consumed; each leaves the presenter unchanged, except that `Busy` keeps the
 /// request.
@@ -38,6 +38,10 @@ pub(crate) enum ConsumeError {
     /// it once the admission is in; the scene admits nothing more until it is served, halts, or a
     /// wake that can no longer serve it drops it.
     Busy,
+    /// A pending screen invalidation cleared the scene before its first activation committed.
+    Cleared,
+    /// Clearing a pending screen invalidation failed to mirror a held frame.
+    Broken(Broken),
 }
 
 /// A consumed step, charged against the prepared allowance until its owner drops it.
@@ -91,10 +95,7 @@ impl Presenter {
     /// segment's end and its last entrance's.
     /// # Errors
     /// [`ConsumeError`], with nothing changed.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one charged activation stages and commits its owners together"
-    )]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn consume_ready(
         &mut self,
         id: SceneId,
@@ -102,6 +103,23 @@ impl Presenter {
         now: Instant,
         scene_time: u64,
         segment_ms: u64,
+    ) -> Result<Consumed, ConsumeError> {
+        let mut out = Out::default();
+        self.consume_ready_into(id, expected_index, now, scene_time, segment_ms, &mut out)
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one charged activation stages and commits its owners together"
+    )]
+    pub(super) fn consume_ready_into(
+        &mut self,
+        id: SceneId,
+        expected_index: u32,
+        now: Instant,
+        scene_time: u64,
+        segment_ms: u64,
+        out: &mut Out,
     ) -> Result<Consumed, ConsumeError> {
         let busy = self.lane.as_ref().is_some_and(|lane| lane.scene == id);
         let total = self.residency();
@@ -126,18 +144,25 @@ impl Presenter {
         head.step
             .validate(scene.state.view(), &scene.rest)
             .map_err(|_| ConsumeError::Stale)?;
-        let before = scene.view.staged_2d_bounds();
         let mut activation = scene
             .view
             .prepare_activation(&head.step, scene_time, segment_ms)
             .map_err(|_| ConsumeError::Stale)?;
-        if let Some(stage) = self.stage_for(id, scene.state.view().header(), activation.view()) {
-            activation.set_stage(stage);
+        activation.place_after(&scene.view, scene.tip());
+        let begin = scene.state.view().header();
+        if let Some((stage, band)) =
+            self.stage_for(id, begin, activation.view(), &self.selected_cards)
+        {
+            activation.set_band(stage, band);
         }
         let entrance_ms = activation
             .view()
             .entrance_end()
             .map_or(0, |end| end.saturating_sub(scene_time));
+        // After its entrance is measured, so the steps that follow keep their start times.
+        if self.motion == Motion::Reduced {
+            activation.settle(scene_time);
+        }
         let cache = self.stage.stage(activation.view());
         let cache_bytes = cache.bytes();
         let bytes = head.step.attribution();
@@ -153,6 +178,18 @@ impl Presenter {
             .saturating_add(view_bytes)
             .saturating_add(cache_bytes)
             .saturating_add(bytes);
+        if self.watch.shows(id)
+            && !self.watch.activated()
+            && self.listening
+            && self.take_watch_click()
+        {
+            let res = self.clear_screens("changed", now, out);
+            drop(Deferred::new(cache, cache_bytes));
+            return match res {
+                Ok(()) => Err(ConsumeError::Cleared),
+                Err(broken) => Err(ConsumeError::Broken(broken)),
+            };
+        }
         if after > MAX_RESIDENT_BYTES {
             let mut frames = self.frames.borrow_mut();
             if after.saturating_sub(frames.retirement_bytes()) > MAX_RESIDENT_BYTES {
@@ -174,10 +211,10 @@ impl Presenter {
         let old = std::mem::replace(&mut scene.rest, step.after.clone());
         drop(Deferred::new(old, scene.retained));
         scene.retained = full_after;
-        let old = self
-            .frames
-            .borrow_mut()
-            .activate(id, &mut scene.view, activation, cache);
+        let old =
+            self.frames
+                .borrow_mut()
+                .activate(id, &mut scene.view, activation, cache, scene_time);
         drop(Deferred::new(old, scene.cache_bytes));
         let epoch = self
             .frames
@@ -191,6 +228,7 @@ impl Presenter {
             scene_time,
             segment_ms.max(entrance_ms),
         );
+        self.watch.activate(id);
         if let Some(observe) = self.draw_timing.as_mut() {
             observe(DrawTiming::Active {
                 key: DrawKey {
@@ -216,8 +254,7 @@ impl Presenter {
                 sum.max(ready.step.after.paint_work())
             });
         scene.pending_consumption = None;
-        let after = scene.view.staged_2d_bounds();
-        self.refresh_kept_after(id, before, after);
+        self.refresh_kept_after(id);
         self.returned.fetch_add(bytes, Ordering::Relaxed);
         let step = ConsumedStep {
             step,

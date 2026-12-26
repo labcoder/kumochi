@@ -15,7 +15,7 @@ use kumochi_scene::{
     Record, StopCut, deferred::Deferred, parse_record, parse_screen_draw_record,
     record::ScreenDisplay, screen, text::Bounded,
 };
-use kumochi_shell_core::platform::screen_watch::{Changed, Sources};
+use kumochi_shell_core::platform::screen_watch::{Changed, Sources, Unstarted};
 use kumochi_shell_core::speaker::{Command, Snapshot};
 
 use super::super::Presence;
@@ -86,10 +86,14 @@ impl Scripted {
 }
 
 impl Sources for Scripted {
-    fn start(&mut self, changed: Changed, held: TalkHeld) -> bool {
+    fn start(&mut self, changed: Changed, held: TalkHeld) -> Result<(), Unstarted> {
         self.tell(Told::Start(held.0[0].is_some(), held.0[1].is_some()));
         self.bit.replace(Some(changed));
-        self.starts
+        if self.starts {
+            Ok(())
+        } else {
+            Err(Unstarted::NotNow)
+        }
     }
 
     fn stop(&mut self) {
@@ -313,7 +317,7 @@ fn the_watch_starts_before_the_release_is_written_and_an_unwritten_release_drops
         [Told::Sent(screen_hold(1))],
         "recognition starts nothing"
     );
-    let held = TalkHeld([crate::input::PhysicalKey::new(0x1D), None]);
+    let held = TalkHeld([crate::input::PhysicalKey::new(0x1D), None, None, None]);
     release_holding(&watching.ready.owner, 1, Some(DOWN), held, cx);
     assert_eq!(
         told(&watching),
@@ -523,7 +527,7 @@ fn a_scene_that_comes_before_the_hold_s_run_is_named_is_never_the_hold_s(cx: &mu
     mark(&watching, MARKS, RUN + 1, DISPLAY, cx);
     assert_eq!(
         told(&watching),
-        [Told::Sent(ControlToBrain::ClearDrawing {
+        [Told::Sent(ControlToBrain::ClearScenes {
             scene_ids: vec![OTHER],
         })]
     );
@@ -1237,7 +1241,7 @@ fn mark_up(watching: &Watching, answering: bool, cx: &mut TestAppContext) {
 fn taken() -> [Told; 3] {
     [
         Told::Stop,
-        Told::Sent(ControlToBrain::ClearDrawing {
+        Told::Sent(ControlToBrain::ClearScenes {
             scene_ids: vec![MARKS],
         }),
         Told::Sent(ControlToBrain::Stop {
@@ -1326,7 +1330,7 @@ fn cancel() -> Told {
 fn gone() -> [Told; 2] {
     [
         Told::Stop,
-        Told::Sent(ControlToBrain::ClearDrawing {
+        Told::Sent(ControlToBrain::ClearScenes {
             scene_ids: vec![MARKS],
         }),
     ]
@@ -2001,6 +2005,7 @@ fn a_fresh_deferred_plain_esc_clears_the_drawing_after_entering_rename(cx: &mut 
                     choice: None,
                     task: None,
                     last_line: String::new(),
+                    app: None,
                 }],
                 next: None,
             });
@@ -3224,7 +3229,7 @@ fn a_press_that_takes_an_ended_answer_s_marks_stops_no_other_run(cx: &mut TestAp
         told(&watching),
         [
             Told::Stop,
-            Told::Sent(ControlToBrain::ClearDrawing {
+            Told::Sent(ControlToBrain::ClearScenes {
                 scene_ids: vec![MARKS]
             }),
         ]
@@ -3290,7 +3295,7 @@ fn shown_marks_are_timed_from_their_answer_s_end_and_one_esc_clears_them(cx: &mu
         told(&watching),
         [
             Told::Stop,
-            Told::Sent(ControlToBrain::ClearDrawing {
+            Told::Sent(ControlToBrain::ClearScenes {
                 scene_ids: vec![MARKS]
             }),
         ]

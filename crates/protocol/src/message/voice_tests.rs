@@ -1,8 +1,8 @@
 //! Every voice bound at its limit and one past it, the largest frames, and redaction.
 
 use super::{
-    Cursor, MAX_HOLD_CHUNKS, MAX_TRANSCRIPT_BYTES, MicPcm, OutputGeneration, PartState, SegmentId,
-    SpeechPcm, Transcript, VoiceBound, VoiceView, check_rate,
+    CardVoice, Cursor, MAX_HOLD_CHUNKS, MAX_TRANSCRIPT_BYTES, MicPcm, OutputGeneration, PartState,
+    SegmentId, SpeechPcm, Transcript, VoiceBound, VoiceView, check_rate,
 };
 use crate::frame::{self, FrameError, HEADER_LEN, Pipe};
 use crate::message::ErrorKey;
@@ -62,6 +62,58 @@ fn reply_speech_hint_tags_are_pinned() {
     }
 }
 
+#[test]
+fn a_silent_reply_range_round_trips_without_a_recorded_payload() {
+    let message = DataToShell::ReplyUnsegmented {
+        run: RunId(7),
+        text_start: 127,
+        text_end: 258,
+    };
+    let bytes = frame::encode(&message, Pipe::Data).unwrap();
+    assert_eq!(&bytes[HEADER_LEN..], &[31, 7, 127, 0x82, 2]);
+    assert_eq!(
+        frame::read(&mut bytes.as_slice(), Pipe::Data).unwrap(),
+        Some(message.clone())
+    );
+    assert!(matches!(
+        frame::read::<DataToShell>(&mut &bytes[..bytes.len() - 1], Pipe::Data),
+        Err(FrameError::Truncated)
+    ));
+    let tap = Record::of(Pipe::Data, Direction::ToShell, &message, 5).unwrap();
+    assert_eq!(tap.payload, None);
+    assert_eq!(tap.describe(), "ReplyUnsegmented (5 bytes)");
+}
+
+#[test]
+fn a_written_reply_round_trips_on_its_appended_tag_without_a_recorded_payload() {
+    let message = DataToShell::ReplyWritten { run: RunId(7) };
+    let bytes = frame::encode(&message, Pipe::Data).unwrap();
+    assert_eq!(&bytes[HEADER_LEN..], &[32, 7]);
+    assert_eq!(
+        frame::read(&mut bytes.as_slice(), Pipe::Data).unwrap(),
+        Some(message.clone())
+    );
+    let tap = Record::of(Pipe::Data, Direction::ToShell, &message, 2).unwrap();
+    assert_eq!(tap.payload, None);
+    assert_eq!(tap.describe(), "ReplyWritten (2 bytes)");
+}
+
+/// Stopping only a run's speech appends control tag 53, and the tap keeps its field. Mutations: a
+/// tag other than 53; leave it off the content-free list.
+#[test]
+fn stop_speech_appends_control_tag_fifty_three_and_is_tapped_in_full() {
+    let stop = ControlToBrain::StopSpeech { run: RunId(7) };
+    let bytes = frame::encode(&stop, Pipe::Control).unwrap();
+    assert_eq!(&bytes[HEADER_LEN..], &[53, 7]);
+    assert_eq!(
+        frame::read(&mut bytes.as_slice(), Pipe::Control).unwrap(),
+        Some(stop.clone())
+    );
+    let tap = Record::of(Pipe::Control, Direction::ToBrain, &stop, 2).unwrap();
+    assert_eq!(tap.op, "StopSpeech");
+    assert_eq!(tap.payload, Some(vec![53, 7]));
+}
+
 /// The tags travel between builds, so moving a variant must fail here.
 #[test]
 fn voice_tags_are_pinned() {
@@ -118,6 +170,8 @@ fn voice_tags_are_pinned() {
                 key: ErrorKey::VoiceCorrupt,
                 installed: false,
             },
+            multilingual: None,
+            gpu: None,
         },
         VoiceView {
             speech_input: PartState::Failed {
@@ -125,6 +179,12 @@ fn voice_tags_are_pinned() {
                 installed: true,
             },
             spoken_replies: downloading,
+            multilingual: Some(downloading),
+            gpu: Some(CardVoice {
+                state: PartState::Unloaded,
+                setup: true,
+                files: false,
+            }),
         },
     ] {
         let bytes = postcard::to_allocvec(&view).expect("encodes");
@@ -401,4 +461,20 @@ fn debug_and_the_tap_show_no_audio_or_text() {
             "voice recording contains a payload"
         );
     }
+}
+
+#[test]
+fn spoken_language_tags_stay_put() {
+    use crate::message::SpokenLanguage;
+    for (wire, language) in (0..).zip(SpokenLanguage::ALL) {
+        assert_eq!(
+            postcard::to_allocvec(&language).expect("encodes"),
+            [wire],
+            "{language:?}"
+        );
+    }
+    assert_eq!(
+        SpokenLanguage::ALL.map(SpokenLanguage::tag),
+        ["en", "es", "fr", "pt-BR"]
+    );
 }

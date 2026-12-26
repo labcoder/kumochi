@@ -8,6 +8,7 @@ use crate::tap::Tap;
 use crate::test_support::{self, Scratch};
 use kumochi_protocol::message::GestureId;
 
+mod attached;
 pub(in crate::runtime) mod screen_hold;
 mod typed_screen;
 
@@ -39,6 +40,8 @@ fn failed_hold_status_logs_only_closed_reason_without_identifiers() {
         HoldFailure::ChoiceChanged,
         HoldFailure::DecodeFailed,
         HoldFailure::NoConnection,
+        HoldFailure::LocalNotAnswering,
+        HoldFailure::LocalUnavailable,
     ] {
         Brain::hold_status(KEY, HoldStatus::Failed(reason), &mut link).unwrap();
         assert_eq!(status(&mut output), HoldStatus::Failed(reason));
@@ -54,6 +57,8 @@ fn failed_hold_status_logs_only_closed_reason_without_identifiers() {
         "ChoiceChanged",
         "DecodeFailed",
         "NoConnection",
+        "LocalNotAnswering",
+        "LocalUnavailable",
     ];
     let diagnostics = text.lines().collect::<Vec<_>>();
     assert_eq!(diagnostics.len(), reasons.len());
@@ -762,6 +767,7 @@ pub(in crate::runtime) fn recording(brain: &mut Brain) {
         screen_recipient: None,
         armed_notice: None,
         words: None,
+        app: None,
     });
     brain.holds.debt = Some(KEY);
     brain
@@ -1510,10 +1516,13 @@ async fn saturated_audio_still_reads_credit_behind_a_full_turn_queue() {
     let (turns, mut held_turns) = mpsc::channel(MAX_PENDING_TURNS);
     for turn in 0..u32::try_from(MAX_PENDING_TURNS).unwrap() {
         turns
-            .try_send(Input::Turn {
-                turn,
-                thread: None,
-                text: "held".into(),
+            .try_send(crate::runtime::Turn {
+                app: None,
+                input: Input::Turn {
+                    turn,
+                    thread: None,
+                    text: "held".into(),
+                },
             })
             .unwrap();
     }
@@ -1533,6 +1542,7 @@ async fn saturated_audio_still_reads_credit_behind_a_full_turn_queue() {
     assert_eq!(queue.borrow_mut().pop(std::time::Instant::now()), None);
     let ready = Notify::new();
     let (mut reader, mut writer) = tokio::io::duplex(32);
+    let uploads = crate::runtime::hold::Uploads::default();
     let read = super::super::read_data::<false>(
         &mut reader,
         &turns,
@@ -1541,6 +1551,7 @@ async fn saturated_audio_still_reads_credit_behind_a_full_turn_queue() {
         &ready,
         0,
         Some(&ingress),
+        &uploads,
         None,
         None,
     );
@@ -1578,7 +1589,10 @@ async fn saturated_audio_still_reads_credit_behind_a_full_turn_queue() {
     );
     assert!(matches!(
         held_turns.try_recv(),
-        Ok(Input::Turn { turn: 0, .. })
+        Ok(crate::runtime::Turn {
+            input: Input::Turn { turn: 0, .. },
+            ..
+        })
     ));
     brain.holds.lost();
     brain.close().await;
@@ -1741,6 +1755,20 @@ async fn an_answered_decode_is_taken_in_the_poll_that_reads_it() {
 /// Leaves a recording hold on `thread` whose screen part is `screen`.
 fn screen_hold(brain: &mut Brain, key: HoldKey, screen: ScreenPart) {
     recording(brain);
+    if matches!(
+        screen,
+        ScreenPart::Capturing {
+            generation: None,
+            ..
+        }
+    ) {
+        brain.holds.publication = Some(Publication::new(
+            key,
+            LEASE,
+            screen_deadline(),
+            screen::PublicationEnd::Raw,
+        ));
+    }
     let view = brain.config.view();
     let hold = brain.holds.pending.as_mut().unwrap();
     hold.key = key;
@@ -1755,7 +1783,6 @@ fn screen_hold(brain: &mut Brain, key: HoldKey, screen: ScreenPart) {
 fn waiting() -> ScreenPart {
     ScreenPart::Capturing {
         generation: Some(crate::screen::Generation(0)),
-        lease: LEASE,
         stop: Arc::default(),
         until: Instant::now() + crate::screen::MAX_TTL,
     }
@@ -1770,8 +1797,9 @@ fn start_capture(brain: &mut Brain, key: HoldKey, deadline: CaptureDeadline) -> 
     }
     let aim = screen::Aim {
         point: kumochi_protocol::geometry::PhysicalPoint([5, 5]),
+        display: None,
         excluded: 1,
-        ink: kumochi_protocol::geometry::PointerPath(Vec::new()),
+        ink: kumochi_protocol::geometry::PointerPath(Vec::new()).into(),
     };
     brain.holds.start(key, aim, LEASE, deadline)
 }
@@ -2004,6 +2032,7 @@ fn a_hold_dropped_with_a_live_screen_part_fails_in_tests() {
         screen_recipient: None,
         armed_notice: None,
         words: None,
+        app: None,
     });
 }
 
@@ -2085,7 +2114,7 @@ fn closers(thread: ThreadId) -> Vec<Closer> {
 #[test]
 fn every_worker_answer_closes_a_part_with_its_class() {
     use crate::context::ScreenClass::{
-        CantShare, Changed, NotReady, NothingThere, TooLarge, Unreadable,
+        CantShare, Changed, Mirrored, NotReady, NothingThere, TooLarge, Unreadable,
     };
     use crate::screen::{Closed, Refusal, WorkerLost};
     let refused = Closed::Refused;
@@ -2097,6 +2126,7 @@ fn every_worker_answer_closes_a_part_with_its_class() {
         (refused(Refusal::Unsupported), NotReady),
         (refused(Refusal::NotPermitted), NotReady),
         (refused(Refusal::Layout), NotReady),
+        (refused(Refusal::Mirrored), Mirrored),
         (refused(Refusal::NoWindow), NothingThere),
         (refused(Refusal::Minimized), CantShare),
         (refused(Refusal::Cloaked), CantShare),
@@ -2134,7 +2164,6 @@ async fn only_a_waiting_parts_own_worker_finishes_it() {
         KEY,
         ScreenPart::Capturing {
             generation: Some(Generation(1)),
-            lease: LEASE,
             stop: Arc::default(),
             until: Instant::now() + crate::screen::MAX_TTL,
         },
@@ -2236,16 +2265,30 @@ async fn a_lapse_of_the_parts_own_lease_before_its_capture_closes_it() {
     let lapse = |lease| ControlToBrain::ExclusionLapsed { lease };
     let part = |generation| ScreenPart::Capturing {
         generation,
-        lease: LEASE,
         stop: Arc::default(),
         until: Instant::now() + crate::screen::MAX_TTL,
     };
-    for (generation, lapsed, closes) in [
-        (None, LEASE, true),
-        (None, LeaseGeneration(5), false),
-        (Some(crate::screen::Generation(0)), LEASE, false),
+    for (generation, finish_at_seal, lapsed, closes) in [
+        (None, false, LEASE, true),
+        (None, false, LeaseGeneration(5), false),
+        (Some(crate::screen::Generation(0)), false, LEASE, false),
+        (
+            Some(crate::screen::Generation(0)),
+            true,
+            LeaseGeneration(5),
+            false,
+        ),
+        (Some(crate::screen::Generation(0)), true, LEASE, true),
     ] {
         screen_hold(&mut brain, KEY, part(generation));
+        if finish_at_seal {
+            brain.holds.publication = Some(Publication::new(
+                KEY,
+                LEASE,
+                screen_deadline(),
+                screen::PublicationEnd::Seal,
+            ));
+        }
         let handled = brain.hold_control(&lapse(lapsed), &mut link).unwrap();
         let screen = &brain.holds.pending.as_ref().unwrap().screen;
         assert_eq!(handled, closes, "{generation:?} {lapsed:?}");
@@ -2328,12 +2371,38 @@ pub(in crate::runtime) fn sees_on_sol(
         display_name: ModelName::new(name).unwrap(),
         supported_efforts: kumochi_protocol::message::EffortSet::new([Effort::Low, Effort::High]),
     };
-    brain.account.read_catalog(
+    picture_catalog(
+        brain,
         vec![info(&sol, "GPT-6 Sol"), info(&luna, "GPT-6 Luna")],
         vec![sol.model.clone()],
     );
     set(brain, SettingsOp::SetDefaultModel(sol.clone()));
     (rig, sol, luna)
+}
+
+fn picture_catalog(
+    brain: &mut Brain,
+    models: Vec<kumochi_protocol::message::ModelInfo>,
+    images: Vec<kumochi_protocol::message::ModelSlug>,
+) {
+    use crate::coordinator::Ready;
+
+    brain.account.read_catalog(models.clone(), images.clone());
+    let ready = Ready {
+        models,
+        images: Some(images),
+        ..brain.fixture.clone().unwrap_or_else(Ready::fixture)
+    };
+    if let Some(fixture) = &mut brain.fixture {
+        *fixture = ready.clone();
+    }
+    brain
+        .coordinator
+        .handle(Input::Engines(
+            kumochi_protocol::message::ConnectionKind::ChatGpt,
+            Availability::Ready(ready),
+        ))
+        .unwrap();
 }
 
 pub(in crate::runtime) fn set(brain: &mut Brain, op: SettingsOp) {
@@ -2356,6 +2425,8 @@ async fn the_threads_choice_rechecks_the_gate_and_a_closed_gate_closes_the_part_
     link.recovery = Some(crate::runtime::Recovery::new(&[], 1024));
     let (mut rig, sol, luna) = sees_on_sol(&mut brain);
     brain.holds.display_capture = true;
+    // The switch off then leaves an offer for typed messages only, which no hold may use.
+    brain.holds.typed.on = Some(true);
     // The pin, the switch, and how the part ends: open (`None`), or closed with its line, if any.
     let cases = [
         (Some(luna), true, Some(Some(ScreenClass::ModelCantSee))),
@@ -2466,7 +2537,6 @@ fn gates(output: &mut mpsc::Receiver<Vec<u8>>) -> Vec<ScreenHolds> {
 fn unanswered() -> ScreenPart {
     ScreenPart::Capturing {
         generation: None,
-        lease: LEASE,
         stop: Arc::default(),
         until: Instant::now() + crate::screen::MAX_TTL,
     }
@@ -2547,7 +2617,6 @@ async fn each_part_logs_one_line_with_the_cause_that_closed_it() {
         KEY,
         ScreenPart::Capturing {
             generation: None,
-            lease: LEASE,
             stop: Arc::default(),
             until: Instant::now() + crate::screen::MAX_TTL,
         },
@@ -2766,7 +2835,7 @@ async fn an_expired_held_reply_releases_the_lease_as_failed_and_retires_its_work
 async fn a_pending_holds_picture_closes_once_its_recipient_stops_taking_pictures() {
     use crate::context::ConnectionTag;
     use crate::coordinator::{Availability, PictureRoutes, Ready};
-    use kumochi_protocol::message::{ConnectionKind, ModelSlug, ScreenClass};
+    use kumochi_protocol::message::{ConnectionKind, ModelInfo, ModelName, ModelSlug, ScreenClass};
     let scratch = Scratch::new("hold-picture-latch");
     let (mut brain, _release, _decoded, _fetch) =
         crate::runtime::tests::holds::input(&scratch, Vec::new(), "not submitted").await;
@@ -2781,8 +2850,12 @@ async fn a_pending_holds_picture_closes_once_its_recipient_stops_taking_pictures
             ConnectionKind::AnthropicKey,
             Availability::Ready(Ready {
                 connection: ConnectionTag(5),
-                models: Vec::new(),
-                images,
+                models: vec![ModelInfo {
+                    slug: slug.clone(),
+                    display_name: ModelName::new("A model").unwrap(),
+                    supported_efforts: None,
+                }],
+                images: Some(images),
                 trusted_draw: false,
             }),
         )
@@ -2804,7 +2877,7 @@ async fn a_pending_holds_picture_closes_once_its_recipient_stops_taking_pictures
     brain.coordinator.handle(key(Vec::new())).unwrap();
     brain.screen_holds_changed(&mut link).unwrap();
     assert_eq!(part(&brain), Some(Some(ScreenClass::ModelCantSee)));
-    brain.coordinator.handle(key(vec![slug])).unwrap();
+    brain.coordinator.handle(key(vec![slug.clone()])).unwrap();
     brain.screen_holds_changed(&mut link).unwrap();
     assert_eq!(
         part(&brain),
@@ -2877,7 +2950,14 @@ async fn the_gate_is_sent_once_per_connection_and_again_only_when_it_changes() {
     assert!(output.is_empty(), "an unchanged gate isn't resent");
     set(&mut brain, SettingsOp::SetShowScreen(false));
     brain.screen_holds_changed(&mut link).unwrap();
-    assert_eq!(control(&mut output), off(ScreenOff::TurnedOff));
+    let typed = ScreenHolds::TypedOnly {
+        model: ModelName::new("GPT-6 Sol").unwrap(),
+        connection: kumochi_protocol::message::ConnectionKind::ChatGpt,
+        slug: kumochi_protocol::message::ModelSlug::new("gpt-6-sol").unwrap(),
+        revision: kumochi_protocol::message::NoticeRevision::FIRST.next(),
+    };
+    assert_eq!(typed.for_hold(), Err(ScreenOff::TurnedOff));
+    assert_eq!(control(&mut output), ControlToShell::ScreenHolds(typed));
     set(&mut brain, SettingsOp::SetShowScreen(true));
     set(&mut brain, SettingsOp::SetDefaultModel(luna));
     brain.screen_holds_changed(&mut link).unwrap();
@@ -2926,7 +3006,7 @@ async fn a_new_sign_in_alone_revises_the_offer_once() {
                     display_name: ModelName::new("Seen").unwrap(),
                     supported_efforts: None,
                 }],
-                images: vec![seen.clone()],
+                images: Some(vec![seen.clone()]),
                 trusted_draw: false,
             }),
         )
@@ -2986,7 +3066,8 @@ async fn only_a_change_in_what_the_offer_authorizes_counts_its_revision_up() {
     };
     brain.screen_holds_changed(&mut link).unwrap();
     assert_eq!(gates(&mut output), on("GPT-6 Sol", NoticeRevision::FIRST));
-    brain.account.read_catalog(
+    picture_catalog(
+        &mut brain,
         vec![ModelInfo {
             slug: sol.model.clone(),
             display_name: ModelName::new("Sol renamed").unwrap(),
@@ -3122,6 +3203,9 @@ async fn the_end_of_a_capture_releases_the_lease_on_its_own_connection() {
         (event(old, Some(Generation(0)), Outcome::Held), None),
     ];
     for (index, (event, lease)) in cases.into_iter().enumerate() {
+        if index < 2 || index == 4 {
+            screen_hold(&mut brain, KEY, unanswered());
+        }
         brain.hold_event(event, &mut link).unwrap();
         assert_eq!(
             output.try_recv().ok().map(|bytes| {
@@ -3133,8 +3217,9 @@ async fn the_end_of_a_capture_releases_the_lease_on_its_own_connection() {
             lease,
             "case {index}"
         );
+        brain.holds.lost();
     }
-    recording(&mut brain);
+    screen_hold(&mut brain, KEY, unanswered());
     let hold = brain.holds.pending.as_ref().unwrap();
     hold.cancel.store(true, Ordering::SeqCst);
     brain
@@ -3325,7 +3410,7 @@ async fn a_connection_control_sends_the_screen_notice_it_changed_at_once() {
                     display_name: ModelName::new("Seen").unwrap(),
                     supported_efforts: None,
                 }],
-                images: vec![seen.clone()],
+                images: Some(vec![seen.clone()]),
                 trusted_draw: false,
             }),
         ))
@@ -3458,6 +3543,7 @@ async fn a_repeat_that_admits_cancels_a_pending_hold_with_the_run_unchanged() {
             event: EventId(1),
             how: RepeatHow::TryAgain,
             working: None,
+            sent_on: None,
         },
         owner,
         &mut link,

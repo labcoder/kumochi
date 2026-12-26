@@ -15,8 +15,8 @@ use super::*;
 #[cfg(feature = "test-support")]
 use crate::shader::host::fail_visual_waits_for_test;
 use crate::shader::host::{
-    bitmaps_for_test, host_for_test, presented_for_test, promoting_for_test, serial_for_test,
-    unpresented_promote_for_test, visual_shown_for_test,
+    SETTLED, bitmaps_for_test, host_for_test, presented_for_test, promoting_for_test,
+    serial_for_test, unpresented_promote_for_test, visual_shown_for_test,
 };
 
 const WINDOW: NodeId = 96;
@@ -167,6 +167,16 @@ impl Hosting {
         let _ = crate::shader::frame_for_test(self.surface(), &self.fill);
     }
 
+    /// Ticks the fill and draws the window for `time`.
+    fn frames_for(&self, time: std::time::Duration) {
+        let start = std::time::Instant::now();
+        while start.elapsed() < time {
+            self.tick();
+            self.window.damage.whole();
+            self.paint();
+        }
+    }
+
     /// Draws the window while it asks (before the fill's next frame) and
     /// ticks, until `host` is reached or 400 rounds passed: whether every
     /// frame drawn meanwhile showed the fill once one had, and how many
@@ -208,7 +218,7 @@ impl Drop for Hosting {
 const MOVING: &str =
     "fn shade(uv: vec2f) -> vec4f {\n    return vec4f(uv, sin(nsh.time) * 0.5 + 0.5, 1.0);\n}\n";
 
-/// Once the fill stays put for a few of its frames, the window composes its
+/// Once the fill has stayed put for a while, the window composes its
 /// visual (below the card's layer) and stops drawing it, and its frames ask
 /// for no window frame; every window frame shows it on the way there.
 #[test]
@@ -464,7 +474,8 @@ fn drawn_offscreen(make: fn(&Hosting)) -> Hosting {
     let (always, _) = w.run_until("drawn");
     assert_eq!(w.host(), "drawn");
     assert!(always, "every window frame showed the fill");
-    for _ in 0..40 {
+    let start = std::time::Instant::now();
+    while start.elapsed() < SETTLED * 2 {
         w.tick();
         w.window.damage.whole();
         assert!(w.paint(), "drawn offscreen");
@@ -509,12 +520,23 @@ fn a_hosted_fill_drawn_through_a_perspective_keeps_its_visual_until_it_is_drawn(
 fn a_fill_that_renders_once_is_never_hosted() {
     let still = "fn shade(uv: vec2f) -> vec4f {\n    return vec4f(uv, 0.0, 1.0);\n}\n";
     let w = Hosting::new(still).expect("a GPU and its shader device");
-    for _ in 0..40 {
-        w.tick();
-        w.window.damage.whole();
-        w.paint();
-    }
+    w.frames_for(SETTLED * 2);
     assert_eq!(w.host(), "drawn");
+}
+
+/// A fill that pauses for less than [`SETTLED`] at a time is drawn all the
+/// way: no visual is made for it, to be dropped at its next move.
+#[test]
+#[ignore = "requires a GPU and its shader device; run cargo test -p nsh-platform-windows --lib a_fill_that_only_pauses_is_never_hosted -- --ignored"]
+fn a_fill_that_only_pauses_is_never_hosted() {
+    let w = Hosting::new(MOVING).expect("a GPU and its shader device");
+    for x in [20.0, 21.0, 22.0, 23.0] {
+        w.fill.state_mut().frame = bounds(x, 20.0, 80.0, 60.0);
+        w.frames_for(SETTLED * 3 / 5);
+        assert_eq!(w.host(), "drawn", "at {x}");
+    }
+    let _ = w.run_until("hosted");
+    assert_eq!(w.host(), "hosted", "once it stays");
 }
 
 /// What keeps a settled fill drawn, one case each: its frames' pixels are
@@ -575,11 +597,7 @@ fn a_fill_the_window_cannot_compose_stays_drawn() {
     for (case, make) in cases {
         let w = Hosting::new(MOVING).expect("a GPU and its shader device");
         let _kept = make(&w);
-        for _ in 0..60 {
-            w.tick();
-            w.window.damage.whole();
-            w.paint();
-        }
+        w.frames_for(SETTLED * 2);
         assert_eq!(w.host(), "drawn", "{case}");
     }
 }

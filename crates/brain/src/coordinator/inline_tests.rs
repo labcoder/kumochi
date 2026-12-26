@@ -3,7 +3,7 @@
 
 use kumochi_protocol::message::{Deleted, EventId, ThreadId};
 
-use super::{R, T, build_context, ends_failed, engine, fresh, request};
+use super::{R, T, build_context, ends_failed, engine, fresh, kept, request};
 use crate::context::{Built, Origin};
 use crate::coordinator::{
     BuildContext, BuildKey, CompactBuilt, CompactContext, ContextBuilt, Coordinator, Effect, Input,
@@ -75,6 +75,7 @@ fn compact_built(attempt: u64, sources: &[ThreadId]) -> Input {
             JobAsk {
                 generation: G,
                 built: Built {
+                    left_out: false,
                     request: request(),
                     sources: sources.to_vec(),
                 },
@@ -154,6 +155,7 @@ fn rebuilt(attempt: u64) -> Effect {
         drawings: crate::drawing::Digest::default(),
         picture_models: Vec::new(),
         key_results: Vec::new(),
+        refused_draws: 0,
     }))
 }
 
@@ -169,7 +171,7 @@ fn compacting() -> Coordinator {
     .expect("a turn is never stale");
     assert_eq!(
         core.handle(Input::TurnStored { run: R }),
-        Ok(vec![build_context(R, T, 1)])
+        Ok(vec![kept(R), build_context(R, T, 1)])
     );
     assert_eq!(
         core.handle(too_large(1, Some(ROOM))),
@@ -205,6 +207,22 @@ fn a_summary_too_large_for_the_turn_is_rewritten_under_the_run_then_built_again(
         Ok(ends_failed(Failure::Budget)),
         "a second too-large build in the episode fails on its budget"
     );
+}
+
+/// The rewrite's own request holds none of the turn's words, so its grant isn't theirs: words sent
+/// on to a cloud model by name stay local until the build after it is granted. Mutation: count any
+/// grant of the run.
+#[test]
+fn a_summarys_grant_never_makes_a_turn_sent_on_the_clouds() {
+    let mut core = compacting();
+    let live = core.current.live_mut().expect("current");
+    live.sent_on = Some(kumochi_protocol::message::ScreenRecipient {
+        connection: kumochi_protocol::message::ConnectionKind::ChatGpt,
+        slug: kumochi_protocol::message::ModelSlug::new("luna").expect("slug"),
+    });
+    assert_eq!(core.handle(ready(2)), Ok(granted(2)));
+    let live = core.current.live().expect("current");
+    assert!(live.sent_on.is_some(), "still to be granted");
 }
 
 #[test]
@@ -450,7 +468,7 @@ fn chatgpt_inline_and_its_rebuild_use_the_same_granted_effort() {
                     supported_efforts: EffortSet::new([effort]),
                 }],
                 trusted_draw: false,
-                images: Vec::new(),
+                images: Some(Vec::new()),
             }),
         )
     };
@@ -473,9 +491,9 @@ fn chatgpt_inline_and_its_rebuild_use_the_same_granted_effort() {
         assert_eq!(body["model"], "sparse");
         assert_eq!(body["reasoning"]["effort"], "high");
     };
-    core.handle(catalog(Effort::Medium)).unwrap();
     assert_body(&core.handle(Input::CompactBuilt(done)).unwrap(), 2);
     assert_eq!(core.handle(ready(2)), Ok(granted(2)));
+    core.handle(catalog(Effort::Medium)).unwrap();
     core.handle(Input::SendSettled {
         lease: LeaseId {
             key: SendKey::Build(key(2)),
@@ -498,6 +516,7 @@ fn chatgpt_inline_and_its_rebuild_use_the_same_granted_effort() {
             key: read.key,
             snapshot: None,
             result: Ok(Built {
+                left_out: false,
                 request: crate::context::ModelRequest {
                     choice: Some(rebuilt_choice),
                     ..request()
@@ -552,10 +571,10 @@ fn compacting_on(kind: kumochi_protocol::message::ConnectionKind) -> Coordinator
             models: vec![ModelInfo {
                 slug: ModelSlug::new("haiku").expect("slug"),
                 display_name: ModelName::new("Haiku").expect("name"),
-                supported_efforts: None,
+                supported_efforts: kumochi_protocol::message::EffortSet::new([Effort::Low]),
             }],
             trusted_draw: false,
-            images: Vec::new(),
+            images: Some(Vec::new()),
         }),
     ))
     .expect("never stale");
@@ -567,7 +586,7 @@ fn compacting_on(kind: kumochi_protocol::message::ConnectionKind) -> Coordinator
     .expect("a turn is never stale");
     assert_eq!(
         core.handle(Input::TurnStored { run: R }),
-        Ok(vec![{
+        Ok(vec![kept(R), {
             let mut expected = build_context(R, T, 1);
             if let Effect::Store(StoreOp::BuildContext(build)) = &mut expected {
                 build.arrived = crate::coordinator::Arrived::of(kind, ConnectionTag(3));
@@ -620,6 +639,47 @@ fn a_claude_code_run_compacts_inline_and_its_usage_fails_nothing() {
     );
 }
 
+/// How a turn is saved when its compaction fails with no cause of its own.
+const REFUSED_UNSENT: Failure = Failure::Connection(kumochi_protocol::message::HistoryFailure {
+    cause: kumochi_protocol::message::HistoryFailureCause::Refused,
+    delivery: kumochi_protocol::message::DeliveryProof::NotSent,
+});
+
+#[test]
+fn a_refused_rewrite_does_not_blame_the_message_but_keeps_account_causes() {
+    use crate::engines::EngineFailure;
+    use kumochi_protocol::message::{
+        ConnectionKind, DeliveryProof, ErrorKey, HistoryFailure, HistoryFailureCause,
+    };
+
+    for (key, shown, cause) in [
+        (
+            ErrorKey::ClaudeCodeInvalid,
+            ErrorKey::RequestRefused,
+            HistoryFailureCause::Refused,
+        ),
+        (
+            ErrorKey::ClaudeCodeBilling,
+            ErrorKey::ClaudeCodeBilling,
+            HistoryFailureCause::ClaudeCodeBilling,
+        ),
+    ] {
+        let mut core = compacting_on(ConnectionKind::ClaudeCode);
+        let finish = Finish::Failed(EngineFailure::ClaudeProvider(key));
+        let failure = Failure::Connection(HistoryFailure {
+            cause,
+            delivery: DeliveryProof::NotSent,
+        });
+        assert_eq!(
+            core.handle(engine(
+                super::engine_key(&core, R),
+                TurnEvent::Finished(finish)
+            )),
+            Ok(failed_with(failure, shown.into()))
+        );
+    }
+}
+
 /// A compaction question Claude Code refuses fails the run, and writes no summary.
 #[test]
 fn a_refused_claude_code_compaction_fails_the_run() {
@@ -635,7 +695,10 @@ fn a_refused_claude_code_compaction_fails_the_run() {
                 ErrorKey::ClaudeCodeBudget.into()
             ))),
         )),
-        Ok(failed_with(ErrorKey::ClaudeCodeBudget.into()))
+        Ok(failed_with(
+            REFUSED_UNSENT,
+            ErrorKey::ClaudeCodeBudget.into()
+        ))
     );
 }
 
@@ -662,6 +725,7 @@ fn a_refused_anthropic_compaction_fails_the_run_with_its_reason() {
             ))),
         )),
         Ok(failed_with(
+            REFUSED_UNSENT,
             UserError::new(
                 ErrorKey::AnthropicKeyRejected,
                 Vec::new(),
@@ -718,6 +782,85 @@ fn a_spent_compaction_keeps_the_budget_cause_and_no_user_delivery() {
     );
 }
 
+/// A message whose summary rewrite fails was never sent itself, and is saved so, with the rewrite's
+/// cause when it has one. Mutation: save it as the generic failure.
+#[test]
+fn a_failed_compaction_saves_its_message_as_not_sent() {
+    use kumochi_protocol::message::{DeliveryProof, HistoryFailure, HistoryFailureCause};
+
+    use crate::connections::model::error::Failure as Responses;
+    use crate::engines::EngineFailure;
+
+    for (failure, cause) in [
+        (
+            Responses::Unreachable,
+            HistoryFailureCause::ChatGptUnreachable,
+        ),
+        (Responses::Transport, HistoryFailureCause::Refused),
+    ] {
+        let mut core = compacting();
+        assert_eq!(core.handle(ready(2)), Ok(granted(2)));
+        let effects = core
+            .handle(engine(
+                super::engine_key(&core, R),
+                TurnEvent::Finished(Finish::Failed(EngineFailure::Stream(failure))),
+            ))
+            .expect("the current run");
+        let end = super::RunEnd::Failed(Failure::Connection(HistoryFailure {
+            cause,
+            delivery: DeliveryProof::NotSent,
+        }));
+        assert!(
+            effects.contains(&super::end_run(None, None, end)),
+            "{failure:?}: {effects:?}"
+        );
+    }
+}
+
+/// A rewrite that fails in a later round proves nothing of the message, which the first round's
+/// request carried. Mutation: count any failed rewrite as proof that the message wasn't sent.
+#[test]
+fn a_failed_compaction_after_the_messages_own_grant_stays_generic() {
+    use super::tools::{called, completed, probing};
+    use crate::connections::model::error::Failure as Responses;
+    use crate::engines::EngineFailure;
+
+    let mut core = probing(&[T]);
+    core.handle(ready(1)).expect("the message's own grant");
+    for event in called(1) {
+        core.handle(engine(super::engine_key(&core, R), event))
+            .expect("the first round");
+    }
+    core.handle(completed(&core)).expect("the first round");
+    core.handle(Input::RoundStored { run: R, round: 1 })
+        .expect("the second round");
+    let build = super::engine_key(&core, R);
+    core.handle(Input::ContextBuilt(ContextBuilt {
+        key: build,
+        snapshot: None,
+        result: Err(Unbuilt::TooLarge { room: Some(ROOM) }),
+    }))
+    .expect("too large with its summary");
+    let rewrite = super::engine_key(&core, R);
+    assert_eq!((rewrite.round, rewrite.attempt > build.attempt), (2, true));
+    let Input::CompactBuilt(mut read) = compact_built(rewrite.attempt, &[T]) else {
+        unreachable!("the compaction's read");
+    };
+    read.key = rewrite;
+    core.handle(Input::CompactBuilt(read)).expect("admitted");
+    let effects = core
+        .handle(engine(
+            rewrite,
+            TurnEvent::Finished(Finish::Failed(EngineFailure::Stream(Responses::Transport))),
+        ))
+        .expect("the current run");
+    let end = super::RunEnd::Failed(Failure::Engine);
+    assert!(
+        effects.contains(&super::end_run(None, None, end)),
+        "{effects:?}"
+    );
+}
+
 /// OSC-840: a key the account found refused ends the run compacting on it with the rejected-key
 /// notice, whether the account's word or the round's own 401 comes first; the route change after
 /// it is quiet.
@@ -733,8 +876,10 @@ fn a_refused_keys_inline_compaction_fails_with_the_rejected_key_notice_in_either
     use crate::coordinator::{Availability, RefusedKey};
     use crate::engines::EngineFailure;
 
-    let rejected = || -> Result<Vec<Effect>, Stale> {
+    // The compaction's grant couldn't carry the turn, so either way it's saved as not sent.
+    let rejected = |end| -> Result<Vec<Effect>, Stale> {
         Ok(failed_with(
+            end,
             UserError::new(
                 ErrorKey::AnthropicKeyRejected,
                 Vec::new(),
@@ -762,13 +907,13 @@ fn a_refused_keys_inline_compaction_fails_with_the_rejected_key_notice_in_either
         let told = Input::KeyRefused(RefusedKey(ConnectionTag(3), None));
         let steps = if engine_first {
             [
-                (round, rejected()),
+                (round, rejected(REFUSED_UNSENT)),
                 (told, Ok(Vec::new())),
                 (gone(), Ok(Vec::new())),
             ]
         } else {
             [
-                (told, rejected()),
+                (told, rejected(REFUSED_UNSENT)),
                 (gone(), Ok(Vec::new())),
                 (round, Err(Stale)),
             ]
@@ -780,8 +925,8 @@ fn a_refused_keys_inline_compaction_fails_with_the_rejected_key_notice_in_either
 }
 
 /// The run's failure as `ends_failed` has it, with `reason` as its notice.
-fn failed_with(reason: kumochi_protocol::message::UserError) -> Vec<Effect> {
-    let mut failed = ends_failed(Failure::Engine);
+fn failed_with(end: Failure, reason: kumochi_protocol::message::UserError) -> Vec<Effect> {
+    let mut failed = ends_failed(end);
     let Effect::Control(kumochi_protocol::message::ControlToShell::RunState { error, .. }) =
         &mut failed[1]
     else {

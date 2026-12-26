@@ -86,8 +86,10 @@ pub struct StoredScene {
     pub header: SceneHeader,
     /// Every committed step at its revision, interleaved with every effective cut.
     pub log: Vec<SceneEvent>,
-    /// Every run that began it or wrote a step into it is marked public.
+    /// Every run that began it or wrote a step into it is marked public and was the cloud's.
     pub public: bool,
+    /// Every one of those runs was the cloud's.
+    pub cloud: bool,
 }
 
 impl fmt::Debug for Target {
@@ -146,6 +148,7 @@ impl fmt::Debug for StoredScene {
             .field("header", &self.header)
             .field("log", &self.log.len())
             .field("public", &self.public)
+            .field("cloud", &self.cloud)
             .finish()
     }
 }

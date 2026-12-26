@@ -3,23 +3,26 @@
 //! clock from the caller (docs/development/render.md).
 
 use std::{
+    ops::ControlFlow,
     sync::{Arc, mpsc::TryRecvError},
     thread,
     time::{Duration, Instant},
 };
 
-use kumochi_protocol::message::{LeaseGeneration, SceneId};
+use kumochi_protocol::message::{LeaseGeneration, MAX_VISIBLE_SCENES, SceneId};
 
 use super::{
-    BuildInput, Built, Control, Cursor, Event, EventSink, Failure, FrameBuf, GeometryId, Gpu,
-    GpuFailure, HostEnd, HostFailure, HostId, Inbox, Mesh, Open, OpenFailure, Opened, Outcome,
-    Page, Part, Raster, Report, RequestId, Shape, Sheet, Show, Stack, Submission, Surface, Swap,
-    Tick, View, Visibility, extent,
-    platform::{Signal, Timer, Window, Woke, dispatch, refresh, wait},
+    BuildInput, Built, Card, Control, Cursor, Event, EventSink, Failure, FrameBuf, GeometryId, Gpu,
+    GpuFailure, HoldPaint, HostEnd, HostFailure, HostId, Inbox, Mesh, Open, OpenFailure, Opened,
+    Outcome, Page, Part, Raster, Record, Report, RequestId, Shape, Sheet, Show, Stack, Submission,
+    Surface, Swap, Tick, View, Visibility, Warm, extent,
+    platform::{GIVE_BACK, Signal, Timer, Window, Woke, dispatch, refresh, wait},
     ring,
     show::Geometry,
 };
-use crate::limits::{GPU_BUDGET, MAX_IN_FLIGHT, PICTURES, UPLOADED, WARM_IDLE};
+use crate::limits::{
+    GIVE_BACK_AFTER, GPU_BUDGET, MAX_IN_FLIGHT, MAX_LABEL_SCALE, PICTURES, UPLOADED, WARM_IDLE,
+};
 
 /// What a turn leaves for the loop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,6 +87,7 @@ pub(crate) enum Step {
     Hide,
     Release,
     Destroy,
+    GiveBack,
 }
 
 /// A test's change to the window, and the step it is made at.
@@ -99,10 +103,16 @@ thread_local! {
     /// between a present's two reads of whether it can be seen.
     pub(crate) static HOOK: std::cell::Cell<Option<Hook>> =
         const { std::cell::Cell::new(None) };
+    #[cfg(windows)]
+    pub(crate) static RETIRE_WAIT: std::cell::Cell<Option<Instant>> =
+        const { std::cell::Cell::new(None) };
     /// A test's word that the window can't be seen, in place of its own read.
     pub(crate) static HIDDEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// A test's next present answers `NoImage` without presenting, as a surface with no image.
     pub(crate) static NO_IMAGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The geometries this thread's stage gave back because no list names them, for a test's
+    /// clock to read.
+    pub(crate) static RELEASED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
@@ -114,7 +124,7 @@ fn step(step: Step) {
     });
 }
 
-/// The label raster: made on the first label, and once refused never made again.
+/// The label raster: made on warm or the first label; unavailability lasts for the stage.
 enum Labels {
     Unmade,
     Ready(Box<Raster>),
@@ -125,6 +135,8 @@ enum Labels {
 /// before the device, and the route and the queues last.
 pub(crate) struct Stage {
     live: Option<Live>,
+    /// The retire's receipt is due only once the window proof settles.
+    retiring: Option<RequestId>,
     slots: [Option<Built>; UPLOADED],
     gpu: Option<Gpu>,
     /// How the stage opens its device: the system's choice, or the software adapter for a stage
@@ -132,8 +144,13 @@ pub(crate) struct Stage {
     open: fn(u64) -> Result<Gpu, GpuFailure>,
     show: Show,
     mesh: Mesh,
+    /// The mesh for the backing cards, apart from the pictures' so a card never waits on an
+    /// unfinished geometry, reserved only for one card set.
+    plates: Mesh,
     /// The revision of the hold's line the device's slot holds, cleared or built.
     line: Option<u64>,
+    /// The backing cards the device's slot holds.
+    backings: [Option<Card>; MAX_VISIBLE_SCENES],
     sheet: Sheet,
     raster: Labels,
     /// The family labels are shaped in, the measure's.
@@ -142,6 +159,10 @@ pub(crate) struct Stage {
     /// Until when the owner's warm holds the device and the raster with no host: [`WARM_IDLE`]
     /// past the last warm or the last host, whichever is later. None while cold.
     warm: Option<Instant>,
+    /// Whether the stage held a device since it last timed a give-back.
+    used: bool,
+    /// When to ask the system to take back what the last device freed.
+    give_back: Option<Instant>,
     slept: bool,
     cut_short: bool,
     sink: Box<dyn EventSink>,
@@ -187,17 +208,22 @@ impl Stage {
     ) -> Self {
         Self {
             live: None,
+            retiring: None,
             slots: [const { None }; UPLOADED],
             gpu: None,
             open: Gpu::open,
             show: Show::new(),
             mesh: Mesh::new(),
+            plates: Mesh::cards(),
             line: None,
+            backings: [None; MAX_VISIBLE_SCENES],
             sheet: Sheet::new(),
             raster: Labels::Unmade,
             family,
             wanted: None,
             warm: None,
+            used: false,
+            give_back: None,
             slept: false,
             cut_short: false,
             sink,
@@ -225,8 +251,11 @@ impl Stage {
     /// frame to ride, then one read of the device before the wait.
     pub(crate) fn turn(&mut self, clock: &impl Fn() -> Instant) -> Turn {
         self.messages();
-        if self.inbox.take_warm() {
-            self.warm(clock());
+        if let Some(until) = self.finish_retire(clock) {
+            return Turn::Idle(Some(until));
+        }
+        if let Some(wish) = self.inbox.take_warm() {
+            self.warm(clock(), wish);
         }
         if self.warm.is_some() {
             self.cool(clock());
@@ -254,7 +283,12 @@ impl Stage {
                     host,
                     lease,
                 }) => self.restore(request, host, lease),
-                Ok(Control::Retire { request, host }) => self.retire(request, host),
+                Ok(Control::Retire { request, host }) => {
+                    self.retire(request, host);
+                    if let Some(until) = self.finish_retire(clock) {
+                        return Turn::Idle(Some(until));
+                    }
+                }
                 Ok(Control::Tick) => self.want(clock()),
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => return Turn::End,
@@ -286,6 +320,7 @@ impl Stage {
         if !self.cut_short {
             self.tick(clock());
             self.observe();
+            self.give_back(clock);
         }
         if self.cut_short {
             return Turn::End;
@@ -296,6 +331,7 @@ impl Stage {
             self.show.next_expiry(),
             retry,
             self.warm.filter(|_| !self.held()),
+            self.give_back.filter(|_| self.let_go()),
         ];
         Turn::Idle(due.into_iter().flatten().min())
     }
@@ -408,6 +444,7 @@ impl Stage {
     /// nothing was drawn to it.
     fn make(&mut self, id: HostId, open: Open) -> Result<Opened, OpenFailure> {
         self.mesh.reserve();
+        self.plates.reserve();
         let window = Window::open()?;
         let mut opened = window.opened();
         let Ok(surface) = self.surface(&window, opened.size) else {
@@ -461,7 +498,11 @@ impl Stage {
         self.shed();
         let gpu = match &mut self.gpu {
             Some(gpu) => gpu,
-            gpu => gpu.insert((self.open)(GPU_BUDGET)?),
+            gpu => {
+                let made = (self.open)(GPU_BUDGET)?;
+                self.used = true;
+                gpu.insert(made)
+            }
         };
         gpu.surface(window.visual(), size)
     }
@@ -491,6 +532,7 @@ impl Stage {
             .take_if(|gpu| gpu.spent() || (unheld && gpu.unused()) || (bare && gpu.stranded()));
         if unheld {
             self.mesh.release();
+            self.plates.release();
             if let Labels::Ready(_) = self.raster {
                 self.raster = Labels::Unmade;
             }
@@ -502,15 +544,26 @@ impl Stage {
     /// or the last host. Every warm makes a device the stage lacks, one lost or never made; only a
     /// warm from cold makes the raster and reports. A device that can't be made now is left to the
     /// next warm or open, which makes a new one or reports why.
-    fn warm(&mut self, now: Instant) {
+    fn warm(&mut self, now: Instant, wish: Warm) {
         let cold = self.warm.replace(now + WARM_IDLE).is_none();
         self.shed();
         if self.gpu.is_none() {
             self.gpu = (self.open)(GPU_BUDGET).ok();
+            self.used |= self.gpu.is_some();
         }
         if cold {
             self.make_raster();
             self.post(Report::Warmed);
+        }
+        if let Warm::Hold(image) = wish
+            && let Some(gpu) = &mut self.gpu
+        {
+            let surface = self.live.as_ref().and_then(|live| live.surface.as_ref());
+            if let Err(GpuFailure::Lost | GpuFailure::Poisoned) =
+                gpu.prepare_hold_mask(image, surface)
+            {
+                self.shed();
+            }
         }
     }
 
@@ -526,18 +579,42 @@ impl Stage {
         }
     }
 
+    /// Once the stage has let its device go, however it went, asks the system one time to take
+    /// back the memory that freed, [`GIVE_BACK_AFTER`] past the turn that let it go. A stage in
+    /// use again by then doesn't ask; its next let-go is timed anew.
+    fn give_back(&mut self, clock: &impl Fn() -> Instant) {
+        let Some(ask) = GIVE_BACK.filter(|_| self.let_go()) else {
+            return;
+        };
+        if std::mem::take(&mut self.used) {
+            self.give_back = Some(clock() + GIVE_BACK_AFTER);
+        } else if self.give_back.take_if(|at| *at <= clock()).is_some() {
+            #[cfg(test)]
+            step(Step::GiveBack);
+            ask();
+        }
+    }
+
+    /// Whether the stage holds no device and nothing holds it warm.
+    fn let_go(&self) -> bool {
+        self.gpu.is_none() && self.warm.is_none() && !self.held()
+    }
+
     /// Whether a host or an uploaded geometry holds the device.
     fn held(&self) -> bool {
         self.live.is_some() || self.slots.iter().any(Option::is_some)
     }
 
-    /// Makes the label raster once; a refused raster stays refused.
+    /// Tries to make an unmade label raster. A refused initial clear leaves it unmade.
     fn make_raster(&mut self) {
         if matches!(self.raster, Labels::Unmade) {
             #[cfg(test)]
             step(Step::Raster);
-            self.raster = Raster::new(&self.family)
-                .map_or(Labels::Refused, |raster| Labels::Ready(Box::new(raster)));
+            match Raster::new(&self.family) {
+                Ok(raster) => self.raster = Labels::Ready(Box::new(raster)),
+                Err(error) if !error.retryable() => self.raster = Labels::Refused,
+                Err(_) => {}
+            }
         }
     }
 
@@ -610,10 +687,44 @@ impl Stage {
 
     /// A retire for a host the stage holds no window for touches nothing and answers gone.
     fn retire(&mut self, request: RequestId, host: HostId) {
-        let gone = match self.live.take_if(|live| live.id == host) {
-            Some(live) => self.teardown(live),
-            None => true,
+        if let Some(mut live) = self.live.take_if(|live| live.id == host) {
+            self.prepare_teardown(&mut live);
+            #[cfg(test)]
+            step(Step::Destroy);
+            self.live = Some(live);
+            self.retiring = Some(request);
+        } else {
+            self.retired(request, host, true);
+        }
+    }
+
+    /// Takes the final proof without waiting on the platform. Until then the closed host keeps
+    /// its slot and the next control waits behind this one.
+    fn finish_retire(&mut self, clock: &impl Fn() -> Instant) -> Option<Instant> {
+        let request = self.retiring?;
+        let live = self.live.as_mut().expect("a pending retire owns its host");
+        let host = live.id;
+        #[cfg(all(test, windows))]
+        if let Some(until) = RETIRE_WAIT.get() {
+            return Some(until);
+        }
+        let gone = match live.window.retire(clock()) {
+            ControlFlow::Continue(until) => return Some(until),
+            ControlFlow::Break(gone) => gone,
         };
+        self.retiring = None;
+        if gone {
+            self.live = None;
+        }
+        self.retired(request, host, gone);
+        None
+    }
+
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the retire receipt carries the platform's yes-or-no proof"
+    )]
+    fn retired(&mut self, request: RequestId, host: HostId, gone: bool) {
         self.reap();
         self.post(Report::Retired {
             request,
@@ -622,11 +733,11 @@ impl Stage {
         });
     }
 
-    /// Blanks, hides, gives the geometries and the surface back, destroys the window and reads
-    /// once that it is gone. A failed blank or hide destroys the window before the release, the
-    /// strongest blank there is, so nothing stays on screen through the release's wait. A window
-    /// that isn't gone stays held, so no other opens beside it.
-    fn teardown(&mut self, mut live: Live) -> bool {
+    /// Blanks and hides before giving the geometries and the surface back. A failed blank or
+    /// hide destroys the window before the release, the strongest blank there is, so nothing
+    /// stays on screen through the release's wait.
+    fn prepare_teardown(&mut self, live: &mut Live) {
+        live.ended = true;
         if !live.window.visual().blank() || !hide(&live.window) {
             #[cfg(test)]
             step(Step::Destroy);
@@ -638,14 +749,6 @@ impl Stage {
             step(Step::Release);
             self.release(surface);
         }
-        #[cfg(test)]
-        step(Step::Destroy);
-        let gone = live.window.destroy();
-        if !gone {
-            live.ended = true;
-            self.live = Some(live);
-        }
-        gone
     }
 
     /// The host ends unasked, once: blank, hide, give up its geometries and lists, then `Ended`. A
@@ -672,8 +775,10 @@ impl Stage {
         self.cancel_build();
         self.release_unneeded();
         self.line = None;
+        self.backings = [None; MAX_VISIBLE_SCENES];
         if let Some(gpu) = self.gpu.as_mut() {
             gpu.clear_line();
+            gpu.clear_backing();
         }
     }
 
@@ -685,18 +790,19 @@ impl Stage {
         self.wipe_labels();
     }
 
-    /// Forgets every placement and clears the page if a label may be on it. A raster not made
-    /// yet is left unmade.
+    /// Forgets every placement and retires a page that may still hold ink.
     fn wipe_labels(&mut self) {
         self.sheet.wipe();
-        if let Labels::Ready(raster) = &mut self.raster {
-            raster.wipe();
+        if let Labels::Ready(raster) = &mut self.raster
+            && !raster.wipe()
+        {
+            self.raster = Labels::Unmade;
         }
     }
 
     /// Places and draws the labels of `part`, which the mesh has just taken, making the raster
     /// at the first label. Without a raster every label answers `Label`.
-    fn labels(&mut self, batch: &BuildInput, part: Part<'_>) -> Result<(), Failure> {
+    fn labels(&mut self, batch: &BuildInput, part: Part<'_>, scale: f32) -> Result<(), Failure> {
         let texts = part
             .objects
             .iter()
@@ -707,7 +813,7 @@ impl Stage {
             self.make_raster();
         }
         match &mut self.raster {
-            Labels::Ready(raster) => raster.extend(&mut self.sheet, batch, part),
+            Labels::Ready(raster) => raster.extend(&mut self.sheet, batch, part, scale),
             _ => self
                 .sheet
                 .extend(batch, part, |_, _, _| Err(Failure::Label)),
@@ -732,6 +838,9 @@ impl Stage {
             self.drop_frame(submission, clock());
         }
         self.cancel_build();
+        if let Some(gpu) = self.gpu.as_mut() {
+            gpu.clear_live_hold();
+        }
         self.show.keep(keep, swap, clock());
         let (cleared, failed) = match self.redraw() {
             Some(Presented::Shown | Presented::Hidden) => (true, false),
@@ -779,6 +888,8 @@ impl Stage {
             live,
             slots,
             gpu,
+            plates,
+            backings,
             show,
             ..
         } = self;
@@ -798,6 +909,25 @@ impl Stage {
             return answered(Some(GpuFailure::NoImage), &live.window);
         }
         let list = pick(show);
+        // The slot holds exactly the cards of the list about to draw: never one of a picture
+        // that left, and none of a candidate that wasn't adopted.
+        let wanted = list.backings();
+        if *backings != wanted {
+            if wanted.iter().all(Option::is_none) {
+                gpu.clear_backing();
+                *backings = wanted;
+            } else if let Ok(ranges) = plates.hold_backing(wanted.iter().flatten().copied())
+                && gpu.write_backing(plates, &ranges).is_ok()
+            {
+                *backings = wanted;
+            } else {
+                // A card the device can't take fails this present rather than drawing without
+                // it: nothing silently loses its backing.
+                gpu.clear_backing();
+                *backings = [None; MAX_VISIBLE_SCENES];
+                return Presented::Failed;
+            }
+        }
         let view = View {
             origin: [0.0; 2],
             scale: live.window.opened().scale,
@@ -841,6 +971,11 @@ impl Stage {
         };
         live.visibility = seen;
         let host = live.id;
+        if seen == Visibility::Hidden
+            && let Some(gpu) = self.gpu.as_mut()
+        {
+            gpu.clear_live_hold();
+        }
         if self.inbox.sighted(seen) {
             self.post(Report::Visibility { host });
         }
@@ -875,6 +1010,8 @@ impl Stage {
             if let (Some(built), Some(gpu)) = (unneeded, gpu.as_mut()) {
                 // Only another device's geometry comes back, and every one here is this device's.
                 drop(gpu.release_built(built));
+                #[cfg(test)]
+                RELEASED.set(RELEASED.get() + 1);
             }
         }
     }
@@ -899,11 +1036,15 @@ impl Stage {
         } else {
             Presented::Shown
         };
+        let scale = self
+            .live
+            .as_ref()
+            .map_or(1.0, |live| live.window.opened().scale);
         let mut failed = None;
         let mut taken = None;
         if let Some(batch) = input.as_mut() {
             let took = if drawn == Presented::Shown {
-                self.build(batch)
+                self.build(batch, &buf, scale)
             } else {
                 Took {
                     taken: 0,
@@ -919,8 +1060,9 @@ impl Stage {
             taken = Some(took.taken);
         }
         let mut outcomes = dropped(&buf);
+        let mut hold_paint = None;
         if drawn == Presented::Shown {
-            self.build_line(&buf);
+            hold_paint = self.prepare_line(&buf, clock());
             let Self { show, slots, .. } = &mut *self;
             outcomes = show.compose(&buf, clock(), |geometry| {
                 if slots
@@ -937,9 +1079,23 @@ impl Stage {
             });
             drawn = self.present(Show::candidate);
         }
+        // The shell compares this with an app switch, so what follows the present stays out of it.
+        let at = clock();
         match drawn {
-            Presented::Shown => self.show.adopt(),
+            Presented::Shown => {
+                if hold_paint == Some(Ok(HoldPaint::Opaque))
+                    && let Some(gpu) = self.gpu.as_mut()
+                {
+                    gpu.confirm_opaque_hold();
+                }
+                self.show.adopt();
+            }
             Presented::Hidden | Presented::Failed => {
+                if buf.line().hold().is_some()
+                    && let Some(gpu) = self.gpu.as_mut()
+                {
+                    gpu.clear_live_hold();
+                }
                 for outcome in outcomes.iter_mut().flatten() {
                     if *outcome == Outcome::Presented {
                         *outcome = Outcome::Dropped;
@@ -948,8 +1104,7 @@ impl Stage {
             }
         }
         self.release_unneeded();
-        let at = clock();
-        let tick = self.due(at);
+        let tick = self.due(clock());
         let report = Report::Frame {
             host,
             submission: id,
@@ -958,7 +1113,8 @@ impl Stage {
             taken,
             tick,
         };
-        let event = Event::frame(&self.inbox, report, buf, input);
+        let hold_paint = hold_paint.filter(|_| drawn == Presented::Shown);
+        let event = Event::frame(&self.inbox, report, buf, input).with_hold(hold_paint);
         self.deliver(event);
         match drawn {
             Presented::Failed => self.end(HostEnd::Device),
@@ -967,8 +1123,25 @@ impl Stage {
     }
 
     /// Builds the hold's line `buf` carries into the device's slot once its revision moved, or
-    /// clears the slot for none. It waits while the mesh holds an unfinished geometry, whose
-    /// next batch comes with the next frame.
+    /// clears the slot for none. The analytic mask streams without touching the picture mesh.
+    fn prepare_line(&mut self, buf: &FrameBuf, now: Instant) -> Option<Result<HoldPaint, ()>> {
+        let gpu = self.gpu.as_mut()?;
+        let Some(hold) = buf.line().hold() else {
+            gpu.clear_live_hold();
+            self.build_line(buf);
+            return None;
+        };
+        self.line = None;
+        let surface = self.live.as_ref()?.surface.as_ref()?;
+        gpu.write_live_hold(
+            &mut self.mesh,
+            hold,
+            buf.line().revision(),
+            now,
+            surface.size(),
+        )
+    }
+
     fn build_line(&mut self, buf: &FrameBuf) {
         let line = buf.line();
         let Some(gpu) = self.gpu.as_mut() else {
@@ -991,14 +1164,17 @@ impl Stage {
 
     /// Builds `batch`'s parts in order and stops at the first it can't take: one that doesn't
     /// continue what the mesh holds, one with no slot free, or one that fails, which cancels its
-    /// build. A part of a geometry already built is taken and skipped.
-    fn build(&mut self, batch: &BuildInput) -> Took {
+    /// build. A part of a geometry already built is taken and skipped. Labels raster at the
+    /// scale `frame` draws the geometry at, up to [`MAX_LABEL_SCALE`], when the part is the
+    /// whole geometry; a page that can't hold them there is drawn only at 1, so the page's
+    /// admission at a label's own size is never lost to a larger raster.
+    fn build(&mut self, batch: &BuildInput, frame: &FrameBuf, view_scale: f32) -> Took {
         let mut took = Took {
             taken: 0,
             failed: None,
             lost: false,
         };
-        for (id, part) in batch.parts() {
+        for current @ (id, part) in batch.parts() {
             if self
                 .slots
                 .iter()
@@ -1016,14 +1192,19 @@ impl Stage {
                 self.mesh.begin(id);
                 self.sheet.begin(id);
             }
+            let scale = if part.from == Cursor::START && part.to.is_none() {
+                label_scale(frame, id, batch, part, view_scale)
+            } else {
+                1.0
+            };
             let extended = self
                 .mesh
-                .extend(batch)
-                .and_then(|()| self.labels(batch, part))
-                .and_then(|()| match part.to {
-                    Some(_) => Ok(()),
-                    None => self.mesh.finish().map(|()| self.sheet.finish()),
-                });
+                .extend_part(batch, current)
+                .and_then(|()| self.labels(batch, part, scale));
+            let extended = extended.and_then(|()| match part.to {
+                Some(_) => Ok(()),
+                None => self.mesh.finish().map(|()| self.sheet.finish()),
+            });
             if let Err(failure) = extended {
                 if failure != Failure::Order {
                     self.cancel_build();
@@ -1070,6 +1251,25 @@ impl Stage {
             took.taken += 1;
         }
         took
+    }
+
+    #[cfg(all(test, not(any(windows, target_os = "macos"))))]
+    pub(crate) fn set_page(&mut self, page: impl super::LabelPage<Layout = u16> + 'static) {
+        assert!(
+            matches!(self.raster, Labels::Unmade),
+            "a fresh page must be needed"
+        );
+        self.raster = Labels::Ready(Box::new(Raster::Test(Box::new(page))));
+    }
+
+    /// Parts taken, build failure, and whether the build reached upload (no device).
+    #[cfg(all(test, not(any(windows, target_os = "macos"))))]
+    pub(crate) fn build_without_device(
+        &mut self,
+        batch: &BuildInput,
+    ) -> (u32, Option<(GeometryId, Failure)>, bool) {
+        let took = self.build(batch, &FrameBuf::new(), 1.0);
+        (took.taken, took.failed, took.lost)
     }
 
     /// Answers a frame the stage doesn't draw: each listed picture `Dropped`, the batch wiped with
@@ -1138,6 +1338,19 @@ fn dropped(buf: &FrameBuf) -> [Option<Outcome>; PICTURES] {
     outcomes
 }
 
+#[cfg(test)]
+impl Stage {
+    /// The bytes the mesh reserves.
+    pub(crate) fn mesh_reserved(&self) -> usize {
+        self.mesh.reserved()
+    }
+
+    /// The bytes the backing cards' mesh reserves.
+    pub(crate) fn plates_reserved(&self) -> usize {
+        self.plates.reserved()
+    }
+}
+
 #[cfg(all(test, windows))]
 impl Stage {
     /// Puts in the device the stage opens hosts on, before its first open. A stage lent the
@@ -1147,6 +1360,7 @@ impl Stage {
             self.open = Gpu::software;
         }
         self.gpu = Some(gpu);
+        self.used = true;
     }
 
     /// The label sheet, and the page once the raster is made.
@@ -1163,11 +1377,6 @@ impl Stage {
         if let Labels::Ready(raster) = &mut self.raster {
             raster.refuse_lock();
         }
-    }
-
-    /// The bytes the mesh reserves.
-    pub(crate) fn mesh_reserved(&self) -> usize {
-        self.mesh.reserved()
     }
 
     /// The device, while the stage keeps one.
@@ -1274,6 +1483,137 @@ fn hook(at: Step, window: &Window) {
     }
 }
 
+/// The scale a geometry's labels raster at: the largest scale `frame` draws its text at,
+/// floored by a screen scene's stable placement (an entrance can scale a first frame down to a
+/// tenth) and times the window's own, kept to [`MAX_LABEL_SCALE`]; 1 when the frame lists no
+/// picture of it. Only records of objects with text count: a shape at another pose doesn't make
+/// the labels beside it bigger.
+fn label_scale(
+    frame: &FrameBuf,
+    geometry: GeometryId,
+    batch: &BuildInput,
+    part: Part<'_>,
+    view_scale: f32,
+) -> f32 {
+    let Some(picture) = frame
+        .pictures()
+        .iter()
+        .find(|picture| picture.geometry == geometry)
+    else {
+        return 1.0;
+    };
+    let texted = |record: &&Record| {
+        usize::try_from(record.object)
+            .ok()
+            .and_then(|object| part.objects.get(object))
+            .and_then(|object| batch.shapes(object))
+            .is_some_and(|shapes| {
+                shapes
+                    .iter()
+                    .any(|shape| matches!(shape, Shape::Text { .. }))
+            })
+    };
+    most_scale(
+        frame
+            .records(picture)
+            .iter()
+            .filter(texted)
+            .map(|record| record.transform),
+        picture.screen,
+        view_scale,
+    )
+}
+
+/// The largest scale `transforms` draw at or `stable` places them at, times `view_scale`: a
+/// pose's area square root, as the label shader takes it from the clip pose and the target's
+/// size (where the target's size cancels), kept to [`MAX_LABEL_SCALE`]. 1 for nothing to draw,
+/// or a scale that isn't finite.
+fn most_scale(
+    transforms: impl Iterator<Item = [f32; 6]>,
+    stable: Option<f32>,
+    view_scale: f32,
+) -> f32 {
+    let most = transforms
+        .map(|[a, b, c, d, ..]| (a * d - b * c).abs().sqrt())
+        .fold(0.0_f32, f32::max);
+    let most = stable.map_or(most, |stable| most.max(stable));
+    let scale = most * view_scale;
+    if scale.is_finite() {
+        scale.clamp(1.0, MAX_LABEL_SCALE)
+    } else {
+        1.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A pose scaling by `scale`, moved off the origin.
+    fn posed(scale: f32) -> [f32; 6] {
+        [scale, 0.0, 0.0, scale, 12.0, 4.0]
+    }
+
+    #[test]
+    fn a_label_raster_scale_is_the_pose_s_area_times_the_window_s_kept_to_the_most() {
+        assert_eq!(
+            most_scale([].into_iter(), None, 2.0),
+            1.0,
+            "nothing to draw"
+        );
+        assert_eq!(most_scale([posed(1.0)].into_iter(), None, 1.0), 1.0);
+        assert_eq!(most_scale([posed(2.0)].into_iter(), None, 1.0), 2.0);
+        assert_eq!(most_scale([posed(2.0)].into_iter(), None, 1.25), 2.5);
+        assert_eq!(
+            most_scale([[0.0, 2.0, -2.0, 0.0, 0.0, 0.0]].into_iter(), None, 1.0),
+            2.0,
+            "a turn scales by its area"
+        );
+        assert_eq!(
+            most_scale([posed(1.0), posed(3.0)].into_iter(), None, 2.0),
+            4.0,
+            "kept to 4"
+        );
+        assert_eq!(
+            most_scale([posed(f32::NAN)].into_iter(), None, 1.0),
+            1.0,
+            "a pose that isn't a scale draws at 1"
+        );
+    }
+
+    #[test]
+    fn a_screen_label_raster_scale_is_its_placement_even_before_its_entrance_settles() {
+        // 1440p at 120 DPI: a 1280x720 picture placed 1.6 logical pixels a canvas unit, the
+        // window at 1.25, so 2 texels a unit. Grow enters at 0.1, Pop at 0.82.
+        let placed = Some(1.6);
+        assert_eq!(most_scale([].into_iter(), placed, 1.25), 2.0, "delayed");
+        assert_eq!(
+            most_scale([[0.16, 0.0, 0.0, 0.16, 9.0, 4.0]].into_iter(), placed, 1.25),
+            2.0,
+            "the first frame of a grow"
+        );
+        assert_eq!(
+            most_scale(
+                [[1.312, 0.0, 0.0, 1.312, 0.0, 0.0]].into_iter(),
+                placed,
+                1.25
+            ),
+            2.0,
+            "the first frame of a pop"
+        );
+        assert_eq!(
+            most_scale([[1.6, 0.0, 0.0, 1.6, 0.0, 0.0]].into_iter(), placed, 1.25),
+            2.0,
+            "and at rest"
+        );
+        assert_eq!(
+            most_scale([posed(2.0)].into_iter(), placed, 1.25),
+            2.5,
+            "a pose past its placement still counts"
+        );
+    }
+}
+
 /// The guard, for every way the thread ends: it retires the host as a retire does, then posts
 /// `Stopped` through the stage's own inbox unless the route is what failed. An unwind destroys
 /// the window only, since a panic may have left the device in doubt.
@@ -1281,8 +1621,14 @@ impl Drop for Stage {
     fn drop(&mut self) {
         let (host, gone) = match self.live.take() {
             None => (None, true),
-            Some(live) if !thread::panicking() => (Some(live.id), self.teardown(live)),
-            Some(mut live) => (Some(live.id), live.window.destroy()),
+            Some(mut live) => {
+                if !thread::panicking() && self.retiring.is_none() {
+                    self.prepare_teardown(&mut live);
+                    #[cfg(test)]
+                    step(Step::Destroy);
+                }
+                (Some(live.id), live.window.destroy())
+            }
         };
         self.post(Report::Stopped { host, gone });
     }

@@ -1,10 +1,13 @@
-use kumochi_protocol::geometry::{PhysicalPoint, PointerPath, ReleasePointer};
+use kumochi_protocol::geometry::{
+    DisplayId, PhysicalPoint, PointerPath, ReleasePointer, VisibleTrail,
+};
 use kumochi_protocol::message::{
-    ControlToBrain, GestureId, HeldScreen, LeaseGeneration, ModelChoice, ModelName, NoticeRevision,
-    Phase, RunId, RunOrigin, SavedChoice, ScreenClass, ScreenHolds, ScreenOff, ThreadId,
-    WorkingTask,
+    ConnectionKind, ControlToBrain, GestureId, HeldScreen, LeaseGeneration, ModelChoice, ModelName,
+    ModelSlug, NoticeRevision, Phase, RunId, RunOrigin, SavedChoice, ScreenClass, ScreenHolds,
+    ScreenOff, ScreenOffer, ThreadId, WorkingTask,
 };
 
+use super::offer::Offer;
 use super::{Choice, Refused, RunDisposition, Runs, Target};
 use crate::settings::Settings;
 use crate::strings::Text;
@@ -24,10 +27,16 @@ pub enum HoldState {
 /// path is printed.
 pub struct HoldRelease {
     pub pointer: PhysicalPoint,
-    pub path: PointerPath,
+    pub ink: HoldInk,
     pub lease: LeaseGeneration,
     pub t_qpc: u64,
     pub excluded_qpc: u64,
+}
+
+pub enum HoldInk {
+    Opaque(PointerPath),
+    /// The visible trail, and the display the release names.
+    Visible(VisibleTrail, Option<DisplayId>),
 }
 
 /// What a screen hold's own line says.
@@ -46,11 +55,11 @@ pub enum ScreenNotice<'a> {
     Hidden,
     /// A hold sends this model the screen's picture.
     On(&'a ModelName),
-    /// The default model, named here, can't be sent images.
+    /// The offered model, named here, can't be sent images.
     ModelCantSee(&'a ModelName),
     NotReady,
     TurnedOff,
-    /// The target thread runs on its own model, which no `ScreenHolds` state speaks for.
+    /// The standing offer doesn't cover this choice, or no request can name it.
     OwnModel,
 }
 
@@ -59,19 +68,37 @@ pub enum ScreenNotice<'a> {
 /// it from the thread list's row, through [`ScreenTarget::from_list_row`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScreenTarget<'a> {
-    /// The newest default model, by route and slug, and its catalog name for `ModelCantSee`.
-    Default {
-        choice: &'a ModelChoice,
+    /// The recipient, and its catalog name for `ModelCantSee`. `own` means the chat's
+    /// committed model differs from the newest default.
+    Model {
+        connection: ConnectionKind,
+        slug: &'a ModelSlug,
         name: Option<&'a ModelName>,
+        own: bool,
     },
-    /// The chat's committed choice is another model, or a saved choice this build can't run.
+    /// Another model under a standing offer, or an unlisted or unavailable choice.
     OwnModel,
     /// No committed answer for this target on this pair, a write unanswered, a missing chat, or
     /// no default yet: a hold is voice only and the notice names no model.
     Unsettled,
 }
 
+#[derive(Clone, Copy)]
+enum TargetUse {
+    Hold,
+    Request,
+}
+
 impl<'a> ScreenTarget<'a> {
+    fn default_model(settings: &'a Settings, choice: &'a ModelChoice) -> Self {
+        Self::Model {
+            connection: choice.connection,
+            slug: &choice.model,
+            name: settings.default_model_name(),
+            own: false,
+        }
+    }
+
     /// The frozen GPUI shell's target, from the thread list's row: `row` is the row's choice,
     /// none for a new target or a row not read on this connection, which counts as the default.
     // shortcut: the list row isn't the committed answer, so GPUI can name the default for a
@@ -79,10 +106,7 @@ impl<'a> ScreenTarget<'a> {
     pub fn from_list_row(settings: &'a Settings, row: Option<&ModelChoice>) -> Self {
         match settings.default_model_choice() {
             _ if settings.own_model(row) => Self::OwnModel,
-            Some(choice) => Self::Default {
-                choice,
-                name: settings.default_model_name(),
-            },
+            Some(choice) => Self::default_model(settings, choice),
             None => Self::Unsettled,
         }
     }
@@ -123,64 +147,112 @@ pub(super) struct Hold {
 }
 
 impl Runs {
-    /// The brain said whether a hold also shows the model a picture of the screen.
-    pub fn set_screen_holds(&mut self, state: ScreenHolds) {
-        self.screen_holds = Some(state);
-    }
-
-    /// This connection's last `ScreenHolds`: none before it arrives, and none once it ends.
+    /// This connection's standing or answered gate. While waiting, only a global refusal
+    /// can be used; a broadcast cannot supply an offer.
     pub fn screen_holds(&self) -> Option<&ScreenHolds> {
         self.screen_holds.as_ref()
+    }
+
+    /// Whether the user's switch refuses holds the screen.
+    pub fn holds_turned_off(&self) -> bool {
+        self.screen_holds()
+            .is_some_and(|state| state.for_hold() == Err(ScreenOff::TurnedOff))
     }
 
     /// What the target runs on for a hold's screen, from the brain's committed answer about the
     /// target's choice and the newest default in `settings`. The same model at another effort is
     /// the same recipient.
     pub fn screen_target<'a>(&self, settings: &'a Settings) -> ScreenTarget<'a> {
+        self.resolve_screen_target(settings, TargetUse::Hold)
+    }
+
+    /// The target for observing changes, asking and applying replies. The first ask needs
+    /// the exact recipient even while a hold can only use the standing default.
+    pub fn screen_request_target<'a>(&self, settings: &'a Settings) -> ScreenTarget<'a> {
+        self.resolve_screen_target(settings, TargetUse::Request)
+    }
+
+    fn resolve_screen_target<'a>(
+        &self,
+        settings: &'a Settings,
+        purpose: TargetUse,
+    ) -> ScreenTarget<'a> {
         let Some(choice) = settings.default_model_choice() else {
             return ScreenTarget::Unsettled;
         };
         match self.model_choice() {
             Choice::Found {
-                choice: SavedChoice::Chosen(own),
+                choice: SavedChoice::Chosen(own) | SavedChoice::Kept(own),
                 ..
-            } if settings.own_model(Some(&own)) => ScreenTarget::OwnModel,
+            } if settings.own_model(Some(&own)) => {
+                if matches!(
+                    (purpose, &self.screen_offer),
+                    (TargetUse::Hold, Offer::Standing)
+                ) {
+                    return ScreenTarget::OwnModel;
+                }
+                let Some((connection, model)) = settings
+                    .model_choices()
+                    .find(|(route, model)| *route == own.connection && model.slug == own.model)
+                else {
+                    return ScreenTarget::OwnModel;
+                };
+                ScreenTarget::Model {
+                    connection,
+                    slug: &model.slug,
+                    name: Some(&model.display_name),
+                    own: true,
+                }
+            }
             Choice::Found {
                 choice: SavedChoice::Unavailable,
                 ..
             } => ScreenTarget::OwnModel,
-            Choice::NoThread | Choice::Found { .. } => ScreenTarget::Default {
-                choice,
-                name: settings.default_model_name(),
-            },
+            Choice::NoThread | Choice::Found { .. } => {
+                if settings.model_saving() && !matches!(self.screen_offer, Offer::Standing) {
+                    ScreenTarget::Unsettled
+                } else {
+                    ScreenTarget::default_model(settings, choice)
+                }
+            }
             Choice::Unknown | Choice::Missing => ScreenTarget::Unsettled,
         }
     }
 
-    /// The notice for a hold on `target`. It is `On` only while the brain's `On` is for the
-    /// target's default model by route and slug, and names the brain's model; a stored `On` for
-    /// any other is out of date, because the default just changed, and reads as not ready.
+    /// The default has a standing offer until the first ask. Thereafter only a current
+    /// answer can name a model, even when an old offer has the same route and slug.
     pub fn screen_notice<'a>(&'a self, target: ScreenTarget<'a>) -> ScreenNotice<'a> {
-        match (&self.screen_holds, target) {
-            (Some(ScreenHolds::Off(ScreenOff::Unsupported)), _) => ScreenNotice::Hidden,
-            (Some(ScreenHolds::Off(ScreenOff::TurnedOff)), _) => ScreenNotice::TurnedOff,
+        self.notice(target, self.screen_holds().map(ScreenHolds::for_hold))
+    }
+
+    /// [`Self::screen_notice`] for a typed message that asks for the screen, which the user's
+    /// switch doesn't refuse.
+    pub fn typed_screen_notice<'a>(&'a self, target: ScreenTarget<'a>) -> ScreenNotice<'a> {
+        self.notice(target, self.screen_holds().map(ScreenHolds::for_typed))
+    }
+
+    fn notice<'a>(
+        &self,
+        target: ScreenTarget<'a>,
+        offer: Option<Result<ScreenOffer<'a>, ScreenOff>>,
+    ) -> ScreenNotice<'a> {
+        match (offer, target) {
+            (Some(Err(ScreenOff::Unsupported)), _) => ScreenNotice::Hidden,
+            (Some(Err(ScreenOff::TurnedOff)), _) => ScreenNotice::TurnedOff,
             (_, ScreenTarget::OwnModel) => ScreenNotice::OwnModel,
+            _ if !self.screen_offer.answers(target) => ScreenNotice::NotReady,
             (
-                Some(ScreenHolds::On {
-                    model,
-                    connection,
-                    slug,
-                    ..
-                }),
-                ScreenTarget::Default { choice, .. },
-            ) if choice.connection == *connection && choice.model == *slug => {
-                ScreenNotice::On(model)
+                Some(Ok(offer)),
+                ScreenTarget::Model {
+                    connection, slug, ..
+                },
+            ) if connection == offer.connection && slug == offer.slug => {
+                ScreenNotice::On(offer.model)
             }
-            (
-                Some(ScreenHolds::Off(ScreenOff::ModelCantSee)),
-                ScreenTarget::Default { name, .. },
-            ) => name.map_or(ScreenNotice::NotReady, ScreenNotice::ModelCantSee),
-            (_, ScreenTarget::Unsettled | ScreenTarget::Default { .. }) => ScreenNotice::NotReady,
+            (Some(Err(ScreenOff::ModelCantSee)), ScreenTarget::Model { name, .. }) => {
+                name.map_or(ScreenNotice::NotReady, ScreenNotice::ModelCantSee)
+            }
+            (_, ScreenTarget::Unsettled | ScreenTarget::Model { .. }) => ScreenNotice::NotReady,
         }
     }
 
@@ -195,6 +267,11 @@ impl Runs {
             ScreenLine::NotIncluded(ScreenClass::Changed) => Text::ShowScreenChanged,
             ScreenLine::NotIncluded(class) => Text::screen_not_included(class),
         })
+    }
+
+    /// [`Self::hold_screen_text`] and the hold it's of.
+    pub fn hold_screen_reason(&self) -> Option<(GestureId, Text)> {
+        Some((self.hold?.gesture, self.hold_screen_text()?))
     }
 
     /// The current hold's line about the screen; it goes when the hold does.
@@ -217,7 +294,8 @@ impl Runs {
             HeldScreen::Attached
             | HeldScreen::Withdrawn
             | HeldScreen::Screen
-            | HeldScreen::Unsent => None,
+            | HeldScreen::Unsent
+            | HeldScreen::Image => None,
         };
         true
     }
@@ -284,7 +362,8 @@ impl Runs {
     /// Starts a hold that shows the model the screen once it's released, while the standing
     /// notice is `On`; else a voice-only one. The notice is [`Self::screen_notice`]'s, read here
     /// for `target`, and `offer` is the one its first input was seen under: without one it's
-    /// voice only. Nothing of the screen is taken now, and the hold has no line of its own yet.
+    /// voice only. Nothing of the screen is taken now, and the hold has no line of its own yet,
+    /// unless the model can't be sent images.
     pub fn begin_screen_hold(
         &mut self,
         gesture: GestureId,
@@ -320,8 +399,15 @@ impl Runs {
         offer: Option<NoticeRevision>,
         working: Option<WorkingTask>,
     ) -> Result<ControlToBrain, Refused> {
-        let on = offer.is_some() && matches!(self.screen_notice(target), ScreenNotice::On(_));
+        let notice = self.screen_notice(target);
+        let on = self.screen_offer.accepts(offer, self.screen_holds())
+            && matches!(notice, ScreenNotice::On(_));
+        // The other refusals can pass before the words go, so only this one is known now.
+        let screen = notice
+            .refusal()
+            .filter(|_| matches!(notice, ScreenNotice::ModelCantSee(_)));
         let hold = self.admit_hold(gesture, working)?;
+        hold.screen = screen;
         hold.at_release = on;
         hold.release_due = on;
         hold.offer = offer.filter(|_| on);
@@ -393,19 +479,31 @@ impl Runs {
         });
         let HoldRelease {
             pointer,
-            path,
+            ink,
             lease,
             t_qpc,
             excluded_qpc,
         } = release;
-        Some(ControlToBrain::ScreenRelease {
-            gesture,
-            lease,
-            t_qpc,
-            excluded_qpc,
-            pointer: ReleasePointer(pointer),
-            path,
-            notice,
+        Some(match ink {
+            HoldInk::Opaque(path) => ControlToBrain::ScreenRelease {
+                gesture,
+                lease,
+                t_qpc,
+                excluded_qpc,
+                pointer: ReleasePointer(pointer),
+                path,
+                notice,
+            },
+            HoldInk::Visible(ink, display) => ControlToBrain::ScreenReleaseVisible {
+                gesture,
+                lease,
+                t_qpc,
+                excluded_qpc,
+                pointer: ReleasePointer(pointer),
+                display,
+                ink: Box::new(ink),
+                notice,
+            },
         })
     }
 
@@ -441,6 +539,11 @@ impl Runs {
         self.hold_cancel
             .take()
             .map(|gesture| ControlToBrain::GestureCancel { gesture })
+    }
+
+    /// The gesture a selection retired whose cancel isn't drained yet, without consuming it.
+    pub fn pending_hold_cancel(&self) -> Option<GestureId> {
+        self.hold_cancel
     }
 
     pub(super) fn apply_hold_state(
@@ -486,6 +589,7 @@ impl Runs {
                 } else {
                     Target::Task(thread)
                 };
+                self.selection_moved();
             }
             if let Some(working) = self.hold.and_then(|hold| hold.working) {
                 self.stopped_by = Some((working.run, self.addressed(thread)));

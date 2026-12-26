@@ -1,3 +1,4 @@
+// Modified for Kumochi: local menu choices and the pending paste (docs/development/shell-nsh.md).
 //! The window's chrome (`nsh/desktop`): its title, the hidden title bar,
 //! full screen, the menu bar and context menus.
 //!

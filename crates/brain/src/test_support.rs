@@ -142,6 +142,7 @@ pub(crate) fn brain_counting(
         engine,
         config,
         accounts,
+        crate::connections::model::budget::Budget::messages_from_env(),
         epochs,
     )
     .expect("brain")
@@ -303,7 +304,7 @@ pub(crate) fn files(dir: &Path) -> std::collections::BTreeMap<std::ffi::OsString
 /// Runs the test `name` again alone in a child process, for a test whose process-wide state (the
 /// drawing receipt's observation, a long hold of the spawn lock, the process's logger, or a held
 /// store) must not reach the tests beside it; true in the parent, once the child passed. An ignored
-/// test's child runs too.
+/// test's child runs too. The child never gets the runner's live budget, as a Mac brain never does.
 #[cfg(any(windows, target_os = "macos", all(draw_replay, debug_assertions)))]
 pub(crate) fn ran_in_child(name: &str) -> bool {
     in_child(name, "1")
@@ -312,7 +313,7 @@ pub(crate) fn ran_in_child(name: &str) -> bool {
 /// [`ran_in_child`] for one `case` of the test `name`, where each case holds its own process-wide
 /// state: true where the caller skips the case, in the parent once that case's child passed and in
 /// the other cases' children.
-#[cfg(all(target_os = "macos", feature = "first-light"))]
+#[cfg(target_os = "macos")]
 pub(crate) fn ran_case_in_child(name: &str, case: usize) -> bool {
     in_child(name, &format!("case {case}"))
 }
@@ -333,6 +334,7 @@ fn in_child(name: &str, case: &str) -> bool {
     let child = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "--include-ignored", name])
         .env(CHILD, case)
+        .env_remove(kumochi_protocol::constants::LIVE_BUDGET_ENV)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -345,4 +347,30 @@ fn in_child(name: &str, case: &str) -> bool {
         "{stdout}"
     );
     true
+}
+
+/// A real JPEG of `width` by `height`, encoded as the shell's seal encodes one.
+pub(crate) fn sealed_jpeg(width: u32, height: u32) -> Vec<u8> {
+    let pixels = image::RgbImage::from_fn(width, height, |x, y| {
+        image::Rgb([
+            u8::try_from(x % 251).expect("below 256"),
+            u8::try_from(y % 241).expect("below 256"),
+            90,
+        ])
+    });
+    let mut jpeg = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 85)
+        .encode_image(&pixels)
+        .expect("encodes");
+    jpeg
+}
+
+/// `jpeg` grown to exactly `len` bytes by filler at the end of its scan, before its end marker:
+/// a sealed JPEG's shape and size, for the byte caps, though its pixels may no longer decode.
+pub(crate) fn padded_jpeg(jpeg: &[u8], len: usize) -> Vec<u8> {
+    let (scan, end) = jpeg.split_at(jpeg.len() - 2);
+    let mut grown = scan.to_vec();
+    grown.resize(len - end.len(), b'c');
+    grown.extend_from_slice(end);
+    grown
 }

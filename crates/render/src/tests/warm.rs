@@ -2,23 +2,47 @@
 //! any open and held past the last host until the warm's idle has passed, though a lost device
 //! still goes.
 
-use std::sync::{Arc, Mutex, atomic::Ordering, mpsc::sync_channel};
+use std::sync::{Arc, Mutex, mpsc::sync_channel};
 use std::time::{Duration, Instant};
 
-use super::turn::{
-    Rig, open, opened, redraws, rig, rig_with, settle, shape, trace, traced, unasked,
+use super::{
+    stack::untop,
+    turn::{Rig, open, opened, redraws, rig, rig_with, settle, shape, trace, traced, unasked},
 };
 use crate::{
-    Event, EventSink, Gpu, HostEnd, Report, RequestId,
-    limits::WARM_IDLE,
-    stage::{Control, Step, TRACE, Turn, Woke},
+    Event, EventSink, Gpu, HostEnd, HostId, Open, Report, RequestId,
+    limits::{GIVE_BACK_AFTER, WARM_IDLE},
+    stage::{Control, HOOK, Step, TRACE, Turn, Warm, Woke},
 };
 
 /// Warms `rig`'s stage and takes the one report a warm gets.
 fn warm(rig: &mut Rig) {
-    rig.warm.store(true, Ordering::Release);
+    rig.warm.request(Warm::Stage);
     rig.turn();
     assert_eq!(rig.reports(), vec![Report::Warmed], "a warm reports once");
+}
+
+#[test]
+fn a_screen_hold_warms_the_mask_before_a_host_or_any_frame() {
+    let base = super::gpu::OPEN_BYTES;
+    let mask = 24 * 16 * 8 + 16;
+    let surface = 24 * 16 * 24;
+    let exact = base + mask + surface;
+    for (limit, expected) in [(exact - 1, base), (exact, base + mask)] {
+        let mut rig = rig();
+        rig.stage
+            .lend(Gpu::software(limit).expect("software adapter"));
+        for _ in 0..2 {
+            rig.warm.request(Warm::Hold([24, 16]));
+            rig.turn();
+            let gpu = rig.stage.device().expect("warm device");
+            assert_eq!(
+                (gpu.charged(), gpu.line_len()),
+                (expected, 0),
+                "warm owns only the mask's admitted charge and draws nothing"
+            );
+        }
+    }
 }
 
 /// Each report a route took, with the steps the stage had taken when it was posted.
@@ -44,7 +68,7 @@ const JUST_SHORT: Duration = WARM_IDLE.saturating_sub(Duration::from_millis(1));
 /// Warms `rig`'s stage at `at` on the test's clock, takes the one report a warm from cold gets,
 /// and gives back what the turn left.
 fn warm_at(rig: &mut Rig, at: Instant) -> Turn {
-    rig.warm.store(true, Ordering::Release);
+    rig.warm.request(Warm::Stage);
     let turn = rig.stage.turn(&|| at);
     assert_eq!(
         rig.reports(),
@@ -71,9 +95,148 @@ fn a_warm_stage_with_no_host_goes_cold_once_its_idle_has_passed() {
             Turn::Idle(Some(start + WARM_IDLE)),
             true,
             false,
-            Turn::Idle(None)
+            Turn::Idle(Some(start + WARM_IDLE + GIVE_BACK_AFTER))
         ),
-        "held until the end it wakes for, then let go with nothing left due"
+        "held until the end it wakes for, then let go with only the give-back left due"
+    );
+}
+
+/// A stage gone cold asks once for the memory its device freed, a while after letting it go.
+/// Mutations: never ask; ask as the device goes; ask on every later turn.
+#[test]
+fn a_stage_gone_cold_asks_once_for_its_freed_memory_back() {
+    let mut rig = rig();
+    let start = Instant::now();
+    warm_at(&mut rig, start);
+    let due = start + WARM_IDLE + GIVE_BACK_AFTER;
+    trace();
+    rig.stage.turn(&|| start + WARM_IDLE);
+    rig.stage.turn(&|| start + JUST_SHORT + GIVE_BACK_AFTER);
+    let early = traced();
+    trace();
+    let asked = [rig.stage.turn(&|| due), rig.stage.turn(&|| due)];
+    assert_eq!(
+        (early, asked, traced()),
+        (vec![], [Turn::Idle(None); 2], vec![Step::GiveBack]),
+        "asked at its time, once, with nothing left due"
+    );
+}
+
+/// A stage warmed again before the give-back is due doesn't ask while it's in use; the next time
+/// it goes cold it does. Mutation: ask while warm.
+#[test]
+fn a_stage_in_use_again_asks_only_after_it_next_goes_cold() {
+    let mut rig = rig();
+    let start = Instant::now();
+    warm_at(&mut rig, start);
+    rig.stage.turn(&|| start + WARM_IDLE);
+    let again = start + WARM_IDLE + GIVE_BACK_AFTER / 2;
+    let warmed = warm_at(&mut rig, again);
+    trace();
+    rig.stage.turn(&|| start + WARM_IDLE + GIVE_BACK_AFTER);
+    let while_warm = traced();
+    trace();
+    let cold = rig.stage.turn(&|| again + WARM_IDLE);
+    rig.stage.turn(&|| again + WARM_IDLE + GIVE_BACK_AFTER);
+    assert_eq!(
+        (warmed, while_warm, cold, traced()),
+        (
+            Turn::Idle(Some(again + WARM_IDLE)),
+            vec![],
+            Turn::Idle(Some(again + WARM_IDLE + GIVE_BACK_AFTER)),
+            vec![Step::GiveBack]
+        ),
+        "not while warm, then once after the second let-go"
+    );
+}
+
+/// A device lost with no host is dropped by the read that finds it, and its memory is due back
+/// too. Mutation: time the give-back only where a retire or a warm's end drops the device.
+#[test]
+fn a_device_lost_with_no_host_is_given_back_too() {
+    super::gpu::surface::in_child_at(
+        "tests::warm::a_device_lost_with_no_host_is_given_back_too",
+        || {
+            let mut rig = rig();
+            rig.stage.device().expect("the lent device").remove();
+            let start = Instant::now();
+            let woke = rig.stage.sleep(Some(start + Duration::from_secs(2)), start);
+            let turn = rig.stage.turn(&|| start);
+            assert_eq!(
+                (woke, rig.stage.device().is_none(), turn),
+                (
+                    Some(Woke::Device),
+                    true,
+                    Turn::Idle(Some(start + GIVE_BACK_AFTER))
+                ),
+                "dropped at the read, with its give-back due"
+            );
+        },
+    );
+}
+
+/// A device lost at rest goes with its host's surface, before the retire settles, and its memory
+/// is due back all the same. Mutation: as above.
+#[test]
+fn a_device_lost_under_a_host_is_given_back_after_the_retire() {
+    super::gpu::surface::in_child_at(
+        "tests::warm::a_device_lost_under_a_host_is_given_back_after_the_retire",
+        || {
+            let (mut rig, host, _) = opened();
+            settle(&mut rig);
+            rig.stage.device().expect("the host's device").remove();
+            let request = RequestId::next();
+            rig.send(Control::Retire { request, host });
+            let start = Instant::now();
+            let turn = rig.stage.turn(&|| start);
+            assert_eq!(
+                (rig.reports(), rig.stage.device().is_none(), turn),
+                (
+                    vec![Report::Retired {
+                        request,
+                        host,
+                        gone: true
+                    }],
+                    true,
+                    Turn::Idle(Some(start + GIVE_BACK_AFTER))
+                ),
+                "retired without its device, whose give-back is due"
+            );
+        },
+    );
+}
+
+/// An open refused once it had a surface gives that back first, which can take seconds; the
+/// give-back's wait starts after it. Mutation: time it from the open.
+#[test]
+fn a_refused_open_s_give_back_counts_from_its_release() {
+    let mut rig = rig();
+    HOOK.set(Some((Step::Show, untop)));
+    trace();
+    rig.send(Control::Open {
+        request: RequestId::next(),
+        host: HostId::next(),
+        open: Open::default(),
+    });
+    let start = Instant::now();
+    let released = start + Duration::from_secs(2);
+    let clock = || {
+        let done = TRACE.with_borrow(|trace| {
+            trace
+                .as_ref()
+                .is_some_and(|steps| steps.contains(&Step::Release))
+        });
+        if done { released } else { start }
+    };
+    let turn = rig.stage.turn(&clock);
+    assert_eq!(
+        (traced(), rig.stage.device().is_none(), turn),
+        (
+            vec![Step::Show, Step::Destroy, Step::Release],
+            true,
+            Turn::Idle(Some(released + GIVE_BACK_AFTER))
+        ),
+        "due from the release, not the open"
     );
 }
 
@@ -84,7 +247,7 @@ fn a_second_warm_moves_the_end_and_reports_nothing() {
     let start = Instant::now();
     warm_at(&mut rig, start);
     let again = start + WARM_IDLE / 2;
-    rig.warm.store(true, Ordering::Release);
+    rig.warm.request(Warm::Stage);
     let moved = rig.stage.turn(&|| again);
     let reports = rig.reports();
     rig.stage.turn(&|| start + WARM_IDLE);
@@ -178,7 +341,7 @@ fn a_warm_stage_reports_warmed_only_once_its_device_and_raster_are_made() {
     let posted = Posted::default();
     let mut rig = rig_with(Box::new(Noting(Arc::clone(&posted))), sync_channel(1).1);
     trace();
-    rig.warm.store(true, Ordering::Release);
+    rig.warm.request(Warm::Stage);
     rig.turn();
     let device = rig.stage.device().is_some();
     drop(traced());
@@ -244,7 +407,7 @@ fn a_warm_on_a_warm_stage_that_lost_its_device_makes_a_new_one() {
             );
             let lost = rig.stage.device().is_none();
             drop(rig.reports());
-            rig.warm.store(true, Ordering::Release);
+            rig.warm.request(Warm::Stage);
             rig.turn();
             assert_eq!(
                 (lost, rig.reports(), rig.stage.device().is_some()),

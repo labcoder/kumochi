@@ -80,8 +80,33 @@ the join to the reaper, which retires the generation itself after a confirmed jo
 drop still takes it. Drop also drains and scrubs reachable queued PCM. The nonblocking
 polling/explicit-release helpers are test-only.
 
-Normal release freezes collection immediately, stops the device, finalizes the
-already-packetized samples and reports only the successfully queued packet count.
+Normal release ends the hold at key-up. On Windows the gate closes collection, then times key-up
+on the packets' clock, rounded back to 100 ns, then publishes the release:
+
+```mermaid
+stateDiagram-v2
+    COLLECTING --> RELEASING: keys up, nothing new collects
+    RELEASING --> RELEASED: key-up timed and published
+    RELEASING --> CANCELLED: Esc
+    RELEASED --> CANCELLED: Esc
+```
+
+Key-up here is the moment Kumochi times it, right after the gate closes. It isn't the moment the
+key moved: sound from between the two can be kept. A packet the worker takes while the hold still
+collects came before the timed key-up and is kept whole. A packet taken later is staged, its
+buffer goes back to the device, and the worker waits for the time and cuts the packet at the last
+whole frame before key-up or the 60-second cap, whichever came first. A packet already in hand
+stays whole, so the cap holds to within one packet. The cut is as good as the device's
+timestamps, which the acceptance edge trusts too.
+
+The worker then reads what the device still holds, up to that end. This last read can only add to
+the hold. A packet from after the end, with a bad timestamp or with frames missing before it goes
+back to the device uncopied and ends the read. A failed read or a queue without room ends it too,
+and unusable samples add nothing. A buffer that won't go back still fails the hold.
+Audio the device hasn't handed over by then is lost: up to about one device period, plus any delay
+of the device's own, such as Bluetooth's. A key-up whose clock can't be read adds nothing. The
+worker then stops the device as strictly as before, finalizes the samples and reports only the
+successfully queued packet count.
 The parent sends that count and source receipt over control, with PCM on data;
 neither cross-pipe order is assumed. shell-core's `voice::source::forward` sends the PCM, and the
 hold owner's `source` decides what the receipt means (voice.md). Each pending `voice::Hold` owns a
@@ -149,8 +174,9 @@ edge, stages a bounded copy, and releases the buffer even for rejected packets.
 The staging helper returns a release failure before its packet verdict.
 Finalization still keeps a latched boundary fault unless teardown is unconfirmed.
 Only a copied, successfully released packet counts toward loss accounting or
-goes to the packetizer. On Windows the calls to WASAPI, flag mapping and polling
-stay in the adapter. Finalization proceeds in order:
+goes to the packetizer. Shared `poll` is the pump of an adapter whose device holds
+audio until it is asked, key-up's last read included. On Windows the calls to WASAPI
+and flag mapping stay in the adapter. Finalization proceeds in order:
 
 1. A stream that failed to open because release revoked it is an empty release.
    Any other open failure discards.
@@ -187,13 +213,13 @@ integer checks and atomic gate/permit reads only. Raw HRESULT vtable calls avoid
 constructing allocating COM errors on acquisition/release paths. No channel,
 conversion, packet allocation, mutex or foreign error formatting runs there.
 Each batch is staged, then committed only after a post-copy collection check,
-ordered after the copy by a compiler fence. Generation/permit revocation,
-including normal Release, and the monotonic cutoff reject and scrub the staged
-batch before packetization. These authorities never reopen for that generation,
-so a passing post-copy check linearizes admission before any later revocation.
-No sample copied after the revoking edge is admitted. A racing copy may touch
-temporary scratch after that edge; the edge never waits for it, and rejected
-scratch is scrubbed. Normal release may finish a batch committed before the edge.
+ordered after the copy by a compiler fence. A cancel, session loss and the
+monotonic cutoff reject and scrub the staged batch before packetization. These
+authorities never reopen for that generation, so a passing post-copy check
+linearizes admission before any later revocation. A racing copy may touch
+temporary scratch after such an edge; the edge never waits for it, and rejected
+scratch is scrubbed. Normal release doesn't reject a batch: what the batch holds from
+after key-up is scrubbed from the scratch before packetization.
 Discontinuity (apart from WASAPI's undefined
 first-buffer flag), timestamp failure and endpoint loss fail closed. Failed
 native release or teardown never becomes a successful stop receipt.

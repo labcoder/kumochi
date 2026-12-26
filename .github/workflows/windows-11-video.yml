@@ -1,0 +1,54 @@
+name: Windows 11 video
+
+# Media Foundation comes with Windows 11 and not with CI's own Windows Server. This plays crafted
+# MP4s through it when the player's file source changes.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/windows-11-video.yml
+      - vendor/nsh-core/src/video_file.rs
+      - vendor/nsh-platform-windows/src/native/video.rs
+      - vendor/nsh-platform-windows/src/native/video/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-11-video-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  # GitHub's one Windows 11 runner is ARM. We ship x64, so the test is an x64 build, emulated.
+  CARGO_BUILD_TARGET: x86_64-pc-windows-msvc
+
+jobs:
+  video:
+    # The runner is free only while the repository is public.
+    if: ${{ !github.event.repository.private }}
+    name: test (an MP4 opens no other file or address)
+    runs-on: windows-11-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: rustup toolchain install && rustup target add $env:CARGO_BUILD_TARGET
+      - name: Test
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo fetch --locked
+          # The crate's unit tests embed NativeShell's gallery fonts, from the pinned git checkout.
+          fonts=("${CARGO_HOME:-$HOME/.cargo}"/git/checkouts/nsh-*/*/examples/gallery/fonts)
+          [[ ${#fonts[@]} -eq 1 && -d "${fonts[0]}" ]] || { echo "want one NativeShell checkout: ${fonts[*]}"; exit 1; }
+          mkdir -p examples/gallery
+          cp -R "${fonts[0]}" examples/gallery/
+          cargo test -p nsh-platform-windows --locked --lib -- --ignored --nocapture --test-threads 1 \
+            native::video::open_file 2>&1 | tee "$RUNNER_TEMP/video.log"
+          grep -q '^test result: ok\. 3 passed; 0 failed' "$RUNNER_TEMP/video.log"

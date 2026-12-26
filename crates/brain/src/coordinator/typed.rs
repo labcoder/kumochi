@@ -4,7 +4,7 @@
 use std::fmt;
 use std::time::Instant;
 
-use kumochi_protocol::message::{Content, ThreadId, TypedRelease};
+use kumochi_protocol::message::{Content, ScreenRecipient, ThreadId, TypedRelease};
 
 use super::availability::Arrived;
 use super::hold::{PictureOrigin, RunScreen, TypedKey};
@@ -21,6 +21,8 @@ pub struct TypedTurn {
     pub(crate) thread: Option<ThreadId>,
     pub(crate) text: Content,
     pub(crate) release: Box<TypedRelease>,
+    /// The cloud model the user sent words for a local one on to.
+    pub(crate) sent_on: Option<ScreenRecipient>,
 }
 
 impl fmt::Debug for TypedTurn {
@@ -56,14 +58,27 @@ impl fmt::Debug for TypedSnapshot {
     }
 }
 
-/// A typed screen turn whose picture sealed: its read, its words, the picture and the recipient
-/// the read pinned. `Debug` prints neither the words nor the picture, only what it holds.
+/// Where a typed turn's picture came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Picked {
+    /// The screen, captured when the user sent the turn.
+    Screen,
+    /// A file the user attached to the turn.
+    File,
+}
+
+/// A typed turn whose picture is ready: its read, its words, the picture, where it came from, and
+/// the recipient the read pinned. `Debug` prints neither the words nor the picture, only what it
+/// holds.
 #[derive(Clone)]
 pub struct TypedPicture {
     pub(crate) snapshot: TypedSnapshot,
     pub(crate) text: Content,
     pub(crate) screen: Screen,
     pub(crate) recipient: PictureRecipient,
+    pub(crate) picked: Picked,
+    /// The cloud model the user sent words for a local one on to.
+    pub(crate) sent_on: Option<ScreenRecipient>,
 }
 
 impl fmt::Debug for TypedPicture {
@@ -71,6 +86,7 @@ impl fmt::Debug for TypedPicture {
         f.debug_struct("TypedPicture")
             .field("snapshot", &self.snapshot)
             .field("screen", &self.screen.held())
+            .field("picked", &self.picked)
             .finish_non_exhaustive()
     }
 }
@@ -81,6 +97,8 @@ impl PartialEq for TypedPicture {
         self.snapshot == other.snapshot
             && self.text == other.text
             && self.recipient == other.recipient
+            && self.picked == other.picked
+            && self.sent_on == other.sent_on
             && self.screen.held() == other.screen.held()
     }
 }
@@ -99,12 +117,32 @@ impl PartialEq for TypedRead {
 }
 impl Eq for TypedRead {}
 
+#[cfg(test)]
+impl Picked {
+    /// Where a test's `screen` came from, by its kind.
+    pub(super) fn of(screen: &Screen) -> Self {
+        if matches!(screen, Screen::Image(_)) {
+            Self::File
+        } else {
+            Self::Screen
+        }
+    }
+}
+
 impl RunScreen {
-    /// A typed turn's picture, for the recipient its read pinned.
-    pub(super) fn typed(key: TypedKey, screen: Screen, recipient: PictureRecipient) -> Self {
+    /// A typed turn's picture from where it was `picked`, for the recipient its read pinned.
+    pub(super) fn picked(
+        key: TypedKey,
+        picked: Picked,
+        screen: Screen,
+        recipient: PictureRecipient,
+    ) -> Self {
         Self {
             screen,
-            origin: PictureOrigin::Typed(key),
+            origin: match picked {
+                Picked::Screen => PictureOrigin::Typed(key),
+                Picked::File => PictureOrigin::Attached(key),
+            },
             route: recipient.route,
             model: Some(recipient.model),
             told: false,
@@ -142,7 +180,7 @@ impl Coordinator {
     /// sign-in its kind had when the read was asked. `None` with no choice or no such sign-in.
     pub(crate) fn typed_recipient(&self, snapshot: &TypedSnapshot) -> Option<PictureRecipient> {
         let choice = snapshot.defaults.choice.as_ref()?;
-        let route = self.route_for(snapshot.arrived, Some(choice)).ok()?;
+        let route = self.route_for(&snapshot.arrived, Some(choice)).ok()?;
         Some(PictureRecipient {
             route,
             model: choice.model.clone(),

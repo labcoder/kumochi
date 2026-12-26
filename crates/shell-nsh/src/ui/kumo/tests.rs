@@ -3,9 +3,10 @@
     reason = "these words are copied constants and exact products, so they compare exactly"
 )]
 
+use std::cell::{Cell, RefCell};
 use std::time::{Duration, Instant};
 
-use kumochi_protocol::message::{KumoRate, ReplyMood};
+use kumochi_protocol::message::{AppearanceSettings, KumoRate, ReplyMood};
 use kumochi_shell_core::link::LinkState;
 use kumochi_shell_core::presence::frame_rate::Focus;
 use kumochi_shell_core::presence::geometry::Position;
@@ -15,9 +16,20 @@ use kumochi_shell_core::presence::kumo::{
 };
 use kumochi_shell_core::presence::role::Report;
 use kumochi_shell_core::voice::level::VoiceLevel;
+use nsh_core::element::{
+    Component, IntoElement, NoEvent, ParentElement, Scope, SignalEquals, signal, signal_with,
+    spawn, view,
+};
+use nsh_core::time::now;
 
-use super::{Input, Place, Preset, SPREAD, Stage, Words, place, words};
-use crate::platform::shell::{DockGeometry, Told};
+use super::view::{displayed_facts, on_peek};
+use super::{
+    Body, DockPlacement, Input, KumoTravel, Place, Preset, SPREAD, Stage, Words, pull_body, words,
+};
+use crate::platform::shell::pointer::PullInput;
+use crate::platform::shell::pull::{KumoPull, Origin};
+use crate::platform::shell::{DockGeometry, PeekCopy, Told};
+use crate::ui::motion::Reveal;
 use crate::ui::theme::{Backdrop, Look, Size};
 use crate::words::catalog;
 
@@ -35,6 +47,19 @@ const STATES: [(&str, Mood); 10] = [
 ];
 
 const AREA: [i32; 4] = [0, 0, 1600, 900];
+
+pub(super) fn place(
+    geometry: DockGeometry,
+    width: Option<f32>,
+    travel: f32,
+    header: f32,
+) -> Option<Place> {
+    let at = (travel, header);
+    Some(DockPlacement::new(geometry, width, false)?.at(KumoTravel {
+        glass: at,
+        body: at,
+    }))
+}
 
 fn live(facts: Facts) -> Input {
     Input::new(None, Told::only(facts), false, true)
@@ -54,7 +79,7 @@ fn near(got: [f32; 4], want: [f32; 4]) -> bool {
         .all(|(got, want)| (got - want).abs() < 1e-6)
 }
 
-fn open(position: Position, scale: f32) -> DockGeometry {
+pub(super) fn open(position: Position, scale: f32) -> DockGeometry {
     DockGeometry::new(position, AREA, scale, Some(Visibility::Open)).expect("the desktop fits it")
 }
 
@@ -155,6 +180,8 @@ fn the_idle_pose_is_exactly_the_approved_rest_face() {
             light: [183.0 / 255.0, 164.0 / 255.0, 1.0, 0.7],
             glow: [0.08, 0.62, 0.59, 1.0],
             fx: [0.0; 4],
+            lid_support: 0.0,
+            drift: 0.0,
         }
     );
 }
@@ -217,7 +244,7 @@ fn each_channel_of_a_pose_reaches_its_word_in_the_drawing_s_units() {
     );
     // The shader reads them in this order.
     assert_eq!(
-        got.packed(),
+        got.packed(0.0),
         [
             got.pose,
             got.eyes[0],
@@ -313,7 +340,147 @@ fn a_reply_mood_reaches_the_eyes_words_and_keeps_the_state_s_word() {
             "{mood:?}: {:?}",
             shown.words.lids[1]
         );
+        assert_eq!(shown.words.lids.map(|lid| lid[3].to_bits()), [0; 2]);
         assert!((shown.words.pose[2] - lift * 1.14).abs() < 1e-6, "{mood:?}");
+    }
+}
+
+#[test]
+fn quiets_closed_lids_bow_down_at_peek_size_but_offline_and_blinks_stay_flat() {
+    let now = Instant::now();
+    let ready = live(Facts::READY);
+    let quiet = Facts {
+        voice: Voice::Off,
+        ..Facts::READY
+    };
+    let offline = Facts {
+        link: LinkState::Reconnecting,
+        ..quiet
+    };
+    let unit = place(open(Position::TopCenter, 1.0), Some(64.0), 1.0, 0.0)
+        .expect("the peek fits")
+        .k[2];
+    let mut stage = Stage::new(Facts::READY, now, VoiceLevel::default());
+    let open = stage.step(ready, now);
+    let Wake::At(blink_at) = open.wake else {
+        panic!("Ready waits for an idle blink");
+    };
+    assert_eq!(stage.step(ready, blink_at).wake, Wake::Frame);
+    let blink = stage.step(ready, blink_at + Duration::from_millis(60));
+    assert!(blink.words.eyes[0][3] < open.words.eyes[0][3] / 2.0);
+    assert_eq!(blink.words.lids, [[0.0; 4]; 2]);
+
+    let at = blink_at + Duration::from_secs(1);
+    stage.step(live(quiet), at);
+    let settled = stage.step(live(quiet), at + Duration::from_secs(1));
+    assert_eq!((settled.state, settled.wake), (Mood::Quiet, Wake::None));
+    let still = |facts| {
+        let mut stage = Stage::new(facts, now, VoiceLevel::default());
+        stage.step(Input::new(None, Told::only(facts), true, true), now)
+    };
+    assert_eq!(settled, still(quiet));
+    for [lid, smile, droop, bend] in settled.words.lids {
+        assert_eq!([lid, smile, droop], [0.0; 3]);
+        assert!(
+            (1.5..=2.5).contains(&(bend * unit)),
+            "the closed lid's center should bow down by 1.5–2.5 px, got {}",
+            bend * unit
+        );
+    }
+    let offline = still(offline);
+    assert_eq!((offline.state, offline.wake), (Mood::Offline, Wake::None));
+    assert_eq!(offline.words.lids, [[0.0; 4]; 2]);
+
+    for mood in [ReplyMood::Happy, ReplyMood::Sad] {
+        let reply = still(Facts {
+            reply_expression: Some(mood),
+            ..quiet
+        });
+        assert!(reply.words.lids.iter().all(|lid| lid[3] == 0.0), "{mood:?}");
+    }
+}
+
+#[test]
+fn excited_over_quiet_arches_both_closed_lids_until_the_reply_leaves() {
+    let now = Instant::now();
+    let end = now + Duration::from_secs(2);
+    let quiet = Facts {
+        voice: Voice::Off,
+        ..Facts::READY
+    };
+    let excited = Facts {
+        reply_expression: Some(ReplyMood::Excited),
+        ..quiet
+    };
+    let timed = Told {
+        facts: excited,
+        then: Some((end, quiet)),
+    };
+    let unit = place(open(Position::TopCenter, 1.0), Some(64.0), 1.0, 0.0)
+        .expect("the peek fits")
+        .k[2];
+    let mut stage = Stage::new(quiet, now, VoiceLevel::default());
+    let rest = stage.step(live(quiet), now);
+    let full = Input::new(None, timed, false, true);
+    assert_eq!(stage.step(full, now).words, rest.words);
+    let during = stage.step(full, now + Duration::from_millis(200));
+    let hold = stage.step(full, now + Duration::from_secs(1));
+    for (shown, rise) in [(during, 0.75..=1.5), (hold, 1.5..=2.5)] {
+        assert_eq!(shown.state, Mood::Quiet);
+        assert_eq!(shown.words.pose[3], 0.8);
+        for [lid, smile, droop, bend] in shown.words.lids {
+            assert_eq!([lid, smile, droop], [0.0; 3]);
+            assert!(
+                rise.contains(&(-bend * unit)),
+                "a closed lid should arch up at peek size, got {} px",
+                -bend * unit
+            );
+        }
+    }
+    assert_eq!((during.wake, hold.wake), (Wake::Frame, Wake::At(end)));
+    let mut still = Stage::new(quiet, now, VoiceLevel::default());
+    let reduced = Input::new(None, timed, true, true);
+    assert_eq!(still.step(reduced, now), hold);
+    assert_eq!(still.step(reduced, end), rest);
+    assert_eq!(stage.step(full, end).words, hold.words);
+    assert_eq!(stage.step(full, end + Duration::from_secs(1)), rest);
+
+    let mut interrupted = Stage::new(quiet, now, VoiceLevel::default());
+    interrupted.step(live(excited), now);
+    interrupted.step(live(excited), now + Duration::from_millis(200));
+    let stopped = now + Duration::from_millis(250);
+    interrupted.step(live(quiet), stopped);
+    assert_eq!(
+        interrupted.step(live(quiet), stopped + Duration::from_secs(1)),
+        rest
+    );
+}
+
+#[test]
+fn quiet_to_excited_keeps_weight_while_the_lid_bend_reverses() {
+    let now = Instant::now();
+    let quiet = Facts {
+        voice: Voice::Off,
+        ..Facts::READY
+    };
+    let excited = live(Facts {
+        reply_expression: Some(ReplyMood::Excited),
+        ..quiet
+    });
+    let mut stage = Stage::new(quiet, now, VoiceLevel::default());
+    stage.step(excited, now);
+    for (tick, bend) in [(5, 0.006..0.009), (6, -0.001..0.001), (7, -0.009..-0.006)] {
+        let shown = stage.step(excited, now + Duration::from_nanos(16_666_667) * tick);
+        assert_eq!(shown.wake, Wake::Frame);
+        let [_, left, left_lid, right, right_lid, ..] = shown.words.packed(1.0);
+        for (eye, lid) in [(left, left_lid), (right, right_lid)] {
+            assert!(bend.contains(&lid[3]), "+{tick:02}: bend {}", lid[3]);
+            assert!(
+                (0.016..=0.020).contains(&eye[3]),
+                "+{tick:02}: eye half-height input {}",
+                eye[3]
+            );
+        }
     }
 }
 
@@ -556,7 +723,7 @@ fn kumo_perches_on_the_middle_of_the_card_s_top_edge_six_points_in() {
     let at = place(open(Position::TopCenter, 1.0), Some(64.0), 1.0, 0.0).expect("an open peek");
     let unit = 64.0 / 1.82;
     assert_eq!(at.card, [122.0, 64.0, 340.0]);
-    let [left, top, width, height] = at.frame;
+    let [left, top, ..] = at.frame;
     let [x, y, per_unit, perch] = at.k;
     assert_eq!((left + x, per_unit), (292.0, unit));
     assert!(
@@ -567,7 +734,7 @@ fn kumo_perches_on_the_middle_of_the_card_s_top_edge_six_points_in() {
     // Under the top edge the box stops at the window's top, and the light fades before it.
     assert_eq!(top, 0.0);
     assert!((at.reach * unit - (top + y)).abs() < 1e-3);
-    assert!(left >= 90.0 && left + width <= 494.0 && top + height <= 188.0);
+    assert_eq!(at.frame, [0.0, 0.0, 366.0, 109.0]);
     // The trail climbs from the crown to where the bar was, 8 points under the edge.
     let ys = at.puffs.map(|[_, y, ..]| y);
     assert!(ys[0] > ys[1] && ys[1] > ys[2] && ys[2] > 8.0 && ys[0] < top + y - unit);
@@ -576,6 +743,23 @@ fn kumo_perches_on_the_middle_of_the_card_s_top_edge_six_points_in() {
         (sizes, at.puffs.map(|[.., alpha]| alpha)),
         ([13.0, 11.0, 8.0], [1.0; 3])
     );
+}
+
+/// Mutations: call it empty for his body alone, or for the trail alone.
+#[test]
+fn a_picture_is_empty_once_his_body_and_the_trail_are_both_gone() {
+    let geometry = open(Position::TopCenter, 1.0);
+    let at = place(geometry, None, 1.0, 0.0).expect("an open peek");
+    let home = pull_body(geometry).expect("open");
+    let lifted = |down: f64| {
+        let [x, y] = home.floor;
+        let floor = [x, y + down];
+        at.lifted(Body { floor, ..home }, geometry)
+    };
+    assert!(!at.empty() && !at.vacated().empty(), "the trail stays");
+    assert!(!lifted(12.0).vacated().empty(), "half gone");
+    assert!(!lifted(60.0).empty(), "his body is there");
+    assert!(lifted(60.0).vacated().empty());
 }
 
 #[test]
@@ -869,6 +1053,17 @@ fn only_a_listening_kumo_follows_what_it_hears() {
     }
 }
 
+#[test]
+fn welcome_kumo_without_a_microphone_check_has_no_idle_wake() {
+    let now = Instant::now();
+    let input = super::view::welcome_input(false, false, true);
+    let mut stage = listening_stage(input.told.at(now), now, &QUIET);
+    let shown = stage.step(input, now);
+    assert_eq!(shown.state, Mood::Ready);
+    assert_eq!(shown.wake, Wake::None);
+    assert_eq!(stage.step(input, now + Duration::from_secs(10)), shown);
+}
+
 /// Welcome's face follows the check's level on the frames the pace admits, a store between two
 /// frames showing at the next one; under reduced motion it holds the still Listening pose at every
 /// level and asks for no frame. Mutation: the welcome input ignores reduced motion.
@@ -906,4 +1101,753 @@ fn the_welcome_face_follows_the_level_only_with_full_motion() {
         assert_eq!(shown.len(), 144);
         assert!(shown.iter().all(|(quiet, loud)| quiet != loud), "{shown:?}");
     }
+}
+
+/// The panel's header keeps his space at the side the layout starts at. Mutation: draw him at the
+/// left in both directions.
+#[test]
+fn the_header_kumo_stands_at_the_side_the_layout_starts_at() {
+    let geometry = open(Position::TopCenter, 1.0);
+    let [left, _, width, ..] = geometry.local_shape(geometry.shapes.panel());
+    let whole = KumoTravel {
+        glass: (1.0, 1.0),
+        body: (1.0, 1.0),
+    };
+    for (rtl, expected) in [(false, left + 40.0), (true, left + width - 40.0)] {
+        let place = DockPlacement::new(geometry, None, rtl)
+            .expect("the panel fits")
+            .at(whole);
+        let across = place.frame[0] + place.k[0];
+        assert!((across - expected).abs() < 1e-3, "rtl={rtl}: {across}");
+    }
+}
+
+/// Both header paths carry the header factor into the placement: the docked panel from the
+/// reveal's panel share, the pop-out header from the size the header draws at. Mutation: leave
+/// the header out of `Place`'s construction.
+#[test]
+fn both_header_paths_place_at_the_header_factor() {
+    let geometry = open(Position::TopCenter, 1.0);
+    let header = |at| place(geometry, None, 1.0, at).expect("an open peek").header;
+    assert_eq!(header(0.0), 0.0);
+    assert_eq!(header(0.5), 0.5);
+    assert_eq!(header(1.0), 1.0);
+}
+
+/// Both headers send a Day crown that separates from the card without flattening into the mid,
+/// while the Dusk header and the docked peek keep their shared tones.
+///
+/// Needs the shader compiler (`nsh-core/shader`), enabled by the native desktop adapters.
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one fixture mounts both header paths and checks their palettes together"
+)]
+fn both_header_paths_send_the_header_palette() {
+    use std::time::SystemTime;
+
+    use kumochi_protocol::message::AppearanceSettings;
+    use nsh_core::element::{
+        Component, Environment, IntoElement, NoEvent, ParentElement, Root, Scope, SignalEquals,
+        computed, signal, signal_with, spawn, timer_until, view,
+    };
+    use nsh_core::time::Clock;
+    use nsh_core::{ApproxTextEngine, Core, EventKind, MountItem, Points, Size};
+
+    use super::view::{HeaderKumo, displayed_facts, header_face, listening_face, on_peek};
+    use crate::platform::shell::PeekCopy;
+    use crate::ui::motion::Reveal;
+
+    const FRAME: Duration = Duration::from_nanos(16_666_667);
+    const REPLY_AT: u32 = 150;
+
+    thread_local! {
+        static PLACEMENT: std::cell::Cell<Option<(DockGeometry, Option<DockGeometry>)>> =
+            const { std::cell::Cell::new(None) };
+    }
+
+    struct Popout;
+
+    impl Component for Popout {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            header_face(
+                HeaderKumo {
+                    facts: computed(|| Told::only(Facts::READY)),
+                    spoken: VoiceLevel::default(),
+                },
+                signal(AppearanceSettings::default()),
+                signal_with(VoiceLevel::default(), SignalEquals::Never),
+            )
+        }
+    }
+
+    struct Welcome;
+
+    impl Component for Welcome {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            listening_face(
+                || true,
+                signal_with(VoiceLevel::default(), SignalEquals::Never),
+                signal(AppearanceSettings::default()),
+            )
+        }
+    }
+
+    struct Docked;
+
+    impl Component for Docked {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            let (initial, toward) = PLACEMENT.take().expect("the dock's placement");
+            let geometry = signal(Some(initial));
+            let reveal = Reveal::new(geometry, None);
+            let live = signal(Told::only(Facts::READY));
+            let appearance = signal(AppearanceSettings::default());
+            if let Some(toward) = toward {
+                let quiet = Facts {
+                    voice: Voice::Off,
+                    ..Facts::READY
+                };
+                live.set(Told::only(quiet));
+                appearance.update(|settings| settings.kumo_rate = KumoRate::Uncapped);
+                let opening = nsh_core::time::now() + FRAME * (REPLY_AT - 1);
+                spawn(async move {
+                    timer_until(opening).await;
+                    geometry.set(Some(toward));
+                    timer_until(opening + FRAME).await;
+                    live.set(Told::only(Facts {
+                        reply_expression: Some(ReplyMood::Excited),
+                        ..quiet
+                    }));
+                });
+            }
+            let facts = displayed_facts(live, reveal, None);
+            let heard = signal_with(VoiceLevel::default(), SignalEquals::Never);
+            view().children(on_peek(
+                facts,
+                geometry,
+                None,
+                reveal,
+                signal(PeekCopy::default()),
+                appearance,
+                |_| {},
+                (heard, VoiceLevel::default()),
+                signal(0),
+                KumoPull::default(),
+            ))
+        }
+    }
+
+    /// Which look a mount resolves the palette in.
+    #[derive(Clone, Copy)]
+    enum Shown {
+        Day,
+        Dusk,
+    }
+
+    fn submitted(root: &Root, shown: Shown, frames: u32) -> [f32; 76] {
+        let dark = matches!(shown, Shown::Dusk);
+        let clock = Clock::manual(SystemTime::UNIX_EPOCH);
+        let _time = clock.enter();
+        let mut core = Core::new(ApproxTextEngine, Size::new(Points(584.0), Points(656.0)));
+        core.set_tokens(crate::ui::theme::tokens().expect("the product theme"));
+        core.set_environment(Environment {
+            dark,
+            ..Default::default()
+        });
+        core.mount_root(root);
+        let mut words = None;
+        for frame in 0..=frames {
+            if frame != 0 {
+                let at = clock.now() + FRAME;
+                clock.advance_to(at);
+                if core.wants_frame() {
+                    core.run_frame(at);
+                }
+                core.run_component_tasks();
+            }
+            for item in core.commit().into_iter().flat_map(|batch| batch.items) {
+                if let MountItem::Shader {
+                    id,
+                    layer: Some(layer),
+                } = item
+                {
+                    let packed: [u32; 76] = layer.uniforms.as_ref().try_into().expect("19 vec4s");
+                    words = Some(packed.map(f32::from_bits));
+                    if let Some(payload) = core.shader_first_frame(id, layer.source_revision) {
+                        assert!(core.component_event(id, EventKind::Ready, &payload));
+                    }
+                }
+            }
+        }
+        words.expect("the cloud sends its words")
+    }
+
+    /// The six palette words: top, mid, low, ink, shadow and ground.
+    fn palette(words: &[f32; 76]) -> [[f32; 4]; 6] {
+        std::array::from_fn(|i| words[4 * (13 + i)..4 * (14 + i)].try_into().expect("four"))
+    }
+
+    let luminance = |c: [f32; 4]| {
+        let channel = |v: f32| {
+            if v <= 0.039_28 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * channel(c[0]) + 0.7152 * channel(c[1]) + 0.0722 * channel(c[2])
+    };
+    let contrast = |a: [f32; 4], b: [f32; 4]| {
+        let (a, b) = (luminance(a), luminance(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    };
+
+    // The shader compiler is the platform crate's feature: where it is compiled in, this runs
+    // unconditionally; where it is not, there is no shader to read. Only that absence skips:
+    // any other error is a broken probe or shader and fails here.
+    let probe = "fn shade(uv: vec2f) -> vec4f { return vec4f(uv, 0.0, 1.0); }";
+    match nsh_core::shader::Shader::compile(probe) {
+        Ok(_) => {}
+        Err(error) if error.message.contains("no shader compiler") => return,
+        Err(error) => panic!("the shader probe did not compile: {}", error.message),
+    }
+
+    let peek = open(Position::TopCenter, 1.0);
+    let panel = DockGeometry {
+        panel: Some(19),
+        ..peek
+    };
+    let both_looks =
+        |root: Root| [Shown::Day, Shown::Dusk].map(|shown| palette(&submitted(&root, shown, 0)));
+    let dock =
+        |initial, toward| Root::new::<Docked>(move || PLACEMENT.set(Some((initial, toward))));
+    let [peek_day, peek_dusk] = both_looks(dock(peek, None));
+    let [welcome_day, welcome_dusk] = both_looks(Root::new::<Welcome>(|| ()));
+    assert_eq!(welcome_day, peek_day, "Welcome Day");
+    assert_eq!(welcome_dusk, peek_dusk, "Welcome Dusk");
+    let [panel_day, panel_dusk] = both_looks(dock(panel, None));
+    let [popout_day, popout_dusk] = both_looks(Root::new::<Popout>(|| ()));
+
+    // Both header paths send the same palette.
+    assert_eq!(panel_day, popout_day, "Day");
+    assert_eq!(panel_dusk, popout_dusk, "Dusk");
+    // The peek keeps the shared tones: its crown is the theme's white top.
+    assert_eq!(peek_day[0], [1.0; 4], "the peek's Day crown is unchanged");
+    assert_eq!(peek_dusk[0], [1.0; 4], "the peek's Dusk crown is unchanged");
+    let [crown, mid, floor, _, _, ground] = panel_day;
+    // The prior relit inputs: at 40 pt the Day crown and body were still too close to the card.
+    let relit_crown = [219_u8, 215, 252, 255].map(|c| f32::from(c) / 255.0);
+    let relit_mid = [201_u8, 195, 250, 255].map(|c| f32::from(c) / 255.0);
+    let dome = contrast(crown, mid);
+    let edge = contrast(crown, ground);
+    assert!(
+        luminance(ground) > luminance(crown)
+            && edge > contrast(relit_crown, ground)
+            && luminance(crown) > luminance(mid)
+            && dome > contrast(relit_crown, relit_mid),
+        "Day needs more crown separation and dome depth than the relit inputs \
+         (ground/crown {edge:.3}:1, crown/mid {dome:.3}:1)"
+    );
+    assert!(
+        luminance(crown) > luminance(relit_mid) && luminance(mid) > luminance(floor),
+        "the Day ramp keeps a light crown and rolls through lavender to sky"
+    );
+    assert_eq!(
+        panel_day[2..],
+        peek_day[2..],
+        "only Day crown and mid change"
+    );
+    assert_eq!(panel_dusk, peek_dusk, "Dusk keeps its illustrated tones");
+    assert_eq!(
+        [crown, mid],
+        [[214_u8, 210, 252, 255], [191, 186, 241, 255]]
+            .map(|rgb| rgb.map(|c| f32::from(c) / 255.0)),
+        "both Day headers send the pinned crown and mid"
+    );
+
+    let bar = DockGeometry {
+        visibility: Some(Visibility::Rest),
+        ..peek
+    };
+    let crossing = |from, toward, shown| {
+        let root = dock(from, Some(toward));
+        submitted(&root, shown, REPLY_AT + 6)
+    };
+    let peek_crossing = crossing(peek, peek, Shown::Day);
+    let panel_crossing = crossing(panel, panel, Shown::Day);
+    let rising = crossing(bar, peek, Shown::Day);
+    let direct = crossing(bar, panel, Shown::Day);
+    let blending = crossing(peek, panel, Shown::Day);
+
+    assert_eq!(
+        [peek_crossing[34], panel_crossing[34]],
+        [64.0 / 1.82, 40.0 / 1.82],
+        "settled dock widths in body units"
+    );
+    assert!(direct[34] > peek_crossing[34] * 0.35 && direct[34] < panel_crossing[34]);
+    let [full, bare] = [peek_crossing[7], panel_crossing[7]];
+    assert!(
+        full - bare > 0.007,
+        "at bend {}, the settled peek supports the crossing: {full} vs {bare}",
+        peek_crossing[11]
+    );
+    let travel = (rising[34] / peek_crossing[34] - 0.35) / 0.65;
+    let header = (peek_crossing[34] - blending[34]) / (peek_crossing[34] - panel_crossing[34]);
+    assert!(travel > 0.0 && travel < 1.0, "opening at {travel}");
+    assert!(header > 0.0 && header < 1.0, "blending at {header}");
+    for (name, pack, share) in [
+        ("peek", peek_crossing, 1.0),
+        ("header", panel_crossing, 0.0),
+        ("bar to peek", rising, travel),
+        ("bar to panel", direct, 0.0),
+        ("peek to panel", blending, 1.0 - header),
+    ] {
+        assert!(
+            pack[11].abs() < 0.001,
+            "{name}: near-flat bend {}",
+            pack[11]
+        );
+        assert_eq!(
+            [pack[11], pack[19]],
+            [peek_crossing[11]; 2],
+            "{name}: same signed bend"
+        );
+        let height = bare + (full - bare) * share;
+        assert!(
+            near([pack[7], pack[15], 0.0, 0.0], [height, height, 0.0, 0.0]),
+            "{name}: expected half-height {height}, got {}/{}",
+            pack[7],
+            pack[15]
+        );
+    }
+    assert_eq!(palette(&rising), peek_day, "bar to peek keeps its paint");
+    assert_eq!(palette(&direct), panel_day, "bar to panel has header paint");
+    let partial = palette(&blending);
+    assert!(
+        luminance(panel_day[0]) < luminance(partial[0])
+            && luminance(partial[0]) < luminance(peek_day[0]),
+        "travel blends the Day crown"
+    );
+    assert_eq!(
+        partial[2..],
+        peek_day[2..],
+        "travel leaves the lower tones alone"
+    );
+    assert_eq!(
+        palette(&crossing(peek, panel, Shown::Dusk)),
+        peek_dusk,
+        "Dusk stays exact in travel"
+    );
+}
+
+/// The palette's path from the peek to the header keeps its hue: from white toward the Day mid,
+/// blue never falls below red, which an HSL mix breaks by turning pink halfway.
+/// Mutation: mix in HSL (`Hsla::mix`).
+#[test]
+fn the_header_mix_keeps_its_hue() {
+    use nsh_core::element::AdaptiveColor;
+
+    let white = AdaptiveColor::rgb(0x00ff_ffff, 0x00ff_ffff);
+    let mid = AdaptiveColor::rgb(0x00c9_c3fa, 0x00c9_c3fa);
+    let shared = [white; 5];
+    let header = [white, mid, white, white, white];
+    for step in 0..=10_u16 {
+        let at = f32::from(step) / 10.0;
+        let mixed = super::view::mixed(shared, header, at);
+        let c = mixed[1].light.to_rgb();
+        assert!(c.b >= c.r, "at {at}: {c:?}");
+    }
+}
+
+/// A press takes Kumo where he is drawn and nowhere else, and only on the open peek. Mutations:
+/// the body in points; one for a peek that Chat covers.
+#[test]
+fn the_body_a_press_takes_is_the_one_drawn_on_the_open_peek() {
+    for scale in [1.0, 1.5, 2.0] {
+        for position in [
+            Position::TopCenter,
+            Position::MiddleLeft,
+            Position::BottomRight,
+        ] {
+            let g = open(position, scale);
+            let body = pull_body(g).expect("the open peek has Kumo");
+            let [x, top, side, _] = g.shapes.kumo();
+            let scale = f64::from(scale);
+            assert!((body.width - 64.0 * scale).abs() < 1e-3);
+            let floor = [
+                f64::from(x) + f64::from(side) / 2.0,
+                f64::from(top + side) + 6.0 * scale,
+            ];
+            for (got, want) in body.floor.into_iter().zip(floor) {
+                assert!(
+                    (got - want).abs() < 0.1 * scale,
+                    "{position:?} at {scale}: {got} not {want}"
+                );
+            }
+        }
+    }
+    let peek = open(Position::TopCenter, 1.0);
+    for gone in [
+        DockGeometry {
+            visibility: Some(Visibility::Rest),
+            ..peek
+        },
+        DockGeometry {
+            panel: Some(1),
+            ..peek
+        },
+        DockGeometry {
+            preview: Some(Position::TopLeft),
+            ..peek
+        },
+    ] {
+        assert_eq!(pull_body(gone), None);
+    }
+}
+
+/// Mutations: leave the box behind; keep the puffs with the body; stretch the box to the width.
+#[test]
+fn a_lifted_body_takes_its_box_along_and_leaves_its_puffs_and_shadow_behind() {
+    let g = open(Position::TopCenter, 2.0);
+    let rest = place(g, None, 1.0, 0.0).expect("the peek holds Kumo");
+    let home = pull_body(g).expect("open");
+    let same = rest.lifted(home, g);
+    assert!(near(same.frame, rest.frame) && near(same.k, rest.k));
+    let away = Body {
+        floor: [home.floor[0] + 60.0, home.floor[1] + 80.0],
+        width: 96.0,
+    };
+    let lifted = rest.lifted(away, g);
+    let [left, top, width, height] = rest.frame;
+    let far = 1e-3;
+    assert!(
+        (lifted.frame[0] - left - 30.0).abs() < far && (lifted.frame[1] - top - 40.0).abs() < far
+    );
+    assert_eq!(lifted.frame[2..], [width, height]);
+    assert_eq!(lifted.k[..2], rest.k[..2]);
+    assert!((lifted.k[2] - 48.0 / 1.82).abs() < far, "48 points wide");
+    assert!(lifted.k[3] < -1.0, "nothing under him catches his shadow");
+    for (puff, still) in lifted.puffs.into_iter().zip(rest.puffs) {
+        assert!((puff[0] + 30.0 - still[0]).abs() < far && (puff[1] + 40.0 - still[1]).abs() < far);
+        assert_eq!(puff[3], 0.0, "50 points away the trail is gone");
+    }
+}
+
+/// What the pump does to the pull next.
+type Act = fn(&KumoPull, Instant);
+
+thread_local! {
+    pub(super) static PULL: RefCell<Option<(KumoPull, async_channel::Receiver<Act>)>> =
+        const { RefCell::new(None) };
+    /// The dock as confirmed next, for a test that changes it.
+    pub(super) static DOCK: RefCell<Option<async_channel::Receiver<DockGeometry>>> =
+        const { RefCell::new(None) };
+    /// The words the card is given next, for a test that changes them.
+    static COPY: RefCell<Option<async_channel::Receiver<PeekCopy>>> = const { RefCell::new(None) };
+    /// What Kumo is told: Quiet, who holds still, unless a test needs him to move.
+    pub(super) static FACTS: Cell<Facts> = const {
+        Cell::new(Facts {
+            voice: Voice::Off,
+            ..Facts::READY
+        })
+    };
+}
+
+/// The open peek at the top centre with a pull, whose further steps `PULL` hands over.
+pub(super) struct Peek;
+
+impl Component for Peek {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        let (pulls, inputs) = PULL.take().expect("the pull");
+        let pump = pulls.clone();
+        spawn(async move {
+            while let Ok(act) = inputs.recv().await {
+                act(&pump, now());
+            }
+        });
+        let geometry = signal(Some(open(Position::TopCenter, 1.0)));
+        if let Some(docks) = DOCK.take() {
+            spawn(async move {
+                while let Ok(next) = docks.recv().await {
+                    geometry.set(Some(next));
+                }
+            });
+        }
+        let copy = signal(PeekCopy::default());
+        if let Some(words) = COPY.take() {
+            spawn(async move {
+                while let Ok(next) = words.recv().await {
+                    copy.set(next);
+                }
+            });
+        }
+        let reveal = Reveal::new(geometry, None);
+        let told = signal(Told::only(FACTS.get()));
+        view().children(on_peek(
+            displayed_facts(told, reveal, None),
+            geometry,
+            None,
+            reveal,
+            copy,
+            signal(AppearanceSettings::default()),
+            |_| {},
+            (
+                signal_with(VoiceLevel::default(), SignalEquals::Never),
+                VoiceLevel::default(),
+            ),
+            signal(0),
+            pulls,
+        ))
+    }
+}
+
+#[test]
+fn the_open_peek_drifts_between_blinks_and_stops_with_the_card() {
+    use nsh_core::element::Root;
+    use nsh_core::time::{Clock, FRAME};
+    use nsh_core::{ApproxTextEngine, Core, EventKind, MountItem, Points, Size};
+
+    let clock = Clock::manual(std::time::SystemTime::UNIX_EPOCH);
+    let _time = clock.enter();
+    let (_tell, inputs) = async_channel::unbounded();
+    PULL.replace(Some((KumoPull::default(), inputs)));
+    let (place, docks) = async_channel::unbounded();
+    DOCK.replace(Some(docks));
+    let mut core = Core::new(ApproxTextEngine, Size::new(Points(584.0), Points(656.0)));
+    core.set_tokens(crate::ui::theme::tokens().expect("theme"));
+    core.mount_root(&Root::new::<Peek>(|| ()));
+    let mut puffs = Vec::new();
+    for frame in 0..300 {
+        if frame == 120 || frame == 270 {
+            place
+                .try_send(DockGeometry {
+                    visibility: Some(Visibility::Rest),
+                    panel: (frame == 120).then_some(7),
+                    ..open(Position::TopCenter, 1.0)
+                })
+                .expect("place");
+        }
+        clock.advance_to(clock.now() + FRAME);
+        if core.wants_frame() {
+            core.run_frame(clock.now());
+        }
+        core.run_component_tasks();
+        for item in core.commit().into_iter().flat_map(|batch| batch.items) {
+            if let MountItem::Shader {
+                id,
+                layer: Some(layer),
+            } = item
+            {
+                if let Some(payload) = core.shader_first_frame(id, layer.source_revision) {
+                    core.component_event(id, EventKind::Ready, &payload);
+                }
+                assert!(frame < 281, "the closed dock painted");
+                if frame < 120 {
+                    puffs.push(f32::from_bits(layer.uniforms[41]));
+                }
+            }
+        }
+        if frame == 260 {
+            assert!(!core.wants_frame());
+            assert_eq!(core.next_task_timer(), None, "the open panel came to rest");
+        }
+    }
+    assert!(
+        puffs.windows(2).filter(|p| p[1] < p[0]).count() > 20,
+        "{puffs:?}"
+    );
+    assert!(!core.wants_frame());
+    assert_eq!(core.next_task_timer(), None);
+}
+
+#[test]
+fn each_puff_hands_over_its_place_while_the_end_puff_is_invisible() {
+    let nominal = place(open(Position::TopCenter, 1.0), None, 1.0, 0.0)
+        .expect("peek")
+        .puffs;
+    let sample = |phase| super::smoke::sample(nominal, phase);
+    let [near, mid, leaving] = sample(0.499_99);
+    let [born, next, far] = sample(0.5);
+    assert!(leaving[3] < 0.001 && born[3] == 0.0);
+    for (a, b) in [(near, next), (mid, far)] {
+        assert!(a.into_iter().zip(b).all(|(x, y)| (x - y).abs() < 0.001));
+    }
+    assert!(sample(0.25)[2][3] < nominal[2][3]);
+    assert!(sample(0.75)[0][3] < nominal[0][3]);
+    assert_eq!(sample(1.0), nominal);
+}
+
+#[test]
+fn the_panel_trail_follows_live_moods_but_not_reduced_motion() {
+    let now = Instant::now();
+    for (preset, moves) in [
+        ("ready", false),
+        ("listening", true),
+        ("thinking", true),
+        ("working", true),
+        ("speaking", true),
+        ("working:still", false),
+    ] {
+        let preset = Preset::parse(preset).expect("preset");
+        let mut input = Input::new(Some(preset), preset.facts_at_mount(now), false, true);
+        input.smoke = super::Smoke::Panel;
+        let mut stage = Stage::new(input.told.facts, now, VoiceLevel::default());
+        stage.step(input, now);
+        assert_eq!(
+            stage
+                .step(input, now + Duration::from_millis(100))
+                .words
+                .drift
+                > 0.0,
+            moves,
+            "{preset:?}"
+        );
+    }
+}
+
+/// The view draws a pull that began with no view, follows it, and sleeps once it is held still and
+/// once it is home. Mutations: keep the pull in the mount; ask for a frame while a grip is still;
+/// never wake the view for a move.
+#[test]
+fn a_view_mounted_during_a_pull_draws_it_and_sleeps_when_nothing_moves() {
+    use std::time::SystemTime;
+
+    use nsh_core::element::Root;
+    use nsh_core::time::Clock;
+    use nsh_core::{ApproxTextEngine, Core, EventKind, MountItem, Points, Size};
+
+    let clock = Clock::manual(SystemTime::UNIX_EPOCH);
+    let _time = clock.enter();
+    let pulls = KumoPull::enabled();
+    pulls.placed(Some(open(Position::TopCenter, 1.0)), clock.now());
+    assert!(pulls.grab(7, Origin::Dock, [800, 60], clock.now()));
+    pulls.step(PullInput::Move([830, 160]), clock.now());
+    let (tell, inputs) = async_channel::unbounded();
+    PULL.replace(Some((pulls, inputs)));
+
+    let mut core = Core::new(ApproxTextEngine, Size::new(Points(584.0), Points(656.0)));
+    core.set_tokens(crate::ui::theme::tokens().expect("the product theme"));
+    core.mount_root(&Root::new::<Peek>(|| ()));
+    let mut unit = 0.0;
+    let mut run = |frames: u32| {
+        let mut asked = 0;
+        for _ in 0..frames {
+            let at = clock.now() + Duration::from_nanos(16_666_667);
+            clock.advance_to(at);
+            if core.wants_frame() {
+                asked += 1;
+                core.run_frame(at);
+            }
+            core.run_component_tasks();
+            for item in core.commit().into_iter().flat_map(|batch| batch.items) {
+                if let MountItem::Shader {
+                    id,
+                    layer: Some(layer),
+                } = item
+                {
+                    unit = f32::from_bits(layer.uniforms[4 * 8 + 2]);
+                    if let Some(payload) = core.shader_first_frame(id, layer.source_revision) {
+                        core.component_event(id, EventKind::Ready, &payload);
+                    }
+                }
+            }
+        }
+        (asked, unit * 1.82)
+    };
+    let (_, held) = run(90);
+    assert!((held - 48.0).abs() < 0.3, "drawn as held: {held}");
+    assert_eq!(run(30).0, 0, "a grip held still asks for nothing");
+    tell.try_send(|pulls, at| pulls.step(PullInput::Move([840, 170]), at))
+        .expect("pumped");
+    let asked = run(30).0;
+    assert!((1..=2).contains(&asked), "one move, then sleep: {asked}");
+    tell.try_send(|pulls, at| pulls.step(PullInput::Lost, at))
+        .expect("pumped");
+    let (_, home) = run(90);
+    assert!((home - 64.0).abs() < 1e-3, "home on the peek: {home}");
+    assert_eq!(run(30).0, 0, "and asleep");
+}
+
+/// The words that take a card's place come as it's asked to close, a moment before it moves. They
+/// wait until it's asked to open again, halfway through closing too. Mutations: show them as they
+/// come; keep the old ones once it opens again.
+#[test]
+fn a_closing_card_keeps_the_words_it_had() {
+    use std::time::SystemTime;
+
+    use kumochi_shell_core::presence::geometry::peek::Visibility;
+    use nsh_core::element::Root;
+    use nsh_core::time::Clock;
+    use nsh_core::{ApproxTextEngine, Core, MountItem, Points, Size};
+
+    let clock = Clock::manual(SystemTime::UNIX_EPOCH);
+    let _time = clock.enter();
+    let (_tell, inputs) = async_channel::unbounded();
+    PULL.replace(Some((KumoPull::default(), inputs)));
+    let (place, docks) = async_channel::unbounded();
+    DOCK.replace(Some(docks));
+    let (say, words) = async_channel::unbounded();
+    COPY.replace(Some(words));
+    let mut core = Core::new(ApproxTextEngine, Size::new(Points(584.0), Points(656.0)));
+    core.set_tokens(crate::ui::theme::tokens().expect("the product theme"));
+    core.mount_root(&Root::new::<Peek>(|| ()));
+    let mut shown = |frames: u32| {
+        let mut texts = Vec::new();
+        for _ in 0..frames {
+            let at = clock.now() + Duration::from_nanos(16_666_667);
+            clock.advance_to(at);
+            if core.wants_frame() {
+                core.run_frame(at);
+            }
+            core.run_component_tasks();
+            for item in core.commit().into_iter().flat_map(|batch| batch.items) {
+                if let MountItem::Text { text, .. } = item
+                    && !text.text.is_empty()
+                {
+                    texts.push(text.text.clone());
+                }
+            }
+        }
+        texts
+    };
+    let words = |first: &str, closing| {
+        let copy = PeekCopy {
+            first: first.into(),
+            closing,
+            ..PeekCopy::default()
+        };
+        say.try_send(copy).expect("mounted");
+    };
+    let dock = |visibility| {
+        let geometry = DockGeometry {
+            visibility: Some(visibility),
+            ..open(Position::TopCenter, 1.0)
+        };
+        place.try_send(geometry).expect("mounted");
+    };
+    let _ = shown(30);
+    words("Yes, at six.", false);
+    assert_eq!(shown(1), ["Yes, at six."]);
+    words("Ready", true);
+    assert_eq!(shown(1), [""; 0], "before the card moves");
+    dock(Visibility::Rest);
+    assert_eq!(shown(4), [""; 0], "while it closes");
+    words("Listening", false);
+    dock(Visibility::Open);
+    assert_eq!(shown(30), ["Listening"], "it opens again");
+    words("Ready", true);
+    dock(Visibility::Rest);
+    assert_eq!(shown(30), [""; 0], "until it's gone");
 }

@@ -14,6 +14,17 @@ fn a_zero_clock_sample_is_unreadable() {
 }
 
 #[test]
+fn input_age_uses_continuous_nanoseconds_and_rejects_zero_and_future_stamps() {
+    let before = counter().expect("read before checking the stamp");
+    let elapsed = crate::platform::qpc_age(1);
+    let after = counter().expect("read after checking the stamp");
+    let age = elapsed.expect("the first nanosecond has passed");
+    assert!((Duration::from_nanos(before - 1)..=Duration::from_nanos(after - 1)).contains(&age));
+    assert_eq!(crate::platform::qpc_age(0), None);
+    assert_eq!(crate::platform::qpc_age(u64::MAX), None);
+}
+
+#[test]
 #[ignore = "subprocess entry; the parent gives it the stamp"]
 fn clock_child() {
     let deadline = std::env::var(DEADLINE).unwrap().parse().unwrap();

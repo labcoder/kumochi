@@ -1,3 +1,4 @@
+// Modified for Kumochi: focus cues shown whatever the input (docs/development/shell-nsh.md).
 //! Tailwind classes on nodes: resolving them into styles (with the inline
 //! `style` applied on top) and resolving them again when what they depend
 //! on changes: the appearance, the window size, the layout direction, the

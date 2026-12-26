@@ -3,24 +3,25 @@
 use std::{collections::HashMap, rc::Rc, sync::Arc, time::Duration};
 
 use kumochi_protocol::{
-    constants::DEFAULT_ASSISTANT_NAME,
-    message::{DraftId, EventId, PageEventKind, ThreadId},
+    constants::{CHAT_VIDEO, DEFAULT_ASSISTANT_NAME, DIAGRAM_PICTURES},
+    message::{DraftId, EventId, PageEventKind, ScreenRecipient, ThreadId},
 };
 use kumochi_shell_core::picker::changed_line;
 use kumochi_shell_core::strings::{Strings, Text};
 use kumochi_shell_core::threads::chat::{
-    AnswerHandoff, Card, Day, Mapping, Notice, Reading, Row, RowKey, Tail,
+    Answer, AnswerHandoff, Card, Day, Mapping, Notice, Reading, Row, RowKey, Tail, fell_back_line,
 };
 use nsh_core::color::{black, transparent_black};
 use nsh_core::element::{
     AccessibilityRole, Accessible, ComponentBuilder, Element, ElementRef, Interactive, IntoElement,
-    ListLayout, Memo, ParentElement, ReaderScrollEvent, Scrollable, SharedString, Signal, Stored,
-    Styled, Viewability, ViewableItems, computed, dynamic, effect, element_ref, list, px,
-    request_animation_frame, signal, spawn, stored, timer, view, when,
+    ListLayout, Memo, Owner, ParentElement, Position, ReaderScrollEvent, Scrollable, SharedString,
+    Signal, Stored, Styled, Viewability, ViewableItems, computed, dynamic, effect, element_ref,
+    font_scale, list, provide_context, px, relative, request_animation_frame, signal, spawn,
+    stored, timer, untracked, view, when,
 };
 use nsh_core::geometry::{Bounds, Points, Size, deg, percentage};
 use nsh_core::{
-    KeyCapture, KeyEvent,
+    EdgeInsets, KeyCapture, KeyEvent,
     keymap::{Key, Keystroke, Modifiers},
 };
 use time::{Date, UtcDateTime, macros::format_description};
@@ -29,8 +30,11 @@ use super::shell::chat::{
     Chat, Input, PreviewShown, StoppedRow, Visit,
     issues::{IssueQuestion, IssueRow},
 };
-use crate::ui::button::{FLOATING_HEIGHT, Kind, compact, floating};
+use super::typing_view::{self, Room};
+use crate::platform::surface_view::HostKind;
+use crate::ui::button::{Kind, compact, compact_height, floating};
 use crate::ui::control::focus_ring;
+use crate::ui::focus::keep_focus;
 use crate::ui::question::question;
 use crate::ui::text::{body, muted};
 use crate::words::catalog;
@@ -39,7 +43,16 @@ use crate::words::catalog;
 mod answer;
 #[path = "chat_view/card.rs"]
 mod card;
-pub(crate) use answer::LINK_SCHEMES;
+#[path = "chat_view/clip.rs"]
+mod clip;
+pub(crate) use answer::{LINK_SCHEMES, Note, Notes, copy, plain};
+use pictures::Pictures;
+pub(crate) use row::COPIED_FOR;
+pub(crate) use row::under_newest;
+#[path = "chat_view/lightbox.rs"]
+mod lightbox;
+#[path = "chat_view/pictures.rs"]
+mod pictures;
 #[path = "chat_view/reading.rs"]
 mod reading;
 #[path = "chat_view/row.rs"]
@@ -61,6 +74,10 @@ pub(crate) mod tests;
 const EPOCH_DAY: i32 = UtcDateTime::UNIX_EPOCH.to_julian_day();
 const LIST_TOP: f32 = 20.0;
 const LIST_BOTTOM: f32 = 8.0;
+/// The height Latest's slot takes under the list.
+pub(crate) fn latest_slot() -> Points {
+    compact_height() + px(LIST_BOTTOM)
+}
 const LIST_SIDE: f32 = 20.0;
 const QUARTER_HOUR_MS: i64 = 900_000;
 
@@ -110,31 +127,82 @@ fn date_label_on(day: Day, today: Day, strings: &Strings) -> String {
 /// One list cell's inputs.
 #[derive(Clone, PartialEq)]
 struct Cell {
-    index: usize,
     key: RowKey,
     row: Row,
-    previous: Option<Row>,
+    gap: f32,
     older: bool,
     assistant: String,
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each says one thing the view shows on its own"
+)]
 #[derive(PartialEq)]
 struct Page {
     life: Option<(u64, ThreadId)>,
+    sent: u64,
     mapping: Mapping,
     rows: Vec<(RowKey, Row)>,
     alias: Option<AnswerHandoff>,
+    list_keys: HashMap<RowKey, RowKey>,
     tail: Tail,
     older: bool,
+    newer: bool,
     assistant: String,
     writing: bool,
+    slow: bool,
     card: Option<Card>,
 }
 
 impl Page {
+    /// What the list knows each row by. Older messages of a day part its line from the reader, so
+    /// that line goes by the row under it too: the list must not hold them by it.
+    fn keys(&self) -> Vec<(RowKey, Option<RowKey>)> {
+        let listed = |key| *self.list_keys.get(key).unwrap_or(key);
+        let rows = self.rows.iter().enumerate();
+        rows.map(|(at, (key, _))| {
+            let under = matches!(key, RowKey::Day(_)).then(|| self.rows.get(at + 1));
+            (listed(key), under.flatten().map(|(key, _)| listed(key)))
+        })
+        .collect()
+    }
+
     fn stored_key(&self, key: RowKey) -> RowKey {
         self.alias.as_ref().map_or(key, |alias| alias.stored(key))
     }
+
+    /// Whether the top of `key`'s stored activity row has changed since `old`, as when an older page
+    /// brings the start of its run. Its newest event, which keys it, stays.
+    fn joined(&self, old: &Self, key: RowKey) -> bool {
+        let first = |page: &Self| {
+            page.rows.iter().find_map(|&(k, row)| match row {
+                Row::Work(work) if k == key => work.events.map(|(first, _)| first),
+                _ => None,
+            })
+        };
+        matches!((first(old), first(self)), (Some(was), Some(now)) if was != now)
+    }
+
+    /// The space at the top of row `at`, under the row before it.
+    fn gap(&self, at: usize) -> f32 {
+        match (at.checked_sub(1).map(|i| self.rows[i].1), self.rows[at].1) {
+            (None, _) => 0.0,
+            (Some(Row::Mine(_)), Row::Kumo(_)) | (Some(Row::Kumo(_)), Row::Mine(_)) => 20.0,
+            _ => 8.0,
+        }
+    }
+}
+
+/// What a change to the conversation already waits for, and the visits it had.
+#[derive(Default)]
+struct Pace {
+    /// The life whose growing answer is read out next.
+    speaking: Option<(u64, ThreadId)>,
+    /// A publish on the next frame.
+    scheduled: bool,
+    /// Visits to the conversation so far, which number the next.
+    visits: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -149,18 +217,54 @@ pub(crate) struct Conversation {
     known_end: Stored<Option<RowPlace>>,
     live: Signal<u64>,
     spoken: Signal<u64>,
-    speaking: Stored<Option<(u64, ThreadId)>>,
+    pace: Stored<Pace>,
     /// Activity rows the reader opened or closed, by key, until the reading life ends.
     opened: Stored<HashMap<RowKey, bool>>,
-    scheduled: Stored<bool>,
-    visits: Stored<u64>,
     strings: Stored<Rc<Strings>>,
     today: Signal<Day>,
+    pictures: Pictures,
+    /// None while videos are off: no message is read for a path.
+    clips: Stored<Option<clip::Clips>>,
 }
 
 impl Conversation {
+    /// The reader left the end of a conversation read to its newest message.
+    #[cfg(test)]
+    pub(crate) fn fixture_reads_older(self) {
+        let mut page = self.chat.with(|chat| Self::page(chat, None));
+        page.tail = Tail::Newest;
+        self.page.set(page);
+        self.reading.set(Reading::Paused);
+    }
+
+    fn shows_latest(self) -> bool {
+        self.page.with(|p| match p.tail {
+            Tail::Evicted => true,
+            Tail::Newest => self.reading.get() != Reading::Following,
+            Tail::Unknown => false,
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fixture_covered(self) {
+        self.pictures.cover();
+    }
+
+    /// Whether an expanded picture or video covers the host the conversation shows in.
+    pub(crate) fn covered(self) -> bool {
+        self.pictures.covered()
+    }
+
     pub(crate) fn new(chat: Chat) -> Self {
-        let page = signal(Self::page(&chat));
+        let draw = DIAGRAM_PICTURES.then(pictures::in_worker).flatten();
+        let open = CHAT_VIDEO.then(clip::on_this_device);
+        Self::with_media(chat, Pictures::new(draw), open)
+    }
+
+    fn with_media(chat: Chat, pictures: Pictures, open: Option<clip::Open>) -> Self {
+        let page = signal(Self::page(&chat, None));
+        pictures.follow(chat.stretch());
+        let clips = stored(open.map(|open| clip::Clips::new(open, chat.stretch())));
         let today = signal(chat.day(now_ms()));
         Self {
             page,
@@ -172,12 +276,20 @@ impl Conversation {
             known_end: stored(None),
             live: signal(0),
             spoken: signal(0),
-            speaking: stored(None),
+            pace: stored(Pace::default()),
             opened: stored(HashMap::new()),
-            scheduled: stored(false),
-            visits: stored(0),
             strings: stored(catalog()),
             today,
+            pictures,
+            clips,
+        }
+    }
+
+    /// The talk keys went down, so a video's sound stays out of what the person says. It doesn't
+    /// start again by itself.
+    pub(crate) fn hush(self) {
+        if let Some(clips) = self.clips.get() {
+            clips.hush();
         }
     }
 
@@ -192,20 +304,20 @@ impl Conversation {
         self.life.get().map(|(_, thread)| thread)
     }
 
-    fn page(chat: &Chat) -> Page {
-        let (mapping, rows, tail, older, assistant) = chat.read(|threads, rows, _| {
+    fn page(chat: &Chat, previous: Option<&Page>) -> Page {
+        let (mapping, rows, tail, older, newer, assistant) = chat.read(|threads, rows, _| {
             let tail = threads.chat_tail();
+            let ready = !threads.reading()
+                && !rows
+                    .rows()
+                    .iter()
+                    .any(|(k, _)| matches!(k, RowKey::Notice(Notice::ReadFailed(_), _)));
             (
                 rows.mapping(),
                 rows.rows().to_vec(),
                 tail,
-                tail != Tail::Unknown
-                    && threads.before.is_some()
-                    && !threads.reading()
-                    && !rows
-                        .rows()
-                        .iter()
-                        .any(|(k, _)| matches!(k, RowKey::Notice(Notice::ReadFailed(_), _))),
+                ready && tail != Tail::Unknown && threads.before.is_some(),
+                ready && tail == Tail::Evicted,
                 threads
                     .settings
                     .as_ref()
@@ -213,44 +325,75 @@ impl Conversation {
                     .to_owned(),
             )
         });
+        let life = chat.reading_life();
+        let alias = chat.handoff();
+        let mut list_keys = HashMap::new();
+        if let Some(handoff) = &alias {
+            list_keys.extend(handoff.keys.iter().map(|&(live, stored)| (stored, live)));
+        }
+        if let Some(old) = previous.filter(|old| old.life == life && !old.list_keys.is_empty()) {
+            for &(key, _) in &rows {
+                if let Some(&live) = old.list_keys.get(&key) {
+                    list_keys.insert(key, live);
+                }
+            }
+        }
         Page {
-            life: chat.reading_life(),
+            life,
+            sent: chat.sent(),
             mapping,
             rows,
             tail,
             older,
+            newer,
             assistant,
-            alias: chat.handoff(),
+            alias,
+            list_keys,
             writing: chat.writing(),
+            slow: chat.slow(),
             card: chat.card(),
         }
     }
 
     pub(crate) fn changed(self) {
-        let (life, writing) = self.chat.with(|chat| (chat.reading_life(), chat.writing()));
-        if life.is_none()
-            || self
-                .page
-                .with_untracked(|page| page.life != life || (page.writing && !writing))
+        let stretch = self.chat.with(|chat| chat.stretch());
+        let left = self.pictures.follow(stretch);
+        if let Some(clips) = self.clips.get() {
+            clips.follow(stretch);
+        }
+        let (life, writing, sent) = self
+            .chat
+            .with(|chat| (chat.reading_life(), chat.writing(), chat.sent()));
+        // What was left goes before any frame, which a hidden host doesn't draw.
+        if left
+            || life.is_none()
+            || self.page.with_untracked(|page| {
+                page.life != life || page.sent != sent || (page.writing && !writing)
+            })
         {
             self.publish();
             return;
         }
-        if writing && self.speaking.get() != life {
-            self.speaking.replace(life);
+        if writing && self.pace.with(|pace| pace.speaking) != life {
+            self.pace.with(|pace| pace.speaking = life);
             spawn(async move {
                 timer(Duration::from_millis(500)).await;
-                if self.speaking.get() == life {
-                    self.speaking.replace(None);
-                }
+                self.pace.with(|pace| {
+                    if pace.speaking == life {
+                        pace.speaking = None;
+                    }
+                });
                 if self.chat.with(|chat| chat.reading_life()) == life {
                     self.spoken.update(|n| *n = n.wrapping_add(1));
                 }
             });
         }
-        if !self.scheduled.replace(true) {
+        if !self
+            .pace
+            .with(|pace| std::mem::replace(&mut pace.scheduled, true))
+        {
             request_animation_frame(move |_| {
-                self.scheduled.replace(false);
+                self.pace.with(|pace| pace.scheduled = false);
                 self.publish();
             });
         }
@@ -259,14 +402,22 @@ impl Conversation {
     fn publish(self) {
         let page = self.chat.with(|chat| {
             let version = chat.version();
-            (self.version.get_untracked() != version).then(|| (version, Self::page(chat)))
+            (self.version.get_untracked() != version).then(|| {
+                (
+                    version,
+                    self.page.with_untracked(|old| Self::page(chat, Some(old))),
+                )
+            })
         });
         if let Some((version, page)) = page {
-            if self.page.with_untracked(|old| old.life != page.life) {
-                self.opened.with(HashMap::clear);
+            let retired = self.page.with_untracked(|old| old.life != page.life);
+            if retired || self.page.with_untracked(|old| old.sent != page.sent) {
                 self.known_end.replace(None);
                 self.reading.set(Reading::Following);
                 self.passage.replace(None);
+            }
+            if retired {
+                self.opened.with(HashMap::clear);
             } else {
                 if let Some(alias) = page.alias.as_ref().filter(|alias| {
                     self.page
@@ -280,7 +431,19 @@ impl Conversation {
                         }
                     });
                 }
+                // A row's place counts from its gap, which an older row above it can change.
+                let gap = |page: &Page, key| {
+                    let at = page.rows.iter().position(|(k, _)| *k == key);
+                    at.map_or(0.0, |at| page.gap(at))
+                };
+                let widened = |key| {
+                    gap(&page, page.stored_key(key)) - self.page.with_untracked(|old| gap(old, key))
+                };
                 if let Some(mut place) = self.known_end.get() {
+                    place.joined |= self.page.with_untracked(|old| page.joined(old, place.key));
+                    if !place.joined {
+                        place.inset += px(widened(place.key));
+                    }
                     place.key = page.stored_key(place.key);
                     self.known_end.replace(
                         page.rows
@@ -289,14 +452,15 @@ impl Conversation {
                             .then_some(place),
                     );
                 }
-                if let Reading::At(anchor) = self.reading.get_untracked()
-                    && !page
-                        .rows
-                        .iter()
-                        .any(|(key, _)| *key == RowKey::Event(anchor.event))
-                {
-                    self.reading.set(Reading::Paused);
-                    self.passage.replace(None);
+                if let Reading::At(mut anchor) = self.reading.get_untracked() {
+                    let key = RowKey::Event(anchor.event);
+                    anchor.offset = (anchor.offset + widened(key)).max(0.0);
+                    if page.rows.iter().any(|(k, _)| *k == key) {
+                        self.reading.set(Reading::At(anchor));
+                    } else {
+                        self.reading.set(Reading::Paused);
+                        self.passage.replace(None);
+                    }
                 }
             }
             self.page.set(page);
@@ -338,6 +502,14 @@ impl Conversation {
             .with(|chat| self.strings.with(|s| chat.stopped_row(event, s)))
     }
 
+    /// The line `event`'s repeat shows and the model it names, read again only when the chat's
+    /// version moves.
+    fn repeat_line(self, event: EventId) -> Option<(String, ScreenRecipient)> {
+        self.version.get();
+        self.chat
+            .with(|chat| self.strings.with(|s| chat.repeat_line(event, s)))
+    }
+
     /// A saved issue's row, read again only when the chat's version moves.
     fn issue(self, event: EventId, draft: DraftId) -> IssueRow {
         self.version.get();
@@ -351,6 +523,9 @@ impl Conversation {
         }
         if matches!(key, RowKey::Answer(_) | RowKey::AnswerAfter(..)) {
             self.live.get();
+        }
+        if matches!(key, RowKey::Notice(Notice::ModelChanged, Some(_))) {
+            self.version.get();
         }
         self.chat.with(|chat| {
             chat.read(|threads, _, shown| match key {
@@ -376,8 +551,6 @@ impl Conversation {
                         .into(),
                     false,
                 ),
-                // shortcut: a line drawn before its connection's catalog arrives keeps the model's
-                // id until the row is drawn again; make the catalog a signal if that shows.
                 RowKey::Notice(Notice::ModelChanged, Some(id)) => threads
                     .events
                     .iter()
@@ -398,6 +571,12 @@ impl Conversation {
                         ),
                         _ => Default::default(),
                     }),
+                RowKey::Notice(Notice::FellBack, Some(id)) => threads
+                    .events
+                    .iter()
+                    .find(|e| e.id == id)
+                    .and_then(|e| self.strings.with(|s| fell_back_line(s, &e.kind)))
+                    .map_or_default(|line| (line.into(), false)),
                 RowKey::Event(id) | RowKey::Notice(_, Some(id)) => threads
                     .events
                     .iter()
@@ -413,7 +592,12 @@ impl Conversation {
 struct Passage {
     event: EventId,
     width: Points,
+    /// The text size, against the usual one, the message was laid out at.
+    text: f32,
     fraction: f32,
+    /// A new width places it by its fraction: one taller than the list, or whose place has moved
+    /// by it already. Any other keeps its depth.
+    by_fraction: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -421,6 +605,10 @@ struct RowPlace {
     key: RowKey,
     inset: Points,
     size: Size<Points>,
+    /// The text size `size` was laid out at.
+    text: f32,
+    /// The row's top has changed since, so only what is under the row is still in place.
+    joined: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -428,13 +616,16 @@ struct RowLayout {
     visit: u64,
     mapping: Mapping,
     viewport: Size<Points>,
+    text: f32,
 }
 
 impl RowPlace {
-    fn at_width(self, width: Points) -> Points {
-        // Estimate reflow from the old column, never from the length of a later answer.
-        if width != self.size.width && self.inset.0 > 0.0 {
-            px(self.inset.0.min(self.size.height.0) * self.size.width.0 / width.0)
+    fn in_column(self, width: Points, text: f32) -> Points {
+        // Estimate reflow from the old column, never from the length of a later answer. Text
+        // twice the size takes twice the lines, each twice as tall.
+        let grown = (text / self.text).powi(2) * self.size.width.0 / width.0;
+        if (width, text) != (self.size.width, self.text) && self.inset.0 > 0.0 {
+            px(self.inset.0.min(self.size.height.0) * grown)
         } else {
             self.inset
         }
@@ -449,13 +640,61 @@ enum Viewport {
     OffsetNotInstalled,
 }
 
+/// The list's end.
+#[derive(Clone, Copy)]
+struct Bottom {
+    /// How tall the slow turn's line stands under the last row, or the room it left.
+    line: Signal<Points>,
+    /// The empty space under both, and its height.
+    end: ElementRef,
+    blank: Memo<Points>,
+    /// How much of Latest's slot lies over the list.
+    over: Memo<Points>,
+    /// Latest shows there, and rows end above it.
+    cleared: Memo<bool>,
+}
+
+impl Bottom {
+    fn new(conversation: Conversation, room: Room) -> Self {
+        let over = computed(move || {
+            if room.shares_footer() {
+                under_newest()
+            } else {
+                px(0.0)
+            }
+        });
+        let line = signal(px(0.0));
+        // A settled message brings Copy's height under it, and nothing else has any.
+        let copied = move || {
+            line.get() == px(0.0)
+                && conversation.page.with(|p| match p.rows.last() {
+                    Some(&(_, Row::Kumo(answer))) => answer != Answer::Writing,
+                    row => matches!(row, Some((_, Row::Mine(_)))),
+                })
+        };
+        Self {
+            line,
+            end: element_ref(),
+            blank: computed(move || {
+                if copied() {
+                    px(LIST_BOTTOM)
+                } else {
+                    over.get().max(px(LIST_BOTTOM))
+                }
+            }),
+            over,
+            cleared: computed(move || room.clears_latest() && conversation.shows_latest()),
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct List {
     conversation: Conversation,
     /// The message box, which takes the focus from a repeat its press turns to Sending….
     field: ElementRef,
     element: ElementRef,
-    bottom: ElementRef,
+    bottom: Stored<Bottom>,
     width: Signal<Points>,
     height: Signal<Points>,
     active: Memo<bool>,
@@ -466,15 +705,65 @@ struct List {
     cursor: Signal<Option<RowKey>>,
     active_message: Signal<Option<(RowKey, ElementRef)>>,
     sizes: Stored<HashMap<RowKey, Size<Points>>>,
-    serial: Stored<u64>,
+    /// Counts what moves the reader, and the presses, page keys and wheel notches, with the card
+    /// whose button was pressed since the last of those.
+    serial: Stored<(u64, u64, Option<reading::Press>)>,
     send: Stored<Rc<dyn Fn(Input)>>,
     /// Opens Settings › Connections, where a failure's cause is mended.
     connections: Stored<Rc<dyn Fn()>>,
+    moves: Stored<Moves>,
+}
+
+/// Which of a failure's moves can be made now.
+#[derive(Clone, Copy)]
+pub(crate) struct Moves {
+    pub(crate) manage_usage: Memo<bool>,
+    /// The box's chip takes a press, so its picker can open.
+    pub(crate) pick_model: Memo<bool>,
 }
 
 impl List {
     fn accepts(self, visit: Option<u64>) -> bool {
         visit.is_some() && self.active.get_untracked() && self.visit.get_untracked() == visit
+    }
+
+    /// Puts the focus on `opener` as what it opened over the chat in the visit `during` closes, or in
+    /// the message box where the whole of it isn't in view: the system scrolls the chat to what takes
+    /// the focus, and the chat is to stay where it is. `before` runs just before that.
+    fn hand_back(self, opener: Option<ElementRef>, during: u64, before: impl FnOnce() + 'static) {
+        let (button, list) = (
+            opener.map(|opener| opener.measure()),
+            self.element.measure(),
+        );
+        // The list can take the opener's row away meanwhile, and what the row owns with it.
+        Owner::detached().run(|| {
+            drop(spawn(async move {
+                let button = match button {
+                    Some(button) => button.await,
+                    None => None,
+                };
+                let list = list.await;
+                before();
+                if untracked(|| self.visit.try_get()) != Some(Some(during)) {
+                    return;
+                }
+                let shows = button.zip(list).is_some_and(|(button, list)| {
+                    let (top, bottom) = (list.page.y, list.page.y + list.frame.size.height);
+                    button.page.y >= top && button.page.y + button.frame.size.height <= bottom
+                });
+                opener.filter(|_| shows).unwrap_or(self.field).focus();
+            }));
+        });
+    }
+
+    /// Whether the list acts on the keys and the wheel in `visit`: not while a picture or a video is
+    /// over it. An expanded video's keys reach it all the same, as its row's do.
+    fn hears(self, visit: Option<u64>) -> bool {
+        self.accepts(visit)
+            && self
+                .conversation
+                .chat
+                .with(|chat| chat.expanded().is_none())
     }
 
     fn send(self, input: Input) {
@@ -487,18 +776,58 @@ impl List {
         (self.connections.get())();
     }
 
+    /// Pick another model, on the card or a failed message: opens the box's own picker, and can't
+    /// be pressed while the box's chip can't. Disabled with the focus on it, it hands the focus to
+    /// the message box.
+    fn pick_model(self, visit: Option<u64>) -> nsh_base::ButtonElement {
+        let label = self
+            .conversation
+            .strings
+            .with(|strings| strings.get(Text::ChatPickAnotherModel));
+        let moves = self.moves.get();
+        let blocked = move || !self.active.get() || !moves.pick_model.get();
+        let part = element_ref();
+        // A list going inactive isn't the link's own doing, so it hands on nothing.
+        let waits = move || self.active.get() && !moves.pick_model.get();
+        keep_focus(
+            part,
+            move || !waits(),
+            move || {
+                if self.accepts(visit) {
+                    self.field.focus();
+                }
+            },
+        );
+        compact(label, Kind::Link, blocked)
+            .element_ref(&part)
+            .on_press(move || {
+                if self.accepts(visit) {
+                    self.send(Input::PickModel);
+                    self.field.focus();
+                }
+            })
+    }
+
     fn observe_layout(self, mapping: Memo<Mapping>) {
         let conversation = self.conversation;
+        let more = computed(move || conversation.page.with(|p| p.older || p.newer));
+        let last_text = stored(untracked(font_scale));
         effect(move || {
+            let text = font_scale();
+            if last_text.replace(text).to_bits() != text.to_bits() {
+                self.sizes.with(HashMap::clear);
+            }
             let active = self.active.get();
             let visit = self.visit.get();
             let width = self.width.get();
             let height = self.height.get();
             let mapping = mapping.get();
+            more.get();
             let layout = visit.map(|visit| RowLayout {
                 visit,
                 mapping,
                 viewport: Size::new(width, height),
+                text,
             });
             self.delta_basis.with(|basis| {
                 if basis.is_some_and(|(source, _)| Some(source) != layout) {
@@ -512,12 +841,27 @@ impl List {
             });
             let stamp = self.invalidate();
             if active && width.0 > 0.0 {
+                // The row still has its old size here: its new one comes with the next layout.
+                if let Some(place) = conversation.known_end.get().filter(|p| p.joined) {
+                    let own = RowPlace {
+                        joined: false,
+                        ..place
+                    };
+                    conversation
+                        .known_end
+                        .replace(self.row_under(place).or(Some(own)));
+                }
+                // With the new rows, not a frame later: the row the list holds by itself can be another.
+                let held =
+                    self.viewport.get() == visit.map(|v| (v, Viewport::Measured)) && self.hold();
                 request_animation_frame(move |_| {
                     if self.accepts(visit)
                         && self.width.get_untracked() == width
                         && self.height.get_untracked() == height
                         && conversation.page.with_untracked(|p| p.mapping) == mapping
-                        && self.serial.get() == stamp
+                        && self.serial.get().0 == stamp
+                        // Rows about to change would renumber the row a scroll here names.
+                        && self.current_mapping() == Some(mapping)
                     {
                         let reading = conversation.reading.get_untracked();
                         match self
@@ -533,7 +877,12 @@ impl List {
                             {
                                 self.remeasure();
                             }
-                            _ => self.restore(),
+                            _ => {
+                                if !held {
+                                    self.restore();
+                                }
+                                self.look();
+                            }
                         }
                     }
                 });
@@ -565,33 +914,31 @@ impl List {
         self.conversation.page.with(|p| {
             let &(key, row) = p.rows.get(index)?;
             Some(Cell {
-                index,
                 key,
                 row,
-                previous: index.checked_sub(1).map(|i| p.rows[i].1),
+                gap: p.gap(index),
                 older: index == 0 && p.older,
                 assistant: p.assistant.clone(),
             })
         })
     }
 
-    fn cell(self, cell: &Cell, first_visible: Signal<bool>) -> impl IntoElement + use<> {
+    fn cell(
+        self,
+        at: Position,
+        cell: &Cell,
+        first_visible: Signal<bool>,
+    ) -> impl IntoElement + use<> {
         let visit = self.visit.get();
         let &Cell {
-            index,
             key,
             row,
-            previous,
+            gap,
             older,
             ..
         } = cell;
-        let gap = match (previous, row) {
-            (None, _) => 0.0,
-            (Some(Row::Mine(_)), Row::Kumo(_)) | (Some(Row::Kumo(_)), Row::Mine(_)) => 20.0,
-            _ => 8.0,
-        };
         let mut view = view()
-            .native_id(&self.tag.with(|host| format!("{host}:{index}")))
+            .native_id(move || self.tag.with(|host| format!("{host}:{}", at.index())))
             .pt(px(gap))
             .on_layout(move |bounds: &Bounds<Points>| {
                 if self.accepts(visit) {
@@ -604,21 +951,66 @@ impl List {
         view.child(row::row(self, &cell.assistant, key, row))
     }
 
-    fn rows(self) -> impl IntoElement {
+    /// What Latest hides of the list.
+    fn hidden(self) -> EdgeInsets {
+        let bottom = if self.bottom.get().cleared.get() {
+            under_newest()
+        } else {
+            px(0.0)
+        };
+        EdgeInsets {
+            bottom,
+            ..EdgeInsets::default()
+        }
+    }
+
+    /// Rows scrolled under the top fade out over its inset; at rest the fade covers no row. A list
+    /// at its least height has no line to spare for it. Where Latest lies over the list, the rows
+    /// end above it.
+    fn faded(self, list: impl IntoElement) -> impl IntoElement {
+        view()
+            .size_full()
+            .child(list)
+            .mask_linear(deg(180.0), move || {
+                let height = self.height.get();
+                let top = if height < typing_view::reading_min() + px(LIST_TOP) {
+                    px(0.0)
+                } else {
+                    px(LIST_TOP)
+                };
+                let mut stops = vec![(transparent_black(), px(0.0)).into(), (black(), top).into()];
+                let end = height - self.hidden().bottom;
+                if end < height {
+                    stops.push((black(), end).into());
+                    stops.push((transparent_black(), end).into());
+                }
+                stops
+            })
+    }
+
+    fn rows(self, host: HostKind) -> impl IntoElement {
         let c = self.conversation;
         let follow = computed(move || c.page.with(|p| p.tail).follows(c.reading.get()));
         dynamic(move || {
             let visit = self.visit.get();
+            provide_context(answer::picture::Screen {
+                list: self.element,
+                active: self.active,
+            });
+            provide_context(self);
+            provide_context(host);
             let first_visible = signal(false);
             let list = list(
                 move || c.page.with(|p| p.rows.len()),
                 move |at| {
                     let cell = computed(move || self.cell_of(at.index()));
-                    dynamic(move || cell.with(|c| c.as_ref().map(|c| self.cell(c, first_visible))))
+                    dynamic(move || {
+                        cell.with(|c| c.as_ref().map(|c| self.cell(at, c, first_visible)))
+                    })
                 },
             )
             .element_ref(&self.element)
-            .native_id(&self.tag.get())
+            .native_id(self.tag)
             .viewability(Viewability {
                 item_visible_threshold: Some(percentage(1.0)),
                 ..Default::default()
@@ -630,18 +1022,14 @@ impl List {
                 move || c.page.with(|p| p.older),
                 move || self.older_button(|| true),
             ))
-            .keys(move || {
-                c.page.with(|p| {
-                    p.rows
-                        .iter()
-                        .map(|&(key, _)| p.alias.as_ref().map_or(key, |alias| alias.live(key)))
-                        .collect::<Vec<_>>()
-                })
-            })
+            .keys(move || c.page.with(Page::keys))
+            // `Wants` asks for pages. Listening makes the list hold its rows at its very start too.
+            .on_load_more_at_start(|| {})
             .estimated_item_size(px(82.0))
             .content_padding_x(px(LIST_SIDE))
             .content_padding_top(px(LIST_TOP))
-            .footer(view().h(px(LIST_BOTTOM)).element_ref(&self.bottom))
+            .scrollbar_inset(move || self.hidden())
+            .footer(row::footer(self))
             .follow_end_while(move || follow.get().then_some(px(1.0)))
             .size_full()
             .role(AccessibilityRole::List)
@@ -675,13 +1063,19 @@ impl List {
                 }),
             ))
             .on_key_down(move |key: &KeyEvent| {
-                if self.accepts(visit) {
+                if self.hears(visit) {
                     self.move_cursor(key);
                 }
             })
+            .reader_focus(true)
             .on_reader_scroll(visit, move |event: &ReaderScrollEvent| {
                 if Some(event.scope) == visit {
                     self.scrolled(event);
+                }
+            })
+            .on_wheel(move |event: &nsh_core::WheelEvent| {
+                if self.hears(visit) {
+                    self.wheel(visit, event);
                 }
             })
             .on_layout(move |bounds: &Bounds<Points>| {
@@ -690,11 +1084,7 @@ impl List {
                     self.width.set(bounds.size.width);
                 }
             });
-            // Rows scrolled under the top fade out over its inset; at rest the fade covers no row.
-            view().size_full().child(list).mask_linear(
-                deg(180.0),
-                [(transparent_black(), px(0.0)), (black(), px(LIST_TOP))],
-            )
+            self.faded(list)
         })
     }
     fn observe_cursor(self) {
@@ -728,17 +1118,21 @@ pub(crate) fn content(
     authority: Signal<Option<Visit>>,
     send: impl Fn(Visit, Input) + 'static,
     connections: impl Fn() + 'static,
-) -> impl IntoElement {
+    (moves, room, host): (Moves, Room, HostKind),
+) -> (impl IntoElement, impl IntoElement) {
+    let shares_footer = move || room.shares_footer();
     let active = computed(active);
     let life = conversation.life;
+    let submission = computed(move || conversation.page.with(|p| p.sent));
     let scope = computed(move || {
         if !active.get() || life.get().is_none() {
             return None;
         }
         let visit = authority.get()?;
-        let id = conversation.visits.with(|v| {
-            *v = v.wrapping_add(1);
-            *v
+        submission.get();
+        let id = conversation.pace.with(|pace| {
+            pace.visits = pace.visits.wrapping_add(1);
+            pace.visits
         });
         Some((id, visit))
     });
@@ -752,7 +1146,7 @@ pub(crate) fn content(
         conversation,
         field,
         element: element_ref(),
-        bottom: element_ref(),
+        bottom: stored(Bottom::new(conversation, room)),
         width: signal(px(0.0)),
         height: signal(px(0.0)),
         active,
@@ -769,46 +1163,97 @@ pub(crate) fn content(
         cursor: signal(None),
         active_message: signal(None),
         sizes: stored(HashMap::new()),
-        serial: stored(0),
+        serial: stored((0, 0, None)),
         send: stored(Rc::new(move |input| {
             if let Some((_, visit)) = scope.get_untracked() {
                 send(visit, input);
             }
         })),
         connections: stored(Rc::new(connections)),
+        moves: stored(moves),
     };
     conversation.follow_today();
     list.observe_cursor();
     list.observe_layout(mapping);
-    view()
-        .size_full()
+    let recovery = computed(move || {
+        active
+            .get()
+            .then(|| conversation.page.with(|p| p.card))
+            .flatten()
+    });
+    room.follow_card(move || recovery.with(Option::is_some));
+    let history = view()
+        .flex_grow(1.0)
+        .flex_shrink_0()
         .flex_col()
-        .child(view().flex_1().min_h(px(0.0)).child(list.rows()))
-        .child(latest(list))
-        .child(dynamic(move || {
-            conversation
-                .page
-                .with(|p| p.card)
-                .map(|shown| card::card(list, shown))
-        }))
+        .child(
+            view()
+                .flex_1()
+                .min_h(move || room.list_min())
+                .child(list.rows(host)),
+        )
+        .child(when(
+            move || recovery.with(Option::is_none) || shares_footer(),
+            move || latest(list, LIST_BOTTOM, move || list.bottom.get().over.get()),
+        ))
         .child(dynamic(move || {
             question.get().map(|shown| issue_question(list, shown))
         }))
+        .child(lightbox::lightbox(list));
+    let footer = dynamic(move || {
+        recovery.get().map(|shown| {
+            view()
+                .flex_col()
+                .flex_shrink_0()
+                .child(when(
+                    move || !shares_footer(),
+                    move || latest(list, 0.0, || px(0.0)),
+                ))
+                .child(room.card(card::card(list, shown, room)))
+        })
+    });
+    (history, footer)
 }
 
 /// Latest's slot below the list keeps its height while Latest comes and goes: a slot that came
 /// with it resized the list each time arriving at the end hid it, moving the extent under the
-/// reader's thumb, and an overlay would cover the last line (OSC-1735).
-fn latest(list: List) -> impl IntoElement {
+/// reader's thumb, and an overlay would cover the last line (OSC-1735). The space `under` it holds
+/// its ring, which the page would cut or scroll for. A page with no
+/// height to spare for a slot has all of it `over` the list, and Latest still moves nothing.
+fn latest(list: List, under: f32, over: impl Fn() -> Points + 'static) -> impl IntoElement {
     let conversation = list.conversation;
-    view().h(px(FLOATING_HEIGHT)).items_center().child(when(
-        move || {
-            conversation.page.with(|p| match p.tail {
-                Tail::Evicted => true,
-                Tail::Newest => conversation.reading.get() != Reading::Following,
-                Tail::Unknown => false,
-            })
-        },
+    let over = computed(over);
+    let cramped = move || over.get() > px(0.0) && list.height.get() < compact_height();
+    let shown = computed(move || conversation.shows_latest());
+    // All of it over the list, it is as tall as the blank there, which holds a taller label.
+    let slot = view()
+        .style_with(move |s| {
+            let over = over.get();
+            if over > px(0.0) {
+                // A list with less room than that gives Latest all of it, so none of it is cut.
+                let room = list.height.get();
+                s.h(over.max(compact_height()).min(room))
+                    .mt(-over.min(room))
+            } else {
+                s.h(compact_height()).mb(px(under))
+            }
+        })
+        .justify_center()
+        .pointer_events(nsh_core::PointerEvents::BoxNone)
+        .child(when(
+            move || list.bottom.get().cleared.get(),
+            // Rows end above Latest, so what is behind it takes no press.
+            || {
+                view()
+                    .absolute()
+                    .inset(px(0.0))
+                    .on_press(|| {})
+                    .focusable(false)
+                    .accessibility_elements_hidden(true)
+            },
+        ));
+    slot.items_center().child(when(
+        move || shown.get(),
         move || {
             let visit = list.visit.get();
             let label = move || {
@@ -822,11 +1267,16 @@ fn latest(list: List) -> impl IntoElement {
                     })
                 })
             };
-            floating(label, Kind::Secondary).on_press(move || {
-                if list.accepts(visit) {
-                    list.latest();
-                }
-            })
+            floating(label, Kind::Secondary)
+                .max_h(relative(1.0))
+                // Its label's line, taller than that, would lengthen the page and move the words.
+                // Anywhere else a clip would only cut its shadow.
+                .style_when(cramped, Styled::overflow_hidden)
+                .on_press(move || {
+                    if list.accepts(visit) {
+                        list.latest();
+                    }
+                })
         },
     ))
 }

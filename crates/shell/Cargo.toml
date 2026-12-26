@@ -1,6 +1,6 @@
 [package]
 name = "kumochi-shell"
-description = "Kumochi's shell, kumochi: everything the user sees, hears and touches."
+description = "Kumochi's old GPUI shell, kumochi. It no longer ships."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

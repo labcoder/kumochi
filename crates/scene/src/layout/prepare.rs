@@ -1,6 +1,6 @@
 use super::{
     Glide, LayoutState, PrepareError, PrepareInput, PreparedStep, PreparedView, RecoveryError,
-    SceneRecovery, SurfaceGeometry, compound, edge_labels, edges, heap, nodes,
+    SceneRecovery, SurfaceGeometry, Unplaced, compound, edge_labels, edges, heap, nodes,
     primitives::{Build, invariant, layout_error, rect},
     state::{Placed, Rest},
 };
@@ -8,7 +8,7 @@ use crate::{
     Begin, ErrorCode, GlobalBudget, Handle, Op, SceneEvent, SceneState, WireId,
     display::{DisplayList, Item, PaintWork, Prim, TextMeasure},
     geom::{Affine, Rect, Vec2},
-    record::{Anchor, Change, Color, Enter, KeyValue, Track},
+    record::{Anchor, Change, Color, Enter, HighlightStyle, KeyValue, Track},
     state::{object, work},
     theme::Theme,
     three::{
@@ -28,49 +28,79 @@ use std::{
 const PAINT_DRIFT: f32 = 1.0 + 1.0 / 65_536.0;
 
 /// Builds one immutable picture update from its immediately preceding prepared state.
+/// A step that only fails because its new things were moved is built with them where they were.
 /// # Errors
 /// Rejects cancellation, stale inputs, text shaping failures and unsafe generated work.
 /// # Panics
 /// Panics only if an opaque commit ticket violates admission's checked invariants.
 #[expect(
-    clippy::too_many_lines,
-    reason = "keep the ordered preparation phases and atomic publication together"
+    clippy::needless_pass_by_value,
+    reason = "a caller's input is spent once its step is prepared"
 )]
 pub fn prepare(
     input: PrepareInput,
     measure: &mut dyn TextMeasure,
     cancel: &AtomicBool,
 ) -> Result<PreparedStep, PrepareError> {
-    let PrepareInput {
-        mut ticket,
-        before,
+    match prepare_once(&input, input.before.unplaced, measure, cancel) {
+        Err(error) if input.before.unplaced == Unplaced::Move && error.may_come_from_a_move() => {
+            prepare_once(&input, Unplaced::Leave, measure, cancel)
+        }
+        prepared => prepared,
+    }
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "keep the ordered preparation phases and atomic publication together"
+)]
+fn prepare_once(
+    input: &PrepareInput,
+    unplaced: Unplaced,
+    measure: &mut dyn TextMeasure,
+    cancel: &AtomicBool,
+) -> Result<PreparedStep, PrepareError> {
+    let &PrepareInput {
+        ref ticket,
+        ref before,
         surface,
-        theme,
+        ref theme,
         paint_cap,
         report_cuts,
     } = input;
     let viewport = surface.viewport(ticket.canvas_size)?;
     let mut build = Build {
         viewport,
-        theme: &theme,
+        theme,
         measure,
         cancel,
         scales: &ticket.path_scales,
-        screen: ticket.screen.map(|unit| super::screen::Screen {
-            step: ticket.run.id.clone(),
-            unit,
-            marked: ticket
-                .run
-                .put
-                .iter()
-                .filter_map(super::screen::marked)
-                .collect(),
+        screen: ticket.screen.map(|([x, y], dpi)| {
+            let unit = 1.0 / x.min(y);
+            let dpi = f32::from(dpi.get());
+            super::screen::Screen {
+                step: ticket.run.id.clone(),
+                unit,
+                pixel: unit * 96.0 / dpi,
+                physical: Vec2::new(x, y) * (dpi / 96.0),
+                marked: ticket
+                    .run
+                    .put
+                    .iter()
+                    .filter_map(super::screen::marked)
+                    .collect(),
+            }
         }),
     };
     build.check_cancel()?;
     let mut after = before.clone();
     after.canvas = viewport;
+    // Labels and callouts read this too; the next step starts from what the drawing had.
+    after.unplaced = unplaced;
     after.halo = Some(theme.ink_halo());
+    after.builtin_overlay = after.surface == crate::record::Surface::Overlay
+        && matches!(surface, SurfaceGeometry::Overlay { .. })
+        && (**theme == Theme::default() || **theme == Theme::light());
     if !ticket.extras.is_empty() {
         after
             .extras
@@ -133,10 +163,19 @@ pub fn prepare(
             order.push(id.clone());
         }
     }
-    // A screen step lays every earlier label out again, so one over a new mark moves off it.
+    // A screen step lays every earlier label and outlined mark out again, so one over a new
+    // mark moves or shrinks off it. An arrow keeps its place, and a wash or bar is not an outline.
     if build.screen.is_some() {
         for (id, object) in &after.objects {
-            if matches!(&*object.source, Op::Callout(_)) && !sources.contains_key(id) {
+            let again = match &*object.source {
+                Op::Callout(_) => true,
+                Op::Highlight(highlight) => matches!(
+                    highlight.style,
+                    HighlightStyle::Box | HighlightStyle::Ring | HighlightStyle::Spotlight
+                ),
+                _ => false,
+            };
+            if again && !sources.contains_key(id) {
                 sources.insert(id.clone(), (object.item.handle, Arc::clone(&object.source)));
                 order.push(id.clone());
             }
@@ -186,7 +225,7 @@ pub fn prepare(
             rests
                 .entry(anim.target.clone())
                 .or_insert_with(Rest::default)
-                .set(anim.track, crate::motion::final_key(anim), &theme);
+                .set(anim.track, crate::motion::final_key(anim), theme);
             if anim.track == Track::Pos {
                 explicit_pos.insert(anim.target.clone());
             }
@@ -244,6 +283,7 @@ pub fn prepare(
                 transform: Affine::default(),
                 opacity: opacity.map_or(1.0, crate::Finite::get),
                 halo: false,
+                grounded: false,
             },
             Arc::clone(source),
             previous.as_ref(),
@@ -255,26 +295,77 @@ pub fn prepare(
         after.objects.insert(id, object);
     }
     if tables {
-        super::table::place(&sources, &before, &mut after, &removed, &mut build)?;
+        super::table::place(&sources, before, &mut after, &removed, &mut build)?;
     }
     let chart_bytes = if charts {
-        super::chart::place(&sources, &before, &mut after, &removed, &mut build)?
+        super::chart::place(&sources, before, &mut after, &removed, &mut build)?
     } else {
         0
     };
-    let (mut glides, prebuilt) =
+    let (mut glides, mut prebuilt) =
         nodes::place(&sources, &order, &rests, &mut after, &mut build, surface)?;
-    glides.retain(|glide| {
-        after
-            .handles
-            .get(&glide.target)
-            .is_some_and(|id| !explicit_pos.contains(id))
-    });
+    let pending = |prebuilt: &BTreeSet<WireId>| -> Vec<WireId> {
+        order
+            .iter()
+            .filter(|id| !prebuilt.contains(*id))
+            .filter(|id| {
+                !matches!(
+                    &*sources[*id].1,
+                    Op::Diagram(_)
+                        | Op::Node(_)
+                        | Op::Table(_)
+                        | Op::Row(_)
+                        | Op::Chart(_)
+                        | Op::Series(_)
+                )
+            })
+            .cloned()
+            .collect()
+    };
+    let unplaced = unplaced == Unplaced::Move
+        && build.screen.is_none()
+        && sources.values().any(|(handle, op)| {
+            handle.revision() == ticket.revision
+                && matches!(
+                    &**op,
+                    Op::Node(_) | Op::Diagram(_) | Op::Table(_) | Op::Chart(_)
+                )
+        });
+    if unplaced {
+        // What the model placed by hand is in the way wherever it comes in the step.
+        let by_hand: Vec<_> = pending(&prebuilt)
+            .into_iter()
+            .filter(|id| {
+                let source = &sources[id].1;
+                matches!(&**source, Op::Text(_) | Op::Shape(_) | Op::Path(_))
+                    && object::reference_ids(source).len()
+                        == usize::from(object::visual(source).is_some_and(|v| v.parent.is_some()))
+            })
+            .collect();
+        prebuilt.extend(by_hand.iter().cloned());
+        build_pending(by_hand, &sources, &rests, &mut after, &mut build, surface)?;
+    }
     for (id, object) in &mut after.objects {
         if let Some(rest) = rests.get(id) {
             object.rest = *rest;
         }
     }
+    let mut kept = Vec::with_capacity(glides.len());
+    for glide in glides {
+        let Some(id) = after.handles.get(&glide.target) else {
+            continue;
+        };
+        if explicit_pos.contains(id) {
+            continue;
+        }
+        let group = &after.objects[id];
+        let world = |pos| group.item.transform.point(pos);
+        let by = world(glide.to) - world(group.rest.pos);
+        if !before.objects.contains_key(id) || compound::can_glide(&after, glide.target, by)? {
+            kept.push(glide);
+        }
+    }
+    glides = kept;
     for Glide { target, to } in &glides {
         let id = after.handles.get(target).ok_or_else(invariant)?;
         let group = after.objects.get_mut(id).ok_or_else(invariant)?;
@@ -291,55 +382,15 @@ pub fn prepare(
             .or_insert(glide);
     }
     update_group_bounds(&mut after);
-    let mut pending: Vec<_> = order
-        .iter()
-        .filter(|id| !prebuilt.contains(*id))
-        .filter(|id| {
-            !matches!(
-                &*sources[*id].1,
-                Op::Diagram(_)
-                    | Op::Node(_)
-                    | Op::Table(_)
-                    | Op::Row(_)
-                    | Op::Chart(_)
-                    | Op::Series(_)
-            )
-        })
-        .cloned()
-        .collect();
-    // On the screen, labels go last, so each one sees every mark of its step.
-    if build.screen.is_some() {
+    if unplaced && compound::place_unplaced(&mut after, surface, &motions)? {
+        update_group_bounds(&mut after);
+    }
+    let mut pending = pending(&prebuilt);
+    // Callouts go last, so each one sees everything else in its step.
+    if build.screen.is_some() || after.unplaced == Unplaced::Move {
         pending.sort_by_key(|id| matches!(&*sources[id].1, Op::Callout(_)));
     }
-    while !pending.is_empty() {
-        build.check_cancel()?;
-        let Some(index) = pending
-            .iter()
-            .position(|id| after.objects.contains_key(id) || ready(&sources[id].1, &after))
-        else {
-            return Err(layout_error(ErrorCode::UnknownRef));
-        };
-        let id = pending.remove(index);
-        let (handle, source) = &sources[&id];
-        let previous = after.objects.get(&id).cloned();
-        let parent = parent(source, &after, previous.as_ref())?;
-        let mut object = if matches!(&**source, Op::Edge(_)) {
-            edges::build(
-                source,
-                *handle,
-                parent,
-                compound::direction(&after, parent, surface).0,
-                &after,
-                &mut build,
-                previous.as_ref(),
-            )?
-        } else {
-            build.primitive(source, *handle, parent, &after, previous.as_ref())?
-        };
-        object.rest = rests.get(&id).copied().unwrap_or_default();
-        after.handles.insert(*handle, id.clone());
-        after.objects.insert(id, object);
-    }
+    build_pending(pending, &sources, &rests, &mut after, &mut build, surface)?;
     for change in ticket.run.set.iter() {
         if let Some(anchor) = &change.behind {
             let anchor = after.objects.get(anchor).ok_or_else(invariant)?.item.handle;
@@ -350,10 +401,17 @@ pub fn prepare(
                 .behind = Some(anchor);
         }
     }
-    after.hold_dropped_anchors(&before);
-    edges::route(&mut after, &build)?;
-    update_group_bounds(&mut after);
-    edge_labels::separate(&mut after, &build)?;
+    after.hold_dropped_anchors(before);
+    let undetoured = if motions.is_empty() && edges::clearance::reuse(&mut after, before) {
+        Vec::new()
+    } else {
+        let mut routes = edges::route(&mut after, &build)?;
+        update_group_bounds(&mut after);
+        let ink = edge_labels::separate(&mut after, before, &mut routes.labels, &build)?;
+        let mut undetoured = edges::clearance::route(&mut after, &build, &routes)?;
+        edge_labels::follow_detours(&mut after, &routes.labels, &ink, &mut undetoured, &build)?;
+        undetoured
+    };
     for ((id, property), motion) in motions {
         let object = after.objects.get_mut(&id).ok_or_else(invariant)?;
         Arc::make_mut(object.motion.get_or_insert_with(Arc::default)).insert(property, motion);
@@ -366,7 +424,17 @@ pub fn prepare(
         // As for `objects`: the last removal leaves a root leaf the index charge misses.
         after.fits = BTreeMap::new();
     }
-    let (presentation_scale, mut envelopes) = validate_bounds(&after)?;
+    let (presentation_scale, mut envelopes) = match validate_bounds(&after) {
+        Err(PrepareError::Layout(error))
+            if error.code == ErrorCode::OutOfRange && !undetoured.is_empty() =>
+        {
+            for (id, item) in undetoured {
+                after.objects.get_mut(&id).ok_or_else(invariant)?.item = item;
+            }
+            validate_bounds(&after)?
+        }
+        bounds => bounds?,
+    };
     after.presentation_scale = presentation_scale;
     after.grow_content()?;
     for primitive in after
@@ -393,6 +461,14 @@ pub fn prepare(
     let surface_limit = after.presentation_limit;
     let mut total = PaintWork::default();
     for (id, object) in &mut after.objects {
+        let previous = before.objects.get(id);
+        if matches!(&*object.source, Op::Edge(_))
+            && let Some(old) = previous
+            && !Arc::ptr_eq(&old.item.primitives, &object.item.primitives)
+            && old.item == object.item
+        {
+            object.item.primitives = Arc::clone(&old.item.primitives);
+        }
         let envelope = envelopes
             .get(&object.item.handle)
             .copied()
@@ -406,7 +482,7 @@ pub fn prepare(
                 work
             }
         };
-        object.work = match (before.objects.get(id), paint_cap) {
+        object.work = match (previous, paint_cap) {
             (Some(old), _)
                 if Arc::ptr_eq(&old.item.primitives, &object.item.primitives)
                     && old.paint_scale.to_bits() == scale.to_bits() =>
@@ -466,7 +542,7 @@ pub fn prepare(
             before.views.get(&update.id).map(|view| &**view),
             &colors,
             &ends,
-            &theme,
+            theme,
             cancel,
             scratch.get_or_insert_with(MeshScratch::new),
         )
@@ -494,7 +570,7 @@ pub fn prepare(
                 continue;
             }
             build.check_cancel()?;
-            let geometry = Arc::new(old.restyled(&colors, &ends, &theme));
+            let geometry = Arc::new(old.restyled(&colors, &ends, theme));
             after.views.insert(id.clone(), Arc::clone(&geometry));
             views.push(PreparedView {
                 view: old.handle,
@@ -532,7 +608,7 @@ pub fn prepare(
         .map(|(_, object)| object.item.clone())
         .collect();
     items.sort_by_key(|item| item.handle);
-    let labels_cut = report_cuts && cuts_label(&items, &before, &mut build)?;
+    let labels_cut = report_cuts && cuts_label(&items, before, &mut build)?;
     let resident_bytes = residency(before.objects.values().map(|object| &object.item), &items)
         + heap::shared_bytes(before.objects.values(), after.objects.values())
         + heap::compiled_bytes(&ticket.step, &ticket.run)
@@ -551,11 +627,9 @@ pub fn prepare(
         return Err(PrepareError::OverResidency);
     }
     after.revision = ticket.revision;
+    after.unplaced = before.unplaced;
     after.version = Arc::new(());
     build.check_cancel()?;
-    // Only preparation reads the sizing facts, so the held result keeps none.
-    ticket.path_scales.clear();
-    ticket.views = Vec::new();
     Ok(PreparedStep {
         index: ticket.revision - 1,
         display: DisplayList { items },
@@ -567,9 +641,9 @@ pub fn prepare(
         resident_bytes,
         scratch_bytes,
         labels_cut,
-        ticket,
+        ticket: ticket.held(),
         base: Arc::clone(&before.version),
-        theme,
+        theme: Arc::clone(theme),
     })
 }
 
@@ -626,6 +700,32 @@ pub fn recover(
     cancel: &AtomicBool,
     paint_cap: Option<PaintWork>,
 ) -> Result<(SceneState, LayoutState), RecoveryError> {
+    let mut replay = |header, unplaced| {
+        replay(
+            header, log, surface, theme, measure, cancel, paint_cap, unplaced,
+        )
+    };
+    match replay(header.clone(), Unplaced::Move) {
+        // A drawing saved before new things were moved may only fit without the moves.
+        Err(error) if error.error.may_come_from_a_move() => replay(header, Unplaced::Leave),
+        replayed => replayed,
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "recovery's own inputs, and whether to move new things"
+)]
+fn replay(
+    header: Begin,
+    log: &[SceneEvent],
+    surface: SurfaceGeometry,
+    theme: &Arc<Theme>,
+    measure: &mut dyn TextMeasure,
+    cancel: &AtomicBool,
+    paint_cap: Option<PaintWork>,
+    unplaced: Unplaced,
+) -> Result<(SceneState, LayoutState), RecoveryError> {
     if log.len() > crate::limits::MAX_STEPS * 2 {
         return Err(crate::StepError::new(ErrorCode::TooLong).into());
     }
@@ -642,12 +742,16 @@ pub fn recover(
             SceneEvent::Step { .. } => {}
         }
     }
+    let start = |scene: &SceneState| LayoutState {
+        unplaced,
+        ..LayoutState::new(scene)
+    };
     let mut layout = None;
     let scene = SceneState::replay_observe(
         header,
         log,
         |scene, event, committed| -> Result<(), RecoveryError> {
-            let before = layout.get_or_insert_with(|| LayoutState::new(scene));
+            let before = layout.get_or_insert_with(|| start(scene));
             match event {
                 SceneEvent::Step { revision, .. } if !skipped.contains(revision) => {
                     let result = (|| {
@@ -680,7 +784,7 @@ pub fn recover(
             Ok(())
         },
     )?;
-    let layout = layout.unwrap_or_else(|| LayoutState::new(&scene));
+    let layout = layout.unwrap_or_else(|| start(&scene));
     Ok((scene, layout))
 }
 
@@ -733,6 +837,46 @@ fn parent(
                 .ok_or_else(|| layout_error(ErrorCode::UnknownRef))
         })
         .transpose()
+}
+/// Builds what isn't measured with a container, each once everything it refers to is placed.
+fn build_pending(
+    mut pending: Vec<WireId>,
+    sources: &BTreeMap<WireId, (Handle, Arc<Op>)>,
+    rests: &BTreeMap<WireId, Rest>,
+    after: &mut LayoutState,
+    build: &mut Build<'_>,
+    surface: SurfaceGeometry,
+) -> Result<(), PrepareError> {
+    while !pending.is_empty() {
+        build.check_cancel()?;
+        let Some(index) = pending
+            .iter()
+            .position(|id| after.objects.contains_key(id) || ready(&sources[id].1, after))
+        else {
+            return Err(layout_error(ErrorCode::UnknownRef));
+        };
+        let id = pending.remove(index);
+        let (handle, source) = &sources[&id];
+        let previous = after.objects.get(&id).cloned();
+        let parent = parent(source, after, previous.as_ref())?;
+        let mut object = if matches!(&**source, Op::Edge(_)) {
+            edges::build(
+                source,
+                *handle,
+                (parent, compound::direction(after, parent, surface).0),
+                after,
+                build,
+                previous.as_ref(),
+                std::iter::empty(),
+            )?
+        } else {
+            build.primitive(source, *handle, parent, after, previous.as_ref())?
+        };
+        object.rest = rests.get(&id).copied().unwrap_or_default();
+        after.handles.insert(*handle, id.clone());
+        after.objects.insert(id, object);
+    }
+    Ok(())
 }
 fn ready(source: &Op, state: &LayoutState) -> bool {
     let has = |anchor: &Anchor| match anchor {
@@ -809,7 +953,7 @@ fn patch(source: &Op, change: &Change) -> Op {
             };
         }
         // A filled object's colour is its fill too, as an `anim` colour track paints fill and
-        // outline; unlike a track, a set leaves a shape's label at the theme foreground.
+        // outline; unlike a track, a set reselects the label ink during layout.
         // shortcut: a set cannot give a filled shape an outline unlike its fill; remove and put it.
         macro_rules! filled {
             ($value:expr) => {{
@@ -872,16 +1016,16 @@ fn update_group_bounds(state: &mut LayoutState) {
             };
             let (bounds, title) = match object.title {
                 Some(size) => {
-                    let (bounds, origin) = compound::banded(contents, size);
-                    (bounds, Some(origin))
+                    let (bounds, ink) = compound::banded(contents, size);
+                    (bounds, Some(ink))
                 }
                 None => (contents, None),
             };
             if bounds != object.item.bounds {
                 object.item.bounds = bounds;
-                if let Some(origin) = title {
+                if let Some(ink) = title {
                     object.item.primitives =
-                        compound::retitle(&object.item.primitives, bounds, origin);
+                        compound::retitle(&object.item.primitives, bounds, ink);
                 }
                 changed = true;
             }
@@ -897,7 +1041,7 @@ fn diagram_fit(state: &LayoutState, object: &Placed) -> f32 {
     let mut fit = 1.0_f32;
     let mut next = Some(object);
     while let Some(object) = next {
-        fit *= state.fits.get(&object.item.handle).copied().unwrap_or(1.0);
+        fit *= state.fit(object.item.handle).scale;
         next = object
             .item
             .parent
@@ -1056,6 +1200,7 @@ mod tests {
                 Prim::Fill { points, color },
             ]),
             halo: false,
+            grounded: false,
         };
         assert_eq!(
             residency(

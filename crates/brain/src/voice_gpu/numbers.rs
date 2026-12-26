@@ -95,7 +95,7 @@ pub(super) fn spell<'a>(text: &'a str, language: &str) -> Cow<'a, str> {
         let span = &text[from..to];
         let body = span.trim_start_matches(['(', '[', '{', '"', '\'', '“', '‘', '«', '¿', '¡']);
         let token = body.trim_end().trim_end_matches([
-            ')', ']', '}', '"', '\'', '”', '’', '»', '.', ',', ':', ';', '!', '?',
+            ')', ']', '}', '"', '\'', '”', '’', '»', '.', '…', ',', ':', ';', '!', '?',
         ]);
         if let Some(words) = locale.token(token) {
             let at = to - body.len();
@@ -339,6 +339,32 @@ mod tests {
         ] {
             assert_eq!(spell(raw, lang), spoken, "{lang}: {raw}");
         }
+    }
+
+    #[test]
+    fn spells_small_cardinals_before_a_sentence_ellipsis() {
+        let cases = [
+            ("en-US", "There are 16", "There are sixteen"),
+            ("es-ES", "Aquí hay 16", "Aquí hay dieciséis"),
+            ("fr-FR", "Là, il y en a 16", "Là, il y en a seize"),
+            ("pt-BR", "Aqui há 16", "Aqui há dezesseis"),
+        ];
+        for end in [".", "…"] {
+            assert_eq!(
+                cases.map(|(lang, raw, _)| spell(&format!("{raw}{end}"), lang).into_owned()),
+                cases.map(|(_, _, spoken)| format!("{spoken}{end}")),
+                "sentence ending {end}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_ellipsis_preserves_decimal_and_non_prose_boundaries() {
+        assert_eq!(
+            spell("“16.5…” R2D2… v2.1… 1.2.3… 2026-12-03… 16…17", "en"),
+            "“sixteen point five…” R2D2… v2.1… 1.2.3… 2026-12-03… 16…17"
+        );
+        assert_eq!(spell("«16,5…»", "fr-FR"), "«seize virgule cinq…»");
     }
 
     #[test]

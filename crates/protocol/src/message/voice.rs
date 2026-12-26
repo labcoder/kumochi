@@ -50,6 +50,41 @@ const _: () = assert!(
     "a transcript fits a data frame"
 );
 
+/// The language spoken replies use, whichever voice and model speak them. New ones go last.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SpokenLanguage {
+    /// American English.
+    #[default]
+    English,
+    /// Spanish.
+    Spanish,
+    /// French.
+    French,
+    /// Brazilian Portuguese.
+    BrazilianPortuguese,
+}
+
+impl SpokenLanguage {
+    /// Every language, in wire order.
+    pub const ALL: [Self; 4] = [
+        Self::English,
+        Self::Spanish,
+        Self::French,
+        Self::BrazilianPortuguese,
+    ];
+
+    /// Its BCP 47 tag, as `config.toml` stores it.
+    #[must_use]
+    pub const fn tag(self) -> &'static str {
+        match self {
+            Self::English => "en",
+            Self::Spanish => "es",
+            Self::French => "fr",
+            Self::BrazilianPortuguese => "pt-BR",
+        }
+    }
+}
+
 /// A spoken segment of one run, numbered from 0.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct SegmentId(pub u32);
@@ -114,6 +149,10 @@ pub enum HoldFailure {
     DecodeFailed,
     /// No account or connection is ready to answer, so no microphone opened.
     NoConnection,
+    /// The model server on this computer isn't answering, or hasn't answered yet.
+    LocalNotAnswering,
+    /// The model on this computer can't answer for another reason.
+    LocalUnavailable,
 }
 
 /// A committed step: its scene and its lifetime index there.
@@ -186,8 +225,25 @@ pub enum Narration {
 pub struct VoiceView {
     /// Speech to text.
     pub speech_input: PartState,
-    /// Text to speech.
+    /// Text to speech in English.
     pub spoken_replies: PartState,
+    /// Text to speech in the other languages, or `None` where this brain can't offer it. Appended.
+    pub multilingual: Option<PartState>,
+    /// The voice that runs on the graphics card, or `None` where it can be neither set up nor removed.
+    /// Appended.
+    pub gpu: Option<CardVoice>,
+}
+
+/// The graphics card's voice. Setting it up and cleaning up after it have separate conditions: a card
+/// since taken out can leave files that nothing here can use.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CardVoice {
+    /// Its state, as the other parts report theirs.
+    pub state: PartState,
+    /// Whether this computer can run it.
+    pub setup: bool,
+    /// Whether it has files on disk to remove, whole or not.
+    pub files: bool,
 }
 
 /// One voice part's state. Append only: the tags travel.

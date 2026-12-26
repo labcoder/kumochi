@@ -12,7 +12,7 @@ use crate::drawing::tests::{staged, system_dark};
 use crate::platform::capture::{Op, Reply, Stand};
 
 const HOLD: CaptureFor = CaptureFor::Gesture(GestureId(7));
-const ADMITTED: Admission = Admission::Screen(TalkHeld([None; 2]));
+const ADMITTED: Admission = Admission::Screen(TalkHeld([None; 4]), None);
 /// The acquire's bound and the lease's lifetime, written out so a change shows here.
 const BOUND: Duration = Duration::from_millis(250);
 const LIFETIME: Duration = Duration::from_secs(3);
@@ -106,7 +106,7 @@ fn excluding(shell: &mut Shell, base: u64, now: Instant) -> Vec<Out> {
     let snapshots = asks(shell);
     assert_eq!(
         ops(&snapshots).len(),
-        7,
+        8,
         "every window slot's snapshot; the drawing slot's is answered in place"
     );
     read(shell, snapshots, base, now);
@@ -147,7 +147,7 @@ fn a_watch_denial_is_final_for_screen_release_but_leaves_the_dock_placed() {
     shell.native(
         NativeEvent::WatchStarted {
             lease,
-            started: false,
+            started: Err(Unstarted::Gone),
         },
         now,
     );
@@ -158,7 +158,7 @@ fn a_watch_denial_is_final_for_screen_release_but_leaves_the_dock_placed() {
     shell.native(
         NativeEvent::WatchStarted {
             lease,
-            started: true,
+            started: Ok(()),
         },
         now,
     );
@@ -168,6 +168,37 @@ fn a_watch_denial_is_final_for_screen_release_but_leaves_the_dock_placed() {
         Err(Refusal::NoWatch)
     );
     assert_eq!(shell.placing.shown(), Shown::At(Position::Center));
+    assert_eq!(sent(&heard).len(), 0);
+}
+
+/// A start refused only for now, as when a fresh app's first hold found the mouse worker's window
+/// not yet published, refuses that lease's release alone: the next lease starts and is ready.
+/// Mutation: latch every refused start in `watch_failed`.
+#[test]
+fn a_start_refused_for_now_refuses_only_its_own_release() {
+    let now = Instant::now();
+    let (mut shell, heard) = connected(now);
+    let (lease, _) = starting(&mut shell, 0, now);
+    shell.native(
+        NativeEvent::WatchStarted {
+            lease,
+            started: Err(Unstarted::NotNow),
+        },
+        now,
+    );
+    assert_eq!(shell.capture.stand(), Stand::Restoring);
+    let restore = asks(&mut shell);
+    land(&mut shell, restore, now);
+    assert!(!shell.ready_to_release(lease, now));
+    let (next, _) = starting(&mut shell, 10, now);
+    shell.native(
+        NativeEvent::WatchStarted {
+            lease: next,
+            started: Ok(()),
+        },
+        now,
+    );
+    assert!(shell.ready_to_release(next, now));
     assert_eq!(sent(&heard).len(), 0);
 }
 
@@ -188,7 +219,7 @@ fn a_revoked_start_cannot_acknowledge_a_later_lease() {
     let restore = asks(&mut shell);
     land(&mut shell, restore, now);
     let (new, _) = starting(&mut shell, 10, now);
-    for started in [true, false] {
+    for started in [Ok(()), Err(Unstarted::Gone)] {
         shell.native(
             NativeEvent::WatchStarted {
                 lease: old,
@@ -201,7 +232,7 @@ fn a_revoked_start_cannot_acknowledge_a_later_lease() {
     shell.native(
         NativeEvent::WatchStarted {
             lease: new,
-            started: true,
+            started: Ok(()),
         },
         now,
     );
@@ -238,7 +269,7 @@ fn a_screen_or_display_change_during_start_refuses_even_before_its_wake() {
         shell.native(
             NativeEvent::WatchStarted {
                 lease,
-                started: true,
+                started: Ok(()),
             },
             now,
         );
@@ -257,7 +288,7 @@ fn a_new_display_stops_a_listening_watch_before_restoring_its_surfaces() {
     shell.native(
         NativeEvent::WatchStarted {
             lease,
-            started: true,
+            started: Ok(()),
         },
         now,
     );
@@ -280,7 +311,7 @@ fn a_new_display_cancels_written_capture_without_uncovering_its_windows() {
     shell.native(
         NativeEvent::WatchStarted {
             lease,
-            started: true,
+            started: Ok(()),
         },
         now,
     );
@@ -1165,6 +1196,85 @@ fn a_lapse_the_link_won_t_take_ends_the_connection() {
     assert_eq!(sent(&heard).len(), 0);
 }
 
+#[test]
+fn a_refused_capture_lapse_disarms_the_rest_before_the_pump_waits() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use std::task::{Context, Waker};
+
+    use kumochi_render::EventSink;
+    use kumochi_shell_core::presenter::owner::{Port, WakeKind};
+
+    let wired = Report::wired(&[Role::Surfaces, Role::Keys, Role::Pointer]);
+    let jobs = crate::drawing::tests::Jobs::default();
+    let (mut shell, heard, stage) = super::drawing_tests::presented_with(&jobs, wired);
+    let now = Instant::now();
+    shell.native(NativeEvent::Display(Changed::default()), now);
+    let excludes = excluding(&mut shell, 0, now);
+    land(&mut shell, excludes, now);
+    let [cover] = covers(&stage)[..] else {
+        panic!("the drawing host owes a cover receipt");
+    };
+    report(&mut shell, excluded(&stage, cover, true), now);
+    assert_eq!(shell.capture.stand(), Stand::Granted);
+    shell.capture.publish(LeaseGeneration(1), 1, HOLD);
+
+    shell.drawn();
+    while let Some(frame) = stage.answer(kumochi_render::Outcome::Presented, None) {
+        report(&mut shell, frame, now);
+        shell.drawn();
+    }
+    let at = now + Duration::from_secs(30);
+    shell.drive(|driver| driver.arm_watchdog(Some((at, WakeKind::AuthoredRest))));
+    assert!(shell.fine_drawing_wait(at));
+    assert_eq!(shell.drawn(), Some(at), "no earlier painter deadline");
+    let session = shell.session.clone().expect("connected");
+    let (_links, links) = async_channel::unbounded();
+    let (_natives, natives) = async_channel::unbounded();
+    let (sink, events) = crate::drawing::route();
+    let wait = Rc::new(());
+    let ends = Cell::new(0);
+    let timer = |deadline| {
+        let rest = (deadline == at).then(|| Rc::clone(&wait));
+        async move {
+            std::future::pending::<()>().await;
+            drop(rest);
+        }
+    };
+    let mut pump = pin!(run(
+        shell,
+        links,
+        natives,
+        Some(Stage { events, timer }),
+        wired,
+        |act| {
+            if matches!(act, Act::End(..)) {
+                ends.set(ends.get() + 1);
+            }
+        },
+        |_| {},
+    ));
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(pump.as_mut().poll(&mut cx).is_pending());
+    assert_eq!(Rc::strong_count(&wait), 2, "the authored wait is pending");
+    #[cfg(windows)]
+    assert_eq!(crate::platform::fine_held(), 1);
+    assert_eq!(ends.get(), 0);
+
+    session.close();
+    assert!(sink.post(stage.report(StageReport::Warmed)).is_ok());
+    assert!(pump.as_mut().poll(&mut cx).is_pending());
+    assert_eq!(ends.get(), 1, "the lapse's refusal ended the session");
+    assert_eq!(sent(&heard), []);
+    assert_eq!(
+        Rc::strong_count(&wait),
+        1,
+        "the rest ended in the same turn"
+    );
+    #[cfg(windows)]
+    assert_eq!(crate::platform::fine_held(), 0);
+}
+
 /// `connected`'s shell with the drawing owner over a fake stage in place of the refuser.
 fn drawing(now: Instant) -> (Shell, fixture::Stage, Receiver<ControlToBrain>) {
     let (mut shell, heard) = connected(now);
@@ -1303,6 +1413,73 @@ fn a_lease_over_an_open_host_is_granted_only_once_the_stage_confirms_its_cover()
         }
         assert_eq!(sent(&heard).len(), 0);
     }
+}
+
+/// Opens the host under lease 1 as a sample coming due does; the pump's turn is left to end.
+fn opened_under_the_lease(shell: &mut Shell, stage: &fixture::Stage) -> HostId {
+    drawings(shell).open();
+    let asked = stage.controls();
+    let [
+        Asked::Open {
+            host,
+            lease: Some(LeaseGeneration(1)),
+            ..
+        },
+    ] = asked[..]
+    else {
+        panic!("one open, covered under the lease: {asked:?}");
+    };
+    host
+}
+
+/// The stage's last cover ask puts `host` back under lease 1.
+fn put_back(stage: &fixture::Stage, host: HostId) -> Asked {
+    let asked = covers(stage);
+    let Some(&restore) = asked.last().filter(|last| {
+        matches!(
+            last,
+            Asked::Restore { host: covered, lease: LeaseGeneration(1), .. } if *covered == host
+        )
+    }) else {
+        panic!("the open's cover is put back last: {asked:?}");
+    };
+    restore
+}
+
+/// A host that opens while the lease's first snapshots are still out is covered by its open. A
+/// lease that fails before they are all in still puts that cover back: a host left holding it
+/// refuses every later lease's cover until it retires. Mutation: free every receipt of a lease
+/// revoked before its excludes begin.
+#[test]
+fn a_host_opened_while_snapshots_are_out_is_put_back_when_the_lease_fails() {
+    let now = Instant::now();
+    let (mut shell, stage, _heard) = drawing(now);
+    assert_eq!(shell.request_capture(HOLD, ADMITTED, now), Ok(()));
+    let mut snapshots = asks(&mut shell);
+    let host = opened_under_the_lease(&mut shell, &stage);
+    shell.exclusion_turn(now);
+    let pending = snapshots.pop().expect("a window's snapshot");
+    reply(&mut shell, pending, Reply::Failed, now);
+    shell.exclusion_turn(now);
+    let restore = put_back(&stage, host);
+    report(&mut shell, restored(&stage, restore), now);
+    assert_eq!(shell.capture.stand(), Stand::Idle, "the next lease is free");
+}
+
+/// A lease that is revoked and gone in the pump turn its host opened in leaves no slot to hold
+/// the host, so the turn's end puts the open's cover back itself. Mutation: drop a bind whose
+/// lease is over.
+#[test]
+fn a_host_whose_lease_ended_in_the_turn_it_opened_in_is_put_back() {
+    let now = Instant::now();
+    let (mut shell, stage, _heard) = drawing(now);
+    assert_eq!(shell.request_capture(HOLD, ADMITTED, now), Ok(()));
+    drop(asks(&mut shell));
+    let host = opened_under_the_lease(&mut shell, &stage);
+    shell.capture.revoke();
+    assert_eq!(shell.capture.stand(), Stand::Idle, "nothing was held");
+    shell.exclusion_turn(now);
+    put_back(&stage, host);
 }
 
 #[test]
@@ -1538,4 +1715,138 @@ fn an_open_that_fails_after_its_lease_ended_revokes_no_later_lease() {
         "the open asked under the first lease revokes only that one"
     );
     assert_eq!(sent(&heard).len(), 0);
+}
+
+/// A capture and a pull refuse each other for as long as the other may still show or see him move.
+/// Mutations: read only the held pull; admit a pull under a lease, or once its windows are back
+/// while the brain's capture is still out.
+#[test]
+fn a_capture_and_a_pull_refuse_each_other() {
+    let now = Instant::now();
+    let (mut shell, _heard) = connected(now);
+    shell.pulls = pull::KumoPull::enabled();
+    let open = Some(kumochi_shell_core::presence::geometry::peek::Visibility::Open);
+    let g = DockGeometry::new(Position::TopCenter, [0, 0, 800, 600], 1.0, open);
+    shell.pulls.placed(g, now);
+    let grab = |shell: &mut Shell, stamp| {
+        let press = Arc::new(stamp);
+        let ask = NativeEvent::GrabKumo(Arc::downgrade(&press), pull::Origin::Dock, [400, 60]);
+        shell.native(ask, now);
+        shell.pulls.held() == Some(stamp)
+    };
+    let busy = Err(Refusal::Busy);
+
+    assert!(grab(&mut shell, 7));
+    assert_eq!(shell.request_capture(HOLD, ADMITTED, now), busy);
+    shell.pulls.window_opened();
+    shell.pulls.cancel();
+    assert_eq!(shell.request_capture(HOLD, ADMITTED, now), busy, "closing");
+    shell.pulls.window_closed();
+    shell.owed.clear();
+
+    granted(&mut shell, 0, now);
+    assert!(!grab(&mut shell, 8), "a capture may take a frame");
+    shell.capture.revoke();
+    assert!(!grab(&mut shell, 9), "its windows aren't restored yet");
+    shell.exclusion_turn(now);
+    let restore = asks(&mut shell);
+    land(&mut shell, restore, now);
+    assert_eq!(shell.capture.stand(), Stand::Idle);
+    shell.capture.publish(LeaseGeneration(1), 1, HOLD);
+    assert!(!grab(&mut shell, 10), "the brain may still be taking it");
+    shell.capture.finished(1, HOLD);
+    assert!(grab(&mut shell, 11));
+}
+
+/// Seated, he is left out of a capture in his own slot. Mutations: refuse while he sits, for hours;
+/// admit one as he settles, as he flies home, with no window of his own or with his puffs' sheet
+/// open; grant one with his window missing, or gone for another before it is covered.
+#[test]
+fn a_capture_leaves_out_a_seated_kumo_and_waits_while_he_moves() {
+    let start = Instant::now();
+    let now = start + Duration::from_secs(1);
+    let seated = |window: bool| {
+        let (mut shell, heard) = connected(now);
+        shell.pulls = pull::KumoPull::enabled();
+        let open = Some(kumochi_shell_core::presence::geometry::peek::Visibility::Open);
+        let g = DockGeometry::new(Position::TopCenter, [0, 0, 800, 600], 1.0, open);
+        shell.pulls.placed(g, start);
+        assert!(shell.pulls.grab(7, pull::Origin::Dock, [400, 60], start));
+        if window {
+            shell.pulls.window_opened();
+        }
+        let body = kumochi_shell_core::presence::kumo::Body {
+            floor: [300.0, 200.0],
+            width: 32.0,
+        };
+        let seat = seat::Perched { revision: 1, body };
+        shell.pulls.step(pointer::PullInput::Landed(seat), start);
+        (shell, heard)
+    };
+    let busy = Err(Refusal::Busy);
+    let full = kumochi_shell_core::presence::kumo::Motion::Full;
+
+    for (kumo, stand) in [
+        (
+            [Reply::Read(Some(Held { life: 90 })), Reply::Done],
+            Stand::Granted,
+        ),
+        (
+            [Reply::Read(Some(Held { life: 90 })), Reply::Gone],
+            Stand::Restoring,
+        ),
+        ([Reply::Read(None), Reply::Done], Stand::Idle),
+    ] {
+        let (mut shell, _heard) = seated(true);
+        assert_eq!(shell.request_capture(HOLD, ADMITTED, now), busy, "settling");
+        shell.pulls.sample(now, full);
+        assert_eq!(shell.request_capture(HOLD, ADMITTED, now), Ok(()));
+        let (his, others): (Vec<_>, Vec<_>) = asks(&mut shell)
+            .into_iter()
+            .partition(|(ask, _)| ask.slot == Slot::Kumo);
+        read(&mut shell, others, 0, now);
+        for out in his {
+            reply(&mut shell, out, kumo[0], now);
+        }
+        for out in asks(&mut shell) {
+            let covered = if out.0.slot == Slot::Kumo {
+                kumo[1]
+            } else {
+                Reply::Done
+            };
+            reply(&mut shell, out, covered, now);
+        }
+        assert_eq!(shell.capture.stand(), stand);
+    }
+
+    let (mut shell, _heard) = seated(true);
+    shell.pulls.sample(now, full);
+    shell.pulls.perched(None, now);
+    assert_eq!(
+        shell.request_capture(HOLD, ADMITTED, now),
+        busy,
+        "going home"
+    );
+
+    for (window, sheet, admitted) in [
+        (true, false, Ok(())),
+        (false, false, busy),
+        (false, true, busy),
+        (true, true, busy),
+    ] {
+        let (mut shell, _heard) = seated(window);
+        shell.pulls.sample(now, full);
+        if sheet {
+            shell.pulls.sheet_opened();
+        }
+        let asked = shell.request_capture(HOLD, ADMITTED, now);
+        assert_eq!(asked, admitted, "seated: window {window}, sheet {sheet}");
+    }
+
+    let (mut shell, _heard) = connected(now);
+    shell.pulls = pull::KumoPull::enabled();
+    shell.pulls.sheet_opened();
+    assert_eq!(shell.request_capture(HOLD, ADMITTED, now), busy, "no seat");
+    shell.pulls.sheet_closed();
+    assert_eq!(shell.request_capture(HOLD, ADMITTED, now), Ok(()));
 }

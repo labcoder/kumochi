@@ -99,6 +99,14 @@ impl super::Host for Windows {
     const VOICE_MODELS: kumochi_shell_core::settings::VoiceModels =
         kumochi_shell_core::settings::VoiceModels::BOTH;
 
+    const SET_TASKBAR: Option<super::SetTaskbar> = Some(|attempt| {
+        use kumochi_shell_core::settings::TaskbarApplication::{Applied, Refused};
+        match taskbar::set(attempt) {
+            Ok(()) => Applied,
+            Err(_) => Refused,
+        }
+    });
+
     /// The brain erases Credential Manager's entries, Kumochi's folders and its Claude Code folder.
     const DELETE_EVERYTHING: bool = !constants::SCOPED_GATE;
 
@@ -120,8 +128,12 @@ impl super::Host for Windows {
     }
 
     /// The ordinary link, which relaunches its detached brain and offers Retry.
-    fn link(events: Sender<LinkEvent>) -> std::io::Result<(LinkHandle, LinkStart)> {
-        link::prepare(events, AudioSession::QueuedRequired, Narration::Plain)
+    fn link(
+        events: Sender<LinkEvent>,
+        narration: Narration,
+        _live_budget: Option<u32>,
+    ) -> std::io::Result<(LinkHandle, LinkStart)> {
+        link::prepare(events, AudioSession::QueuedRequired, narration)
     }
 
     /// Only the app's own: Windows' system requests aren't asked yet.
@@ -204,6 +216,17 @@ mod tests {
     use super::*;
     use crate::platform::Host as _;
 
+    #[cfg(debug_assertions)]
+    #[test]
+    fn a_launch_that_draws_conducts_two_narrated_steps() {
+        use crate::platform::shell::narration;
+
+        let (events, receiver) = async_channel::unbounded();
+        let asked = narration(Windows::VOICE_MODELS, true);
+        let prepared = Windows::link(events, asked, None).expect("the ordinary link prepares");
+        link::conduct_fixture::conducts_two_steps("nativeshell-two-steps", prepared, receiver);
+    }
+
     #[test]
     fn scoped_gate_refuses_native_host_overrides_before_claiming_the_run() {
         for present in ["NSH_FPS", "NSH_RESTART_AFTER"] {
@@ -239,15 +262,68 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_executable_names_its_edition_for_the_taskbar() {
-        let expected = if constants::GATE_IDENTITY {
+    /// What this executable's version resource calls it.
+    fn edition() -> &'static str {
+        if constants::GATE_IDENTITY {
             "Kumochi Gate"
         } else if cfg!(debug_assertions) {
             "Kumochi Dev"
         } else {
             "Kumochi"
+        }
+    }
+
+    /// With a real window of this test executable, whose title is something else.
+    #[test]
+    #[expect(unsafe_code, reason = "makes a hidden window for the read to name")]
+    fn a_windows_app_is_named_by_its_programs_description_and_never_the_title() {
+        use kumochi_shell_core::platform::host::{HostId, app_name};
+        use windows::Win32::System::Threading::GetCurrentThreadId;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_POPUP,
         };
+        use windows::core::w;
+
+        // SAFETY: creates a hidden window of a system class on this thread.
+        let window = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                w!("STATIC"),
+                w!("A title"),
+                WS_POPUP,
+                0,
+                0,
+                1,
+                1,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        .expect("Windows creates a hidden test window");
+        // SAFETY: takes no arguments.
+        let thread = unsafe { GetCurrentThreadId() };
+        let id = HostId {
+            window: window.0.expose_provenance(),
+            process: std::process::id(),
+            thread,
+        };
+        let named = app_name(id);
+        let other = app_name(HostId {
+            thread: thread + 1,
+            ..id
+        });
+        // SAFETY: this thread's own window, destroyed once.
+        unsafe { DestroyWindow(window) }.expect("the test window goes");
+        assert_eq!(named.expect("a name").as_str(), edition());
+        assert_eq!(other, None, "not that window any more");
+        assert_eq!(app_name(id), None, "a window that's gone");
+    }
+
+    #[test]
+    fn the_executable_names_its_edition_for_the_taskbar() {
+        let expected = edition();
         let info = version_info();
         let text = |key| {
             let value = query(&info, &format!(r"\StringFileInfo\040904B0\{key}"))?;

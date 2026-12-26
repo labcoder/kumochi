@@ -2,7 +2,11 @@
 //! the size and SHA-256 it must have. The brain downloads and checks against this table, and
 //! `cargo xtask voice-assets` links dev copies from it; nothing else lists these files.
 
+pub mod mac_arm64;
+
 use serde::{Deserialize, Serialize};
+
+use crate::message::SpokenLanguage;
 
 /// One of the parts a user installs separately. Append only: the tags travel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -14,18 +18,37 @@ pub enum VoicePart {
     /// LFM3-Audio 2B (`Q4_K_M`) on the graphics card through llama.cpp's Vulkan build, text to
     /// speech. Dormant: nothing loads it yet, and the shell doesn't list it.
     SpokenRepliesGpu,
+    /// Supertonic 3 (int8) on the CPU through sherpa-onnx, text to speech in the languages Phonon
+    /// doesn't speak. Dormant: nothing loads it yet, and the shell doesn't list it.
+    SpokenRepliesMultilingual,
 }
 
 impl VoicePart {
     /// Every part, in the order the UI lists them.
-    pub const ALL: [Self; 3] = [
+    pub const ALL: [Self; 4] = [
         Self::SpeechInput,
         Self::SpokenReplies,
         Self::SpokenRepliesGpu,
+        Self::SpokenRepliesMultilingual,
     ];
 
     /// How many parts there are.
     pub const COUNT: usize = Self::ALL.len();
+
+    /// The part whose voice speaks `language` on the CPU. The one place that's decided.
+    pub const fn speaking(language: SpokenLanguage) -> Self {
+        match language {
+            SpokenLanguage::English => Self::SpokenReplies,
+            SpokenLanguage::Spanish
+            | SpokenLanguage::French
+            | SpokenLanguage::BrazilianPortuguese => Self::SpokenRepliesMultilingual,
+        }
+    }
+
+    /// Whether installing the part turns talk-back on for a user who never chose: a CPU voice does.
+    pub const fn turns_on_talk_back(self) -> bool {
+        matches!(self, Self::SpokenReplies | Self::SpokenRepliesMultilingual)
+    }
 
     /// The part's folder under [`MODELS_DIR`].
     pub const fn dir(self) -> &'static str {
@@ -33,6 +56,7 @@ impl VoicePart {
             Self::SpeechInput => "speech-input",
             Self::SpokenReplies => "spoken-replies",
             Self::SpokenRepliesGpu => "spoken-replies-gpu",
+            Self::SpokenRepliesMultilingual => "spoken-replies-multilingual",
         }
     }
 
@@ -40,7 +64,7 @@ impl VoicePart {
     pub fn natives(self) -> &'static [NativeFile] {
         match self {
             Self::SpokenRepliesGpu => GPU_NATIVE_FILES,
-            Self::SpeechInput | Self::SpokenReplies => &[],
+            Self::SpeechInput | Self::SpokenReplies | Self::SpokenRepliesMultilingual => &[],
         }
     }
 
@@ -77,6 +101,11 @@ macro_rules! parakeet {
 macro_rules! lfm3 {
     ($file:literal) => {
         concat!("https://huggingface.co/LiquidAI/LFM3-Audio-2B-GGUF/resolve/39670cb5c42e9c4bfe046519ba7ffbe47f9552ad/", $file)
+    };
+}
+macro_rules! supertonic {
+    ($file:literal) => {
+        concat!("https://huggingface.co/csukuangfj2/sherpa-onnx-supertonic-3-tts-int8-2026-05-11/resolve/cca5a0e6c96e1d2c720986bf7e75fcc81dee3ae4/", $file)
     };
 }
 macro_rules! phonon {
@@ -158,9 +187,59 @@ pub const MODEL_FILES: &[ModelFile] = &[
         bytes: 303_811_840,
         sha256: "2b6648b1fd48af16aa0877b0592b144d15070783673e038a379fdbc51d40e365",
     },
+    // In the order the worker hands them to the voice.
+    ModelFile {
+        part: VoicePart::SpokenRepliesMultilingual,
+        name: "duration_predictor.int8.onnx",
+        url: supertonic!("duration_predictor.int8.onnx"),
+        bytes: 3_700_147,
+        sha256: "c3eb91414d5ff8a7a239b7fe9e34e7e2bf8a8140d8375ffb14718b1c639325db",
+    },
+    ModelFile {
+        part: VoicePart::SpokenRepliesMultilingual,
+        name: "text_encoder.int8.onnx",
+        url: supertonic!("text_encoder.int8.onnx"),
+        bytes: 36_416_150,
+        sha256: "c7befd5ea8c3119769e8a6c1486c4edc6a3bc8365c67621c881bbb774b9902ff",
+    },
+    ModelFile {
+        part: VoicePart::SpokenRepliesMultilingual,
+        name: "vector_estimator.int8.onnx",
+        url: supertonic!("vector_estimator.int8.onnx"),
+        bytes: 78_400_833,
+        sha256: "20cd86fa5c6effedfda0e7cffe5b0569ca401c440a0c3a1d72bf39286c0db3fd",
+    },
+    ModelFile {
+        part: VoicePart::SpokenRepliesMultilingual,
+        name: "vocoder.int8.onnx",
+        url: supertonic!("vocoder.int8.onnx"),
+        bytes: 25_991_073,
+        sha256: "e923d60f53f95eb1ce235f1dc33ec56d9c057823c96fa6f8acf98f32b0da6152",
+    },
+    ModelFile {
+        part: VoicePart::SpokenRepliesMultilingual,
+        name: "tts.json",
+        url: supertonic!("tts.json"),
+        bytes: 8_253,
+        sha256: "42078d3aef1cd43ab43021f3c54f47d2d75ceb4e75f627f118890128b06a0d09",
+    },
+    ModelFile {
+        part: VoicePart::SpokenRepliesMultilingual,
+        name: "unicode_indexer.bin",
+        url: supertonic!("unicode_indexer.bin"),
+        bytes: 262_144,
+        sha256: "8402ca48e5189a8950138580b0fff64db6f072f24ac07cd54ba8b2fbb9883b30",
+    },
+    ModelFile {
+        part: VoicePart::SpokenRepliesMultilingual,
+        name: "voice.bin",
+        url: supertonic!("voice.bin"),
+        bytes: 517_168,
+        sha256: "67d5209b0ee8ce6c74105ffbe12fe6a7628aea3b4ba2fcb308a4a67938a93ce8",
+    },
 ];
 
-/// One native library the brain loads at run time, pinned by name, size and hash.
+/// One file native code loads at run time, pinned by name, size and hash.
 #[derive(Debug)]
 pub struct NativeFile {
     /// Its file name.
@@ -395,6 +474,7 @@ mod tests {
         );
         assert!(VoicePart::SpeechInput.natives().is_empty());
         assert!(VoicePart::SpokenReplies.natives().is_empty());
+        assert!(VoicePart::SpokenRepliesMultilingual.natives().is_empty());
         assert_eq!(GPU_NATIVE_FILES.len(), 20);
         assert_eq!(GPU_NATIVE_ARCHIVE.part, VoicePart::SpokenRepliesGpu);
         assert!(is_sha256(GPU_NATIVE_ARCHIVE.sha256), "archive hash");
@@ -427,6 +507,19 @@ mod tests {
     }
 
     fn check_natives(files: &[NativeFile]) {
+        check_pins(files);
+        for file in files {
+            assert!(
+                std::path::Path::new(file.name)
+                    .extension()
+                    .is_some_and(|ext| ext == "dll"),
+                "{} is a DLL",
+                file.name
+            );
+        }
+    }
+
+    fn check_pins(files: &[NativeFile]) {
         let mut names = HashSet::new();
         for file in files {
             assert!(is_sha256(file.sha256), "{} hash", file.name);
@@ -434,13 +527,6 @@ mod tests {
             assert!(
                 is_plain_name(file.name),
                 "{} is a plain file name",
-                file.name
-            );
-            assert!(
-                std::path::Path::new(file.name)
-                    .extension()
-                    .is_some_and(|ext| ext == "dll"),
-                "{} is a DLL",
                 file.name
             );
             assert!(names.insert(file.name), "{} is listed once", file.name);

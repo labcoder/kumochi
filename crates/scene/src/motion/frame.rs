@@ -24,11 +24,14 @@ impl SceneView {
         }
         out.items.clear();
         out.world.clear();
+        out.screen = self.placement.screen_scale();
         let settled = now >= self.deadline;
         for node in &self.nodes {
             let parent = node.parent.map(|parent| out.world[parent]);
             let timing = node.timing;
-            if parent.is_some_and(|parent| !parent.visible) || (!settled && now < timing.start) {
+            if parent.is_some_and(|parent| !parent.visible)
+                || now < timing.appearance(self.deadline)
+            {
                 out.world.push(HIDDEN);
                 continue;
             }
@@ -117,6 +120,7 @@ impl SceneView {
                 color: world.color,
                 flow: world.flow,
                 paint_scale: node.paint_scale,
+                diagram: node.diagram,
             });
         }
         Ok(())

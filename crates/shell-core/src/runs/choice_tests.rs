@@ -296,9 +296,9 @@ fn a_lost_write_is_settled_only_by_a_later_read() {
 
     let (mut runs, now) = settled(TASK, found(SavedChoice::Inherit, 0));
     let set = runs.set_model(None, now).expect("a write");
-    runs.model_unsent(&set);
+    runs.model_unsent(&set, now);
     assert_eq!(runs.model_choice(), Choice::Unknown);
-    assert_eq!(runs.model_read(now), Some(read(3, TASK)));
+    assert_eq!(runs.model_read(now + MODEL_READ_RETRY), Some(read(3, TASK)));
 
     let (mut runs, now) = settled(TASK, found(SavedChoice::Inherit, 0));
     runs.set_model(Some(picked()), now).expect("a write");
@@ -341,9 +341,10 @@ fn an_older_revision_or_a_late_failure_never_wins() {
 
     let (mut runs, now) = settled(TASK, found(SavedChoice::Chosen(picked()), 3));
     let set = runs.set_model(None, now).expect("a write");
-    runs.model_unsent(&set);
-    assert_eq!(runs.model_read(now), Some(read(3, TASK)));
-    runs.apply_model(&answer(3, TASK, ChoiceRead::Failed), now);
+    runs.model_unsent(&set, now);
+    let later = now + MODEL_READ_RETRY;
+    assert_eq!(runs.model_read(later), Some(read(3, TASK)));
+    runs.apply_model(&answer(3, TASK, ChoiceRead::Failed), later);
     assert_eq!(runs.model_choice(), Choice::Unknown);
 
     let (mut runs, now) = settled(TASK, ChoiceRead::Missing);
@@ -408,12 +409,12 @@ fn a_failed_read_is_retried_after_a_pause() {
 
     let (mut runs, now) = settled(TASK, found(SavedChoice::Inherit, 0));
     let set = runs.set_model(None, now).expect("a write");
-    runs.model_unsent(&set);
-    assert_eq!(runs.model_read(now), Some(read(3, TASK)));
-    runs.apply_model(&answer(3, TASK, ChoiceRead::Failed), now);
+    runs.model_unsent(&set, now);
     let later = now + MODEL_READ_RETRY;
+    assert_eq!(runs.model_read(later), Some(read(3, TASK)));
+    runs.apply_model(&answer(3, TASK, ChoiceRead::Failed), later);
     assert_eq!(
-        runs.model_read(later),
+        runs.model_read(later + MODEL_READ_RETRY),
         Some(read(4, TASK)),
         "the reread after a lost write is retried too"
     );
@@ -534,4 +535,51 @@ fn a_missing_chat_without_a_delete_stays_missing_with_nothing_owed() {
         None
     );
     assert_eq!(runs.model_choice(), Choice::Missing);
+}
+
+/// A task's first turn under a local default sets it to that model, with the task still selected. The
+/// brain says so once that's stored: the choice is read again, the last answer showing until then,
+/// and a read already in flight, which may have run before the write, is followed by another.
+/// Another chat's news reads nothing. Mutations: read when the turn is named; drop the news while a
+/// read is out; or forget the answer meanwhile.
+#[test]
+fn a_task_set_to_the_local_default_has_its_choice_read_again() {
+    let kept = found(
+        SavedChoice::Chosen(ModelChoice {
+            connection: ConnectionKind::LocalChat,
+            ..picked()
+        }),
+        1,
+    );
+    let shown = |result: &ChoiceRead| match result {
+        ChoiceRead::Found { choice, revision } => Choice::Found {
+            choice: choice.clone(),
+            revision: *revision,
+        },
+        _ => unreachable!("found"),
+    };
+    let before = found(SavedChoice::Inherit, 0);
+
+    let (mut runs, now) = settled(TASK, before.clone());
+    runs.apply_state(RunId(6), TASK, Phase::Thinking, None);
+    assert_eq!(runs.model_read(now), None, "nothing is stored yet");
+    runs.events_changed(OTHER);
+    assert_eq!(runs.model_read(now), None);
+    runs.events_changed(TASK);
+    assert_eq!(runs.model_read(now), Some(read(2, TASK)));
+    assert_eq!(runs.model_choice(), shown(&before));
+    runs.apply_model(&answer(2, TASK, kept.clone()), now);
+    assert_eq!(runs.model_choice(), shown(&kept));
+    assert_eq!(runs.model_read(now), None);
+
+    let now = Instant::now();
+    let mut runs = connected();
+    runs.select_thread(Some(TASK));
+    assert_eq!(runs.model_read(now), Some(read(1, TASK)));
+    runs.events_changed(TASK);
+    assert_eq!(runs.model_read(now), None, "one read at a time");
+    runs.apply_model(&answer(1, TASK, before), now);
+    assert_eq!(runs.model_read(now), Some(read(2, TASK)));
+    runs.apply_model(&answer(2, TASK, kept.clone()), now);
+    assert_eq!(runs.model_choice(), shown(&kept));
 }

@@ -16,39 +16,95 @@ use kumochi_protocol::message::{
 };
 use kumochi_shell_core::presence::wanted::{Effect, Event, Surfaces, Tab};
 use kumochi_shell_core::threads::{
-    HistoryAnchor, HistoryEdge, MainHistoryInvalidation, Threads,
-    chat::{Answer, Reading},
+    HistoryAnchor, MainHistoryInvalidation, Threads,
+    chat::{Answer, Edges, Reading},
 };
 use nsh_core::clipboard::{ClipboardBackend, MemoryClipboard};
 use nsh_core::color::{black, transparent_black};
 use nsh_core::element::{
     Accessible, Component, Element, ElementRef, Environment, IntoElement, JsEvent, NoEvent,
-    ParentElement, ReaderScrollEvent, Root, Scope, Styled, effect, element_ref, signal, spawn,
-    view, when,
+    ParentElement, ReaderScrollEvent, Root, Scope, Signal, Styled, computed, effect, element_ref,
+    signal, spawn, view, when,
 };
 use nsh_core::geometry::{Point, deg, point, px};
 use nsh_core::keymap::Keystroke;
-use nsh_core::platform::Os;
+use nsh_core::platform::{InputModality, Os};
 use nsh_core::scroll::{self, ScrollHost, ScrollState};
 use nsh_core::tailwind::state;
 use nsh_core::{
     AccessibilityRole, AttributedText, Command, Core, EventKind, EventPayload, Gradient,
-    GradientKind, KeyEvent, ListScrollPosition, MountItem, NodeId, PayloadValue, PointerEvents,
-    Points, PressEvent, Size, ViewProps,
+    GradientKind, KeyEvent, ListScrollPosition, LiveRegion, MountItem, NodeId, PayloadValue,
+    PointerEvents, Points, PressEvent, Size, ViewProps,
 };
 use nsh_platform_windows::DWriteTextEngine;
 
-use super::{Chat, Conversation, Input, Visit, content};
+use super::{Chat, Conversation, Input, Moves, Visit, content};
 use crate::platform::shell::chat::Host;
+use crate::platform::surface_view::HostKind;
 use kumochi_shell_core::threads::chat::Connected;
 
 const MAIN: ThreadId = ThreadId(2);
+/// The edges of the list a look found in view.
+const INSIDE: Edges = Edges {
+    older: false,
+    newer: false,
+};
+const START: Edges = Edges {
+    older: true,
+    newer: false,
+};
+const END: Edges = Edges {
+    older: false,
+    newer: true,
+};
+const BOTH: Edges = Edges {
+    older: true,
+    newer: true,
+};
+
+fn unspoken_bits(ids: &[u32]) -> [u64; kumochi_shell_core::speaker::SEGMENT_WORDS] {
+    let mut bits = [0; kumochi_shell_core::speaker::SEGMENT_WORDS];
+    for &id in ids {
+        let id = usize::try_from(id).expect("test segment id");
+        bits[id / 64] |= 1_u64 << (id % 64);
+    }
+    bits
+}
+
+fn kumo_names(m: &Mounted) -> Vec<String> {
+    let mut names: Vec<String> = m
+        .props
+        .values()
+        .filter(|p| !p.accessibility.hidden)
+        .filter_map(|p| p.accessibility.label.as_deref())
+        .filter(|label| label.starts_with("Kumo: "))
+        .map(str::to_owned)
+        .collect();
+    names.sort();
+    names
+}
+
+fn writing_name(m: &Mounted, id: NodeId) -> Option<Arc<str>> {
+    let append = &m.props[&id].accessibility;
+    assert!(
+        append.hidden,
+        "the append label is not exposed independently"
+    );
+    assert_eq!(
+        kumo_names(m),
+        [append.label.as_deref().expect("the cached append name")],
+        "only the grouped Text exposes the live name"
+    );
+    append.label.clone()
+}
 
 enum Change {
     Publish,
     Active(bool),
     Open(bool),
     UseSecond,
+    /// Whether the box's chip takes a press.
+    Picks(bool),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -73,6 +129,8 @@ struct Fixture {
 
 thread_local! {
     static FIXTURE: RefCell<Option<Fixture>> = const { RefCell::new(None) };
+    /// Mounts the conversation at its least height's rules, with Latest over its end.
+    static SHORT: Cell<bool> = const { Cell::new(false) };
 }
 
 struct App;
@@ -84,10 +142,11 @@ fn fixture_list(
     active: impl Fn() -> bool + Copy + 'static,
     inputs: Sender<Input>,
     connections: Rc<Cell<u32>>,
+    picks: Signal<bool>,
 ) -> impl IntoElement {
     let visit = signal(None::<Visit>);
     effect(move || visit.set(active().then(|| Visit::new(host))));
-    content(
+    let (history, recovery) = content(
         conversation,
         field,
         active,
@@ -96,7 +155,23 @@ fn fixture_list(
             inputs.try_send(input).expect("mounted input receiver");
         },
         move || connections.set(connections.get() + 1),
-    )
+        (
+            Moves {
+                manage_usage: computed(|| true),
+                pick_model: computed(move || picks.get()),
+            },
+            if SHORT.take() {
+                crate::platform::typing_view::Room::fixture_short()
+            } else {
+                crate::platform::typing_view::Room::fixture()
+            },
+            match host {
+                Host::Panel(_) => HostKind::Panel,
+                Host::Window(_) => HostKind::Window,
+            },
+        ),
+    );
+    view().size_full().flex_col().child(history).child(recovery)
 }
 
 impl Component for App {
@@ -114,7 +189,7 @@ impl Component for App {
         let conversation = Conversation::new(chat);
         let field = element_ref();
         let (active, open) = (signal(true), signal(true));
-        let second = signal(false);
+        let (second, picks) = (signal(false), signal(true));
         spawn(async move {
             while let Ok(change) = changes.recv().await {
                 match change {
@@ -122,6 +197,7 @@ impl Component for App {
                     Change::Active(value) => active.set(value),
                     Change::Open(value) => open.set(value),
                     Change::UseSecond => second.set(true),
+                    Change::Picks(value) => picks.set(value),
                 }
             }
         });
@@ -145,6 +221,7 @@ impl Component for App {
                         move || active.get() && !second.get(),
                         primary.clone(),
                         Rc::clone(&opened),
+                        picks,
                     )
                 },
             ))
@@ -166,6 +243,7 @@ impl Component for App {
                         move || second.get(),
                         inputs,
                         connections,
+                        picks,
                     ))
             }))
     }
@@ -189,6 +267,7 @@ fn request(threads: &mut Threads, expected: &PageOf) -> u32 {
                         choice: None,
                         task: None,
                         last_line: String::new(),
+                        app: None,
                     }],
                     next: None,
                 },
@@ -204,6 +283,25 @@ fn request(threads: &mut Threads, expected: &PageOf) -> u32 {
 
 fn reply(threads: &mut Threads, expected: &PageOf, ids: RangeInclusive<u64>, next: Option<u64>) {
     let request = request(threads, expected);
+    receive_history(threads, request, ids, next);
+}
+
+fn receive_history(
+    threads: &mut Threads,
+    request: u32,
+    ids: RangeInclusive<u64>,
+    next: Option<u64>,
+) {
+    receive_kind(threads, request, ids, next, &PageEventKind::User);
+}
+
+fn receive_kind(
+    threads: &mut Threads,
+    request: u32,
+    ids: RangeInclusive<u64>,
+    next: Option<u64>,
+    kind: &PageEventKind,
+) {
     threads.receive(
         DataToShell::Page {
             request,
@@ -214,13 +312,14 @@ fn reply(threads: &mut Threads, expected: &PageOf, ids: RangeInclusive<u64>, nex
                     id: EventId(id),
                     created_ms: 0,
                     run: None,
-                    kind: PageEventKind::User,
+                    kind: kind.clone(),
                     text: if id == 1000 {
                         "A tall message, read passage by passage. ".repeat(90)
                     } else {
                         format!("Row {id} with text that wraps at a narrow width.")
                     },
                     cut: false,
+                    written: false,
                 })
                 .collect(),
             next: next.map(EventId),
@@ -236,6 +335,9 @@ fn older(before: Option<u64>) -> PageOf {
     }
 }
 
+/// Latest's slot at 100% text.
+const LATEST_SLOT: f32 = 36.0;
+
 struct Mounted {
     core: Core<DWriteTextEngine>,
     props: HashMap<NodeId, Box<ViewProps>>,
@@ -246,6 +348,7 @@ struct Mounted {
     /// Each view's mask gradients, as last mounted.
     masks: HashMap<NodeId, Vec<Gradient>>,
     content_sizes: HashMap<NodeId, Size<Points>>,
+    scroll_behavior: HashMap<NodeId, Box<nsh_core::ScrollBehavior>>,
     saw_latest: bool,
     applied: HashMap<NodeId, u32>,
     chat: Chat,
@@ -286,6 +389,10 @@ impl Mounted {
             }
         });
         chat.fixture_input(&Input::Enter);
+        Self::from_chat::<TWO_LISTS>(chat)
+    }
+
+    fn from_chat<const TWO_LISTS: bool>(chat: Chat) -> Self {
         let (changes, feed) = async_channel::unbounded();
         let (send, inputs) = async_channel::unbounded();
         let connections = Rc::new(Cell::new(0));
@@ -317,6 +424,7 @@ impl Mounted {
             styles: HashMap::new(),
             masks: HashMap::new(),
             content_sizes: HashMap::new(),
+            scroll_behavior: HashMap::new(),
             saw_latest: false,
             applied: HashMap::new(),
             chat,
@@ -332,6 +440,24 @@ impl Mounted {
 
     fn settle(&mut self) {
         self.flush(Frames::Advance);
+    }
+
+    /// The next input the list sent. The headings before it are applied in their place: each
+    /// carries only where the reader moved toward. Coming near an edge is passed over: it loads
+    /// early and says nothing of where the reader is.
+    fn sent(&mut self) -> Result<Input, async_channel::TryRecvError> {
+        loop {
+            match self.inputs.try_recv() {
+                Ok(heading @ Input::Heading(_)) => self.chat.fixture_input(&heading),
+                Ok(Input::Nearing(..)) => {}
+                sent => return sent,
+            }
+        }
+    }
+
+    /// Whether the list sent nothing but headings.
+    fn quiet(&mut self) -> bool {
+        self.sent().is_err()
     }
 
     fn flush(&mut self, frames: Frames) {
@@ -382,6 +508,9 @@ impl Mounted {
                     }
                     MountItem::ScrollContent { id, size } => {
                         self.content_sizes.insert(id, size);
+                    }
+                    MountItem::ScrollBehavior { id, behavior } => {
+                        self.scroll_behavior.insert(id, behavior);
                     }
                     MountItem::ScrollBy { id, .. }
                     | MountItem::Command {
@@ -566,6 +695,11 @@ impl Mounted {
     }
 
     fn unmarked_gesture(&mut self, dy: f32, geometry: Geometry) {
+        let sample = self.unmarked_sample(dy, geometry);
+        self.native_reader(sample);
+    }
+
+    fn unmarked_sample(&self, dy: f32, geometry: Geometry) -> ReaderScrollEvent {
         let mut sample = self.physical_sample();
         sample.row = None;
         sample.row_size = Size::default();
@@ -577,7 +711,7 @@ impl Mounted {
         }
         sample.delta.y = Points(dy);
         sample.offset.y += Points(dy);
-        self.native_reader(sample);
+        sample
     }
 
     fn native_reader(&mut self, sample: ReaderScrollEvent) {
@@ -594,11 +728,10 @@ impl Mounted {
         self.native_reader(sample);
     }
 
-    fn reading(&mut self, expected: HistoryEdge) -> HistoryAnchor {
+    fn reading(&mut self, expected: Edges) -> HistoryAnchor {
         self.settle();
         let mut input = self
-            .inputs
-            .try_recv()
+            .sent()
             .expect("list reported its measured reading position");
         let mut edge_at_anchor = expected;
         if let Input::Scrolled(_, Reading::Paused, edge) = input {
@@ -607,11 +740,8 @@ impl Mounted {
                 "an unmarked cell still reports the reader's edge"
             );
             self.chat.fixture_input(&input);
-            input = self
-                .inputs
-                .try_recv()
-                .expect("remeasured the unmarked cell");
-            edge_at_anchor = HistoryEdge::Inside;
+            input = self.sent().expect("remeasured the unmarked cell");
+            edge_at_anchor = INSIDE;
         }
         let Input::Scrolled(_, Reading::At(at), edge) = input else {
             panic!("expected an anchored scroll");
@@ -620,18 +750,14 @@ impl Mounted {
             edge, edge_at_anchor,
             "edge measured at the reported position"
         );
-        assert!(
-            self.inputs.is_empty(),
-            "no duplicate reading for this scroll"
-        );
+        assert!(self.quiet(), "no duplicate reading for this scroll");
         self.chat.fixture_input(&input);
         at
     }
 
     fn accept_stale_pause(&mut self) {
         let input = self
-            .inputs
-            .try_recv()
+            .sent()
             .expect("a stale sample pauses before any fresh measurement");
         let Input::Scrolled(mapping, reading, edge) = input else {
             panic!("a stale sample must report paused reader intent");
@@ -639,17 +765,14 @@ impl Mounted {
         let current = self.chat.read(|_, rows, _| rows.mapping());
         assert_eq!(
             (mapping, reading, edge),
-            (current, Reading::Paused, HistoryEdge::Inside),
+            (current, Reading::Paused, INSIDE),
             "pause the current history without requesting a page"
         );
-        assert!(
-            self.inputs.is_empty(),
-            "no anchor until fresh geometry arrives"
-        );
+        assert!(self.quiet(), "no anchor until fresh geometry arrives");
         self.chat.fixture_input(&input);
     }
 
-    fn stale_size_reading(&mut self, sample: ReaderScrollEvent) -> HistoryAnchor {
+    fn stale_size_reading(&mut self, sample: ReaderScrollEvent, at: Edges) -> HistoryAnchor {
         let before = self.position();
         self.native_reader(sample);
         assert_ne!(
@@ -658,7 +781,7 @@ impl Mounted {
             "same identity installs its offset before handling a stale size"
         );
         self.accept_stale_pause();
-        let measured = self.reading(HistoryEdge::Inside);
+        let measured = self.reading(at);
         self.assert_at(measured);
         measured
     }
@@ -688,6 +811,19 @@ impl Mounted {
                 threads.events[0].id.0,
             )
         })
+    }
+
+    /// The height left to the slow turn's line by whatever holds it in the list.
+    fn slow_line_room(&self) -> f32 {
+        let list = self.list();
+        let (&line, _) = (self.text.iter())
+            .find(|(_, text)| text.text == SLOW_LINE)
+            .expect("the line's text");
+        std::iter::successors(Some(line), |id| self.parents.get(id).copied())
+            .take_while(|&id| id != list)
+            .filter_map(|id| self.core.measure(id))
+            .map(|bounds| bounds.frame.size.height.0)
+            .fold(f32::INFINITY, f32::min)
     }
 
     fn words(&self) -> Vec<&str> {
@@ -759,6 +895,14 @@ impl Mounted {
         })
     }
 
+    /// The node with this accessible name, whatever its role.
+    fn control_labelled(&self, label: &str) -> NodeId {
+        self.props
+            .iter()
+            .find_map(|(&id, p)| (p.accessibility.label.as_deref() == Some(label)).then_some(id))
+            .expect("the named node is mounted")
+    }
+
     fn press_node(&mut self, node: NodeId) {
         assert!(
             self.core.component_event(
@@ -827,6 +971,22 @@ impl Mounted {
         self.settle();
     }
 
+    /// One wheel notch on the mounted list, toward older history when `dy` is negative.
+    fn notch(&mut self, dy: f32) {
+        let wheel = nsh_core::WheelEvent::new(
+            point(px(10.0), px(10.0)),
+            point(px(10.0), px(10.0)),
+            nsh_core::WheelDelta::Lines(point(0.0, dy)),
+            nsh_core::keymap::Modifiers::default(),
+        );
+        assert!(
+            self.core
+                .component_event(self.list(), EventKind::Wheel, &EventPayload::Wheel(wheel)),
+            "the mounted list takes the wheel"
+        );
+        apply_reader_inputs(self);
+    }
+
     fn selected_message(&self) -> &str {
         let list = self.list();
         let target = self.props[&list]
@@ -853,6 +1013,34 @@ impl Mounted {
     }
 
     fn tall_row_height(&self) -> f32 {
+        self.row_height("You: A tall message")
+    }
+
+    /// The left and right edges of what shows of the text in the list that starts with `opening`.
+    fn across(&self, opening: &str) -> [f32; 2] {
+        let list = self.list();
+        let at = self
+            .text
+            .iter()
+            .filter(|(_, text)| text.text.starts_with(opening))
+            .find_map(|(&id, _)| {
+                let mut path = vec![id];
+                self.core.key_path(id, &mut path);
+                let inside = path.iter().position(|&node| node == list)?;
+                path.truncate(inside);
+                Some(path)
+            })
+            .unwrap_or_else(|| panic!("{opening} is mounted"));
+        at.into_iter()
+            .fold([0.0, f32::INFINITY], |[left, right], node| {
+                let at = self.core.measure(node).expect("laid out");
+                let start = at.page.x.0;
+                [left.max(start), right.min(start + at.frame.size.width.0)]
+            })
+    }
+
+    /// The height of the mounted row whose label starts with `said`.
+    fn row_height(&self, said: &str) -> f32 {
         let text = self
             .props
             .iter()
@@ -860,10 +1048,10 @@ impl Mounted {
                 p.accessibility
                     .label
                     .as_deref()?
-                    .starts_with("You: A tall message")
+                    .starts_with(said)
                     .then_some(id)
             })
-            .expect("the tall message is mounted");
+            .expect("the message is mounted");
         let mut path = Vec::new();
         self.core.key_path(text, &mut path);
         let cell = path
@@ -885,17 +1073,18 @@ fn paging_from_either_mounted_edge_evicts_the_opposite_edge_without_moving_the_r
     let mut m = Mounted::new(4);
     assert_eq!(m.window(), (51, 250));
     m.scroll(0.0);
-    let at = m.reading(HistoryEdge::Older);
+    let at = m.reading(START);
     assert_eq!(at.event, EventId(51));
+    let before = seen_at(&m, "Row 51 with");
     m.chat.fixture_update(|threads, _| {
         reply(threads, &older(Some(51)), 1..=50, None);
     });
     m.change(Change::Publish);
     assert_eq!(m.window(), (1, 200));
-    m.assert_at(at);
+    assert_kept(&m, "Row 51 with", before);
 
     m.scroll(m.end());
-    let at = m.reading(HistoryEdge::Newer);
+    let at = m.reading(END);
     assert!((151..=200).contains(&at.event.0));
     m.chat.fixture_update(|threads, _| {
         reply(
@@ -973,6 +1162,783 @@ fn a_writing_reply_mounts_every_body_revision_but_names_it_on_the_accessibility_
     assert!(named(&mounted, "First reply 🙂 immediately"));
 }
 
+/// While speech paces a reply, its reveals change the text but not the name a screen reader
+/// reads, even when the reveal completes the text; once speech opens the run, the whole text is
+/// named again. An ordinary gap between segments doesn't count as a skip.
+#[test]
+fn a_paced_reply_is_not_announced_until_speech_opens_it() {
+    use kumochi_protocol::message::SegmentId;
+    use kumochi_shell_core::speaker::Frontier;
+
+    let clock = nsh_core::time::Clock::manual(SystemTime::UNIX_EPOCH);
+    let _time = clock.enter();
+    let mut mounted = Mounted::new(0);
+    mounted.chat.fixture_update(|threads, _| {
+        reply(threads, &older(None), 997..=999, None);
+    });
+    let run = RunId(7);
+    mounted.chat.fixture_update(|_, runs| {
+        runs.apply_state(run, MAIN, Phase::Answering, None);
+        for message in [
+            DataToShell::ReplySpeech { run, spoken: true },
+            DataToShell::AssistantText {
+                run,
+                delta: "One. Two.".into(),
+            },
+            DataToShell::ReplySegment {
+                run,
+                segment: SegmentId(0),
+                text_end: 5,
+            },
+            DataToShell::ReplySegment {
+                run,
+                segment: SegmentId(1),
+                text_end: 9,
+            },
+        ] {
+            runs.apply_data(message, 1);
+        }
+    });
+    mounted.change(Change::Publish);
+    let id = mounted
+        .props
+        .iter()
+        .find_map(|(&id, p)| {
+            p.native_id
+                .as_deref()
+                .filter(|tag| tag.starts_with("nsh:append:"))
+                .map(|_| id)
+        })
+        .expect("the live text is mounted");
+    let name = |m: &Mounted| writing_name(m, id);
+    let frontier = |m: &mut Mounted,
+                    started: Option<u32>,
+                    finished: Option<u32>,
+                    silent: bool,
+                    unspoken: &[u32]| {
+        m.chat.fixture_update(|_, runs| {
+            runs.frontier(
+                Frontier {
+                    run,
+                    started: started.map(SegmentId),
+                    finished: finished.map(SegmentId),
+                    silent,
+                    heard: false,
+                    unspoken: unspoken_bits(unspoken),
+                },
+                Instant::now(),
+            );
+        });
+        m.change(Change::Publish);
+        clock.advance_to(clock.now() + Duration::from_millis(500));
+        m.flush(Frames::Hold);
+    };
+    assert_eq!(name(&mounted), Some("Kumo: ".into()));
+    frontier(&mut mounted, Some(0), None, false, &[]);
+    assert_eq!(&mounted.text[&id].text, "One. \u{fffc}");
+    assert_eq!(
+        name(&mounted),
+        Some("Kumo: ".into()),
+        "a paced reveal is not announced"
+    );
+    frontier(&mut mounted, Some(0), Some(0), false, &[]);
+    assert_eq!(
+        name(&mounted),
+        Some("Kumo: ".into()),
+        "an ordinary gap between segments isn't a skip"
+    );
+    frontier(&mut mounted, Some(1), Some(0), false, &[]);
+    assert_eq!(&mounted.text[&id].text, "One. Two.\u{fffc}");
+    assert_eq!(
+        name(&mounted),
+        Some("Kumo: ".into()),
+        "a reveal that completes the text is still not announced"
+    );
+    frontier(&mut mounted, Some(1), Some(1), false, &[0]);
+    assert_eq!(
+        name(&mounted),
+        Some("Kumo: One. ".into()),
+        "only the segment with no audio is named"
+    );
+    frontier(&mut mounted, None, None, true, &[]);
+    assert_eq!(
+        name(&mounted),
+        Some("Kumo: One. Two.".into()),
+        "the whole reply is named once speech opens it"
+    );
+}
+
+/// A part of the reply speech already paced names as the live row does: quiet while pacing
+/// hides it, and its shown text once speech opens the run. A stored part (one before a work
+/// row) is named by its own shown text, not by its paced rich document.
+#[test]
+fn a_stored_part_is_named_by_what_was_shown() {
+    use kumochi_protocol::message::{SegmentId, Tool, Work};
+    use kumochi_shell_core::speaker::Frontier;
+
+    let clock = nsh_core::time::Clock::manual(SystemTime::UNIX_EPOCH);
+    let _time = clock.enter();
+    let mut mounted = Mounted::new(0);
+    mounted.chat.fixture_update(|threads, _| {
+        reply(threads, &older(None), 997..=999, None);
+    });
+    let run = RunId(7);
+    mounted.chat.fixture_update(|_, runs| {
+        runs.apply_state(run, MAIN, Phase::Answering, None);
+        for message in [
+            DataToShell::ReplySpeech { run, spoken: true },
+            DataToShell::AssistantText {
+                run,
+                delta: "First. ".into(),
+            },
+            DataToShell::ReplySegment {
+                run,
+                segment: SegmentId(0),
+                text_end: 7,
+            },
+            DataToShell::Work {
+                run,
+                work: Work::CallStarted {
+                    call: 0,
+                    tool: Tool::Draw,
+                },
+            },
+            DataToShell::AssistantText {
+                run,
+                delta: "Second.".into(),
+            },
+            DataToShell::ReplySegment {
+                run,
+                segment: SegmentId(1),
+                text_end: 14,
+            },
+        ] {
+            runs.apply_data(message, 1);
+        }
+    });
+    mounted.change(Change::Publish);
+    mounted.flush(Frames::Hold);
+    let frontier = |m: &mut Mounted,
+                    started: Option<u32>,
+                    finished: Option<u32>,
+                    silent: bool,
+                    unspoken: &[u32]| {
+        m.chat.fixture_update(|_, runs| {
+            runs.frontier(
+                Frontier {
+                    run,
+                    started: started.map(SegmentId),
+                    finished: finished.map(SegmentId),
+                    silent,
+                    heard: false,
+                    unspoken: unspoken_bits(unspoken),
+                },
+                Instant::now(),
+            );
+        });
+        m.change(Change::Publish);
+        clock.advance_to(clock.now() + Duration::from_millis(500));
+        m.flush(Frames::Hold);
+    };
+    frontier(&mut mounted, Some(0), None, false, &[]);
+    assert_eq!(
+        kumo_names(&mounted),
+        ["Kumo: "],
+        "the stored part holds at the speaker while the live part has no text yet"
+    );
+    frontier(&mut mounted, Some(1), Some(0), false, &[]);
+    assert_eq!(
+        kumo_names(&mounted),
+        ["Kumo: ", "Kumo: "],
+        "every part holds at the speaker even with the whole reply shown"
+    );
+    frontier(&mut mounted, Some(1), Some(1), false, &[0]);
+    assert_eq!(
+        kumo_names(&mounted),
+        ["Kumo: ", "Kumo: First."],
+        "only the stored part with no audio is named"
+    );
+    frontier(&mut mounted, None, None, true, &[]);
+    assert_eq!(
+        kumo_names(&mounted),
+        ["Kumo: First.", "Kumo: Second."],
+        "opening the run names each part by its whole text"
+    );
+}
+
+/// A stored part of the paced reply is named by its drawn text, not its Markdown source, when
+/// its segment had no audio. The live part stays at the speaker.
+#[test]
+fn a_silent_stored_part_is_named_by_its_drawn_text() {
+    use kumochi_protocol::message::{SegmentId, Tool, Work};
+    use kumochi_shell_core::speaker::Frontier;
+
+    let clock = nsh_core::time::Clock::manual(SystemTime::UNIX_EPOCH);
+    let _time = clock.enter();
+    let mut mounted = Mounted::new(0);
+    mounted.chat.fixture_update(|threads, _| {
+        reply(threads, &older(None), 997..=999, None);
+    });
+    let run = RunId(7);
+    mounted.chat.fixture_update(|_, runs| {
+        runs.apply_state(run, MAIN, Phase::Answering, None);
+        for message in [
+            DataToShell::ReplySpeech { run, spoken: true },
+            DataToShell::AssistantText {
+                run,
+                delta: "**First.** ".into(),
+            },
+            DataToShell::ReplySegment {
+                run,
+                segment: SegmentId(0),
+                text_end: 11,
+            },
+            DataToShell::Work {
+                run,
+                work: Work::CallStarted {
+                    call: 0,
+                    tool: Tool::Draw,
+                },
+            },
+            DataToShell::AssistantText {
+                run,
+                delta: "Second.".into(),
+            },
+            DataToShell::ReplySegment {
+                run,
+                segment: SegmentId(1),
+                text_end: 18,
+            },
+        ] {
+            runs.apply_data(message, 1);
+        }
+    });
+    mounted.change(Change::Publish);
+    mounted.flush(Frames::Hold);
+    let frontier = |m: &mut Mounted,
+                    started: Option<u32>,
+                    finished: Option<u32>,
+                    silent: bool,
+                    unspoken: &[u32]| {
+        m.chat.fixture_update(|_, runs| {
+            runs.frontier(
+                Frontier {
+                    run,
+                    started: started.map(SegmentId),
+                    finished: finished.map(SegmentId),
+                    silent,
+                    heard: false,
+                    unspoken: unspoken_bits(unspoken),
+                },
+                Instant::now(),
+            );
+        });
+        m.change(Change::Publish);
+        clock.advance_to(clock.now() + Duration::from_millis(500));
+        m.flush(Frames::Hold);
+    };
+    frontier(&mut mounted, Some(1), Some(1), false, &[0]);
+    assert_eq!(
+        kumo_names(&mounted),
+        ["Kumo: ", "Kumo: First."],
+        "the stored part names its drawn words, without the marks"
+    );
+    frontier(&mut mounted, None, None, true, &[]);
+    assert_eq!(
+        kumo_names(&mounted),
+        ["Kumo: First.", "Kumo: Second."],
+        "opening the run names each part"
+    );
+
+    mounted.chat.fixture_update(|_, runs| {
+        runs.apply_state(run, MAIN, Phase::Done, None);
+    });
+    mounted.change(Change::Publish);
+    mounted.key("ArrowUp");
+    assert_eq!(mounted.selected_message(), "Kumo: Second.");
+    mounted.chat.fixture_update(|_, runs| {
+        runs.apply_data(
+            DataToShell::AssistantText {
+                run,
+                delta: " **At last.**".into(),
+            },
+            1,
+        );
+    });
+    mounted.change(Change::Publish);
+    assert!(mounted.words().contains(&"Second. At last."));
+    assert_eq!(mounted.selected_message(), "Kumo: Second. At last.");
+    mounted.key("ArrowUp");
+    assert_eq!(mounted.selected_message(), "Kumo: First.");
+}
+
+/// A stored part with both spoken and unspoken segments names only the unspoken drawn words,
+/// even when a mark spans the boundary.
+#[test]
+fn a_mixed_stored_part_names_only_its_unspoken_drawn_text() {
+    use kumochi_protocol::message::{SegmentId, Tool, Work};
+    use kumochi_shell_core::speaker::Frontier;
+
+    let clock = nsh_core::time::Clock::manual(SystemTime::UNIX_EPOCH);
+    let _time = clock.enter();
+    let mut mounted = Mounted::new(0);
+    mounted.chat.fixture_update(|threads, _| {
+        reply(threads, &older(None), 997..=999, None);
+    });
+    let run = RunId(7);
+    mounted.chat.fixture_update(|_, runs| {
+        runs.apply_state(run, MAIN, Phase::Answering, None);
+        for message in [
+            DataToShell::ReplySpeech { run, spoken: true },
+            DataToShell::AssistantText {
+                run,
+                delta: "First. **Second. Third.**".into(),
+            },
+            DataToShell::ReplySegment {
+                run,
+                segment: SegmentId(0),
+                text_end: 7,
+            },
+            DataToShell::ReplySegment {
+                run,
+                segment: SegmentId(1),
+                text_end: 17,
+            },
+            DataToShell::Work {
+                run,
+                work: Work::CallStarted {
+                    call: 0,
+                    tool: Tool::Draw,
+                },
+            },
+            DataToShell::AssistantText {
+                run,
+                delta: "Fourth.".into(),
+            },
+            DataToShell::ReplySegment {
+                run,
+                segment: SegmentId(2),
+                text_end: 31,
+            },
+        ] {
+            runs.apply_data(message, 1);
+        }
+    });
+    mounted.change(Change::Publish);
+    mounted.flush(Frames::Hold);
+    let frontier = |m: &mut Mounted, unspoken: &[u32]| {
+        m.chat.fixture_update(|_, runs| {
+            runs.frontier(
+                Frontier {
+                    run,
+                    started: Some(SegmentId(2)),
+                    finished: Some(SegmentId(2)),
+                    silent: false,
+                    heard: false,
+                    unspoken: unspoken_bits(unspoken),
+                },
+                Instant::now(),
+            );
+        });
+        m.change(Change::Publish);
+        clock.advance_to(clock.now() + Duration::from_millis(500));
+        m.flush(Frames::Hold);
+    };
+    frontier(&mut mounted, &[1]);
+    assert_eq!(
+        kumo_names(&mounted),
+        ["Kumo: ", "Kumo: Second. "],
+        "only the unspoken sentence is named, with its mark applied"
+    );
+    frontier(&mut mounted, &[0, 1]);
+    assert_eq!(
+        kumo_names(&mounted),
+        ["Kumo: ", "Kumo: First. Second. "],
+        "a silent-bit change updates the same part without more text"
+    );
+    mounted.chat.disconnected();
+    mounted.change(Change::Publish);
+    assert_eq!(kumo_names(&mounted), Vec::<String>::new());
+}
+
+/// A silent segment keeps its text in the name when later speech starts, and a later silent
+/// segment adds only its own text. An ordinary gap changes nothing.
+#[test]
+fn a_coalesced_skip_does_not_reannounce_later_speech() {
+    use kumochi_protocol::message::SegmentId;
+    use kumochi_shell_core::speaker::Frontier;
+
+    let clock = nsh_core::time::Clock::manual(SystemTime::UNIX_EPOCH);
+    let _time = clock.enter();
+    let mut mounted = Mounted::new(0);
+    mounted.chat.fixture_update(|threads, _| {
+        reply(threads, &older(None), 997..=999, None);
+    });
+    let run = RunId(7);
+    mounted.chat.fixture_update(|_, runs| {
+        runs.apply_state(run, MAIN, Phase::Answering, None);
+        for message in [
+            DataToShell::ReplySpeech { run, spoken: true },
+            DataToShell::AssistantText {
+                run,
+                delta: "One. Two. Three.".into(),
+            },
+            DataToShell::ReplySegment {
+                run,
+                segment: SegmentId(0),
+                text_end: 5,
+            },
+            DataToShell::ReplySegment {
+                run,
+                segment: SegmentId(1),
+                text_end: 10,
+            },
+            DataToShell::ReplySegment {
+                run,
+                segment: SegmentId(2),
+                text_end: 16,
+            },
+        ] {
+            runs.apply_data(message, 1);
+        }
+    });
+    mounted.change(Change::Publish);
+    let id = mounted
+        .props
+        .iter()
+        .find_map(|(&id, p)| {
+            p.native_id
+                .as_deref()
+                .filter(|tag| tag.starts_with("nsh:append:"))
+                .map(|_| id)
+        })
+        .expect("the live text is mounted");
+    let name = |m: &Mounted| writing_name(m, id);
+    let frontier = |m: &mut Mounted, started: u32, finished: u32, unspoken: &[u32]| {
+        m.chat.fixture_update(|_, runs| {
+            runs.frontier(
+                Frontier {
+                    run,
+                    started: Some(SegmentId(started)),
+                    finished: Some(SegmentId(finished)),
+                    silent: false,
+                    heard: false,
+                    unspoken: unspoken_bits(unspoken),
+                },
+                Instant::now(),
+            );
+        });
+        m.change(Change::Publish);
+        clock.advance_to(clock.now() + Duration::from_millis(500));
+        m.flush(Frames::Hold);
+    };
+    frontier(&mut mounted, 1, 1, &[0]);
+    assert_eq!(name(&mounted), Some("Kumo: One. ".into()));
+    frontier(&mut mounted, 1, 1, &[0]);
+    assert_eq!(
+        name(&mounted),
+        Some("Kumo: One. ".into()),
+        "an ordinary gap changes nothing"
+    );
+    frontier(&mut mounted, 1, 2, &[0, 2]);
+    assert_eq!(&mounted.text[&id].text, "One. Two. Three.\u{fffc}");
+    assert_eq!(
+        name(&mounted),
+        Some("Kumo: One. Three.".into()),
+        "a later silent segment adds only its own text"
+    );
+}
+
+/// `RunEnd` before the shell polls the frontier opens the run, so the whole reply is named and a
+/// later frontier cannot hide it again.
+#[test]
+fn an_end_before_the_frontier_poll_names_the_whole_reply() {
+    use kumochi_protocol::message::SegmentId;
+    use kumochi_shell_core::speaker::Frontier;
+
+    let clock = nsh_core::time::Clock::manual(SystemTime::UNIX_EPOCH);
+    let _time = clock.enter();
+    let mut mounted = Mounted::new(0);
+    mounted.chat.fixture_update(|threads, _| {
+        reply(threads, &older(None), 997..=999, None);
+    });
+    let run = RunId(7);
+    mounted.chat.fixture_update(|_, runs| {
+        runs.apply_state(run, MAIN, Phase::Answering, None);
+        for message in [
+            DataToShell::ReplySpeech { run, spoken: true },
+            DataToShell::AssistantText {
+                run,
+                delta: "One. Two.".into(),
+            },
+            DataToShell::ReplySegment {
+                run,
+                segment: SegmentId(0),
+                text_end: 5,
+            },
+            DataToShell::ReplySegment {
+                run,
+                segment: SegmentId(1),
+                text_end: 9,
+            },
+            DataToShell::RunEnd { run },
+        ] {
+            runs.apply_data(message, 1);
+        }
+    });
+    mounted.change(Change::Publish);
+    mounted.flush(Frames::Hold);
+    mounted.chat.fixture_update(|_, runs| {
+        runs.frontier(
+            Frontier {
+                run,
+                started: Some(SegmentId(1)),
+                finished: Some(SegmentId(1)),
+                silent: false,
+                heard: false,
+                unspoken: unspoken_bits(&[0, 1]),
+            },
+            Instant::now(),
+        );
+    });
+    mounted.change(Change::Publish);
+    clock.advance_to(clock.now() + Duration::from_millis(500));
+    mounted.flush(Frames::Hold);
+    let names = kumo_names(&mounted);
+    assert_eq!(names, ["Kumo: One. Two."]);
+}
+
+/// A stored history reply keeps its own drawn name while a live reply is paced; only the live
+/// rows follow the unspoken ranges.
+#[test]
+fn a_history_reply_keeps_its_drawn_name_while_a_live_reply_is_paced() {
+    use kumochi_protocol::message::SegmentId;
+    use kumochi_shell_core::speaker::Frontier;
+
+    let clock = nsh_core::time::Clock::manual(SystemTime::UNIX_EPOCH);
+    let _time = clock.enter();
+    let mut mounted = Mounted::new(0);
+    mounted.chat.fixture_update(|threads, _| {
+        let request = request(threads, &older(None));
+        threads.receive(
+            DataToShell::Page {
+                request,
+                thread: MAIN,
+                events: vec![PageEvent {
+                    id: EventId(1000),
+                    created_ms: 0,
+                    run: None,
+                    kind: PageEventKind::AssistantText,
+                    text: "**Old.**".into(),
+                    cut: false,
+                    written: false,
+                }],
+                next: None,
+            },
+            1,
+        );
+    });
+    let run = RunId(7);
+    mounted.chat.fixture_update(|_, runs| {
+        runs.apply_state(run, MAIN, Phase::Answering, None);
+        for message in [
+            DataToShell::ReplySpeech { run, spoken: true },
+            DataToShell::AssistantText {
+                run,
+                delta: "One. Two.".into(),
+            },
+            DataToShell::ReplySegment {
+                run,
+                segment: SegmentId(0),
+                text_end: 5,
+            },
+            DataToShell::ReplySegment {
+                run,
+                segment: SegmentId(1),
+                text_end: 9,
+            },
+        ] {
+            runs.apply_data(message, 1);
+        }
+    });
+    mounted.change(Change::Publish);
+    mounted.flush(Frames::Hold);
+    mounted.chat.fixture_update(|_, runs| {
+        runs.frontier(
+            Frontier {
+                run,
+                started: Some(SegmentId(1)),
+                finished: Some(SegmentId(1)),
+                silent: false,
+                heard: false,
+                unspoken: unspoken_bits(&[0]),
+            },
+            Instant::now(),
+        );
+    });
+    mounted.change(Change::Publish);
+    clock.advance_to(clock.now() + Duration::from_millis(500));
+    mounted.flush(Frames::Hold);
+    assert_eq!(
+        kumo_names(&mounted),
+        ["Kumo: Old.", "Kumo: One. "],
+        "history keeps its drawn name and the live row names only its silent segment"
+    );
+}
+
+/// A segment that finishes without starting had no audio, so the voice never says its text:
+/// the name gives the shown text back while the run stays paced. An ordinary gap doesn't.
+#[test]
+fn a_silent_segment_names_its_shown_text() {
+    use kumochi_protocol::message::SegmentId;
+    use kumochi_shell_core::speaker::Frontier;
+
+    let clock = nsh_core::time::Clock::manual(SystemTime::UNIX_EPOCH);
+    let _time = clock.enter();
+    let mut mounted = Mounted::new(0);
+    mounted.chat.fixture_update(|threads, _| {
+        reply(threads, &older(None), 997..=999, None);
+    });
+    let run = RunId(7);
+    mounted.chat.fixture_update(|_, runs| {
+        runs.apply_state(run, MAIN, Phase::Answering, None);
+        for message in [
+            DataToShell::ReplySpeech { run, spoken: true },
+            DataToShell::AssistantText {
+                run,
+                delta: "One. Two.".into(),
+            },
+            DataToShell::ReplySegment {
+                run,
+                segment: SegmentId(0),
+                text_end: 5,
+            },
+            DataToShell::ReplySegment {
+                run,
+                segment: SegmentId(1),
+                text_end: 9,
+            },
+        ] {
+            runs.apply_data(message, 1);
+        }
+    });
+    mounted.change(Change::Publish);
+    mounted.flush(Frames::Hold);
+    let id = mounted
+        .props
+        .iter()
+        .find_map(|(&id, p)| {
+            p.native_id
+                .as_deref()
+                .filter(|tag| tag.starts_with("nsh:append:"))
+                .map(|_| id)
+        })
+        .expect("the live text is mounted");
+    let state = |m: &Mounted| {
+        m.chat.read(|_, _, shown| {
+            let shown = shown.expect("the run shows");
+            (
+                shown.pacing.paced(),
+                shown.pacing.unspoken().collect::<Vec<_>>(),
+                m.props[&id].accessibility.label.clone(),
+            )
+        })
+    };
+    let frontier =
+        |m: &mut Mounted, started: Option<u32>, finished: Option<u32>, unspoken: &[u32]| {
+            m.chat.fixture_update(|_, runs| {
+                runs.frontier(
+                    Frontier {
+                        run,
+                        started: started.map(SegmentId),
+                        finished: finished.map(SegmentId),
+                        silent: false,
+                        heard: false,
+                        unspoken: unspoken_bits(unspoken),
+                    },
+                    Instant::now(),
+                );
+            });
+            m.change(Change::Publish);
+            clock.advance_to(clock.now() + Duration::from_millis(500));
+            m.flush(Frames::Hold);
+        };
+    frontier(&mut mounted, Some(0), Some(0), &[]);
+    assert_eq!(
+        state(&mounted),
+        (true, vec![], Some("Kumo: ".into())),
+        "an ordinary gap between segments isn't a skip"
+    );
+    frontier(&mut mounted, Some(0), Some(1), &[1]);
+    assert_eq!(&mounted.text[&id].text, "One. Two.\u{fffc}");
+    assert_eq!(
+        state(&mounted),
+        (
+            true,
+            std::iter::once(5..9).collect::<Vec<_>>(),
+            Some("Kumo: Two.".into())
+        ),
+        "only the segment with no audio gives its text back, still paced"
+    );
+}
+
+#[test]
+fn a_paced_drawing_line_names_only_the_silent_text_on_the_grouped_row() {
+    use kumochi_protocol::message::SegmentId;
+    use kumochi_shell_core::speaker::Frontier;
+
+    let mut mounted = Mounted::new(0);
+    let run = RunId(7);
+    let line = format!("{}é", "猫".repeat(341));
+    mounted.chat.fixture_update(|threads, runs| {
+        reply(threads, &older(None), 997..=999, None);
+        runs.apply_state(run, MAIN, Phase::Answering, None);
+        for message in [
+            DataToShell::ReplySpeech { run, spoken: true },
+            DataToShell::AssistantText {
+                run,
+                delta: line.clone().into(),
+            },
+            DataToShell::ReplyUnsegmented {
+                run,
+                text_start: 0,
+                text_end: 1025,
+            },
+            DataToShell::AssistantText {
+                run,
+                delta: "\n\nGo.".into(),
+            },
+            DataToShell::ReplySegment {
+                run,
+                segment: SegmentId(0),
+                text_end: 1030,
+            },
+        ] {
+            runs.apply_data(message, 1);
+        }
+        runs.frontier(
+            Frontier {
+                run,
+                started: Some(SegmentId(0)),
+                finished: Some(SegmentId(0)),
+                silent: false,
+                heard: true,
+                unspoken: unspoken_bits(&[]),
+            },
+            Instant::now(),
+        );
+    });
+    mounted.change(Change::Publish);
+    mounted.flush(Frames::Hold);
+
+    mounted.chat.read(|_, _, shown| {
+        let shown = shown.expect("the reply is shown");
+        assert!(shown.pacing.paced());
+        assert_eq!(shown.part(0).0, format!("{line}\n\nGo."));
+    });
+    assert_eq!(kumo_names(&mounted), [format!("Kumo: {line}")]);
+}
+
 #[test]
 fn day_labels_follow_the_local_date_across_midnight() {
     let noon = SystemTime::UNIX_EPOCH + Duration::from_hours(12);
@@ -1047,7 +2013,7 @@ fn a_writing_reply_keeps_one_width_while_it_grows() {
 fn reading_above_a_growing_answer_survives_resize_tab_leave_and_host_replacement() {
     let mut m = Mounted::new(1);
     m.scroll(543.0);
-    let at = m.reading(HistoryEdge::Inside);
+    let at = m.reading(INSIDE);
     assert!(at.offset > 1.0 && (202..240).contains(&at.event.0));
     m.assert_at(at);
     for delta in ["first words", " and more words ".repeat(100).as_str()] {
@@ -1070,7 +2036,7 @@ fn reading_above_a_growing_answer_survives_resize_tab_leave_and_host_replacement
     m.core.set_viewport(Size::new(Points(216.0), Points(240.0)));
     m.settle();
     m.assert_at(at);
-    let at = m.stale_size_reading(old_width);
+    let at = m.stale_size_reading(old_width, INSIDE);
 
     let reused = m.list();
     let late = m.sample_to(120.0);
@@ -1081,7 +2047,7 @@ fn reading_above_a_growing_answer_survives_resize_tab_leave_and_host_replacement
         late.clone()
     ));
     m.settle();
-    assert!(m.inputs.is_empty(), "an inactive tab reported a scroll");
+    assert!(m.quiet(), "an inactive tab reported a scroll");
     m.press("Kumo is answering ↓");
     m.change(Change::Active(true));
     m.assert_at(at);
@@ -1095,7 +2061,7 @@ fn reading_above_a_growing_answer_survives_resize_tab_leave_and_host_replacement
     ));
     m.settle();
     assert!(
-        m.inputs.is_empty(),
+        m.quiet(),
         "a previous tab visit cannot change reader intent"
     );
     assert_eq!(
@@ -1110,7 +2076,7 @@ fn reading_above_a_growing_answer_survives_resize_tab_leave_and_host_replacement
     assert_ne!(m.list(), old_host);
     assert!(!m.core.reader_scrolled(old_host, 0, stale));
     m.settle();
-    assert!(m.inputs.is_empty(), "a retired host reported a scroll");
+    assert!(m.quiet(), "a retired host reported a scroll");
     m.assert_at(at);
 
     m.scroll(m.end());
@@ -1130,7 +2096,7 @@ fn a_second_mounted_list_restores_the_anchor_and_rejects_the_departed_scope() {
     let mut m = Mounted::mount::<true>(1, 250);
     let first = m.list();
     m.scroll(543.0);
-    let anchor = m.reading(HistoryEdge::Inside);
+    let anchor = m.reading(INSIDE);
     m.assert_at(anchor);
     let late = m.sample_to(110.0);
     m.change(Change::UseSecond);
@@ -1146,10 +2112,7 @@ fn a_second_mounted_list_restores_the_anchor_and_rejects_the_departed_scope() {
         ));
     }
     m.settle();
-    assert!(
-        m.inputs.is_empty(),
-        "no departed scope can publish reading intent"
-    );
+    assert!(m.quiet(), "no departed scope can publish reading intent");
     m.assert_at(anchor);
 }
 
@@ -1157,7 +2120,7 @@ fn a_second_mounted_list_restores_the_anchor_and_rejects_the_departed_scope() {
 fn a_measurement_cannot_name_an_event_in_a_replaced_mapping() {
     let mut m = Mounted::new(1);
     m.scroll(543.0);
-    let at = m.reading(HistoryEdge::Inside);
+    let at = m.reading(INSIDE);
     let stale = m.sample_to(320.0);
     m.chat.fixture_update(|threads, _| {
         threads.older_events();
@@ -1170,17 +2133,14 @@ fn a_measurement_cannot_name_an_event_in_a_replaced_mapping() {
     m.native_reader(stale);
     m.accept_stale_pause();
     m.settle();
-    assert!(
-        m.inputs.is_empty(),
-        "old mapping provides no offset to remeasure"
-    );
+    assert!(m.quiet(), "old mapping provides no offset to remeasure");
     assert_eq!(
         m.position(),
         retained,
         "the old mapping did not install its offset"
     );
     m.scroll(m.physical_sample().offset.y.0 - 20.0);
-    let fresh = m.reading(HistoryEdge::Inside);
+    let fresh = m.reading(INSIDE);
     m.assert_at(fresh);
 
     m.chat.fixture_update(|threads, _| {
@@ -1197,6 +2157,7 @@ fn a_measurement_cannot_name_an_event_in_a_replaced_mapping() {
                     kind: PageEventKind::SceneStep,
                     text: "Diagram".into(),
                     cut: false,
+                    written: false,
                 }],
                 next: None,
             },
@@ -1209,7 +2170,7 @@ fn a_measurement_cannot_name_an_event_in_a_replaced_mapping() {
         m.button("Latest ↓").is_some(),
         "losing the message on this pair must not resume following"
     );
-    assert!(m.inputs.is_empty(), "there is no message to remeasure");
+    assert!(m.quiet(), "there is no message to remeasure");
 
     m.chat.disconnected();
     m.chat.fixture_update(|threads, runs| {
@@ -1247,7 +2208,7 @@ fn leaving_before_the_next_frame_keeps_the_reader_and_a_later_clamp_cannot_resum
     m.changes.try_send(Change::Open(false)).expect("close host");
     m.core.set_viewport(Size::new(Points(216.0), Points(240.0)));
     m.settle();
-    let at = m.reading(HistoryEdge::Inside);
+    let at = m.reading(INSIDE);
     assert_eq!(at.event, EventId(200 + u64::from(position.index)));
     assert!((at.offset - position.offset.0).abs() <= 1.0);
     m.change(Change::Open(true));
@@ -1276,7 +2237,18 @@ fn leaving_before_the_next_frame_keeps_the_reader_and_a_later_clamp_cannot_resum
     ]);
     m.core.component_event(list, EventKind::Scroll, &ordinary);
     m.settle();
-    assert!(m.inputs.is_empty(), "a platform clamp is not reader intent");
+    let input = m
+        .sent()
+        .expect("the reader was heading for the start, which the taller list now shows");
+    assert!(
+        matches!(input, Input::Scrolled(_, Reading::At(saved), BOTH) if saved == at),
+        "the look keeps the reader's place"
+    );
+    m.chat.fixture_input(&input);
+    m.chat.fixture_update(|threads, _| {
+        let _ = request(threads, &older(Some(201)));
+    });
+    assert!(m.quiet(), "a platform clamp is not reader intent");
     m.core.set_viewport(Size::new(Points(216.0), Points(240.0)));
     m.settle();
     m.assert_at(at);
@@ -1287,7 +2259,7 @@ fn latest_returns_to_the_true_end_without_following_a_reader_near_it() {
     let mut m = Mounted::new(4);
     assert_eq!(m.button("Latest ↓"), None);
     m.scroll(0.0);
-    m.reading(HistoryEdge::Older);
+    m.reading(START);
     m.chat.fixture_update(|threads, runs| {
         reply(threads, &older(Some(51)), 1..=50, None);
         runs.apply_state(RunId(1), MAIN, Phase::Answering, None);
@@ -1303,13 +2275,10 @@ fn latest_returns_to_the_true_end_without_following_a_reader_near_it() {
     assert_eq!(m.window(), (1, 200));
     assert!(!m.words().contains(&"Offscreen answer"));
     m.press("Kumo is answering ↓");
-    let input = m.inputs.try_recv().expect("Latest requests the true end");
+    let input = m.sent().expect("Latest requests the true end");
     assert!(matches!(input, Input::Latest));
     m.chat.fixture_input(&input);
-    assert!(
-        m.inputs.is_empty(),
-        "one request to return to the newest page"
-    );
+    assert!(m.quiet(), "one request to return to the newest page");
     m.chat.fixture_update(|threads, runs| {
         reply(threads, &older(None), 202..=251, Some(202));
         runs.apply_state(RunId(1), MAIN, Phase::Done, None);
@@ -1319,13 +2288,12 @@ fn latest_returns_to_the_true_end_without_following_a_reader_near_it() {
     assert_eq!(m.button("Latest ↓"), None);
     let end = m.position();
     m.scroll(m.end() - 16.0);
-    let at = m.reading(HistoryEdge::Inside);
+    let at = m.reading(INSIDE);
     assert_ne!(m.position(), end);
     m.assert_at(at);
     m.press("Latest ↓");
     let input = m
-        .inputs
-        .try_recv()
+        .sent()
         .expect("Latest changes the history owner's reading intent");
     assert!(matches!(input, Input::Latest));
     m.chat.fixture_input(&input);
@@ -1354,7 +2322,7 @@ fn latests_slot_keeps_the_lists_viewport_and_extent_as_reaching_the_end_hides_it
     assert_eq!(m.button("Latest ↓"), None);
     let (viewport, end) = (height(&m), m.end());
     m.scroll(end - 120.0);
-    m.reading(HistoryEdge::Inside);
+    m.reading(INSIDE);
     let latest = m
         .button("Latest ↓")
         .expect("reading above the end offers Latest");
@@ -1381,11 +2349,17 @@ fn latests_slot_keeps_the_lists_viewport_and_extent_as_reaching_the_end_hides_it
 
 /// Kumo's live answer in `m` grows by `delta`, shown at the next publish.
 fn stream(m: &mut Mounted, delta: &str) {
-    m.chat.fixture_update(|_, runs| {
-        runs.apply_state(RunId(7), MAIN, Phase::Answering, None);
+    m.chat.fixture_update(|threads, runs| {
+        let run = runs.stoppable().unwrap_or(RunId(7));
+        runs.apply_state(
+            run,
+            threads.open.expect("open chat"),
+            Phase::Answering,
+            None,
+        );
         runs.apply_data(
             DataToShell::AssistantText {
-                run: RunId(7),
+                run,
                 delta: delta.into(),
             },
             1,
@@ -1395,18 +2369,56 @@ fn stream(m: &mut Mounted, delta: &str) {
 
 /// The one input a reader's arrival at the end sends, applied.
 fn arrived(m: &mut Mounted) {
-    let Ok(input @ Input::Scrolled(_, Reading::Following, HistoryEdge::Newer)) =
-        m.inputs.try_recv()
-    else {
+    let Ok(input @ Input::Scrolled(_, Reading::Following, END)) = m.sent() else {
         panic!("arriving at the end follows it");
     };
-    assert!(m.inputs.is_empty(), "one arrival");
+    assert!(m.quiet(), "one arrival");
     m.chat.fixture_input(&input);
 }
 
+pub(crate) fn assert_send_follows(chat: Chat, send: impl FnOnce()) {
+    let mut m = Mounted::from_chat::<false>(chat);
+    let end = m.position();
+    m.scroll(m.end() - 100.0);
+    m.reading(INSIDE);
+    assert_ne!(m.position(), end, "the reader left the end");
+    assert!(m.button("Latest ↓").is_some(), "reading back offers Latest");
+    let list = m.list();
+    let applied = m.applied.get(&list).copied().unwrap_or_default();
+    let delayed = m.sample_to(m.end() - 120.0);
+    let partial = m.unmarked_sample(20.0, Geometry::Unavailable);
+    m.chat.take_change();
+    send();
+    assert!(m.chat.take_change(), "the send wakes Chat");
+    m.change(Change::Publish);
+    assert_eq!(m.button("Latest ↓"), None, "the send resumes following");
+    assert!(
+        (m.physical_sample().offset.y.0 - m.end()).abs() <= 1.0,
+        "the send reaches the end"
+    );
+    m.core.reader_scrolled(list, applied, delayed);
+    m.core.reader_scrolled(list, applied, partial);
+    m.settle();
+    assert_eq!(m.button("Latest ↓"), None, "a pre-send move arrived late");
+    assert!(
+        (m.physical_sample().offset.y.0 - m.end()).abs() <= 1.0,
+        "a late move cannot displace the reader"
+    );
+    let before = m.end();
+    stream(&mut m, "One line\nand another\nand one more\nand a fourth");
+    m.change(Change::Publish);
+    assert!(m.end() > before, "the answer grew");
+    assert!(
+        (m.physical_sample().offset.y.0 - m.end()).abs() <= 1.0,
+        "the next arrival stays in view"
+    );
+}
+
 struct ThumbHost {
+    clock: Cell<f64>,
     state: RefCell<ScrollState>,
     viewport: Size<Points>,
+    reader: Cell<Option<Points>>,
 }
 
 impl ScrollHost for ThumbHost {
@@ -1419,7 +2431,7 @@ impl ScrollHost for ThumbHost {
     }
 
     fn now(&self) -> f64 {
-        0.0
+        self.clock.get()
     }
 
     fn listens(&self, _: EventKind) -> bool {
@@ -1429,6 +2441,9 @@ impl ScrollHost for ThumbHost {
     fn event(&self, _: EventKind, _: EventPayload) {}
     fn report(&self, _: Point<Points>, _: u32) {}
     fn moved(&self, _: Point<Points>) {}
+    fn reader_moved(&self, offset: Point<Points>, _: Point<Points>) {
+        self.reader.set(Some(offset.y));
+    }
     fn pulled(&self, _: Points) {}
     fn relayout(&self) {}
     fn redraw(&self) {}
@@ -1440,18 +2455,52 @@ impl ScrollHost for ThumbHost {
     fn start_ticking(&self) {}
 }
 
-fn hold_thumb_at_end(m: &mut Mounted) -> ThumbHost {
-    m.scroll(m.end() - 120.0);
-    m.reading(HistoryEdge::Inside);
-    let sample = m.physical_sample();
+fn scroll_host(sample: &ReaderScrollEvent) -> ThumbHost {
     let mut state = ScrollState::default();
     state.content = sample.content_size;
     state.y = sample.offset.y;
     state.indicator = true;
-    let thumb = ThumbHost {
+    ThumbHost {
+        clock: Cell::default(),
         state: RefCell::new(state),
         viewport: sample.size,
-    };
+        reader: Cell::new(None),
+    }
+}
+
+#[test]
+fn revealing_keyboard_focus_above_the_viewport_pauses_following() {
+    let mut m = Mounted::new(1);
+    let host = scroll_host(&m.physical_sample());
+    host.state
+        .borrow_mut()
+        .behavior
+        .clone_from(&m.scroll_behavior[&m.list()]);
+    assert_eq!(scroll::reveal(&host, px(32.0), px(20.0)), px(0.0));
+    assert_eq!(host.reader.take(), None);
+    let moved = scroll::reveal(&host, px(-150.0), px(20.0));
+    assert!(moved.0 <= -150.0);
+    scroll::frame(&host, 1000.0);
+    let y = host.state.borrow().y;
+    let sample = m.sample_to(y.0);
+    assert_eq!(sample.delta.y, moved);
+    assert_eq!(host.reader.take(), Some(y));
+    m.native_reader(sample);
+    m.settle();
+    assert!(m.button("Latest ↓").is_some());
+    let at = m.reading(INSIDE);
+    stream(&mut m, "Background answer");
+    m.change(Change::Publish);
+    assert!(m.button("Kumo is answering ↓").is_some());
+    m.core.set_viewport(Size::new(px(280.0), px(240.0)));
+    m.settle();
+    m.assert_at(at);
+}
+
+fn hold_thumb_at_end(m: &mut Mounted) -> ThumbHost {
+    m.scroll(m.end() - 120.0);
+    m.reading(INSIDE);
+    let thumb = scroll_host(&m.physical_sample());
     scroll::thumb_begin(&thumb);
     scroll::thumb_move(&thumb, point(px(0.0), px(20.0)));
     let end = thumb.state.borrow().y.0;
@@ -1491,7 +2540,7 @@ fn finish_thumb_drag(m: &mut Mounted, thumb: &ThumbHost) {
     let up = thumb.state.borrow().y.0;
     assert!(up < end - 1.0, "the held thumb moves up: {end} -> {up}");
     m.scroll(up);
-    m.reading(HistoryEdge::Inside);
+    m.reading(INSIDE);
     scroll::thumb_end(thumb);
 }
 
@@ -1560,6 +2609,7 @@ fn a_held_chat_thumb_survives_the_live_answer_becoming_stored() {
             kind: PageEventKind::AssistantText,
             text: "Stored words.".into(),
             cut: false,
+            written: false,
         }];
         events.extend(threads.events.iter().take(49).cloned());
         let next = events.last().map(|e| e.id);
@@ -1586,10 +2636,10 @@ fn a_reader_arriving_at_the_end_follows_the_answer_streaming_there() {
     m.change(Change::Publish);
     let end = m.end();
     m.scroll(end - 120.0);
-    m.reading(HistoryEdge::Inside);
+    m.reading(INSIDE);
     // The last 2 pt are within a platform's rounding of where the list was.
     m.scroll(end - 2.0);
-    m.reading(HistoryEdge::Inside);
+    m.reading(INSIDE);
     m.scroll(end);
     m.settle();
     arrived(&mut m);
@@ -1604,7 +2654,7 @@ fn a_reader_arriving_at_the_end_follows_the_answer_streaming_there() {
     );
 
     m.scroll(m.end() - 120.0);
-    m.reading(HistoryEdge::Inside);
+    m.reading(INSIDE);
     assert!(m.button(LATEST).is_some(), "leaving the end still detaches");
 
     // The arrival and the next line land in the same turn.
@@ -1637,9 +2687,9 @@ fn a_failed_history_read_offers_retry_until_the_page_is_read_or_history_goes_off
     m.change(Change::Publish);
     assert_eq!(m.words(), ["Couldn't load messages.", "Try again"]);
     m.press("Try again");
-    let retry = m.inputs.try_recv().expect("Try again retries history");
+    let retry = m.sent().expect("Try again retries history");
     assert!(matches!(retry, Input::Retry));
-    assert!(m.inputs.is_empty());
+    assert!(m.quiet());
     m.chat.fixture_input(&retry);
     m.change(Change::Publish);
     assert_eq!(m.words(), ["Loading messages…"]);
@@ -1675,7 +2725,7 @@ fn resizing_inside_a_tall_message_keeps_the_same_share_of_its_height() {
     let wide_height = m.tall_row_height();
     let start = m.end() - m.position().offset.0;
     m.scroll(start + wide_height * 0.4);
-    let at = m.reading(HistoryEdge::Inside);
+    let at = m.reading(INSIDE);
     assert_eq!(at.event, EventId(1000));
     let fraction = at.offset / wide_height;
     assert!((fraction - 0.4).abs() < 0.01, "fixture at {fraction}");
@@ -1691,6 +2741,251 @@ fn resizing_inside_a_tall_message_keeps_the_same_share_of_its_height() {
         "restored {} pt, expected {expected} pt",
         p.offset.0
     );
+}
+
+/// A message taller than the list, and one shorter, each read partway and with the text then grown
+/// and shrunk back: the same share of it is over the list's top.
+#[test]
+fn a_text_size_change_keeps_the_message_being_read_in_view() {
+    let extent = Size::new(Points(480.0), Points(240.0));
+    for (said, tall) in [("You: A tall message", true), ("You: Row 999 with", false)] {
+        let mut m = Mounted::ending_at(1, 1000);
+        resize_text(&mut m, 2.25, extent);
+        let start = m.end() - m.position().offset.0;
+        m.scroll(if tall {
+            start + 0.6 * m.tall_row_height()
+        } else {
+            start - 40.0
+        });
+        let at = m.reading(INSIDE);
+        assert_eq!(at.event == EventId(1000), tall);
+        let share = |m: &Mounted| {
+            let p = m.position();
+            (p.index, p.offset.0 / m.row_height(said))
+        };
+        let (index, before) = share(&m);
+        assert!(before > 0.1, "fixture at {before}");
+        for (text, width) in [(1.0, 480.0), (2.25, 480.0), (1.0, 300.0), (1.5, 400.0)] {
+            resize_text(&mut m, text, Size::new(Points(width), Points(240.0)));
+            let (now, after) = share(&m);
+            assert_eq!(now, index, "text x{text}, {width} wide: another message");
+            assert!(
+                (after - before).abs() <= 0.02,
+                "text x{text}, {width} wide: {after} of it is past, not {before}"
+            );
+        }
+    }
+}
+
+/// Mounts Chat in the panel, or in a window, with these stored messages, oldest first.
+fn chat_with(host: HostKind, messages: &[(PageEventKind, &str)], extent: Size<Points>) -> Mounted {
+    let window = matches!(host, HostKind::Window);
+    let mut m = if window {
+        Mounted::mount::<true>(0, 250)
+    } else {
+        Mounted::new(0)
+    };
+    m.chat.fixture_update(|threads, _| {
+        let request = request(threads, &older(None));
+        let mut events: Vec<_> = (1..).zip(messages).collect();
+        events.reverse();
+        threads.receive(
+            DataToShell::Page {
+                request,
+                thread: MAIN,
+                events: events
+                    .into_iter()
+                    .map(|(id, (kind, text))| PageEvent {
+                        id: EventId(id),
+                        created_ms: 0,
+                        run: None,
+                        kind: kind.clone(),
+                        text: (*text).into(),
+                        cut: false,
+                        written: false,
+                    })
+                    .collect(),
+                next: None,
+            },
+            1,
+        );
+    });
+    if window {
+        m.change(Change::UseSecond);
+    }
+    resize_text(&mut m, 1.0, extent);
+    m.change(Change::Publish);
+    m
+}
+
+/// The panel's answers stop at 640 points at 100% text, live or stored, while a table, the person's
+/// words and a window's answers go on as wide as they did. Mutations: cap the window too; cap the
+/// person's words or a table; leave the cap at 640 when the text grows.
+#[test]
+fn an_answers_lines_stop_widening_only_in_the_docked_panel() {
+    let long = |opening: &str| format!("{opening} {}", "words that run on ".repeat(40));
+    let answer = format!(
+        "{}\n\n# {}\n\n- {}\n\n```\n{}\n```\n\n| Hour | Sky |\n|---|---:|\n| 7 am | clear |",
+        long("Plain"),
+        long("Heading"),
+        long("Listed"),
+        long("Coded"),
+    );
+    let mine = long("Mine");
+    let messages = [
+        (PageEventKind::User, mine.as_str()),
+        (PageEventKind::AssistantText, answer.as_str()),
+    ];
+    for (panel, text, docked, window) in [
+        (520.0, 1.0, 408.0, 408.0),
+        (720.0, 1.0, 578.0, 578.0),
+        (864.0, 1.0, 640.0, 700.4),
+        (900.0, 1.0, 640.0, 731.0),
+        (1280.0, 1.5, 960.0, 1054.0),
+        (1280.0, 2.25, 1054.0, 1054.0),
+    ] {
+        let column = panel - 40.0;
+        let extent = Size::new(Points(panel), Points(6000.0));
+        let [in_panel, in_window] = [HostKind::Panel, HostKind::Window].map(|host| {
+            let mut m = chat_with(host, &messages, extent);
+            resize_text(&mut m, text, extent);
+            m.chat.fixture_update(|_, runs| {
+                runs.apply_state(RunId(1), MAIN, Phase::Answering, None);
+                runs.apply_data(
+                    DataToShell::AssistantText {
+                        run: RunId(1),
+                        delta: long("Live").into(),
+                    },
+                    1,
+                );
+            });
+            m.change(Change::Publish);
+            [
+                "Plain", "Heading", "Listed", "Live", "Coded", "clear", "Mine",
+            ]
+            .map(|opening| m.across(opening))
+        });
+        let case = format!("{panel} wide, text x{text}: {in_panel:?}, {in_window:?}");
+        for (at, prose) in [(in_panel, docked), (in_window, window)] {
+            let [plain, heading, listed, live, code, clear, _] = at;
+            for line in [plain, heading, live] {
+                assert!((line[1] - line[0] - prose).abs() < 0.6, "{case}");
+            }
+            assert!(listed[1] - listed[0] <= prose + 0.6, "{case}");
+            assert!((clear[1] - (20.0 + column - 16.0)).abs() < 0.6, "{case}");
+            assert!(code[1] - code[0] > column - 30.0, "{case}");
+        }
+        assert_eq!(in_panel[6], in_window[6], "the person's words, {case}");
+    }
+}
+
+/// An answer's passage stays at the list's top as the panel goes from Small to each wider choice and
+/// back, past where its lines stop widening.
+#[test]
+fn a_new_panel_width_keeps_the_answer_being_read_in_view() {
+    let answer = "An answer read passage by passage. ".repeat(200);
+    let extent = |width| Size::new(Points(width), Points(480.0));
+    let messages = [
+        (PageEventKind::User, "Tell me."),
+        (PageEventKind::AssistantText, answer.as_str()),
+    ];
+    let mut m = chat_with(HostKind::Panel, &messages, extent(520.0));
+    let height = m.row_height("Kumo: An answer");
+    let start = m.end() - m.position().offset.0;
+    m.scroll(start + 0.4 * height);
+    m.reading(INSIDE);
+    let share = |m: &Mounted| m.position().offset.0 / m.row_height("Kumo: An answer");
+    let before = share(&m);
+    for width in [720.0, 900.0, 720.0, 900.0, 520.0] {
+        m.core.set_viewport(extent(width));
+        m.settle();
+        let after = share(&m);
+        assert!(
+            (after - before).abs() <= 0.02,
+            "{width} wide: {after} of it is past, not {before}"
+        );
+    }
+}
+
+/// A message shorter than the list, read partway while a panel takes a new text size and the width
+/// that goes with it in two layouts, whichever is first: the same share of it is over the list's
+/// top after both. Large text wraps it in the narrow panel.
+/// Mutation: follow only a new text size, not the width after it.
+#[test]
+fn a_short_message_keeps_its_place_when_its_width_and_text_size_change_in_turn() {
+    let (small, large) = ((1.0, 480.0), (2.25, 1080.0));
+    for (from, to) in [(small, large), (large, small)] {
+        for between in [(to.0, from.1), (from.0, to.1)] {
+            let mut m = reading_a_short_message(from);
+            let (index, before) = short_message_past(&m);
+            for (text, width) in [between, to] {
+                resize_text(&mut m, text, Size::new(Points(width), Points(240.0)));
+                let (now, _) = short_message_past(&m);
+                assert_eq!(now, index, "{from:?} by {between:?}: another message");
+            }
+            let (_, after) = short_message_past(&m);
+            assert!(
+                (after - before).abs() <= 0.03,
+                "{from:?} by {between:?}: {after} of it is past, not {before}"
+            );
+        }
+    }
+}
+
+/// A message shorter than the list, read near its end, takes fewer lines at a new width and would
+/// end over the list's top at the depth it was read at.
+/// Mutation: keep every short message's depth at a new width.
+#[test]
+fn a_short_message_that_unwraps_at_a_new_width_stays_in_view() {
+    let mut m = reading_a_short_message((2.25, 480.0));
+    let (index, before) = short_message_past(&m);
+    let depth = m.position().offset.0;
+    for width in [1080.0, 480.0] {
+        m.core.set_viewport(Size::new(Points(width), Points(240.0)));
+        m.settle();
+        let unwrapped = m.row_height(SHORT_ROW) < depth;
+        assert_eq!(unwrapped, width > 480.0, "fixture at {width}");
+        let (now, after) = short_message_past(&m);
+        assert_eq!(now, index, "{width} wide: another message");
+        assert!(
+            (after - before).abs() <= 0.03,
+            "{width} wide: {after} of it is past, not {before}"
+        );
+    }
+}
+
+const SHORT_ROW: &str = "You: Row 999 with";
+
+/// A list at a text size and width, read to four fifths of the message before its last.
+fn reading_a_short_message((text, width): (f32, f32)) -> Mounted {
+    let mut m = Mounted::ending_at(1, 1000);
+    resize_text(&mut m, text, Size::new(Points(width), Points(240.0)));
+    m.scroll(m.end() - m.position().offset.0 - 12.0 * text);
+    m.reading(INSIDE);
+    let on = 0.8 * m.row_height(SHORT_ROW) - m.position().offset.0;
+    m.scroll(m.physical_sample().offset.y.0 + on);
+    assert_eq!(m.reading(INSIDE).event, EventId(999), "the short message");
+    let (_, past) = short_message_past(&m);
+    assert!((past - 0.8).abs() <= 0.01, "fixture at {past}");
+    m
+}
+
+/// The row at the list's top, and the share of the short message over it.
+fn short_message_past(m: &Mounted) -> (u32, f32) {
+    let p = m.position();
+    (p.index, p.offset.0 / m.row_height(SHORT_ROW))
+}
+
+fn resize_text(m: &mut Mounted, font_scale: f32, extent: Size<Points>) {
+    m.core.set_viewport(extent);
+    m.core.set_font_scale(font_scale);
+    m.core.set_environment(Environment {
+        os: Os::Windows,
+        window: extent,
+        font_scale,
+        ..Environment::default()
+    });
+    m.settle();
 }
 
 #[test]
@@ -1808,6 +3103,10 @@ fn page_keys_move_the_list_by_its_own_viewport_inside_a_tall_message() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one gesture from the live answer to its stored row"
+)]
 fn an_unmarked_native_gesture_remeasures_before_the_scroll_report_and_keeps_its_place_on_close() {
     let mut m = Mounted::new(0);
     let run = RunId(7);
@@ -1827,6 +3126,7 @@ fn an_unmarked_native_gesture_remeasures_before_the_scroll_report_and_keeps_its_
                     kind: PageEventKind::AssistantText,
                     text: format!("{first}{growth}Stored ending."),
                     cut: false,
+                    written: false,
                 }],
                 next: None,
             },
@@ -1905,7 +3205,7 @@ fn an_unmarked_native_gesture_remeasures_before_the_scroll_report_and_keeps_its_
         m.button("Latest ↓").is_some(),
         "recovery did not resume following"
     );
-    while let Ok(input) = m.inputs.try_recv() {
+    while let Ok(input) = m.sent() {
         assert!(!matches!(input, Input::Scrolled(_, Reading::Following, _)));
         m.chat.fixture_input(&input);
     }
@@ -1914,7 +3214,7 @@ fn an_unmarked_native_gesture_remeasures_before_the_scroll_report_and_keeps_its_
 
 fn check_unmarked_gestures_in_stored_answer(m: &mut Mounted) {
     m.scroll(m.end() - 320.0);
-    let initial = m.reading(HistoryEdge::Inside);
+    let initial = m.reading(INSIDE);
     assert_eq!(
         initial.event,
         EventId(1000),
@@ -1926,7 +3226,7 @@ fn check_unmarked_gestures_in_stored_answer(m: &mut Mounted) {
     );
 
     m.unmarked_gesture(-64.0, Geometry::Available);
-    let verified = m.reading(HistoryEdge::Inside);
+    let verified = m.reading(INSIDE);
     assert_eq!(
         verified.event, initial.event,
         "same message after the first gesture"
@@ -1960,7 +3260,7 @@ fn check_unmarked_gestures_in_stored_answer(m: &mut Mounted) {
 fn two_unmeasured_gestures_across_a_row_boundary_cannot_advance_the_verified_fallback() {
     let mut m = Mounted::new(1);
     m.scroll(543.0);
-    let verified = m.reading(HistoryEdge::Inside);
+    let verified = m.reading(INSIDE);
     m.assert_at(verified);
     let position = m.position();
     let mut first = m.physical_sample();
@@ -1993,17 +3293,12 @@ fn two_unmeasured_gestures_across_a_row_boundary_cannot_advance_the_verified_fal
     assert_eq!(crossed.offset, Points(12.0) + small);
     let mapping = m.chat.read(|_, rows, _| rows.mapping());
     for _ in 0..2 {
-        let input = m
-            .inputs
-            .try_recv()
-            .expect("each movement paused the reader");
-        assert!(
-            matches!(input, Input::Scrolled(map, Reading::Paused, HistoryEdge::Inside) if map == mapping)
-        );
+        let input = m.sent().expect("each movement paused the reader");
+        assert!(matches!(input, Input::Scrolled(map, Reading::Paused, INSIDE) if map == mapping));
         m.chat.fixture_input(&input);
     }
     assert!(
-        m.inputs.is_empty(),
+        m.quiet(),
         "neither unmeasured delta reported a message position"
     );
     m.settle();
@@ -2019,7 +3314,7 @@ fn two_unmeasured_gestures_across_a_row_boundary_cannot_advance_the_verified_fal
 fn a_downward_sample_from_the_old_bottom_is_not_a_newer_edge_after_a_height_only_resize() {
     let mut m = Mounted::ending_at(1, 1000);
     m.scroll(m.end() - 320.0);
-    m.reading(HistoryEdge::Inside);
+    m.reading(INSIDE);
     let old = m.sample_to(m.end());
     assert!(old.delta.y.0 > 0.0);
     assert_eq!(old.offset.y, old.content_size.height - old.size.height);
@@ -2028,7 +3323,8 @@ fn a_downward_sample_from_the_old_bottom_is_not_a_newer_edge_after_a_height_only
     let new = m.core.measure(m.list()).expect("resized list").frame.size;
     assert_eq!(new.width, old.size.width);
     assert_ne!(new.height, old.size.height);
-    m.stale_size_reading(old);
+    // The fresh look finds the taller viewport at the end; the stale sample still follows nothing.
+    m.stale_size_reading(old, END);
     assert!(
         m.button("Latest ↓").is_some(),
         "old bottom did not resume following"
@@ -2046,12 +3342,9 @@ fn page_down_walks_an_evicted_edge_but_follows_at_the_true_end() {
     let mut m = Mounted::new(4);
     let end = m.end();
     m.key("PageDown");
-    while let Ok(input) = m.inputs.try_recv() {
+    while let Ok(input) = m.sent() {
         assert!(
-            matches!(
-                input,
-                Input::Scrolled(_, Reading::Following, HistoryEdge::Newer)
-            ),
+            matches!(input, Input::Scrolled(_, Reading::Following, END)),
             "PageDown at the true end cannot pause the reader"
         );
         m.chat.fixture_input(&input);
@@ -2078,7 +3371,7 @@ fn page_down_walks_an_evicted_edge_but_follows_at_the_true_end() {
         "Latest must not flash while already following"
     );
     m.key("PageUp");
-    let reading = m.reading(HistoryEdge::Inside);
+    let reading = m.reading(INSIDE);
     m.chat.fixture_update(|threads, _| {
         threads.older_events();
         reply(threads, &older(Some(51)), 50..=50, None);
@@ -2091,22 +3384,18 @@ fn page_down_walks_an_evicted_edge_but_follows_at_the_true_end() {
         for _ in 0..4 {
             m.key("PageDown");
             let mut edge_reading = None;
-            while let Ok(input) = m.inputs.try_recv() {
+            while let Ok(input) = m.sent() {
                 let Input::Scrolled(_, reading, edge) = input else {
                     panic!("PageDown walked history, not Latest");
                 };
-                if edge == HistoryEdge::Newer {
+                if edge == END {
                     assert_eq!(
                         edge_reading.replace(reading),
                         None,
                         "one intent at the newer edge"
                     );
                 } else {
-                    assert_eq!(
-                        edge,
-                        HistoryEdge::Inside,
-                        "PageDown cannot request older history"
-                    );
+                    assert_eq!(edge, INSIDE, "PageDown cannot request older history");
                 }
                 m.chat.fixture_input(&input);
             }
@@ -2143,30 +3432,1168 @@ fn page_down_walks_an_evicted_edge_but_follows_at_the_true_end() {
     assert_eq!(m.button("Latest ↓"), None);
 }
 
+fn apply_reader_inputs(m: &mut Mounted) {
+    m.settle();
+    while let Ok(input) = m.inputs.try_recv() {
+        m.chat.fixture_input(&input);
+    }
+}
+
+/// Replies to `expected` with work notes, which draw no row of their own.
+fn reply_unseen(
+    threads: &mut Threads,
+    expected: &PageOf,
+    ids: RangeInclusive<u64>,
+    next: Option<u64>,
+) {
+    let request = request(threads, expected);
+    threads.receive(
+        DataToShell::Page {
+            request,
+            thread: MAIN,
+            events: ids
+                .rev()
+                .map(|id| PageEvent {
+                    id: EventId(id),
+                    created_ms: 0,
+                    run: None,
+                    kind: PageEventKind::Note,
+                    text: String::new(),
+                    cut: false,
+                    written: false,
+                })
+                .collect(),
+            next: next.map(EventId),
+        },
+        1,
+    );
+}
+
+/// Leaves 1..=200 of 300 events loaded, so newer history is left to load.
+fn evict_the_newest(m: &mut Mounted) {
+    m.chat.fixture_update(|threads, _| {
+        for before in [101, 51] {
+            threads.older_events();
+            let next = (before > 51).then_some(before - 50);
+            reply(
+                threads,
+                &older(Some(before)),
+                before - 50..=before - 1,
+                next,
+            );
+        }
+    });
+    m.change(Change::Publish);
+    assert_eq!(m.window(), (1, 200), "the newest hundred are evicted");
+}
+
+fn no_page_is_asked_for(m: &Mounted, why: &str) {
+    m.chat.fixture_update(|threads, _| {
+        assert!(!threads.reading(), "{why}");
+        assert!(threads.requests().is_empty(), "{why}");
+    });
+}
+
+/// At a clamp that a page's reply left in view, nothing more loads until the reader moves toward it.
+fn only_a_notch_toward_the_clamp_pages(m: &mut Mounted, toward: f32) {
+    let clamp = m.physical_sample().offset.y;
+    no_page_is_asked_for(m, "an idle clamp cannot chain another page");
+    m.notch(-toward);
+    no_page_is_asked_for(m, "a notch away from the clamp cannot page it");
+    m.notch(toward);
+    assert_eq!(
+        m.physical_sample().offset.y,
+        clamp,
+        "a notch at the clamp moved nothing"
+    );
+    m.chat.fixture_update(|threads, _| {
+        assert!(threads.reading(), "a notch at the clamp loads one page");
+    });
+    m.change(Change::Publish);
+}
+
+#[test]
+fn an_older_page_that_leaves_the_list_clamped_waits_for_the_reader() {
+    let mut m = Mounted::ending_at(4, 300);
+    m.scroll(120.0);
+    apply_reader_inputs(&mut m);
+    m.scroll(0.0);
+    apply_reader_inputs(&mut m);
+    m.change(Change::Publish);
+    for first in [101, 91] {
+        m.chat.fixture_update(|threads, _| {
+            reply_unseen(
+                threads,
+                &older(Some(first)),
+                first - 10..=first - 1,
+                Some(first - 10),
+            );
+        });
+        m.change(Change::Publish);
+        apply_reader_inputs(&mut m);
+        // The reader's row is restored under its day's line; a clamp puts the start back in view.
+        m.move_to(0.0);
+        apply_reader_inputs(&mut m);
+        assert_eq!(m.physical_sample().offset.y, px(0.0));
+        only_a_notch_toward_the_clamp_pages(&mut m, -1.0);
+    }
+    m.chat.fixture_update(|threads, _| {
+        let _ = request(threads, &older(Some(81)));
+    });
+}
+
+/// Scrolls to the newer clamp of 1..=200, loads a page of work notes there, and asks for the
+/// next from the clamp. The first notes draw one row; those after it draw nothing more.
+fn at_a_newer_clamp_that_pages_leave_in_view() -> Mounted {
+    let mut m = Mounted::ending_at(4, 300);
+    evict_the_newest(&mut m);
+    m.scroll(m.end() - 120.0);
+    apply_reader_inputs(&mut m);
+    m.scroll(m.end());
+    apply_reader_inputs(&mut m);
+    m.change(Change::Publish);
+    m.chat
+        .fixture_update(|threads, _| reply_unseen(threads, &newer_page(200), 201..=210, Some(210)));
+    m.change(Change::Publish);
+    apply_reader_inputs(&mut m);
+    m.scroll(m.end() - 120.0);
+    apply_reader_inputs(&mut m);
+    m.scroll(m.end());
+    apply_reader_inputs(&mut m);
+    m.change(Change::Publish);
+    m
+}
+
+fn newer_page(after: u64) -> PageOf {
+    PageOf::EventsAfter {
+        thread: MAIN,
+        after: EventId(after),
+    }
+}
+
+#[test]
+fn a_newer_page_that_leaves_the_list_clamped_waits_for_the_reader() {
+    let mut m = at_a_newer_clamp_that_pages_leave_in_view();
+    for last in [210, 220] {
+        m.chat.fixture_update(|threads, _| {
+            reply_unseen(
+                threads,
+                &newer_page(last),
+                last + 1..=last + 10,
+                Some(last + 10),
+            );
+        });
+        m.change(Change::Publish);
+        let looked = m.sent().expect("the list is looked at where it settled");
+        assert!(
+            matches!(looked, Input::Scrolled(_, _, END)),
+            "the reply left the list at its clamp"
+        );
+        m.chat.fixture_input(&looked);
+        apply_reader_inputs(&mut m);
+        only_a_notch_toward_the_clamp_pages(&mut m, 1.0);
+    }
+    m.chat.fixture_update(|threads, _| {
+        let _ = request(threads, &newer_page(230));
+    });
+}
+
+#[test]
+fn a_notch_while_a_page_is_pending_waits_for_the_reader_to_reach_the_edge() {
+    let mut m = Mounted::new(2);
+    m.scroll(0.0);
+    apply_reader_inputs(&mut m);
+    m.change(Change::Publish);
+    m.notch(-1.0);
+    m.notch(-1.0);
+    m.chat.fixture_update(|threads, _| {
+        reply(threads, &older(Some(151)), 101..=150, Some(101));
+    });
+    m.change(Change::Publish);
+    apply_reader_inputs(&mut m);
+    assert!(
+        m.physical_sample().offset.y.0 > 0.0,
+        "the page restored the reader below it"
+    );
+    no_page_is_asked_for(&m, "the reader is not at the edge the notches wanted");
+    m.move_to(0.0);
+    m.notch(1.0);
+    no_page_is_asked_for(&m, "the reader turned round");
+    m.notch(-1.0);
+    m.chat.fixture_update(|threads, _| {
+        let _ = request(threads, &older(Some(101)));
+    });
+}
+
+#[test]
+fn a_notch_while_a_page_is_pending_loads_one_more_page_at_the_clamp() {
+    let mut m = at_a_newer_clamp_that_pages_leave_in_view();
+    m.notch(1.0);
+    m.notch(1.0);
+    for (last, owed) in [(210, true), (220, false)] {
+        m.chat.fixture_update(|threads, _| {
+            reply_unseen(
+                threads,
+                &newer_page(last),
+                last + 1..=last + 10,
+                Some(last + 10),
+            );
+        });
+        m.change(Change::Publish);
+        apply_reader_inputs(&mut m);
+        m.chat.fixture_update(|threads, _| {
+            assert_eq!(
+                threads.reading(),
+                owed,
+                "the notches made while a page was pending count once"
+            );
+        });
+        m.change(Change::Publish);
+    }
+}
+
+#[test]
+fn a_notch_while_a_refresh_is_in_flight_pages_once_the_reader_is_at_the_edge() {
+    let mut m = Mounted::new(1);
+    m.scroll(120.0);
+    apply_reader_inputs(&mut m);
+    let mut refresh = 0;
+    m.chat.fixture_update(|threads, _| {
+        threads.events_changed(MAIN);
+        refresh = request(threads, &older(None));
+    });
+    m.change(Change::Publish);
+    m.scroll(0.0);
+    apply_reader_inputs(&mut m);
+    m.notch(-1.0);
+    m.chat.fixture_update(|threads, _| {
+        assert!(threads.reading(), "the refresh is still in flight");
+        assert!(
+            threads.requests().is_empty(),
+            "no read is queued behind the refresh"
+        );
+        receive_history(threads, refresh, 201..=250, Some(201));
+    });
+    m.change(Change::Publish);
+    apply_reader_inputs(&mut m);
+    no_page_is_asked_for(&m, "the refresh restored the reader's row below the start");
+    m.move_to(0.0);
+    m.notch(-1.0);
+    m.chat.fixture_update(|threads, _| {
+        reply(threads, &older(Some(201)), 151..=200, Some(151));
+    });
+    m.change(Change::Publish);
+    apply_reader_inputs(&mut m);
+    no_page_is_asked_for(&m, "one notch at the clamp loads one page");
+}
+
+#[test]
+fn a_history_that_fits_loads_one_page_for_each_time_it_is_opened() {
+    let mut m = Mounted::new(0);
+    m.core.set_viewport(Size::new(px(480.0), px(480.0)));
+    m.settle();
+    m.chat
+        .fixture_update(|threads, _| reply(threads, &older(None), 250..=250, Some(250)));
+    m.change(Change::Publish);
+    apply_reader_inputs(&mut m);
+    assert!(m.end() < 0.0, "the first page fits");
+    m.chat
+        .fixture_update(|threads, _| reply(threads, &older(Some(250)), 249..=249, Some(249)));
+    m.change(Change::Publish);
+    apply_reader_inputs(&mut m);
+    assert!(m.end() < 0.0, "the page it was owed still fits");
+    no_page_is_asked_for(&m, "a history that fits cannot chain reads");
+
+    m.notch(-1.0);
+    m.chat
+        .fixture_update(|threads, _| reply(threads, &older(Some(249)), 248..=248, Some(248)));
+    m.change(Change::Publish);
+    apply_reader_inputs(&mut m);
+    no_page_is_asked_for(&m, "one notch loads one page");
+
+    m.chat.fixture_input(&Input::Leave);
+    m.change(Change::Open(false));
+    m.chat.fixture_input(&Input::Enter);
+    m.change(Change::Open(true));
+    apply_reader_inputs(&mut m);
+    m.chat
+        .fixture_update(|threads, _| reply(threads, &older(Some(248)), 247..=247, Some(247)));
+    m.change(Change::Publish);
+    apply_reader_inputs(&mut m);
+    no_page_is_asked_for(&m, "opening it again loads one page more");
+}
+
+#[test]
+fn a_page_held_back_by_a_refresh_is_loaded_when_the_refresh_lands() {
+    // A refresh that starts and lands between two frames is never drawn and changes no row, so
+    // no look follows it: the page it held back comes with the reader's next notch.
+    for drawn in [true, false] {
+        let mut m = Mounted::new(0);
+        m.core.set_viewport(Size::new(px(480.0), px(480.0)));
+        m.settle();
+        m.chat
+            .fixture_update(|threads, _| reply(threads, &older(None), 250..=250, Some(250)));
+        m.change(Change::Publish);
+        let owed = m.sent().expect("the look at the history that fits");
+        assert!(matches!(owed, Input::Scrolled(_, _, BOTH)));
+        let mut refresh = 0;
+        m.chat.fixture_update(|threads, _| {
+            threads.events_changed(MAIN);
+            refresh = request(threads, &older(None));
+        });
+        m.chat.fixture_input(&owed);
+        if drawn {
+            m.change(Change::Publish);
+        }
+        m.chat.fixture_update(|threads, _| {
+            assert!(
+                threads.requests().is_empty(),
+                "the refresh that started first owns the read"
+            );
+            receive_history(threads, refresh, 250..=250, Some(250));
+        });
+        m.change(Change::Publish);
+        apply_reader_inputs(&mut m);
+        if !drawn {
+            no_page_is_asked_for(&m, "nothing the list shows changed");
+            m.notch(-1.0);
+        }
+        m.chat
+            .fixture_update(|threads, _| reply(threads, &older(Some(250)), 249..=249, Some(249)));
+        m.change(Change::Publish);
+        apply_reader_inputs(&mut m);
+        no_page_is_asked_for(&m, "the page the refresh held back was the only one owed");
+    }
+}
+
+#[test]
+fn a_jump_to_the_newest_stops_heading_for_older_messages() {
+    let mut m = Mounted::ending_at(4, 300);
+    m.scroll(m.end() - 120.0);
+    apply_reader_inputs(&mut m);
+    m.chat.fixture_input(&Input::Latest);
+    // Only the start in view: a list that fits would have both edges in view.
+    let mapping = m.chat.read(|_, rows, _| rows.mapping());
+    m.chat
+        .fixture_input(&Input::Scrolled(mapping, Reading::Following, START));
+    no_page_is_asked_for(&m, "the reader left for the newest messages");
+}
+
+/// The engine moves a list no nearer to a clamp than half a point. A reader who stops there has
+/// reached the edge, whether a notch that moves nothing or their own motion says so.
+#[test]
+fn half_a_point_short_of_the_start_is_the_start() {
+    let mut m = Mounted::ending_at(4, 300);
+    m.scroll(120.0);
+    apply_reader_inputs(&mut m);
+    m.scroll(0.0);
+    apply_reader_inputs(&mut m);
+    m.change(Change::Publish);
+    for first in [101, 91] {
+        m.chat.fixture_update(|threads, _| {
+            reply_unseen(
+                threads,
+                &older(Some(first)),
+                first - 10..=first - 1,
+                Some(first - 10),
+            );
+        });
+        m.change(Change::Publish);
+        apply_reader_inputs(&mut m);
+        if first == 101 {
+            m.move_to(0.5);
+            apply_reader_inputs(&mut m);
+            assert_eq!(m.physical_sample().offset.y, px(0.5));
+            only_a_notch_toward_the_clamp_pages(&mut m, -1.0);
+        }
+    }
+    m.scroll(120.0);
+    apply_reader_inputs(&mut m);
+    m.scroll(0.5);
+    apply_reader_inputs(&mut m);
+    m.chat.fixture_update(|threads, _| {
+        let _ = request(threads, &older(Some(81)));
+    });
+}
+
+#[test]
+fn half_a_point_short_of_the_end_is_the_end() {
+    let mut m = at_a_newer_clamp_that_pages_leave_in_view();
+    for last in [210, 220] {
+        m.chat.fixture_update(|threads, _| {
+            reply_unseen(
+                threads,
+                &newer_page(last),
+                last + 1..=last + 10,
+                Some(last + 10),
+            );
+        });
+        m.change(Change::Publish);
+        apply_reader_inputs(&mut m);
+        if last == 210 {
+            m.move_to(m.end() - 0.5);
+            apply_reader_inputs(&mut m);
+            assert_eq!(m.physical_sample().offset.y, px(m.end() - 0.5));
+            only_a_notch_toward_the_clamp_pages(&mut m, 1.0);
+        }
+    }
+    m.scroll(m.end() - 120.0);
+    apply_reader_inputs(&mut m);
+    m.scroll(m.end() - 0.5);
+    apply_reader_inputs(&mut m);
+    m.chat.fixture_update(|threads, _| {
+        let _ = request(threads, &newer_page(230));
+    });
+}
+
+fn route_wheel(m: &mut Mounted, toward: f32) {
+    let event = nsh_core::WheelEvent::new(
+        point(px(10.0), px(10.0)),
+        point(px(10.0), px(10.0)),
+        nsh_core::WheelDelta::Lines(point(0.0, toward * 110.0 / 16.0)),
+        nsh_core::keymap::Modifiers::default(),
+    );
+    m.core
+        .component_event(m.list(), EventKind::Wheel, &EventPayload::Wheel(event));
+}
+
+/// One notch of a wheel toward an edge. The scroll host moves the list and reports the reader's
+/// sample; `ROUTED` also sends the list its wheel event, as a notch over it would.
+fn history_wheel<const ROUTED: bool>(m: &mut Mounted, toward: f32) {
+    if ROUTED {
+        route_wheel(m, toward);
+    }
+    let wheel = scroll_host(&m.physical_sample());
+    scroll::wheel(&wheel, point(px(0.0), px(toward * 110.0)));
+    if let Some(y) = wheel.reader.take() {
+        let sample = m.sample_to(y.0);
+        m.native_reader(sample);
+    }
+    apply_reader_inputs(m);
+}
+
+/// The newest fifty of the messages up to `newest`, in a list `height` tall, with a routed notch
+/// just made to its top and the older page it asks for not yet read.
+fn notched_to_the_top(height: f32, newest: u64) -> Mounted {
+    let mut m = Mounted::ending_at(1, newest);
+    m.core
+        .set_viewport(Size::new(px(520.0), px(height + LATEST_SLOT)));
+    apply_reader_inputs(&mut m);
+    // Already near the top, so only reaching it asks for the page.
+    m.move_to(1.5);
+    m.settle();
+    m.scroll(0.75);
+    apply_reader_inputs(&mut m);
+    let ready = m.physical_sample();
+    assert_eq!(ready.size.height, px(height), "the list's own height");
+    assert_eq!(ready.offset.y, px(0.75), "just short of the top");
+    no_page_is_asked_for(&m, "the notch has not reached the top yet");
+    history_wheel::<true>(&mut m, -1.0);
+    assert_eq!(m.physical_sample().offset.y, px(0.0), "at the top");
+    m
+}
+
+/// Answers the one older page asked for with fifty messages of `kind`, and `next` before them.
+fn older_page_arrives(m: &mut Mounted, kind: &PageEventKind, next: Option<u64>) {
+    let (first, newest) = m.window();
+    m.chat.fixture_update(|threads, _| {
+        let request = request(threads, &older(Some(first)));
+        receive_kind(threads, request, first - 50..=first - 1, next, kind);
+    });
+    m.change(Change::Publish);
+    apply_reader_inputs(m);
+    no_page_is_asked_for(m, "the settled page cannot ask on its own");
+    assert_eq!(m.window(), (first - 50, newest), "one page more");
+}
+
+/// Where the words of the message starting `words` begin in the list's view, while any show.
+fn seen_at(m: &Mounted, words: &str) -> f32 {
+    let row = m.core.measure(m.word(words)).expect("message");
+    let list = m.core.measure(m.list()).expect("list");
+    let top = row.page.y.0 - list.page.y.0;
+    assert!(
+        top < list.frame.size.height.0 && top + row.frame.size.height.0 > 0.0,
+        "{words} is out of view at {top}"
+    );
+    top
+}
+
+fn assert_kept(m: &Mounted, words: &str, before: f32) {
+    let after = seen_at(m, words);
+    assert!(
+        (before - after).abs() <= 1.0,
+        "{words} moved from {before} to {after}"
+    );
+}
+
+const FIRST_ROW: &str = "Row 201 with";
+
+fn one_older_notch_preserves_the_reader(height: f32) {
+    let mut m = notched_to_the_top(height, 250);
+    let before = seen_at(&m, FIRST_ROW);
+    m.change(Change::Publish);
+    apply_reader_inputs(&mut m);
+    older_page_arrives(&mut m, &PageEventKind::User, Some(151));
+    assert_kept(&m, FIRST_ROW, before);
+}
+
+#[test]
+fn one_older_notch_preserves_the_reader_at_102_points() {
+    one_older_notch_preserves_the_reader(102.0);
+}
+
+#[test]
+fn one_older_notch_preserves_the_reader_at_480_points() {
+    one_older_notch_preserves_the_reader(480.0);
+}
+
+#[test]
+fn an_older_page_keeps_the_reader_while_the_wheel_still_moves() {
+    let mut m = notched_to_the_top(102.0, 250);
+    let before = seen_at(&m, FIRST_ROW);
+    m.change(Change::Publish);
+    for _ in 0..3 {
+        history_wheel::<true>(&mut m, -1.0);
+    }
+    older_page_arrives(&mut m, &PageEventKind::User, Some(151));
+    assert_kept(&m, FIRST_ROW, before);
+
+    // Turned back, to where the day's line and then the message itself is cut. An answer above
+    // the message stands further off it than the day's line did.
+    for y in [40.0, 75.0] {
+        let mut m = notched_to_the_top(102.0, 250);
+        m.change(Change::Publish);
+        m.scroll(y);
+        apply_reader_inputs(&mut m);
+        let before = seen_at(&m, FIRST_ROW);
+        older_page_arrives(&mut m, &PageEventKind::AssistantText, Some(151));
+        assert_kept(&m, FIRST_ROW, before);
+    }
+}
+
+/// The loading line can come in while a wheel's sample is on its way. The engine then refuses the
+/// sample, which says nothing of where the reader is, at the top or not.
+#[test]
+fn an_older_page_keeps_a_reader_whose_last_sample_was_refused() {
+    for y in [0.0, 75.0] {
+        let mut m = notched_to_the_top(102.0, 250);
+        m.change(Change::Publish);
+        if y > 0.0 {
+            m.scroll(y);
+            apply_reader_inputs(&mut m);
+        }
+        let before = seen_at(&m, FIRST_ROW);
+        let mut late = m.physical_sample();
+        assert_eq!(late.offset.y, px(y));
+        late.delta.y = px(-0.75);
+        late.host.push_str(" before");
+        m.native_reader(late);
+        older_page_arrives(&mut m, &PageEventKind::User, Some(151));
+        assert_kept(&m, FIRST_ROW, before);
+    }
+}
+
+#[test]
+fn the_last_older_page_keeps_the_reader_as_the_older_button_goes() {
+    let mut m = notched_to_the_top(102.0, 250);
+    let before = seen_at(&m, FIRST_ROW);
+    m.change(Change::Publish);
+    older_page_arrives(&mut m, &PageEventKind::User, None);
+    assert_eq!(m.button("Older messages"), None);
+    assert_kept(&m, FIRST_ROW, before);
+}
+
+#[test]
+fn an_older_page_keeps_a_message_taller_than_the_view_in_place() {
+    let tall = "A tall message";
+    for into in [0.0, 300.0] {
+        let mut m = notched_to_the_top(102.0, 1049);
+        let mut before = seen_at(&m, tall);
+        m.change(Change::Publish);
+        if into > 0.0 {
+            m.scroll(into);
+            before = seen_at(&m, tall);
+        }
+        apply_reader_inputs(&mut m);
+        older_page_arrives(&mut m, &PageEventKind::AssistantText, Some(950));
+        assert_kept(&m, tall, before);
+    }
+}
+
+#[test]
+fn a_page_the_older_button_asks_for_keeps_the_reader() {
+    let mut m = Mounted::new(1);
+    m.scroll(0.75);
+    apply_reader_inputs(&mut m);
+    let before = seen_at(&m, FIRST_ROW);
+    m.press("Older messages");
+    apply_reader_inputs(&mut m);
+    m.change(Change::Publish);
+    older_page_arrives(&mut m, &PageEventKind::User, Some(151));
+    assert_kept(&m, FIRST_ROW, before);
+}
+
+/// Runs a frame and returns what it mounts on the list, for the wheel's host to apply.
+fn list_frame(m: &mut Mounted) -> Vec<MountItem> {
+    let list = m.list();
+    let mut mounts = Vec::new();
+    let mut keep = |item: &MountItem| match item {
+        MountItem::ScrollBy { id, .. }
+        | MountItem::Command { id, .. }
+        | MountItem::ScrollContent { id, .. }
+            if *id == list =>
+        {
+            mounts.push(item.clone());
+        }
+        _ => {}
+    };
+    m.flush_with_mounts(Frames::Hold, &mut keep);
+    m.core.run_frame(nsh_core::time::now());
+    m.flush_with_mounts(Frames::Hold, &mut keep);
+    while let Ok(input) = m.sent() {
+        m.chat.fixture_input(&input);
+    }
+    mounts
+}
+
+fn mount_on(host: &ThumbHost, mounts: Vec<MountItem>) {
+    for item in mounts {
+        match item {
+            MountItem::ScrollBy { dx, dy, .. } => scroll::scroll_by(host, point(dx, dy)),
+            MountItem::Command { command, .. } => scroll::command(host, &command),
+            MountItem::ScrollContent { size, .. } => scroll::content(host, size),
+            _ => unreachable!("only the list's scrolls are kept"),
+        }
+    }
+}
+
+/// Runs the wheel's frame at `ms` and reports where it took the list.
+fn glide(m: &mut Mounted, host: &ThumbHost, ms: f64) {
+    host.clock.set(ms);
+    scroll::frame(host, ms);
+    if let Some(y) = host.reader.take() {
+        let (list, applied) = (m.list(), host.state.borrow().applied);
+        let from = m.physical_sample().offset.y;
+        m.core.set_scroll_offset(list, point(px(0.0), y), applied);
+        if m.applied.get(&list).copied().unwrap_or_default() == applied {
+            let mut sample = m.physical_sample();
+            sample.delta.y = y - from;
+            m.native_reader(sample);
+        }
+    }
+}
+
+/// `late`: when the wheel has a frame between the page's commit and the host applying it.
+fn an_older_page_keeps_a_turned_wheels_way(late: Option<f64>) {
+    let mut m = notched_to_the_top(480.0, 250);
+    let before = seen_at(&m, FIRST_ROW);
+    m.change(Change::Publish);
+    apply_reader_inputs(&mut m);
+    let host = scroll_host(&m.physical_sample());
+    host.state.borrow_mut().applied = m.applied[&m.list()];
+    route_wheel(&mut m, 1.0);
+    scroll::wheel_step(&host, point(px(0.0), px(55.0)));
+    m.chat.fixture_update(|threads, _| {
+        reply(threads, &older(Some(201)), 151..=200, Some(151));
+    });
+    m.changes.try_send(Change::Publish).expect("receiver");
+    let mut mounts = list_frame(&mut m);
+    assert_eq!(m.window(), (151, 250), "one page more");
+    assert_kept(&m, FIRST_ROW, before);
+    if let Some(ms) = late {
+        glide(&mut m, &host, ms);
+        assert!(host.state.borrow().y > px(20.0), "the wheel has moved");
+        mounts.extend(list_frame(&mut m));
+    }
+    mount_on(&host, mounts);
+    for frame in 10..40 {
+        glide(&mut m, &host, f64::from(frame) * 8.0);
+        let mounts = list_frame(&mut m);
+        mount_on(&host, mounts);
+    }
+    assert_kept(&m, FIRST_ROW, before - 55.0);
+}
+
+#[test]
+fn an_older_page_lets_a_turned_wheel_glide_on() {
+    for late in [None, Some(75.0)] {
+        an_older_page_keeps_a_turned_wheels_way(late);
+    }
+}
+
+/// The numbers of the "Row N" messages in the list's view.
+fn rows_in_view(m: &Mounted) -> Vec<u64> {
+    let list = m.core.measure(m.list()).expect("list");
+    let row = |(&id, text): (&NodeId, &Arc<AttributedText>)| {
+        let number = text.text.strip_prefix("Row ")?.split(' ').next()?;
+        let row = m.core.measure(id)?;
+        let top = row.page.y.0 - list.page.y.0;
+        (top < list.frame.size.height.0 && top + row.frame.size.height.0 > 0.0)
+            .then(|| number.parse().expect("a row's number"))
+    };
+    m.text.iter().filter_map(row).collect()
+}
+
+/// Wheels toward older messages on every frame, `notches` at a time, with each page read by the
+/// frame after it is asked for. Frames run one at a time: nothing settles between notches.
+fn a_steady_wheel_shows_every_message(notches: usize) {
+    const NEWEST: u64 = 600;
+    const OLDEST: u64 = 401;
+    let mut m = Mounted::ending_at(1, NEWEST);
+    m.core
+        .set_viewport(Size::new(px(700.0), px(290.0 + LATEST_SLOT)));
+    apply_reader_inputs(&mut m);
+    let mut seen: std::collections::BTreeSet<_> = rows_in_view(&m).into_iter().collect();
+    let mut asked = None;
+    for _ in 0..400 {
+        for _ in 0..notches {
+            let at = m.physical_sample().offset.y;
+            let wheel = scroll_host(&m.physical_sample());
+            route_wheel(&mut m, -1.0);
+            scroll::wheel(&wheel, point(px(0.0), px(-110.0)));
+            if let Some(y) = wheel.reader.take() {
+                m.move_to(y.0);
+                let mut sample = m.physical_sample();
+                sample.delta.y = y - at;
+                m.native_reader(sample);
+            }
+            m.flush(Frames::Hold);
+            while let Ok(input) = m.sent() {
+                m.chat.fixture_input(&input);
+            }
+        }
+        let first = m.window().0;
+        m.chat.fixture_update(|threads, _| {
+            if let Some(request) = asked.take() {
+                receive_history(threads, request, first - 50..=first - 1, Some(first - 50));
+            }
+            if threads.reading() && first > OLDEST {
+                asked = Some(request(threads, &older(Some(first))));
+            }
+        });
+        m.changes.try_send(Change::Publish).expect("receiver");
+        m.flush(Frames::Hold);
+        m.core.run_frame(nsh_core::time::now());
+        m.flush(Frames::Hold);
+        seen.extend(rows_in_view(&m));
+        if seen.contains(&OLDEST) {
+            break;
+        }
+    }
+    let missed: Vec<_> = (OLDEST..=NEWEST).filter(|id| !seen.contains(id)).collect();
+    assert!(
+        missed.is_empty(),
+        "{notches} notches a frame never showed {missed:?}"
+    );
+}
+
+#[test]
+fn a_steady_wheel_shows_every_message_as_older_pages_arrive() {
+    for notches in [1, 2] {
+        a_steady_wheel_shows_every_message(notches);
+    }
+}
+
+/// Wheels toward an edge, one notch a frame, with each page read three frames after it is asked
+/// for: the pages land before the wheel gets to the end of what is loaded.
+fn a_steady_wheel_carries_on(toward: f32) {
+    let mut m = Mounted::ending_at(4, 300);
+    if toward > 0.0 {
+        evict_the_newest(&mut m);
+    }
+    m.scroll(m.end() / 2.0);
+    apply_reader_inputs(&mut m);
+    let (mut asked, mut pages) = (None, 0);
+    while pages < 2 {
+        let at = m.physical_sample().offset.y;
+        let left = if toward > 0.0 { m.end() - at.0 } else { at.0 };
+        assert!(left > 110.0, "page {pages} is late: {left} points left");
+        history_wheel::<true>(&mut m, toward);
+        let (first, last) = m.window();
+        m.chat.fixture_update(|threads, _| {
+            if let Some((request, 0)) = asked {
+                let (ids, next) = if toward > 0.0 {
+                    (last + 1..=last + 50, last + 50)
+                } else {
+                    (first - 50..=first - 1, first - 50)
+                };
+                receive_history(threads, request, ids, Some(next));
+                (asked, pages) = (None, pages + 1);
+            } else if let Some((_, frames)) = &mut asked {
+                *frames -= 1;
+            } else if threads.reading() {
+                let page = if toward > 0.0 {
+                    newer_page(last)
+                } else {
+                    older(Some(first))
+                };
+                asked = Some((request(threads, &page), 2));
+            }
+        });
+        m.change(Change::Publish);
+        apply_reader_inputs(&mut m);
+    }
+    assert!(asked.is_none(), "every page asked for has landed");
+    no_page_is_asked_for(&m, "a reader who stops asks for no page after it");
+}
+
+#[test]
+fn a_steady_wheel_carries_on_as_pages_arrive() {
+    for toward in [-1.0, 1.0] {
+        a_steady_wheel_carries_on(toward);
+    }
+}
+
+/// A frame puts the reader back by the list's index, and a newer page landing in that frame evicts
+/// the rows above it.
+#[test]
+fn a_newer_page_in_the_frame_that_restores_the_reader_keeps_them_in_place() {
+    let mut m = Mounted::ending_at(4, 300);
+    evict_the_newest(&mut m);
+    m.scroll(m.end() - 120.0);
+    apply_reader_inputs(&mut m);
+    m.scroll(m.end());
+    apply_reader_inputs(&mut m);
+    let top = rows_in_view(&m)
+        .into_iter()
+        .min()
+        .expect("a message in view");
+    let words = format!("Row {top} with");
+    let before = seen_at(&m, &words);
+    m.changes.try_send(Change::Publish).expect("receiver");
+    list_frame(&mut m);
+    assert_kept(&m, &words, before);
+    m.chat.fixture_update(|threads, _| {
+        reply(threads, &newer_page(200), 201..=250, Some(250));
+    });
+    m.changes.try_send(Change::Publish).expect("receiver");
+    list_frame(&mut m);
+    assert_eq!(m.window(), (51, 250), "the newer page landed");
+    assert_kept(&m, &words, before);
+}
+
+const SWEEP_FIRST: u64 = 505;
+const SWEEP_LAST: u64 = 1004;
+
+#[derive(PartialEq)]
+enum Arrived {
+    Nothing,
+    /// The next page toward the edge the sweep heads for.
+    Page,
+    /// Rows a refresh took from the window, read back.
+    Refreshed,
+}
+
+/// Where a sweep is heading, and whether a refresh has landed since its last page.
+struct Sweep {
+    newer: bool,
+    after_refresh: bool,
+}
+
+/// Answers the one read the list may have asked for: the next contiguous page of the stored
+/// history, or after a refresh the rows it dropped below the window.
+fn answer_sweep_read(m: &Mounted, sweep: &Sweep) -> Arrived {
+    let &Sweep {
+        newer,
+        after_refresh,
+    } = sweep;
+    let (first, last) = m.window();
+    let mut arrived = Arrived::Nothing;
+    m.chat.fixture_update(|threads, _| {
+        for msg in threads.requests() {
+            let DataToBrain::PageRequest { request, page } = msg else {
+                panic!("unexpected history request");
+            };
+            assert!(arrived == Arrived::Nothing, "one request for this approach");
+            if after_refresh
+                && let PageOf::Events {
+                    before: Some(before),
+                    ..
+                } = page
+                && before.0 > first
+            {
+                let rows = (before.0 - 50).max(first)..=before.0 - 1;
+                receive_history(threads, request, rows, None);
+                arrived = Arrived::Refreshed;
+                continue;
+            }
+            let (expected, ids, next) = if newer {
+                let end = (last + 50).min(SWEEP_LAST);
+                (
+                    newer_page(last),
+                    last + 1..=end,
+                    (end != SWEEP_LAST).then_some(end),
+                )
+            } else {
+                let start = (first - 50).max(SWEEP_FIRST);
+                (
+                    older(Some(first)),
+                    start..=first - 1,
+                    (start != SWEEP_FIRST).then_some(start),
+                )
+            };
+            assert_eq!(page, expected, "next contiguous history cursor");
+            receive_history(threads, request, ids, next);
+            arrived = Arrived::Page;
+        }
+    });
+    arrived
+}
+
+/// Wheels through 500 stored events to each end, with a refresh landing on the way. Every page
+/// loads from one approach to its edge, in order, and none loads with the reader elsewhere.
+fn sweep_history_by_wheel<const ROUTED: bool>() {
+    let mut m = Mounted::ending_at(1, SWEEP_LAST);
+    for toward in [-1.0, 1.0] {
+        let newer = toward > 0.0;
+        let mut seen = std::collections::BTreeSet::new();
+        let (mut refreshed, mut reached_end) = (false, false);
+        let mut sweep = Sweep {
+            newer,
+            after_refresh: false,
+        };
+        let mut clamped = 0;
+        for _ in 0..1000 {
+            let (first, last) = m.window();
+            seen.extend(first..=last);
+            let target = if newer { m.end() } else { 0.0 };
+            let y = m.physical_sample().offset.y.0;
+            assert!(target >= 0.0, "the window is taller than its viewport");
+            let at_clamp = (y - target).abs() <= 0.5;
+            if at_clamp
+                && (if newer {
+                    last == SWEEP_LAST
+                } else {
+                    first == SWEEP_FIRST
+                })
+            {
+                reached_end = true;
+                break;
+            }
+
+            let refreshing = !refreshed
+                && (if newer {
+                    last == SWEEP_FIRST + 349
+                } else {
+                    first == SWEEP_LAST - 99
+                })
+                && (y - target).abs() <= super::reading::AHEAD + 110.0;
+            let mut refresh = 0;
+            if refreshing {
+                m.chat.fixture_update(|threads, _| {
+                    threads.events_changed(MAIN);
+                    refresh = request(threads, &older(None));
+                });
+                m.change(Change::Publish);
+            }
+            history_wheel::<ROUTED>(&mut m, toward);
+            if refreshing {
+                m.chat.fixture_update(|threads, _| {
+                    let newest = SWEEP_LAST - 49;
+                    receive_history(threads, refresh, newest..=SWEEP_LAST, Some(newest));
+                });
+                m.change(Change::Publish);
+                apply_reader_inputs(&mut m);
+                (refreshed, sweep.after_refresh) = (true, true);
+            }
+
+            let arrived = answer_sweep_read(&m, &sweep);
+            if arrived != Arrived::Nothing {
+                m.change(Change::Publish);
+                apply_reader_inputs(&mut m);
+            }
+            if arrived == Arrived::Page {
+                let offset = m.physical_sample().offset.y.0;
+                assert!(
+                    if newer {
+                        offset < m.end()
+                    } else {
+                        offset > 0.0
+                    },
+                    "one page restores the long reader away from the active edge"
+                );
+                m.chat.fixture_update(|threads, _| {
+                    assert!(threads.requests().is_empty(), "no unattended second read");
+                });
+                sweep.after_refresh = false;
+            }
+            clamped = if arrived == Arrived::Nothing && at_clamp {
+                clamped + 1
+            } else {
+                0
+            };
+            assert!(
+                clamped <= 1,
+                "the wheel stalled at {first}..={last}, {y} of {target}; newer={newer}, \
+                 after_refresh={}",
+                sweep.after_refresh
+            );
+        }
+        assert!(
+            reached_end,
+            "reached the physical end of the complete history"
+        );
+        assert!(
+            (SWEEP_FIRST..=SWEEP_LAST).all(|id| seen.contains(&id)),
+            "both ends and every intermediate page"
+        );
+        assert!(
+            refreshed,
+            "a refresh lands during each direction's approach"
+        );
+    }
+}
+
+#[test]
+fn wheel_sweeps_past_refreshed_edges_in_both_directions() {
+    sweep_history_by_wheel::<false>();
+}
+
+#[test]
+fn routed_wheel_sweeps_past_refreshed_edges_in_both_directions() {
+    sweep_history_by_wheel::<true>();
+}
+
+#[test]
+fn wheel_can_request_older_history_when_the_edge_arrives_before_its_geometry() {
+    let mut m = Mounted::new(1);
+    m.scroll(0.0);
+    apply_reader_inputs(&mut m);
+    let mut in_flight = 0;
+    m.chat
+        .fixture_update(|threads, _| in_flight = request(threads, &older(Some(201))));
+    m.change(Change::Publish);
+    m.chat
+        .fixture_update(|threads, _| receive_history(threads, in_flight, 151..=200, Some(151)));
+    m.change(Change::Publish);
+    assert_eq!(m.window(), (151, 250));
+
+    let wheel = scroll_host(&m.physical_sample());
+    scroll::wheel(&wheel, point(px(0.0), px(-20_000.0)));
+    let clamp = wheel.state.borrow().y;
+    assert_eq!(clamp, px(0.0), "the wheel reached the top");
+    let mut sample = m.sample_to(clamp.0);
+    assert!(sample.delta.y.0 < 0.0, "wheel crosses newly loaded history");
+    sample.geometry_available = false;
+    m.native_reader(sample);
+    apply_reader_inputs(&mut m);
+    scroll::wheel(&wheel, point(px(0.0), px(-110.0)));
+    assert_eq!(
+        wheel.state.borrow().y,
+        clamp,
+        "no new native motion at the clamp"
+    );
+    m.chat.fixture_update(|threads, _| {
+        let _ = request(threads, &older(Some(151)));
+    });
+}
+
+#[test]
+fn thumb_can_request_newer_history_at_a_clamp_without_current_geometry() {
+    let mut m = Mounted::new(4);
+    m.chat.fixture_update(|threads, _| {
+        threads.older_events();
+        reply(threads, &older(Some(51)), 50..=50, Some(50));
+    });
+    m.change(Change::Publish);
+    assert_eq!(m.window(), (50, 249), "the newest message was evicted");
+    m.scroll(m.end() - 400.0);
+    apply_reader_inputs(&mut m);
+    let thumb = scroll_host(&m.physical_sample());
+    scroll::thumb_begin(&thumb);
+    scroll::thumb_move(&thumb, point(px(0.0), px(240.0)));
+    let clamp = thumb.state.borrow().y;
+    assert!((clamp.0 - m.end()).abs() < 1.0, "the thumb reached the end");
+    let mut sample = m.sample_to(clamp.0);
+    assert!(sample.delta.y.0 > 0.0, "the thumb moved to its bottom stop");
+    sample.geometry_available = false;
+    m.native_reader(sample);
+    apply_reader_inputs(&mut m);
+    scroll::thumb_move(&thumb, point(px(0.0), px(260.0)));
+    assert_eq!(
+        thumb.state.borrow().y,
+        clamp,
+        "the held thumb cannot move past its stop"
+    );
+    scroll::thumb_end(&thumb);
+    m.chat.fixture_update(|threads, _| {
+        let _ = request(
+            threads,
+            &PageOf::EventsAfter {
+                thread: MAIN,
+                after: EventId(249),
+            },
+        );
+    });
+}
+
+#[test]
+fn continuing_with_page_up_and_home_requests_the_next_older_page_not_a_duplicate() {
+    let mut m = Mounted::new(1);
+    m.move_to(160.0);
+    m.settle();
+    m.key("PageUp");
+    apply_reader_inputs(&mut m);
+    let mut in_flight = 0;
+    m.chat
+        .fixture_update(|threads, _| in_flight = request(threads, &older(Some(201))));
+    m.key("Home");
+    apply_reader_inputs(&mut m);
+    m.chat.fixture_update(|threads, _| {
+        assert!(
+            threads.requests().is_empty(),
+            "one outstanding read owns the edge"
+        );
+        receive_history(threads, in_flight, 151..=200, Some(151));
+    });
+    m.change(Change::Publish);
+    assert_eq!(m.window(), (151, 250));
+    m.key("Home");
+    apply_reader_inputs(&mut m);
+    m.chat.fixture_update(|threads, _| {
+        let _ = request(threads, &older(Some(151)));
+    });
+}
+
 #[test]
 fn older_pages_through_a_short_notice_only_window_then_a_short_message_window() {
     let mut m = Mounted::new(0);
-    m.chat.fixture_update(|threads, _| {
-        let request = request(threads, &older(None));
+    let notice = |threads: &mut Threads, expected: &PageOf, id: u64| {
+        let request = request(threads, expected);
         threads.receive(
             DataToShell::Page {
                 request,
                 thread: MAIN,
                 events: vec![PageEvent {
-                    id: EventId(80),
+                    id: EventId(id),
                     created_ms: 0,
                     run: None,
                     kind: PageEventKind::SceneStep,
                     text: "Diagram".into(),
                     cut: false,
+                    written: false,
                 }],
-                next: Some(EventId(80)),
+                next: Some(EventId(id)),
             },
             1,
         );
-    });
+    };
+    m.chat
+        .fixture_update(|threads, _| notice(threads, &older(None), 80));
     m.change(Change::Publish);
     assert!(m.end() <= 0.0, "no scrolling gesture is possible");
+    let input = m
+        .sent()
+        .expect("a window that fits is owed one page as it opens");
+    assert!(matches!(
+        input,
+        Input::Scrolled(_, Reading::Following, BOTH)
+    ));
+    m.chat.fixture_input(&input);
+    m.chat
+        .fixture_update(|threads, _| notice(threads, &older(Some(80)), 79));
+    m.change(Change::Publish);
+    assert!(m.quiet(), "the page that arrived asks for no other");
     let older_button = m
         .button("Older messages")
         .expect("mounted at the leading edge");
@@ -2176,22 +4603,17 @@ fn older_pages_through_a_short_notice_only_window_then_a_short_message_window() 
     );
     m.press("Older messages");
     let input = m
-        .inputs
-        .try_recv()
+        .sent()
         .expect("Older works without a stored message anchor");
-    assert!(matches!(
-        input,
-        Input::Scrolled(_, Reading::Paused, HistoryEdge::Older)
-    ));
+    assert!(matches!(input, Input::Scrolled(_, Reading::Paused, START)));
     m.chat.fixture_input(&input);
     m.chat
-        .fixture_update(|threads, _| reply(threads, &older(Some(80)), 79..=79, Some(79)));
+        .fixture_update(|threads, _| reply(threads, &older(Some(79)), 78..=78, Some(78)));
     m.change(Change::Publish);
     assert!(m.end() <= 0.0, "the page with a message still fits");
     let accept = |m: &mut Mounted, expected_edge| {
         let input = m
-            .inputs
-            .try_recv()
+            .sent()
             .expect("anchored receipt on the page with a message");
         let Input::Scrolled(mapping, reading, edge) = input else {
             panic!("expected the fitting page's reading position");
@@ -2201,22 +4623,25 @@ fn older_pages_through_a_short_notice_only_window_then_a_short_message_window() 
             (
                 m.chat.read(|_, rows, _| rows.mapping()),
                 Reading::At(HistoryAnchor {
-                    event: EventId(79),
+                    event: EventId(78),
                     offset: 0.0
                 }),
                 expected_edge
             )
         );
-        assert!(m.inputs.is_empty(), "one receipt at each stage");
+        assert!(m.quiet(), "one receipt at each stage");
         m.chat.fixture_input(&input);
     };
-    accept(&mut m, HistoryEdge::Inside);
+    accept(&mut m, BOTH);
+    m.chat.fixture_update(|threads, _| {
+        assert!(threads.requests().is_empty(), "no page without the reader");
+    });
     m.press("Older messages");
-    accept(&mut m, HistoryEdge::Older);
+    accept(&mut m, START);
     m.chat
-        .fixture_update(|threads, _| reply(threads, &older(Some(79)), 78..=78, None));
+        .fixture_update(|threads, _| reply(threads, &older(Some(78)), 77..=77, None));
     m.change(Change::Publish);
-    assert_eq!(m.window(), (78, 80));
+    assert_eq!(m.window(), (77, 80));
     assert_eq!(m.button("Older messages"), None);
 }
 
@@ -2282,6 +4707,178 @@ fn retiring_hidden_chat_drops_mounted_history_and_live_text_without_a_display_fr
     );
 }
 
+fn store_answer(m: &mut Mounted, run: RunId, id: u64, text: &str) {
+    m.chat.fixture_update(|threads, runs| {
+        runs.apply_state(run, MAIN, Phase::Done, None);
+        threads.settled(MAIN, run);
+        threads.run_state(MAIN);
+        let request = request(threads, &older(None));
+        let mut events = vec![PageEvent {
+            id: EventId(id),
+            created_ms: 0,
+            run: Some(run),
+            kind: PageEventKind::AssistantText,
+            text: text.into(),
+            cut: false,
+            written: false,
+        }];
+        events.extend(threads.events.iter().cloned());
+        threads.receive(
+            DataToShell::Page {
+                request,
+                thread: MAIN,
+                events,
+                next: None,
+            },
+            1,
+        );
+    });
+}
+
+#[test]
+fn latest_reaches_the_bottom_of_an_answer_that_finished_out_of_view() {
+    let mut m = stored(&[(PageEventKind::User, &"A line to read.\n".repeat(50))]);
+    m.core.set_viewport(Size::new(px(480.0), px(1800.0)));
+    stream(&mut m, "First line.");
+    m.change(Change::Publish);
+    m.core.set_viewport(Size::new(px(480.0), px(240.0)));
+    m.settle();
+    m.scroll(160.0);
+    let at = m.reading(INSIDE);
+    let answer = format!("First line.{}", "\nMore lines.".repeat(40));
+    store_answer(&mut m, RunId(7), 2, &answer);
+    m.change(Change::Publish);
+    m.assert_at(at);
+    m.press("Latest ↓");
+    let list = m.core.measure(m.list()).unwrap();
+    let copy = m.core.measure(m.control(COPY_ANSWER).unwrap()).unwrap();
+    assert_eq!(
+        copy.page.y + copy.frame.size.height + px(super::LIST_BOTTOM),
+        list.page.y + list.frame.size.height
+    );
+}
+
+#[test]
+fn finishing_an_answer_never_shrinks_the_list_past_the_older_passage_being_read() {
+    let mut m = Mounted::new(0);
+    m.chat
+        .fixture_update(|threads, _| reply(threads, &older(None), 1..=1, None));
+    m.change(Change::Publish);
+    let start = |m: &mut Mounted, run, text: &str| {
+        m.chat.fixture_update(|_, runs| {
+            runs.apply_state(run, MAIN, Phase::Answering, None);
+            runs.apply_data(
+                DataToShell::AssistantText {
+                    run,
+                    delta: text.into(),
+                },
+                1,
+            );
+        });
+        m.change(Change::Publish);
+    };
+    let answer = "A long answer with several lines. ".repeat(60);
+    start(&mut m, RunId(7), &answer);
+    store_answer(&mut m, RunId(7), 2, &answer);
+    m.change(Change::Publish);
+    start(&mut m, RunId(8), "Later answer");
+    m.scroll(m.end() - 180.0);
+    let at = m.reading(INSIDE);
+    assert_eq!(at.event, EventId(2));
+    for width in [350.0, 480.0] {
+        m.core.set_viewport(Size::new(px(width), px(240.0)));
+        m.settle();
+    }
+    m.assert_at(at);
+    let list = m.list();
+    let sample = m.physical_sample();
+    let bottom = sample.offset.y + sample.size.height;
+    store_answer(&mut m, RunId(8), 3, "Later answer");
+    m.changes.try_send(Change::Publish).expect("mounted list");
+    m.flush_with_mounts(Frames::Advance, |item| {
+        if let MountItem::ScrollContent { id, size } = item
+            && *id == list
+        {
+            assert!(
+                size.height >= bottom,
+                "{size:?} clips the viewport at {bottom:?}"
+            );
+        }
+    });
+    assert_eq!(m.window(), (1, 3), "the new answer is stored");
+    m.assert_at(at);
+}
+
+#[test]
+fn selected_words_survive_the_end_of_an_answer_and_its_storage_handoff() {
+    use nsh_core::selection::{SelectionModel, SelectionTexts, TextPosition};
+
+    struct Prose<'a>(&'a Mounted, NodeId);
+    impl SelectionTexts for Prose<'_> {
+        fn len(&self) -> usize {
+            1
+        }
+        fn content(&self, _: usize) -> &str {
+            &self.0.text[&self.1].text
+        }
+        fn key(&self, _: usize) -> u64 {
+            u64::from(self.1)
+        }
+        fn attributed(&self, _: usize) -> Option<&AttributedText> {
+            Some(&self.0.text[&self.1])
+        }
+        fn frame(&self, _: usize) -> nsh_core::geometry::Bounds<Points> {
+            self.0.core.measure(self.1).unwrap().frame
+        }
+        fn offset_at(&self, _: usize, _: Point<Points>) -> u32 {
+            unreachable!()
+        }
+    }
+    let mut m = stored(&[(PageEventKind::User, "Earlier message")]);
+    stream(&mut m, "The kettle is warm");
+    m.change(Change::Publish);
+    let owner = |m: &Mounted| {
+        m.above(m.word("kettle"))
+            .into_iter()
+            .rfind(|id| m.props.get(id).is_some_and(|p| p.selectable_view))
+            .unwrap()
+    };
+    let area = owner(&m);
+    let mut selection = SelectionModel::new();
+    selection.select_range(
+        &Prose(&m, m.word("kettle")),
+        TextPosition::new(0, 4),
+        TextPosition::new(0, 10),
+    );
+    assert!(m.core.component_event(
+        area,
+        EventKind::SelectionChange,
+        &EventPayload::Map(vec![("text", PayloadValue::Str("kettle".into()))]),
+    ));
+    stream(&mut m, " now.");
+    m.change(Change::Publish);
+    for save in [false, true] {
+        let node = m.word("kettle");
+        let highlighted = (u64::from(node), Arc::clone(&m.text[&node]));
+        if save {
+            store_answer(&mut m, RunId(7), 2, "The kettle is warm now.");
+        } else {
+            m.chat.fixture_update(|_, runs| {
+                runs.apply_state(RunId(7), MAIN, Phase::Done, None);
+            });
+        }
+        m.change(Change::Publish);
+        assert_eq!(owner(&m), area, "selection area retired (saved: {save})");
+        let prose = Prose(&m, m.word("kettle"));
+        selection.reconcile(
+            m.props[&area].native_id.as_deref(),
+            &prose,
+            std::iter::once(Some(highlighted)),
+        );
+        assert_eq!(selection.text(&prose), "kettle");
+    }
+}
+
 #[test]
 fn the_active_message_cursor_survives_the_live_answers_storage_handoff() {
     let mut m = Mounted::new(0);
@@ -2316,6 +4913,7 @@ fn the_active_message_cursor_survives_the_live_answers_storage_handoff() {
                     kind: PageEventKind::AssistantText,
                     text: "Stored words".into(),
                     cut: false,
+                    written: false,
                 }],
                 next: None,
             },
@@ -2329,6 +4927,212 @@ fn the_active_message_cursor_survives_the_live_answers_storage_handoff() {
         m.selected_message(),
         "You: Row 1 with text that wraps at a narrow width."
     );
+}
+
+fn focused_live_code() -> (Mounted, NodeId) {
+    let mut m = stored(&[(PageEventKind::User, "Earlier message")]);
+    m.core.set_viewport(Size::new(px(700.0), px(600.0)));
+    stream(&mut m, "```\nlet x = 1;\n```\n\nLive words.");
+    m.change(Change::Publish);
+    let copy = m.control("Copy code").expect("live code block");
+    m.core.set_input_modality(InputModality::Keyboard);
+    m.core.set_states(copy, state::FOCUSED);
+    m.settle();
+    m.focused.clear();
+    (m, copy)
+}
+
+#[test]
+fn the_finishing_answers_code_focus_returns_to_its_message_without_pressing() {
+    let (mut m, copy) = focused_live_code();
+    let before = m.physical_sample().offset.y;
+    let moves = m.applied.get(&m.list()).copied();
+    store_answer(&mut m, RunId(7), 2, "Final words.");
+    m.changes.try_send(Change::Publish).unwrap();
+    m.flush(Frames::Hold);
+    assert!(m.core.measure(copy).is_none());
+    let list = m.list();
+    assert_eq!(m.focused, [list]);
+    assert_eq!(m.selected_message(), "Kumo: Final words.");
+    assert_eq!(m.physical_sample().offset.y, before);
+    assert_eq!(m.applied.get(&list).copied(), moves);
+    assert!(!m.core.listens(list, EventKind::Press));
+    for (key, event) in [("Enter", "Enter"), ("Space", " ")] {
+        assert!(!m.core.key_captured(
+            list,
+            Some(&Keystroke::parse(key, Os::Windows).expect("valid key")),
+        ));
+        m.key(event);
+    }
+    assert_eq!(m.selected_message(), "Kumo: Final words.");
+    assert!(m.inputs.is_empty());
+    m.core
+        .set_states(m.control_labelled("Message box"), state::FOCUSED);
+    m.settle();
+    assert_eq!(m.focused, [list], "no delayed second move");
+}
+
+#[test]
+fn the_finishing_answer_leaves_settled_message_box_focus_alone() {
+    let (mut m, copy) = focused_live_code();
+    m.core.set_states(copy, 0);
+    m.core
+        .set_states(m.control_labelled("Message box"), state::FOCUSED);
+    m.settle();
+    store_answer(&mut m, RunId(7), 2, "Final words.");
+    m.change(Change::Publish);
+    assert!(m.core.measure(copy).is_none());
+    assert!(m.focused.is_empty(), "{:?}", m.focused);
+}
+
+#[test]
+fn the_finishing_answer_does_not_take_focus_back_from_the_message_box() {
+    let (mut m, copy) = focused_live_code();
+    m.core.set_states(copy, 0);
+    m.core
+        .set_states(m.control_labelled("Message box"), state::FOCUSED);
+    store_answer(&mut m, RunId(7), 2, "Final words.");
+    m.change(Change::Publish);
+    assert!(m.core.measure(copy).is_none());
+    assert!(m.focused.is_empty(), "{:?}", m.focused);
+}
+
+#[test]
+fn the_finishing_answer_yields_to_the_box_after_publication_before_commit() {
+    let (mut m, copy) = focused_live_code();
+    store_answer(&mut m, RunId(7), 2, "Final words.");
+    m.changes.try_send(Change::Publish).unwrap();
+    m.core.run_component_tasks();
+    m.core
+        .set_states(m.control_labelled("Message box"), state::FOCUSED);
+    m.core.set_states(copy, 0);
+    m.settle();
+    assert!(m.core.measure(copy).is_none());
+    assert!(m.focused.is_empty(), "{:?}", m.focused);
+}
+
+#[test]
+fn the_finishing_answer_does_not_take_focus_on_closing_the_host() {
+    let (mut m, _) = focused_live_code();
+    m.changes.try_send(Change::Open(false)).unwrap();
+    store_answer(&mut m, RunId(7), 2, "Final words.");
+    m.change(Change::Publish);
+    m.change(Change::Open(true));
+    assert!(m.focused.is_empty(), "reopening starts without a handoff");
+}
+
+#[test]
+fn the_finishing_answer_returns_focus_only_once_if_storage_arrives_later() {
+    let (mut m, copy) = focused_live_code();
+    m.chat.fixture_update(|threads, runs| {
+        runs.apply_state(RunId(7), MAIN, Phase::Done, None);
+        threads.settled(MAIN, RunId(7));
+        threads.run_state(MAIN);
+    });
+    m.change(Change::Publish);
+    assert!(m.core.measure(copy).is_none());
+    assert_eq!(m.focused, [m.list()]);
+    assert!(m.selected_message().contains("Live words."));
+    store_answer(&mut m, RunId(7), 2, "Final words.");
+    m.change(Change::Publish);
+    assert_eq!(m.focused, [m.list()]);
+    assert_eq!(m.selected_message(), "Kumo: Final words.");
+}
+
+#[test]
+fn the_finishing_answer_never_reclaims_focus_for_a_departed_visit() {
+    let (mut m, _) = focused_live_code();
+    m.changes.try_send(Change::Active(false)).unwrap();
+    store_answer(&mut m, RunId(7), 2, "Final words.");
+    m.change(Change::Publish);
+    m.change(Change::Active(true));
+    assert!(m.focused.is_empty(), "the old visit has no say");
+}
+
+#[test]
+fn finishing_an_answer_keeps_keyboard_focus_on_an_older_code_block() {
+    let mut m = Mounted::new(4);
+    assert_eq!(m.window(), (51, 250));
+    m.chat.fixture_update(|threads, _| {
+        let last = &mut threads.events[0];
+        last.kind = PageEventKind::AssistantText;
+        last.text = "```\nlet x = 1;\n```".into();
+    });
+    let clipboard = Arc::new(MemoryClipboard::new(None));
+    m.core
+        .set_clipboard(Some(Arc::<MemoryClipboard>::clone(&clipboard)));
+    m.core.set_access(Arc::new(nsh_core::access::Access {
+        declared: crate::platform::app::app_capabilities(),
+        granted: None,
+    }));
+    stream(&mut m, "Later answer");
+    m.change(Change::Publish);
+    let copy = m.control("Copy code").expect("code block");
+    m.core.set_input_modality(InputModality::Keyboard);
+    m.core.set_states(copy, state::FOCUSED);
+    m.settle();
+    let header = m.parents[&copy];
+    assert_eq!(m.styles[&header].0, 1.0);
+
+    m.chat.fixture_update(|threads, runs| {
+        let run = RunId(7);
+        runs.apply_state(run, MAIN, Phase::Done, None);
+        threads.settled(MAIN, run);
+        threads.run_state(MAIN);
+        let request = request(threads, &older(None));
+        let mut events = vec![PageEvent {
+            id: EventId(251),
+            created_ms: 0,
+            run: Some(run),
+            kind: PageEventKind::AssistantText,
+            text: "Later answer".into(),
+            cut: false,
+            written: false,
+        }];
+        events.extend(threads.events.iter().take(49).cloned());
+        let next = events.last().map(|e| e.id);
+        threads.receive(
+            DataToShell::Page {
+                request,
+                thread: MAIN,
+                events,
+                next,
+            },
+            1,
+        );
+    });
+    m.change(Change::Publish);
+    assert_eq!(m.window(), (52, 251), "the older answer moved up one row");
+    assert_eq!(m.control("Copy code"), Some(copy), "the same Tab stop");
+    assert!(m.focus_stops().contains(&copy));
+    assert_eq!(m.styles[&header].0, 1.0, "still showing keyboard focus");
+    m.press_node(copy);
+    assert_eq!(clipboard.text().as_deref(), Some("let x = 1;"));
+}
+
+#[test]
+fn a_mounted_model_change_names_the_model_as_soon_as_its_catalog_arrives() {
+    use kumochi_protocol::message::{
+        ConnectionKind, Effort, ModelChoice, ModelInfo, ModelName, ModelSlug,
+    };
+
+    let connection = ConnectionKind::ChatGpt;
+    let model = ModelSlug::new("gpt-a").unwrap();
+    let choice = Some(ModelChoice {
+        connection,
+        model: model.clone(),
+        effort: Effort::Low,
+    });
+    let mut m = stored(&[(PageEventKind::ModelChanged { choice }, "")]);
+    assert!(m.words().contains(&"Now on gpt-a · Low"));
+    let info = ModelInfo {
+        slug: model,
+        display_name: ModelName::new("Luna").unwrap(),
+        supported_efforts: None,
+    };
+    m.chat.set_models(std::iter::once((connection, &info)));
+    m.change(Change::Publish);
+    assert!(m.words().contains(&"Now on Luna"));
 }
 
 #[test]
@@ -2382,6 +5186,7 @@ fn the_live_drawing_preamble_keeps_its_message_cursor_when_storage_takes_over() 
             kind,
             text: text.into(),
             cut: false,
+            written: false,
         };
         threads.receive(
             DataToShell::Page {
@@ -2436,6 +5241,7 @@ fn background_stored(run: RunId, first: u64, note: &str) -> Vec<PageEvent> {
         kind,
         text: text.into(),
         cut: false,
+        written: false,
     };
     let call = |call, outcome| PageEventKind::ToolCall {
         call,
@@ -2563,6 +5369,7 @@ fn a_row_of_drawing_steps_alone_is_a_line_not_a_button() {
         kind,
         text: text.into(),
         cut: false,
+        written: false,
     };
     let mut m = Mounted::new(0);
     m.chat.fixture_update(|threads, _| {
@@ -2646,6 +5453,7 @@ fn a_turn_stopped_on_its_work_keeps_that_row_open_through_the_handoff() {
             kind,
             text: text.into(),
             cut: false,
+            written: false,
         };
         threads.receive(
             DataToShell::Page {
@@ -2706,6 +5514,7 @@ fn a_settled_answer_reads_its_markdown_once_for_its_view_and_its_name() {
                     kind: PageEventKind::AssistantText,
                     text: text.clone(),
                     cut: false,
+                    written: false,
                 }],
                 next: None,
             },
@@ -2741,6 +5550,7 @@ fn page(threads: &mut Threads, events: &[(PageEventKind, &str)]) {
             kind: kind.clone(),
             text: (*text).into(),
             cut: false,
+            written: false,
         })
         .collect();
     page.reverse();
@@ -3025,8 +5835,33 @@ fn a_failed_message_says_its_recorded_cause_and_offers_only_that_causes_fix() {
         ),
         (
             HistoryFailureCause::AnthropicCredit,
-            "My Anthropic account is out of credit.",
+            "You're out of API credit. Check Billing in the Claude Console.",
+            None,
+        ),
+        (
+            HistoryFailureCause::AnthropicSpendLimit,
+            "You've reached your Anthropic spending limit. Check Spend limits in the Claude Console.",
+            None,
+        ),
+        (
+            HistoryFailureCause::ChatGptUnsupported,
+            "ChatGPT doesn't support this kind of request in Kumochi. Try another model.",
+            Some("Pick another model"),
+        ),
+        (
+            HistoryFailureCause::ClaudeCodeAuth,
+            "Claude Code couldn't use your sign-in. Check Connections.",
             Some("Open Connections"),
+        ),
+        (
+            HistoryFailureCause::ClaudeCodeBilling,
+            "Claude Code couldn't bill your account. Check your billing in Claude.",
+            None,
+        ),
+        (
+            HistoryFailureCause::AnthropicRetention,
+            "Anthropic runs this model only when 30-day data retention is on, and it's off for this key. Pick another model.",
+            Some("Pick another model"),
         ),
         (
             HistoryFailureCause::ClaudeCodeSignedOut,
@@ -3039,10 +5874,15 @@ fn a_failed_message_says_its_recorded_cause_and_offers_only_that_causes_fix() {
         expected.extend(fix);
         expected.sort_unstable();
         assert_eq!(m.words(), expected, "{cause:?}");
-        if let Some(fix) = fix {
+        if fix == Some("Pick another model") {
+            m.press("Pick another model");
+            assert!(matches!(m.sent(), Ok(Input::PickModel)));
+            assert!(m.quiet());
+            assert_eq!(m.connections.get(), 0, "Settings stays shut");
+        } else if let Some(fix) = fix {
             m.press(fix);
             assert_eq!(m.connections.get(), 1, "{fix} opens Settings › Connections");
-            assert!(m.inputs.is_empty(), "{fix} asks the core for nothing");
+            assert!(m.quiet(), "{fix} asks the core for nothing");
         }
     }
     let unproven = PageEventKind::ConnectionFailed {
@@ -3078,6 +5918,18 @@ fn a_failed_message_says_its_recorded_cause_and_offers_only_that_causes_fix() {
 }
 
 #[test]
+fn a_temporary_refusal_offers_try_again() {
+    let m = stored(&[(
+        not_accepted(HistoryFailureCause::AnthropicRateLimited),
+        MINE,
+    )]);
+    let words = m.words();
+    assert!(words.contains(&"Not delivered"));
+    assert!(words.contains(&"Try again"));
+    assert!(!words.contains(&"Ask again"));
+}
+
+#[test]
 fn a_turn_the_plan_limit_failed_shows_the_plan_card_whose_pick_asks_for_the_boxs_picker() {
     let mut m = stored(&[(not_accepted(HistoryFailureCause::ChatGptUsageLimit), MINE)]);
     let words = m.words();
@@ -3092,8 +5944,8 @@ fn a_turn_the_plan_limit_failed_shows_the_plan_card_whose_pick_asks_for_the_boxs
     }
     m.focused.clear();
     m.press("Pick another model");
-    assert!(matches!(m.inputs.try_recv(), Ok(Input::PickModel)));
-    assert!(m.inputs.is_empty());
+    assert!(matches!(m.sent(), Ok(Input::PickModel)));
+    assert!(m.quiet());
     assert_eq!(m.connections.get(), 0, "Settings stays shut");
     let field = m.props.iter().find_map(|(&id, p)| {
         (p.accessibility.label.as_deref() == Some("Message box")).then_some(id)
@@ -3114,6 +5966,32 @@ fn a_turn_the_plan_limit_failed_shows_the_plan_card_whose_pick_asks_for_the_boxs
         !m.words().contains(&"Pick another model"),
         "a later turn takes the card away"
     );
+}
+
+#[test]
+fn pick_another_model_is_disabled_while_the_boxs_chip_is() {
+    for cause in [
+        HistoryFailureCause::ChatGptUsageLimit,
+        HistoryFailureCause::AnthropicRetention,
+    ] {
+        let mut m = stored(&[(not_accepted(cause), MINE)]);
+        m.focused.clear();
+        let link = m.button("Pick another model").expect("the link shows");
+        for picks in [false, true] {
+            m.change(Change::Picks(picks));
+            assert!(m.words().contains(&"Pick another model"), "the link stays");
+            let disabled = m.props[&link].accessibility.state.disabled;
+            assert_eq!(disabled, !picks, "{cause:?}");
+        }
+        assert!(m.focused.is_empty(), "{cause:?}: the focus was elsewhere");
+        m.core.set_states(link, state::FOCUSED);
+        m.settle();
+        m.change(Change::Picks(false));
+        let field = m.control_labelled("Message box");
+        assert_eq!(m.focused, [field], "{cause:?}: the box takes the focus");
+        m.change(Change::Picks(true));
+        assert_eq!(m.focused, [field], "{cause:?}: and keeps it");
+    }
 }
 
 #[test]
@@ -3161,10 +6039,7 @@ fn with_nothing_connected_the_card_asks_for_a_model_and_opens_connections() {
     assert!(words.contains(&"Connect a plan or a key and I’m good to go."));
     m.press("Open Connections");
     assert_eq!(m.connections.get(), 1);
-    assert!(
-        m.inputs.is_empty(),
-        "Open Connections asks the core for nothing"
-    );
+    assert!(m.quiet(), "Open Connections asks the core for nothing");
     m.chat.set_connected(Connected::Something);
     m.change(Change::Publish);
     assert!(!m.words().contains(&"I need a model to think with"));
@@ -3177,6 +6052,116 @@ fn not_sent(screen: Option<HeldScreen>) -> PageEventKind {
             delivery: DeliveryProof::NotSent,
         },
         screen,
+    }
+}
+
+/// A message the next one replaced before it was sent says so as the refused one below it does,
+/// with no cause: the reader sees which words never left.
+#[test]
+fn a_replaced_and_a_refused_message_both_read_not_sent_and_only_the_newest_tries_again() {
+    let never = |cause| PageEventKind::ConnectionFailed {
+        failure: HistoryFailure {
+            cause,
+            delivery: DeliveryProof::NotSent,
+        },
+        screen: None,
+    };
+    let m = stored(&[
+        (never(HistoryFailureCause::Replaced), "Older"),
+        (never(HistoryFailureCause::Refused), MINE),
+    ]);
+    let mut expected = vec![
+        "Copy",
+        "Copy",
+        "Jan 1, 1970",
+        "Not sent",
+        "Not sent",
+        "Older",
+        "Try again",
+        MINE,
+    ];
+    expected.sort_unstable();
+    assert_eq!(m.words(), expected);
+}
+
+/// A message stopped before it was sent says so with no cause, and tries again.
+#[test]
+fn a_message_stopped_before_it_was_sent_reads_not_sent_and_tries_again() {
+    let stopped = PageEventKind::ConnectionFailed {
+        failure: HistoryFailure {
+            cause: HistoryFailureCause::Stopped,
+            delivery: DeliveryProof::NotSent,
+        },
+        screen: None,
+    };
+    let m = stored(&[(stopped, MINE)]);
+    let mut expected = vec!["Copy", "Jan 1, 1970", "Not sent", "Try again", MINE];
+    expected.sort_unstable();
+    assert_eq!(m.words(), expected);
+}
+
+/// A message whose provider couldn't be reached says so and that nothing went, beside Try again,
+/// which says when it leaves the image out. Mutation: give one of these causes no line.
+#[test]
+fn a_message_whose_provider_was_unreachable_reads_not_sent_and_names_it() {
+    for (cause, says) in [
+        (
+            HistoryFailureCause::ChatGptUnreachable,
+            "I couldn’t reach ChatGPT.",
+        ),
+        (
+            HistoryFailureCause::AnthropicUnreachable,
+            "I couldn’t reach Anthropic.",
+        ),
+    ] {
+        for (screen, repeat) in [
+            (None, "Try again"),
+            (Some(HeldScreen::Unsent), "Try again without the image"),
+        ] {
+            let failure = HistoryFailure {
+                cause,
+                delivery: DeliveryProof::NotSent,
+            };
+            let m = stored(&[(PageEventKind::ConnectionFailed { failure, screen }, MINE)]);
+            let mut expected = vec!["Copy", "Jan 1, 1970", "Not sent", repeat, MINE, says];
+            expected.sort_unstable();
+            assert_eq!(m.words(), expected, "{cause:?} {screen:?}");
+        }
+    }
+}
+
+/// A message the model on this computer never got says why in the error's own words, beside Try again,
+/// and keeps its own. Mutation: give one of these causes no line.
+#[test]
+fn a_message_the_local_model_never_got_says_why() {
+    use HistoryFailureCause as Cause;
+    use kumochi_protocol::message::ErrorKey;
+
+    for (cause, key) in [
+        (Cause::LocalNotAnswering, ErrorKey::LocalNotAnswering),
+        (Cause::LocalModelGone, ErrorKey::LocalModelGone),
+        (Cause::LocalTooLong, ErrorKey::LocalTooLong),
+        (Cause::LocalRemote, ErrorKey::LocalRemote),
+        (Cause::LocalOllamaOld, ErrorKey::LocalOllamaOld),
+        (Cause::LocalMoved, ErrorKey::LocalMoved),
+    ] {
+        let failed = PageEventKind::ConnectionFailed {
+            failure: HistoryFailure {
+                cause,
+                delivery: DeliveryProof::NotSent,
+            },
+            screen: None,
+        };
+        let says = crate::words::catalog().error(&key.into());
+        let m = stored(&[(failed, MINE)]);
+        let mut expected = vec!["Copy", "Jan 1, 1970", "Not sent", "Try again", MINE, &says];
+        expected.sort_unstable();
+        assert_eq!(m.words(), expected, "{cause:?}");
+        if cause == Cause::LocalNotAnswering {
+            let start_it =
+                "The model server on this computer isn’t answering. Start it, then try again.";
+            assert_eq!(says, start_it);
+        }
     }
 }
 
@@ -3198,7 +6183,7 @@ fn the_newest_failed_message_offers_its_repeat_named_for_its_words() {
         ),
         (
             not_sent(Some(HeldScreen::Unsent)),
-            "Try again without the screenshot",
+            "Try again without the image",
             RepeatHow::TryAgain,
         ),
         (
@@ -3215,18 +6200,32 @@ fn the_newest_failed_message_offers_its_repeat_named_for_its_words() {
             "Ask again",
             RepeatHow::AskAgain,
         ),
+        (
+            PageEventKind::FailedHeldTurn {
+                screen: HeldScreen::Image,
+            },
+            "Ask again without the image",
+            RepeatHow::AskAgain,
+        ),
+        (
+            PageEventKind::FailedHeldTurn {
+                screen: HeldScreen::Screen,
+            },
+            "Ask again",
+            RepeatHow::AskAgain,
+        ),
     ] {
         let mut m = stored(&[(not_sent(None), "Older"), (kind, MINE)]);
         let button = m.control(&format!("{label}: {MINE}")).expect(label);
         assert!(!m.props[&button].accessibility.state.disabled, "{label}");
         assert_eq!(m.control("Try again: Older"), None, "only the newest");
         m.press(label);
-        let pressed = m.inputs.try_recv().expect("the press asks the core");
+        let pressed = m.sent().expect("the press asks the core");
         assert!(
-            matches!(pressed, Input::Repeat(EventId(2), asked) if asked == how),
+            matches!(pressed, Input::Repeat(EventId(2), asked, None) if asked == how),
             "{label}"
         );
-        assert!(m.inputs.is_empty());
+        assert!(m.quiet());
     }
 }
 
@@ -3246,7 +6245,7 @@ fn a_pressed_repeat_reads_sending_disabled_and_a_refusal_shows_its_reason_beside
     assert!(m.props[&sending].accessibility.state.disabled);
     assert_eq!(m.control(&format!("Ask again: {MINE}")), None);
     m.chat.fixture_update(|_, runs| {
-        runs.decide_repeat(Admission::Proceed, |_| None, |_| panic!("refused"));
+        runs.decide_repeat(Admission::Proceed, |_| None, None, |_| panic!("refused"));
     });
     m.change(Change::Publish);
     let again = m
@@ -3257,12 +6256,202 @@ fn a_pressed_repeat_reads_sending_disabled_and_a_refusal_shows_its_reason_beside
     assert!(m.words().contains(&MINE), "the message itself is unchanged");
 }
 
+/// The line under a turn that fell back says why, and which model answered. Mutation: show the
+/// event's own text, which is empty.
+#[test]
+fn a_turn_that_fell_back_shows_why_and_who_answered() {
+    use kumochi_protocol::message::{ConnectionKind, FallbackReason, ModelName};
+
+    let line = PageEventKind::FellBack {
+        why: FallbackReason::PlanUsedUp,
+        from: ConnectionKind::ChatGpt,
+        model: ModelName::new("Qwen3 8B").expect("name"),
+        without_screen: false,
+    };
+    let m = stored(&[
+        (PageEventKind::User, MINE),
+        (line, ""),
+        (PageEventKind::AssistantText, "Hello"),
+    ]);
+    assert!(m.words().contains(
+        &"Your ChatGPT plan is used up for now. I moved this one to Qwen3 8B on this computer."
+    ));
+}
+
+const SLOW_LINE: &str = "The model on this computer hasn't started answering yet. This can take \
+                         several minutes.";
+
+/// Publishes, and adds each text the slow turn's line was given to `said`.
+fn publish_hearing(m: &mut Mounted, said: &mut Vec<NodeId>) {
+    m.changes.try_send(Change::Publish).expect("mounted");
+    m.flush_with_mounts(Frames::Advance, |item| {
+        if let MountItem::Text { id, text, .. } = item
+            && text.text == SLOW_LINE
+        {
+            said.push(*id);
+        }
+    });
+}
+
+/// The line for a slow turn on the model on this computer changes a text that was mounted before
+/// it, once, so a screen reader hears it once. A reader at the end stays there as it comes and
+/// goes, and one above it isn't moved. Mutations: mount the line as it comes; follow a reader who
+/// scrolled up.
+#[test]
+fn a_slow_turns_line_is_heard_once_and_moves_no_one() {
+    for above in [false, true] {
+        let mut m = Mounted::new(1);
+        let at = above.then(|| {
+            m.scroll(m.end() - 120.0);
+            m.reading(INSIDE)
+        });
+        let mounted: Vec<_> = m.text.keys().copied().collect();
+        let end = m.end();
+        let mut said = Vec::new();
+        for _ in 0..2 {
+            m.chat.fixture_slow(MAIN, RunId(7));
+            publish_hearing(&mut m, &mut said);
+        }
+        let [line] = said[..] else {
+            panic!("said once: {said:?}");
+        };
+        assert!(mounted.contains(&line), "mounted before it was said");
+        assert!(m.above(line).iter().any(|id| {
+            m.props
+                .get(id)
+                .is_some_and(|p| p.accessibility.live_region == LiveRegion::Polite)
+        }));
+        assert!(m.end() > end, "the line takes its own room");
+        let check = |m: &Mounted| match at {
+            Some(at) => m.assert_at(at),
+            None => assert_eq!(m.physical_sample().offset.y.0, m.end(), "at the end"),
+        };
+        check(&m);
+        m.chat.fixture_ended(Answer::Stopped);
+        m.change(Change::Publish);
+        assert!(!m.words().contains(&SLOW_LINE));
+        check(&m);
+        if above {
+            m.key("End");
+            apply_reader_inputs(&mut m);
+            m.settle();
+        }
+        assert_eq!(m.end(), end, "its room goes with a reader at the end");
+        assert_eq!(m.physical_sample().offset.y.0, end);
+    }
+}
+
+/// A reader who stops just above the end while the line shows isn't moved when it goes, though its
+/// room was what they stood on. Where Latest lies over the list's end, the line stands above it.
+/// Mutations: fold the room away under them; count on Copy's height under the line.
+#[test]
+fn a_reader_paused_inside_a_slow_turns_line_stays_as_it_goes() {
+    for short in [false, true] {
+        SHORT.set(short);
+        let mut m = Mounted::new(1);
+        m.chat.fixture_slow(MAIN, RunId(7));
+        m.change(Change::Publish);
+        let near = m.end() - 2.0;
+        m.scroll(near);
+        m.reading(INSIDE);
+        m.settle();
+        if short {
+            let place = |id| m.core.measure(id).expect("laid out");
+            let latest = place(m.button("Latest ↓").expect("Latest shows")).page.y.0;
+            let list = place(m.list());
+            assert!(latest < list.page.y.0 + list.frame.size.height.0);
+            let line = m.text.iter().find(|(_, text)| text.text == SLOW_LINE);
+            let line = place(*line.expect("the line's text").0);
+            assert!(line.page.y.0 + line.frame.size.height.0 <= latest);
+        }
+        let at = m.position();
+        m.chat.fixture_ended(Answer::Stopped);
+        m.change(Change::Publish);
+        assert!(!m.words().contains(&SLOW_LINE));
+        assert_eq!(m.position(), at);
+        assert!((m.physical_sample().offset.y.0 - near).abs() <= 0.5);
+        assert!(near <= m.end(), "nothing pulls them back");
+    }
+}
+
+/// Older pages that push the slow turn out and the way back to it say nothing again, and the line
+/// takes no room under another page's end. Mutations: empty the text while the turn is out; keep a
+/// paused reader's room there.
+#[test]
+fn a_slow_turns_line_is_not_heard_again_after_older_pages() {
+    let mut m = Mounted::new(4);
+    let mut said = Vec::new();
+    m.chat.fixture_slow(MAIN, RunId(7));
+    publish_hearing(&mut m, &mut said);
+    assert_eq!(said.len(), 1);
+    m.key("PageUp");
+    apply_reader_inputs(&mut m);
+    m.chat.fixture_update(|threads, _| {
+        threads.older_events();
+        reply(threads, &older(Some(51)), 50..=50, None);
+    });
+    m.chat.fixture_slow(MAIN, RunId(7));
+    publish_hearing(&mut m, &mut said);
+    assert_eq!(m.window(), (50, 249));
+    assert_eq!(m.slow_line_room(), 0.0);
+    for _ in 0..4 {
+        m.key("PageDown");
+        apply_reader_inputs(&mut m);
+    }
+    m.chat
+        .fixture_update(|threads, _| reply(threads, &newer_page(249), 250..=250, None));
+    m.chat.fixture_slow(MAIN, RunId(7));
+    publish_hearing(&mut m, &mut said);
+    assert_eq!(m.window(), (51, 250));
+    m.key("End");
+    apply_reader_inputs(&mut m);
+    publish_hearing(&mut m, &mut said);
+    assert_eq!(said.len(), 1, "heard once: {said:?}");
+    assert!(m.words().contains(&SLOW_LINE));
+    assert!(m.slow_line_room() > 0.0);
+}
+
+/// A held-back repeat's row shows its line and stays pressable, and the press says which model that
+/// line named; a message that was never the local model's shows none.
+#[test]
+fn a_repeat_pressed_under_its_line_names_the_model_it_showed() {
+    use kumochi_protocol::message::{ConnectionKind, ModelSlug, RepeatHow, ScreenRecipient};
+
+    let line = "You wrote this for the model on this computer. Press Ask again to send it to Luna.";
+    let to = ScreenRecipient {
+        connection: ConnectionKind::ChatGpt,
+        slug: ModelSlug::new("luna").expect("valid"),
+    };
+    for local in [true, false] {
+        let kind = if local {
+            PageEventKind::FailedLocal { failure: None }
+        } else {
+            PageEventKind::FailedUser
+        };
+        let mut m = stored(&[(kind, MINE)]);
+        assert!(!m.words().contains(&line));
+        m.press("Ask again");
+        let first = m.sent().expect("the press asks the core");
+        assert!(matches!(
+            first,
+            Input::Repeat(EventId(1), RepeatHow::AskAgain, None)
+        ));
+        m.chat.fixture_repeat_line(EventId(1), to.clone(), "Luna");
+        m.change(Change::Publish);
+        assert_eq!(m.words().contains(&line), local);
+        m.press("Ask again");
+        let second = m.sent().expect("the press asks the core");
+        let named = local.then(|| to.clone());
+        assert!(matches!(second, Input::Repeat(EventId(1), _, under) if under == named));
+    }
+}
+
 #[test]
 fn a_repeat_press_hands_the_focus_to_the_message_box() {
     let mut m = stored(&[(not_sent(None), MINE)]);
     m.focused.clear();
     m.press("Try again");
-    assert!(m.inputs.try_recv().is_ok(), "the press asks the core");
+    assert!(m.sent().is_ok(), "the press asks the core");
     let field = m.props.iter().find_map(|(&id, p)| {
         (p.accessibility.label.as_deref() == Some("Message box")).then_some(id)
     });
@@ -3280,7 +6469,7 @@ fn a_refusal_shows_its_reason_on_a_message_that_no_longer_offers_the_repeat() {
     ]);
     m.chat.fixture_update(|_, runs| {
         assert!(runs.ask_repeat(EventId(1), RepeatHow::AskAgain));
-        runs.decide_repeat(Admission::Proceed, |_| None, |_| panic!("refused"));
+        runs.decide_repeat(Admission::Proceed, |_| None, None, |_| panic!("refused"));
     });
     m.change(Change::Publish);
     assert_eq!(
@@ -3326,15 +6515,22 @@ fn a_repeated_message_keeps_its_line_says_it_was_asked_again_below_and_offers_no
 const SCREEN_SENT: &str =
     "A screenshot of your screen was sent in this message. Kumochi keeps no copy.";
 
+const IMAGE_SENT: &str = "An image you attached may have been sent with this message. Kumochi does not save the image in chat history.";
+
 /// Each mounted screen mark, named by its note, with the opacity it shows at through its
 /// ancestors and whether they all take the pointer.
 fn screen_marks(m: &Mounted) -> Vec<(NodeId, f32, bool)> {
+    marks_named(m, SCREEN_SENT)
+}
+
+/// [`screen_marks`], for the mark whose note is `note`.
+fn marks_named(m: &Mounted, note: &str) -> Vec<(NodeId, f32, bool)> {
     let mut marks: Vec<_> = m
         .props
         .iter()
         .filter(|(id, p)| {
             p.accessibility.role == AccessibilityRole::Image
-                && p.accessibility.label.as_deref() == Some(SCREEN_SENT)
+                && p.accessibility.label.as_deref() == Some(note)
                 && m.core.measure(**id).is_some()
         })
         .map(|(&id, _)| {
@@ -3369,6 +6565,11 @@ fn a_message_whose_screenshot_left_has_a_mark_always_shown_and_named_by_its_note
             [(1.0, true)],
             "{screen:?}: one mark, shown at rest and pointable for its note"
         );
+        assert_eq!(
+            marks_named(&m, IMAGE_SENT),
+            [],
+            "it names no attached image"
+        );
         assert_eq!(m.focus_stops(), [m.list()], "no Tab stop at rest");
 
         m.key("ArrowUp");
@@ -3386,6 +6587,56 @@ fn a_message_whose_screenshot_left_has_a_mark_always_shown_and_named_by_its_note
             "Tab from the list reaches the cursor's Copy and mark"
         );
         assert_eq!(screen_marks(&m)[0].1, 1.0, "the cursor doesn't fade it");
+    }
+}
+
+/// An attached image's mark carries its own note, never a screenshot's, on a sent message and on
+/// one that failed after the image may have gone. The keyboard opens the note, whose shown copy a
+/// screen reader doesn't read again. Mutations: mark an image as a screenshot; leave an image
+/// unmarked; leave the shown copy in the accessibility tree.
+#[test]
+fn a_message_whose_attached_image_may_have_left_has_its_own_mark() {
+    for kind in [
+        PageEventKind::HeldTurn {
+            screen: HeldScreen::Image,
+        },
+        PageEventKind::FailedHeldTurn {
+            screen: HeldScreen::Image,
+        },
+    ] {
+        let mut m = stored(&[(kind, MINE)]);
+        assert_eq!(
+            marks_named(&m, IMAGE_SENT)
+                .iter()
+                .map(|&(_, o, p)| (o, p))
+                .collect::<Vec<_>>(),
+            [(1.0, true)],
+            "one mark, shown at rest and pointable for its note"
+        );
+        assert_eq!(screen_marks(&m), [], "it names no screenshot");
+        let mark = marks_named(&m, IMAGE_SENT)[0].0;
+        assert!(!m.focus_stops().contains(&mark), "no Tab stop at rest");
+
+        m.key("ArrowUp");
+        assert_eq!(m.selected_message(), format!("You: {MINE}"));
+        let mark = marks_named(&m, IMAGE_SENT)[0].0;
+        assert!(
+            m.focus_stops().contains(&mark),
+            "Tab from the list reaches the cursor's mark"
+        );
+
+        assert!(
+            !m.words().contains(&IMAGE_SENT),
+            "the note waits for the focus"
+        );
+        m.core.set_input_modality(InputModality::Keyboard);
+        m.core.set_states(mark, state::FOCUSED);
+        m.settle();
+        let shown = m.above(m.word(IMAGE_SENT));
+        assert!(
+            (shown.iter()).any(|node| m.props.get(node).is_some_and(|p| p.accessibility.hidden)),
+            "the mark's name already says it"
+        );
     }
 }
 
@@ -3410,6 +6661,12 @@ fn no_mark_where_no_screenshot_left() {
             "Withdrawn",
         ),
         (
+            PageEventKind::HeldTurn {
+                screen: HeldScreen::Unsent,
+            },
+            "Unsent",
+        ),
+        (
             PageEventKind::FailedHeldTurn {
                 screen: HeldScreen::NotIncluded(ScreenClass::NotReady),
             },
@@ -3424,6 +6681,7 @@ fn no_mark_where_no_screenshot_left() {
         ),
     ]);
     assert_eq!(screen_marks(&m), []);
+    assert_eq!(marks_named(&m, IMAGE_SENT), []);
 }
 
 #[test]
@@ -3518,6 +6776,7 @@ fn a_stopped_tasks_note_reads_its_words_and_carry_on_sends_its_event() {
                 state: TaskState::NeedsYou,
             }),
             last_line: String::new(),
+            app: None,
         };
         threads.receive(
             DataToShell::ThreadList {
@@ -3536,11 +6795,8 @@ fn a_stopped_tasks_note_reads_its_words_and_carry_on_sends_its_event() {
         .control("Carry on Pricing notes")
         .expect("named for its task");
     m.press_node(button);
-    assert!(matches!(
-        m.inputs.try_recv(),
-        Ok(Input::CarryOn(EventId(2)))
-    ));
-    assert!(m.inputs.is_empty());
+    assert!(matches!(m.sent(), Ok(Input::CarryOn(EventId(2)))));
+    assert!(m.quiet());
     let busy = "Still answering earlier messages. Try again in a moment.";
     assert!(!m.words().contains(&busy));
     let refused = kumochi_shell_core::strings::Text::TurnBusy;
@@ -3572,6 +6828,7 @@ fn a_multipart_answers_card_shows_only_under_the_part_that_linked_it() {
         kind: PageEventKind::AssistantText,
         text: text.to_owned(),
         cut: false,
+        written: false,
     };
     let mut m = Mounted::new(0);
     m.chat.fixture_update(|threads, _| {
@@ -3643,7 +6900,7 @@ fn a_multipart_answers_card_shows_only_under_the_part_that_linked_it() {
     ));
     m.settle();
     let key = RowKey::Event(EventId(2));
-    let Ok(Input::LoadPreview { key: asked, url }) = m.inputs.try_recv() else {
+    let Ok(Input::LoadPreview { key: asked, url }) = m.sent() else {
         panic!("Load preview asks for the clicked link");
     };
     assert_eq!((asked, url.as_str()), (key, LINK));
@@ -3697,6 +6954,7 @@ fn a_load_preview_click_shows_the_answered_host_and_title_without_remounting_its
         kind: PageEventKind::AssistantText,
         text: format!("Read [the guide]({LINK}) today."),
         cut: false,
+        written: false,
     };
     let page_with_link = |threads: &mut Threads| {
         let request = request(threads, &older(None));
@@ -3774,7 +7032,7 @@ fn a_load_preview_click_shows_the_answered_host_and_title_without_remounting_its
     );
     m.settle();
     let key = RowKey::Event(EventId(1));
-    let Ok(Input::LoadPreview { key: asked, url }) = m.inputs.try_recv() else {
+    let Ok(Input::LoadPreview { key: asked, url }) = m.sent() else {
         panic!("Load preview asks for the clicked link");
     };
     assert_eq!((asked, url.as_str()), (key, LINK));
@@ -3804,4 +7062,493 @@ fn a_load_preview_click_shows_the_answered_host_and_title_without_remounting_its
         "the final host shows: {words:?}"
     );
     assert!(words.contains(&"The guide"), "the title shows: {words:?}");
+}
+
+/// A page of the conversation: six messages, a run's ten notes and answer, then more messages, all
+/// from one day.
+fn one_day() -> Vec<PageEvent> {
+    use kumochi_protocol::message::{CallOutcome, Tool};
+    let words = "A message with a few words that wraps at a narrow width, as a person writes it.";
+    let note = "The shape was rejected, so the background goes first and then the label over it.";
+    let call = |call, outcome| PageEventKind::ToolCall {
+        call,
+        tool: Tool::Draw,
+        outcome,
+    };
+    let mut events = vec![(PageEventKind::User, words); 6];
+    events.push((call(0, CallOutcome::Error), ""));
+    events.extend(vec![(PageEventKind::Note, note); 10]);
+    events.push((call(1, CallOutcome::Done), ""));
+    events.push((PageEventKind::AssistantText, "Done."));
+    events.extend(vec![(PageEventKind::User, words); 14]);
+    let mut page: Vec<_> = (1..)
+        .zip(events)
+        .map(|(id, (kind, text))| PageEvent {
+            id: EventId(id),
+            created_ms: 0,
+            run: (!matches!(kind, PageEventKind::User)).then_some(RunId(7)),
+            text: match kind {
+                PageEventKind::Note => format!("Note {id}. {text}"),
+                _ => text.into(),
+            },
+            kind,
+            cut: false,
+            written: false,
+        })
+        .collect();
+    page.reverse();
+    page
+}
+
+/// Hands the shell `events` as the page before `before`, with older ones before `next`.
+fn receive_day(m: &mut Mounted, before: Option<u64>, events: Vec<PageEvent>, next: Option<u64>) {
+    m.chat.fixture_update(|threads, _| {
+        let request = request(threads, &older(before));
+        let page = DataToShell::Page {
+            request,
+            thread: MAIN,
+            events,
+            next: next.map(EventId),
+        };
+        threads.receive(page, 1);
+    });
+    m.change(Change::Publish);
+}
+
+/// Scrolls as the reader does until `inset` points of row `index` are above the list's top.
+fn read_into(m: &mut Mounted, index: u32, inset: f32) {
+    let mut y = 0.0;
+    loop {
+        m.move_to(y);
+        m.settle();
+        let at = m.position();
+        if at.index > index || at.index == index && at.offset.0 >= inset {
+            break;
+        }
+        y += 2.0;
+        assert!(y < 2000.0, "row {index} is in the list");
+    }
+    m.scroll(y + 2.0);
+    m.settle();
+    m.scroll(y);
+    apply_reader_inputs(m);
+    m.settle();
+    let at = m.position();
+    assert!(
+        at.index == index && (at.offset.0 - inset).abs() < 2.5,
+        "{at:?}"
+    );
+}
+
+/// Opens the activity row at `index`, and lets it take its height.
+fn open_work(m: &mut Mounted, index: u32) {
+    read_into(m, index, 0.0);
+    press_work(m);
+}
+
+fn press_work(m: &mut Mounted) {
+    let words = m.words();
+    let row = words.into_iter().find(|w| w.contains("tool call"));
+    let row = row.expect("the activity row").to_owned();
+    m.press(&row);
+    m.settle();
+}
+
+/// Mutations: keep an activity row's place by the message under it; restore a list that has no
+/// height.
+#[test]
+fn a_place_in_an_activity_row_or_on_a_day_heading_stays_when_the_list_changes_around_it() {
+    let day = |m: &mut Mounted, more: usize| {
+        let mut events = one_day();
+        for _ in 0..more {
+            let mut newest = events[0].clone();
+            newest.id = EventId(newest.id.0 + 1);
+            events.insert(0, newest);
+        }
+        receive_day(m, None, events, None);
+    };
+    for (index, inset, opened) in [
+        (0, -20.0, false),
+        (0, 4.0, false),
+        (7, 8.0, false),
+        (7, 60.0, true),
+    ] {
+        for step in [
+            "taller",
+            "shorter",
+            "hidden",
+            "tab",
+            "a new message",
+            "opened, tab",
+        ] {
+            let mut m = Mounted::new(0);
+            day(&mut m, 0);
+            if opened {
+                open_work(&mut m, 7);
+            }
+            read_into(&mut m, index, inset);
+            let before = m.position();
+            let size = |m: &mut Mounted, height| {
+                m.core
+                    .set_viewport(Size::new(Points(480.0), Points(height)));
+                m.settle();
+            };
+            match step {
+                "taller" => size(&mut m, 280.0),
+                "shorter" => size(&mut m, 200.0),
+                "hidden" => {
+                    size(&mut m, 0.0);
+                    size(&mut m, 240.0);
+                }
+                "tab" | "opened, tab" => {
+                    if step != "tab" && index == 7 && !opened {
+                        press_work(&mut m);
+                    }
+                    m.change(Change::Active(false));
+                    m.change(Change::Active(true));
+                }
+                _ => {
+                    m.chat
+                        .fixture_update(|threads, _| threads.events_changed(MAIN));
+                    day(&mut m, 1);
+                }
+            }
+            for _ in 0..3 {
+                m.settle();
+            }
+            let after = m.position();
+            assert!(
+                after.index == before.index && (after.offset.0 - before.offset.0).abs() < 0.5,
+                "row {index}, opened {opened}, {step}: {before:?}, then {after:?}"
+            );
+        }
+    }
+}
+
+/// The conversation from the middle of its run, and the older page with the start of it.
+fn mid_run() -> (Vec<PageEvent>, Vec<PageEvent>) {
+    one_day().into_iter().partition(|e| e.id >= EventId(12))
+}
+
+/// A day's line is kept by the row under it, whose height is its own business. Mutation: keep the
+/// line by the first message under it.
+#[test]
+fn a_place_on_a_day_heading_stays_when_the_activity_row_under_it_changes_height() {
+    let on_the_day = |opened| {
+        let mut m = Mounted::new(0);
+        receive_day(&mut m, None, mid_run().0, None);
+        if opened {
+            open_work(&mut m, 1);
+        }
+        read_into(&mut m, 0, 4.0);
+        let at = m.position();
+        (m, at)
+    };
+    let kept = |m: &mut Mounted, before: ListScrollPosition| {
+        for _ in 0..3 {
+            m.settle();
+        }
+        let after = m.position();
+        assert!(
+            after.index == before.index && (after.offset.0 - before.offset.0).abs() < 0.5,
+            "{before:?}, then {after:?}"
+        );
+    };
+
+    let (mut m, before) = on_the_day(false);
+    press_work(&mut m);
+    m.change(Change::Active(false));
+    m.change(Change::Active(true));
+    kept(&mut m, before);
+
+    let (mut m, before) = on_the_day(true);
+    m.core.set_viewport(Size::new(Points(380.0), Points(240.0)));
+    kept(&mut m, before);
+}
+
+/// An older page can bring the start of an activity row's run, which goes into the top of that row.
+/// Mutation: keep the place by the row.
+#[test]
+fn older_work_going_into_an_activity_row_leaves_what_is_under_it_in_place() {
+    // Under the loading line: on the day's line, then in the activity row. The page also comes
+    // while another tab hides Chat.
+    for (index, inset, opened, hidden) in [
+        (1, 4.0, true, false),
+        (2, 8.0, false, false),
+        (2, 120.0, true, false),
+        (2, 120.0, true, true),
+    ] {
+        let mut m = Mounted::new(0);
+        m.core.set_viewport(Size::new(Points(480.0), Points(480.0)));
+        let (newer, before) = mid_run();
+        receive_day(&mut m, None, newer, Some(12));
+        if opened {
+            open_work(&mut m, 1);
+        }
+        m.scroll(0.0);
+        m.settle();
+        m.press("Older messages");
+        apply_reader_inputs(&mut m);
+        m.change(Change::Publish);
+        read_into(&mut m, index, inset);
+        let at = seen_at(&m, "Done.");
+        if hidden {
+            m.change(Change::Active(false));
+        }
+        receive_day(&mut m, Some(12), before, None);
+        if hidden {
+            m.change(Change::Active(true));
+        }
+        for _ in 0..3 {
+            m.settle();
+        }
+        assert_kept(&m, "Done.", at);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum WorkRow {
+    Closed,
+    Opened,
+}
+
+/// The conversation from the middle of its run, read `inset` into the activity row, with the start
+/// of the run asked for.
+fn asked_in_work(newer: Vec<PageEvent>, inset: f32, row: WorkRow) -> Mounted {
+    let mut m = Mounted::new(0);
+    receive_day(&mut m, None, newer, Some(12));
+    if row == WorkRow::Opened {
+        open_work(&mut m, 1);
+    }
+    m.scroll(0.0);
+    m.settle();
+    m.press("Older messages");
+    apply_reader_inputs(&mut m);
+    m.change(Change::Publish);
+    read_into(&mut m, 2, inset);
+    m
+}
+
+/// A narrower panel leaves what is far under a tall activity row unmeasured at its width, be it a
+/// message or the next day's line. Mutation: ask for the size of the row a place is held by.
+#[test]
+fn older_work_going_into_a_tall_activity_row_keeps_a_reader_in_a_narrower_panel() {
+    for (midnight, moved) in [(false, true), (true, true), (false, false)] {
+        let (mut newer, before) = mid_run();
+        if midnight {
+            for event in newer.iter_mut().filter(|e| e.id >= EventId(19)) {
+                event.created_ms = 86_400_000;
+            }
+        }
+        let mut m = asked_in_work(newer, 8.0, WorkRow::Opened);
+        m.core.set_viewport(Size::new(Points(240.0), Points(120.0)));
+        for _ in 0..3 {
+            m.settle();
+        }
+        if moved {
+            let y = m.physical_sample().offset.y.0;
+            m.scroll(y + 6.0);
+            apply_reader_inputs(&mut m);
+            m.settle();
+        }
+        let under = m.core.measure(m.word("Done.")).expect("the answer");
+        assert!(
+            under.frame.size.width > m.physical_sample().size.width,
+            "what is under the row still has its size from the wider panel"
+        );
+        let at = seen_at(&m, "Note 12.");
+        receive_day(&mut m, Some(12), before, None);
+        for _ in 0..3 {
+            m.settle();
+        }
+        assert_kept(&m, "Note 12.", at);
+    }
+}
+
+/// A narrower panel moves a place in a closed activity row past its end, as the row's one line
+/// doesn't rewrap. The older page moves it no further. Mutation: estimate the place for the new width
+/// again.
+#[test]
+fn older_work_going_into_a_closed_activity_row_adds_nothing_to_a_narrower_panels_move() {
+    let (newer, before) = mid_run();
+    let mut m = asked_in_work(newer, 20.0, WorkRow::Closed);
+    m.core.set_viewport(Size::new(Points(240.0), Points(240.0)));
+    for _ in 0..3 {
+        m.settle();
+    }
+    let at = seen_at(&m, "Done.");
+    receive_day(&mut m, Some(12), before, None);
+    for _ in 0..3 {
+        m.settle();
+    }
+    assert_kept(&m, "Done.", at);
+}
+
+/// A list made again has measured nothing yet, so the row keeps its own place. Mutation: drop the
+/// place when the row isn't measured.
+#[test]
+fn older_work_arriving_while_chat_is_closed_keeps_the_reader_in_the_activity_row() {
+    let (newer, before) = mid_run();
+    let mut m = asked_in_work(newer, 120.0, WorkRow::Opened);
+    let at = m.position();
+    m.change(Change::Active(false));
+    m.change(Change::Open(false));
+    receive_day(&mut m, Some(12), before, None);
+    m.change(Change::Open(true));
+    m.change(Change::Active(true));
+    for _ in 0..3 {
+        m.settle();
+    }
+    let after = m.position();
+    assert!(
+        after.index == 7 && (after.offset.0 - at.offset.0).abs() < 0.5,
+        "{at:?}, then {after:?}"
+    );
+}
+
+/// Under each message meant to carry the screen that didn't, held or typed, sent or failed, its
+/// reason in plain text a screen reader finds, and nothing under one with nothing to explain.
+/// Mutations: leave the reason out; hide it from a screen reader.
+#[test]
+fn a_message_without_its_screenshot_says_why_under_it() {
+    use HeldScreen::{NotIncluded, Withdrawn};
+    use kumochi_protocol::message::RepeatHow;
+
+    const WHY: &str = "Screen not included: ";
+    for (screen, why) in [
+        (
+            NotIncluded(ScreenClass::ModelCantSee),
+            "screen sharing isn't available with this model",
+        ),
+        (
+            NotIncluded(ScreenClass::NotReady),
+            "the screen wasn't ready",
+        ),
+        (
+            NotIncluded(ScreenClass::NothingThere),
+            "nothing under the pointer",
+        ),
+        (
+            NotIncluded(ScreenClass::CantShare),
+            "that window can't be shared",
+        ),
+        (
+            NotIncluded(ScreenClass::Unreadable),
+            "something is drawn over the window under your pointer, so I couldn't tell which one you meant",
+        ),
+        (
+            NotIncluded(ScreenClass::TooLarge),
+            "the screenshot was too large",
+        ),
+        (
+            NotIncluded(ScreenClass::Changed),
+            "it changed while the screenshot was being taken",
+        ),
+        (Withdrawn, "you turned screen sharing off"),
+    ] {
+        for kind in [
+            PageEventKind::HeldTurn { screen },
+            PageEventKind::FailedHeldTurn { screen },
+            not_sent(Some(screen)),
+            PageEventKind::Repeated {
+                how: RepeatHow::AskAgain,
+                failure: None,
+                screen: Some(screen),
+            },
+        ] {
+            let m = stored(&[(kind, MINE)]);
+            let line = m.word(WHY);
+            assert_eq!(m.text[&line].text.as_str(), format!("{WHY}{why}"));
+            assert!(
+                (m.above(line).iter())
+                    .all(|node| m.props.get(node).is_none_or(|p| !p.accessibility.hidden)),
+                "{screen:?}: a screen reader finds it"
+            );
+            let top = |node| -> f32 {
+                (m.above(node).into_iter())
+                    .filter_map(|id| m.core.measure(id))
+                    .map(|place| place.frame.origin.y.0)
+                    .sum()
+            };
+            assert!(top(line) > top(m.word(MINE)), "{screen:?}: under the words");
+        }
+    }
+    for kind in [
+        PageEventKind::User,
+        PageEventKind::HeldTurn {
+            screen: HeldScreen::Screen,
+        },
+        PageEventKind::HeldTurn {
+            screen: HeldScreen::Image,
+        },
+        not_sent(Some(HeldScreen::Unsent)),
+    ] {
+        let m = stored(&[(kind, MINE)]);
+        assert!(!m.words().iter().any(|word| word.starts_with(WHY)));
+    }
+}
+
+/// A line that comes or goes under a message in view changes its row's height and moves no reader:
+/// one at the end stays there, and one inside a row keeps their place in it. Mutation: give the
+/// person's column a largest width and no width.
+#[test]
+fn a_line_that_comes_or_goes_under_a_message_moves_no_reader() {
+    const WHY: &str = "Screen not included: something is drawn over";
+    let screen = HeldScreen::NotIncluded(ScreenClass::Unreadable);
+    let day = |m: &mut Mounted, id: Option<u64>, kind: &PageEventKind| {
+        m.chat
+            .fixture_update(|threads, _| threads.events_changed(MAIN));
+        let mut events = one_day();
+        // The newest is first.
+        let at = id.map_or(Some(0), |id| {
+            events.iter().position(|e| e.id == EventId(id))
+        });
+        events[at.expect("the message")].kind = kind.clone();
+        receive_day(m, None, events, None);
+        for _ in 0..3 {
+            m.settle();
+        }
+    };
+    let bottom = |m: &Mounted, id| {
+        let at = m.core.measure(id).expect("laid out");
+        (at.page.y + at.frame.size.height).0
+    };
+    for scale in [1.0, 2.25] {
+        // Whose line it is, and the row being read: that message, the one before it, or the end.
+        for (id, index) in [(Some(3), Some(3)), (Some(3), Some(2)), (None, None)] {
+            let mut m = Mounted::new(0);
+            m.core.set_font_scale(scale);
+            m.core.set_viewport(Size::new(Points(480.0), Points(480.0)));
+            day(&mut m, id, &PageEventKind::User);
+            if let Some(index) = index {
+                read_into(&mut m, index, 8.0);
+            }
+            let place = m.position();
+            for kind in [PageEventKind::HeldTurn { screen }, PageEventKind::User] {
+                day(&mut m, id, &kind);
+                let shown = kind != PageEventKind::User;
+                assert_eq!(m.words().iter().any(|w| w.starts_with(WHY)), shown);
+                if shown {
+                    let (line, list) = (m.word(WHY), m.list());
+                    let above = m.above(line);
+                    let row = (above.iter()).find(|id| m.parents.get(id) == Some(&list));
+                    let row = bottom(&m, *row.expect("its row"));
+                    let line = bottom(&m, line);
+                    assert!(
+                        line <= row + 1.0,
+                        "{scale}×: {line} is past its row's {row}"
+                    );
+                }
+                if index.is_some() {
+                    let now = m.position();
+                    assert!(
+                        now.index == place.index && (now.offset.0 - place.offset.0).abs() < 0.5,
+                        "at {scale}×, {shown}: {place:?}, then {now:?}"
+                    );
+                } else {
+                    assert_eq!(m.physical_sample().offset.y.0, m.end(), "{scale}×, {shown}");
+                }
+            }
+        }
+    }
 }

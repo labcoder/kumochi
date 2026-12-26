@@ -1,3 +1,4 @@
+// Modified for Kumochi: nodes let go during a run keep their slots until it returns (docs/development/shell-nsh.md).
 //! The reactive graph: signals, memos, effects, owners and context, with
 //! Solid 1.9's scheduling (`runUpdates`, the update and effect queues,
 //! stale owners updated before their children).

@@ -18,9 +18,10 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSApplication, NSApplicationDidChangeScreenParametersNotification, NSBackingStoreType, NSColor,
-    NSPanel, NSStatusWindowLevel, NSView, NSWindow, NSWindowAnimationBehavior,
-    NSWindowCollectionBehavior, NSWindowDidChangeOcclusionStateNotification, NSWindowLevel,
-    NSWindowNumberListOptions, NSWindowOcclusionState, NSWindowOrderingMode, NSWindowStyleMask,
+    NSEvent, NSEventModifierFlags, NSEventType, NSPanel, NSStatusWindowLevel, NSView, NSWindow,
+    NSWindowAnimationBehavior, NSWindowCollectionBehavior,
+    NSWindowDidChangeOcclusionStateNotification, NSWindowLevel, NSWindowNumberListOptions,
+    NSWindowOcclusionState, NSWindowOrderingMode, NSWindowStyleMask,
 };
 use objc2_foundation::{
     NSNotification, NSNotificationCenter, NSNotificationName, NSPoint, NSRect, NSSize,
@@ -138,6 +139,27 @@ pub(super) fn level(anchor: Option<NSWindowLevel>) -> NSWindowLevel {
 pub(super) fn released<T: Message>(held: Option<Retained<T>>, weak: &rc::Weak<T>) -> bool {
     autoreleasepool(|_| drop(held));
     weak.load().is_none()
+}
+
+/// `AppKit` can retain a closed window through its current event turn even while dispatch blocks
+/// run. A windowless app-local event lets the turn finish without waiting for user input.
+pub(super) fn wake_event_loop(mtm: MainThreadMarker) {
+    autoreleasepool(|_| {
+        let wake = NSEvent::otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2(
+            NSEventType::ApplicationDefined,
+            NSPoint::ZERO,
+            NSEventModifierFlags::empty(),
+            0.0,
+            0,
+            None,
+            0,
+            0,
+            0,
+        );
+        if let Some(wake) = wake {
+            NSApplication::sharedApplication(mtm).postEvent_atStart(&wake, false);
+        }
+    });
 }
 
 /// The stage's layer on its way to main.

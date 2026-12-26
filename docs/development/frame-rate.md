@@ -51,6 +51,8 @@ The cap and the refresh are read on every frame (a field read and a map lookup),
 setting or a move to another display applies on the next frame, with no window recreated.
 Settings redraws its effective-rate line when its window's display or refresh changes, through
 GPUI's `observe_window_display`, and its radio shows the newest choice while the brain saves it.
+In the NativeShell shell the cap paces the drawings alone. Its **Max frame rate** row says so, and
+reads the window's display as it draws the line, so a move or a new refresh redraws it.
 
 `Pacer` in `frame_rate.rs` owns this clock. Starting the loop starts it, so the first callback
 always draws and steps only the time since the start, never a whole interval that hasn't passed.
@@ -71,13 +73,16 @@ the cap. They're short or occasional, so they're left until a profile shows them
 ## Kumo's rate
 
 The NativeShell shell's Kumo ([kumo.md](kumo.md#the-shader-kumo)) has a rate of its own,
-`KumoRate`. Where Kumo is what the person looks at (`Focus::Main`: the peek and onboarding;
-About's Kumo holds still) it admits every display callback while it animates, at either rate.
+`KumoRate`. Where Kumo is what the person looks at (`Focus::Main`: the peek, onboarding
+and About) it admits every display callback while the pose animates, at either rate.
+When only the dock smoke moves, Balanced asks for 24 draws a second and Uncapped
+draws on every display callback.
 Where it's small beside other content (`Focus::Ambient`), Balanced keeps it slower by design:
 `kumo_pace` gives the `Pacer` a `Pace::Calm(30)`, which divides the reported refresh by the
 largest whole number, at least two, that still reaches 30 where the display allows, so every
 frame waits the same whole number of refreshes and never fewer than two. Uncapped admits every
-callback ambient too. With no known valid refresh rate, ambient Kumo admits every callback,
+callback ambient too, and so does Kumo off his perch while his body moves
+(`Presenter::set_carried`), so he never trails the pointer. With no known valid refresh rate, ambient Kumo admits every callback,
 since waiting a calm pace's whole interval between callbacks that can't be placed could fall
 far below it; a callback that reports none keeps the last valid one.
 

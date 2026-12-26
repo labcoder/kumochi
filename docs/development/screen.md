@@ -127,7 +127,9 @@ and after it a restore is asked for every receipt held, because an unanswered ex
 been applied. An answer or a proof of destruction that comes at or after the bound grants
 nothing, whether or not the timer has fired yet. A surface opened under a granted lease is
 snapshotted and excluded on its own, with no bound but the lease's lifetime, and the lease isn't
-live until that surface is covered or proved gone. The lifetime ends when its owner's timer
+live until that surface is covered or proved gone. The drawing host's open under a lease covers
+it before it shows, so it joins with its receipt and no snapshot, and a revoke puts it back even
+in the snapshot phase. The lifetime ends when its owner's timer
 fires, as before. A driver applies each surface's asks in the order it took them, reads a slot's
 receipt when it takes the ask, and drives a lease one way only: by the four calls or by asks and
 answers.
@@ -176,6 +178,16 @@ surface. If a release was published, the pump waits for the matching capture to 
 its lease deadline rather than treating the lapse notification as proof of retirement. The
 menu's return or the question's native hide or destruction receipt then clears the fence.
 
+On the Mac the lease changes no window and restores none. Kumochi relies on no per-window switch
+there: the worker leaves the shell's whole application out through its content filter, or refuses
+`Excluded` ([Capture under a ticket](#capture-under-a-ticket)). A slot's answer says only that its
+marker found its window in the shell's process, and the drawing host's cover that main made its
+panel there ([shell-nsh.md](shell-nsh.md#capture-exclusion),
+[render.md](render.md#the-macs-host-panels-owned-on-main)). So on the Mac "covered" means that
+every surface the shell shows belongs to the process the worker leaves out. The tray menu and the
+quit question keep their fences. No real frame has shown this yet, and nothing asks for a lease on
+the Mac until its capture is switched on.
+
 Known limits. Restoration isn't tied to native source drain or worker exit: the timer restores
 at three seconds whatever the worker is doing, and only the lapse keeps a later frame out of a
 turn. A lapse is a queued message, so it bounds what the brain keeps, not when Windows stops
@@ -193,19 +205,62 @@ session on the reference machine.
 
 NativeShell covers a typed send that asks for the screen the way it covers a hold's release
 (`shell/chat/screen_send.rs`). The send is numbered under the pictured limit before anything is
-covered, then stamped at the press with the input counter and the pointer. Its lease is taken for
+covered. The press reads the input counter, then the pointer and its display. A send that first waits
+for its pair or for speech to end keeps the pointer and is stamped again as it goes on. It is never aimed
+again: one whose press couldn't read the pointer, or whose displays changed while it waited, is
+refused. Its lease is taken for
 `CaptureFor::Turn(turn)`, and the counter is read again once the last surface is excluded. One
 `TextSubmit { Screen }` carries both readings and is written only after the screen watch starts;
 the lease stays published for that turn until the brain answers it. Esc, a moved box, target or connection,
 a failed cover or a turn number that moved meanwhile writes nothing, gives the lease back and keeps
 the words in the box. Custody holds the words from press to frame, as for any box send
-([custody.md](custody.md)). A ticked send that would stop a working task is refused locally. Only tests
-tick the check until typed screen is switched on (OSC-1105).
+([custody.md](custody.md)). A ticked send that would stop a working task is refused locally.
+
+The user's `show_screen` switch is for holds. With it off, a ticked message still asks for its one
+picture, under a `ScreenHolds::TypedOnly` offer ([ipc.md](ipc.md#screen-holds)), and a message without
+the tick carries none. That offer needs the switch known to be saved off
+([settings.md](settings.md)), so a file that can't be read or a save that isn't confirmed offers a ticked
+message nothing. Turning it off still withdraws every picture on its way, a typed one included,
+and a check ticked before it is refused, since the offer's revision moved.
+
+The brain captures only once it has read the turn's thread and found it on the offered model. Words sent
+on from the local model must also have been sent on to that same model and connection. It checks both
+again before it hands the picture over.
 
 The picture is carried for the whole run, as a hold's is, on every route. ChatGPT re-adds it to
 every build after re-checking the recipient. On the Anthropic key and Claude Code it stays in that
 conversation's later requests: a key continuation resends the first request verbatim, and Claude
 Code keeps the image in its session. Kumochi can't take it back on either.
+
+### What the Mac's screen watch leaves over
+
+The Mac's sources ([presence.md](presence.md#the-macs-sources)) hear what macOS tells without a
+new permission or a timer. These cases are left, and none of them sends a picture that the
+checks above refused:
+
+- **A window of the app in front that comes forward by itself**, with no key or press. The pump
+  reads the frontmost window at the release, as the run is named and before the first mark's
+  step. One that arrives between the release and the frame is in the picture, as a notification
+  is on either system. A step can then wait a few seconds for its picture or its voice, and
+  nothing reads again in that wait: one that arrives in it is under the marks when they show.
+  One that arrives while marks are up leaves them until the next key, press, scroll or switch,
+  or their time limit.
+- **A window in front that can't be read.** At the release, no picture goes. At a later read
+  no marks show, and the picture may already have gone.
+- **A pinch, and Mission Control or Show Desktop opened by a swipe or a hot corner.** Neither
+  is a key, a press, a scroll or an app coming to the front, and a global monitor is documented
+  to hear no gesture. Marks stay as above, over a zoomed page or over Mission Control.
+- **Keys typed under secure input.** No watch starts while secure input is on. If a password
+  field turns it on later, the keys typed there aren't heard, and marks stay as above.
+- **A lock or screen saver with no sleep.** Only sleep, the screens sleeping and the session
+  resigning are told. Whether macOS reports a lock as another app in front is unknown.
+- **Plain Esc that Kumochi holds.** Whether the tap also hears it is unknown; the pump's own Esc
+  clears the marks either way.
+
+Unknown until a signed sitting on the Mac: whether trackpad momentum reaches the global monitor
+(the first scroll already counts), whether a magnify mask on that monitor hears a pinch, and
+whether a system panel that takes the keys while one of
+Kumochi's windows stays key (Spotlight) is heard after its opening key.
 
 ## Capture under a ticket
 
@@ -232,9 +287,10 @@ never cross the pipe**. Only the hold's seal exports one image (below).
   (`clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)`), so native and Rosetta processes do not exchange
   architecture-dependent ticks. Only the reading is native: stamps, time left, ages, tick spans
   and frame units come from one set of counter arithmetic (`platform/counter.rs`) at the
-  backend's frequency, 10^9 on macOS. A suspend spends the grant. This supports only the ticket clock;
-  macOS doesn't capture yet and doesn't read shell input age. Verify suspend and resume
-  before enabling capture. The producer passes the original stamp and its reader with the local
+  backend's frequency, 10^9 on macOS. A suspend spends the grant. The Mac brain can measure
+  shell stamp age on that same clock. A failed read, zero stamp or future stamp gives no age.
+  Screen release and capture remain disabled on macOS. Verify suspend and resume before enabling
+  capture. The producer passes the original stamp and its reader with the local
   bound to both adapter methods. Windows uses the conservative projection on its QPC-backed
   `Instant` for the start and wait checks, without changing the draw/exclusion clock. Each retry
   sleeps for 1 ms and may wake later due to scheduling. An expired wake does not issue another
@@ -272,9 +328,19 @@ never cross the pipe**. Only the hold's seal exports one image (below).
   doesn't link ScreenCaptureKit, so it still launches on older systems. Opening reads no grant and
   captures nothing. Display capture is built but not active, because the Mac worker route stays
   unavailable. Other platforms refuse every capture as `Unsupported`.
-- **macOS display capture.** It maps every active display onto physical pixels as Quartz points
-  times one integer scale, so DPI is 96 times that scale. Mirroring, a fractional or mixed scale,
-  a fractional rectangle, overlapping displays, or a point on no display refuses `Layout`. In
+- **macOS display capture.** It maps each active display onto physical pixels at its own whole
+  scale, so a display's DPI is 96 times its own scale, whatever sits beside it. The mapping is
+  `kumochi_protocol::geometry::quartz::displays`, the one the shell places with
+  ([presence.md](presence.md)). A point on no display that maps refuses `Layout`: past the
+  desktop, in the gap beside a display below the largest scale, or on a display left out for a
+  fractional scale, a fractional rectangle or being a mirror's copy. A display's rectangle isn't
+  its own: it depends on the arrangement and the largest scale, so when a display leaves,
+  another can take over its rectangle. So the release names its display by Quartz's ID, and the
+  first read, before anything is asked of the system, refuses `DisplayChanged` unless the display
+  under the point has that ID. A release that names none is refused the same way. A point on a
+  mirrored display refuses `Mirrored`, though the shell places onto one: whether ScreenCaptureKit's
+  picture of a mirrored display has its mode's pixel size hasn't been measured, and capture of
+  one waits on that measurement. A display that can't be captured refuses only its own points. In
   order, it checks the nonzero stamp, the display's size (`Invalid` over 8,192 pixels, before
   anything is allocated), the shell's process (`Excluded` when it's unknown), then the deadline
   and the grant (`CGPreflightScreenCaptureAccess`, which never prompts; `NotPermitted` when it
@@ -476,7 +542,7 @@ turn's number, ordered in that order within each kind only. The worker keeps one
 retirement fence per kind and refuses any request at or below its kind's fence, so a hold with no
 thread yet still has an identity, one Retire covers every earlier owner of its kind, and a retired
 typed turn never stales a hold, nor the reverse. A typed screen turn's capture owns its turn's
-number; only tests admit one until typed screen is switched on (OSC-1105).
+number.
 
 The current allocation is zeroized before growing, releasing or dropping a RawFrame. The tests
 observe synthetic bytes immediately after scrubbing and before freeing; a plain-fill replacement
@@ -485,11 +551,38 @@ The brain's side is the hold client below. OCR and Supersede remain A6c.
 
 ## Display under a point
 
-`Capturer::capture_display` takes one frame of the monitor nearest a point, with the pointer
+`Capturer::capture_display` takes one frame of the monitor that holds a point, with the pointer
 drawn. It reads the monitor's bounds and effective DPI, makes a capture item for that monitor,
 refuses `DisplayChanged` unless the item's size equals the bounds, and returns the bounds with
-the frame. The worker's `Display { key, ticket, point, excluded, ink }` request runs it
-under the ticket rules: an expired, reused or stale ticket refuses. The hold client's `display` sends it for a screen hold's release (below).
+the frame. The worker's `Display { key, ticket, point, display, excluded, ink }` request runs it
+under the ticket rules: an expired, reused or stale ticket refuses. The hold client's
+`display` sends it for a screen hold's release (below). The request's `display` names the display the
+shell saw the pointer on. Both workers check it, because when a display leaves, another can take over
+its rectangle.
+
+On Windows the name is a hash of the monitor's display device and its device interface path
+(`EnumDisplayDevicesW`), made by `kumochi_protocol::geometry::monitor` for both sides; the monitor's
+handle isn't in it, since Windows doesn't say a replacement gets another one. The worker takes the
+monitor that holds the point, never the nearest, and refuses `DisplayChanged` when there is none or
+its name can't be the one sent. It checks the point again once the frame has arrived, against the
+fullest name read so far, the release's included, so a read that missed the path can't let a
+replacement on the same device pass. Two names are
+compared by path when both have one and by device otherwise, so a path that Windows doesn't give, or
+that one side couldn't read, never loses a screenshot. A release with no name, as the GPUI shell
+sends, takes the monitor that holds the point.
+
+Listing the monitors with their names took up to 3.7 ms on the reference machine [measured], too long
+for the thread that hears the keys or the one that lays out the peek. So on Windows a screen hold
+lists them on the blocking pool as it starts, and the release takes the name of the listed monitor
+that holds its pointer. A release whose list isn't ready waits for it, up to 250 ms. A list that
+can't be read or doesn't come leaves the release without a name, not without its picture. Any change
+of layout from the hold's start leaves the picture out: the shell's display-change marker is taken
+with the list. A typed press reads the monitors on the pump, before and after its pointer, and is
+refused when the two reads differ. It sends the fuller of the two names. The pump shares its thread with the peek's layout; one read of a
+few milliseconds at a press is accepted there, rather than a second path for it.
+
+One change isn't seen: a monitor that is swapped for another and put back within one hold, before the
+shell hears of it. The picture is then of the original monitor.
 
 Only the shell's exclusion lease keeps Kumochi's windows out of a display frame, and exclusion
 takes effect when Windows next redraws. So the capture takes `excluded`, the performance-counter
@@ -529,6 +622,15 @@ picture goes without the pointed line; the shell keeps only points on the displa
 The brain reads it through `ScreenContext::ink`, which returns it only when it is non-empty and
 lies inside the image, with `focus` inside the rectangle, so a bad worker answer reaches no model
 line.
+
+The NativeShell `ScreenReleaseVisible` route paints only the path from the frozen trail. The
+worker requires the captured display to have the trail's bounds as well as passing its usual
+seal checks; it refuses rather than repainting the old path. The visible path uses per-point
+opacity, max coverage at each of four samples, and only the white rim's alpha above the pink
+core's. A repeated stroke does not stack opacity, and an empty path adds neither pixels nor
+focus. This changes neither desktop capture nor the opaque legacy path. Live fade and its
+visible-frame proof must be enabled together; a later capture must never reconstruct a line
+that the user did not see.
 
 ### Slice 6 release-capture gate
 
@@ -606,7 +708,8 @@ since no buffer is page-locked.
 On Windows, a frame's pixel buffer and the sealed JPEG are each registered with
 `WerRegisterExcludedMemoryBlock` while they hold content. Other systems have no such in-process
 exclusion, so there `DumpExclusion` is an empty type that is never made, and the image types hold
-it without OS branches. That keeps the block out of Windows
+it without OS branches. It lives in `kumochi-process`, whose `ExcludedBytes` keeps the shell's
+attached image bytes out the same way (processes.md). That keeps the block out of Windows
 Error Reporting's reports only: not out of dumps a debugger or another tool takes, nor out of a
 system memory dump, and a process can register only a limited number of blocks. A frame's buffer
 stays registered while it's reused and is unregistered once zeroed, before it's freed. The JPEG is
@@ -627,6 +730,8 @@ a real page is measured.
 
 `screen/client.rs` is the brain's side of the worker's loop, for one hold's frame. The brain
 starts its one screen worker with `HoldClient::start` and gives the client to screen holds. A
+brain serving the screen marks replay starts it with `HoldClient::start_marks` instead, as the
+worker that generates its pictures. A
 worker that can't start doesn't stop the brain: screen holds get no client, so the gate reads
 `Unsupported` for the session, and voice holds go on as before. Only a screen hold's task calls
 the client. It speaks to the worker through the
@@ -635,11 +740,15 @@ actor's messages and the zeroing reply reader. The image gate also takes whether
 captures a display, its `DISPLAY_CAPTURE`, so Windows offers screen holds and every other
 platform reads `Unsupported`.
 
-The gate itself is `runtime/screen_gate.rs`, one for every route. It takes a route and a model
-slug, never an effort. `ChatGPT` reads its account's catalog. The direct Anthropic key route ships with its picture switch on, but the
-selected model must still be offered by the current verified key and explicitly report image
-input support in that key's fresh catalog. Claude Code's picture switch is on in every build,
-and every model takes pictures on every version; a CLI that refuses one fails that question.
+The gate in `runtime/screen_gate.rs` first checks display capture support, its worker and the
+show-screen setting. Every route uses the coordinator's `Ready` for the same picture fact at
+offer, capture and send: the exact model slug must be listed, take images and have its route's
+picture switch on. No choice, unready route or empty listing means `NotReady`. Effort does not
+identify a recipient. ChatGPT and the direct Anthropic key report their current catalog facts;
+Claude Code reports every listed model as image-capable. The Windows Gate marks replay reports
+its synthetic model the same way, and the local route uses its checked server's report without
+turning on local pictures. A positive answer is not a grant: the existing notice, gesture and
+recipient fences still apply.
 Before a picture may have been written,
 losing that model's picture support drops the picture at the build or grant and lets the
 words go on. After a picture may have been written, losing support can stop an upload still
@@ -691,8 +800,11 @@ capture would start before the hold's recipient is read, so it takes no picture.
 **A screen hold** (`ScreenHoldRecognized`) is admitted the same way, but its part follows
 `show_screen`, not `screen_holds`, in every gate. An open gate under the hold's own offer
 ([notice revision](ipc.md#notice-revision)) only arms the part (`Armed`): nothing is captured
-while the keys are down. A closed gate or another offer leaves the hold voice-only. Its
-`ScreenRelease` starts the capture after these checks, in order: the path (`PointerPath::check`),
+while the keys are down. A closed gate or another offer leaves the hold voice-only, and it closes as
+`NotReady` so its turn says why, unless `show_screen` is off. A hold the shell
+sent as voice because its model can't be sent images still closes as `ModelCantSee` while
+`show_screen` is on, so its turn says why. A screen
+hold's `ScreenRelease` starts the capture after these checks, in order: the path (`PointerPath::check`),
 the part still armed and its hold's choice unchanged, the gate again for the current offer,
 the offer again still naming the armed recipient, the hold's
 recipient read and exactly the armed one (a release before the read starts nothing),
@@ -725,22 +837,29 @@ line when its prepared route can still answer. No lease ownership changes.
 The task runs `display` and `seal` by the deadline that check set. It never
 touches the part. Each answer comes back as a `ScreenEvent` keyed by the hold and the worker
 generation, on a channel the brain's hold loop selects beside audio and decoding:
-- `Held` fills in the part's generation, and sends `CaptureDone`, which releases the lease. A
-  capture that ends without a frame sends `CaptureFailed` instead.
+- The hold loop owes one terminal for each admitted release, independently of the voice part.
+  `Held` fills in that part's generation and sends `CaptureDone` for empty and opaque releases.
+  A nonempty `ScreenReleaseVisible` keeps its trail frozen and sends `CaptureDone` only at its
+  matching seal. If that part closes after `Held`, the raw capture has already ended, so
+  `CaptureFailed` discharges the lease without waiting for the seal.
 - `Sealed` makes a capturing part with the same generation `Ready`. `Closed` gives it the class
   of the answer that ended it.
 - Anything for a hold that isn't pending, a part that isn't `Capturing` or another generation is
   dropped: an image zeroes, and a `Held` is retired on the worker that holds it.
 
-Every closer sets the part's stop flag. The task checks it before `seal`, and
-retires its frame instead of going on. A refusal after `Held` retires before it's reported, so the
-worker never keeps a frame for a part that has ended. A lapse of the part's own lease before its
-frame is captured closes it as `NotReady`, since a later frame can't be said to exclude Kumochi's
-windows; after `CaptureDone`, or for any other lease, a lapse is ignored.
+Closing a capturing part sets its stop flag and asks the worker to release the frame. The task
+checks the flag before `seal` and retires the frame instead if set. A lapse of the part's own lease before its
+frame is captured closes it as `NotReady` and lets the words go, since a later frame can't be said
+to exclude Kumochi's windows. It does not send a terminal to the shell until the worker answers
+the raw capture, retirement is confirmed, or three seconds have elapsed since the brain took
+the release (the lease was already granted by then). A worker loss alone is not proof of
+retirement. With nonempty frozen ink, a lapse also closes the part while it waits for the seal.
+After the terminal, or for any other lease, a lapse is ignored.
 
 | Class | Worker answers |
 |---|---|
 | `NotReady` | `Expired`, `Unsupported` (which also turns display capture off until the brain restarts, below), `NotPermitted` and `Layout` (which don't, since a grant or a display change can come later), `Busy`, a fault, a loss or the deadline, a lapsed lease, a recognition or release too old for its lease, a refused release, or still `Armed` when the words are; `Reused` too, with a `debug_assert`, because only a brain bug sends it |
+| `Mirrored` | `Mirrored` (macOS) |
 | `NothingThere` | `NoWindow`, which no worker sends now |
 | `CantShare` | `Excluded` (macOS), and `Minimized`, `Cloaked`, `Elevated` and `Protected`, which no worker sends now |
 | `Unreadable` | `Ambiguous` and `Unmasked`, which no worker sends now |

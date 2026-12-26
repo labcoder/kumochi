@@ -834,7 +834,11 @@ impl OutputOwner {
         if matches!(state.output, Output::Queued(_))
             && let Some(queued) = &mut state.queued
         {
-            if queued.stop(run) {
+            let stopped = queued.stop(run);
+            if queued.preview_stopped(run) {
+                self.preview_changed.notify_one();
+            }
+            if stopped {
                 return Ok(());
             }
             queued.refuse();

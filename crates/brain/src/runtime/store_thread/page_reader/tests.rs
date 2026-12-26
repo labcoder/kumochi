@@ -151,11 +151,14 @@ fn turn(id: u64) -> StoreOp {
     StoreOp::BeginTurn {
         thread: ThreadId(id),
         title: Some("t".into()),
+        app: None,
         run: RunId(id),
         text: "words".into(),
+        written: true,
         screen: None,
-        local_default: crate::config::DefaultIntent::Other,
-        local: None,
+        local_default: crate::config::DefaultIntent::Other(None),
+        local: Err(kumochi_protocol::message::ErrorKey::LocalOff.into()),
+        audience: crate::coordinator::Audience::Any,
         replaced: None,
         generation: None,
     }
@@ -503,6 +506,7 @@ fn build(thread: u64, attempt: u64, choice: Option<ModelChoice>) -> StoreOp {
         drawings: crate::drawing::Digest::default(),
         picture_models: Vec::new(),
         key_results: Vec::new(),
+        refused_draws: 0,
     })
 }
 
@@ -950,11 +954,14 @@ fn the_helper_keeps_a_raise_made_while_it_ran_and_retries_what_a_reader_held() {
     let big = |id| StoreOp::BeginTurn {
         thread: ThreadId(id),
         title: Some("t".into()),
+        app: None,
         run: RunId(id),
         text: "x".repeat(64 * 1024).into(),
+        written: true,
         screen: None,
-        local_default: crate::config::DefaultIntent::Other,
-        local: None,
+        local_default: crate::config::DefaultIntent::Other(None),
+        local: Err(kumochi_protocol::message::ErrorKey::LocalOff.into()),
+        audience: crate::coordinator::Audience::Any,
         replaced: None,
         generation: None,
     };

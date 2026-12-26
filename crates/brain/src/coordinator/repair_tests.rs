@@ -74,6 +74,7 @@ fn repair_turn_speaks_and_shows_the_reply_and_stores_the_repair_as_a_note() {
     let mut core = probing(&[T]);
     core.current.live_mut().expect("run").reply = Some(Reply::new(
         R,
+        kumochi_protocol::message::SpokenLanguage::English,
         24_000,
         OutputGeneration(1),
         ReportMode::Legacy,
@@ -177,12 +178,73 @@ fn after_error(mut core: Coordinator) -> Coordinator {
 }
 
 #[test]
+fn a_whole_later_key_refusal_keeps_its_cause_in_either_order() {
+    use crate::connections::anthropic::error::{Failure as Anthropic, ProviderFailure};
+    use crate::connections::model::error::RejectionOrigin::Whole;
+    use crate::coordinator::{RefusedKey, SendKey};
+    use kumochi_protocol::Secret;
+    use zeroize::Zeroizing;
+
+    for key_first in [true, false] {
+        let mut core = admitted_key_round(vec![T]);
+        let grant = |core: &mut Coordinator| {
+            let key = super::super::engine_key(core, R);
+            core.handle(Input::SendReady {
+                key: SendKey::Build(key),
+                hold: None,
+            })
+            .unwrap();
+            key
+        };
+        grant(&mut core);
+        let mut core = after_error(core);
+        let key = grant(&mut core);
+        assert_eq!(key.round, 2);
+        let told = Input::KeyRefused(RefusedKey(
+            ConnectionTag(41),
+            Some((SendKey::Build(key), Whole)),
+        ));
+        let mut error =
+            ProviderFailure::answered(401, Secret::new(Zeroizing::new(Vec::new()))).unwrap();
+        error.origin = Whole;
+        let post = engine(
+            key,
+            TurnEvent::Finished(Finish::Failed(EngineFailure::Anthropic(
+                Anthropic::Provider(error),
+            ))),
+        );
+        let (first, last) = if key_first {
+            (told, post)
+        } else {
+            (post, told)
+        };
+        let effects = core.handle(first).unwrap();
+        let expected = RunEnd::Failed(Failure::Connection(HistoryFailure {
+            cause: HistoryFailureCause::AnthropicKeyRejected,
+            delivery: DeliveryProof::Unproven,
+        }));
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, Effect::Store(StoreOp::EndRun {end, ..}) if *end == expected)),
+            "{effects:?}"
+        );
+        if key_first {
+            assert_eq!(core.handle(last), Err(crate::coordinator::Stale));
+        } else {
+            assert_eq!(core.handle(last), Ok(Vec::new()));
+        }
+    }
+}
+
+#[test]
 fn no_retry_releases_answers_with_their_paragraphs_and_speech() {
     let marks = crate::test_support::Captured::default();
     let _capturing = marks.install();
     let mut core = after_error(probing(&[T]));
     core.current.live_mut().expect("run").reply = Some(Reply::new(
         R,
+        kumochi_protocol::message::SpokenLanguage::English,
         24_000,
         OutputGeneration(1),
         ReportMode::Legacy,
@@ -230,6 +292,7 @@ fn a_leading_close_in_a_held_reply_finishes_the_earlier_speech_tail() {
     let mut core = probing(&[T]);
     core.current.live_mut().expect("run").reply = Some(Reply::new(
         R,
+        kumochi_protocol::message::SpokenLanguage::English,
         24_000,
         OutputGeneration(1),
         ReportMode::Legacy,
@@ -545,6 +608,7 @@ fn inline_compaction_does_not_consume_or_leak_the_repair_hold() {
             JobAsk {
                 generation: Generation(1),
                 built: Built {
+                    left_out: false,
                     request: request(),
                     sources: vec![T],
                 },
@@ -612,6 +676,7 @@ fn after_an_error_interruption_drops_held_text_but_failures_keep_it_without_spee
         let mut core = after_error(core);
         core.current.live_mut().expect("run").reply = Some(Reply::new(
             R,
+            kumochi_protocol::message::SpokenLanguage::English,
             24_000,
             OutputGeneration(1),
             ReportMode::Legacy,
@@ -654,7 +719,10 @@ fn after_an_error_interruption_drops_held_text_but_failures_keep_it_without_spee
             "key" => core
                 .handle(Input::KeyRefused(crate::coordinator::RefusedKey(
                     ConnectionTag(41),
-                    Some(lease_key),
+                    Some((
+                        lease_key,
+                        crate::connections::model::error::RejectionOrigin::AfterUpload,
+                    )),
                 )))
                 .expect("key rejected"),
             _ => unreachable!(),
@@ -710,6 +778,7 @@ fn mapped_response(wire: &str) -> (Vec<TurnEvent>, TurnEvent) {
 fn speaking(mut core: Coordinator) -> Coordinator {
     core.current.live_mut().expect("run").reply = Some(Reply::new(
         R,
+        kumochi_protocol::message::SpokenLanguage::English,
         24_000,
         OutputGeneration(1),
         ReportMode::Legacy,

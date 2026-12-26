@@ -1,6 +1,6 @@
 use kumochi_protocol::message::{
     Cursor, OutputGeneration, RunId, SceneId, SegmentId, SegmentStart, SpeechDecision,
-    SpeechDispatch, SpeechPcm, SpeechPromise, SpeechRetirement, StepRef,
+    SpeechDispatch, SpeechPcm, SpeechPromise, SpeechRetirement, SpokenLanguage, StepRef,
 };
 
 use super::{Failure, Heard, Refused, Reply, ReportMode, Revoker, Speech};
@@ -10,7 +10,13 @@ const RATE: u32 = 24_000;
 const WINDOW: u64 = 480_000;
 
 fn reply() -> Reply {
-    Reply::new(RunId(7), RATE, OutputGeneration(1), ReportMode::Legacy)
+    Reply::new(
+        RunId(7),
+        SpokenLanguage::English,
+        RATE,
+        OutputGeneration(1),
+        ReportMode::Legacy,
+    )
 }
 
 fn seg(n: u32) -> SegmentId {
@@ -27,7 +33,13 @@ fn dispatch(segment: u32) -> SpeechDispatch {
 
 #[test]
 fn early_speech_decision_waits_for_the_producer_window() {
-    let mut reply = Reply::new(RunId(7), RATE, OutputGeneration(1), ReportMode::Queued);
+    let mut reply = Reply::new(
+        RunId(7),
+        SpokenLanguage::English,
+        RATE,
+        OutputGeneration(1),
+        ReportMode::Queued,
+    );
     run(&mut reply, |r, out| r.text("Plain. ", out));
     run(&mut reply, |r, out| r.say(step(8, 1), "Speech.", out));
     assert_eq!(
@@ -55,7 +67,13 @@ fn early_speech_decision_waits_for_the_producer_window() {
 
 #[test]
 fn two_speech_steps_decide_in_order_and_discard_owes_one_final() {
-    let mut reply = Reply::new(RunId(7), RATE, OutputGeneration(1), ReportMode::Queued);
+    let mut reply = Reply::new(
+        RunId(7),
+        SpokenLanguage::English,
+        RATE,
+        OutputGeneration(1),
+        ReportMode::Queued,
+    );
     assert_eq!(
         run(&mut reply, |r, out| {
             r.say(step(8, 0), "A.", out);
@@ -111,7 +129,13 @@ fn two_speech_steps_decide_in_order_and_discard_owes_one_final() {
 #[test]
 fn speech_fences_around_allow_reject_late_source() {
     for (allowed, replaced) in [(false, false), (false, true), (true, false), (true, true)] {
-        let mut reply = Reply::new(RunId(7), RATE, OutputGeneration(1), ReportMode::Queued);
+        let mut reply = Reply::new(
+            RunId(7),
+            SpokenLanguage::English,
+            RATE,
+            OutputGeneration(1),
+            ReportMode::Queued,
+        );
         run(&mut reply, |r, out| r.say(step(8, 0), "A.", out));
         if allowed {
             run(&mut reply, |r, out| {
@@ -151,7 +175,13 @@ fn speech_fences_around_allow_reject_late_source() {
 
 #[test]
 fn a_cut_releases_a_latched_allow_without_overtaking_the_earlier_final() {
-    let mut reply = Reply::new(RunId(7), RATE, OutputGeneration(1), ReportMode::Queued);
+    let mut reply = Reply::new(
+        RunId(7),
+        SpokenLanguage::English,
+        RATE,
+        OutputGeneration(1),
+        ReportMode::Queued,
+    );
     run(&mut reply, |r, out| r.text("Plain. ", out));
     run(&mut reply, |r, out| r.say(step(8, 0), "Speech.", out));
     assert_eq!(
@@ -202,6 +232,7 @@ fn speak(segment: u32, text: &str) -> Speech {
     Speech::Speak {
         segment: seg(segment),
         text: text.to_owned(),
+        language: SpokenLanguage::English,
     }
 }
 
@@ -245,7 +276,13 @@ fn a_closed_text_item_speaks_its_tail_and_later_text_still_segments() {
 
 #[test]
 fn a_closed_preamble_is_spoken_while_a_speech_say_after_it_waits_for_its_allow() {
-    let mut reply = Reply::new(RunId(7), RATE, OutputGeneration(1), ReportMode::Queued);
+    let mut reply = Reply::new(
+        RunId(7),
+        SpokenLanguage::English,
+        RATE,
+        OutputGeneration(1),
+        ReportMode::Queued,
+    );
     run(&mut reply, |r, out| r.text("I'll draw it.", out));
     assert_eq!(
         run(&mut reply, Reply::text_closed),
@@ -320,7 +357,13 @@ fn retirement(segment: u32, sample: u32, heard: u32) -> SpeechRetirement {
 
 #[test]
 fn retirement_replenishes_a_full_window_without_hearing_through_a_gap() {
-    let mut reply = Reply::new(RunId(7), RATE, OutputGeneration(1), ReportMode::Queued);
+    let mut reply = Reply::new(
+        RunId(7),
+        SpokenLanguage::English,
+        RATE,
+        OutputGeneration(1),
+        ReportMode::Queued,
+    );
     run(&mut reply, |r, out| r.text("A. B. C. ", out));
     run(&mut reply, |r, out| {
         r.pcm(seg(0), vec![5; 480], out);
@@ -391,7 +434,13 @@ fn retirement_replenishes_a_full_window_without_hearing_through_a_gap() {
 
 #[test]
 fn producer_drop_does_not_refund_queued_retirement_twice() {
-    let mut reply = Reply::new(RunId(7), RATE, OutputGeneration(1), ReportMode::Queued);
+    let mut reply = Reply::new(
+        RunId(7),
+        SpokenLanguage::English,
+        RATE,
+        OutputGeneration(1),
+        ReportMode::Queued,
+    );
     run(&mut reply, |r, out| {
         r.say(step(7, 0), "line", out);
         r.decide(dispatch(0), SpeechDecision::Allow, out).unwrap();
@@ -1022,7 +1071,13 @@ fn a_quiet_cursor_at_a_finished_segment_s_total_hears_its_text() {
 #[test]
 fn a_queued_stop_hears_finished_text_even_before_the_data_final() {
     for (played, expected_text) in [(7_200, 4), (6_000, 0)] {
-        let mut reply = Reply::new(RunId(7), RATE, OutputGeneration(1), ReportMode::Queued);
+        let mut reply = Reply::new(
+            RunId(7),
+            SpokenLanguage::English,
+            RATE,
+            OutputGeneration(1),
+            ReportMode::Queued,
+        );
         run(&mut reply, |r, out| {
             r.text("One. ", out);
             for _ in 0..3 {

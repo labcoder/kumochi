@@ -256,7 +256,8 @@ fn a_calling_build_source_delete_fences_even_an_empty_read_and_later_retries() {
                 thread: B,
                 outcome: Deleted::Hidden,
                 last_run: None,
-            })
+            }),
+            Effect::Data(DataToShell::EventsChanged { thread: KUMO })
         ])
     );
     core.handle(rendering(build_key(2), Origin::Kumo, vec![KUMO]))

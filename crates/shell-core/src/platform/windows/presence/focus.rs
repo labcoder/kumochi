@@ -49,8 +49,9 @@ pub fn focus_input() -> INPUT {
     }
 }
 
-/// Brings `hwnd`, a text surface of the calling thread, to the front so it takes typing. Returns
-/// the window it replaced, or `None` when `hwnd` already had the front. Call it once per open.
+/// Brings `hwnd`, a text surface or a dialog of this process, to the front so it takes typing.
+/// Returns the window it replaced, or `None` when `hwnd` already had the front. Call it once per open
+/// or take-back.
 ///
 /// Windows lets the process that received the last input event set the foreground, and the
 /// user's keys went to the app in front, so Kumochi first sends [`focus_input`]. With an
@@ -65,7 +66,7 @@ pub fn activate(hwnd: HWND) -> Result<Option<Foreground>, WindowError> {
     if unsafe { SendInput(&[focus_input()], size) } != 1 {
         tracing::debug!("the focus input was refused");
     }
-    // SAFETY: `hwnd` is this thread's live window.
+    // SAFETY: `hwnd` is this process's window; one that has gone is only refused.
     if !unsafe { SetForegroundWindow(hwnd) }.as_bool() {
         return Err(WindowError::Activate);
     }

@@ -89,16 +89,25 @@ fn new_hold_stores_exact_words_once_only_after_submit() {
         vec![StoreOp::BeginTurn {
             thread: TASK,
             title: Some("recognized-history-sentinel".into()),
+            app: None,
             run: RunId(10),
             text: "recognized-history-sentinel".into(),
+            written: true,
             screen: None,
-            local_default: crate::config::DefaultIntent::Other,
-            local: None,
+            local_default: crate::config::DefaultIntent::Unknown,
+            local: Err(crate::coordinator::model_unavailable()),
+            audience: crate::coordinator::Audience::Any,
             replaced: None,
             generation: None,
         }]
     );
-    assert!(running.thread.send(writes.into_iter().next().unwrap()));
+    let mut write = writes.into_iter().next().unwrap();
+    // The runtime names the default as the write goes out.
+    let StoreOp::BeginTurn { local_default, .. } = &mut write else {
+        panic!("a turn")
+    };
+    *local_default = crate::config::DefaultIntent::Other(None);
+    assert!(running.thread.send(write));
     assert_eq!(running.ack(), Input::TurnStored { run: RunId(10) });
     running.thread.close().blocking_recv().unwrap();
     let events = reader

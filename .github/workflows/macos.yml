@@ -51,6 +51,21 @@ jobs:
         run: cargo clippy -p kumochi-brain --all-targets --features first-light --locked -- -D warnings
       - name: Build the workspace
         run: cargo build --locked --offline --workspace --exclude kumochi-shell-nsh
+      - name: Picture helper App Sandbox (disposable hosted Mac only)
+        if: runner.environment == 'github-hosted'
+        env:
+          PICTURE_TEST_HOST: ${{ runner.environment }}
+        run: |
+          set -euo pipefail
+          cargo clippy --locked --offline -p kumochi-brain --features picture-helper,test-support \
+            --bin kumochi-picture --test picture_worker -- -D warnings
+          cargo test --locked --offline --no-fail-fast -p kumochi-brain --features picture-helper \
+            --bin kumochi-picture
+          cargo test --locked --offline --no-fail-fast -p kumochi-brain --features picture-helper,test-support \
+            --test picture_worker -- --ignored --exact --nocapture only_the_restricted_picture_helper_can_read_a_request 2>&1 \
+            | tee "$RUNNER_TEMP/picture-worker.log"
+          grep -q '^picture containment verified$' "$RUNNER_TEMP/picture-worker.log"
+          grep -q '^test result: ok\. 1 passed; 0 failed' "$RUNNER_TEMP/picture-worker.log"
       - name: NativeShell shell tests
         run: cargo test --locked --offline --no-fail-fast -p kumochi-shell-nsh
       - name: Storage and session tests
@@ -78,10 +93,15 @@ jobs:
       - name: Parent-bound tests (default features)
         run: |
           set -o pipefail
-          cargo test --locked --offline --no-fail-fast \
-            -p kumochi-brain --lib startup::parent_bound:: 2>&1 \
+          cargo test --locked --offline --no-fail-fast -p kumochi-brain --lib --bins -- \
+            startup::parent_bound:: platform::runtime_admission:: \
+            platform::tests::a_parent_bound_start_missing_its_data_leg_is_refused 2>&1 \
             | tee "$RUNNER_TEMP/parent-bound.log"
           grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/parent-bound.log"
+          grep -qE 'runtime_admission::tests::only_the_dev_edition_of_a_supporting_build_admits_parent_bound \.\.\. ok' \
+            "$RUNNER_TEMP/parent-bound.log"
+          grep -qE 'platform::tests::a_parent_bound_start_missing_its_data_leg_is_refused \.\.\. ok' \
+            "$RUNNER_TEMP/parent-bound.log"
       # The ignored parent-bound sets make real product folders under a private fixture parent;
       # this disposable runner's temp folder is one, so they run here and don't rot (OSC-1771).
       - name: Parent-bound native fixture tests
@@ -94,16 +114,37 @@ jobs:
             -- --ignored --test-threads=1 platform::unix::pair::custody_tests:: 2>&1 \
             | tee "$RUNNER_TEMP/custody.log"
           grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/custody.log"
-          cargo test --locked --offline --no-fail-fast -p kumochi-brain --features first-light --lib \
-            -- --ignored --test-threads=1 startup::parent_bound::tests::first_light:: 2>&1 \
-            | tee "$RUNNER_TEMP/fixture-first-light.log"
-          grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/fixture-first-light.log"
+          cargo test --locked --offline --no-fail-fast -p kumochi-brain --lib \
+            -- --ignored --test-threads=1 startup::parent_bound::tests::ordinary:: 2>&1 \
+            | tee "$RUNNER_TEMP/fixture-ordinary.log"
+          grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/fixture-ordinary.log"
           cargo test --locked --offline --no-fail-fast -p kumochi-storage --lib \
-            -- --ignored --test-threads=1 platform::macos::shell_files::tests::native_ 2>&1 \
+            -- --ignored --test-threads=1 platform::macos::shell_files::tests::native_ \
+            platform::macos::private::tests::native_ 2>&1 \
             | tee "$RUNNER_TEMP/fixture-native.log"
-          grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/fixture-native.log"
+          for suite in shell_files private; do
+            grep -q "platform::macos::$suite::tests::native_.* \.\.\. ok" "$RUNNER_TEMP/fixture-native.log"
+          done
+          cargo test --locked --offline --no-fail-fast -p kumochi-shell-core --lib \
+            -- --ignored --exact platform::unix::leg::tests::a_plain_logs_file_admits_only_the_maintenance_pair 2>&1 \
+            | tee "$RUNNER_TEMP/fixture-erase-logs.log"
+          grep -q '1 passed; 0 failed' "$RUNNER_TEMP/fixture-erase-logs.log"
       - name: Brain entry tests
         run: cargo test --locked --offline --no-fail-fast -p kumochi-brain --test entry
+      - name: Dormant speech leaf lint and offline tests
+        run: |
+          set -o pipefail
+          cargo clippy --locked --offline -p kumochi-brain --all-targets \
+            --features speech-leaf-libraries,test-support -- -D warnings
+          cargo test --locked --offline --no-fail-fast -p kumochi-brain \
+            --features speech-leaf-libraries,test-support --lib --bins --test entry -- \
+            speech_fixture platform::macos::speech_package:: platform::unix::library:: platform::sherpa:: \
+            native_executable_modes_refuse_without_touching_app_data \
+            only_the_first_flag_selects_a_route non_unicode_arguments_follow_the_same_position_rules \
+            admission_publishes_before_ready_and_claims_after_the_greeting 2>&1 \
+            | tee "$RUNNER_TEMP/speech-leaf.log"
+          grep -q 'speech_fixture_refuses_the_real_leaf_under_a_foreign_parent \.\.\. ok' \
+            "$RUNNER_TEMP/speech-leaf.log"
       - name: macOS worker custody tests
         run: |
           set -o pipefail
@@ -111,6 +152,26 @@ jobs:
             -p kumochi-brain --lib platform::unix::process:: 2>&1 \
             | tee "$RUNNER_TEMP/worker-custody.log"
           grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/worker-custody.log"
+      - name: macOS leaf admission tests
+        run: |
+          set -o pipefail
+          cargo test --locked --offline --no-fail-fast \
+            -p kumochi-brain --lib -- platform::macos::leaf:: platform::macos::parent:: 2>&1 \
+            | tee "$RUNNER_TEMP/worker-admission.log"
+          grep -qE 'leaf::tests::wrong_or_unreadable_peer_never_reaches_code_validation \.\.\. ok' \
+            "$RUNNER_TEMP/worker-admission.log"
+          grep -qE 'parent::tests::the_deciding_queue_sees_exit_and_exec_without_a_lifetime_thread \.\.\. ok' \
+            "$RUNNER_TEMP/worker-admission.log"
+      - name: Mac speech staging tests
+        run: |
+          set -o pipefail
+          cargo test --locked --offline --no-fail-fast \
+            -p kumochi-brain --lib platform::sherpa::arm64_fixture:: 2>&1 \
+            | tee "$RUNNER_TEMP/speech-staging.log"
+          grep -qE 'a_nonprivate_stage_parent_refuses_without_creating_anything \.\.\. ok' \
+            "$RUNNER_TEMP/speech-staging.log"
+          grep -qE 'a_same_size_wrong_hash_is_not_published \.\.\. ok' \
+            "$RUNNER_TEMP/speech-staging.log"
       - name: Mac model facade, model download and GPU voice load tests
         run: |
           set -o pipefail
@@ -118,6 +179,19 @@ jobs:
             -p kumochi-brain --lib -- platform::protected:: voice::download:: voice_gpu::supervisor:: 2>&1 \
             | tee "$RUNNER_TEMP/mac-models.log"
           grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/mac-models.log"
+      - name: Delete everything tests
+        run: |
+          set -o pipefail
+          export STORAGE_ADMISSION_FIXTURE_PARENT="$RUNNER_TEMP/erase-fixture-parent"
+          mkdir -m 700 "$STORAGE_ADMISSION_FIXTURE_PARENT"
+          cargo test --locked --offline --no-fail-fast \
+            -p kumochi-brain --lib -- erase:: connections::vault::tests::erase:: 2>&1 \
+            | tee "$RUNNER_TEMP/erase.log"
+          grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/erase.log"
+          cargo test --locked --offline --no-fail-fast \
+            -p kumochi-shell-core --lib runs::erase:: 2>&1 \
+            | tee "$RUNNER_TEMP/erase-shell.log"
+          grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/erase-shell.log"
       - name: Shared microphone tests
         run: |
           set -o pipefail
@@ -163,8 +237,9 @@ jobs:
             | tee "$RUNNER_TEMP/voice-reducer.log"
           grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/voice-reducer.log"
       # The carried backend keeps reporting the system's scheme under a forced look (OSC-1758)
-      # and passes the shared reader-row cases (OSC-1730).
-      - name: NativeShell macOS backend color scheme and reader row tests
+      # and passes the shared reader-row cases (OSC-1730). A held Return submits no field. A video
+      # reads the open file it was given.
+      - name: NativeShell macOS backend color scheme, reader row, held Return and open video file tests
         run: |
           set -o pipefail
           # Its unit tests embed NativeShell's gallery fonts, from the pinned git checkout.
@@ -180,10 +255,44 @@ jobs:
             scroll::tests::reader_rows_pass_the_shared_cases 2>&1 \
             | tee "$RUNNER_TEMP/reader-rows.log"
           grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/reader-rows.log"
+          cargo test --locked --offline -p nsh-platform-macos --lib \
+            text_input::sensitive::tests::an_ordinary_held_return 2>&1 \
+            | tee "$RUNNER_TEMP/held-return.log"
+          grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/held-return.log"
+          cargo test --locked --offline -p nsh-platform-macos --lib native::open_file 2>&1 \
+            | tee "$RUNNER_TEMP/open-file.log"
+          grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/open-file.log"
+      - name: NativeShell macOS backend shrinking text layers
+        run: |
+          set -o pipefail
+          cargo test --locked --offline -p nsh-platform-macos --lib -- --exact \
+            text::raster::tests::shrinking_text_above_the_viewport_does_not_leave_its_last_line_visible \
+            text::raster::tests::a_frame_only_shrink_clips_the_old_picture_until_the_new_raster_arrives \
+            text::raster::tests::narrowing_unchanged_lines_keeps_the_picture_without_a_clip \
+            text::raster::tests::a_column_shrinking_to_the_left_of_the_viewport_cannot_overpaint_its_neighbor 2>&1 \
+            | tee "$RUNNER_TEMP/shrinking-text.log"
+          grep -q 'running 4 tests' "$RUNNER_TEMP/shrinking-text.log"
       # The carried backend shows no overlay panel beside a window that is off the screen (OSC-1769).
-      # A main-thread test target: it puts a small window on the runner's screen.
+      # A main-thread test target: it puts a small window on the runner's screen. Its typing cases
+      # (OSC-1820) need the app in front, which the runner refuses; they run at a desk by name.
       - name: NativeShell macOS backend hidden window popup test
         run: cargo test --locked --offline -p nsh-platform-macos --test hidden_window_popups
+      # A scroll view whose height changes over the same content stays within it (OSC-1942). Also a
+      # main-thread target with a small window.
+      - name: NativeShell macOS backend scroll range test
+        run: cargo test --locked --offline -p nsh-platform-macos --test scroll_range
+      # Tab stops at each link of a text and Return opens it. A main-thread target too, whose window
+      # never shows.
+      - name: NativeShell macOS backend link focus test
+        run: cargo test --locked --offline -p nsh-platform-macos --test link_focus
+      # A changed text in a live region is announced, once, from the window on the screen (OSC-1949).
+      # Also a main-thread target with small windows.
+      - name: NativeShell macOS backend live region test
+        run: cargo test --locked --offline -p nsh-platform-macos --test live_regions
+      # The system's player plays one open file by its number (OSC-961). A main-thread target too, with
+      # no window.
+      - name: NativeShell macOS backend open video file playback test
+        run: cargo test --locked --offline -p nsh-platform-macos --test video_file
       - name: Mac bundle task tests (offline, ad-hoc signing only)
         run: |
           set -o pipefail

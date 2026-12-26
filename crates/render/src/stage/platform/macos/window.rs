@@ -6,6 +6,7 @@
 use std::{
     cell::{Cell, RefCell},
     marker::PhantomData,
+    ops::ControlFlow,
     time::Instant,
 };
 
@@ -16,10 +17,11 @@ use objc2_core_graphics::{CGDisplayCopyDisplayMode, CGDisplayMode, CGMainDisplay
 use objc2_quartz_core::{CAMetalLayer, CATransaction};
 
 use super::{
-    hosts::{self, Op, Opener, Posted, Remote, Reply},
+    hosts::{self, Op, Opener, Posted, Remote, Reply, Retirement},
     panel::{self, Handed},
 };
 use crate::limits::MAIN_OP_DEADLINE;
+use crate::stage::RETIRE_PROOF_GRACE;
 use crate::stage::{HostFailure, OpenFailure, Opened, Stack};
 
 #[cfg(test)]
@@ -42,7 +44,7 @@ thread_local! {
     static STAGE: RefCell<Remote<fn(Posted)>> = RefCell::new(Remote::new(hosts::post));
 }
 
-/// Hands the stage thread's `semaphore` to its remote, so main's occlusion notes wake its wait.
+/// Hands the stage thread's `semaphore` to its remote, so main's host notes wake its wait.
 pub(super) fn wake(semaphore: &DispatchRetained<DispatchSemaphore>) {
     STAGE.with_borrow(|remote| remote.wake(semaphore));
 }
@@ -169,6 +171,7 @@ fn display() -> Option<Opened> {
     (width != 0 && height != 0 && points != 0).then(|| Opened {
         scale: f32::from(width) / f32::from(points),
         size: [u32::from(width), u32::from(height)],
+        origin: [0, 0],
         excluded: None,
     })
 }
@@ -193,6 +196,7 @@ pub(crate) struct Window {
     visual: Visual,
     opened: Opened,
     gone: bool,
+    retiring: Option<Retirement>,
     screens: Cell<u64>,
 }
 
@@ -218,6 +222,7 @@ impl Window {
             visual,
             opened,
             gone: false,
+            retiring: None,
             screens: unread(screens),
         })
     }
@@ -280,11 +285,15 @@ impl Window {
         STAGE.with_borrow(Remote::visible)
     }
 
-    /// Refused, with nothing changed: the Mac's capture leaves the whole shell process out
-    /// through its content filter, and until that capture is active nothing proves the cover.
-    #[expect(clippy::unused_self, reason = "the shared window's signature")]
+    /// Covered, with nothing changed and so nothing to put back: the Mac's capture leaves the
+    /// whole shell process out through its content filter, and main made the panel in it.
+    #[expect(
+        clippy::unused_self,
+        clippy::unnecessary_wraps,
+        reason = "the shared window's signature"
+    )]
     pub(crate) fn exclude(&self) -> Result<u32, Option<u32>> {
-        Err(None)
+        Ok(0)
     }
 
     /// True: no cover ever changed the panel.
@@ -297,9 +306,31 @@ impl Window {
     /// final: every later call answers true and posts nothing.
     pub(crate) fn destroy(&mut self) -> bool {
         if !self.gone {
-            self.gone =
-                STAGE.with_borrow_mut(|remote| remote.destroy(Instant::now() + MAIN_OP_DEADLINE));
+            self.gone = STAGE.with_borrow_mut(|remote| match self.retiring.take() {
+                Some(pending) => remote.wait_destroy(pending),
+                None => remote.destroy(Instant::now() + MAIN_OP_DEADLINE),
+            });
         }
         self.gone
+    }
+
+    /// Posts the final destroy once and takes its proof on a later stage turn. Main wakes the
+    /// stage when the answer is ready; an unanswered request reports when it is due.
+    pub(crate) fn retire(&mut self, now: Instant) -> ControlFlow<bool, Instant> {
+        if self.gone {
+            return ControlFlow::Break(true);
+        }
+        STAGE.with_borrow_mut(|remote| {
+            let pending = *self
+                .retiring
+                .get_or_insert_with(|| remote.begin_destroy(now + RETIRE_PROOF_GRACE));
+            if let Some(gone) = remote.poll_destroy(pending) {
+                self.retiring = None;
+                self.gone = gone;
+                ControlFlow::Break(gone)
+            } else {
+                ControlFlow::Continue(pending.until)
+            }
+        })
     }
 }

@@ -66,6 +66,7 @@ pub(crate) struct Work {
     pub chart: Option<Chart>,
     pub chart_owner: Option<WireId>,
     pub data: Option<Data>,
+    pub link: Option<Arc<crate::mermaid::Link>>,
     pub path: Option<PathWork>,
     pub extent: f32,
     pub offset: f32,
@@ -677,9 +678,16 @@ pub(super) fn changes(
         let object = objects
             .get_mut(&change.target)
             .expect("change targets were validated");
-        if object.handle.revision() != revision && (change.cells.is_some() || change.data.is_some())
+        let relabel = change.label.is_some() && object.work.link.is_some();
+        if object.handle.revision() != revision
+            && (change.cells.is_some() || change.data.is_some() || relabel)
         {
             keep(&mut original, &mut held, &change.target, object);
+        }
+        if let (Some(label), Some(link)) = (&change.label, &mut object.work.link) {
+            *owned -= link.label.as_ref().map_or(0, |old| old.as_str().len());
+            Arc::make_mut(link).label = Some(label.clone());
+            *owned += label.as_str().len();
         }
         if let Some(cells) = &change.cells {
             object.work.cells = cells.len();

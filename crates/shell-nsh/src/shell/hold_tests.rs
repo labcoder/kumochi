@@ -35,7 +35,7 @@ use super::super::{
 #[path = "stop_voice_tests.rs"]
 mod stop_voice;
 
-const G1: GestureId = GestureId(1);
+pub(in crate::platform::shell) const G1: GestureId = GestureId(1);
 const G2: GestureId = GestureId(2);
 
 pub(super) fn stamp(link: &LinkHandle) -> Stamp {
@@ -50,7 +50,7 @@ pub(super) fn stamp(link: &LinkHandle) -> Stamp {
 /// and the peek's visibility.
 type Drained = (Vec<GestureId>, Vec<PeekCopy>, Vec<Option<Visibility>>);
 
-fn drained(shell: &mut Shell) -> Drained {
+pub(in crate::platform::shell) fn drained(shell: &mut Shell) -> Drained {
     let mut drained = Drained::default();
     for owed in shell.owed.drain(..) {
         match owed {
@@ -81,6 +81,8 @@ pub(in crate::platform::shell) fn ready_on(
         view: VoiceView {
             speech_input: PartState::Ready,
             spoken_replies: PartState::Ready,
+            multilingual: None,
+            gpu: None,
         },
     });
     shell.apply(settings);
@@ -93,7 +95,7 @@ pub(in crate::platform::shell) fn ready_on(
     (shell, heard)
 }
 
-pub(super) fn key(shell: &mut Shell, key: HoldKey, now: Instant) {
+pub(in crate::platform::shell) fn key(shell: &mut Shell, key: HoldKey, now: Instant) {
     let stamp = stamp(&shell.link);
     shell.native(NativeEvent::Hold { stamp, key }, now);
 }
@@ -385,8 +387,8 @@ fn a_microphone_refused_before_listening_shows_in_the_peek_for_its_linger() {
 /// A host that can't start speech input refuses a hold though the brain says its model is ready
 /// and hold-to-talk is on: the Esc goes back, nothing begins or listens, and Settings' sentence for
 /// it is the peek's line one in the destructive colour for the failure's linger and no longer, with
-/// no pointer on the dock. Mutations: ask the host after the setting, or end that notice
-/// `Dropped`.
+/// no pointer on the dock. Mutations: ask the host only once the model's state refuses, or end
+/// that notice `Dropped`.
 #[test]
 fn a_host_that_cannot_hear_refuses_a_hold_and_says_so_for_the_failure_s_linger() {
     let now = Instant::now();
@@ -443,6 +445,8 @@ pub(in crate::platform::shell) fn admitted(
         view: VoiceView {
             speech_input: PartState::Ready,
             spoken_replies: PartState::Ready,
+            multilingual: None,
+            gpu: None,
         },
     });
     warm(shell, gesture, now);
@@ -536,8 +540,10 @@ pub(in crate::platform::shell) fn cancel(shell: &mut Shell, join: Join, now: Ins
     let end = HoldKey::End {
         gesture,
         cancelled: true,
+        released_at: now,
         qpc: 3,
         pointer: None,
+        display: None,
         held: TalkHeld::default(),
         continuous: false,
     };
@@ -587,8 +593,10 @@ fn a_refused_newer_hold_leaves_the_older_hold_s_tail() {
     let end = HoldKey::End {
         gesture: G1,
         cancelled: false,
+        released_at: now,
         qpc: 3,
         pointer: None,
+        display: None,
         held: TalkHeld::default(),
         continuous: true,
     };
@@ -676,7 +684,9 @@ fn an_ended_hold_leaves_kumo_s_heard_level_at_0() {
 }
 
 /// A connected shell whose dock rests placed, so the peek's changes are told.
-fn placed_ready(now: Instant) -> (Shell, async_channel::Receiver<ControlToBrain>) {
+pub(in crate::platform::shell) fn placed_ready(
+    now: Instant,
+) -> (Shell, async_channel::Receiver<ControlToBrain>) {
     let (mut shell, heard) = ready(now, settings_at(1, DockPosition::Center));
     let area = [0, 0, 800, 600];
     let placed = DockGeometry::new(Position::TopCenter, area, 1.0, Some(Visibility::Rest));
@@ -732,12 +742,56 @@ fn a_busy_claim_wakes_the_pump_to_check_again() {
     assert_eq!(shell.hold.state.status, Some(Text::HoldListening));
 }
 
+/// A microphone that opens or stops too slowly ends its hold with a notice, and keeps its
+/// generation, so nothing else opens the device, until its late receipt, whose own ending the
+/// notice then shows. Mutations: drop
+/// `MicEvent::Unavailable`; retire the generation, or forget the hold, as the notice shows.
+#[test]
+fn a_stalled_microphone_says_so_and_keeps_its_device_until_its_receipt() {
+    for opening in [true, false] {
+        let now = Instant::now();
+        let (mut shell, _heard) = placed_ready(now);
+        let mut joining = None;
+        if opening {
+            let _running = admitted(&mut shell, G1, None, now);
+        } else {
+            joining = Some(listening(&mut shell, G1, now));
+        }
+        let token = (shell.hold.state.pending.as_ref())
+            .expect("the hold is pending")
+            .token()
+            .clone();
+        shell.native(NativeEvent::Mic(MicEvent::Unavailable(token.clone())), now);
+        assert_eq!(shell.hold.state.status, Some(Text::HoldUnavailable));
+        assert!(shell.hold.state.pending.is_some(), "its receipt is owed");
+        assert!(!token.retired());
+        assert!(shell.link.microphone_gate().arm(G2).is_err());
+
+        if let Some(Join { mut mic, token, .. }) = joining {
+            let receipt = joined(&mut mic).map(|receipt| receipt.finalization);
+            shell.native(NativeEvent::Mic(MicEvent::Received(token)), now);
+            let receipt = MicEvent::Receipt {
+                gesture: G1,
+                receipt,
+                count: 0,
+                stopped: None,
+            };
+            shell.native(NativeEvent::Mic(receipt), now);
+            assert!(shell.hold.state.pending.is_none());
+            assert_eq!(shell.hold.state.status, Some(Text::HoldCancelled));
+            assert!(shell.link.microphone_gate().arm(G2).is_ok());
+        }
+    }
+}
+
 /// The run the brain answers G1 with.
 pub(in crate::platform::shell) const ANSWER: RunId = RunId(2);
 
 /// [`placed_ready`], then G1 listens and is released: its device joins and its key-up goes, so
 /// the brain may answer it.
-fn released(now: Instant) -> (Shell, async_channel::Receiver<ControlToBrain>) {
+pub(in crate::platform::shell) fn released(
+    now: Instant,
+) -> (Shell, async_channel::Receiver<ControlToBrain>) {
     released_on(placed_ready(now), now)
 }
 
@@ -751,8 +805,10 @@ pub(in crate::platform::shell) fn released_on(
     let end = HoldKey::End {
         gesture: G1,
         cancelled: false,
+        released_at: now,
         qpc: 3,
         pointer: None,
+        display: None,
         held: TalkHeld::default(),
         continuous: true,
     };
@@ -770,12 +826,113 @@ pub(in crate::platform::shell) fn released_on(
     (shell, heard)
 }
 
+/// A hold in the shown box is released and its run named Thinking: Voice still owns it, its run
+/// moves, and its input is tracked.
+pub(in crate::platform::shell) fn thinking_in_chat(shell: &mut Shell) {
+    thinking_in(shell, ThreadId(1));
+}
+
+/// Hold 1 listened, was released and is sent, with no run named for it yet.
+pub(in crate::platform::shell) fn sent(shell: &mut Shell) {
+    let now = Instant::now();
+    let join = listening(shell, G1, now);
+    let_go(shell, join, now);
+}
+
+/// `join`'s keys release hold 1, and its microphone's receipt sends it.
+pub(in crate::platform::shell) fn let_go(shell: &mut Shell, join: Join, now: Instant) {
+    keys_up(shell, now);
+    collected(shell, join, now);
+    assert!(shell.link.input_is(G1));
+}
+
+/// Hold 1's keys come up.
+pub(in crate::platform::shell) fn keys_up(shell: &mut Shell, now: Instant) {
+    shell.link.microphone_gate().release(G1);
+    key(
+        shell,
+        HoldKey::End {
+            gesture: G1,
+            cancelled: false,
+            released_at: now,
+            qpc: 3,
+            pointer: None,
+            display: None,
+            held: TalkHeld::default(),
+            continuous: true,
+        },
+        now,
+    );
+}
+
+/// `join`'s microphone, released with hold 1's keys, hands over its receipt.
+pub(in crate::platform::shell) fn collected(shell: &mut Shell, join: Join, now: Instant) {
+    let Join { mut mic, token, .. } = join;
+    assert!(joined(&mut mic).is_ok(), "the fake microphone joined");
+    shell.native(NativeEvent::Mic(MicEvent::Received(token)), now);
+    shell.native(
+        NativeEvent::Mic(MicEvent::Receipt {
+            gesture: G1,
+            receipt: Ok(Finalization::Released { packets: 2 }),
+            count: 2,
+            stopped: None,
+        }),
+        now,
+    );
+}
+
+/// As `thinking_in_chat`, with the hold's run named on `thread`.
+pub(in crate::platform::shell) fn thinking_in(shell: &mut Shell, thread: ThreadId) {
+    sent(shell);
+    shell.apply(LinkEvent::RunState {
+        generation: 1,
+        run: RunId(5),
+        thread,
+        phase: Phase::Thinking,
+        error: None,
+        origin: Some(RunOrigin::Hold { gesture: G1 }),
+    });
+    assert_eq!(shell.chat.runs().stoppable(), Some(RunId(5)));
+    assert_eq!(shell.hold.state.status, Some(Text::HoldThinking));
+    assert_eq!(shell.hold.state.escape_owner(), Some(G1));
+    assert!(shell.link.input_is(G1));
+}
+
+/// The gestures of the `GestureCancel`s sent on `heard`.
+pub(in crate::platform::shell) fn gesture_cancels(
+    heard: &async_channel::Receiver<ControlToBrain>,
+) -> Vec<GestureId> {
+    std::iter::from_fn(|| heard.try_recv().ok())
+        .filter_map(|message| match message {
+            ControlToBrain::GestureCancel { gesture } => Some(gesture),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The thinking hold is over: exactly one cancel went, and neither Voice nor the link's input
+/// still owns it.
+pub(in crate::platform::shell) fn assert_chat_hold_retired(
+    shell: &Shell,
+    heard: &async_channel::Receiver<ControlToBrain>,
+) {
+    assert_eq!(gesture_cancels(heard), [G1]);
+    assert!(!shell.hold.state.owns(G1));
+    assert!(!shell.link.input_is(G1));
+    assert_eq!(shell.chat.runs().stoppable(), None);
+}
+
 /// G1's run reaches `phase`.
 pub(in crate::platform::shell) fn answer(shell: &mut Shell, phase: Phase) {
+    answer_on(shell, ThreadId(1), phase);
+}
+
+/// The same with the run on `thread`.
+pub(in crate::platform::shell) fn answer_on(shell: &mut Shell, thread: ThreadId, phase: Phase) {
     shell.apply(LinkEvent::RunState {
         generation: 1,
         run: ANSWER,
-        thread: ThreadId(1),
+        thread,
         phase,
         error: None,
         origin: Some(RunOrigin::Hold { gesture: G1 }),
@@ -783,7 +940,7 @@ pub(in crate::platform::shell) fn answer(shell: &mut Shell, phase: Phase) {
 }
 
 /// G1's run tells `message` on the pair.
-fn tell(shell: &mut Shell, message: DataToShell) {
+pub(in crate::platform::shell) fn tell(shell: &mut Shell, message: DataToShell) {
     shell.apply(LinkEvent::Data {
         generation: 1,
         message,
@@ -816,6 +973,7 @@ const PLAYING: Frontier = Frontier {
     finished: None,
     silent: false,
     heard: false,
+    unspoken: [0; kumochi_shell_core::speaker::SEGMENT_WORDS],
 };
 /// Its playback stopped, or bound with talk-back off: no sound is coming, none of it heard.
 const SILENCED: Frontier = Frontier {
@@ -831,7 +989,10 @@ const HEARD: Frontier = Frontier {
 };
 
 /// The peek's visibility as the pump told it at `at`, if it changed.
-fn peek_at(shell: &mut Shell, at: Instant) -> Vec<Option<Visibility>> {
+pub(in crate::platform::shell) fn peek_at(
+    shell: &mut Shell,
+    at: Instant,
+) -> Vec<Option<Visibility>> {
     shell.native(NativeEvent::Tick, at);
     drained(shell).2
 }
@@ -872,24 +1033,15 @@ fn an_answered_hold_lingers_spoken_once_its_whole_answer_was_heard() {
     );
 }
 
-/// An answered hold whose speech can't end heard drops the turn with no linger: talk-back off, a
-/// reply that shows with no speech announced, a stop, another run taking the output, a run done
+/// An answered hold whose speech can't end heard drops the turn with no linger: a stop, another run taking the output, a run done
 /// before all of it played or failed or interrupted while it plays, or a lost pair. Mutations:
-/// linger `Spoken` without reading `heard`; keep waiting on a silenced frontier, an unannounced
-/// reply, another run's frontier or a failed run.
+/// linger `Spoken` without reading `heard`; keep waiting on a silenced frontier, another run's
+/// frontier or a failed run.
 #[test]
 fn an_answered_hold_whose_answer_was_not_all_heard_drops_its_turn() {
-    type Case = (
-        &'static str,
-        Option<Frontier>,
-        fn(&mut Shell, &dyn Fn(Frontier)),
-    );
-    let cases: [Case; 8] = [
-        ("talk-back off", Some(SILENCED), |_, _| {}),
-        ("not announced", Some(PLAYING), |shell, _| {
-            reply(shell);
-        }),
-        ("another run speaks", Some(PLAYING), |shell, _| {
+    type Case = (&'static str, fn(&mut Shell, &dyn Fn(Frontier)));
+    let cases: [Case; 6] = [
+        ("another run speaks", |shell, _| {
             let other = RunId(3);
             let session = shell.session.as_ref().expect("connected");
             session.speak_for_tests(other)(Frontier {
@@ -897,37 +1049,36 @@ fn an_answered_hold_whose_answer_was_not_all_heard_drops_its_turn() {
                 ..PLAYING
             });
         }),
-        ("failed", Some(PLAYING), |shell, _| {
+        ("failed", |shell, _| {
             answer(shell, Phase::Failed);
         }),
-        ("interrupted", Some(PLAYING), |shell, _| {
+        ("interrupted", |shell, _| {
             answer(shell, Phase::Interrupted);
         }),
-        ("stopped", Some(PLAYING), |_, speak| {
+        ("stopped", |_, speak| {
             speak(SILENCED);
         }),
-        ("done unheard", Some(PLAYING), |shell, _| {
+        ("done unheard", |shell, _| {
             answer(shell, Phase::Done);
         }),
-        ("pair lost", Some(PLAYING), |shell, _| {
+        // The brain stores a held turn before it answers; an unstored one's loss says so.
+        ("pair lost", |shell, _| {
+            tell(shell, DataToShell::HoldStored { gesture: G1 });
             shell.apply(LinkEvent::State(LinkState::Reconnecting));
         }),
     ];
-    for (name, bound, then) in cases {
+    for (name, then) in cases {
         let now = Instant::now();
         let (mut shell, _heard) = released(now);
         let speak = (shell.session.as_ref().expect("connected")).speak_for_tests(ANSWER);
-        if let Some(level) = bound {
-            speak(level);
-        }
+        speak(PLAYING);
         answer(&mut shell, Phase::Answering);
-        if name != "talk-back off" {
-            assert_eq!(
-                peek_at(&mut shell, now),
-                [],
-                "{name}: the answer keeps the turn"
-            );
-        }
+        spoken_reply(&mut shell);
+        assert_eq!(
+            peek_at(&mut shell, now),
+            [],
+            "{name}: the answer keeps the turn"
+        );
         then(&mut shell, &speak);
         let at = Instant::now();
         let told = peek_at(&mut shell, at);
@@ -1089,8 +1240,10 @@ fn no_debug_output_carries_a_hold_s_pointer() {
     let end = HoldKey::End {
         gesture: G1,
         cancelled: false,
+        released_at: Instant::now(),
         qpc: 3,
         pointer,
+        display: None,
         held: TalkHeld::default(),
         continuous: true,
     };
@@ -1153,8 +1306,10 @@ fn a_listening_hold_is_cancelled_once_when_its_conversation_is_left() {
     let end = HoldKey::End {
         gesture: G1,
         cancelled: false,
+        released_at: now,
         qpc: 3,
         pointer: None,
+        display: None,
         held: TalkHeld::default(),
         continuous: true,
     };

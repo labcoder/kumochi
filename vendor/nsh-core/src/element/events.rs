@@ -1,4 +1,4 @@
-// Modified for Kumochi: native reader scroll samples; sensitive inputs (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; native reader scroll samples; sensitive inputs (docs/development/shell-nsh.md).
 //! Typed native events: what the `on_*` methods of elements hand their
 //! listeners, decoded from the platform's [`EventPayload`].
 
@@ -618,6 +618,22 @@ pub(crate) fn layout(p: &EventPayload) -> Option<Cow<'_, Bounds<Points>>> {
     }
 }
 
+pub(crate) fn stamped_edit(p: &EventPayload) -> Option<Cow<'_, crate::StampedEdit>> {
+    match p {
+        EventPayload::Text {
+            text,
+            stamp,
+            splice,
+            ..
+        } => Some(Cow::Owned(crate::StampedEdit {
+            text: text.clone(),
+            stamp: *stamp,
+            splice: *splice,
+        })),
+        _ => None,
+    }
+}
+
 pub(crate) fn text(p: &EventPayload) -> Option<Cow<'_, str>> {
     match p {
         EventPayload::Text { text, .. } => Some(Cow::Borrowed(text)),
@@ -715,6 +731,13 @@ pub(crate) fn caret(p: &EventPayload) -> Option<Cow<'_, CaretEvent>> {
     Some(Cow::Owned(CaretEvent {
         bounds: bounds_field(p, "bounds"),
         page_bounds: bounds_field(p, "pageBounds"),
+    }))
+}
+
+pub(crate) fn input_write(p: &EventPayload) -> Option<Cow<'_, crate::InputWrite>> {
+    Some(Cow::Owned(crate::InputWrite {
+        stamp: string(p, "stamp")?.parse().ok()?,
+        shown: flag(p, "shown"),
     }))
 }
 

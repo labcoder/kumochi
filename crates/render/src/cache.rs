@@ -6,6 +6,7 @@ use std::{any::Any, cell::Cell, fmt, sync::Arc};
 use kumochi_scene::{
     Handle, SceneView,
     display::{Paint, Prim},
+    motion::SourceHalo,
 };
 use kumochi_shell_core::presenter::{SceneCache, Stage};
 
@@ -14,8 +15,8 @@ use crate::{
     stage::{Failure, GeometryId},
 };
 
-/// One object's handle, the scale its rect corners were charged at, and its primitives.
-pub(crate) type Source = (Handle, f32, Arc<[Prim]>, bool);
+/// One object's handle, charged scale, primitives, halo and late label plate index.
+pub(crate) type Source = (Handle, f32, Arc<[Prim]>, SourceHalo, usize, bool);
 
 /// Stages render caches for the presenter, numbering each staged geometry.
 pub struct Stager {
@@ -52,7 +53,9 @@ impl Stage for Stager {
         );
         let mut sources: Vec<Source> = view
             .shared_sources()
-            .map(|(handle, scale, prims, halo)| (handle, scale, Arc::clone(prims), halo))
+            .map(|(handle, scale, prims, halo, plate, grounded)| {
+                (handle, scale, Arc::clone(prims), halo, plate, grounded)
+            })
             .collect();
         sources.sort_unstable_by_key(|source| source.0);
         Box::new(RenderCache::new(
@@ -125,7 +128,23 @@ impl RenderCache {
     /// A cache of hand-made objects under `halo`, for tests that need primitives no layout
     /// produces.
     #[cfg(test)]
-    pub(crate) fn of(id: u64, halo: Option<Paint>, mut sources: Vec<Source>) -> Self {
+    pub(crate) fn of(
+        id: u64,
+        halo: Option<Paint>,
+        sources: Vec<(Handle, f32, Arc<[Prim]>, bool)>,
+    ) -> Self {
+        let mut sources: Vec<_> = sources
+            .into_iter()
+            .map(|(handle, scale, prims, enabled)| {
+                let halo = if enabled {
+                    SourceHalo::Page
+                } else {
+                    SourceHalo::Off
+                };
+                let plate = prims.len();
+                (handle, scale, prims, halo, plate, false)
+            })
+            .collect();
         sources.sort_unstable_by_key(|source| source.0);
         Self::new(GeometryId(id), Arc::new(()), halo, sources)
     }

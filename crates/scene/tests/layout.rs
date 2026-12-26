@@ -191,6 +191,150 @@ fn open_stroke(item: &Item) -> Vec<Vec2> {
     painted::connected_stroke(&item.primitives).expect("the painted stroke is connected")
 }
 
+fn assert_unlabelled_arrow_clears_chain(dir: &str, nodes: usize, from: usize, to: usize) {
+    let mut scene = SceneState::begin(header()).expect("scene");
+    let mut budget = GlobalBudget::default();
+    let before = LayoutState::new(&scene);
+    let mut put = vec![json!({"diagram":{"id":"flow","dir":dir}})];
+    for i in 0..nodes {
+        put.push(json!({"node":{"id":format!("n{i}"),"in":"flow","label":format!("Box {i}")}}));
+    }
+    for i in 1..nodes {
+        put.push(json!({"edge":{
+            "id":format!("e{i}"),"in":"flow","from":format!("n{}",i-1),"to":format!("n{i}")
+        }}));
+    }
+    let (from, to) = (format!("n{from}"), format!("n{to}"));
+    put.push(json!({"edge":{"id":"detour","in":"flow","from":from,"to":to}}));
+    let committed = committed(&mut scene, &mut budget, json!({"id":"chain","put":put}));
+    let prepared = picture(&scene, committed, &before, &mut Measure::default()).expect("drawing");
+    let edge = item(&prepared.after, "detour");
+    let segments = open_stroke_points(&edge).windows(2).map(|p| {
+        let stroke = Vec2::new(2.0, 2.0);
+        Rect::centered(p[0], stroke).union(Rect::centered(p[1], stroke))
+    });
+    for i in 1..nodes - 1 {
+        let box_item = item(&prepared.after, &format!("n{i}"));
+        assert_eq!(edge.parent, box_item.parent, "compare in the same group");
+        assert!(
+            segments
+                .clone()
+                .all(|segment| !segment.intersects(box_item.bounds)),
+            "{from} -> {to} crosses box {i}"
+        );
+    }
+}
+
+#[test]
+fn unlabelled_three_node_return_clears_the_middle_box() {
+    assert_unlabelled_arrow_clears_chain("right", 3, 2, 0);
+}
+
+#[test]
+fn unlabelled_four_node_return_clears_both_middle_boxes() {
+    assert_unlabelled_arrow_clears_chain("right", 4, 3, 0);
+}
+
+#[test]
+fn unlabelled_forward_skip_clears_the_middle_box() {
+    assert_unlabelled_arrow_clears_chain("right", 3, 0, 2);
+}
+
+#[test]
+fn unlabelled_downward_return_clears_the_middle_box() {
+    assert_unlabelled_arrow_clears_chain("down", 3, 2, 0);
+}
+
+#[test]
+fn unlabelled_downward_forward_skip_clears_the_middle_box() {
+    assert_unlabelled_arrow_clears_chain("down", 3, 0, 2);
+}
+
+#[test]
+fn an_unrelated_box_over_a_port_keeps_the_existing_arrow() {
+    let mut scene = SceneState::begin(header()).expect("scene");
+    let mut budget = GlobalBudget::default();
+    let mut measure = Measure::default();
+    let empty = LayoutState::new(&scene);
+    let first = committed(
+        &mut scene,
+        &mut budget,
+        json!({"id":"first","put":[
+            {"diagram":{"id":"flow"}},
+            {"node":{"id":"a","in":"flow","label":"Start"}},
+            {"node":{"id":"b","in":"flow","label":"End"}},
+            {"edge":{"id":"route","in":"flow","from":"a","to":"b"}}
+        ]}),
+    );
+    let first = picture(&scene, first, &empty, &mut measure).expect("original arrow");
+    let original = item(&first.after, "route");
+    let arrow = open_stroke_points(&original);
+    let start = paint_transform(&first.after, original.handle).point(arrow[0]);
+    let one_more = committed(
+        &mut scene,
+        &mut budget,
+        json!({"id":"second","put":[{"node":{"id":"wall","in":"flow","label":"Wall"}}]}),
+    );
+    let one_more = picture(&scene, one_more, &first.after, &mut measure).expect("place wall");
+    let offset = start - bounds(&one_more.after, "wall").center();
+    let blocked = committed(
+        &mut scene,
+        &mut budget,
+        json!({"id":"third","put":[{"anim":{"target":"wall","track":"pos",
+            "keys":[[0,[offset.x,offset.y]]]}}]}),
+    );
+    let blocked = picture(&scene, blocked, &one_more.after, &mut measure).expect("keep arrow");
+    assert!(bounds(&blocked.after, "wall").intersects(Rect::centered(start, Vec2::new(2.0, 2.0))));
+    let kept = item(&blocked.after, "route");
+    assert_eq!(
+        kept.primitives, original.primitives,
+        "no detour can leave the covered port"
+    );
+}
+
+#[test]
+fn a_cross_group_arrow_keeps_its_stroke_when_a_detour_would_exceed_the_routing_limit() {
+    let mut scene = SceneState::begin(header()).expect("scene");
+    let mut budget = GlobalBudget::default();
+    let mut measure = Measure::default();
+    let empty = LayoutState::new(&scene);
+    let first = committed(
+        &mut scene,
+        &mut budget,
+        json!({"id":"first","put":[
+            {"diagram":{"id":"flow","dir":"right"}},
+            {"diagram":{"id":"left","in":"flow"}},
+            {"diagram":{"id":"right","in":"flow"}},
+            {"node":{"id":"a","in":"left","label":"Start"}},
+            {"node":{"id":"b","in":"right","label":"End"}},
+            {"edge":{"id":"route","in":"flow","from":"a","to":"b"}},
+            {"node":{"id":"wall","in":"flow","label":"Wall"}}
+        ]}),
+    );
+    let first = picture(&scene, first, &empty, &mut measure).expect("original arrow");
+    let original = item(&first.after, "route");
+    let transform = paint_transform(&first.after, original.handle);
+    let path = open_stroke_points(&original);
+    let start = transform.point(path[0]);
+    let end = transform.point(path[path.len() - 1]);
+    let wall = bounds(&first.after, "wall");
+    let offset = start + Vec2::new(wall.size.x * 0.5 + 4.0, 0.0) - wall.center();
+    let blocked = committed(
+        &mut scene,
+        &mut budget,
+        json!({"id":"second","put":[{"anim":{"target":"wall","track":"pos",
+            "keys":[[0,[offset.x,offset.y]]]}}]}),
+    );
+    let blocked = picture(&scene, blocked, &first.after, &mut measure).expect("keep arrow");
+    let wall = bounds(&blocked.after, "wall");
+    assert!(start.x < wall.origin.x && wall.max().x < end.x);
+    assert!(wall.origin.y < start.y && start.y < wall.max().y);
+    assert_eq!(
+        item(&blocked.after, "route").primitives,
+        original.primitives
+    );
+}
+
 fn horizontal_ends(path: &[Vec2]) -> [Vec2; 2] {
     let mut ends = [*path.first().expect("start"), *path.last().expect("end")];
     ends.sort_by(|a, b| a.x.total_cmp(&b.x));
@@ -1611,6 +1755,247 @@ fn procedural_outputs_fit_the_admission_reservations_and_share_stroked_vertices(
 }
 
 #[test]
+fn primitive_connectors_attach_to_shape_outlines() {
+    let mut scene = SceneState::begin(header()).expect("scene");
+    let mut budget = GlobalBudget::default();
+    let before = LayoutState::new(&scene);
+    let step = committed(
+        &mut scene,
+        &mut budget,
+        json!({"id":"shapes","put":[
+            {"shape":{"id":"home","kind":"rect","box":[40,60,120,80],"label":"Home"}},
+            {"shape":{"id":"away","kind":"circle","box":[250,70,110,60],"label":"Away"}},
+            {"shape":{"id":"next","kind":"polygon","points":[[420,60],[500,100],[420,140]]}},
+            {"arrow":{"id":"arrow","from":{"ref":"home"},"to":{"ref":"away"}}},
+            {"line":{"id":"line","from":{"ref":"away"},"to":{"ref":"next"}}},
+            {"text":{"id":"text","at":{"ref":"home"},"text":"Center"}},
+            {"callout":{"id":"callout","target":{"ref":"home"},"at":[100,200],"text":"Leader"}}
+        ]}),
+    );
+    let after = picture(&scene, step, &before, &mut Measure::default())
+        .expect("picture")
+        .after;
+    let arrow = item(&after, "arrow");
+    assert_eq!(
+        open_stroke_points(&arrow),
+        [Vec2::new(160.0, 100.0), Vec2::new(275.0, 100.0)]
+    );
+    let Prim::Fill { points, .. } = &arrow.primitives[0] else {
+        panic!("arrowhead");
+    };
+    assert_eq!(points[0], Vec2::new(275.0, 100.0));
+    assert_eq!(
+        open_stroke_points(&item(&after, "line")),
+        [Vec2::new(335.0, 100.0), Vec2::new(420.0, 100.0)]
+    );
+    assert_eq!(bounds(&after, "text").center(), Vec2::new(100.0, 100.0));
+    assert_eq!(
+        open_stroke_points(&item(&after, "callout")),
+        [Vec2::new(100.0, 186.0), Vec2::new(100.0, 140.0)]
+    );
+}
+
+#[test]
+fn primitive_connectors_trim_only_the_endpoint_legs() {
+    let mut scene = SceneState::begin(header()).expect("scene");
+    let mut budget = GlobalBudget::default();
+    let before = LayoutState::new(&scene);
+    let step = committed(
+        &mut scene,
+        &mut budget,
+        json!({"id":"paths","put":[
+            {"shape":{"id":"a","kind":"rect","box":[76,70,48,60]}},
+            {"shape":{"id":"b","kind":"rect","box":[268,70,48,60]}},
+            {"shape":{"id":"rounded","kind":"rect","box":[40,60,80,80],"radius":20}},
+            {"shape":{"id":"oval","kind":"ellipse","box":[300,80,100,40],
+                "label":"A label long enough to wrap outside the ellipse and touch neither end of the vertical stroke"}},
+            {"arrow":{"id":"bend","from":{"ref":"a"},"to":{"ref":"b"},"bend":1}},
+            {"line":{"id":"via","from":{"ref":"a"},"via":[[105,100],[142,100],[142,185]],"to":[200,185]}},
+            {"line":{"id":"corner","from":{"ref":"rounded"},"to":[0,20]}},
+            {"line":{"id":"label","from":[350,20],"to":{"ref":"oval"}}}
+        ]}),
+    );
+    let after = picture(&scene, step, &before, &mut Measure::default())
+        .expect("picture")
+        .after;
+    let bend = item(&after, "bend");
+    let stroke = open_stroke_points(&bend);
+    assert_eq!(stroke.len(), 13);
+    assert_eq!(stroke[0], Vec2::new(124.0, 121.0));
+    assert_eq!(stroke[6], Vec2::new(196.0, 148.0));
+    assert_eq!(stroke[12], Vec2::new(268.0, 121.0));
+    let Prim::Fill { points, .. } = &bend.primitives[0] else {
+        panic!("arrowhead");
+    };
+    assert_eq!(points[0], stroke[12]);
+    assert_vec2_near((points[1] + points[2]) * 0.5, [260.583, 126.099]);
+    assert_eq!(
+        open_stroke_points(&item(&after, "via")),
+        [
+            Vec2::new(124.0, 100.0),
+            Vec2::new(142.0, 100.0),
+            Vec2::new(142.0, 185.0),
+            Vec2::new(200.0, 185.0)
+        ]
+    );
+    assert_vec2_near(
+        open_stroke_points(&item(&after, "corner"))[0],
+        [45.857_864, 65.857_864],
+    );
+    assert_eq!(
+        open_stroke_points(&item(&after, "label")),
+        [Vec2::new(350.0, 20.0), Vec2::new(350.0, 80.0)]
+    );
+    assert!(bounds(&after, "oval").origin.y < 80.0);
+}
+
+#[test]
+fn primitive_connectors_keep_the_old_path_without_a_visible_gap() {
+    let mut scene = SceneState::begin(header()).expect("scene");
+    let mut budget = GlobalBudget::default();
+    let before = LayoutState::new(&scene);
+    let step = committed(
+        &mut scene,
+        &mut budget,
+        json!({"id":"no_gap","put":[
+            {"shape":{"id":"a","kind":"rect","box":[76,70,48,60]}},
+            {"shape":{"id":"touch","kind":"rect","box":[124,70,48,60]}},
+            {"shape":{"id":"overlap","kind":"rect","box":[115,70,48,60]}},
+            {"shape":{"id":"near","kind":"rect","box":[126,70,48,60]}},
+            {"shape":{"id":"flat","kind":"polygon","points":[[190,90],[200,100],[210,110]]}},
+            {"shape":{"id":"notch","kind":"polygon",
+                "points":[[240,20],[320,20],[320,100],[300,100],[300,40],[260,40],[260,100],[240,100]]}},
+            {"arrow":{"id":"touching","from":{"ref":"a"},"to":{"ref":"touch"}}},
+            {"arrow":{"id":"overlapping","from":{"ref":"a"},"to":{"ref":"overlap"}}},
+            {"line":{"id":"near_line","from":{"ref":"a"},"to":{"ref":"near"}}},
+            {"arrow":{"id":"near_arrow","from":{"ref":"a"},"to":{"ref":"near"}}},
+            {"arrow":{"id":"degenerate","from":{"ref":"a"},"to":{"ref":"flat"}}},
+            {"arrow":{"id":"concave","from":{"ref":"notch"},"to":[360,60]}}
+        ]}),
+    );
+    let after = picture(&scene, step, &before, &mut Measure::default())
+        .expect("picture")
+        .after;
+    for (name, x) in [("touching", 148.0), ("overlapping", 139.0)] {
+        let arrow = item(&after, name);
+        assert_eq!(
+            open_stroke_points(&arrow),
+            [Vec2::new(100.0, 100.0), Vec2::new(x, 100.0)]
+        );
+        let Prim::Fill { points, .. } = &arrow.primitives[0] else {
+            panic!("arrowhead");
+        };
+        assert_eq!(points[0], Vec2::new(x, 100.0));
+    }
+    assert_eq!(
+        open_stroke_points(&item(&after, "near_line")),
+        [Vec2::new(100.0, 100.0), Vec2::new(150.0, 100.0)]
+    );
+    assert_eq!(
+        open_stroke_points(&item(&after, "near_arrow")),
+        [Vec2::new(124.0, 100.0), Vec2::new(126.0, 100.0)]
+    );
+    assert_eq!(
+        open_stroke_points(&item(&after, "degenerate")),
+        [Vec2::new(124.0, 100.0), Vec2::new(200.0, 100.0)]
+    );
+    assert_eq!(
+        open_stroke_points(&item(&after, "concave")),
+        [Vec2::new(320.0, 60.0), Vec2::new(360.0, 60.0)]
+    );
+}
+
+#[test]
+fn a_concave_shape_anchor_does_not_skip_authored_waypoints() {
+    let mut scene = SceneState::begin(header()).expect("scene");
+    let mut budget = GlobalBudget::default();
+    let before = LayoutState::new(&scene);
+    let step = committed(
+        &mut scene,
+        &mut budget,
+        json!({"id":"corner","put":[
+            {"shape":{"id":"l","kind":"polygon",
+                "points":[[110,112],[155,112],[155,217],[260,217],[260,262],[110,262]]}},
+            {"arrow":{"id":"arrow","from":{"ref":"l"},
+                "via":[[300,100],[60,100],[60,240]],"to":[320,240]}}
+        ]}),
+    );
+    let after = picture(&scene, step, &before, &mut Measure::default())
+        .expect("picture")
+        .after;
+    assert_eq!(
+        open_stroke_points(&item(&after, "arrow")),
+        [
+            Vec2::new(185.0, 187.0),
+            Vec2::new(300.0, 100.0),
+            Vec2::new(60.0, 100.0),
+            Vec2::new(60.0, 240.0),
+            Vec2::new(320.0, 240.0)
+        ]
+    );
+}
+
+#[test]
+fn primitive_connectors_resolve_rotated_shapes_once_and_replay_the_attachment() {
+    let mut scene = SceneState::begin(header()).expect("scene");
+    let mut budget = GlobalBudget::default();
+    let mut measure = Measure::default();
+    let before = LayoutState::new(&scene);
+    let shapes = committed(
+        &mut scene,
+        &mut budget,
+        json!({"id":"shapes","put":[
+            {"diagram":{"id":"group","box":[0,0,200,180]}},
+            {"shape":{"id":"shape","in":"group","kind":"rect","box":[60,70,80,40]}},
+            {"anim":{"target":"group","track":"pos","keys":[[0,[180,40]]]}},
+            {"anim":{"target":"shape","track":"rotate","keys":[[0,45]]}}
+        ]}),
+    );
+    let shapes = picture(&scene, shapes, &before, &mut measure).expect("rotated shape");
+    let place = committed(
+        &mut scene,
+        &mut budget,
+        json!({"id":"connect","put":[
+            {"arrow":{"id":"arrow","from":{"ref":"shape"},"to":[400,170]}}
+        ]}),
+    );
+    let placed = picture(&scene, place, &shapes.after, &mut measure).expect("connected shape");
+    let arrow = item(&placed.after, "arrow");
+    let start = open_stroke_points(&arrow)[0];
+    let shape = item(&placed.after, "shape");
+    let local = paint_transform(&placed.after, shape.handle)
+        .inverse()
+        .expect("invertible")
+        .point(start);
+    near(local.y, 70.0);
+    assert!((60.0..140.0).contains(&local.x));
+    assert_eq!(open_stroke_points(&arrow)[1], Vec2::new(400.0, 170.0));
+    let update = committed(
+        &mut scene,
+        &mut budget,
+        json!({"id":"move","set":[{"target":"arrow","color":"#ff0033"}],"put":[
+            {"anim":{"target":"shape","track":"pos","keys":[[0,[20,10]]]}}
+        ]}),
+    );
+    let live = picture(&scene, update, &placed.after, &mut measure).expect("repaint after motion");
+    assert_eq!(
+        open_stroke_points(&item(&live.after, "arrow")),
+        open_stroke_points(&arrow)
+    );
+    let (_, replay) = recover(
+        header(),
+        scene.recovery_log(),
+        SurfaceGeometry::default(),
+        &Arc::new(Theme::default()),
+        &mut Measure::default(),
+        &AtomicBool::new(false),
+        None,
+    )
+    .expect("replayed connector");
+    assert_eq!(replay.items(), live.after.items());
+}
+
+#[test]
 fn reference_anchors_use_the_referencing_parents_basis() {
     let mut scene = SceneState::begin(header()).expect("scene");
     let mut budget = GlobalBudget::default();
@@ -2404,6 +2789,128 @@ fn detached_series_updates_keep_the_frozen_scale_and_absorbed_transform() {
     );
 }
 
+/// Mutations: ink picked for the slice at full opacity, or without its chart's, where both fade.
+#[test]
+fn a_faded_pie_slice_gets_the_ink_that_reads_on_its_faded_color() {
+    let theme = Theme::default();
+    let ink = |layout: &LayoutState| {
+        let series = item(layout, "s");
+        let Prim::Text { color, .. } = text(&series, "100%") else {
+            unreachable!()
+        };
+        color.rgb
+    };
+    for (chart, series, expected) in [
+        (1.0, 1.0, theme.surface),
+        (1.0, 0.5, theme.fg),
+        (0.5, 1.0, theme.fg),
+        (0.7, 0.7, theme.fg),
+    ] {
+        let mut scene = SceneState::begin(header()).expect("scene");
+        let mut budget = GlobalBudget::default();
+        let before = LayoutState::new(&scene);
+        let first = committed(
+            &mut scene,
+            &mut budget,
+            json!({"id":"first","put":[
+                {"chart":{"id":"c","kind":"pie","box":[0,0,300,300],"opacity":chart}},
+                {"series":{"id":"s","in":"c","data":[1],"opacity":series}}
+            ]}),
+        );
+        let first = picture(&scene, first, &before, &mut Measure::default()).expect("pie");
+        assert_eq!(
+            ink(&first.after),
+            expected,
+            "chart {chart}, series {series}"
+        );
+        cut(&mut scene, &mut budget, 1, &["s"], &first.after);
+        let detached = first.after.cut(&scene).expect("detached series");
+        let next = committed(
+            &mut scene,
+            &mut budget,
+            json!({"id":"data","set":[{"target":"s","data":[2]}]}),
+        );
+        let next = picture(&scene, next, &detached, &mut Measure::default()).expect("update");
+        assert_eq!(ink(&next.after), expected, "detached: {chart}, {series}");
+    }
+}
+
+/// Mutation: a pie that shrinks only when that gives every label room.
+#[test]
+fn a_pie_label_that_never_fits_leaves_the_others_the_room_they_need() {
+    let after = chart_picture(&json!([
+        {"chart":{"id":"c","kind":"pie","box":[0,0,300,220],
+            "categories":["Products","Infrastructure","Support","Travel","Other"]}},
+        {"series":{"id":"s","in":"c","data":[60,5,15,8,12]}}
+    ]))
+    .after;
+    let mut labels: Vec<_> = after
+        .items()
+        .iter()
+        .flat_map(|item| item.primitives.to_vec())
+        .filter_map(|primitive| match primitive {
+            Prim::Text { text, .. } => Some(text.as_str().to_owned()),
+            _ => None,
+        })
+        .collect();
+    labels.sort_unstable();
+    labels.retain(|label| label.contains(' '));
+    assert_eq!(
+        labels,
+        ["Other 12%", "Products 60%", "Support 15%", "Travel 8%"]
+    );
+}
+
+/// Mutation: a label dropped whole when only its name has no room.
+#[test]
+fn a_pie_label_without_room_for_its_name_keeps_its_percentage() {
+    let after = chart_picture(&json!([
+        {"chart":{"id":"c","kind":"pie","box":[0,0,160,120],"categories":["Administration"]}},
+        {"series":{"id":"s","in":"c","data":[1]}}
+    ]))
+    .after;
+    text(&item(&after, "s"), "100%");
+}
+
+/// Mutation: a detached series that chooses its pie's radius again, apart from its siblings.
+#[test]
+fn a_detached_pie_series_keeps_the_radius_its_labels_left() {
+    let mut scene = SceneState::begin(header()).expect("scene");
+    let mut budget = GlobalBudget::default();
+    let before = LayoutState::new(&scene);
+    let first = committed(
+        &mut scene,
+        &mut budget,
+        json!({"id":"first","put":[
+            {"chart":{"id":"c","kind":"pie","box":[0,0,360,300],
+                "categories":["Southeast Asia","Latin America","Northern Europe"]}},
+            {"series":{"id":"a","in":"c","data":[7,7,7]}},
+            {"series":{"id":"b","in":"c","data":[79]}}
+        ]}),
+    );
+    let radius = |layout: &LayoutState, name: &str| {
+        let series = item(layout, name);
+        let Prim::Fill { points, .. } = &series.primitives[0] else {
+            panic!("a slice");
+        };
+        let spoke = points[1] - points[0];
+        spoke.x.hypot(spoke.y)
+    };
+    let first = picture(&scene, first, &before, &mut Measure::default()).expect("pie");
+    let shared = radius(&first.after, "a");
+    assert!(shared < 120.0, "the labels need room: {shared}");
+    near(radius(&first.after, "b"), shared);
+    cut(&mut scene, &mut budget, 1, &["a", "b"], &first.after);
+    let detached = first.after.cut(&scene).expect("detached series");
+    let next = committed(
+        &mut scene,
+        &mut budget,
+        json!({"id":"data","set":[{"target":"b","data":[1]}]}),
+    );
+    let next = picture(&scene, next, &detached, &mut Measure::default()).expect("update");
+    near(radius(&next.after, "b"), shared);
+}
+
 #[test]
 fn narrow_chart_labels_do_not_invert_their_rounded_clamp_bounds() {
     let mut scene = SceneState::begin(header()).expect("scene");
@@ -2504,7 +3011,7 @@ fn chart_color_sets_repaint_the_zero_baseline() {
 fn chart_axes_area_and_all_pie_series_stay_within_their_reservations() {
     for (kind, data, expected_series_segments, expected_charge) in [
         ("area", json!([0, 1, 2]), 7, 71),
-        ("pie", json!([1, 1]), 244, 488),
+        ("pie", json!([1, 1]), 64, 488),
     ] {
         let mut scene = SceneState::begin(header()).expect("scene");
         let mut budget = GlobalBudget::default();
@@ -2576,6 +3083,56 @@ fn chart_axes_area_and_all_pie_series_stay_within_their_reservations() {
 }
 
 #[test]
+fn a_pie_with_a_slice_for_every_category_fits_the_paint_limit() {
+    let mut lopsided = vec![1; 40];
+    lopsided[0] = 1_000;
+    for series in [vec![vec![1; 40]], vec![lopsided], vec![vec![1; 20]; 2]] {
+        let mut scene = SceneState::begin(header()).expect("scene");
+        let mut budget = GlobalBudget::default();
+        let before = LayoutState::new(&scene);
+        let mut put = vec![json!({"chart":{"id":"c","kind":"pie","box":[0,0,300,300]}})];
+        put.extend(series.iter().enumerate().map(
+            |(index, data)| json!({"series":{"id":format!("s{index}"),"in":"c","data":data}}),
+        ));
+        let commit = committed(&mut scene, &mut budget, json!({"id":"pie","put":put}));
+        let input = PrepareInput::new(
+            commit.preparation,
+            before,
+            SurfaceGeometry::default(),
+            Arc::new(Theme::default()),
+        )
+        .expect("input")
+        .with_paint_cap(Some(PaintWork::LIMITS));
+        let pie = prepare(input, &mut Measure::default(), &AtomicBool::new(false))
+            .expect("40 slices are within the paint limit");
+        let items = pie.after.items();
+        let slices: Vec<_> = items
+            .iter()
+            .flat_map(|item| item.primitives.iter())
+            .filter_map(|prim| match prim {
+                Prim::Fill { points, .. } => Some(points),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(slices.len(), 40);
+        let spoke = slices[0][1] - slices[0][0];
+        let radius = spoke.x.hypot(spoke.y);
+        let area: f32 = slices
+            .iter()
+            .flat_map(|points| {
+                (0..points.len()).map(|i| (points[i], points[(i + 1) % points.len()]))
+            })
+            .map(|(a, b)| (a.x * b.y - b.x * a.y) * 0.5)
+            .sum();
+        let disc = std::f32::consts::PI * radius * radius;
+        assert!(
+            (area / disc - 1.0).abs() < 0.001,
+            "the slices fill the disc: {area} of {disc}"
+        );
+    }
+}
+
+#[test]
 fn pie_series_continue_the_slice_palette() {
     let result = chart_picture(&json!([
         {"chart":{"id":"c","kind":"pie","box":[0,0,400,300]}},
@@ -2627,6 +3184,129 @@ fn pie_series_continue_the_slice_palette() {
                 "series {name} has its palette slot {slot} at {probe:?}"
             );
         }
+    }
+}
+
+const SLICE_NAMES: [&str; 5] = [
+    "Products",
+    "Services",
+    "Southeast Asia",
+    "Latin America",
+    "Other",
+];
+
+/// Whether `line` runs from the rim of `slice` to a side of the label at `bounds`.
+fn joins(line: &[Vec2], slice: &[Vec2], bounds: Rect) -> bool {
+    let near = |a: Vec2, b: Vec2| (a.x - b.x).hypot(a.y - b.y) < 3.0;
+    let side = Rect::centered(bounds.center(), Vec2::new(bounds.size.x, 0.0));
+    slice[1..].iter().any(|at| near(*at, line[0]))
+        && (near(side.origin, line[1]) || near(side.max(), line[1]))
+}
+
+/// Mutations: a label kept in a slice too thin for it, where a neighbour or a later series covers
+/// it; labels beside the pie on each other; ink that ignores the slice; a line to another slice, or
+/// in the chart's item, where a color track on the frame hides it.
+#[test]
+fn a_pie_label_lies_in_its_own_slice_or_clear_of_the_pie_and_every_other_label() {
+    let theme = Theme::default();
+    let near_black = Rgb::try_from(0x0010_1010).expect("RGB");
+    for (size, series, some_beside) in [
+        ([300, 220], vec![vec![45, 5], vec![30, 20]], true),
+        (
+            [300, 220],
+            vec![vec![20, 5], vec![30, 5], vec![35, 5]],
+            true,
+        ),
+        ([400, 300], vec![vec![60, 5, 15, 8, 12]], true),
+        ([400, 300], vec![vec![5; 5]; 4], true),
+        ([300, 300], vec![vec![50, 50]], false),
+        ([300, 300], vec![vec![100]], false),
+    ] {
+        let mut put = vec![
+            json!({"chart":{"id":"c","kind":"pie","categories":SLICE_NAMES,
+            "box":[8,8,size[0],size[1]]}}),
+        ];
+        put.extend(series.iter().enumerate().map(|(index, data)| {
+            json!({"series":{"id":format!("s{index}"),"in":"c","data":data,"color":"#101010"}})
+        }));
+        let after = chart_picture(&json!(put)).after;
+        let chart = item(&after, "c");
+        let frame = filled_regions(&chart, None)[0];
+        let mut slices = Vec::new();
+        let mut lines = Vec::new();
+        let mut labels = Vec::new();
+        for item in after.items() {
+            for primitive in item.primitives.iter() {
+                match primitive {
+                    Prim::Fill { points, color } => slices.push((Arc::clone(points), color.rgb)),
+                    Prim::Line { points, .. } => {
+                        assert_ne!(item.handle, chart.handle, "a color track hides this line");
+                        lines.push(Arc::clone(points));
+                    }
+                    Prim::Text { text, color, .. } => {
+                        labels.push((item.handle, text.clone(), color.rgb, ink(primitive)));
+                    }
+                    Prim::Rect { .. } => {}
+                }
+            }
+        }
+        let shares = series.iter().flat_map(|data| data.iter().zip(SLICE_NAMES));
+        assert_eq!(labels.len(), slices.len(), "{series:?}: a label a slice");
+        let mut beside = 0;
+        for ((slice, fill), (share, name)) in slices.iter().zip(shares) {
+            let text = format!("{name} {share}%");
+            let at = labels
+                .iter()
+                .position(|(_, label, _, bounds)| {
+                    label.as_str() == text
+                        && (polygon_covers(slice, bounds.center())
+                            || lines.iter().any(|line| joins(line, slice, *bounds)))
+                })
+                .unwrap_or_else(|| panic!("{series:?}: no {text} in its slice or joined to it"));
+            let (owner, _, color, bounds) = labels.swap_remove(at);
+            let samples: Vec<_> = (0..=8_u8)
+                .flat_map(|x| (0..=4_u8).map(move |y| [f32::from(x) / 8.0, f32::from(y) / 4.0]))
+                .map(|[x, y]| bounds.origin + Vec2::new(bounds.size.x * x, bounds.size.y * y))
+                .collect();
+            if samples.iter().all(|at| polygon_covers(slice, *at)) {
+                let readable = if *fill == near_black {
+                    theme.fg
+                } else {
+                    theme.surface
+                };
+                assert_eq!(color, readable, "{series:?}: {text} on {fill:?}");
+            } else {
+                beside += 1;
+                assert_eq!(
+                    (owner, color),
+                    (chart.handle, theme.fg),
+                    "{series:?}: {text}"
+                );
+                assert!(
+                    chart.grounded,
+                    "a color track on the chart leaves {text} readable"
+                );
+                assert!(
+                    samples
+                        .iter()
+                        .all(|at| slices.iter().all(|(slice, _)| !polygon_covers(slice, *at))),
+                    "{series:?}: {text} touches the pie"
+                );
+                assert_eq!(bounds.union(frame), frame, "{series:?}: {text} leaves it");
+            }
+            for (_, other, _, area) in &labels {
+                assert!(
+                    !bounds.intersects(*area),
+                    "{series:?}: {text} and {other:?}"
+                );
+            }
+        }
+        assert_eq!(beside > 0, some_beside, "{series:?}");
+        assert_eq!(
+            lines.len(),
+            beside,
+            "{series:?}: a line a label beside the pie"
+        );
     }
 }
 

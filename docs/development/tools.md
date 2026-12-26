@@ -32,7 +32,8 @@ the model receives its result only after the store acknowledges that commit.
 `recall::Query` describes word-OR event search, an inclusive event range, or task metadata.
 `Snapshot::select_recall` checks the frozen origin independently of dispatch: Kumo reaches
 live tasks, while a task reaches only itself and cannot list tasks. SQL excludes the main
-conversation, deleting tasks and non-conversation events. Search quotes each word instead of
+conversation, deleting tasks, non-conversation events and every turn that isn't the cloud's
+([who a run is for](store.md#who-a-run-is-for)). Search quotes each word instead of
 executing user FTS syntax, ranks with bm25 and breaks ties by descending event ID. Queries
 are limited to 1,024 UTF-8 bytes and 32 words; control characters and tokenless words fail.
 
@@ -50,8 +51,8 @@ The stored `recall` output contains selectors, not task titles, snippets or sour
   the output says so, and continuation advances beyond it. Replay cannot grow the prefix or
   rediscover continuation after append or rename.
 - Task metadata keeps at most one hundred selected task IDs. It rereads titles, persisted
-  activity, latest outcome and last-use time. Equal shown titles are flagged. A truncated
-  list cannot establish that a title is unique outside its shown entries; select by ID or
+  activity, latest outcome and last-use time, all from the task's cloud runs. Equal shown titles
+  are flagged. A truncated list cannot establish that a title is unique outside its shown entries; select by ID or
   ask for clarification. There is no paging or archive option.
 
 Native result replay dereferences these selectors inside the same snapshot as the rest of
@@ -140,8 +141,14 @@ flowchart TD
 `draw { records }` offers the scene v1 2D contract, with a 16 KiB complete-argument ceiling.
 The provider description comes from `crates/brain/prompts/draw.md`. It tells the model to call
 `draw` in the same answer when the user asks for a drawing, diagram, chart, graph or overlay,
-to mark the screen only when asked or when the answer can't be followed without it, and to
-describe only the direction and positions its records set: an overlay diagram flows right
+and without being asked when seeing it makes the answer clearer than hearing it, though steps
+the user carries out themselves stay in words unless they ask for a drawing. It marks the
+screen when asked, and unasked when finding something is part of the answer, never when the
+user can already see it and only needs it named, read, checked, explained or rewritten. Asked
+what is wrong, it checks the picture first, then names the cause, marks each piece of evidence
+in its own step and ends with the exact fix. Whether to answer, mark or draw is decided in the
+model's own reply from this text; nothing in the brain routes it. The description also tells
+the model to describe only the direction and positions its records set: an overlay diagram flows right
 unless `dir` is down, a nested diagram takes its nearest declared `dir`, and a Mermaid
 flowchart flows down unless its header says LR, RL or BT. Nodes put in a step without their
 edges share one rank, so they stack across the flow and stay there when a later step joins
@@ -150,6 +157,14 @@ the drawn ones, as its two-step example does. Claude
 Code's MCP list offers the same schema and prompt. Responses sends
 `strict: false` specifically for this tool: optional scene fields remain optional.
 Fenced Mermaid text is not a tool call; diagrams use the Mermaid scene operation.
+
+Sonnet 5.6 on an Anthropic key gets a smaller `draw`: `crates/brain/prompts/draw-short.md` and the
+schema in `draw-short.json`, about 10,600 tokens less on every request. `dispatch::fit_draw` swaps
+it in as the request is built. It is offered only to the model it was tested with, matched exactly;
+every other model keeps the full one. Both take the same records through the same parser. A test
+fails when the full schema gains a field or a choice that the smaller one lacks, but not when only
+one wording changes, so each prompt's first line names the other. `dispatch::sent` drops that line,
+and no model sees it.
 
 The serialized parameter schema was 30,704 UTF-8 bytes in the accepted live gate
 at `bc2dfaa` (2026-11-06). A test holds export growth below 32 KiB; exceeding it
@@ -165,8 +180,63 @@ for the caller's key. The reducer takes the typed records from complete prefligh
 decoding them again. It checks its current canvas policy in record order, then admits each
 record semantically; either check can stop a call after earlier steps have committed.
 
+Both complete and streamed calls fill in missing step, edge, row, series and shape ids before
+admission. The parser tracks which ids were omitted and assigns placeholders based on the canonical
+record, its position, and the object's put slot. The drawing reducer scopes these placeholders
+to the stored run and call identity before admission. Retrying the same call resolves the same
+ids, while deliberately repeating an anonymous step in a new call creates a fresh step.
+Screen mark coordinates never feed either fingerprint. Explicit ids and the scene's
+duplicate and reuse checks still apply; a later change needs a new step id or no written id.
+Only the resulting ordinary v1 record is written, not a new record type.
+
+The local route, gated by `LOCAL_CHAT`, offers compact creation as `draw`, whatever the
+model's context size, and never the full `records` tool. Only
+[a model that passed the drawing test](engines.md#which-local-models-draw) is offered it. Only a complete compact call from
+a finished round runs. The adapter expands
+one compact object (at most 16 KiB before and after expansion and 32 normalized items) into the
+same checked records. Labels match exactly; numbered stages become ordinary steps. A new drawing's
+stages start at 1 and an addition's at any number. Links are grouped by stage number, whatever order
+they came in; a gap, or a link with no number after a later stage, is refused. Empty lists
+are ignored. When the links contain items they win and the result says the shapes were skipped,
+unless a shape has words that no link names: that call is refused, and the refusal gives the links to
+add. Shapes that don't read never refuse the links. The schema asks for each shape's color and
+position; the color `default` is none, and the reader still takes a shape without either. Shapes that
+lean to one side declare a canvas, the default's length that way and just enough the other, so a lone
+mark stays on its side. Balanced ones declare none. Two marks of one kind and size on one spot hide
+one another, words aside, so they're refused until a round after the refusal; from then on the
+answer's marks are drawn as sent. Nothing is moved. Adding a link already in the diagram writes nothing. A text shape merges only with
+one identical shape label at the same position.
+
+Links with no matching box names start a new drawing. Additions are only to a diagram whose first
+step was committed by this answer. A lone new box can join its only eligible diagram. Exact box
+names must still fit a single same-thread diagram from the same local server; an earlier match
+that cannot be resolved within this answer is refused before any write. A separate diagram can
+use different names, or reuse names after the user dismisses the conflicting drawing. Ambiguity
+within this answer names the box labels that need clarification. Admission still checks the
+target set and revisions captured by the build; stale targets are refused.
+New IDs skip the scene's lifetime reservations, including compiled Mermaid IDs dropped by Stop.
+New overlays require room without evicting another drawing. Shapes create a separate overlay.
+Compact writes do not release an earlier cloud redraw's original before its successor paints.
+At the four-drawing limit the tool asks the person to make room, not the model to retry.
+A refusal can reveal that something is taking up room, not whose drawing it is or what it contains.
+A compact call behind an earlier Stop cut or clear waits in drawing order, then rechecks its
+captured targets. Later compact calls of one round wait the same way, in the order sent and within
+the run's call limit. Each has its own result and may add to what the round's earlier calls drew;
+any other change to a drawing leaves it stale. So does an earlier diagram of the round in a turn that
+carried a picture, which no compact call can add to. Closing the waiting run or withdrawing its build
+drops every unexpanded call.
+The offer and active parser do not accept `redraw`. Omission never removes anything. When asked
+to change an earlier drawing, the model must say it cannot and offer a new drawing instead.
+The dormant replacement planner is
+exercised in tests only. Native history pairs the original compact call with its own result.
+Colour aliases decode to existing palette tokens: `yellow` to `amber`, `grey` to `gray`,
+`brown` to `orange`, `navy` to `blue` and `cyan` to `teal`. A saved overlay keeps its original
+canvas when a continuation restates `size`; the screen still requires its stamped size.
+
 After `drawn`, a result names the drawn steps holding a label the shell may cut to fit its label
-page, as `; labels cut to fit: [...]`, step ids only ([scene.md](scene.md#the-brains-count)).
+page, as `; labels cut to fit: [...]` ([scene.md](scene.md#the-brains-count)). Drawn steps,
+cut-label notices and step errors use written ids where given, otherwise the step's position
+in the call. The result never quotes a generated step id.
 
 A call that drew every record ends with `; complete: drawn lists step ids, not object ids; every
 object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing,
@@ -343,6 +413,9 @@ preflight and prompt offer the overlay and the screen.
   step whose own geometry can't be laid out, such as a label with no side left (`NoRoom` at
   `put[i].callout` in that step), fails the call with that error and the usual retry hint. In
   any other scene it is still written uncounted.
+- **Authored style.** New Screen steps lose the [style and label places Kumochi
+  chooses](scene.md#the-screen-surface) before admission, so a written `pad` or `opacity`, or a
+  callout's `at` or `in`, is ignored, not refused.
 - **Stored forms.** The `scene_step` row holds the step from `without_boxes`, and
   `scene_begin` the stamped header; the scene and the shell keep the real boxes in memory. While
   marks are on, every round of a run that took up a screen hold's picture stores its native items
@@ -350,12 +423,12 @@ preflight and prompt offer the overlay and the screen.
   permission to draw can be withdrawn after the boxes exist. It reads the whole envelope first and
   parses each record as the reducer does: a call that opens with a `begin` and names no screen
   surface is stored as it came, box targets included; one screen scene, a screen `begin`, steps
-  the screen surface admits (`scene::screen::admit`) and one `end` last, keeps its records with
-  every box replaced; anything else, such as arguments that don't read whole or say anything after
-  the records array, a record that doesn't parse, a call that doesn't open with a `begin`, a
-  screen `begin` after another, an `end` before the last record, or a shape, point or label
-  position in a screen call, is stored as `{"records":[]}`. Other runs store their items as they came. Every result of a call in a screen scene ends with "the marks'
-  positions are not kept after this turn".
+  that pass `scene::screen::admit`, and an optional `end` last, keeps its records with every box
+  replaced and without the style Kumochi chooses. Omitted ids stay omitted in this model
+  history, while the stored scene steps keep their admitted ids. Anything else, such as unreadable arguments,
+  content after the records array, a second `begin`, an early `end`, or an unsupported screen
+  field, is stored as `{"records":[]}`. Other runs store their items as they came. Every result of
+  a call in a screen scene ends with "the marks' positions are not kept after this turn".
 - **Recovery** leaves a stored screen scene out, since its boxes were never stored, and clears
   it with the other scenes it skips.
 - **What screen text can still steer.** The picture's text reaches the model as pixels. In a
@@ -400,7 +473,9 @@ follows the rename rules, and anything else is `Invalid`.
 `focus { task }` moves the user's typed input to a task, or back to Kumo. Kumo's runs may name any
 task; a task's run may name only Kumo, and anything else is `NotHere` (a named task's own run
 waits for OSC-116). Its write checks, in the call's transaction, that the target is a live thread,
-and is refused with `NoTask` otherwise. Once it commits, the coordinator sends
+and is refused with `NoTask` otherwise. A task kept from cloud models whole is refused the same way, so
+naming one never tells that it exists ([who a run is for](store.md#who-a-run-is-for)); Kumo's own chat
+may always be named. Once it commits, the coordinator sends
 `ControlToShell::Focus { run, thread }`.
 
 The shell applies it, as an explicit switch, only when all of these hold:

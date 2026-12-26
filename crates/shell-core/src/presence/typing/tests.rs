@@ -1,4 +1,4 @@
-use kumochi_protocol::geometry::{PhysicalPoint, ReleasePointer};
+use kumochi_protocol::geometry::{DisplayId, PhysicalPoint, ReleasePointer};
 use kumochi_protocol::message::{
     AudioSession, DataToBrain, Incarnation, LeaseGeneration, NoticeRevision, Phase, RunId,
     ThreadId, TypedRelease, WorkingTask,
@@ -314,9 +314,31 @@ fn only_an_accepted_send_of_the_words_still_in_the_box_clears_it() {
 }
 
 #[test]
+fn a_screen_check_falls_when_its_chat_is_cleared_and_stands_when_its_offer_moves() {
+    let ticked = ScreenCheck {
+        target: 3,
+        clears: 0,
+        pair: 7,
+        choice: 2,
+        notice: NoticeRevision::FIRST,
+    };
+    let cleared = ScreenCheck {
+        clears: 1,
+        ..ticked
+    };
+    assert!(!ticked.stands(cleared));
+    let restamped = ScreenCheck {
+        notice: NoticeRevision::FIRST.next(),
+        ..ticked
+    };
+    assert!(ticked.stands(restamped));
+}
+
+#[test]
 fn a_screen_check_is_used_once_by_a_decided_send_in_its_context() {
     let ticked = ScreenCheck {
         target: 3,
+        clears: 0,
         pair: 7,
         choice: 2,
         notice: NoticeRevision::FIRST,
@@ -349,7 +371,7 @@ fn a_screen_check_is_used_once_by_a_decided_send_in_its_context() {
             Decision::Ask(offer),
             ticked,
             Some(Err(Unpictured::Working)),
-            false,
+            true,
         ),
         (Decision::Refused(Text::TurnBusy), ticked, None, false),
         (Decision::Wait, ticked, None, true),
@@ -403,12 +425,13 @@ fn a_screen_check_is_used_once_by_a_decided_send_in_its_context() {
     assert_eq!(ScreenCheck::take(&mut None, ticked, &Decision::Now), None);
     let pointer = ReleasePointer(PhysicalPoint([1, 2]));
     assert_eq!(
-        Ticked(moved).release(LeaseGeneration(4), 10, 11, pointer),
+        Ticked(moved).release(LeaseGeneration(4), 10, 11, pointer, DisplayId::new(5)),
         Pictured(TypedRelease {
             lease: LeaseGeneration(4),
             t_qpc: 10,
             excluded_qpc: 11,
             pointer,
+            display: DisplayId::new(5),
             notice: moved,
         })
     );

@@ -15,16 +15,17 @@ use async_channel::{RecvError, Sender, TryRecvError};
 use atomic_waker::AtomicWaker;
 use concurrent_queue::{ConcurrentQueue, PopError, PushError};
 use kumochi_protocol::constants::StartMode;
-use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect, WindowRef};
+use kumochi_protocol::geometry::{
+    DisplayId, PhysicalPoint, PhysicalRect, ReleasePointer, TrailSample, WindowRef,
+};
 use kumochi_protocol::message::{GestureId, Look};
 use kumochi_render::limits::{PICTURES, ROUND_POINTS, SINK_EVENTS};
-use kumochi_render::{Event, EventSink, HostId, Line, Painter, Report, RequestId, Stack, Stager};
+use kumochi_render::{Event, EventSink, HostId, Painter, Report, RequestId, Stack, Stager};
 use kumochi_scene::display::TextMeasure;
 #[cfg(test)]
 use kumochi_scene::geom::Rect;
 use kumochi_scene::layout::{DEFAULT_CANVAS, SurfaceGeometry};
 use kumochi_scene::theme::Theme;
-use kumochi_shell_core::input::path::PathRecorder;
 use kumochi_shell_core::link::Session;
 use kumochi_shell_core::link::policy::Sent;
 use kumochi_shell_core::presence::drawing_host::machine::{
@@ -34,9 +35,8 @@ use kumochi_shell_core::presence::frame_rate::FrameLoop;
 use kumochi_shell_core::presence::geometry::Layout;
 use kumochi_shell_core::presence::role::{Capability, Report as Roles, Role};
 use kumochi_shell_core::presence::stage::machine::{Placed, settle};
-use kumochi_shell_core::presenter::owner::{self, Port};
+use kumochi_shell_core::presenter::owner::{self, Port, WakeKind};
 use kumochi_shell_core::presenter::{Completion, Presenter, Sample};
-use kumochi_shell_core::voice::line::{EDGE, Sampler, shrink};
 #[cfg(test)]
 use kumochi_shell_core::{link::LinkHandle, settings::Settings};
 
@@ -45,14 +45,21 @@ use crate::platform::shell::{Act, DockGeometry, NativeEvent, WatchAsk};
 use crate::platform::{Os, Watch};
 
 mod cover;
+mod dismiss;
 mod driver;
+mod hold;
 mod marks;
 mod paint_stamps;
 mod prepare;
 
 pub(crate) use cover::Bound;
 use cover::{Covers, HostDriver, answer};
-pub(crate) use driver::Driver;
+pub(crate) use dismiss::{
+    Choice as DismissChoice, DismissSample, Name as DismissName, Offer as DismissOffer,
+};
+pub(crate) use driver::{Driver, SavedDrawingNotice};
+use hold::HeldLine;
+pub(crate) use hold::{Freeze, ReleaseTarget};
 
 pub(crate) use prepare::text_profiles;
 
@@ -67,6 +74,7 @@ pub(crate) type Spawn = Box<dyn FnMut(Work)>;
 pub(crate) struct Watchdog {
     pub(crate) deadline: Instant,
     pub(crate) generation: Option<u64>,
+    pub(crate) kind: WakeKind,
 }
 
 /// How long the drawings wait for the dock and the host to agree on a new scale before they're
@@ -229,10 +237,20 @@ pub(crate) struct Drawings {
     cut: bool,
     /// The dock's last settled placement, which drawings keep clear of.
     dock: Option<DockGeometry>,
+    /// Renewed by everything that needs a new frame.
+    pose: u64,
+    /// The pose since which no ink has gone anywhere else: a frame presented from it on shows
+    /// where the drawings are, though an entrance has moved the pose on.
+    placed_pose: u64,
+    /// The presenter's moves that `placed_pose` follows.
+    moves: u64,
+    presented_pose: Option<u64>,
+    reserved_panel: Option<u64>,
     /// The stage drawings were last given, kept through a panel closing while they show.
     placed: Option<Placed>,
-    /// The host and the scale it opened at, from its open's receipt.
-    host_scale: Option<(HostId, f32)>,
+    /// The host and display it opened on, from its open's receipt.
+    host_display: Option<(HostId, kumochi_render::Opened)>,
+    pub(crate) display_generation: u64,
     /// While the scales disagree, when the drawings are refused if they still do; none while they
     /// agree.
     mismatch: Option<Instant>,
@@ -257,16 +275,28 @@ pub(crate) struct Drawings {
     /// The draw-timing fixture's stamp of the frame whose paint is being counted.
     presented: Option<paint_stamps::Presented>,
     /// The running screen hold's line, sampled on each of the stage's ticks.
-    line: Option<Sampler>,
+    line: Option<HeldLine>,
+    line_gesture: Option<GestureId>,
+    hold_interval: Duration,
     /// The line's points as the painter takes them, reserved once.
-    points: Vec<[f32; 2]>,
+    points: Vec<TrailSample>,
     /// Where the pointer is, and the primary display the host covers.
-    pub(crate) cursor: fn() -> Option<PhysicalPoint>,
+    pub(crate) cursor: Box<dyn Fn() -> Option<(PhysicalPoint, Instant)>>,
     pub(crate) primary: fn() -> Option<(PhysicalRect, f32)>,
+    pub(crate) display_at: fn(PhysicalPoint) -> Option<(PhysicalRect, f32)>,
+    /// The pointer a typed release names, with its display.
+    pub(crate) pointed: fn() -> Option<(ReleasePointer, Option<DisplayId>)>,
+    /// Whether a hold lists the monitors as it starts, to name the one its release points at.
+    pub(crate) lists_monitors: bool,
+    /// Reads the frontmost window of another app, where the system tells of no other window of
+    /// the app in front coming forward by itself.
+    pub(crate) front_window: Option<fn() -> Option<u32>>,
     /// The presenter's screen sources, as asks for the UI thread.
     relay: marks::Relay,
     /// The hold whose release the screen watch was last told of.
     watched: Option<marks::Watched>,
+    /// The window the watched release read in front, until its marks show or the screen changes.
+    front: Option<u32>,
 }
 
 /// What picks the palette of drawings begun next.
@@ -307,8 +337,14 @@ impl Drawings {
             quitting: false,
             cut: false,
             dock: None,
+            pose: 0,
+            placed_pose: 0,
+            moves: 0,
+            presented_pose: None,
+            reserved_panel: None,
             placed: None,
-            host_scale: None,
+            host_display: None,
+            display_generation: 0,
             mismatch: None,
             acts: Vec::new(),
             told: Vec::new(),
@@ -321,11 +357,19 @@ impl Drawings {
             system_dark,
             presented: None,
             line: None,
+            line_gesture: None,
+            hold_interval: Duration::from_millis(17),
             points: Vec::with_capacity(ROUND_POINTS),
-            cursor: Os::cursor,
+            cursor: Box::new(|| Os::cursor().map(|point| (point, Instant::now()))),
             primary: Os::primary_display,
+            display_at: Os::display_at,
+            pointed: Os::pointed,
+            lists_monitors: Os::MONITORS.is_some(),
+            // A test reads no real desktop; one that needs the read scripts it.
+            front_window: Os::FRONT_WINDOW.filter(|_| !cfg!(test)),
             relay,
             watched: None,
+            front: None,
         };
         drawings.retheme();
         drawings
@@ -337,13 +381,29 @@ impl Drawings {
         self.warmed
     }
 
+    /// The narrated draw-timing fixture, whose onset stamps go to `onsets`.
+    #[cfg(test)]
+    pub(crate) fn narrated(mut self, onsets: std::fs::File) -> Self {
+        self.presented = Some(paint_stamps::Stamps::narrated(onsets));
+        self
+    }
+
+    /// The draw-timing fixture's steps start with their speech, so its question waits for the voice.
+    pub(crate) fn times_speech(&self) -> bool {
+        self.presented
+            .as_ref()
+            .is_some_and(|stamps| stamps.speaks())
+    }
+
     /// The draw-timing fixture stamps each step's accepted paint on the input counter, the brain's
     /// clock, beside the brain's receipt; a platform without that counter stamps nothing.
     pub(crate) fn stamp_paints(&mut self) {
-        let Some((counter, out)) = Os::INPUT_COUNTER.zip(paint_stamps::open()) else {
+        let Some(counter) = Os::INPUT_COUNTER else {
             return;
         };
-        let presented = paint_stamps::Presented::default();
+        let Some((out, presented)) = paint_stamps::open() else {
+            return;
+        };
         paint_stamps::observe(&mut self.presenter, counter, out, Rc::clone(&presented));
         self.presented = Some(presented);
     }
@@ -449,6 +509,67 @@ impl Drawings {
         &self.presenter
     }
 
+    pub(crate) fn fine_deadline(&self, generation: Option<u64>) -> Option<Instant> {
+        self.watchdog
+            .filter(|wake| {
+                wake.kind == WakeKind::AuthoredRest
+                    && wake.generation == generation
+                    && self.host.counted()
+                    && self.mismatch.is_none()
+            })
+            .map(|wake| wake.deadline)
+    }
+
+    pub(crate) fn panel_site(
+        &self,
+    ) -> Option<kumochi_shell_core::presence::stage::admission::Site> {
+        self.dock.map(DockGeometry::panel_site)
+    }
+
+    fn change_pose(&mut self) {
+        self.pose += 1;
+        self.placed_pose = self.pose;
+        self.dirty = true;
+    }
+
+    /// The sample changed: a new pose, and a new place only if the presenter says ink moved.
+    fn resampled(&mut self) {
+        let moves = self.presenter.moves();
+        if std::mem::replace(&mut self.moves, moves) == moves {
+            self.pose += 1;
+            self.dirty = true;
+        } else {
+            self.change_pose();
+        }
+    }
+
+    fn overlaps_panel(&self, panel: kumochi_scene::geom::Rect) -> bool {
+        let mut cards = [None; kumochi_protocol::message::MAX_VISIBLE_SCENES];
+        self.presenter.cards(&mut cards);
+        cards
+            .into_iter()
+            .flatten()
+            .any(|card| card.0.intersects(panel))
+    }
+
+    pub(crate) fn clear_panel_site(
+        &self,
+    ) -> Option<kumochi_shell_core::presence::stage::admission::Site> {
+        let site = self.panel_site()?;
+        let empty = !self.host.counted()
+            && self.painter.unproved().is_none()
+            && !self.presenter.holds_scenes();
+        let presented = self.host.counted()
+            && self
+                .presented_pose
+                .is_some_and(|pose| pose >= self.placed_pose)
+            && !self.presenter.ink_travels()
+            && self.scales_agree()
+            && !self.cut
+            && !self.refuse;
+        (empty || (presented && !self.overlaps_panel(site.bounds()))).then_some(site)
+    }
+
     /// The stage drawings were last given.
     #[cfg(test)]
     pub(crate) fn stage(&self) -> Option<Rect> {
@@ -460,10 +581,10 @@ impl Drawings {
     /// (opening, uncounted, retiring or lost) disagrees with nothing, so it keeps no scale wait.
     fn scales_agree(&self) -> bool {
         let counted = self.host.tracked().filter(|_| self.host.counted());
-        let host = self.host_scale.filter(|(host, _)| Some(*host) == counted);
+        let host = self.host_display.filter(|(host, _)| Some(*host) == counted);
         let dock = self.dock.map(|g| g.scale);
         host.zip(dock)
-            .is_none_or(|((_, host), dock)| host.to_bits() == dock.to_bits())
+            .is_none_or(|((_, host), dock)| host.scale.to_bits() == dock.to_bits())
     }
 
     /// The owed cut, once: true when a cut came since the last take.
@@ -481,6 +602,7 @@ impl Drawings {
         self.relay.take_asks()
     }
 
+    #[cfg(test)]
     pub(crate) fn watchdog(&self) -> Option<Watchdog> {
         self.watchdog
     }
@@ -513,47 +635,6 @@ impl Drawings {
             terms,
         );
         assert_eq!(opened, Ok(()), "the open is sent");
-    }
-
-    /// Starts a screen hold's line at `origin` on the primary display, which the host covers;
-    /// none when that display can't be read. The stage ticks for it; the hold's start woke it.
-    pub(crate) fn start_line(&mut self, gesture: GestureId, origin: PhysicalPoint) {
-        let Some((display, scale)) = (self.primary)() else {
-            return;
-        };
-        let recorder = PathRecorder::new(origin, scale, display);
-        self.line = Some(Sampler::new(gesture, recorder));
-        self.painter.want_tick();
-    }
-
-    /// Stops the line: the painter draws none, and the sampler goes to the release.
-    pub(crate) fn stop_line(&mut self) -> Option<Sampler> {
-        self.painter.set_line(None);
-        self.line.take()
-    }
-
-    /// Samples the pointer into a running line at `now`, the tick's clock, and hands the painter a
-    /// line that changed; whether one runs.
-    fn follow_line(&mut self, now: Instant) -> bool {
-        let Some(sampler) = self.line.as_mut() else {
-            return false;
-        };
-        if (self.cursor)().is_some_and(|point| sampler.sample(point, now)) {
-            let line = sampler.line();
-            self.points.clear();
-            self.points.extend(line.iter().map(|at| [at.x, at.y]));
-            let width = 2.0 * EDGE * shrink(sampler.display());
-            let points = &self.points;
-            self.painter.set_line(Some(Line { points, width }));
-        }
-        true
-    }
-
-    /// Whether a running line has anything to draw, which keeps the host wanted.
-    fn line_drawn(&self) -> bool {
-        self.line
-            .as_ref()
-            .is_some_and(|sampler| !sampler.line().is_empty())
     }
 
     /// What the host machine is called with now.
@@ -593,16 +674,21 @@ impl Driver<'_> {
             self.drawings.restack = Restack::Sent(sent);
         }
         if let Some(report) = taken.report {
+            if matches!(report, Report::Ended { host, .. } if self.drawings.host.tracked() == Some(host))
+                || matches!(report, Report::Stopped { .. })
+            {
+                self.drawings.stop_line();
+            }
             self.receipt(report, now);
         }
         if taken.failed || taken.counted {
             let presented = self.drawings.presented.as_ref().map(Rc::clone);
             if let (Some(presented), Some(Report::Frame { at, .. })) = (&presented, taken.report) {
-                presented.set(taken.counted.then_some(at));
+                presented.answer.set(taken.counted.then_some(at));
             }
             let Ok(()) = owner::ack_paint(self, taken.failed);
             if let Some(presented) = presented {
-                presented.set(None);
+                presented.answer.set(None);
             }
         }
         match taken.report {
@@ -616,6 +702,9 @@ impl Driver<'_> {
             Some(Report::Warmed | Report::Stopped { .. }) => self.drawings.warmed = true,
             _ => {}
         }
+        if let Some(pose) = taken.presented_pose {
+            self.drawings.presented_pose = Some(pose);
+        }
     }
 
     /// The pump's timer for [`Driver::settle`]'s deadline fired: the watchdog fires if its
@@ -623,8 +712,18 @@ impl Driver<'_> {
     /// that is past refuses the drawings, again each wait while the scales still disagree.
     pub(crate) fn due(&mut self, now: Instant) {
         if let Some(watchdog) = self.drawings.watchdog.filter(|w| w.deadline <= now) {
+            // shortcut: mirror the owner's generation check until it exposes wake admission.
+            if let Some(stamps) = &self.drawings.presented
+                && self.generation() == watchdog.generation
+            {
+                stamps.watchdog.set(Some((watchdog.deadline, now)));
+                stamps.via.set(paint_stamps::Via::Watchdog);
+            }
             let Ok(()) =
                 owner::watchdog_fired_at(self, watchdog.deadline, watchdog.generation, now);
+            if let Some(stamps) = &self.drawings.presented {
+                stamps.via.set(paint_stamps::Via::Other);
+            }
         }
         if let Some(due) = self.drawings.painter.next_due().filter(|due| *due <= now) {
             self.drawings.asked = Some(due);
@@ -647,7 +746,7 @@ impl Driver<'_> {
         }
         drawings.mismatch = (!agree).then_some(now + SCALE_WAIT);
         drawings.cut |= !agree;
-        drawings.dirty = true;
+        drawings.change_pose();
     }
 
     /// What the pump owes the drawing after each event, in order: the owed cut, so it fences
@@ -673,7 +772,10 @@ impl Driver<'_> {
             if !owed || failures > PICTURES {
                 break;
             }
-            let pass = self.drawings.painter.paint(&frames.borrow(), now);
+            let pass = self
+                .drawings
+                .painter
+                .paint_pose(&frames.borrow(), now, self.drawings.pose);
             drop(frames);
             if !pass.failed {
                 break;
@@ -718,6 +820,15 @@ impl Driver<'_> {
     /// leaves the drawing unshowable owes a refusal.
     fn receipt(&mut self, report: Report, now: Instant) {
         let drawings = &mut *self.drawings;
+        if matches!(
+            report,
+            Report::Opened { .. }
+                | Report::Ended { .. }
+                | Report::Stopped { .. }
+                | Report::Visibility { .. }
+        ) {
+            drawings.presented_pose = None;
+        }
         let terms = drawings.terms(now);
         let frames = drawings.presenter.frames();
         let host = &mut drawings.host;
@@ -736,7 +847,7 @@ impl Driver<'_> {
                 if let (Ok(shown), Some(tracked)) = (result, host.tracked())
                     && tracked == opened
                 {
-                    drawings.host_scale = Some((opened, shown.scale));
+                    drawings.host_display = Some((opened, shown));
                 }
                 done
             }
@@ -790,6 +901,7 @@ impl Driver<'_> {
     /// included, is refused at the next settle. After a `Stopped` it finds nothing more to refuse.
     pub(crate) fn stage_ended(&mut self) {
         let drawings = &mut *self.drawings;
+        drawings.stop_line();
         let terms = drawings.terms(Instant::now());
         let frames = drawings.presenter.frames();
         let port = &mut HostDriver(&mut drawings.painter, &mut drawings.bound);
@@ -818,9 +930,27 @@ impl Driver<'_> {
         if g.preview.is_some() {
             return;
         }
+        if self.drawings.panel_site() != Some(g.panel_site()) {
+            self.drawings.change_pose();
+        }
         self.drawings.dock = Some(g);
+        if self.drawings.reserved_panel == g.panel && g.panel.is_some() {
+            self.drawings.reserved_panel = None;
+        }
         if self.restage() {
             owner::draw_changed(self);
+        }
+    }
+
+    pub(crate) fn reserve_panel(&mut self, opening: Option<u64>) {
+        if self.drawings.reserved_panel != opening {
+            self.drawings.reserved_panel = opening;
+            if opening.is_none() && self.drawings.dock.is_some_and(|g| g.panel.is_none()) {
+                self.drawings.placed = None;
+            }
+            if self.restage() {
+                owner::draw_changed(self);
+            }
         }
     }
 
@@ -834,7 +964,10 @@ impl Driver<'_> {
         let shown = drawings
             .placed
             .filter(|_| drawings.presenter.holds_scenes());
-        let panel = g.panel.map(|_| g.shapes.panel().rect);
+        let panel = g
+            .panel
+            .or(drawings.reserved_panel)
+            .map(|_| g.shapes.panel().rect);
         let placed = settle(shown, g.area.work, footprint(&g), g.scale, panel);
         drawings.placed = Some(placed);
         drawings.presenter.set_stage(placed.stage())
@@ -877,8 +1010,19 @@ impl Driver<'_> {
     /// One tick, its refresh due `at`: the line's sample at that time and a frame, and another
     /// tick while the line runs or the drawing moves.
     fn frame(&mut self, at: Instant, refresh: Option<Duration>) {
+        if let Some(refresh) = refresh {
+            self.drawings.hold_interval =
+                refresh.clamp(Duration::from_millis(4), Duration::from_millis(34));
+        }
         let line = self.drawings.follow_line(at);
-        let wanted = owner::frame_at(self, Instant::now(), refresh);
+        let now = Instant::now();
+        if let Some(stamps) = &self.drawings.presented {
+            stamps.via.set(paint_stamps::Via::Frame(at, now));
+        }
+        let wanted = owner::frame_at(self, now, refresh);
+        if let Some(stamps) = &self.drawings.presented {
+            stamps.via.set(paint_stamps::Via::Other);
+        }
         if !(line || matches!(wanted, Ok(true))) || !self.arm_frame() {
             self.drawings.frames.idle();
         }

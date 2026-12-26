@@ -891,3 +891,35 @@ fn what_was_told_to_follow_wakes_a_presenter_with_nothing_else_to_wake_for() {
         "the eyes ease back from the told end"
     );
 }
+
+/// A body that moves beside a still pose draws every refresh even where Kumo is paced. Once it
+/// stops, the pace counts from the last frame drawn, and the still pose asks for none.
+/// Mutations: pace a carried body; restart the pace at each presentation.
+#[test]
+fn a_carried_body_draws_a_still_pose_on_every_refresh_and_then_keeps_kumo_s_pace() {
+    let at = Instant::now();
+    let quiet = Told::only(Facts {
+        voice: Voice::Off,
+        ..Facts::READY
+    });
+    let (rate, focus) = (KumoRate::Balanced, Focus::Ambient);
+    let mut presenter = Presenter::new(Mood::Quiet, 1);
+    let still = presenter.present(quiet, at, Motion::Full, 0.0);
+    assert_eq!(still.next_wake, Wake::None);
+    presenter.set_carried(true);
+    presenter.present(quiet, at, Motion::Full, 0.0);
+    for refresh in 1..=144_u32 {
+        let now = at + REFRESH * refresh;
+        assert!(presenter.admits(rate, focus, now, Some(REFRESH)));
+        assert_eq!(presenter.request_at(rate, focus), None);
+        let shown = presenter.present(quiet, now, Motion::Full, 0.0);
+        assert_eq!((shown.pose, shown.next_wake), (still.pose, Wake::Frame));
+    }
+    presenter.set_carried(false);
+    let paced: Vec<u32> = (145..=152)
+        .filter(|&refresh| presenter.admits(rate, focus, at + REFRESH * refresh, Some(REFRESH)))
+        .collect();
+    assert_eq!(paced, [148, 152]);
+    let rest = presenter.present(quiet, at + REFRESH * 153, Motion::Full, 0.0);
+    assert_eq!(rest.next_wake, Wake::None);
+}

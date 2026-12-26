@@ -88,10 +88,33 @@ impl SessionLock {
 
     /// Custody's held lock when this guard is custody's loan, for reads through its held chain.
     pub(crate) fn custody(&self) -> Option<&super::InstanceLock> {
+        self.shared_custody().map(Arc::as_ref)
+    }
+
+    pub(crate) fn shared_custody(&self) -> Option<&Arc<super::InstanceLock>> {
         match &self.guard {
             Guard::Lent(lock) => Some(lock),
             Guard::File(_) => None,
         }
+    }
+
+    #[cfg_attr(
+        not(target_os = "macos"),
+        expect(
+            clippy::unused_self,
+            reason = "Mac sessions bind settings writes to custody"
+        )
+    )]
+    pub(crate) fn write_settings(
+        &self,
+        path: &Path,
+        text: &[u8],
+    ) -> Result<(), super::SettingsWrite> {
+        #[cfg(target_os = "macos")]
+        if let Some(lock) = self.custody() {
+            return super::macos::settings::write_held_settings(lock, path, text);
+        }
+        super::write_settings(path, text)
     }
 
     /// Custody's held lock, shared through its `loan`, in the product folder its acquisition

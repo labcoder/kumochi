@@ -9,6 +9,7 @@ use crate::{
     },
     text::{Bounded, Finite, Number, Source, Text},
 };
+pub(crate) use mixed::COLOR_ALIASES;
 pub use mixed::{Anchor, Cell, Color, KeyValue, Point, Rgb, ScreenDisplay, Start, Target, Token};
 use serde::{Deserialize, Serialize, Serializer, ser::SerializeStruct};
 use std::fmt;
@@ -100,7 +101,7 @@ pub struct Begin {
 impl Begin {
     /// Whether this header continues a scene stored under `stored`. Title and alt describe the
     /// drawing and may be restated differently, `others` acts only when a scene is created, and
-    /// a left-out size keeps the stored canvas; every other field identifies it.
+    /// an overlay always keeps its stored canvas. Other surfaces still check an explicit size.
     #[must_use]
     pub fn continues(&self, stored: &Self) -> bool {
         // shortcut: the stored title and alt keep their first text and can go stale after an edit; store the latest once a stale description shows.
@@ -117,7 +118,7 @@ impl Begin {
         *v == stored.v
             && *scene == stored.scene
             && *surface == stored.surface
-            && (size.is_none() || *size == stored.size)
+            && (stored.surface == Surface::Overlay || size.is_none() || *size == stored.size)
             && *display == stored.display
     }
 }
@@ -687,7 +688,7 @@ pub struct Highlight {
     pub pad: Option<Finite>,
 }
 /// Diagram record fields.
-#[derive(schemars::JsonSchema, Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Diagram {
     /// id.
@@ -712,6 +713,30 @@ pub struct Diagram {
     pub bounds: Option<[Finite; 4]>,
     /// dir.
     pub dir: Option<Direction>,
+    /// Adds a heading and frame. Without a box, the group can move hand-placed shapes.
+    pub title: Option<Text>,
+}
+impl Serialize for Diagram {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let skip = s.is_human_readable() && self.title.is_none();
+        let mut out = s.serialize_struct("Diagram", if skip { 10 } else { 11 })?;
+        out.serialize_field("id", &self.id)?;
+        out.serialize_field("in", &self.parent)?;
+        out.serialize_field("delay", &self.delay)?;
+        out.serialize_field("at_word", &self.at_word)?;
+        out.serialize_field("enter", &self.enter)?;
+        out.serialize_field("dur", &self.dur)?;
+        out.serialize_field("color", &self.color)?;
+        out.serialize_field("opacity", &self.opacity)?;
+        out.serialize_field("box", &self.bounds)?;
+        out.serialize_field("dir", &self.dir)?;
+        if skip {
+            out.skip_field("title")?;
+        } else {
+            out.serialize_field("title", &self.title)?;
+        }
+        out.end()
+    }
 }
 /// Node record fields.
 #[derive(schemars::JsonSchema, Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -1,22 +1,35 @@
 //! Reader position, list measurement and keyboard navigation for one mounted conversation.
 
 use kumochi_shell_core::threads::{
-    HistoryEdge,
-    chat::{Mapping, Reading, Row, RowKey, Tail},
+    HistoryAnchor, HistoryEdge,
+    chat::{Edges, Mapping, Reading, Row, RowKey, Tail},
 };
-use nsh_core::element::{ElementRef, ReaderScrollEvent, px, spawn};
+use nsh_core::element::{
+    ElementRef, ReaderScrollEvent, font_scale, px, request_animation_frame, spawn, untracked,
+};
 use nsh_core::geometry::{Points, Size, percentage};
-use nsh_core::{KeyEvent, ListScrollPosition, keymap::Modifiers};
+use nsh_core::{KeyEvent, ListScrollPosition, WheelEvent, keymap::Modifiers};
 
-use super::{
-    Input, LIST_BOTTOM, LIST_SIDE, LIST_TOP, List, Passage, RowLayout, RowPlace, Viewport,
-};
+use crate::ui::control::RING_REACH;
 
-fn keeps_local_inset(key: RowKey) -> bool {
-    matches!(
-        key,
-        RowKey::Answer(_) | RowKey::AnswerAfter(..) | RowKey::Notice(_, Some(_))
-    )
+use super::pictures::Place;
+use super::{Bottom, Input, LIST_SIDE, LIST_TOP, List, Passage, RowLayout, RowPlace, Viewport};
+
+/// The engine moves a list no nearer to a clamp than half a point, so an edge is in view from there.
+const CLAMP: f32 = 0.5;
+
+/// How far before an edge a moving reader's page is asked for, once each time they come this near.
+/// A page takes 20 to 30 ms, in which the hardest flick logged on a Mac covered 512 points. A page
+/// of messages is several times taller, so one lands the reader well outside this again.
+pub(super) const AHEAD: f32 = 600.0;
+
+/// A press on a card's button, with the card's place and the rows it was in.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Press {
+    /// Its card has yet to take the height it gives it.
+    Waits((Place, Mapping)),
+    /// The list has shown its card's buttons, and nothing has moved it since.
+    Shown((Place, Mapping)),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -26,6 +39,14 @@ enum ScrollIntent {
 }
 
 impl ScrollIntent {
+    fn for_motion(delta: Points) -> Self {
+        if delta.0 < 0.0 {
+            Self::Read(HistoryEdge::Older)
+        } else {
+            Self::FollowAtEnd
+        }
+    }
+
     fn edge(self) -> HistoryEdge {
         match self {
             Self::Read(edge) => edge,
@@ -38,22 +59,16 @@ impl List {
     pub(super) fn restore(self) {
         let c = self.conversation;
         let reading = c.reading.get_untracked();
-        let width = self.column_width();
+        // A list with no room yet keeps its place for when it has some.
+        if reading != Reading::Following && c.known_end.get().is_some() && !self.has_room() {
+            return;
+        }
         if reading != Reading::Following
-            && width.0 > 0.0
-            && self.height.get_untracked().0 > 0.0
-            && let Some(place) = c.known_end.get()
-            && let Some(index) = c
-                .page
-                .with_untracked(|p| p.rows.iter().position(|&(k, _)| k == place.key))
+            && let Some((index, from_top)) = self.held_row()
         {
             self.delta_basis.replace(None);
-            self.element.scroll_to_index(
-                u32::try_from(index).expect("bounded chat rows"),
-                percentage(0.0),
-                px(-place.at_width(width).0),
-                false,
-            );
+            self.element
+                .scroll_to_index(index, percentage(0.0), from_top, false);
             return;
         }
         match reading {
@@ -89,6 +104,34 @@ impl List {
         }
     }
 
+    fn has_room(self) -> bool {
+        self.column_width().0 > 0.0 && self.height.get_untracked().0 > 0.0
+    }
+
+    /// Where the held row stands now and how far below the list's top it belongs.
+    fn held_row(self) -> Option<(u32, Points)> {
+        let (c, width) = (self.conversation, self.column_width());
+        let place = c.known_end.get().filter(|_| self.has_room())?;
+        let index = c
+            .page
+            .with_untracked(|p| p.rows.iter().position(|&(k, _)| k == place.key))?;
+        let index = u32::try_from(index).expect("bounded chat rows");
+        Some((index, px(-place.in_column(width, untracked(font_scale)).0)))
+    }
+
+    /// Holds the row a reader's place counts from as rows land above it, in the same commit and
+    /// without ending a wheel's glide. False where no row is held.
+    pub(super) fn hold(self) -> bool {
+        let held = self
+            .held_row()
+            .filter(|_| matches!(self.conversation.reading.get_untracked(), Reading::At(_)));
+        if let Some((index, from_top)) = held {
+            self.delta_basis.replace(None);
+            self.element.keep_index(index, from_top);
+        }
+        held.is_some()
+    }
+
     fn remember_end(self) {
         if let Some(place) = self.place_from_end(self.height.get_untracked()) {
             self.conversation.known_end.replace(Some(place));
@@ -114,7 +157,8 @@ impl List {
                 return None;
             }
             self.sizes.with(|sizes| {
-                let mut left = from_end.0 - LIST_BOTTOM;
+                let Bottom { line, blank, .. } = self.bottom.get();
+                let mut left = (from_end - blank.get_untracked() - line.get_untracked()).0;
                 for (i, &(key, _)) in p.rows.iter().enumerate().rev() {
                     let size = *sizes.get(&key).filter(|s| s.width == width)?;
                     left -= size.height.0;
@@ -123,6 +167,8 @@ impl List {
                             key,
                             size,
                             inset: px((-left).max(-LIST_TOP)),
+                            text: untracked(font_scale),
+                            joined: false,
                         });
                     }
                 }
@@ -148,13 +194,20 @@ impl List {
             (c.reading.get_untracked(), c.passage.get())
             && event == anchor.event
             && event == passage.event
-            && size.width != passage.width
         {
-            anchor.offset = size.height.0 * passage.fraction;
-            passage.width = size.width;
-            c.passage.replace(Some(passage));
-            c.reading.set(Reading::At(anchor));
-            self.restore();
+            let text = untracked(font_scale);
+            let resized = text.to_bits() != passage.text.to_bits();
+            // The panel can take a new text size and its new width in two layouts, and a message
+            // that unwraps can end above the depth it was read at.
+            passage.by_fraction |= resized || anchor.offset >= size.height.0;
+            if passage.by_fraction && (resized || size.width != passage.width) {
+                anchor.offset = size.height.0 * passage.fraction;
+                passage.width = size.width;
+                passage.text = text;
+                c.passage.replace(Some(passage));
+                c.reading.set(Reading::At(anchor));
+                self.restore();
+            }
         }
     }
 
@@ -171,6 +224,9 @@ impl List {
         };
         let basis = self.delta_basis.replace(None);
         self.invalidate();
+        self.send(Input::Heading(
+            ScrollIntent::for_motion(event.delta.y).edge(),
+        ));
         let (mapping, tail) = c.page.with_untracked(|p| (p.mapping, p.tail));
         if !event.offset_installed {
             self.pause(current);
@@ -179,37 +235,33 @@ impl List {
         }
         let same_layout =
             current == mapping && self.tag.with_untracked(|tag| event.host.as_str() == tag);
-        if same_layout
-            && !event.geometry_available
-            && (event.size == Size::default()
-                || event.size == Size::new(self.width.get_untracked(), self.height.get_untracked()))
-        {
-            self.advance_within_row(basis, event.delta.y);
-        }
-        if !event.geometry_available
-            || !same_layout
-            || event.size.width != self.width.get_untracked()
-            || event.size.height != self.height.get_untracked()
-        {
+        let size = Size::new(self.width.get_untracked(), self.height.get_untracked());
+        if !event.geometry_available || !same_layout || event.size != size {
+            let intent = if same_layout
+                && !event.geometry_available
+                && (event.size == Size::default() || event.size == size)
+            {
+                self.advance_within_row(basis, event.delta.y);
+                ScrollIntent::for_motion(event.delta.y)
+            } else {
+                ScrollIntent::Read(HistoryEdge::Inside)
+            };
             self.pause(current);
-            self.remeasure();
+            self.read_after(intent);
             return;
         }
-        let end = event.delta.y.0 > 0.0
-            && event.offset.y.0 >= (event.content_size.height.0 - event.size.height.0).max(0.0);
-        let edge = if event.delta.y.0 < 0.0 && event.offset.y.0 <= 0.0 {
-            HistoryEdge::Older
-        } else if end {
-            HistoryEdge::Newer
-        } else {
-            HistoryEdge::Inside
+        // The sample is a settled look of its own: its offset and extent come from one snapshot.
+        let at = Edges {
+            older: event.offset.y.0 <= CLAMP,
+            newer: event.offset.y.0 + CLAMP
+                >= (event.content_size.height.0 - event.size.height.0).max(0.0),
         };
-        if end && tail == Tail::Newest {
+        if at.newer && event.delta.y.0 > 0.0 && tail == Tail::Newest {
             self.track_viewport(Viewport::FollowingEnd(event.size));
             self.confirm_depth(self.height.get_untracked());
             c.reading.set(Reading::Following);
             c.passage.replace(None);
-            self.send(Input::Scrolled(mapping, Reading::Following, edge));
+            self.send(Input::Scrolled(mapping, Reading::Following, at));
             return;
         }
         let index = event.row.as_deref().and_then(|tag| {
@@ -228,13 +280,14 @@ impl List {
         let reading = anchor.map_or(Reading::Paused, Reading::At);
         if let Some(a) = anchor {
             self.track_viewport(Viewport::Measured);
-            c.passage.replace(
-                (event.row_size.height > event.size.height).then(|| Passage {
+            c.passage
+                .replace((event.row_size.height.0 > 0.0).then(|| Passage {
                     event: a.event,
                     width: event.row_size.width,
+                    text: untracked(font_scale),
                     fraction: (a.offset / event.row_size.height.0).clamp(0.0, 1.0),
-                }),
-            );
+                    by_fraction: event.row_size.height > event.size.height,
+                }));
             c.reading.set(reading);
         } else {
             self.confirm_depth(event.content_size.height - event.offset.y);
@@ -248,22 +301,73 @@ impl List {
                 key,
                 inset: event.inset,
                 size: event.row_size,
+                text: untracked(font_scale),
+                joined: false,
             };
             self.confirm_row(place);
-            if anchor.is_none() || keeps_local_inset(key) {
-                c.known_end.replace(Some(place));
-            }
+            self.keep_row(anchor, place);
         }
-        self.send(Input::Scrolled(mapping, reading, edge));
+        self.send(Input::Scrolled(mapping, reading, at));
+        self.near(event, mapping, reading);
         if anchor.is_none() {
             self.remeasure();
         }
     }
 
+    /// Tells the shell of an edge this sample brought the reader within [`AHEAD`] of.
+    fn near(self, event: &ReaderScrollEvent, mapping: Mapping, reading: Reading) {
+        let came_near = |left: Points, moved: Points| left.0 <= AHEAD && (left + moved).0 > AHEAD;
+        let (y, moved) = (event.offset.y, event.delta.y);
+        let below = event.content_size.height - event.size.height - y;
+        let near = Edges {
+            older: came_near(y, -moved),
+            newer: came_near(below, moved),
+        };
+        if near != Edges::default() {
+            self.send(Input::Nearing(mapping, reading, near));
+        }
+    }
+
+    /// A wheel notch always says where the reader is heading. One that moves the list is followed
+    /// by its sample; one at the clamp moves nothing, so the list is looked at on the next frame.
+    // shortcut: a notch the composer's scroll still owns is heard here too, and at a clamp under
+    // the pointer it loads one page; ask the engine which view a notch moved if that is seen.
+    pub(super) fn wheel(self, visit: Option<u64>, event: &WheelEvent) {
+        let (x, y) = event.delta.xy();
+        if self.accepts(visit)
+            && !event.modifiers.ctrl
+            && !event.modifiers.shift
+            && y.abs() > x.abs()
+        {
+            self.press(None);
+            self.send(Input::Heading(ScrollIntent::for_motion(px(y)).edge()));
+            let (serial, ..) = self.serial.get();
+            request_animation_frame(move |_| {
+                if self.accepts(visit) && self.serial.get().0 == serial {
+                    self.look();
+                }
+            });
+        }
+    }
+
+    /// Looks at where the list has settled, moving nothing, and reports an edge in view that has
+    /// more to load. A look is taken whenever the list or what it can load changes, and after a
+    /// notch that moved nothing.
+    pub(super) fn look(self) {
+        let c = self.conversation;
+        self.at_viewport(HistoryEdge::Inside, move |mapping, _, _, at| {
+            if c.page
+                .with_untracked(|p| at.older && p.older || at.newer && p.newer)
+            {
+                self.send(Input::Scrolled(mapping, c.reading.get_untracked(), at));
+            }
+        });
+    }
+
     pub(super) fn invalidate(self) -> u64 {
         self.serial.with(|s| {
-            *s = s.wrapping_add(1);
-            *s
+            *s = (s.0.wrapping_add(1), s.1, None);
+            s.0
         })
     }
 
@@ -272,6 +376,7 @@ impl List {
             visit: self.visit.get_untracked()?,
             mapping: self.conversation.page.with_untracked(|p| p.mapping),
             viewport: Size::new(self.width.get_untracked(), self.height.get_untracked()),
+            text: untracked(font_scale),
         })
     }
 
@@ -281,6 +386,55 @@ impl List {
             .filter(|_| place.inset.0 >= 0.0 && place.inset < place.size.height);
         self.delta_basis
             .replace(layout.map(|layout| (layout, place)));
+    }
+
+    /// Keeps the place of a measured row the anchor can't: the anchor holds a depth only in its own
+    /// message. An older page can replace a day's or loading line, or part it from the reader, so
+    /// those are kept by the first other row under them, and any other row by itself.
+    fn keep_row(self, anchor: Option<HistoryAnchor>, place: RowPlace) {
+        let line = |key| {
+            matches!(
+                key,
+                RowKey::Day(_) | RowKey::Greeting | RowKey::Loading(_) | RowKey::Notice(_, None)
+            )
+        };
+        let known = match (anchor, place.key) {
+            (Some(at), RowKey::Event(event)) if event == at.event => None,
+            (Some(_), key) if line(key) => self.place_under(place, |key| !line(key)),
+            _ => Some(place),
+        };
+        self.conversation.known_end.replace(known);
+    }
+
+    /// `place` as the distance to the row under its own, which nothing older can come between.
+    pub(super) fn row_under(self, place: RowPlace) -> Option<RowPlace> {
+        self.place_under(place, |key| key != place.key)
+    }
+
+    /// `place` as the distance to the first row under its own that `holds`, if every row above that
+    /// one has been measured at this width. The row itself can be too far down to have been.
+    fn place_under(self, mut place: RowPlace, holds: impl Fn(RowKey) -> bool) -> Option<RowPlace> {
+        let (start, width) = (place.key, self.column_width());
+        place.inset = place.in_column(width, untracked(font_scale));
+        self.conversation.page.with_untracked(|p| {
+            self.sizes.with(|sizes| {
+                for &(key, _) in p.rows.iter().skip_while(|(key, _)| *key != start) {
+                    if holds(key) {
+                        // Told for this width, so it isn't estimated for it a second time.
+                        return Some(RowPlace {
+                            key,
+                            inset: place.inset,
+                            size: Size::new(width, place.size.height),
+                            text: untracked(font_scale),
+                            joined: false,
+                        });
+                    }
+                    let size = sizes.get(&key).filter(|s| s.width == width)?;
+                    place.inset -= size.height;
+                }
+                None
+            })
+        })
     }
 
     fn advance_within_row(self, basis: Option<(RowLayout, RowPlace)>, movement: Points) {
@@ -305,18 +459,18 @@ impl List {
     }
 
     fn read_after(self, intent: ScrollIntent) {
-        self.at_viewport(intent.edge(), move |mapping, pos, height, edge| {
+        self.at_viewport(intent.edge(), move |mapping, pos, height, at| {
             let c = self.conversation;
             self.delta_basis.replace(None);
             if intent == ScrollIntent::FollowAtEnd
-                && edge == HistoryEdge::Newer
+                && at.newer
                 && c.page.with_untracked(|p| p.tail == Tail::Newest)
             {
                 self.track_viewport(self.followed_viewport());
                 self.confirm_depth(self.height.get_untracked());
                 c.passage.replace(None);
                 c.reading.set(Reading::Following);
-                self.send(Input::Scrolled(mapping, Reading::Following, edge));
+                self.send(Input::Scrolled(mapping, Reading::Following, at));
                 return;
             }
             let anchor = pos.and_then(|pos| {
@@ -335,35 +489,38 @@ impl List {
                 self.track_viewport(Viewport::Measured);
                 c.passage.replace(self.sizes.with(|sizes| {
                     let size = sizes.get(&RowKey::Event(a.event))?;
-                    (size.height > height).then(|| Passage {
+                    Some(Passage {
                         event: a.event,
                         width: size.width,
+                        text: untracked(font_scale),
                         fraction: (a.offset / size.height.0).clamp(0.0, 1.0),
+                        by_fraction: size.height > height,
                     })
                 }));
                 c.reading.set(Reading::At(a));
-                self.send(Input::Scrolled(mapping, Reading::At(a), edge));
-            } else if edge != HistoryEdge::Inside {
-                self.send(Input::Scrolled(mapping, Reading::Paused, edge));
+                self.send(Input::Scrolled(mapping, Reading::At(a), at));
+            } else if at != Edges::default() {
+                self.send(Input::Scrolled(mapping, Reading::Paused, at));
             }
-            if let Some(pos) = pos
-                && let Some(key) = c
-                    .page
-                    .with_untracked(|p| p.rows.get(usize::try_from(pos.index).ok()?).map(|r| r.0))
-                && let Some(size) = self.sizes.with(|sizes| sizes.get(&key).copied())
-                && size.width == self.column_width()
-            {
-                let place = RowPlace {
-                    key,
-                    inset: pos.offset,
-                    size,
-                };
+            if let Some(place) = pos.and_then(|pos| self.measured_place(pos)) {
                 self.confirm_row(place);
-                if anchor.is_none() || keeps_local_inset(key) {
-                    c.known_end.replace(Some(place));
-                }
+                self.keep_row(anchor, place);
             }
         });
+    }
+
+    fn measured_place(self, at: ListScrollPosition) -> Option<RowPlace> {
+        let index = usize::try_from(at.index).ok()?;
+        let page = self.conversation.page;
+        let key = page.with_untracked(|p| p.rows.get(index).map(|r| r.0))?;
+        let size = self.sizes.with(|sizes| sizes.get(&key).copied())?;
+        (size.width == self.column_width()).then_some(RowPlace {
+            key,
+            inset: at.offset,
+            size,
+            text: untracked(font_scale),
+            joined: false,
+        })
     }
 
     fn keyboard_scroll(self, intent: ScrollIntent, command: impl FnOnce(ElementRef)) {
@@ -372,6 +529,7 @@ impl List {
         };
         self.invalidate();
         self.delta_basis.replace(None);
+        self.send(Input::Heading(intent.edge()));
         if !(intent == ScrollIntent::FollowAtEnd && self.following_newest()) {
             self.pause(current);
         }
@@ -379,7 +537,7 @@ impl List {
         self.read_after(intent);
     }
 
-    fn current_mapping(self) -> Option<Mapping> {
+    pub(super) fn current_mapping(self) -> Option<Mapping> {
         let c = self.conversation;
         let life = c.page.with_untracked(|p| p.life)?;
         c.chat.with(|chat| {
@@ -389,11 +547,7 @@ impl List {
 
     fn pause(self, mapping: Mapping) {
         self.keep_place();
-        self.send(Input::Scrolled(
-            mapping,
-            Reading::Paused,
-            HistoryEdge::Inside,
-        ));
+        self.send(Input::Scrolled(mapping, Reading::Paused, Edges::default()));
     }
 
     fn keep_place(self) {
@@ -447,10 +601,12 @@ impl List {
         c.reading.set(Reading::Following);
     }
 
+    /// Measures where the list has settled and which of its edges are in view, then acts if
+    /// nothing moved meanwhile. A caller `toward` the newer edge acts only on a measured end.
     fn at_viewport(
         self,
         toward: HistoryEdge,
-        act: impl FnOnce(Mapping, Option<ListScrollPosition>, Points, HistoryEdge) + 'static,
+        act: impl FnOnce(Mapping, Option<ListScrollPosition>, Points, Edges) + 'static,
     ) {
         if !self.active.get_untracked() {
             return;
@@ -461,44 +617,42 @@ impl List {
         let visit = self.visit.get_untracked();
         let width = self.width.get_untracked();
         let height = self.height.get_untracked();
-        let serial = self.serial.get();
+        let (serial, ..) = self.serial.get();
         let measured = self.element.measure_scroll_position();
-        let end =
-            (toward == HistoryEdge::Newer).then(|| (self.element.measure(), self.bottom.measure()));
+        let must = toward == HistoryEdge::Newer;
+        let end = (must || c.page.with_untracked(|p| p.older || p.newer))
+            .then(|| (self.element.measure(), self.bottom.get().end.measure()));
         spawn(async move {
             let position = measured.await;
-            let edge = if let Some((viewport, bottom)) = end {
-                let (Some(viewport), Some(bottom)) = (viewport.await, bottom.await) else {
-                    return;
-                };
-                if height.0 <= 0.0
-                    || viewport.frame.size.height != height
-                    || bottom.frame.size.height.0 <= 0.0
-                {
-                    return;
-                }
-                if bottom.page.y + bottom.frame.size.height <= viewport.page.y + height {
-                    HistoryEdge::Newer
-                } else {
-                    HistoryEdge::Inside
-                }
-            } else if toward == HistoryEdge::Older
-                && position.is_some_and(|pos| pos.index == 0 && pos.offset.0 <= -LIST_TOP)
-            {
-                HistoryEdge::Older
-            } else {
-                HistoryEdge::Inside
+            let mut at = Edges {
+                older: position
+                    .is_some_and(|pos| pos.index == 0 && pos.offset.0 <= CLAMP - LIST_TOP),
+                newer: false,
             };
+            if let Some((viewport, bottom)) = end {
+                match (viewport.await, bottom.await) {
+                    (Some(viewport), Some(bottom))
+                        if height.0 > 0.0
+                            && viewport.frame.size.height == height
+                            && bottom.frame.size.height.0 > 0.0 =>
+                    {
+                        at.newer = bottom.page.y.0 + bottom.frame.size.height.0
+                            <= viewport.page.y.0 + height.0 + CLAMP;
+                    }
+                    _ if must => return,
+                    _ => {}
+                }
+            }
             if self.active.get_untracked()
                 && self.visit.get_untracked() == visit
-                && self.serial.get() == serial
+                && self.serial.get().0 == serial
                 && self.width.get_untracked() == width
                 && self.height.get_untracked() == height
                 && c.life.get_untracked() == life
                 && c.page.with_untracked(|p| p.mapping) == mapping
                 && self.current_mapping() == Some(mapping)
             {
-                act(mapping, position, height, edge);
+                act(mapping, position, height, at);
             }
         });
     }
@@ -525,22 +679,32 @@ impl List {
             if anchor.is_some() {
                 self.track_viewport(Viewport::Measured);
                 c.reading.set(reading);
+                if let Some(place) = position.and_then(|at| self.measured_place(at)) {
+                    self.keep_row(anchor, place);
+                }
             } else {
                 self.keep_place();
             }
-            self.send(Input::Scrolled(mapping, reading, HistoryEdge::Older));
+            // The button is drawn at the start of the list, so pressing it is a look from there.
+            self.send(Input::Heading(HistoryEdge::Older));
+            let start = Edges {
+                older: true,
+                newer: false,
+            };
+            self.send(Input::Scrolled(mapping, reading, start));
         });
     }
 
     fn page_by(self, intent: ScrollIntent) {
+        self.press(None);
         let down = intent.edge() == HistoryEdge::Newer;
         let check = if down && self.following_newest() {
             HistoryEdge::Newer
         } else {
             HistoryEdge::Inside
         };
-        self.at_viewport(check, move |_, position, height, edge| {
-            if down && edge == HistoryEdge::Newer && self.following_newest() {
+        self.at_viewport(check, move |_, position, height, at| {
+            if down && at.newer && self.following_newest() {
                 return;
             }
             let distance = if down { height.0 } else { -height.0 };
@@ -561,6 +725,107 @@ impl List {
         });
     }
 
+    /// A late picture changes the depth of the passage below it within the same row.
+    /// Remember that new depth for the next change of rows, not just this layout.
+    pub(super) fn replacing(self, place: Place, card: ElementRef) {
+        if self.active.get_untracked()
+            && !self.following_newest()
+            && !matches!(self.serial.get().2, Some(Press::Waits((at, _))) if at == place)
+        {
+            self.element.keep_below(card);
+            self.track_viewport(Viewport::NeedsMeasurement);
+            self.remeasure();
+        }
+    }
+
+    /// Notes a press that changes the height of the `card` at `place`, in the row `key`.
+    /// One that shrinks to more than a list's height above the list is taken off screen before it
+    /// has a layout. Its row is then scrolled to, and [`Self::keep_in_view`] does the rest.
+    pub(super) fn pressed(self, place: Place, key: RowKey, card: ElementRef) {
+        let page = self.conversation.page;
+        let rows = page.with_untracked(|p| p.mapping);
+        self.press(Some(Press::Waits((place, rows))));
+        let noted = self.serial.get();
+        let (card, list) = (card.measure(), self.element.measure());
+        spawn(async move {
+            let (card, Some(list)) = (card.await, list.await) else {
+                return;
+            };
+            let near = list.page.y - list.frame.size.height;
+            let gone = card.is_none_or(|card| card.page.y + card.frame.size.height < near);
+            let index = page.with_untracked(|p| p.rows.iter().position(|(k, _)| *k == key));
+            if gone
+                && self.serial.get() == noted
+                && self.current_mapping() == Some(rows)
+                && self.active.get_untracked()
+                && let Some(index) = index.and_then(|i| u32::try_from(i).ok())
+            {
+                self.keyboard_scroll(ScrollIntent::Read(HistoryEdge::Older), move |list| {
+                    list.scroll_to_index(index, percentage(0.0), px(0.0), false);
+                });
+                self.press(Some(Press::Waits((place, rows))));
+            }
+        });
+    }
+
+    /// Drops what an earlier press still had to scroll, at once: a page key measures first, and a
+    /// notch at the clamp moves nothing.
+    fn press(self, on: Option<Press>) {
+        self.serial.with(|s| *s = (s.0, s.1.wrapping_add(1), on));
+    }
+
+    /// Lets the press [`Self::keep_in_view`] showed stand for the next height of its card too, as
+    /// when a video's own shape comes after its player. One dropped since stays dropped.
+    pub(super) fn pressed_still(self, place: Place) {
+        if let (.., Some(Press::Shown(pressed))) = self.serial.get()
+            && pressed.0 == place
+        {
+            self.press(Some(Press::Waits(pressed)));
+        }
+    }
+
+    /// Scrolls just far enough to show `buttons` and a focus ring around them, once the card at
+    /// `place` has the height its press gave it. Another press, a move by the reader or new rows
+    /// drop that, and a list following its end keeps what is above it in place already.
+    pub(super) fn keep_in_view(self, place: Place, buttons: ElementRef) {
+        let (serial, count, Some(Press::Waits(pressed))) = self.serial.get() else {
+            return;
+        };
+        if pressed.0 != place {
+            return;
+        }
+        let (rows, shown) = (pressed.1, Some(Press::Shown(pressed)));
+        self.serial.with(|s| s.2 = shown);
+        let position = self.element.measure_scroll_position();
+        let (buttons, list) = (buttons.measure(), self.element.measure());
+        spawn(async move {
+            let (Some(at), Some(buttons), Some(list)) = (position.await, buttons.await, list.await)
+            else {
+                return;
+            };
+            let same =
+                self.serial.get() == (serial, count, shown) && self.current_mapping() == Some(rows);
+            if !same || !self.active.get_untracked() || self.following_newest() {
+                return;
+            }
+            let top = buttons.page.y - list.page.y - px(LIST_TOP + RING_REACH);
+            let hidden = untracked(|| self.hidden().bottom);
+            let below = buttons.page.y + buttons.frame.size.height + px(RING_REACH)
+                - (list.page.y + list.frame.size.height - hidden);
+            let distance = if below.0 > 0.0 {
+                below
+            } else {
+                top.min(px(0.0))
+            };
+            if distance.0 != 0.0 {
+                self.keyboard_scroll(ScrollIntent::for_motion(distance), move |list| {
+                    list.scroll_to_index(at.index, percentage(0.0), -at.offset - distance, false);
+                });
+                self.serial.with(|s| s.2 = shown);
+            }
+        });
+    }
+
     pub(super) fn move_cursor(self, key: &KeyEvent) {
         if !self.active.get_untracked() || key.modifiers != Modifiers::default() {
             return;
@@ -572,7 +837,7 @@ impl List {
             "PageUp" => return self.page_by(ScrollIntent::Read(HistoryEdge::Older)),
             "End" => return self.latest(),
             "Home" => {
-                return self.keyboard_scroll(ScrollIntent::Read(HistoryEdge::Inside), |list| {
+                return self.keyboard_scroll(ScrollIntent::Read(HistoryEdge::Older), |list| {
                     list.scroll_to_offset(px(0.0), false);
                 });
             }

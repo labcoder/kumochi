@@ -8,11 +8,11 @@ use async_channel::Sender;
 use kumochi_shell_core::strings::Text;
 use nsh_base::{checkbox, theme};
 use nsh_core::JsonValue;
-use nsh_core::desktop::{WindowAttributes, WindowKind, WindowPosition};
+use nsh_core::desktop::{WindowAttributes, WindowKind, WindowLevel, WindowPosition};
 use nsh_core::element::desktop::{WindowRef, current_window, displays, open_window, window};
 use nsh_core::element::{
-    ComponentBuilder, Element, ElementRef, IntoElement, Owner, ParentElement, Signal, Styled,
-    effect, element_ref, native, on_key, px, signal, size, spawn, text, timer, view, when,
+    ComponentBuilder, ElementRef, IntoElement, Owner, ParentElement, Signal, Styled, effect,
+    element_ref, font_scale, native, on_key, px, signal, size, spawn, text, timer, view, when,
 };
 
 use crate::platform::app::{APP_SHOWN_BY, ask};
@@ -20,10 +20,9 @@ use crate::platform::shell::ANSWER;
 use crate::platform::shell::NativeEvent;
 use crate::platform::shell::tray::{Ask, Decision, Reply, Ticket};
 use crate::platform::{ADOPTED, Host as _, Os, Panels as _, QUIT_MARKER};
-use crate::ui::button::{Kind, action_button};
 use crate::ui::control::focus_ring;
-use crate::ui::text::{body, heading, muted};
-use crate::ui::theme::Size;
+use crate::ui::question;
+use crate::ui::text::{body, muted};
 use crate::words::catalog;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -35,7 +34,8 @@ enum Status {
     Closing,
 }
 
-/// The question's frame: fixed in size, its close press and Escape answered as Cancel.
+/// The question's frame: fixed in size, its close press and Escape answered as Cancel, and at the
+/// dock's level, so the open dock doesn't cover it.
 pub(super) fn attributes() -> WindowAttributes {
     let mut attributes = WindowAttributes::default();
     attributes.title = Some(catalog().with_app(Text::QuitQuestion));
@@ -43,6 +43,7 @@ pub(super) fn attributes() -> WindowAttributes {
     attributes.minimizable = Some(false);
     attributes.close_on_press = Some(false);
     attributes.close_on_escape = Some(false);
+    attributes.level = Some(WindowLevel::AboveDock);
     attributes
 }
 
@@ -87,11 +88,14 @@ impl QuitQuestion {
         }
         self.suppress.set(false);
         self.status.set(Some((ticket, Status::Opening)));
+        // As much larger as the text is, so it wraps as it does at 100%. An opening window is kept
+        // inside its display, where the body scrolls.
+        let scale = font_scale().max(1.0);
         let dialog = window()
             .id(format!("working-quit-{}", ticket.serial()))
             .kind(WindowKind::Dialog)
             .attributes(attributes())
-            .default_size(size(px(380.0), px(272.0)))
+            .default_size(size(px(380.0 * scale), px(272.0 * scale)))
             .default_position(WindowPosition::Center);
         let dialog = if let Some(primary) = displays().into_iter().find(|display| display.primary) {
             dialog.display(primary.id)
@@ -207,17 +211,20 @@ impl QuitQuestion {
         // Windows may refuse the question the foreground; a shown question still answers.
         let (asked, keyboard) = (Rc::new(Cell::new(false)), Cell::new(false));
         effect(move || {
+            if keyboard.get() {
+                return;
+            }
             let Some(state) = window.state().filter(|state| state.visible) else {
                 return;
             };
             if this.current(ticket) == Some(Status::Opening) {
                 this.set(ticket, Status::Ready);
             }
-            if !state.focused {
-                this.front(ticket, &asked);
-            }
-            if state.focused && !keyboard.replace(true) {
+            if state.focused {
+                keyboard.set(true);
                 cancel.focus();
+            } else {
+                this.front(ticket, &asked);
             }
         });
     }
@@ -249,89 +256,72 @@ impl QuitQuestion {
         let (cancelled, quitting) = (Rc::clone(self), Rc::clone(self));
         let (state, suppress) = (self.status, self.suppress);
         let can_quit = move || matches!(state.get(), Some((id, Status::Ready | Status::SaveFailed)) if id == ticket);
-        view()
-            .size_full()
-            .p(px(20.0))
-            .flex_col()
-            .gap(px(14.0))
-            .bg(|| theme().background)
-            .child(
-                native(QUIT_MARKER)
-                    .prop(ADOPTED, move || {
-                        if adopted.state().is_some() {
-                            JsonValue::from(ticket.serial())
-                        } else {
-                            JsonValue::Null
-                        }
-                    })
-                    .absolute()
-                    .w(px(0.0))
-                    .h(px(0.0)),
-            )
-            .child(heading(
-                strings.with_app(Text::QuitQuestion),
-                Size::TextTitle,
-                Size::LeadingTitle,
-            ))
-            .child(body(strings.get(Text::QuitWorking)))
-            .child(
-                checkbox()
-                    .checked(move || suppress.get())
-                    .disabled(move || state.get() != Some((ticket, Status::Ready)))
-                    .on_change(move |value: &bool| suppress.set(*value))
-                    .flex_row()
+        let suppressing = checkbox()
+            .checked(move || suppress.get())
+            .disabled(move || state.get() != Some((ticket, Status::Ready)))
+            .on_change(move |value: &bool| suppress.set(*value))
+            .flex_row()
+            .items_center()
+            .gap(px(8.0))
+            .focus_visible(focus_ring)
+            .indicator_style(|s| {
+                s.size(px(18.0))
                     .items_center()
-                    .gap(px(8.0))
-                    .focus_visible(focus_ring)
-                    .indicator_style(|s| {
-                        s.size(px(18.0))
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(4.0))
-                            .border_2()
-                            .border_color(|| theme().input)
-                            .checked(|s| s.bg(|| theme().primary).border_color(|| theme().primary))
-                    })
-                    .indicator(
-                        text(move || if suppress.get() { "✓" } else { "" })
-                            .text_color(|| theme().primary_foreground),
-                    )
-                    .child(body(strings.get(Text::QuitSuppress))),
+                    .justify_center()
+                    .rounded(px(4.0))
+                    .border_2()
+                    .border_color(|| theme().input)
+                    .checked(|s| s.bg(|| theme().primary).border_color(|| theme().primary))
+            })
+            .indicator(
+                text(move || if suppress.get() { "✓" } else { "" })
+                    .text_color(|| theme().primary_foreground),
             )
-            .child(when(
-                move || state.get() == Some((ticket, Status::SaveFailed)),
-                || muted(catalog().get(Text::QuitSaveFailed)),
-            ))
-            .child(
-                view()
-                    .flex_row()
-                    .justify_end()
-                    .gap(px(8.0))
-                    .child(
-                        action_button(strings.get(Text::QuitCancel), Kind::Secondary, || false)
-                            .element_ref(&cancel)
-                            .on_press(move || cancelled.answer(ticket, Decision::Cancel)),
-                    )
-                    .child(
-                        action_button(strings.get(Text::Quit), Kind::Destructive, move || {
-                            !can_quit()
-                        })
-                        .on_press(move || {
-                            quitting.answer(
-                                ticket,
-                                Decision::Quit {
-                                    suppress: suppress.get_untracked(),
-                                },
-                            );
-                        }),
-                    ),
-            )
+            .child(body(strings.get(Text::QuitSuppress)).flex_shrink(1.0));
+        question::content(
+            strings.with_app(Text::QuitQuestion),
+            view()
+                .gap(px(14.0))
+                .child(body(strings.get(Text::QuitWorking)))
+                .child(suppressing)
+                .child(when(
+                    move || state.get() == Some((ticket, Status::SaveFailed)),
+                    || muted(catalog().get(Text::QuitSaveFailed)),
+                )),
+            (strings.get(Text::QuitCancel), strings.get(Text::Quit)),
+            move || !can_quit(),
+            (cancel, move || cancelled.answer(ticket, Decision::Cancel)),
+            move || {
+                quitting.answer(
+                    ticket,
+                    Decision::Quit {
+                        suppress: suppress.get_untracked(),
+                    },
+                );
+            },
+        )
+        .size_full()
+        .gap(px(14.0))
+        .bg(|| theme().background)
+        .child(
+            native(QUIT_MARKER)
+                .prop(ADOPTED, move || {
+                    if adopted.state().is_some() {
+                        JsonValue::from(ticket.serial())
+                    } else {
+                        JsonValue::Null
+                    }
+                })
+                .absolute()
+                .w(px(0.0))
+                .h(px(0.0)),
+        )
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use nsh_core::element::{Component, NoEvent, Root, Scope, view};
+    use nsh_core::element::{Component, Element, NoEvent, Root, Scope, view};
     use nsh_core::{Core, Points, Size};
 
     use super::*;
@@ -377,5 +367,67 @@ mod tests {
             !ASKED.with(|asked| asked.get()),
             "no question was there, so the next change asks again"
         );
+    }
+
+    #[test]
+    fn a_question_shown_with_focus_does_not_take_it_back_when_the_user_leaves() {
+        use nsh_core::desktop::WindowState;
+        use nsh_core::element::Environment;
+
+        struct ShownQuestion;
+        impl Component for ShownQuestion {
+            type Props = ();
+            type Event = NoEvent;
+
+            fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+                let (natives, _) = async_channel::unbounded();
+                let question = QuitQuestion::new(Owner::current(), natives);
+                let ticket = Ticket::new(3);
+                question.status.set(Some((ticket, Status::Opening)));
+                let cancel = element_ref();
+                question.take_keyboard(ticket, current_window(), cancel);
+                view().element_ref(&cancel)
+            }
+        }
+
+        let environment = |focused| {
+            let mut window = WindowState::default();
+            window.visible = true;
+            window.focused = focused;
+            Environment {
+                window_state: Some(window),
+                ..Environment::default()
+            }
+        };
+        for initially_focused in [true, false] {
+            let mut core = Core::new(
+                nsh_core::ApproxTextEngine,
+                Size::new(Points(380.0), Points(272.0)),
+            );
+            core.set_environment(environment(initially_focused));
+            core.mount_root(&Root::of::<ShownQuestion>());
+            core.commit().expect("question shown");
+            let claims = core.take_main_thread_tasks();
+            assert_eq!(
+                claims.len(),
+                usize::from(!initially_focused),
+                "only a question shown without focus asks for the foreground"
+            );
+            if !initially_focused {
+                for claim in claims {
+                    claim.run();
+                }
+                core.run_component_tasks();
+                core.set_environment(environment(true));
+                drop(core.commit());
+            }
+
+            core.set_environment(environment(false));
+            drop(core.commit());
+            assert!(
+                core.take_main_thread_tasks().is_empty(),
+                "leaving a shown question must not queue a foreground claim"
+            );
+        }
     }
 }

@@ -10,8 +10,8 @@ use kumochi_protocol::Secret;
 use kumochi_protocol::constants::SESSION_LOCK;
 use kumochi_protocol::message::{
     AccountOp, AccountRecovery, AccountView, Action, AudioSession, ConnectionKind, ControlToBrain,
-    ControlToShell, DataToShell, Effort, ErrorKey, ModelChoice, ModelInfo, ModelSlug, Narration,
-    OutputGeneration, PartState, Phase, PlanState, SettingsOp, UserError,
+    ControlToShell, DataToShell, Effort, ErrorKey, FallbackReason, ModelChoice, ModelInfo,
+    ModelSlug, Narration, OutputGeneration, PartState, Phase, PlanState, SettingsOp, UserError,
 };
 use serde_json::json;
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -1187,6 +1187,79 @@ pub(super) fn seeded_on(
     )
 }
 
+#[tokio::test]
+async fn deleting_the_profile_never_contacts_the_provider_to_sign_out() {
+    use crate::connections::http_client::ISSUER;
+    use crate::coordinator::EraseKey;
+    use crate::erase::Models;
+
+    struct ObserveRevocation(mpsc::UnboundedSender<()>);
+
+    impl Http for ObserveRevocation {
+        fn execute(
+            &self,
+            request: Request,
+        ) -> impl Future<Output = Result<Response, HttpError>> + Send {
+            let body = match request.endpoint {
+                Endpoint::Discovery => {
+                    let _observed = self.0.send(());
+                    json!({
+                        "issuer": ISSUER,
+                        "revocation_endpoint": format!("{ISSUER}/oauth/revoke")
+                    })
+                    .to_string()
+                }
+                Endpoint::Revocation(_) => {
+                    let _observed = self.0.send(());
+                    String::new()
+                }
+                Endpoint::Models(_) => listing().1,
+                _ => String::new(),
+            };
+            std::future::ready(Ok(Response {
+                status: 200,
+                request_id: None,
+                meta: crate::connections::http_client::ResponseMeta::default(),
+                body: Secret::new(Zeroizing::new(body.into_bytes())),
+            }))
+        }
+    }
+
+    let scratch = Scratch::new("erase-without-provider-sign-out");
+    let (sent, mut requests) = mpsc::unbounded_channel();
+    let http = SharedHttp::new(ObserveRevocation(sent));
+    let mut accounts = seeded(&scratch, &FakeStore::default(), http, LATER);
+    prove(&mut accounts).await;
+    assert!(matches!(accounts.view(), AccountView::SignedIn { .. }));
+    let mut brain = test_support::brain_with(&scratch, "", accounts);
+    let effects = brain.record_erase_by(
+        EraseKey {
+            epoch: 0,
+            request: 1,
+            models: Models::Remove,
+        },
+        |_, _| Ok(()),
+    );
+    assert!(matches!(
+        effects.as_slice(),
+        [crate::coordinator::Effect::Control(
+            ControlToShell::ProfileErase {
+                state: kumochi_protocol::message::EraseState::Restarting,
+                ..
+            }
+        )]
+    ));
+    let deadline = brain.erase_ended().expect("erase was recorded");
+    brain.quit(deadline).await;
+    assert_eq!(
+        timeout(PATIENCE, requests.recv())
+            .await
+            .expect("every fake transport released"),
+        None,
+        "an accepted erase must not start a provider sign-out"
+    );
+}
+
 /// [`seeded_on`], with the account system's wall clock `clock`.
 fn seeded_at(
     scratch: &Scratch,
@@ -1709,8 +1782,9 @@ async fn a_listed_default_with_unknown_efforts_is_kept_but_never_sent() {
     let ((control, data), mut shell) = duplex();
     let mut tap = Tap::from_env();
     let client = async {
-        let DataToShell::Models { connection, models } =
-            timeout(PATIENCE, shell.data()).await.unwrap()
+        let DataToShell::Models {
+            connection, models, ..
+        } = timeout(PATIENCE, shell.data()).await.unwrap()
         else {
             panic!("the catalog is published");
         };
@@ -1811,14 +1885,17 @@ async fn a_catalog_row_gaining_support_does_not_replace_the_saved_overflow_model
         let mut brain = test_support::brain_on(&scratch, selected, accounts);
         finish_catalog(&mut brain).await;
         assert_eq!(
-            brain.account.takes_images(saved.connection, &saved.model),
+            brain
+                .coordinator
+                .takes_pictures(saved.connection, &saved.model),
             !shifted
         );
         let ((control, data), mut shell) = duplex();
         let mut tap = Tap::from_env();
         let client = async {
-            let DataToShell::Models { connection, models } =
-                timeout(PATIENCE, shell.data()).await.unwrap()
+            let DataToShell::Models {
+                connection, models, ..
+            } = timeout(PATIENCE, shell.data()).await.unwrap()
             else {
                 panic!("the catalog is published")
             };
@@ -2108,10 +2185,11 @@ fn lists_same_slug(kind: kumochi_protocol::message::ConnectionKind) -> crate::co
                 display_name: kumochi_protocol::message::ModelName::new("Same").expect("name"),
                 supported_efforts: kumochi_protocol::message::EffortSet::new([
                     kumochi_protocol::message::Effort::Low,
+                    kumochi_protocol::message::Effort::High,
                 ]),
             }],
             trusted_draw: false,
-            images: Vec::new(),
+            images: Some(Vec::new()),
         }),
     )
 }
@@ -2490,6 +2568,81 @@ async fn the_catalog_is_read_retried_and_cleared_when_the_account_stops_being_us
     accounts.close(Instant::now(), Instant::now()).await;
 }
 
+/// Why no models are listed is known only once the last read failed: not before it ends, nor while
+/// another is out, nor with a list. A list refused for good isn't a passing outage. Mutations: say it
+/// whenever a read failed before; call every failed read unavailable.
+#[tokio::test]
+async fn a_failed_catalog_read_says_why_until_another_starts() {
+    let scratch = Scratch::new("account-catalog-unread");
+    let store = FakeStore::default();
+    let http = Catalog::answering([(503, String::new()), (400, String::new()), listing()]);
+    let mut accounts = seeded(&scratch, &store, http, LATER);
+    assert_eq!(accounts.unread(), None);
+    for why in [FallbackReason::Unavailable, FallbackReason::PlanUnavailable] {
+        read_ended(&mut accounts).await;
+        assert_eq!(accounts.unread(), Some(why));
+        accounts.handle(Input::Op(AccountOp::Retry));
+        assert_eq!(accounts.unread(), None);
+    }
+    read_ended(&mut accounts).await;
+    assert!(accounts.models().is_some());
+    assert_eq!(accounts.unread(), None);
+    accounts.close(Instant::now(), Instant::now()).await;
+}
+
+/// A message to `ChatGPT` whose models were never listed, because the read failed, is answered by
+/// the model on this computer. Mutation: keep the reason from the coordinator.
+#[tokio::test]
+async fn a_message_with_no_chatgpt_models_listed_is_answered_here() {
+    use super::anthropic::local_words::{now, reached, said_from, serving_here, submit};
+    use kumochi_protocol::constants::CONFIG_FILE;
+    use kumochi_protocol::message::{RunId, ThreadId};
+
+    let scratch = Scratch::new("chatgpt-unlisted");
+    std::fs::create_dir_all(scratch.dir()).expect("folder");
+    std::fs::write(
+        scratch.dir().join(CONFIG_FILE),
+        "default_model = { connection = 'ChatGpt', model = 'gpt-6-sol', effort = 'Low' }",
+    )
+    .expect("config");
+    let store = FakeStore::default();
+    // One read when the brain starts, and one when the shell connects.
+    let http = Catalog::answering([(503, String::new()), (503, String::new())]);
+    let accounts = seeded(&scratch, &store, http, LATER);
+    let starts = Arc::new(AtomicU64::new(0));
+    let selected = crate::runtime::Selected::Account {
+        engine: Box::new(CountStarts(Arc::clone(&starts))),
+        asks: mpsc::unbounded_channel().1,
+    };
+    let mut brain = test_support::brain_on(&scratch, selected, accounts);
+    finish_catalog(&mut brain).await;
+    let serving = serving_here(&mut brain, 1, 32_768).await;
+    let ((control, data), mut shell) = duplex();
+    let mut tap = Tap::from_env();
+    let client = async {
+        while !matches!(shell.next_control().await.expect("control"),
+            Some(ControlToShell::Error(error)) if error.key() == ErrorKey::AccountOffline)
+        {}
+        submit(&mut shell, now(1, ThreadId(1))).await;
+        assert_eq!(reached(&mut shell, RunId(1), Phase::Done).await, None);
+        drop(shell);
+    };
+    let (ended, ()) = timeout(PATIENCE, async {
+        tokio::join!(brain.serve(control, data, &mut tap), client)
+    })
+    .await
+    .expect("answered");
+    assert_eq!(ended, Ended::Lost);
+    brain.close().await;
+    let read = timeout(PATIENCE, serving).await.expect("served");
+    assert_eq!(read.expect("server").len(), 1);
+    assert_eq!(starts.load(Ordering::Relaxed), 0);
+    assert_eq!(
+        said_from(&scratch, RunId(1)),
+        ["user", "fell_back Unavailable", "assistant_text"]
+    );
+}
+
 #[tokio::test]
 async fn an_all_unknown_catalog_is_retryable_and_recovers_on_a_usable_list() {
     let scratch = Scratch::new("all-unknown-efforts");
@@ -2553,6 +2706,20 @@ async fn positional_catalogs_are_not_cached_and_retry_reads_the_next_response() 
     accounts.close(Instant::now(), Instant::now()).await;
 }
 
+fn reported_account(accounts: &Accounts) -> crate::coordinator::Coordinator {
+    use kumochi_protocol::message::{RunId, ThreadId};
+
+    let mut coordinator =
+        crate::coordinator::Coordinator::new(ThreadId(1), ThreadId(1), RunId(0), Vec::new());
+    coordinator
+        .handle(crate::coordinator::Input::Engines(
+            ConnectionKind::ChatGpt,
+            accounts.availability(),
+        ))
+        .unwrap();
+    coordinator
+}
+
 /// Image input is the catalog's own fact about its own connection: a listed image model on
 /// `ChatGPT` takes images; a text-only model, another connection, or a signed-out account doesn't.
 #[tokio::test]
@@ -2574,33 +2741,34 @@ async fn only_a_listed_image_model_on_the_accounts_connection_takes_images() {
     };
     let sol = choice("gpt-6-sol", ConnectionKind::ChatGpt);
     assert!(
-        !accounts.takes_images(sol.connection, &sol.model),
+        !reported_account(&accounts).takes_pictures(sol.connection, &sol.model),
         "nothing read yet"
     );
     assert_eq!(read_ended(&mut accounts).await, []);
-    assert!(accounts.takes_images(sol.connection, &sol.model));
-    assert!(!accounts.takes_images(
+    let coordinator = reported_account(&accounts);
+    assert!(coordinator.takes_pictures(sol.connection, &sol.model));
+    assert!(!coordinator.takes_pictures(
         ConnectionKind::ChatGpt,
         &ModelSlug::new("gpt-6-luna").expect("slug")
     ));
-    assert!(!accounts.takes_images(
+    assert!(!coordinator.takes_pictures(
         ConnectionKind::AnthropicKey,
         &ModelSlug::new("gpt-6-sol").expect("slug")
     ));
-    assert!(!accounts.takes_images(
+    assert!(!coordinator.takes_pictures(
         ConnectionKind::ClaudeCode,
         &ModelSlug::new("gpt-6-sol").expect("slug")
     ));
     accounts.handle(Input::Op(AccountOp::SignOut));
     assert!(
-        !accounts.takes_images(sol.connection, &sol.model),
+        !reported_account(&accounts).takes_pictures(sol.connection, &sol.model),
         "cleared with the list"
     );
     accounts.close(Instant::now(), Instant::now()).await;
 }
 
-/// The coordinator hears the same listing's image models with the account's availability: none
-/// before a read, exactly the listed ones after it, and nothing once signed out.
+/// The coordinator hears the same listing's image models with the account's availability:
+/// unknown before a read, exactly the listed ones after it, and nothing once signed out.
 #[tokio::test]
 async fn availability_carries_exactly_the_listings_image_models() {
     let scratch = Scratch::new("account-availability-images");
@@ -2614,10 +2782,10 @@ async fn availability_carries_exactly_the_listings_image_models() {
     let http = Catalog::answering([(200, body.to_string())]);
     let mut accounts = seeded(&scratch, &store, http, LATER);
     let images = |accounts: &Accounts| match accounts.availability() {
-        Availability::Ready(ready) => Some(ready.images),
+        Availability::Ready(ready) => ready.images,
         Availability::Unavailable(_) | Availability::Finding => None,
     };
-    assert_eq!(images(&accounts).unwrap_or_default(), []);
+    assert_eq!(images(&accounts), None);
     assert_eq!(read_ended(&mut accounts).await, []);
     assert_eq!(
         images(&accounts),
@@ -2631,6 +2799,7 @@ async fn availability_carries_exactly_the_listings_image_models() {
 /// The image gate's four states, each from its own condition, and closed again after sign-out.
 #[tokio::test]
 async fn the_image_gate_opens_only_for_a_listed_image_model_where_windows_can_be_captured() {
+    use crate::runtime::screen_gate::{Consent, picture_gate};
     use kumochi_protocol::message::{ModelName, ScreenHolds, ScreenOff};
     let scratch = Scratch::new("account-image-gate");
     let store = FakeStore::default();
@@ -2649,18 +2818,26 @@ async fn the_image_gate_opens_only_for_a_listed_image_model_where_windows_can_be
     };
     let sol = choice("gpt-6-sol", ConnectionKind::ChatGpt);
     let off = ScreenHolds::Off;
+    let gate = |accounts: &Accounts, choice: Option<&ModelChoice>, capture, enabled| {
+        picture_gate(
+            &reported_account(accounts),
+            choice.map(|choice| (choice.connection, &choice.model)),
+            capture,
+            Consent::new(enabled, false),
+        )
+    };
     assert_eq!(
-        accounts.screen_holds(Some((sol.connection, &sol.model)), true, true),
+        gate(&accounts, Some(&sol), true, true),
         off(ScreenOff::NotReady)
     );
     assert_eq!(
-        accounts.screen_holds(Some((sol.connection, &sol.model)), true, false),
+        gate(&accounts, Some(&sol), true, false),
         off(ScreenOff::TurnedOff),
         "the switch comes before the catalog"
     );
     assert_eq!(read_ended(&mut accounts).await, []);
     assert_eq!(
-        accounts.screen_holds(Some((sol.connection, &sol.model)), true, true),
+        gate(&accounts, Some(&sol), true, true),
         ScreenHolds::On {
             model: ModelName::new("GPT-6 Sol").expect("name"),
             connection: kumochi_protocol::message::ConnectionKind::ChatGpt,
@@ -2669,42 +2846,45 @@ async fn the_image_gate_opens_only_for_a_listed_image_model_where_windows_can_be
         }
     );
     assert_eq!(
-        accounts.screen_holds(Some((sol.connection, &sol.model)), false, true),
+        gate(&accounts, Some(&sol), false, true),
         off(ScreenOff::Unsupported)
     );
+    assert_eq!(gate(&accounts, None, true, true), off(ScreenOff::NotReady));
     assert_eq!(
-        accounts.screen_holds(None, true, true),
-        off(ScreenOff::NotReady)
-    );
-    assert_eq!(
-        accounts.screen_holds(None, true, false),
+        gate(&accounts, None, true, false),
         off(ScreenOff::TurnedOff)
     );
     assert_eq!(
-        accounts.screen_holds(Some((sol.connection, &sol.model)), true, false),
+        gate(&accounts, Some(&sol), true, false),
         off(ScreenOff::TurnedOff)
     );
     assert_eq!(
-        accounts.screen_holds(Some((sol.connection, &sol.model)), false, false),
+        gate(&accounts, Some(&sol), false, false),
         off(ScreenOff::Unsupported)
     );
-    for other in [
-        choice("gpt-6-luna", ConnectionKind::ChatGpt),
-        choice("gpt-6-sol", ConnectionKind::AnthropicKey),
-        choice("gpt-6-nova", ConnectionKind::ChatGpt),
+    for (other, reason) in [
+        (
+            choice("gpt-6-luna", ConnectionKind::ChatGpt),
+            ScreenOff::ModelCantSee,
+        ),
+        (
+            choice("gpt-6-sol", ConnectionKind::AnthropicKey),
+            ScreenOff::NotReady,
+        ),
+        (
+            choice("gpt-6-nova", ConnectionKind::ChatGpt),
+            ScreenOff::ModelCantSee,
+        ),
     ] {
+        assert_eq!(gate(&accounts, Some(&other), true, true), off(reason));
         assert_eq!(
-            accounts.screen_holds(Some((other.connection, &other.model)), true, true),
-            off(ScreenOff::ModelCantSee)
-        );
-        assert_eq!(
-            accounts.screen_holds(Some((other.connection, &other.model)), true, false),
+            gate(&accounts, Some(&other), true, false),
             off(ScreenOff::TurnedOff)
         );
     }
     accounts.handle(Input::Op(AccountOp::SignOut));
     assert_eq!(
-        accounts.screen_holds(Some((sol.connection, &sol.model)), true, true),
+        gate(&accounts, Some(&sol), true, true),
         off(ScreenOff::NotReady)
     );
     accounts.close(Instant::now(), Instant::now()).await;
@@ -2724,7 +2904,7 @@ async fn availability_is_the_saved_connection_until_a_sign_out_is_accepted() {
             connection: ConnectionTag(SEEDED),
             models: accounts.models().expect("read").to_vec(),
             trusted_draw: false,
-            images: Vec::new(),
+            images: Some(Vec::new()),
         })
     );
     let frames = accounts.handle(Input::Op(AccountOp::SignOut));
@@ -2908,12 +3088,15 @@ impl Http for Probe {
     }
 }
 
-/// P106-M2: a sign-out cancels the catalog read it outdates, here once the read holds the bearer
-/// and is building its client, so the old account's bearer never goes out after it.
-#[tokio::test]
-async fn a_sign_out_cancels_a_catalog_read_before_its_request_goes_out() {
-    let scratch = Scratch::new("account-catalog-cancelled");
-    let store = FakeStore::default();
+struct HeldCatalogClient {
+    factory: HttpFactory,
+    entered: oneshot::Receiver<()>,
+    release: std_mpsc::Sender<()>,
+    dropped: oneshot::Receiver<()>,
+    models: Arc<AtomicU64>,
+}
+
+fn hold_catalog_client() -> HeldCatalogClient {
     let (entered_tx, entered) = oneshot::channel();
     let (release, held) = std_mpsc::channel::<()>();
     let (dropped_tx, dropped) = oneshot::channel();
@@ -2932,6 +3115,28 @@ async fn a_sign_out_cancels_a_catalog_read_before_its_request_goes_out() {
         held.recv().ok();
         Ok(probe)
     });
+    HeldCatalogClient {
+        factory,
+        entered,
+        release,
+        dropped,
+        models,
+    }
+}
+
+/// P106-M2: a sign-out cancels the catalog read it outdates, here once the read holds the bearer
+/// and is building its client, so the old account's bearer never goes out after it.
+#[tokio::test]
+async fn a_sign_out_cancels_a_catalog_read_before_its_request_goes_out() {
+    let scratch = Scratch::new("account-catalog-cancelled");
+    let store = FakeStore::default();
+    let HeldCatalogClient {
+        factory,
+        entered,
+        release,
+        dropped,
+        models,
+    } = hold_catalog_client();
     let mut accounts = seeded_on(&scratch, &store, factory, LATER);
     prove(&mut accounts).await;
     timeout(PATIENCE, entered)
@@ -2947,6 +3152,57 @@ async fn a_sign_out_cancels_a_catalog_read_before_its_request_goes_out() {
     assert_eq!(models.load(Ordering::SeqCst), 0, "no model list request");
     assert_eq!(accounts.models(), None);
     accounts.close(Instant::now(), Instant::now()).await;
+}
+
+#[tokio::test]
+async fn a_recorded_erase_cancels_a_catalog_read_before_quit() {
+    use kumochi_protocol::message::EraseState;
+
+    use crate::coordinator::{Effect, EraseKey};
+    use crate::erase::Models;
+
+    let scratch = Scratch::trusted("erase-catalog-cancelled");
+    let HeldCatalogClient {
+        factory,
+        entered,
+        release,
+        dropped,
+        models,
+    } = hold_catalog_client();
+    let mut accounts = seeded_on(&scratch, &FakeStore::default(), factory, LATER);
+    prove(&mut accounts).await;
+    timeout(PATIENCE, entered)
+        .await
+        .expect("in time")
+        .expect("the read builds its client");
+    let mut brain = test_support::brain_with(&scratch, "", accounts);
+    assert!(
+        brain.account.fence_issuing(),
+        "a catalog read owns no issuing permit"
+    );
+    assert_eq!(
+        brain.record_erase_by(
+            EraseKey {
+                epoch: 0,
+                request: 1,
+                models: Models::Remove,
+            },
+            |_, _| Ok(()),
+        ),
+        [Effect::Control(ControlToShell::ProfileErase {
+            request: Some(1),
+            state: EraseState::Restarting,
+        })]
+    );
+
+    release.send(()).expect("the catalog's client is held");
+    timeout(PATIENCE, dropped)
+        .await
+        .expect("before Quit")
+        .expect("the client released");
+    assert_eq!(models.load(Ordering::SeqCst), 0, "no request before Quit");
+    let deadline = brain.erase_ended().expect("erase was recorded");
+    brain.quit(deadline).await;
 }
 
 /// The saved registration's client id, if there's one.
@@ -3014,8 +3270,7 @@ async fn a_connection_hears_the_catalog_and_the_default_model_it_set() {
     let scratch = Scratch::new("account-catalog-brain");
     let store = FakeStore::default();
     let accounts = seeded(&scratch, &store, Catalog::answering([listing()]), LATER);
-    let mut brain = test_support::brain_with(&scratch, "", accounts);
-    let _rig = crate::runtime::hold::tests::attach_capture_fixture(&mut brain);
+    let (mut brain, _rig) = account_brain_with_a_screen(&scratch, accounts);
     let luna = ModelChoice {
         model: ModelSlug::new("gpt-6-luna").expect("valid"),
         effort: Effort::Low,
@@ -3025,7 +3280,9 @@ async fn a_connection_hears_the_catalog_and_the_default_model_it_set() {
     let mut tap = Tap::from_env();
     let client = async {
         match timeout(PATIENCE, shell.data()).await.expect("in time") {
-            DataToShell::Models { connection, models } => {
+            DataToShell::Models {
+                connection, models, ..
+            } => {
                 assert_eq!(
                     connection,
                     kumochi_protocol::message::ConnectionKind::ChatGpt
@@ -3085,6 +3342,22 @@ impl Http for HeldCatalog {
     }
 }
 
+fn account_brain_with_a_screen(
+    scratch: &Scratch,
+    accounts: Accounts,
+) -> (
+    crate::runtime::Brain,
+    crate::supervise::fixture::Rig<crate::screen::Holds>,
+) {
+    let selected = crate::runtime::Selected::Account {
+        engine: Box::new(CountStarts(Arc::new(AtomicU64::new(0)))),
+        asks: mpsc::unbounded_channel().1,
+    };
+    let mut brain = test_support::brain_on(scratch, selected, accounts);
+    let rig = crate::runtime::hold::tests::attach_capture_fixture(&mut brain);
+    (brain, rig)
+}
+
 /// A signed-in brain on `http` with a fixture screen worker and Luna, which can't see, already
 /// saved as the default model.
 fn luna_with_a_screen(
@@ -3096,8 +3369,7 @@ fn luna_with_a_screen(
     crate::supervise::fixture::Rig<crate::screen::Holds>,
 ) {
     let accounts = seeded(scratch, store, http, LATER);
-    let mut brain = test_support::brain_with(scratch, "", accounts);
-    let rig = crate::runtime::hold::tests::attach_capture_fixture(&mut brain);
+    let (mut brain, rig) = account_brain_with_a_screen(scratch, accounts);
     let pending = brain
         .config
         .stage(kumochi_protocol::message::SettingsOp::SetDefaultModel(
@@ -3126,6 +3398,15 @@ async fn a_catalog_read_while_connected_sends_the_screen_gate_it_moved() {
         Mutex::new(Some(released)),
     ));
     let (mut brain, rig) = luna_with_a_screen(&scratch, &store, http);
+    timeout(PATIENCE, async {
+        while !matches!(brain.account.availability(), Availability::Ready(_)) {
+            let input = brain.account.next().await;
+            brain.account_input(input, None).expect("room");
+        }
+    })
+    .await
+    .expect("the saved sign-in is proved before the held read");
+    assert_eq!(brain.account.models(), None);
     let ((control, data), mut shell) = duplex();
     let mut tap = Tap::from_env();
     let client = async {
@@ -3614,6 +3895,58 @@ async fn claude_codes_default_waits_for_chatgpt_to_have_no_account() {
     brain.attach_claude(ready_claude(&base).await);
     assert_eq!(brain.repaired_default(), None);
     brain.close().await;
+}
+
+/// With no default saved and no `ChatGPT` account, the model on this computer is the default the
+/// user has: Claude Code becoming ready doesn't replace it, nor does a repair queued before the
+/// server was saved.
+#[cfg(windows)]
+#[tokio::test]
+async fn claude_codes_default_never_replaces_the_model_on_this_computer() {
+    use crate::connections::local::endpoint::LoopbackEndpoint;
+    use crate::connections::local::named;
+    let server = LoopbackEndpoint::for_tests("127.0.0.1:9");
+    let id = kumochi_protocol::message::LocalModelId::new("m").expect("id");
+    let choice = |model: ModelSlug, connection| ModelChoice {
+        model,
+        effort: Effort::Low,
+        connection,
+    };
+    let local = choice(named(server, &id).slug, ConnectionKind::LocalChat);
+    for (name, local_first) in [("local-first", true), ("claude-first", false)] {
+        let base = crate::engines::claude_code::lane::tests::Base::new(name);
+        let scratch = Scratch::new(&format!("default-{name}"));
+        let mut brain = test_support::brain(&scratch, "");
+        let serving = |brain: &mut crate::runtime::Brain| {
+            brain
+                .set_local_server(Some((server, id.clone())))
+                .expect("serving");
+        };
+        if local_first {
+            serving(&mut brain);
+        }
+        brain.attach_claude(ready_claude(&base).await);
+        if !local_first {
+            serving(&mut brain);
+        }
+        assert_eq!(brain.repaired_default(), None, "{name}");
+        brain
+            .settings_ops
+            .push_back(crate::runtime::settings::Queued {
+                change: crate::runtime::settings::Change::User(
+                    kumochi_protocol::message::SettingsOp::SetDefaultModel(choice(
+                        ModelSlug::new("haiku").expect("valid"),
+                        ConnectionKind::ClaudeCode,
+                    )),
+                ),
+                epoch: crate::runtime::settings::BRAIN,
+            });
+        brain.pump_settings(None).expect("no link");
+        assert!(brain.settings_ops.is_empty(), "{name}: taken");
+        assert!(brain.config_write.is_none(), "{name}: nothing is written");
+        assert_eq!(brain.default_model(), Some(local.clone()), "{name}");
+        brain.close().await;
+    }
 }
 
 /// An ordinary sign-in is ready only once its check proves it, with no bearer out before then;

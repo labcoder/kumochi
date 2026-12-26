@@ -77,6 +77,14 @@ pub enum Token {
     Black,
 }
 
+pub(crate) const COLOR_ALIASES: [(&str, Token); 5] = [
+    ("yellow", Token::Amber),
+    ("grey", Token::Gray),
+    ("brown", Token::Orange),
+    ("navy", Token::Blue),
+    ("cyan", Token::Teal),
+];
+
 /// One step's activation dependency.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub enum Start {
@@ -363,6 +371,9 @@ impl Color {
                 u32::from_str_radix(hex, 16).map_err(|_| E::custom(ErrorCode::OutOfRange))?;
             let value = Rgb::try_from(value).map_err(E::custom)?;
             return Ok(Self::from_binary(ColorBinary::Hex(value)));
+        }
+        if let Some((_, token)) = COLOR_ALIASES.iter().find(|(alias, _)| *alias == value) {
+            return Ok(Self::Token(*token));
         }
         Token::deserialize(de::value::StrDeserializer::<E>::new(value))
             .map(|token| Self::from_binary(ColorBinary::Token(token)))

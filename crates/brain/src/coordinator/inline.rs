@@ -10,9 +10,12 @@
 
 use std::fmt;
 
-use kumochi_protocol::message::{ConnectionKind, EventId};
+use kumochi_protocol::message::{
+    ConnectionKind, DeliveryProof, ErrorKey, EventId, HistoryFailureCause,
+};
 
 use super::admission::{Build, BuildKey, origin};
+use super::fallback::Proof;
 use super::{Coordinator, Effect, JobAsk, SendKey, Stale, StoreOp, SummaryText, Unbuilt};
 use crate::context::RunSnapshot;
 use crate::context::compact::fit_summary;
@@ -155,7 +158,7 @@ impl Coordinator {
             .ok_or(Stale)?;
         let (ask, allowance) = match result {
             Ok(Some(found)) => found,
-            Err(Unbuilt::Failed) => {
+            Err(Unbuilt::Unsized | Unbuilt::Failed) => {
                 return self.fail(key.run, Failure::Store, effects);
             }
             Ok(None) | Err(Unbuilt::TooLarge { .. }) => {
@@ -226,7 +229,8 @@ impl Coordinator {
             {
                 text.push_str(&delta);
             }
-            TurnEvent::TextClosed
+            TurnEvent::Began
+            | TurnEvent::TextClosed
             | TurnEvent::TextOpened(_)
             | TurnEvent::OutputItem { .. }
             | TurnEvent::KeyCall { .. }
@@ -249,10 +253,41 @@ impl Coordinator {
             TurnEvent::TextDelta(_) => return self.fail(run, Failure::Budget, effects),
             TurnEvent::Finished(finish) => {
                 let reason = self.round_reason(key, finish.clone());
-                let failure = self.current(run).map(|current| {
-                    current.error = reason;
+                let rewrite_only = reason.as_ref().is_some_and(|reason| {
+                    matches!(
+                        reason.key(),
+                        ErrorKey::ChatGptInvalid
+                            | ErrorKey::ChatGptUnsupported
+                            | ErrorKey::AnthropicInvalid
+                            | ErrorKey::AnthropicTooLarge
+                            | ErrorKey::ClaudeCodeInvalid
+                    )
+                });
+                let current = self.current(run)?;
+                current.error = reason;
+                // Whatever became of the rewrite, a run with no other grant never sent its turn.
+                let unsent =
+                    (current.progress.first_grant.is_none()).then_some(DeliveryProof::NotSent);
+                let failure = if rewrite_only {
+                    super::history_failure::from_evidence(
+                        current,
+                        HistoryFailureCause::Refused,
+                        Some(unsent.unwrap_or(DeliveryProof::Unproven)),
+                    )
+                } else {
                     super::history_failure::from_finish(key, current, &finish)
-                })?;
+                };
+                let proof = match &finish {
+                    Finish::Failed(failed) => Proof::of(unsent, failed),
+                    _ => unsent.map(|_| Proof::Unsent),
+                };
+                let moving = self.fall_back(failure, proof, effects);
+                if rewrite_only {
+                    self.current(run)?.error = Some(ErrorKey::RequestRefused.into());
+                }
+                if moving {
+                    return Ok(());
+                }
                 return self.fail(run, failure, effects);
             }
             _ => return self.fail(run, Failure::Engine, effects),

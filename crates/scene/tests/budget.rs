@@ -1487,6 +1487,37 @@ fn dashed_filler(charge: usize) -> Vec<Value> {
 }
 
 #[test]
+fn a_pixel_bend_fits_the_dash_budget_only_on_new_draw_calls() {
+    let bytes = br#"{"step":{"id":"water","put":[{"arrow":{"id":"evaporation","from":[0,250],"to":[150,50],"bend":-30,"dash":true}}]}}"#;
+    let state = scene("cycle");
+    let global = GlobalBudget::default();
+    let Record::Step(saved) = parse_record(bytes).expect("saved arrow") else {
+        panic!("step")
+    };
+    assert_eq!(
+        state
+            .admit(&saved, &global)
+            .expect_err("original curve")
+            .code,
+        ErrorCode::OverBudget(Budget::DashPieces)
+    );
+    let Record::Step(live) = kumochi_scene::parse_screen_draw_record(bytes).expect("new arrow")
+    else {
+        panic!("step")
+    };
+    assert!(matches!(
+        state.admit(&live, &global).expect("30 pixel bow"),
+        Admission::New(_)
+    ));
+    assert_eq!(
+        live,
+        step(json!({"id":"water","put":[{"arrow":{
+            "id":"evaporation","from":[0,250],"to":[150,50],"bend":-0.48,"dash":true
+        }}]}))
+    );
+}
+
+#[test]
 #[expect(
     clippy::too_many_lines,
     reason = "one boundary table covers every explicit dashed producer"

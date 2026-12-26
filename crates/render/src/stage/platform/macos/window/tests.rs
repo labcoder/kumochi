@@ -71,10 +71,10 @@ fn main_thread(posts: Receiver<Posted>, held: usize) -> thread::JoinHandle<()> {
             }
         }
         for posted in early {
-            hosts.run(marker(), posted);
+            assert!(hosts.run(marker(), posted).is_none());
         }
         while let Ok(posted) = posts.recv_timeout(BOUND) {
-            hosts.run(marker(), posted);
+            assert!(hosts.run(marker(), posted).is_none());
         }
     })
 }
@@ -161,6 +161,25 @@ fn a_configured_layer_lets_its_acquire_time_out_and_stays_clear() {
     assert_eq!(gpu.release_surface(surface).ok(), Some(Released::Dropped));
 }
 
+/// A refused cover fails every open under a lease, so no drawing could answer a screen hold.
+#[test]
+fn a_cover_changes_nothing_and_its_restore_puts_nothing_back() {
+    let window = Window {
+        visual: Visual(CAMetalLayer::new()),
+        opened: Opened {
+            origin: [0, 0],
+            scale: 1.0,
+            size: [1, 1],
+            excluded: None,
+        },
+        gone: true,
+        retiring: None,
+        screens: unread(0),
+    };
+    assert_eq!(window.exclude(), Ok(0));
+    assert!(window.restore(0));
+}
+
 #[test]
 fn moved_reads_the_display_only_after_a_screen_change_main_noted() {
     let lane = STAGE.with_borrow(|remote| Arc::clone(remote.lane()));
@@ -168,10 +187,12 @@ fn moved_reads_the_display_only_after_a_screen_change_main_noted() {
         visual: Visual(CAMetalLayer::new()),
         opened,
         gone: true,
+        retiring: None,
         screens: unread(STAGE.with_borrow(Remote::screens)),
     };
     // No display reads as this, so each read reports a move.
     let elsewhere = window(Opened {
+        origin: [0, 0],
         scale: 7.0,
         size: [1, 1],
         excluded: None,

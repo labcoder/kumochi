@@ -27,6 +27,7 @@ fn the_control_pipe_fences_committed_attention_and_its_clear_to_the_pair() {
             state: TaskState::Done,
         }),
         last_line: String::new(),
+        app: None,
     });
 
     for (expected, completion) in [(Some(row.clone()), None), (None, Some(row)), (None, None)] {

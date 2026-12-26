@@ -10,7 +10,8 @@ use std::time::{Duration, Instant};
 use async_channel::Sender;
 use kumochi_shell_core::presence::geometry::peek::RoundedRect;
 use kumochi_shell_core::presence::kumo::Mood;
-use kumochi_shell_core::presence::navigation::{Intent, Navigation};
+#[cfg(test)]
+use kumochi_shell_core::presence::navigation::Navigation;
 use kumochi_shell_core::presence::wanted::{Front, Landing, Tab};
 use nsh_core::JsonValue;
 use nsh_core::desktop::{
@@ -18,19 +19,24 @@ use nsh_core::desktop::{
 };
 use nsh_core::element::desktop::{WindowRef, current_window, open_window, window};
 use nsh_core::element::{
-    ElementRef, Interactive, IntoElement, Owner, ParentElement, Signal, Styled, effect,
+    ElementRef, Interactive, IntoElement, Owner, ParentElement, Signal, Styled, blocking, effect,
     element_ref, native, point, px, run_on_main_thread, signal, size, spawn, stored, timer,
     timer_until, view,
 };
 
 use crate::platform::app;
+use crate::platform::box_editor::BoxEditor;
 use crate::platform::settings_view::Settings;
 use crate::platform::shell::{ANSWER, DockGeometry, NativeEvent, TypingAsk, TypingEvent, before};
 use crate::platform::shortcut::PairedLease;
 use crate::platform::surface_view::{Header, ViewState};
-use crate::platform::{ADOPTED, Os, PANEL_MARKER, Panels as _, typing_view};
+use crate::platform::{
+    ADOPTED, ComposerFocus, Os, PANEL_MARKER, Panels as _, Watch as _, typing_view,
+};
 use crate::ui::motion::Reveal;
 
+#[path = "panel/dismiss.rs"]
+mod dismiss;
 #[path = "panel/fit.rs"]
 mod fit;
 #[path = "panel/header.rs"]
@@ -136,7 +142,7 @@ impl Arrival {
 /// What the foreground step came to.
 enum Acquired {
     /// What the UI thread reports for the opening.
-    Told(TypingEvent),
+    Told(TypingEvent, ComposerFocus),
     /// The dock confirmed a newer placement than the one the step was asked for.
     Replaced,
 }
@@ -174,18 +180,23 @@ pub(super) struct Panel {
     window_life: Cell<Option<u64>>,
     /// Its field, once its content rendered.
     field: Cell<Option<ElementRef>>,
+    editor: Cell<Option<BoxEditor>>,
     presentation: Option<(Reveal, Signal<Option<u64>>)>,
     mood: Option<Signal<Mood>>,
     settings: Option<Settings>,
     header: Cell<Option<Header>>,
     view: ViewState,
     draft_writer: Cell<u64>,
-    back_tab: Cell<Option<Tab>>,
+    /// Where this opening lands, when that isn't Chat.
+    landing: Cell<Option<Landing>>,
     fit: Cell<Fit<Placement>>,
     admission: Cell<Admission>,
     closing: Cell<Option<Close>>,
     checking: Cell<Option<u64>>,
     ended: Cell<bool>,
+    pub(super) dismiss_available: Signal<bool>,
+    dismissal: Signal<Option<dismiss::Picker>>,
+    dismiss_button: Cell<Option<ElementRef>>,
 }
 
 impl Panel {
@@ -238,24 +249,36 @@ impl Panel {
             arriving: RefCell::default(),
             window_life: Cell::default(),
             field,
+            editor: Cell::default(),
             presentation: reveal.map(|r| (r, signal(None))),
             mood,
             settings,
             header: Cell::default(),
             view,
             draft_writer: Cell::default(),
-            back_tab: Cell::default(),
+            landing: Cell::default(),
             fit: Cell::default(),
             admission: Cell::default(),
             closing: Cell::default(),
             checking: Cell::default(),
             ended: Cell::default(),
+            dismiss_available: signal(false),
+            dismissal: signal(None),
+            dismiss_button: Cell::default(),
         })
     }
 
     /// Carries out `ask`. A hide forgets the opening at once, so an open or show still on its way
     /// for it does nothing, and the window hides only if no later open took it meanwhile.
     pub(super) fn ask(self: &Rc<Self>, ask: TypingAsk) {
+        self.ask_placed(ask, None);
+    }
+
+    pub(super) fn ask_placed(
+        self: &Rc<Self>,
+        ask: TypingAsk,
+        permit: Option<kumochi_shell_core::presence::stage::admission::Permit>,
+    ) {
         let panel = Rc::clone(self);
         match ask {
             TypingAsk::Open { opening, position }
@@ -264,21 +287,25 @@ impl Panel {
             }
             | TypingAsk::OpenShortcut {
                 opening, position, ..
+            }
+            | TypingAsk::NewTask {
+                opening, position, ..
             } => {
                 if self.ended.get() {
                     return;
                 }
-                let (shortcut, back) = match ask {
+                let (shortcut, landing) = match ask {
                     TypingAsk::OpenShortcut { shortcut, .. } => (Some(shortcut), None),
-                    TypingAsk::Back { tab, .. } => (None, Some(tab)),
+                    TypingAsk::Back { tab, .. } => (None, Some(Landing::Tab(tab))),
+                    TypingAsk::NewTask { shortcut, .. } => (shortcut, Some(Landing::NewTask)),
                     _ => (None, None),
                 };
                 if shortcut.as_ref().is_some_and(|lease| !lease.current()) {
-                    self.tell(TypingEvent::Refused(opening));
+                    self.tell(TypingEvent::Unstarted(opening));
                     return;
                 }
-                let (arrival, stopped) = self.begin_with_lease(opening, Instant::now(), shortcut);
-                self.back_tab.set(back);
+                let (arrival, stopped) =
+                    self.begin_with_lease(opening, Instant::now(), shortcut, landing);
                 let due = arrival.due;
                 let waiting = Rc::clone(self);
                 self.root.run(|| {
@@ -290,13 +317,22 @@ impl Panel {
                 });
                 let task = move || {
                     if arrival.live(Instant::now()) {
-                        Os::frame(opening, position)
+                        Os::frame(opening, position, permit)
                     } else {
-                        Some(None)
+                        Some(Ok(None))
                     }
                 };
                 app::ask(task, Some(due), self.root, move |frame| {
-                    panel.open(opening, frame.flatten().flatten());
+                    match frame.flatten() {
+                        Some(Err(_)) => {
+                            if panel.opening.get() == Some(opening) {
+                                panel.opening.set(None);
+                                panel.stop_arrival();
+                                panel.tell(TypingEvent::PlacementChanged(opening));
+                            }
+                        }
+                        frame => panel.open(opening, frame.and_then(Result::ok).flatten()),
+                    }
                 });
             }
             TypingAsk::Hide { opening, .. } => {
@@ -332,6 +368,7 @@ impl Panel {
         if self.opening.get() != Some(opening) {
             return None;
         }
+        self.close_dismissal();
         self.retire_connections();
         self.opening.set(None);
         if let Some(header) = self.header.get() {
@@ -346,7 +383,7 @@ impl Panel {
 
     #[cfg(test)]
     fn begin(&self, opening: u64, now: Instant) -> (Arrival, async_channel::Receiver<()>) {
-        self.begin_with_lease(opening, now, None)
+        self.begin_with_lease(opening, now, None, None)
     }
 
     fn begin_with_lease(
@@ -354,20 +391,19 @@ impl Panel {
         opening: u64,
         now: Instant,
         shortcut: Option<PairedLease>,
+        landing: Option<Landing>,
     ) -> (Arrival, async_channel::Receiver<()>) {
+        self.close_dismissal();
         self.retire_connections();
         self.stop_arrival();
-        self.back_tab.set(None);
+        self.landing.set(landing);
         self.closing.set(None);
         self.fit.take();
         self.admission.set(Admission::Placing);
         if let Some((_, shown)) = self.presentation {
             shown.set(None);
         }
-        if let Some(header) = self.header.get() {
-            header.navigation.set(Navigation::default());
-            header.admitted.set(false);
-        }
+        self.reset_composer();
         let (stop, stopped) = async_channel::bounded(1);
         let arrival = Arrival {
             opening,
@@ -409,6 +445,7 @@ impl Panel {
         self.retire_connections();
         self.window_life.set(None);
         self.field.set(None);
+        self.editor.set(None);
         if let Some(header) = self.header.take() {
             header.admitted.set(false);
         }
@@ -478,6 +515,16 @@ impl Panel {
     }
 
     fn finish(&self, opening: u64, event: TypingEvent, now: Instant) {
+        self.finish_with_focus(opening, event, now, ComposerFocus::Request);
+    }
+
+    fn finish_with_focus(
+        &self,
+        opening: u64,
+        event: TypingEvent,
+        now: Instant,
+        focus: ComposerFocus,
+    ) {
         let Some(arrival) = self.arriving.borrow_mut().take_if(|a| a.opening == opening) else {
             return;
         };
@@ -487,15 +534,13 @@ impl Panel {
             self.draft_writer.set(self.view.claim());
             self.tell(event);
             if let Some(header) = self.header.get() {
-                let back = self.back_tab.take();
-                if let Some(tab) = back {
-                    header.navigation.set(self.view.selected(Landing::Tab(tab)));
-                }
+                let asked = self.landing.take();
+                let landing = asked.unwrap_or(Landing::Tab(Tab::Chat));
+                header.navigation.set(self.view.selected(landing));
                 header.admitted.set(true);
-                if let Some(tab) = back {
-                    header.navigate(self.field.get(), self.view, |n| {
-                        n.choose(tab, Intent::Activated)
-                    });
+                if asked.is_some() || focus == ComposerFocus::Deferred {
+                    let field = focus.early().is_none().then(|| self.field.get()).flatten();
+                    header.navigate(field, self.view, |n| n.land(landing));
                 }
             }
         } else {
@@ -591,6 +636,7 @@ impl Panel {
                 && panel.window_life.get() == Some(life)
                 && let Some(opening) = panel.opening.get()
             {
+                panel.close_dismissal();
                 panel.check_departure(opening);
             }
         });
@@ -606,6 +652,16 @@ impl Panel {
         let presentation = self.presentation;
         view()
             .size_full()
+            .on_mouse_enter(move |_: &nsh_core::MouseEvent| {
+                if let Some((reveal, shown)) = presentation {
+                    reveal.panel_hover.set(shown.get_untracked());
+                }
+            })
+            .on_mouse_leave(move |_: &nsh_core::MouseEvent| {
+                if let Some((reveal, _)) = presentation {
+                    reveal.panel_hover.set(None);
+                }
+            })
             .on_key_down(move |key: &nsh_core::KeyEvent| escape.control_escape(life, key))
             .child(
                 native(PANEL_MARKER)
@@ -635,7 +691,7 @@ impl Panel {
                     })
                     .child(typing_view::composer_layer(
                         move || presentation.and_then(|(r, _)| r.composer_frame()),
-                        self.bodies(life, field),
+                        self.with_dismissal(self.bodies(life, field), Os::cursor),
                     )),
             )
     }
@@ -645,7 +701,15 @@ impl Panel {
     /// the UI sent before it served the reopen can be handled after `begin`; the engine dispatches it
     /// no later than the turn after the frame answer, before it can poll the shape answer that shows
     /// the panel.
-    fn escape(&self, life: u64) {
+    fn escape(self: &Rc<Self>, life: u64) {
+        if self.window_life.get() == Some(life)
+            && let Some(serial) = self
+                .dismissal
+                .with_untracked(|pick| pick.as_ref().map(|p| p.serial))
+        {
+            self.dismiss_escape(serial);
+            return;
+        }
         if self.window_life.get() == Some(life)
             && matches!(
                 self.admission.get(),
@@ -661,6 +725,10 @@ impl Panel {
         if self.window_life.get() != Some(life) || self.admission.get() != Admission::Focusing {
             return;
         }
+        self.confirm_focus(ComposerFocus::Request);
+    }
+
+    fn confirm_focus(self: &Rc<Self>, focus: ComposerFocus) {
         let Some(arrival) = self.arriving.borrow().clone() else {
             return;
         };
@@ -669,7 +737,7 @@ impl Panel {
         let due = arrival.due;
         let panel = Rc::clone(self);
         app::ask(
-            move || Some(arrival.live(Instant::now()) && Os::confirm_field(opening)),
+            move || Some(arrival.live(Instant::now()) && Os::confirm_field(opening, focus.early())),
             Some(due),
             self.root,
             move |answer| {
@@ -678,7 +746,7 @@ impl Panel {
                 } else {
                     TypingEvent::Refused(opening)
                 };
-                panel.finish(opening, event, Instant::now());
+                panel.finish_with_focus(opening, event, Instant::now(), focus);
             },
         );
     }
@@ -864,21 +932,30 @@ impl Panel {
         let due = arrival.due;
         let panel = Rc::clone(self);
         let gate = arrival.clone();
+        let field = self.early_composer();
         let task = move || {
             if Os::dock_busy() {
                 return None;
             }
             if !gate.live(Instant::now()) {
-                return Some(Acquired::Told(TypingEvent::Refused(opening)));
+                return Some(Acquired::Told(
+                    TypingEvent::Refused(opening),
+                    ComposerFocus::Deferred,
+                ));
             }
             match Placement::confirmed(opening) {
-                Some(current) if current == place => Os::show(opening).map(Acquired::Told),
+                Some(current) if current == place => {
+                    Os::show(opening, field).map(|(event, focused)| Acquired::Told(event, focused))
+                }
                 Some(_) => Some(Acquired::Replaced),
-                None => Some(Acquired::Told(TypingEvent::Refused(opening))),
+                None => Some(Acquired::Told(
+                    TypingEvent::Refused(opening),
+                    ComposerFocus::Deferred,
+                )),
             }
         };
         app::ask(task, Some(due), self.root, move |answer| {
-            let event = match answer.flatten() {
+            let (event, early) = match answer.flatten() {
                 Some(Acquired::Replaced) => {
                     if panel.admission.get() == Admission::Acquiring
                         && panel
@@ -891,19 +968,25 @@ impl Panel {
                     }
                     return;
                 }
-                Some(Acquired::Told(event)) => event,
-                None => TypingEvent::Refused(opening),
+                Some(Acquired::Told(event, focused)) => (event, focused),
+                None => (TypingEvent::Refused(opening), ComposerFocus::Deferred),
             };
             if event == TypingEvent::Activated(opening)
                 && arrival.live(Instant::now())
                 && panel.opening.get() == Some(opening)
                 && let Some(window) = panel.window.borrow().clone()
-                && let Some(field) = panel.field.get().filter(|f| f.node().is_some())
+                && panel.field.get().is_some_and(|f| f.node().is_some())
             {
                 panel.admission.set(Admission::Focusing);
                 panel.admit_input(&window);
-                field.blur();
-                field.focus();
+                if early == ComposerFocus::Request {
+                    if let Some(field) = panel.field.get() {
+                        field.blur();
+                        field.focus();
+                    }
+                } else {
+                    panel.confirm_focus(early);
+                }
                 // The dock may have moved on while the foreground was taken.
                 if !panel.fit.get().current() {
                     panel.shape(opening);
@@ -932,6 +1015,12 @@ impl Panel {
                     match found {
                         Ok(Some(Location::Elsewhere(front))) if previous == Some(front) => {
                             if panel.opening.get() == Some(opening) {
+                                drop(blocking(move || {
+                                    tracing::debug!(
+                                        opening,
+                                        "the typing panel lost the keyboard to another app"
+                                    );
+                                }));
                                 panel.tell(TypingEvent::Deactivated(opening, Front::Other));
                             }
                             break;
@@ -957,3 +1046,9 @@ impl Panel {
 #[cfg(test)]
 #[path = "panel/tests.rs"]
 mod tests;
+#[cfg(test)]
+pub(super) use tests::ring_fault;
+
+#[cfg(test)]
+#[path = "panel/large_text_tests.rs"]
+mod large_text_tests;

@@ -14,8 +14,10 @@ pub mod io;
 mod prepare;
 mod reaccount;
 mod ready;
+mod redraw;
 mod scenes;
 mod screen;
+mod small;
 mod snapshot;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -25,7 +27,9 @@ use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use kumochi_protocol::message::{Content, RunId, SceneCuts, SceneFailure, SceneId, ThreadId, Work};
+use kumochi_protocol::message::{
+    ConnectionKind, Content, RunId, SceneCuts, SceneFailure, SceneId, ThreadId, Work,
+};
 use kumochi_scene::display::{PaintWork, TextMetricsV1, WideMeasure};
 use kumochi_scene::layout::LayoutState;
 use kumochi_scene::theme::Theme;
@@ -36,11 +40,13 @@ use crate::coordinator::{BuildKey, Effect, Stale, StoreOp};
 use crate::engines::CallId;
 
 pub use call::{CallEnd, CallError, Remaining};
-pub(crate) use digest::{Digest, PrivateScene};
+pub(crate) use digest::Digest;
+pub use digest::PrivateScene;
 pub use io::{Reply, StoredScene, Target, Write};
 pub use prepare::{PrepareJob, Prepared, Shared};
 pub(crate) use reaccount::{ReaccountJob, Reaccounted};
-pub(crate) use screen::{SCREEN_MARKS, ScreenMarks, stored_item};
+pub(crate) use redraw::RedrawPolicy;
+pub(crate) use screen::{SCREEN_MARKS, ScreenMarks, stored_item, stored_small_item};
 pub use snapshot::Snapshot;
 pub(crate) use snapshot::{CHUNK_TARGET, preview_chunks};
 
@@ -99,6 +105,19 @@ pub enum Input {
         /// The typed records in tokenizer order.
         records: crate::dispatch::DrawRecords,
     },
+    /// A local create/add call, with the eligible target set captured for its request.
+    SmallCall {
+        /// The resolved thread.
+        thread: ThreadId,
+        /// The owning build, revoked if its context is withdrawn.
+        build: BuildKey,
+        /// The host's internal call id.
+        call: CallId,
+        /// The eligible target revisions when the request was built.
+        targets: Vec<PrivateScene>,
+        /// The complete native arguments.
+        args: Vec<u8>,
+    },
     /// One closed record of a streamed call, in tokenizer order.
     Record {
         /// The thread.
@@ -152,6 +171,8 @@ pub enum Input {
     },
     /// A ready-wait interval passed while a finished call waited for the shell.
     ReadyWait,
+    /// The shell disconnected without a paint receipt to authorize a redraw clear.
+    RedrawDisconnected,
     /// The shell couldn't prepare a step and stopped its scene at `cut`.
     StepFailed {
         /// The run that committed it.
@@ -165,10 +186,25 @@ pub enum Input {
         /// The cut at the last activated revision.
         cut: StopCut,
     },
-    /// The user cleared these scenes; ids the drawing system doesn't hold are ignored.
+    /// The user cleared these scenes, and calls that have stored no step end with them; ids the
+    /// drawing system doesn't hold are ignored.
     Clear {
         /// The scenes.
         scenes: Vec<SceneId>,
+    },
+    /// The shell cleared exactly these scenes on its own; every other call goes on.
+    ClearScenes {
+        /// The scenes.
+        scenes: Vec<SceneId>,
+    },
+    /// The user dismissed one presented card.
+    Dismiss {
+        /// The card's scene.
+        scene: SceneId,
+        /// The last committed revision the shell knew about.
+        revision: u32,
+        /// The last effective cut the shell knew about.
+        cut_revision: u32,
     },
     /// A terminal whole-scene refusal, including a header rejected before its run was known.
     SceneFailed {
@@ -219,6 +255,8 @@ pub struct Output {
     pub effects: Vec<Effect>,
     /// Calls that ended.
     pub calls: Vec<CallEnd>,
+    /// Scenes whose card the user closed, as a digest could list them just before.
+    pub(crate) dismissed: Vec<PrivateScene>,
 }
 
 /// The drawing system's state.
@@ -240,6 +278,7 @@ pub struct Drawing {
     /// A v1 clear isn't acknowledged yet, so no new scene's first step is written: the store then
     /// never holds more than four uncleared scenes.
     clearing: bool,
+    redraw: Option<redraw::Redraw>,
     theme: Arc<Theme>,
     /// The negotiated measure for all step preparations, including uncounted scenes.
     paint_metrics: Option<TextMetricsV1>,
@@ -268,32 +307,78 @@ struct Held {
 }
 
 /// Which model may read a scene's metadata, from the protected material the requests of the runs
-/// that drew it carried (a picture or a protected digest), whatever its surface.
+/// that drew it carried (a picture or a protected digest) and from who answered those runs,
+/// whatever its surface.
 #[derive(Clone, PartialEq, Eq)]
 enum Author {
     /// Every run that drew it carried none.
     Public,
     /// The runs that carried any carried it for this recipient alone.
     Private(crate::context::PictureRecipient),
+    /// A model on this computer drew in it, so only that server's runs read it.
+    Local(crate::context::ConnectionTag),
     /// Restored with a run that wasn't marked public, a screen scene with no recipient, or drawn
     /// for two recipients: no model gets it.
     Unknown,
+    /// As [`Self::Unknown`], and a run that wasn't the cloud's drew in it: a run it's kept from
+    /// can't draw in it either.
+    Kept,
 }
 
 impl Author {
+    /// The local server whose runs alone may read it.
+    fn tag(&self) -> Option<crate::context::ConnectionTag> {
+        match self {
+            Self::Local(tag) => Some(*tag),
+            Self::Private(recipient) if recipient.route.kind == ConnectionKind::LocalChat => {
+                Some(recipient.route.tag)
+            }
+            Self::Public | Self::Private(_) | Self::Unknown | Self::Kept => None,
+        }
+    }
+
+    /// Whether a run that isn't the cloud's drew in it.
+    fn is_local(&self) -> bool {
+        *self == Self::Kept || self.tag().is_some()
+    }
+
+    /// Whether a model run must not see the scene's content or owner. A compact draw may
+    /// still learn that the stage is full, and a scene name can be taken.
+    fn hides_from(&self, run: &Self) -> bool {
+        self.is_local() && (*self == Self::Kept || self.tag() != run.tag())
+    }
+
+    /// This authorship once no model may read what it covers.
+    fn revoked(&self) -> Self {
+        if self.is_local() {
+            Self::Kept
+        } else {
+            Self::Unknown
+        }
+    }
+
     /// Folds another step's authorship into `self`.
     fn and(self, step: Self) -> Self {
         match (self, step) {
             (author, Self::Public) => author,
-            (Self::Public, Self::Private(recipient)) => Self::Private(recipient),
+            (Self::Public, step) => step,
+            (Self::Local(held), Self::Local(tag)) if held == tag => Self::Local(held),
+            (Self::Local(tag), Self::Private(recipient))
+            | (Self::Private(recipient), Self::Local(tag))
+                if recipient.route == crate::context::Route::local(tag) =>
+            {
+                Self::Private(recipient)
+            }
             (Self::Private(held), Self::Private(recipient)) if held == recipient => {
                 Self::Private(held)
             }
+            (held, step) if held.is_local() || step.is_local() => Self::Kept,
             _ => Self::Unknown,
         }
     }
 
-    /// Whether this authorship came from protected material (`runs.protected = true`).
+    /// Whether this authorship keeps the scene from some model, now and once it's restored
+    /// (`runs.protected = true`).
     const fn is_protected(&self) -> bool {
         !matches!(self, Self::Public)
     }
@@ -324,10 +409,18 @@ enum Job {
         key: BuildKey,
         work: Work,
     },
+    Small {
+        build: BuildKey,
+        call: CallId,
+        targets: Vec<PrivateScene>,
+        args: Vec<u8>,
+    },
     Record {
         run: RunId,
         call: CallId,
         record: Box<Record>,
+        step_position: Option<u32>,
+        wait_for_clear: bool,
     },
     Reject {
         run: RunId,
@@ -351,6 +444,11 @@ enum Job {
     Ready {
         scene: SceneId,
         index: u32,
+    },
+    Dismiss {
+        scene: SceneId,
+        revision: u32,
+        cut_revision: u32,
     },
     /// After a Stop's cuts: the stopped run's scenes the shell named no cut for.
     Unseen {
@@ -394,6 +492,8 @@ enum Wait {
         step: Box<StepWait>,
         write: Write,
         cancel: Arc<AtomicBool>,
+        /// A new scene's first step, laid out and ready to write once no clear is owed.
+        held: bool,
     },
 }
 
@@ -404,11 +504,13 @@ struct StepWait {
     thread: ThreadId,
     scene: Pend,
     step: Arc<Step>,
+    step_position: Option<u32>,
     /// Its thread was deleted: suppress the newcomer but settle committed replacement victims.
     fenced: bool,
     clear_requested: bool,
     /// Its run already reported a loss or the user ended it.
     loss_suppressed: bool,
+    redraw: Vec<redraw::Original>,
     interrupted: Option<CallError>,
     /// The step's wide layout and its resident bytes, which the scene keeps once the write
     /// commits; `None` writes it uncounted.
@@ -509,10 +611,10 @@ impl Drawing {
                 committers: vec![None; usize::try_from(state.revision()).unwrap_or_default()],
                 refused_through: 0,
                 state,
-                author: if stored.public {
-                    Author::Public
-                } else {
-                    Author::Unknown
+                author: match (stored.cloud, stored.public) {
+                    (true, true) => Author::Public,
+                    (true, false) => Author::Unknown,
+                    (false, _) => Author::Kept,
                 },
                 gone: false,
                 replaced: false,
@@ -569,6 +671,15 @@ impl Drawing {
     /// [`Stale`] when the input names a closed run, repeats a call or record already taken,
     /// or answers no pending write; nothing changed.
     pub fn handle(&mut self, input: Input) -> Result<Output, Stale> {
+        self.handle_with(input, RedrawPolicy::Legacy)
+    }
+
+    #[expect(clippy::too_many_lines, reason = "one dispatch arm per drawing input")]
+    pub(crate) fn handle_with(
+        &mut self,
+        input: Input,
+        redraw: RedrawPolicy,
+    ) -> Result<Output, Stale> {
         let mut out = Output::default();
         match input {
             Input::Rejected {
@@ -594,7 +705,24 @@ impl Drawing {
                 thread,
                 run,
                 call,
-                call::CompleteArgs::Checked(records),
+                call::CompleteArgs::Checked(records, redraw),
+                &mut out,
+            )?,
+            Input::SmallCall {
+                thread,
+                build,
+                call,
+                targets,
+                args,
+            } => self.complete_call(
+                thread,
+                build.run,
+                call,
+                call::CompleteArgs::Small {
+                    build,
+                    targets,
+                    args,
+                },
                 &mut out,
             )?,
             Input::Record {
@@ -603,7 +731,7 @@ impl Drawing {
                 call,
                 index,
                 bytes,
-            } => self.closed_record(thread, run, &call, index, &bytes, &mut out)?,
+            } => self.closed_record(thread, run, &call, (index, &bytes), redraw, &mut out)?,
             Input::CallFinished {
                 thread,
                 run,
@@ -615,6 +743,13 @@ impl Drawing {
                 if self.committed_by(run, scene, index, &mut out) {
                     if let Some(at) = self.live(scene) {
                         self.scenes[at].replaced = false;
+                    }
+                    if let Some(redraw) = self
+                        .redraw
+                        .as_mut()
+                        .filter(|redraw| redraw.successor == scene)
+                    {
+                        redraw.notice_on_release = false;
                     }
                     if let Some(ledger) = self.runs.iter_mut().find(|ledger| ledger.run == run) {
                         ledger.loss = None;
@@ -628,6 +763,7 @@ impl Drawing {
                 }
             }
             Input::ReadyWait => self.ready_wait(&mut out),
+            Input::RedrawDisconnected => self.disconnect_redraw(),
             Input::StepFailed {
                 run,
                 scene,
@@ -639,16 +775,39 @@ impl Drawing {
                     tracing::warn!(?reason, "the shell couldn't prepare a step");
                     self.refusal_heard(run, scene, &cut);
                     self.replacement_failed(scene, &mut out);
-                    self.refused(scene, index, &scenes::failure(reason, &cut));
-                    let job = Job::Cut {
-                        scene,
-                        cut,
-                        kind: CutKind::Failed(reason),
-                    };
-                    self.enqueue(job, &mut out);
+                    let failure = scenes::failure(reason, &cut);
+                    self.refused(scene, index, &failure);
+                    if self
+                        .redraw
+                        .as_ref()
+                        .is_some_and(|redraw| redraw.successor == scene)
+                    {
+                        self.end_calls_in(scene, &failure, &mut out);
+                        self.clear_scenes(&[scene], &mut out);
+                    } else {
+                        let job = Job::Cut {
+                            scene,
+                            cut,
+                            kind: CutKind::Failed(reason),
+                        };
+                        self.enqueue(job, &mut out);
+                    }
                 }
             }
             Input::Clear { scenes } => self.clear(&scenes, &mut out),
+            Input::ClearScenes { scenes } => self.clear_scenes(&scenes, &mut out),
+            Input::Dismiss {
+                scene,
+                revision,
+                cut_revision,
+            } => self.enqueue(
+                Job::Dismiss {
+                    scene,
+                    revision,
+                    cut_revision,
+                },
+                &mut out,
+            ),
             Input::SceneFailed { scene } => self.scene_failed(scene, &mut out),
             Input::SceneSkipped { scene } => self.scene_skipped(scene, &mut out),
             Input::ScreenOff => self.screen_off(&mut out),
@@ -663,6 +822,7 @@ impl Drawing {
             Input::Written { serial, reply } => self.written(serial, reply, &mut out)?,
             Input::Prepared { serial, outcome } => self.prepared(serial, outcome, &mut out)?,
         }
+        self.release_held(&mut out);
         self.pump(&mut out);
         self.release_left(&mut out);
         Ok(out)
@@ -721,7 +881,9 @@ impl Drawing {
             });
         writing
             || self.queue.iter().any(|job| {
-                matches!(job, Job::ReplyText { key, .. } | Job::Work { key, .. } if key.run == run)
+                matches!(job,
+                    Job::ReplyText { key, .. } | Job::Work { key, .. } | Job::Small { build: key, .. }
+                    if key.run == run)
                     || matches!(job, Job::Record { run: owner, .. }
                     | Job::Reject { run: owner, .. }
                     | Job::Finish { run: owner, .. } if *owner == run)
@@ -827,11 +989,18 @@ impl Drawing {
         self.pending.is_none() && self.queue.is_empty()
     }
 
-    /// A write is in the store; an owed cut whose write failed isn't.
+    pub(crate) fn has_queued_small(&self, build: BuildKey) -> bool {
+        self.queue
+            .iter()
+            .any(|job| matches!(job, Job::Small { build: owner, .. } if *owner == build))
+    }
+
+    /// A write is in the store or a step is being laid out; an owed cut whose write failed isn't,
+    /// nor is a laid-out step waiting for an owed clear.
     pub fn in_flight(&self) -> bool {
-        self.pending
-            .as_ref()
-            .is_some_and(|pending| pending.in_flight)
+        self.pending.as_ref().is_some_and(|pending| {
+            pending.in_flight && !matches!(pending.wait, Wait::Prepare { held: true, .. })
+        })
     }
 
     /// A cut is in the store or owed to it, so the shared retry backoff must keep growing.
@@ -852,6 +1021,7 @@ impl Drawing {
         let mut out = Output::default();
         if self.clearing != pending {
             self.clearing = pending;
+            self.release_held(&mut out);
             self.pump(&mut out);
         }
         out
@@ -887,7 +1057,12 @@ impl Drawing {
     fn pump(&mut self, out: &mut Output) {
         while self.pending.is_none() {
             self.sweep();
-            if self.clearing && self.queue.front().is_some_and(|job| self.begins_scene(job)) {
+            if self.clearing
+                && self
+                    .queue
+                    .front()
+                    .is_some_and(|job| self.waits_for_clear(job))
+            {
                 return;
             }
             let Some(job) = self.queue.pop_front() else {
@@ -899,7 +1074,25 @@ impl Drawing {
                         .push(Effect::DrawingReplyText { key, text, end });
                 }
                 Job::Work { key, work } => out.effects.push(Effect::DrawingWork { key, work }),
-                Job::Record { run, call, record } => self.record(run, &call, *record, out),
+                Job::Small {
+                    build,
+                    call,
+                    targets,
+                    args,
+                } => {
+                    if let Some(at) = self.open_call(build.run, &call) {
+                        self.intake_small(at, &targets, &args, out);
+                    }
+                }
+                Job::Record {
+                    run,
+                    call,
+                    record,
+                    step_position,
+                    ..
+                } => {
+                    self.record(run, &call, *record, step_position, out);
+                }
                 Job::Reject { run, call, error } => {
                     if let Some(at) = self.open_call(run, &call) {
                         self.fail(at, error, out);
@@ -909,6 +1102,11 @@ impl Drawing {
                 Job::Cut { scene, cut, kind } => self.cut(scene, cut, kind, out),
                 Job::Shown { scene, index } => self.shown(scene, index, out),
                 Job::Ready { scene, index } => self.answered(scene, index, out),
+                Job::Dismiss {
+                    scene,
+                    revision,
+                    cut_revision,
+                } => self.dismiss(scene, revision, cut_revision, out),
                 Job::Unseen { run, named } => self.unseen(run, named, out),
                 Job::ClearVisible => self.clear_visible(out),
             }
@@ -1004,14 +1202,18 @@ impl fmt::Debug for Input {
             Self::Rejected { .. } => "Rejected",
             Self::Call { .. } => "Call",
             Self::CheckedCall { .. } => "CheckedCall",
+            Self::SmallCall { .. } => "SmallCall",
             Self::Record { .. } => "Record",
             Self::CallFinished { .. } => "CallFinished",
             Self::StopScenes { .. } => "StopScenes",
             Self::StepShown { .. } => "StepShown",
             Self::StepReady { .. } => "StepReady",
             Self::ReadyWait => "ReadyWait",
+            Self::RedrawDisconnected => "RedrawDisconnected",
             Self::StepFailed { .. } => "StepFailed",
             Self::Clear { .. } => "Clear",
+            Self::ClearScenes { .. } => "ClearScenes",
+            Self::Dismiss { .. } => "Dismiss",
             Self::SceneFailed { .. } => "SceneFailed",
             Self::SceneSkipped { .. } => "SceneSkipped",
             Self::ClearVisible => "ClearVisible",

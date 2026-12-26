@@ -42,6 +42,39 @@ fn scoped_gate_requires_one_canonical_shell_pid_and_no_other_mode() {
 }
 
 #[test]
+fn a_scoped_gate_brain_runs_only_its_shell_or_that_shells_contained_workers() {
+    let parse = |args: &[&str]| {
+        let args: Vec<std::ffi::OsString> = args.iter().map(Into::into).collect();
+        super::gated(&args)
+    };
+    let pid = std::num::NonZeroU32::new(7).unwrap();
+    assert_eq!(
+        parse(&[constants::PARENT_BOUND, "--gate-shell=7"]),
+        Some(super::Gated::Shell(pid))
+    );
+    assert_eq!(
+        parse(&[constants::SEAL_WORKER_ARG]),
+        Some(super::Gated::Seal)
+    );
+    assert_eq!(parse(&[constants::SVG_WORKER_ARG]), Some(super::Gated::Svg));
+    assert_eq!(
+        parse(&[constants::FORGET_CONTAINERS_ARG]),
+        Some(super::Gated::ForgetContainers)
+    );
+    for bad in [
+        &[][..],
+        &[constants::SEAL_WORKER_ARG, constants::SEAL_WORKER_ARG],
+        &[constants::SEAL_WORKER_ARG, "--gate-shell=7"],
+        &[constants::SVG_WORKER_ARG, constants::SEAL_WORKER_ARG],
+        &[constants::FORGET_CONTAINERS_ARG, "--gate-shell=7"],
+        &[super::VOICE_WORKER],
+        &[super::SCREEN_WORKER],
+    ] {
+        assert_eq!(parse(bad), None, "{bad:?}");
+    }
+}
+
+#[test]
 fn only_the_first_flag_selects_a_route() {
     const LAUNCH: &str = "0123456789abcdef0123456789abcdef";
     let diagnostics = [
@@ -57,8 +90,21 @@ fn only_the_first_flag_selects_a_route() {
         (&["--screen"], Route::Screen),
         (&["--screen", "--parent-bound"], Route::Screen),
         (&["--speech"], Route::Speech),
-        (&["--speech", "--parent-bound"], Route::Speech),
+        (
+            &["--speech", "--parent-bound"],
+            if cfg!(speech_leaf_fixture) {
+                Route::BadArguments
+            } else {
+                Route::Speech
+            },
+        ),
         (&["--voice"], Route::Voice),
+        (&["--seal-worker"], Route::Seal),
+        (&["--seal-worker", "--parent-bound"], Route::BadArguments),
+        (&["--svg-worker"], Route::Svg),
+        (&["--svg-worker", "a.svg"], Route::BadArguments),
+        (&["--forget-containers"], Route::ForgetContainers),
+        (&["--forget-containers", "Other"], Route::BadArguments),
         (&["--mcp-bridge"], Route::Bridge(String::new())),
         (
             &["--mcp-bridge", "--parent-bound"],
@@ -69,7 +115,10 @@ fn only_the_first_flag_selects_a_route() {
             &["--mcp-bridge", LAUNCH, "--parent-bound"],
             Route::Bridge(LAUNCH.to_owned()),
         ),
-        (&["--parent-bound"], Route::ParentBound(StartMode::Normal)),
+        (
+            &["--parent-bound"],
+            Route::ParentBound(StartMode::Normal.into()),
+        ),
         (&["--parent-bound", ""], Route::BadArguments),
         (&["--parent-bound", "--screen"], Route::BadArguments),
     ] {
@@ -94,7 +143,7 @@ fn only_the_first_flag_selects_a_route() {
 #[test]
 fn only_a_mac_first_light_debug_brain_takes_the_draw_replay_argument() {
     let draw = if cfg!(all(target_os = "macos", draw_replay)) {
-        Route::ParentBound(StartMode::Draw)
+        Route::ParentBound(StartMode::Draw.into())
     } else {
         Route::BadArguments
     };
@@ -114,6 +163,40 @@ fn only_a_mac_first_light_debug_brain_takes_the_draw_replay_argument() {
         (&["--draw-replay"], Route::Detached),
     ] {
         assert!(route(args.iter().map(Into::into)) == expected, "{args:?}");
+    }
+}
+
+#[test]
+fn only_a_debug_owned_brain_takes_one_valid_live_budget() {
+    // Acceptance is exercised only by a Mac Dev debug build; elsewhere this tests refusal.
+    let parse = |args: &[&str]| route(args.iter().map(Into::into));
+    for (arg, count) in [
+        ("--live-budget=1", 1),
+        ("--live-budget=4294967295", u32::MAX),
+    ] {
+        let expected = if cfg!(debug_assertions)
+            && super::admits_parent_bound(constants::ProductIdentity::ACTIVE)
+        {
+            Route::ParentBound(constants::ParentBoundStart {
+                mode: StartMode::Normal,
+                live_budget: Some(count),
+            })
+        } else {
+            Route::BadArguments
+        };
+        assert!(parse(&["--parent-bound", arg]) == expected, "{arg}");
+    }
+    for extra in [
+        &["--live-budget="][..],
+        &["--live-budget=0"],
+        &["--live-budget=-1"],
+        &["--live-budget=4294967296"],
+        &["--live-budget=1", "--live-budget=2"],
+        &["--live-budget=1", "--draw-replay"],
+    ] {
+        let mut args = vec!["--parent-bound"];
+        args.extend_from_slice(extra);
+        assert!(parse(&args) == Route::BadArguments, "{extra:?}");
     }
 }
 
@@ -165,7 +248,14 @@ fn non_unicode_arguments_follow_the_same_position_rules_without_panicking() {
             Route::Bridge(launch.to_owned()),
         ),
         (vec!["--screen".into(), invalid()], Route::Screen),
-        (vec!["--speech".into(), invalid()], Route::Speech),
+        (
+            vec!["--speech".into(), invalid()],
+            if cfg!(speech_leaf_fixture) {
+                Route::BadArguments
+            } else {
+                Route::Speech
+            },
+        ),
         (
             vec!["--image-check".into(), invalid()],
             Route::Diagnostic(DevCheck::Image),

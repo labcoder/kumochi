@@ -13,8 +13,8 @@ use std::time::Duration;
 
 use kumochi_protocol::Secret;
 use kumochi_protocol::message::{
-    AccountOp, AccountRecovery, AccountView, Action, ConnectionKind, ControlToShell, DataToShell,
-    ErrorKey, ModelInfo, ModelSlug, PlanState, ScreenHolds, ScreenOff, SettingsOp, UserError,
+    AccountOp, AccountRecovery, AccountView, Action, ConnectionKind, ControlToShell, ErrorKey,
+    FallbackReason, LocalModelList, ModelInfo, PlanState, SettingsOp, UserError,
 };
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::{AbortHandle, JoinHandle};
@@ -130,11 +130,18 @@ pub(crate) enum Event {
         proof: Proof,
     },
     /// The local server check started under `generation` answered: what its list says of its
-    /// model.
+    /// model, and the context size it gives, if any.
     LocalChecked {
         generation: u64,
-        result:
-            Result<crate::connections::local::catalog::Listed, crate::connections::local::Failure>,
+        result: Result<
+            (crate::connections::local::catalog::Listed, Option<u32>),
+            crate::connections::local::Failure,
+        >,
+    },
+    /// The model list Settings asked for under `generation` was read, or wasn't.
+    LocalListed {
+        generation: u64,
+        result: Result<LocalModelList, UserError>,
     },
 }
 
@@ -158,6 +165,7 @@ struct Catalog {
     /// Moves whenever the account stops being usable; a read started before is dropped.
     epoch: u64,
     usable: bool,
+    stopped: bool,
     /// The read out, while it waits for the bearer, its client or the answer.
     read: Option<AbortHandle>,
     /// The last successful read, cleared as a unit when the account stops being usable.
@@ -190,6 +198,7 @@ impl Catalog {
         reason = "one predicate drives both the usability edge and the retained flag"
     )]
     fn set_usable(&mut self, usable: bool) {
+        let usable = usable && !self.stopped;
         if self.usable && !usable {
             self.epoch += 1;
             self.cancel();
@@ -431,6 +440,13 @@ impl Accounts {
         &self.state.gate
     }
 
+    pub(super) fn retire_after_erase(&mut self) {
+        self.state.retire_sign_in_after_erase();
+        drop(self.listener.take());
+        self.catalog.stopped = true;
+        self.catalog.set_usable(false);
+    }
+
     async fn stopped(
         released: &mut Option<oneshot::Receiver<()>>,
         released_at: &mut Option<Instant>,
@@ -518,7 +534,9 @@ impl Accounts {
             }
             Event::Connection(event) => return self.connection_event(event),
             // The brain takes these first; one drained here, at shutdown, counts for nothing.
-            Event::LocalChecked { .. } | Event::Replacement(..) => return Vec::new(),
+            Event::LocalChecked { .. } | Event::LocalListed { .. } | Event::Replacement(..) => {
+                return Vec::new();
+            }
             Event::Machine(input) => input,
             Event::AudioRepaired => {
                 self.catalog.unsent |= self.catalog.listing.is_some();
@@ -667,7 +685,7 @@ impl Accounts {
                             .catalog
                             .listing
                             .as_ref()
-                            .map_or_default(|listing| listing.images.clone()),
+                            .map(|listing| listing.images.clone()),
                     });
                 }
                 Some((_, Some(Proof::Unproved))) | None => {
@@ -732,6 +750,18 @@ impl Accounts {
             .map(|listing| listing.models.as_slice())
     }
 
+    /// Why no catalog was read, once the last read failed. Starting another read clears it. Most
+    /// failures read as offline whatever came back, so only the ones that say more are named.
+    pub(super) fn unread(&self) -> Option<FallbackReason> {
+        Some(match self.catalog.failure.as_ref()?.key() {
+            ErrorKey::PlanUnavailable | ErrorKey::AccountMisconfigured => {
+                FallbackReason::PlanUnavailable
+            }
+            ErrorKey::TrustStoreUnavailable => FallbackReason::Unreachable,
+            _ => FallbackReason::Unavailable,
+        })
+    }
+
     #[cfg(test)]
     pub(super) fn catalog_read_pending(&self) -> bool {
         self.catalog.read.is_some()
@@ -752,53 +782,9 @@ impl Accounts {
         self.catalog.listing = Some(Listing::fixture(models, images));
     }
 
-    /// Whether `slug` on `connection` can be sent an image: the catalog's own model on the
-    /// account's connection, listed as taking image input. Nothing else does, so the screen is
-    /// skipped before capture.
-    pub(super) fn takes_images(&self, connection: ConnectionKind, slug: &ModelSlug) -> bool {
-        connection == ConnectionKind::ChatGpt
-            && self
-                .catalog
-                .listing
-                .as_ref()
-                .is_some_and(|listing| listing.images.contains(slug))
-    }
-
-    /// The image gate: whether a hold for `recipient` also shows the model a picture of the screen,
-    /// given whether this platform has display capture and whether the user allows it.
-    /// With no catalog read, or no model chosen, it isn't known yet, so it's `NotReady` rather
-    /// than `ModelCantSee`; the switch comes first, so turning it off always reads as off.
-    #[expect(
-        clippy::fn_params_excessive_bools,
-        reason = "the caller supplies the platform's capture and the user's switch"
-    )]
-    pub(super) fn screen_holds(
-        &self,
-        recipient: Option<(ConnectionKind, &ModelSlug)>,
-        capture: bool,
-        enabled: bool,
-    ) -> ScreenHolds {
-        if !capture {
-            return ScreenHolds::Off(ScreenOff::Unsupported);
-        }
-        if !enabled {
-            return ScreenHolds::Off(ScreenOff::TurnedOff);
-        }
-        let (Some(models), Some((connection, slug))) = (self.models(), recipient) else {
-            return ScreenHolds::Off(ScreenOff::NotReady);
-        };
-        models
-            .iter()
-            .find(|info| info.slug == *slug)
-            .filter(|_| self.takes_images(connection, slug))
-            .map_or(ScreenHolds::Off(ScreenOff::ModelCantSee), |info| {
-                ScreenHolds::On {
-                    model: info.display_name.clone(),
-                    connection,
-                    slug: slug.clone(),
-                    revision: kumochi_protocol::message::NoticeRevision::FIRST,
-                }
-            })
+    /// Whether [`Self::models_unsent`] has one to give.
+    pub(super) fn models_owed(&self) -> bool {
+        self.catalog.unsent
     }
 
     /// The catalog for the shell, once each time it changes or a shell connects.
@@ -1007,7 +993,8 @@ impl Brain {
 
     /// The brain's own repair of `default_model`, for one connection's half: Claude Code's only
     /// while `ChatGPT` has no account at all, else `ChatGPT`'s, so a session that ends for a while
-    /// never moves anyone to Claude Code. An invalid default is never touched.
+    /// never moves anyone to Claude Code. It starts from the default in effect, so the model on this
+    /// computer that stands in for none saved isn't replaced. An invalid default is never touched.
     pub(super) fn repaired_default(&self) -> Option<kumochi_protocol::message::ModelChoice> {
         if matches!(
             self.config.default_choice(),
@@ -1015,7 +1002,7 @@ impl Brain {
         ) {
             return None;
         }
-        let current = &self.config.view().default_model;
+        let current = self.default_model();
         if matches!(self.account.view(), AccountView::SignedOut { .. }) {
             return self.claude.repaired_default(current.as_ref());
         }
@@ -1053,6 +1040,9 @@ impl Brain {
         }
         if let Event::LocalChecked { generation, result } = event {
             return self.local_checked(generation, result, link);
+        }
+        if let Event::LocalListed { generation, result } = event {
+            return self.local_listed(generation, result, link);
         }
         // A stale check's answer reaches neither the account nor anything after it here.
         if let Event::Proof {
@@ -1094,6 +1084,7 @@ impl Brain {
         self.availability_changed(link.as_deref_mut())
             .map_err(|_| Full)?;
         self.key_changed(link.as_deref_mut())?;
+        self.tell_implied_default(link.as_deref_mut())?;
         if read {
             self.repair_default(link.as_deref_mut())?;
         }
@@ -1105,10 +1096,7 @@ impl Brain {
             .try_for_each(|frame| link.control(&self.composed(frame)))?;
         self.key_models(link)?;
         match self.account.models_unsent() {
-            Some(models) => link.data(&DataToShell::Models {
-                connection: kumochi_protocol::message::ConnectionKind::ChatGpt,
-                models,
-            }),
+            Some(models) => self.send_models(link, ConnectionKind::ChatGpt, models),
             None => Ok(()),
         }
     }
@@ -1279,13 +1267,11 @@ async fn revoke_task(
         events.send(Input::Revoked(Vec::new())).ok();
         return;
     }
-    let ended = match account_http(http, deadline, std::future::pending()).await {
-        Ok(http) if opened.may_revoke() => {
-            Input::Revoked(revoke(&http, entries, deadline, backoff).await)
-        }
-        _ => Input::Revoked(Vec::new()),
+    let confirmed = match account_http(http, deadline, std::future::pending()).await {
+        Ok(http) if opened.may_revoke() => revoke(&http, entries, deadline, backoff).await,
+        _ => Vec::new(),
     };
-    events.send(ended).ok();
+    events.send(Input::Revoked(confirmed)).ok();
 }
 
 /// Reads the catalog with the bearer `wait` brings, telling the account on `reads` when the

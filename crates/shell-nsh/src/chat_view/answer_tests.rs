@@ -1,7 +1,7 @@
 //! A settled answer mounted in a real text view: what untrusted Markdown can and can't reach.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
@@ -51,6 +51,7 @@ impl Component for App {
             &catalog(),
             Conversation::new(Chat::default()),
             kumochi_shell_core::threads::chat::RowKey::Answer(kumochi_protocol::message::RunId(0)),
+            signal(BTreeMap::new()),
             |_| {},
         )
     }
@@ -450,6 +451,12 @@ fn copy_code_reports_what_the_clipboard_did() {
     m.press(copy, 1);
     assert_eq!(m.clipboard.text().as_deref(), Some("let x = 1;"));
     assert!(m.says("Copied"));
+    let (&id, caption) = m.text.iter().find(|(_, t)| t.text == "Copied").unwrap();
+    assert_eq!(caption.selectable, Some(false));
+    assert_eq!(
+        m.props[&m.parents[&id]].accessibility.live_region,
+        nsh_core::LiveRegion::Polite
+    );
 
     m.clipboard.set_text(Some("keep this".into()));
     let mut declared = app_capabilities();

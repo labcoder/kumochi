@@ -178,15 +178,24 @@ impl Stage {
 
     /// `host` opened on an 8 by 8 display at `scale`.
     pub fn opened_at(&self, host: HostId, request: RequestId, scale: f32) -> Event {
-        let result = Ok(Opened {
-            scale,
-            size: [8, 8],
-            excluded: None,
-        });
+        self.opened_on(
+            host,
+            request,
+            Opened {
+                scale,
+                size: [8, 8],
+                origin: [0, 0],
+                excluded: None,
+            },
+        )
+    }
+
+    /// `host` opened on the display selected by the fixture.
+    pub fn opened_on(&self, host: HostId, request: RequestId, display: Opened) -> Event {
         let report = Report::Opened {
             request,
             host,
-            result,
+            result: Ok(display),
         };
         Event::report(&self.inbox, report)
     }
@@ -218,6 +227,54 @@ impl Stage {
         Some(Event::frame(&self.inbox, report, frame.buf, frame.input))
     }
 
+    /// The answer to the oldest frame, with the clock its hold actually drew.
+    ///
+    /// # Panics
+    /// If that frame carries no hold or did not use the requested frozen clock.
+    #[must_use]
+    pub fn hold_answer(&self, elapsed_ms: u32, frozen_at: Option<Instant>) -> Option<Event> {
+        self.hold_paint_answer(crate::stage::HoldPaint::Timed(elapsed_ms), frozen_at)
+    }
+
+    /// Answers a frozen frame that drew the budget fallback's opaque stroke.
+    ///
+    /// # Panics
+    /// If that frame does not carry the requested frozen hold.
+    #[must_use]
+    pub fn opaque_hold_answer(&self, frozen_at: Instant) -> Option<Event> {
+        self.hold_paint_answer(crate::stage::HoldPaint::Opaque, Some(frozen_at))
+    }
+
+    fn hold_paint_answer(
+        &self,
+        paint: crate::stage::HoldPaint,
+        frozen_at: Option<Instant>,
+    ) -> Option<Event> {
+        self.answer(Outcome::Presented, None).map(|event| {
+            assert_eq!(
+                event.hold_frame().map(|(line, _)| line.frozen_at),
+                Some(frozen_at),
+                "the frame must carry the expected hold clock"
+            );
+            event.with_hold(Some(Ok(paint)))
+        })
+    }
+
+    /// The oldest frame presented without the requested hold mask.
+    ///
+    /// # Panics
+    /// If that frame does not carry a hold.
+    #[must_use]
+    pub fn hold_refused(&self) -> Option<Event> {
+        self.answer(Outcome::Presented, None).map(|event| {
+            assert!(
+                event.hold_frame().is_some(),
+                "a mask refusal must answer a frame carrying a hold"
+            );
+            event.with_hold(Some(Err(())))
+        })
+    }
+
     /// The barrier `request` was taken and its cut presented.
     pub fn cleared(&self, request: RequestId) -> Event {
         let report = Report::Barrier {
@@ -234,10 +291,12 @@ impl Stage {
 
     /// A tick due now.
     pub fn tick(&self, interval: Option<Duration>) -> Event {
-        let tick = Tick {
-            at: Instant::now(),
-            interval,
-        };
+        self.tick_at(Instant::now(), interval)
+    }
+
+    /// A tick due on the fixture's clock.
+    pub fn tick_at(&self, at: Instant, interval: Option<Duration>) -> Event {
+        let tick = Tick { at, interval };
         Event::report(&self.inbox, Report::Tick(tick))
     }
 }

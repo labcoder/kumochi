@@ -1133,15 +1133,28 @@ fn open_connection(
     policy: host::Policy,
     machine: impl FnOnce() -> Option<Machine>,
 ) -> Result<(Connection, i64, Option<Machine>), AuthorityError> {
+    let erased_custody = matches!(policy, host::Policy::ReadInline)
+        .then_some(session.custody())
+        .flatten();
+    if erased_custody.is_some_and(|lock| !lock.erase_authority_held(session.authority_path())) {
+        return Err(AuthorityError::HostMachine);
+    }
+    let open = |flags| {
+        let conn = Connection::open_with_flags(session.authority_path(), flags)?;
+        if erased_custody.is_some_and(|lock| !lock.store_observed(session.authority_path())) {
+            return Err(AuthorityError::HostMachine);
+        }
+        Ok(conn)
+    };
     let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     flags.set(OpenFlags::SQLITE_OPEN_CREATE, missing == Missing::Create);
-    if matches!(policy, host::Policy::ParentBound) {
+    if matches!(policy, host::Policy::ParentBound) || erased_custody.is_some() {
         if !host_machine::admitted_leaf(session.authority_path()) {
             return Err(AuthorityError::HostMachine);
         }
         flags.insert(OpenFlags::SQLITE_OPEN_NOFOLLOW);
     }
-    let mut conn = Connection::open_with_flags(session.authority_path(), flags)?;
+    let mut conn = open(flags)?;
     let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
     let inline = match (version, policy) {
         (0, host::Policy::ParentBound) => {
@@ -1169,7 +1182,7 @@ fn open_connection(
     if machine.is_some() {
         drop(conn);
         flags.remove(OpenFlags::SQLITE_OPEN_CREATE);
-        conn = Connection::open_with_flags(session.authority_path(), flags)?;
+        conn = open(flags)?;
         let reopened: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
         if reopened != version {
             return Err(AuthorityError::HostMachine);

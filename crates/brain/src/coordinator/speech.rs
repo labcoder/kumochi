@@ -54,16 +54,23 @@ impl fmt::Debug for Synthesized {
 }
 
 impl Coordinator {
-    /// The run ends `Done` once its speech is final; until then it drains.
+    /// The run ends `Done` once its speech is final; until then it drains, and the shell is told
+    /// once that only speech is left. While a delete holds back a step of the run, it isn't told:
+    /// that step may still come, so a stop still ends the drawing too.
     pub(super) fn complete(&mut self, run: RunId, effects: &mut Vec<Effect>) -> Result<(), Stale> {
         self.current(run)?.finishing = true;
         self.fence_mcp(effects);
+        let step_held = self.holds_step(run);
         let current = self.current(run)?;
         if let Some(reply) = &mut current.reply {
             let mut out = Vec::new();
+            let writing = !reply.is_closed();
             reply.close(&mut out);
             carry(current, out, effects);
             if !reply_final(current) {
+                if writing && !step_held {
+                    carry_data(current, DataToShell::ReplyWritten { run }, effects);
+                }
                 return Ok(());
             }
         }
@@ -168,6 +175,15 @@ impl Coordinator {
         }
     }
 
+    fn voice_removed(&mut self, run: RunId, effects: &mut Vec<Effect>) -> Result<(), Stale> {
+        if self.has_preview(run) {
+            self.revoke_preview(run, effects);
+        } else {
+            revoke(self.current(run)?, Revoker::Brain, effects);
+        }
+        Ok(())
+    }
+
     pub(super) fn speech_input(
         &mut self,
         input: Input,
@@ -195,8 +211,9 @@ impl Coordinator {
                 }
                 return Ok(());
             }
-            Input::SpokenReplies { loaded } => {
-                self.spoken = loaded;
+            Input::VoiceRemoved { run } => return self.voice_removed(run, effects),
+            Input::SpokenReplies { language } => {
+                self.spoken = language;
                 return Ok(());
             }
             Input::DrainTimeout { run, epoch } => {
@@ -409,6 +426,31 @@ fn segment_hint(run: &mut Run, segment: SegmentId, effects: &mut Vec<Effect>) {
     }
 }
 
+pub(super) fn unsegmented_hint(run: &mut Run, start: usize, effects: &mut Vec<Effect>) {
+    let Hints::Open(previous) = run.progress.speech_hints else {
+        return;
+    };
+    if let (Ok(text_start), Ok(text_end)) = (
+        u32::try_from(start),
+        u32::try_from(run.progress.delivered_bytes),
+    ) && previous <= text_start
+        && text_start < text_end
+    {
+        run.progress.speech_hints = Hints::Open(text_end);
+        carry_data(
+            run,
+            DataToShell::ReplyUnsegmented {
+                run: run.id,
+                text_start,
+                text_end,
+            },
+            effects,
+        );
+    } else {
+        stop_hints(run, effects);
+    }
+}
+
 pub(super) fn carry_data(run: &mut Run, frame: DataToShell, effects: &mut Vec<Effect>) {
     if let Some(behind) = run.held.back_mut() {
         behind.push(frame);
@@ -478,11 +520,16 @@ pub(super) fn speech_effect(
         }),
         Speech::Pcm(pcm) => Effect::Data(DataToShell::SpeechPcm(pcm)),
         Speech::DecisionTaken(key) => Effect::Control(ControlToShell::SpeechDecisionTaken(key)),
-        Speech::Speak { segment, text } => Effect::Speak {
+        Speech::Speak {
+            segment,
+            text,
+            language,
+        } => Effect::Speak {
             run: id,
             segment,
             rate,
             text: text.into(),
+            language,
         },
         Speech::Credit(samples) => Effect::Credit { run: id, samples },
         Speech::Cancel => Effect::CancelSpeech { run: id },

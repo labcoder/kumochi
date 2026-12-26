@@ -170,6 +170,15 @@ fn a_moved_store_opens_creates_and_syncs_only_in_the_held_folder() {
     let product = Product::new("held-store-moved");
     product.bind();
     let moved = product.move_aside();
+    assert!(
+        crate::platform::free_space(&product.path).is_ok_and(|bytes| bytes > 0),
+        "the capacity belongs to the held volume even after a rename"
+    );
+    assert_eq!(
+        crate::platform::free_space(&moved).unwrap_err().kind(),
+        io::ErrorKind::PermissionDenied,
+        "a path custody didn't walk cannot select the volume"
+    );
     let store = Store::open(&product.store()).expect("the store opens through the held folder");
     assert!(
         fs::symlink_metadata(&product.path).is_err(),

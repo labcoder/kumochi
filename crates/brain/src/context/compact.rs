@@ -143,6 +143,7 @@ pub(crate) fn compaction(
         generation,
         covers: (first, through),
         built: Built {
+            left_out: false,
             request: ModelRequest {
                 choice: run.choice.clone(),
                 instructions,
@@ -226,6 +227,7 @@ pub(crate) fn rewrite(
             generation,
             covers: (previous.first, previous.last),
             built: Built {
+                left_out: false,
                 request,
                 sources: vec![thread],
             },

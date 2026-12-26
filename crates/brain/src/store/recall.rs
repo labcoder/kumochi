@@ -7,6 +7,7 @@ use rusqlite::{OptionalExtension as _, params};
 use serde_json::{Value, json};
 
 use super::context::Snapshot;
+use super::threads::{CLOUD_EVENT, CLOUD_USE, LOCAL_THREAD};
 use super::{StoreError, row_id};
 use crate::context::{Origin, REMOVED, UNAVAILABLE};
 use crate::recall::{
@@ -82,6 +83,8 @@ fn prefix(text: &str, fits: impl Fn(&str) -> bool) -> usize {
 }
 
 impl Snapshot<'_> {
+    /// Whether `origin` may read `task`. A task kept from cloud models whole answers as an id with no
+    /// task does, so asking for one never tells that it exists.
     fn live_task(&self, task: u64, origin: Origin) -> Result<bool, Error> {
         if own(origin).is_some_and(|own| own != task) {
             return Err(Error::NotHere);
@@ -89,11 +92,18 @@ impl Snapshot<'_> {
         let source = self.source(ThreadId(task)).map_err(|_| Error::Read)?;
         if source
             .as_ref()
-            .is_some_and(|source| source.kind == ThreadKind::Main || source.local)
+            .is_some_and(|source| source.kind == ThreadKind::Main)
         {
             return Err(Error::NotHere);
         }
-        Ok(source.is_some_and(|source| source.live && source.kind == ThreadKind::Thread))
+        Ok(source.is_some_and(|source| source.live && !source.local))
+    }
+
+    /// What stands for a task chosen while it could be read: a hidden one isn't said to be deleted.
+    fn why_unread(&self, task: u64) -> Result<&'static str, Error> {
+        let source = self.source(ThreadId(task)).map_err(|_| Error::Read)?;
+        let hidden = source.is_some_and(|source| source.live && source.local);
+        Ok(if hidden { UNAVAILABLE } else { REMOVED })
     }
 
     fn recall_events(
@@ -104,14 +114,14 @@ impl Snapshot<'_> {
         origin: Origin,
         limit: usize,
     ) -> Result<Vec<Event>, Error> {
-        let mut statement = sql(self.0.prepare(
+        let mut statement = sql(self.0.prepare(&format!(
             "SELECT e.id, e.kind, e.text FROM events e JOIN threads t ON t.id=e.thread
              WHERE e.thread=?1 AND e.id BETWEEN ?2 AND ?3
              AND (?4 IS NULL OR e.thread=?4) AND t.state='live' AND t.kind='thread'
-             AND t.connection IS NOT 'local_chat'
+             AND NOT {LOCAL_THREAD} AND {CLOUD_EVENT}
              AND e.kind IN ('user','assistant_text') AND e.text IS NOT NULL
              ORDER BY e.id LIMIT ?5",
-        ))?;
+        )))?;
         let rows = sql(statement.query_map(
             params![
                 key(task)?,
@@ -140,14 +150,18 @@ impl Snapshot<'_> {
                 {
                     return Err(Error::NoTask);
                 }
-                let mut statement = sql(self.0.prepare(
+                // shortcut: bm25 weighs a word by how often every indexed row has it, local rows
+                // too, so they can shift the order of cloud hits though none is ever one; give
+                // cloud rows an index of their own if that order comes to matter.
+                let mut statement = sql(self.0.prepare(&format!(
                     "SELECT e.thread,e.id FROM events_fts JOIN events e ON e.id=events_fts.rowid
                      JOIN threads t ON t.id=e.thread WHERE events_fts MATCH ?1
                      AND (?2 IS NULL OR e.thread=?2) AND (?3 IS NULL OR e.thread=?3)
-                     AND t.state='live' AND t.kind='thread' AND t.connection IS NOT 'local_chat'
+                     AND t.state='live' AND t.kind='thread' AND NOT {LOCAL_THREAD}
+                     AND {CLOUD_EVENT}
                      AND e.kind IN ('user','assistant_text')
                      ORDER BY bm25(events_fts),e.id DESC LIMIT ?4",
-                ))?;
+                )))?;
                 let rows = sql(statement.query_map(
                     params![
                         words(query)?,
@@ -225,11 +239,11 @@ impl Snapshot<'_> {
         if origin != Origin::Kumo {
             return Err(Error::NotHere);
         }
-        let mut statement = sql(self.0.prepare(
-            "SELECT id FROM threads
-             WHERE kind='thread' AND state='live' AND connection IS NOT 'local_chat'
-             ORDER BY updated_ms DESC,id DESC LIMIT ?1",
-        ))?;
+        let mut statement = sql(self.0.prepare(&format!(
+            "SELECT t.id FROM threads t
+             WHERE t.kind='thread' AND t.state='live' AND NOT {LOCAL_THREAD}
+             ORDER BY {CLOUD_USE} DESC,t.id DESC LIMIT ?1",
+        )))?;
         let rows = sql(statement.query_map(
             params![i64::try_from(TASKS + 1).map_err(|_| Error::Invalid)?],
             |row| row.get::<_, i64>(0).map(row_id),
@@ -261,11 +275,14 @@ impl Snapshot<'_> {
 
     fn metadata(&self, task: u64) -> Result<Value, Error> {
         sql(self.0.query_row(
-            "SELECT t.title,t.updated_ms,r.state,
-             EXISTS(SELECT 1 FROM runs a WHERE a.thread=t.id AND a.state='active')
-             FROM threads t LEFT JOIN runs r
-             ON r.id=(SELECT max(id) FROM runs WHERE thread=t.id)
-             WHERE t.id=?1",
+            &format!(
+                "SELECT t.title,{CLOUD_USE},r.state,
+                 EXISTS(SELECT 1 FROM runs a
+                        WHERE a.thread=t.id AND a.state='active' AND a.cloud=1)
+                 FROM threads t LEFT JOIN runs r
+                 ON r.id=(SELECT max(id) FROM runs WHERE thread=t.id AND cloud=1)
+                 WHERE t.id=?1"
+            ),
             [key(task)?],
             |row| {
                 let state: Option<String> = row.get(2)?;
@@ -341,7 +358,7 @@ impl Snapshot<'_> {
                 continue;
             }
             if !available? {
-                quoted.push(json!({"task":task,"note":REMOVED}));
+                quoted.push(json!({"task":task,"note":self.why_unread(task)?}));
                 continue;
             }
             let mut value = match selection {
@@ -349,9 +366,12 @@ impl Snapshot<'_> {
                     let found = sql(self
                         .0
                         .query_row(
-                            "SELECT snippet(events_fts,0,'','',' … ',24) FROM events_fts
-                         JOIN events e ON e.id=events_fts.rowid WHERE events_fts MATCH ?1
-                         AND e.id=?2 AND e.thread=?3 AND e.kind IN ('user','assistant_text')",
+                            &format!(
+                                "SELECT snippet(events_fts,0,'','',' … ',24) FROM events_fts
+                                 JOIN events e ON e.id=events_fts.rowid
+                                 WHERE events_fts MATCH ?1 AND e.id=?2 AND e.thread=?3
+                                 AND e.kind IN ('user','assistant_text') AND {CLOUD_EVENT}"
+                            ),
                             params![words(query)?, key(hits[at].event)?, key(task)?],
                             |row| row.get::<_, String>(0),
                         )

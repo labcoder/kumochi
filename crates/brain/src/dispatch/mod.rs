@@ -27,8 +27,11 @@ use crate::context::{HistoryRef, Origin, ToolSchema};
 use crate::engines::{CallId, ToolName};
 
 pub use draw::DrawRecords;
+#[cfg(any(test, debug_assertions))]
+pub(crate) use draw::sent;
 pub(crate) use draw::{
-    opens_string_records, record as validate_draw_record, string_records, validate as validate_draw,
+    fit_draw, opens_string_records, record as validate_draw_record, string_records,
+    validate as validate_draw,
 };
 pub use history::{ReadCall, ReadFinished};
 pub(crate) use ledger::{DrawEnd, Drawn, Ledger};
@@ -392,8 +395,8 @@ pub(crate) enum Dispatch {
 /// acknowledgement, so nothing has to be read back from the answer. It holds ids only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Then {
-    /// A local issue draft committed; reread history without granting consent.
-    IssueDrafted,
+    /// A local issue draft committed in this thread; reread history without granting consent.
+    IssueDrafted(ThreadId),
     /// Move the user's input to the task, if the shell still agrees.
     Focus(ThreadId),
     /// The task exists: the shell reads its list again, and the input moves when `focus`.
@@ -428,6 +431,7 @@ pub(crate) enum Step {
 
 pub(crate) enum CallInput<'a> {
     Complete(&'a [u8]),
+    SmallDraw(&'a [u8]),
     Draw(DrawAction),
 }
 
@@ -451,6 +455,7 @@ impl<'a> From<&'a Vec<u8>> for CallInput<'a> {
 
 pub(crate) enum DrawAction {
     Complete(Result<draw::DrawArgs, crate::drawing::CallError>),
+    Small(Vec<u8>),
     Start,
     Record { index: u32, bytes: Vec<u8> },
     Finish(Option<crate::drawing::CallError>),
@@ -460,6 +465,7 @@ impl fmt::Debug for DrawAction {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Complete(_) => "CompleteDraw",
+            Self::Small(_) => "SmallDraw",
             Self::Start => "StartDraw",
             Self::Record { .. } => "DrawRecord",
             Self::Finish(_) => "FinishDraw",
@@ -470,7 +476,9 @@ impl fmt::Debug for DrawAction {
 impl fmt::Debug for CallInput<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Complete(bytes) => f.debug_tuple("CompleteCall").field(&bytes.len()).finish(),
+            Self::Complete(bytes) | Self::SmallDraw(bytes) => {
+                f.debug_tuple("CompleteCall").field(&bytes.len()).finish()
+            }
             Self::Draw(action) => action.fmt(f),
         }
     }
@@ -646,6 +654,7 @@ pub(crate) fn call<'a>(
 ) -> Step {
     let args = match input.into() {
         CallInput::Complete(args) => args,
+        CallInput::SmallDraw(args) => return draw::small(run, caller, name, args),
         CallInput::Draw(action) => {
             if !matches!(caller, Caller::Model { .. } | Caller::ModelRound { .. })
                 || name != ToolName::Draw
@@ -675,7 +684,10 @@ pub(crate) fn call<'a>(
         }
     }
     let key = caller.key();
-    if let Some(step) = run.ledger.retry(&key, caller.clone(), name, args) {
+    if let Some(step) = run
+        .ledger
+        .retry(&key, caller.clone(), name, || rehash(key.route, name, args))
+    {
         return step;
     }
     match first(run, key.route, name, args) {
@@ -707,7 +719,7 @@ pub(crate) fn call<'a>(
             },
         )) => {
             let then = match &mut write {
-                LocalWrite::DraftIssue { .. } => Some(Then::IssueDrafted),
+                LocalWrite::DraftIssue { .. } => Some(Then::IssueDrafted(run.thread)),
                 LocalWrite::Focus(thread) => Some(Then::Focus(*thread)),
                 LocalWrite::CreateTask { thread, focus, .. } => {
                     *thread = run.fresh;

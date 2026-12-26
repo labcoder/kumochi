@@ -1,3 +1,4 @@
+// Modified for Kumochi: an abort build never calls the renderer (docs/development/shell-nsh.md).
 //! SVG images for the native backends (feature `svg`), and SVGs as
 //! canvas drawings ([`drawing`], what `element::svg` shows).
 //!

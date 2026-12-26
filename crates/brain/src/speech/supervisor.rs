@@ -3,26 +3,29 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use kumochi_protocol::message::MAX_TRANSCRIPT_BYTES;
+use kumochi_protocol::message::{MAX_TRANSCRIPT_BYTES, SpokenLanguage};
 use tokio::sync::{broadcast, watch};
 use tokio::time::Instant;
 
 use super::wire::{
-    MAX_PCM_BYTES, NativeError, SpeechError, SpeechReply, SpeechRequest, check_audio,
+    MAX_PCM_BYTES, MAX_SPOKEN_BYTES, NativeError, SpeechError, SpeechReply, SpeechRequest,
+    check_audio, check_speech, check_text,
 };
 use crate::platform::Job;
-use crate::supervise::{self, Completion, Dispatch, Exit, Generation, Handle, Kind, Retirement};
+use crate::supervise::{
+    self, Completion, Dispatch, Ending, Exit, Generation, Handle, Kind, Retirement, SpawnFailure,
+};
 
 /// The speech worker's kind for the shared supervisor.
-pub(super) struct Speech;
+pub(crate) struct Speech;
 
 impl Kind for Speech {
     const ARG: &'static str = crate::SPEECH_WORKER;
     const NAME: &'static str = "speech";
     /// The PCM ceiling plus room for two paths and the encoding.
     const MAX_REQUEST: usize = MAX_PCM_BYTES + 256 * 1024;
-    /// A transcript and its encoding.
-    const MAX_REPLY: usize = MAX_TRANSCRIPT_BYTES + 1024;
+    /// The longest speech and its encoding; a transcript is far smaller.
+    const MAX_REPLY: usize = MAX_SPOKEN_BYTES + 1024;
     type Request = SpeechRequest;
     type Reply = SpeechReply;
     type Assembly = crate::supervise::Assembly;
@@ -38,16 +41,19 @@ pub struct Deadlines {
     pub decode: Duration,
     /// A decode's share of the audio's length, in thousandths.
     pub decode_per_mille: u32,
+    /// Speaking one piece of text, after the one before it.
+    pub speak: Duration,
     /// Freeing the model and the natives.
     pub unload: Duration,
 }
 
-/// Load 30 s; decode 2 s plus a quarter of the audio's length; unload 5 s [guess]. A 30 s clip
-/// decoded in 1.9 s on the reference machine.
+/// Load 30 s; decode 2 s plus a quarter of the audio's length; speak 15 s; unload 5 s [guess]. A
+/// 30 s clip decoded in 1.9 s on the reference machine.
 pub const DEADLINES: Deadlines = Deadlines {
     load: Duration::from_secs(30),
     decode: Duration::from_secs(2),
     decode_per_mille: 250,
+    speak: Duration::from_secs(15),
     unload: Duration::from_secs(5),
 };
 
@@ -62,6 +68,26 @@ impl SpeechSupervisor {
     /// Returns a process or thread creation failure.
     pub fn start(exe: PathBuf, jobs: Arc<Job>) -> io::Result<SpeechHandle> {
         Self::with_deadlines(exe, jobs, DEADLINES)
+    }
+
+    /// Starts the worker in `limit`, a job of its own nested in `jobs`.
+    pub(crate) fn start_owned(
+        exe: PathBuf,
+        jobs: Arc<Job>,
+        limit: Arc<Job>,
+    ) -> Result<SpeechHandle, SpawnFailure> {
+        Ok(SpeechHandle {
+            inner: supervise::start_with_limit::<Speech>(exe, jobs, None, Some(limit))?,
+            deadlines: DEADLINES,
+        })
+    }
+
+    #[cfg(speech_leaf_fixture)]
+    pub(crate) fn start_once(exe: PathBuf, job: Arc<Job>) -> io::Result<SpeechHandle> {
+        Ok(SpeechHandle {
+            inner: supervise::start_once::<Speech>(exe, job)?,
+            deadlines: DEADLINES,
+        })
     }
 
     /// Starts with injected budgets so fixtures don't race the product's.
@@ -89,6 +115,14 @@ pub struct SpeechHandle {
 }
 
 impl SpeechHandle {
+    /// A handle whose requests the test answers.
+    #[cfg(test)]
+    pub(crate) fn detached() -> (Self, supervise::Played<Speech>) {
+        let (inner, requests) = supervise::detached();
+        let deadlines = DEADLINES;
+        (Self { inner, deadlines }, requests)
+    }
+
     /// Stages the natives from `natives` and loads Parakeet from `models`, replacing any model.
     /// Returns the generation of the worker that holds the model, which its loss names.
     ///
@@ -149,6 +183,67 @@ impl SpeechHandle {
         }
     }
 
+    /// Loads Supertonic's voice from `models` in place of any model, as [`Self::load`] does.
+    ///
+    /// # Errors
+    /// As [`Self::load`].
+    pub async fn load_voice(
+        &self,
+        natives: PathBuf,
+        models: PathBuf,
+    ) -> Result<Generation, SpeechError> {
+        let until = Instant::now() + self.deadlines.load;
+        loaded(
+            self.inner
+                .request_resource(
+                    SpeechRequest::LoadVoice { natives, models },
+                    until,
+                    None,
+                    None,
+                )
+                .await
+                .map_err(SpeechError::from)?,
+        )
+    }
+
+    /// Speaks `text` whole: mono 16-bit PCM and its rate. The text is checked, and the request
+    /// submitted, before this returns. Dropping the future doesn't stop a synthesis that began; the
+    /// next request waits for it.
+    ///
+    /// # Errors
+    /// Returns `WorkerLost`, `ExitUnconfirmed`, `NotLoaded`, or the native failure, which is
+    /// `Input` for text that's empty, too long or holds a NUL.
+    pub fn speak(
+        &self,
+        text: String,
+        language: SpokenLanguage,
+    ) -> impl Future<Output = Result<(u32, Vec<i16>), SpeechError>> + '_ {
+        let until = Instant::now() + self.deadlines.speak;
+        let submitted = check_text(&text).map(|()| {
+            self.inner
+                .submit(SpeechRequest::Speak { text, language }, until)
+        });
+        async move {
+            match submitted?.await.map_err(SpeechError::from)?.0 {
+                SpeechReply::Spoken { rate, pcm } => {
+                    let (samples, odd) = pcm.as_chunks::<2>();
+                    check_speech(rate, samples.len())?;
+                    if !odd.is_empty() {
+                        return Err(SpeechError::Native(NativeError::Synthesis));
+                    }
+                    Ok((
+                        rate,
+                        samples
+                            .iter()
+                            .map(|sample| i16::from_le_bytes(*sample))
+                            .collect(),
+                    ))
+                }
+                other => Err(refusal(&other)),
+            }
+        }
+    }
+
     /// Drops the model and the natives in the worker.
     ///
     /// # Errors
@@ -203,6 +298,14 @@ impl SpeechHandle {
         self.inner.lost()
     }
 
+    pub(crate) fn ended(&self) -> watch::Receiver<Option<Generation>> {
+        self.inner.ended()
+    }
+
+    pub(crate) fn ending(&self) -> Ending {
+        self.inner.ending()
+    }
+
     pub(crate) fn exits(&self) -> broadcast::Receiver<Exit> {
         self.inner.exits()
     }
@@ -243,8 +346,9 @@ fn refusal(reply: &SpeechReply) -> SpeechError {
     match reply {
         SpeechReply::Failed(error) => SpeechError::Native(*error),
         SpeechReply::NotLoaded => SpeechError::NotLoaded,
-        SpeechReply::Loaded | SpeechReply::Text(_) | SpeechReply::Unloaded => {
-            SpeechError::WorkerLost
-        }
+        SpeechReply::Loaded
+        | SpeechReply::Text(_)
+        | SpeechReply::Spoken { .. }
+        | SpeechReply::Unloaded => SpeechError::WorkerLost,
     }
 }

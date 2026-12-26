@@ -85,8 +85,8 @@ pub(super) fn anchored(count: usize) -> Step {
             pieces -= 1;
         }
         assert!(pieces >= 2);
-        let length = (pieces - 2) * 10;
-        operations.push(format!(r#"{{"line":{{"id":"wire{index}","from":{{"ref":"anchor"}},"to":[{length},0],"dash":true}}}}"#));
+        let end_x = (pieces - 2) * 10 + 1;
+        operations.push(format!(r#"{{"line":{{"id":"wire{index}","from":{{"ref":"anchor"}},"to":[{end_x},0],"dash":true}}}}"#));
         index += 1;
         left -= pieces;
     }
@@ -186,7 +186,7 @@ fn anchored_recovery_checks_exact_work_and_remembers_its_refusal() {
         } else {
             assert_eq!(
                 controls(&effects),
-                [&ControlToBrain::ClearDrawing {
+                [&ControlToBrain::ClearScenes {
                     scene_ids: vec![LIVE]
                 }]
             );
@@ -220,7 +220,7 @@ fn recovery_sums_work_across_scenes_before_accepting_the_next() {
         } else {
             assert_eq!(
                 controls(&effects),
-                [&ControlToBrain::ClearDrawing {
+                [&ControlToBrain::ClearScenes {
                     scene_ids: vec![other]
                 }]
             );

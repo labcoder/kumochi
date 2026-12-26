@@ -899,6 +899,7 @@ pub(super) fn deliver_intent(
         delivery: Delivery {
             effects: [None, None, None],
             intents: [Some(intent), None, None],
+            unheard: false,
         },
         stamp,
         qpc,

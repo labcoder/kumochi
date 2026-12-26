@@ -103,6 +103,7 @@ pub(super) fn ready(
                     microphone: None,
                     warn_on_working_quit: true,
                     help_instructions: None,
+                    spoken_language: kumochi_protocol::message::SpokenLanguage::English,
                 },
                 crate::settings::Update::Unsolicited,
             );
@@ -112,6 +113,8 @@ pub(super) fn ready(
                 kumochi_protocol::message::VoiceView {
                     speech_input: PartState::Ready,
                     spoken_replies: PartState::Ready,
+                    multilingual: None,
+                    gpu: None,
                 },
             );
         });
@@ -258,7 +261,9 @@ fn not_loaded_distinguishes_missing_and_unloaded_without_opening_microphone(
                     1,
                     kumochi_protocol::message::VoiceView {
                         speech_input: state,
-                        spoken_replies: PartState::Ready
+                        spoken_replies: PartState::Ready,
+                        multilingual: None,
+                        gpu: None,
                     }
                 ));
             });
@@ -513,9 +518,11 @@ fn screen_hold_events_are_stored_from_this_connection_only_and_change_no_hold(
             effort: kumochi_protocol::message::Effort::Low,
             connection: kumochi_protocol::message::ConnectionKind::ChatGpt,
         };
-        let target = crate::runs::ScreenTarget::Default {
-            choice: &choice,
+        let target = crate::runs::ScreenTarget::Model {
+            connection: choice.connection,
+            slug: &choice.model,
             name: Some(&model),
+            own: false,
         };
         let offer = Some(kumochi_protocol::message::NoticeRevision::FIRST);
         let begun = owner.runs.begin_screen_hold(GestureId(2), 5, target, offer);

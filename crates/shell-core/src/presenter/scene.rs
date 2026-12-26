@@ -19,7 +19,10 @@ use kumochi_scene::{
     theme::Theme,
 };
 
-use super::{Activation, Effect, Presenter, SceneCache};
+use super::{
+    Activation, Effect, Presenter, SceneCache,
+    placement::{Occupied, finished, joined},
+};
 
 impl Presenter {
     /// Adopts a bound scene and reserves its frame, with the cache staged from its view.
@@ -101,6 +104,12 @@ pub(super) struct Scene {
     /// The palette it began in: every step it prepares keeps it, so a look change waits for the
     /// next scene.
     pub(super) theme: Arc<Theme>,
+    /// The revision its first draw call was written up to, or zero once it was stopped or reopened.
+    pub(super) drawn_at: Option<u32>,
+    /// The run of its first step here, and when its ink stops waiting for that run's older drawings.
+    pub(super) first: Option<(RunId, Instant)>,
+    /// Its scale limit since it first showed on this stage, which it keeps while it shows nothing.
+    pub(super) most: Option<f32>,
 }
 
 /// A prepared result, with the worker's full charge of its layout for when it becomes rest.
@@ -136,11 +145,14 @@ pub(super) enum Cut {
     Applied,
 }
 
-/// Effects in order, with the clears gathered into as few `ClearDrawing`s as possible.
+/// Effects in order, with the clears gathered into as few messages as possible.
 #[derive(Default)]
 pub(super) struct Out {
     pub(super) effects: Vec<Effect>,
     pub(super) clear: Vec<SceneId>,
+    /// The clears gathered are the user's Esc or Stop, so they go as `ClearDrawing`, which also
+    /// ends drawings that haven't begun; the shell's own go as `ClearScenes`, which doesn't.
+    pub(super) asked: bool,
 }
 
 impl Out {
@@ -153,10 +165,14 @@ impl Out {
     pub(super) fn flush(&mut self) {
         self.clear.sort_unstable();
         self.clear.dedup();
+        let asked = std::mem::take(&mut self.asked);
         for scene_ids in self.clear.chunks(MAX_VISIBLE_SCENES) {
             let scene_ids = scene_ids.to_vec();
-            self.effects
-                .push(Effect::Control(ControlToBrain::ClearDrawing { scene_ids }));
+            self.effects.push(Effect::Control(if asked {
+                ControlToBrain::ClearDrawing { scene_ids }
+            } else {
+                ControlToBrain::ClearScenes { scene_ids }
+            }));
         }
         self.clear.clear();
     }
@@ -168,6 +184,19 @@ impl Out {
 }
 
 impl Scene {
+    pub(super) fn occupied(&self) -> Option<Occupied> {
+        let now = finished(&self.view);
+        if self.drawn_at.is_none() || self.unprepared() {
+            return now.map(|[reserved, _]| [reserved; 2]);
+        }
+        let ahead = self.ready.iter();
+        ahead
+            .filter_map(|ready| self.view.after(&ready.step.after, self.tip()))
+            .fold(now, |all, next| {
+                Some(all.map_or(next, |all| [0, 1].map(|card| joined(all[card], next[card]))))
+            })
+    }
+
     #[expect(
         clippy::too_many_arguments,
         reason = "a scene starts with every owner install moves into it"
@@ -190,7 +219,11 @@ impl Scene {
         } else {
             Cut::Open
         };
+        let drawn_at = (state.view().activated() > 0).then_some(0);
         Self {
+            drawn_at,
+            first: None,
+            most: None,
             activation,
             retained,
             paint: rest.paint_work(),
@@ -221,6 +254,22 @@ impl Scene {
             (None, Some(ticket)) => Some((ticket.eligible_at?, ticket.run, ticket.index)),
             (None, None) => None,
         }
+    }
+
+    /// Whether its first draw call is written but has a step neither on screen nor prepared, so
+    /// what it will show isn't known yet.
+    pub(super) fn unprepared(&self) -> bool {
+        let last = self.ready.back().map(|ready| ready.step.index + 1);
+        let prepared = last.unwrap_or(self.view.activated());
+        self.drawn_at.is_some_and(|at| prepared < at)
+    }
+
+    /// Whether `run` drew what it shows last, or has a step waiting here.
+    pub(super) fn worked_by(&self, run: RunId) -> bool {
+        self.activation.owned_by(run)
+            || self.running.as_ref().is_some_and(|work| work.run == run)
+            || self.ready.iter().any(|work| work.run == run)
+            || self.queue.iter().any(|work| work.run == run)
     }
 
     /// Whether the next step's predecessor is ready and the window has a position for it.

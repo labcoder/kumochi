@@ -34,6 +34,7 @@ fn the_catalog_projects_exact_low_for_exact_slugs_and_retains_no_content() {
             DataToShell::Models {
                 connection: ConnectionKind::ChatGpt,
                 models,
+                images: None,
             },
             500,
         )

@@ -1,4 +1,5 @@
 use super::*;
+use kumochi_protocol::message::SceneId;
 
 #[path = "closing_tests.rs"]
 mod closing;
@@ -43,6 +44,11 @@ fn ready(core: &mut Coordinator, name: &str, bytes: &str) -> Vec<Effect> {
             args: bytes.into(),
         },
     )
+}
+
+fn whole_call(core: &mut Coordinator, name: &str, args: &str) {
+    start(core, name);
+    ready(core, name, args);
 }
 
 fn drain(core: &mut Coordinator, store: &mut Store, mut effects: Vec<Effect>) -> Vec<Effect> {
@@ -1994,12 +2000,39 @@ fn key_offered() -> Coordinator {
 
 /// A run on `kind`'s route, tag 41, whose first round offers the provider-streamed draw.
 fn offered_on(kind: kumochi_protocol::message::ConnectionKind, model: &str) -> Coordinator {
+    offered_with(kind, model, None)
+}
+
+fn offered_with(
+    kind: kumochi_protocol::message::ConnectionKind,
+    model: &str,
+    tools: Option<crate::context::ToolSchema>,
+) -> Coordinator {
+    offered_with_sources(kind, model, tools, &[T])
+}
+
+fn offered_with_sources(
+    kind: kumochi_protocol::message::ConnectionKind,
+    model: &str,
+    tools: Option<crate::context::ToolSchema>,
+    sources: &[ThreadId],
+) -> Coordinator {
+    offered_from(super::super::fresh(), kind, model, tools, sources)
+}
+
+/// [`offered_with_sources`], its turn the first of `core`.
+fn offered_from(
+    mut core: Coordinator,
+    kind: kumochi_protocol::message::ConnectionKind,
+    model: &str,
+    tools: Option<crate::context::ToolSchema>,
+    sources: &[ThreadId],
+) -> Coordinator {
     use crate::coordinator::{Availability, Ready};
     use kumochi_protocol::message::{
         ConnectionKind, Effort, ModelChoice, ModelInfo, ModelName, ModelSlug,
     };
 
-    let mut core = super::super::fresh();
     let model = ModelSlug::new(model).expect("slug");
     core.handle(Input::Engines(
         kind,
@@ -2011,7 +2044,7 @@ fn offered_on(kind: kumochi_protocol::message::ConnectionKind, model: &str) -> C
                 supported_efforts: None,
             }],
             trusted_draw: false,
-            images: Vec::new(),
+            images: Some(Vec::new()),
         }),
     ))
     .expect("never stale");
@@ -2031,22 +2064,27 @@ fn offered_on(kind: kumochi_protocol::message::ConnectionKind, model: &str) -> C
             _ => None,
         })
         .expect("build");
-    let started = key_build(
-        &mut core,
-        key,
-        Some(RunSnapshot {
-            origin: Origin::Task(T),
-            assistant: AssistantName::new("Kumo").expect("name"),
-            user: None,
-            choice: Some(ModelChoice {
-                connection: kind,
-                model,
-                effort: Effort::Low,
-            }),
-            connection: ConnectionTag(41),
-            help_instructions: None,
+    let Input::ContextBuilt(mut built) = super::built(key, sources.to_vec()) else {
+        panic!("a build");
+    };
+    if let Some(tool) = tools {
+        built.result.as_mut().expect("built").request.tools = vec![tool];
+    }
+    built.snapshot = Some(RunSnapshot {
+        origin: Origin::Task(T),
+        assistant: AssistantName::new("Kumo").expect("name"),
+        user: None,
+        choice: Some(ModelChoice {
+            connection: kind,
+            model,
+            effort: Effort::Low,
         }),
-    );
+        connection: ConnectionTag(41),
+        help_instructions: None,
+    });
+    let started = core
+        .handle(Input::ContextBuilt(built))
+        .expect("current build");
     assert!(
         started
             .iter()
@@ -3508,17 +3546,40 @@ fn a_key_continuation_validates_round_one_scenes_and_latched_authority() {
     use crate::drawing::{Input as DrawInput, Reply, Write};
     use kumochi_protocol::message::{ConnectionKind::AnthropicKey, RunId, SceneId};
 
-    let cases = [
-        ("intact_with_new_scene", true),
-        ("scene_a_failed", false),
-        ("scene_a_edited", false),
-        ("scene_a_replaced", false),
-        ("scene_a_evicted", false),
-        ("fact_drop_and_return", false),
+    type Leaves = fn(SceneId) -> Input;
+    let clear: Leaves = |scene| Input::Clear {
+        scenes: vec![scene],
+    };
+    let named: Leaves = |scene| Input::ClearScenes {
+        scenes: vec![scene],
+    };
+    let visible: Leaves = |_| Input::ClearVisible;
+    // At the revision the edit left it at.
+    let close: Leaves = |scene| {
+        Input::Drawing(DrawInput::Dismiss {
+            scene,
+            revision: 2,
+            cut_revision: 0,
+        })
+    };
+    let cases: [(&str, &[Leaves], bool); 6] = [
+        ("intact_with_new_scene", &[], true),
+        ("scene_a_failed", &[clear, named, visible], false),
+        ("scene_a_edited", &[clear, named, visible, close], false),
+        ("scene_a_replaced", &[clear, named, visible], false),
+        ("scene_a_evicted", &[clear, named, visible], false),
+        ("fact_drop_and_return", &[clear, named, visible], false),
     ];
+    // Each case alone, then with scene A taken off the screen after it: too late to excuse it.
+    let cases = cases.into_iter().flat_map(|(case, leaves, should_grant)| {
+        std::iter::once(None)
+            .chain(leaves.iter().map(Some))
+            .enumerate()
+            .map(move |(at, leave)| (case, at, leave, should_grant))
+    });
 
-    for (case, should_grant) in cases {
-        let scratch = Scratch::new(&format!("key-cont-prefix-{case}"));
+    for (case, at, leave, should_grant) in cases {
+        let scratch = Scratch::new(&format!("key-cont-prefix-{case}-{at}"));
         let (mut core, mut store, snapshot, recipient, scene_a) =
             seed_private_overlay_only(&scratch, AnthropicKey);
         let next = RunId(R.0 + 1);
@@ -3700,6 +3761,12 @@ fn a_key_continuation_validates_round_one_scenes_and_latched_authority() {
                 .unwrap();
             }
             _ => unreachable!(),
+        }
+        let case = format!("{case}, {at}");
+        if let Some(leave) = leave {
+            core.handle(leave(scene_a)).unwrap();
+            let left = core.drawing.digest(T);
+            assert!(!left.as_str().contains("digest_copy_private"), "{case}");
         }
 
         let effects = core
@@ -3943,6 +4010,92 @@ fn a_claude_code_digest_send_is_granted_and_screen_off_ends_its_run() {
         "the launch is cancelled"
     );
     assert!(send.admit().is_none());
+}
+
+/// An attached image's Claude Code turn whose first send carried both the image and a private
+/// overlay's digest ends, when showing the screen turns off, with a notice that the image may
+/// already have reached the model, not the screen's alone. Mutation: end it with
+/// `ScreenUnavailable`.
+#[test]
+fn screen_off_ends_an_attached_claude_code_run_saying_its_image_may_have_gone() {
+    use crate::connections::model::Lease as _;
+    use crate::coordinator::SendKey;
+    use kumochi_protocol::message::{ConnectionKind::ClaudeCode, ErrorKey, RunId};
+
+    let scratch = Scratch::new("code-digest-attached-screen-off");
+    let (mut core, mut store, snapshot, recipient, _) =
+        seed_private_overlay_only(&scratch, ClaudeCode);
+    let next = RunId(R.0 + 1);
+    let image = crate::context::Screen::Image(crate::context::Jpeg::sealed(
+        zeroize::Zeroizing::new(crate::test_support::sealed_jpeg(8, 8)),
+        [8, 8],
+        None,
+    ));
+    core.submit_typed_picture(2, Some(T), image, recipient.clone());
+    store.begin_turn(T, None, next, "words").unwrap();
+    let key = core
+        .handle(Input::TurnStored { run: next })
+        .unwrap()
+        .into_iter()
+        .find_map(|effect| match effect {
+            Effect::Store(StoreOp::BuildContext(build)) => Some(build.key),
+            _ => None,
+        })
+        .expect("the attached turn's build");
+    let mut request = built_key(
+        &store,
+        &snapshot,
+        next,
+        Some(&recipient),
+        &[],
+        core.drawing.digest(T),
+    );
+    request.tools = crate::context::tools(snapshot.origin);
+    let model = super::super::routes::choice(ClaudeCode, "m");
+    let Input::ContextBuilt(mut built) = super::super::routes::built_for(key, &model) else {
+        unreachable!()
+    };
+    built.snapshot = Some(snapshot);
+    built.result.as_mut().unwrap().request = request;
+    core.handle(Input::ContextBuilt(built)).unwrap();
+    let asked = core
+        .handle(Input::SendReady {
+            key: SendKey::Build(key),
+            hold: None,
+        })
+        .unwrap();
+    let Some(Effect::Store(StoreOp::GrantScreen { lease })) = asked.first() else {
+        panic!("the image's grant is stored first: {asked:?}")
+    };
+    let lease = core
+        .handle(Input::ScreenGrantStored {
+            lease: *lease,
+            result: Ok(()),
+        })
+        .unwrap()
+        .into_iter()
+        .find_map(|effect| match effect {
+            Effect::Grant(lease) => Some(lease),
+            _ => None,
+        })
+        .expect("the send's grant");
+    let grant = core.picture_grant(lease).expect("a revocable grant");
+    let (inputs, _settled) = tokio::sync::mpsc::unbounded_channel();
+    let mut send = crate::engines::SendLease::new(lease, inputs).with_picture(Some(grant));
+    drop(send.admit().expect("an open grant admits"));
+    send.wrote();
+    let effects = core.handle(Input::ShowScreenOff).unwrap();
+    assert_eq!(
+        failure_of(&effects, next),
+        Some(ErrorKey::ImageScreenOff.into()),
+        "{effects:?}"
+    );
+    assert!(
+        effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::CancelEngine { run } if *run == next)),
+        "the launch is cancelled"
+    );
 }
 
 /// The page reader builds a typed Claude Code turn from the coordinator's own build job: the
@@ -4206,7 +4359,7 @@ fn a_standalone_key_inline_rewrite_succeeds_and_keeps_continuation_guard() {
         let scratch = Scratch::new(&format!(
             "key-inline-preserves-guard-{revoke_before_inline}"
         ));
-        let (mut core, mut store, snapshot, recipient, scene_a) =
+        let (mut core, mut store, snapshot, recipient, _) =
             seed_private_overlay_only(&scratch, AnthropicKey);
         let next = RunId(R.0 + 1);
         let key = begin_typed_key_turn(&mut core, &mut store, next);
@@ -4271,10 +4424,7 @@ fn a_standalone_key_inline_rewrite_succeeds_and_keeps_continuation_guard() {
             })
             .expect("inline compaction started");
         if revoke_before_inline {
-            core.handle(Input::Clear {
-                scenes: vec![scene_a],
-            })
-            .unwrap();
+            core.handle(Input::ShowScreenOff).unwrap();
         }
         let model = super::super::routes::choice(AnthropicKey, "m");
         let started_inline = core
@@ -4284,6 +4434,7 @@ fn a_standalone_key_inline_rewrite_succeeds_and_keeps_continuation_guard() {
                     JobAsk {
                         generation: crate::store::Generation(1),
                         built: Built {
+                            left_out: false,
                             request: ModelRequest {
                                 choice: Some(model.clone()),
                                 instructions: String::new(),
@@ -4307,7 +4458,11 @@ fn a_standalone_key_inline_rewrite_succeeds_and_keeps_continuation_guard() {
             .expect("inline rewrite started");
         assert_eq!(
             core.key_motion(&inline_req),
-            Some((snapshot.connection, Motion::Standalone))
+            Some((
+                snapshot.connection,
+                Motion::Standalone,
+                Some(kumochi_protocol::message::Effort::Low)
+            ))
         );
         let inline_grant = core
             .handle(Input::SendReady {
@@ -4378,7 +4533,11 @@ fn a_standalone_key_inline_rewrite_succeeds_and_keeps_continuation_guard() {
             .expect("continuation started");
         assert_eq!(
             core.key_motion(&cont_req),
-            Some((snapshot.connection, Motion::Continue))
+            Some((
+                snapshot.connection,
+                Motion::Continue,
+                Some(kumochi_protocol::message::Effort::Low)
+            ))
         );
         let ready = core
             .handle(Input::SendReady {
@@ -4406,10 +4565,7 @@ fn a_standalone_key_inline_rewrite_succeeds_and_keeps_continuation_guard() {
             let (inputs, _settled) = tokio::sync::mpsc::unbounded_channel();
             let send = crate::engines::SendLease::new(cont_lease, inputs)
                 .with_picture(Some(grant.clone()));
-            core.handle(Input::Clear {
-                scenes: vec![scene_a],
-            })
-            .unwrap();
+            core.handle(Input::ShowScreenOff).unwrap();
             assert!(!grant.is_open());
             assert!(send.admit().is_none());
         }
@@ -4638,6 +4794,105 @@ fn a_queued_unseen_cut_revokes_private_digest_before_store_write_settles() {
         })
         .expect("round 1 rebuilds cleanly");
     assert_eq!(rebuilt.drawings.line_for(&recipient), None);
+}
+
+/// Taking a drawing down while a Key answer runs doesn't stop the answer: round 2 resends round 1's
+/// request, which lists that drawing, whether it goes before round 2's grant or after it. Closing
+/// its card at a revision it isn't at changes nothing.
+#[test]
+fn a_key_answer_goes_on_after_a_drawing_its_first_request_listed_is_cleared() {
+    use crate::connections::model::Lease as _;
+    use crate::coordinator::SendKey;
+    use kumochi_protocol::message::{ConnectionKind::AnthropicKey, RunId, SceneId};
+
+    type Clear = fn(SceneId) -> Input;
+    fn close(scene: SceneId, revision: u32) -> Input {
+        Input::Drawing(crate::drawing::Input::Dismiss {
+            scene,
+            revision,
+            cut_revision: 0,
+        })
+    }
+    let watched = |core: &Coordinator| -> Vec<SceneId> {
+        let run = core.current.live().expect("the answer runs");
+        let record = run.key_digest.as_ref().expect("its first request's record");
+        record.scenes.iter().map(|held| held.scene).collect()
+    };
+    let clears: [(&str, Clear); 4] = [
+        ("asked", |scene| Input::Clear {
+            scenes: vec![scene],
+        }),
+        ("named", |scene| Input::ClearScenes {
+            scenes: vec![scene],
+        }),
+        ("visible", |_| Input::ClearVisible),
+        ("closed", |scene| close(scene, 1)),
+    ];
+    for ((by, clear), after_grant) in clears.into_iter().flat_map(|c| [(c, false), (c, true)]) {
+        let case = format!("{by}, after grant: {after_grant}");
+        let scratch = Scratch::new(&format!("key-cont-cleared-{by}-{after_grant}"));
+        let (mut core, mut store, snapshot, recipient, listed) =
+            seed_private_overlay_only(&scratch, AnthropicKey);
+        let next = RunId(R.0 + 1);
+        let key = begin_typed_key_turn(&mut core, &mut store, next);
+        let line = core.drawing.digest(T);
+        let first = built_key(&store, &snapshot, next, Some(&recipient), &[], line);
+        let wire = key_wire(&first, snapshot.connection).to_string();
+        assert!(wire.contains("digest_copy_private"));
+        admit_key_build(&mut core, key, &snapshot, first);
+        let call = key_call(&mut core, &mut store, (next, "step"), LATER_KEY_OVERLAY);
+        assert_eq!(store.commit_call(&call).unwrap(), Committed::Done);
+        core.handle_without_work(Input::CallCommitted {
+            key: call.key.clone(),
+            outcome: Committed::Done,
+            then: None,
+        })
+        .unwrap();
+        core.handle(close(listed, 0)).unwrap();
+        assert_eq!(watched(&core), [listed], "a stale close, {case}");
+        let clear = clear(listed);
+        if !after_grant {
+            core.handle(clear.clone()).unwrap();
+        }
+        let effects = core
+            .handle(Input::RoundStored {
+                run: next,
+                round: 1,
+            })
+            .unwrap();
+        let [Effect::Store(StoreOp::BuildContext(build))] = effects.as_slice() else {
+            panic!("round 2 build: {effects:?}");
+        };
+        let model = super::super::routes::choice(AnthropicKey, "m");
+        let Input::ContextBuilt(mut context) = super::super::routes::built_for(build.key, &model)
+        else {
+            unreachable!()
+        };
+        context.snapshot = None;
+        core.handle(Input::ContextBuilt(context)).unwrap();
+        let effects = core
+            .handle(Input::SendReady {
+                key: SendKey::Build(build.key),
+                hold: None,
+            })
+            .unwrap();
+        let Some(lease) = effects.iter().find_map(|effect| match effect {
+            Effect::Grant(lease) => Some(*lease),
+            _ => None,
+        }) else {
+            panic!("round 2 is refused, {case}: {effects:?}");
+        };
+        let grant = core.picture_grant(lease).expect("still revocable");
+        let (inputs, _settled) = tokio::sync::mpsc::unbounded_channel();
+        let send = crate::engines::SendLease::new(lease, inputs).with_picture(Some(grant));
+        if after_grant {
+            core.handle(clear).unwrap();
+        }
+        assert_eq!(watched(&core), [], "{case}");
+        assert!(send.admit().is_some(), "{case}");
+        core.handle(Input::ShowScreenOff).unwrap();
+        assert!(send.admit().is_none(), "screen off still stops it, {case}");
+    }
 }
 
 /// Admits build `key` on the pictured Key choice, sending `request` with the draw tool.
@@ -5232,21 +5487,27 @@ fn stopping_while_a_string_records_call_streams_draws_and_replays_nothing() {
     assert_eq!(store.drawing_scenes().expect("no scene").scenes.len(), 0);
 }
 
-/// A local round whose draw painted a closed step and then failed leaves exactly what a key
-/// round failing at the same place leaves: the step shown and stored, the scene ended
-/// incomplete, no round stored and the run over. Progressive drawing is the shared provider
-/// path; only `ToolCallReady` waits for a clean end.
+/// A local round whose draw painted closed steps and then failed, or was cut short at its length
+/// limit inside the next one, leaves exactly what a key round ending at the same place leaves: the
+/// closed steps shown and stored, the scene ended incomplete, no round stored and the run over.
+/// Progressive drawing is the shared provider path; only `ToolCallReady` waits for a clean end.
 #[test]
 fn a_failed_local_draw_round_leaves_what_a_failed_key_round_leaves() {
+    use crate::connections::{
+        anthropic::error::Failure as KeyFailure, local::Failure as LocalFailure,
+    };
     use crate::engines::EngineFailure;
     use kumochi_protocol::message::ConnectionKind;
 
-    let outcome = |kind, model: &str, failure| {
+    let two = format!(
+        r#"{PREFIX},{{"step":{{"id":"s2","put":[{{"shape":{{"id":"b","kind":"rect","box":[20,0,10,10]}}}}]}}}},{{"step":{{"id":"s3","put":[{{"shape":{{"id":"c""#
+    );
+    let outcome = |kind, model: &str, args: &str, steps: &[&str], failure| {
         let scratch = Scratch::new("provider-draw-route-failure");
         let mut store = store(&scratch);
         let mut core = offered_on(kind, model);
         start(&mut core, "drawn");
-        let painted = delta(&mut core, "drawn", PREFIX);
+        let painted = delta(&mut core, "drawn", args);
         let painted = drain(&mut core, &mut store, painted);
         let failed = send(&mut core, TurnEvent::Finished(Finish::Failed(failure)));
         let failed = drain(&mut core, &mut store, failed);
@@ -5263,7 +5524,7 @@ fn a_failed_local_draw_round_leaves_what_a_failed_key_round_leaves() {
         let stored_round = failed
             .iter()
             .any(|effect| matches!(effect, Effect::Store(StoreOp::RoundItems(_))));
-        assert_prefix(&store, &["s1"]);
+        assert_prefix(&store, steps);
         (
             shown,
             ends(&failed),
@@ -5271,18 +5532,1271 @@ fn a_failed_local_draw_round_leaves_what_a_failed_key_round_leaves() {
             core.current.live().is_none(),
         )
     };
-    let key = outcome(
-        ConnectionKind::AnthropicKey,
-        "claude-sonnet-5-5",
-        EngineFailure::Anthropic(crate::connections::anthropic::error::Failure::Protocol),
+    for (args, steps, key, local) in [
+        (
+            PREFIX,
+            &["s1"][..],
+            KeyFailure::Protocol,
+            LocalFailure::Protocol,
+        ),
+        (
+            &two,
+            &["s1", "s2"],
+            KeyFailure::Exhausted,
+            LocalFailure::Incomplete,
+        ),
+    ] {
+        let key = outcome(
+            ConnectionKind::AnthropicKey,
+            "claude-sonnet-5-5",
+            args,
+            steps,
+            EngineFailure::Anthropic(key),
+        );
+        let local = outcome(
+            ConnectionKind::LocalChat,
+            "local-model",
+            args,
+            steps,
+            EngineFailure::Local(local),
+        );
+        let shown = steps.iter().map(|&step| step.to_owned()).collect();
+        assert_eq!(key, (shown, vec![false], false, true));
+        assert_eq!(local, key);
+    }
+}
+
+#[test]
+fn a_local_draw_waits_for_round_completion_and_preserves_its_native_arguments() {
+    use crate::engines::Opaque;
+    use kumochi_protocol::message::ConnectionKind;
+
+    let scratch = Scratch::new("provider-local-draw");
+    let mut store = store(&scratch);
+    let tool = crate::context::window::Window::of(None)
+        .limits()
+        .draw
+        .expect("a compact offer");
+    let mut core = offered_with(ConnectionKind::LocalChat, "local-model", Some(tool));
+    let args = r#"{"alt":"Park map","links":[{"from":"Park","to":"Zoo"}]}"#;
+    let opaque = Opaque::new(
+        serde_json::to_vec(&json!({
+            "id":"call_0", "type":"function",
+            "function":{"name":"draw","arguments":args}
+        }))
+        .expect("native call JSON"),
+    )
+    .expect("bounded native call");
+    start(&mut core, "call_0");
+    assert_eq!(delta(&mut core, "call_0", args), []);
+    assert_eq!(ready(&mut core, "call_0", args), []);
+    assert_eq!(
+        send(
+            &mut core,
+            TurnEvent::OutputItem {
+                index: 0,
+                item: opaque.clone()
+            }
+        ),
+        []
     );
-    let local = outcome(
+    assert_eq!(
+        store
+            .drawing_scenes()
+            .expect("no partial scene")
+            .scenes
+            .len(),
+        0
+    );
+
+    let finished = send(&mut core, TurnEvent::Finished(Finish::Completed));
+    let mut effects = drain(&mut core, &mut store, finished);
+    assert_prefix(&store, &["small-4"]);
+    let scene = store.drawing_scenes().expect("local scene").scenes[0].scene;
+    effects.extend(
+        core.handle(Input::Drawing(crate::drawing::Input::StepReady {
+            run: R,
+            scene,
+            index: 0,
+        }))
+        .expect("first step prepared"),
+    );
+    let committed = result(&effects);
+    assert_eq!(
+        committed.output,
+        ToolOutput::Text("drawn: [small-4]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing, and still answer anything else the user asked; This tool cannot remove existing boxes or arrows.".into())
+    );
+    let stored = commit_result(&mut core, &mut store, &scratch, &committed);
+    let round = stored
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::Store(StoreOp::RoundItems(round)) => Some(round),
+            _ => None,
+        })
+        .expect("native round with its result");
+    assert_eq!(round.connection.kind, ConnectionKind::LocalChat);
+    assert_eq!(round.items, [opaque]);
+    assert_eq!(round.calls, [(id("call_0"), committed.output)]);
+}
+
+#[test]
+fn a_compact_call_on_the_last_round_fails_before_writing_a_drawing() {
+    use crate::store::{Failure, RunEnd};
+
+    let scratch = Scratch::new("compact-draw-final-round");
+    let mut store = store(&scratch);
+    let tool = crate::context::window::Window::of(None)
+        .limits()
+        .draw
+        .expect("compact offer");
+    let mut core = offered_with(ConnectionKind::LocalChat, "local-model", Some(tool));
+    core.tuning.rounds = 1;
+    start(&mut core, "park");
+    ready(
+        &mut core,
+        "park",
+        r#"{"alt":"Park","links":[{"from":"Park","to":"Zoo"}]}"#,
+    );
+    let finished = send(&mut core, TurnEvent::Finished(Finish::Completed));
+    let effects = drain(&mut core, &mut store, finished);
+    assert_eq!(saved_scene_ids(&store), []);
+    assert!(effects.iter().any(|effect| matches!(
+        effect,
+        Effect::Store(StoreOp::EndRun {
+            run: R,
+            end: RunEnd::Failed(Failure::Budget),
+            ..
+        })
+    )));
+}
+
+#[test]
+fn deleting_a_source_withdraws_a_queued_compact_call_and_its_reservation() {
+    use crate::drawing::{Input as DrawInput, Write};
+    use kumochi_protocol::message::{ConnectionKind, Deleted, SceneFailure};
+
+    let scratch = Scratch::new("withdraw-waiting-compact-call");
+    let mut store = store(&scratch);
+    let source = ThreadId(2);
+    let tool = crate::context::window::Window::of(None)
+        .limits()
+        .draw
+        .expect("a compact offer");
+    let mut core = offered_with_sources(
         ConnectionKind::LocalChat,
         "local-model",
-        EngineFailure::Local(crate::connections::local::Failure::Protocol),
+        Some(tool.clone()),
+        &[T, source],
     );
-    assert_eq!(key, (vec!["s1".to_owned()], vec![false], false, true));
-    assert_eq!(local, key);
+    let old = super::super::engine_key(&core, R);
+    let earlier = core
+        .handle(Input::Drawing(DrawInput::Call {
+            thread: T,
+            run: R,
+            call: id("earlier"),
+            args: format!("{PREFIX}{END}").into_bytes(),
+        }))
+        .expect("an earlier drawing");
+    drain(&mut core, &mut store, earlier);
+    let [scene] = saved_scene_ids(&store)[..] else {
+        panic!("one saved drawing");
+    };
+    let cut = core
+        .handle(Input::Drawing(DrawInput::StepFailed {
+            run: R,
+            scene,
+            index: 0,
+            reason: SceneFailure::PaintWork,
+            cut: kumochi_scene::StopCut {
+                activated: 0,
+                revealed: kumochi_scene::text::Bounded::default(),
+            },
+        }))
+        .expect("pending cut");
+    assert!(matches!(pending(&cut), Some((_, Write::Cut { .. }))));
+
+    let args = r#"{"alt":"Park","links":[{"from":"Park","to":"Zoo"}]}"#;
+    for name in ["reused", "later"] {
+        whole_call(&mut core, name, args);
+    }
+    let effects = send(&mut core, TurnEvent::Finished(Finish::Completed));
+    assert!(pending(&effects).is_none() && core.drawing.has_queued_small(old));
+
+    let deleting = core
+        .handle(Input::Delete {
+            thread: source,
+            after_turns: 1,
+            resend: false,
+        })
+        .expect("withdraw the build's source");
+    assert!(deleting.contains(&Effect::CancelEngine { run: R }));
+    assert!(!core.drawing.pending_for(R));
+    let settled = write(&mut core, &mut store, &cut);
+    assert!(pending(&settled).is_none());
+    assert!(
+        !deleting
+            .iter()
+            .chain(&settled)
+            .any(|effect| matches!(effect, Effect::Store(StoreOp::CommitCall(_))))
+    );
+    assert_eq!(saved_scene_ids(&store), []);
+    store
+        .clear_scenes(&[scene])
+        .expect("save the cleared scene");
+    core.handle(Input::ScenesCleared {
+        scenes: vec![scene],
+        ok: true,
+    })
+    .expect("acknowledge the saved clear");
+    let rebuilt = core
+        .handle(Input::Deleted {
+            thread: source,
+            outcome: Deleted::Hidden,
+            last_run: None,
+        })
+        .expect("replacement build");
+    let key = rebuilt
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::Store(StoreOp::BuildContext(build)) => Some(build.key),
+            _ => None,
+        })
+        .expect("new attempt");
+    assert_ne!(key, old);
+    let Input::ContextBuilt(mut built) = super::built(key, vec![T]) else {
+        panic!("a build");
+    };
+    built.result.as_mut().expect("built").request.tools = vec![tool];
+    core.handle(Input::ContextBuilt(built))
+        .expect("admit the new attempt");
+    whole_call(&mut core, "reused", args);
+    let effects = send(&mut core, TurnEvent::Finished(Finish::Completed));
+    assert!(
+        matches!(pending(&effects), Some((_, Write::Lookup { .. }))),
+        "reusing the withdrawn call id starts a new lookup: {effects:?}"
+    );
+}
+
+#[test]
+fn a_pictured_compact_round_keeps_only_compact_draw_arguments_in_history() {
+    let tool = crate::context::window::Window::of(None)
+        .limits()
+        .draw
+        .expect("compact offer");
+    let mut core = offered_with(ConnectionKind::LocalChat, "local-model", Some(tool));
+    core.screen_marks = crate::drawing::ScreenMarks::On;
+    core.current(R).unwrap().pictured = true;
+    let valid = r#"{"alt":"Park","links":[{"from":"Park","to":"Zoo"}]}"#;
+    let unsafe_args = r#"{"alt":"Park","shapes":[{"kind":"circle","position":[834,211]}]}"#;
+    for (index, args) in [(0, valid), (1, unsafe_args)] {
+        let item = json!({
+            "id": format!("call_{index}"),
+            "type": "function",
+            "function": {"name": "draw", "arguments": args},
+        });
+        let item = crate::engines::Opaque::new(serde_json::to_vec(&item).unwrap()).unwrap();
+        assert_eq!(send(&mut core, TurnEvent::OutputItem { index, item }), []);
+    }
+    let finished = send(&mut core, TurnEvent::Finished(Finish::Completed));
+    let round = finished
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::Store(StoreOp::RoundItems(round)) => Some(round),
+            _ => None,
+        })
+        .expect("native items reached round storage");
+    let arguments: Vec<_> = round
+        .items
+        .iter()
+        .map(|item| {
+            let item: Value = serde_json::from_slice(item.bytes()).unwrap();
+            item["function"]["arguments"].as_str().unwrap().to_owned()
+        })
+        .collect();
+    assert_eq!(arguments, [valid, "{}"]);
+}
+
+#[test]
+fn a_second_compact_call_of_the_round_draws_after_the_first() {
+    use crate::drawing::Input as DrawInput;
+    use kumochi_protocol::message::ConnectionKind;
+
+    let scratch = Scratch::new("provider-two-compact-draws");
+    let mut store = store(&scratch);
+    let tool = crate::context::window::Window::of(None)
+        .limits()
+        .draw
+        .expect("compact offer");
+    let mut core = offered_with(ConnectionKind::LocalChat, "local-model", Some(tool));
+    for (name, args) in [
+        (
+            "first",
+            r#"{"alt":"First","links":[{"from":"Park","to":"Zoo"}]}"#,
+        ),
+        (
+            "second",
+            r#"{"alt":"Second","links":[{"from":"Street","to":"Market"}]}"#,
+        ),
+    ] {
+        start(&mut core, name);
+        ready(&mut core, name, args);
+    }
+    let finished = send(&mut core, TurnEvent::Finished(Finish::Completed));
+    let mut effects = drain(&mut core, &mut store, finished);
+    let scenes = saved_scene_ids(&store);
+    assert_eq!(scenes.len(), 2);
+    for scene in scenes {
+        effects.extend(
+            core.handle(Input::Drawing(DrawInput::StepReady {
+                run: R,
+                scene,
+                index: 0,
+            }))
+            .expect("prepared the drawing"),
+        );
+    }
+    let mut round = None;
+    for effect in effects {
+        if let Effect::Store(StoreOp::CommitCall(call)) = effect {
+            let outcome = store.commit_call(&call).expect("durable result");
+            let acknowledged = core
+                .handle(Input::CallCommitted {
+                    key: call.key,
+                    outcome,
+                    then: None,
+                })
+                .expect("result acknowledgement");
+            round = acknowledged
+                .into_iter()
+                .find_map(|effect| match effect {
+                    Effect::Store(StoreOp::RoundItems(items)) => Some(items),
+                    _ => None,
+                })
+                .or(round);
+        }
+    }
+    let round = round.expect("paired native results");
+    let [
+        (first, ToolOutput::Text(one)),
+        (second, ToolOutput::Text(two)),
+    ] = round.calls.as_slice()
+    else {
+        panic!("one result per call");
+    };
+    assert_eq!((first, second), (&id("first"), &id("second")));
+    for drawn in [one, two] {
+        assert!(drawn.starts_with("drawn: [small-4]; complete"), "{drawn}");
+    }
+}
+
+#[test]
+fn only_a_refused_compact_call_counts_towards_losing_the_tool() {
+    use crate::engines::ToolName;
+    use kumochi_protocol::message::ConnectionKind;
+
+    for (name, tool, second, counted) in [
+        ("not-a-drawing", ToolName::Unknown, "{}", 3),
+        (
+            "already-drawn",
+            ToolName::Draw,
+            r#"{"alt":"Park","links":[{"from":"Park","to":"Zoo"}]}"#,
+            3,
+        ),
+        (
+            "refused",
+            ToolName::Draw,
+            r#"{"alt":"Park","links":[{"from":"Zoo","to":"Gate","stage":3},{"from":"Gate","to":"Path"}]}"#,
+            4,
+        ),
+    ] {
+        let scratch = Scratch::new(name);
+        let mut store = store(&scratch);
+        let offer = crate::context::window::Window::of(None)
+            .limits()
+            .draw
+            .expect("compact offer");
+        let mut core = offered_with(ConnectionKind::LocalChat, "local-model", Some(offer));
+        core.current(R).expect("the run").refused_draws = 3;
+        whole_call(
+            &mut core,
+            "first",
+            r#"{"alt":"Park","links":[{"from":"Park","to":"Zoo"}]}"#,
+        );
+        send(
+            &mut core,
+            TurnEvent::ToolCallStarted {
+                call: id("second"),
+                name: tool,
+            },
+        );
+        ready(&mut core, "second", second);
+        let finished = send(&mut core, TurnEvent::Finished(Finish::Completed));
+        let mut effects = drain(&mut core, &mut store, finished);
+        let scene = saved_scene_ids(&store)[0];
+        let prepared = core
+            .handle(Input::Drawing(crate::drawing::Input::StepReady {
+                run: R,
+                scene,
+                index: 0,
+            }))
+            .expect("prepared the drawing");
+        effects.extend(drain(&mut core, &mut store, prepared));
+        let mut results = Vec::new();
+        for effect in effects {
+            if let Effect::Store(StoreOp::CommitCall(call)) = effect {
+                let outcome = store.commit_call(&call).expect("durable result");
+                let stored = core
+                    .handle(Input::CallCommitted {
+                        key: call.key,
+                        outcome,
+                        then: None,
+                    })
+                    .expect("result acknowledgement");
+                results.extend(stored.into_iter().filter_map(|effect| match effect {
+                    Effect::Store(StoreOp::RoundItems(round)) => Some(round.calls.len()),
+                    _ => None,
+                }));
+            }
+        }
+        assert_eq!(results, [2], "{name}");
+        let current = core.current(R).expect("the run");
+        assert_eq!(current.refused_draws, counted, "{name}");
+    }
+}
+
+#[test]
+fn a_cloud_replacement_refused_before_first_paint_keeps_the_original_saved_diagram() {
+    use crate::drawing::Input as DrawInput;
+
+    let scratch = Scratch::new("cloud-redraw-late-refusal");
+    let mut store = store(&scratch);
+    let mut core = key_offered();
+    let (old, new) = cloud_redraw_pair(&mut core, &mut store, PREFIX);
+    let refused = core
+        .handle(Input::Drawing(DrawInput::SceneFailed { scene: new }))
+        .expect("shell refused before first paint");
+    assert_eq!(cleared_ids(&refused), [new]);
+    store
+        .clear_scenes(&[new])
+        .expect("persist the refusal clear");
+    assert_eq!(saved_scene_ids(&store), [old]);
+}
+
+#[test]
+fn a_claude_redraw_keeps_the_saved_original_until_first_paint() {
+    use crate::drawing::Input as DrawInput;
+    use crate::engines::claude_code::audit::AuditGate;
+    use crate::engines::claude_code::launch::{Bind, Offer};
+    use kumochi_protocol::message::ConnectionKind::ClaudeCode;
+
+    for paint in [false, true] {
+        let scratch = Scratch::new("claude-redraw-first-paint");
+        let (mut core, mut store, snapshot, _) = pictured_run(&scratch, ClaudeCode);
+        let build = super::super::routes::key();
+        let launch = crate::bridge::LaunchId(1);
+        let gate = AuditGate::new();
+        gate.pass();
+        let bind = Bind {
+            build,
+            launch,
+            offer: Offer::for_tests(snapshot.origin, vec![crate::engines::ToolName::Draw]),
+            until: std::time::Instant::now() + std::time::Duration::from_secs(60),
+            reply: tokio::sync::oneshot::channel().0,
+        };
+        assert!(core.mcp_bound(&bind, T, gate).is_some());
+        let draw = |core: &mut Coordinator, store: &mut Store, name: &str| {
+            let args = cloud_overlay(name, "clear", &[circle_record("s1", 0, 1)]);
+            let mut effects = Vec::new();
+            assert_eq!(
+                core.mcp_call(
+                    build,
+                    launch,
+                    crate::bridge::CallKey(format!("m:n:{name}")),
+                    (crate::engines::ToolName::Draw, args.as_bytes()),
+                    &mut effects,
+                ),
+                Dispatch::Committing
+            );
+            super::settle(core, store, effects)
+                .into_iter()
+                .find_map(|effect| match effect {
+                    Effect::Data(DataToShell::SceneBegin { scene, .. }) => Some(scene),
+                    _ => None,
+                })
+                .expect("saved drawing")
+        };
+        let old = draw(&mut core, &mut store, "old");
+        core.handle(Input::Drawing(DrawInput::StepShown {
+            run: R,
+            scene: old,
+            index: 0,
+        }))
+        .expect("original painted");
+        let new = draw(&mut core, &mut store, "new");
+        let ready = core
+            .handle(Input::Drawing(DrawInput::StepReady {
+                run: R,
+                scene: new,
+                index: 0,
+            }))
+            .expect("replacement prepared");
+        super::settle(&mut core, &mut store, ready);
+        let before = saved_scene_ids(&store);
+        let report = if paint {
+            DrawInput::StepShown {
+                run: R,
+                scene: new,
+                index: 0,
+            }
+        } else {
+            DrawInput::SceneFailed { scene: new }
+        };
+        let settled = core.handle(Input::Drawing(report)).expect("shell report");
+        assert_eq!(cleared_ids(&settled), [if paint { old } else { new }]);
+        super::settle(&mut core, &mut store, settled);
+        assert_eq!(
+            saved_scene_ids(&store),
+            [if paint { new } else { old }],
+            "the original must be recoverable if the shell refused the successor"
+        );
+        assert_eq!(before, [old, new], "StepReady was not first paint");
+    }
+}
+
+fn cloud_redraw_pair(
+    core: &mut Coordinator,
+    store: &mut Store,
+    original: &str,
+) -> (SceneId, SceneId) {
+    let old = painted_original(core, store, original);
+    let successor = format!("{}{END}", PREFIX.replace("diagram", "successor"));
+    let (new, _) = land_cloud_overlay(core, store, "redraw", &successor);
+    assert_eq!(saved_scene_ids(store), [old, new]);
+    (old, new)
+}
+
+fn painted_original(core: &mut Coordinator, store: &mut Store, original: &str) -> SceneId {
+    use crate::drawing::Input as DrawInput;
+
+    let original = format!("{original}{END}");
+    let (dispatch, effects) = call(core, "old", original.as_bytes());
+    assert_eq!(dispatch, Dispatch::Committing);
+    drain(core, store, effects);
+    let originals = saved_scene_ids(store);
+    let [old] = originals.as_slice() else {
+        panic!("one original");
+    };
+    let old = *old;
+    core.handle(Input::Drawing(DrawInput::StepShown {
+        run: R,
+        scene: old,
+        index: 0,
+    }))
+    .expect("original was painted");
+    old
+}
+
+fn saved_scene_ids(store: &Store) -> Vec<SceneId> {
+    store
+        .drawing_scenes()
+        .expect("read recovery")
+        .scenes
+        .iter()
+        .map(|scene| scene.scene)
+        .collect()
+}
+
+fn cleared_ids(effects: &[Effect]) -> Vec<SceneId> {
+    effects
+        .iter()
+        .flat_map(|effect| match effect {
+            Effect::Store(StoreOp::ClearScenes { scenes }) => scenes.as_slice(),
+            _ => &[],
+        })
+        .copied()
+        .collect()
+}
+
+fn circle_record(id: &str, start: usize, count: usize) -> String {
+    let put: Vec<_> = (start..start + count)
+        .map(|i| {
+            let x = (i % 30) * 30;
+            let y = 100 + (i / 30) * 30;
+            format!(r#"{{"shape":{{"id":"c{i}","kind":"ellipse","box":[{x},{y},24,24],"fill":"blue"}}}}"#)
+        })
+        .collect();
+    format!(r#"{{"step":{{"id":"{id}","put":[{}]}}}}"#, put.join(","))
+}
+
+fn cloud_overlay(name: &str, others: &str, records: &[String]) -> String {
+    format!(
+        r#"{{"records":[{{"begin":{{"v":1,"scene":"{name}","surface":"overlay","alt":"Diagram","others":"{others}"}}}},{},{{"end":{{}}}}]}}"#,
+        records.join(",")
+    )
+}
+
+fn land_cloud_overlay(
+    core: &mut Coordinator,
+    store: &mut Store,
+    name: &str,
+    args: &str,
+) -> (SceneId, Vec<Effect>) {
+    let (dispatch, effects) = call(core, name, args.as_bytes());
+    assert_eq!(dispatch, Dispatch::Committing);
+    let effects = super::settle(core, store, effects);
+    let scene = effects.iter().find_map(|effect| match effect {
+        Effect::Data(DataToShell::SceneBegin { scene, .. }) => Some(*scene),
+        _ => None,
+    });
+    (scene.expect("overlay admitted"), effects)
+}
+
+#[test]
+fn a_dense_cloud_redraw_keeps_its_later_streamed_step() {
+    use crate::drawing::Input as DrawInput;
+
+    let scratch = Scratch::new("cloud-redraw-dense");
+    let mut store = store(&scratch);
+    let mut core = key_offered();
+    let old = cloud_overlay("old", "clear", &[circle_record("s1", 0, 25)]);
+    let (old, _) = land_cloud_overlay(&mut core, &mut store, "old", &old);
+    core.handle(Input::Drawing(DrawInput::StepShown {
+        run: R,
+        scene: old,
+        index: 0,
+    }))
+    .expect("original painted");
+    let first = cloud_overlay("dense-redraw", "clear", &[circle_record("s1", 0, 2)]);
+    let prefix = first.strip_suffix(END).expect("first step prefix");
+    start(&mut core, "dense-redraw");
+    let lookup = delta(&mut core, "dense-redraw", prefix);
+    drain(&mut core, &mut store, lookup);
+    let [held, new] = saved_scene_ids(&store)[..] else {
+        panic!("the original and the first streamed step are saved");
+    };
+    assert_eq!(held, old);
+    let suffix = format!(",{}{END}", circle_record("s2", 2, 23));
+    let clear = delta(&mut core, "dense-redraw", &suffix);
+    assert_eq!(cleared_ids(&clear), [old]);
+    assert!(
+        pending(&clear).is_none(),
+        "the later step waits for the clear"
+    );
+    let settled = super::settle(&mut core, &mut store, clear);
+    assert!(settled.iter().any(|effect| matches!(
+        effect,
+        Effect::Data(DataToShell::SceneStepCommit { scene, index: 1, .. }) if *scene == new
+    )));
+    ready(&mut core, "dense-redraw", &format!("{prefix}{suffix}"));
+
+    let painted = core
+        .handle(Input::Drawing(DrawInput::StepShown {
+            run: R,
+            scene: new,
+            index: 1,
+        }))
+        .expect("the later step paints first");
+    assert_eq!(cleared_ids(&painted), []);
+    assert_eq!(saved_scene_ids(&store), [new]);
+    assert_prefix(&store, &["s1", "s2"]);
+}
+
+#[test]
+fn a_cloud_redraw_leaves_room_for_a_companion_after_its_clear_is_durable() {
+    use crate::drawing::Input as DrawInput;
+
+    let scratch = Scratch::new("cloud-redraw-companion");
+    let mut store = store(&scratch);
+    let mut core = key_offered();
+    let original = cloud_overlay("old", "clear", &[circle_record("s1", 0, 20)]);
+    let (old, _) = land_cloud_overlay(&mut core, &mut store, "old", &original);
+    core.handle(Input::Drawing(DrawInput::StepShown {
+        run: R,
+        scene: old,
+        index: 0,
+    }))
+    .expect("original painted");
+    let redraw = cloud_overlay("redraw", "clear", &[circle_record("s1", 0, 15)]);
+    let (new, _) = land_cloud_overlay(&mut core, &mut store, "redraw", &redraw);
+    let side = cloud_overlay("companion", "keep", &[circle_record("s1", 0, 15)]);
+    let (dispatch, lookup) = call(&mut core, "companion", side.as_bytes());
+    assert_eq!(dispatch, Dispatch::Committing);
+    let clear = write(&mut core, &mut store, &lookup);
+    assert_eq!(cleared_ids(&clear), [old]);
+    assert!(pending(&clear).is_none(), "no stage admission before clear");
+
+    let failed = core
+        .handle(Input::ScenesCleared {
+            scenes: vec![old],
+            ok: false,
+        })
+        .expect("the clear can be retried");
+    assert!(pending(&failed).is_none());
+    assert_eq!(saved_scene_ids(&store), [old, new]);
+    let retry = core.retry_clears();
+    assert_eq!(cleared_ids(&retry), [old]);
+    let settled = super::settle(&mut core, &mut store, retry);
+    let [kept, companion] = saved_scene_ids(&store)[..] else {
+        panic!("the redraw and its companion are saved");
+    };
+    assert_eq!(kept, new);
+    assert!(settled.iter().any(|effect| matches!(
+        effect,
+        Effect::Data(DataToShell::SceneBegin { scene, .. }) if *scene == companion
+    )));
+}
+
+#[test]
+fn a_refused_cloud_redraw_reports_the_loss_after_a_later_write_clears_the_original() {
+    use crate::drawing::Input as DrawInput;
+    use kumochi_protocol::message::ControlToShell;
+
+    let scratch = Scratch::new("cloud-redraw-late-loss");
+    let mut store = store(&scratch);
+    let mut core = key_offered();
+    let (old, new) = cloud_redraw_pair(&mut core, &mut store, PREFIX);
+    let more = format!(
+        "{}{END}",
+        PREFIX
+            .replace("diagram", "successor")
+            .replace(r#""id":"s1""#, r#""id":"s2""#)
+            .replace(r#""id":"a""#, r#""id":"b""#)
+    );
+    let (_, effects) = call(&mut core, "more", more.as_bytes());
+    let continued = super::settle(&mut core, &mut store, effects);
+    assert_eq!(cleared_ids(&continued), [old]);
+    assert_eq!(saved_scene_ids(&store), [new]);
+    assert_prefix(&store, &["s1", "s2"]);
+
+    let refused = core
+        .handle(Input::Drawing(DrawInput::SceneFailed { scene: new }))
+        .expect("the successor failed before first paint");
+    let mut effects = super::settle(&mut core, &mut store, refused);
+    effects.extend(core.handle(Input::ShellLost).expect("the run ends"));
+    assert_eq!(saved_scene_ids(&store), []);
+    let notices: Vec<_> = effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Control(ControlToShell::DrawingReplacementFailed { thread, run }) => {
+                Some((*thread, *run))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(notices, [(T, R)]);
+}
+
+#[test]
+fn a_spare_cloud_redraw_clears_its_original_on_first_paint_not_ready() {
+    use crate::drawing::Input as DrawInput;
+
+    let scratch = Scratch::new("cloud-redraw-first-paint");
+    let mut store = store(&scratch);
+    let mut core = key_offered();
+    let narrated = PREFIX.replace(r#""id":"s1","#, r#""id":"s1","say":"A first box.","#);
+    let (old, new) = cloud_redraw_pair(&mut core, &mut store, &narrated);
+    let ready = core
+        .handle(Input::Drawing(DrawInput::StepReady {
+            run: R,
+            scene: new,
+            index: 0,
+        }))
+        .expect("shell prepared the scene");
+    assert_eq!(cleared_ids(&ready), []);
+    assert_eq!(saved_scene_ids(&store), [old, new]);
+
+    let shown = DrawInput::StepShown {
+        run: R,
+        scene: new,
+        index: 0,
+    };
+    let clear = core
+        .handle(Input::Drawing(shown.clone()))
+        .expect("first paint");
+    assert_eq!(cleared_ids(&clear), [old]);
+    assert_eq!(
+        saved_scene_ids(&store),
+        [old, new],
+        "before the clear is durable"
+    );
+    store
+        .clear_scenes(&[old])
+        .expect("persist only the old clear");
+    assert_eq!(saved_scene_ids(&store), [new]);
+    let duplicate = core
+        .handle(Input::Drawing(shown))
+        .expect("duplicate paint is harmless");
+    assert_eq!(cleared_ids(&duplicate), []);
+
+    let loss = core
+        .handle(Input::ShellLost)
+        .expect("disconnect after promotion");
+    assert_eq!(cleared_ids(&loss), []);
+    assert_eq!(saved_scene_ids(&store), [new]);
+}
+
+#[test]
+fn a_spare_cloud_redraw_waits_for_first_paint_without_erasing_either_drawing() {
+    use crate::drawing::Input as DrawInput;
+
+    let scratch = Scratch::new("cloud-redraw-delayed-paint");
+    let mut store = store(&scratch);
+    let mut core = key_offered();
+    let (old, new) = cloud_redraw_pair(&mut core, &mut store, PREFIX);
+    for _ in 0..60 {
+        let tick = core.handle(Input::ReadyWait).expect("drawing wait tick");
+        assert_eq!(cleared_ids(&tick), []);
+    }
+    assert_eq!(saved_scene_ids(&store), [old, new]);
+
+    let shown = core
+        .handle(Input::Drawing(DrawInput::StepShown {
+            run: R,
+            scene: new,
+            index: 0,
+        }))
+        .expect("the successor finally paints");
+    assert_eq!(cleared_ids(&shown), [old]);
+    store
+        .clear_scenes(&[old])
+        .expect("persist only the old clear");
+    assert_eq!(saved_scene_ids(&store), [new]);
+}
+
+#[test]
+fn disconnecting_a_spare_cloud_redraw_keeps_both_drawings_even_during_its_write() {
+    use crate::drawing::{Input as DrawInput, Write};
+
+    for in_flight in [false, true] {
+        let scratch = Scratch::new("cloud-redraw-disconnect");
+        let mut store = store(&scratch);
+        let mut core = key_offered();
+        let old = painted_original(&mut core, &mut store, PREFIX);
+        let args = format!("{}{END}", PREFIX.replace("diagram", "successor"));
+        let (_, lookup) = call(&mut core, "redraw", args.as_bytes());
+        let step = write(&mut core, &mut store, &lookup);
+        assert!(matches!(
+            pending(&step),
+            Some((_, Write::Step { clear, .. })) if clear.is_empty()
+        ));
+        let mut held = Some(step);
+        if !in_flight {
+            drain(&mut core, &mut store, held.take().expect("successor write"));
+        }
+        let lost = core.handle(Input::ShellLost).expect("shell disconnected");
+        assert_eq!(cleared_ids(&lost), []);
+        if let Some(step) = held {
+            assert_eq!(saved_scene_ids(&store), [old]);
+            let late = super::settle(&mut core, &mut store, step);
+            assert_eq!(cleared_ids(&late), []);
+        }
+        let ids = saved_scene_ids(&store);
+        let [kept, new] = *ids.as_slice() else {
+            panic!("both drawings are durable after disconnect: {ids:?}");
+        };
+        assert_eq!(kept, old);
+        let stale = core
+            .handle(Input::Drawing(DrawInput::StepShown {
+                run: R,
+                scene: new,
+                index: 0,
+            }))
+            .expect("paint report cannot settle a disconnected redraw");
+        assert_eq!(cleared_ids(&stale), []);
+        assert_eq!(saved_scene_ids(&store), [old, new]);
+    }
+}
+
+#[test]
+fn provider_failure_alone_does_not_clear_either_saved_cloud_redraw_drawing() {
+    use crate::drawing::Input as DrawInput;
+
+    let scratch = Scratch::new("cloud-redraw-provider-failed");
+    let mut store = store(&scratch);
+    let mut core = key_offered();
+    let (old, new) = cloud_redraw_pair(&mut core, &mut store, PREFIX);
+    let failed = send(
+        &mut core,
+        TurnEvent::Finished(Finish::Failed(crate::engines::EngineFailure::Provider)),
+    );
+    assert!(core.current.live().is_none(), "the provider run ended");
+    assert_eq!(cleared_ids(&failed), []);
+    assert_eq!(saved_scene_ids(&store), [old, new]);
+    let shown = core
+        .handle(Input::Drawing(DrawInput::StepShown {
+            run: R,
+            scene: new,
+            index: 0,
+        }))
+        .expect("the saved successor still paints");
+    assert_eq!(cleared_ids(&shown), [old]);
+    super::settle(&mut core, &mut store, shown);
+    assert_eq!(saved_scene_ids(&store), [new]);
+}
+
+#[test]
+fn a_cloud_redraw_with_an_already_queued_step_uses_the_same_write_visual_handoff() {
+    let scratch = Scratch::new("cloud-redraw-queued-step");
+    let mut store = store(&scratch);
+    let mut core = key_offered();
+    let old = painted_original(&mut core, &mut store, PREFIX);
+    let records = [circle_record("s1", 0, 1), circle_record("s2", 1, 1)];
+    let (new, effects) = land_cloud_overlay(
+        &mut core,
+        &mut store,
+        "redraw",
+        &cloud_overlay("successor", "clear", &records),
+    );
+    let retired: Vec<_> = effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::RetireScenes { scenes, successor } => Some((scenes.as_slice(), *successor)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(retired, [([old].as_slice(), Some(new))]);
+    assert_eq!(cleared_ids(&effects), []);
+    assert_eq!(saved_scene_ids(&store), [new]);
+}
+
+#[test]
+fn a_queued_companion_keeps_the_cloud_redraw_visual_handoff() {
+    let scratch = Scratch::new("cloud-redraw-queued-companion");
+    let mut store = store(&scratch);
+    let mut core = key_offered();
+    let old = painted_original(&mut core, &mut store, PREFIX);
+    let steps = [circle_record("s1", 0, 1)];
+    let (_, mut effects) = call(
+        &mut core,
+        "redraw",
+        cloud_overlay("successor", "clear", &steps).as_bytes(),
+    );
+    let (_, companion) = call(
+        &mut core,
+        "companion",
+        cloud_overlay("companion", "keep", &steps).as_bytes(),
+    );
+    effects.extend(companion);
+    let effects = super::settle(&mut core, &mut store, effects);
+    let [new, _] = saved_scene_ids(&store)[..] else {
+        panic!("the successor and its companion are saved");
+    };
+    let retired: Vec<_> = effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::RetireScenes { scenes, successor } => Some((scenes.as_slice(), *successor)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(retired, [([old].as_slice(), Some(new))]);
+}
+
+#[test]
+fn a_local_redraw_does_not_hold_a_public_original_for_first_paint() {
+    use crate::drawing::Input as DrawInput;
+    use kumochi_protocol::message::ConnectionKind::LocalChat;
+
+    let scratch = Scratch::new("local-redraw-route");
+    let mut store = store(&scratch);
+    let mut core = offered_on(LocalChat, "local-model");
+    let original = core
+        .handle(Input::Drawing(DrawInput::Call {
+            thread: T,
+            run: R,
+            call: id("public"),
+            args: format!("{PREFIX}{END}").into_bytes(),
+        }))
+        .expect("public overlay");
+    drain(&mut core, &mut store, original);
+    let ids = saved_scene_ids(&store);
+    let [old] = *ids.as_slice() else {
+        panic!("one public original");
+    };
+    let args = format!("{}{END}", PREFIX.replace("diagram", "successor"));
+    let (new, effects) = land_cloud_overlay(&mut core, &mut store, "local", &args);
+    assert!(effects.iter().any(|effect| matches!(
+        effect,
+        Effect::RetireScenes { scenes, successor: Some(scene) }
+            if scenes == &[old] && *scene == new
+    )));
+    assert_eq!(saved_scene_ids(&store), [new]);
+}
+
+#[test]
+fn clearing_the_original_before_first_paint_keeps_the_cloud_redraw() {
+    use crate::drawing::Input as DrawInput;
+
+    for dismiss in [false, true] {
+        let scratch = Scratch::new("cloud-redraw-cleared-original");
+        let mut store = store(&scratch);
+        let mut core = key_offered();
+        let (old, new) = cloud_redraw_pair(&mut core, &mut store, PREFIX);
+        let clear = if dismiss {
+            Input::Drawing(DrawInput::Dismiss {
+                scene: old,
+                revision: 1,
+                cut_revision: 0,
+            })
+        } else {
+            Input::ClearScenes { scenes: vec![old] }
+        };
+        let cleared = core.handle(clear).expect("the original leaves");
+        assert_eq!(cleared_ids(&cleared), [old]);
+        super::settle(&mut core, &mut store, cleared);
+        let shown = core
+            .handle(Input::Drawing(DrawInput::StepShown {
+                run: R,
+                scene: new,
+                index: 0,
+            }))
+            .expect("the successor paints");
+        assert_eq!(cleared_ids(&shown), []);
+        assert_eq!(saved_scene_ids(&store), [new]);
+    }
+}
+
+#[test]
+fn a_refused_later_cloud_redraw_step_leaves_the_scene_for_a_repair_call() {
+    use crate::drawing::Input as DrawInput;
+
+    let scratch = Scratch::new("cloud-redraw-repair");
+    let mut store = store(&scratch);
+    let mut core = key_offered();
+    let old = painted_original(&mut core, &mut store, PREFIX);
+    let first = PREFIX.replace("diagram", "successor");
+    start(&mut core, "redraw");
+    let lookup = delta(&mut core, "redraw", &first);
+    drain(&mut core, &mut store, lookup);
+    let [kept, new] = saved_scene_ids(&store)[..] else {
+        panic!("both drawings were saved before the malformed step");
+    };
+    assert_eq!(kept, old);
+    let broken = format!(r#",{{"step":{{"id":"s2","remove":true}}}}{END}"#);
+    let mut stopped = delta(&mut core, "redraw", &broken);
+    stopped.extend(ready(&mut core, "redraw", &format!("{first}{broken}")));
+    assert_eq!(ends(&stopped), [false]);
+    assert_eq!(cleared_ids(&stopped), []);
+    assert_eq!(saved_scene_ids(&store), [old, new]);
+    let repair = format!(
+        "{}{END}",
+        PREFIX
+            .replace("diagram", "successor")
+            .replace(r#""id":"s1""#, r#""id":"s2""#)
+            .replace(r#""id":"a""#, r#""id":"b""#)
+    );
+    let (dispatch, effects) = call(&mut core, "repair-successor", repair.as_bytes());
+    assert_eq!(dispatch, Dispatch::Committing);
+    let repaired = super::settle(&mut core, &mut store, effects);
+    assert_eq!(cleared_ids(&repaired), [old]);
+    assert_eq!(
+        result(&repaired).output,
+        ToolOutput::Text("drawn: [s2]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing, and still answer anything else the user asked".into())
+    );
+    let shown = core
+        .handle(Input::Drawing(DrawInput::StepShown {
+            run: R,
+            scene: new,
+            index: 1,
+        }))
+        .expect("the successor paints its repaired step");
+    assert_eq!(cleared_ids(&shown), []);
+    assert_eq!(saved_scene_ids(&store), [new]);
+    assert_prefix(&store, &["s1", "s2"]);
+}
+
+#[test]
+fn a_spare_cloud_redraw_will_not_clear_a_newer_revision_of_its_original() {
+    use crate::drawing::Input as DrawInput;
+
+    let scratch = Scratch::new("cloud-redraw-changed-original");
+    let mut store = store(&scratch);
+    let mut core = key_offered();
+    let (old, new) = cloud_redraw_pair(&mut core, &mut store, PREFIX);
+    let continuation = format!(
+        "{}{END}",
+        PREFIX
+            .replace(r#""id":"s1""#, r#""id":"s2""#)
+            .replace(r#""id":"a""#, r#""id":"b""#),
+    );
+    let (dispatch, effects) = call(&mut core, "continued-original", continuation.as_bytes());
+    assert_eq!(dispatch, Dispatch::Committing);
+    drain(&mut core, &mut store, effects);
+    let shown = core
+        .handle(Input::Drawing(DrawInput::StepShown {
+            run: R,
+            scene: new,
+            index: 0,
+        }))
+        .expect("a first paint for the candidate");
+    assert_eq!(cleared_ids(&shown), []);
+    assert_eq!(saved_scene_ids(&store), [old, new]);
+    let recovered = store.drawing_scenes().expect("read recovery");
+    let [old, new] = recovered.scenes.as_slice() else {
+        panic!("both drawings are saved");
+    };
+    assert_eq!((old.log.len(), new.log.len()), (2, 1));
+}
+
+#[test]
+fn a_spare_cloud_redraw_stop_beats_queued_first_paint() {
+    use crate::drawing::Input as DrawInput;
+
+    let scratch = Scratch::new("cloud-redraw-stop-before-queued-paint");
+    let mut store = store(&scratch);
+    let mut core = key_offered();
+    let (old, new) = cloud_redraw_pair(&mut core, &mut store, PREFIX);
+    let unrelated = format!(
+        "{}{END}",
+        PREFIX.replace("diagram", "another").replace(
+            r#""surface":"overlay""#,
+            r#""surface":"overlay","others":"keep""#
+        ),
+    );
+    let (_, lookup) = call(&mut core, "another", unrelated.as_bytes());
+    assert!(matches!(
+        pending(&lookup),
+        Some((_, crate::drawing::Write::Lookup { .. }))
+    ));
+    let shown = core
+        .handle(Input::Drawing(DrawInput::StepShown {
+            run: R,
+            scene: new,
+            index: 0,
+        }))
+        .expect("the paint report waits for the lookup");
+    assert_eq!(cleared_ids(&shown), []);
+
+    let stopped = core
+        .handle(Input::Drawing(DrawInput::StopScenes {
+            run: R,
+            cuts: kumochi_protocol::message::SceneCuts::default(),
+        }))
+        .expect("Stop fences the redraw immediately");
+    assert_eq!(cleared_ids(&stopped), [new]);
+    store
+        .clear_scenes(&[new])
+        .expect("durable stopped successor clear");
+    let drained = drain(&mut core, &mut store, lookup);
+    assert!(!cleared_ids(&drained).contains(&old));
+    assert_eq!(saved_scene_ids(&store), [old]);
+}
+
+/// The user's Stop of a fully written answer that is still being read out cancels a replacement
+/// saved but not yet painted, as it does while the answer is written: a shell that left before it
+/// got the replacement recovers only the original. Mutation: revoke only the speech.
+#[test]
+fn a_stop_while_a_written_answer_is_read_cancels_its_unpainted_redraw() {
+    use crate::engines::{Finish, TurnEvent};
+    use crate::store::{Interruption, RunEnd};
+    use kumochi_protocol::message::{
+        ConnectionKind::AnthropicKey, OutputGeneration, SpokenLanguage,
+    };
+
+    let scratch = Scratch::new("cloud-redraw-stop-while-read");
+    let mut store = store(&scratch);
+    let mut core = super::super::fresh();
+    core.handle(Input::AudioOutput {
+        rate: 24_000,
+        generation: OutputGeneration(1),
+    })
+    .expect("a speaker");
+    core.handle(Input::SpokenReplies {
+        language: Some(SpokenLanguage::English),
+    })
+    .expect("spoken replies");
+    let mut core = offered_from(core, AnthropicKey, "claude-sonnet-5-5", None, &[T]);
+    let (old, new) = cloud_redraw_pair(&mut core, &mut store, PREFIX);
+    for event in [
+        TurnEvent::TextDelta("Hello there. ".to_owned()),
+        TurnEvent::Finished(Finish::Completed),
+    ] {
+        let key = super::super::engine_key(&core, R);
+        core.handle(Input::Engine { key, event }).expect("current");
+    }
+    let current = core.current(R).expect("the answer is still read out");
+    assert!(
+        current
+            .reply
+            .as_ref()
+            .is_some_and(crate::voice::reply::Reply::is_closed)
+    );
+    let stop = Input::Stop {
+        run: R,
+        revealed: Vec::new(),
+    };
+    let stopped = core.handle(stop).expect("the box's Stop");
+    assert_eq!(cleared_ids(&stopped), [new]);
+    let end = stopped.iter().find_map(|effect| match effect {
+        Effect::Store(StoreOp::EndRun { end, .. }) => Some(*end),
+        _ => None,
+    });
+    assert_eq!(end, Some(RunEnd::Interrupted(Interruption::Stop)));
+    super::settle(&mut core, &mut store, stopped);
+    assert_eq!(
+        saved_scene_ids(&store),
+        [old],
+        "a new shell recovers only the original"
+    );
+}
+
+#[test]
+fn a_full_cloud_stage_still_accepts_its_replacement() {
+    use crate::drawing::Input as DrawInput;
+
+    let scratch = Scratch::new("cloud-redraw-full-stage");
+    let mut store = store(&scratch);
+    let mut core = key_offered();
+    for index in 0..kumochi_protocol::message::MAX_VISIBLE_SCENES {
+        let name = format!("drawing-{index}");
+        let records = format!(
+            "{}{END}",
+            PREFIX.replace("diagram", &name).replace(
+                r#""surface":"overlay""#,
+                r#""surface":"overlay","others":"keep""#
+            )
+        );
+        let (dispatch, effects) = call(&mut core, &name, records.as_bytes());
+        assert_eq!(dispatch, Dispatch::Committing);
+        drain(&mut core, &mut store, effects);
+    }
+    let previous: Vec<_> = store
+        .drawing_scenes()
+        .expect("full stage is durable")
+        .scenes
+        .iter()
+        .map(|scene| scene.scene)
+        .collect();
+    assert_eq!(
+        previous.len(),
+        kumochi_protocol::message::MAX_VISIBLE_SCENES
+    );
+
+    let args = format!("{PREFIX}{END}");
+    let (dispatch, effects) = call(&mut core, "replacement", args.as_bytes());
+    assert_eq!(dispatch, Dispatch::Committing);
+    let effects = drain(&mut core, &mut store, effects);
+    let recovery = store
+        .drawing_scenes()
+        .expect("full-stage replacement is durable");
+    let [replacement] = recovery.scenes.as_slice() else {
+        panic!("legacy replacement leaves one scene");
+    };
+    assert!(effects.iter().any(|effect| matches!(
+        effect,
+        Effect::RetireScenes { scenes, successor: Some(scene) }
+            if scenes == &previous && *scene == replacement.scene
+    )));
+    let shown = core
+        .handle(Input::Drawing(DrawInput::StepShown {
+            run: R,
+            scene: replacement.scene,
+            index: 0,
+        }))
+        .expect("the replacement reaches first paint");
+    assert!(!shown.iter().any(|effect| matches!(
+        effect,
+        Effect::Broken(_) | Effect::Store(StoreOp::ClearScenes { .. })
+    )));
 }
 
 /// A streamed call's scene that the shell couldn't prepare stops the call and logs the shell's

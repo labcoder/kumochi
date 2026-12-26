@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use kumochi_protocol::message::{
     ControlToShell, Cursor, DataToShell, Narration, OutputGeneration, Phase, RunId, SegmentId,
-    SpeechDecision, SpeechDispatch, SpeechPcm, SpeechRetirement, StepRef,
+    SpeechDecision, SpeechDispatch, SpeechPcm, SpeechRetirement, SpokenLanguage, StepRef,
 };
 
 use super::{
@@ -83,6 +83,10 @@ fn arm(epoch: u32) -> Effect {
     }
 }
 
+fn written() -> Effect {
+    Effect::Data(DataToShell::ReplyWritten { run: R })
+}
+
 fn quiet_wait() -> Effect {
     Effect::ArmQuiet {
         run: R,
@@ -117,7 +121,10 @@ pub(super) fn queued() -> Coordinator {
     let mut core = fresh();
     core.register_queued_output(RATE, OutputGeneration(1), Narration::Conducted)
         .unwrap();
-    core.handle(Input::SpokenReplies { loaded: true }).unwrap();
+    core.handle(Input::SpokenReplies {
+        language: Some(SpokenLanguage::English),
+    })
+    .unwrap();
     core.handle(Input::Turn {
         turn: 1,
         thread: None,
@@ -126,6 +133,13 @@ pub(super) fn queued() -> Coordinator {
     .unwrap();
     admit(&mut core, R);
     core
+}
+
+/// A run whose reply so far is `delta`, with the effects that delta had.
+pub(crate) fn speaking(delta: &str) -> (Coordinator, Vec<Effect>) {
+    let mut core = queued();
+    let effects = say(&mut core, delta);
+    (core, effects)
 }
 
 fn reply_frames(effects: Vec<Effect>) -> Vec<DataToShell> {
@@ -203,6 +217,24 @@ fn speech_hints_order_multibyte_text_and_a_held_paragraph_before_its_segment() {
             },
         ],
     );
+}
+
+#[test]
+fn a_first_sentence_that_no_voice_could_start_releases_text_before_retirement() {
+    let mut core = queued();
+    say(&mut core, "First. ");
+    let effects = core
+        .handle(tts(Synthesized::Failed { run: false }))
+        .unwrap();
+    assert!(effects.contains(&pcm(0, 0, Some(0))));
+    assert_eq!(reply_frames(effects), [STOP_HINT]);
+    assert!(say(&mut core, "Later. ").iter().any(|effect| matches!(
+        effect,
+        Effect::Speak {
+            segment: SegmentId(1),
+            ..
+        }
+    )));
 }
 
 #[test]
@@ -343,7 +375,7 @@ fn closed_queued_reply_ignores_old_drain_until_its_speech_decision() {
     let mut core = queued();
     say(&mut core, "Plain. ");
     queue_drawing(&mut core, 1);
-    assert_eq!(finish(&mut core), [arm(1)]);
+    assert_eq!(finish(&mut core), [arm(1), written()]);
     let after_plain = core.handle(tts(Synthesized::Done)).unwrap();
     assert!(after_plain.contains(&pcm(0, 0, Some(0))));
     assert!(
@@ -417,7 +449,7 @@ fn revoke_acknowledges_a_latched_decision() {
 fn a_decision_for_a_released_run_of_this_connection_is_acknowledged() {
     let mut core = queued();
     queue_drawing(&mut core, 0);
-    assert_eq!(finish(&mut core), []);
+    assert_eq!(finish(&mut core), [written()]);
     core.handle(Input::Stop {
         run: R,
         revealed: Vec::new(),
@@ -462,7 +494,10 @@ fn a_late_decision_for_a_released_run_on_a_plain_output_stays_stale() {
     let mut core = fresh();
     core.register_queued_output(RATE, OutputGeneration(1), Narration::Plain)
         .unwrap();
-    core.handle(Input::SpokenReplies { loaded: true }).unwrap();
+    core.handle(Input::SpokenReplies {
+        language: Some(SpokenLanguage::English),
+    })
+    .unwrap();
     core.handle(Input::Turn {
         turn: 1,
         thread: None,
@@ -492,7 +527,7 @@ fn discarded_closed_head_enters_the_next_wait_then_completes() {
     let mut core = queued();
     queue_drawing(&mut core, 0);
     queue_drawing(&mut core, 1);
-    assert_eq!(finish(&mut core), []);
+    assert_eq!(finish(&mut core), [written()]);
     let discard = |segment| Input::SpeechDecision(dispatch(segment), SpeechDecision::Discard);
     assert_eq!(
         core.handle(discard(0)).unwrap(),
@@ -537,7 +572,7 @@ fn stop_replacement_and_session_loss_invalidate_closed_eligibility() {
         let (replaced, lost) = (end == 1, end == 2);
         let mut core = queued();
         queue_drawing(&mut core, 0);
-        assert_eq!(finish(&mut core), []);
+        assert_eq!(finish(&mut core), [written()]);
         let ending = match end {
             0 => core.handle(Input::Stop {
                 run: R,
@@ -690,6 +725,7 @@ fn spoken_segment(n: u32, text: &str) -> Vec<Effect> {
             segment: SegmentId(n),
             rate: RATE,
             text: text.into(),
+            language: SpokenLanguage::English,
         },
         Effect::Credit {
             run: R,
@@ -768,6 +804,7 @@ fn a_spoken_answer_ends_done_only_after_its_last_segment_played() {
                 segment: SEG,
                 rate: RATE,
                 text: "Hello there.".into(),
+                language: SpokenLanguage::English,
             },
             Effect::Credit {
                 run: R,
@@ -775,7 +812,11 @@ fn a_spoken_answer_ends_done_only_after_its_last_segment_played() {
             },
         ]
     );
-    assert_eq!(finish(&mut core), vec![arm(1)], "draining, not done");
+    assert_eq!(
+        finish(&mut core),
+        vec![arm(1), written()],
+        "draining, not done"
+    );
     assert_eq!(
         core.handle(tts(Synthesized::Audio(vec![3; 100]))),
         Ok(vec![pcm(0, 100, None), arm(2)])
@@ -837,9 +878,9 @@ fn a_spoken_run_with_nothing_to_say_ends_at_once() {
 
 #[test]
 fn without_spoken_replies_or_an_output_device_a_run_stays_text() {
-    for (loaded, output) in [(false, true), (true, false)] {
+    for (language, output) in [(None, true), (Some(SpokenLanguage::English), false)] {
         let mut core = fresh();
-        core.handle(Input::SpokenReplies { loaded })
+        core.handle(Input::SpokenReplies { language })
             .expect("never stale");
         if output {
             core.handle(Input::AudioOutput {
@@ -939,6 +980,99 @@ fn a_shell_stop_while_draining_is_told_once_quiet_and_stored_in_either_order() {
     }
 }
 
+/// Mutation: tell it at any ending of the engine.
+#[test]
+fn an_answer_that_fails_is_never_told_written() {
+    let mut core = spoken();
+    say(&mut core, "Hello there. ");
+    let mut effects = core
+        .handle(engine(
+            super::engine_key(&core, R),
+            TurnEvent::Finished(Finish::Failed(crate::engines::EngineFailure::Provider)),
+        ))
+        .expect("current");
+    effects.extend(core.handle(stopped(None)).expect("quiet"));
+    effects.extend(core.handle(Input::RunStored { run: R }).expect("stored"));
+    assert!(effects.contains(&run_end(R)), "{effects:?}");
+    assert!(!effects.contains(&written()), "{effects:?}");
+}
+
+/// Mutation: tell it whatever a pending delete holds back.
+#[test]
+fn a_reply_isnt_told_written_while_a_delete_holds_back_its_step() {
+    let mut core = spoken();
+    say(&mut core, "Hello there. ");
+    core.drawing_held.push((
+        T,
+        DataToShell::SceneStepCommit {
+            run: R,
+            scene: super::S,
+            index: 0,
+            step: match kumochi_scene::parse_record(br#"{"step":{"id":"held","put":[]}}"#) {
+                Ok(kumochi_scene::Record::Step(step)) => step,
+                other => panic!("a step: {other:?}"),
+            },
+            speech: None,
+        },
+        None,
+    ));
+    assert_eq!(finish(&mut core), [arm(1)]);
+}
+
+/// Mutations: end the run as its own `Stop` does; refuse a run still being written.
+#[test]
+fn a_stop_of_only_the_speech_leaves_the_run_to_end_done() {
+    let stop = || Input::StopSpeech { run: R };
+    let mut core = draining();
+    let revoked = vec![Effect::RevokeSpeech { run: R }, quiet_wait()];
+    assert_eq!(core.handle(stop()), Ok(revoked.clone()));
+    assert_eq!(core.handle(stop()), Ok(Vec::new()), "a repeat is a no-op");
+    assert_eq!(core.current_run(), Some(R), "it waits for the shell");
+    assert_eq!(
+        core.handle(stopped(CUT)),
+        Ok(vec![end_run(Some("Hello there. "), None, RunEnd::Done)])
+    );
+    assert_eq!(core.handle(stop()), Err(Stale), "its speech is over");
+    assert_eq!(
+        core.handle(Input::RunStored { run: R }),
+        Ok(vec![heard(40, 0), state(R, T, Phase::Done), run_end(R)])
+    );
+
+    let mut core = spoken();
+    say(&mut core, "One. ");
+    assert_eq!(core.handle(stop()), Ok(revoked));
+    assert_eq!(say(&mut core, "Two. "), [text("Two. ")], "written unspoken");
+    finish(&mut core);
+    assert_eq!(
+        core.handle(stopped(None)),
+        Ok(vec![end_run(Some("One. Two. "), None, RunEnd::Done)])
+    );
+}
+
+/// The second Esc: a run whose speech alone was stopped still ends as stopped.
+#[test]
+fn a_stop_after_the_speech_stopped_still_stops_the_run() {
+    let mut core = draining();
+    core.handle(Input::StopSpeech { run: R }).expect("current");
+    let stopped = core
+        .handle(Input::Stop {
+            run: R,
+            revealed: Vec::new(),
+        })
+        .expect("current");
+    let end = RunEnd::Interrupted(Interruption::Stop);
+    let end = Effect::Store(StoreOp::EndRun {
+        screen: None,
+        thread: T,
+        run: R,
+        text: Some("Hello there. ".into()),
+        revealed: Some(Vec::new()),
+        clear: None,
+        end,
+    });
+    assert!(stopped.contains(&end), "{stopped:?}");
+}
+
 #[test]
 fn a_scene_stop_while_draining_is_a_shell_stop_too() {
     let mut core = draining();
@@ -1026,7 +1160,7 @@ fn a_device_change_stops_the_speech_and_the_run_ends_done_once_the_shell_is_quie
         vec![text("Two. ")],
         "a revoked reply speaks and credits nothing more"
     );
-    assert_eq!(finish(&mut core), Vec::new(), "it waits for the shell");
+    assert_eq!(finish(&mut core), [written()], "it waits for the shell");
     assert_eq!(
         core.handle(stopped(None)),
         Ok(vec![end_run(Some("One. Two. "), None, RunEnd::Done)])
@@ -1060,10 +1194,37 @@ fn withdrawing_the_output_stops_its_speech_and_leaves_later_runs_without_a_devic
         Ok(Vec::new()),
         "a repeat is a no-op"
     );
-    assert_eq!(finish(&mut core), Vec::new(), "it waits for the shell");
+    assert_eq!(finish(&mut core), [written()], "it waits for the shell");
     assert_eq!(
         core.handle(stopped(None)),
         Ok(vec![end_run(Some("One. "), None, RunEnd::Done)])
+    );
+}
+
+#[test]
+fn removing_a_runs_voice_stops_its_speech_and_keeps_its_text() {
+    let mut core = spoken();
+    say(&mut core, "One. ");
+    let removed = |run| Input::VoiceRemoved { run };
+    assert_eq!(core.handle(removed(RunId(R.0 + 1))), Err(Stale));
+    assert_eq!(
+        core.handle(removed(R)),
+        Ok(vec![
+            Effect::RevokeSpeech { run: R },
+            Effect::Control(ControlToShell::SpeechRevoked { run: R }),
+            quiet_wait(),
+        ])
+    );
+    assert_eq!(
+        core.handle(removed(R)),
+        Ok(Vec::new()),
+        "a repeat is a no-op"
+    );
+    assert_eq!(say(&mut core, "Two. "), vec![text("Two. ")]);
+    assert_eq!(finish(&mut core), [written()], "it waits for the shell");
+    assert_eq!(
+        core.handle(stopped(None)),
+        Ok(vec![end_run(Some("One. Two. "), None, RunEnd::Done)])
     );
 }
 
@@ -1133,11 +1294,14 @@ fn a_new_turn_while_draining_revokes_the_old_speech_and_starts_at_once() {
             Effect::Store(StoreOp::BeginTurn {
                 thread: T,
                 title: None,
+                app: None,
                 run: next,
                 text: "next".into(),
+                written: true,
                 screen: None,
-                local_default: crate::config::DefaultIntent::Other,
-                local: None,
+                local_default: crate::config::DefaultIntent::Unknown,
+                local: Err(crate::coordinator::model_unavailable()),
+                audience: crate::coordinator::Audience::Any,
                 replaced: Some(kumochi_protocol::message::WorkingTask { thread: T, run: R }),
                 generation: None,
             }),
@@ -1262,11 +1426,16 @@ fn a_deleted_runs_late_reports_store_no_heard_point() {
             resend: false,
         })
         .expect("asked");
-        let mut expected = vec![Effect::Control(ControlToShell::ThreadDeleted {
-            thread: T,
-            outcome: kumochi_protocol::message::Deleted::Removed,
-            last_run: Some(R),
-        })];
+        let mut expected = vec![
+            Effect::Control(ControlToShell::ThreadDeleted {
+                thread: T,
+                outcome: kumochi_protocol::message::Deleted::Removed,
+                last_run: Some(R),
+            }),
+            Effect::Data(DataToShell::EventsChanged {
+                thread: kumochi_protocol::message::ThreadId(1),
+            }),
+        ];
         if !lost {
             expected.push(run_end(R));
         }
@@ -1293,6 +1462,7 @@ fn speech_effects_and_inputs_show_no_text_or_audio() {
         segment: SEG,
         rate: RATE,
         text: marker.into(),
+        language: SpokenLanguage::English,
     };
     let audio = tts(Synthesized::Audio(vec![12_345; 3]));
     for shown in [format!("{speak:?}"), format!("{audio:?}")] {
@@ -1323,7 +1493,10 @@ fn pictured_hold_reply() -> Coordinator {
     );
     core.register_queued_output(RATE, OutputGeneration(1), Narration::Conducted)
         .unwrap();
-    core.handle(Input::SpokenReplies { loaded: true }).unwrap();
+    core.handle(Input::SpokenReplies {
+        language: Some(SpokenLanguage::English),
+    })
+    .unwrap();
     core.set_pictures(PictureRoutes::new(true, false));
     core.submit_hold(
         hold,

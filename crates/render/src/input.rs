@@ -4,12 +4,13 @@
 use kumochi_scene::{
     display::{OUTLINE_POINT_LIMIT, Paint, Prim, backs_its_labels, rect_corners},
     geom::Rect,
+    motion::SourceHalo,
     record::Align as Placed,
 };
 
 use crate::{
     cache::RenderCache,
-    stage::{Align, BuildInput, Color, Cursor, Failure, Shape, index},
+    stage::{Align, BuildInput, Color, Cursor, Failure, LabelHalo, Layer, Shape, index},
 };
 
 impl BuildInput {
@@ -46,7 +47,7 @@ impl BuildInput {
         let first = usize::try_from(from.object).map_err(|_| Failure::Order)?;
         let start = usize::try_from(from.prim).map_err(|_| Failure::Order)?;
         let issued = match sources.get(first) {
-            Some((_, _, prims, _)) => start == 0 || start < prims.len(),
+            Some((_, _, prims, ..)) => start == 0 || start < prims.len(),
             None => sources.is_empty() && from == Cursor::START,
         };
         if !issued || self.holds(cache.id()) {
@@ -56,9 +57,17 @@ impl BuildInput {
             return Ok(Some(from));
         }
         self.begin(cache.id(), from, cache.halo().map(color))?;
-        for (object, (_, paint_scale, prims, halo)) in sources.iter().enumerate().skip(first) {
+        for (object, (_, paint_scale, prims, halo, plate, grounded)) in
+            sources.iter().enumerate().skip(first)
+        {
             let start = if object == first { start } else { 0 };
-            let labels = *halo && !backs_its_labels(prims);
+            let labels = match halo {
+                _ if *grounded => LabelHalo::Filled,
+                SourceHalo::Off => LabelHalo::Off,
+                _ if backs_its_labels(prims) => LabelHalo::Off,
+                SourceHalo::Page => LabelHalo::Page,
+                SourceHalo::StaticText => LabelHalo::Contrast,
+            };
             if prims.is_empty() {
                 if !self.fits(0, 0, 1) {
                     let to = at(object, 0)?;
@@ -82,19 +91,27 @@ impl BuildInput {
                 if prim_index == start {
                     self.object()?;
                 }
-                let shape = self.shape_of(prim, *paint_scale)?;
-                let haloed = if matches!(prim, Prim::Text { .. }) {
-                    labels
+                let layer = if prim_index == *plate {
+                    Layer::Plate
                 } else {
-                    *halo
+                    Layer::Ink
                 };
-                self.shape(if haloed { shape.haloed() } else { shape })?;
+                let shape = self.shape_of(prim, *paint_scale, *halo, labels, layer)?;
+                self.shape(shape)?;
             }
         }
         Ok(None)
     }
 
-    fn shape_of(&mut self, prim: &Prim, paint_scale: f32) -> Result<Shape, Failure> {
+    fn shape_of(
+        &mut self,
+        prim: &Prim,
+        paint_scale: f32,
+        source: SourceHalo,
+        labels: LabelHalo,
+        layer: Layer,
+    ) -> Result<Shape, Failure> {
+        let halo = source != SourceHalo::Off;
         Ok(match prim {
             Prim::Rect {
                 rect,
@@ -111,8 +128,8 @@ impl BuildInput {
                     rect: [rect.origin.x, rect.origin.y, rect.size.x, rect.size.y],
                     radius,
                     segments,
-                    fill: fill.map(color),
-                    border: border.map(|(paint, width)| (color(paint), width, false)),
+                    fill: fill.map(|paint| (color(paint), layer)),
+                    border: border.map(|(paint, width)| (color(paint), width, halo)),
                 }
             }
             Prim::Fill {
@@ -135,7 +152,7 @@ impl BuildInput {
                 width: *width,
                 dashed: *dashed,
                 round: false,
-                halo: false,
+                halo,
             },
             Prim::Text {
                 origin,
@@ -156,7 +173,7 @@ impl BuildInput {
                     Placed::Center => Align::Center,
                     Placed::Right => Align::Right,
                 },
-                halo: false,
+                halo: labels,
             },
         })
     }

@@ -16,12 +16,17 @@ LoadLanguageFile "${NSISDIR}\Contrib\Language files\English.nlf"
 DirText "$(InstallDirectoryExists)"
 !define UNINSTALL_EXE "Uninstall.exe"
 !define INSTALL_RECORD "${PRODUCT_NAME}.install.ini"
+!define RUN_KEY "Software\Microsoft\Windows\CurrentVersion\Run"
 
 !macro Payload operation
   !insertmacro ${operation} "${SHELL_EXE}"
   !insertmacro ${operation} "${BRAIN_EXE}"
   !insertmacro ${operation} "LICENSE.txt"
   !insertmacro ${operation} "third-party.txt"
+  !insertmacro ${operation} "parakeet-license.txt"
+  !insertmacro ${operation} "phonon-license.txt"
+  !insertmacro ${operation} "supertonic-license.txt"
+  !insertmacro ${operation} "lfm3-audio-license.txt"
 !macroend
 
 !macro InstallFile name
@@ -73,15 +78,31 @@ Section "Uninstall"
   System::Call 'kernel32::CompareStringOrdinal(w r0, i -1, w "$INSTDIR", i -1, i 0) i .r1'
   IfErrors refuse
   StrCmp $1 2 0 refuse
+  ; The workers' containers are outside $INSTDIR, and only the brain knows their names.
+  ExecWait '"$INSTDIR\${BRAIN_EXE}" ${FORGET_CONTAINERS_ARG}' $2
+  IfErrors 0 forgotten
+    StrCpy $2 1
+    ClearErrors
+  forgotten:
   !insertmacro Payload RemoveFile
   IfErrors failed
   Delete "$INSTDIR\${UNINSTALL_EXE}"
   IfErrors failed
   Delete "$INSTDIR\${INSTALL_RECORD}"
   IfErrors failed
+  ; Open when Windows starts is this copy's only if it names this copy's shell. Windows skips an
+  ; entry whose file is gone, so one that can't be removed is no failure.
+  ReadRegStr $3 HKCU "${RUN_KEY}" "${PRODUCT_NAME}"
+  StrCmpS $3 '"$INSTDIR\${SHELL_EXE}"' 0 kept
+    DeleteRegValue HKCU "${RUN_KEY}" "${PRODUCT_NAME}"
+  kept:
+  ClearErrors
   SetOutPath "$TEMP"
   RMDir "$INSTDIR"
-  Goto done
+  StrCmp $2 0 done
+    MessageBox MB_OK|MB_ICONEXCLAMATION "$(WorkerFoldersRemain)" /SD IDOK
+    SetErrorLevel 2
+    Goto done
   refuse:
     MessageBox MB_OK|MB_ICONSTOP "$(InstallRecordMissing)" /SD IDOK
     SetErrorLevel 2

@@ -21,8 +21,8 @@ pub const fn supports(mode: Mode) -> bool {
     )
 }
 
-/// Whether a parent-bound start may take its descriptors as `identity`: the feature is a build
-/// switch, and only the Dev edition's names keep it away from another edition's data.
+/// Whether a parent-bound start may take its descriptors as `identity`: only the Dev edition has
+/// Mac identifiers until the Release ones are provisioned.
 #[must_use]
 pub fn admits_parent_bound(identity: ProductIdentity) -> bool {
     supports(Mode::ParentBound) && identity == ProductIdentity::DEV
@@ -37,7 +37,7 @@ pub(crate) fn require_mode(mode: Mode) -> io::Result<()> {
 }
 
 #[cfg(windows)]
-pub(crate) use crate::speech::worker::serve as serve_speech;
+pub(crate) use crate::speech::staged::serve as serve_speech;
 
 #[cfg(not(windows))]
 pub(crate) fn serve_speech() -> Result<(), kumochi_protocol::frame::FrameError> {

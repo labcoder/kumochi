@@ -6,6 +6,7 @@
     expect(dead_code, reason = "only macOS starts its brain as a child")
 )]
 mod child;
+pub(crate) mod clip;
 pub mod clipboard;
 mod connect;
 pub mod credential;
@@ -23,6 +24,11 @@ mod keys_conformance_tests;
     )
 )]
 mod mac_focused;
+#[cfg_attr(
+    not(any(test, target_os = "macos")),
+    expect(dead_code, reason = "only the Mac's window list is read through it")
+)]
+mod mac_host;
 #[cfg_attr(
     not(any(test, target_os = "macos")),
     expect(dead_code, reason = "only the Mac's event tap decodes through it")
@@ -63,6 +69,8 @@ pub(crate) use connect::{detached::open, handshake_pair};
 #[cfg(windows)]
 pub use kumochi_storage::GateRun;
 #[cfg(target_os = "macos")]
+pub use macos::foreground;
+#[cfg(target_os = "macos")]
 pub use macos::session_id;
 #[cfg(target_os = "macos")]
 pub(crate) use unix::instance::{try_acquire_existing_lock, try_acquire_instance_lock};
@@ -74,8 +82,14 @@ pub(crate) use unsupported::PipeClient;
 use unsupported::launch_detached;
 #[cfg(not(any(windows, target_os = "macos")))]
 pub use unsupported::session_id;
+#[cfg(not(windows))]
+pub(crate) use unsupported::{contained, picked};
 #[cfg(windows)]
 pub(crate) use windows::PipeClient;
+#[cfg(windows)]
+pub use windows::activation::Listener as ActivationListener;
+#[cfg(windows)]
+pub use windows::foreground;
 #[cfg(windows)]
 pub use windows::keys;
 #[cfg(windows)]
@@ -86,7 +100,40 @@ pub(crate) use windows::pipe::test_pair;
 #[cfg(windows)]
 pub use windows::presence;
 #[cfg(windows)]
+pub(crate) use windows::{contained, picked};
+#[cfg(windows)]
 pub use windows::{data_dir, keyboard_ticks, session_id};
+
+/// A worker to start in a container: the brain's executable, the argument that names the work, the
+/// container's profile and the most bytes the worker's job may commit.
+#[derive(Clone, Copy, Debug)]
+#[cfg_attr(
+    not(windows),
+    expect(dead_code, reason = "only Windows starts contained workers")
+)]
+pub(crate) struct ContainedWorker<'a> {
+    pub(crate) exe: &'a std::path::Path,
+    pub(crate) arg: &'a str,
+    pub(crate) profile: &'a str,
+    pub(crate) memory: usize,
+}
+
+/// Whether this system can cap what a contained worker commits.
+pub(crate) const CAPS_WORKERS: bool = cfg!(windows);
+
+/// Whether this system can take a screenshot for a typed message, as the brain's
+/// `DISPLAY_CAPTURE` says of its worker. Known before the brain connects, so where it can't, the
+/// screen button never shows and then goes.
+// shortcut: macOS will capture with ScreenCaptureKit; true there once the brain's adapter lands.
+pub const CAPTURES_DISPLAYS: bool = cfg!(windows);
+
+/// A started contained worker: its stdin and stdout, and what ends and reaps it.
+#[derive(Debug)]
+pub(crate) struct ContainedChild {
+    pub(crate) stdin: std::fs::File,
+    pub(crate) stdout: std::fs::File,
+    pub(crate) end: contained::Ender,
+}
 
 #[cfg(target_os = "macos")]
 pub(crate) use macos::{keyboard_ticks, layout_current};
@@ -168,7 +215,8 @@ pub(crate) fn brain_path(exe: &std::path::Path) -> std::io::Result<std::path::Pa
 
 /// Whether a link may own its brain as a child as `identity`: only the macOS pair runs first touch
 /// at READY, and only the Dev edition's names keep it away from another edition's data.
-pub(crate) fn admits_owned(identity: kumochi_protocol::constants::ProductIdentity) -> bool {
+#[must_use]
+pub fn admits_owned(identity: kumochi_protocol::constants::ProductIdentity) -> bool {
     cfg!(target_os = "macos") && identity == kumochi_protocol::constants::ProductIdentity::DEV
 }
 
@@ -260,6 +308,17 @@ pub(crate) const DEFAULT_CHORD: kumochi_protocol::message::ShortcutChord = {
         Ok(chord) => chord,
         Err(_) => panic!("the default chord is valid"),
     }
+};
+
+/// The last function key this platform's keyboards can send: a Mac's keycodes end at F20.
+pub(crate) const LAST_FUNCTION: u8 = if cfg!(target_os = "macos") { 20 } else { 24 };
+
+/// The Esc combination this platform keeps for itself that a saved chord's modifiers can make, one
+/// bit for each of its modifiers whichever side, and the line that says what it opens.
+pub const SYSTEM_ESCAPE: (u8, crate::strings::Text) = if cfg!(target_os = "macos") {
+    (4 | 64, crate::strings::Text::ShortcutEscapeForceQuit)
+} else {
+    (1, crate::strings::Text::ShortcutEscapeStart)
 };
 
 /// The name people know for the app's tray menu on this platform, every message's `$tray`.

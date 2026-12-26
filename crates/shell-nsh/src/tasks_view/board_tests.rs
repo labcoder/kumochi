@@ -20,8 +20,7 @@ use nsh_core::{
 use super::tests::{frame_of, parent_of, pressable, text_with, texts};
 use super::*;
 use crate::platform::TextEngine;
-use crate::platform::shell::chat::compose::Asking;
-use crate::platform::shell::chat::tasks::{Pager, Turned};
+use crate::platform::shell::chat::tasks::{CardQuestion, Pager, Turned};
 use crate::ui::theme as palette;
 
 const SHOWN_MS: i64 = 1_800_000_000_000;
@@ -81,23 +80,86 @@ impl Component for Tab {
         match part {
             Part::Overview => content(state, laid, send).into_element(),
             Part::Sidebar => sidebar(state, laid, send).into_element(),
-            Part::Head => task_header(state, laid, send).into_element(),
+            Part::Head => task_header(state, laid, || false, send).into_element(),
         }
     }
 }
 
 fn mounted(cards: Cards, width: f32, part: Part) -> (Core<TextEngine>, Vec<MountItem>) {
+    mounted_at(cards, width, 1600.0, part)
+}
+
+fn mounted_at(
+    cards: Cards,
+    width: f32,
+    height: f32,
+    part: Part,
+) -> (Core<TextEngine>, Vec<MountItem>) {
     MOUNT.set(Some((cards, width, part)));
     SENT.take();
     let mut core = Core::new(
         TextEngine::default(),
-        Extent::new(Points(width), Points(1600.0)),
+        Extent::new(Points(width), Points(height)),
     );
     core.set_tokens(palette::tokens().expect("the product theme"));
     core.set_tree_order_tracking(true);
     core.mount_root(&Root::new::<Tab>(|| ()));
     let items = core.commit().expect("the tab mounted").items;
     (core, items)
+}
+
+#[test]
+fn a_tasks_page_mounts_far_cards_only_when_scrolled_to_them() {
+    for width in [520.0, 920.0] {
+        assert_far_cards_wait(width, Part::Overview, "tasks:page", board_cards());
+    }
+}
+
+#[test]
+fn a_tasks_sidebar_mounts_far_cards_only_when_scrolled_to_them() {
+    assert_far_cards_wait(920.0, Part::Sidebar, "tasks:sidebar", trip_open());
+}
+
+fn assert_far_cards_wait(width: f32, part: Part, host: &str, mut cards: Cards) {
+    cards.groups = vec![(
+        Group::Working,
+        (1..=48)
+            .map(|id| card(id, &format!("Task {id}"), None, 1))
+            .collect(),
+    )];
+    let (mut core, mut items) = mounted_at(cards, width, 360.0, part);
+    for _ in 0..64 {
+        if !core.has_paced_mounts() {
+            break;
+        }
+        items.extend(core.commit().into_iter().flat_map(|batch| batch.items));
+    }
+    assert!(!core.has_paced_mounts(), "{host} at {width} settles");
+    let shown = said(&items);
+    assert!(
+        shown.iter().any(|text| text == "Task 1"),
+        "{host} at {width}"
+    );
+    assert!(
+        !shown.iter().any(|text| text == "Task 48"),
+        "{host} at {width}"
+    );
+    let (node, _) = list_reader(&items, host);
+    let end = items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::ScrollContent { id, size } if *id == node => {
+                Some(size.height - frame_of(&items, node).size.height)
+            }
+            _ => None,
+        })
+        .expect("the Tasks viewport has a scroll range");
+    core.set_scroll_offset(node, point(Points(0.0), end), 0);
+    let at_end = core.commit().expect("the Tasks page scrolls").items;
+    assert!(
+        said(&at_end).iter().any(|text| text == "Task 48"),
+        "{host} at {width}"
+    );
 }
 
 fn said(items: &[MountItem]) -> Vec<String> {
@@ -441,6 +503,7 @@ fn trip_open() -> Cards {
             title: "Trip to Lisbon".into(),
             group: Some(Group::NeedsYou),
             stopped: None,
+            app: None,
         },
         ..board_cards()
     }
@@ -1040,12 +1103,10 @@ fn an_editor_keeps_the_view_instead_of_turning_it() {
         );
     }
     let asking = Cards {
-        asking: Some((
-            ThreadId(2),
-            Asking {
-                task: Some("trip".into()),
-            },
-        )),
+        asking: Some(CardQuestion {
+            thread: ThreadId(2),
+            working: Some("trip".into()),
+        }),
         ..paged(Open::Overview, paging)
     };
     let (mut core, items) = mounted(asking, 920.0, Part::Overview);

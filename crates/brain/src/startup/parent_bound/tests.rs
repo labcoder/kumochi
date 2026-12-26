@@ -339,6 +339,27 @@ async fn a_busy_profile_refuses_before_any_stage_with_nothing_made() {
     assert!(!scratch.dir().exists(), "nothing made");
 }
 
+/// This test process isn't signed for the brain's Keychain group, so the platform's own admission
+/// refuses it before custody looks up, makes or locks any folder.
+#[tokio::test]
+async fn a_process_without_the_entitlement_refuses_before_custody() {
+    let scratch = Scratch::new("root-unentitled");
+    let (mut pre, _holding) = Scripted::new(&scratch, Start::Held);
+    let pair = FakePair::default();
+    let ran = Box::pin(run(
+        pair.clone(),
+        &live(),
+        later(),
+        &mut pre,
+        || panic!("no folder lookup"),
+        crate::platform::InstanceItem::admit,
+    ))
+    .await;
+    assert_eq!(ran, Err(ParentBoundError::Refused));
+    assert!(pre.calls.is_empty(), "{:?}", pre.calls);
+    assert_eq!(pair.reached(), 0, "no READY");
+}
+
 /// A started logger's stand-in: when it's dropped, reports whether that was on the test's own
 /// thread and whether custody was still held.
 struct Witness {
@@ -609,21 +630,32 @@ async fn an_open_refused_during_the_stores_setup_settles_it_unconfirmed() {
 }
 
 #[test]
-fn first_light_is_ready_only_where_parent_bound_is_supported() {
+fn ordinary_is_ready_only_where_parent_bound_is_supported() {
     let expected = if platform::supports(Mode::ParentBound) {
         Ok(())
     } else {
         Err(NotReady)
     };
-    assert_eq!(FirstLight::production(StartMode::Normal).ready(), expected);
+    assert_eq!(
+        Ordinary::production(StartMode::Normal.into()).ready(),
+        expected
+    );
 }
 
+/// Production's budget with no live-budget variable, as the Mac shell starts the brain: run in a
+/// child without the runner's variable. Mutation: leave the cap in.
+#[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn an_ordinary_start_allows_every_model_request_of_one_run() {
-    let first_light = FirstLight::production(StartMode::Normal);
-    let shared = first_light.budget.clone();
+    if crate::test_support::ran_in_child(
+        "startup::parent_bound::tests::an_ordinary_start_allows_every_model_request_of_one_run",
+    ) {
+        return;
+    }
+    let ordinary = Ordinary::production(StartMode::Normal.into());
+    let shared = ordinary.budget.clone();
     // OSC-1795's shape: the drawing round, then the round carrying its tool result.
-    assert!(first_light.budget.reserve(), "the drawing round");
+    assert!(ordinary.budget.reserve(), "the drawing round");
     assert!(shared.reserve(), "the round carrying the tool result");
     for round in 3..=10 {
         assert!(shared.reserve(), "round {round}");
@@ -730,6 +762,7 @@ async fn admission_fences_again_after_custody_before_the_item() {
     let token = Arc::new(());
     let custody = Arc::downgrade(&token);
     let pair = FakePair::default();
+    let item = Slot::default();
     let mut root = Root::<Slot>::new();
     let admitted = Box::pin(root.admit(
         pair.clone(),
@@ -739,10 +772,11 @@ async fn admission_fences_again_after_custody_before_the_item() {
             assert!(shell.publish(1), "the loss lands while custody is taken");
             Ok(SessionCustody::fixture(token))
         },
-        || panic!("no item is made after a loss"),
+        || Ok(item.clone()),
     ))
     .await;
     assert!(matches!(admitted, Err(ParentBoundError::Refused)));
+    assert!(!item.present(), "no item is made after a loss");
     assert_eq!(pair.reached(), 0, "no READY");
     assert!(custody.upgrade().is_none(), "the unused custody is let go");
     assert_eq!(Box::pin(root.settle(None, ())).await.item, Stage::Confirmed);
@@ -976,20 +1010,25 @@ impl Prerequisites for Unready {
         panic!("accounts start only once ready")
     }
 
-    fn containment(&mut self, _: &SessionCustody) -> Result<Option<HelpersGate>, BrainError> {
+    fn containment(
+        &mut self,
+        _: &SessionCustody,
+        _: LeafLaunch,
+    ) -> Result<Option<HelpersGate>, BrainError> {
         panic!("containment is asked only once ready")
     }
 }
 
 /// A preflight over `calls` native calls that fires `during` once `after` of them were made, or
 /// before it answers when it makes none, as a latched answer does; it refuses the way first
-/// light does once `live` says no. `clear` records that the stages started, and refuses.
+/// light does once `live` says no. `log` records that the stages started, and refuses.
 struct Checking<F> {
     calls: usize,
     after: usize,
     during: F,
     made: usize,
     started: bool,
+    erase_owed: bool,
 }
 
 impl<F: FnMut()> Checking<F> {
@@ -1000,13 +1039,14 @@ impl<F: FnMut()> Checking<F> {
             during,
             made: 0,
             started: false,
+            erase_owed: false,
         }
     }
 }
 
 #[expect(
     clippy::panic_in_result_fn,
-    reason = "a stage past a refused erase gate fails the test"
+    reason = "a stage past a refused log start fails the test"
 )]
 impl<F: FnMut()> Prerequisites for Checking<F> {
     fn preflight(&mut self, live: &mut dyn FnMut() -> bool) -> Result<(), ParentBoundError> {
@@ -1030,16 +1070,20 @@ impl<F: FnMut()> Prerequisites for Checking<F> {
     }
 
     fn clear(&mut self, _: &SessionCustody) -> Result<(), BrainError> {
+        if self.erase_owed {
+            Err(BrainError::EraseOwed)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn log(&mut self, _: &SessionCustody) -> Result<LogStart, BrainError> {
         self.started = true;
         Err(BrainError::Process(io::ErrorKind::Interrupted.into()))
     }
 
-    fn log(&mut self, _: &SessionCustody) -> Result<LogStart, BrainError> {
-        panic!("no log starts once the erase gate refused")
-    }
-
     fn open(&mut self, _: &SessionCustody, _: &mut bool) -> Result<OpenedState, BrainError> {
-        panic!("nothing opens once the erase gate refused")
+        panic!("nothing opens once the log refused")
     }
 
     fn accounts(
@@ -1049,11 +1093,15 @@ impl<F: FnMut()> Prerequisites for Checking<F> {
         _: Arc<SessionLock>,
         _: Option<BoundOpen>,
     ) -> Result<(Accounts, VaultHeld), BrainError> {
-        panic!("no accounts start once the erase gate refused")
+        panic!("no accounts start once the log refused")
     }
 
-    fn containment(&mut self, _: &SessionCustody) -> Result<Option<HelpersGate>, BrainError> {
-        panic!("no containment once the erase gate refused")
+    fn containment(
+        &mut self,
+        _: &SessionCustody,
+        _: LeafLaunch,
+    ) -> Result<Option<HelpersGate>, BrainError> {
+        panic!("no containment once the log refused")
     }
 }
 
@@ -1104,6 +1152,21 @@ async fn a_preflight_stops_at_a_lost_parent_an_ended_session_or_the_deadline() {
     }
 }
 
+#[tokio::test]
+async fn an_owed_erase_skips_the_ordinary_keychain_preflight_and_log() {
+    let pair = FakePair::default();
+    let mut pre = Checking::new(3, 1, || {
+        panic!("maintenance must not run ordinary preflight")
+    });
+    pre.erase_owed = true;
+    assert_eq!(
+        staged(&pair, &live(), later(), &mut pre).await,
+        Err(ParentBoundError::EraseOwed),
+        "this fixture cannot serve maintenance"
+    );
+    assert!(!pre.started, "no log opened");
+}
+
 /// With nothing fired the same preflight makes every call, after admission, and the stages go
 /// on to start.
 #[tokio::test]
@@ -1111,11 +1174,7 @@ async fn a_preflight_that_stays_live_makes_every_call_before_the_stages() {
     let pair = FakePair::default();
     let mut pre = Checking::new(3, 3, || {});
     let ran = staged(&pair, &live(), later(), &mut pre).await;
-    assert_eq!(
-        ran,
-        Err(ParentBoundError::Refused),
-        "the erase gate refused"
-    );
+    assert_eq!(ran, Err(ParentBoundError::Refused), "the log start refused");
     assert_eq!(pre.made, 3);
     assert!(pre.started, "the stages came after the preflight");
     assert_eq!(pair.reached(), 2);
@@ -1164,7 +1223,7 @@ async fn the_stage_driver_fences_on_entry_before_asking_whether_its_ready() {
                 by,
                 &cell,
                 || false,
-                &committed
+                LeafLaunch::committed(committed, Incarnation(42))
             ))
             .await,
             Err(ParentBoundError::Refused),
@@ -1275,8 +1334,19 @@ fn the_exit_follows_the_served_end_unless_a_stage_is_short_of_confirmed() {
         },
         ..clean
     };
-    let quitting = Ok(Ended::Quit { deadline: later() });
+    let quitting = Ok(Served::Ordinary(Ended::Quit { deadline: later() }));
     assert_eq!(exit(&quitting, quit(Quit::Complete)), Ok(()));
+    assert_eq!(exit(&Ok(Served::Maintained), clean), Ok(()));
+    assert_eq!(
+        exit(
+            &Ok(Served::Maintained),
+            Settled {
+                item: Stage::Failed,
+                ..clean
+            }
+        ),
+        Err(ParentBoundError::Incomplete)
+    );
     assert_eq!(
         exit(&quitting, quit(Quit::Incomplete)),
         Err(ParentBoundError::Incomplete)
@@ -1305,7 +1375,7 @@ fn the_exit_follows_the_served_end_unless_a_stage_is_short_of_confirmed() {
         Ended::Unavailable,
     ] {
         assert_eq!(
-            exit(&Ok(ended), clean),
+            exit(&Ok(Served::Ordinary(ended)), clean),
             Err(ParentBoundError::Refused),
             "{ended:?}"
         );
@@ -1341,6 +1411,25 @@ fn the_exit_follows_the_served_end_unless_a_stage_is_short_of_confirmed() {
     }
 }
 
+#[test]
+fn production_maintenance_requires_a_normal_unscoped_start() {
+    let normal = Ordinary::production(StartMode::Normal.into()).erase_profile();
+    assert_eq!(normal.is_some(), !kumochi_protocol::constants::SCOPED_GATE);
+    assert!(
+        Ordinary::production(StartMode::Draw.into())
+            .erase_profile()
+            .is_none()
+    );
+}
+
+#[test]
+fn the_ordinary_open_erase_recheck_still_refuses_an_owed_marker() {
+    assert!(matches!(
+        erase_gate::<()>(&Ok(Some(()))),
+        Err(BrainError::EraseOwed)
+    ));
+}
+
 /// Every build but the macOS `first-light` debug one refuses the draw mode before anything opens.
 #[cfg(not(all(target_os = "macos", draw_replay)))]
 #[test]
@@ -1352,9 +1441,9 @@ fn only_a_mac_first_light_debug_build_opens_the_draw_replay() {
     ));
 }
 
-/// First light's own prerequisites on scratch custody: only a macOS `first-light` build has them.
-#[cfg(all(target_os = "macos", feature = "first-light"))]
-mod first_light {
+/// The ordinary prerequisites on scratch custody: only a macOS build has them.
+#[cfg(target_os = "macos")]
+mod ordinary {
     use std::ffi::OsString;
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
@@ -1362,9 +1451,10 @@ mod first_light {
     use std::sync::OnceLock;
 
     use kumochi_protocol::constants::{
-        AUTHORITY_FILE, CONFIG_FILE, DATA_DIR, FIXTURE_ENV, LEGACY_STORE_FILE, LOGS_DIR,
-        SHELL_LOCK, STORE_FILE, STORE_STAGE_FILE,
+        AUTHORITY_FILE, CONFIG_FILE, DATA_DIR, FIXTURE_ENV, LOGS_DIR, SHELL_LOCK, STORE_FILE,
     };
+    #[cfg(draw_replay)]
+    use kumochi_protocol::constants::{LEGACY_STORE_FILE, STORE_STAGE_FILE};
     use objc2_security::{errSecInteractionNotAllowed, errSecItemNotFound, errSecSuccess};
 
     use super::*;
@@ -1380,17 +1470,203 @@ mod first_light {
         SessionCustody::bootstrap_at(support)
     }
 
+    #[test]
+    fn live_erase_markers_never_land_in_a_replacement_product() {
+        use std::os::unix::fs::DirBuilderExt as _;
+
+        use crate::erase::{self, Models};
+
+        let scratch = Scratch::trusted("erase-marker-custody");
+        let support = scratch.dir();
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(support)
+            .expect("a private Support fixture");
+        let custody = custody_at(support).expect("fixture custody");
+        let profile = custody.lend().expect("its profile");
+        let local = profile.data_dir();
+        erase::mark_profile(&profile, Models::Keep).expect("record consent in the held profile");
+        assert!(
+            matches!(erase::owed_profile(&profile), Ok(Some(owed)) if owed.models == Models::Keep)
+        );
+
+        let moved = support.join("moved");
+        std::fs::rename(local, &moved).expect("move the held profile");
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(local)
+            .expect("a private replacement");
+        std::fs::write(local.join("sentinel"), b"replacement").expect("replacement only");
+
+        assert!(erase::mark_profile(&profile, Models::Remove).is_err());
+        assert!(erase::owed_profile(&profile).is_err());
+        assert_eq!(
+            std::fs::read_dir(local)
+                .expect("replacement entries")
+                .count(),
+            1
+        );
+        assert_eq!(
+            std::fs::read(local.join("sentinel")).expect("replacement left alone"),
+            b"replacement"
+        );
+        assert!(matches!(erase::owed(&moved), Ok(Some(owed)) if owed.models == Models::Keep));
+    }
+
+    #[test]
+    fn moving_the_product_after_the_marker_read_does_not_sweep_its_replacement() {
+        use std::os::unix::fs::DirBuilderExt as _;
+
+        use crate::connections::vault::fake::FakeStore;
+        use crate::erase::{self, Finalization, Models, Profile, Settings};
+        use crate::platform::credential::PasteStage;
+
+        let scratch = Scratch::trusted("erase-sweep-custody");
+        let support = scratch.dir();
+        let private = |path: &Path| std::fs::DirBuilder::new().mode(0o700).create(path);
+        private(support).expect("a private Support fixture");
+        let custody = custody_at(support).expect("fixture custody");
+        let profile = custody.lend().expect("its profile");
+        let local = profile.data_dir();
+        erase::mark_profile(&profile, Models::Remove).expect("an owed erase");
+        let moved = support.join("moved");
+        let result = erase::run(
+            &profile,
+            &Profile {
+                settings: Settings::Local,
+                claude: local.to_owned(),
+            },
+            Models::Keep,
+            FakeStore::default(),
+            PasteStage::Shared,
+            "erase-sweep-custody",
+            || {
+                std::fs::rename(local, &moved)?;
+                private(local)?;
+                std::fs::write(local.join("sentinel"), b"replacement")
+            },
+            &mut Finalization::default(),
+        );
+        assert!(
+            result.is_err(),
+            "a moved product cannot complete the handover"
+        );
+        assert_eq!(
+            std::fs::read_dir(local)
+                .expect("replacement entries")
+                .count(),
+            1
+        );
+        assert_eq!(
+            std::fs::read(local.join("sentinel")).expect("replacement left alone"),
+            b"replacement"
+        );
+        assert!(matches!(erase::owed(&moved), Ok(Some(owed)) if owed.models == Models::Remove));
+    }
+
+    #[test]
+    fn maintenance_proves_credentials_through_the_custody_bound_authority() {
+        use std::os::unix::fs::DirBuilderExt as _;
+
+        use crate::connections::authority::Missing;
+        use crate::connections::vault::{Vault, fake::FakeStore};
+        use crate::erase::{self, Finalization, Models, Profile, Settings};
+        use crate::platform::credential::PasteStage;
+
+        if crate::test_support::ran_in_child(
+            "startup::parent_bound::tests::ordinary::maintenance_proves_credentials_through_the_custody_bound_authority",
+        ) {
+            return;
+        }
+        let scratch = Scratch::trusted("erase-held-authority");
+        let support = scratch.dir();
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(support)
+            .expect("a private Support fixture");
+        let custody = custody_at(support).expect("fixture custody");
+        let profile = custody.lend().expect("its profile");
+        let store = FakeStore::default();
+        let service = "erase-held-authority";
+        let mut vault = Vault::with_lock(
+            store.clone(),
+            PasteStage::Shared,
+            service,
+            Arc::clone(&profile),
+            Missing::Create,
+        )
+        .expect("fixture authority");
+        vault.save_anthropic_key(b"fixture").expect("fixture key");
+        drop(vault);
+        assert_eq!(store.names().len(), 1);
+        erase::mark_profile(&profile, Models::Remove).expect("an owed erase");
+        assert_eq!(
+            erase::run(
+                &profile,
+                &Profile {
+                    settings: Settings::Local,
+                    claude: profile.data_dir().to_owned(),
+                },
+                Models::Keep,
+                store.clone(),
+                PasteStage::Shared,
+                service,
+                || Ok(()),
+                &mut Finalization::default(),
+            ),
+            Ok(0)
+        );
+        assert_eq!(store.names().len(), 0);
+        assert!(!profile.authority_path().exists());
+        assert!(matches!(erase::owed_profile(&profile), Ok(None)));
+    }
+
+    #[tokio::test]
+    async fn an_erase_attempt_refuses_a_replacement_before_starting_the_worker() {
+        use std::os::unix::fs::DirBuilderExt as _;
+
+        use kumochi_protocol::message::{Category, EraseState};
+
+        let scratch = Scratch::trusted("erase-moved-before-attempt");
+        let support = scratch.dir();
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(support)
+            .expect("a private Support fixture");
+        let custody = custody_at(support).expect("fixture custody");
+        let lock = custody.lend().expect("a custody loan");
+        let local = lock.data_dir();
+        std::fs::rename(local, support.join("moved")).expect("the held root was moved");
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(local)
+            .expect("a private replacement");
+        let sentinel = local.join("sentinel");
+        std::fs::write(&sentinel, b"replacement").expect("replacement only");
+        let mut erase = crate::startup::attempts(&lock, |_, _, _| Ok(7));
+        let mut remaining = Remaining::default();
+        remaining.add(Category::Other);
+        assert_eq!(
+            crate::ipc::attempt(erase(Models::Keep)).await,
+            EraseState::Incomplete { remaining }
+        );
+        assert_eq!(
+            std::fs::read(&sentinel).expect("replacement left alone"),
+            b"replacement"
+        );
+    }
+
     /// The legacy check on status answers that find every name absent.
     fn absent(live: &mut dyn FnMut() -> bool) -> Result<(), CredentialStoreError> {
         legacy_absent(&OnceLock::new(), live, |_| Ok(errSecItemNotFound))
     }
 
-    /// First light's preflight, ready, erase gate, open and containment, with the legacy check on
+    /// The ordinary preflight, ready, erase gate, open and containment, with the legacy check on
     /// fake status answers, offline accounts on a fake vault and no process-wide services; with
-    /// `logs` it makes the log's folder as first light does, and installs no logger. It records
+    /// `logs` it makes the log's folder as production does, and installs no logger. It records
     /// whether the authority was there before the accounts, and whether `open` was asked.
     struct Offline {
-        inner: FirstLight,
+        inner: Ordinary,
         logs: bool,
         authority: Option<bool>,
         opened: bool,
@@ -1403,9 +1679,9 @@ mod first_light {
 
         fn with(legacy: Legacy) -> Self {
             Self {
-                inner: FirstLight {
+                inner: Ordinary {
                     legacy,
-                    ..FirstLight::new(counted())
+                    ..Ordinary::new(counted())
                 },
                 logs: false,
                 authority: None,
@@ -1424,13 +1700,17 @@ mod first_light {
         }
 
         fn clear(&mut self, custody: &SessionCustody) -> Result<(), BrainError> {
-            self.inner.clear(custody)
+            if custody.lock().is_some() {
+                self.inner.clear(custody)
+            } else {
+                Ok(())
+            }
         }
 
         fn log(&mut self, custody: &SessionCustody) -> Result<LogStart, BrainError> {
             if self.logs {
                 let lock = custody.lock().expect("real custody");
-                drop(platform::brain_log(lock)?);
+                drop(platform::brain_log(lock, None)?);
             }
             Ok(LogStart::Done(ProcessInit::default()))
         }
@@ -1458,8 +1738,9 @@ mod first_light {
         fn containment(
             &mut self,
             custody: &SessionCustody,
+            launch: LeafLaunch,
         ) -> Result<Option<HelpersGate>, BrainError> {
-            self.inner.containment(custody)
+            self.inner.containment(custody, launch)
         }
     }
 
@@ -1599,6 +1880,61 @@ mod first_light {
     /// A signed-out root with no runs also gets settings at startup to record onboarding owed.
     const RAN: [&str; 4] = [SESSION_LOCK, STORE_FILE, AUTHORITY_FILE, CONFIG_FILE];
 
+    #[tokio::test]
+    async fn onboarding_save_never_touches_a_replacement_after_accounts_open() {
+        use std::fs;
+        use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+
+        const TEST: &str = "startup::parent_bound::tests::ordinary::onboarding_save_never_touches_a_replacement_after_accounts_open";
+        if crate::test_support::ran_in_child(TEST) {
+            return;
+        }
+        let scratch = Scratch::trusted("onboarding-custody");
+        let private = |dir: &Path| fs::DirBuilder::new().mode(0o700).create(dir);
+        private(scratch.dir()).expect("private Support fixture");
+        let custody = custody_at(scratch.dir()).expect("fixture custody");
+        let mut opened = Ordinary::new(counted())
+            .open(&custody, &mut false)
+            .expect("ordinary profile, before accounts");
+        let local = opened.profile.data_dir().to_owned();
+        let moved = scratch.dir().join("moved");
+        let config = local.join(CONFIG_FILE);
+        let stage = local.join(format!("{CONFIG_FILE}.tmp"));
+        let bound = opened.bound.take();
+        let (accounts, _) = crate::startup::start_accounts(&mut opened, |_, _, profile| {
+            let accounts = held_accounts_until(profile, (), bound);
+            assert!(matches!(
+                accounts.view(),
+                kumochi_protocol::message::AccountView::SignedOut { .. }
+            ));
+            fs::rename(&local, &moved).expect("move the root after accounts opened");
+            private(&local).expect("a private replacement");
+            for (path, bytes) in [
+                (&config, &b"replacement = true\n"[..]),
+                (&stage, &b"staged replacement"[..]),
+            ] {
+                fs::write(path, bytes).expect("replacement bytes");
+                fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+                    .expect("valid private settings");
+            }
+            Ok((accounts, Arc::default()))
+        })
+        .expect("started accounts");
+        crate::runtime::close_unbuilt(accounts).await;
+        assert_eq!(
+            fs::read(&config).expect("config sentinel"),
+            b"replacement = true\n"
+        );
+        assert_eq!(
+            fs::read(&stage).expect("stage sentinel"),
+            b"staged replacement"
+        );
+        assert!(
+            !moved.join(CONFIG_FILE).exists(),
+            "moved custody refused the save"
+        );
+    }
+
     /// The files a store and an authority keep, by inode, to tell a reopen from a replacement.
     fn inodes(product: &Path) -> [u64; 2] {
         use std::os::unix::fs::MetadataExt as _;
@@ -1617,7 +1953,7 @@ mod first_light {
     #[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
     async fn a_root_serves_a_quit_cleanly_and_a_second_run_reopens_it() {
         if crate::test_support::ran_in_child(
-            "startup::parent_bound::tests::first_light::a_root_serves_a_quit_cleanly_and_a_second_run_reopens_it",
+            "startup::parent_bound::tests::ordinary::a_root_serves_a_quit_cleanly_and_a_second_run_reopens_it",
         ) {
             return;
         }
@@ -1635,12 +1971,16 @@ mod first_light {
             "the open created the authority"
         );
         assert_eq!(entries(&product), sorted(&RAN), "no file log, nothing else");
-        let mut beside = vec![DATA_DIR.to_owned(), format!("{DATA_DIR}.helpers.lock")];
+        let mut beside = vec![
+            DATA_DIR.to_owned(),
+            format!("{DATA_DIR}.helpers.lock"),
+            format!("{DATA_DIR}.instance.lock"),
+        ];
         beside.sort();
         assert_eq!(
             entries(&support),
             beside,
-            "the helpers gate opened the edition's lock beside the product folder"
+            "the edition's locks stay beside the product folder"
         );
         assert_eq!(
             budget.spent(),
@@ -1665,7 +2005,7 @@ mod first_light {
     #[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
     async fn an_existing_empty_root_opens() {
         if crate::test_support::ran_in_child(
-            "startup::parent_bound::tests::first_light::an_existing_empty_root_opens",
+            "startup::parent_bound::tests::ordinary::an_existing_empty_root_opens",
         ) {
             return;
         }
@@ -1687,7 +2027,7 @@ mod first_light {
         use std::os::unix::fs::DirBuilderExt as _;
 
         if crate::test_support::ran_in_child(
-            "startup::parent_bound::tests::first_light::a_moved_in_root_keeps_its_thread_but_quarantines_the_foreign_key",
+            "startup::parent_bound::tests::ordinary::a_moved_in_root_keeps_its_thread_but_quarantines_the_foreign_key",
         ) {
             return;
         }
@@ -1699,7 +2039,7 @@ mod first_light {
             .unwrap();
         let lock = crate::profile_lock(&stale.join(SESSION_LOCK)).unwrap();
         drop(
-            FirstLight::new(counted())
+            Ordinary::new(counted())
                 .open_lent(lock, &mut false)
                 .unwrap(),
         );
@@ -1747,7 +2087,7 @@ mod first_light {
     async fn a_root_replaced_during_the_run_does_not_settle_clean() {
         for (case, reopened) in [false, true].into_iter().enumerate() {
             if crate::test_support::ran_case_in_child(
-                "startup::parent_bound::tests::first_light::a_root_replaced_during_the_run_does_not_settle_clean",
+                "startup::parent_bound::tests::ordinary::a_root_replaced_during_the_run_does_not_settle_clean",
                 case,
             ) {
                 continue;
@@ -1840,7 +2180,7 @@ mod first_light {
     #[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
     async fn a_legacy_refusal_leaves_only_custodys_lock_and_the_next_run_opens_it() {
         if crate::test_support::ran_in_child(
-            "startup::parent_bound::tests::first_light::a_legacy_refusal_leaves_only_custodys_lock_and_the_next_run_opens_it",
+            "startup::parent_bound::tests::ordinary::a_legacy_refusal_leaves_only_custodys_lock_and_the_next_run_opens_it",
         ) {
             return;
         }
@@ -1882,7 +2222,7 @@ mod first_light {
             use std::os::unix::fs::PermissionsExt as _;
 
             if crate::test_support::ran_case_in_child(
-                "startup::parent_bound::tests::first_light::a_leftover_root_opens_or_refuses_by_what_its_files_say",
+                "startup::parent_bound::tests::ordinary::a_leftover_root_opens_or_refuses_by_what_its_files_say",
                 case,
             ) {
                 continue;
@@ -1904,7 +2244,7 @@ mod first_light {
             }
             let custody = custody_at(&support).expect("custody reopens the root");
             let mut acquired = false;
-            let opened = FirstLight::new(counted()).open(&custody, &mut acquired);
+            let opened = Ordinary::new(counted()).open(&custody, &mut acquired);
             assert_eq!(opened.is_ok(), opens, "{row}");
             if let Ok(state) = &opened {
                 use kumochi_protocol::message::{Look, SettingsOp};
@@ -1961,7 +2301,7 @@ mod first_light {
             .expect("a stand-in root");
         let mut acquired = false;
         assert!(refused_root(
-            &FirstLight::new(counted()).open(&custody, &mut acquired)
+            &Ordinary::new(counted()).open(&custody, &mut acquired)
         ));
         assert!(
             entries(&product).is_empty(),
@@ -1979,7 +2319,7 @@ mod first_light {
     #[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
     fn a_store_opened_around_the_hook_refuses_the_start() {
         if crate::test_support::ran_in_child(
-            "startup::parent_bound::tests::first_light::a_store_opened_around_the_hook_refuses_the_start",
+            "startup::parent_bound::tests::ordinary::a_store_opened_around_the_hook_refuses_the_start",
         ) {
             return;
         }
@@ -1991,7 +2331,7 @@ mod first_light {
         assert!(custody.lock().expect("real custody").hold_store(&names));
         platform::unhook_store_open();
         let mut acquired = false;
-        let opened = FirstLight::new(counted()).open(&custody, &mut acquired);
+        let opened = Ordinary::new(counted()).open(&custody, &mut acquired);
         assert!(refused_root(&opened), "{:?}", opened.err());
         assert!(acquired, "the store had opened");
         drop(custody);
@@ -2005,7 +2345,7 @@ mod first_light {
     #[test]
     fn a_token_custody_opens_nothing() {
         let mut acquired = false;
-        let mut pre = FirstLight::new(counted());
+        let mut pre = Ordinary::new(counted());
         let custody = SessionCustody::fixture(Arc::new(()));
         let opened = pre.open(&custody, &mut acquired);
         assert!(matches!(
@@ -2018,14 +2358,15 @@ mod first_light {
     }
 
     /// A draw start on a custody that lends nothing opens no replay and no receipt.
+    #[cfg(draw_replay)]
     #[test]
     fn a_draw_start_on_a_token_custody_opens_no_replay() {
         use crate::connections::model::text_observation::Observation;
 
         let mut acquired = false;
-        let opened = FirstLight {
+        let opened = Ordinary {
             mode: StartMode::Draw,
-            ..FirstLight::new(counted())
+            ..Ordinary::new(counted())
         }
         .open(&SessionCustody::fixture(Arc::new(())), &mut acquired);
         assert!(matches!(
@@ -2072,9 +2413,9 @@ mod first_light {
             let leftover = dir.join(&name);
             std::fs::write(&leftover, saved).expect("plant one file");
             let mut acquired = false;
-            let opened = FirstLight {
+            let opened = Ordinary {
                 mode: StartMode::Draw,
-                ..FirstLight::new(counted())
+                ..Ordinary::new(counted())
             }
             .open_lent(Arc::clone(&profile), &mut acquired);
             assert!(!acquired, "{name}: no store may open");
@@ -2094,7 +2435,7 @@ mod first_light {
         use std::os::unix::fs::DirBuilderExt as _;
 
         if crate::test_support::ran_in_child(
-            "startup::parent_bound::tests::first_light::a_lent_profile_opens_the_replay_only_in_draw_mode",
+            "startup::parent_bound::tests::ordinary::a_lent_profile_opens_the_replay_only_in_draw_mode",
         ) {
             return;
         }
@@ -2110,9 +2451,9 @@ mod first_light {
                 .expect("the scratch folder resolves");
             let profile = crate::profile_lock(&dir.join(SESSION_LOCK)).expect("scratch profile");
             let mut acquired = false;
-            let opened = FirstLight {
+            let opened = Ordinary {
                 mode,
-                ..FirstLight::new(counted())
+                ..Ordinary::new(counted())
             }
             .open_lent(profile, &mut acquired)
             .expect("a lent profile opens");
@@ -2133,16 +2474,39 @@ mod first_light {
         let scratch = Scratch::new("fl-budget");
         let profile = crate::profile_lock(&private_root(&scratch).join(SESSION_LOCK)).unwrap();
         let injected = Budget::limited(Some(2));
-        let opened = FirstLight::new(injected.clone())
+        let opened = Ordinary::new(injected.clone())
             .open_lent(profile, &mut false)
             .expect("a lent profile opens");
-        assert!(opened.budget.reserve());
-        assert!(opened.budget.reserve());
+        assert!(opened.budgets.responses.reserve());
+        assert!(opened.budgets.responses.reserve());
         assert!(
-            !opened.budget.reserve(),
+            !opened.budgets.responses.reserve(),
             "the third request is past the cap"
         );
         assert_eq!(injected.spent(), 2);
+    }
+
+    #[test]
+    fn a_parent_bound_launch_uses_only_its_explicit_request_cap() {
+        for (live_budget, expected) in [(None, [true; 3]), (Some(2), [true, true, false])] {
+            let scratch = Scratch::new("parent-bound-launch-budget");
+            let profile = crate::profile_lock(&private_root(&scratch).join(SESSION_LOCK)).unwrap();
+            let opened = Ordinary::production(ParentBoundStart {
+                mode: StartMode::Normal,
+                live_budget,
+            })
+            .open_lent(profile, &mut false)
+            .expect("a lent profile opens");
+            let budgets = opened.budgets;
+            assert_eq!(
+                [
+                    budgets.responses.reserve(),
+                    budgets.messages.reserve(),
+                    budgets.responses.reserve(),
+                ],
+                expected
+            );
+        }
     }
 
     /// The draw replay's own receipt allows one run, whether the injected budget is unlimited or
@@ -2161,16 +2525,16 @@ mod first_light {
         };
 
         if crate::test_support::ran_in_child(
-            "startup::parent_bound::tests::first_light::the_draw_replay_serves_one_run_whatever_the_budget",
+            "startup::parent_bound::tests::ordinary::the_draw_replay_serves_one_run_whatever_the_budget",
         ) {
             return;
         }
         for budget in [Budget::default(), Budget::limited(Some(0))] {
             let scratch = Scratch::new("fl-draw-once");
             let profile = crate::profile_lock(&private_root(&scratch).join(SESSION_LOCK)).unwrap();
-            let opened = FirstLight {
+            let opened = Ordinary {
                 mode: StartMode::Draw,
-                ..FirstLight::new(budget)
+                ..Ordinary::new(budget)
             }
             .open_lent(profile, &mut false)
             .expect("a lent profile opens");
@@ -2234,7 +2598,7 @@ mod first_light {
                 std::fs::write(path, b"not sqlite").unwrap();
             }
             let before = std::fs::read(path).unwrap();
-            let opened = FirstLight::new(counted()).open_lent(Arc::clone(&profile), &mut false);
+            let opened = Ordinary::new(counted()).open_lent(Arc::clone(&profile), &mut false);
             assert!(
                 matches!(opened, Err(BrainError::Authority)),
                 "{:?}",
@@ -2255,7 +2619,7 @@ mod first_light {
         std::fs::write(&db, b"").unwrap();
         let mut acquired = false;
         assert!(matches!(
-            FirstLight::new(counted()).open_lent(profile, &mut acquired),
+            Ordinary::new(counted()).open_lent(profile, &mut acquired),
             Err(BrainError::Store(StoreError::Retired))
         ));
         assert!(!acquired);
@@ -2288,7 +2652,7 @@ mod first_light {
                     std::os::unix::fs::symlink(&target, path).unwrap();
                 }
                 assert!(matches!(
-                    FirstLight::new(counted()).open_lent(Arc::clone(&profile), &mut false),
+                    Ordinary::new(counted()).open_lent(Arc::clone(&profile), &mut false),
                     Err(BrainError::Authority)
                 ));
                 assert_eq!(std::fs::read(&target).unwrap(), before);
@@ -2312,7 +2676,7 @@ mod first_light {
             .pragma_update(None, "user_version", 999)
             .unwrap();
         assert!(matches!(
-            FirstLight::new(counted()).open_lent(profile, &mut false),
+            Ordinary::new(counted()).open_lent(profile, &mut false),
             Err(BrainError::Store(StoreError::NewerSchema {
                 found: 999,
                 ..
@@ -2326,7 +2690,7 @@ mod first_light {
         let scratch = Scratch::new("fl-history");
         let lock = private_root(&scratch).join(SESSION_LOCK);
         let open = || {
-            FirstLight::new(counted())
+            Ordinary::new(counted())
                 .open_lent(crate::profile_lock(&lock).unwrap(), &mut false)
                 .unwrap()
         };
@@ -2398,14 +2762,14 @@ mod first_light {
     #[ignore = "requires a commissioned private APFS parent and no debug fixture (FIXTURE_ENV), \
         SSL_CERT_FILE or SSL_CERT_DIR in the test process (including Cargo config); \
         STORAGE_ADMISSION_FIXTURE_PARENT=\"${P:?}\" cargo test --locked --offline -p kumochi-brain \
-        --features first-light --lib -- --ignored --exact \
-        startup::parent_bound::tests::first_light::an_interrupted_root_recovers_both_commits \
+        --lib -- --ignored --exact \
+        startup::parent_bound::tests::ordinary::an_interrupted_root_recovers_both_commits \
         --test-threads=1"]
     async fn an_interrupted_root_recovers_both_commits() {
         use rusqlite::{Connection, OpenFlags};
 
         if crate::test_support::ran_in_child(
-            "startup::parent_bound::tests::first_light::an_interrupted_root_recovers_both_commits",
+            "startup::parent_bound::tests::ordinary::an_interrupted_root_recovers_both_commits",
         ) {
             return;
         }
@@ -2463,7 +2827,10 @@ mod first_light {
         }
         let support = std::env::current_dir().unwrap();
         let custody = custody_at(&support).unwrap();
-        let mut pre = FirstLight::new(counted());
+        let mut pre = Ordinary::production(ParentBoundStart {
+            mode: StartMode::Normal,
+            live_budget: Some(2),
+        });
         let cleared = pre.clear(&custody).is_ok();
         let Ok(LogStart::Run(start)) = pre.log(&custody) else {
             std::process::exit(1);
@@ -2512,7 +2879,7 @@ mod first_light {
         )]
         let mut child = Command::new(std::env::current_exe().expect("this test binary"))
             .args(["--ignored", "--exact"])
-            .arg(format!("startup::parent_bound::tests::first_light::{test}"))
+            .arg(format!("startup::parent_bound::tests::ordinary::{test}"))
             .env_clear()
             .env(INIT_CHILD, test)
             .env("HOME", dir.join("home"))
@@ -2561,12 +2928,12 @@ mod first_light {
         found.remove(0)
     }
 
-    /// First light's log runs the admitted logger in custody's `logs`: one `kumochi-brain` file
-    /// whose first line is the fixed start line, and no line names the Support folder.
+    /// The ordinary log runs the admitted logger in custody's `logs`: one `kumochi-brain` file
+    /// whose first line includes the explicit cap, and no line names the Support folder.
     /// Mutation: the start writes no first line.
     #[test]
     #[ignore = "requires exact-head review and a bounded native fixture-parent commission"]
-    fn first_light_logs_to_custodys_folder_through_the_admitted_logger() {
+    fn ordinary_logs_to_custodys_folder_through_the_admitted_logger() {
         use crate::test_support::SENTINEL;
         use kumochi_protocol::constants::{BRAIN_EXE, BRAIN_LOG, EDITION};
 
@@ -2580,7 +2947,7 @@ mod first_light {
         let text = String::from_utf8(bytes).expect("text lines");
         let first = text.lines().next().unwrap_or_default();
         let fields = format!(
-            " INFO {BRAIN_EXE}: brain started build={:?} identity={DATA_DIR:?} edition={EDITION:?}",
+            " INFO {BRAIN_EXE}: brain started build={:?} identity={DATA_DIR:?} edition={EDITION:?} live_budget=2",
             kumochi_protocol::BUILD_ID
         );
         assert!(first.ends_with(&fields), "{first}");
@@ -2643,7 +3010,7 @@ mod first_light {
         let custody = custody_at(&support).expect("custody");
         move_root();
         assert!(matches!(
-            FirstLight::new(counted()).clear(&custody),
+            Ordinary::new(counted()).clear(&custody),
             Err(BrainError::Store(StoreError::Folder(error)))
                 if error.kind() == io::ErrorKind::AlreadyExists
         ));

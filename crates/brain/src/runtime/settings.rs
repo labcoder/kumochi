@@ -133,15 +133,7 @@ impl Brain {
     }
 
     pub(super) fn hold_consent_pending(&self) -> bool {
-        let activates_talk_back = |write| {
-            matches!(
-                write,
-                VoiceWrite::Activate {
-                    part: VoicePart::SpokenReplies,
-                    ..
-                }
-            ) && self.config.implicit_talk_back()
-        };
+        let activates_talk_back = |write| matches!(write, VoiceWrite::Activate { part, .. } if self.config.turns_on_talk_back(part));
         self.config_write.as_ref().is_some_and(|write| {
             write
                 .op
@@ -162,7 +154,18 @@ impl Brain {
     /// Show-screen as display admission reads it: off from the moment an Off is taken until it
     /// fails, so neither a slow save nor a queued On lets a fresh hold capture early.
     pub(super) fn show_screen_enabled(&self) -> bool {
-        self.config.view().show_screen && !self.turning_off(&SettingsOp::SetShowScreen(false))
+        self.config.view().show_screen && !self.screen_turning_off()
+    }
+
+    /// Whether show-screen is off for certain, so typed messages alone may be offered the screen:
+    /// its Off is saved, and none is still out, whose commit would withdraw their pictures.
+    pub(super) fn show_screen_settled_off(&self) -> bool {
+        self.config.show_screen_saved_off() && !self.screen_turning_off()
+    }
+
+    /// Whether an Off of show-screen is taken and its save not settled.
+    fn screen_turning_off(&self) -> bool {
+        self.turning_off(&SettingsOp::SetShowScreen(false))
     }
 
     pub(super) fn changing_model(&self) -> bool {
@@ -182,10 +185,39 @@ impl Brain {
         release
     }
 
+    /// The settings as the shell shows them: with no default model saved, the one that stands in
+    /// for it ([`Brain::default_choice`]).
+    fn settings_view(&self) -> kumochi_protocol::message::SettingsView {
+        kumochi_protocol::message::SettingsView {
+            default_model: self.config.view().default_model.clone().or_else(|| {
+                self.implied_default().map(|model| ModelChoice {
+                    model: model.clone(),
+                    effort: kumochi_protocol::message::Effort::Low,
+                    connection: kumochi_protocol::message::ConnectionKind::LocalChat,
+                })
+            }),
+            ..self.config.view().clone()
+        }
+    }
+
+    /// Tells the shell the settings again once the model standing in for a default none is saved
+    /// for came or went: the server here was saved or removed, or a `ChatGPT` account came or went.
+    pub(super) fn tell_implied_default(
+        &mut self,
+        link: Option<&mut Link<'_, '_>>,
+    ) -> Result<(), Full> {
+        let implied = self.implied_default().cloned();
+        if implied == self.local.implied {
+            return Ok(());
+        }
+        self.local.implied = implied;
+        link.map_or(Ok(()), |link| self.settings_now(link))
+    }
+
     /// Sends the settings as they are now, answering no change.
     pub(super) fn settings_now(&self, link: &mut Link<'_, '_>) -> Result<(), Full> {
         link.control(&ControlToShell::Settings {
-            view: self.config.view().clone(),
+            view: self.settings_view(),
             answer: false,
         })
     }
@@ -215,7 +247,7 @@ impl Brain {
                 link.control(&ControlToShell::Error(key.into()))?;
             }
             link.control(&ControlToShell::Settings {
-                view: self.config.view().clone(),
+                view: self.settings_view(),
                 answer: true,
             })
         } else if outcome == Outcome::Applied {
@@ -238,13 +270,14 @@ impl Brain {
         voice: Option<VoiceWrite>,
         github: Option<GitHubWrite>,
     ) {
+        self.local.saving = matches!(op, Some(SettingsOp::SetLocalServer(_)));
         #[cfg(test)]
         let gate = self.config_gate.take();
         let profile = std::sync::Arc::clone(&self.profile);
         let handle = tokio::task::spawn_blocking(move || {
             #[cfg(test)]
             let (completed, unconfirmed) = held(gate);
-            let written = pending.write();
+            let written = pending.write_for(&profile);
             #[cfg(test)]
             let written = if unconfirmed {
                 written.and(Err(ConfigError::Unconfirmed))
@@ -330,17 +363,25 @@ impl Brain {
                 };
                 *choice = repaired;
             }
-            // No build serves a local server yet, so none is saved as the default, and one saved by
-            // hand stays: a turn typed under it then never meets another route at the store.
+            // Only a model the server here is ready to answer with becomes a local default; a
+            // shipped build has none. One saved earlier stays while its server is away.
             if let Change::User(SettingsOp::SetDefaultModel(choice)) = &change
-                && (choice.connection == kumochi_protocol::message::ConnectionKind::LocalChat
-                    || self.config.local_intent() == crate::config::DefaultIntent::Local)
+                && choice.connection == kumochi_protocol::message::ConnectionKind::LocalChat
+                && !self.coordinator.local_serves(&choice.model)
             {
                 self.settled(
                     epoch,
                     Outcome::Refused(ErrorKey::ModelUnavailable),
                     link.as_deref_mut(),
                 )?;
+                continue;
+            }
+            // A server this build may not open is never saved.
+            if let Change::User(SettingsOp::SetLocalServer(Some(server))) = &change
+                && let Err(failure) = (self.local.endpoint)(server.address)
+            {
+                let reason = failure.user_error().key();
+                self.settled(epoch, Outcome::Refused(reason), link.as_deref_mut())?;
                 continue;
             }
             let model = matches!(&change, Change::User(SettingsOp::SetDefaultModel(_)));
@@ -386,6 +427,22 @@ impl Brain {
                         self.voice_op(Installer::reload_input, link)?;
                         answered?;
                     }
+                    continue;
+                }
+                Change::User(SettingsOp::CheckLocalServer) => {
+                    self.settled(epoch, Outcome::Accepted, link.as_deref_mut())?;
+                    self.check_saved_server(link.as_deref_mut())?;
+                    continue;
+                }
+                Change::User(SettingsOp::ListLocalModels(address)) => {
+                    let outcome = match (self.local.endpoint)(address) {
+                        Ok(endpoint) => {
+                            self.list_local_models(address, endpoint, epoch);
+                            Outcome::Accepted
+                        }
+                        Err(failure) => Outcome::Refused(failure.user_error().key()),
+                    };
+                    self.settled(epoch, outcome, link.as_deref_mut())?;
                     continue;
                 }
                 Change::SupersededVoiceSetup => {
@@ -484,11 +541,11 @@ impl Brain {
         github: Option<&GitHubWrite>,
         mut link: Option<&mut Link<'_, '_>>,
     ) -> bool {
-        let show_screen = self.config.view().show_screen;
         self.config.unconfirmed(pending);
         self.voice_policy();
         tracing::warn!("a settings change may not be saved; refusing changes until restart");
-        if show_screen && self.show_screen_off(link.as_deref_mut()).is_err() {
+        // With the switch already off, typed messages may still have been offered the screen.
+        if self.show_screen_off(link.as_deref_mut()).is_err() {
             return false;
         }
         // Only a change this link sent gets the view as its answer; any other link still shows
@@ -513,6 +570,7 @@ impl Brain {
     ) -> Result<(), Full> {
         self.owed_written(&written);
         let input_was_enabled = self.config.view().hold_to_talk;
+        let server_was = self.config.local_server();
         let mut defaulted = false;
         let mut lost = false;
         let outcome = match written {
@@ -520,11 +578,8 @@ impl Brain {
                 let show_screen = self.config.view().show_screen;
                 let first_spoken_install = matches!(
                     voice,
-                    Some(VoiceWrite::Activate {
-                        part: VoicePart::SpokenReplies,
-                        ..
-                    })
-                ) && self.config.implicit_talk_back();
+                    Some(VoiceWrite::Activate { part, .. }) if self.config.turns_on_talk_back(part)
+                );
                 let model_before = self.config.view().default_model.clone();
                 self.config.commit(pending);
                 if let Some(choice) = noted_default(
@@ -610,7 +665,7 @@ impl Brain {
         }
         let answered = match link.as_deref_mut() {
             Some(link) if defaulted => link.control(&ControlToShell::SpokenRepliesDefaulted(
-                self.config.view().clone(),
+                self.settings_view(),
             )),
             link => self.settled(epoch, outcome, link),
         };
@@ -625,6 +680,17 @@ impl Brain {
                 |installer| installer.set_input_enabled(input_enabled),
                 voice_link,
             )?;
+        }
+        // Every save checks its server, an unchanged one too: it may be running now. A removed or
+        // replaced server is retired with its settings, in the same step.
+        let saved = std::mem::take(&mut self.local.saving) && outcome == Outcome::Applied;
+        if saved || self.config.local_server() != server_was {
+            let link = if answered.is_ok() {
+                link.as_deref_mut()
+            } else {
+                None
+            };
+            self.check_saved_server(link)?;
         }
         answered?;
         let pumped = self.pump_settings(link);

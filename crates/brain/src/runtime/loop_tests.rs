@@ -411,7 +411,10 @@ async fn a_sql_committed_draft_notifies_history_after_stop_without_restarting_th
         };
         assert_eq!((key.run, &*key.call), (RunId(1), "draft-1"));
         assert_eq!(*outcome, crate::dispatch::Committed::Done);
-        assert_eq!(*then, Some(crate::dispatch::Then::IssueDrafted));
+        assert_eq!(
+            *then,
+            Some(crate::dispatch::Then::IssueDrafted(ThreadId(2)))
+        );
         let reader = rusqlite::Connection::open_with_flags(
             scratch.db(),
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
@@ -434,6 +437,10 @@ async fn a_sql_committed_draft_notifies_history_after_stop_without_restarting_th
             .send(acknowledgement)
             .expect("deliver after cancellation");
         assert_eq!(shell.control().await, Some(ControlToShell::ThreadsChanged));
+        let changed = DataToShell::EventsChanged {
+            thread: ThreadId(2),
+        };
+        while shell.data().await != changed {}
         drop(shell);
     };
     let lifecycle = Box::pin(async {

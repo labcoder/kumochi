@@ -2,13 +2,13 @@
 //! the next round is built from the store, and the run's call and round budgets are charged
 //! before anything over them is kept or sent (D13-M2).
 
-use kumochi_protocol::message::{Deleted, Phase, ThreadId};
+use kumochi_protocol::message::{Deleted, EffortSet, Phase, ThreadId};
 
 use super::{
     R, T, ack, committed, draw_call, end_run, ends_failed, engine, fresh, request, run_end,
     started, state, text,
 };
-use crate::context::{Built, ConnectionTag, ModelRequest, Origin};
+use crate::context::{Built, ConnectionTag, ModelRequest, Origin, RunSnapshot};
 use crate::coordinator::{
     BuildKey, ContextBuilt, Coordinator, Effect, Input, MAX_CALLS, MAX_ROUNDS, RoundItems, Stale,
     StoreOp,
@@ -25,7 +25,7 @@ fn item(bytes: &str) -> Opaque {
     Opaque::new(bytes.as_bytes().to_vec()).expect("small")
 }
 
-fn called(n: u32) -> [TurnEvent; 3] {
+pub(super) fn called(n: u32) -> [TurnEvent; 3] {
     [
         TurnEvent::ToolCallStarted {
             call: id(n),
@@ -42,7 +42,7 @@ fn called(n: u32) -> [TurnEvent; 3] {
     ]
 }
 
-fn completed(core: &Coordinator) -> Input {
+pub(super) fn completed(core: &Coordinator) -> Input {
     engine(
         super::engine_key(core, R),
         TurnEvent::Finished(Finish::Completed),
@@ -94,6 +94,7 @@ fn offering(key: BuildKey, sources: &[ThreadId]) -> Input {
         key,
         snapshot: None,
         result: Ok(Built {
+            left_out: false,
             request: ModelRequest {
                 tools: schemas(Origin::Task(T), Route::Model),
                 ..request()
@@ -112,7 +113,7 @@ fn attempt(round: u32, attempt: u64) -> BuildKey {
 }
 
 /// Run 10 in task 4, its first build rendered from `sources` and admitted.
-fn probing(sources: &[ThreadId]) -> Coordinator {
+pub(super) fn probing(sources: &[ThreadId]) -> Coordinator {
     let mut core = fresh();
     core.handle(Input::Turn {
         turn: 1,
@@ -333,6 +334,7 @@ fn next(core: &mut Coordinator, round: u32) -> Vec<Effect> {
         key: build.key,
         snapshot: None,
         result: Ok(Built {
+            left_out: false,
             request: request(),
             sources: vec![T],
         }),
@@ -353,7 +355,6 @@ mod repair_tests;
 
 #[test]
 fn a_typed_chatgpt_tool_round_reuses_the_first_granted_effort() {
-    use crate::context::RunSnapshot;
     use crate::coordinator::{Availability, Ready, SendKey};
     use kumochi_protocol::message::{
         AssistantName, ConnectionKind, Effort, EffortSet, ModelChoice, ModelInfo, ModelName,
@@ -371,7 +372,7 @@ fn a_typed_chatgpt_tool_round_reuses_the_first_granted_effort() {
                     supported_efforts: EffortSet::new([effort]),
                 }],
                 trusted_draw: false,
-                images: Vec::new(),
+                images: Some(Vec::new()),
             }),
         )
     };
@@ -395,6 +396,7 @@ fn a_typed_chatgpt_tool_round_reuses_the_first_granted_effort() {
             key,
             snapshot,
             result: Ok(Built {
+                left_out: false,
                 request: ModelRequest {
                     choice,
                     ..request()
@@ -1226,7 +1228,6 @@ fn round_writes_show_lengths_never_content() {
 
 #[test]
 fn a_key_round_ends_the_run_when_a_source_it_carries_on_has_gone() {
-    use crate::context::RunSnapshot;
     use crate::coordinator::{Availability, Ready};
     use kumochi_protocol::message::{
         AssistantName, ConnectionKind, Effort, ModelChoice, ModelInfo, ModelName, ModelSlug,
@@ -1251,7 +1252,7 @@ fn a_key_round_ends_the_run_when_a_source_it_carries_on_has_gone() {
                     supported_efforts: None,
                 }],
                 trusted_draw: false,
-                images: Vec::new(),
+                images: Some(Vec::new()),
             }),
         ))
         .expect("never stale");
@@ -1267,6 +1268,7 @@ fn a_key_round_ends_the_run_when_a_source_it_carries_on_has_gone() {
                 key,
                 snapshot,
                 result: Ok(Built {
+                    left_out: false,
                     request: request(),
                     sources,
                 }),
@@ -1306,7 +1308,13 @@ fn a_key_round_ends_the_run_when_a_source_it_carries_on_has_gone() {
 }
 
 fn admitted_key_round(sources: Vec<ThreadId>) -> Coordinator {
-    use crate::context::RunSnapshot;
+    admitted_key_round_with_effort(sources, None)
+}
+
+fn admitted_key_round_with_effort(
+    sources: Vec<ThreadId>,
+    levels: Option<EffortSet>,
+) -> Coordinator {
     use crate::coordinator::{Availability, Ready};
     use kumochi_protocol::message::{
         AssistantName, ConnectionKind, Effort, ModelChoice, ModelInfo, ModelName, ModelSlug,
@@ -1323,10 +1331,10 @@ fn admitted_key_round(sources: Vec<ThreadId>) -> Coordinator {
             models: vec![ModelInfo {
                 slug: model.clone(),
                 display_name: ModelName::new("Sonnet").expect("name"),
-                supported_efforts: None,
+                supported_efforts: levels,
             }],
             trusted_draw: false,
-            images: Vec::new(),
+            images: Some(Vec::new()),
         }),
     ))
     .expect("never stale");
@@ -1352,12 +1360,60 @@ fn admitted_key_round(sources: Vec<ThreadId>) -> Coordinator {
             help_instructions: None,
         }),
         result: Ok(Built {
+            left_out: false,
             request: request(),
             sources,
         }),
     });
     assert!(starts_round(&core.handle(first).expect("admitted"), 1));
     core
+}
+
+#[test]
+fn a_key_continuation_keeps_an_omission_but_refuses_a_withdrawn_level_before_building_the_body() {
+    use crate::coordinator::{Availability, SendKey};
+    use kumochi_protocol::message::{ConnectionKind::AnthropicKey, Effort};
+
+    let explicit = EffortSet::new([Effort::Low]);
+    for (initial, after) in [(explicit, None), (None, explicit)] {
+        let mut core = admitted_key_round_with_effort(vec![T], initial);
+        let key = SendKey::Build(super::engine_key(&core, R));
+        let effects = core.handle(Input::SendReady { key, hold: None }).unwrap();
+        let [Effect::Grant(lease), ..] = effects.as_slice() else {
+            panic!("the first send is granted")
+        };
+        core.handle(Input::SendSettled { lease: *lease }).unwrap();
+        play(&mut core, called(1));
+        core.handle(completed(&core)).unwrap();
+        let Availability::Ready(mut refreshed) = core.availability[AnthropicKey].clone() else {
+            unreachable!()
+        };
+        refreshed.models[0].supported_efforts = after;
+        core.handle(Input::Engines(AnthropicKey, Availability::Ready(refreshed)))
+            .unwrap();
+        let effects = next(&mut core, 1);
+        if initial.is_some() {
+            assert_eq!(
+                super::routes::failure(&effects),
+                Some(crate::coordinator::availability::model_unavailable())
+            );
+            assert!(!starts_round(&effects, 2));
+        } else {
+            let [Effect::StartEngine { request }] = effects.as_slice() else {
+                panic!("the default continues")
+            };
+            assert_eq!(core.key_motion(request).unwrap().2, None);
+            assert!(
+                core.handle(Input::SendReady {
+                    key: request.key,
+                    hold: None
+                })
+                .unwrap()
+                .iter()
+                .any(|effect| matches!(effect, Effect::Grant(_)))
+            );
+        }
+    }
 }
 
 #[test]

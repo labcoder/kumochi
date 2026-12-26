@@ -45,6 +45,7 @@ impl Store {
             |row| row.get(0),
         )?;
         remove_content(&tx, thread)?;
+        prune_tags(&tx)?;
         tx.commit()?;
         self.purge_pending = true;
         retire_cards();
@@ -82,10 +83,22 @@ impl Store {
         let tx = self.conn.transaction()?;
         remove_content(&tx, thread)?;
         tx.execute("DELETE FROM threads WHERE id = ?1", [thread])?;
+        prune_tags(&tx)?;
         tx.commit()?;
         self.purge_pending = true;
         Ok(())
     }
+}
+
+/// Drops each local tag no run names any more, so the table returns to zero when they all go; a
+/// parked turn that still carries one writes its own frozen identity back at its bind.
+fn prune_tags(tx: &Transaction<'_>) -> Result<(), StoreError> {
+    tx.execute(
+        "DELETE FROM local_tags
+         WHERE NOT EXISTS (SELECT 1 FROM runs WHERE runs.local_tag = local_tags.tag)",
+        [],
+    )?;
+    Ok(())
 }
 
 fn remove_content(tx: &Transaction<'_>, thread: i64) -> Result<(), StoreError> {

@@ -19,14 +19,14 @@ mod work;
 macro_rules! texts {
     ($($key:ident => $id:literal),* $(,)?) => {
         /// Every string the shell shows. A unit test checks each one is in the catalog.
-        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
         pub enum Text {
             $($key),*
         }
 
         impl Text {
             #[cfg(test)]
-            const ALL: [Self; [$($id),*].len()] = [$(Self::$key),*];
+            const ALL: [Self; [$(Self::$key),*].len()] = [$(Self::$key),*];
 
             const fn id(self) -> &'static str {
                 match self {
@@ -124,10 +124,13 @@ texts! {
     PeekFailedStoreRetired => "peek-failed-store-retired",
     PeekFailedEraseOwed => "peek-failed-erase-owed",
     PeekReplyFailed => "peek-reply-failed",
+    PeekReplyEmpty => "peek-reply-empty",
+    PeekReplyMore => "peek-reply-more",
     PeekChatGptSignedOut => "peek-chatgpt-signed-out",
     PeekChatGptLimit => "peek-chatgpt-limit",
     PeekAnthropicKeyRejected => "peek-anthropic-key-rejected",
     PeekAnthropicCredit => "error-anthropic-credit",
+    PeekAnthropicRetention => "peek-anthropic-retention",
     PeekClaudeSignedOut => "peek-claude-signed-out",
     PeekModelUnavailable => "peek-model-unavailable",
     PeekConnectionNeeded => "peek-connection-needed",
@@ -155,12 +158,12 @@ texts! {
     ChatOlderFailed => "chat-older-failed",
     ChatNewerFailed => "chat-newer-failed",
     ChatTryAgain => "chat-try-again",
-    ChatTryAgainWithoutScreenshot => "chat-try-again-without-screenshot",
+    ChatTryAgainWithoutImage => "chat-try-again-without-image",
     ChatAskAgain => "chat-ask-again",
+    ChatAskAgainWithoutImage => "chat-ask-again-without-image",
     ChatSending => "chat-sending",
     ChatAskedAgainBelow => "chat-asked-again-below",
     ChatRepeatBusy => "chat-repeat-busy",
-    ChatRepeatTaskWorking => "chat-repeat-task-working",
     ChatRepeatSuperseded => "chat-repeat-superseded",
     ChatRepeatRefused => "chat-repeat-refused",
     ChatRepeatModelUnavailable => "chat-repeat-model-unavailable",
@@ -197,6 +200,17 @@ texts! {
     WorkCallStopped => "work-call-stopped",
     ChatCopy => "chat-copy",
     ChatCopyCode => "chat-copy-code",
+    ChatDiagram => "chat-diagram",
+    ChatShowCode => "chat-show-code",
+    ChatShowPicture => "chat-show-picture",
+    ChatExpand => "chat-expand",
+    ChatCollapse => "chat-collapse",
+    ChatVideoPlay => "chat-video-play",
+    ChatVideoPause => "chat-video-pause",
+    ChatVideoPosition => "chat-video-position",
+    ChatVideoMissing => "chat-video-missing",
+    ChatVideoNotAFile => "chat-video-not-a-file",
+    ChatVideoCantPlay => "chat-video-cant-play",
     ChatCopied => "chat-copied",
     ChatCopyFailed => "chat-copy-failed",
     ChatCopiedMark => "chat-copied-mark",
@@ -204,7 +218,27 @@ texts! {
     ChatCopyAssistant => "chat-copy-assistant",
     ChatScreenSent => "chat-screen-sent",
     ChatCauseChatGptSignedOut => "chat-cause-chatgpt-signed-out",
-    ChatCauseAnthropicCredit => "chat-cause-anthropic-credit",
+    ChatCauseChatGptUnreachable => "chat-cause-chatgpt-unreachable",
+    ChatCauseAnthropicUnreachable => "chat-cause-anthropic-unreachable",
+    PeekChatGptPlanOffline => "error-chatgpt-plan-offline",
+    PeekChatGptUnsupported => "error-chatgpt-unsupported",
+    PeekChatGptInvalid => "error-chatgpt-invalid",
+    PeekAnthropicSpendLimit => "error-anthropic-spend-limit",
+    PeekAnthropicBilling => "error-anthropic-billing",
+    PeekAnthropicPermission => "error-anthropic-permission",
+    PeekAnthropicTooLarge => "error-anthropic-too-large",
+    PeekAnthropicInvalid => "error-anthropic-invalid",
+    PeekAnthropicBusy => "error-anthropic-busy",
+    PeekClaudeCodeBilling => "error-claude-billing",
+    PeekClaudeCodeAuth => "error-claude-auth",
+    PeekClaudeCodeAccess => "error-claude-access",
+    PeekClaudeCodeRateLimited => "error-claude-rate-limited",
+    PeekClaudeCodeInvalid => "error-claude-invalid",
+    PeekClaudeCodeOverloaded => "error-claude-overloaded",
+    PeekPlanUnavailable => "error-plan-unavailable",
+    PeekAccountMisconfigured => "error-account-misconfigured",
+    PeekAnthropicRateLimited => "error-anthropic-rate-limited",
+    ChatCauseAnthropicRetention => "error-anthropic-retention",
     ChatCauseClaudeSignedOut => "chat-cause-claude-signed-out",
     ChatCauseLiveBudgetSpent => "chat-cause-live-budget-spent",
     ChatOpenConnections => "chat-open-connections",
@@ -223,17 +257,79 @@ texts! {
     ChatPicture => "chat-picture",
     TurnBusy => "turn-busy",
     TurnNotSent => "turn-not-sent",
+    TurnNotSentPictured => "turn-not-sent-pictured",
     TurnUnsentKept => "turn-unsent-kept",
     TurnDeliveryUnknown => "turn-delivery-unknown",
     TurnUnsentRestore => "turn-unsent-restore",
     TurnUnsentHeld => "turn-unsent-held",
     TurnAlreadySent => "turn-already-sent",
+    TurnWrittenForLocal => "turn-written-for-local",
+    ChatTryAgainWrittenForLocal => "chat-try-again-written-for-local",
+    ChatAskAgainWrittenForLocal => "chat-ask-again-written-for-local",
+    ChatTryAgainFellBack => "chat-try-again-fell-back",
+    ChatAskAgainFellBack => "chat-ask-again-fell-back",
     AnotherTaskWorking => "another-task-working",
     TurnOffline => "turn-offline",
     TurnTooLong => "turn-too-long",
     TypedScreenFailed => "typed-screen-failed",
     TypedScreenWorking => "typed-screen-working",
+    TypedScreenModel => "typed-screen-model",
+    TypedScreenSetting => "typed-screen-setting",
+    TypedScreenNotReady => "typed-screen-not-ready",
+    TypedScreenWindow => "typed-screen-window",
+    TypedScreenImage => "typed-screen-image",
+    TypedScreenOther => "typed-screen-other",
+    TypedScreenRemoved => "typed-screen-removed",
+    TypedScreenInclude => "typed-screen-include",
+    TypedScreenChip => "typed-screen-chip",
+    TypedScreenRemove => "typed-screen-remove",
+    TypedScreenReady => "typed-screen-ready",
+    TypedScreenReadyUnsure => "typed-screen-ready-unsure",
+    AttachNotReady => "attach-not-ready",
+    AttachPicking => "attach-picking",
+    AttachChoose => "attach-choose",
+    AttachOther => "attach-other",
+    AttachInTask => "attach-in-task",
+    AttachWorking => "attach-working",
+    AttachTooLarge => "attach-too-large",
+    AttachNotAnImage => "attach-not-an-image",
+    AttachTooManyPixels => "attach-too-many-pixels",
+    AttachDamaged => "attach-damaged",
+    AttachMissing => "attach-missing",
+    AttachNotHere => "attach-not-here",
+    AttachInUse => "attach-in-use",
+    AttachDenied => "attach-denied",
+    AttachBusy => "attach-busy",
+    AttachFailed => "attach-failed",
+    AttachRemovedChanged => "attach-removed-changed",
+    AttachRemovedReconnected => "attach-removed-reconnected",
+    AttachRemovedCameBack => "attach-removed-came-back",
+    AttachOpen => "attach-open",
+    AttachReplace => "attach-replace",
+    AttachOffOffline => "attach-off-offline",
+    AttachOffModelUnknown => "attach-off-model-unknown",
+    AttachOffNoModel => "attach-off-no-model",
+    AttachOffTextOnly => "attach-off-text-only",
+    AttachOffPreparing => "attach-off-preparing",
+    AttachOffPicking => "attach-off-picking",
+    AttachOffScreen => "attach-off-screen",
+    AttachWindowTitle => "attach-window-title",
+    AttachWindowTypes => "attach-window-types",
+    AttachPreparing => "attach-preparing",
+    AttachRemove => "attach-remove",
+    AttachStop => "attach-stop",
+    AttachChooseAgain => "attach-choose-again",
+    AttachContinue => "attach-continue",
+    AttachHint => "attach-hint",
+    AttachReady => "attach-ready",
+    AttachReadyUnsure => "attach-ready-unsure",
     MessageSend => "message-send",
+    MessageSendAsking => "message-send-asking",
+    MessageSendPicking => "message-send-picking",
+    MessageSendPreparing => "message-send-preparing",
+    MessageSendChoose => "message-send-choose",
+    MessageSendModelUnknown => "message-send-model-unknown",
+    MessageSendNoWords => "message-send-no-words",
     MessageSendOffline => "message-send-offline",
     MessageStop => "message-stop",
     MessageOffline => "message-offline",
@@ -270,6 +366,27 @@ texts! {
     ThreadAssistant => "thread-assistant",
     ThreadNoVisual => "thread-no-visual",
     ThreadDrawingShown => "thread-drawing-shown",
+    ThreadDrawingShow => "thread-drawing-show",
+    ThreadDrawingAsking => "thread-drawing-asking",
+    ThreadDrawingCancel => "thread-drawing-cancel",
+    DismissOne => "dismiss-one",
+    DismissInstructions => "dismiss-instructions",
+    DismissPoint => "dismiss-point",
+    DismissCard => "dismiss-card",
+    DismissTitled => "dismiss-titled",
+    DismissLeft => "dismiss-left",
+    DismissMiddle => "dismiss-middle",
+    DismissRight => "dismiss-right",
+    DismissUpper => "dismiss-upper",
+    DismissLower => "dismiss-lower",
+    DismissMark => "dismiss-mark",
+    DismissCancel => "dismiss-cancel",
+    DismissChecking => "dismiss-checking",
+    DismissUnavailable => "dismiss-unavailable",
+    DismissMoving => "dismiss-moving",
+    DismissChanged => "dismiss-changed",
+    ThreadDrawingHide => "thread-drawing-hide",
+    ThreadDrawingUnavailable => "thread-drawing-unavailable",
     ThreadsOffline => "threads-offline",
     ThreadSearchTooLong => "threads-search-too-long",
     ThreadsFailed => "threads-failed",
@@ -300,6 +417,8 @@ texts! {
     TasksOpen => "tasks-open",
     TasksOverview => "tasks-overview",
     TasksDelete => "tasks-delete",
+    TasksLinked => "tasks-linked",
+    TasksUnlink => "tasks-unlink",
     TasksNewAsk => "tasks-new-ask",
     TasksNewLine => "tasks-new-line",
     MessageHintTask => "message-hint-task",
@@ -371,6 +490,47 @@ texts! {
     ModelsChat => "settings-models-chat",
     ModelsChatHelp => "settings-models-chat-help",
     ModelsNote => "settings-models-note",
+    LocalTitle => "settings-local",
+    LocalNote => "settings-local-note",
+    LocalAddress => "settings-local-address",
+    LocalAddressHint => "settings-local-address-hint",
+    LocalAddressWrong => "settings-local-address-wrong",
+    LocalFind => "settings-local-find",
+    LocalFinding => "settings-local-finding",
+    LocalPick => "settings-local-pick",
+    LocalNoModels => "settings-local-no-models",
+    LocalChecking => "settings-local-checking",
+    LocalReady => "settings-local-ready",
+    LocalGone => "settings-local-gone",
+    LocalCheck => "settings-local-check",
+    LocalRemove => "settings-local-remove",
+    LocalRemote => "settings-local-remote",
+    LocalUnavailable => "settings-local-unavailable",
+    LocalTextOnly => "settings-local-text-only",
+    LocalMore => "settings-local-more",
+    LocalFits => "settings-local-fits",
+    LocalMemoryUnknown => "settings-local-memory-unknown",
+    LocalBest => "settings-local-best",
+    LocalLighter => "settings-local-lighter",
+    LocalLight => "settings-local-light",
+    LocalLightUsed => "settings-local-light-used",
+    LocalBalanced => "settings-local-balanced",
+    LocalBalancedUsed => "settings-local-balanced-used",
+    LocalStrong => "settings-local-strong",
+    LocalStrongUsed => "settings-local-strong-used",
+    LocalUntriedCard => "settings-local-untried-card",
+    LocalUntriedMac => "settings-local-untried-mac",
+    LocalNotListed => "settings-local-not-listed",
+    LocalTooBig => "settings-local-too-big",
+    LocalTooBigSaved => "settings-local-too-big-saved",
+    LocalUntested => "settings-local-untested",
+    LocalAlso => "settings-local-also",
+    LocalSwitching => "settings-local-switching",
+    LocalUse => "settings-local-use",
+    LocalPictures => "settings-local-pictures",
+    LocalPicturesHelp => "settings-local-pictures-help",
+    LocalPicturesTextOnly => "settings-local-pictures-text-only",
+    LocalTrust => "settings-local-trust",
     ConnectionChatGptPlan => "connection-chatgpt-plan",
     ConnectionClaudePlan => "connection-claude-plan",
     ConnectionEmpty => "connection-empty",
@@ -432,8 +592,13 @@ texts! {
     AboutVersion => "about-version",
     AboutHelp => "about-help",
     AboutSource => "about-source",
+    AboutLicenses => "about-licenses",
     AboutLicense => "about-license",
     AboutNotices => "about-notices",
+    AboutParakeet => "about-parakeet",
+    AboutPhonon => "about-phonon",
+    AboutSupertonic => "about-supertonic",
+    AboutLfm3Audio => "about-lfm3-audio",
     AboutOpenFailed => "about-open-failed",
     ModelSearch => "model-search",
     ModelChoose => "model-choose",
@@ -444,11 +609,26 @@ texts! {
     ModelLocal => "model-local",
     ModelChanged => "model-changed",
     ModelChangedDefault => "model-changed-default",
+    ModelChangedLocal => "model-changed-local",
+    ChatTurnsLeftOut => "chat-turns-left-out",
+    ChatOlderLeftOut => "chat-older-left-out",
+    ChatLocalSlow => "chat-local-slow",
+    ChatFellBack => "chat-fell-back",
+    ChatFellBackNoScreen => "chat-fell-back-no-screen",
+    PeekLocalAnswering => "peek-local-answering",
+    FellBackSignInUnusable => "fell-back-sign-in-unusable",
+    FellBackNoAnthropicKey => "fell-back-no-anthropic-key",
+    FellBackPlanUnavailable => "fell-back-plan-unavailable",
+    FellBackUnreachable => "fell-back-unreachable",
+    FellBackOutage => "fell-back-outage",
+    FellBackNotWorking => "fell-back-not-working",
+    FellBackUnavailable => "fell-back-unavailable",
     EffortLow => "effort-low",
     EffortMedium => "effort-medium",
     EffortHigh => "effort-high",
     EffortXHigh => "effort-xhigh",
     EffortMax => "effort-max",
+    EffortProviderDefault => "effort-provider-default",
     PrivacyTracking => "privacy-tracking",
     PrivacyTrackingHelp => "privacy-tracking-help",
     PrivacyFiles => "privacy-files",
@@ -486,6 +666,7 @@ texts! {
     VoiceRemove => "voice-remove",
     VoiceDownloadOffline => "voice-download-offline",
     VoiceMicrophone => "voice-microphone",
+    VoiceMicrophoneHelp => "voice-microphone-help",
     VoiceMicrophoneDefault => "voice-microphone-default",
     VoiceMicrophoneUnknown => "voice-microphone-unknown",
     VoiceMicrophoneUnavailable => "voice-microphone-unavailable",
@@ -497,6 +678,25 @@ texts! {
     VoiceMicrophoneUnasked => "voice-microphone-unasked",
     VoiceKumo => "voice-kumo",
     VoiceJuniper => "voice-juniper",
+    VoiceSupertonic => "voice-supertonic",
+    VoiceLanguage => "voice-language",
+    VoiceLanguageHelp => "voice-language-help",
+    VoiceLanguageMissing => "voice-language-missing",
+    VoiceEnglish => "voice-language-english",
+    VoiceSpanish => "voice-language-spanish",
+    VoiceFrench => "voice-language-french",
+    VoiceBrazilianPortuguese => "voice-language-brazilian-portuguese",
+    VoiceOtherLanguages => "voice-other-languages",
+    VoiceOtherLanguagesSpoken => "voice-other-languages-spoken",
+    VoiceSupertonicName => "voice-supertonic-name",
+    VoiceGraphicsCard => "voice-graphics-card",
+    VoiceGraphicsCardDoes => "voice-graphics-card-does",
+    VoiceGraphicsCardName => "voice-graphics-card-name",
+    VoiceGraphicsCardWaiting => "voice-graphics-card-waiting",
+    VoiceGraphicsCardFailed => "voice-graphics-card-failed",
+    VoiceGraphicsCardUnfit => "voice-graphics-card-unfit",
+    VoiceGraphicsCardRestart => "voice-graphics-card-restart",
+    VoiceLfm3Audio => "voice-lfm3-audio",
     VoicePlay => "voice-play",
     VoiceStopPreview => "voice-stop-preview",
     VoicePreviewFailed => "voice-preview-failed",
@@ -530,10 +730,13 @@ texts! {
     HoldUnconfirmed => "hold-unconfirmed",
     HoldFailed => "hold-failed",
     HoldNoConnection => "hold-no-connection",
+    HoldLocalNotAnswering => "error-local-not-answering",
+    HoldLocalUnavailable => "error-local-moved",
     HoldLost => "hold-lost",
     HoldLostRestored => "hold-lost-restored",
     HoldLostPictured => "hold-lost-pictured",
     HoldLostRestoredPictured => "hold-lost-restored-pictured",
+    PictureNotKept => "picture-not-kept",
     ScreenNotIncludedModel => "screen-not-included-model",
     ScreenNotIncludedNotReady => "screen-not-included-not-ready",
     ScreenNotIncludedNothingThere => "screen-not-included-nothing-there",
@@ -541,9 +744,11 @@ texts! {
     ScreenNotIncludedUnreadable => "screen-not-included-unreadable",
     ScreenNotIncludedTooLarge => "screen-not-included-too-large",
     ScreenNotIncludedChanged => "screen-not-included-changed",
+    ScreenNotIncludedMirrored => "screen-not-included-mirrored",
     ScreenNotIncludedTurnedOff => "screen-not-included-turned-off",
     ScreenHistoryAttached => "screen-history-attached",
     ShowScreenHistory => "show-screen-history",
+    ImageHistory => "image-history",
     ShowScreen => "show-screen",
     ShowScreenSaveOnly => "show-screen-save-only",
     NshShowScreenHelp => "nsh-show-screen-help",
@@ -563,6 +768,9 @@ texts! {
     ScreenAccessPath => "screen-access-path",
     ScreenAccessGranted => "screen-access-granted",
     MarksSkipped => "marks-skipped",
+    DrawingReplacementFailed => "error-drawing-replacement-failed",
+    DrawingNotReturned => "error-drawing-not-returned",
+    SavedDrawingRejected => "saved-drawing-rejected",
     VoiceRestartRequired => "voice-restart-required",
     VoiceInstalledFailed => "voice-installed-failed",
     VoiceNotInstalledFailed => "voice-not-installed-failed",
@@ -577,6 +785,10 @@ texts! {
     VoiceCancelSetup => "voice-cancel-setup",
     VoiceCancelHelp => "voice-cancel-help",
     VoiceCancelAccessible => "voice-cancel-accessible",
+    VoiceStarting => "voice-starting",
+    VoiceReloading => "voice-reloading",
+    VoiceCancelling => "voice-cancelling",
+    VoiceRemoving => "voice-removing",
     VoiceRequestPending => "voice-request-pending",
     AssistantName => "settings-assistant-name",
     SettingsKumoName => "settings-kumo-name",
@@ -590,6 +802,9 @@ texts! {
     SettingsBarPosition => "settings-bar-position",
     SettingsBarPositionHelp => "settings-bar-position-help",
     SettingsBarPositionCustom => "settings-bar-position-custom",
+    SettingsShowInTaskbar => "settings-show-in-taskbar",
+    SettingsTaskbarHelp => "settings-taskbar-help",
+    SettingsTaskbarUnavailable => "settings-taskbar-unavailable",
     UserName => "settings-user-name",
     UserNameHelp => "settings-user-name-help",
     SettingsSaving => "settings-saving",
@@ -597,6 +812,7 @@ texts! {
     SettingsWorkingQuitWarningHelp => "settings-working-quit-warning-help",
     SettingsOpenAtLoginWindows => "settings-open-at-login-windows",
     SettingsOpenAtLoginMacos => "settings-open-at-login-macos",
+    SettingsOpenAtLoginHelp => "settings-open-at-login-help",
     SettingsLoginRefusedWindows => "settings-login-refused-windows",
     SettingsLoginRefusedMacos => "settings-login-refused-macos",
     SettingsLoginStartupApps => "settings-login-startup-apps",
@@ -609,6 +825,7 @@ texts! {
     RenameBusy => "rename-busy",
     SettingsUnavailable => "settings-unavailable",
     SettingsNotSaved => "settings-not-saved",
+    SettingsRowNotSaved => "settings-row-not-saved",
     SettingsSaveHelp => "settings-save-help",
     SettingsFieldSaved => "settings-field-saved",
     SettingsFieldUnsaved => "settings-field-unsaved",
@@ -626,6 +843,11 @@ texts! {
     AppearanceBlurred => "appearance-blurred",
     AppearanceSolid => "appearance-solid",
     AppearanceGlass => "appearance-glass",
+    AppearanceWidth => "appearance-width",
+    AppearanceWidthHelp => "appearance-width-help",
+    AppearanceWidthSmall => "appearance-width-small",
+    AppearanceWidthMedium => "appearance-width-medium",
+    AppearanceWidthLarge => "appearance-width-large",
     AppearanceKumoRate => "appearance-kumo-rate",
     AppearanceKumoRateHelp => "appearance-kumo-rate-help",
     AppearanceKumoBalanced => "appearance-kumo-balanced",
@@ -635,7 +857,9 @@ texts! {
     SettingsTaskbar => "settings-taskbar",
     TaskbarAddFailed => "taskbar-add-failed",
     TaskbarRemoveFailed => "taskbar-remove-failed",
+    TaskbarUnconfirmed => "taskbar-unconfirmed",
     MaxFrameRate => "settings-max-frame-rate",
+    MaxFrameRateHelp => "settings-max-frame-rate-help",
     FrameRateAutomatic => "settings-frame-rate-automatic",
     DefaultModel => "settings-default-model",
     ModelOnConnection => "settings-model-on-connection",
@@ -647,7 +871,7 @@ texts! {
     ShortcutTry => "shortcut-try",
     ShortcutSave => "shortcut-save",
     ShortcutUnsaved => "shortcut-unsaved",
-    ShortcutSavePracticeOnly => "shortcut-save-practice-only",
+    ShortcutSaveReplaces => "shortcut-save-replaces",
     ShortcutRestore => "shortcut-restore",
     ShortcutPassThrough => "shortcut-pass-through",
     ShortcutInstructions => "shortcut-instructions",
@@ -656,14 +880,16 @@ texts! {
     ShortcutCancelled => "shortcut-cancelled",
     ShortcutUnavailable => "shortcut-unavailable",
     ShortcutUnwired => "shortcut-unwired",
-    ShortcutGlobalUnavailable => "shortcut-global-unavailable",
     ShortcutOldValue => "shortcut-old-value",
     ShortcutVoiceOver => "shortcut-voice-over",
+    ShortcutEscapeStart => "shortcut-escape-start",
+    ShortcutEscapeForceQuit => "shortcut-escape-force-quit",
     ShortcutUnverified => "shortcut-unverified",
     ShortcutSaving => "shortcut-saving",
     ShortcutNotSaved => "shortcut-not-saved",
     ShortcutHeld => "shortcut-held",
     ShortcutDoubleTap => "shortcut-double-tap",
+    ShortcutTapToType => "shortcut-tap-to-type",
     ShortcutLeftCtrl => "shortcut-left-ctrl",
     ShortcutRightCtrl => "shortcut-right-ctrl",
     ShortcutLeftAlt => "shortcut-left-alt",
@@ -696,6 +922,8 @@ texts! {
     GrantCheckAgain => "grant-check-again",
     GrantAskMacos => "grant-ask-macos",
     GrantHelperList => "grant-helper-list",
+    GrantHelperTile => "grant-helper-tile",
+    GrantDragApp => "grant-drag-app",
     GrantHelperSwitch => "grant-helper-switch",
     GrantHelperPassword => "grant-helper-password",
     // Delete everything
@@ -745,7 +973,6 @@ texts! {
     EraseMaintBusy => "erase-maint-busy",
     EraseOpening => "erase-opening",
     EraseComplete => "erase-complete",
-    EraseCompleteUnconfirmed => "erase-complete-unconfirmed",
     ClearChatTitle => "clear-chat-title",
     ClearChatOpen => "clear-chat-open",
     ClearChatHelp => "clear-chat-help",
@@ -774,6 +1001,8 @@ texts! {
     OnboardingUserHelp => "onboarding-user-help",
     OnboardingConnect => "onboarding-connect",
     OnboardingConnectHelp => "onboarding-connect-help",
+    OnboardingPermissions => "onboarding-permissions",
+    OnboardingPermissionsHelp => "onboarding-permissions-help",
     OnboardingShortcut => "onboarding-shortcut-title",
     OnboardingVoice => "onboarding-voice",
     OnboardingVoiceHelp => "onboarding-voice-help",
@@ -784,6 +1013,10 @@ texts! {
     OnboardingVoiceCheckBusy => "onboarding-voice-check-busy",
     OnboardingReady => "onboarding-ready",
     OnboardingReadyHelp => "onboarding-ready-help",
+    OnboardingTour => "onboarding-tour",
+    TourHome => "tour-home",
+    TourShortcut => "tour-shortcut",
+    TourMore => "tour-more",
     OnboardingProgress => "onboarding-progress",
     OnboardingSaveRefused => "onboarding-save-refused",
     OnboardingScreenNotice => "onboarding-screen-notice",
@@ -853,6 +1086,9 @@ texts! {
     AccountLocal => "accounts-local",
     AccountRemote => "accounts-remote",
     AccountSignOutNeedsRetry => "accounts-sign-out-needs-retry",
+    AccountSignOutRetryTitle => "accounts-sign-out-retry-title",
+    AccountSignOutRetryBody => "accounts-sign-out-retry-body",
+    AccountRetryInSettings => "accounts-retry-in-settings",
     AccountCleanupRefusedHelp => "accounts-cleanup-refused-help",
     AccountNotDurableHelp => "accounts-not-durable-help",
     AccountBacklogLead => "accounts-backlog-lead",
@@ -862,8 +1098,11 @@ texts! {
 
     // Anthropic API key
     AnthropicTitle => "anthropic-title",
+    AnthropicProvider => "anthropic-provider",
     AnthropicInlineIntro => "anthropic-inline-intro",
     AnthropicVerifyFirst => "anthropic-verify-first",
+    AnthropicCheckingSaved => "anthropic-checking-saved",
+    AnthropicEntryUnavailable => "anthropic-entry-unavailable",
     AnthropicPlaceholder => "anthropic-placeholder",
     AnthropicSubmit => "anthropic-submit",
     AnthropicVerified => "anthropic-verified",
@@ -945,6 +1184,7 @@ impl Text {
             ScreenClass::TooLarge => Self::ScreenNotIncludedTooLarge,
             ScreenClass::Changed => Self::ScreenNotIncludedChanged,
             ScreenClass::ModelCantSee => Self::ScreenNotIncludedModel,
+            ScreenClass::Mirrored => Self::ScreenNotIncludedMirrored,
         }
     }
 
@@ -971,7 +1211,9 @@ impl Text {
             HeldScreen::NotIncluded(ScreenClass::Changed) => Self::ScreenHistoryChanged,
             HeldScreen::NotIncluded(class) => Self::screen_not_included(class),
             HeldScreen::Withdrawn => Self::ScreenNotIncludedTurnedOff,
-            HeldScreen::Attached | HeldScreen::Screen | HeldScreen::Unsent => return None,
+            HeldScreen::Attached | HeldScreen::Screen | HeldScreen::Unsent | HeldScreen::Image => {
+                return None;
+            }
         })
     }
 }
@@ -1031,6 +1273,7 @@ impl Strings {
         let text = match screen {
             HeldScreen::Attached => Text::ScreenHistoryAttached,
             HeldScreen::Screen => Text::ShowScreenHistory,
+            HeldScreen::Image => Text::ImageHistory,
             HeldScreen::NotIncluded(_) | HeldScreen::Withdrawn | HeldScreen::Unsent => {
                 return None;
             }
@@ -1331,6 +1574,13 @@ impl Strings {
         self.format("kumo-state-task", Some(&args))
     }
 
+    /// An open task's line for the app it was started from.
+    pub fn linked_app(&self, app: &str) -> String {
+        let mut args = FluentArgs::new();
+        args.set("app", app);
+        self.format(Text::TasksLinked.id(), Some(&args))
+    }
+
     /// A line that names a task by its title.
     pub fn with_task(&self, text: Text, task: &str) -> String {
         let mut args = FluentArgs::new();
@@ -1351,9 +1601,68 @@ impl Strings {
         self.format(text.id(), Some(&args))
     }
 
-    /// A screen-hold line that names the model the window goes to, as the picker shows it.
+    /// Where a listed target is, then its `side` and its `number` where others read the same.
+    pub fn dismiss_place(
+        &self,
+        position: Option<Text>,
+        side: Option<Text>,
+        number: Option<usize>,
+    ) -> Option<String> {
+        let words = [position, side].into_iter().flatten();
+        let parts = words
+            .map(|text| self.get(text))
+            .chain(number.map(|number| number.to_string()));
+        let place = parts.reduce(|first, second| {
+            let mut args = FluentArgs::new();
+            args.set("first", first);
+            args.set("second", second);
+            self.format("dismiss-place-more", Some(&args))
+        })?;
+        let mut args = FluentArgs::new();
+        args.set("place", place);
+        Some(self.format("dismiss-place", Some(&args)))
+    }
+
+    /// A listed target's whole name, as a screen reader says it.
+    pub fn dismiss_target(&self, choice: &str, position: &str) -> String {
+        let mut args = FluentArgs::new();
+        args.set("choice", choice);
+        args.set("position", position);
+        self.format("dismiss-choice-position", Some(&args))
+    }
+
+    /// A line that names a model as the picker shows it.
     pub fn with_model(&self, text: Text, model: &str) -> String {
         let mut args = FluentArgs::new();
+        args.set("model", model);
+        self.format(text.id(), Some(&args))
+    }
+
+    /// What the chip of the attached image `file` says: which model takes it, once that's known.
+    pub fn attached(&self, file: &str, model: Option<&str>) -> String {
+        let mut args = FluentArgs::new();
+        args.set("file", file);
+        let text = match model {
+            Some(model) => {
+                args.set("model", model);
+                Text::AttachReady
+            }
+            None => Text::AttachReadyUnsure,
+        };
+        self.format(text.id(), Some(&args))
+    }
+
+    /// A text that names the service behind a connection.
+    pub fn with_provider(&self, text: Text, provider: Text) -> String {
+        let mut args = FluentArgs::new();
+        args.set("provider", self.get(provider));
+        self.format(text.id(), Some(&args))
+    }
+
+    /// `why` a cloud model couldn't take a turn and the `model` that did, in `text`'s words.
+    pub fn fell_back(&self, text: Text, why: &str, model: &str) -> String {
+        let mut args = FluentArgs::new();
+        args.set("why", why);
         args.set("model", model);
         self.format(text.id(), Some(&args))
     }
@@ -1373,6 +1682,7 @@ impl Strings {
     /// The text for an error the brain sent, with its typed arguments.
     pub fn error(&self, error: &UserError) -> String {
         let mut args = FluentArgs::new();
+        args.set("ollama", kumochi_protocol::constants::OLDEST_OLLAMA);
         for arg in error.args() {
             match *arg {
                 ErrorArg::Seconds(seconds) => args.set("seconds", seconds),
@@ -1441,6 +1751,9 @@ const fn error_id(key: ErrorKey) -> &'static str {
         ErrorKey::UsageLimit => "error-usage-limit",
         ErrorKey::AccountRefused => "error-account-refused",
         ErrorKey::RequestRefused => "error-request-refused",
+        ErrorKey::ChatGptPlanOffline => Text::PeekChatGptPlanOffline.id(),
+        ErrorKey::ChatGptUnsupported => Text::PeekChatGptUnsupported.id(),
+        ErrorKey::ChatGptInvalid => Text::PeekChatGptInvalid.id(),
         ErrorKey::ResponseUnreadable => "error-response-unreadable",
         ErrorKey::SignInNeeded => "error-sign-in-needed",
         ErrorKey::ModelUnavailable => "error-model-unavailable",
@@ -1450,6 +1763,19 @@ const fn error_id(key: ErrorKey) -> &'static str {
         ErrorKey::LocalIncomplete => "error-local-incomplete",
         ErrorKey::LocalUnreadable => "error-local-unreadable",
         ErrorKey::LocalMoved => "error-local-moved",
+        ErrorKey::LocalNotAnswering => "error-local-not-answering",
+        ErrorKey::LocalModelGone => "error-local-model-gone",
+        ErrorKey::LocalUnsent => "error-local-unsent",
+        ErrorKey::LocalTooLong => "error-local-too-long",
+        ErrorKey::LocalRemote => "error-local-remote",
+        ErrorKey::LocalOllamaOld => "error-local-ollama-old",
+        ErrorKey::ImageUnreadable => "error-image-unreadable",
+        ErrorKey::ImageBusy => "error-image-busy",
+        ErrorKey::ImageModelChanged => "error-image-model-changed",
+        ErrorKey::ImageModelCantSee => "error-image-model-cant-see",
+        ErrorKey::ImageUnavailable => "error-image-unavailable",
+        ErrorKey::ImageStopped => "error-image-stopped",
+        ErrorKey::ImageScreenOff => "error-image-screen-off",
         ErrorKey::NotRepeatable => "error-not-repeatable",
         ErrorKey::RenewalUnconfirmed => "error-renewal-unconfirmed",
 
@@ -1460,6 +1786,13 @@ const fn error_id(key: ErrorKey) -> &'static str {
         ErrorKey::AnthropicRateLimited => "error-anthropic-rate-limited",
         ErrorKey::AnthropicCredit => "error-anthropic-credit",
         ErrorKey::AnthropicAnswerLimit => "error-anthropic-answer-limit",
+        ErrorKey::AnthropicRetention => "error-anthropic-retention",
+        ErrorKey::AnthropicSpendLimit => Text::PeekAnthropicSpendLimit.id(),
+        ErrorKey::AnthropicBilling => Text::PeekAnthropicBilling.id(),
+        ErrorKey::AnthropicPermission => Text::PeekAnthropicPermission.id(),
+        ErrorKey::AnthropicTooLarge => Text::PeekAnthropicTooLarge.id(),
+        ErrorKey::AnthropicInvalid => Text::PeekAnthropicInvalid.id(),
+        ErrorKey::AnthropicBusy => Text::PeekAnthropicBusy.id(),
 
         // Claude Code
         ErrorKey::ClaudeCodeNotFound => "error-claude-code-not-found",
@@ -1471,6 +1804,12 @@ const fn error_id(key: ErrorKey) -> &'static str {
         ErrorKey::ClaudeCodeUnavailable => "error-claude-code-unavailable",
         ErrorKey::ClaudeCodeBusy => "error-claude-code-busy",
         ErrorKey::ClaudeCodeDrawAsText => "error-claude-code-draw-as-text",
+        ErrorKey::ClaudeCodeBilling => Text::PeekClaudeCodeBilling.id(),
+        ErrorKey::ClaudeCodeAuth => Text::PeekClaudeCodeAuth.id(),
+        ErrorKey::ClaudeCodeAccess => Text::PeekClaudeCodeAccess.id(),
+        ErrorKey::ClaudeCodeRateLimited => Text::PeekClaudeCodeRateLimited.id(),
+        ErrorKey::ClaudeCodeInvalid => Text::PeekClaudeCodeInvalid.id(),
+        ErrorKey::ClaudeCodeOverloaded => Text::PeekClaudeCodeOverloaded.id(),
 
         // Voice
         ErrorKey::VoiceNoSpace => "error-voice-no-space",
@@ -1487,6 +1826,8 @@ const fn error_id(key: ErrorKey) -> &'static str {
         ErrorKey::ScreenUnavailable => "error-screen-unavailable",
         ErrorKey::ScreenPictureStopped => "error-screen-picture-stopped",
         ErrorKey::ScreenConnectionChanged => "error-screen-connection-changed",
+        ErrorKey::ScreenDisplayChanged => "error-screen-display-changed",
+        ErrorKey::ScreenMirrored => "error-screen-mirrored",
         ErrorKey::ConnectionNeeded => "error-connection-needed",
         ErrorKey::LiveBudgetSpent => "error-live-budget-spent",
     }
@@ -1824,6 +2165,10 @@ mod tests {
             "How Momo should help"
         );
         assert_eq!(
+            strings.with_names(Text::AppearanceWidthHelp, "Momo"),
+            "How wide Momo opens from the bar"
+        );
+        assert_eq!(
             strings.with_names(Text::SettingsHelpInstructionsHint, "Momo"),
             "Anything you want Momo to keep in mind, like a language or a tone. Chat requests only."
         );
@@ -1951,6 +2296,14 @@ mod tests {
             text(ErrorKey::ScreenConnectionChanged),
             "Claude Code's connection changed during this answer, so it was stopped. The screenshot may already have reached the model."
         );
+        assert_eq!(
+            text(ErrorKey::ScreenDisplayChanged),
+            "Your screen couldn't be included: the display changed. Nothing was sent."
+        );
+        assert_eq!(
+            text(ErrorKey::ScreenMirrored),
+            "Your screen couldn't be included: screenshots don't work on a mirrored display yet. Nothing was sent."
+        );
     }
 
     #[test]
@@ -1970,6 +2323,10 @@ mod tests {
             (
                 ScreenClass::ModelCantSee,
                 "screen sharing isn't available with this model",
+            ),
+            (
+                ScreenClass::Mirrored,
+                "screenshots don't work on a mirrored display yet",
             ),
         ] {
             assert_eq!(

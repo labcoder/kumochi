@@ -79,6 +79,7 @@ fn a_display_top_dock_leaves_the_drawing_stage_inside_the_work_area() {
             width: 2000,
             cutout: None,
         }),
+        ..DockArea::default()
     };
     let mut rig = Rig::new();
     rig.docked(DockGeometry::new(Position::TopCenter, area, 1.0, None).unwrap());
@@ -331,40 +332,68 @@ fn the_started_owner_prepares_a_labelled_step_on_its_own_threads() {
     kumochi_scene::deferred::start().expect("the dropper starts");
     let (answered, answers) = std::sync::mpsc::channel();
     let (mut drawings, _events) = Drawings::start(system_dark, move |done| {
-        answered.send(done).ok();
+        answered.send((done, Instant::now())).ok();
     })
     .expect("the preparation threads start");
     let mut link = LinkHandle::detached();
     let heard = link.record_controls();
     let mut session = Some(Session::detached(1, Incarnation(1)));
     let prefs = Settings::default();
+    let mut saved_drawing_notice = SavedDrawingNotice::default();
     let mut driver = Driver {
         link: &link,
         session: &mut session,
         prefs: &prefs,
         drawings: &mut drawings,
+        saved_drawing_notice: &mut saved_drawing_notice,
     };
     driver.connected();
     driver.described(1, &Bounded::default());
     driver.scene(1, Deferred::new(begin(A), 0), 10, RunDisposition::Live);
     let labelled = r#"{"step":{"id":"s","put":[{"shape":{"id":"a","kind":"rect","box":[0,0,120,40],"label":"Hello"}}]}}"#;
-    driver.scene(
-        1,
-        Deferred::new(commit_frame(A, 0, step(labelled)), 0),
-        20,
-        RunDisposition::Live,
-    );
-    while let Ok(done) = answers.recv_timeout(Duration::from_secs(5)) {
+    let frame = Deferred::new(commit_frame(A, 0, step(labelled)), 0);
+    let committed = Instant::now();
+    driver.scene(1, frame, 20, RunDisposition::Live);
+    let mut last = None;
+    loop {
+        let (done, answered_at) = answers
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap_or_else(|error| panic!("no StepReady after {last:?}: {error}"));
+        let received = committed.elapsed();
+        let (phase, worker_error) = match &done {
+            Completion::Admitted { result: None, .. } => ("cancelled admission", None),
+            Completion::Admitted { result, .. } => (
+                "admission",
+                result
+                    .as_ref()
+                    .and_then(|result| result.as_ref().err())
+                    .map(ToString::to_string),
+            ),
+            Completion::Prepared { result, .. } => (
+                "labelled preparation",
+                result.as_ref().err().map(ToString::to_string),
+            ),
+            Completion::Recovered { .. } => panic!("an empty description needs no recovery"),
+        };
+        let finished = answered_at.duration_since(committed);
+        last = Some((phase, finished, received, worker_error));
         driver.prepared(done);
-        if driver.drawings.sample.is_some_and(|sample| sample.visible) {
+        let mut ready = false;
+        while let Ok(control) = heard.try_recv() {
+            assert!(
+                !failure(&control),
+                "{control:?}; (phase, worker finish, UI receipt, worker error): {last:?}"
+            );
+            ready |= control
+                == ControlToBrain::StepReady {
+                    run: RUN,
+                    scene: A,
+                    index: 0,
+                };
+        }
+        if ready {
             break;
         }
     }
-    let failed = std::iter::from_fn(|| heard.try_recv().ok())
-        .filter(failure)
-        .count();
-    assert_eq!(
-        (drawings.sample.map(|sample| sample.visible), failed),
-        (Some(true), 0)
-    );
+    assert_eq!(drawings.sample.map(|sample| sample.visible), Some(true));
 }

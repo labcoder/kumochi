@@ -211,6 +211,48 @@ fn container(surface: &Rc<Surface>, id: NodeId) {
     );
 }
 
+/// A return held while the focus moves to a field, as from a button that hands it over, submits
+/// nothing there until a fresh press, which submits once. Its repeats still break lines with Shift.
+#[test]
+fn an_ordinary_held_return_submits_no_field_it_moves_to() {
+    let s = Surface::new(Default::default());
+    s.record_events();
+    let (field, input) = mount_input(
+        &s,
+        170,
+        nsh_core::ROOT_ID,
+        InputConfig {
+            multiline: true,
+            submit_behavior: Some(nsh_core::SubmitBehavior::Submit),
+            ..Default::default()
+        },
+    );
+    focus(&field);
+    let submits = |down: bool, repeat: bool, shift: bool| {
+        let event = KeyEvent {
+            repeat,
+            modifiers: Modifiers {
+                shift,
+                ..Modifiers::default()
+            },
+            ..key(VK_RETURN.0, down)
+        };
+        crate::input::dispatch_key(&s, event, crate::input::KeyOrigin::Native);
+        (s.take_events().iter())
+            .filter(|(_, kind, _)| *kind == EventKind::SubmitEditing)
+            .count()
+    };
+    assert_eq!(submits(true, true, false), 0, "held from before");
+    assert_eq!(submits(true, true, false), 0);
+    assert_eq!(submits(false, false, false), 0);
+    assert_eq!(submits(true, false, false), 1, "a fresh press");
+    assert_eq!(submits(true, true, false), 0, "and only that one");
+    assert_eq!(input.text(), "");
+    assert_eq!(submits(true, true, true), 0);
+    assert_ne!(input.text(), "", "a held Shift+Return breaks lines");
+    blur_all(&s);
+}
+
 /// The last state the app heard for `id`, from the events recorded so far.
 fn heard(surface: &Surface, log: &mut Log, id: NodeId) -> SensitiveState {
     log.extend(surface.take_events());
@@ -330,7 +372,9 @@ fn a_sensitive_input_reports_its_state_and_never_its_text() {
         submitted,
         Some(EventPayload::Text {
             text: String::new(),
-            count: 0
+            count: 0,
+            stamp: 0,
+            splice: None,
         })
     );
     let printed = format!("{events:?}");
@@ -342,6 +386,32 @@ fn a_sensitive_input_reports_its_state_and_never_its_text() {
         "an undo step keeps the text"
     );
     blur_all(&surface);
+}
+
+#[test]
+fn deleting_the_last_character_masks_the_next_draft() {
+    let s = Surface::new(Default::default());
+    s.record_events();
+    let (view, input) = sensitive_input(&s, 41, None);
+    focus(&view);
+    draft(&s, "x");
+    let mut log = Log::new();
+    let first = ticket(41, heard(&s, &mut log, 41));
+    assert!(WindowsEditors.show(first, true).unwrap().shown);
+    send_key(&input, VK_BACK.0, Modifiers::default());
+    process(&s, &view, &input);
+    let empty = heard(&s, &mut log, 41);
+    assert!(!empty.filled && !empty.shown);
+    draft(&s, "y");
+    assert_ne!(input.bits() & TXTBIT_USEPASSWORD, 0);
+    blur_all(&s);
+}
+
+fn seed(t: Ticket) -> Ticket {
+    let state = WindowsEditors
+        .fill(t, &SensitiveText::new("x".into()))
+        .unwrap();
+    ticket(t.node, state)
 }
 
 #[test]
@@ -358,7 +428,8 @@ fn an_untouched_field_takes_a_reveal_and_a_fill_with_the_ticket_it_reported() {
         log.last().map(|(_, kind, _)| *kind),
         Some(EventKind::PasteRequest)
     );
-    let shown = editors.show(ticket(41, first), true).expect("reveal");
+    assert_eq!(editors.show(ticket(41, first), true), Err(Refused::Stale));
+    let shown = editors.show(seed(ticket(41, first)), true).expect("reveal");
     assert!(shown.shown);
     let password = || {
         input
@@ -375,7 +446,7 @@ fn an_untouched_field_takes_a_reveal_and_a_fill_with_the_ticket_it_reported() {
         editors.show(ticket(41, first), true).map(|_| ()),
         Err(Refused::Stale)
     );
-    assert_eq!(text(editors.take(ticket(41, filled))), Ok("sk-1".into()));
+    assert_eq!(text(editors.take(ticket(41, filled))), Ok("xsk-1".into()));
 }
 
 #[test]
@@ -539,11 +610,11 @@ fn losing_the_focus_or_the_active_window_hides_and_stales_only_that_windows_fiel
     let (_other_view, _other) = sensitive_input(&b, 52, None);
     // Revealed from the eye, never focused; another field's reveal still queued.
     let revealed = editors
-        .show(ticket(50, heard(&a, &mut la, 50)), true)
+        .show(seed(ticket(50, heard(&a, &mut la, 50))), true)
         .expect("reveal");
-    let queued = ticket(51, heard(&a, &mut la, 51));
+    let queued = seed(ticket(51, heard(&a, &mut la, 51)));
     let elsewhere = editors
-        .show(ticket(52, heard(&b, &mut lb, 52)), true)
+        .show(seed(ticket(52, heard(&b, &mut lb, 52))), true)
         .expect("reveal");
     window_focus(&a, false);
     let after = heard(&a, &mut la, 50);
@@ -562,6 +633,7 @@ fn losing_the_focus_or_the_active_window_hides_and_stales_only_that_windows_fiel
     );
     // A revealed field that loses the focus hides, and the submit of Return comes after.
     window_focus(&a, true);
+    editors.clear(ticket(51, heard(&a, &mut la, 51))).unwrap();
     focus(&masked_view);
     draft(&a, "k1");
     let shown = editors
@@ -654,7 +726,7 @@ fn a_field_promoted_while_composing_keeps_no_composition_and_submits() {
     replace_selection(&input, "n");
     process(&surface, &view, &input);
     assert!(input.is_composing());
-    super::super::value(&view, "held", 0);
+    super::super::value(&view, "held", 0, 0);
     assert!(input.pending.borrow().is_some());
     config(&surface, &view, &sensitive_config(None));
     sync(&surface);
@@ -896,7 +968,7 @@ fn system_overlays_own_only_their_windows_paste_and_return() {
         press(key(VK_RETURN.0, true));
         assert!(matches!(s.take_events().as_slice(), [
             (149, EventKind::SensitiveChange, _),
-            (149, EventKind::SubmitEditing, EventPayload::Text { text, count: 0 }),
+            (149, EventKind::SubmitEditing, EventPayload::Text { text, count: 0, stamp: 0, splice: None }),
         ] if text.is_empty()));
         crate::system::clear(&s);
         blur_all(&s);
@@ -975,7 +1047,7 @@ fn only_plain_main_and_keypad_return_submit_a_sensitive_field() {
         ));
         assert!(matches!(s.take_events().as_slice(), [
             (156, EventKind::SensitiveChange, _),
-            (156, EventKind::SubmitEditing, EventPayload::Text { text, count: 0 }),
+            (156, EventKind::SubmitEditing, EventPayload::Text { text, count: 0, stamp: 0, splice: None }),
         ] if text.is_empty()));
     }
     blur_all(&s);
@@ -1094,7 +1166,7 @@ fn focused_return_masks_before_submit_and_retires_the_reveal_ticket() {
     let events = s.take_events();
     let [
         (147, EventKind::SensitiveChange, state),
-        (147, EventKind::SubmitEditing, EventPayload::Text { text, count: 0 }),
+        (147, EventKind::SubmitEditing, EventPayload::Text { text, count: 0, stamp: 0, splice: None }),
     ] = events.as_slice()
     else {
         panic!("expected a masked ticket followed by a single submit");
@@ -1212,7 +1284,7 @@ fn local_paste_and_return_precede_shortcuts_without_repeating() {
         (143, EventKind::PasteRequest, EventPayload::None),
         (143, EventKind::PasteRequest, EventPayload::None),
         (143, EventKind::SensitiveChange, state),
-        (143, EventKind::SubmitEditing, EventPayload::Text { text, count: 0 }),
+        (143, EventKind::SubmitEditing, EventPayload::Text { text, count: 0, stamp: 0, splice: None }),
     ] = events.as_slice()
     else {
         panic!("expected two paste requests and one masked submit");
@@ -1313,7 +1385,7 @@ fn a_retained_window_loses_only_its_own_tickets_then_empties_on_hide() {
     let (_, _other) = sensitive_input(&surface, 82, None);
     let mut log = Log::new();
     let other = WindowsEditors
-        .show(ticket(82, heard(&surface, &mut log, 82)), true)
+        .show(seed(ticket(82, heard(&surface, &mut log, 82))), true)
         .unwrap();
     let _window = enter(&surface, 80).unwrap();
     focus(&field);
@@ -1376,17 +1448,18 @@ fn a_sensitive_input_retires_when_it_or_a_view_around_it_leaves() {
     );
     let attached = heard(&surface, &mut log, 61);
     assert_ne!(attached.epoch, before.epoch);
+    assert_ne!(attached.visit, before.visit);
     assert_eq!((attached.filled, attached.shown), (false, false));
     assert_eq!(editors.show(ticket(61, before), true), Err(Refused::Stale));
     assert_eq!(
-        editors
-            .show(ticket(61, attached), true)
-            .map(|state| state.shown),
-        Ok(true)
+        editors.show(ticket(61, attached), true),
+        Err(Refused::Stale)
     );
     focus(&view);
     draft(&surface, MARKER);
-    let shown = heard(&surface, &mut log, 61);
+    let shown = editors
+        .show(ticket(61, heard(&surface, &mut log, 61)), true)
+        .unwrap();
     assert!(shown.shown && shown.filled);
     mount(
         &surface,
@@ -1869,6 +1942,34 @@ fn typeahead_never_reads_an_editors_queued_character() {
         )),
         KeyMatch::None
     );
+}
+
+#[test]
+fn promotion_erases_ordinary_undo_and_keeps_the_placeholder_out_of_the_value() {
+    let s = Surface::new(Default::default());
+    s.record_events();
+    let (field, input) = mount_input(&s, 114, ROOT_ID, InputConfig::default());
+    focus(&field);
+    char_input(&s, "z");
+    assert_ne!(input.send(EM_CANUNDO, 0, 0).0.0, 0);
+    let mut sensitive = sensitive_config(None);
+    sensitive.placeholder = "••••••••".into();
+    config(&s, &field, &sensitive);
+    sync(&s);
+    let state = heard(&s, &mut Log::new(), 114);
+    assert!(!state.filled && !state.shown);
+    assert_eq!(input.send(EM_CANUNDO, 0, 0).0.0, 0);
+    assert!(input.placeholder_layout().is_some());
+    input.composing.set(Some((0, 1)));
+    assert!(input.placeholder_layout().is_none());
+    input.composing.set(None);
+    assert!(
+        super::super::accessible_value(&field)
+            .unwrap()
+            .text
+            .is_empty()
+    );
+    blur_all(&s);
 }
 
 #[test]

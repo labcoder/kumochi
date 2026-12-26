@@ -70,6 +70,7 @@ struct Rig {
     drawings: Drawings,
     stage: Option<Stage>,
     jobs: Jobs,
+    saved_drawing_notice: SavedDrawingNotice,
 }
 
 impl Rig {
@@ -119,6 +120,7 @@ impl Rig {
             drawings: Drawings::new(staged(), painter, queued(&jobs), system_dark),
             stage,
             jobs,
+            saved_drawing_notice: SavedDrawingNotice::default(),
         };
         rig.driver().connected();
         rig.driver().described(1, &Bounded::default());
@@ -131,6 +133,7 @@ impl Rig {
             session: &mut self.session,
             prefs: &self.prefs,
             drawings: &mut self.drawings,
+            saved_drawing_notice: &mut self.saved_drawing_notice,
         }
     }
 
@@ -464,7 +467,8 @@ fn a_connection_the_link_left_is_forgotten_disarmed_with_a_cut_and_not_ended() {
         (
             Some(Watchdog {
                 deadline,
-                generation: Some(1)
+                generation: Some(1),
+                kind: WakeKind::Ordinary,
             }),
             None
         )
@@ -528,6 +532,187 @@ fn the_draw_timing_fixture_stamps_a_step_once_on_the_counted_paint_that_showed_i
     );
     assert_eq!(rig.answer(Outcome::Presented), 0);
     assert!(rows.borrow().is_empty(), "a step is stamped once");
+}
+
+use crate::scratch;
+
+#[test]
+fn an_interrupted_clock_read_refuses_the_paint_stamp() {
+    let dir = scratch::dir("draw-paint-interrupted");
+    let path = dir.join("paint");
+    let mut rig = Rig::drawing(still("a"));
+    let presented = paint_stamps::Presented::default();
+    paint_stamps::observe(
+        &mut rig.drawings.presenter,
+        || {
+            std::thread::sleep(Duration::from_millis(1));
+            4242
+        },
+        std::fs::File::create_new(&path).unwrap(),
+        Rc::clone(&presented),
+    );
+    rig.drawings.presented = Some(presented);
+    rig.heard();
+    assert_eq!(rig.answer(Outcome::Presented), 1);
+    assert_eq!(rig.heard(), [shown(A, 0)]);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "");
+}
+
+#[test]
+fn a_step_that_activates_on_a_narrated_pair_leaves_its_onset_stamp() {
+    let dir = scratch::dir("draw-narrated-pair");
+    let path = dir.join("onsets");
+    let stamps = paint_stamps::Stamps::narrated(std::fs::File::create_new(&path).unwrap());
+    let (events, _wakes) = async_channel::unbounded();
+    let mut rig = Rig::new();
+    rig.session = Some(Session::detached_conducted(
+        &rig.link,
+        1,
+        Incarnation(1),
+        &events,
+    ));
+    rig.driver().connected();
+    rig.driver().described(1, &Bounded::default());
+    paint_stamps::observe(&mut rig.drawings.presenter, || 4242, io::sink(), stamps);
+    rig.show();
+    rig.frame(1, begin(A), 10);
+    let now = step(r#"{"step":{"id":"a","start":"now"}}"#);
+    rig.frame(1, commit_frame(A, 0, now), 20);
+    rig.work();
+    rig.driver().settle();
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        format!(
+            "onset {} {} {} 0 4242 0 0\n",
+            std::process::id(),
+            RUN.0,
+            A.0
+        ),
+        "a step with no speech has no predicted start"
+    );
+}
+
+#[test]
+fn rest_stamps_follow_the_counted_step_and_its_activation_not_the_last_wake() {
+    use std::fs::{self, File};
+    use std::sync::atomic::{AtomicI64, Ordering};
+
+    use kumochi_shell_core::presenter::fixture::{activated, begin, commit, only_job};
+
+    static CLOCK: AtomicI64 = AtomicI64::new(100);
+    let dir = scratch::dir("draw-rest");
+    let rest = dir.join("rest");
+    let paint = dir.join("paint");
+    let mut rig = Rig::new();
+    rig.show();
+    let stamps = paint_stamps::Stamps::recording(File::create_new(&rest).unwrap());
+    paint_stamps::observe(
+        &mut rig.drawings.presenter,
+        || CLOCK.fetch_add(10, Ordering::Relaxed),
+        File::create_new(&paint).unwrap(),
+        Rc::clone(&stamps),
+    );
+    rig.drawings.presented = Some(Rc::clone(&stamps));
+    let assert_route_cleared = |route| {
+        assert!(
+            matches!(stamps.via.get(), paint_stamps::Via::Other),
+            "{route} route leaked"
+        );
+    };
+    let prepare = |rig: &mut Rig, scene, index, step, now| {
+        let p = &mut rig.drawings.presenter;
+        if index == 0 {
+            begin(p, scene, now);
+        }
+        let job = only_job(commit(p, scene, index, step, now).unwrap());
+        assert!(p.completed(job.run(&mut Shaper), now).unwrap().is_empty());
+    };
+    let start = Instant::now().checked_sub(Duration::from_secs(1)).unwrap();
+    prepare(&mut rig, A, 0, still("a"), start);
+    owner::draw_changed_at(&mut rig.driver(), start);
+    let frames = rig.drawings.presenter.frames();
+    frames.borrow_mut().shown = true;
+    assert!(!frames.borrow().paint(|_, _| Ok::<_, ()>(())));
+    assert!(rig.drawings.presenter.begin_painted(start));
+    rig.driver().settle();
+    assert_eq!(rig.answer(Outcome::Presented), 1);
+    assert_eq!(rig.heard(), [shown(A, 0)]);
+
+    let delayed = step(
+        r#"{"step":{"id":"b","start":{"after":"a","ms":200},"put":[{"shape":{"id":"b","kind":"rect","box":[10,0,10,10],"enter":"none"}}]}}"#,
+    );
+    prepare(&mut rig, A, 1, delayed, start);
+    owner::draw_changed_at(&mut rig.driver(), start);
+    let due = start + Duration::from_millis(200);
+    assert_eq!(rig.driver().armed(), Some(due));
+    assert_eq!(activated(&rig.drawings.presenter, A), 1);
+    rig.driver().due(due + Duration::from_micros(12_500));
+    assert_route_cleared("watchdog");
+    assert_eq!(activated(&rig.drawings.presenter, A), 2);
+    assert_eq!(rig.heard(), []);
+    assert_eq!(fs::read_to_string(&paint).unwrap().lines().count(), 1);
+    rig.driver().settle();
+    assert_eq!(rig.answer(Outcome::Presented), 1);
+    assert_eq!(rig.heard(), [shown(A, 1)]);
+
+    let tick = Instant::now();
+    rig.driver().arm(tick.checked_sub(Duration::from_millis(3)));
+    rig.driver().due(tick);
+    prepare(&mut rig, A, 2, still("c"), Instant::now());
+    let scheduled = tick.checked_sub(Duration::from_millis(1)).unwrap();
+    rig.driver().frame(scheduled, None);
+    assert_route_cleared("frame");
+    rig.driver().settle();
+    assert_eq!(rig.answer(Outcome::Presented), 1);
+    assert_eq!(rig.heard(), [shown(A, 2)]);
+    rig.drawings.watchdog = Some(Watchdog {
+        deadline: tick,
+        generation: Some(0),
+        kind: WakeKind::Ordinary,
+    });
+    rig.driver().due(tick);
+    assert_eq!(rig.driver().armed(), Some(tick));
+    prepare(&mut rig, A, 3, still("d"), Instant::now());
+    owner::draw_changed(&mut rig.driver());
+    rig.driver().settle();
+    assert_eq!(fs::read_to_string(&rest).unwrap(), "");
+    let answer = rig.stage().answer(Outcome::Presented, None).unwrap();
+    prepare(&mut rig, B, 0, still("extra"), Instant::now());
+    owner::draw_changed(&mut rig.driver());
+    rig.driver().stage(answer);
+    assert_eq!(rig.heard(), [shown(A, 3)]);
+    assert_draw_timing_rows(&rest, &paint);
+}
+
+fn assert_draw_timing_rows(rest: &std::path::Path, paint: &std::path::Path) {
+    use std::fs;
+
+    let pid = std::process::id();
+    let text = fs::read_to_string(rest).unwrap();
+    assert!(text.ends_with('\n'));
+    let rows: Vec<_> = text.lines().collect();
+    assert_eq!(rows.len(), 4);
+    let ages = |i: usize, prefix: &str| {
+        let fields = rows[i].strip_prefix(prefix).unwrap();
+        let mut values = fields.split(' ').map(|v| v.parse::<u64>().unwrap());
+        let ages: [u64; 4] = std::array::from_fn(|_| values.next().unwrap());
+        assert_eq!(values.next(), None);
+        ages
+    };
+    let [d, w, t, f] = ages(1, &format!("rest {pid} 5 1 1 130 140 watchdog 1 "));
+    assert_eq!((d - w, t, f), (12_500, 0, 0));
+    let [d, w, t, f] = ages(2, &format!("rest {pid} 5 1 2 160 170 frame 1 "));
+    assert_eq!(d - w, 3000);
+    assert!(t > f);
+    assert_eq!(rows[3], format!("rest {pid} 5 1 3 190 200 other 0 0 0 0 0"));
+    assert_eq!(rows[0], format!("rest {pid} 5 1 0 100 110 other 0 0 0 0 0"));
+    let text = fs::read_to_string(paint).unwrap();
+    let mut paints = text.lines();
+    for (i, qpc) in [120, 150, 180, 230].into_iter().enumerate() {
+        let (row, _) = paints.next().unwrap().rsplit_once(' ').unwrap();
+        assert_eq!(row, format!("paint {pid} 5 1 {i} {qpc}"));
+    }
+    assert_eq!(paints.next(), None);
 }
 
 #[test]
@@ -624,6 +809,23 @@ fn a_tick_while_the_drawing_moves_asks_for_the_next() {
         (asked, rig.stage().controls()),
         (vec![Asked::Tick], vec![Asked::Tick])
     );
+}
+
+#[test]
+fn an_authored_deadline_needs_the_current_generation_and_matching_scale() {
+    let mut rig = Rig::new();
+    rig.show();
+    let at = Instant::now() + Duration::from_secs(30);
+    rig.driver()
+        .arm_watchdog(Some((at, owner::WakeKind::AuthoredRest)));
+    assert_eq!(rig.drawings.fine_deadline(Some(1)), Some(at));
+    assert_eq!(rig.drawings.fine_deadline(Some(2)), None);
+    assert_eq!(rig.drawings.fine_deadline(None), None);
+
+    rig.drawings.mismatch = Some(at);
+    assert_eq!(rig.drawings.fine_deadline(Some(1)), None);
+    rig.drawings.mismatch = None;
+    assert_eq!(rig.drawings.fine_deadline(Some(1)), Some(at));
 }
 
 #[test]
@@ -1312,11 +1514,7 @@ mod place;
 
 thread_local! {
     /// Where this test's pointer is.
-    static POINTER: Cell<Option<PhysicalPoint>> = const { Cell::new(None) };
-}
-
-fn pointer() -> Option<PhysicalPoint> {
-    POINTER.get()
+    static POINTER: Cell<Option<(PhysicalPoint, Instant)>> = const { Cell::new(None) };
 }
 
 /// A 2560 by 1440 primary display, and a 3840 by 2160 one, both at 100%.
@@ -1344,17 +1542,18 @@ type Primary = fn() -> Option<(PhysicalRect, f32)>;
 impl Rig {
     /// A screen hold's line started with the pointer at (100, 100) on `primary`.
     fn start_line(&mut self, primary: Primary) {
-        self.drawings.cursor = pointer;
+        self.drawings.cursor = Box::new(|| POINTER.get());
         self.drawings.primary = primary;
+        self.drawings.display_at = |_| None;
         self.drawings
-            .start_line(GestureId(1), PhysicalPoint([100, 100]));
+            .start_line(GestureId(1), PhysicalPoint([100, 100]), Instant::now());
         drop(self.stage().controls());
     }
 
     /// One tick due `due` with the pointer at `at`, then the settle after it: what the stage was
     /// asked.
     fn tick_at(&mut self, at: [i32; 2], due: Instant) -> Vec<Asked> {
-        POINTER.set(Some(PhysicalPoint(at)));
+        POINTER.set(Some((PhysicalPoint(at), due)));
         let tick = self.stage().report(Report::Tick(Tick {
             at: due,
             interval: None,
@@ -1366,8 +1565,13 @@ impl Rig {
 
     /// The painter's line: its points and width.
     fn line(&self) -> Option<(Vec<[f32; 2]>, f32)> {
-        let line = self.drawings.painter.line()?;
-        Some((line.points.to_vec(), line.width))
+        let line = self.drawings.painter.hold_line()?;
+        let centres = line
+            .samples
+            .iter()
+            .map(|sample| sample.offset.map(|at| f32::from(at) + 0.5))
+            .collect();
+        Some((centres, line.width))
     }
 }
 
@@ -1381,6 +1585,7 @@ impl Rig {
 fn a_hold_s_line_opens_the_host_only_past_the_dead_zone() {
     let mut rig = Rig::new();
     rig.start_line(PRIMARY_1440);
+    assert!(rig.stage().warm(), "a screen hold asks for its mask");
     let first = Instant::now() + Duration::from_secs(60);
     let short = rig.tick_at([123, 100], first);
     assert_eq!(
@@ -1418,10 +1623,7 @@ fn a_stopped_line_clears_and_retires_its_host() {
     };
     let opened = rig.stage().opened(host, request);
     rig.driver().stage(opened);
-    assert!(
-        rig.drawings.stop_line().is_some(),
-        "the sampler goes to the release"
-    );
+    rig.drawings.stop_line();
     rig.driver().settle();
     let asked = rig.stage().controls();
     let retires = asked
@@ -1430,26 +1632,89 @@ fn a_stopped_line_clears_and_retires_its_host() {
     assert_eq!((rig.line(), retires.count()), (None, 1));
 }
 
+#[test]
+fn an_ended_host_cannot_reopen_from_its_old_hold_line() {
+    let mut rig = Rig::new();
+    rig.start_line(PRIMARY_1440);
+    let asked = rig.tick_at([200, 100], Instant::now());
+    let [(host, request)] = opens(&asked)[..] else {
+        panic!("the line opened a host");
+    };
+    let opened = rig.stage().opened(host, request);
+    rig.driver().stage(opened);
+    let ended = rig.stage().report(Report::Ended {
+        host,
+        why: kumochi_render::HostEnd::Device,
+    });
+    rig.driver().stage(ended);
+    let asked = rig.tick_at([240, 100], Instant::now());
+    assert_eq!((rig.line(), opens(&asked).len()), (None, 0));
+}
+
+#[test]
+fn key_up_processed_at_its_receipt_deadline_does_not_start_another_wait() {
+    let mut rig = Rig::new();
+    rig.start_line(PRIMARY_1440);
+    let read = Instant::now();
+    rig.tick_at([200, 100], read);
+    let edge = read + Duration::from_nanos(1);
+    let deadline = edge + Duration::from_millis(34);
+    assert!(matches!(
+        rig.drawings
+            .freeze_line(GestureId(1), PhysicalPoint([200, 100]), edge, deadline),
+        Freeze::Refused
+    ));
+    assert_eq!(
+        rig.drawings
+            .hold_line()
+            .expect("the moving trail")
+            .frozen_at,
+        None
+    );
+}
+
+#[test]
+fn a_tick_later_than_the_cursor_read_does_not_postdate_the_trail() {
+    let mut rig = Rig::new();
+    let start = Instant::now();
+    let read = start + Duration::from_millis(7);
+    rig.drawings.primary = PRIMARY_1440;
+    rig.drawings.cursor = Box::new(move || Some((PhysicalPoint([200, 100]), read)));
+    rig.drawings
+        .start_line(GestureId(1), PhysicalPoint([100, 100]), start);
+    let tick = rig.stage().tick_at(start + Duration::from_millis(21), None);
+    rig.driver().stage(tick);
+
+    let line = rig.drawings.hold_line().expect("the sampled trail");
+    let samples: Vec<_> = line
+        .samples
+        .iter()
+        .map(|sample| (sample.offset, sample.born_ms))
+        .collect();
+    assert_eq!(samples, [([100, 100], 7), ([200, 100], 7)]);
+}
+
 /// With no line running, a tick at rest asks for no other. Mutation: keep ticking with no line.
 #[test]
 fn a_tick_after_the_line_stopped_asks_for_no_other() {
     let mut rig = Rig::new();
     rig.start_line(PRIMARY_1440);
-    assert!(rig.drawings.stop_line().is_some());
+    rig.drawings.stop_line();
     assert_eq!(rig.tick_at([200, 100], Instant::now()), []);
 }
 
-/// A pointer that goes off the primary display keeps no point there, so a release off it carries
-/// an empty path. Mutation: give the line's recorder a display wider than the primary.
+/// A pointer that goes off the primary display keeps no point there, and its release is refused.
 #[test]
 fn a_pointer_off_the_display_leaves_the_release_an_empty_path() {
     let mut rig = Rig::new();
     rig.start_line(PRIMARY_1440);
     let off = [2570, 100];
     rig.tick_at(off, Instant::now());
-    let sampler = rig
-        .drawings
-        .stop_line()
-        .expect("the sampler goes to the release");
-    assert_eq!(sampler.finish(PhysicalPoint(off)).0, []);
+    assert_eq!(rig.line(), None);
+    let now = Instant::now();
+    assert!(matches!(
+        rig.drawings
+            .freeze_line(GestureId(1), PhysicalPoint(off), now, now),
+        Freeze::Refused
+    ));
 }

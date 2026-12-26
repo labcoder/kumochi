@@ -1,7 +1,7 @@
 //! One read's cancellation and absolute deadline; a scoped SQLite handler owns its interrupt.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use rusqlite::Connection;
@@ -105,7 +105,7 @@ impl Control {
         let scope = ReadScope {
             control: self.clone(),
             active: Arc::new(AtomicBool::new(false)),
-            fired: Arc::new(AtomicBool::new(false)),
+            cause: Arc::new(Mutex::new(None)),
             failed: Arc::new(AtomicBool::new(false)),
         };
         let handler = scope.clone();
@@ -116,12 +116,16 @@ impl Control {
                 if handler.control.test.progress() {
                     return true;
                 }
-                let stop =
-                    handler.active.load(Ordering::SeqCst) && handler.control.check().is_err();
-                if stop {
-                    handler.fired.store(true, Ordering::SeqCst);
+                if !handler.active.load(Ordering::SeqCst) {
+                    return false;
                 }
-                stop
+                let Err(cause) = handler.control.check() else {
+                    return false;
+                };
+                // The cause seen now is the one the interrupt made; a later cancel must not
+                // rename it.
+                *handler.cause.lock().expect("cause") = Some(cause);
+                true
             }),
         );
         #[cfg(test)]
@@ -148,7 +152,8 @@ impl Control {
 pub(crate) struct ReadScope {
     control: Control,
     active: Arc<AtomicBool>,
-    fired: Arc<AtomicBool>,
+    /// The cause the progress handler observed when it stopped the read, taken by its reader.
+    cause: Arc<Mutex<Option<Error>>>,
     failed: Arc<AtomicBool>,
 }
 
@@ -170,13 +175,13 @@ impl ReadScope {
             .map_err(|_| Error::Read)?;
         conn.busy_timeout(Duration::ZERO).map_err(|_| Error::Read)?;
         let mut reset = Active(self, Some(conn), Duration::from_millis(busy));
-        self.fired.store(false, Ordering::SeqCst);
+        *self.cause.lock().expect("cause") = None;
         self.active.store(true, Ordering::SeqCst);
         let result = read();
-        let result = if result.is_ok() || self.fired.load(Ordering::SeqCst) {
-            self.control.check().and(result)
-        } else {
-            result
+        let result = match self.cause.lock().expect("cause").take() {
+            Some(cause) => Err(cause),
+            None if result.is_ok() => self.control.check().and(result),
+            None => result,
         };
         reset.finish()?;
         result

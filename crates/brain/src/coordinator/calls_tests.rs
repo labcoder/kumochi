@@ -3,7 +3,7 @@
 #[path = "history_call_tests.rs"]
 mod history;
 
-use kumochi_protocol::message::{ControlToShell, Deleted, RunId, ThreadId};
+use kumochi_protocol::message::{ControlToShell, DataToShell, Deleted, RunId, ThreadId};
 
 use super::{BuildKey, ContextBuilt, Coordinator, Effect, Input, R, Stale, StoreOp, T, fresh};
 use crate::bridge::{CallKey, LaunchId};
@@ -50,6 +50,7 @@ fn rendering(key: BuildKey, reach: Origin, sources: Vec<ThreadId>) -> Input {
         key,
         snapshot: None,
         result: Ok(Built {
+            left_out: false,
             request: ModelRequest {
                 choice: None,
                 instructions: "built".to_owned(),
@@ -136,6 +137,7 @@ fn rebuilt(attempt: u64) -> Effect {
         drawings: crate::drawing::Digest::default(),
         picture_models: Vec::new(),
         key_results: Vec::new(),
+        refused_draws: 0,
     }))
 }
 
@@ -282,7 +284,8 @@ fn a_call_from_a_build_that_rendered_a_task_being_deleted_runs_nothing() {
                 thread: B,
                 outcome: Deleted::Hidden,
                 last_run: None,
-            })
+            }),
+            Effect::Data(DataToShell::EventsChanged { thread: KUMO })
         ])
     );
     assert_eq!(call_from_b(&mut core), (ended(), Vec::new()));
@@ -702,7 +705,7 @@ fn a_current_runs_draft_refreshes_history_and_answers_only_after_commit() {
     assert_eq!(call.key, caller.key());
     assert_eq!(call.thread, T);
     assert_eq!(call.tool, "draft_issue");
-    assert_eq!(call.then, Some(Then::IssueDrafted));
+    assert_eq!(call.then, Some(Then::IssueDrafted(T)));
     match &call.write {
         LocalWrite::DraftIssue {
             title,
@@ -744,7 +747,7 @@ fn a_draft_committed_after_stop_refreshes_history_without_reviving_its_run() {
     running(&mut core, R, None);
     let caller = model(R, "draft");
     let call = drafting(&mut core, caller.clone());
-    assert_eq!(call.then, Some(Then::IssueDrafted));
+    assert_eq!(call.then, Some(Then::IssueDrafted(T)));
     assert_eq!(answered(&core), []);
     core.handle(Input::Stop {
         run: R,
@@ -764,7 +767,7 @@ fn a_draft_committed_after_stop_refreshes_history_without_reviving_its_run() {
     let caller = model(next, "draft");
     let next_call = drafting(&mut core, caller.clone());
     assert_eq!(next_call.key, caller.key());
-    assert_eq!(next_call.then, Some(Then::IssueDrafted));
+    assert_eq!(next_call.then, Some(Then::IssueDrafted(T)));
     assert_eq!(answered(&core), []);
     assert_eq!(
         core.handle(Input::CallCommitted {
@@ -772,7 +775,10 @@ fn a_draft_committed_after_stop_refreshes_history_without_reviving_its_run() {
             outcome: Committed::Done,
             then: call.then,
         }),
-        Ok(vec![Effect::Control(ControlToShell::ThreadsChanged)])
+        Ok(vec![
+            Effect::Control(ControlToShell::ThreadsChanged),
+            Effect::Data(DataToShell::EventsChanged { thread: T }),
+        ])
     );
     assert_eq!(core.current_run(), Some(next));
     assert_eq!(answered(&core), []);

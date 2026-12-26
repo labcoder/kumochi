@@ -533,9 +533,11 @@ is its dry run. Run the real one only in a live turn the owner approved, from th
   provider may shrink the full-size picture; the summary says so.
 - 36 requests, size-major: the first layout's first version at each size goes first. A refusal
   of the request skips the rest at that size; a refusal of the account (a usage limit, the plan,
-  the route or the sign-in: 401, 403, 429 or one of those codes) stops the run. Then the replay: request 1's call as the store
-  keeps it, every box replaced by `PLACEHOLDER_BOX`, a fixed result and a fixed follow-up, with no
-  picture. Nothing is retried.
+  the route or the sign-in: 401, 403, 429 or one of those codes) stops the run. Replay is
+  attempted only if request 1 logged `call=one accepted=true`. It sends the call as
+  `drawing::stored_item` keeps it, a fixed result and a fixed follow-up, with no picture.
+  Kept boxes become `PLACEHOLDER_BOX`; a missing final `end`, for example, leaves the replay
+  with no records even if the grader accepted the call. Nothing is retried.
 
 **Requests.** The mode's `Budget` is 45, pinned by a compile-time assert, and
 `KUMOCHI_LIVE_BUDGET` can only lower it; a value that isn't a count allows none. At 0 the vault is
@@ -552,6 +554,8 @@ on no named thing prints `thing=none`. The summary gives the first-call count be
 `instructions=short-fixed effort=low`, since the product's longer instructions may lower it, and
 `found` over the 180 named things. Accepted means the call parses with
 `parse_screen_draw_record`, stamps with `screen::stamp` and every step admits in a `SceneState`.
+As in the product, a written highlight `pad`, a highlight or callout `opacity` and a callout `at`
+or `in` are ignored.
 The model's text, labels and boxes are never printed. xtask keeps the brain's lines that start
 with `marks-check`, `request=`, `mark=` and `summary`, then prints one line from the exit code,
 counting the request lines that carry a status:
@@ -585,9 +589,11 @@ only to its own ChatGPT connection, on the default model at low effort. It gener
 picture for each pair, using the marks layouts and painted pointer path, not a real screen. Each
 pair sends the old and the production screen lines in that order with the same question, picture,
 short identification instruction and production draw tool. The mark case checks the complete
-draw, stamps the picture geometry, admits the steps and requires one box overlapping the first row
-by at least half (intersection over union). A validated draw gets one continuation with the
-synthetic tool result. It does not draw on the desktop.
+draw, stamps the picture geometry and applies the same admission rules as `marks`. As in the
+product, the call may leave out `end` and text after its records is ignored. A validated draw gets
+one continuation with the stored form of the call and a synthetic tool result. To score on target,
+the draw must have one box highlight overlapping the first row by at least half (intersection over
+union). It does not draw on the desktop.
 
 The seven rows check the named target, the error text with and without a distracting pointer, the
 unrelated answer `108` as a standalone number, a whole-screen answer naming at least three labels,
@@ -681,7 +687,7 @@ Runs Anthropic API key chat end to end on two keys the owner enters, A and B. Un
 cargo run --release --package xtask --features kumochi-protocol/gate-identity -- live anthropic-key
 ```
 
-Run it only with the owner present and their approval for that run, at a head where the key row and the key route are on. It builds debug gate images of the shell and the brain, because the transport's budget variables bind only in a debug build. All three launches share one folder set, `key`, under the gate run's root `anthropic-key-<time>` (see [the gate identity](gate-identity.md)), and the default model is set to `claude-haiku-5-5` at low effort.
+Run it only with the owner present and their approval for that run, at a head where the key row and the key route are on. It builds debug gate images of NativeShell and the brain, because the transport's budget variables bind only in a debug build. After the last step of launches 1 and 2 it asks the owner to quit from the tray menu; launch 3 quits on its own a minute after it starts. All three launches share one folder set, `key`, under the gate run's root `anthropic-key-<time>` (see [the gate identity](gate-identity.md)), and the default model is set to `claude-haiku-5-5` at low effort.
 
 | Launch | Allowance | Steps |
 | --- | --- | --- |
@@ -696,7 +702,7 @@ The prompts go to Kumo's chat, not a task. A task's first `Done` starts a title 
 ### The allowance
 
 The owner's approval is six requests: three GETs and three POSTs, with no retries.
-- The check starts each launch's brain itself, with exactly its slice in `KUMOCHI_LIVE_KEY_CATALOG_BUDGET` and `KUMOCHI_LIVE_KEY_MESSAGES_BUDGET`, and waits for its pipe. A request past the slice is refused before connecting. Only then does it start the shell, with both variables at 0, so the shell connects to that brain. Every other `KUMOCHI_` variable is removed from both environments.
+- The check starts each launch's brain itself, with exactly its slice in `KUMOCHI_LIVE_KEY_CATALOG_BUDGET` and `KUMOCHI_LIVE_KEY_MESSAGES_BUDGET`, and waits for its pipe and its tap. The brain's limits and its tap come from one build setting, debug assertions, so a brain that listens without starting its tap has no limit: the check stops there, before the shell opens or a key is asked for. A request past the slice is refused before connecting. Only then does it start the shell, with both variables at 0, so the shell connects to that brain. Every other `KUMOCHI_` variable is removed from both environments.
 - No other brain gets a slice. A brain the shell starts, such as one replacing a brain that died, inherits the shell's zeros. A shell the brain relaunches after the shell died gets both variables at 0 from the brain, because a debug brain that has either key budget sets both to 0 for every shell it starts ([processes.md](processes.md)). So a brain that relaunched shell starts has zeros too, however many times the shell and the brain die and come back. Each zero is refused before connecting.
 - So under any crash or restart the check sends at most three model-list GETs and at most three Messages POSTs. That is a ceiling, not a count the run must reach: only the brain the check starts for each launch holds a slice, and each slice is refused past its count before connecting.
 - Before each launch, the check appends that launch's slice to `%LOCALAPPDATA%\kumochi-gate-anthropic-key.ledger`, beside the gate's run lock, and flushes it. Cleaning or moving build output doesn't touch it, and gate cleanup leaves it. The check creates it only while it holds the run lock, so a second run started at the same time refuses before it reaches the ledger.
@@ -711,9 +717,9 @@ The check watches the brain's pipe tap, which keeps only content-free control fr
 - a run that fails, is interrupted or ends with an error, outside the step that expects the refusal;
 - a second run in a step, a run in another thread, or a refused submit outside its step;
 - an `Error`, `CaptureDone`, `HoldScreen`, `ScreenHoldRecognized` or `BuildMismatch` frame;
-- the brain or the shell exiting during a step, or any product process starting that is neither of them nor a worker of that brain; a step that takes more than 10 minutes; any such process starting while the launch quits; or the launch still running 60 seconds after the shell's window is closed.
+- the brain or the shell exiting during a step, or any product process starting that is neither of them nor a worker of that brain; a step that takes more than 10 minutes; any such process starting while the launch quits; or the launch still running 10 minutes after its last step.
 
-The process checks are for diagnosis and abort, not for the allowance, which holds without them. The brain starts its screen and speech workers from its own executable, so each runs as `kumochid.exe` with the brain as its parent. The check takes each process's parent from the process list, then reads the rest through one handle to that process: it counts a child of the launch's brain as a worker only when that process is in the run's job, its image is the gate brain image and its arguments name exactly one worker role, `--screen` or `--speech`, with at most one child per role; anything else stops it. A child that exits before the check reads it counts for nothing until the next look, and a live child it can't read stops it. A worker has no key route. During a step the check looks at the running product processes every 250 ms. A process that starts and exits between two looks isn't seen. After the window is closed, the check waits up to 60 seconds for the shell, the brain and its workers to exit, and stops at once if any other product process appears. A replacement this run started can't send a key request, because its slice is zero.
+The process checks are for diagnosis and abort, not for the allowance, which holds without them. The brain starts its screen and speech workers from its own executable, so each runs as `kumochid.exe` with the brain as its parent. The check takes each process's parent from the process list, then reads the rest through one handle to that process: it counts a child of the launch's brain as a worker only when that process is in the run's job, its image is the gate brain image and its arguments name exactly one worker role, `--screen` or `--speech`, with at most one child per role; anything else stops it. A child that exits before the check reads it counts for nothing until the next look, and a live child it can't read stops it. A worker has no key route. During a step the check looks at the running product processes every 250 ms. A process that starts and exits between two looks isn't seen. After the last step, the check waits up to 10 minutes for the shell, the brain and its workers to exit, and stops at once if any other product process appears or the tap shows anything but a key that is ready or gone. A replacement this run started can't send a key request, because its slice is zero.
 
 ### What it can't see
 

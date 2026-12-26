@@ -11,6 +11,7 @@ use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect};
 use kumochi_protocol::message::GestureId;
 use kumochi_shell_core::input::shortcut::binding::{Action, Route};
 use kumochi_shell_core::link::LinkHandle;
+use kumochi_shell_core::platform::screen_watch::Unstarted;
 use kumochi_shell_core::presence::exclusion::machine::Slot;
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::surface::{Failure, Outcome, Receipt, Request};
@@ -20,8 +21,9 @@ use nsh_core::NodeId;
 use nsh_core::desktop::{WindowAttributes, WindowPointerEvents};
 use nsh_core::element::Owner;
 
+use super::ComposerFocus;
 use super::capture::{Held, Op, Reply};
-use super::panel::{Location, Placement, Shaped};
+use super::panel::{Location, Shaped};
 use super::shell::tray::{self, Ticket};
 use super::shell::voice_settings::{Observation, PrivacyLaunch, Work};
 use super::shell::{
@@ -101,7 +103,7 @@ impl<T: DormantDock> Dock for T {
     fn tray_menu(
         ticket: Ticket,
         _at: [i32; 2],
-        _escape: Option<kumochi_shell_core::escape::Escape>,
+        _escape: Option<(kumochi_shell_core::escape::Escape, u64)>,
         _root: Owner,
         natives: &Sender<NativeEvent>,
     ) {
@@ -127,14 +129,14 @@ impl<T: DormantWatch> Watch for T {
         if let WatchAsk::Start { lease, .. } = ask {
             drop(route.try_send(NativeEvent::WatchStarted {
                 lease,
-                started: false,
+                started: Err(Unstarted::Gone),
             }));
         }
     }
 
     fn screen_shutdown() {}
 
-    fn fullscreen_start() {}
+    fn fullscreen_start(_route: &Sender<NativeEvent>) {}
 
     fn fullscreen_stop() -> Option<()> {
         None
@@ -243,8 +245,8 @@ impl<T: DormantPanels> Panels for T {
         false
     }
 
-    fn popout_restore(_current: impl Fn() -> bool) -> bool {
-        false
+    fn popout_restore(_asked: bool, _current: impl Fn() -> bool) -> Option<bool> {
+        Some(false)
     }
 
     fn dock_geometry(_opening: u64) -> Option<DockGeometry> {
@@ -255,8 +257,12 @@ impl<T: DormantPanels> Panels for T {
         false
     }
 
-    fn frame(_opening: u64, _position: Position) -> Option<Option<Placement>> {
-        Some(None)
+    fn frame(
+        _opening: u64,
+        _position: Position,
+        _permit: Option<kumochi_shell_core::presence::stage::admission::Permit>,
+    ) -> Option<crate::platform::PanelFrame> {
+        Some(Ok(None))
     }
 
     fn ensure_shape(_opening: u64, _due: Instant) -> Option<Shaped> {
@@ -271,11 +277,11 @@ impl<T: DormantPanels> Panels for T {
         false
     }
 
-    fn show(opening: u64) -> Option<TypingEvent> {
-        Some(TypingEvent::Refused(opening))
+    fn show(opening: u64, _field: Option<NodeId>) -> Option<(TypingEvent, ComposerFocus)> {
+        Some((TypingEvent::Refused(opening), ComposerFocus::Deferred))
     }
 
-    fn confirm_field(_opening: u64) -> bool {
+    fn confirm_field(_opening: u64, _field: Option<NodeId>) -> bool {
         false
     }
 
@@ -317,7 +323,7 @@ mod tests {
             !Idle::popout_hidden(),
             "an unconfirmed hide takes the pop-out's close path"
         );
-        assert!(!Idle::popout_restore(|| true));
+        assert_eq!(Idle::popout_restore(false, || true), Some(false));
     }
 
     #[test]
@@ -330,10 +336,10 @@ mod tests {
             (
                 Idle::dock_geometry(4),
                 Idle::dock_busy(),
-                Idle::frame(4, Position::BottomCenter).map(|frame| frame.is_none()),
-                Idle::show(4),
+                Idle::frame(4, Position::BottomCenter, None).map(|frame| matches!(frame, Ok(None))),
+                Idle::show(4, None),
                 Idle::lays_out_in_panel(nsh_core::ROOT_ID),
-                Idle::confirm_field(4),
+                Idle::confirm_field(4, None),
                 Idle::depart(4),
                 Idle::hide(&ask),
                 Idle::panel_shown(),
@@ -342,7 +348,10 @@ mod tests {
                 None,
                 false,
                 Some(true),
-                Some(TypingEvent::Refused(4)),
+                Some((
+                    TypingEvent::Refused(4),
+                    crate::platform::ComposerFocus::Deferred
+                )),
                 false,
                 false,
                 None,
@@ -372,6 +381,8 @@ mod tests {
 
     impl DormantAids for Idle {}
 
+    impl DormantWatch for Idle {}
+
     /// The Mac's keys are its own, and `macos.rs` checks its whole report.
     #[test]
     fn no_dormant_role_is_wired() {
@@ -399,7 +410,6 @@ mod tests {
         );
         for op in [Op::Snapshot, Op::Exclude, Op::Restore] {
             assert_eq!(Idle::exclude(Slot::Dock, op, None), Reply::Failed);
-            assert_eq!(Os::exclude(Slot::Dock, op, None), Reply::Failed);
         }
     }
 
@@ -426,18 +436,19 @@ mod tests {
             held: TalkHeld::default(),
             changed: Changed::default(),
         };
-        Os::screen_run(start, &route);
-        Os::screen_run(WatchAsk::Stop, &route);
+        Idle::screen_run(start, &route);
+        Idle::screen_run(WatchAsk::Stop, &route);
+        // `Gone`, which turns screen release off for the run: a dormant backend never has sources.
         assert!(matches!(
             heard.try_recv(),
             Ok(NativeEvent::WatchStarted {
                 lease: LeaseGeneration(7),
-                started: false
+                started: Err(Unstarted::Gone)
             })
         ));
         assert!(heard.is_empty(), "a stop is answered by nobody");
-        assert_eq!(Os::fullscreen_stop(), None);
-        assert!(matches!(Os::backdrop_start(route), Err(Unwatched)));
+        assert_eq!(Idle::fullscreen_stop(), None);
+        assert!(matches!(Idle::backdrop_start(route), Err(Unwatched)));
     }
 
     #[test]

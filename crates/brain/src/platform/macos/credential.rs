@@ -1,7 +1,7 @@
 //! Data protection keychain generic passwords, accessed only by exact target name.
 //!
 //! The native store, reached only through `platform::credential::admitted_store`; only a
-//! `first-light` Dev brain opens it, after checking every name earlier builds wrote is absent.
+//! Dev brain opens it, after checking every name earlier builds wrote is absent.
 //! The paste stage is a store of its own, [`StageStore`]: the instance group through storage's
 //! selector, read and delete only.
 
@@ -13,18 +13,20 @@ use kumochi_storage::wiped_view;
 use objc2::msg_send;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject};
-use objc2_core_foundation::{CFBoolean, CFData, CFDictionary, CFRetained, CFString, CFType};
+use objc2_core_foundation::{
+    CFArray, CFBoolean, CFData, CFDictionary, CFRetained, CFString, CFType,
+};
 use objc2_security::{
     SecItemAdd, SecItemCopyMatching, SecItemDelete, SecItemUpdate, SecTask, errSecAllocate,
     errSecDuplicateItem, errSecItemNotFound, errSecSuccess, kSecAttrAccessGroup,
     kSecAttrAccessible, kSecAttrAccessibleWhenUnlockedThisDeviceOnly, kSecAttrAccount,
     kSecAttrService, kSecAttrSynchronizable, kSecClass, kSecClassGenericPassword, kSecMatchLimit,
-    kSecMatchLimitOne, kSecReturnData, kSecUseAuthenticationContext, kSecUseDataProtectionKeychain,
-    kSecValueData,
+    kSecMatchLimitAll, kSecMatchLimitOne, kSecReturnAttributes, kSecReturnData,
+    kSecUseAuthenticationContext, kSecUseDataProtectionKeychain, kSecValueData,
 };
 use zeroize::Zeroizing;
 
-use crate::platform::credential::{CredentialStore, CredentialStoreError, SecretBytes};
+use crate::platform::credential::{CredentialStore, CredentialStoreError, SecretBytes, Stamped};
 
 mod stage;
 
@@ -58,15 +60,13 @@ impl MacCredentialStore {
     /// (validated provisioning) is proved only by a signed run, never by this check.
     pub(crate) fn admitted() -> Result<Self, CredentialStoreError> {
         let store = Self::grouped()?;
-        #[cfg(feature = "first-light")]
         legacy_absent(&LEGACY, &mut || true, |target| store.status(target))?;
         Ok(store)
     }
 
-    /// First light's legacy check on the admitted group, before any state opens: the check
+    /// The legacy check on the admitted group, before any state opens: the check
     /// `admitted` would make, asking `live` before each name, latched for the vault that opens
     /// later.
-    #[cfg(feature = "first-light")]
     pub(crate) fn preflight(live: &mut dyn FnMut() -> bool) -> Result<(), CredentialStoreError> {
         let store = Self::grouped()?;
         legacy_absent(&LEGACY, live, |target| store.status(target))
@@ -92,7 +92,6 @@ impl MacCredentialStore {
 
     /// The exact item's status alone: no data or attributes are asked for, and no result is
     /// taken, so nothing is copied out.
-    #[cfg(feature = "first-light")]
     fn status(&self, target: &str) -> Result<i32, CredentialStoreError> {
         let query = self.status_query(target)?;
         // SAFETY: the query is a live CFString-keyed dictionary; a null result asks for nothing.
@@ -105,6 +104,15 @@ impl MacCredentialStore {
         target: &str,
         extra: &[(&CFString, &CFType)],
     ) -> Result<Query, CredentialStoreError> {
+        let account = CFString::from_str(target);
+        let mut pairs = vec![(Keys::get().account, account.as_ref())];
+        pairs.extend_from_slice(extra);
+        self.group_query(&pairs)
+    }
+
+    /// Every item of this service in the pinned group, with a fresh no-UI context; `extra`
+    /// narrows it or asks for a result.
+    fn group_query(&self, extra: &[(&CFString, &CFType)]) -> Result<Query, CredentialStoreError> {
         let keys = Keys::get();
         let context = no_ui_context()?;
         let context: *const AnyObject = &raw const *context;
@@ -113,12 +121,10 @@ impl MacCredentialStore {
         let context = unsafe { &*context.cast::<CFType>() };
         let group = CFString::from_str(&self.group);
         let service = CFString::from_str(CREDENTIAL_SERVICE);
-        let account = CFString::from_str(target);
         let mut pairs = vec![
             (keys.class, keys.generic_password.as_ref()),
             (keys.group, group.as_ref()),
             (keys.service, service.as_ref()),
-            (keys.account, account.as_ref()),
             (keys.data_protection, CFBoolean::new(true).as_ref()),
             (keys.synchronizable, CFBoolean::new(false).as_ref()),
             (keys.context, context),
@@ -129,11 +135,19 @@ impl MacCredentialStore {
     }
 
     /// One exact item's key and a match limit of one, with nothing to return.
-    #[cfg(feature = "first-light")]
     fn status_query(&self, target: &str) -> Result<Query, CredentialStoreError> {
         validate(target)?;
         let keys = Keys::get();
         self.query(target, &[(keys.match_limit, keys.match_limit_one)])
+    }
+
+    /// Every item's attributes, never its data.
+    fn list_query(&self) -> Result<Query, CredentialStoreError> {
+        let keys = Keys::get();
+        self.group_query(&[
+            (keys.return_attributes, CFBoolean::new(true)),
+            (keys.match_limit, keys.match_limit_all),
+        ])
     }
 
     fn read_query(&self, target: &str) -> Result<Query, CredentialStoreError> {
@@ -211,6 +225,58 @@ impl CredentialStore for MacCredentialStore {
         // SAFETY: the query is a live CFString-keyed dictionary that names one exact item.
         self.delete_by(target, |query| unsafe { SecItemDelete(query.as_opaque()) })
     }
+
+    /// The pinned group's accounts under this service that start with `prefix`, from their
+    /// attributes alone. The Keychain keeps no stamp, so none names an owner.
+    fn owned(&self, prefix: &str) -> Result<Vec<Stamped>, CredentialStoreError> {
+        validate(prefix)?;
+        let query = self.list_query()?;
+        let mut result: *const CFType = ptr::null();
+        // SAFETY: the query is a live CFString-keyed dictionary; result is a writable out pointer.
+        let status = unsafe { SecItemCopyMatching(query.as_opaque(), &raw mut result) };
+        if !found(status)? {
+            return Ok(Vec::new());
+        }
+        let result = NonNull::new(result.cast_mut()).ok_or(CredentialStoreError::InvalidBlob)?;
+        // SAFETY: a successful copy returns one owned reference, released once by this owner.
+        let result = unsafe { CFRetained::from_raw(result) };
+        let items = result
+            .downcast_ref::<CFArray>()
+            .ok_or(CredentialStoreError::InvalidBlob)?;
+        // SAFETY: an all-items match returns an array of CoreFoundation objects.
+        listed(unsafe { items.cast_unchecked::<CFType>() }, prefix)
+    }
+}
+
+/// The accounts in `items`, Security's attribute dictionaries, that start with `prefix`, in name
+/// order. An item that isn't such a dictionary refuses the listing; one with no account name was
+/// never written by name, so it's passed over, as Windows passes over an unreadable name.
+fn listed(items: &CFArray<CFType>, prefix: &str) -> Result<Vec<Stamped>, CredentialStoreError> {
+    let account = Keys::get().account;
+    let mut stamped = Vec::new();
+    for item in items {
+        let item = item
+            .downcast_ref::<CFDictionary>()
+            .ok_or(CredentialStoreError::InvalidBlob)?;
+        // SAFETY: Security returns attribute dictionaries keyed by CFString, with CoreFoundation
+        // values.
+        let item = unsafe { item.cast_unchecked::<CFString, CFType>() };
+        let Some(target) = item
+            .get(account)
+            .and_then(|name| name.downcast::<CFString>().ok())
+            .map(|name| name.to_string())
+        else {
+            continue;
+        };
+        if target.starts_with(prefix) {
+            stamped.push(Stamped {
+                target,
+                owner: None,
+            });
+        }
+    }
+    stamped.sort_by(|a, b| a.target.cmp(&b.target));
+    Ok(stamped)
 }
 
 impl MacCredentialStore {
@@ -221,7 +287,6 @@ impl MacCredentialStore {
         native: impl FnOnce(&Query) -> i32,
     ) -> Result<(), CredentialStoreError> {
         validate(target)?;
-        #[cfg(feature = "first-light")]
         if let Some(answer) = legacy_delete(&LEGACY, target) {
             return answer;
         }
@@ -233,15 +298,13 @@ impl MacCredentialStore {
     }
 }
 
-/// First light's answer to the legacy check, latched for the process by its first check.
-#[cfg(feature = "first-light")]
+/// The answer to the legacy check, latched for the process by its first check.
 static LEGACY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 
-/// First light's replacement for the vault's legacy deletion pass: every name earlier builds
+/// The Mac's replacement for the vault's legacy deletion pass: every name earlier builds
 /// wrote, from `account_targets`, checked by `status` alone and never read or deleted, each only
 /// once `live` still says yes. Only not-found is absence; a present item, any other answer or a
 /// no from `live` refuses, and the first check's answer is final.
-#[cfg(feature = "first-light")]
 pub(crate) fn legacy_absent(
     latch: &std::sync::OnceLock<bool>,
     live: &mut dyn FnMut() -> bool,
@@ -260,9 +323,8 @@ pub(crate) fn legacy_absent(
     }
 }
 
-/// A legacy name's delete under first light: never made, and answered by the latched check, so
+/// A legacy name's delete on the Mac: never made, and answered by the latched check, so
 /// the vault's legacy pass mutates nothing. Any other name is `None`, deleted as usual.
-#[cfg(feature = "first-light")]
 fn legacy_delete(
     latch: &std::sync::OnceLock<bool>,
     target: &str,
@@ -348,8 +410,10 @@ struct Keys {
     when_unlocked_this_device_only: &'static CFString,
     value_data: &'static CFString,
     return_data: &'static CFString,
+    return_attributes: &'static CFString,
     match_limit: &'static CFString,
     match_limit_one: &'static CFString,
+    match_limit_all: &'static CFString,
 }
 
 impl Keys {
@@ -367,8 +431,10 @@ impl Keys {
             when_unlocked_this_device_only: constant!(kSecAttrAccessibleWhenUnlockedThisDeviceOnly),
             value_data: constant!(kSecValueData),
             return_data: constant!(kSecReturnData),
+            return_attributes: constant!(kSecReturnAttributes),
             match_limit: constant!(kSecMatchLimit),
             match_limit_one: constant!(kSecMatchLimitOne),
+            match_limit_all: constant!(kSecMatchLimitAll),
         }
     }
 }

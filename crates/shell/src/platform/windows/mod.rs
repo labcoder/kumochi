@@ -5,18 +5,18 @@ use std::sync::Arc;
 use async_channel::Sender;
 use kumochi_shell_core::platform::screen_watch::{ScreenSources, Wake};
 
-use crate::platform::PresenceEvent;
+use crate::platform::host::{self, HostId, WatchGen};
+use crate::platform::{PresenceError, PresenceEvent};
 
-mod host;
 mod keys;
 mod observer;
 mod overlay_input;
 mod presence;
 mod taskbar;
 
-pub(crate) use host::{HostWatch, host_at, watch_host};
 #[cfg(test)]
 pub(crate) use keys::{with_raw_keys, with_raw_modifiers};
+pub(crate) use kumochi_shell_core::platform::host::{HostWatch, host_at};
 pub(crate) use kumochi_shell_core::platform::keys::dispatch::EscapeHotkey;
 pub(crate) use observer::client_origin;
 #[cfg(any(test, feature = "gate-recorder"))]
@@ -27,6 +27,18 @@ pub(crate) use presence::{
     cursor_position, exclude_window, hide_presence_window, performance_counter,
     place_presence_window, restore_foreground, restore_window_affinity, window_affinity, work_area,
 };
+
+/// A watch on host `id` whose changes queue a `HostChanged` tagged `w` for the UI thread.
+pub(crate) fn watch_host(
+    id: HostId,
+    w: WatchGen,
+    events: Sender<PresenceEvent>,
+) -> Result<HostWatch, PresenceError> {
+    host::watch_host(id, w, move |w, change| {
+        presence::send(&events, PresenceEvent::HostChanged { w, change });
+    })
+    .map_err(|_| PresenceError::HostWatch)
+}
 
 /// The screen watch's sources, whose wake queues a `ScreenWoke` for the UI thread.
 pub(crate) fn screen_sources(events: Sender<PresenceEvent>) -> ScreenSources {

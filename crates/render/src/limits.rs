@@ -5,6 +5,7 @@
 use std::time::Duration;
 
 pub use kumochi_scene::display::{LABEL_HALO, Shelf, label_cell, rounded_point, tessellate_fill};
+pub(crate) use kumochi_scene::theme::{label_inks, text_halo_rgb};
 use kumochi_scene::{
     display,
     limits::{
@@ -52,12 +53,17 @@ pub const GPU_BUDGET: u64 = 64 * 1024 * 1024 + 24 * 7680 * 4320;
 /// warms at each hold's and run's start, never at rest, so this is only what a burst of use
 /// leaves held behind it.
 pub const WARM_IDLE: Duration = Duration::from_secs(120);
+/// How long after a stage let its device go it asks for the freed memory back. On the reference
+/// machine the last of a second close's memory came free 23 to 24 s after it, so this leaves about
+/// a second; it is not a measured best (docs/development/render.md).
+pub const GIVE_BACK_AFTER: Duration = Duration::from_secs(25);
 /// How long an open may go unanswered before its host is uncertain [proposal, unmeasured]: a
 /// release of up to about 2 s, which an open can wait behind, and a second more.
 pub const OPEN_DEADLINE: Duration = Duration::from_secs(3);
-/// How long a retire may go unanswered before its host is uncertain [proposal, unmeasured]: the
-/// same release and a second more.
-pub const RETIRE_DEADLINE: Duration = Duration::from_secs(3);
+/// How long a retire may go unanswered before its host is uncertain: includes the separate
+/// macOS retirement proof, which can settle after `AppKit` leaves a native tracking loop.
+pub const RETIRE_DEADLINE: Duration =
+    Duration::from_secs(3).saturating_add(crate::stage::RETIRE_PROOF_GRACE);
 /// Reads a surface release or a device drop makes for rest to be proved, each after a sleep of
 /// at least 1 ms.
 pub const RELEASE_POLLS: u32 = 2_000;
@@ -67,9 +73,9 @@ pub const RELEASE_WAIT: Duration = Duration::from_millis(1).saturating_mul(RELEA
 /// How long the Mac's stage thread gives main to answer one op on its host [proposal,
 /// unmeasured].
 pub const MAIN_OP_DEADLINE: Duration = Duration::from_millis(150);
-/// Main ops a retire's teardown waits for at most, each for [`MAIN_OP_DEADLINE`]: the hide its
-/// blank also is, a destroy after that hide fails, and the last destroy.
-pub const TEARDOWN_MAIN_OPS: u32 = 3;
+/// Synchronous main ops a retire's teardown waits for, each for [`MAIN_OP_DEADLINE`]: the hide
+/// its blank also is, and a destroy after that hide fails.
+pub const TEARDOWN_MAIN_OPS: u32 = 2;
 /// Main ops an open waits for at most, each for [`MAIN_OP_DEADLINE`]: the open, the place, the
 /// show, the stack read, and the destroy after a refused stack.
 pub const OPEN_MAIN_OPS: u32 = 5;
@@ -80,6 +86,7 @@ const _: () = assert!(
         + MAIN_OP_DEADLINE
             .saturating_mul(TEARDOWN_MAIN_OPS)
             .as_millis()
+        + crate::stage::RETIRE_PROOF_GRACE.as_millis()
         + STAGE_SLACK.as_millis()
         <= RETIRE_DEADLINE.as_millis(),
     "a teardown's release, its main ops and its slack fit a retire"
@@ -91,6 +98,7 @@ const _: () = assert!(
         <= OPEN_DEADLINE.as_millis(),
     "a release an open waits behind, its main ops and its slack fit an open"
 );
+
 /// How long a frame may go unanswered from its submit [proposal, unmeasured]: the stage
 /// thread's image wait takes up to 1 s that nothing reports, and the draw follows it. RB-4c sets
 /// it from the cold at-limit build.
@@ -117,7 +125,8 @@ const FILLED_RECTS: usize = MAX_GLOBAL_FILL_VERTICES / RECT_POINTS;
 /// Primitive headers in one batch, and in one mesh: the most the global caps admit. Each
 /// producer charges every line it emits at least one path segment, and gives an object no more
 /// texts, lines and unfilled rects than its segment charge plus two, except a pie chart's title
-/// and eight legend names, which charge none; every chart paints a filled background. Filled
+/// and eight legend names, which charge none, and its labels beside the pie, one a slice at most,
+/// which their slices' segments cover; every chart paints a filled background. Filled
 /// and bordered rects and fills are paint work: a rect charges at least five points, a fill at
 /// least two. So 20,000 segments + 2 × 1,500 objects + 7 × 409 pie charts + 409 filled rects
 /// + 153 bordered rects + 1,024 fills = 27,449.
@@ -192,6 +201,16 @@ pub const LINE_VERTICES: usize = 2 * ROUND_VERTICES;
 pub const LINE_INDICES: usize = 2 * ROUND_INDICES;
 /// Pieces in the hold line's slot.
 pub const LINE_PIECES: usize = 2;
+/// Backing cards at the most, one a picture.
+pub const BACKING_CARDS: usize = 4;
+/// Outline points a backing card may take: what the radius a card takes today needs.
+pub const BACKING_POINTS: usize = 20;
+/// The backing's slot on the GPU: a card's fill takes a vertex a point, its line two.
+pub const BACKING_VERTICES: usize = BACKING_CARDS * 3 * BACKING_POINTS;
+/// Indices in the backing's slot: three a point for the fill at the most, and six for the line.
+pub const BACKING_INDICES: usize = BACKING_CARDS * 9 * BACKING_POINTS;
+/// Pieces in the backing's slot, a fill and a line a card.
+pub const BACKING_PIECES: usize = 2 * BACKING_CARDS;
 /// Mesh pieces: one per drawn primitive, a second for a rect with both a fill and a border,
 /// whose border charges at least five outline points, and a second for a closed line of two
 /// kept points, whose return leg is its own piece; every line charges at least one segment. A
@@ -205,6 +224,9 @@ pub const MESH_PIECES: usize =
 /// limit, since the page fills first. A 14 px label takes a cell of about 100 by 19 pixels, so
 /// the page holds on the order of 300 of them.
 pub const MAX_LABELS: usize = MAX_PAGE_LABELS;
+/// The charge for the raster's fixed list of native paint layouts. Each adapter checks
+/// that a slot fits this size; the native glyph and line storage lives only during a build.
+pub const LABEL_LAYOUT_BYTES: usize = MAX_LABELS * 24;
 /// The label page, `[width, height]` in pixels: every label of one geometry is rastered into it.
 /// Preparation admits a picture only when its labels fit it, by the same packing.
 pub const PAGE: [u16; 2] = LABEL_PAGE;
@@ -217,6 +239,11 @@ pub const LABEL_HEIGHT: f32 = MAX_LABEL_HEIGHT;
 /// The tallest line a label may have, in logical pixels: the scene's largest coordinate. A label
 /// of a taller line is refused, as the brain refuses it.
 pub const LABEL_LINE: f32 = MAX_COORD;
+/// The most a label's atlas is rastered past its own size: the scale its picture draws it at,
+/// kept here so the page still holds a geometry's labels. A part that is its whole geometry
+/// is packed at 1 from the same layouts when the page can't hold it at the requested scale,
+/// so a larger raster never costs a label its admission at its own size.
+pub const MAX_LABEL_SCALE: f32 = 4.0;
 #[expect(
     clippy::as_conversions,
     reason = "`From` isn't const; a u16 is exact in f32"
@@ -253,23 +280,25 @@ pub const MITER_LIMIT: f32 = StrokeOptions::DEFAULT_MITER_LIMIT;
 pub const DASH: [f32; 2] = display::DASH;
 /// How far a halo reaches past the ink on each side, in primitive units; a dashed ink's halo
 /// runs this far past each dash end too.
-pub const HALO: f32 = 2.0;
+pub const HALO: f32 = display::HALO;
 const _: () = assert!(
     DASH[0] + 2.0 * HALO >= DASH[0] + DASH[1],
     "a dashed halo's window (ON + 2 * GROW) must cover the whole gap, or the halo under a dashed line breaks"
 );
 
 /// Everything the renderer holds on the CPU outside the presenter's per-scene charge: its
-/// reserved buffers, the stage's two lists for its one host, the label sheet, page and copy, the
+/// reserved buffers, the stage's two lists for its one host, the label sheet, page, copy and layout slots, the
 /// uploaded geometries' range tables, the painter's hold line and lyon's allowance.
 pub const FIXED_BYTES: usize = FRAME_BUFFERS * FrameBuf::BYTES
-    + ROUND_POINTS * size_of::<[f32; 2]>()
+    + 2 * ROUND_POINTS * crate::stage::LineBuf::SAMPLE_BYTES
     + Show::BYTES
     + BuildInput::BYTES
     + Mesh::BYTES
+    + Mesh::CARDS_BYTES
     + Sheet::BYTES
     + PAGE_BYTES
     + LABEL_TEXT_UNITS * size_of::<u16>()
+    + LABEL_LAYOUT_BYTES
     + UPLOADED * Built::TABLE_BYTES
     + TESSELLATOR_BYTES;
 /// The ceiling on [`FIXED_BYTES`] [proposal], the label page and its copy included.

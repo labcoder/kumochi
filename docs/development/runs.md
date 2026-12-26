@@ -11,6 +11,10 @@ It retains a UTF-8 prefix up to the history page's text budget, marks further te
 and discards the private preview on pair or profile retirement. The compact presence
 preview still shows its bounded tail. Neither mode holds a second copy of the run history.
 
+`Runs::output_fenced` is the same test for accepting more preview text, offering Stop and
+ending a writing row locally. Stopping a named run advances the fence before sending Stop.
+Its two late endings release bookkeeping; they cannot reopen that run's output.
+
 ## Clearing Kumo’s chat
 
 The confirmation belongs to Settings → Privacy. After confirmation,
@@ -18,11 +22,12 @@ The confirmation belongs to Settings → Privacy. After confirmation,
 send or a `Busy` or `Failed` reply leaves the chat and Retry untouched. There is no reconnect
 replay. An unanswered Clear at disconnect makes the old main history untrusted: check
 `unconfirmed_main_chat_clear` before recovering the composer and reread the main history.
+The shared voice recovery path also drops the main thread's held words in that case, since
+the Clear may have committed before its reply was lost.
 
-`Runs::main_chat_cleared` accepts only the expected connection, request and main thread.
-Its `CleanupPending` effect drops main run recovery and stale output; the host returns the
-effect’s credit, calls `invalidate_main_history` with `CommittedClear` on both history views and
-`discard_thread_recovery` on voice, and discards its main composer draft and cached preview.
+`Runs::apply_main_chat_clear` accepts a Clear receipt only for the expected connection, request and
+main thread. `CleanupPending` drops main run recovery, held words and stale output; the host
+returns the effect’s credit and invalidates the main history and its cached preview.
 Task views and task drafts stay. A subsequent `Complete` settles only disk cleanup, never
 the newer chat. `history_cleanup_pending` is the separate store-wide readout. It is unknown
 on disconnect until the new connection reports, and can also reflect a task deletion.
@@ -30,6 +35,12 @@ NativeShell asks for it under Settings → Privacy ([shell-nsh](shell-nsh.md)). 
 message box's unsent words, which aren't chat yet, and its lost connection already drops every
 history read, so it has no use for `UnconfirmedClear`. That variant discards the old rows but
 doesn't confirm an empty [chat history](chat-rows.md).
+
+`Runs::unconfirmed` says what an unanswered privacy request may have removed, and a lost brain
+gives back none of it. The voice owner asks it before restoring held words, and NativeShell before
+custody brings [typed or spoken words](custody.md#a-sent-turns-outcomes) home. Delete everything stays pending
+through a restart receipt, so both an acknowledged restart and an unanswered erase suppress all
+recovery. A refusal does not discard the words.
 
 ## The shell's input target
 
@@ -52,15 +63,23 @@ connection's id cannot be reused before the new view arrives.
 
 The shell also retains the submitted text until its named run ends. A named Failed state
 with SessionEnded, AccountRefused, SignInNeeded, ConnectionNeeded, ClaudeCodeSignedOut,
-AnthropicKeyRejected or RenewalUnconfirmed returns that text once before Answering, only while its captured selection revision and
+AnthropicKeyRejected or RenewalUnconfirmed, or with a failure of the model server on this computer
+(LocalNotAnswering, LocalModelGone, LocalTooLong, LocalRemote, LocalOllamaOld, LocalMoved,
+LocalUnfinished, LocalRefused or LocalUnreadable),
+returns that text once before Answering, only while its captured selection revision and
 thread still match the current input target. So do ConfigUnreadable and LocalOff, which the brain
 answers before it keeps a turn; their run's thread was never made, so a New target it named is New
-again once no turn sent to that thread still waits for an answer. A run stopped before the
+again once no turn sent to that thread still waits for an answer, unless `TurnKept` said the brain kept
+the turn. A run stopped before the
 refusal still gets the key, so New returns without the stopped text or a notice. The typing view restores it only into an empty
 input; even whitespace is a newer draft. No frame resends a turn automatically. General
 account errors and ordinary composer turn refusals cannot restore text. A pre-run refusal of a
 confirmed task replacement can return its draft once, while that submission still owns
-the composer at the same selection and no newer turn or edit has replaced it. A Tasks card
+the composer at the same selection and no newer turn or edit has replaced it. Only
+LocalNotAnswering, LocalModelGone, LocalTooLong, LocalRemote and LocalOllamaOld prove that server
+never had the turn; the other four answer both a turn refused before it was sent and one the server had read, so a claimed turn's words come back from them as
+delivery unknown. LocalNotAnswering is a run's first round only: a later round that can't connect
+ends LocalUnfinished. A Tasks card
 reply is a claimed turn, so its words come back only through custody (see Claimed turns).
 Esc, a new submit attempt, a target change, disconnect, a new brain incarnation, confirmed
 deletion, success or interruption discard the recovery content. Duplicate terminal states
@@ -260,9 +279,9 @@ it ("The fixture engine").
 
 ## Asking about a part
 
-A click on a labelled 3D solid sends `DataToBrain::AskAbout { turn, scene, element }` on the
-data pipe. It carries ids only, never text. It queues with `TextSubmit` in one FIFO of turns,
-so the two keep their order and share the 64-turn bound. The coordinator counts it as a turn on
+`DataToBrain::AskAbout { turn, scene, element }` on the data pipe asks about a labelled 3D solid.
+The brain answers it, but no shell sends it yet. It carries ids only, never text. It queues with
+`TextSubmit` in one FIFO of turns, so the two keep their order and share the 64-turn bound. The coordinator counts it as a turn on
 the connection, like `TextSubmit`, and classifies it once, whether or not the part resolves,
 so the delete fences it passed retire (`coordinator/ask.rs`).
 
@@ -277,8 +296,9 @@ None }`. That takes no run id, and the debug log names only whether the ask was 
 
 Otherwise the ask becomes the turn text from `ask-about-part`, `ask-about-part-info` and
 `ask-about-part-alt` in `locales/en/brain.ftl`, which quote the drawing's own text as
-descriptive data. It runs in the scene's thread, never the shell's selected one, as a typed
-turn would: it uses that thread's model and history and gets the builder's local-time
+descriptive data. The turn is stored as words the person didn't write (`runs.written`), so a path
+in a label never offers a video. It runs in the scene's thread, never the shell's selected one, as
+a typed turn would: it uses that thread's model and history and gets the builder's local-time
 suffix. A part click has no replacement consent, so it is refused if another task is
 working. Right after its first state, and before the immediate failure of
 an ask sent while signed out, the brain sends `Focus { run, thread }` so the shell follows it.
@@ -310,7 +330,8 @@ does: the row reads `NotRepeatable` for a message that can't be repeated. A repe
 starts with nothing current is an ordinary turn, so the store's refusal fails its run
 instead. A repeat carries no screenshot.
 
-A hold can't start while a repeat is admitting (`HoldFailure::Busy`), and a pending hold is
+A hold can't start while a repeat is admitting, or while a change of its chat's model waits for an
+earlier turn (`HoldFailure::Busy`): it would read the model being replaced. A pending hold is
 cancelled when a turn takes the owner or the run it would replace moves to another; a run
 that merely ends leaves it pending, and its submit answers a pin that moved. A typed turn is
 refused while a repeat is admitting. A `Stop`
@@ -319,12 +340,13 @@ repeat stops it once it's named.
 
 The shell's half is `Runs::ask_repeat` and `Runs::decide_repeat` (`runs/repeat.rs`). A press asks
 once; a second press while it's asked or sent does nothing. In NativeShell, input custody decides
-the press first: a repeat is a canned press that waits for its pair and never asks about a
-working task, since it can't stop one. Its `Send` goes as `Claimed::Repeat`, and the decision
-refuses with `TaskWorking` while a task works, and uses the ask up otherwise. Right before it sends it re-checks that
+the press first: a repeat is a canned press that waits for its pair, and it asks before
+stopping a working task: the row says "{ $task } is working. Sending this stops it." Its `Send`
+goes as `Claimed::Repeat`, and the decision answers `Ask(working)` until the answer confirms
+that task, sends with it, and uses the ask up otherwise. Right before it sends it re-checks that
 the pair it was pressed on is up, that no turn was sent since (a message typed meanwhile goes
-first: `Superseded`), that the selection hasn't moved and that the page still offers it that way
-(`Unrepeatable`). That last check narrows the case above to a page read before its message was
+first: `Superseded`), that the selection hasn't moved, that the page still offers it that way
+(`Unrepeatable`) and that a confirmed task is still the one working. That last check narrows the case above to a page read before its message was
 repeated. The repeat goes on the submitted turns with no words, so a refusal gives nothing back
 to the box; its run's first state settles it, and a `TurnRefused` leaves its reason on the
 message's row.
@@ -458,6 +480,19 @@ pending, its drawing settled, and its speech is final. Until then the run is dra
 current and stoppable, the 120 s deadline no longer applies, and the settle pass that follows each
 input checks the run again.
 
+- **The shell is told once.** `ReplyWritten` goes out when the run starts to drain, after its last
+  text and drawing step on the same pipe. A run whose speech is already final sends none, and
+  neither does one that ended another way. While a pending delete holds back one of its steps the
+  run sends none either, so the shell keeps to the rule for an answer still being written.
+- **The shell's `StopSpeech` ends only the speech.** The first Esc or a hold over a run told
+  `ReplyWritten` sends it. The run stays current until `SpeechStopped`, then ends `done` with
+  everything it wrote, and the shell leaves the drawing to finish. A run still being written goes on
+  unspoken; for one already over it changes nothing.
+- **The shell's `Stop` or `StopScenes` ends the run as ever,** `interrupted(stop)`, and its drawing
+  with it. The box's Stop, a second Esc while the drawing has work left and a question typed over
+  the speech send one of them, and so does an Esc or a hold that crosses `ReplyWritten` on the wire.
+- **Known limit: a question typed while a hold's `StopSpeech` is still going quiet** waits for that
+  quiet and sends no second stop, so the old drawing can still finish.
 - **The stall timer.** A draining run that makes no progress for 5 s (no audio made, no progress
   played, no segment started) ends `interrupted(stop)`.
 - **Every other ending revokes the speech.** TTS stops, and the shell gets `SpeechRevoked`,
@@ -526,9 +561,9 @@ after every op and wake; while it's being found that's `Finding`, which reads as
 - **The account's reason is kept.** Signed out, signing in or with a sign-out accepted gives
   `SignInNeeded`; a declined plan `PlanNotEnabled`; an ended session `SessionEnded`; a plan
   the account can't use `PlanUnavailable`; a held credential lock `CredentialsUnavailable`.
-- **A turn while no kind is ready is stored**, so the text is kept, and its run fails
-  `failed(engine)` at its first build, where its choice is known, telling the shell the reason. A
-  sign-in before then doesn't revive it.
+- **A turn while no kind is ready is stored**, so the text is kept, and its run fails at its
+  first build, where its choice is known, telling the shell the reason; it's saved as `Refused`
+  with `NotSent` (below). A sign-in before then doesn't revive it.
 - **A run is bound to a route**: a connection kind and one of its sign-ins (`context::Route`).
   Its turn records the sign-in each kind had ready when it arrived. Its first build binds the
   kind of the run's choice (`ChatGPT` when there is none) under the sign-in that kind had then. A
@@ -536,7 +571,9 @@ after every op and wake; while it's being found that's `Finding`, which reads as
   so a later sign-in never answers it: `SignInNeeded` for `ChatGPT`, and `ModelUnavailable` with
   Open Settings for another kind, since a notice's Sign in starts `ChatGPT`'s. Before the
   binding, a change to a kind takes that kind out of the arrival, and the run fails once no kind
-  is left. The local kind's arrival tag stays, since only the first build's choice says whether
+  is left and no local server was saved as it arrived. A turn also records that saved server, ready
+  or not: a local choice [waits for its check](engines.md#the-local-servers-check) instead of
+  failing. The local kind's arrival tag stays, since only the first build's choice says whether
   the run was local: a local choice whose server is gone or replaced fails `LocalMoved`, and a
   run pinned elsewhere is never told it was local. After the binding, only a change to the
   route's own kind matters. A catalog-only change keeps
@@ -548,11 +585,46 @@ after every op and wake; while it's being found that's `Finding`, which reads as
 - **History keeps evidence about the original turn.** The run remembers its first user-turn
   grant, separate from inline compaction. A closed connection failure and accepted answer
   text prove a partial answer. Without text, a pre-seed sign-out or failed bearer admission
-  can prove the user-turn request never went out; a final HTTP rejection after its first upload proves it
-  wasn't accepted. An early response without a completed upload, a stream error without text,
+  can prove the user-turn request never went out, and so does a host, or a model server on this
+  computer, that couldn't be reached before a write; a `Whole` HTTP refusal of its first upload
+  ([responses.md](responses.md), "What a refusal proves"), whatever its status, proves it
+  wasn't accepted. `history_failure::delivery` works this out apart from the cause. A provider that
+  couldn't be reached is saved by name with `NotSent` (`ChatGptUnreachable`, `AnthropicUnreachable`),
+  for the run's first round only, since a later round's provider had the turn. A turn whose bearer
+  never came before that grant is `NotSent` too: under `ChatGptUnreachable` when the account's reason
+  is that ChatGPT couldn't be reached, and as `Refused` when it has no cause of its own. So is a turn
+  whose inline compaction the engine reported as failed before that grant, even if the rewrite itself
+  was sent. Account failures keep their cause. An invalid, too large or unsupported rewrite
+  reads as `Refused` with a generic notice, since the new message wasn't the request that
+  failed. A rewrite that only ended early
+  (`Finish::Truncated`) reports no failure, so its turn is still saved as the generic failure. A dropped
+  connection may have carried the turn, so it's still saved as the generic failure. History
+  asks less of some 4xx responses after a complete upload: a 401 or a Messages 402 can
+  name a sign-in, key or billing problem even with a cut body. Messages permission, size
+  and invalid-request causes need a complete error object. A temporary refusal
+  needs `Whole` to offer Try again; without that proof its delivery is `Unproven`.
+  A 4xx that names no cause is saved as `Refused` with `NotAccepted` only when it's `Whole`.
+  A 5xx that names none stays the generic failure, though a `Whole` one lets the turn
+  [fall back](#falling-back). An early
+  response without a completed upload, a stream error without text,
   an expired check, or a refusal belonging to a different
-  attempt makes no delivery claim. A usage limit is the account's state whatever became of the
-  request, so with no proof it's saved as `Unproven`: the cause, and no delivery claim. The
+  attempt makes no delivery claim. A named stream failure (including a failed Claude Code
+  result) or a named whole refusal on a later round keeps its cause as `Unproven` without
+  text or `PartialAnswer` after text. Neither
+  authorizes local fallback. A usage or spending limit is the account's state whatever became of the
+  request, so with no proof it's saved as `Unproven`: the cause, and no delivery claim. A generic
+  `Engine` refusal (`fail_with`) before any grant that could carry this user turn, such as nothing
+  connected, a model the route doesn't offer or a screen it can't take, is saved as `Refused`
+  with `NotSent` (OSC-1872). One refused because the provider couldn't be reached is saved under
+  that provider's cause. When the model on this computer is what's wrong, it's saved under that
+  cause instead (`history_failure::refused`): its server isn't answering, the model is gone, runs on
+  Ollama's servers or isn't the one the conversation started with, Ollama is too old, or the message
+  is too long. The chat says it under the message, so it lasts past the live run state. That proves only that the current turn wasn't sent: an inline rewrite
+  before it may have sent the previous summary, and a bearer may have been fetched. A specific
+  cause, such as `ChatGptSignIn` with `NotSent`, keeps its own, and after that grant a refusal
+  keeps the failure it was given. A run that a newer turn replaces before that grant ends
+  `ReplacedUnsent`, and one replaced after it ends `Replaced`; Esc and Stop end one `StoppedUnsent`
+  or `Stop` the same way. What a page makes of the unsent ones is in [store.md](store.md). The
   existing terminal outcome carries these facts to the store with the run's last events, without
   changing notices or starting a retry.
 - **A typed turn while Claude Code is being found waits** (OSC-753). A turn that arrives while
@@ -591,21 +663,104 @@ after every op and wake; while it's being found that's `Finding`, which reads as
   `Coordinator::nothing_ready`). Every other Claude Code state, the one before its first report
   included, keeps `ChatGPT`'s notice and its Sign in. On Claude Code's choice it's Claude Code's
   own reason, with Open Settings.
-- **S4: the model is checked against its own route.** When the first build returns, a missing
-  choice or catalog entry fails with `ModelUnavailable` and Open Settings. ChatGPT also needs
-  known effort support on that entry. The run pins the highest supported effort no higher
-  than the wanted effort, or the lowest supported effort if none qualifies, before inline
-  compaction. Inline compaction, rebuilt attempts and later rounds use that value on the
-  same model; they don't rewrite the saved choice. This proves effort support at admission,
-  not at upload: a same-tag catalog change doesn't re-resolve the pin. A held run still compares
-  its full original snapshot to the hold's defaults at the send fence. ChatGPT title and summary
-  jobs resolve their own requests on the job's route or end unsent; a title wants Low, while a summary
-  wants the effort its own read found.
+- **S4: the model is checked against its own route.** The first build pins the effort before
+  any inline compaction. `admit_effort`, shared with the model chip, follows the listed model:
+  ChatGPT needs known levels and takes the highest no higher than wanted, else the lowest.
+  Claude Code needs the exact level. An Anthropic key sends it only if advertised, otherwise
+  the provider chooses. A local model takes no effort. Nothing edits the saved choice or the
+  original snapshot a held run compares at the send fence.
+  A rebuild or grant checks the exact model and any pinned level, never choosing a new one.
+  A ready catalog missing either gives `ModelUnavailable` and Open Settings; a connection
+  that isn't ready keeps its own reason. On ChatGPT the check ends at the run's first grant
+  (including an inline rewrite): later rounds keep the pin and let the provider decide.
+  Each title or summary job gets its own admission and grant check or ends unsent. A title
+  wants Low; a summary wants the effort its own read found.
 - **Draws come only from an offered tool** (D13-H2). A `draw` call opens the draw buffer only
   when the admitted request offered `draw`, or when the dev fixture answers (`trusted_draw`,
   which exists only in debug builds). Any other draw is an unknown call and draws nothing.
-- **The shell hears why** in `RunState.error`, sent only with `Failed`. shortcut: it isn't
-  stored, so a reloaded page shows the generic failure.
+- **The shell hears why** in `RunState.error`, sent only with `Failed`. shortcut: only the causes
+  in `HistoryFailureCause` are stored, so for any other a reloaded page shows the generic failure.
+
+### Falling back
+
+A message whose cloud model never got it, or turned it down before answering, goes on under the local
+server instead of failing (`coordinator/fallback.rs`), in Kumo's chat or a task. It keeps its run, so the
+person sees one message, one line saying why, and one answer. Two facts decide: the run's error and
+what is proven about delivery. `fallback::why` holds the whole table; a key it doesn't list never
+falls back.
+
+| The run's error | Falls back |
+|---|---|
+| Signed out, plan used up or not usable, key refused, permission denied, billing or credit failure, spending limit (400 or 429), rate limited, unreachable, an outage, Claude Code not able to start or failing a summary rewrite | when the turn was `NotSent`, or `NotAccepted` by a `Whole` refusal ([responses.md](responses.md), "What a refusal proves") |
+| `ModelUnavailable` | only when the kind's models were never listed, for the reason they weren't (`set_unread`, which the runtime reports with each availability). A model that's gone is the person's to replace |
+| Anything else: a wrong request, a missing data-retention setting, a lost connection, a cut or partial answer | never |
+
+All of this must hold too: the run hasn't moved before; it has no answer
+text, tool call or drawing; its picture, if it has one, is a hold's own screenshot; and the local
+server that was ready when the message arrived is the same one, and ready now. Otherwise the run ends
+as it does with no local model. With `LOCAL_CHAT` off no turn records a local server, so nothing moves.
+
+```mermaid
+sequenceDiagram
+    participant E as cloud engine
+    participant C as coordinator
+    participant S as store
+    participant L as local server
+    E-->>C: failed, with its proof
+    C->>E: cancel
+    C->>S: FallBack
+    alt stored
+        S-->>C: FellBack { stored: true }
+        C->>S: build for the local server
+        C->>L: the message
+    else not stored
+        S-->>C: FellBack { stored: false }
+        C->>C: end with the cloud's error
+    end
+```
+
+- **The store goes first.** The run becomes the local server's in one transaction, and only then is
+  a request for it built. A move that can't be stored sends that server nothing.
+- **The cloud gets the message at most once.** The run never returns to its cloud model. If the
+  local model fails too, the run ends with that error, and a repeat to a cloud model needs the
+  person's own press for it by name.
+- **The line says only what's known.** `Unreachable` means no connection to the provider could be
+  opened. The errors that read as offline also cover replies nobody could use, so a failed model
+  list, sign-in renewal or summary, with nothing sent for the turn, is `Unavailable` unless its
+  cause is certain. `Outage` means the message itself was turned away. `SignedOut` is a sign-in or
+  saved key that can't be used, whatever the cause: the account may still show as signed in. A saved
+  key that changed, or whose check never ran, gives no reason, so its message doesn't move.
+- **A spoken message goes on as words alone.** A hold's screenshot is attached by itself, so the
+  message can do without it, whether or not the cloud model had it. The run drops its copy, the local
+  model is told no picture came, and the line says "without your screenshot". A message that had only a
+  reason for having no picture keeps that reason under its words, and the line doesn't repeat it. Two gaps are
+  accepted: if the model on this computer then fails too, Chat drops that reason and says only that the
+  message failed, and a picture the move leaves out is said in Chat but not on the live peek, whose
+  line names the model that is answering. History keeps the
+  record of one that may have been sent, and records any other as unsent, in whichever order the
+  send's receipt and its failure arrive. A hold that was cancelled, by Esc or by another model
+  picked for the chat, never moves. A picture the person typed with or attached is part of what
+  they asked, and one they took back ends its message, so neither moves.
+- **A hold can begin with its model out.** When the hold's cloud model is known to be out for one of
+  the reasons above and the local server is ready (`hold_moves`), the hold is admitted without a
+  screenshot, and its message moves at its first build as a typed one does.
+- **The shell hears who answers.** Once the move is stored, `MovedToLocal` names the model the run
+  moved to, whatever the local server serves by then, and the peek says so until the run ends.
+- **A task moves as Kumo's chat does.** Its turn is the local server's from then on, so Kumo's cloud
+  requests leave it out, and a task whose first turn moved is hidden whole until it has a title that
+  isn't those words ([store.md](store.md#who-a-run-is-for)). `EventsChanged` names the run's own
+  conversation.
+- **The saved choice isn't touched.** The next message tries the chosen model first. The brain
+  keeps no memory that a cloud is down, so being offline can cost each message the 10-second send
+  limit.
+- **Late events are stale.** The local build has a new attempt number and a fresh deadline. Stop, a
+  newer message and a lost shell end the run during the move as at any other time. The store's late
+  answer then builds nothing, but still sends `EventsChanged`, since the chat's lines changed.
+- **Limits.** A gateway's error page or an empty 5xx isn't a `Whole` refusal, since a gateway can
+  fail after the model behind it began to answer, so that message doesn't move. Claude Code reports a
+  used-up plan and a lost connection alike, so nothing moves once its question went in. An Anthropic
+  401 retires its key without waiting for its body, so a message whose 401 came in pieces ends with
+  the key's notice, and the next one moves.
 
 ### Connection facts
 
@@ -632,8 +787,10 @@ These classifications have no typed reader yet, so they stay here rather than in
 
 The tools column is a ceiling, never an offer: each request's offer is built and admitted as in
 [the tool loop](#the-tool-loop). A picture switch never makes a model take pictures or skips its
-model, consent, screen grant or same-recipient checks. The adapters that own the sockets and the
-child process enforce the egress column.
+model, consent, screen grant or same-recipient checks. The coordinator's `picture_model` reads
+the current route's listed models and image support for both offers and send-side checks.
+Providers and offline fixtures publish those facts via `Ready`; none can grant a picture.
+The adapters that own the sockets and the child process enforce the egress column.
 
 ## Engines and rounds
 
@@ -775,7 +932,7 @@ terminal with `KUMOCHI_FIXTURE` unset, and quit any running fixture instance fir
 brain doesn't change engines. Without the fixture, the Responses engine answers once the account
 is ready (engines.md, "The Responses engine"). A Gate build with `kumochi-brain/gate-fixture`
 replaces `ChatGPT`'s engine with one fixed `0 fail` script that fails every run without sending
-anything, ready with no account, so `hold-gate`'s Listening row can admit holds; the brain logs
+anything, ready with no account, so a hold is admitted with no sign-in. No task builds it now; the brain logs
 `gate fixture engine active`, and `lib.rs` refuses to compile the feature without
 `kumochi-protocol/gate-identity`. It doesn't take the rest of the brain offline: a Gate profile with
 a saved key or sign-in still reaches those accounts, so only a fresh, accountless profile is offline. A script plays
@@ -867,9 +1024,10 @@ The Shell retains one gesture/selection/target handoff without words or a typed
 turn count. Only its first matching Hold-origin state can bind New to a real
 thread. Thinking remains cancellable; Answering transfers to ordinary run
 handling. Selection changes, confirmed deletion and newer typed/Ask input
-invalidate it. Callers revoke collection and drain `take_hold_cancel` before
-queueing replacement input; typed submission refuses while cancellation is
-undelivered. Refused/offline gestures are consumed too. Once this Shell has
+invalidate it. `pending_hold_cancel` names the gesture a selection retired
+without consuming its cancel; the shell finishes it through Voice and drains
+that exact cancel before queueing replacement input. Typed submission refuses
+while cancellation is undelivered. Refused/offline gestures are consumed too. Once this Shell has
 attempted a voice hold, unrequested or cancelled first Hold states are stopped,
 never displayed or allowed to retarget. Before that, the existing unowned-run
 display behavior is unchanged. Disconnect
@@ -878,7 +1036,9 @@ clears connection-local cancellation but retains the lifetime gesture high-water
 A hold that shows the screen when it's released begins with `begin_screen_hold`, under the same
 admission. It reads the standing notice itself, for the `ScreenTarget` its caller reads from
 `screen_target`: the chat's committed answer about its model and the newest default
-([ipc](ipc.md#screen-holds)). While the notice is `On` it sends `ScreenHoldRecognized`, which carries no lease and no pointer,
+([ipc](ipc.md#screen-holds)). A different model can't use the standing offer: a hold reads
+`OwnModel` without searching the catalog. While the notice is `On` the shell sends
+`ScreenHoldRecognized`, which carries no lease and no pointer,
 and otherwise the hold is a voice hold. `screen_release` builds that hold's one `ScreenRelease`
 from what the shell took at release, and only while the hold is still the current one and the
 notice, read again, is still `On`. A voice hold, another gesture, a second
@@ -893,8 +1053,57 @@ the caller passes to `begin_screen_hold`; a hold begun with none is a voice hold
 eligibility under the user's standing setting, not proof that a notice was seen
 ([ipc](ipc.md#notice-revision)).
 
-A screen hold has no line while it is held. `hold_screen` puts the brain's refusal on it, once,
+A screen hold has no line while it is held. One begun while the notice is `ModelCantSee` is a voice
+hold, and has that line from its start. If the user turns sharing off before it has a run, the line says that instead. `hold_screen` puts the brain's refusal on it, once,
 and `releases_screen` puts the notice's reason on it, with its own line for a setting switched
 off during the hold. A hold that shows the screen at release says "too large" and "changed" in
 that flow's words; a stored turn doesn't say which flow it came from, so history reads both
 in words that are true of either.
+
+### Screen offers
+
+NativeShell sends [an offer request](ipc.md#screen-holds) from its pump; GPUI never does, so it
+keeps the standing `ScreenHolds`. A shell asking for per-chat offers uses
+`screen_request_target` for observations, asks and replies. Unlike the standing hold path, it
+looks up a different model by route and slug even for the first ask. Resolve it only when
+something that can move it changed (`Runs::screen_epoch`), never on every frame or tick: a
+catalog scan per settle is not free. A settings or catalog change is such a move even when the
+runs did not change (`Runs::screen_recheck`): it can settle a target that left an ask owed with
+no timer. A read is not a move, nor is a refused one that retries at its deadline. Call
+`observe_screen_target` on every target change, even between sends in one batch, and before
+exclusion can advance a release; `screen_ask` also observes the target, then queues a request
+only if owed. A scoped Gate's control pipe admits
+only `ScreenOfferFor(None)` (`brain/src/runtime/controls.rs`), so an own-model ask is never
+sent there: `screen_ask_for::<true>` leaves the offer inert instead, and the default is still
+asked. An own model asks by route and
+slug; returning to the default asks with `None`. That request reads the brain's saved default,
+so while a default pick is saving, a correlated default target is unsettled. It drains any
+superseded answer and asks again only after the last save succeeds or is refused. A shell that
+never asks still follows its newest queued default. Unsettled, unavailable and unlisted choices
+send nothing. Neither a display name nor an effort identifies a recipient.
+While Carry on or a card borrows input for another task, NativeShell leaves the screen
+unsettled: it asks for neither the borrowed task nor the conversation still on screen.
+
+An accepted request owns the next `ScreenOfferAnswered` on that pair. `screen_answered`
+checks the pair, current target and deadline, and for `On`, its route and slug; it reports
+whether it accepted the reply, and only an accepted reply may clear the shown marks. A refused
+queue entry can retry after `MODEL_READ_RETRY`; a request that reached `MODEL_READ_TIME` or
+lost its target must drain before another can go. `screen_ask_due` supplies the wake for
+either timer, and `Runs::model_due` for a read or write the queue refused, which retries at the
+same deadline. Reconnecting clears both the outstanding request and the answer.
+
+Until answered the notice is `NotReady`, except that unsupported capture stays hidden and
+the user's switch stays authoritative. A `TypedOnly` state is an offer for its own model, read
+through `typed_screen_notice`, and a `TypedOff` one is a refusal for its own model. Both are the
+user's switch for every hold, and `NotReady` for a typed message on any other target. An anonymous
+`ScreenHolds` can't settle a request.
+Once answered, a changed offer withdraws that answer and makes another ask due. Losing the
+target or the offer ends the current hold's screen release immediately, even if the same
+model returns before dispatch, including while the screen watch starts. A committed
+selection change is such a loss even when the same target returns: it withdraws an answer
+and drains a request, so the next settle may ask again. A label change alone
+keeps the revision and the hold.
+
+A late, missing or stale screen offer leaves an otherwise valid hold voice only. An
+explicit task or default model write still cancels the hold itself; neither words nor a
+picture go.

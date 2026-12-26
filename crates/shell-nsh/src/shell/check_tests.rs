@@ -37,6 +37,8 @@ fn welcome_voice(now: Instant) -> Shell {
         view: VoiceView {
             speech_input: PartState::Ready,
             spoken_replies: PartState::Ready,
+            multilingual: None,
+            gpu: None,
         },
     });
     let mut settings = settings_at(1, DockPosition::Center);

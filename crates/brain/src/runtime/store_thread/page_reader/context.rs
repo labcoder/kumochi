@@ -5,6 +5,7 @@ use crate::config::tuning::ContextTuning;
 use crate::context::build::{Turn, build};
 use crate::context::compact::{compaction, rewrite};
 use crate::context::local::build_local;
+use crate::context::window::Limits;
 use crate::context::{BOUND, BuildError, Built, PictureRecipient, Route, Supplied};
 use crate::coordinator::{
     BuildContext, CompactBuilt, CompactContext, ContextBuilt, JobAsk, JobBuilt, JobKind, ReadJob,
@@ -76,7 +77,7 @@ fn read_pin(
     control: &crate::recall::control::Control,
     thread: Option<ThreadId>,
     defaults: &mut crate::context::RunSnapshot,
-    arrived: crate::coordinator::Arrived,
+    arrived: &crate::coordinator::Arrived,
     #[cfg(test)] hold: impl FnOnce(),
 ) -> Result<Option<Generation>, ()> {
     let mut generation = None;
@@ -127,7 +128,7 @@ pub(super) fn read_typed(
         &control,
         snapshot.thread,
         &mut snapshot.defaults,
-        snapshot.arrived,
+        &snapshot.arrived,
         #[cfg(test)]
         || {},
     )?;
@@ -149,7 +150,7 @@ pub(super) fn read_hold(
         &control,
         snapshot.thread,
         &mut snapshot.defaults,
-        snapshot.arrived,
+        &snapshot.arrived,
         #[cfg(test)]
         hold,
     )?;
@@ -207,6 +208,7 @@ pub(super) fn read(
         drawings,
         picture_models,
         key_results,
+        refused_draws,
         ..
     } = job;
     let Some(mut snapshot) = snapshot else {
@@ -249,6 +251,13 @@ pub(super) fn read(
                             })
                     });
                     if is_local(&snapshot) {
+                        let Some(limits) = arrived.limits() else {
+                            return Ok(Err(BuildError::Unsized));
+                        };
+                        let limits = Limits {
+                            refused_draws,
+                            ..limits
+                        };
                         return scope
                             .query(conn, || {
                                 Ok(build_local(
@@ -258,14 +267,10 @@ pub(super) fn read(
                                     key.run,
                                     picture.as_ref(),
                                     &drawings,
-                                    BOUND,
+                                    limits,
                                 ))
                             })
                             .map_err(StoreError::from);
-                    }
-                    // A task saved local never reaches a cloud read, whatever its snapshot says.
-                    if read.source(thread)?.is_some_and(|source| source.local) {
-                        return Ok(Err(BuildError::Origin));
                     }
                     let answers_chatgpt = snapshot
                         .choice
@@ -297,6 +302,7 @@ pub(super) fn read(
     let result = match built {
         Ok(Ok(built)) => Ok(built),
         Ok(Err(BuildError::TooLarge { room })) => Err(Unbuilt::TooLarge { room }),
+        Ok(Err(BuildError::Unsized)) => Err(Unbuilt::Unsized),
         Ok(Err(BuildError::Store(StoreError::RecallBudget))) | Err(StoreError::RecallBudget) => {
             Err(Unbuilt::TooLarge { room: None })
         }
@@ -346,10 +352,8 @@ pub(super) fn read_compact(
                     let read = Snapshot::begin(conn)?.controlled(scope.clone());
                     #[cfg(test)]
                     hold();
-                    // A local task is never compacted, whatever choice the run was pinned to.
-                    if is_local(&snapshot)
-                        || read.source(thread)?.is_some_and(|source| source.local)
-                    {
+                    // Nothing is compacted for a local run.
+                    if is_local(&snapshot) {
                         return Ok(Err(BuildError::LocalContent));
                     }
                     let found = rewrite(&read, &snapshot, thread, room);
@@ -423,7 +427,7 @@ pub(super) fn read_job(
                     snapshot.choice = read
                         .stored_choice(key.thread)?
                         .execution(snapshot.choice.take())?;
-                    // Nothing titles or summarizes a local task.
+                    // Nothing titles or summarizes for a local model.
                     if is_local(&snapshot) {
                         read.end()?;
                         return Ok(Ok(None));
@@ -432,6 +436,7 @@ pub(super) fn read_job(
                         JobKind::Title => Ok(read.first_ask(key.thread)?.map(|ask| JobAsk {
                             generation: ask.generation,
                             built: Built {
+                                left_out: false,
                                 request: crate::jobs::title_request(&snapshot, &ask.text),
                                 sources: vec![key.thread],
                             },

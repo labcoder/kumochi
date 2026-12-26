@@ -4,7 +4,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use super::{ModelChoice, RunId, ThreadId, ThreadKind};
+use super::{AppName, ModelChoice, RunId, ThreadId, ThreadKind};
 
 /// One stored event, ordered within a thread by its id.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -168,6 +168,9 @@ pub struct ThreadRow {
     /// User content: the first line of a listed task's last message as plain text, at most
     /// [`MAX_LAST_LINE_BYTES`]. Empty for Kumo's chat, a task with no message, and the bar's notice.
     pub last_line: String,
+    /// The app a listed task was started from, a label that permits nothing. `None` for Kumo's
+    /// chat, a task started another way, and the bar's notice.
+    pub app: Option<AppName>,
 }
 
 /// The most bytes of [`ThreadRow::last_line`].
@@ -286,6 +289,82 @@ pub enum HistoryFailureCause {
     ClaudeCodeSignedOut,
     /// The session's model request budget ran out.
     LiveBudgetSpent,
+    /// The turn was refused with no cause of its own to name: by Kumochi before any request could
+    /// carry it, or whole by the provider. The delivery says which.
+    Refused,
+    /// Anthropic runs the chosen model only where data is kept for 30 days. Appended.
+    AnthropicRetention,
+    /// A newer turn replaced the turn before any request could carry it. Appended.
+    Replaced,
+    /// The user stopped the turn before any request could carry it. Appended.
+    Stopped,
+    /// Nothing answered at the model server on this computer. Appended, as are the five after it.
+    LocalNotAnswering,
+    /// The model server on this computer no longer lists the model.
+    LocalModelGone,
+    /// The message alone is too long for the model on this computer.
+    LocalTooLong,
+    /// The model runs on Ollama's servers, not on this computer.
+    LocalRemote,
+    /// The Ollama on this computer is too old to answer.
+    LocalOllamaOld,
+    /// The local model the conversation started with isn't the one there now.
+    LocalMoved,
+    /// `ChatGPT` couldn't be reached, so nothing was sent. Appended.
+    ChatGptUnreachable,
+    /// Anthropic couldn't be reached, so nothing was sent. Appended.
+    AnthropicUnreachable,
+    /// The plan can't be used right now.
+    ChatGptPlanOffline,
+    /// The app route or requested capability isn't supported.
+    ChatGptUnsupported,
+    /// The request was invalid.
+    ChatGptInvalid,
+    /// An organization or workspace reached its spending limit.
+    AnthropicSpendLimit,
+    /// The account needs billing attention.
+    AnthropicBilling,
+    /// The key lacks permission for this request.
+    AnthropicPermission,
+    /// The message exceeds the request size limit.
+    AnthropicTooLarge,
+    /// The request was invalid.
+    AnthropicInvalid,
+    /// The provider is overloaded.
+    AnthropicBusy,
+    /// Billing needs attention.
+    ClaudeCodeBilling,
+    /// The sign-in wasn't accepted; sign-out isn't confirmed.
+    ClaudeCodeAuth,
+    /// Access was denied for this account.
+    ClaudeCodeAccess,
+    /// A usage limit was reached.
+    ClaudeCodeRateLimited,
+    /// The request was invalid.
+    ClaudeCodeInvalid,
+    /// The provider is overloaded.
+    ClaudeCodeOverloaded,
+    /// The account isn't eligible to use its plan here.
+    PlanUnavailable,
+    /// The app's authorization was refused.
+    AccountMisconfigured,
+    /// The provider is limiting requests for this key.
+    AnthropicRateLimited,
+}
+
+impl HistoryFailureCause {
+    /// A temporary refusal the same request may get past later without a change.
+    #[must_use]
+    pub const fn temporary(self) -> bool {
+        matches!(
+            self,
+            Self::ChatGptPlanOffline
+                | Self::AnthropicRateLimited
+                | Self::AnthropicBusy
+                | Self::ClaudeCodeRateLimited
+                | Self::ClaudeCodeOverloaded
+        )
+    }
 }
 
 /// What is known about a saved failure's delivery.
@@ -338,7 +417,8 @@ pub enum PageEventKind {
         /// The image, or why not.
         screen: super::HeldScreen,
     },
-    /// A failed user turn with a known connection reason and delivery evidence.
+    /// A failed user turn, or one replaced before it was sent, with a known reason and delivery
+    /// evidence.
     ConnectionFailed {
         /// The recorded outcome.
         failure: HistoryFailure,
@@ -380,15 +460,111 @@ pub enum PageEventKind {
         /// Its run that the turn replaced.
         run: RunId,
     },
+    /// The turn after it doesn't carry the ones just before it, which were for a model on this
+    /// computer. Appended.
+    TurnsLeftOut,
+    /// A failed user turn written for a model on this computer, which the user sent on to a cloud
+    /// model that never got it, or one a cloud model couldn't take that fell back to the model on
+    /// this computer. Sent again to a cloud model, it needs their yes again. Appended.
+    FailedLocal {
+        /// Its recorded failure, as [`PageEventKind::ConnectionFailed`] carries one.
+        failure: Option<HistoryFailure>,
+    },
+    /// Older turns no longer fit the context of the model on this computer that answers here.
+    /// Appended.
+    OlderLeftOut,
+    /// The cloud model provably never got the turn before it, or refused it before any answer, so
+    /// the model on this computer took it. Appended.
+    FellBack {
+        /// What stopped the cloud model.
+        why: FallbackReason,
+        /// The connection that was to answer.
+        from: super::ConnectionKind,
+        /// The model on this computer, as its picker shows it.
+        model: super::ModelName,
+        /// The turn was held to share the screen, and went on without its screenshot.
+        without_screen: bool,
+    },
+}
+
+/// Why a turn went to the model on this computer instead of the chosen cloud one. The store keeps
+/// these names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FallbackReason {
+    /// The connection is signed out, or its sign-in or saved key can't be used, though the account may
+    /// still show as signed in.
+    SignedOut,
+    /// The plan's usage limit was reached.
+    PlanUsedUp,
+    /// The account's plan can't be used here, or wasn't turned on.
+    PlanUnavailable,
+    /// The provider refused the key.
+    KeyRefused,
+    /// The key's account is out of credit.
+    OutOfCredit,
+    /// No connection to the provider could be opened.
+    Unreachable,
+    /// The provider turned this message away for an outage or a rate limit.
+    Outage,
+    /// Claude Code can't be started.
+    NotWorking,
+    /// The provider wasn't available before the turn was sent, and nothing says more: it may have
+    /// answered something else with a reply nobody could use. Appended.
+    Unavailable,
+    /// The key lacks permission for this request.
+    AnthropicPermission,
+    /// The account needs billing attention.
+    AnthropicBilling,
+    /// An organization or workspace reached its spending limit.
+    AnthropicSpendLimit,
+    /// A newer build recorded a reason this build does not know.
+    #[serde(other)]
+    Unknown,
 }
 
 /// How a failed user turn may be sent again, from the delivery its run recorded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RepeatHow {
-    /// It never left the machine: the same words go again.
+    /// It never left the machine, or the provider refused it with no cause to fix: the same
+    /// words go again.
     TryAgain,
     /// It may have been read: the same words go as a new question.
     AskAgain,
+}
+
+impl RepeatHow {
+    /// The same decision for the newest chat row and the store that authorizes the repeat.
+    #[must_use]
+    pub fn offered(failure: Option<HistoryFailure>) -> Option<Self> {
+        use HistoryFailureCause as Cause;
+        let Some(HistoryFailure { cause, delivery }) = failure else {
+            return Some(Self::AskAgain);
+        };
+        if delivery == DeliveryProof::NotSent {
+            return Some(Self::TryAgain);
+        }
+        match cause {
+            cause if cause.temporary() || cause == Cause::Refused => {}
+            Cause::Replaced
+            | Cause::Stopped
+            | Cause::ChatGptUsageLimit
+            | Cause::LocalNotAnswering
+            | Cause::LocalModelGone
+            | Cause::LocalTooLong
+            | Cause::LocalRemote
+            | Cause::LocalOllamaOld
+            | Cause::LocalMoved
+            | Cause::LiveBudgetSpent
+            | Cause::ChatGptUnreachable
+            | Cause::AnthropicUnreachable
+                if delivery != DeliveryProof::NotAccepted => {}
+            _ => return None,
+        }
+        Some(match delivery {
+            DeliveryProof::NotSent | DeliveryProof::NotAccepted => Self::TryAgain,
+            DeliveryProof::PartialAnswer | DeliveryProof::Unproven => Self::AskAgain,
+        })
+    }
 }
 
 /// An event as the thread panel reads it.
@@ -406,6 +582,9 @@ pub struct PageEvent {
     pub text: String,
     /// The frame budget cut the text at a character boundary.
     pub cut: bool,
+    /// The person typed or spoke the text. False for every event that isn't their message, for a
+    /// message Kumochi composed, and for one stored before the store kept this.
+    pub written: bool,
 }
 
 impl fmt::Debug for PageEvent {
@@ -415,6 +594,7 @@ impl fmt::Debug for PageEvent {
             .field("run", &self.run)
             .field("kind", &self.kind)
             .field("cut", &self.cut)
+            .field("written", &self.written)
             .finish_non_exhaustive()
     }
 }
@@ -468,6 +648,7 @@ mod tests {
                     },
                     text: String::new(),
                     cut: false,
+                    written: true,
                 };
                 crate::message::MAX_PAGE_ROWS
             ],
@@ -476,7 +657,7 @@ mod tests {
         let encoded = frame::encode(&page, Pipe::Data).expect("bounded Page frame");
         assert_eq!(
             encoded.len(),
-            frame::HEADER_LEN + 1 + 5 + 10 + 1 + 50 * 44 + 11
+            frame::HEADER_LEN + 1 + 5 + 10 + 1 + 50 * 45 + 11
         );
         assert!(
             encoded.len() <= crate::message::MAX_PAGE_BYTES,
@@ -489,6 +670,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one table of every saved failure kind and its exact bytes"
+    )]
     fn saved_failure_kinds_append_their_wire_tags_and_round_trip() {
         use crate::frame::{self, Pipe};
         use crate::message::HeldScreen;
@@ -547,6 +732,86 @@ mod tests {
                 },
                 &[9, 5, 3, 0],
             ),
+            (
+                PageEventKind::ConnectionFailed {
+                    failure: HistoryFailure {
+                        cause: HistoryFailureCause::Refused,
+                        delivery: DeliveryProof::NotSent,
+                    },
+                    screen: None,
+                },
+                &[9, 6, 0, 0],
+            ),
+            (
+                PageEventKind::ConnectionFailed {
+                    failure: HistoryFailure {
+                        cause: HistoryFailureCause::AnthropicRetention,
+                        delivery: DeliveryProof::NotAccepted,
+                    },
+                    screen: None,
+                },
+                &[9, 7, 1, 0],
+            ),
+            (
+                PageEventKind::ConnectionFailed {
+                    failure: HistoryFailure {
+                        cause: HistoryFailureCause::Replaced,
+                        delivery: DeliveryProof::NotSent,
+                    },
+                    screen: None,
+                },
+                &[9, 8, 0, 0],
+            ),
+            (
+                PageEventKind::ConnectionFailed {
+                    failure: HistoryFailure {
+                        cause: HistoryFailureCause::Stopped,
+                        delivery: DeliveryProof::NotSent,
+                    },
+                    screen: None,
+                },
+                &[9, 9, 0, 0],
+            ),
+            (
+                PageEventKind::ConnectionFailed {
+                    failure: HistoryFailure {
+                        cause: HistoryFailureCause::LocalNotAnswering,
+                        delivery: DeliveryProof::NotSent,
+                    },
+                    screen: None,
+                },
+                &[9, 10, 0, 0],
+            ),
+            (
+                PageEventKind::ConnectionFailed {
+                    failure: HistoryFailure {
+                        cause: HistoryFailureCause::LocalMoved,
+                        delivery: DeliveryProof::NotSent,
+                    },
+                    screen: None,
+                },
+                &[9, 15, 0, 0],
+            ),
+            (
+                PageEventKind::ConnectionFailed {
+                    failure: HistoryFailure {
+                        cause: HistoryFailureCause::ChatGptUnreachable,
+                        delivery: DeliveryProof::NotSent,
+                    },
+                    screen: None,
+                },
+                &[9, 16, 0, 0],
+            ),
+            (
+                PageEventKind::ConnectionFailed {
+                    failure: HistoryFailure {
+                        cause: HistoryFailureCause::AnthropicUnreachable,
+                        delivery: DeliveryProof::NotSent,
+                    },
+                    screen: None,
+                },
+                &[9, 17, 0, 0],
+            ),
         ];
         let events = kinds
             .into_iter()
@@ -560,6 +825,7 @@ mod tests {
                     kind,
                     text: "user text".to_owned(),
                     cut: false,
+                    written: false,
                 }
             })
             .collect();
@@ -574,6 +840,29 @@ mod tests {
             frame::read::<DataToShell>(&mut encoded.as_slice(), Pipe::Data).expect("decoded page"),
             Some(page)
         );
+    }
+
+    #[test]
+    fn a_repeat_needs_both_the_right_cause_and_the_right_delivery() {
+        use DeliveryProof::{NotAccepted, NotSent, PartialAnswer, Unproven};
+        use HistoryFailureCause as Cause;
+        use RepeatHow::{AskAgain, TryAgain};
+
+        for (cause, delivery, offer) in [
+            (Cause::ChatGptSignIn, NotSent, Some(TryAgain)),
+            (Cause::ChatGptUsageLimit, NotAccepted, None),
+            (Cause::ChatGptUsageLimit, PartialAnswer, Some(AskAgain)),
+            (Cause::ChatGptUsageLimit, Unproven, Some(AskAgain)),
+            (Cause::AnthropicSpendLimit, NotAccepted, None),
+            (Cause::AnthropicSpendLimit, Unproven, None),
+            (Cause::AnthropicRateLimited, NotAccepted, Some(TryAgain)),
+            (Cause::AnthropicRateLimited, PartialAnswer, Some(AskAgain)),
+            (Cause::ClaudeCodeBilling, PartialAnswer, None),
+            (Cause::ClaudeCodeRateLimited, Unproven, Some(AskAgain)),
+        ] {
+            let failure = HistoryFailure { cause, delivery };
+            assert_eq!(RepeatHow::offered(Some(failure)), offer, "{failure:?}");
+        }
     }
 
     #[test]
@@ -693,6 +982,74 @@ mod tests {
     }
 
     #[test]
+    fn each_left_out_line_appends_its_tag() {
+        for (line, tag) in [
+            (PageEventKind::TurnsLeftOut, 15),
+            (PageEventKind::OlderLeftOut, 17),
+        ] {
+            assert_eq!(postcard::to_allocvec(&line).expect("line"), [tag]);
+            assert_eq!(postcard::from_bytes::<PageEventKind>(&[tag]), Ok(line));
+        }
+    }
+
+    #[test]
+    fn a_failed_turn_for_the_local_model_appends_its_tag() {
+        let refused = HistoryFailure {
+            cause: HistoryFailureCause::Refused,
+            delivery: DeliveryProof::NotSent,
+        };
+        for (failure, bytes) in [(None, &[16, 0][..]), (Some(refused), &[16, 1, 6, 0])] {
+            let kind = PageEventKind::FailedLocal { failure };
+            assert_eq!(postcard::to_allocvec(&kind).expect("kind"), bytes);
+            assert_eq!(postcard::from_bytes::<PageEventKind>(bytes), Ok(kind));
+        }
+    }
+
+    #[test]
+    fn a_fallbacks_line_appends_its_tag() {
+        use crate::message::{ConnectionKind, ModelName};
+
+        for (tag, why) in [
+            FallbackReason::SignedOut,
+            FallbackReason::PlanUsedUp,
+            FallbackReason::PlanUnavailable,
+            FallbackReason::KeyRefused,
+            FallbackReason::OutOfCredit,
+            FallbackReason::Unreachable,
+            FallbackReason::Outage,
+            FallbackReason::NotWorking,
+            FallbackReason::Unavailable,
+            FallbackReason::AnthropicPermission,
+            FallbackReason::AnthropicBilling,
+            FallbackReason::AnthropicSpendLimit,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let without_screen = why == FallbackReason::Outage;
+            let line = PageEventKind::FellBack {
+                why,
+                from: ConnectionKind::ChatGpt,
+                model: ModelName::new("Qwen").expect("a name"),
+                without_screen,
+            };
+            let bytes = [
+                18,
+                u8::try_from(tag).expect("small"),
+                0,
+                4,
+                b'Q',
+                b'w',
+                b'e',
+                b'n',
+                u8::from(without_screen),
+            ];
+            assert_eq!(postcard::to_allocvec(&line).expect("line"), bytes);
+            assert_eq!(postcard::from_bytes::<PageEventKind>(&bytes), Ok(line));
+        }
+    }
+
+    #[test]
     fn a_stopped_tasks_note_appends_its_tag_and_round_trips_in_a_page() {
         use crate::frame::{self, Pipe};
 
@@ -714,6 +1071,7 @@ mod tests {
                 kind: stopped,
                 text: String::new(),
                 cut: false,
+                written: false,
             }],
             next: None,
         };
@@ -728,7 +1086,7 @@ mod tests {
     /// shell older than a kind's tag does with that tag.
     #[test]
     fn a_kind_tag_the_reader_doesnt_know_fails_its_decode() {
-        for bytes in [&[15][..], &[15, 0xac, 0x02, 7]] {
+        for bytes in [&[19][..], &[19, 0xac, 0x02, 7]] {
             assert_eq!(
                 postcard::from_bytes::<PageEventKind>(bytes),
                 Err(postcard::Error::SerdeDeCustom)
@@ -768,6 +1126,7 @@ mod tests {
                     state: TaskState::NeedsYou,
                 }),
                 last_line: said.to_owned(),
+                app: None,
             };
             let event = PageEvent {
                 id: EventId(3),
@@ -776,6 +1135,7 @@ mod tests {
                 kind: PageEventKind::User,
                 text: text.to_owned(),
                 cut: false,
+                written: false,
             };
             let issue = PageEvent {
                 id: EventId(1),
@@ -786,6 +1146,7 @@ mod tests {
                 },
                 text: issue_title.to_owned(),
                 cut: false,
+                written: false,
             };
             let issue_debug = format!("{issue:?}");
             format!(

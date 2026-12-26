@@ -9,7 +9,7 @@ use std::fmt;
 use std::ops::ControlFlow;
 use std::time::Duration;
 
-use kumochi_protocol::message::{ConnectionKind, ModelSlug};
+use kumochi_protocol::message::{ConnectionKind, LocalModelId, ModelSlug};
 use tokio::sync::mpsc;
 use tokio::time::{Instant, timeout_at};
 
@@ -17,6 +17,7 @@ use super::chat::{Mapper, encode};
 use super::{Answer, Engine, EngineFailure, Finish, Round, RunRequest, SendGate, TurnEvent};
 use crate::config::tuning::ModelTuning;
 use crate::connections::chat::reader::Piece;
+use crate::connections::chat::request::Thinking;
 use crate::connections::local::endpoint::LoopbackEndpoint;
 use crate::connections::local::{self, Failure, Sink};
 use crate::connections::model::budget::Budget;
@@ -28,7 +29,14 @@ use crate::context::ModelRequest;
 #[derive(Clone)]
 pub(crate) struct LocalEngine {
     endpoint: LoopbackEndpoint,
-    model: ModelSlug,
+    /// What a run's choice names this server and model by.
+    slug: ModelSlug,
+    /// What it asks the server for the model by.
+    model: LocalModelId,
+    /// The most tokens an answer may take.
+    answer: u32,
+    /// What each request says of thinking.
+    thinking: Thinking,
     budget: Budget,
     fence: Fence,
 }
@@ -36,13 +44,19 @@ pub(crate) struct LocalEngine {
 impl LocalEngine {
     pub(crate) fn new(
         endpoint: LoopbackEndpoint,
-        model: ModelSlug,
+        slug: ModelSlug,
+        model: LocalModelId,
+        answer: u32,
+        thinking: Thinking,
         budget: Budget,
         fence: Fence,
     ) -> Self {
         Self {
             endpoint,
+            slug,
             model,
+            answer,
+            thinking,
             budget,
             fence,
         }
@@ -83,15 +97,14 @@ async fn round(
     gate: SendGate,
     mapper: &mut Mapper,
 ) -> Finish {
-    let model = &engine.model;
     let failed = |failure| Finish::Failed(EngineFailure::Local(failure));
     let pinned = request.choice.as_ref().is_some_and(|choice| {
-        choice.connection == ConnectionKind::LocalChat && choice.model == *model
+        choice.connection == ConnectionKind::LocalChat && choice.model == engine.slug
     });
     if !pinned {
         return failed(Failure::Request);
     }
-    let Ok(body) = encode(model, request) else {
+    let Ok(body) = encode(&engine.model, request, engine.answer, engine.thinking) else {
         return failed(Failure::Request);
     };
     let ask = async {
@@ -162,6 +175,10 @@ struct Pending<'a> {
 impl Sink for Pending<'_> {
     fn piece(&mut self, piece: Piece<'_>) -> ControlFlow<()> {
         self.mapper.piece(piece)
+    }
+
+    fn heard(&mut self) {
+        self.mapper.heard();
     }
 
     async fn taken(&mut self, by: Instant) -> ControlFlow<()> {

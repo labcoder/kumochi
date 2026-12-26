@@ -23,6 +23,43 @@ fn draw_schema_stays_within_its_reviewed_growth_budget() {
 }
 
 #[test]
+fn diagram_titles_use_the_same_bounded_text_in_the_offer_and_reader() {
+    for (title, accepted) in [
+        (json!(""), true),
+        (json!("é".repeat(400)), true),
+        (json!("é".repeat(401)), false),
+        (json!(12), false),
+    ] {
+        let record = json!({"step":{"id":"s","put":[{"diagram":{"id":"d","title":title}}]}});
+        assert_eq!(valid(&record), accepted);
+        assert_eq!(
+            parse_record(&serde_json::to_vec(&record).expect("diagram JSON")).is_ok(),
+            accepted,
+        );
+    }
+}
+
+#[test]
+fn draw_schema_allows_only_the_new_optional_ids_and_known_colour_aliases() {
+    assert!(
+        valid(&json!({"step":{"put":[{"edge":{"from":"a","to":"b","color":"cyan"}}]}})),
+        "the offer allows missing step and edge ids and known colours"
+    );
+    assert!(
+        !valid(&json!({"step":{"put":[{"edge":{"from":"a"}}]}})),
+        "an edge still needs both endpoints"
+    );
+    assert!(
+        !valid(&json!({"step":{"put":[{"node":{"label":"Node"}}]}})),
+        "a node still needs its id"
+    );
+    assert!(
+        !valid(&json!({"step":{"put":[{"edge":{"from":"a","to":"b","color":"chartreuse"}}]}})),
+        "colour names are not open-ended"
+    );
+}
+
+#[test]
 fn every_two_dimensional_operation_and_mixed_form_fits_the_schema() {
     let operations = [
         json!({"line": {"id": "l", "from": [1, 2], "to": {"ref": "n"}, "color": "#01a2ff"}}),

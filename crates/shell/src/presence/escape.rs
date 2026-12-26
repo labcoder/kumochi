@@ -345,7 +345,7 @@ impl Presence {
     /// Stops the press's exact run, on its own pair only.
     fn stop_speech(&mut self, press: SpeechPress, cx: &mut Context<'_, Self>) -> Stopped {
         let stop = press.stop(&self.runs, self.moving_run(std::time::Instant::now()));
-        self.stop_speech_as(press, stop, cx)
+        self.stop_speech_as(press, stop.sparing_the_drawing(), cx)
     }
 
     /// Carries out `stop`, decided for the press's exact run, on its own pair only.
@@ -365,7 +365,8 @@ impl Presence {
                 Stopped::Speaker
             }
             SpeechStop::Run if self.fence_spoken(press.run, &current, cx) => Stopped::Run,
-            SpeechStop::Run => Stopped::Refused,
+            SpeechStop::Voice if self.quiet_spoken(press.run, &current, cx) => Stopped::Run,
+            SpeechStop::Run | SpeechStop::Voice => Stopped::Refused,
         }
     }
 
@@ -401,6 +402,22 @@ impl Presence {
         message.is_none_or(|message| self.send_stop(session, message, cx))
     }
 
+    /// [`Self::fence_spoken`], except that a fully written run loses only its voice.
+    pub(super) fn quiet_spoken(
+        &mut self,
+        run: RunId,
+        session: &Session,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
+        if self.moving_run(std::time::Instant::now()) != Some(run) {
+            return true;
+        }
+        match self.runs.quiet_run(run) {
+            Some(message) => self.send_stop(session, message, cx),
+            None => self.fence_spoken(run, session, cx),
+        }
+    }
+
     /// The run Esc's stop would stop at `now`: the moving run, else the one whose drawing still
     /// moves.
     pub(super) fn moving_run(&self, now: std::time::Instant) -> Option<RunId> {
@@ -413,6 +430,7 @@ impl Presence {
         // cut-over (OSC-874).
         match escape::stop_moving(&mut self.runs, &self.presenter, std::time::Instant::now()).0 {
             MovingStop::Run(message) => self.stop_run(message, cx),
+            MovingStop::Voice(message) => self.tell(message, cx),
             MovingStop::Drawing => {
                 self.place_drawings(cx.weak_entity(), cx);
                 match escape::stop_drawing(&mut self.presenter, std::time::Instant::now()) {
@@ -497,7 +515,10 @@ impl Presence {
                         self.stop_speech(speech, cx);
                         None
                     }
-                    Some(AfterPull::Run) => self.runs.stop().run,
+                    Some(AfterPull::Run) => {
+                        let stopped = self.runs.stop();
+                        stopped.run.or(stopped.voice)
+                    }
                     None => None,
                 }
             }

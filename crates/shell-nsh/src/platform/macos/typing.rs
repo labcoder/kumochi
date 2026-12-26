@@ -1,6 +1,6 @@
 //! The shared windows' Mac half, on the UI thread: the typing panel's opening, its one claim of the
 //! keyboard as a panel that never activates the app, and where the keyboard went. The pop-out's
-//! hide is confirmed here; its shortcut restore and the quit question aren't answered yet.
+//! hide and its shortcut restore are confirmed here; the quit question isn't answered yet.
 
 use std::cell::{Cell, RefCell};
 use std::time::Instant;
@@ -9,18 +9,23 @@ use kumochi_shell_core::presence::geometry::Position;
 use nsh_core::NodeId;
 use nsh_core::desktop::{WindowAttributes, WindowLevel, WindowPointerEvents, Workspaces};
 use nsh_platform_macos::native_view;
+use nsh_platform_macos::objc2::MainThreadMarker;
+use nsh_platform_macos::objc2::rc::{Retained, Weak};
 use nsh_platform_macos::objc2::runtime::NSObjectProtocol;
-use nsh_platform_macos::objc2::{MainThreadMarker, rc::Weak};
 use nsh_platform_macos::objc2_app_kit::{
     NSApplication, NSRunningApplication, NSScreen, NSWindow, NSWorkspace,
 };
 use nsh_platform_macos::objc2_foundation::{NSRect, NSUserDefaults};
 
 use super::{binding, dock};
+use crate::platform::ComposerFocus;
 use crate::platform::panel::serving::{self, Slot};
 use crate::platform::panel::{self, Location, Placement, Shaped};
+use crate::platform::popout::visibility::Sight;
 use crate::platform::shell::connections::{Host, KeyBinding};
 use crate::platform::shell::{DockGeometry, TypingAsk, TypingEvent};
+
+mod focus;
 
 thread_local! {
     /// The opening served; what its claim holds is the panel taking the keyboard.
@@ -37,14 +42,57 @@ thread_local! {
     static POPOUT_SEEN: Cell<Option<PopoutSeen>> = const { Cell::new(None) };
 }
 
-/// Whether the pop-out's window is visible and whether it's minimized; `None` without one.
-fn popout_seen() -> Option<(bool, bool)> {
-    #[cfg(test)]
-    if let Some(seen) = POPOUT_SEEN.get() {
-        return seen();
+/// Whether the typing panel holds the keyboard its opening claimed, which it does until its hide
+/// stops serving it.
+pub(super) fn holds_keyboard() -> bool {
+    SERVING.get().is_some_and(|s| s.held.is_some())
+}
+
+/// Has the typing panel hold the keyboard for `opening`, as a claim that took it does.
+#[cfg(test)]
+pub(crate) fn hold(opening: u64) {
+    assert!(SERVING.with(|slot| serving::serve(slot, opening, || false, ())));
+    assert_eq!(
+        SERVING.with(|slot| serving::claim(slot, opening, || false, || Some(()))),
+        Some(TypingEvent::Activated(opening))
+    );
+}
+
+/// `popout_restore` for the window `seen` may still be restored, read again before each step: one can
+/// run code of ours that ends the request. `AppKit` does what the two ask in turns of its own.
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "whether the window was asked for before"
+)]
+fn restore<W>(
+    asked: bool,
+    seen: impl Fn() -> Option<W>,
+    activate: impl FnOnce(W),
+    order: impl FnOnce(W),
+    front: impl FnOnce(W) -> bool,
+) -> Option<bool> {
+    let gone = Some(false);
+    if !asked {
+        let Some(window) = seen() else { return gone };
+        activate(window);
+        let Some(window) = seen() else { return gone };
+        order(window);
     }
-    let window = MainThreadMarker::new().and_then(binding::popout)?;
-    Some((window.isVisible(), window.isMiniaturized()))
+    seen().map_or(gone, |window| front(window).then_some(true))
+}
+
+fn key_panel_and_field(opening: u64, field: Option<NodeId>) -> Option<ComposerFocus> {
+    let mtm = MainThreadMarker::new()?;
+    let window =
+        binding::panel(mtm).filter(|window| window.isVisible() && window.ignoresMouseEvents())?;
+    let editor = field.and_then(|node| binding::area_editor(mtm, node, &window));
+    let focused = focus::take(&window, editor.as_deref())?;
+    CLAIMED.set(Some((opening, Weak::from_retained(&window))));
+    Some(match (field, focused) {
+        (Some(node), true) => ComposerFocus::Already(node),
+        (Some(_), false) => ComposerFocus::Request,
+        (None, _) => ComposerFocus::Deferred,
+    })
 }
 
 fn key_panel(opening: u64, window: &NSWindow, mtm: MainThreadMarker) -> bool {
@@ -140,12 +188,35 @@ impl crate::platform::Panels for super::Mac {
     }
 
     fn popout_hidden() -> bool {
-        popout_seen().is_some_and(|(visible, minimized)| binding::hidden(visible, minimized))
+        #[cfg(test)]
+        if let Some(seen) = POPOUT_SEEN.get() {
+            return seen().is_some_and(|(visible, minimized)| binding::hidden(visible, minimized));
+        }
+        MainThreadMarker::new().is_some_and(binding::popout_hidden)
     }
 
-    fn popout_restore(_current: impl Fn() -> bool) -> bool {
-        false
+    fn popout_restore(asked: bool, current: impl Fn() -> bool) -> Option<bool> {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return Some(false);
+        };
+        let app = NSApplication::sharedApplication(mtm);
+        let seen = || {
+            let window = binding::popout(mtm).filter(|_| current())?;
+            // One on screen before Kumochi was hidden comes back with it.
+            let up = window.isVisible() || app.isHidden();
+            (!binding::hidden(up, window.isMiniaturized())).then_some(window)
+        };
+        #[expect(
+            deprecated,
+            reason = "macOS can turn down a plain activate() from an app that isn't in front"
+        )]
+        let activate = |_| app.activateIgnoringOtherApps(true);
+        let order = |window: Retained<NSWindow>| window.makeKeyAndOrderFront(None);
+        let front = |window: Retained<NSWindow>| binding::sight(&window, mtm) == Sight::Focused;
+        restore(asked, seen, activate, order, front)
     }
+
+    const POPOUT_CAN_REOPEN: bool = true;
 
     fn popout_reopens() -> bool {
         super::quit_keeps_windows(&NSUserDefaults::standardUserDefaults())
@@ -159,10 +230,15 @@ impl crate::platform::Panels for super::Mac {
         dock::busy()
     }
 
-    fn frame(opening: u64, position: Position) -> Option<Option<Placement>> {
-        SERVING
-            .with(|slot| serving::serve(slot, opening, dock::busy, ()))
-            .then(|| dock::admit_panel(opening, position).map(Placement::from))
+    fn frame(
+        opening: u64,
+        position: Position,
+        permit: Option<kumochi_shell_core::presence::stage::admission::Permit>,
+    ) -> Option<crate::platform::PanelFrame> {
+        if !SERVING.with(|slot| serving::serve(slot, opening, dock::busy, ())) {
+            return None;
+        }
+        Some(dock::admit_placed_panel(opening, position, permit).map(|g| g.map(Placement::from)))
     }
 
     fn ensure_shape(opening: u64, due: Instant) -> Option<Shaped> {
@@ -204,31 +280,31 @@ impl crate::platform::Panels for super::Mac {
         })
     }
 
-    fn show(opening: u64) -> Option<TypingEvent> {
-        SERVING.with(|slot| {
-            serving::claim(slot, opening, dock::busy, || {
-                MainThreadMarker::new()
-                    .and_then(binding::panel)
-                    .filter(|window| window.isVisible() && window.ignoresMouseEvents())
-                    .is_some_and(|window| {
-                        window.makeKeyWindow();
-                        if !window.isKeyWindow() {
-                            return false;
-                        }
-                        CLAIMED.set(Some((opening, Weak::from_retained(&window))));
-                        true
-                    })
-                    .then_some(())
+    fn show(opening: u64, field: Option<NodeId>) -> Option<(TypingEvent, ComposerFocus)> {
+        let mut focused = ComposerFocus::Deferred;
+        SERVING
+            .with(|slot| {
+                serving::claim(slot, opening, dock::busy, || {
+                    focused = key_panel_and_field(opening, field)?;
+                    Some(())
+                })
             })
-        })
+            .map(|event| (event, focused))
     }
 
-    fn confirm_field(opening: u64) -> bool {
+    fn confirm_field(opening: u64, field: Option<NodeId>) -> bool {
         SERVING.with(|slot| {
             serving::confirm(slot, opening, |()| {
-                MainThreadMarker::new()
-                    .and_then(binding::panel)
-                    .is_some_and(|window| window.isVisible() && window.isKeyWindow())
+                MainThreadMarker::new().is_some_and(|mtm| {
+                    binding::panel(mtm).is_some_and(|window| {
+                        window.isVisible()
+                            && window.isKeyWindow()
+                            && field.is_none_or(|node| {
+                                binding::area_editor(mtm, node, &window)
+                                    .is_some_and(|editor| focus::holds(&window, &editor))
+                            })
+                    })
+                })
             })
         })
     }
@@ -257,9 +333,14 @@ impl crate::platform::Panels for super::Mac {
     // shortcut: the keyboard goes back to the app in front, which a non-activating panel never
     // took it from, only as the panel orders out after its fade; until then keys reach the
     // blurred panel. Order the panel out on a restore hide if first light shows keys lost during
-    // the fade.
+    // the fade. After Back to the dock this app is in front until the release drops it to
+    // Accessory.
     fn hide(ask: &TypingAsk) -> Option<bool> {
-        SERVING.with(|slot| serving::stop(slot, ask, dock::busy, |()| {}))
+        let stopped = SERVING.with(|slot| serving::stop(slot, ask, dock::busy, |()| {}));
+        if stopped == Some(true) {
+            super::keyboard_released();
+        }
+        stopped
     }
 
     fn panel_shown() -> Option<bool> {
@@ -311,10 +392,87 @@ mod tests {
         }
     }
 
+    /// Mutations: answer `false` at once, as the Mac did; confirm a window that was only asked for;
+    /// ask again on a later look; go on to order it, or confirm it, once the request is over.
+    #[test]
+    fn a_restore_asks_for_the_window_once_and_confirms_it_only_in_front() {
+        // Whether it was asked for before, the steps its request outlives and the one that has it in
+        // front, then the answer and the steps taken.
+        for (asked, lives, front, answer, taken) in [
+            (false, 9, 2, Some(true), 2),
+            (false, 9, 9, None, 2),
+            (true, 9, 0, Some(true), 0),
+            (true, 9, 9, None, 0),
+            (false, 0, 0, Some(false), 0),
+            (false, 1, 1, Some(false), 1),
+            (false, 2, 2, Some(false), 2),
+            (true, 0, 0, Some(false), 0),
+        ] {
+            let steps = Cell::new(0);
+            let step = |nth: u32| assert_eq!(steps.replace(nth + 1), nth, "in order");
+            let restored = restore(
+                asked,
+                || (steps.get() < lives).then_some(()),
+                |()| step(0),
+                |()| step(1),
+                |()| steps.get() >= front,
+            );
+            assert_eq!(
+                (restored, steps.get()),
+                (answer, taken),
+                "{asked} {lives} {front}"
+            );
+        }
+    }
+
+    /// Dropping to Accessory deactivates the app and takes the keyboard from the panel that Back to
+    /// the dock keyed while the window had the app active (OSC-1874), so it waits for the panel's
+    /// hide. With no claim held it applies at once, as when the close button ends the last window.
+    /// Mutation: apply Accessory whatever the panel holds.
+    #[test]
+    fn the_app_leaves_the_dock_only_once_the_typing_panel_lets_go_of_the_keyboard() {
+        use nsh_platform_macos::objc2_app_kit::NSApplicationActivationPolicy as Policy;
+
+        use super::super::{Asked, POLICY_SETTER, ask_policy};
+        thread_local! {
+            static SET: RefCell<Vec<Policy>> = const { RefCell::new(Vec::new()) };
+        }
+        POLICY_SETTER.set(Some(|policy| {
+            SET.with_borrow_mut(|set| set.push(policy));
+            true
+        }));
+        let set = || SET.take();
+        let waits = |policy| match ask_policy(policy) {
+            Asked::WaitsForPanel(released) => released,
+            Asked::Set | Asked::Refused => panic!("{policy:?} didn't wait"),
+        };
+
+        assert!(matches!(ask_policy(Policy::Accessory), Asked::Set));
+        assert_eq!(set(), [Policy::Accessory]);
+
+        hold(1);
+        let released = waits(Policy::Accessory);
+        assert_eq!(<Mac as Panels>::hide(&hide(2)), Some(false));
+        assert!(!released.is_closed());
+        assert_eq!(<Mac as Panels>::hide(&hide(1)), Some(true));
+        assert!(released.is_closed());
+        assert_eq!(set(), []);
+        assert!(matches!(ask_policy(Policy::Accessory), Asked::Set));
+        assert_eq!(set(), [Policy::Accessory]);
+
+        hold(3);
+        let released = waits(Policy::Accessory);
+        assert!(matches!(ask_policy(Policy::Regular), Asked::Set));
+        assert!(released.is_closed());
+        assert_eq!(set(), [Policy::Regular]);
+    }
+
     #[test]
     fn every_typing_ask_waits_while_the_dock_is_busy() {
-        assert!(dock::while_placing(|| <Mac as Panels>::frame(1, Position::TopCenter)).is_none());
-        assert_eq!(dock::while_placing(|| <Mac as Panels>::show(1)), None);
+        assert!(
+            dock::while_placing(|| <Mac as Panels>::frame(1, Position::TopCenter, None)).is_none()
+        );
+        assert_eq!(dock::while_placing(|| <Mac as Panels>::show(1, None)), None);
         assert_eq!(
             dock::while_placing(|| <Mac as Panels>::hide(&hide(1))),
             None
@@ -362,10 +520,12 @@ mod tests {
 
     #[test]
     fn a_frame_asks_again_while_the_dock_is_busy_and_is_refused_unplaced() {
-        assert!(dock::while_placing(|| <Mac as Panels>::frame(1, Position::TopCenter)).is_none());
+        assert!(
+            dock::while_placing(|| <Mac as Panels>::frame(1, Position::TopCenter, None)).is_none()
+        );
         assert!(matches!(
-            <Mac as Panels>::frame(1, Position::TopCenter),
-            Some(None)
+            <Mac as Panels>::frame(1, Position::TopCenter, None),
+            Some(Ok(None))
         ));
     }
 

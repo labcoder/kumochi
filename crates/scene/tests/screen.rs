@@ -2,13 +2,15 @@
 use kumochi_scene::{
     Admission, Begin, Budget, ErrorCode, Frame, GlobalBudget, Op, Record, SceneState, SceneView,
     Step, StepError, WireId,
-    display::{Item, MeasureError, Paint, Prim, TextMeasure, TextStyle},
+    display::{Item, MeasureError, Paint, PaintWork, Prim, TextMeasure, TextStyle},
     geom::{Affine, Rect, Vec2},
     layout::{LayoutState, PrepareError, PrepareInput, PreparedStep, SurfaceGeometry, prepare},
     limits::{MAX_SCREEN_MARKS, MAX_SPOTLIGHT_DIM},
+    motion::synthetic_duration_ms,
     parse_draw_record, parse_screen_draw_record,
     record::{ScreenDisplay, Surface},
     screen::{self, LABEL_GAP, MARK_RGB, PLACEHOLDER_BOX, SPOTLIGHT_RGB},
+    text::Bounded,
     theme::Theme,
 };
 use serde_json::{Value, json};
@@ -72,12 +74,15 @@ fn refusal(put: &Value) -> (String, ErrorCode) {
         .expect_err("refused");
     (error.path.as_str().to_owned(), error.code)
 }
+fn prepared(steps: &[Value]) -> Result<PreparedStep, PrepareError> {
+    prepared_on(header(), steps)
+}
 #[expect(
     clippy::panic_in_result_fn,
     reason = "fixture steps always parse and admit; only preparation's result is under test"
 )]
-fn prepared(steps: &[Value]) -> Result<PreparedStep, PrepareError> {
-    let mut scene = SceneState::begin(header()).expect("scene");
+fn prepared_on(begin: Begin, steps: &[Value]) -> Result<PreparedStep, PrepareError> {
+    let mut scene = SceneState::begin(begin).expect("scene");
     let mut budget = GlobalBudget::default();
     let mut layout = LayoutState::new(&scene);
     let mut last = None;
@@ -1518,6 +1523,57 @@ fn no_box_or_display_number_reaches_a_debug_output_or_the_stored_step() {
 }
 
 #[test]
+fn a_screen_callout_s_entrance_scales_it_but_the_frame_names_the_placement() {
+    let mut scene = SceneState::begin(header()).expect("scene");
+    let mut budget = GlobalBudget::default();
+    let layout = LayoutState::new(&scene);
+    let put = step(&json!([
+        {"callout":{"id":"c","text":"hi","target":{"box":[100,100,200,50]},"enter":"grow","dur":400}}
+    ]));
+    let Admission::New(candidate) = scene.admit(&put, &budget).expect("admitted") else {
+        panic!("new step")
+    };
+    let committed = scene.commit(candidate, &mut budget).expect("committed");
+    let input = PrepareInput::new(
+        committed.preparation,
+        layout.clone(),
+        SurfaceGeometry::Overlay {
+            default_canvas: [960.0, 600.0],
+        },
+        Arc::new(Theme::default()),
+    )
+    .expect("consecutive preparation")
+    .with_paint_cap(Some(PaintWork::LIMITS));
+    let prepared = prepare(input, &mut Measure, &AtomicBool::new(false)).expect("prepared");
+    let segment = synthetic_duration_ms(prepared.step().say.as_ref());
+    let mut view = SceneView::new(&layout, 1);
+    assert!(view.set_screen(&header(), Some(DISPLAY)));
+    view.activate(prepared, 0, segment, &mut Frame::new())
+        .expect("activated");
+    let mut frame = Frame::new();
+    view.frame(0, &mut frame).expect("sampled");
+    let [item] = frame.items() else {
+        panic!("one callout")
+    };
+    assert!(
+        item.transform.0[0] > 0.0 && item.transform.0[0] < 1.0,
+        "a grow enters at a tenth of the placement: {:?}",
+        item.transform
+    );
+    assert_eq!(
+        frame.screen_scale(),
+        Some(2.0),
+        "the stable placement, not the entrance's pose"
+    );
+    view.frame(u64::MAX, &mut frame).expect("settled");
+    assert_eq!(
+        frame.items()[0].transform.0,
+        [2.0, 0.0, 0.0, 2.0, 0.0, 0.0],
+        "settled at the placement"
+    );
+}
+
+#[test]
 fn a_screen_view_sits_on_its_own_display_keeps_off_the_stage_and_paints_nothing_unplaced() {
     let marked = prepared(&[json!([
         {"highlight":{"id":"h","target":{"box":[100,100,200,50]}}}
@@ -1540,6 +1596,11 @@ fn a_screen_view_sits_on_its_own_display_keeps_off_the_stage_and_paints_nothing_
     );
     let twice = Affine([2.0, 0.0, 0.0, 2.0, 0.0, 0.0]);
     let on_screen: Vec<Affine> = resting.iter().map(|at| twice.compose(*at)).collect();
+    let stable = |view: &SceneView| {
+        let mut frame = Frame::new();
+        view.frame(u64::MAX, &mut frame).expect("sampled");
+        frame.screen_scale()
+    };
     let mut view = SceneView::new(&marked.after, 1);
     let moved = ScreenDisplay {
         origin: [2560, 0],
@@ -1552,9 +1613,11 @@ fn a_screen_view_sits_on_its_own_display_keeps_off_the_stage_and_paints_nothing_
     ] {
         assert!(!view.set_screen(&header, overlay));
         assert_eq!(painted(&view), [], "{overlay:?}");
+        assert_eq!(stable(&view), None, "{overlay:?}");
     }
     assert!(view.set_screen(&header(), Some(DISPLAY)));
     assert_eq!(painted(&view), on_screen);
+    assert_eq!(stable(&view), Some(2.0), "the placement, before any motion");
     assert!(!view.set_stage(rect([0.0, 0.0, 300.0, 200.0])));
     assert_eq!(painted(&view), on_screen, "the stage never moves it");
     let card = Begin {
@@ -1564,6 +1627,7 @@ fn a_screen_view_sits_on_its_own_display_keeps_off_the_stage_and_paints_nothing_
     let mut ordinary = SceneView::new(&marked.after, 1);
     assert!(!ordinary.set_screen(&card, Some(DISPLAY)));
     assert_eq!(painted(&ordinary), resting);
+    assert_eq!(stable(&ordinary), None, "only a screen scene has one");
     assert!(ordinary.set_stage(rect([0.0, 0.0, 300.0, 200.0])));
     let scene = SceneState::begin(header()).expect("scene");
     let mut begun = SceneView::new(&LayoutState::new(&scene), scene.activated());
@@ -1571,4 +1635,1003 @@ fn a_screen_view_sits_on_its_own_display_keeps_off_the_stage_and_paints_nothing_
         assert_eq!(begun.set_screen(&header(), overlay), overlay.is_some());
         assert_eq!(painted(&begun), [], "a begun screen scene with no step");
     }
+}
+
+/// The points of a drawn line, its width, colour, and whether it is closed or dashed.
+fn leader(item: &Item) -> (Vec<Vec2>, f32, Paint, bool, bool) {
+    item.primitives
+        .iter()
+        .find_map(|primitive| match primitive {
+            Prim::Line {
+                points,
+                closed,
+                color,
+                width,
+                dashed,
+            } => Some((points.to_vec(), *width, *color, *closed, *dashed)),
+            _ => None,
+        })
+        .expect("a leader line")
+}
+
+/// Whether `point` lies on one of `rect`'s edges, within a thousandth of a unit.
+fn on_edge(rect: Rect, point: Vec2) -> bool {
+    let inside = point.x >= rect.origin.x - 1e-3
+        && point.x <= rect.max().x + 1e-3
+        && point.y >= rect.origin.y - 1e-3
+        && point.y <= rect.max().y + 1e-3;
+    let edge = (point.x - rect.origin.x).abs() < 1e-3
+        || (point.x - rect.max().x).abs() < 1e-3
+        || (point.y - rect.origin.y).abs() < 1e-3
+        || (point.y - rect.max().y).abs() < 1e-3;
+    inside && edge
+}
+
+#[test]
+fn a_callout_leads_from_its_label_to_its_target_s_padded_edge() {
+    let result = prepared(&[json!([
+        {"callout":{"id":"c","target":{"box":[100,100,40,20]},"text":"Save"}}
+    ])])
+    .expect("prepared");
+    let label = item(&result, "c").bounds;
+    let (points, width, color, closed, dashed) = leader(&item(&result, "c"));
+    assert_eq!(points.len(), 2, "a straight segment");
+    assert!(!closed && !dashed);
+    assert_eq!(
+        (width, color.rgb.get()),
+        (0.5, MARK_RGB),
+        "one logical pixel"
+    );
+    let [from, to] = [points[0], points[1]];
+    assert!(on_edge(label, from), "{from:?} starts on the label");
+    assert!(
+        on_edge(rect([98.0, 98.0, 44.0, 24.0]), to),
+        "{to:?} ends on the target's padded edge"
+    );
+    // The label sits above, so the leader is the vertical gap between them. Its one-logical-pixel
+    // stroke is centred on a logical pixel: 120.25 canvas units is 240.5 logical pixels.
+    assert!(
+        near(
+            Rect {
+                origin: from,
+                size: to - from
+            },
+            [120.25, 93.0, 0.0, 5.0]
+        ),
+        "{from:?}..{to:?}"
+    );
+}
+
+#[test]
+fn a_vertical_leader_centres_its_stroke_on_a_logical_pixel() {
+    let result = prepared(&[json!([
+        {"callout":{"id":"c","target":{"box":[160,160,120,60]},"text":"Screen note","side":"top"}}
+    ])])
+    .expect("prepared");
+    let (points, width, ..) = leader(&item(&result, "c"));
+    assert_eq!(width, 0.5, "one logical pixel");
+    let [from, to] = [points[0], points[1]];
+    assert_eq!(from.x, to.x, "the leader is vertical");
+    // The stamped display puts two logical pixels in a canvas unit, so a stroke centred on a
+    // logical pixel centre lands on one target pixel centre instead of two half-covered columns.
+    assert_eq!(from.x * 2.0, 440.5, "centred on a target pixel");
+    assert_eq!(to.x * 2.0, 440.5, "centred on a target pixel");
+    assert_eq!(
+        (from.y, to.y),
+        (153.0, 158.0),
+        "the chip's bottom to the target's padded top"
+    );
+}
+
+#[test]
+fn a_leader_may_cross_a_containing_mark_and_the_label_keeps_the_first_fitting_side() {
+    let result = prepared(&[
+        json!([{"highlight":{"id":"p","target":{"box":[500,250,240,120]},"style":"box"}}]),
+        json!([{"callout":{"id":"c","target":{"box":[600,300,20,10]},"text":"Save"}}]),
+    ])
+    .expect("prepared");
+    let label = item(&result, "c").bounds;
+    let panel = item(&result, "p").bounds;
+    // Top is the first side that fits, above the panel's outline.
+    assert!(
+        label.max().y <= panel.origin.y + 1e-3,
+        "{label:?} {panel:?}"
+    );
+    let (points, ..) = leader(&item(&result, "c"));
+    let [from, to] = [points[0], points[1]];
+    // Every side of a containing mark crosses it: the leader is kept, not dropped.
+    let crosses = from.y < panel.max().y
+        && to.y > panel.origin.y
+        && from.x > panel.origin.x
+        && from.x < panel.max().x;
+    assert!(crosses, "{from:?}..{to:?} crosses {panel:?}");
+}
+
+#[test]
+fn a_leader_stops_at_the_visible_border_of_its_field_s_mark() {
+    let field = [600, 300, 40, 20];
+    let result = prepared(&[json!([
+        {"highlight":{"id":"h","target":{"box":field},"style":"box"}},
+        {"callout":{"id":"c","target":{"box":field},"text":"Save"}}
+    ])])
+    .expect("prepared");
+    let mark = item(&result, "h").bounds;
+    let [from, to] = [
+        leader(&item(&result, "c")).0[0],
+        leader(&item(&result, "c")).0[1],
+    ];
+    assert!(on_edge(mark, to), "{to:?} stops on {mark:?}");
+    // It never enters the mark's stroke or its hole on the way.
+    let middle = from + (to - from) * 0.5;
+    assert!(
+        !(middle.x > mark.origin.x
+            && middle.x < mark.max().x
+            && middle.y > mark.origin.y
+            && middle.y < mark.max().y),
+        "{middle:?} is inside {mark:?}"
+    );
+}
+
+#[test]
+fn a_ref_leader_ends_on_the_referenced_mark_without_double_padding() {
+    let result = prepared(&[json!([
+        {"highlight":{"id":"h","target":{"box":[600,300,40,20]},"style":"box"}},
+        {"callout":{"id":"c","target":{"ref":"h"},"text":"Save"}}
+    ])])
+    .expect("prepared");
+    let mark = item(&result, "h").bounds;
+    let to = leader(&item(&result, "c")).0[1];
+    assert!(on_edge(mark, to), "{to:?} floats off {mark:?}");
+}
+
+#[test]
+fn a_corner_leader_starts_on_the_chip_s_rounded_border() {
+    let result = prepared(&[json!([
+        {"callout":{"id":"c","target":{"box":[600,300,40,20]},"text":"Save","side":"top-right"}}
+    ])])
+    .expect("prepared");
+    let label = item(&result, "c");
+    let (chip, radius, ..) = rects(&label)[0];
+    let from = leader(&label).0[0];
+    // The near corner is the chip's bottom-left; its arc is `radius` from the corner's centre.
+    let centre = Vec2::new(chip.origin.x + radius, chip.max().y - radius);
+    assert!(
+        ((from - centre).x.hypot((from - centre).y) - radius).abs() < 1e-3,
+        "{from:?} is off the rounded {chip:?} (r {radius})"
+    );
+}
+
+#[test]
+fn a_label_takes_a_clear_side_when_the_first_fitting_one_crosses_a_mark() {
+    // A panel around the field puts the first chip's side well above it, where an inner mark
+    // lies on the leader's way down; the bottom side is clear.
+    let result = prepared(&[json!([
+        {"highlight":{"id":"p","target":{"box":[400,200,400,300]},"style":"box"}},
+        {"highlight":{"id":"m","target":{"box":[560,310,80,10]},"style":"box"}},
+        {"callout":{"id":"c","target":{"box":[580,340,40,20]},"text":"Save"}}
+    ])])
+    .expect("prepared");
+    let (panel, obstacle, label) = (
+        item(&result, "p").bounds,
+        item(&result, "m").bounds,
+        item(&result, "c").bounds,
+    );
+    assert!(
+        label.origin.y >= panel.max().y,
+        "{label:?} is below {panel:?}"
+    );
+    let [from, to] = {
+        let points = leader(&item(&result, "c")).0;
+        [points[0], points[1]]
+    };
+    for at in 0..=100u8 {
+        let point = from + (to - from) * (f32::from(at) / 100.0);
+        let inside = point.x > obstacle.origin.x
+            && point.x < obstacle.max().x
+            && point.y > obstacle.origin.y
+            && point.y < obstacle.max().y;
+        assert!(
+            !inside,
+            "{point:?} of {from:?}..{to:?} crosses {obstacle:?}"
+        );
+    }
+}
+
+#[test]
+fn a_leader_over_an_underline_stays_out_of_its_field_s_text() {
+    let field = [600, 300, 40, 20];
+    let result = prepared(&[json!([
+        {"highlight":{"id":"h","target":{"box":field},"style":"underline"}},
+        {"callout":{"id":"c","target":{"box":field},"text":"Save"}}
+    ])])
+    .expect("prepared");
+    let points = leader(&item(&result, "c")).0;
+    let [from, to] = [points[0], points[1]];
+    assert!(to.y <= 300.0 + 1e-3, "{from:?}..{to:?} enters the field");
+    assert!(
+        on_edge(rect([598.0, 298.0, 44.0, 24.0]), to),
+        "{to:?} is off the padded edge"
+    );
+}
+
+/// Whether the item paints `text`.
+fn writes(item: &Item, text: &str) -> bool {
+    item.primitives
+        .iter()
+        .any(|primitive| matches!(primitive, Prim::Text { text: written, .. } if written.as_str() == text))
+}
+
+/// Whether the item paints a leader.
+fn draws_line(item: &Item) -> bool {
+    item.primitives
+        .iter()
+        .any(|primitive| matches!(primitive, Prim::Line { .. }))
+}
+
+/// Samples a leader segment, panicking at the first point inside `field`.
+fn stays_off(from: Vec2, to: Vec2, field: Rect) {
+    for at in 0..=100u8 {
+        let point = from + (to - from) * (f32::from(at) / 100.0);
+        assert!(
+            !(point.x > field.origin.x
+                && point.x < field.max().x
+                && point.y > field.origin.y
+                && point.y < field.max().y),
+            "{point:?} of {from:?}..{to:?} cuts {field:?}"
+        );
+    }
+}
+
+#[test]
+fn a_ref_leader_never_cuts_through_its_field() {
+    // Only the top chip fits between the picture's edges, and the bar is under the field.
+    let field = rect([15.0, 710.0, 1250.0, 5.0]);
+    let result = prepared(&[json!([
+        {"highlight":{"id":"h","style":"underline","target":{"box":[15,710,1250,5]}}},
+        {"callout":{"id":"c","text":"A","side":"top","target":{"ref":"h"}}}
+    ])])
+    .expect("prepared");
+    let points = leader(&item(&result, "c")).0;
+    stays_off(points[0], points[1], field);
+}
+
+#[test]
+fn a_ref_leader_stops_at_a_field_between_blockers() {
+    // An underline between two marks, so only top or bottom can fit.
+    let field = rect([600.0, 706.0, 40.0, 6.0]);
+    let result = prepared(&[json!([
+        {"highlight":{"id":"l","target":{"box":[540,690,50,25]},"style":"box"}},
+        {"highlight":{"id":"r","target":{"box":[645,690,50,25]},"style":"box"}},
+        {"highlight":{"id":"h","target":{"box":[600,706,40,6]},"style":"underline"}},
+        {"callout":{"id":"c","target":{"ref":"h"},"text":"Save"}}
+    ])])
+    .expect("prepared");
+    let label = item(&result, "c");
+    assert_eq!(
+        label.bounds,
+        rect([600.0, 691.0, 40.0, 15.0]),
+        "a fitting label stays"
+    );
+    assert!(writes(&label, "Save"), "the label paints its text");
+    assert!(
+        label.bounds.max().y <= field.origin.y + 1e-3,
+        "{:?} is not flush above {field:?}",
+        label.bounds
+    );
+    assert!(!draws_line(&label), "a flush label draws no leader");
+}
+
+#[test]
+fn a_rounded_ref_leader_stops_at_its_field() {
+    // The panel leaves only the requested top-right chip, whose sharp segment misses the
+    // field but whose painted one cuts it.
+    let field = rect([605.0, 668.0, 70.0, 18.0]);
+    let result = prepared(&[json!([
+        {"highlight":{"id":"p","style":"box","target":{"box":[600,60,80,635]}}},
+        {"highlight":{"id":"h","style":"underline","target":{"box":[605,668,70,18]}}},
+        {"callout":{"id":"c","text":"A","side":"top-right","target":{"ref":"h"}}}
+    ])])
+    .expect("prepared");
+    let points = leader(&item(&result, "c")).0;
+    stays_off(points[0], points[1], field);
+    assert!(
+        (points[1] - Vec2::new(675.0, 668.0)).x.abs() < 1e-3
+            && (points[1] - Vec2::new(675.0, 668.0)).y.abs() < 1e-3,
+        "{:?} does not stop at the near edge",
+        points[1]
+    );
+}
+
+#[test]
+fn a_flush_label_gives_way_to_an_open_side() {
+    // A narrow row: the top chip lands on the field and would draw no leader at all, while the
+    // bottom side reaches the underline cleanly, so the bottom is preferred.
+    let field = rect([600.0, 308.0, 40.0, 6.0]);
+    let result = prepared(&[json!([
+        {"highlight":{"id":"h","style":"underline","target":{"box":[600,308,40,6]}}},
+        {"callout":{"id":"c","text":"A","target":{"ref":"h"}}}
+    ])])
+    .expect("prepared");
+    let label = item(&result, "c");
+    assert!(
+        label.bounds.origin.y >= field.max().y,
+        "{:?} is not below {field:?}",
+        label.bounds
+    );
+    let points = leader(&label).0;
+    stays_off(points[0], points[1], field);
+}
+
+#[test]
+fn a_ref_leader_to_an_arrow_stays_out_of_its_field() {
+    // A huge marker wash leaves only the top side.
+    let field = rect([600.0, 100.0, 80.0, 3.0]);
+    let result = prepared(&[json!([
+        {"highlight":{"id":"h","style":"arrow","target":{"box":[600,100,80,3]}}},
+        {"highlight":{"id":"m","style":"marker","pad":35,"target":{"box":[40,140,1200,540]}}},
+        {"callout":{"id":"c","text":"A","target":{"ref":"h"}}}
+    ])])
+    .expect("prepared");
+    let label = item(&result, "c");
+    assert!(writes(&label, "A"), "the label paints its text");
+    assert!(
+        label.bounds.max().y <= field.origin.y + 1e-3,
+        "{:?} is not flush above {field:?}",
+        label.bounds
+    );
+    assert!(!draws_line(&label), "a flush label draws no leader");
+}
+
+#[test]
+fn a_right_leader_on_a_ring_meets_its_painted_border() {
+    // A nearly circular ring: its inner core collapses on both axes.
+    let field = [15, 15, 33, 33];
+    for target in [json!({"box":field}), json!({"ref":"h"})] {
+        let result = prepared(&[json!([
+            {"highlight":{"id":"h","target":{"box":field},"style":"ring"}},
+            {"callout":{"id":"c","target":target,"text":"A","side":"right"}}
+        ])])
+        .expect("prepared");
+        let (outer, radius, ..) = outline(&rects(&item(&result, "h")), 0x00FF_FFFF);
+        let to = leader(&item(&result, "c")).0[1];
+        let delta = to - outer.center();
+        assert!(
+            (delta.x.hypot(delta.y) - radius).abs() < 1e-3,
+            "{to:?} is off {outer:?} (r {radius})"
+        );
+    }
+}
+
+#[test]
+fn a_corner_leader_ends_on_a_spotlight_s_rounded_border() {
+    let field = [100, 100, 20, 20];
+    for target in [json!({"box":field}), json!({"ref":"h"})] {
+        let result = prepared(&[json!([
+            {"highlight":{"id":"h","target":{"box":field},"style":"spotlight"}},
+            {"callout":{"id":"c","target":target,"text":"A","side":"top-right"}}
+        ])])
+        .expect("prepared");
+        let (outer, radius, ..) = outline(&rects(&item(&result, "h")), 0x00FF_FFFF);
+        let to = leader(&item(&result, "c")).0[1];
+        let centre = Vec2::new(outer.max().x - radius, outer.origin.y + radius);
+        let delta = to - centre;
+        assert!(
+            (delta.x.hypot(delta.y) - radius).abs() < 1e-3,
+            "{to:?} is off {outer:?} (r {radius})"
+        );
+    }
+}
+
+#[test]
+fn a_corner_leader_ends_on_the_mark_s_rounded_border() {
+    let field = [600, 300, 40, 20];
+    for (name, style, target) in [
+        ("box", "box", json!({"box":field})),
+        ("ring", "ring", json!({"box":field})),
+        ("ref", "box", json!({"ref":"h"})),
+    ] {
+        let result = prepared(&[json!([
+            {"highlight":{"id":"h","target":{"box":field},"style":style}},
+            {"callout":{"id":"c","target":target,"text":"Save","side":"top-right"}}
+        ])])
+        .expect("prepared");
+        let (outer, radius, ..) = outline(&rects(&item(&result, "h")), 0x00FF_FFFF);
+        let to = leader(&item(&result, "c")).0[1];
+        // The leader ends on the corner's arc, not on the sharp corner of the bounds.
+        let centre = Vec2::new(outer.max().x - radius, outer.origin.y + radius);
+        let delta = to - centre;
+        assert!(
+            (delta.x.hypot(delta.y) - radius).abs() < 1e-3,
+            "{name}: {to:?} is off {outer:?} (r {radius})"
+        );
+        assert!(
+            delta.x >= -1e-3 && delta.y <= 1e-3,
+            "{name}: {to:?} inward of the corner"
+        );
+    }
+}
+
+#[test]
+fn a_mark_shortens_its_padding_rather_than_cross_another_mark() {
+    // Two 60x18 cells six canvas units apart: the default outline would reach into the other.
+    let result = prepared(&[json!([
+        {"highlight":{"id":"a","target":{"box":[100,100,60,18]},"style":"box"}},
+        {"highlight":{"id":"b","target":{"box":[166,100,60,18]},"style":"box"}}
+    ])])
+    .expect("prepared");
+    let (a, b) = (item(&result, "a").bounds, item(&result, "b").bounds);
+    assert!(!a.intersects(b), "{a:?} meets {b:?}");
+}
+
+#[test]
+fn adjacent_fields_have_a_full_physical_row_of_leader_ink() {
+    let fields = json!([
+        {"highlight":{"id":"a","target":{"box":[456,300,120,18]},"style":"box"}},
+        {"callout":{"id":"top","target":{"ref":"a"},"text":"A","side":"right"}},
+        {"highlight":{"id":"b","target":{"box":[456,324,120,18]},"style":"box"}},
+        {"callout":{"id":"bottom","target":{"ref":"b"},"text":"B","side":"right"}}
+    ]);
+    for (dpi, scale) in [(96, 1.0), (144, 1.5), (120, 1.25)] {
+        let display = ScreenDisplay { dpi, ..DISPLAY };
+        let mut begin = model_header();
+        screen::stamp(&mut begin, PICTURE, display).expect("stamped");
+        let result = prepared_on(begin.clone(), std::slice::from_ref(&fields)).expect("prepared");
+        let mut view = SceneView::new(&result.after, 1);
+        assert!(view.set_screen(&begin, Some(display)));
+        let mut frame = Frame::new();
+        view.frame(u64::MAX, &mut frame).expect("settled");
+        for (name, mark, y) in [("bottom", "b", 324.0), ("top", "a", 300.0)] {
+            let chip = item(&result, name);
+            let (points, width, ..) = leader(&chip);
+            let rim = outline(&rects(&item(&result, mark)), screen::MARK_EDGE_RGB);
+            let field = rect([456.0, y, 120.0, 18.0]);
+            assert!(clears(field, rim) && on_edge(rim.0, points[1]));
+            assert!(on_edge(chip.bounds, points[0]));
+            assert_eq!(points[0].x, chip.bounds.origin.x);
+            assert_eq!(points[1].x, rim.0.max().x);
+            stays_off(points[0], points[1], field);
+            assert_eq!(points[0].y, points[1].y);
+            let shown = frame
+                .items()
+                .iter()
+                .find(|i| i.handle == chip.handle)
+                .expect("shown");
+            let pose = Affine::pose(scale, 0.0, Vec2::default()).compose(shown.transform);
+            let center = pose.point(points[1]).y;
+            assert_eq!(width * pose.0[3], scale, "one logical pixel");
+            assert!((center - 2.0 * field.center().y).abs() <= scale * 0.5);
+            match dpi {
+                96 => assert_eq!(center, 2.0 * field.center().y + 0.5),
+                144 => assert_eq!(center, 2.0 * field.center().y + 0.75),
+                120 if name == "bottom" => assert_eq!(center, 665.625),
+                _ => {}
+            }
+            let half = scale * 0.5;
+            let (low, high) = (center - half, center + half);
+            assert!(
+                low.ceil() + 1.0 <= high,
+                "{name} at {dpi}: y=[{low},{high}]"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_leader_uses_the_other_row_when_its_stroke_would_enter_a_field() {
+    let mut begin = model_header();
+    screen::stamp(
+        &mut begin,
+        PICTURE,
+        ScreenDisplay {
+            dpi: 120,
+            ..DISPLAY
+        },
+    )
+    .expect("stamped");
+    let result = prepared_on(
+        begin,
+        &[json!([
+            {"callout":{"id":"c","target":{"box":[456,300,120,18]},"text":"A","side":"right"}},
+            {"highlight":{"id":"bar","target":{"box":[580,309.4375,2,2]},"style":"underline"}}
+        ])],
+    )
+    .expect("prepared");
+    let (points, width, ..) = leader(&item(&result, "c"));
+    assert_eq!((points[0].x, points[1].x), (584.75, 578.5));
+    assert_eq!(points[0].y, points[1].y);
+    assert_eq!(width, 0.625);
+    let y = points[0].y * 2.0;
+    assert!(y + width <= 618.875, "ink enters the neighbour");
+    assert!((y - width).ceil() + 1.0 <= y + width, "no full row at {y}");
+    assert!((y - 618.0).abs() <= width);
+}
+
+#[test]
+fn a_later_chip_and_a_leader_keep_clear_in_either_order_across_steps() {
+    let mut begin = model_header();
+    screen::stamp(
+        &mut begin,
+        PICTURE,
+        ScreenDisplay {
+            dpi: 120,
+            ..DISPLAY
+        },
+    )
+    .expect("stamped");
+    let a =
+        json!({"callout":{"id":"a","target":{"box":[456,308.5,120,1]},"text":"A","side":"right"}});
+    let b = json!({"callout":{"id":"b","target":{"box":[574,334.5,2,2]},"text":"B","side":"top"}});
+    let far =
+        json!([{"highlight":{"id":"u","style":"underline","target":{"box":[100,100,10,10]}}}]);
+    for put in [json!([a, b]), json!([b, a])] {
+        let first = prepared_on(begin.clone(), std::slice::from_ref(&put)).expect("prepared");
+        let next = prepared_on(begin.clone(), &[put, far.clone()]).expect("updated");
+        let (p, width, ..) = leader(&item(&first, "a"));
+        assert_eq!((p[0].x, p[1].x), (584.75, 578.5));
+        assert_eq!(p[0].y, p[1].y);
+        let ink = rect([578.5, p[1].y - width * 0.5, 6.25, width]);
+        let chip = item(&first, "b").bounds;
+        assert!(!chip.intersects(ink), "{chip:?} overlaps {ink:?}");
+        assert!((p[0].y * 2.0 - width).ceil() + 1.0 <= p[0].y * 2.0 + width);
+        for name in ["a", "b"] {
+            let before = item(&first, name);
+            let after = item(&next, name);
+            assert_eq!(before.bounds, after.bounds);
+            assert_eq!(leader(&before).0, leader(&after).0);
+        }
+    }
+}
+
+#[test]
+fn a_cached_side_keeps_its_clear_leader_not_the_blocked_logical_line() {
+    let mut begin = model_header();
+    let display = ScreenDisplay {
+        size: [1366, 768],
+        dpi: 120,
+        ..DISPLAY
+    };
+    screen::stamp(&mut begin, [1280, 719], display).expect("stamped");
+    let put = json!([
+        {"callout":{"id":"a","text":"A","side":"right","target":{"box":[456,95.75,120,0.75]}}},
+        {"callout":{"id":"b","text":"B","side":"top","target":{"box":[574,134.6875,2,2]}}},
+        {"highlight":{"id":"d","style":"underline","target":{"box":[589,93.390_625,3,2]}}}
+    ]);
+    let first = prepared_on(begin.clone(), std::slice::from_ref(&put)).expect("prepared");
+    let a = item(&first, "a");
+    let b = item(&first, "b");
+    let (p, width, ..) = leader(&a);
+    assert_eq!(p[0].x, a.bounds.origin.x);
+    assert!(p[0].x > p[1].x && p[1].x > 576.0);
+    assert_eq!(p[0].y, p[1].y);
+    assert!(p[1].y > 95.75 && p[1].y < 96.5);
+    let (low, high) = (p[0].y - width * 0.5, p[0].y + width * 0.5);
+    assert!(low >= 95.390_625 && high <= b.bounds.origin.y);
+    assert!(b.bounds.max().y < 134.6875 && b.bounds.max().x > p[1].x);
+    let axis = screen::placement(display, [1280.0, 719.0], display)
+        .expect("matched")
+        .0[3]
+        * 1.25;
+    assert!(low * axis <= 102.0 && high * axis >= 103.0);
+
+    let far =
+        json!([{"highlight":{"id":"u","style":"underline","target":{"box":[100,100,10,10]}}}]);
+    let next = prepared_on(begin.clone(), &[put.clone(), far]).expect("updated");
+    for (name, before) in [("a", &a), ("b", &b)] {
+        let after = item(&next, name);
+        assert_eq!(after.handle, before.handle);
+        assert_eq!(
+            after.bounds, before.bounds,
+            "{p:?} stays clear of {:?}",
+            b.bounds
+        );
+        assert_eq!(leader(&after).0, leader(before).0);
+    }
+
+    for obstacle in [[589.0, 95.5, 3.0, 1.125], [577.0, 95.875, 2.0, 0.1875]] {
+        let near = json!([{"highlight":{"id":"u","style":"underline","target":{"box":obstacle}}}]);
+        let blocked = prepared_on(begin.clone(), &[put.clone(), near]).expect("obstructed");
+        assert!(
+            item(&blocked, "a").bounds.max().y < 95.75,
+            "must give up the right side for {obstacle:?}"
+        );
+    }
+}
+
+#[test]
+fn a_leader_fills_a_row_even_when_its_centre_is_blocked() {
+    let mut begin = model_header();
+    screen::stamp(
+        &mut begin,
+        PICTURE,
+        ScreenDisplay {
+            dpi: 120,
+            ..DISPLAY
+        },
+    )
+    .expect("stamped");
+    for top in [300.15625, 300.1875] {
+        let result = prepared_on(
+            begin.clone(),
+            &[json!([
+                {"callout":{"id":"a","target":{"box":[456,top,120,18]},"text":"A","side":"right"}},
+                {"highlight":{"id":"bar","target":{"box":[580,309.53125,2,2]},"style":"underline"}}
+            ])],
+        )
+        .expect("prepared");
+        let (p, width, ..) = leader(&item(&result, "a"));
+        assert_eq!((p[0].x, p[1].x), (584.75, 578.5));
+        assert_eq!(p[0].y, p[1].y);
+        let y = p[1].y * 2.0;
+        assert!(y + width <= 619.0625, "ink enters the neighbour at {y}");
+        assert!(y - width <= 618.0 && y + width >= 619.0, "split row at {y}");
+    }
+}
+
+#[test]
+fn a_bare_leader_aims_inside_the_field_not_just_its_padding() {
+    let panel =
+        json!({"highlight":{"id":"p","style":"box","target":{"box":[78.4375,224,200,200]}}});
+    let neighbour = json!({"highlight":{"id":"b","style":"underline","target":{"box":[178.578_125,321.375,30,18]}}});
+    let label =
+        json!({"callout":{"id":"a","text":"A","side":"top","target":{"box":[148.5625,324,30,18]}}});
+    for put in [json!([panel, neighbour, label]), json!([panel, label])] {
+        let points = portrait_leader(put);
+        assert!(
+            points[1].x > 148.5625 && points[1].x < 178.5625,
+            "{points:?} misses A"
+        );
+    }
+}
+
+#[test]
+fn a_bare_leader_does_not_point_at_a_field_in_the_gap() {
+    let points = portrait_leader(json!([
+        {"callout":{"id":"a","text":"A","side":"top","target":{"box":[118.4375,324,120,18]}}},
+        {"callout":{"id":"b","text":"B","side":"right","target":{"box":[178.578_125,321.375,90,2.5]}}}
+    ]));
+    assert!(
+        points[1].x > 118.4375 && points[1].x < 178.578_13,
+        "{points:?} must reach A before B"
+    );
+}
+
+fn portrait_leader(put: Value) -> Vec<Vec2> {
+    let mut begin = model_header();
+    let display = ScreenDisplay {
+        size: [768, 1366],
+        dpi: 120,
+        ..DISPLAY
+    };
+    screen::stamp(&mut begin, [404, 720], display).expect("stamped");
+    let result = prepared_on(begin.clone(), std::slice::from_ref(&put)).expect("prepared");
+    let points = leader(&item(&result, "a")).0;
+    assert_eq!(points[0].x, points[1].x, "vertical leader");
+    assert!(
+        points[0].y < points[1].y && (points[1].y - 321.364_56).abs() < 0.001,
+        "the butt stays on the top of A's padding"
+    );
+    let unrelated =
+        json!([{"highlight":{"id":"u","style":"underline","target":{"box":[10,10,20,10]}}}]);
+    let updated = prepared_on(begin, &[put, unrelated]).expect("updated");
+    assert_eq!(leader(&item(&updated, "a")).0, points, "unrelated update");
+    points
+}
+
+#[test]
+fn a_leader_covers_a_whole_pixel_on_each_independently_scaled_axis() {
+    for (dpi, size, picture, target, side) in [
+        (
+            120_u16,
+            [1366, 768],
+            [1280, 719],
+            [456, 324, 120, 18],
+            "right",
+        ),
+        (120, [768, 1366], [404, 720], [118, 324, 120, 18], "top"),
+        (192, [3456, 2234], [1113, 720], [456, 300, 120, 18], "right"),
+    ] {
+        let display = ScreenDisplay {
+            size,
+            dpi: u32::from(dpi),
+            ..DISPLAY
+        };
+        let mut begin = model_header();
+        screen::stamp(&mut begin, picture, display).expect("stamped");
+        let result = prepared_on(
+            begin,
+            &[json!([
+                {"callout":{"id":"c","target":{"box":target},"text":"A","side":side}}
+            ])],
+        )
+        .expect("prepared");
+        let (p, width, ..) = leader(&item(&result, "c"));
+        let [x, y] = picture.map(|v| f32::from(u16::try_from(v).expect("picture")));
+        let pose = screen::placement(display, [x, y], display).expect("matched display");
+        let (at, axis) = if side == "right" {
+            assert_eq!(p[0].y, p[1].y);
+            (p[0].y, pose.0[3])
+        } else {
+            assert_eq!(p[0].x, p[1].x);
+            (p[0].x, pose.0[0])
+        };
+        let scale = axis * (f32::from(dpi) / 96.0);
+        if dpi == 192 {
+            assert!((at * scale - 959.0).abs() < 0.001, "keep the 2× run");
+        }
+        let low = (at - width * 0.5) * scale;
+        let high = (at + width * 0.5) * scale;
+        assert!(low.ceil() + 1.0 <= high, "{side}: [{low}, {high}]");
+    }
+}
+
+#[test]
+fn adjacent_fields_leave_page_between_their_white_edges_at_each_display_scale() {
+    use kumochi_scene::{
+        display::{rect_corners, rounded_outline},
+        limits::MAX_SCREEN_SCALE,
+    };
+
+    let fields = json!([
+        {"highlight":{"id":"a","target":{"box":[456,300,120,18]},"style":"box"}},
+        {"highlight":{"id":"b","target":{"box":[456,324,120,18]},"style":"box"}}
+    ]);
+    let page = rect([456.0, 320.5, 120.0, 1.0]);
+    for (dpi, stroke, width) in [(96, 2.0, 4.0), (120, 2.5, 5.0), (144, 3.0, 5.0)] {
+        let mut begin = model_header();
+        screen::stamp(&mut begin, PICTURE, ScreenDisplay { dpi, ..DISPLAY }).expect("stamped");
+        let result = prepared_on(begin, std::slice::from_ref(&fields)).expect("prepared");
+        for (name, y) in [("a", 300.0), ("b", 324.0)] {
+            let drawn = rects(&item(&result, name));
+            let rim = outline(&drawn, screen::MARK_EDGE_RGB);
+            let ink = outline(&drawn, MARK_RGB);
+            let field = rect([456.0, y, 120.0, 18.0]);
+            assert!(clears(field, rim) && clears(field, ink), "{name} at {dpi}");
+            assert_eq!(ink.3.expect("stroke").1 * 2.0, stroke);
+            let band = rim.3.expect("edge").1;
+            assert_eq!(band * 2.0, width);
+            assert!(inside(ink.0, rim.0));
+            assert!(!rim.0.intersects(page), "{name} at {dpi}: {:?}", rim.0);
+            let hole = Rect::centered(rim.0.center(), rim.0.size - Vec2::new(band, band) * 2.0);
+            let (radius, pieces) = rect_corners(rim.0, rim.1, MAX_SCREEN_SCALE);
+            assert!(
+                rounded_outline(hole, radius - band, u32::try_from(pieces).expect("pieces"))
+                    .any(|[x, y]| x + y <= field.origin.x + field.origin.y),
+                "{name} at {dpi}: the flattened rim clips the top-left corner"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_tiny_pad_keeps_the_flattened_corner_off_the_field() {
+    use kumochi_scene::{
+        display::{rect_corners, rounded_outline},
+        limits::MAX_SCREEN_SCALE,
+    };
+
+    let display = ScreenDisplay {
+        size: [2560, 1600],
+        ..DISPLAY
+    };
+    let mut begin = model_header();
+    screen::stamp(&mut begin, [1152, 720], display).expect("stamped");
+    let fields = json!([
+        {"highlight":{"id":"a","target":{"box":[465,329,120,18]},"style":"box","pad":0.01}},
+        {"highlight":{"id":"b","target":{"box":[465,356,120,18]},"style":"box","pad":0.01}}
+    ]);
+    let result = prepared_on(begin, &[fields]).expect("prepared");
+    let (outer, radius, _, border) = outline(&rects(&item(&result, "a")), screen::MARK_EDGE_RGB);
+    let band = border.expect("edge").1;
+    let hole = Rect {
+        origin: outer.origin + Vec2::new(band, band),
+        size: outer.size - Vec2::new(band, band) * 2.0,
+    };
+    let (radius, pieces) = rect_corners(outer, radius, MAX_SCREEN_SCALE);
+    assert!(
+        rounded_outline(hole, radius - band, u32::try_from(pieces).expect("pieces"))
+            .any(|[x, y]| x + y <= 465.0 + 329.0),
+        "the flattened white rim clips the field's top-left corner"
+    );
+}
+
+/// Nine 60x18 cells on a 64x22 pitch: four canvas units between neighbours on every side.
+fn dense_cells() -> Vec<[f32; 4]> {
+    (-1..=1)
+        .flat_map(|row: i16| {
+            (-1..=1).map(move |col: i16| {
+                [
+                    664.0 + f32::from(col) * 64.0,
+                    340.0 + f32::from(row) * 22.0,
+                    60.0,
+                    18.0,
+                ]
+            })
+        })
+        .collect()
+}
+
+/// One 60x18 box mark, beside another `gap` canvas units to its right.
+fn pair(gap: f32) -> Item {
+    let result = prepared(&[json!([
+        {"highlight":{"id":"a","target":{"box":[100,100,60,18]},"style":"box"}},
+        {"highlight":{"id":"b","target":{"box":[160.0 + gap,100,60,18]},"style":"box"}}
+    ])])
+    .expect("prepared");
+    item(&result, "a")
+}
+
+#[test]
+fn a_shrinking_gap_shrinks_the_corner_before_it_squares_it() {
+    // Sweep the gap where the corner's growth runs out: the corner gives way smoothly and
+    // never snaps square as the padding jumps back.
+    let mut gap = 7.0;
+    let mut last = outline(&rects(&pair(gap)), 0x00FF_FFFF).1;
+    while gap > 4.5 {
+        gap -= 0.05;
+        let white = outline(&rects(&pair(gap)), 0x00FF_FFFF).1;
+        assert!(
+            white <= last + 1e-3,
+            "the corner grows as the {gap} gap shrinks"
+        );
+        assert!(
+            last - white < 0.15,
+            "the corner jumps at the {gap} gap: {last} to {white}"
+        );
+        last = white;
+    }
+    assert!(last > 2.5, "a corner is left at the floor: {last}");
+}
+
+#[test]
+fn diagonal_marks_at_four_units_keep_their_painted_outlines_apart() {
+    // Two cells of the 4-unit grid touching only at a corner: the gap on each axis is 4.
+    let result = prepared(&[json!([
+        {"highlight":{"id":"a","target":{"box":[600,318,60,18]},"style":"box"}},
+        {"highlight":{"id":"b","target":{"box":[664,340,60,18]},"style":"box"}}
+    ])])
+    .expect("prepared");
+    let (a, b) = (item(&result, "a"), item(&result, "b"));
+    assert!(
+        !a.bounds.intersects(b.bounds),
+        "{:?} meets {:?}",
+        a.bounds,
+        b.bounds
+    );
+    for (mark, target) in [
+        (a, [600.0, 318.0, 60.0, 18.0]),
+        (b, [664.0, 340.0, 60.0, 18.0]),
+    ] {
+        let drawn = rects(&mark);
+        assert!(clears(rect(target), outline(&drawn, 0x00FF_FFFF)));
+        assert!(clears(rect(target), outline(&drawn, MARK_RGB)));
+    }
+}
+
+#[test]
+fn a_mark_added_later_shrinks_an_earlier_mark_as_one_step_would() {
+    let a = json!([{"highlight":{"id":"a","target":{"box":[600,318,60,18]},"style":"box"}}]);
+    let b = json!([{"highlight":{"id":"b","target":{"box":[664,340,60,18]},"style":"box"}}]);
+    let incremental = prepared(&[a, b]).expect("prepared");
+    let together = prepared(&[json!([
+        {"highlight":{"id":"a","target":{"box":[600,318,60,18]},"style":"box"}},
+        {"highlight":{"id":"b","target":{"box":[664,340,60,18]},"style":"box"}}
+    ])])
+    .expect("prepared");
+    for name in ["a", "b"] {
+        assert_eq!(
+            item(&incremental, name).bounds,
+            item(&together, name).bounds,
+            "{name} does not see the other mark"
+        );
+    }
+}
+
+#[test]
+fn crowded_marks_keep_their_painted_strokes_apart_without_thinning() {
+    let cells = dense_cells();
+    let put: Vec<Value> = cells
+        .iter()
+        .enumerate()
+        .map(|(at, cell)| json!({"highlight":{"id":format!("h{at}"),"target":{"box":cell},"style":"box"}}))
+        .collect();
+    let result = prepared(&[json!(put)]).expect("prepared");
+    // Each mark's whole painted outline, the outer white edge, and its two tones.
+    let marks: Vec<(Rect, Drawn, Drawn)> = (0..cells.len())
+        .map(|at| {
+            let drawn = rects(&item(&result, &format!("h{at}")));
+            (
+                drawn
+                    .iter()
+                    .map(|(rect, ..)| *rect)
+                    .reduce(Rect::union)
+                    .expect("a painted outline"),
+                outline(&drawn, 0x00FF_FFFF),
+                outline(&drawn, MARK_RGB),
+            )
+        })
+        .collect();
+    for (at, (_, white, purple)) in marks.iter().enumerate() {
+        let target = rect(cells[at]);
+        assert!(clears(target, *white), "mark {at}'s edge covers it");
+        assert!(clears(target, *purple), "mark {at}'s stroke covers it");
+    }
+    for a in 0..marks.len() {
+        for b in a + 1..marks.len() {
+            assert!(
+                !marks[a].0.intersects(marks[b].0),
+                "marks {a} and {b} paint over each other: {:?} {:?}",
+                marks[a].0,
+                marks[b].0
+            );
+        }
+    }
+    // Crowding changes the corners only: both tones keep their designed widths.
+    assert_eq!(marks[4].1.3.expect("edge").1, 2.0);
+    assert_eq!(marks[4].2.3.expect("stroke").1, 1.0);
+}
+
+#[test]
+fn a_matching_pair_takes_one_short_identifier_on_both_sides() {
+    // Two documents side by side, each holding its copy of the same fact.
+    let left = [120.0, 300.0, 140.0, 18.0];
+    let right = [820.0, 300.0, 140.0, 18.0];
+    let result = prepared(&[json!([
+        {"callout":{"id":"left-label","target":{"box":left},"text":"A","side":"top"}},
+        {"callout":{"id":"right-label","target":{"box":right},"text":"A","side":"top"}}
+    ])])
+    .expect("both labels are admitted, with the same text");
+    for (id, own, other) in [("left-label", left, right), ("right-label", right, left)] {
+        let label = item(&result, id);
+        assert!(
+            label
+                .primitives
+                .iter()
+                .any(|prim| matches!(prim, Prim::Text { text, .. } if text.as_str() == "A")),
+            "{id} writes the shared identifier"
+        );
+        assert!(!label.bounds.intersects(rect(own)));
+        let (points, ..) = leader(&label);
+        let to = points[1];
+        // The leader ends on this document's field, not the other one's.
+        let near = |area: [f32; 4]| {
+            let area = rect(area);
+            to.x >= area.origin.x - 2.0
+                && to.x <= area.max().x + 2.0
+                && to.y >= area.origin.y - 2.0
+                && to.y <= area.max().y + 2.0
+        };
+        assert!(near(own), "{id} leads to its own field: {to:?}");
+        assert!(
+            !near(other),
+            "{id} does not lead to the other field: {to:?}"
+        );
+    }
+    assert_ne!(
+        item(&result, "left-label").bounds,
+        item(&result, "right-label").bounds
+    );
+}
+
+#[test]
+fn a_screen_step_keeps_its_animation_so_it_is_refused() {
+    let step = record(&json!({"step":{"id":"s","put":[
+        {"highlight":{"id":"a","target":{"box":[10,10,90,40]}}},
+        {"anim":{"target":"ghost","track":"x","keys":[[0,0],[9,9]]}}
+    ]}}));
+    let Ok(Record::Step(step)) = step else {
+        panic!("a screen step")
+    };
+    let mut alone = step.clone();
+    alone.put = Bounded::new(step.put.iter().take(1).cloned().collect()).expect("one mark");
+    let scene = SceneState::begin(header()).expect("scene");
+    let global = GlobalBudget::default();
+    scene.admit(&alone, &global).expect("the mark alone draws");
+    assert_eq!(scene.without_lone_anims(&step), None);
+    assert_eq!(
+        scene
+            .admit(&step, &global)
+            .expect_err("no tracks here")
+            .code,
+        ErrorCode::Unsupported
+    );
 }

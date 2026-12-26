@@ -10,17 +10,19 @@ use kumochi_protocol::message::{
 };
 use kumochi_scene::deferred::Deferred;
 use kumochi_scene::text::Bounded;
+use kumochi_shell_core::input::shortcut::binding::Target as ShortcutTarget;
 use kumochi_shell_core::presence::dock::Shown;
 use kumochi_shell_core::presence::kumo::Mood;
 use kumochi_shell_core::presence::role::Role;
-use kumochi_shell_core::presence::wanted::Landing;
+use kumochi_shell_core::presence::wanted::{Event, Landing};
 use kumochi_shell_core::presenter::fixture::{commit_frame, header, rect};
 use kumochi_shell_core::speaker::Command;
 
 use super::hold::tests as hold_tests;
 use super::*;
 use crate::platform::backstop::Limit;
-use crate::platform::shortcut::names::{DEFAULT, LEFT_CTRL, TALK};
+use crate::platform::shortcut::names::{CTRL, DEFAULT, LEFT_CTRL, TALK};
+use crate::platform::shortcut::tests::escape_line;
 use crate::ui::theme::Backdrop;
 
 #[path = "shell/chat/compose_tests.rs"]
@@ -31,6 +33,8 @@ mod edits;
 pub(in crate::platform::shell) mod escape;
 #[path = "shell/chat/issues_tests.rs"]
 mod issues;
+#[path = "shell/chat/stored_drawing_tests.rs"]
+mod stored_drawing;
 #[path = "shell/chat/tasks_tests.rs"]
 mod tasks;
 
@@ -104,6 +108,7 @@ fn name(act: Option<&Act>) -> &'static str {
         Some(Act::TrayQuit(_)) => "tray quit",
         Some(Act::Restart) => "restart",
         Some(Act::End(..)) => "end",
+        Some(Act::RetryNarration(..)) => "retry narration",
         Some(Act::Preview(..)) => "voice preview",
         Some(Act::Waiting) => "waiting",
         Some(Act::Retry(_)) => "retry",
@@ -527,6 +532,112 @@ fn a_quit_from_a_placed_idle_dock_asks_the_retire_and_nothing_else() {
 }
 
 #[test]
+fn a_dock_the_system_dropped_is_asked_back_to_its_place_once() {
+    let now = Instant::now();
+    let (mut shell, _) = placed(LinkHandle::detached(), now);
+    assert_eq!(shell.placing.shown(), Shown::At(Position::Center));
+    let back = shell
+        .native(NativeEvent::DockPlaced(None), now)
+        .expect("nobody asked it hidden: its place is asked again");
+    assert_eq!(
+        (back.request.op, back.due),
+        (Op::Place(Position::Center), Some(now + ANSWER))
+    );
+    assert!(
+        shell.native(NativeEvent::DockPlaced(None), now).is_none(),
+        "one request is out"
+    );
+    let failed = back.request.answer(Outcome::Failed(Failure::Os));
+    assert!(shell.native(NativeEvent::Receipt(failed), now).is_none());
+    assert_eq!(shell.placing.shown(), Shown::Uncertain);
+    assert!(
+        shell.native(NativeEvent::DockPlaced(None), now).is_none(),
+        "a place that failed is not asked a second time"
+    );
+}
+
+/// On an ordinary connected start a dock the desktop can't take ends nothing: the shell stays up
+/// behind its tray, whose Settings still opens the window and whose Quit still quits, and the
+/// dock is shown once a display change places it. Mutation: quit when the first place fails.
+#[test]
+fn a_start_whose_dock_cannot_be_placed_keeps_the_trays_settings_and_quit() {
+    use kumochi_shell_core::presence::navigation::{Row, SettingsTarget};
+
+    let now = Instant::now();
+    let mut shell = Shell::new(LinkHandle::detached());
+    let bind = shell.start(WIRED, now).expect("wired");
+    assert!(shell.native(answered(&bind), now).is_none(), "bound");
+    assert!(shell.apply(LinkEvent::Connected(session(1))).is_some());
+    assert!(
+        shell
+            .apply(settings_at(1, DockPosition::TopCenter))
+            .is_none()
+    );
+    let place = shell
+        .owed
+        .drain(..)
+        .find_map(|owed| match owed {
+            Owed::Next(Next::Post(post)) => Some(post),
+            _ => None,
+        })
+        .expect("the settings ask the dock's place");
+    assert_eq!(place.request.op, Op::Place(Position::TopCenter));
+    let failed = place.request.answer(Outcome::Failed(Failure::Os));
+    assert!(shell.native(NativeEvent::Receipt(failed), now).is_none());
+    assert_eq!(shell.placing.shown(), Shown::Uncertain);
+    assert!(
+        !owed(&mut shell).iter().any(|owed| owed == "quit"),
+        "a dock with nowhere to go doesn't end the shell"
+    );
+
+    let target = SettingsTarget::Row(Row::ShowScreen);
+    assert!(pick(&mut shell, Pick::Settings(target), now).is_none());
+    let window = shell
+        .popout()
+        .expect("the tray's Settings opens the window with no dock");
+    assert!(shell.owed.iter().any(|owed| matches!(
+        owed,
+        Owed::Next(Next::Window(WindowAsk::Show {
+            generation,
+            landing: Landing::Settings(landed),
+        })) if *generation == window.generation && *landed == target
+    )));
+
+    shell.native(NativeEvent::DockPlaced(Some(peek_at(1.0).0)), now);
+    assert_eq!(shell.placing.shown(), Shown::At(Position::TopCenter));
+
+    shell.owed.clear();
+    assert!(pick(&mut shell, Pick::Quit, now).is_none());
+    assert!(owed(&mut shell).iter().any(|owed| owed == "quit"));
+}
+
+/// Once a quit is accepted nothing asks the dock back, before the root's `QuitBegun` or after:
+/// the quit retires it, and a dock shown again would take input the shell no longer paints.
+/// Mutation: ask a dropped dock back until the retire.
+#[test]
+fn a_dock_dropped_after_the_quit_is_accepted_is_not_asked_back() {
+    for begun in [false, true] {
+        let now = Instant::now();
+        let (mut shell, _) = placed(LinkHandle::detached(), now);
+        assert!(pick(&mut shell, Pick::Quit, now).is_none());
+        assert_eq!(owed(&mut shell), ["quit"]);
+        if begun {
+            let (proved, _proof) = async_channel::bounded(1);
+            assert!(shell.native(NativeEvent::QuitBegun(proved), now).is_none());
+        }
+        assert!(
+            shell.native(NativeEvent::DockPlaced(None), now).is_none(),
+            "begun {begun}: no place is asked on the way out"
+        );
+        let (told, _settled) = async_channel::bounded(1);
+        let retire = shell
+            .native(NativeEvent::Quitting(told), now)
+            .expect("the quit retires the binding");
+        assert_eq!(retire.request.op, Op::Retire, "begun {begun}");
+    }
+}
+
+#[test]
 fn a_due_place_fails_through_the_pump_and_a_hide_goes_behind_it() {
     let now = Instant::now();
     let mut shell = Shell::new(LinkHandle::detached());
@@ -592,9 +703,20 @@ pub(in crate::platform) fn settings_at(generation: u64, position: DockPosition) 
             microphone: None,
             warn_on_working_quit: true,
             help_instructions: None,
+            spoken_language: kumochi_protocol::message::SpokenLanguage::English,
         },
         answer: false,
     }
+}
+
+/// The chat's status alone, with nothing in the foreground.
+fn projected(
+    shell: &Shell,
+    now: Instant,
+    at: std::time::SystemTime,
+) -> kumochi_shell_core::presence::kumo::task::Projection<'_> {
+    let runs = shell.chat.runs();
+    shell.attention.project(&runs, Facts::READY, now, at)
 }
 
 #[test]
@@ -602,7 +724,7 @@ fn task_attention_follows_the_pair_and_main_thread_without_any_submitted_turn() 
     use kumochi_protocol::message::{
         Phase, TaskFact, TaskRun, TaskRunOutcome, TaskState, ThreadKind, ThreadRow, WorkingTask,
     };
-    use kumochi_shell_core::presence::kumo::{Facts, Run};
+    use kumochi_shell_core::presence::kumo::Run;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     let mut shell = Shell::new(LinkHandle::detached());
@@ -637,6 +759,7 @@ fn task_attention_follows_the_pair_and_main_thread_without_any_submitted_turn() 
                 state: TaskState::Done,
             }),
             last_line: String::new(),
+            app: None,
         })),
     };
 
@@ -656,17 +779,12 @@ fn task_attention_follows_the_pair_and_main_thread_without_any_submitted_turn() 
         shell.attention.working(),
         Some(WorkingTask { thread: task, run })
     );
-    assert_eq!(
-        shell.attention.project(Facts::READY, now, at).facts.run,
-        Run::Thinking
-    );
+    assert_eq!(projected(&shell, now, at).facts.run, Run::Thinking);
     assert!(shell.apply(phase(1, task, run, Phase::Done)).is_none());
-    assert_eq!(shell.attention.project(Facts::READY, now, at).notice, None);
+    assert_eq!(projected(&shell, now, at).notice, None);
     assert!(shell.apply(notice(1)).is_none());
     assert_eq!(
-        shell
-            .attention
-            .project(Facts::READY, now, at)
+        projected(&shell, now, at)
             .notice
             .map(|row| row.title.as_str()),
         Some("Task eight")
@@ -684,7 +802,7 @@ fn task_attention_follows_the_pair_and_main_thread_without_any_submitted_turn() 
         "opened"
     );
     assert!(shell.apply(notice(1)).is_none());
-    assert_eq!(shell.attention.project(Facts::READY, now, at).notice, None);
+    assert_eq!(projected(&shell, now, at).notice, None);
 }
 
 /// A shell with its dock bound and placed at the center, so a failed link asks the tray to offer
@@ -716,6 +834,30 @@ pub(super) fn profile(shell: &mut Shell, generation: u64) {
             .is_none()
     );
     shell.owed.clear();
+}
+
+#[cfg(windows)]
+pub(in crate::platform) fn shortcut_pump(
+    link: LinkHandle,
+    now: Instant,
+) -> (
+    kumochi_shell_core::input::shortcut::binding::Route,
+    impl FnMut(NativeEvent) -> bool,
+) {
+    let (mut shell, _) = placed(link, now);
+    shell.apply(LinkEvent::Connected(session(1)));
+    profile(&mut shell, 1);
+    let route = shell.prefs.shortcut.route();
+    assert_eq!(route.target, ShortcutTarget::Default);
+    shell.native(
+        NativeEvent::Shortcut(ShortcutEvent::Checked(route.serial, Listener::Ready)),
+        now,
+    );
+    let open = move |event| {
+        assert!(shell.native(event, now).is_none());
+        shell.panel().is_some()
+    };
+    (route, open)
 }
 
 /// What the events so far owed the root beyond their answers, in order. Kumo's facts go beside
@@ -755,7 +897,13 @@ pub(super) fn owed(shell: &mut Shell) -> Vec<String> {
             Owed::Next(Next::Note(_)) => "note".to_owned(),
             Owed::Next(Next::Post(post)) => format!("{:?}", post.request.op),
             Owed::Next(Next::Bound(_) | Next::Destroyed) => "log".to_owned(),
-            Owed::Next(Next::Typing(ask)) => format!("{ask:?}"),
+            Owed::Next(Next::Typing(ask) | Next::TypingPlaced(ask, _)) => format!("{ask:?}"),
+            Owed::Next(
+                Next::DismissAvailable(_)
+                | Next::DismissOffer(..)
+                | Next::DismissAgain { .. }
+                | Next::DismissEscape(_),
+            ) => "dismiss-picker".into(),
             Owed::Next(Next::Window(ask)) => format!("{ask:?}"),
             Owed::Next(Next::Tray(ask)) => format!("{ask:?}"),
             Owed::Next(Next::TrayGiveBack) => "tray give back".to_owned(),
@@ -786,18 +934,22 @@ pub(super) fn owed(shell: &mut Shell) -> Vec<String> {
             Owed::Next(Next::Renamed(..)) => "renamed".to_owned(),
             Owed::Next(Next::Compose(_)) => "compose".to_owned(),
             Owed::Next(Next::Composer(_)) => "composer".to_owned(),
+            Owed::Next(Next::PickImage(_)) => "pick image".to_owned(),
+            Owed::Next(Next::SealImage(_)) => "seal image".to_owned(),
             Owed::Next(Next::CopyConnectionCode(_)) => "copy connection code".to_owned(),
             Owed::Next(Next::ReadKey(_)) => "read key".to_owned(),
             Owed::Next(Next::WriteKey(_)) => "write key".to_owned(),
             Owed::Next(Next::Microphone(_)) => "microphone settings".to_owned(),
             Owed::Next(Next::Document(document)) => format!("open {document:?}"),
             Owed::Next(Next::Login(change)) => format!("login {change:?}"),
+            Owed::Next(Next::Monitors(_)) => "list the monitors".to_owned(),
             Owed::Next(Next::KeepWindow(open)) => format!("keep window {open}"),
             Owed::Next(Next::ReadKeptWindow) => "read the kept window".to_owned(),
             Owed::Next(Next::ProfileFolder) => "open the profile folder".to_owned(),
             Owed::Next(Next::Listen(_)) => "listen".to_owned(),
             Owed::Next(Next::Join(_)) => "join".to_owned(),
             Owed::Next(Next::Check(_)) => "check".to_owned(),
+            Owed::Next(Next::Taskbar(..)) => "taskbar".to_owned(),
         })
         .collect()
 }
@@ -944,6 +1096,7 @@ fn an_opening_says_the_status_alone_as_it_stands_at_that_moment() {
                 state,
             }),
             last_line: String::new(),
+            app: None,
         })
     };
     shell.apply(LinkEvent::TaskAttention {
@@ -1009,6 +1162,7 @@ fn an_open_peek_announces_completion_and_distinct_failures_without_the_task() {
                 state: TaskState::Done,
             }),
             last_line: String::new(),
+            app: None,
         })),
         task: None,
     };
@@ -1046,7 +1200,7 @@ fn an_open_peek_announces_completion_and_distinct_failures_without_the_task() {
         (
             10,
             ErrorKey::AnthropicCredit,
-            "Your Anthropic account is out of credit.",
+            "You're out of API credit. Check Billing in the Claude Console.",
         ),
     ] {
         shell.apply(run(1, id, Phase::Thinking, None));
@@ -1060,7 +1214,7 @@ fn an_open_peek_announces_completion_and_distinct_failures_without_the_task() {
     shell.apply(run(1, 11, Phase::Failed, Some(ErrorKey::AnthropicCredit)));
     assert_eq!(
         said(&mut shell).0,
-        ["Your Anthropic account is out of credit."],
+        ["You're out of API credit. Check Billing in the Claude Console."],
         "a distinct failed run need not show Working first"
     );
 }
@@ -1142,6 +1296,150 @@ fn an_erase_restart_revokes_queued_peek_speech_without_asking_the_link_to_quit()
     );
     assert!(shell.closed().is_none());
     assert!(!link.is_quitting());
+}
+
+/// A placed shell whose peek is open and whose Kumo can be pulled.
+fn pullable(link: LinkHandle, now: Instant) -> Shell {
+    let mut shell = Shell::new(link);
+    shell.pulls = pull::KumoPull::enabled();
+    let (mut shell, _) = place(shell, now);
+    shell.native(NativeEvent::DockPlaced(Some(peek_at(1.0).1)), now);
+    shell.owed.clear();
+    shell
+}
+
+fn press_kumo(shell: &mut Shell, stamp: u64, origin: pull::Origin, now: Instant) -> Option<String> {
+    let press = Arc::new(stamp);
+    let at = [400, 60];
+    let asked = shell.native(
+        NativeEvent::GrabKumo(Arc::downgrade(&press), origin, at),
+        now,
+    );
+    assert!(asked.is_none());
+    owed(shell)
+        .into_iter()
+        .find(|owed| owed.starts_with("capture"))
+}
+
+const SEAT: seat::Perched = seat::Perched {
+    revision: 1,
+    body: kumochi_shell_core::presence::kumo::Body {
+        floor: [300.0, 200.0],
+        width: 32.0,
+    },
+};
+const ON_AN_APP: pull::Origin = pull::Origin::App(SEAT);
+
+/// The switch refuses a live press on either perch, and takes no pixel of the peek for one.
+/// Mutations: gate only the shapes; gate only the pump.
+#[test]
+fn while_kumo_can_t_be_pulled_no_perch_starts_a_pull() {
+    let now = Instant::now();
+    let (mut shell, _) = placed(LinkHandle::detached(), now);
+    let open = peek_at(1.0).1;
+    shell.native(NativeEvent::DockPlaced(Some(open)), now);
+    for origin in [pull::Origin::Dock, ON_AN_APP] {
+        assert_eq!(press_kumo(&mut shell, 7, origin, now), None);
+        assert_eq!(shell.pulls.held(), None);
+    }
+    assert_eq!(open.input_shapes(), open.shapes);
+}
+
+/// One stamp owns the pull with no view mounted: only its own ending releases the dock, once.
+/// Mutations: end on any stamp; ask a view whether the ending took.
+#[test]
+fn only_the_press_that_holds_kumo_ends_his_pull_and_lets_the_dock_go() {
+    use pointer::PullInput::{Aborted, Escaped, Lost, Move, Up};
+
+    let now = Instant::now();
+    for ending in [Up([500, 300]), Lost, Escaped, Aborted] {
+        let mut shell = pullable(LinkHandle::detached(), now);
+        assert_eq!(
+            press_kumo(&mut shell, 7, pull::Origin::Dock, now).as_deref(),
+            Some("capture pull 7")
+        );
+        assert_eq!(press_kumo(&mut shell, 8, pull::Origin::Dock, now), None);
+        assert!(
+            shell.settings(Position::BottomRight, now).is_none(),
+            "deferred"
+        );
+        assert!(
+            shell
+                .native(NativeEvent::Pull(7, Move([500, 300])), now)
+                .is_none()
+        );
+        assert!(shell.native(NativeEvent::Pull(8, ending), now).is_none());
+        assert_eq!(shell.pulls.held(), Some(7), "another press's {ending:?}");
+        let moved = shell.native(NativeEvent::Pull(7, ending), now);
+        assert!(
+            moved.is_some(),
+            "{ending:?} lets the dock go where it was asked"
+        );
+        assert_eq!(shell.pulls.held(), None);
+        assert!(shell.native(NativeEvent::Pull(7, ending), now).is_none());
+    }
+}
+
+/// Mutations: carry him at the dock's scale wherever he is; take a display nobody knows for one of
+/// another scale.
+#[test]
+fn kumo_is_carried_at_the_size_of_the_display_he_is_over() {
+    use kumochi_protocol::geometry::PhysicalRect;
+    use pointer::PullInput::Move;
+
+    let second = PhysicalRect {
+        origin: [1920, 0],
+        size: [3840, 2160],
+    };
+    crate::ui::kumo::DISPLAYS.replace(vec![(second, 2.0)]);
+    let now = Instant::now();
+    let mut shell = pullable(LinkHandle::detached(), now);
+    press_kumo(&mut shell, 7, pull::Origin::Dock, now);
+    let motion = kumochi_shell_core::presence::kumo::Motion::Reduced;
+    for (at, carried) in [
+        ([1919, 300], 48.0),
+        ([1920, 300], 96.0),
+        ([1920, -5], 96.0),
+        ([5759, 300], 96.0),
+    ] {
+        shell.native(NativeEvent::Pull(7, Move(at)), now);
+        let width = shell.pulls.sample(now, motion).0.expect("held").body.width;
+        assert!((width - carried).abs() < 0.01, "{at:?}: {width}");
+    }
+    crate::ui::kumo::DISPLAYS.take();
+}
+
+/// Mutation: hold the peek and the dock for a pull that began on an app.
+#[test]
+fn a_pull_from_another_app_leaves_the_dock_free() {
+    let now = Instant::now();
+    let mut shell = pullable(LinkHandle::detached(), now);
+    assert_eq!(press_kumo(&mut shell, 6, ON_AN_APP, now), None, "no seat");
+    shell.native(NativeEvent::Perched(Some(SEAT)), now);
+    assert_eq!(
+        press_kumo(&mut shell, 7, ON_AN_APP, now).as_deref(),
+        Some("capture pull 7")
+    );
+    assert!(shell.settings(Position::BottomRight, now).is_some());
+}
+
+/// Between the quit's start and the pump hearing of it, the first step of a held pull drops it
+/// and places nothing. Mutations: forward a move before reading the quit; replay the placement.
+#[test]
+fn a_pull_s_next_step_after_quit_begins_drops_it_without_placing_the_dock() {
+    use pointer::PullInput::{Escaped, Lost, Move};
+
+    let now = Instant::now();
+    for step in [Move([500, 300]), Lost, Escaped] {
+        let mut shell = pullable(LinkHandle::detached(), now);
+        press_kumo(&mut shell, 7, pull::Origin::Dock, now);
+        assert!(shell.settings(Position::BottomRight, now).is_none());
+        assert!(shell.link.begin_quit());
+        assert!(shell.native(NativeEvent::Pull(7, step), now).is_none());
+        let motion = kumochi_shell_core::presence::kumo::Motion::Full;
+        assert_eq!(shell.pulls.sample(now, motion), (None, false), "{step:?}");
+        assert_eq!(press_kumo(&mut shell, 9, pull::Origin::Dock, now), None);
+    }
 }
 
 #[test]
@@ -1509,7 +1807,12 @@ fn a_preview_cannot_confirm_a_saved_place_and_a_stale_release_cannot_write() {
         preview: Some(visual.position),
         ..visual
     };
-    shell.placing.refreshed(Shown::Uncertain);
+    let back = shell
+        .placing
+        .refreshed(Shown::Uncertain, &mut shell.dock, now)
+        .expect("a dropped dock is asked back");
+    let failed = back.answer(Outcome::Failed(Failure::Os));
+    assert!(shell.native(NativeEvent::Receipt(failed), now).is_none());
     let held = hold_tests::listening(&mut shell, GestureId(9), now);
     owed(&mut shell);
     controls(&heard);
@@ -1721,6 +2024,7 @@ fn chat_hands_a_failed_read_to_the_current_visit_and_credits_the_reply_once() {
                 kind: PageEventKind::User,
                 text: "first".into(),
                 cut: false,
+                written: false,
             }],
         },
     });
@@ -1781,6 +2085,7 @@ fn a_refused_chat_read_closes_its_pair_and_withdraws_history_immediately() {
 #[test]
 fn contended_chat_reads_leave_the_pair_and_slots_available_for_one_retry() {
     use kumochi_shell_core::link::fixture::{attended, connected, next, patient, with_outbox_held};
+    use kumochi_shell_core::runs::MODEL_READ_RETRY;
 
     let pipe = attended("chat-read-retry");
     let pair = connected(next(&patient(pipe.events.clone())));
@@ -1809,8 +2114,8 @@ fn contended_chat_reads_leave_the_pair_and_slots_available_for_one_retry() {
             .chat
             .read(|threads, _, _| assert!(!threads.owns_request(1)));
     });
-    let [retry]: [Instant; 1] = wakes(&shell).try_into().expect("only one retry wake");
-    assert!(retry > now);
+    let retry = now + Duration::from_millis(16);
+    assert_eq!(wakes(&shell), [now + MODEL_READ_RETRY, retry]);
     shell.chat_settle(retry);
     shell.chat.read(|threads, _, _| {
         assert!(
@@ -2018,6 +2323,61 @@ fn shown_window(shell: &mut Shell, tab: Tab, now: Instant) -> Generation {
     generation
 }
 
+#[test]
+fn an_unconfirmed_popout_hide_does_not_settle_a_different_opening() {
+    let now = Instant::now();
+    let (mut shell, _) = placed(LinkHandle::detached(), now);
+    assert!(shell.apply(LinkEvent::Connected(session(1))).is_some());
+    profile(&mut shell, 1);
+    shell.native(NativeEvent::DockPlaced(Some(peek_at(1.0).0)), now);
+    let a = shown_window(&mut shell, Tab::Chat, now);
+    shell.window_event(WindowEvent::Back(a, Tab::Tasks), now);
+    let panel = shell.panel().expect("Back asked for a panel").opening.id();
+    shell.surface(Event::OpenWindow(Tab::Settings), now);
+    shell.typed(TypingEvent::Shown(panel), now);
+    shell.typed(TypingEvent::Activated(panel), now);
+    let b = shell
+        .popout()
+        .expect("Settings waited for the panel")
+        .generation;
+    assert_ne!(a, b);
+    assert!(shell.window_hiding());
+
+    shell.window_event(WindowEvent::HideUnconfirmed(a), now);
+    assert_eq!(shell.popout().map(|w| w.generation), Some(b));
+    shell.window_event(WindowEvent::Report(b, WindowReport::Closed), now);
+    assert_eq!(shell.popout(), None);
+    assert!(
+        shell
+            .panel()
+            .is_some_and(|p| p.activated && p.opening.id() == panel)
+    );
+    assert!(shell.window_hiding(), "B cannot clear A's withdrawal");
+}
+
+#[test]
+fn an_unconfirmed_popout_hide_ends_the_current_intent_but_keeps_withdrawal() {
+    let now = Instant::now();
+    let (mut shell, _) = placed(LinkHandle::detached(), now);
+    assert!(shell.apply(LinkEvent::Connected(session(1))).is_some());
+    profile(&mut shell, 1);
+    shell.native(NativeEvent::DockPlaced(Some(peek_at(1.0).0)), now);
+    let a = shown_window(&mut shell, Tab::Chat, now);
+    shell.window_event(WindowEvent::Close(a), now);
+    shell.window_event(WindowEvent::HideUnconfirmed(a), now);
+    assert_eq!(shell.popout(), None, "the pump no longer waits for A");
+    assert!(shell.window_hiding(), "withdrawal was not confirmed");
+    shell.surface(Event::OpenWindow(Tab::Settings), now);
+    let b = shell
+        .popout()
+        .expect("the new request was processed")
+        .generation;
+    assert_ne!(a, b);
+    shell.window_event(WindowEvent::Report(b, WindowReport::Closed), now);
+    assert_eq!(shell.popout(), None);
+    assert!(shell.window_hiding());
+}
+
 /// The window is kept once it arrives and until the user closes it or goes back to the dock,
 /// minimized or not; a quit closes it without a word, so the next start finds it open. Mutations:
 /// keep an asked window that never arrived; forget a minimized one; keep a closed one; forget it
@@ -2043,6 +2403,39 @@ fn the_window_is_kept_while_it_is_open_and_a_quit_leaves_it_kept() {
     shell.native(NativeEvent::Quitting(told), now);
     shell.window_event(WindowEvent::Report(generation, WindowReport::Closed), now);
     assert_eq!(kept(&mut shell), [true], "the quit's close keeps it");
+}
+
+/// Where the system never brings an app's windows back, the record is neither read at the profile
+/// nor kept while the window is open, at its close or at a quit; where it does, the same events
+/// read it and keep it. Mutations: read it there; keep it there; ignore the start it's given.
+#[test]
+fn a_system_that_never_reopens_keeps_no_window_record() {
+    let record = |reopen| {
+        let now = Instant::now();
+        let (mut shell, _) = place(Shell::reopening(LinkHandle::detached(), reopen), now);
+        assert!(shell.apply(LinkEvent::Connected(session(1))).is_some());
+        assert!(shell.apply(settings_at(1, DockPosition::Center)).is_none());
+        let generation = shown_window(&mut shell, Tab::Chat, now);
+        shell.window_event(WindowEvent::Report(generation, WindowReport::Closed), now);
+        let generation = shown_window(&mut shell, Tab::Settings, now);
+        let (told, _settled) = async_channel::bounded(1);
+        shell.native(NativeEvent::Quitting(told), now);
+        shell.window_event(WindowEvent::Report(generation, WindowReport::Closed), now);
+        shell
+            .owed
+            .drain(..)
+            .filter_map(|owed| match owed {
+                Owed::Next(Next::ReadKeptWindow) => Some("read".to_owned()),
+                Owed::Next(Next::KeepWindow(open)) => Some(format!("keep {open}")),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        record(Reopen::Unread),
+        ["read", "keep true", "keep false", "keep true"]
+    );
+    assert_eq!(record(Reopen::Never), [""; 0]);
 }
 
 /// Going back to the dock closes the window, so it isn't kept.
@@ -2999,7 +3392,7 @@ fn permanent_keys_loss_disables_the_mounted_custom_shortcut() {
         })
     };
     let start = next_section(&mut shell).expect("saved shortcut was posted");
-    assert_eq!(start.route.target, ShortcutTarget::Off);
+    assert_eq!(start.route.target, ShortcutTarget::Custom(chord));
     let mut mounted = mounted_practice(start);
     assert_eq!(mounted(None).0, [false; 3]);
 
@@ -3042,7 +3435,7 @@ fn permanent_keys_loss_disables_the_mounted_custom_shortcut() {
         now,
     );
     let practiced = next_section(&mut shell).expect("successful practice was posted");
-    assert_eq!(practiced.route.target, ShortcutTarget::Off);
+    assert_eq!(practiced.route.target, ShortcutTarget::Custom(chord));
     let (disabled, status) = mounted(Some(practiced));
     assert_eq!(disabled, [false; 3]);
     assert_eq!(status.lines().nth(1), Some("Double tap detected."));
@@ -3211,6 +3604,50 @@ fn wired_keys_show_their_hint_until_lost_and_then_the_failure() {
         section.description(),
         format!("{DEFAULT}\nThe shortcut listener is unavailable.")
     );
+}
+
+/// A saved custom shortcut is the live route, and the peek's hint names it. Mutations: route the
+/// default; name the default.
+#[test]
+fn a_saved_custom_shortcut_is_live_and_named_in_the_peek() {
+    let chord = kumochi_protocol::message::ShortcutChord::new(1, Some(6)).unwrap();
+    let (peek, section) = first_light_peek(WIRED, None, ShortcutView::Custom(chord));
+    assert_eq!(section.route.target, ShortcutTarget::Custom(chord));
+    assert_eq!(
+        section.description(),
+        format!("{LEFT_CTRL} + F6{}", escape_line(1))
+    );
+    assert_eq!(
+        peek.hint.expect("the hint at rest").sentence(),
+        format!("Double tap {CTRL} + F6 to write")
+    );
+}
+
+/// A custom shortcut's double tap opens Chat on its checked lease alone. Mutations: check the
+/// lease against the default's route; open before the listener's check.
+#[test]
+fn a_custom_double_tap_opens_chat_on_its_checked_lease() {
+    let chord = kumochi_protocol::message::ShortcutChord::new(1, Some(6)).unwrap();
+    let now = Instant::now();
+    let (mut shell, _) = placed(LinkHandle::detached(), now);
+    shell.native(NativeEvent::DockPlaced(Some(resting())), now);
+    shell.apply(LinkEvent::Connected(session(1)));
+    let mut settings = settings_at(1, DockPosition::TopCenter);
+    let LinkEvent::Settings { view, .. } = &mut settings else {
+        unreachable!()
+    };
+    view.shortcut = ShortcutView::Custom(chord);
+    shell.apply(settings);
+    let serial = shell.shortcut.route.serial;
+    let _ratchet = crate::platform::shortcut::tests::Ratchet::at(serial, 9);
+    crate::platform::shortcut::CLOSED_THROUGH.store(0, std::sync::atomic::Ordering::SeqCst);
+    let open = KeyEffect::CheckedOpen(ShortcutLease { serial, epoch: 9 });
+    keyed(&mut shell, 1, open);
+    assert!(shell.panel().is_none(), "not checked yet");
+    let checked = ShortcutEvent::Checked(serial, Listener::Ready);
+    shell.native(NativeEvent::Shortcut(checked), now);
+    keyed(&mut shell, 1, open);
+    assert!(shell.panel().is_some());
 }
 
 // 6.7's reopen, owed to the first repeatable opener.
@@ -3429,6 +3866,7 @@ fn placed_recovery<'a>(
         Some(link),
         chat::Chat::default(),
         CutView::default(),
+        pull::KumoPull::default(),
         link_events,
         native_events,
         None::<NoDrawing>,
@@ -3520,16 +3958,15 @@ fn a_named_recovery_outlives_the_links_end_until_the_user_quits() {
     );
 }
 
-/// A held recovery whose dock is destroyed or hidden has nothing left to show it: the shell quits
-/// and the pump ends at once, with no deadline left to end it otherwise. So does a dock destroyed
-/// during the user's quit, whose retire then has no dock to settle, and the native route's end.
-/// Mutations: the dock's loss leaves the recovery held; a hidden dock does; the native route's end
-/// does.
+/// A held recovery whose dock is destroyed has nothing left to show it: the shell quits and the
+/// pump ends at once, with no deadline left to end it otherwise. So does a dock destroyed during
+/// the user's quit, whose retire then has no dock to settle, and the native route's end. A dock
+/// only hidden is still bound and is waited for, as the tests below show. Mutations: the dock's
+/// loss leaves the recovery held; the native route's end does.
 #[test]
 fn a_named_recovery_that_loses_its_dock_quits_and_ends_the_pump() {
     for (lost, quit_first) in [
         ("destroyed", false),
-        ("hidden", false),
         ("destroyed", true),
         ("the native route's end", false),
     ] {
@@ -3548,9 +3985,6 @@ fn a_named_recovery_that_loses_its_dock_quits_and_ends_the_pump() {
             "destroyed" => natives
                 .try_send(NativeEvent::Destroyed(dock))
                 .expect("unbounded"),
-            "hidden" => natives
-                .try_send(NativeEvent::DockPlaced(None))
-                .expect("unbounded"),
             _ => drop(natives),
         }
         assert_eq!(
@@ -3563,16 +3997,20 @@ fn a_named_recovery_that_loses_its_dock_quits_and_ends_the_pump() {
             ["waiting", "quit"],
             "{lost}, quit first {quit_first}"
         );
+        assert!(
+            (posts.borrow().iter()).all(|post| !matches!(post.request.op, Op::Place(_))),
+            "{lost}, quit first {quit_first}: the lost dock isn't asked back on the way out"
+        );
     }
 }
 
-/// A held recovery's terminal can come before the link's channel ends: the dock lost, or the native
-/// route ended. The recovery is held from the failure on, so that terminal ends the pump at once,
-/// with the quit asked, and no later link end can hold it again. Mutation: only the link's end
-/// makes the recovery held.
+/// A held recovery's terminal can come before the link's channel ends: the dock destroyed, or the
+/// native route ended. The recovery is held from the failure on, so that terminal ends the pump at
+/// once, with the quit asked, and no later link end can hold it again. Mutation: only the link's
+/// end makes the recovery held.
 #[test]
 fn a_terminal_before_the_links_end_still_ends_the_pump() {
-    for lost in ["destroyed", "hidden", "the native route's end"] {
+    for lost in ["destroyed", "the native route's end"] {
         let (acts, posts) = (Recorded::default(), Recorded::default());
         let (running, links, natives) = placed_recovery(&acts, &posts);
         let mut running = pin!(running);
@@ -3580,9 +4018,6 @@ fn a_terminal_before_the_links_end_still_ends_the_pump() {
         match lost {
             "destroyed" => natives
                 .try_send(NativeEvent::Destroyed(dock))
-                .expect("unbounded"),
-            "hidden" => natives
-                .try_send(NativeEvent::DockPlaced(None))
                 .expect("unbounded"),
             _ => drop(natives),
         }
@@ -3592,7 +4027,227 @@ fn a_terminal_before_the_links_end_still_ends_the_pump() {
             "{lost}: no wait for the link's end"
         );
         assert_eq!(*acts.borrow(), ["waiting", "quit"], "{lost}");
+        assert!(
+            (posts.borrow().iter()).all(|post| !matches!(post.request.op, Op::Place(_))),
+            "{lost}: the lost dock isn't asked back on the way out"
+        );
         drop(links);
+    }
+}
+
+/// What `shell` owed since the last read: its acts and Retry offers by name, and the instants it
+/// asked to be woken at.
+fn acts_and_wakes(shell: &mut Shell) -> (Vec<String>, Vec<Instant>) {
+    let (mut acts, mut wakes) = (Vec::new(), Vec::new());
+    for owed in shell.owed.drain(..) {
+        match owed {
+            Owed::Act(act) => acts.push(name(Some(&act)).to_owned()),
+            Owed::Next(Next::Offer(Some(id))) => acts.push(format!("offer {id}")),
+            Owed::Next(Next::Wake(at)) => wakes.push(at),
+            Owed::Next(_) => {}
+        }
+    }
+    (acts, wakes)
+}
+
+/// A held recovery whose dock the system hides waits for it instead of quitting: the dock is
+/// asked back once, as any dropped dock is, and a display change may place it again. Shown before
+/// the bound, the recovery stays, with no quit, no Retry and no new attempt, and that hide's bound
+/// is over. Still hidden at the bound, nothing shows the recovery and the shell quits. Its own
+/// wake told early is asked for again, and a second word that the dock is hidden doesn't move the
+/// bound. Mutations: a hidden dock quits at once; the wait never ends, or ends a tick late; a dock
+/// shown again leaves its bound armed; an early wake is dropped; a second hide moves the bound.
+#[test]
+fn a_held_recovery_waits_a_bounded_time_for_its_hidden_dock() {
+    let before = |at: Instant| {
+        at.checked_sub(Duration::from_nanos(1))
+            .expect("after the start")
+    };
+    let none: [&str; 0] = [];
+    let start = Instant::now();
+    let link = LinkHandle::detached_without_retry();
+    let (mut shell, _) = placed(link.clone(), start);
+    link.set_reason(Some(LinkRefusal::FolderUntrusted));
+    assert!(shell.apply(failed()).is_none(), "no quit");
+    assert_eq!(acts_and_wakes(&mut shell).0, ["waiting"]);
+
+    let back = shell
+        .native(NativeEvent::DockPlaced(None), start)
+        .expect("nobody asked it hidden: its place is asked again");
+    assert_eq!(back.request.op, Op::Place(Position::Center));
+    let until = start + PLACED_BACK_BY;
+    let (acts, wakes) = acts_and_wakes(&mut shell);
+    assert_eq!(acts, none, "hidden: no quit");
+    assert_eq!(
+        wakes.iter().filter(|&&at| at == until).count(),
+        1,
+        "the pump wakes at the bound"
+    );
+    let refused = back.request.answer(Outcome::Failed(Failure::Os));
+    assert!(shell.native(NativeEvent::Receipt(refused), start).is_none());
+    let second = start + Duration::from_secs(1);
+    assert!(
+        shell
+            .native(NativeEvent::DockPlaced(None), second)
+            .is_none()
+    );
+    shell.native(NativeEvent::Tick, before(until));
+    let (acts, wakes) = acts_and_wakes(&mut shell);
+    assert_eq!(acts, none, "one tick short of the bound");
+    assert!(
+        !wakes.contains(&(second + PLACED_BACK_BY)),
+        "a second word doesn't move the bound"
+    );
+    shell.native(NativeEvent::Woke(until), before(until));
+    let (acts, wakes) = acts_and_wakes(&mut shell);
+    assert_eq!(acts, none, "its wake came early");
+    assert_eq!(
+        wakes.iter().filter(|&&at| at == until).count(),
+        1,
+        "and is asked for again"
+    );
+    assert!(shell.link_ended(), "still held");
+
+    shell.native(NativeEvent::DockPlaced(Some(resting())), before(until));
+    assert_eq!(shell.placing.shown(), Shown::At(Position::Center));
+    shell.native(NativeEvent::Woke(until), until);
+    let later = until + PLACED_BACK_BY;
+    shell.native(NativeEvent::Tick, later);
+    assert_eq!(
+        acts_and_wakes(&mut shell).0,
+        none,
+        "shown in time: no quit, no Retry and no new attempt, whatever the old bound"
+    );
+    assert!(shell.link_ended(), "the recovery is still held");
+    assert_eq!(shell.copy.status_word(), Text::PeekFailedFolder);
+    assert_eq!(shell.offer, Offer::None, "no Retry");
+
+    assert!(
+        shell.native(NativeEvent::DockPlaced(None), later).is_some(),
+        "hidden again: asked back again"
+    );
+    shell.native(NativeEvent::Tick, before(later + PLACED_BACK_BY));
+    assert_eq!(
+        acts_and_wakes(&mut shell).0,
+        none,
+        "a new hide has a bound of its own"
+    );
+    let bound = later + PLACED_BACK_BY;
+    shell.native(NativeEvent::Woke(bound), bound);
+    assert_eq!(
+        acts_and_wakes(&mut shell).0,
+        ["quit"],
+        "still hidden at the bound"
+    );
+    assert_eq!(shell.recovery, Recovery::Ended, "the pump ends");
+    assert!(!shell.link_ended());
+    shell.native(NativeEvent::DockPlaced(Some(resting())), bound);
+    assert_eq!(
+        shell.recovery,
+        Recovery::Ended,
+        "a dock shown after the quit holds nothing again"
+    );
+}
+
+#[test]
+fn re_placing_a_hidden_dock_at_or_after_the_bound_cannot_save_the_recovery() {
+    for late in [Duration::ZERO, Duration::from_nanos(1)] {
+        let start = Instant::now();
+        let link = LinkHandle::detached_without_retry();
+        let (mut shell, _) = placed(link.clone(), start);
+        link.set_reason(Some(LinkRefusal::FolderUntrusted));
+        assert!(shell.apply(failed()).is_none());
+        assert_eq!(acts_and_wakes(&mut shell).0, ["waiting"]);
+
+        let back = shell
+            .native(NativeEvent::DockPlaced(None), start)
+            .expect("asked back");
+        let refused = back.request.answer(Outcome::Failed(Failure::Os));
+        shell.native(NativeEvent::Receipt(refused), start);
+        assert!(acts_and_wakes(&mut shell).0.is_empty(), "still waiting");
+
+        let until = start + PLACED_BACK_BY;
+        let now = until + late;
+        shell.native(NativeEvent::DockPlaced(Some(resting())), now);
+        assert_eq!(acts_and_wakes(&mut shell).0, ["quit"], "late by {late:?}");
+        assert_eq!(shell.recovery, Recovery::Ended);
+        shell.native(NativeEvent::Woke(until), now);
+        assert!(acts_and_wakes(&mut shell).0.is_empty(), "no second quit");
+        assert_eq!(shell.recovery, Recovery::Ended);
+    }
+}
+
+/// The real pump keeps serving a held recovery whose dock is hidden: the hide asks no quit, and
+/// the link's channel ending during the wait doesn't end the pump. A dock shown again leaves the
+/// recovery up until the user quits. During the wait the dock's destruction, the user's quit and
+/// the native route's end each still end the pump, with the quit asked and nothing placed after.
+/// Mutations: a hidden dock ends the pump; the link's end during the wait does; a dock destroyed
+/// during the wait waits out the bound; the quit's retire or the native route's end leaves a
+/// waiting recovery held.
+#[test]
+fn a_named_recovery_is_served_while_its_hidden_dock_may_still_show() {
+    for ends in [
+        "shown",
+        "destroyed",
+        "the user's quit",
+        "the native route's end",
+    ] {
+        let (acts, posts) = (Recorded::default(), Recorded::default());
+        let (running, links, natives) = placed_recovery(&acts, &posts);
+        let mut running = pin!(running);
+        let dock = to_placed(running.as_mut(), &acts, &posts, &natives);
+        natives
+            .try_send(NativeEvent::DockPlaced(None))
+            .expect("unbounded");
+        assert_eq!(
+            polled(running.as_mut()),
+            Poll::Pending,
+            "{ends}: a hidden dock is waited for"
+        );
+        let at = (posts.borrow().iter())
+            .position(|post| post.request.op == Op::Place(DockPosition::default().into()))
+            .expect("asked back");
+        let back = posts.borrow_mut().remove(at);
+        let refused = back.request.answer(Outcome::Failed(Failure::Os));
+        natives
+            .try_send(NativeEvent::Receipt(refused))
+            .expect("unbounded");
+        drop(links);
+        assert_eq!(
+            polled(running.as_mut()),
+            Poll::Pending,
+            "{ends}: the link's end during the wait doesn't end the pump"
+        );
+        assert_eq!(*acts.borrow(), ["waiting"], "{ends}: no quit");
+        if ends == "shown" {
+            natives
+                .try_send(NativeEvent::DockPlaced(Some(resting())))
+                .expect("unbounded");
+            assert_eq!(polled(running.as_mut()), Poll::Pending, "shown again");
+            assert_eq!(*acts.borrow(), ["waiting"], "shown again: no quit");
+        }
+        let (told, _settled) = async_channel::bounded(1);
+        if matches!(ends, "shown" | "the user's quit") {
+            natives
+                .try_send(NativeEvent::Picked(Pick::Quit))
+                .expect("unbounded");
+            assert_eq!(polled(running.as_mut()), Poll::Pending, "{ends}");
+            natives
+                .try_send(NativeEvent::Quitting(told))
+                .expect("unbounded");
+        } else if ends == "destroyed" {
+            natives
+                .try_send(NativeEvent::Destroyed(dock))
+                .expect("unbounded");
+        } else {
+            drop(natives);
+        }
+        assert_eq!(polled(running.as_mut()), Poll::Ready(()), "{ends}");
+        assert_eq!(*acts.borrow(), ["waiting", "quit"], "{ends}");
+        assert!(
+            (posts.borrow().iter()).all(|post| !matches!(post.request.op, Op::Place(_))),
+            "{ends}: nothing is placed on the way out"
+        );
     }
 }
 
@@ -3716,6 +4371,121 @@ fn a_stopped_link_arms_only_retry_and_quit() {
     assert_eq!(owed(&mut shell), ["retry", "reconnecting", "withdraw"]);
 }
 
+/// The user's own shortcut stays armed through a loss. While the link tries again it starts
+/// nothing; once it failed, a double tap and a hold each show its line and send nothing, then or
+/// after the brain is back. A quit lets go of it. Mutations: drop the shortcut with the pair; arm
+/// the default; drop the unheard hold; answer it before the link failed; keep it through a quit.
+#[test]
+fn a_saved_shortcut_shows_a_failed_links_line_and_sends_nothing() {
+    let chord = kumochi_protocol::message::ShortcutChord::new(1, Some(6)).unwrap();
+    let now = Instant::now();
+    let (link, heard) = recording();
+    let (mut shell, _) = placed(link, now);
+    shell.native(NativeEvent::DockPlaced(Some(resting())), now);
+    let saved = |generation| {
+        let mut settings = settings_at(generation, DockPosition::TopCenter);
+        let LinkEvent::Settings { view, .. } = &mut settings else {
+            unreachable!()
+        };
+        view.shortcut = ShortcutView::Custom(chord);
+        settings
+    };
+    shell.apply(LinkEvent::Connected(session(1)));
+    shell.apply(saved(1));
+    let mut at = now;
+    let mut presses = |shell: &mut Shell, line: Option<Text>| {
+        let route = shell.shortcut.route;
+        assert_eq!(route.target, ShortcutTarget::Custom(chord));
+        let checked = ShortcutEvent::Checked(route.serial, Listener::Ready);
+        shell.native(NativeEvent::Shortcut(checked), at);
+        let lease = ShortcutLease {
+            serial: route.serial,
+            epoch: 9,
+        };
+        for effect in [KeyEffect::CheckedOpen(lease), KeyEffect::HoldUnheard] {
+            at += Duration::from_secs(60);
+            shell.native(NativeEvent::Tick, at);
+            owed(shell);
+            shell.native(NativeEvent::Keys { stamp: 1, effect }, at);
+            let opened = owed(shell).contains(&"peek Some(Open)".to_owned());
+            assert_eq!(opened, line.is_some(), "{effect:?}");
+            if let Some(line) = line {
+                assert_eq!(shell.copy.status_word(), line, "{effect:?}");
+            }
+            assert!(shell.panel().is_none(), "{effect:?} opened nothing");
+        }
+    };
+    controls(&heard);
+    shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    presses(&mut shell, None);
+    shell.apply(failed());
+    presses(&mut shell, Some(Text::Failed));
+
+    shell.apply(LinkEvent::Connected(session(2)));
+    shell.apply(saved(2));
+    assert_eq!(shell.shortcut.route.target, ShortcutTarget::Custom(chord));
+    assert_eq!(controls(&heard), [], "nothing was kept to send");
+
+    shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    shell.apply(failed());
+    assert!(shell.ask_quit().is_some());
+    assert_eq!(shell.shortcut.route.target, ShortcutTarget::Off);
+}
+
+/// A stopped shell under the user's own shortcut, its lease from before the brain comes back.
+fn stopped_under_a_shortcut(now: Instant) -> (Shell, ShortcutLease) {
+    let (mut shell, _) = placed(LinkHandle::detached(), now);
+    shell.native(NativeEvent::DockPlaced(Some(resting())), now);
+    shell.apply(LinkEvent::Connected(session(1)));
+    shell.apply(settings_at(1, DockPosition::TopCenter));
+    shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    shell.apply(failed());
+    let serial = shell.shortcut.route.serial;
+    let checked = ShortcutEvent::Checked(serial, Listener::Ready);
+    shell.native(NativeEvent::Shortcut(checked), now);
+    (shell, ShortcutLease { serial, epoch: 9 })
+}
+
+/// A press from before the brain came back opens nothing on the new pair, before its settings name
+/// the shortcut or after. Mutation: let the lost pair's shortcut start something.
+#[test]
+fn a_press_from_a_lost_pair_opens_nothing_on_the_next() {
+    let now = Instant::now();
+    let (mut shell, lease) = stopped_under_a_shortcut(now);
+    let _ratchet = crate::platform::shortcut::tests::Ratchet::at(lease.serial, lease.epoch);
+    crate::platform::shortcut::CLOSED_THROUGH.store(0, std::sync::atomic::Ordering::SeqCst);
+    assert!(lease.current(), "the keys still hold it");
+    shell.apply(LinkEvent::Connected(session(2)));
+    let open = KeyEffect::CheckedOpen(lease);
+    keyed(&mut shell, 1, open);
+    assert!(shell.panel().is_none(), "before the pair's settings");
+    shell.apply(settings_at(2, DockPosition::TopCenter));
+    keyed(&mut shell, 1, open);
+    assert!(shell.panel().is_none(), "after them");
+}
+
+/// The system's quit lets go of a stopped shell's shortcut as it begins, and a press already queued
+/// then shows nothing. Mutations: close it only for the tray's quit; show the line while quitting.
+#[test]
+fn a_begun_quit_closes_a_stopped_shells_shortcut() {
+    let now = Instant::now();
+    let (mut shell, lease) = stopped_under_a_shortcut(now);
+    let later = now + Duration::from_secs(60);
+    shell.native(NativeEvent::Tick, later);
+    owed(&mut shell);
+    assert!(shell.link.begin_quit(), "as `Quit::begin` does first");
+    let (proved, _proof) = async_channel::bounded(1);
+    shell.native(NativeEvent::QuitBegun(proved), later);
+    assert_eq!(shell.shortcut.route.target, ShortcutTarget::Off);
+    owed(&mut shell);
+    for effect in [KeyEffect::CheckedOpen(lease), KeyEffect::HoldUnheard] {
+        shell.native(NativeEvent::Keys { stamp: 1, effect }, later);
+        assert!(owed(&mut shell).is_empty(), "{effect:?}");
+    }
+    press(&mut shell, Press::Hold(GestureId(3)), later);
+    assert_eq!(owed(&mut shell), ["talk escape GestureId(3)"]);
+}
+
 /// A stop after the dock's placement already failed can't place it for Retry, so the shell
 /// quits as before. Mutation: place it for Retry anyway, which waits on nothing.
 #[test]
@@ -3764,6 +4534,121 @@ fn task_phase(phase: Phase) -> LinkEvent {
     run_phase(2, 7, phase)
 }
 
+fn reply_data(message: DataToShell) -> LinkEvent {
+    LinkEvent::Data {
+        generation: 1,
+        message,
+        bytes: 8,
+    }
+}
+
+/// Mutations: end Thinking at Answering, when hidden text arrives, or not at the reveal; keep it
+/// past a work row, the answer's end, or a stop in either phase.
+#[test]
+fn thinking_lasts_until_the_answer_shows_something_or_ends() {
+    use kumochi_protocol::message::{SegmentId, Tool, Work};
+
+    let run = RunId(5);
+    let text = |delta: &str| {
+        reply_data(DataToShell::AssistantText {
+            run,
+            delta: delta.into(),
+        })
+    };
+    let runs = |shell: &mut Shell| {
+        let facts = told(shell).0.into_iter();
+        facts.map(|told| told.facts.run).collect::<Vec<_>>()
+    };
+    let thinking = || {
+        let mut link = LinkHandle::detached();
+        let stops = link.record_controls();
+        let (mut shell, _) = placed(link, Instant::now());
+        shell.apply(LinkEvent::Connected(session(1)));
+        shell.apply(settings_at(1, DockPosition::Center));
+        shell.apply(run_phase(1, 5, Phase::Thinking));
+        shell.chat_settle(Instant::now());
+        assert_eq!(runs(&mut shell).last(), Some(&Run::Thinking));
+        (shell, stops)
+    };
+    let answering = || {
+        let (mut shell, stops) = thinking();
+        shell.apply(run_phase(1, 5, Phase::Answering));
+        shell.chat_settle(Instant::now());
+        assert_eq!(runs(&mut shell), [], "no words yet");
+        (shell, stops)
+    };
+    let hidden = || {
+        let (mut shell, stops) = answering();
+        for event in [
+            reply_data(DataToShell::ReplySpeech { run, spoken: true }),
+            text("One. "),
+            reply_data(DataToShell::ReplySegment {
+                run,
+                segment: SegmentId(0),
+                text_end: 5,
+            }),
+        ] {
+            shell.apply(event);
+            shell.chat_settle(Instant::now());
+        }
+        assert_eq!(runs(&mut shell), [], "the words wait for the voice");
+        (shell, stops)
+    };
+
+    let (mut shell, _stops) = hidden();
+    let due = shell
+        .chat
+        .runs()
+        .pace_deadline()
+        .expect("hidden words wait");
+    shell.chat_settle(due);
+    assert_eq!(runs(&mut shell), [Run::None], "the words show");
+
+    let stopped = |shell: &mut Shell, why| {
+        assert!(shell.stop_moving());
+        shell.chat_settle(Instant::now());
+        assert_eq!(runs(shell), [Run::None], "{why}");
+    };
+    let (mut shell, _stops) = hidden();
+    stopped(&mut shell, "a stop shows the words");
+    let (mut shell, _stops) = answering();
+    stopped(&mut shell, "a stop before any words");
+    let (mut shell, _stops) = thinking();
+    stopped(&mut shell, "a stop before the answer began");
+
+    for (event, why) in [
+        (text("One."), "words nothing speaks"),
+        (
+            reply_data(DataToShell::Work {
+                run,
+                work: Work::CallStarted {
+                    call: 0,
+                    tool: Tool::Draw,
+                },
+            }),
+            "a work row",
+        ),
+        (reply_data(DataToShell::RunEnd { run }), "no words"),
+        (run_phase(1, 5, Phase::Done), "done"),
+        (run_phase(1, 5, Phase::Interrupted), "stopped"),
+    ] {
+        let (mut shell, _stops) = answering();
+        shell.apply(event);
+        assert_eq!(runs(&mut shell), [Run::None], "{why}");
+    }
+    let (mut shell, _stops) = thinking();
+    shell.apply(reply_data(DataToShell::RunEnd { run }));
+    assert_eq!(runs(&mut shell), [Run::None], "its data ended first");
+    let (mut shell, _stops) = answering();
+    shell.apply(text("\n"));
+    assert_eq!(runs(&mut shell), [], "a blank line shows no words");
+    shell.apply(run_phase(1, 5, Phase::Failed));
+    assert!(
+        matches!(runs(&mut shell)[..], [Run::Failed(_)]),
+        "a failure takes its place"
+    );
+}
+
 #[test]
 fn kumo_hears_each_change_of_the_link_and_of_a_task_once() {
     let now = Instant::now();
@@ -3789,6 +4674,10 @@ fn kumo_hears_each_change_of_the_link_and_of_a_task_once() {
         "Kumo's chat thinks, told once"
     );
     shell.apply(run_phase(1, 5, Phase::Answering));
+    shell.apply(reply_data(DataToShell::AssistantText {
+        run: RunId(5),
+        delta: "Hello.".into(),
+    }));
     assert_eq!(
         told(&mut shell).0,
         [Told::only(Facts::READY)],
@@ -3841,6 +4730,7 @@ fn a_standing_notice_is_told_once_with_nothing_after_it_and_no_wake() {
                 state: TaskState::NeedsYou,
             }),
             last_line: String::new(),
+            app: None,
         })),
         completed: None,
     };
@@ -3953,6 +4843,7 @@ fn a_completion_s_hop_is_told_once_with_what_follows_it_and_the_pump_arms_no_wak
             state: TaskState::Done,
         }),
         last_line: String::new(),
+        app: None,
     });
     shell.apply(LinkEvent::TaskAttention {
         generation: 1,
@@ -4015,9 +4906,19 @@ fn a_chat_reply_shows_its_mood_until_its_done_window_or_anything_that_ends_it() 
         },
         bytes: 17,
     };
+    // Free, so the credit counted below is the hints' alone.
+    let words = |run| LinkEvent::Data {
+        generation: 1,
+        message: DataToShell::AssistantText {
+            run: RunId(run),
+            delta: "Hello.".into(),
+        },
+        bytes: 0,
+    };
     let shown = |shell: &Shell| shell.kumo.facts.reply_expression;
 
     shell.apply(state(7, Phase::Answering));
+    shell.apply(words(7));
     shell.apply(hint(7, ReplyMood::Happy));
     assert_eq!(shown(&shell), Some(ReplyMood::Happy));
     assert_eq!(pair.granted(), 17, "a hint is credited once");
@@ -4042,6 +4943,7 @@ fn a_chat_reply_shows_its_mood_until_its_done_window_or_anything_that_ends_it() 
         None,
         "a newer run ends the last reply's mood"
     );
+    shell.apply(words(8));
     shell.apply(hint(8, ReplyMood::Sad));
     assert_eq!(shown(&shell), Some(ReplyMood::Sad));
     shell.apply(hint(8, ReplyMood::Neutral));
@@ -4058,12 +4960,14 @@ fn a_chat_reply_shows_its_mood_until_its_done_window_or_anything_that_ends_it() 
     assert_eq!(shown(&shell), None, "and no late hint brings it back");
 
     shell.apply(state(9, Phase::Answering));
+    shell.apply(words(9));
     shell.apply(hint(9, ReplyMood::Excited));
     assert_eq!(shown(&shell), Some(ReplyMood::Excited));
     shell.apply(state(9, Phase::Failed));
     assert_eq!(shown(&shell), None);
 
     shell.apply(state(10, Phase::Answering));
+    shell.apply(words(10));
     shell.apply(hint(10, ReplyMood::Sad));
     assert_eq!(shown(&shell), Some(ReplyMood::Sad));
     shell.apply(LinkEvent::State(LinkState::Reconnecting));
@@ -4076,4 +4980,56 @@ fn a_chat_reply_shows_its_mood_until_its_done_window_or_anything_that_ends_it() 
     shell.apply(LinkEvent::Connected(session(2)));
     shell.apply(settings_at(2, DockPosition::Center));
     assert_eq!(shown(&shell), None, "the old pair's mood doesn't come back");
+}
+
+/// Mutations: open outside the lease; keep a drop once Kumochi's own window took it.
+#[test]
+fn a_seated_double_tap_keeps_its_lease_and_uses_the_drop_in_an_open_window_too() {
+    let chord = kumochi_protocol::message::ShortcutChord::new(1, Some(6)).unwrap();
+    let now = Instant::now();
+    let mut shell = pullable(LinkHandle::detached(), now);
+    shell.apply(LinkEvent::Connected(session(1)));
+    let mut settings = settings_at(1, DockPosition::TopCenter);
+    let LinkEvent::Settings { view, .. } = &mut settings else {
+        unreachable!()
+    };
+    view.shortcut = ShortcutView::Custom(chord);
+    shell.apply(settings);
+    let serial = shell.shortcut.route.serial;
+    let _ratchet = crate::platform::shortcut::tests::Ratchet::at(serial, 9);
+    crate::platform::shortcut::CLOSED_THROUGH.store(0, std::sync::atomic::Ordering::SeqCst);
+    let checked = ShortcutEvent::Checked(serial, Listener::Ready);
+    shell.native(NativeEvent::Shortcut(checked), now);
+    press_kumo(&mut shell, 7, pull::Origin::Dock, now);
+    shell.native(NativeEvent::Pull(7, pointer::PullInput::Landed(SEAT)), now);
+    shell.owed.clear();
+    let open = KeyEffect::CheckedOpen(ShortcutLease { serial, epoch: 9 });
+    keyed(&mut shell, 1, open);
+    assert!(shell.owed.iter().any(|owed| matches!(
+        owed,
+        Owed::Next(Next::Typing(TypingAsk::NewTask {
+            shortcut: Some(_),
+            ..
+        }))
+    )));
+
+    let mut shell = pullable(LinkHandle::detached(), now);
+    assert!(shell.apply(LinkEvent::Connected(session(1))).is_some());
+    profile(&mut shell, 1);
+    shell.native(NativeEvent::Picked(Pick::Window(Tab::Chat)), now);
+    let generation = shell.popout().expect("asked").generation;
+    shell.window_event(WindowEvent::Report(generation, WindowReport::Shown), now);
+    press_kumo(&mut shell, 7, pull::Origin::Dock, now);
+    shell.pulls.step(pointer::PullInput::Landed(SEAT), now);
+    for landing in [Landing::NewTask, Landing::Tab(Tab::Chat)] {
+        shell.owed.clear();
+        keyed(&mut shell, 1, KeyEffect::OpenInput);
+        assert!(
+            shell.owed.iter().any(|owed| matches!(
+                owed,
+                Owed::Next(Next::Window(WindowAsk::Show { landing: shown, .. })) if *shown == landing
+            )),
+            "{landing:?}"
+        );
+    }
 }

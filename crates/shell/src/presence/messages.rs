@@ -394,6 +394,9 @@ fn stored_rows(state: &Threads, cx: &App) -> Rc<[Row]> {
                     | PageEventKind::ToolCall { .. }
                     | PageEventKind::ModelChanged { .. }
                     | PageEventKind::TaskStopped { .. }
+                    | PageEventKind::TurnsLeftOut
+                    | PageEventKind::OlderLeftOut
+                    | PageEventKind::FellBack { .. }
             )
         })
         .map(|event| {
@@ -532,7 +535,8 @@ fn row(
         | PageEventKind::FailedUser
         | PageEventKind::FailedHeldTurn { .. }
         | PageEventKind::ConnectionFailed { .. }
-        | PageEventKind::Repeated { .. } => Some(strings.get(Text::ThreadUser)),
+        | PageEventKind::Repeated { .. }
+        | PageEventKind::FailedLocal { .. } => Some(strings.get(Text::ThreadUser)),
         PageEventKind::AssistantText => Some(strings.assistant(state.settings.as_ref().map_or(
             kumochi_protocol::constants::DEFAULT_ASSISTANT_NAME,
             |settings| settings.assistant_name.as_str(),
@@ -544,7 +548,10 @@ fn row(
         | PageEventKind::Note
         | PageEventKind::ToolCall { .. }
         | PageEventKind::ModelChanged { .. }
-        | PageEventKind::TaskStopped { .. } => None,
+        | PageEventKind::TaskStopped { .. }
+        | PageEventKind::TurnsLeftOut
+        | PageEventKind::OlderLeftOut
+        | PageEventKind::FellBack { .. } => None,
     };
     let text = match *kind {
         PageEventKind::TaskDeleted => strings.get(Text::ThreadDeleted),
@@ -708,6 +715,7 @@ mod tests {
             kind: PageEventKind::AssistantText,
             text: format!("message {id}"),
             cut: false,
+            written: false,
         }
     }
 
@@ -721,6 +729,7 @@ mod tests {
             },
             text: String::new(),
             cut: false,
+            written: false,
         }
     }
 
@@ -1279,6 +1288,7 @@ mod tests {
                 kind: PageEventKind::TaskDeleted,
                 text: String::new(),
                 cut: false,
+                written: false,
             }];
             cx.notify();
         });

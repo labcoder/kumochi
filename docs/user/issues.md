@@ -9,14 +9,14 @@ title and body; the card binds only to your verified default repository, if one
 is available. Filing is still your action on the card. Anthropic key models
 can't draft an issue yet.
 
-In the NativeShell build, saved cards show in Kumo's conversation and in a task's
+Saved cards show in Kumo's conversation and in a task's
 history, with their state, details, **Review to file…**, **Check again** and
 **Dismiss**. The File issue question shows over the conversation; **Esc** or
 **Cancel** closes it and files nothing, as does hiding the panel, switching
 between Kumo's chat and a task, or a reconnect. While the review is being saved,
 the card's **Cancel** ends it.
 
-After startup or renewal, open **Settings → Accounts** and check the repository
+After startup or renewal, open **Settings → Connections** and check the repository
 list before asking for a draft you intend to file. A draft saved without a bound
 account or repository won't be retargeted when the list arrives. Ask for a
 replacement after checking the list.
@@ -37,7 +37,7 @@ be read in this view. Unavailable does not prove the issue was deleted.
 
 For a draft or definite failure with a usable bound account and repository,
 **Review to file…** first saves a fresh review locally. Only its successful reply
-opens a literal preview of the saved destination, title and body. **Cancel** is
+shows the exact saved destination, title and body. **Cancel** is
 focused first. **File issue** answers that single-use review while the same history
 window is active and visible. GitHub will interpret mentions, links and Markdown in the saved text.
 If a bound draft is waiting for the repository list, open GitHub in **Settings**
@@ -48,7 +48,7 @@ takes you there. Until Kumochi has heard GitHub's state after starting, the card
 shows neither line.
 A queued action is not proof that GitHub created an issue. A definite
 failure requires a fresh review and confirmation before another filing attempt.
-Closing or cancelling the preview retires it. Reopening a saved card, reconnecting
+Closing or cancelling the review retires it. Reopening a saved card, reconnecting
 or restarting never restores an earlier review's permission to file.
 
 If the review could not be saved, nothing was sent to GitHub by that review.

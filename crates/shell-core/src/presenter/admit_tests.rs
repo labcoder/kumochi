@@ -18,9 +18,9 @@ use kumochi_scene::{
 use super::super::{Cut, window::ConsumeError};
 use super::{
     Broken, Completion, Effect, FRAME, GENERATION, LIVE, Presenter, RUN, Shaper, acknowledge,
-    admissions, arrive, begin, clear_drawing, commit, commit_as, commit_frame, controls, credit,
-    drained, exhausted, failed, header, hold_dropper, jobs, label, live, ms, only_admission,
-    only_job, recovering, rect, stop_scenes, zero_cut,
+    admissions, arrive, begin, clear_drawing, clear_scenes, commit, commit_as, commit_frame,
+    controls, credit, drained, exhausted, failed, header, hold_dropper, jobs, label, live, ms,
+    only_admission, only_job, recovering, rect, stop_scenes, zero_cut,
 };
 
 const OTHER: SceneId = SceneId(21);
@@ -1347,7 +1347,7 @@ fn a_late_admission_on_a_recovered_scene_releases_its_rest_and_resends_its_clear
     let effects = presenter
         .described(GENERATION + 1, &named, ms(now, 300))
         .expect("membership");
-    assert_eq!(controls(&effects), [&clear_drawing(vec![LIVE])]);
+    assert_eq!(controls(&effects), [&clear_scenes(vec![LIVE])]);
     let stale = presenter
         .completed(late.run(), ms(now, 310))
         .expect("a stale answer");

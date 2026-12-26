@@ -18,7 +18,7 @@ use crate::{
     BatchLease, Cursor, Event, FrameLease, GeometryId, HostEnd, HostFailure, HostId, OpenFailure,
     Opened, Record, Refusal, Refused, Renderer, Report, RequestId, SubmissionId, Swap, Tick,
     limits::{FRAME_BUFFERS, PICTURES},
-    stage::{Control, Inbox},
+    stage::{Control, Inbox, Warm},
 };
 
 /// A handle, its stage's end, and how many times it woke the stage.
@@ -35,7 +35,22 @@ fn woken(wakes: &AtomicUsize) -> usize {
     wakes.load(Ordering::Relaxed)
 }
 
+#[test]
+fn a_hold_warm_keeps_the_latest_size_without_taking_a_control_slot() {
+    let (mut renderer, stage, wakes) = linked();
+    renderer.warm();
+    renderer.warm_hold([2560, 1440]);
+    renderer.warm_hold([1920, 1080]);
+    renderer.warm_hold([0, 1]);
+    renderer.warm();
+    assert_eq!(woken(&wakes), 1);
+    assert_eq!(stage.take_warm(), Some(Warm::Hold([1920, 1080])));
+    assert_eq!(stage.take_warm(), None);
+    assert_eq!(stage.control().err(), Some(TryRecvError::Empty));
+}
+
 const OPENED: Result<Opened, OpenFailure> = Ok(Opened {
+    origin: [0, 0],
     scale: 1.0,
     size: [8, 8],
     excluded: None,
@@ -696,9 +711,14 @@ fn a_frame_and_its_batch_come_back_cleared_and_wiped() {
     let fill = |renderer: &mut Renderer| {
         let mut buf = renderer.buffer().expect("a buffer");
         for scene in [1, 2] {
-            buf.picture(SceneId(scene), GeometryId(scene), None, |list| {
-                list.push(filler(0, 0, 1))
-            })
+            buf.picture(
+                SceneId(scene),
+                GeometryId(scene),
+                None,
+                None,
+                None,
+                |list| list.push(filler(0, 0, 1)),
+            )
             .expect("it fits");
         }
         buf.set_swap(Some(cut));
@@ -839,8 +859,10 @@ fn a_refusal_and_a_renderer_print_kinds_and_counts_and_no_label() {
         transform: [-1_234.5, 0.0, 0.0, -678.25, 0.0, 0.0],
         ..filler(0, 0, 1)
     };
-    buf.picture(SceneId(1), GeometryId(1), None, |list| list.push(planted))
-        .expect("it fits");
+    buf.picture(SceneId(1), GeometryId(1), None, None, None, |list| {
+        list.push(planted)
+    })
+    .expect("it fits");
     let mut input = renderer.input().expect("the batch");
     input
         .add(&cache(0, 1, &[label(marker)]), Cursor::START)

@@ -39,6 +39,34 @@ pub(crate) fn claim_inherited() -> Result<InheritedFds, Unclaimed> {
     Err(Unclaimed)
 }
 
+#[cfg(speech_leaf_fixture)]
+#[expect(
+    unsafe_code,
+    reason = "takes only the inherited speech control descriptor"
+)]
+pub(crate) fn speech_leaf() -> u8 {
+    use std::os::fd::{FromRawFd as _, OwnedFd};
+
+    use kumochi_brain::platform::{admits_parent_bound, speech_fixture};
+    use kumochi_protocol::constants::ProductIdentity;
+
+    if !admits_parent_bound(ProductIdentity::ACTIVE) {
+        return super::UNAVAILABLE;
+    }
+    let fd = speech_fixture::CONTROL_FD;
+    // SAFETY: F_GETFD only reads the descriptor's flags.
+    if unsafe { libc::fcntl(fd, libc::F_GETFD) } == -1 {
+        return super::REFUSED;
+    }
+    // SAFETY: main calls this once, before any other descriptor owner can open or take fd 3.
+    let socket = unsafe { OwnedFd::from_raw_fd(fd) };
+    if speech_fixture::serve_leaf(socket).is_ok() {
+        0
+    } else {
+        super::INCOMPLETE
+    }
+}
+
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     use std::os::fd::{AsRawFd as _, IntoRawFd as _};
@@ -62,7 +90,7 @@ mod tests {
         let _unowned = control.into_raw_fd();
         drop(data);
         let before = open_descriptors();
-        let code = crate::parent_bound(kumochi_brain::StartMode::Normal);
+        let code = crate::parent_bound(kumochi_brain::StartMode::Normal.into());
         assert!(Path::new("/dev/fd/3").exists(), "a refused claim closed 3");
         assert!(!Path::new("/dev/fd/4").exists(), "4 stays closed");
         assert_eq!(
@@ -104,10 +132,9 @@ mod tests {
             .env(CLAIM_CHILD, "1")
             .output()
             .expect("run the fixture child");
-        // Only the macOS first-light Dev build admits parent-bound; Gate, Release and every other
-        // build refuse before the claim.
+        // Only the macOS Dev build admits parent-bound; Gate, Release and every other build refuse
+        // before the claim.
         let refused = if std::env::consts::OS == "macos"
-            && cfg!(feature = "first-light")
             && kumochi_protocol::constants::ProductIdentity::ACTIVE
                 == kumochi_protocol::constants::ProductIdentity::DEV
         {

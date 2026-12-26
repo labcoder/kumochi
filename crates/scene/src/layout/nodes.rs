@@ -1,6 +1,6 @@
 use super::{
-    Glide, PrepareError, SurfaceGeometry, compound, diagram, edges,
-    primitives::{Build, ellipse, layout_error, rect, text_origin},
+    Glide, PrepareError, SurfaceGeometry, Unplaced, compound, diagram, edges,
+    primitives::{Build, ellipse, label_plate, layout_error, plate_bounds, rect, text_origin},
     state::{LayoutState, Placed, Rest},
 };
 use crate::{
@@ -19,10 +19,13 @@ use std::{
 
 /// Smallest initial fit, so 15 px labels stay at least 12 px.
 const FIT_FLOOR: f32 = 0.8;
+const DIAMOND_MAX_ASPECT: f32 = 2.2;
+const DIAMOND_EDGE_CLEARANCE: f32 = 4.0;
 
-fn fit_transform(group: &Placed) -> Affine {
+/// A root's fit, without the move off its neighbors: it grows and glides as it would alone.
+fn fit_transform(group: &Placed, shift: Vec2) -> Affine {
     if matches!(&*group.source, Op::Diagram(diagram) if diagram.parent.is_none()) {
-        group.item.transform
+        Affine::pose(1.0, 0.0, Vec2::default() - shift).compose(group.item.transform)
     } else {
         Affine::default()
     }
@@ -81,8 +84,13 @@ pub(super) fn place(
                 size = Vec2::new(diameter, diameter);
             }
             NodeShape::Diamond => {
-                let extent = (text.x + text.y).max(80.0);
-                size = Vec2::new(extent, extent);
+                let height = (2.0 * text.y)
+                    .max(80.0)
+                    .max(text.y + text.x / DIAMOND_MAX_ASPECT);
+                let square = (text.x + text.y).max(80.0);
+                let widest = square + 2.0 * (diagram::NODE_GAP - DIAMOND_EDGE_CLEARANCE);
+                let width = (text.x / (1.0 - text.y / height)).clamp(80.0, widest);
+                size = Vec2::new(width, (text.y / (1.0 - text.x / width)).max(80.0));
             }
             _ => {}
         }
@@ -94,6 +102,9 @@ pub(super) fn place(
         let Some((handle, source)) = sources.get(id) else {
             continue;
         };
+        if matches!(&**source, Op::Diagram(d) if d.title.is_some()) {
+            groups.entry(Some(*handle)).or_default();
+        }
         let Op::Node(node) = &**source else {
             continue;
         };
@@ -131,6 +142,8 @@ pub(super) fn place(
     // that hold them; edges inside one member never count toward that group's edge cap.
     let mut ranked = BTreeMap::<Option<Handle>, Vec<(Handle, Handle)>>::new();
     let mut labels = BTreeMap::<Option<Handle>, Vec2>::new();
+    // Labels on arrows that leave or reach one member together, by that member and the far one.
+    let mut fans = BTreeMap::<(Handle, bool), BTreeMap<Handle, Vec2>>::new();
     let mut edges = BTreeMap::new();
     for object in state.objects.values() {
         if let Op::Edge(edge) = &*object.source {
@@ -173,8 +186,19 @@ pub(super) fn place(
                         *widest = Vec2::new(widest.x.max(size.x), widest.y.max(size.y));
                     })
                     .or_insert(size);
+                if state.unplaced == Unplaced::Move {
+                    for (key, far) in [((from, true), to), ((to, false), from)] {
+                        let label = fans.entry(key).or_default().entry(far).or_default();
+                        *label = Vec2::new(label.x.max(size.x), label.y.max(size.y));
+                    }
+                }
             }
         }
+    }
+    let mut across = BTreeMap::<Handle, Vec2>::new();
+    for (member, label) in fans.into_values().filter(|fan| fan.len() > 1).flatten() {
+        let widest = across.entry(member).or_default();
+        *widest = Vec2::new(widest.x.max(label.x), widest.y.max(label.y));
     }
     let mut owned_by = BTreeMap::<Handle, Vec<&crate::WireId>>::new();
     for id in order {
@@ -228,12 +252,28 @@ pub(super) fn place(
         build.check_cancel()?;
         let group_id = parent.and_then(|handle| state.handles.get(&handle).cloned());
         let group = group_id.as_ref().and_then(|id| state.objects.get(id));
+        let shift = parent.map_or_default(|parent| state.fit(parent).shift);
         let cluster = group.is_some_and(|group| compound::is_cluster(state, group));
-        let viewport = group
-            .and_then(|group| match &*group.source {
-                Op::Diagram(diagram) => diagram.bounds.map(rect),
+        let diagram = group.and_then(|group| match &*group.source {
+            Op::Diagram(diagram) => Some(diagram),
+            _ => None,
+        });
+        let style = TextStyle {
+            size: build.theme.font_size,
+            bold: true,
+        };
+        let title = diagram
+            .and_then(|diagram| diagram.title.as_ref())
+            .or_else(|| match parent.and_then(|handle| state.extra(handle)) {
+                Some(Extra::Group { title, .. }) if cluster => title.as_ref(),
                 _ => None,
-            })
+            });
+        let title = match title {
+            Some(text) => Some((text.clone(), build.measure(text, style, Some(180.0))?)),
+            None => None,
+        };
+        let viewport = diagram
+            .and_then(|diagram| diagram.bounds.map(rect))
             .unwrap_or(build.viewport);
         let direction = compound::direction(state, parent, surface);
         let gap = labels.get(&parent).map_or(diagram::RANK_GAP, |label| {
@@ -300,7 +340,29 @@ pub(super) fn place(
             .filter_map(|&(from, to)| Some((slot(from)?, slot(to)?)))
             .collect();
         let initial = fresh.iter().all(|fresh| *fresh);
-        let placement = diagram::layout(&sizes, nodes, &edges, direction, gap)?;
+        // Members of one fan stand as far apart as if each were as wide as its arrow's label.
+        let roomy: Vec<_> = all
+            .iter()
+            .map(
+                |(handle, _, size)| match (across.get(handle), direction.0) {
+                    (Some(label), Direction::Down) => Vec2::new(size.x.max(label.x), size.y),
+                    (Some(label), Direction::Right) => Vec2::new(size.x, size.y.max(label.y)),
+                    (None, _) => *size,
+                },
+            )
+            .collect();
+        let mut placement = diagram::layout(&roomy, nodes, &edges, direction, gap)?;
+        if roomy != sizes {
+            for (rect, size) in placement.rects.iter_mut().zip(&sizes) {
+                *rect = Rect::centered(rect.center(), *size);
+            }
+            placement.bounds = placement
+                .rects
+                .iter()
+                .copied()
+                .reduce(Rect::union)
+                .unwrap_or_default();
+        }
         let mut ranks = placement.ranks.clone();
         for (slot, (_, id, _)) in all.iter().enumerate() {
             if let Some(rank) = state.objects.get(id).and_then(|object| object.rank) {
@@ -317,13 +379,12 @@ pub(super) fn place(
         // shortcut: only unboxed top-level diagrams fit their initial batch; boxed, nested and
         // diagram-less batches stay unscaled until a render shows one overflowing.
         let fits = initial
-            && group.is_some_and(|group| {
-                group.item.parent.is_none()
-                    && matches!(&*group.source, Op::Diagram(diagram) if diagram.parent.is_none() && diagram.bounds.is_none())
-            });
+            && !cluster
+            && group.is_some_and(|group| group.item.parent.is_none())
+            && diagram.is_some_and(|d| d.parent.is_none() && d.bounds.is_none());
         // shortcut: slots retain model pose units; upgrade when scaled or rotated reflow is needed.
-        let view = match group {
-            Some(group) if !cluster && !initial => fit_transform(group)
+        let mut view = match group {
+            Some(group) if !cluster && !initial => fit_transform(group, shift)
                 .compose(Affine::pose(
                     1.0,
                     0.0,
@@ -334,6 +395,12 @@ pub(super) fn place(
                 .bounds(viewport),
             _ => viewport,
         };
+        if let Some((_, size)) = &title
+            && !cluster
+        {
+            let (framed, _) = compound::banded(placement.bounds, *size);
+            view.origin.y += placement.bounds.origin.y - framed.origin.y;
+        }
         let translate = Vec2::new(
             view.center().x - placement.bounds.center().x,
             view.origin.y + 16.0 - placement.bounds.origin.y,
@@ -405,6 +472,7 @@ pub(super) fn place(
                     transform: Affine::default(),
                     opacity: node.opacity.map_or(1.0, crate::Finite::get),
                     halo: false,
+                    grounded: true,
                 },
                 Arc::clone(source),
                 previous.as_ref(),
@@ -445,6 +513,10 @@ pub(super) fn place(
                     })
                 })
                 .collect();
+            // Callouts go last here too, so each one sees the rest of its step in this cluster.
+            if state.unplaced == Unplaced::Move {
+                waiting.sort_by_key(|(id, _)| matches!(&*sources[*id].1, Op::Callout(_)));
+            }
             while let Some(index) = waiting.iter().position(|(_, references)| {
                 references
                     .iter()
@@ -454,7 +526,15 @@ pub(super) fn place(
                 let (id, _) = waiting.remove(index);
                 let (handle, source) = &sources[id];
                 let mut object = if matches!(&**source, Op::Edge(_)) {
-                    edges::build(source, *handle, parent, direction.0, state, build, None)?
+                    edges::build(
+                        source,
+                        *handle,
+                        (parent, direction.0),
+                        state,
+                        build,
+                        None,
+                        all.iter().map(|(_, id, _)| id),
+                    )?
                 } else {
                     build.primitive(source, *handle, parent, state, None)?
                 };
@@ -466,19 +546,9 @@ pub(super) fn place(
         }
         if let Some(group_id) = group_id {
             // A cluster's parent ranks its contents, so they must be measured before it.
-            let contents = cluster
+            let contents = (cluster || title.is_some())
                 .then(|| compound::contents(members.iter().filter_map(|id| state.objects.get(id))))
                 .flatten();
-            let style = TextStyle {
-                size: build.theme.font_size,
-                bold: true,
-            };
-            let title = match parent.and_then(|group| state.extra(group)) {
-                Some(Extra::Group {
-                    title: Some(title), ..
-                }) if cluster => Some((title.clone(), build.measure(title, style, Some(180.0))?)),
-                _ => None,
-            };
             let group = state
                 .objects
                 .get_mut(&group_id)
@@ -499,11 +569,15 @@ pub(super) fn place(
                 }
                 group.item.transform = Affine::pose(scale, 0.0, offset);
                 if scale < 1.0 {
-                    state.fits.insert(group.item.handle, scale);
+                    state.fits.entry(group.item.handle).or_default().scale = scale;
                 }
             }
             if let Some((text, size)) = title {
-                let (bounds, origin) = compound::banded(contents.unwrap_or_default(), size);
+                let contents = contents.unwrap_or_else(|| Rect {
+                    origin: if cluster { Vec2::default() } else { translate },
+                    size: Vec2::default(),
+                });
+                let (bounds, ink) = compound::banded(contents, size);
                 group.item.bounds = bounds;
                 group.item.primitives = Arc::from([
                     Prim::Rect {
@@ -512,8 +586,9 @@ pub(super) fn place(
                         fill: None,
                         border: Some((build.theme.line.into(), 1.0)),
                     },
+                    label_plate(plate_bounds(ink), build.theme.surface.into()),
                     Prim::Text {
-                        origin,
+                        origin: text_origin(ink, Some(180.0), Align::Center),
                         text,
                         style,
                         color: build.theme.fg.into(),
@@ -531,7 +606,7 @@ pub(super) fn place(
             if !cluster && let Some(focus) = focus {
                 let current = group.rest.pos;
                 let shifted = group.rest.transform().bounds(focus);
-                let visible = fit_transform(group)
+                let visible = fit_transform(group, shift)
                     .inverse()
                     .ok_or_else(|| layout_error(ErrorCode::TransformOverflow))?
                     .bounds(viewport);
@@ -624,10 +699,10 @@ fn free_slot(
     };
     let mut cursor = across(viewport.origin) + 16.0;
     for occupied in &same_rank {
-        if cursor + across_size + 15.0 <= across(occupied.origin) {
+        if cursor + across_size + diagram::NODE_GAP * 0.5 <= across(occupied.origin) {
             break;
         }
-        cursor = cursor.max(across(occupied.max()) + 30.0);
+        cursor = cursor.max(across(occupied.max()) + diagram::NODE_GAP);
     }
     let center = if dir == Direction::Right {
         Vec2::new(along, cursor + across_size * 0.5)

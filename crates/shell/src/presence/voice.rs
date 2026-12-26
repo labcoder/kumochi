@@ -478,12 +478,13 @@ impl Presence {
         let live = live!(self, input);
         let (owner, ctx) = owner!(self);
         let holds = owner.holds(&ctx, &watch, &live);
-        if holds {
+        if holds.is_ok() {
             self.marks_released(watch.gesture, input.held(), cx);
         }
+        let inputs = self.screen_inputs(cx);
         let live = live!(self, input);
         let (mut owner, mut ctx) = owner!(self);
-        let steps = owner.watched(&mut ctx, watch, holds, &live);
+        let steps = owner.watched(&mut ctx, watch, holds, &live, inputs);
         self.apply_voice(steps, cx);
     }
 
@@ -717,7 +718,7 @@ impl Presence {
                     self.apply_voice(steps, cx);
                 }
                 Step::Fence(ticket, run) => {
-                    let fenced = self.fence_spoken(run, &ticket.session, cx);
+                    let fenced = self.quiet_spoken(run, &ticket.session, cx);
                     let (mut owner, ctx) = owner!(self);
                     let steps = owner.fenced(&ctx, ticket, fenced);
                     self.apply_voice(steps, cx);
@@ -810,5 +811,7 @@ fn failed_line(reason: kumochi_protocol::message::HoldFailure) -> &'static str {
         HoldFailure::ChoiceChanged => "voice failed reason=choice-changed",
         HoldFailure::DecodeFailed => "voice failed reason=decode-failed",
         HoldFailure::NoConnection => "voice failed reason=no-connection",
+        HoldFailure::LocalNotAnswering => "voice failed reason=local-not-answering",
+        HoldFailure::LocalUnavailable => "voice failed reason=local-unavailable",
     }
 }

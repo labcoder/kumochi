@@ -28,6 +28,10 @@ pub struct Dock {
     /// The one request out, and when it's due: a `Hide`, an undo, is never due.
     out: Option<(Request, Option<Instant>)>,
     shown: Shown,
+    /// The person's newest pick, until a move to it is answered.
+    picked: Option<Position>,
+    /// That move failed, until the dock reaches a place.
+    failed: bool,
     /// The surface refused or went, or the shell quits: nothing more is asked.
     stopped: bool,
     /// A pull of Kumo holds the dock where it is: the newest want waits for its end.
@@ -41,6 +45,8 @@ impl Dock {
             want: None,
             out: None,
             shown: Shown::Hidden,
+            picked: None,
+            failed: false,
             stopped: false,
             held: false,
         }
@@ -55,6 +61,19 @@ impl Dock {
     pub fn release_hold(&mut self, binding: &mut Binding, now: Instant) -> Option<Request> {
         let let_go = std::mem::take(&mut self.held);
         let_go.then(|| self.send(binding, now)).flatten()
+    }
+
+    /// [`Self::want`] for a place the person picked: only such a move is told when it fails.
+    pub fn pick(
+        &mut self,
+        position: Position,
+        binding: &mut Binding,
+        now: Instant,
+    ) -> Option<Request> {
+        // A stopped dock never moves again, so what failed stays said.
+        self.failed &= self.stopped;
+        self.picked = Some(position);
+        self.want(position, binding, now)
     }
 
     /// Wants the dock at `position`: asked now unless a request is out, else on its answer.
@@ -85,10 +104,20 @@ impl Dock {
             && request.surface == receipt.surface
         {
             self.out = None;
+            if let Op::Place(position) = request.op {
+                if receipt.outcome == Outcome::Done {
+                    self.failed = false;
+                    self.picked.take_if(|picked| *picked == position);
+                } else {
+                    self.missed(position);
+                }
+            }
             self.shown = match (receipt.outcome, request.op) {
                 (Outcome::Done, Op::Place(position)) => Shown::At(position),
                 (Outcome::Done, _) => Shown::Hidden,
                 (Outcome::Failed(Failure::Refused | Failure::Gone), _) => {
+                    // Nothing more is asked, so a pick still waiting has failed too.
+                    self.failed |= self.picked.take().is_some();
                     self.stop();
                     Shown::Uncertain
                 }
@@ -106,7 +135,16 @@ impl Dock {
         if now < due {
             return None;
         }
-        self.out = None;
+        if let Some((
+            Request {
+                op: Op::Place(position),
+                ..
+            },
+            _,
+        )) = self.out.take()
+        {
+            self.missed(position);
+        }
         self.shown = Shown::Uncertain;
         self.want.get_or_insert(Op::Hide);
         self.send(binding, now)
@@ -129,15 +167,45 @@ impl Dock {
         self.shown
     }
 
+    /// Whether the person's newest pick didn't go through, until the dock reaches a place.
+    pub fn failed(&self) -> bool {
+        self.failed
+    }
+
     /// A release from the saved place is current only while no newer placement owns it.
     pub fn accepts_release(&self, from: Position) -> bool {
         !self.stopped && self.out.is_none() && self.shown == Shown::At(from)
     }
 
-    /// A display refresh outside a requested move. A pending request still owns its answer.
-    pub fn refreshed(&mut self, shown: Shown) {
-        if !self.stopped && self.out.is_none() {
-            self.shown = shown;
+    /// A display refresh outside a requested move. A pending request still owns its answer. A dock
+    /// that left its place with no `Hide` asked is wanted there again, once: the system dropped
+    /// it, and nobody chose to.
+    pub fn refreshed(
+        &mut self,
+        shown: Shown,
+        binding: &mut Binding,
+        now: Instant,
+    ) -> Option<Request> {
+        if self.stopped || self.out.is_some() {
+            return None;
+        }
+        if let (Shown::At(position), Shown::Uncertain) = (self.shown, shown) {
+            self.want.get_or_insert(Op::Place(position));
+        }
+        if let Shown::At(_) = shown {
+            self.failed = false;
+        }
+        self.shown = shown;
+        self.send(binding, now)
+    }
+
+    /// A move to `position` failed or went unanswered: told only for the newest pick, once no
+    /// further try of it waits.
+    fn missed(&mut self, position: Position) {
+        if self.want != Some(Op::Place(position))
+            && self.picked.take_if(|picked| *picked == position).is_some()
+        {
+            self.failed = true;
         }
     }
 
@@ -154,6 +222,9 @@ impl Dock {
             _ => false,
         };
         if there {
+            if let Op::Place(position) = op {
+                self.picked.take_if(|picked| *picked == position);
+            }
             self.want = None;
             return None;
         }

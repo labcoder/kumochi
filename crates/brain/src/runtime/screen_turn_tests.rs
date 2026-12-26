@@ -7,16 +7,20 @@ use std::time::Duration;
 use kumochi_protocol::frame::{self, HEADER_LEN, Pipe};
 use kumochi_protocol::geometry::{PhysicalPoint, ReleasePointer};
 use kumochi_protocol::message::{
-    DataToBrain, LeaseGeneration, MAX_PENDING_TURNS, NoticeRevision, OutputGeneration,
-    ScreenChoice, ThreadId, TypedRelease,
+    ConnectionKind, DataToBrain, ImageBytes, LeaseGeneration, MAX_IMAGE_BYTES, MAX_IMAGE_CHUNK,
+    MAX_PENDING_TURNS, ModelSlug, NoticeRevision, OutputGeneration, ScreenChoice, ScreenRecipient,
+    ThreadId, TypedRelease,
 };
 use tokio::io::AsyncWriteExt as _;
 use tokio::sync::{Notify, mpsc};
 
 use super::controls::Registration;
 use super::data::DataQueue;
+use super::hold::Uploads;
 use super::{Ended, read_data};
-use crate::coordinator::Input;
+use crate::coordinator::{AttachedTurn, Input, NoImage};
+use crate::test_support::{padded_jpeg, sealed_jpeg};
+use zeroize::Zeroizing;
 
 const T: ThreadId = ThreadId(4);
 
@@ -26,6 +30,7 @@ fn screen() -> ScreenChoice {
         t_qpc: 5,
         excluded_qpc: 6,
         pointer: ReleasePointer(PhysicalPoint([7, 8])),
+        display: None,
         notice: NoticeRevision::FIRST,
     }))
 }
@@ -57,6 +62,7 @@ fn typed(turn: u32) -> Input {
         thread: Some(T),
         text: "words".into(),
         release,
+        sent_on: None,
     })
 }
 
@@ -64,6 +70,7 @@ fn refused(turn: u32) -> Input {
     Input::ScreenTurn {
         turn,
         thread: Some(T),
+        reason: None,
     }
 }
 
@@ -75,9 +82,21 @@ async fn read(
     held: usize,
     registration: Option<Registration>,
 ) -> (Ended, Vec<Input>) {
+    read_into(frames, held, registration, &Uploads::default()).await
+}
+
+/// [`read`] into the pair's attached image slot `uploads`.
+async fn read_into(
+    frames: Vec<Vec<u8>>,
+    held: usize,
+    registration: Option<Registration>,
+    uploads: &Uploads,
+) -> (Ended, Vec<Input>) {
     let (turns, mut taken) = mpsc::channel(MAX_PENDING_TURNS);
     for _ in 0..held {
-        turns.try_send(plain(0)).expect("room for the held turns");
+        let (app, input) = (None, plain(0));
+        let held = super::Turn { app, input };
+        turns.try_send(held).expect("room for the held turns");
     }
     let (pages, _pages) = mpsc::channel(1);
     let queue = RefCell::new(DataQueue::new(64));
@@ -92,6 +111,7 @@ async fn read(
         &ready,
         0,
         None,
+        uploads,
         registration.as_ref(),
         None,
     );
@@ -105,8 +125,8 @@ async fn read(
             .await
             .expect("reading ends");
     let mut inputs = Vec::new();
-    while let Ok(input) = taken.try_recv() {
-        inputs.push(input);
+    while let Ok(turn) = taken.try_recv() {
+        inputs.push(turn.input);
     }
     (ended, inputs.split_off(held))
 }
@@ -156,7 +176,7 @@ async fn a_screen_turn_fills_the_last_pending_place_and_one_more_ends_the_pair()
 #[tokio::test]
 async fn a_malformed_or_truncated_screen_submit_is_never_taken() {
     let whole = submit(2, screen());
-    let notice = HEADER_LEN + 8;
+    let notice = HEADER_LEN + 9;
     assert_eq!(whole[notice], 1, "the offer revision's byte");
     let mut zero = whole.clone();
     zero[notice] = 0;
@@ -198,8 +218,154 @@ async fn a_screen_turn_before_queued_registration_ends_the_pair() {
     );
 }
 
-/// Stopping pictured turns is taken and ignored while every screen turn is refused: it neither
-/// ends the pair nor reaches the coordinator. Mutation: it ends the pair.
+fn recipient() -> ScreenRecipient {
+    ScreenRecipient {
+        connection: ConnectionKind::ChatGpt,
+        slug: ModelSlug::new("synthetic-model").expect("a slug"),
+    }
+}
+
+/// Turn 2's image, uploaded whole: its begin, then its chunks.
+fn image_frames(image: &[u8]) -> Vec<Vec<u8>> {
+    let len = u32::try_from(image.len()).expect("small");
+    let mut frames = vec![DataToBrain::ImageBegin { turn: 2, len }];
+    frames.extend(
+        image
+            .chunks(MAX_IMAGE_CHUNK)
+            .map(|part| DataToBrain::ImageChunk {
+                turn: 2,
+                bytes: ImageBytes(Zeroizing::new(part.to_vec())),
+            }),
+    );
+    frames
+        .iter()
+        .map(|message| frame::encode(message, Pipe::Data).expect("frame"))
+        .collect()
+}
+
+fn attached(turn: u32, image: Result<(), NoImage>) -> Input {
+    Input::Attached(AttachedTurn {
+        turn,
+        thread: Some(T),
+        text: "words".into(),
+        to: recipient(),
+        sent_on: false,
+        image,
+    })
+}
+
+/// Words sent on with a picture reach the core with the model they may go to, for a screen and an
+/// attached image alike. Mutation: take either as a picture with any words.
+#[tokio::test]
+async fn a_picture_s_words_keep_the_model_they_were_sent_on_to() {
+    let ScreenChoice::Screen(release) = screen() else {
+        unreachable!()
+    };
+    let uploads = Uploads::switched_on();
+    let mut frames = vec![submit(1, ScreenChoice::ScreenSentOn(release, recipient()))];
+    frames.extend(image_frames(&sealed_jpeg(8, 8)));
+    frames.push(submit(2, ScreenChoice::AttachedSentOn(recipient())));
+    let (Input::TypedScreen(mut shown), Input::Attached(mut file)) =
+        (typed(1), attached(2, Ok(())))
+    else {
+        unreachable!()
+    };
+    shown.sent_on = Some(recipient());
+    file.sent_on = true;
+    assert_eq!(
+        read_into(frames, 0, None, &uploads).await,
+        (
+            Ended::Lost,
+            vec![Input::TypedScreen(shown), Input::Attached(file)]
+        )
+    );
+}
+
+/// Image frames are taken by the reader as they arrive, never queued, and an attached submit keeps
+/// its place between plain turns holding what arrived before it, on either pair; an abort before
+/// the submit leaves it nothing. Mutation: queue image frames, or hold an aborted upload.
+#[tokio::test]
+async fn image_frames_are_taken_at_once_and_an_attached_turn_keeps_its_place() {
+    for registration in [None, Some(Registration::Applied(OutputGeneration(1)))] {
+        for abort in [false, true] {
+            let uploads = Uploads::switched_on();
+            let mut frames = vec![submit(1, ScreenChoice::None)];
+            frames.extend(image_frames(&sealed_jpeg(8, 8)));
+            if abort {
+                let message = DataToBrain::ImageAbort { turn: 2 };
+                frames.push(frame::encode(&message, Pipe::Data).expect("frame"));
+            }
+            frames.push(submit(2, ScreenChoice::Attached(recipient())));
+            frames.push(submit(3, ScreenChoice::None));
+            let image = if abort { Err(NoImage::Missing) } else { Ok(()) };
+            assert_eq!(
+                read_into(frames, 0, registration, &uploads).await,
+                (Ended::Lost, vec![plain(1), attached(2, image), plain(3)])
+            );
+            assert_eq!(uploads.lock().holds(), (!abort).then_some(2));
+        }
+    }
+}
+
+/// A repeat, like any submit, closes an upload still arriving, so it holds nothing for later.
+/// Mutation: only a typed submit closes it.
+#[tokio::test]
+async fn a_repeat_closes_an_upload_still_arriving() {
+    use kumochi_protocol::message::{EventId, RepeatHow};
+    let uploads = Uploads::switched_on();
+    let mut frames = image_frames(&sealed_jpeg(8, 8));
+    frames.truncate(1);
+    let repeat = DataToBrain::Repeat {
+        turn: 2,
+        thread: T,
+        event: EventId(5),
+        how: RepeatHow::TryAgain,
+        working: None,
+    };
+    frames.push(frame::encode(&repeat, Pipe::Data).expect("frame"));
+    let (ended, taken) = read_into(frames, 0, None, &uploads).await;
+    assert_eq!((ended, taken.len()), (Ended::Lost, 1));
+    assert_eq!(uploads.lock().deadline(), None);
+}
+
+/// The largest image, in every chunk, needs only its submit's place among the pending turns: with
+/// one place left it is taken whole, and with none only the submit ends the pair. Mutation: queue
+/// image frames as turns.
+#[tokio::test]
+async fn an_upload_takes_no_pending_turns_place() {
+    let image = padded_jpeg(&sealed_jpeg(8, 8), MAX_IMAGE_BYTES);
+    let mut frames = image_frames(&image);
+    assert!(frames.len() > 10);
+    frames.push(submit(2, ScreenChoice::Attached(recipient())));
+    let uploads = Uploads::switched_on();
+    assert_eq!(
+        read_into(frames.clone(), MAX_PENDING_TURNS - 1, None, &uploads).await,
+        (Ended::Lost, vec![attached(2, Ok(()))])
+    );
+    assert_eq!(uploads.lock().holds(), Some(2));
+    assert_eq!(
+        read_into(frames, MAX_PENDING_TURNS, None, &Uploads::switched_on()).await,
+        (Ended::Broken("turns sent faster than taken"), vec![])
+    );
+}
+
+/// An image frame on a queued pair before its audio registration ends the pair as a turn would.
+/// Mutation: take image frames before the registration check.
+#[tokio::test]
+async fn an_image_frame_before_queued_registration_ends_the_pair() {
+    for encoded in image_frames(&sealed_jpeg(8, 8)) {
+        assert_eq!(
+            read(vec![encoded], 0, Some(Registration::Awaiting)).await,
+            (
+                Ended::Broken("turn before queued audio registration"),
+                vec![]
+            )
+        );
+    }
+}
+
+/// Stopping pictured turns has no coordinator input of its own: the typed picture's owner takes it
+/// first. It doesn't end the pair. Mutation: it ends the pair.
 #[test]
 fn cancel_pictured_is_ignored() {
     use kumochi_protocol::message::ControlToBrain;

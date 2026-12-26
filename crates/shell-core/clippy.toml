@@ -1,0 +1,26 @@
+# The workspace's clippy.toml, plus the shell's spawn rule; clippy reads only the nearest file.
+# From BeautifulRust's lints/clippy.toml (MIT, a9cdcfa94d13).
+max-fn-params-bools = 0
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-print-in-tests = true
+
+[[disallowed-methods]]
+path = "wgpu::Device::destroy"
+reason = "drop the device: destroying one faults the software adapter while others work"
+
+[[disallowed-methods]]
+path = "nsh_core::element::ambient::clipboard_text"
+reason = "it reads the whole pasteboard unbounded, with no change-count or item check, so it must never carry a key"
+
+[[disallowed-methods]]
+path = "std::process::Command::spawn"
+reason = "hold kumochi_process::spawn_lock() so no child inherits another's handles"
+
+[[disallowed-methods]]
+path = "std::process::Command::output"
+reason = "hold kumochi_process::spawn_lock() so no child inherits another's handles"
+
+[[disallowed-methods]]
+path = "std::process::Command::status"
+reason = "hold kumochi_process::spawn_lock() so no child inherits another's handles"

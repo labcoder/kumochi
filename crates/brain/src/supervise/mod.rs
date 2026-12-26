@@ -38,7 +38,7 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::time::Instant;
 
 use self::wire::Frame;
-#[cfg(any(windows, test))]
+#[cfg(any(windows, test, speech_leaf_fixture))]
 pub(crate) use self::wire::write_message;
 pub(crate) use self::wire::{Assembly, Reassembly, Zeroed, read_request, write_sized};
 use crate::platform::{Container, Helper, Job};
@@ -49,6 +49,9 @@ const WINDOW: Duration = Duration::from_secs(60);
 const QUEUE: usize = 16;
 /// How long a terminated worker gets to show it exited [guess].
 const EXIT_CONFIRMATION: Duration = Duration::from_secs(2);
+/// How long a supervisor gets to be over once its job is shut down: past the longest it takes, a
+/// backoff of 5 s between two exits of [`EXIT_CONFIRMATION`] each.
+const ENDING: Duration = Duration::from_secs(10);
 
 /// One kind of worker: how it's started and what it's sent and answers.
 pub(crate) trait Kind: 'static {
@@ -105,6 +108,23 @@ type Answer<K> = oneshot::Sender<Result<(<K as Kind>::Reply, Generation), Worker
 pub(crate) struct Exit {
     pub(crate) generation: Generation,
     pub(crate) confirmed: bool,
+}
+
+/// The end of a supervisor, for whoever ends its workers' job.
+pub(crate) struct Ending {
+    retirement: Retirement,
+    fatal: Arc<AtomicBool>,
+}
+
+impl Ending {
+    /// Waits until the supervisor is over, which shutting its job down brings, and says whether
+    /// every worker was seen to exit. A job that reads empty isn't enough: Windows stops counting a
+    /// process before it closes the files the process holds. A worker whose pipes never close keeps
+    /// its supervisor waiting, so after [`ENDING`] it counts as not seen.
+    pub(crate) async fn confirmed(self) -> bool {
+        let over = tokio::time::timeout(ENDING, self.retirement.closed()).await;
+        over.is_ok() && !self.fatal.load(Ordering::Acquire)
+    }
 }
 
 /// Whether one command could have reached a worker, independent of its caller's deadline.
@@ -285,6 +305,13 @@ impl<K: Kind> Handle<K> {
         self.retirement.clone()
     }
 
+    pub(crate) fn ending(&self) -> Ending {
+        Ending {
+            retirement: self.retirement(),
+            fatal: Arc::clone(&self.notices.fatal),
+        }
+    }
+
     /// Subscribes before issuing work. Each lost generation's exit is reported once, just before
     /// its loss.
     pub(crate) fn exits(&self) -> broadcast::Receiver<Exit> {
@@ -311,22 +338,36 @@ impl<K: Kind> Handle<K> {
         body: K::Request,
         until: Instant,
     ) -> Result<(K::Reply, Generation), WorkerLost> {
+        self.submit(body, until).await
+    }
+
+    /// As [`request`](Self::request), but submitted before this returns, for a caller that decides
+    /// under a lock it can't hold while it waits.
+    pub(crate) fn submit(
+        &self,
+        body: K::Request,
+        until: Instant,
+    ) -> impl std::future::Future<Output = Result<(K::Reply, Generation), WorkerLost>> + '_ {
         let lost = || failure(&self.notices.fatal);
-        if lost() == WorkerLost::ExitUnconfirmed {
-            return Err(WorkerLost::ExitUnconfirmed);
-        }
         let (answer, reply) = oneshot::channel();
-        self.commands
-            .try_send(Command {
-                body,
-                until,
-                answer: Destination::Single(answer),
-            })
-            .map_err(|_| lost())?;
-        tokio::time::timeout_at(until, reply)
-            .await
-            .map_err(|_| lost())?
-            .unwrap_or_else(|_| Err(lost()))
+        let submitted = if lost() == WorkerLost::ExitUnconfirmed {
+            Err(WorkerLost::ExitUnconfirmed)
+        } else {
+            self.commands
+                .try_send(Command {
+                    body,
+                    until,
+                    answer: Destination::Single(answer),
+                })
+                .map_err(|_| lost())
+        };
+        async move {
+            submitted?;
+            tokio::time::timeout_at(until, reply)
+                .await
+                .map_err(|_| lost())?
+                .unwrap_or_else(|_| Err(lost()))
+        }
     }
 
     /// Tracks actual dispatch after the reply deadline too. Only the supervisor's definitive
@@ -459,21 +500,48 @@ pub(crate) fn start<K: Kind>(
     jobs: Arc<Job>,
     container: Option<Arc<Container>>,
 ) -> io::Result<Handle<K>> {
-    start_with_limit(exe, jobs, container, None)
+    Ok(start_with_limit(exe, jobs, container, None)?)
 }
 
+/// [`start`] with `arg` in place of the kind's own argument, for a worker the brain starts in
+/// another mode.
+///
+/// # Errors
+/// As [`start`].
+#[cfg(draw_replay)]
+pub(crate) fn start_as<K: Kind>(
+    exe: PathBuf,
+    arg: &'static str,
+    jobs: Arc<Job>,
+) -> io::Result<Handle<K>> {
+    Ok(supervise(move || {
+        Worker::spawn_as(&exe, arg, &jobs, None, None)
+    })?)
+}
+
+/// [`start`] in `limit` too, which says whether a failure left a process that may still run.
 pub(crate) fn start_with_limit<K: Kind>(
     exe: PathBuf,
     jobs: Arc<Job>,
     container: Option<Arc<Container>>,
     limit: Option<Arc<Job>>,
-) -> io::Result<Handle<K>> {
-    let spawn = move || Worker::<K>::spawn(&exe, &jobs, container.as_deref(), limit.clone());
-    let worker = spawn().map_err(|failure| match failure {
-        SpawnFailure::Failed(error) => error,
-        SpawnFailure::ExitUnconfirmed => io::Error::other("worker exit unconfirmed"),
-        SpawnFailure::ShutDown => io::Error::other("the job was shut down"),
-    })?;
+) -> Result<Handle<K>, SpawnFailure> {
+    supervise(move || Worker::spawn(&exe, &jobs, container.as_deref(), limit.clone()))
+}
+
+#[cfg(speech_leaf_fixture)]
+pub(crate) fn start_once<K: Kind>(exe: PathBuf, job: Arc<Job>) -> io::Result<Handle<K>> {
+    Ok(supervise(move || {
+        let started = Worker::spawn(&exe, &job, None, None);
+        job.refuse();
+        started
+    })?)
+}
+
+fn supervise<K: Kind>(
+    spawn: impl Fn() -> Result<Worker<K>, SpawnFailure> + Clone + Send + 'static,
+) -> Result<Handle<K>, SpawnFailure> {
+    let worker = spawn()?;
     let (commands, receive) = mpsc::channel(QUEUE);
     let (handle, intents) = Handle::new(commands);
     drop(tokio::spawn(run(
@@ -489,7 +557,7 @@ pub(crate) fn start_with_limit<K: Kind>(
 
 /// Each request a test plays the worker for: its body and the answer to send.
 #[cfg(test)]
-type Played<K> = mpsc::Receiver<(<K as Kind>::Request, Answer<K>)>;
+pub(crate) type Played<K> = mpsc::Receiver<(<K as Kind>::Request, Answer<K>)>;
 
 /// A handle with no worker: each request's body and answer arrive on the returned queue, so a
 /// kind's own tests can play the worker.
@@ -544,18 +612,41 @@ struct Worker<K: Kind> {
 type Chunk<K> = Frame<<<K as Kind>::Assembly as Reassembly>::Body>;
 
 /// Why a worker didn't start.
-enum SpawnFailure {
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum SpawnFailure {
     /// Nothing it started still runs.
-    Failed(io::Error),
+    #[error(transparent)]
+    Failed(#[from] io::Error),
     /// Its process started and wasn't seen to exit after termination.
+    #[error("worker exit unconfirmed")]
     ExitUnconfirmed,
     /// Its job was shut down, so nothing started.
+    #[error("the job was shut down")]
     ShutDown,
+}
+
+impl From<SpawnFailure> for io::Error {
+    fn from(failure: SpawnFailure) -> Self {
+        match failure {
+            SpawnFailure::Failed(error) => error,
+            unseen_or_refused => Self::other(unseen_or_refused),
+        }
+    }
 }
 
 impl<K: Kind> Worker<K> {
     fn spawn(
         exe: &Path,
+        job: &Job,
+        container: Option<&Container>,
+        limit: Option<Arc<Job>>,
+    ) -> Result<Self, SpawnFailure> {
+        Self::spawn_as(exe, K::ARG, job, container, limit)
+    }
+
+    fn spawn_as(
+        exe: &Path,
+        arg: &str,
         job: &Job,
         container: Option<&Container>,
         limit: Option<Arc<Job>>,
@@ -570,16 +661,17 @@ impl<K: Kind> Worker<K> {
         };
         let jobs: Vec<&Job> = std::iter::once(job).chain(limit.as_deref()).collect();
         let spawned = match container {
-            Some(container) => Job::spawn_contained(exe, K::ARG, &jobs, container),
-            None => Job::spawn_piped(exe, K::ARG, &jobs),
+            Some(container) => Job::spawn_contained(exe, arg, &jobs, container),
+            None => Job::spawn_piped(exe, arg, &jobs),
         };
-        let (process, mut pipes) = spawned.map_err(|error| {
+        let (mut process, mut pipes) = spawned.map_err(|error| {
             if jobs.iter().any(|job| job.is_shut_down()) {
                 SpawnFailure::ShutDown
             } else {
                 SpawnFailure::Failed(error)
             }
         })?;
+        let admitted = process.admit();
         let (writes, requests) = blocking::sync_channel::<(u64, K::Request)>(QUEUE);
         let (replies, reads) = mpsc::channel(QUEUE);
         let mut worker = Self {
@@ -588,6 +680,7 @@ impl<K: Kind> Worker<K> {
             reads,
             _limit: limit,
         };
+        admitted.map_err(|error| worker.abandon(error))?;
         let errors = replies.clone();
         drop(
             std::thread::Builder::new()

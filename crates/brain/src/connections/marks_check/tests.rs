@@ -1,10 +1,11 @@
 use kumochi_scene::record::HighlightStyle;
 use kumochi_scene::screen::PLACEHOLDER_BOX;
+use serde_json::{Value, json};
 
 use super::picture::{Canvas, layout, shrink, text_width};
 use super::{
     BUDGET, DISPLAY, LAYOUTS, NAMED, Verdict, account_refusal, assign, build, check, draw_tool,
-    limit, mark_line, picture_line, placeholders, plan, summary, truths,
+    limit, mark_line, picture_line, plan, replay, summary, truths,
 };
 use crate::connections::model::error::{Code, ProviderError};
 use crate::context::{InputItem, Jpeg, Role};
@@ -115,6 +116,31 @@ fn the_example_call_is_accepted_with_its_two_highlights() {
 }
 
 #[test]
+fn the_grader_ignores_a_written_pad_or_opacity_as_the_product_does() {
+    let plain = check(EXAMPLE, [1280, 720]);
+    for style in [
+        r#","opacity":0"#,
+        r#","pad":2"#,
+        r#","opacity":1.5"#,
+        r#","pad":0"#,
+    ] {
+        let arguments =
+            EXAMPLE.replacen(r#""style":"box""#, &format!(r#""style":"box"{style}"#), 1);
+        assert!(check(&arguments, [1280, 720]) == plain, "{style}");
+    }
+}
+
+#[test]
+fn the_grader_ignores_a_written_label_place_as_the_product_does() {
+    let placed = EXAMPLE.replacen(
+        r#""side":"top""#,
+        r#""side":"top","at":[500,500],"in":"draft""#,
+        1,
+    );
+    assert!(check(&placed, [1280, 720]) == check(EXAMPLE, [1280, 720]));
+}
+
+#[test]
 fn a_refused_call_names_its_code_and_field() {
     let sized = EXAMPLE.replace(
         r#""surface":"screen","#,
@@ -150,11 +176,22 @@ fn a_call_that_isn_t_a_scene_is_malformed() {
 
 #[test]
 fn the_replayed_call_keeps_no_box() {
-    let stored = placeholders(EXAMPLE).expect("the example is a scene");
+    let item = json!({
+        "type": "function_call",
+        "name": "draw",
+        "call_id": "call-1",
+        "arguments": EXAMPLE,
+    });
+    let input = replay("Mark the draft.", &item).expect("the replay input builds");
+    let [_, InputItem::Native(item), ..] = input.as_slice() else {
+        panic!("expected the replay's native call");
+    };
+    let value: Value = serde_json::from_slice(item.bytes()).expect("native item JSON");
+    let stored = value["arguments"].as_str().expect("arguments");
     for number in ["186", "598", "450", "201", "561", "438"] {
         assert!(!stored.contains(number), "{number}");
     }
-    let Verdict::Accepted(marks) = check(&stored, [1280, 720]) else {
+    let Verdict::Accepted(marks) = check(stored, [1280, 720]) else {
         panic!("the placeholder call is a scene");
     };
     assert_eq!(marks.len(), 2);
@@ -272,7 +309,9 @@ fn the_draw_tool_offers_the_screen_and_the_marking_paragraph() {
     assert_eq!(tool.name, "draw");
     assert!(
         tool.description
-            .starts_with(include_str!("../../../prompts/draw.md"))
+            .starts_with(crate::dispatch::sent(include_str!(
+                "../../../prompts/draw.md"
+            )))
     );
     assert!(tool.description.contains("\n\nMarking the user's screen. "));
     assert_eq!(

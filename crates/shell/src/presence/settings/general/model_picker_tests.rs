@@ -170,6 +170,7 @@ fn catalog(generation: u64, connection: ConnectionKind, slugs: &[&str]) -> LinkE
         generation,
         message: DataToShell::Models {
             connection,
+            images: None,
             models: slugs
                 .iter()
                 .map(|&slug| ModelInfo {

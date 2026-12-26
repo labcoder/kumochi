@@ -7,10 +7,15 @@ use std::fmt;
 
 use roxmltree::{Document, Node, NodeId, NodeType};
 
+mod geometry;
+mod reference;
 mod style;
 
+pub use geometry::MAX_COORDINATE;
+use reference::Use;
+
 /// The largest block the check reads, in bytes of source.
-pub const MAX_BYTES: usize = 256 * 1024;
+pub const MAX_BYTES: usize = kumochi_svg_draw::SOURCE_CAP;
 /// The deepest element nesting, the root counting as one, with each reference's content one level
 /// below the element that refers to it.
 pub const MAX_DEPTH: usize = 32;
@@ -20,8 +25,11 @@ pub const MAX_ELEMENTS: u64 = 5000;
 pub const MAX_POINTS: u64 = 50_000;
 /// The largest width, height or `viewBox` side.
 pub const MAX_SIDE: f64 = 4096.0;
-/// The most SVG blocks one answer checks; a later one stays code.
+/// The most diagrams one answer may show, SVG and Mermaid together; a later one stays code unread,
+/// whatever became of these.
 pub const MAX_BLOCKS_PER_ANSWER: usize = 2;
+/// The longest title [`CheckedSvg::title`] gives.
+pub const TITLE_CHARS: usize = 200;
 
 const SVG_NS: &str = "http://www.w3.org/2000/svg";
 const XLINK_NS: &str = "http://www.w3.org/1999/xlink";
@@ -51,8 +59,9 @@ const ELEMENTS: [&str; 21] = [
     "use",
 ];
 
-/// Attributes that are not style properties. `href` and `style` have their own rules.
-const ATTRIBUTES: [&str; 41] = [
+/// Attributes that are not style properties. `href` and `style` have their own rules. The renderer
+/// ignores `pathLength` and `fr` without a word, so neither is here.
+const ATTRIBUTES: [&str; 39] = [
     "class",
     "clipPathUnits",
     "cx",
@@ -60,7 +69,6 @@ const ATTRIBUTES: [&str; 41] = [
     "d",
     "dx",
     "dy",
-    "fr",
     "fx",
     "fy",
     "gradientTransform",
@@ -71,7 +79,6 @@ const ATTRIBUTES: [&str; 41] = [
     "maskContentUnits",
     "maskUnits",
     "offset",
-    "pathLength",
     "patternContentUnits",
     "patternTransform",
     "patternUnits",
@@ -117,31 +124,57 @@ pub enum SvgRefusal {
     ExternalReference,
     #[error("a style declaration is not allowed")]
     UnsafeStyle,
-    #[error("a clip path, mask or pattern is sized by its object")]
+    #[error("a clip path, mask, pattern or flat shape's paint is sized by its object")]
     BoundingBoxUnits,
     #[error("a size is missing, not finite, zero or over the limit")]
     BadSize,
-    #[error("a reference is circular or its id is not unique")]
+    #[error("a reference is circular, its id is not unique, or nothing it can use has that id")]
     Reference,
+    #[error("an element is where the renderer skips it")]
+    Misplaced,
+    #[error("text has a property the renderer doesn't apply to it")]
+    Ignored,
+    #[error("a shape's data, a length or a transform is malformed or out of range")]
+    BadGeometry,
     #[error("the elements nest too deep")]
     TooDeep,
     #[error("the block has too many elements")]
     TooManyElements,
     #[error("the block's shapes have too many points")]
     TooManyPoints,
-    #[error("the answer already has its SVG blocks")]
-    TooManyBlocks,
 }
 
 /// A block that passed the check. Only this type hands its source to a renderer.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct CheckedSvg<'a> {
     source: &'a str,
+    size: [f32; 2],
 }
 
 impl<'a> CheckedSvg<'a> {
     pub fn source(&self) -> &'a str {
         self.source
+    }
+
+    /// The width and height it draws at, in its own units.
+    pub fn size(&self) -> [f32; 2] {
+        self.size
+    }
+
+    /// The title the SVG gives itself, on one line of at most [`TITLE_CHARS`], for a reader who
+    /// can't see the picture. None without one.
+    pub fn title(&self) -> Option<String> {
+        let document = Document::parse(self.source).ok()?;
+        let title = document
+            .root_element()
+            .children()
+            .find(|node| node.is_element() && node.tag_name().name() == "title")?;
+        let text: String = title
+            .descendants()
+            .filter_map(|n| n.is_text().then(|| n.text())?)
+            .collect();
+        let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        (!line.is_empty()).then(|| line.chars().take(TITLE_CHARS).collect())
     }
 }
 
@@ -150,27 +183,6 @@ impl fmt::Debug for CheckedSvg<'_> {
         f.debug_struct("CheckedSvg")
             .field("bytes", &self.source.len())
             .finish()
-    }
-}
-
-/// Counts one answer's SVG blocks: the first [`MAX_BLOCKS_PER_ANSWER`] are checked, and every later
-/// one is refused unread. A refused block still counts, so a hostile answer can't buy more parses.
-#[derive(Debug, Default)]
-pub struct AnswerBudget {
-    checked: usize,
-}
-
-impl AnswerBudget {
-    /// Checks the answer's next block.
-    ///
-    /// # Errors
-    /// [`SvgRefusal::TooManyBlocks`] past the budget, otherwise as [`check`].
-    pub fn check<'a>(&mut self, source: &'a str) -> Result<CheckedSvg<'a>, SvgRefusal> {
-        if self.checked >= MAX_BLOCKS_PER_ANSWER {
-            return Err(SvgRefusal::TooManyBlocks);
-        }
-        self.checked += 1;
-        check(source)
     }
 }
 
@@ -191,11 +203,7 @@ pub fn check(source: &str) -> Result<CheckedSvg<'_>, SvgRefusal> {
     if root.tag_name().name() != "svg" || !in_svg(root) {
         return Err(SvgRefusal::RootNotSvg);
     }
-    if root.attribute("viewBox").is_none()
-        && (root.attribute("width").is_none() || root.attribute("height").is_none())
-    {
-        return Err(SvgRefusal::BadSize);
-    }
+    let size = natural(root)?;
     let mut expansion = Expansion::default();
     for node in document.descendants() {
         match node.node_type() {
@@ -205,7 +213,7 @@ pub fn check(source: &str) -> Result<CheckedSvg<'_>, SvgRefusal> {
         }
     }
     expansion.cost(root, 1)?;
-    Ok(CheckedSvg { source })
+    Ok(CheckedSvg { source, size })
 }
 
 fn in_svg(node: Node<'_, '_>) -> bool {
@@ -222,6 +230,9 @@ fn element_rules(node: Node<'_, '_>) -> Result<(), SvgRefusal> {
     let name = node.tag_name().name();
     if !in_svg(node) || !ELEMENTS.contains(&name) {
         return Err(SvgRefusal::UnlistedElement);
+    }
+    if !reference::placed(node) {
+        return Err(SvgRefusal::Misplaced);
     }
     match name {
         "svg" | "use" => size(node),
@@ -251,32 +262,55 @@ fn size(node: Node<'_, '_>) -> Result<(), SvgRefusal> {
     // One inferred side can exceed the bound; omitted mask sides default to 120% of the viewport.
     match (node.attribute("width"), node.attribute("height")) {
         (Some(width), Some(height)) => {
-            for side in [width, height] {
-                let value = side.trim();
-                number(value.strip_suffix("px").unwrap_or(value)).and_then(within_side)?;
-            }
+            side(width)?;
+            side(height)?;
         }
         (None, None) if node.tag_name().name() != "mask" => {}
         _ => return Err(SvgRefusal::BadSize),
     }
-    if let Some(view_box) = node.attribute("viewBox") {
-        let mut values = view_box
-            .split(|c: char| c == ',' || c.is_ascii_whitespace())
-            .filter(|part| !part.is_empty())
-            .map(number);
-        let (Some(_), Some(_), Some(width), Some(height), None) = (
-            values.next().transpose()?,
-            values.next().transpose()?,
-            values.next().transpose()?,
-            values.next().transpose()?,
-            values.next(),
-        ) else {
-            return Err(SvgRefusal::BadSize);
-        };
-        within_side(width)?;
-        within_side(height)?;
+    node.attribute("viewBox")
+        .map_or(Ok(()), |text| view_box(text).map(drop))
+}
+
+/// The size the renderer gives the root: its own sides, or its `viewBox`'s without them.
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    reason = "a side is at most 4,096, and the renderer keeps it as an f32"
+)]
+fn natural(root: Node<'_, '_>) -> Result<[f32; 2], SvgRefusal> {
+    let [across, down] = match (root.attribute("width"), root.attribute("height")) {
+        (Some(width), Some(height)) => [side(width)?, side(height)?],
+        _ => view_box(root.attribute("viewBox").ok_or(SvgRefusal::BadSize)?)?,
+    };
+    Ok([across as f32, down as f32])
+}
+
+/// A width or height, in pixels.
+fn side(text: &str) -> Result<f64, SvgRefusal> {
+    let value = text.trim();
+    number(value.strip_suffix("px").unwrap_or(value)).and_then(within_side)
+}
+
+/// The width and height of a `viewBox`.
+fn view_box(text: &str) -> Result<[f64; 2], SvgRefusal> {
+    let mut values = text
+        .split(|c: char| c == ',' || c.is_ascii_whitespace())
+        .filter(|part| !part.is_empty())
+        .map(number);
+    let (Some(left), Some(top), Some(width), Some(height), None) = (
+        values.next().transpose()?,
+        values.next().transpose()?,
+        values.next().transpose()?,
+        values.next().transpose()?,
+        values.next(),
+    ) else {
+        return Err(SvgRefusal::BadSize);
+    };
+    if !geometry::in_range(left) || !geometry::in_range(top) {
+        return Err(SvgRefusal::BadSize);
     }
-    Ok(())
+    Ok([within_side(width)?, within_side(height)?])
 }
 
 fn number(text: &str) -> Result<f64, SvgRefusal> {
@@ -286,9 +320,9 @@ fn number(text: &str) -> Result<f64, SvgRefusal> {
         .ok_or(SvgRefusal::BadSize)
 }
 
-fn within_side(value: f64) -> Result<(), SvgRefusal> {
+fn within_side(value: f64) -> Result<f64, SvgRefusal> {
     if value > 0.0 && value <= MAX_SIDE {
-        Ok(())
+        Ok(value)
     } else {
         Err(SvgRefusal::BadSize)
     }
@@ -331,7 +365,7 @@ enum Visit {
 #[derive(Default)]
 struct Expansion<'a, 'input> {
     ids: HashMap<&'a str, Node<'a, 'input>>,
-    references: HashMap<NodeId, Vec<&'a str>>,
+    references: HashMap<NodeId, Vec<(Use, &'a str)>>,
     visits: HashMap<NodeId, Visit>,
 }
 
@@ -339,15 +373,31 @@ impl<'a, 'input> Expansion<'a, 'input> {
     fn admit(&mut self, node: Node<'a, 'input>) -> Result<(), SvgRefusal> {
         element_rules(node)?;
         let site = style::PaintSite::of(node);
+        let read = |name: &str| {
+            let ignored = style::is_ignored(node.tag_name().name(), name);
+            (!ignored).then_some(()).ok_or(SvgRefusal::Ignored)
+        };
         let mut targets = Vec::new();
         for attribute in node.attributes() {
             let (name, value) = (attribute.name(), attribute.value());
-            style::url_targets(value, &mut targets)?;
+            let urls = style::url_targets(value)?;
+            read(name)?;
             match (attribute.namespace(), name) {
-                (None | Some(XLINK_NS), "href") => targets.push(style::fragment(value)?),
-                (None, "style") => style::declarations(site, value)?,
-                (None, _) if ATTRIBUTES.contains(&name) => {}
-                (None, _) if style::is_property(name) => style::property(site, name, value)?,
+                (None | Some(XLINK_NS), "href") => {
+                    targets.push((Use::linked_by(node), style::fragment(value)?));
+                }
+                (None, "style") => {
+                    for (name, value) in style::declarations(site, value)? {
+                        read(name)?;
+                        let urls = style::url_targets(value)?;
+                        targets.extend(urls.into_iter().map(|id| (Use::named(name), id)));
+                    }
+                }
+                (None, _) if ATTRIBUTES.contains(&name) => geometry::attribute(name, value)?,
+                (None, _) if style::is_property(name) => {
+                    style::property(site, name, value)?;
+                    targets.extend(urls.into_iter().map(|id| (Use::named(name), id)));
+                }
                 (Some(XML_NS), "space" | "lang") => {}
                 _ => return Err(SvgRefusal::UnlistedAttribute),
             }
@@ -381,9 +431,12 @@ impl<'a, 'input> Expansion<'a, 'input> {
             points: points(node),
             height: 1,
         };
-        let referenced: Vec<_> = (self.references.get(&node.id()).into_iter().flatten())
-            .filter_map(|id| self.ids.get(id).copied())
-            .collect();
+        let referenced = (self.references.get(&node.id()).into_iter().flatten())
+            .map(|(by, id)| {
+                let target = *self.ids.get(id).ok_or(SvgRefusal::Reference)?;
+                by.check(node, target).map(|()| target)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         for part in node.children().filter(Node::is_element).chain(referenced) {
             let cost = self.cost(part, depth + 1)?;
             total.elements = total.elements.saturating_add(cost.elements);

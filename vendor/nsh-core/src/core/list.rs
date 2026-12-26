@@ -1,4 +1,4 @@
-// Modified for Kumochi: following the end from where it is turned on (docs/development/shell-nsh.md).
+// Modified for Kumochi: following the end and measuring reclaimed cells; a row kept in place without ending a scroll (docs/development/shell-nsh.md).
 //! Virtualized list state: item sizes, offsets, the render window and cell
 //! recycling. Pure bookkeeping; the core feeds it measurements and scroll
 //! offsets and applies its decisions to the tree.
@@ -410,7 +410,7 @@ const START_THRESHOLD: f32 = 1.0;
 const ANIMATED_FOLLOW_STEP: f32 = 0.25;
 
 /// Which of a list's load-more events a window update raises
-/// ([`ListState::update_window`]).
+/// ([`ListState::update_window_and_reclaim`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(super) struct Edges {
     /// `onLoadMore`: the end came near.
@@ -640,6 +640,9 @@ struct Pin {
     /// nearer: a report farther away is the user taking over (a wheel, a
     /// drag, the scroll bar).
     nearest: f32,
+    /// Set by [`ListState::keep_index`]: a reader's scroll the platform
+    /// reports before it applied the core's moves the target along.
+    carried: bool,
 }
 
 /// How a pinned list follows its target (`ListState::follow_pin`).
@@ -989,7 +992,10 @@ impl ListState {
     /// `inserted` new ones. Measurements and cells follow the items that
     /// stay, and when the change is above the first row that starts in the
     /// viewport of a list scrolled past its start, the visible content
-    /// keeps its place ([`Self::reading_anchor`]).
+    /// keeps its place ([`Self::reading_anchor`]). In a list that loads pages
+    /// at its start, a page can replace that row (a loading line): the first
+    /// one after the change keeps its place then, if it shows and the list is
+    /// long enough to scroll (Kumochi, OSC-1983).
     pub(super) fn splice(&mut self, at: u32, removed: u32, inserted: u32) {
         let at = at.min(self.count);
         let removed = removed.min(self.count - at);
@@ -999,9 +1005,19 @@ impl ListState {
         self.items_changed = true;
         // The visible content keeps its place instead.
         self.pin = None;
+        let next = at + removed;
         let anchor = self
             .reading_anchor()
-            .filter(|&(index, _)| index >= at + removed)
+            .and_then(|(index, from_top)| {
+                if index >= next {
+                    return Some((index, from_top));
+                }
+                let from_top = self.item_at(next) - self.natural_offset();
+                let scrolls = self.loads_at_start && self.own_end() > 0.0;
+                (scrolls && index >= at && next < self.count)
+                    .then_some((next, from_top))
+                    .filter(|_| from_top < self.viewport)
+            })
             .map(|(index, from_top)| (index - removed + inserted, from_top));
         let natural_before = self.natural_offset();
         let old_count = self.count;
@@ -1496,6 +1512,23 @@ impl ListState {
             }
             self.offset = at;
             self.dirty = true;
+            if !settled
+                && let Some(
+                    pin @ Pin {
+                        target: PinTarget::Index { index, .. },
+                        carried: true,
+                        ..
+                    },
+                ) = self.pin
+            {
+                let size = self.row_size(self.row_of(index));
+                let target = PinTarget::Index {
+                    index,
+                    view_position: 0.0,
+                    view_offset: self.to_content(self.item_at(index), size) - at,
+                };
+                self.pin = Some(Pin { target, at, ..pin });
+            }
         }
         if let Some(pin) = &mut self.pin
             && settled
@@ -1534,7 +1567,28 @@ impl ListState {
             at: offset,
             animating: animated,
             nearest: f32::INFINITY,
+            carried: false,
         });
+    }
+
+    /// Puts item `index` `from_top` below the viewport's start as an
+    /// instant scroll to it does, and returns the anchoring scroll that
+    /// takes the platform there: what it is doing goes on
+    /// (`Command::KeepIndex`).
+    pub(super) fn keep_index(&mut self, index: u32, from_top: f32) -> f32 {
+        let target = PinTarget::Index {
+            index,
+            view_position: 0.0,
+            view_offset: from_top,
+        };
+        let offset = self.target_offset(target);
+        let delta = offset - self.offset;
+        self.pin(Some(target), offset, false);
+        if let Some(pin) = &mut self.pin {
+            pin.carried = true;
+        }
+        self.jump(offset);
+        delta
     }
 
     /// Whether the list's End key follows its end (`Core::key_scrolled`):
@@ -2242,16 +2296,17 @@ impl ListState {
         }
     }
 
-    /// Records the size of item `i` when it has none yet, without
-    /// scrolling: for a cell the window just bound to the row it already
-    /// shows (a cell that took back the row now at its index after the
-    /// items changed, [`Self::adopt_orphans`]). No render lays it out
-    /// again, so it is measured where it is placed, in the same commit, and
-    /// the rows after it move with it. The window was set from the
-    /// estimate: the list updates again in the next commit.
-    pub(super) fn measured_unknown(&mut self, i: u32, size: f32) {
-        if i >= self.count || size.is_nan() || self.sizes.items.contains_key(&i) {
-            return;
+    /// A cell taking back its own row gets no render. Record a first size
+    /// before placing later rows. A changed size needs a normal measurement
+    /// round instead, so anchors and pinned scroll targets follow the change.
+    pub(super) fn measure_reclaimed(&mut self, i: u32, size: f32) -> bool {
+        if i >= self.count || size.is_nan() {
+            return false;
+        }
+        if let Some(&old) = self.sizes.items.get(&i) {
+            let changed = old != size;
+            self.dirty |= changed;
+            return changed;
         }
         let row = self.row_of(i);
         let before = self.row_size(row);
@@ -2263,6 +2318,7 @@ impl ListState {
                 .set(row, after as f64 - self.estimated as f64);
         }
         self.dirty = true;
+        false
     }
 
     /// Records the size of an extra cell; returns the anchoring change as
@@ -2644,11 +2700,20 @@ impl ListState {
         }
     }
 
+    #[cfg(test)]
+    fn update_window(&mut self, binds: &mut Vec<(u32, u32)>) -> Edges {
+        self.update_window_and_reclaim(binds, &mut Vec::new())
+    }
+
     /// Recomputes the render window. `(slot, index)` bindings due now are
     /// pushed to `binds`: cells whose item moved, and new ones in the
     /// viewport or just ahead of it (all of them unless `paced`). Returns
-    /// the load-more events to raise.
-    pub(super) fn update_window(&mut self, binds: &mut Vec<(u32, u32)>) -> Edges {
+    /// the load-more events to raise. Cells that need no bind go to `reclaimed`.
+    pub(super) fn update_window_and_reclaim(
+        &mut self,
+        binds: &mut Vec<(u32, u32)>,
+        reclaimed: &mut Vec<(u32, u32)>,
+    ) -> Edges {
         self.dirty = false;
         // Cells whose item moved: the runtime learns their new index (cheap:
         // the cell shows the same item) before anything else binds.
@@ -2696,7 +2761,7 @@ impl ListState {
         // again rather than made.
         let stale = (self.free.iter()).any(|&s| self.slots[s as usize].stale);
         let first = self.paced;
-        let bind = |this: &mut Self, i: u32, own: bool| {
+        let mut bind = |this: &mut Self, i: u32, own: bool| {
             if this.by_index.contains_key(&i) {
                 return;
             }
@@ -2707,7 +2772,11 @@ impl ListState {
             };
             let own_slot = this.free.iter().rposition(shows);
             let slot = match own_slot {
-                Some(at) => this.free.remove(at),
+                Some(at) => {
+                    let slot = this.free.remove(at);
+                    reclaimed.push((i, slots[slot as usize].cell));
+                    slot
+                }
                 None if own => return,
                 None => match stale
                     .then(|| {
@@ -3195,6 +3264,45 @@ mod tests {
         l.jump(offset);
         for i in 0..5 {
             assert_eq!(measure(&mut l, i, 100.0), 0.0, "{i}");
+        }
+    }
+
+    /// A wheel moves the platform before it applies the scroll that keeps a
+    /// row in place: the reader keeps that movement as the rows are measured.
+    #[test]
+    fn a_scroll_reported_before_the_one_that_keeps_a_row_stays() {
+        let mut l = list(20, 50.0, 650.0);
+        for i in 0..20 {
+            measure(&mut l, i, 100.0);
+        }
+        l.splice(0, 0, 20);
+        l.take_splice_anchor();
+        let scroll = l.keep_index(20, 80.0);
+        assert_eq!(scroll, 920.0);
+        l.issue_scroll_by(scroll);
+        assert_eq!(in_viewport(&l, 20), 80.0);
+        l.reported(55.0, 0);
+        assert_eq!(in_viewport(&l, 20), 25.0);
+        assert_eq!(l.follow_pin(0.0), Follow::Stay);
+        for i in (0..20).rev() {
+            measure(&mut l, i, 100.0);
+            l.follow_pin(0.0);
+            assert_eq!(in_viewport(&l, 20), 25.0, "{i}");
+        }
+    }
+
+    /// A page loaded at the very start replaces the loading line there: the
+    /// row under it stays where it was.
+    #[test]
+    fn a_page_that_replaces_the_first_row_in_view_keeps_the_next_in_place() {
+        for loads_at_start in [false, true] {
+            let mut l = list(20, 50.0, 650.0);
+            l.loads_at_start = loads_at_start;
+            measure(&mut l, 0, 30.0);
+            assert_eq!(in_viewport(&l, 1), 30.0);
+            l.splice(0, 1, 20);
+            let kept = in_viewport(&l, 20) == 30.0;
+            assert_eq!(kept, loads_at_start);
         }
     }
 

@@ -1,11 +1,12 @@
-use super::{PrepareError, heap, primitives};
+use super::{PrepareError, Unplaced, heap, primitives};
 use crate::{
     ErrorCode, Handle, Op, SceneState, WireId,
     deferred::Deferred,
     display::{Item, Paint, PaintWork},
     geom::{Affine, Rect, Vec2},
+    limits::MAX_OBJECT_DEPTH,
     mermaid::Extra,
-    record::{Direction, KeyValue, Rgb, Track},
+    record::{Direction, KeyValue, Rgb, Surface, Track},
     theme::Theme,
     three::view::ViewGeometry,
 };
@@ -65,7 +66,7 @@ impl Rest {
 }
 
 /// What [`LayoutState::placed`] yields for one object.
-pub(crate) type PlacedEntry<'a> = (&'a Item, Rest, f32, usize, f32, Option<Handle>);
+pub(crate) type PlacedEntry<'a> = (&'a Item, Rest, f32, usize, f32, Option<Handle>, bool);
 
 /// Explicit motion envelopes by property, shared between prefixes until one changes them.
 pub(super) type Motions = BTreeMap<&'static str, crate::state::work::Motion>;
@@ -115,6 +116,36 @@ impl Placed {
             paint_scale: 0.0,
         }
     }
+
+    /// Whether this is a pie's series, whose slices keep their own colors under a color track.
+    fn is_pie(&self) -> bool {
+        self.chart_basis
+            .as_ref()
+            .is_some_and(|basis| basis.is_pie())
+    }
+
+    fn title_paint_start(&self) -> Option<usize> {
+        self.title.map(|_| 1)
+    }
+}
+
+/// What layout itself composed into a placed transform.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Fit {
+    /// Shrink-to-fit: a diagram's own, and the product a cut composed into an object it
+    /// re-rooted. Paint work divides it out.
+    pub scale: f32,
+    /// The move that took an untitled root diagram off its neighbors when it was new.
+    pub shift: Vec2,
+}
+
+impl Default for Fit {
+    fn default() -> Self {
+        Self {
+            scale: 1.0,
+            shift: Vec2::default(),
+        }
+    }
 }
 
 /// Placed objects from the prepared prefix, sharing immutable geometry.
@@ -132,15 +163,22 @@ pub struct LayoutState {
     pub(super) views: BTreeMap<WireId, Arc<ViewGeometry>>,
     pub(super) canvas: Rect,
     pub(super) declared_canvas: bool,
+    pub(super) surface: Surface,
+    pub(super) builtin_overlay: bool,
+    /// What this drawing does with new things that cover something, for its later steps too.
+    pub(super) unplaced: Unplaced,
     pub(super) content: Option<Rect>,
+    /// Everywhere ink can have painted: `content` with its strokes, halos, entrances and tracks.
+    pub(super) reach: Option<Rect>,
+    /// The extent a shown copy is placed by in place of its own, when no size was declared.
+    pub(crate) room: Option<Rect>,
     pub(super) presentation_scale: f32,
     pub(super) presentation_limit: f32,
     /// Removed or cut `set.behind` anchors that live links still reach, directly or through
     /// each other, with each one's own last link: unpainted places in the paint walk.
     pub(super) held: BTreeMap<Handle, Option<Handle>>,
-    /// Shrink-to-fit scales inside placed transforms: each fitted diagram's own, and the product
-    /// a cut composed into an object it re-rooted. Paint work divides them out.
-    pub(super) fits: BTreeMap<Handle, f32>,
+    /// The diagrams that have a [`Fit`], and objects a cut re-rooted out of one.
+    pub(super) fits: BTreeMap<Handle, Fit>,
     /// The halo under its haloed items, from the palette they were prepared in; none before
     /// its first preparation.
     pub(super) halo: Option<Paint>,
@@ -158,7 +196,7 @@ impl LayoutState {
     pub fn new(scene: &SceneState) -> Self {
         Self {
             owner: scene.preparation_owner(),
-            cut_revision: scene.preparation_cut(),
+            cut_revision: scene.cut_revision(),
             revision: 0,
             version: Arc::new(()),
             objects: BTreeMap::new(),
@@ -176,7 +214,12 @@ impl LayoutState {
                 ),
             },
             declared_canvas: scene.header().size.is_some(),
+            surface: scene.header().surface,
+            builtin_overlay: false,
+            unplaced: Unplaced::Move,
             content: None,
+            reach: None,
+            room: None,
             presentation_scale: crate::limits::presentation_scale(scene.header().surface),
             presentation_limit: crate::limits::presentation_scale(scene.header().surface),
         }
@@ -184,6 +227,10 @@ impl LayoutState {
     /// The halo under its haloed items' strokes; none before its first preparation.
     pub fn halo(&self) -> Option<Paint> {
         self.halo
+    }
+    /// What layout composed into this object's own transform.
+    pub(super) fn fit(&self, handle: Handle) -> Fit {
+        self.fits.get(&handle).copied().unwrap_or_default()
     }
     /// Prepared 3D views by view id.
     pub fn views(&self) -> &BTreeMap<WireId, Arc<ViewGeometry>> {
@@ -222,11 +269,14 @@ impl LayoutState {
         }
     }
     /// Every placed item with its resting values and inherited opacity, for activation.
-    /// Each object's item, rest, inherited opacity, label start, paint scale and behind link.
+    /// Each object's item, rest, inherited opacity, label start, paint scale, behind link
+    /// and eligibility for a contrasting ring under authored text.
     pub(crate) fn placed(&self) -> impl Iterator<Item = PlacedEntry<'_>> {
         self.objects.values().map(|object| {
             let primitives = &object.item.primitives;
-            let label_start = if matches!(&*object.source, Op::Edge(_)) {
+            let label_start = if let Some(title) = object.title_paint_start() {
+                title
+            } else if matches!(&*object.source, Op::Edge(_)) {
                 primitives
                     .iter()
                     .position(|primitive| matches!(primitive, crate::display::Prim::Rect { .. }))
@@ -236,17 +286,99 @@ impl LayoutState {
             };
             (
                 &object.item,
-                object.rest,
+                Rest {
+                    color: object.rest.color.filter(|_| !object.is_pie()),
+                    ..object.rest
+                },
                 object.inherited_opacity,
                 label_start,
                 object.paint_scale,
                 object.behind,
+                self.builtin_overlay
+                    && matches!(&*object.source, Op::Text(text) if text.color.is_some()),
             )
         })
+    }
+
+    /// Whether a placed mark has draw-only scrim primitives before its two outline primitives.
+    pub fn is_spotlight(&self, handle: Handle) -> bool {
+        self.handles
+            .get(&handle)
+            .and_then(|id| self.objects.get(id))
+            .is_some_and(|placed| {
+                matches!(&*placed.source, Op::Highlight(mark)
+                    if mark.style == crate::record::HighlightStyle::Spotlight)
+            })
     }
     /// Last prepared or fenced commit revision, including gaps after a cut.
     pub fn revision(&self) -> u32 {
         self.revision
+    }
+    /// Whether this picture shows a standalone diagram: a root diagram with a member that has
+    /// something to paint, or two or more root nodes and edges with no diagram container around
+    /// them. One loose object, an empty diagram and freeform art are not diagrams. The surface
+    /// is not read here: the shell's placement gives screen marks and inline views no card,
+    /// which is where mark exclusion lives.
+    pub fn standalone_diagram(&self) -> bool {
+        let mut roots = 0_usize;
+        for object in self.objects.values() {
+            let Some(parent) = object.item.parent else {
+                if matches!(&*object.source, Op::Node(_) | Op::Edge(_)) {
+                    roots += 1;
+                }
+                continue;
+            };
+            if !object.item.primitives.is_empty() && self.diagram_root(parent) {
+                return true;
+            }
+        }
+        roots >= 2
+    }
+
+    /// The source op of the object `handle` names, if it is placed.
+    pub(crate) fn source(&self, handle: Handle) -> Option<&Op> {
+        self.handles
+            .get(&handle)
+            .and_then(|id| self.objects.get(id))
+            .map(|placed| &*placed.source)
+    }
+
+    /// The object or solid `track` animates on `id`; a color track animates nothing on a pie's series.
+    pub(crate) fn animated(&self, id: &WireId, track: Track) -> Option<Handle> {
+        self.objects
+            .get(id)
+            .filter(|object| track != Track::Color || !object.is_pie())
+            .map(|object| object.item.handle)
+            .or_else(|| self.is_three(id))
+    }
+
+    /// Root nodes and edges: the members of a container-less diagram.
+    pub(crate) fn root_members(&self) -> usize {
+        self.objects
+            .values()
+            .filter(|placed| {
+                placed.item.parent.is_none() && matches!(&*placed.source, Op::Node(_) | Op::Edge(_))
+            })
+            .count()
+    }
+
+    /// Whether `handle`'s topmost ancestor is a diagram, itself included: a member of a nested
+    /// diagram belongs to the root diagram, not only to its nearest container.
+    pub(crate) fn diagram_root(&self, mut handle: Handle) -> bool {
+        for _ in 0..MAX_OBJECT_DEPTH {
+            let Some(owner) = self
+                .handles
+                .get(&handle)
+                .and_then(|id| self.objects.get(id))
+            else {
+                return false;
+            };
+            let Some(parent) = owner.item.parent else {
+                return matches!(&*owner.source, Op::Diagram(_));
+            };
+            handle = parent;
+        }
+        false
     }
     /// Requested bytes this prefix retains, an allowance pinned to Rust 1.98's layouts rather
     /// than a heap bound: its own index, plus each shared primitive array, vertex array, chart
@@ -274,7 +406,7 @@ impl LayoutState {
             + heap::btree::<u32, Arc<BTreeMap<usize, Extra>>>(self.extras.len())
             + heap::btree::<WireId, Arc<ViewGeometry>>(self.views.len())
             + heap::btree::<Handle, Option<Handle>>(self.held.len())
-            + heap::btree::<Handle, f32>(self.fits.len())
+            + heap::btree::<Handle, Fit>(self.fits.len())
             + self.views.keys().map(|id| id.as_str().len()).sum::<usize>()
             + 2 * ids
             + heap::ARC_HEADER
@@ -351,7 +483,32 @@ impl LayoutState {
         items.sort_by_key(|item| item.handle);
         items
     }
-    pub(super) fn resting_transform(&self, handle: Handle) -> Result<Affine, PrepareError> {
+    /// Whether the prepared layout has anything for a painter to present.
+    pub fn has_primitives(&self) -> bool {
+        self.objects
+            .values()
+            .any(|object| !object.item.primitives.is_empty())
+    }
+    /// The first primitive of a group's plated title, which paints after ordinary geometry.
+    /// Before it is the group's frame; objects without a group title have no such split.
+    pub fn group_title_start(&self, handle: Handle) -> Option<usize> {
+        self.handles
+            .get(&handle)
+            .and_then(|id| self.objects.get(id))
+            .and_then(Placed::title_paint_start)
+    }
+    /// Current prepared items in deterministic handle order, each with its place in the scene at
+    /// rest, for a still picture.
+    /// # Errors
+    /// Rejects an item whose chain of parents is broken.
+    pub fn resting(&self) -> Result<Vec<(Affine, Item)>, PrepareError> {
+        self.items()
+            .into_iter()
+            .map(|item| Ok((self.resting_transform(item.handle)?, item)))
+            .collect()
+    }
+    /// An object, then its ancestors up to its root.
+    pub(super) fn lineage(&self, handle: Handle) -> Result<Vec<&Placed>, PrepareError> {
         let mut chain = Vec::new();
         let mut next = Some(handle);
         while let Some(handle) = next {
@@ -366,7 +523,11 @@ impl LayoutState {
                 return Err(primitives::layout_error(ErrorCode::TooDeep));
             }
         }
-        Ok(chain
+        Ok(chain)
+    }
+    pub(super) fn resting_transform(&self, handle: Handle) -> Result<Affine, PrepareError> {
+        Ok(self
+            .lineage(handle)?
             .into_iter()
             .rev()
             .fold(Affine::default(), |transform, object| {
@@ -405,7 +566,7 @@ impl LayoutState {
                 .filter(|object| object.item.handle == handle)
                 .cloned()
                 .ok_or(PrepareError::Stale)?;
-            let mut fit = self.fits.get(&handle).copied().unwrap_or(1.0);
+            let mut fit = self.fit(handle);
             if parent.is_none()
                 && let Some(old_parent) = object.item.parent
             {
@@ -421,11 +582,11 @@ impl LayoutState {
                         .ok_or_else(primitives::invariant)?;
                     object.inherited_opacity *= ancestor.inherited_opacity
                         * ancestor.rest.opacity.unwrap_or(ancestor.item.opacity);
-                    fit *= self.fits.get(&handle).copied().unwrap_or(1.0);
+                    fit.scale *= self.fit(handle).scale;
                     next = ancestor.item.parent;
                 }
             }
-            if fit < 1.0 {
+            if fit.scale < 1.0 || fit.shift != Vec2::default() {
                 fits.insert(object.item.handle, fit);
             }
             object.item.parent = parent;
@@ -433,7 +594,7 @@ impl LayoutState {
         }
         let mut after = retained.map(|objects| Self {
             owner: Arc::clone(&self.owner),
-            cut_revision: scene.preparation_cut(),
+            cut_revision: scene.cut_revision(),
             revision: scene.revision(),
             version: Arc::new(()),
             handles: objects
@@ -452,7 +613,12 @@ impl LayoutState {
             },
             canvas: self.canvas,
             declared_canvas: self.declared_canvas,
+            surface: self.surface,
+            builtin_overlay: self.builtin_overlay,
+            unplaced: self.unplaced,
             content: None,
+            reach: None,
+            room: None,
             presentation_scale: self.presentation_scale,
             presentation_limit: self.presentation_limit,
             held: BTreeMap::new(),
@@ -510,6 +676,117 @@ mod tests {
         )
         .expect("input");
         prepare(input, &mut Measure, &AtomicBool::new(false)).expect("picture")
+    }
+    #[test]
+    fn a_standalone_diagram_is_a_root_diagram_or_several_root_members() {
+        let shows = |source: &str| {
+            let Record::Begin(header) =
+                parse_record(br#"{"begin":{"v":1,"scene":"unit","surface":"overlay","alt":""}}"#)
+                    .expect("header")
+            else {
+                panic!("begin");
+            };
+            let mut scene = SceneState::begin(header).expect("scene");
+            let before = LayoutState::new(&scene);
+            picture(&mut scene, &mut GlobalBudget::default(), &before, source)
+                .after
+                .standalone_diagram()
+        };
+        assert!(
+            shows(
+                r#"{"step":{"id":"one","put":[{"diagram":{"id":"d"}},{"node":{"id":"a","in":"d","label":"A"}}]}}"#
+            ),
+            "a root diagram"
+        );
+        assert!(
+            shows(
+                r#"{"step":{"id":"one","put":[{"node":{"id":"a","label":"A"}},{"node":{"id":"b","label":"B"}}]}}"#
+            ),
+            "a container-less diagram of nodes"
+        );
+        assert!(
+            shows(
+                r#"{"step":{"id":"one","put":[{"edge":{"id":"e","from":"a","to":"b"}},{"node":{"id":"a","label":"A"}},{"node":{"id":"b","label":"B"}}]}}"#
+            ),
+            "an edge-first container-less diagram"
+        );
+        assert!(
+            !shows(r#"{"step":{"id":"one","put":[{"node":{"id":"a","label":"A"}}]}}"#),
+            "one loose object is not a diagram"
+        );
+        assert!(
+            !shows(
+                r#"{"step":{"id":"one","put":[{"shape":{"id":"s","kind":"rect","box":[0,0,10,10]}},{"text":{"id":"t","at":[0,20],"text":"hi"}},{"line":{"id":"l","from":[0,0],"to":[10,10]}}]}}"#
+            ),
+            "freeform art is not a diagram"
+        );
+        assert!(
+            !shows(
+                r#"{"step":{"id":"one","put":[{"diagram":{"id":"d"}},{"shape":{"id":"s","kind":"rect","box":[0,0,10,10]}}]}}"#
+            ),
+            "an empty diagram beside unrelated art is not a diagram"
+        );
+        assert!(
+            shows(
+                r#"{"step":{"id":"one","put":[{"diagram":{"id":"outer"}},{"diagram":{"id":"inner","in":"outer"}},{"node":{"id":"a","in":"inner","label":"A"}}]}}"#
+            ),
+            "a member of a nested diagram belongs to the root diagram"
+        );
+        assert!(
+            shows(
+                r#"{"step":{"id":"one","put":[{"diagram":{"id":"d"}},{"mermaid":{"in":"d","src":"flowchart LR; a-->b"}}]}}"#
+            ),
+            "a mermaid diagram's nodes sit under its untitled sub-diagram"
+        );
+    }
+    #[test]
+    fn a_stop_cut_leaving_one_member_keeps_an_authored_diagram_s_card_and_no_loose_one_s() {
+        let kept = |source: &str, keep: &[&str]| {
+            let Record::Begin(header) =
+                parse_record(br#"{"begin":{"v":1,"scene":"cut","surface":"overlay","alt":""}}"#)
+                    .expect("header")
+            else {
+                panic!("begin");
+            };
+            let mut scene = SceneState::begin(header).expect("scene");
+            let mut budget = GlobalBudget::default();
+            let before = LayoutState::new(&scene);
+            let step = picture(&mut scene, &mut budget, &before, source);
+            let revealed = Bounded::new(
+                keep.iter()
+                    .map(|id| {
+                        step.after
+                            .handle(&(*id).to_owned().try_into().expect("id"))
+                            .expect("handle")
+                    })
+                    .collect::<Vec<_>>(),
+            )
+            .expect("cut");
+            scene
+                .stop(
+                    &StopCut {
+                        activated: 1,
+                        revealed,
+                    },
+                    &mut budget,
+                )
+                .expect("stop");
+            step.after.cut(&scene).expect("cut").standalone_diagram()
+        };
+        assert!(
+            kept(
+                r#"{"step":{"id":"one","put":[{"diagram":{"id":"d"}},{"node":{"id":"a","in":"d","label":"A"}},{"node":{"id":"b","in":"d","label":"B"}}]}}"#,
+                &["d", "a"]
+            ),
+            "a root diagram with one member left is still a standalone diagram"
+        );
+        assert!(
+            !kept(
+                r#"{"step":{"id":"one","put":[{"node":{"id":"a","label":"A"}},{"node":{"id":"b","label":"B"}}]}}"#,
+                &["a"]
+            ),
+            "one loose node left of a container-less diagram is not a diagram"
+        );
     }
     #[test]
     fn recovery_preserves_the_hidden_state_used_by_the_next_glide() {

@@ -136,10 +136,10 @@ fn link(
     bins: &[PathBuf],
 ) -> Result<Vec<PathBuf>> {
     let mut plan = Vec::new();
-    // The dormant GPU part has no S5 copy, and its natives come out of its own archive.
+    // The dormant parts have no S5 copy, and the GPU part's natives come out of its own archive.
     for file in MODEL_FILES
         .iter()
-        .filter(|file| file.part != VoicePart::SpokenRepliesGpu)
+        .filter(|file| matches!(file.part, VoicePart::SpeechInput | VoicePart::SpokenReplies))
     {
         let source = models.join(s5_path(file)?);
         verify(&source, file.bytes, file.sha256)?;
@@ -164,29 +164,6 @@ fn link(
     }
     install(&plan)?;
     Ok(plan.into_iter().map(|placement| placement.dest).collect())
-}
-
-/// Copies speech input's model files from an installed models folder, laid out as
-/// `<models>/speech-input/<file>`, into `models_root`, and the native runtime from `natives` into
-/// `bin`. Every source is verified against the manifest first, as in [`link`].
-pub(crate) fn place_speech_input(
-    models: &Path,
-    natives: &Path,
-    models_root: &Path,
-    bin: &Path,
-) -> Result<()> {
-    let mut plan = part_plan(VoicePart::SpeechInput, models, models_root)?;
-    for file in NATIVE_FILES {
-        let source = natives.join(file.name);
-        verify(&source, file.bytes, file.sha256)?;
-        plan.push(Placement {
-            source,
-            dest: bin.join(file.name),
-            bytes: file.bytes,
-            sha256: file.sha256,
-        });
-    }
-    install(&plan)
 }
 
 /// Copies spoken replies' model files the same way, from `<models>/spoken-replies/<file>`. Phonon
@@ -352,7 +329,7 @@ mod tests {
     fn every_manifest_file_has_exactly_one_s5_path() {
         let linked = MODEL_FILES
             .iter()
-            .filter(|file| file.part != VoicePart::SpokenRepliesGpu)
+            .filter(|file| matches!(file.part, VoicePart::SpeechInput | VoicePart::SpokenReplies))
             .collect::<Vec<_>>();
         for file in &linked {
             let matches = S5_LAYOUT

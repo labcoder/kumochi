@@ -1,6 +1,6 @@
 //! Scene-format behavior and privacy regressions.
 use kumochi_scene::record::{
-    Anchor, Cell, Color, KeyValue, Others, Point, Start, Surface, Version,
+    Anchor, Cell, Color, KeyValue, NodeShape, Others, Point, Start, Surface, Token, Version,
 };
 use kumochi_scene::{
     Begin, ErrorCode, Finite, Record, StepError, Text, WireId, parse_draw_record, parse_record,
@@ -29,6 +29,23 @@ fn error(json: &str) -> StepError {
         Ok(_) => panic!("invalid fixture must be rejected"),
     }
 }
+#[test]
+fn diagram_titles_round_trip_without_adding_a_field_to_untitled_json() {
+    let old = br#"{"step":{"id":"s","put":[{"diagram":{"id":"d"}}]}}"#;
+    let untitled = parse_record(old).expect("old stored diagram");
+    let saved = serde_json::to_value(&untitled).expect("save diagram");
+    assert_eq!(saved["step"]["put"][0]["diagram"].get("title"), None);
+    round_trip(&untitled);
+    let titled = parse_draw_record(
+        br#"{"step":{"id":"s","put":[{"diagram":{"id":"d","title":"Kitchen"}}]}}"#,
+    )
+    .expect("draw a titled diagram");
+    let saved = serde_json::to_value(&titled).expect("save titled diagram");
+    assert_eq!(saved["step"]["put"][0]["diagram"]["title"], "Kitchen");
+    round_trip(&titled);
+    assert!(!format!("{titled:?}").contains("Kitchen"));
+}
+
 #[test]
 fn strict_records() {
     assert_eq!(
@@ -189,6 +206,205 @@ fn draw_defaults_reject_duplicate_outer_begins_instead_of_picking_the_last() {
             (ErrorCode::DuplicateKey, "")
         );
     }
+}
+
+#[test]
+fn draw_bends_keep_fractions_and_limit_bows_even_without_a_known_length() {
+    let input = br#"{"step":{"id":"links","put":[
+        {"line":{"id":"a","from":[0,0],"to":[400,0],"bend":0.3}},
+        {"line":{"id":"b","from":[0,0],"to":[400,0],"bend":2}},
+        {"line":{"id":"c","from":[0,0],"to":[400,0],"bend":3}},
+        {"arrow":{"id":"d","from":[0,0],"to":[8,0],"bend":30}},
+        {"arrow":{"id":"e","from":{"ref":"a"},"to":[8,0],"bend":-30}},
+        {"line":{"id":"f","from":[0,0],"to":[0,0],"bend":-30}}
+    ]}}"#;
+    let Record::Step(step) = parse_draw_record(input).expect("draw step") else {
+        panic!("step")
+    };
+    let bends = step.put.iter().map(|op| match op {
+        kumochi_scene::Op::Line(line) | kumochi_scene::Op::Arrow(line) => {
+            line.bend.expect("specified bend").get()
+        }
+        _ => panic!("connector"),
+    });
+    assert_eq!(bends.collect::<Vec<_>>(), [0.3, 1.0, 0.03, 1.0, -1.0, -1.0]);
+}
+
+#[test]
+fn draw_defaults_fill_only_missing_step_and_edge_ids() {
+    let input = r#"{"step":{"put":[{"edge":{"from":"a","to":"b"}},{"edge":{"from":"a","to":"b"}},{"edge":{"id":"chosen","from":"b","to":"a"}}]}}"#;
+    let reordered = r#"{"step": {"put": [{"edge": {"to":"b","from":"a"}}, {"edge":{"to":"b","from":"a"}},{"edge":{"to":"a","from":"b","id":"chosen"}}]}}"#;
+    let normalized = parse_draw_record(input.as_bytes()).expect("draw fills omitted ids");
+    assert_eq!(
+        parse_draw_record(reordered.as_bytes()).expect("same drawing"),
+        normalized,
+        "JSON spelling doesn't change generated ids"
+    );
+    let saved = serde_json::to_vec(&normalized).expect("canonical drawing");
+    assert_eq!(
+        parse_record(&saved).expect("saved record needs no defaults"),
+        normalized,
+        "replay reads the canonical record"
+    );
+    let Record::Step(step) = normalized else {
+        panic!("step")
+    };
+    let [
+        kumochi_scene::Op::Edge(a),
+        kumochi_scene::Op::Edge(b),
+        kumochi_scene::Op::Edge(c),
+    ] = &*step.put
+    else {
+        panic!("three edges")
+    };
+    assert_ne!(
+        a.id, b.id,
+        "identical edges in distinct slots get distinct ids"
+    );
+    assert_eq!(c.id.as_str(), "chosen", "explicit ids stay as written");
+    assert_eq!(
+        error(input).code,
+        ErrorCode::MissingField,
+        "strict records still need ids"
+    );
+}
+
+#[test]
+fn draw_id_defaults_do_not_repair_explicit_invalid_ids_or_duplicate_keys() {
+    for (input, expected) in [
+        (r#"{"step":{"id":null}}"#, ErrorCode::Malformed),
+        (
+            r#"{"step":{"put":[{"edge":{"id":null,"from":"a","to":"b"}}]}}"#,
+            ErrorCode::Malformed,
+        ),
+        (
+            r#"{"step":{"put":[{"node":{"label":"A"}}]}}"#,
+            ErrorCode::MissingField,
+        ),
+        (
+            r#"{"step":{"put":[{"edge":{"from":"a","to":"b","to":"c"}}]}}"#,
+            ErrorCode::DuplicateKey,
+        ),
+        (
+            r#"{"step":{"put":[],"put":[{"edge":{"from":"a","to":"b"}}]}}"#,
+            ErrorCode::DuplicateKey,
+        ),
+        (
+            r#"{"step":{"put":[{"edge":{"from":"a","to":"b"}}]},"step":{"id":"duplicate"}}"#,
+            ErrorCode::DuplicateKey,
+        ),
+    ] {
+        let error = parse_draw_record(input.as_bytes()).expect_err("only absent ids default");
+        assert_eq!(error.code, expected, "{input}");
+    }
+}
+
+#[test]
+fn a_new_node_with_an_unknown_shape_name_is_a_plain_box() {
+    let input = r#"{"step":{"put":[{"node":{"id":"a","label":"A","shape":"cloud"}},{"edge":{"from":"a","to":"b"}},{"node":{"id":"b","label":"B","shape":"hexagon"}},{"node":{"id":"c","label":"C","shape":"pill"}}]}}"#;
+    let Record::Step(step) = parse_draw_record(input.as_bytes()).expect("a drawable step") else {
+        panic!("step")
+    };
+    let shapes: Vec<_> = step
+        .put
+        .iter()
+        .filter_map(|op| match op {
+            kumochi_scene::Op::Node(node) => Some((node.id.as_str(), node.shape)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        shapes,
+        [
+            ("a", NodeShape::Box),
+            ("b", NodeShape::Box),
+            ("c", NodeShape::Pill)
+        ]
+    );
+}
+
+#[test]
+fn only_an_unknown_shape_name_on_a_new_node_falls_back() {
+    let saved = r#"{"step":{"id":"s","put":[{"node":{"id":"a","label":"A","shape":"cloud"}}]}}"#;
+    assert_eq!(error(saved).code, ErrorCode::OutOfRange, "a saved record");
+    for (put, expected) in [
+        (
+            r#"{"node":{"id":"a","label":"A","shape":"cloud"}},{"node":{"id":"b","label":"B","shape":5}}"#,
+            ErrorCode::Malformed,
+        ),
+        (
+            r#"{"node":{"id":"a","label":"A","shape":"cloud","shape":"pill"}}"#,
+            ErrorCode::OutOfRange,
+        ),
+        (
+            r#"{"node":{"id":"a","label":"A","shape":"cloud","typo":1}}"#,
+            ErrorCode::UnknownField,
+        ),
+        (
+            r#"{"shape":{"id":"a","kind":"cloud","box":[0,0,9,9]}}"#,
+            ErrorCode::OutOfRange,
+        ),
+    ] {
+        let input = format!(r#"{{"step":{{"id":"s","put":[{put}]}}}}"#);
+        let error = parse_draw_record(input.as_bytes()).expect_err("still refused");
+        assert_eq!(error.code, expected, "{put}");
+    }
+}
+
+#[test]
+fn draw_colour_aliases_serialize_as_existing_palette_tokens() {
+    for (alias, token, canonical) in [
+        ("yellow", Token::Amber, "amber"),
+        ("grey", Token::Gray, "gray"),
+        ("brown", Token::Orange, "orange"),
+        ("navy", Token::Blue, "blue"),
+        ("cyan", Token::Teal, "teal"),
+    ] {
+        let input = format!(
+            r#"{{"step":{{"id":"s","put":[{{"node":{{"id":"a","label":"A","color":"{alias}"}}}}]}}}}"#
+        );
+        let record = parse_draw_record(input.as_bytes()).expect("known colour alias");
+        let saved = serde_json::to_value(&record).expect("canonical record");
+        assert_eq!(
+            saved["step"]["put"][0]["node"]["color"], canonical,
+            "{alias}"
+        );
+        let Record::Step(step) = record else {
+            panic!("step")
+        };
+        let [kumochi_scene::Op::Node(node)] = &*step.put else {
+            panic!("node")
+        };
+        assert_eq!(node.color, Some(Color::Token(token)), "{alias}");
+    }
+}
+
+#[test]
+fn generated_screen_step_ids_do_not_depend_on_private_boxes() {
+    use kumochi_scene::{parse_screen_draw_record_at, screen::without_boxes};
+
+    let raw = r#"{"step":{"put":[{"highlight":{"id":"mark","target":{"box":[1,2,10,20]}}},{"callout":{"id":"note","target":{"box":[3,4,30,40]},"text":"Value"}}]}}"#;
+    let parsed = |bytes: &[u8]| {
+        let Record::Step(step) = parse_screen_draw_record_at(bytes, 1).expect("two marks") else {
+            panic!("step");
+        };
+        step
+    };
+    let first = parsed(raw.as_bytes());
+    let second = parsed(
+        raw.replace("[1,2,10,20]", "[5,6,12,20]")
+            .replace("[3,4,30,40]", "[6,7,33,44]")
+            .as_bytes(),
+    );
+    assert_ne!(
+        first, second,
+        "the live geometry still reflects the picture"
+    );
+    assert_eq!(
+        without_boxes(&first),
+        without_boxes(&second),
+        "neither stored boxes nor generated ids carry the live geometry"
+    );
 }
 
 #[test]

@@ -28,11 +28,21 @@ pub const ERASE_OLD_GUIDE_URL: &str = "https://github.com/labcoder/kumochi/blob/
 /// The user guide's page on the saved sign-ins Delete everything leaves behind.
 pub const ERASE_CONNECTIONS_GUIDE_URL: &str = "https://github.com/labcoder/kumochi/blob/main/docs/user/accounts.md#if-delete-everything-leaves-connections-behind";
 
-/// Kumochi's own documents: where the repository keeps each, and the name the Windows package
-/// gives it beside the executables. About opens them by that name.
-pub const DOCUMENTS: [(&str, &str); 2] = [
+/// Kumochi's own documents: where the repository keeps each, and the name the package gives
+/// it. About opens them by that name.
+pub const DOCUMENTS: [(&str, &str); 6] = [
     ("LICENSE", "LICENSE.txt"),
     ("assets/licenses/third-party.txt", "third-party.txt"),
+    ("assets/licenses/CC-BY-4.0.txt", "parakeet-license.txt"),
+    ("assets/licenses/Apache-2.0.txt", "phonon-license.txt"),
+    (
+        "assets/licenses/BigScience-Open-RAIL-M.txt",
+        "supertonic-license.txt",
+    ),
+    (
+        "assets/licenses/LFM-Open-License-1.0.txt",
+        "lfm3-audio-license.txt",
+    ),
 ];
 
 /// The assistant's name until the user picks their own.
@@ -70,6 +80,9 @@ pub const BRAIN_HELPER: &str = concat!(
     ".app/Contents/MacOS/",
     brain_stem!()
 );
+
+/// The macOS picture helper's executable, distinct from the Keychain-enabled brain.
+pub const PICTURE_EXE: &str = "kumochi-picture";
 
 /// The folder in the local application data root (logs, store, models) and the roaming one
 /// (config).
@@ -113,6 +126,10 @@ pub struct ProductIdentity {
     pub shell_app_id: &'static str,
     /// The GPU voice worker's `AppContainer` profile, which holds its shader cache.
     pub voice_container: &'static str,
+    /// The attachment sealing worker's `AppContainer` profile.
+    pub seal_container: &'static str,
+    /// The SVG drawing worker's `AppContainer` profile.
+    pub svg_container: &'static str,
 }
 
 /// Builds one edition's names from its display literal, its lowercase prefix, its shell's app id
@@ -129,6 +146,8 @@ macro_rules! identity {
             shell_lock: concat!($prefix, "-shell"),
             shell_app_id: $app_id,
             voice_container: concat!($container, ".Voice"),
+            seal_container: concat!($container, ".Seal"),
+            svg_container: concat!($container, ".Svg"),
         }
     };
 }
@@ -165,24 +184,61 @@ impl ProductIdentity {
     };
 }
 
-/// An edition's macOS identifiers, each prefixed with the signing team when signed.
+const _: () = {
+    if cfg!(feature = "mac-bundle-dev") {
+        require_bundle_identity(ProductIdentity::DEV);
+    }
+    if cfg!(feature = "mac-bundle-release") {
+        require_bundle_identity(ProductIdentity::RELEASE);
+    }
+};
+
+const fn require_bundle_identity(expected: ProductIdentity) {
+    let expected = expected.object_prefix.as_bytes();
+    let active = ProductIdentity::ACTIVE.object_prefix.as_bytes();
+    let mut matched = 0;
+    while matched < expected.len() && matched < active.len() && expected[matched] == active[matched]
+    {
+        matched += 1;
+    }
+    assert!(
+        matched == expected.len() && matched == active.len(),
+        "macOS bundle edition does not match the compiled product identity"
+    );
+}
+
+/// An edition's macOS bundle identifiers and group names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AppleIds {
     /// The shell's bundle identifier, which is also the App ID its profile names.
     pub shell: &'static str,
     /// The nested brain's bundle identifier and App ID.
     pub brain: &'static str,
-    /// The keychain group the shell and the brain share for the instance capability.
+    /// The picture helper's signing identifier and App Sandbox container name.
+    pub picture: &'static str,
+    /// The app group suffix reserved under the signing team. No bundle claims it yet.
+    pub app_group: &'static str,
+    /// The keychain group suffix the shell and brain share, under their App ID prefix.
     pub instance_group: &'static str,
 }
 
 impl AppleIds {
-    /// The Dev edition's identifiers; `ai.kumochi.shell` and `ai.kumochi.brain` stay reserved for
-    /// release builds.
+    /// The Dev edition's isolated identifiers.
     pub const DEV: Self = Self {
-        shell: "ai.kumochi.dev.shell",
+        shell: ProductIdentity::DEV.shell_app_id,
         brain: "ai.kumochi.dev.brain",
+        picture: "ai.kumochi.dev.picture",
+        app_group: "ai.kumochi.dev.shared",
         instance_group: "ai.kumochi.dev.instance",
+    };
+
+    /// The Release edition's identifiers for packaging. They do not admit a running app.
+    pub const RELEASE: Self = Self {
+        shell: ProductIdentity::RELEASE.shell_app_id,
+        brain: "ai.kumochi.brain",
+        picture: "ai.kumochi.picture",
+        app_group: "ai.kumochi.shared",
+        instance_group: "ai.kumochi.instance",
     };
 }
 
@@ -282,6 +338,43 @@ pub const PARENT_BOUND: &str = "--parent-bound";
 /// `first-light` debug brain accepts it.
 pub const DRAW_REPLAY_ARG: &str = "--draw-replay";
 
+/// An optional count of model requests on a debug parent-bound launch.
+pub const LIVE_BUDGET_ARG: &str = "--live-budget=";
+
+/// What the shell starts its owned brain to serve, and its optional live request cap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ParentBoundStart {
+    /// Configured engines or the offline drawing replay.
+    pub mode: StartMode,
+    /// The positive model request limit for this launch; `None` is uncapped.
+    pub live_budget: Option<u32>,
+}
+
+impl From<StartMode> for ParentBoundStart {
+    fn from(mode: StartMode) -> Self {
+        Self {
+            mode,
+            live_budget: None,
+        }
+    }
+}
+
+/// Reads a positive request count. The legacy environment reader still maps invalid or zero to zero.
+#[must_use]
+pub fn live_budget_count(value: &str) -> Option<u32> {
+    value
+        .trim()
+        .parse::<std::num::NonZeroU32>()
+        .ok()
+        .map(std::num::NonZeroU32::get)
+}
+
+/// The explicit argument carrying an approved cap to the next process.
+#[must_use]
+pub fn live_budget_arg(count: u32) -> String {
+    format!("{LIVE_BUDGET_ARG}{count}")
+}
+
 /// The model slug the offline drawing replay answers as, on the `ChatGpt` connection.
 pub const DRAW_REPLAY_MODEL: &str = "draw-replay";
 
@@ -311,6 +404,9 @@ pub const BRAIN_EXIT_STORE_FULL: u8 = 77;
 /// crash backoff and no drawing clear.
 pub const SHELL_EXIT_RESTART: u8 = 76;
 
+/// Grace a parent shell gives its owned brain before forcing retirement.
+pub const BRAIN_CHILD_QUIT_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// The shell's exit code when it refused to start before linking, since it must draw and its
 /// drawing owner didn't start: the brain counts no crash, clears no drawing and relaunches nothing.
 pub const SHELL_EXIT_REFUSED: u8 = 71;
@@ -339,6 +435,26 @@ pub const SHELL_APP_ID: &str = ProductIdentity::ACTIVE.shell_app_id;
 /// The GPU voice worker's `AppContainer` profile for this edition
 /// ([`ProductIdentity::voice_container`]).
 pub const VOICE_CONTAINER: &str = ProductIdentity::ACTIVE.voice_container;
+
+/// The attachment sealing worker's `AppContainer` profile for this edition
+/// ([`ProductIdentity::seal_container`]).
+pub const SEAL_CONTAINER: &str = ProductIdentity::ACTIVE.seal_container;
+
+/// The brain's argument that runs it as the attachment sealing worker: one picked image in on
+/// stdin, one sealed JPEG or refusal out on stdout, inside [`SEAL_CONTAINER`].
+pub const SEAL_WORKER_ARG: &str = "--seal-worker";
+
+/// The SVG drawing worker's `AppContainer` profile for this edition
+/// ([`ProductIdentity::svg_container`]).
+pub const SVG_CONTAINER: &str = ProductIdentity::ACTIVE.svg_container;
+
+/// The brain's argument that runs it as the SVG drawing worker: one checked SVG in on stdin, one
+/// picture or refusal out on stdout, inside [`SVG_CONTAINER`].
+pub const SVG_WORKER_ARG: &str = "--svg-worker";
+
+/// The brain's argument that deletes this edition's worker containers and exits, for the
+/// uninstaller: they are outside the folder it removes.
+pub const FORGET_CONTAINERS_ARG: &str = "--forget-containers";
 
 /// The credential store account under [`INSTANCE_SERVICE`] holding the capability. Windows
 /// appends the session id ([`instance_entry`]), since each session runs its own brain; a Gate
@@ -435,11 +551,6 @@ pub const CLAUDE_CODE_LOCK: &str = "claude-code.lock";
 /// The marker a Disconnect writes, beside [`CLAUDE_CODE_DIR`], before it signs out; while it
 /// stands, the folder is deleted before any `claude` starts.
 pub const CLAUDE_CODE_DELETING: &str = "claude-code.deleting";
-/// The marker beside [`CLAUDE_CODE_DIR`] that records this profile asked for or used a Claude
-/// Code sign-in: made before `auth login` starts and before a signed-in Status is used. Disconnect
-/// leaves it and only Delete everything removes it, so an erase never confirms a sign-in it can't
-/// see, wherever Claude Code kept it.
-pub const CLAUDE_CODE_SIGN_IN: &str = "claude-code.sign-in";
 /// The folder for each Claude Code launch's owned folders, in the [`DATA_DIR`] folder in the local
 /// application data root.
 pub const ENGINE_DIR: &str = "engine";
@@ -562,14 +673,37 @@ pub const FIXTURE_ENV: &str = "KUMOCHI_FIXTURE";
 /// Dev builds only: fail the screen worker's next request.
 pub const SCREEN_FAULT_ENV: &str = "KUMOCHI_SCREEN_FAULT";
 
-/// Whether a user may point Kumochi at a model server on this machine's loopback address. Off:
-/// no setting, saved choice or job can reach one until a release turns it on.
-pub const LOCAL_CHAT: bool = false;
+/// Whether a user may point Kumochi at a model server on this machine's loopback address. While
+/// it's off no setting, saved choice or job can reach one.
+pub const LOCAL_CHAT: bool = true;
 
-/// Whether a typed send may ask for the screen. Off: the shell offers no screen check and the
-/// brain admits no typed screen turn; both sides flip together when it ships (OSC-1105 E/F).
-// shortcut: dormant until the owner accepts typed screen (OSC-1105).
-pub const TYPED_SCREEN: bool = false;
+/// Whether that server may be sent pictures. Off: no request to it carries one, and Settings doesn't
+/// ask the user to allow it.
+pub const LOCAL_PICTURES: bool = false;
+
+/// The oldest Ollama that can answer: the first that takes a name it runs only on this computer
+/// (docs/development/engines.md, "Before each run"). `docs/user/tuning.md` names it too.
+pub const OLDEST_OLLAMA: &str = "0.18.0";
+
+/// Whether a typed send may ask for the screen, where the system can capture one. Off, the shell
+/// offers no screen button and the brain refuses every typed screen turn in order; both sides flip
+/// together (OSC-1105).
+pub const TYPED_SCREEN: bool = true;
+
+/// Whether a typed send may carry an image the user attached. The shell offers one only where it
+/// can also cap the sealing worker's memory, Windows today. Off, it offers no picture button and
+/// the brain refuses every attached turn in order, holding none of its upload; both sides flip
+/// together (OSC-857).
+pub const ATTACH_IMAGES: bool = true;
+
+/// Whether a finished SVG or Mermaid flowchart in an answer shows as a picture. Off: every diagram
+/// stays its code block and no drawing worker starts. macOS has no contained worker yet, so
+/// diagrams stay code there either way.
+pub const DIAGRAM_PICTURES: bool = true;
+
+/// Whether a person's own message that names a local MP4 shows a card that plays it. Off: no card is
+/// drawn and no file is opened (OSC-961).
+pub const CHAT_VIDEO: bool = true;
 
 /// Dev builds only: the most model requests the brain may send, set by `cargo xtask live`.
 /// A value that isn't a count allows none.
@@ -589,8 +723,20 @@ pub const LIVE_RUN_BIN_DIR: &str = "bin";
 pub const LIVE_CHATGPT_TEXT_STAMPS_FILE: &str = "chatgpt-text.stamps";
 /// Gate drawing replay only: `NativeShell`'s content-free accepted-paint stamps, beside the brain's.
 pub const DRAW_PAINT_STAMPS_FILE: &str = "draw-paint.stamps";
-/// Gate drawing replay only: `1` makes the replay's three timing steps start with their speech.
+/// Gate drawing replay only: `NativeShell`'s content-free rest timing, beside its paint stamps.
+pub const DRAW_REST_STAMPS_FILE: &str = "draw-rest.stamps";
+/// Gate narrated drawing replay only: when `NativeShell` predicted each step's speech would start,
+/// beside its paint stamps.
+pub const DRAW_ONSET_STAMPS_FILE: &str = "draw-onset.stamps";
+/// Gate drawing replay only: `1` makes the replay's three timing steps start with their speech,
+/// which the shell plays as silence.
 pub const DRAW_NARRATED_ENV: &str = "KUMOCHI_DRAW_NARRATED";
+/// Builds with the drawing replay only: a Windows debug build, a `gate-draw-replay` Gate release or
+/// the macOS first-light debug build. `1` selects the screen marks replay, and `overlap` the same
+/// replay with two overlapping boxes. The brain starts its screen worker to generate each hold's
+/// picture instead of capturing, and answers the run that carries it with recorded screen marks. A
+/// start without the drawing replay refuses it; only Windows makes the picture.
+pub const DRAW_MARKS_ENV: &str = "KUMOCHI_DRAW_MARKS";
 
 /// Dev builds only: the most Claude Code launches the brain may seed. Every seeded launch counts
 /// as one: a run's question, a compaction inside a run, and each title and compaction job. A value

@@ -198,6 +198,7 @@ fn outer_page_carriers_never_print_search_or_page_content() {
             kind: kumochi_protocol::message::PageEventKind::User,
             text: marker.into(),
             cut: false,
+            written: false,
         }],
         next: None,
     };
@@ -246,11 +247,14 @@ async fn session_eof_cancels_a_page_still_waiting_at_the_store_barrier() {
     assert!(brain.store.as_ref().unwrap().send(StoreOp::BeginTurn {
         thread: ThreadId(2),
         title: Some("task".into()),
+        app: None,
         run: RunId(1),
         text: "text".into(),
+        written: true,
         screen: None,
-        local_default: crate::config::DefaultIntent::Other,
-        local: None,
+        local_default: crate::config::DefaultIntent::Other(None),
+        local: Err(kumochi_protocol::message::ErrorKey::LocalOff.into()),
+        audience: crate::coordinator::Audience::Any,
         replaced: None,
         generation: None,
     }));
@@ -350,6 +354,10 @@ async fn queue_turn(turns: &mpsc::Sender<crate::runtime::Turn>, turn: u32, text:
         turn,
         thread: None,
         text: text.into(),
+    };
+    let turn = crate::runtime::Turn {
+        app: None,
+        input: turn,
     };
     turns.send(turn).await.expect("turn");
 }
@@ -451,27 +459,34 @@ fn page_forwarding_leaves_the_current_run_and_its_pending_writes_alone() {
     assert_eq!(coordinator.ending_runs(), 0);
     assert_eq!(
         coordinator.handle(Input::TurnStored { run: RunId(1) }),
-        Ok(vec![Effect::Store(StoreOp::BuildContext(BuildContext {
-            control: crate::recall::control::Control::new(
-                std::time::Instant::now() + crate::coordinator::WALL_CLOCK
-            ),
-            key: BuildKey {
+        Ok(vec![
+            Effect::Control(ControlToShell::TurnKept {
                 run: RunId(1),
-                round: 1,
-                attempt: 1,
-            },
-            thread: ThreadId(2),
-            origin: Origin::Task(ThreadId(2)),
-            snapshot: None,
-            first: true,
-            arrived: crate::coordinator::Arrived::of(
-                kumochi_protocol::message::ConnectionKind::ChatGpt,
-                crate::context::ConnectionTag(0),
-            ),
-            drawings: crate::drawing::Digest::default(),
-            picture_models: Vec::new(),
-            key_results: Vec::new(),
-        }))])
+                kept: true
+            }),
+            Effect::Store(StoreOp::BuildContext(BuildContext {
+                control: crate::recall::control::Control::new(
+                    std::time::Instant::now() + crate::coordinator::WALL_CLOCK
+                ),
+                key: BuildKey {
+                    run: RunId(1),
+                    round: 1,
+                    attempt: 1,
+                },
+                thread: ThreadId(2),
+                origin: Origin::Task(ThreadId(2)),
+                snapshot: None,
+                first: true,
+                arrived: crate::coordinator::Arrived::of(
+                    kumochi_protocol::message::ConnectionKind::ChatGpt,
+                    crate::context::ConnectionTag(0),
+                ),
+                drawings: crate::drawing::Digest::default(),
+                picture_models: Vec::new(),
+                key_results: Vec::new(),
+                refused_draws: 0,
+            }))
+        ])
     );
 }
 
@@ -484,8 +499,9 @@ async fn staged_issue_data_is_dropped_without_blocking_credit() {
     let (turns_tx, mut turns) = mpsc::channel(1);
     let (pages_tx, mut pages) = mpsc::channel(1);
     let (mut input, mut shell) = tokio::io::duplex(DUPLEX_BUFFER);
+    let uploads = crate::runtime::hold::Uploads::default();
     let reader = super::super::read_data::<false>(
-        &mut input, &turns_tx, &pages_tx, &queue, &ready, 0, None, None, None,
+        &mut input, &turns_tx, &pages_tx, &queue, &ready, 0, None, &uploads, None, None,
     );
     let writer = async {
         for message in [
@@ -524,8 +540,9 @@ async fn uncorrelated_cards_are_a_protocol_error_not_an_ignored_read() {
     let (turns, _turns) = mpsc::channel(1);
     let (pages, mut requests) = mpsc::channel(1);
     let (mut input, mut shell) = tokio::io::duplex(DUPLEX_BUFFER);
+    let uploads = crate::runtime::hold::Uploads::default();
     let reader = super::super::read_data::<false>(
-        &mut input, &turns, &pages, &queue, &ready, 1, None, None, None,
+        &mut input, &turns, &pages, &queue, &ready, 1, None, &uploads, None, None,
     );
     let writer = async {
         let bytes = frame::encode(
@@ -553,8 +570,9 @@ async fn correlated_card_admission_never_holds_up_credit() {
     let (turns, _turns) = mpsc::channel(1);
     let (pages, mut requests) = mpsc::channel(1);
     let (mut input, mut shell) = tokio::io::duplex(DUPLEX_BUFFER);
+    let uploads = crate::runtime::hold::Uploads::default();
     let reader = super::super::read_data::<false>(
-        &mut input, &turns, &pages, &queue, &ready, 3, None, None, None,
+        &mut input, &turns, &pages, &queue, &ready, 3, None, &uploads, None, None,
     );
     let writer = async {
         for message in [
@@ -677,8 +695,9 @@ async fn a_repeated_active_page_id_breaks_before_a_second_read_is_forwarded() {
     let (turns_tx, _turns) = mpsc::channel(1);
     let (pages_tx, mut pages) = mpsc::channel(MAX_PENDING_PAGES);
     let (mut input, mut client) = tokio::io::duplex(DUPLEX_BUFFER);
+    let uploads = crate::runtime::hold::Uploads::default();
     let reader = super::super::read_data::<false>(
-        &mut input, &turns_tx, &pages_tx, &queue, &ready, 9, None, None, None,
+        &mut input, &turns_tx, &pages_tx, &queue, &ready, 9, None, &uploads, None, None,
     );
     let send = async {
         let request = DataToBrain::PageRequest {
@@ -726,8 +745,9 @@ async fn a_fifth_unanswered_page_breaks_the_connection_even_after_reads_finish()
         None,
         None::<std::pin::Pin<&mut std::future::Pending<()>>>,
     );
+    let uploads = crate::runtime::hold::Uploads::default();
     let reader = super::super::read_data::<false>(
-        &mut input, &turns_tx, &pages_tx, &queue, &ready, 0, None, None, None,
+        &mut input, &turns_tx, &pages_tx, &queue, &ready, 0, None, &uploads, None, None,
     );
     let client = async {
         for request in 0..u32::try_from(MAX_PENDING_PAGES).expect("small") {
@@ -1072,6 +1092,8 @@ async fn read_pages_and_text(
             | DataToShell::EventsChanged { .. }
             | DataToShell::ReplySpeech { .. }
             | DataToShell::ReplySegment { .. }
+            | DataToShell::ReplyUnsegmented { .. }
+            | DataToShell::ReplyWritten { .. }
             | DataToShell::ReplyMood { .. }
             | DataToShell::Work { .. }) => {
                 panic!("unexpected {other:?}")
@@ -1136,6 +1158,7 @@ async fn a_page_read_failure_answers_page_failed_and_keeps_the_connection() {
         crate::runtime::Selected::Fixture(Box::new(Fixture::parse("").expect("fixture"))),
         scratch.config(),
         crate::test_support::accounts(&scratch),
+        crate::connections::model::budget::Budget::messages_from_env(),
         crate::runtime::IssueEpochs::default(),
     )
     .expect("brain");
@@ -1235,11 +1258,14 @@ async fn a_page_read_after_the_sent_marker_waits_for_the_mark_and_shows_the_acti
     assert!(brain.store.as_ref().unwrap().send(StoreOp::BeginTurn {
         thread: ThreadId(2),
         title: Some("task".into()),
+        app: None,
         run: RunId(1),
         text: "text".into(),
+        written: true,
         screen: Some(HeldScreen::Attached),
-        local_default: crate::config::DefaultIntent::Other,
-        local: None,
+        local_default: crate::config::DefaultIntent::Other(None),
+        local: Err(kumochi_protocol::message::ErrorKey::LocalOff.into()),
+        audience: crate::coordinator::Audience::Any,
         replaced: None,
         generation: None,
     }));

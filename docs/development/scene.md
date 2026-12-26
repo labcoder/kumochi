@@ -75,28 +75,67 @@ the scene-state validator, not the typed parser.
 `put` accepts `line`, `arrow`, `path`, `shape`, `text`, `callout`, `highlight`,
 `diagram`, `node`, `edge`, `table`, `row`, `chart`, `series`, `anim`, `mermaid`,
 `view3d` and `solid`.
-Wire objects require model ids: there are no generated `_1` aliases. Mermaid
-compilation preserves source node and named-group ids and privately generates the
-root, anonymous-group and edge ids.
+Wire objects require ids: there are no generated `_1` aliases. At draw-tool intake, an omitted
+step, edge, row, series or shape id gets a placeholder until the brain assigns it to the run and
+draw call, before admission. An authored id is never remapped. Mermaid compilation preserves
+source node and named-group ids and privately generates the root, anonymous-group and edge ids.
 Ids contain 1–40 ASCII letters, digits, underscores, dots or hyphens. Host handles
 are a separate, opaque `u32` identity.
+
+At draw-tool intake, a record the strict reader refuses is read once more with its small slips
+taken as what they plainly mean (`parse/slips.rs`), then goes through the strict reader again. One
+table there says which fields each rule covers:
+
+- A colour ignores case and expands `#rgb`. An unknown colour or style word, such as a node shape
+  `cloud`, uses the field's default. A few synonyms are read, such as `above`, `LR` or `rectangle`.
+- `"2"`, `400.0`, `"300ms"` and `"true"` are read as the number or flag, a number where text belongs
+  as that text, and `{"x":1,"y":2}` or `"home"` as a point or a reference, only where one point
+  belongs: a bare one in place of a list, or of a key's time and value, is refused. A timing that
+  makes no sense is left out.
+- `null` counts as missing. A style or placement field on a kind that doesn't have it is left out,
+  but `x` and `y` only on a node, edge, diagram or table, which the layout places.
+- A row, series or shape without an id gets one as an edge does, and a missing `alt` uses `title`.
+
+What would change the meaning or lose content stays refused: an unknown shape or chart `kind`, any
+other extra field, an unknown colour in `set`, a malformed id, and everything past a limit. The
+stored record reader takes none of these slips.
 
 Points are logical pixels of the drawing's canvas, not of the overlay display.
 Anchors are `[x,y]` or `{"ref":"object-id"}`. Coordinates must be finite and
 within ±20,000. Chart data uses finite f64 values instead of coordinate-bounded
 numbers. Composed transforms and domain-specific ranges are admission checks.
+For a `line` or `arrow`, the quadratic's midpoint bows by `bend × length / 4`.
+At draw-tool intake, a magnitude above 2 would bow farther than half the span,
+so for two distinct points it is read as signed canvas pixels of bow instead.
+Intake then caps the fraction at ±1 (a quarter-span bow), also for references
+or coincident points where no length is available. Waypoints still take precedence.
+The stored record reader never reinterprets a bend.
+Draw-tool intake also reads an opacity above 1 but below 2 as 1, and leaves out a connector's or
+path's `width` of 0 and a highlight's `pad` of 0. From 2 up an opacity could be a percentage, so it
+stays refused. On an overlay, an `anim` whose target was never drawn is left out when the rest of
+its step is valid and still changes the drawing (`SceneState::without_lone_anims`). An `anim` on an
+object since removed, and any other reference to a missing object, is refused.
+When a `line` or `arrow` references a shape, it starts or stops at the shape's
+outline, not its label or bounding box. Preparation trims the ends of the authored
+waypoint or bend path and aims arrowheads along the remaining stroke, just as
+diagram arrowheads end at their ports. If there is no visible segment between
+the attachments, or a plain line would become a single stroke shorter than
+three logical pixels, the original stroke stays visible. An arrow to a concave
+shape such as an L or U can still end at its bounds centre if the adjacent leg
+does not cross the outline. Other references keep their existing placement, and
+moving a shape later doesn't move its connector.
 Screen/capture anchors are absent, not ignored; a `highlight` or `callout` may also target a
 `{"box":[x,y,w,h]}`, as used by the screen surface below.
 
-Line, arrow and path stroke widths must be above 0. A shape's `width` is its outline,
+In a stored record, line, arrow and path stroke widths must be above 0. A shape's `width` is its outline,
 2 by default; 0 draws the shape without an outline, and negative widths are refused. A
 rect's `radius` of 0 gives square corners, as when it is left out. The offered schema
 states these minimums and the positive bounds of circle `r`, path `scale`, text `size`,
 `max_width` and highlight `pad`; box and size components are checked only at
 admission. `set` cannot change a width. `set color` on a shape or path with a fill recolours
 the fill as well as the outline, as an `anim` colour track paints those two, so "make it red"
-reaches a filled shape. Unlike a colour track, it leaves a shape's label at the theme
-foreground. A `set` therefore can't give a filled shape an outline colour unlike its fill; that
+reaches a filled shape. Unlike a colour track, it reselects the shape's default label ink
+at preparation. A `set` therefore can't give a filled shape an outline colour unlike its fill; that
 takes a remove and a new put (`shortcut:` in `layout::prepare::patch`). Drawings saved before
 this rule recover with it too: an old `set color` on a filled shape now recolours its fill. The
 layout version stays 2, because a bump would make recovery skip and clear every stored scene.
@@ -127,8 +166,43 @@ Work-area-only changes wait for the next placement; add a work-area notification
 the presence adapter. Per-display overlays are not implemented.
 
 `layout::place` centers the fit extent in the host-supplied stage with a uniform scale,
-at most 2× and with no lower fit floor. The remaining 64× composed-scale envelope can
-lower that cap. `SceneView` retains the placement independently of its animation clock;
+at most 2× and with no lower fit floor. It returns the transform and the drawing's card
+(`CardRect`): the placed extent plus `CARD_PAD` (20 logical pixels) on each side, in stage
+logical pixels. The pad comes out of the fit. A stage too small for both pads and a pixel of
+ink gives up padding first, keeping the card inside the stage.
+
+A declared canvas sizes the fit, so a drawing keeps its scale and place while its steps
+arrive, but its empty edges get no card. `SceneView::card` gives a staged, nonempty 2D
+view's card, which ends the same pad past what is drawn; it grows as steps add to the
+drawing and, like the extent, doesn't shrink when one removes something. It has to hold
+everything the drawing can show at any moment, so ink that a stroke, its halo, an entrance,
+a track or a glide takes past the pad widens it, up to the reserved card. The backing,
+dismissal and the panel's overlap check all use it. `SceneView::card_geometry` gives the
+reserved card, that of the whole fit extent, which only the search for room below uses.
+Without a declared canvas the two differ only by the room held for other steps. Screen scenes, inline views and 3D views
+have neither.
+`Presenter::cards` fills a fixed array without allocating, slot for slot with `on_screen`.
+A frozen picture hands its card over on the successor's first nonempty sample, not its
+paint receipt.
+
+A standalone diagram is backed by its card: `LayoutState::standalone_diagram` is true when a
+painted object's topmost ancestor is a diagram (so a member of a nested diagram, or of the
+untitled sub-diagram a Mermaid source compiles to, belongs to the root), or when at least two
+root objects are nodes or edges. Freeform artwork, one loose object, screen marks and inline
+views get no backing. The card fades with the diagram's own ink, never with unrelated art
+listed beside it.
+
+Without a declared canvas, the fit counts every step the shell has prepared, not only those
+shown, so a drawing whose steps are all here doesn't move as they show. A step that comes later
+leaves the shown scale and place alone while everything still fits there; the drawing can end
+off center. When it doesn't fit, the drawing moves once, to the center of every step prepared by
+then, and holds that. `LayoutState` keeps this as `room` on the view's own copy, which Stop
+carries over. A recovery doesn't have it, so a drawing can come back centered on all its steps.
+Its card still ends round what is drawn. A flat line has no area to fit, so the default canvas
+places it, and that canvas is what later steps have to fit.
+
+The remaining 64× composed-scale envelope can lower the scale cap. `SceneView` retains
+the placement independently of its animation clock;
 activation, step installation, Stop, recovery and stage changes all install it before
 sampling. Stage changes and growing steps snap, without preparing again. Only final 2D
 frame-item transforms receive the placement, never ancestor accumulators or 3D/input
@@ -139,14 +213,62 @@ A placement change re-samples the kept pose but preserves its frame epoch, paint
 and pending-start timestamp. A drawing waiting for its first paint is already placed, and
 moving it does not advance or restart that entrance.
 
-For independent 2D drawings, a newer `others:"keep"` drawing can use a free band
-inside that stage without moving the older drawings or shrinking the new one. The
-presenter uses the older drawings' fitted extents and the same band geometry as the
-dock and panels. If no band fits the new drawing at its normal scale, it stays centered
-as before. Step installation, recovery and stage changes account for every older
-extent. An older drawing's edit can move the newer ones if their bands no longer fit. A
-Stop cut keeps the cut drawing's current box. Screen marks keep their own coordinates
-and do not reserve a band.
+A newer `others:"keep"` 2D drawing already on screen keeps its current box while what it shows
+clears what the older ones show. Any other keeps the box it was given if its reserved card clears
+all older reserved cards at the full-stage scale. Otherwise the presenter tries the whole stage, then
+searches the bands around each of those cards, oldest first, in the same order as for the
+dock and panels (below, above, left, right). The first region that fits the full-stage
+card wins. The search carries double-precision stage and card endpoints through every
+split, even when a drawn card's origin and width can't encode the exact edge. Layout
+compares edges in drawing coordinates and rounds the installed card inward where needed.
+The view keeps the unrounded edges, reserved card and transform together.
+
+If no region clears the reserved cards, the search runs again with each written older drawing
+counted by the card round everything its steps so far will show, on screen or only prepared. A
+drawing is written once its first draw call has ended (`SceneEnd`), once a newer drawing of the
+same run has a step, or once it was stopped or reopened. A streamed call's `SceneEnd` comes only
+when its whole reply completes, so two drawings of one reply rely on the second rule. Until a
+drawing is written and those steps are prepared it counts by its reserved card, since its next
+step can fill it. A later edit doesn't make it unwritten. The first search counts prepared steps
+too, so an older drawing never grows into a newer one through a step that was already known.
+
+A kept drawing that isn't on screen yet, or that a stage change places afresh, also counts the
+older drawings of its own run that show no ink yet, because their entrance is delayed or their
+first step hasn't started. Its first ink waits while one of them has unprepared steps or is still
+replacing another drawing, for at most 250 ms after its own first step arrived, and not at all
+once that one is stopped, failed or gone.
+
+If that fails too, the new drawing goes to the bottom of the stage when only empty parts of its
+canvas would cover what the older ones show. Its canvas stays on the stage, and a drawing mostly
+fills its canvas from the top, so it usually grows away from them. If a later step does grow into
+one, it moves to a clear place, or stays when there is none.
+
+A kept drawing on screen doesn't move for a place that opens later. One that had to be put over
+an older drawing stays there too when that one finishes; a stage change or a recovery places it
+afresh.
+
+If none fits and the drawing hasn't been on screen since the stage last changed, it is made
+smaller: of the bands beside what the older ones show, it takes the one that keeps it largest. It
+is never made smaller than 60% of its full-stage scale, or so small that words in its steps so far
+are under 12 logical pixels, also at the smallest their own or an ancestor's scale track makes
+them. Entrances don't count. It keeps that scale limit through later steps and in any new band,
+even when room opens or while it shows nothing, until the next stage change. Growing past its
+canvas can still shrink it to fit the stage, as it does any drawing. A recovery sizes it afresh.
+
+If that is too small, the drawing is centered on the whole stage at its full-stage scale and can
+overlap older ones; its backing is then left out when it would draw over an older
+picture's own card, so a forced overlap never hides the older drawing. The presenter never
+moves or shrinks an older one to make room. Recovery and stage changes place up to four drawings in scene order.
+An edit rechecks every newer kept drawing. Before painting, the presenter rechecks survivors
+if the set of cards selected to draw changes, and the drawing about to show for the first time,
+since an older one can have been written after it was placed. Another run's drawing with no ink yet, or a
+successor hidden by a replacement, reserves no space until it appears. An already selected card reserves
+space across an edit only if the newly installed view can supply ink at that time. Surviving
+drawings avoid older live and selected frozen cards in scene order. Only the incoming
+successor replaces its own frozen pictures instead of avoiding them. A drawing that had to overlap can
+use a newly freed band beside the reserved cards, while a card already clear keeps its box. A Stop cut uses the same
+check: it keeps the current band if the rebuilt card still fits at full scale and what it shows
+clears what the older ones show. Screen marks do not reserve a band.
 
 The stored layout version is **2**. Version-1 visible scenes are skipped and durably cleared
 by the existing recovery path after upgrading, rather than reinterpreted with new coordinates.
@@ -220,14 +342,31 @@ semantic admission still refuses them.
   Ordinary overlays and stored record formats are unchanged. An old screen step still
   decodes but must meet this rule if admitted again. The restriction does not make a label
   trustworthy. A box target is the only position a screen scene holds.
+- **New model steps.** Before admission, `screen::drop_authored_style` drops a highlight's `pad`
+  and `opacity` and a callout's `opacity`, `at` and `in`, whatever their value, so the marks take
+  the designer defaults, and labels the usual place beside their target, as if the model had left
+  the fields out. This applies to new steps in complete and
+  streamed Screen calls, including continuations. Layout, storage and the shell get the step
+  without them. Ordinary drawings keep the fields, and old records replay with theirs.
 - **Dressing** (`layout::screen`). Chrome is sized in logical pixels: the stamp gives
   logical pixels per canvas unit, at most `MAX_SCREEN_SCALE` (4). The numbers are the
   designer's (the marks board's "The numbers"); the ring's ellipse is drawn as today's rounded
   outline. A box, ring or spotlight is a two-tone rounded outline (a 2 px `#6B5CF0` stroke with
   a 1 px white edge each side, the same in both palettes) wholly outside the target's padded
   box: 4 px out for a box, with corners of 6, and for a ring, with corners of `RING_RADIUS` (12),
-  and 6 px out with corners of 8 for a spotlight. Its inner edge is grown by `r(1 − 1/√2)` for a corner radius `r`, so the corner
-  arc clears the padded corner. A ring round a small thing and a box round a wide, short one get
+  and 6 px out with corners of 8 for a spotlight. When another marked box is nearer than
+  that, each outline reserves one physical pixel of page on its side of the midpoint of
+  the larger axis gap. Padding shrinks first, then the corners, then the white edges
+  down to one physical pixel each, never thinning the coloured stroke. The stamp's DPI
+  converts physical clearance to canvas units on the less magnified axis. The reserve
+  tapers away over the last pixel above a 1× outline plus half a pixel of corner growth.
+  If the strokes and edges alone fill the gap they can still meet or overlap; the targets
+  never move. The inner edge grows by `r(1 − 1/√2)` beyond the padding for a corner
+  radius `r`. Keep at least one flattening tolerance of padding at the charged screen
+  scale, even for a smaller explicit pad. Where less fits, use all the remaining room
+  and cap `r` at three times the space left inside the stroke: the middle chord of a
+  three-piece quarter turn needs `r(1 − cos(15°)/√2)` of clearance, slightly more than the
+  ideal arc. A ring round a small thing and a box round a wide, short one get
   round ends. An underline is the same two-tone bar 2 px below the thing, as wide as it. A
   marker is the one mark over its thing, by design: `#6B5CF0` at `MAX_MARKER_OPACITY` (28%)
   over the thing plus 2 px, corners 3, with no edge. A spotlight dims the rest with `#0B0B10` at
@@ -242,9 +381,31 @@ semantic admission still refuses them.
   `put[i].highlight`.
   A label sits off every other object, every box a mark points
   at, and its own target's marked box grown to cover any object around that target: first on
-  the named side, then on the others. Labels are laid out after the other marks of their
-  step, and every step lays the earlier labels out again: a label stays where it is until a
-  new mark lands on it, and then moves. A label of the step with no side inside the canvas
+  the named side, then on the others, preferring a side whose leader crosses no other mark
+  and whose label covers no leader placed before it; with none clear, the first that fits.
+  A shown label runs a one-logical-pixel leader from its rounded border to the target's
+  visible border, the bounds of the mark drawn on it or of the referenced object, and to its
+  padded box only when nothing is drawn around it: a label-to-field pointer, not a link
+  between two fields. A square leader between straight edges starts on a logical pixel centre
+  unless that would put its ink into a hanging mark's field. After choosing a clear side, if the
+  settled stroke splits across physical pixels without covering a whole row or column, layout
+  tries the nearest pixel centres on that axis of the stamped display, shifting off-centre
+  when needed to clear an obstacle. Both ends move together by at most half a logical pixel
+  from the original line, staying on both straight edges. A move must cover a whole pixel
+  across the stroke without its ink entering a field or obstacle. For a bare box the line
+  must still point into that box first across the unpainted gap. A later label checks the
+  same full width of an earlier straight leader, without extending it past either end.
+  If that later label blocks only the earlier leader's logical line, layout checks the
+  previously drawn line against the current borders, aim, coverage and obstacles before
+  giving up the earlier label's side. The checked line is the one drawn.
+  With no such slot the line stays put, as do diagonal, corner and field-stopped leaders.
+  A label flush with what it names may draw no leader. A reference to a
+  mark that hangs off one side of its field, an underline or arrow, stops at the field's near
+  edge when the line would cross it. For a matching pair, give both callouts the same short text rather
+  than trying to draw between them. Labels are laid out after the other marks of their step,
+  and every step lays the earlier labels and outlined marks out again: a label or outline
+  stays where it is until a new mark lands on it, and then moves or shrinks. An arrow is the
+  exception: laid out before, it keeps its place. A label of the step with no side inside the canvas
   fails the step with `NoRoom` at `put[i].callout` in that step; an earlier label left with no
   side sits out of the frame for that step and is tried again on each later one, and takes no
   room while it sits out. Every drawn object's bounds count as taken, so a
@@ -257,7 +418,10 @@ semantic admission still refuses them.
   returns `None` when the overlay's display isn't the stamped one, or the scale is over
   `MAX_SCREEN_SCALE` (4). `SceneView::set_screen` places a screen scene's view with it; from
   then on the view ignores `set_stage`, and while it can't be placed it paints nothing. A
-  begun screen scene with no step paints nothing either way.
+  begun screen scene with no step paints nothing either way. `Frame::screen_scale()` carries
+  the placement's geometric mean scale independently of entrance motion, or `None` for an
+  unplaced or non-screen view. When sizing label rasters the renderer uses this floor before
+  applying the window's scale, even on a small first frame.
 - **Stored form.** `screen::without_boxes` returns a step with every box target replaced by
   `PLACEHOLDER_BOX` (`[0,0,1,1]`), keeping ids, labels and styles. No `Debug` prints a box
   or the stamp. The brain stores both forms of a screen call through it
@@ -635,7 +799,7 @@ known step id and a repair hint, but never the rejected field value. Dimension a
 attaches a positive or nonnegative range using the shared coordinate cap. A nonpositive path
 scale instead names the cap on the composed transform, since parent and animation scales affect
 what is allowed. Decoder and other geometry errors do not guess a range. A refused
-continuation explains how to keep the current canvas.
+continuation explains which header fields identify the existing drawing.
 `Text`, `Source` and `WireId` expose lengths only; `Finite`, `Number`, `Rgb`, `Ms`, `Cell` and
 `Point` redact values, while `Step`, `Frame` and `FrameItem` summarize counts, hiding
 timings, repeat counts and word offsets along with drawing values. Do not trace records,
@@ -645,8 +809,9 @@ serialize drawing content into logs, or trace a model-facing tool reply.
 
 `SceneState::begin` validates positive optional canvas dimensions. `CallState`
 guards one call's begin/step/end order; a new call gets a fresh guard and must repeat the
-stored header's `v`, `scene` and `surface` (`Begin::continues`). It may leave out `size`,
-which keeps the stored canvas, but a size it gives must match. Its `others` is ignored,
+stored header's `v`, `scene` and `surface` (`Begin::continues`). An overlay keeps its stored
+canvas, regardless of a size in the new call. A screen scene still matches its stamped
+picture dimensions and display. A continuation's `others` is ignored,
 since only a new scene applies it. Its `title` and `alt` may be restated differently: they
 describe the drawing, and the stored header keeps its first text, so the description can go
 stale after an edit (`shortcut:`).
@@ -677,6 +842,8 @@ remaining property rules. Admission expands bounded Mermaid sources before check
 the executable candidate; callers still submit and persist the original typed step.
 
 Ids, including dropped or removed ids, stay reserved for the scene's lifetime.
+`SceneState::reserved_ids` exposes both ID sets for callers allocating fresh IDs, including IDs
+created by Mermaid compilation even when its step was dropped.
 An identical typed step id is a no-op even after its step was dropped; a conflicting
 payload is an error. The 64-step cap counts all lifetime commits, not just kept
 steps. Rejecting admission consumes neither ids, revisions nor global generations.
@@ -764,16 +931,25 @@ undoing a link, needs a remove and a new put (`shortcut:`, until someone asks fo
 ### Bounded Mermaid flowcharts
 
 `{"mermaid":{"in":"d","src":"flowchart LR\nA[Start] --> B[Done]"}}`
-adds a self-contained flowchart inside diagram `d`. The target may be declared later
+adds a flowchart inside diagram `d`. The target may be declared later
 in the same step, but it must be a diagram, not another container. The parser consumes
 the complete source, including its suffix; it never commits a valid prefix.
 
 The D1 subset accepts `flowchart` and `graph`, TB/TD/BT/LR/RL directions, box,
 round, pill, diamond, circle and cylinder nodes, chains and spaced `&` fan-out,
 normal/open/dotted/thick labelled links with no, end or both arrowheads, nested
-subgraphs and whole-line `%%` comments. Subgraphs may set their own direction;
+subgraphs and whole-line `%%` comments. An unquoted label may hold brackets when they
+pair up, as in `a[Sun (hot)]`, and `<br>` in any label is a line break. A longer arrow such as
+`---->` is the ordinary one of its kind. Subgraphs may set their own direction;
 otherwise it inherits from the nearest diagram. Source order determines node
 first-mention order and edge fan-out order.
+
+What only styles or wraps a chart is left out: a Markdown fence marked `mermaid` or
+nothing, a `---` header with its title, `%%{…}%%` directives, `style`, `classDef`,
+`class`, `linkStyle` and `click` statements, and `:::` classes. The reader finds where
+each ends and reads nothing in it, so no link is followed or kept. A styling
+statement that holds an arrow is refused rather than hiding it. A shape with no scene
+outline, such as a hexagon, subroutine, trapezoid, flag, ellipse or double circle, draws as a box.
 
 The first closing subgraph that references a node owns it, including edge-only
 references. A later declaration does not move it. Repeated declarations in the same
@@ -782,15 +958,40 @@ different scopes are refused. Bare membership mentions are references, not
 redefinitions. A quoted multiword header creates a fresh anonymous group; a quoted
 one-word header keeps its valid source id. Reopening a named group is unsupported.
 
-Symbolic directions and BR, minimum-length links, edge ids, group endpoints,
-other shapes or heads, configuration, styling, interactions, HTML, entity codes,
+In a later step, a node id already live in `d` or its nested diagrams names the
+original box. A repeated label or shape does not change the box or move it into
+the new source. A link to it uses the nearest common diagram of its actual
+endpoints, like a plain edge without `in`. A link already live at the start of
+the step is skipped only when its ordered endpoints, arrowheads, stroke and
+current label all match. A stroke detached from either box by Stop is not a
+live link. Repeated new links in the same step stay separate.
+Each source checks at most 600 link pairs, including skipped ones, before or
+during fan-out. Other diagrams' ids, non-node ids and retired ids remain
+unavailable. Only new objects consume slots. The log retains
+the original source, so recovery resolves the same references in step order.
+
+Symbolic directions and BR, edge ids,
+other heads, `@{…}` metadata, accessibility text, other HTML, other entity codes,
 Mermaid Markdown strings and non-WireId identifiers return `Unsupported` rather
 than disappearing. Unknown header words, including misspellings, and refused
 statement-leading id bytes also return `Unsupported`; D1 does not distinguish
 an unknown diagram kind from a typo. Malformed or truncated D1 syntax returns `Malformed`, including
 an `import` after an otherwise valid graph. Text and source limits remain enforced;
-labels such as `click style direction end` and `1<2` are ordinary text. `<br>` stays
-unsupported rather than becoming a line break.
+labels such as `click style direction end` and `1<2` are ordinary text.
+
+Label text decodes `amp`, `lt`, `gt`, `quot`, `apos`, `nbsp` and decimal or hex character
+numbers, written `&amp;` and `&#38;` or Mermaid's `#amp;` and `#38;`. It decodes once, after
+the tag check, so the result is never markup. A code for a control character, a line
+break or a character XML can't hold is refused. In an unquoted subgraph title, a `;` that
+closes one of these codes is part of the title; any other `;` ends it.
+
+An arrow may name a subgraph, before or after it opens, and meets that group's titled
+frame. Only an arrow compiled from Mermaid can: a plain `edge` record still joins two
+nodes. An arrow between a group and itself or anything inside it is `Unsupported`, and so
+are one to a group with a blank title, which has no frame, and a group named inside another
+that doesn't hold it, where Mermaid would move it. Removing the group without its
+arrow is refused as `Orphans`, as for a node. When a later step grows the group, its arrow
+keeps its end, which can then sit inside the larger frame (`shortcut:` in `layout/edges.rs`).
 
 Each source expands in place into a boxless root, parent-first groups, first-mentioned
 nodes and source-ordered edges. A bounded deterministic allocator skips every id
@@ -910,8 +1111,8 @@ narration or not. The conductor doesn't scan past an uninstalled authored head t
 Speech step.
 Presence attaches the authenticated pair's bridge after resetting its presenter on Connect.
 The bridge supplies the pair clock and assignment lookup; unresolved isn't the same as
-unassigned. Only a queued pair prepared as `Conducted` owns the bridge, and the Windows connected
-launcher prepares its queued pair that way.
+unassigned. Only a queued pair prepared as `Conducted` owns the bridge, and both Windows
+shells prepare theirs that way when they draw.
 
 The presenter schedules the keyed onset once, acknowledges only an accepted paint of the
 installed epoch and fences locally on Stop, cut, replacement or session loss. An older stamped
@@ -1026,23 +1227,61 @@ or a charge. The named hues are the palette's eight series colors, deepened in t
 `White` and `Black` stay fixed, so white ink fades on Day's surfaces as black ink does on Dusk's,
 and the spotlight's scrim (`Theme::scrim`) stays dark in both. A test keeps text colors at AA contrast (4.5:1)
 and the line color at 3:1 on the backings drawings paint: a chart frame, a node, and a table row
-tinted with the ink's own hue, each over a black and a white desktop. Host foreground/accent
+tinted with the ink's own hue, each over a black and a white desktop. On the plate under a standalone
+diagram, the surface at `PLATE_OPACITY` (97%), the line color, which `gray` text takes, reaches
+4.5:1 too. Host foreground/accent
 overrides don't change the named hues.
+
+For an opaque palette-filled shape, `layout::primitives` checks the measured label box
+before choosing ink. Normally the box is centered. On a shape wider than `MAX_LABEL_WIDTH`,
+a measurement reaching that cap (rounded up to a pixel) can mean the shaper centered the
+text within a narrower wrap at the left edge. The backing check then requires coverage
+across the full shape width without changing the label's position or wrap.
+
+The fill backs a label whose box, grown by the stroke width on each side, lies inside the
+shape's outline, whatever the kind of shape. A solid inset border that consumes a
+rectangle's entire interior is itself the backing. A label over a polygon's cutout, one that
+overflows or meets the stroke, and those of unfilled shapes and shapes authored below full
+opacity keep `theme.fg`.
+
+`Theme::ink_on` is the one rule for words on a fill, named or literal: the ink asked for
+where it reads at 4.5:1, otherwise the better of `theme.fg` and `theme.surface` by contrast.
+Shape labels and pie labels ask for `theme.fg`. A table row asks for its own colour, on the
+surface or its emphasis band, so a colour that reads there stays. The named fills reach 4.5:1
+in both built-in palettes; the worst literal fill leaves 3.9:1 in Dusk and 4.0:1 in Day.
+This is a local layout decision, not a check of glyph overhang, transformed or overlapping
+art, the desktop or sampled motion. Opacity tracks still apply to the whole item. A colour track
+recolours the whole item too, except words on its own fill: the NativeShell renderer picks their
+ink from the fill's colour in each frame, by the same pair (see [Words on a recoloured
+fill](render.md)). Layout decides which those are once, in `Item::grounded`: a diagram node's,
+a callout's and a table's title and column names always, and a filled shape's only when the
+label's whole measured box lies inside the shape's outline. A chart's title, axis and legend
+words count when all of them lie on its frame. A shape's label over a cutout, or only partly on
+the fill, takes the track's colour, as do the words of unfilled shapes, plain text, plated labels,
+and rows, whose emphasis is only a tint. A colour track on a pie's series is accepted and paints
+nothing, so its slices and labels keep their own colours.
 
 Ink with no backing of its own meets whatever is behind the overlay, so it gets a halo
 (OSC-1492). Lines, paths, shapes, text, callouts, highlights and edges are haloed kinds
 (`Kind::haloed`); nodes, tables, charts and their rows and series paint their own backing.
 Screen-surface marks and labels have their own two-tone edge, so their items take no halo,
 though admission, which doesn't know the surface, still charges them. A haloed item sets
-`Item::halo`, and its layout holds one halo paint for all of them, from the palette its items
-were prepared in: the surface at `HALO_OPACITY`, 0.9, the least that keeps
-every ink at AA over a black or a white desktop. The contrast test checks each ink on that halo
-too. The painter strokes a haloed line again under it, wider, and bands a haloed border again, so
+`Item::halo`, and its layout holds the default halo paint from the palette its items
+were prepared in: the surface at `HALO_OPACITY`, 0.9. The contrast test checks the palette's
+text inks on that halo over black and white. The painter strokes a haloed line again under
+it, wider, and bands a haloed border again, so
 admission charges a haloed object's line segments twice and paint work its outline points twice.
 A rect shape's segments, unless it is dashed, and a box or ring highlight's are a band, so they
 count once, as does a shape of width 0. An underline's and an arrow highlight's are lines, so they
-count twice; an arrow highlight reserves a tail and a head in each of the screen's two tones. Round lines and fills take no halo, and free text has
-none yet.
+count twice; an arrow highlight reserves a tail and a head in each of the screen's two tones.
+Round lines and fills take no halo. The label page rings free text in haloed items, but not
+labels backed by their item's own fill (`display::backs_its_labels`).
+
+On a Day or Dusk overlay, only explicitly colored free text can use the other surface for
+its [label halo](render.md). `SceneView::shared_sources` checks the current generation, not
+just the primitive: a color track keeps the default halo while running and while its color
+rests, even across a cut. A `set.color` replaces that base ink and clears the old override.
+The halo choice changes neither the authored ink nor the space reserved for the label.
 
 `display` defines immutable prepared primitives and handle-tagged items. Polygon and
 polyline vertices use shared slices; painters can share prepared primitives instead
@@ -1054,6 +1293,11 @@ used by the host painter. It is fallible and must return deterministic finite,
 nonnegative dimensions for the same text/style/wrapping inputs. Preparation calls it
 in deterministic order and rejects failed or invalid measurements atomically. No
 painter is implemented here.
+
+A finished flowchart in a chat answer is read and laid out here too, alone in a scene of its own.
+`LayoutState::resting` gives each item with its place at rest and `WideMeasure::lines` the lines a
+label was measured in, and `shell-core::mermaid_svg` writes them as an SVG
+([shell-nsh.md](shell-nsh.md#diagram-pictures)).
 
 ### Paint work
 
@@ -1251,8 +1495,8 @@ then works like this:
    is sealed exactly as by a pending write, so nothing else changes a scene or the budget.
    Closing the run, a Stop, a clear or a thread deletion cancels it, and nothing is written.
 3. If the scene's charge with the new layout, plus every other scene's, fits the caps, the
-   step is written and the scene keeps the prepared layout. A new scene's replacement victims
-   aren't counted, since they leave in the same write. If it doesn't fit, the call ends with
+   step is written and the scene keeps the prepared layout. Victims of a same-write replacement
+   aren't counted, since they leave in that write. If it doesn't fit, the call ends with
    `drawing.TooMuchToPaint` and nothing is written: a refused first step writes no `begin`,
    fires no replacement and keeps the earlier drawings.
 
@@ -1365,18 +1609,18 @@ The shell's renderer rasters every label of one picture into one label page,
 `display::label_cell` gives a label's cell, its measured size rounded up with a pixel of margin on
 every side (up to two more for a haloed label, as far as the page leaves, which
 `display::backs_its_labels` decides: an item with a fill of its own backs its labels), and `display::Shelf` packs cells in rows, left to right, starting a row below when a
-cell doesn't fit its row. The renderer's sheet and preparation use these two, so they can't
-disagree on how a page fills.
+cell doesn't fit its row. The renderer's sheet and preparation use these two, so they agree
+on how a page fills at 1×.
 
 `LayoutState::fit_label_page` measures every label of the picture a layout shows and places its
 cell in the renderer's order: objects by handle, then primitives in order. When the worker's
 measure shapes for a renderer with a label page (`TextMeasure::label_page`, true only for
 `render::Measure`, the stage's own shaper), the shell's worker calls it after each step's
 preparation, with that measure, and refuses the step with `OverLabelPage` at the first label the
-page can't take. In the stage's family it shapes labels as the stage does, so the answer is the
-stage's own, and the refusal comes while preparing, before `StepReady`, not as a blank picture.
-The fit is exact only with that measure, which is why the measure, not the presenter, carries
-the flag. The GPUI shell paints each label on its own and has no page, so its measure says no
+page can't take. The fit is exact only at 1× with that measure, which is why the measure,
+not the presenter, carries the flag. A larger raster can still overflow: the stage retries
+the whole geometry at 1× only after clearing the page.
+The GPUI shell paints each label on its own and has no page, so its measure says no
 and it admits as before; it also doesn't cut a tall label as DirectWrite does, so packing its
 sizes would refuse labels the renderer keeps.
 
@@ -1505,6 +1749,23 @@ deadline. Carried tracks and earlier objects keep their times. A host calls it o
 it observes the activation's first paint. `first_appearance()` is the earliest instant an
 object the view's own step put appears with something to paint, clipped to the deadline, or
 `None` when it put none.
+`settle(now)` ends all of the view's motion at once by dropping its deadline to zero, which is what
+an at-rest view has: every object is in place at its end values and later samples are the same. A
+spin stays at the angle it showed at `now`. A settled view ignores `delay_entrance` and has no
+`first_appearance()`, and a later step moves only what it puts or changes itself.
+
+**Reduce motion** is applied once, in shell-core's `Presenter`, for every shell that passes the
+system's setting to `set_motion`. While it's on, `consume_ready_into` settles each step's
+view before it is installed. It reads `entrance_end()` first, so the step still ends when its
+entrance would have and the steps after it keep their start times. Turning it on settles each open
+scene where it was last sampled and samples its frame again in place, including one still waiting
+for its first paint; a scene a Stop has frozen stays as it is until its cut. Turning it off touches
+no view, so nothing restarts. The frame loop does no extra work: a settled view asks for no frames.
+NativeShell passes the setting. The GPUI shell doesn't, so its drawings always move.
+
+`travels(t)` is true while a position, scale or rotation track, a glide, or a slide, fly or pop
+entrance can still hold ink outside its resting card, delays included. Opacity, draw, color, fade
+and grow never do.
 
 After painting at `t`, request another frame when `animating(t)` is true, otherwise
 wake at `next_wake(t)`. This paints the final frame without continuously polling
@@ -1598,7 +1859,16 @@ Inline defaults to downwards flow at the host's narrow width (360 logical pixels
 default); overlay defaults to rightwards flow. Explicit diagram direction and bounds
 win. Inline `begin.size` overrides host dimensions when present.
 
-A boxless diagram directly inside another diagram is a ranked cluster. Preparation
+A diagram can name a group with `{"diagram":{"id":"kitchen","title":"Kitchen"}}`.
+Its `title` is optional `Text` (up to 400 Unicode scalar values). It puts the
+same heading and frame as a Mermaid subgraph on the diagram's own handle, even
+when the group is empty. A diagram without a title stays unframed.
+
+A boxless diagram directly inside another diagram is a ranked cluster. So is a
+titled boxless diagram at the root, where it ranks beside ungrouped nodes.
+Adding a title to such a root can move hand-placed shapes inside it, while
+coordinates outside the group stay put. Give the diagram an explicit `box` to
+keep its contents out of automatic group placement. Preparation
 measures its nodes, edges, child clusters and preplaced containers before placing it
 among its parent's nodes and other clusters;
 boxed nested diagrams keep their explicit placement. Unspecified directions inherit
@@ -1610,13 +1880,55 @@ An edge's `in` must be exactly that least common diagram, or admission returns
 Preparation indexes children once and caches group depths for bottom-up placement;
 content unions retain identifier order and ranked members retain handle order.
 
+An untitled, unboxed root still fits its own layout independently, and a chart or table without a
+`box` starts at the canvas origin. Before arrows and labels attach, `compound::place_unplaced` moves
+each new thing without a position off everything else at rest:
+
+- What moves: an untitled diagram, a chart or a table on its own; the step's ungrouped nodes and
+  titled groups together, since they share one ranking; and the nodes and groups a step adds directly
+  to an untitled, boxless diagram drawn earlier, together.
+- What is in the way: nodes, titled frames, tables, charts, and hand-placed text, shapes and paths,
+  wherever they come in the step. Faded-out ones count. Lines, arrows, callouts and highlights don't,
+  and empty space inside an unframed group is free. Things still waiting for a place are not in the
+  way; they are placed in the order the model wrote them.
+- Where it goes: a thing that covers nothing keeps its place. Otherwise it goes right of what is in
+  the way if the overlay canvas has room, or below. New boxes of an earlier diagram try left, right
+  and below.
+
+A callout without an `at` tries its named side first, or the right, then the other sides and
+corners. It takes the first inside the canvas and off everything above, arrow labels and other
+callouts whose leader crosses none of them and whose box hides no diagram arrow or callout leader;
+failing that, the first that is only free. Hand-drawn `line` and `arrow` objects don't count. A
+thing its target lies in, such as a backdrop or a titled group, is not in the way.
+With no free side it takes the usual one, pushed inside the canvas. `screen::first_clear` is the
+rule it shares with screen labels. A placed callout stays, so a box added later can still cover it.
+
+Nothing drawn earlier moves, and nothing the model placed. The move is part of the object's own
+transform, so later steps keep it. `Fit::shift` holds it for a diagram too, which then grows as if it
+had not moved. A glide that brings a new box into view is left out when the diagram would slide over
+something it doesn't cover now. Screen marks are not touched.
+
+**Known limit:** a box added later to a titled group can still cover a neighbor, and so can the
+group's frame, which grows with it. The same goes for a thing with no free place, a chart or table
+inside a group, a table that gains rows, a box added to a group nested in another, and a callout that
+widens a titled group. A place is free only within
+10,000 units of the origin, counting the thing's own animations. That is half the coordinate limit,
+which leaves the step's arrows, marks and entrances the rest.
+
+A step that fails with its things moved is prepared again with them unmoved, labels on their lines
+and callouts by the older rule: the named side, or the first of right, top, left and bottom inside
+the canvas, pushed inside it, built in the order they came. Nothing that only serves the new places
+runs then, since a check it makes could refuse a drawing that fits. Replay and a reopened
+drawing follow the same rules, even if a later removal hides the original overlap. When a saved
+drawing doesn't replay, all of it is replayed unmoved, so one saved before this rule still opens.
+`LayoutState::unplaced` remembers that, so the drawing's later steps leave their new things too.
+
 The 48-node and 96-edge limits apply per diagram, not per nested drawing. Clusters
 consume the scene's existing object and depth budgets rather than its direct-node
 budget. Incremental additions keep earlier node rectangles and cluster placements
 stable; a cluster can grow into its siblings or off-screen on a later step because
 it neither moves nor glides to bring new contents into view. Moving siblings would
 also require rebuilding their cached edge anchors and cross-object references.
-Groups have no frame or label in the plain diagram vocabulary.
 New text, shapes, lines, paths, highlights and callouts inside a cluster contribute
 to its ranked size in a step that places the cluster or adds a node to it, when all
 their anchors are absolute or refer to placed objects strictly inside its subtree.
@@ -1629,8 +1941,14 @@ placement. References to the cluster itself, its ancestors, siblings or outside
 objects are also drawn late, so they do not contribute to its ranked size. Keep
 cached cross-group anchors until a motion-owned reflow policy can replace them.
 Changed objects retain the later-growth behavior above.
-Private Mermaid group titles reserve the band described above before parent ranking;
-their text belongs to the group handle, not a synthetic child.
+Plain titles and private Mermaid group titles reserve the same band before parent
+ranking. In an explicit `box`, placement makes room for the band above the nodes.
+Adding a node later recomputes the frame from the contents, not the old frame.
+
+Stored steps are JSON. A missing `diagram.title` reads as none and stays omitted
+on write, so untitled diagrams keep their old representation. Older builds reject
+a present `title` as an unknown field; on recovery they skip and clear that scene.
+Neither the layout version nor the drawing record version changes.
 
 RL and BT mirror the initial rank coordinates along the inherited right/down axis.
 A nested group that declares its own direction replaces both the axis and its reversal;
@@ -1656,17 +1974,49 @@ outside the scene cap. Empty input, singleton placement, deterministic exact-cap
 and those failure boundaries have additional tests.
 Outside that pure port, labels wrap at 180 pixels and nodes reserve 24 horizontal and 20
 vertical pixels around their text, with an 80-by-40 minimum. Circles use the larger
-dimension; diamonds enlarge to contain the text rectangle. The minimum 72-pixel rank
+dimension. Diamonds fit the padded text corners inside a minimum-area outline
+with an 80-pixel floor on each axis and a width at most 2.2 times the height.
+At the same centre, each side can extend past the text-fitting square by at
+most the same-rank gap less four pixels for outlines. A wider label needing
+more room grows taller without changing how text wraps.
+This is measured node geometry, not a change to authored shapes or diagram boxes.
+Recovery lays out saved nodes with the current sizing rule; it does not store
+their old measured dimensions. The minimum 72-pixel rank
 gap widens once per group for its longest along-flow edge label plus 24 pixels. This
 can spread unrelated rank pairs; per-pair gaps wait for a render showing the need.
+Across the flow, when several labelled arrows leave or reach one box, a first batch spaces the
+boxes at their other ends as if each were as wide (or, flowing right, as tall) as its label. Boxes
+already placed never move for a label.
 Quadratic routes follow the inherited flow axis. A narrow visible-link pass offsets
-the control point perpendicular to that axis: labelled, straight skipped-rank links
-crossing an intermediate sibling node bow over the chain, and parallel links between
-the same node pair (including opposite directions) alternate on opposite sides when
-at least one has a label. The midpoint offset starts at half the node's perpendicular
-extent plus 12 pixels; further parallel lanes use multiples of that offset, in wire-id
-order. Endpoints stay anchored and arrowheads follow the bowed tangent. The former
-144-pixel skipped-link gap is unnecessary and removed; existing nodes still never reflow.
+the control point perpendicular to that axis. An unlabelled, aligned skipped-rank
+link tries the nearest lane that clears its sibling nodes on either side. If neither
+side fits within one minimum rank gap (72 pixels), it keeps the ordinary stroke.
+A new detour inside a ranked cluster contributes to its measured bounds before the
+parent spaces the clusters. Labelled skipped-rank links keep their existing bow:
+half the node's perpendicular extent plus 12 pixels. Parallel links between the
+same node pair (including opposite directions) alternate on opposite sides when
+at least one has a label, using multiples of that offset in wire-id order.
+Arrowheads follow the final
+sampled tangent. The former 144-pixel skipped-link
+gap is unnecessary and removed; existing nodes still never reflow.
+
+Two opposing bowed links can split their ports only if neither node has another
+incident link. The links and nodes must share a parent and have identity local
+transforms at rest. Their cached ports must still meet the centres of aligned,
+facing box sides at least one rank gap apart. Measure the gap between the actual
+faces; projection may round by one floating-point step along the flow axis.
+
+Both ends move toward their lane by a quarter of the shorter straight side
+(excluding corner radii), capped at 18 local pixels. Add the offset times
+`(1 − 2t)²` to each original sample. This reduces the bow by the offset and
+keeps the midpoint exact even at fractional coordinates. The end segments mirror
+one another, so one sampled tangent gives the head's reach along and across
+the flow. If the offset is less than 8 pixels, a wing would reach a frame
+border, or the head's bounds
+would overlap either measured midpoint chip, both links keep the original ports.
+Only the painted curve moves, never the cached anchors. Adding a delayed return
+can therefore change the existing stroke at activation, before the return appears.
+
 Self-links use a right-to-bottom quadratic outside their own node rather than a
 degenerate point under its text. The control point starts one node-size beyond
 its maximum corner and 24 pixels downward, widening further when needed to keep
@@ -1679,10 +2029,9 @@ limit, reserving the tallest chip's height; loops sharing the final lane may use
 the midpoint fallback. Stacked loops near the canvas edge can still fail with
 OutOfRange under peak scale, rotation, translation or motion; upgrade to the
 validator's peak envelope if a real scene hits this limit.
-This is not general routing around other nodes. The node-only fit can leave top-arc
-chips above the host margin and long self-loop labels past the inline host's right
-edge; check clipping with the native painter before expanding routing or the fit.
-Every edge whose endpoints still exist is recomputed, even after its last labelled
+The node-only fit can leave top-arc chips above the host margin and long self-loop
+labels past the inline host's right edge.
+Every edge whose endpoints still exist is recomputed, even after its last parallel
 partner is removed, so a formerly bowed singleton straightens. Its prepared flow
 axis is retained beside its endpoint anchors rather than read again from the host
 default. The Presenter keeps the canvas geometry and diagram flow fixed; a changed
@@ -1691,32 +2040,117 @@ a nonidentity absorbed transform keep their frozen curves even when both endpoin
 survive; an identity-transform cut can still renumber surviving self-loop lanes.
 Arrowhead primitives are regenerated from the current head style and final tangent,
 without assuming the old head count. Unchanged curves and heads retain shared geometry.
-General routing around nodes or group title bands waits until after D1;
-cycles and cross-group links can still cross them. Diamond and circle ports intersect
-their inscribed outlines in the resolved axis-aligned bounds; other shapes retain
-rectangular ports. Fully rotated-outline routing is not implemented. Text primitive
-origins name the wrapping box, while item bounds continue to describe aligned ink.
+Diamond and circle ports intersect their inscribed outlines in the resolved
+axis-aligned bounds; other shapes retain rectangular ports. Fully rotated-outline
+routing is not implemented. Text primitive origins name the wrapping box, while
+item bounds continue to describe aligned ink.
 Edge labels use rounded theme-background chips with 4-pixel horizontal and 2-pixel
 vertical padding. After all edges are prepared and bowed, group frames and title
 origins settle using canonical midpoint-chip bounds, not the previous pass's nudges.
-Then a wire-id-ordered pass places each
-chip at the curve midpoint, then tries alternating earlier/later quarter-segment samples
-of its own curve until its world-space bounds avoid node bounds, group-title ink,
+Then a pass places labelled edges, earlier steps first, so a later label never takes an earlier
+one's place. Within a step the largest chip goes first, in wire-id
+order among equal sizes, since a larger chip has fewer legal samples. Each chip starts at
+the curve midpoint, then tries alternating earlier/later quarter-segment samples
+of its own curve until its world-space bounds avoid node bounds, group-title ink, callouts,
 the four border strips of titled frames and the chips already placed. Occupied
 rectangles grow by 4 world pixels, so adjacent chips have a visible gap. The frame
-interior is not an obstacle. This placement moves labels, not the underlying routes.
-This includes parent and resting model transforms, and runs again after updates
+interior is not an obstacle. A split edge's chip prefers a free sample that misses
+its filled head bounds, even if Stop froze the curve and removed an endpoint.
+For a live split, it also checks the opposite arrow in their shared local space.
+
+If no split sample clears the obstacles, earlier chips and both heads, try
+the original pair of arcs. A least-overlap sample or blocked midpoint is not
+a clear placement just because it misses the heads.
+
+Before committing a clear nudge for the first of two consecutive labels, check
+that its partner still has a clear sample with that nudge in place. If it
+doesn't, try both original arcs against the same obstacles. If another label
+ranks between the two, prefer the original ports for a clear first nudge
+rather than reserving the later chip's place. Every label still takes its turn
+in global priority order.
+
+Switch only for a free, head-clear placement without changing the pair's
+envelope with its nodes or moving an earlier chip. A chip still at its exact
+midpoint can keep that place on either route.
+Placement includes parent and resting model transforms, and runs again after updates
 or removals without retaining a second label cache. The quarter-segment table's
 array length is tied to its subdivision count at compile time, and the procedural
-piece count must be positive and even. If all 63 interior samples
-are occupied, the label stays at the midpoint rather than disappearing; continuous
+piece count must be positive and even. When no sample clears everything, the chip
+takes the sample with the least real overlap, then the most spacing, among those clear
+of nodes, group titles and frame borders, so it may crowd another chip but not cover a
+node or its text; the midpoint remains only when the whole curve runs through nodes or
+text.
+
+A chip placed that way stays if it covers no box or label and leaves at least half of its own
+line in view, or three quarters if it had to slide more than 60 pixels from the middle.
+Otherwise `Space::beside` looks for the nearest free place above, right of, below or left of the
+line: off boxes, titles, frames, callouts, other chips and hand-placed things, and off its own line.
+A place counts as farther when another line, a box or a frame border comes between the chip and its line, or when the chip would hide another line; a chip that only hides its own
+line never takes one behind or over another line. The lines are diagram arrows, not hand-drawn ones.
+The search goes 120 pixels at most, or 60 for a chip that only hides its own line: the distance from
+the middle of the line to the point it starts at, plus its steps away from there. The chip's own half
+size and gap come on top. With no such place the chip stays where it was. Lines from later steps
+don't count, so an arrow added later moves earlier labels only when it changes an earlier arrow's
+line or runs back between the same two boxes.
+
+**Known limit:** the middle one of three or more long labels in a rightward fan still hides most of
+its arrow, since nothing beside it is free. Labels on arrows that cross between two groups can
+still cover each other. A step that is prepared again unmoved can put earlier labels back on their
+lines until the next step: keeping them beside could make that step fail again. Continuous
 placement and making extra routing room are deferred until after D1. Collision
 avoidance is for resting geometry, not crossings introduced by later animation.
 The pass revisits every label, so its cost grows quadratically with label count; add a spatial index when any legal scene's measured preparation exceeds 50 ms or preparation appears on the critical path in the M2 or B9 gates.
+
+After the label pass settles ports, check strokes against unrelated node bounds
+in resting world space, including labelled strokes and links across groups. A blocked stroke can shift its
+quadratic control point without moving either port. Each of the 16 drawn segments
+contributes a blocked interval of offsets for each node it can reach along that
+axis. Links sharing an unordered pair of endpoints also reserve one another's
+stroke midpoints across the chord, even without labels. A late offset can
+separate plain links or take a labelled stroke around a node without moving onto
+its partner's lane. This leaves the measured group frames and ports alone.
+When links in a pair were added in different steps, the late pass places the
+earlier link first; a later link cannot displace it by reserving a provisional
+lane. Links added in the same step keep wire-id order. Adding a second arrow can
+still move the first if the initial bow or the diagram's geometry changes.
+Check the nearest clear offset on either side, on the stroke's dominant
+axis first and then the other axis. Aligned sibling links keep their one-rank-gap
+limit from the original chord, even if moving to the other side is a larger
+shift. Unaligned and cross-group links get three minimum rank gaps in world
+space. A skipped-rank sibling bow that still intersects a node is
+retried from the ordinary stroke, so either side can use the full gap. Only commit
+a route with clear heads and valid bounds; late paths don't change the already
+ranked group frames. Place chips on changed strokes by the same rules, earlier steps
+first and, within a step, with chips on untouched strokes already reserved. A later
+step's chip gives way if one lands on it. If the bounded search
+finds no clear separate lane, it retries with only node obstacles: a clear route
+can share a lane rather than run through a node. If the final motion
+envelope rejects late offsets, strokes and their original chip placements roll
+back together. This separates the centers of lanes, not shared ports, and does
+not promise to avoid crossings along the entire path. Group frames, title bands,
+and crossings that only appear during animation are outside stroke clearance.
+
+An unrelated root mark without new 2D motion does not redo arrow
+routing when the graph, its resting poses, and its contained items are unchanged.
+Preparation keeps the previous curves and chips and the group frames measured
+before late detours; it still validates the new picture. A cut, changed routing
+input, or new 2D motion sends the drawing through routing and label placement
+again. After validation, an edge whose final item is unchanged shares the old
+geometry instead of being sent as a replacement.
+
 The host paints `Frame::paint_items()` batches in order: ordinary geometry first,
-then edge-label chips and text. This allocation-free iterator keeps a later edge
-from striking through an earlier edge's label. `Frame::items()` still exposes
-one object per handle for inspection, not the foreground paint sequence.
+then plated group titles and edge labels. An entering arrow keeps its stroke and
+ports, but a group's title and its surface plate paint above it. The frame keeps
+its usual place; the title uses the same handle, motion and bounds as before.
+Reopening a drawing does not move its objects. The allocation-free iterator
+also keeps a later edge from striking through an earlier edge's label.
+Like edge labels, group titles paint over shapes placed across them. The NativeShell
+renderer animates the outline and label ink but keeps the group-title and edge-label plates
+in their surface colour; both the plate and ink still fade with the item.
+Each group-title plate also uses fill vertices, so a dense drawing near the shared
+2,048-vertex limit can exceed that limit even if it fit without the plates.
+`Frame::items()` still exposes one object per handle for inspection, not the
+foreground paint sequence.
 At the 0.8 floor, default edge labels are 11.2px and subtitles 10.4px, not 12px.
 Routing beyond those two narrow bow cases remains after D1. The owner accepted floor clipping, later
 cluster overlap and frozen detached table grids for D1. Those limits are unchanged;
@@ -1998,13 +2432,14 @@ be that much wider than the supplied box.
 
 Chart series use the same frozen-detachment rule: an immutable shared basis retains
 the plot rectangle, linear/log domains, categories, palette slot, bar group position,
-signed stack baselines and the series' allocated pie span. A cut carries the existing
+signed stack baselines and the series' allocated pie span and radius. A cut carries the existing
 Arc; attached preparation replaces it and charges each new plot once and each new
 series basis once. Detached updates reuse it without charging its payload again.
 One drawing path serves attached and detached series. Values outside a retained
 domain map to its boundary, so a detached update cannot refit the discarded chart.
 Pie updates redistribute their retained span; a formerly zero-total series that
-becomes positive gets a full-circle fallback because it had no allocated span.
+becomes positive gets a full-circle fallback because it had no allocated span. Its labels
+are placed without its former siblings'.
 These are placement facts only, never wire/persisted fields; ordered recovery
 rebuilds them from the original kept chart preparations and cuts.
 Series updates preserve their inherited opacity. Explicit opacity changes
@@ -2022,7 +2457,20 @@ Series draw in by default, without an explicit `enter`.
 Log ticks use whole decades. Automatic log domains round out to decades; an explicit
 window containing no whole decade has no tick labels.
 Stacks accumulate positive and negative bar values separately. Pie normalization
-includes every attached series, not only the first. Empty/zero-range/zero-total
+includes every attached series, not only the first. A slice's arc takes its share of a full
+circle's 120 pieces, at least one, so a pie with 40 slices stays within the paint limit; admission
+still reserves 120 for each slice.
+A pie's series are laid out together (`layout::chart::pie`). A slice of at least 4.5% gets a
+label: inside the slice when the whole measured box fits there, so no other slice can cover it,
+otherwise beside the pie with a line to its slice. Its ink is picked for the slice as its series'
+and chart's own opacity fade it over the surface. Labels beside the pie fill each quarter of
+the frame from the top or bottom toward the middle, so none meets another. The pie
+takes the size, down to three fifths, that gives the most labels room, the largest on a tie. A
+label with no room is cut to its percentage inside the slice, or left out when that doesn't fit
+either. Labels beside the pie belong to the chart's item, whose frame
+is the fill behind them, so a colour track on the chart keeps them readable. Their lines belong to
+the series, which that track doesn't paint.
+Empty/zero-range/zero-total
 data is valid; admission rejects nonpositive log values and negative pie values.
 Series and pie slices take theme colors in order and repeat after eight; an explicit
 pie series color affects its first slice. Grouped bars with numeric x coordinates
@@ -2105,7 +2553,7 @@ waiting. Tick and completion reject at the same exact boundary. An admission tim
 only the affected scene, including any recovered rest, and releases only its previously
 mirrored semantic usage. The shell immediately sends `SceneFailed`. The tombstone
 survives failed delivery; if the scene is still in the next connection's membership,
-the shell sends `ClearDrawing` then. Late answers, commits and cut acknowledgements
+the shell sends `ClearScenes` then. Late answers, commits and cut acknowledgements
 cannot restore that scene or release its charge twice. A timely current validation or
 apply error still ends the connection; it is not converted into this timeout policy.
 
@@ -2312,9 +2760,9 @@ Recovery waits for a free worker slot under one unchanged two-second deadline fo
 a conservative margin over the measured core recovery fixtures (below 86 ms on the reference machine
 with fixed text measurement). Full cap recovery
 with real fonts remains a B9 measurement, not a claim made by the fixed-measurement fixture.
-A failed recovered scene is refused through `SceneFailed`, which the brain clears without
-treating it as a user clear, retaining its typed history and
-allowing successful scenes to install. If the whole batch misses its deadline, its pending
+A failed recovered scene is omitted and reported through `ClearScenes`. The brain appends a
+visibility clear without changing the conversation or any original drawing rows, and successful
+scenes still install. If the whole batch misses its deadline, its pending
 scenes clear and late answers cannot restore them. Stop clears incomplete recovery first,
 then cuts every known v1 scene at its activated bound. Cuts remain held until the data-pipe
 acknowledgement reaches the exact final committed revision. One new commit permits one new
@@ -2384,6 +2832,24 @@ connection is ending then anyway. Route B's real presenter replaces the refuser.
 
 ### Screen scenes in the shell
 
+The panel's dismissal availability and the picker's list read the same eligible targets from the
+presenter. The availability check stops at the first target; it does not build a list.
+Point dismissal can hide one screen mark by its original handle. The single screen watch owns the
+sorted mask, which allocates only on a user's dismissal and is bounded by the scene's lifetime
+step and mark caps. A replacement scene starts with an empty mask. Sampling and re-placement omit
+the marked ink without changing the layout. An activated step whose drawable marks are all
+dismissed sends one `StepShown` without synthetic paint or a paint-timing observation.
+An exhausted terminal scene with no pending work retires immediately. The check uses prepared
+paint sources: a callout with no room to paint cannot own Esc or block a history preview, but a
+drawable mark not yet visible in the current sample still counts. New handles can still paint;
+the original deadline stays in force while a mark remains.
+
+Picking uses sampled ink and a drawing's visible backing, not its empty placement bounds. A point
+pick tessellates strokes with the painter's joins and caps so an outside corner cannot fall through
+to a card behind it. Dash gaps, spotlight scrims and hollow outline centers do not count as ink.
+The picker declines ambiguous dash distances at merged points and across a closed seam instead
+of falling through to another target.
+
 A screen scene's marks point at the screen as it was when a hold was released, so the
 presenter shows one only while its input watch remains valid, and clears it on a qualifying
 input or lifecycle event. Nothing follows a window or detects changed pixels. Windows builds
@@ -2394,13 +2860,25 @@ to desktop annotations, never ordinary contained drawings.
 
 - **The watch** (`presenter/watch.rs`) is plain state with no clock and no system call. The
   presenter owns it, feeds it events and does the clearing it answers.
-- **The sources** (`platform/screen_watch.rs`) are the platform's; the Windows ones are in
-  [presence.md](presence.md#the-screen-watchs-sources-evidence-builds-only). `Sources::start` receives
-  one bit, `Changed`, and between `start` and `stop` a source does nothing but set it: for a
-  key going down in another process's window, a mouse button going down, the wheel turning,
-  another process's window coming to the front, a lock, a desktop switch, a suspend, or a
-  display change. Never for a pointer move. Which key, where and which window never reach
-  the core, and the watch keeps nothing but the bit. `Changed::set` says whether it changed
+- **The sources** (`platform/screen_watch.rs`) are the platform's; the Windows and Mac ones are in
+  [presence.md](presence.md#the-screen-watchs-sources). Which bit an event
+  sets is shared (`platform/screen_watch/rule.rs`). `Sources::start` receives
+  `Changed`, and between `start` and `stop` a source sets it: for a key going down in another
+  process's window, the wheel turning, a mouse button going down, another app coming to the
+  front, a lock, a desktop switch, a suspend, or a display change. Never for a pointer move.
+  Another app is `app_switch::Over`'s rule, the one overlay cards use: the app in front when
+  the watch starts is the one the marks are over, and only a different app counts. Kumochi's
+  own windows (the typing panel, its Dismiss-one picker, the pop-out, menus) never count, and
+  neither does a return from them to that app, another window of the same app or an unknown
+  owner. If Kumochi was in front at the start, the first other app becomes the one they are
+  over. A foreground change sets its own bit, `Changed::set_foreground`, read like the change
+  bit but cleared under its own word. Keeping marks is not keeping a capture: any other
+  foreground notice from outside Kumochi (a hand-back, another window of the same app, an
+  unknown owner) sets the click bit, so a pending capture is refused and an expected mark is
+  skipped, while marks already shown stay up. Under NativeShell's `MouseTriggers::KeepShownMarksOnClick`, a click invalidates
+  pending capture for that release even when the watch keeps listening for committed marks.
+  GPUI keeps `MouseTriggers::ButtonsAndWheel`. Key identity, pointer position, and window
+  identity never reach the presenter. `Changed::set` says whether it changed
   the bit, so a source wakes the UI once for a change and not for each event after it. The
   presenter reads the bit on every data frame, on every `tick` and in `source_woke`, which
   the UI calls when a source wakes it. While the sources listen it also reads the bit, and
@@ -2409,7 +2887,9 @@ to desktop annotations, never ordinary contained drawings.
   limit has already taken, even when the wake or the watchdog is still queued behind it.
   With no sources listening that check is one read. A wake carries nothing and only has the
   bit read. `screen_changed` is for an event the shell itself knows of, the next hold's
-  recognition and a press of Esc, and is the only call of the presenter's that sets the bit. Sources run only
+  recognition, a press of Esc and, on the Mac, another window read in front before a release's
+  first mark ([presence.md](presence.md#the-macs-sources)), and is the only call of the
+  presenter's that sets the bit. Sources run only
   while a change still matters.
 
 ```mermaid
@@ -2478,7 +2958,8 @@ stateDiagram-v2
   bit, and the shown scene's picture is not kept. The successor takes the place only by
   showing that run's first mark. The watch ends if it is another run's, is no screen scene,
   leaves first, or the run ends without it. A scene whose run has ended passes nothing on.
-- **Clears** use the shell's own `ClearDrawing`: a change while a scene is shown; the time
+- **Clears** use the shell's own `ClearScenes`, which leaves a drawing that is only starting
+  alone: a change while a scene is shown, Esc's key press included; the time
   limit, `MARKS_KEPT` (60 seconds) from `run_ended` for the shown run, carried by
   `deadline` and `tick`; `screen_off`, when the setting goes off; and the next release.
   A cleared or skipped scene takes its own admission with it: the admission is cancelled,
@@ -2509,7 +2990,8 @@ stateDiagram-v2
   restores a screen scene: one in the batch is cleared, as a scene of another layout
   version is.
 - **Logs** carry one fixed word per clear and one line per skip, with no ids: `release`,
-  `changed`, `limit`, `off`, and `left` for shown marks that go any other way (a successor,
+  `changed`, `foreground` (another app came to the front), `limit`, `display`, `off`, and
+  `left` for shown marks that go any other way (a successor,
   the user's clear, the brain's removal, a failure, a lost session).
 
 #### The shell's reports
@@ -2544,6 +3026,50 @@ drawing as it is.
 told: the sources' start, then `ScreenRelease`. An input before the start is older than the
 picture and isn't seen. What it set off can still reach the screen after the picture (a click
 whose page lands late), with no later event to see, and the order can't close that.
+
+### Durable redraw with a spare slot
+
+A cloud model's direct `draw` or Claude Code's authorized MCP `draw` can replace its thread's
+overlays without deleting them first.
+When the successor has something to paint, there is a spare slot, and the painted, semantic
+and retained layout charges fit for both sets, the brain stores it with no clears. It pins the old
+scene IDs, revisions, cuts and authors. The first matching `StepShown` for any kept step of
+the successor clears only originals that still match those pins; a changed or dismissed
+original does not cancel the successor. `StepReady` does not authorize deletion. Before the
+clear is submitted, a shell refusal or Stop clears only the successor. Disconnect forgets
+the hold and deletes neither drawing, including when the first write is still in flight.
+Provider failure alone does not clear a saved drawing. A hidden host may not paint until it
+is visible again, so elapsed time alone leaves both drawings saved.
+
+Only one redraw holds originals. If another drawing write arrives before first paint, the brain
+clears the still-matching originals before admitting that write, using the existing durable
+clear and retry path. A step continuing an original does not clear its own target. This keeps
+the old drawings from consuming room needed for the next step or forcing another drawing off
+the stage. After the old clear is submitted, the redraw no longer rolls back the successor.
+A refusal before paint then reports the loss through the existing replacement notice.
+If the process stops before the old clear commits, recovery may show both.
+
+Limits that remain:
+
+- With four occupied slots, or whenever the replacement can't coexist with the old drawing, the
+  same-write path can durably clear the old drawing before first paint. If the replacement is
+  refused before that paint, the old drawing is lost. The visual hold is not a durable backup.
+- After Stop cuts an unpainted narrated step, its promised speech still needs the retirement
+  marker. That redraw also uses the same-write path and can lose the old drawing before first
+  paint.
+- A spare-slot disconnect before first paint keeps both drawings but loses the association.
+  They can overlap on reconnect and use an extra stage slot, so a subsequent kept drawing can
+  evict another task's oldest drawing.
+- For local-model redraws, even a free slot doesn't protect the old drawing.
+  They use the existing same-write path. After that write, Stop or a refusal before the first
+  paint can remove the replacement too, leaving neither drawing.
+
+A redraw with another step already queued (including a multi-step Claude Code call) or one
+replacing a local drawing also uses the same-write path. These paths preserve the visual handoff
+and speech ordering, not the old drawing on refusal.
+
+On the spare-slot path both drawings can overlap at the swap for as long as the successor's
+paint report and the old drawing's removal take. That interval has not been measured.
 
 ### Bounded visual replacement
 

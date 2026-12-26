@@ -1,4 +1,4 @@
-// Modified for Kumochi: ordered native reader scroll samples; sensitive inputs (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; ordered native reader scroll samples; sensitive inputs; window resize anchoring; retained scroll content; reclaimed list cells and offscreen Tab stops; unclaimed focus; a video's open file; a list row or passage kept in place without ending a scroll; a culled view's settings before its command (docs/development/shell-nsh.md).
 mod append_text;
 mod canvas_render;
 mod classes;
@@ -474,6 +474,7 @@ struct ScrollState {
     /// Views in its content are culled (`cull.rs`): it is in
     /// [`Core::culling`].
     culls: bool,
+    keep_content_mounted: bool,
 }
 
 impl Default for ScrollState {
@@ -503,6 +504,7 @@ impl Default for ScrollState {
             page_sticky: Vec::new(),
             view_sticky: Vec::new(),
             culls: false,
+            keep_content_mounted: false,
         }
     }
 }
@@ -514,6 +516,9 @@ struct InputState {
     value_set: bool,
     /// Edits reported by the platform.
     count: u32,
+    /// The app's stamp for `value` ([`crate::StampedValue`]); 0 when plain.
+    stamp: u64,
+    stage: Option<(crate::InputStage, u32)>,
     /// What the input shows while an input method composes in it: its
     /// value with the composition at the caret, as the platform reports
     /// it ([`Core::input_composing`]). Measured in place of the value, so
@@ -1378,9 +1383,6 @@ struct TextContext<P> {
     /// What the block asks of its engine beyond its characters
     /// ([`crate::TextOptions`]: `textIndent`).
     options: crate::TextOptions,
-    /// The UTF-16 offsets of the attachments of [`Self::text`] that are
-    /// the horizontal padding of a span ([`span_padding`]), not views.
-    spacers: Vec<u32>,
     /// `text.layout_hash()`, computed once per content.
     layout_hash: u64,
     /// Platform typesetting state, created on first use.
@@ -1550,7 +1552,6 @@ impl<P> TextContext<P> {
             layout_hash: text.layout_hash(),
             alignments: Default::default(),
             options: Default::default(),
-            spacers: Vec::new(),
             text,
             prepared: None,
             retained: None,
@@ -1786,7 +1787,7 @@ pub struct Core<M: TextEngine> {
     parent_lists: Vec<Key>,
     /// Views moved in a tree with such lists: their views are found again.
     outer_moved: bool,
-    /// Such a list changed length: the commit lays the page out again.
+    /// A parent-viewport list changed length or a reclaimed cell changed size.
     extent_changed: bool,
     /// Scroll views cull their content ([`Core::set_content_culling`]).
     culls_content: bool,
@@ -2597,6 +2598,8 @@ impl<M: TextEngine> Core<M> {
             root.reported = Some(size);
             root.insets = insets;
             self.needs_layout = true;
+            // A window's own viewport changed: its scroll views keep what they show, within it.
+            self.resize_settling = true;
         }
     }
 
@@ -3546,6 +3549,15 @@ impl<M: TextEngine> Core<M> {
         }
     }
 
+    /// The stamp of the app value the core last set on input `id` ([`crate::StampedValue`]):
+    /// what the input reports with an edit once it showed that value. 0 when plain or unknown.
+    pub fn input_stamp(&self, id: NodeId) -> u64 {
+        self.key(id)
+            .ok()
+            .and_then(|key| self.nodes[key as usize].input.as_ref())
+            .map_or(0, |input| input.stamp)
+    }
+
     /// An input method composes in input `id`: `shown` is what the input
     /// shows meanwhile (its text with the composition at the caret), `None`
     /// once the composition ends. The input is measured with it, so it
@@ -4227,6 +4239,12 @@ impl<M: TextEngine> Core<M> {
         let mut ids: Vec<NodeId> = self.windows.keys().copied().collect();
         ids.sort_unstable();
         for id in ids {
+            if self.windows[&id].picks.is_some()
+                && !self.key(id).is_ok_and(|key| self.in_tree(key))
+                && let Some(record) = self.windows.get_mut(&id)
+            {
+                record.picks = None;
+            }
             let Some(diff) = self.windows.get_mut(&id).and_then(|r| r.take_diff()) else {
                 continue;
             };
@@ -4445,6 +4463,7 @@ impl<M: TextEngine> Core<M> {
         for c in &mut self.containers {
             c.seen.clear();
         }
+        let had_focus = self.focus.is_some();
         self.commit_round();
         // The components' own lists bind the cells the layout asked for
         // here, and lay out again (JS's lists ask JS, through the engine);
@@ -4454,10 +4473,11 @@ impl<M: TextEngine> Core<M> {
         // round moved, and what they change goes out in this batch too.
         for _ in 0..MAX_VIRTUAL_ROUNDS {
             let watched = self.sync_watches();
+            let extent_changed = std::mem::take(&mut self.extent_changed);
             // A built-in bar asked for while this round rendered (the app
             // set its theme) is made in this batch too.
             if !self.bind_virtual_lists()
-                && !std::mem::take(&mut self.extent_changed)
+                && !extent_changed
                 && !watched
                 && !std::mem::take(&mut self.cull_made)
                 && !std::mem::take(&mut self.placeholders_resized)
@@ -4477,6 +4497,28 @@ impl<M: TextEngine> Core<M> {
         // What mounted in the rounds listens already.
         if self.sync_quit_requests() {
             self.commit_round();
+        }
+        // shortcut: a prior batch's unreported focus move is invisible until the platform acknowledges it.
+        if let Some(fallback) = self.components.executor.focus_fallback.take()
+            && had_focus
+            && self.focus.is_none()
+            && !self.mount.iter().any(|item| {
+                matches!(
+                    item,
+                    MountItem::Command {
+                        command: Command::Focus,
+                        ..
+                    }
+                )
+            })
+        {
+            let _entered = self.components.runtime.enter();
+            if crate::element::caught(fallback).is_err() {
+                log::error!("a focus fallback failed");
+            }
+            self.apply_actions();
+            self.commit_round();
+            drop(self.components.executor.focus_fallback.take());
         }
         // Settle relations after late culling, list parking, or overlay unmounts.
         if !self.relators.is_empty() {
@@ -4858,9 +4900,13 @@ impl<M: TextEngine> Core<M> {
             if matches!(command, Command::InsertText(_)) && self.sensitive_input(key) {
                 continue;
             }
-            // A culled view is made for it.
-            if !self.nodes[key as usize].created && !self.uncull(key) {
-                continue;
+            // A culled view is made for it, with its events and settings
+            // first: platforms focus only a view that is a stop already.
+            if !self.nodes[key as usize].created {
+                if !self.uncull(key) {
+                    continue;
+                }
+                self.flush_dirty();
             }
             let node = &self.nodes[key as usize];
             if id != crate::ROOT_ID
@@ -5068,7 +5114,9 @@ impl<M: TextEngine> Core<M> {
                     };
                     command = Command::ScrollTo { x, y, animated };
                 }
-                Command::ScrollToIndex { .. } => continue,
+                Command::ScrollToIndex { .. }
+                | Command::KeepIndex { .. }
+                | Command::KeepBelow(_) => continue,
                 _ => {}
             }
             // Platforms count the scrolls they applied; lists count theirs.
@@ -7627,6 +7675,10 @@ impl<M: TextEngine> Core<M> {
         let mut rebuild_span = false;
         let mut copy_text_changed = false;
         let mut slop_moved = false;
+        let stamp = match &prop {
+            Prop::StampedValue(value) => Some((value.stamp, value.stage.clone())),
+            _ => None,
+        };
         match prop {
             Prop::Source(source) => {
                 if let Some(image) = node.rare.as_deref_mut().and_then(|r| r.image.as_mut()) {
@@ -7704,8 +7756,15 @@ impl<M: TextEngine> Core<M> {
                     let centered = centers_content(&scroll.behavior);
                     let b = &mut scroll.behavior;
                     match prop {
+                        ScrollProp::KeepContentMounted => {
+                            if !scroll.keep_content_mounted {
+                                scroll.keep_content_mounted = true;
+                                self.cull_dirty |= scroll.culls;
+                            }
+                        }
                         ScrollProp::Paging(on) => b.paging = on,
                         ScrollProp::ReaderScope(scope) => b.reader_scope = scope,
+                        ScrollProp::ReaderFocus(on) => b.reader_focus = on,
                         ScrollProp::SnapInterval(v) => b.snap_interval = v.max(Points::ZERO),
                         ScrollProp::SnapOffsets(v) => b.snap_offsets = v,
                         ScrollProp::SnapAlignment(a) => b.snap_alignment = a,
@@ -8712,11 +8771,20 @@ impl<M: TextEngine> Core<M> {
                     flags |= dirty::NATIVE;
                 }
             }
-            Prop::Value(value) => {
+            // A stamped value's new stamp reaches the input though the text did not change, so the
+            // input can report the stamp it shows (`StampedEdit`); the text decides as for `value`.
+            Prop::Value(value) | Prop::StampedValue(crate::StampedValue { text: value, .. }) => {
                 if let Some(input) = node.input.as_mut()
                     && !input.config.sensitive
                 {
                     input.value_set = true;
+                    if let Some((stamp, stage)) = stamp
+                        && input.stamp != stamp
+                    {
+                        input.stamp = stamp;
+                        input.stage = stage.map(|stage| (stage, input.count));
+                        flags |= dirty::INPUT_VALUE;
+                    }
                     if input.value != value {
                         input.value = value;
                         flags |= dirty::INPUT_VALUE;
@@ -8743,6 +8811,7 @@ impl<M: TextEngine> Core<M> {
                     input.config.sensitive = true;
                     input.config.secure = true;
                     input.value.clear();
+                    input.stage = None;
                     input.composing = None;
                     flags |= dirty::INPUT | dirty::INPUT_VALUE;
                     self.measure_input(key);
@@ -11350,7 +11419,8 @@ impl<M: TextEngine> Core<M> {
         if let Some(input) = node.input.as_mut() {
             input.content = None;
             flags |= dirty::INPUT;
-            if !input.value.is_empty() {
+            // A new input shows a stamped value's stamp even while its text is empty.
+            if !input.value.is_empty() || input.stamp != 0 {
                 flags |= dirty::INPUT_VALUE;
             }
         }
@@ -11761,10 +11831,13 @@ impl<M: TextEngine> Core<M> {
                     });
                 }
                 if flags & dirty::INPUT_VALUE != 0 {
+                    let stage = input.stage.as_ref().filter(|(stage, _)| !stage.shown());
                     self.mount.push(MountItem::InputValue {
                         id,
                         text: input.value.clone(),
-                        count: input.count,
+                        count: stage.map_or(input.count, |(_, count)| *count),
+                        stamp: input.stamp,
+                        stage: stage.map(|(stage, _)| stage.clone()),
                     });
                 }
             }
@@ -12229,18 +12302,14 @@ impl<M: TextEngine> Core<M> {
         let baselines = self.attachment_baselines(key);
         let mut parts = TextAttachments {
             alignments: crate::AttachmentAlignments::default(),
-            spacers: Vec::new(),
             baselines: &baselines,
             next_baseline: 0,
         };
         self.collect_text(key, base, &mut text, &mut parts, false);
+        parts.alignments.resolve_padding(&text.text);
         // Kept for as long as the block shows it: no room past its runs.
         text.spans.shrink_to_fit();
-        let TextAttachments {
-            alignments,
-            spacers,
-            ..
-        } = parts;
+        let alignments = parts.alignments;
         self.hide_attachments(key, false);
         if multiplier != 1.0 {
             if let Some(strut) = &mut text.paragraph_strut {
@@ -12259,7 +12328,7 @@ impl<M: TextEngine> Core<M> {
             && !pretty
             && !block.rare().paragraph.fit
             && alignments.is_empty()
-            && spacers.is_empty()
+            && alignments.spacers.is_empty()
             && text.copy_texts.is_empty()
             && self.folded_text(key).is_none()
         {
@@ -12277,7 +12346,6 @@ impl<M: TextEngine> Core<M> {
         let cx = self.text_cx(layout);
         let full_reset = cx.retained.take().is_some() || retained_raw.is_some();
         cx.deferred = deferred;
-        cx.spacers = spacers;
         let pretty_changed = cx.pretty.is_some() != pretty;
         if pretty_changed {
             cx.pretty = pretty.then(|| Box::new(Pretty::new()));
@@ -12412,15 +12480,16 @@ impl<M: TextEngine> Core<M> {
                     // inline box's does: an empty attachment at each end in
                     // the span's style, so its background spans it too.
                     let (first, last) = span_padding(child, out.rtl);
-                    let pad = |out: &mut AttributedText, spacers: &mut Vec<u32>, w: f32| {
-                        if w > 0.0 {
-                            spacers.push(out.len_utf16());
-                            out.push_attachment(crate::geometry::size_pt(w, 0.0), inner);
-                        }
-                    };
-                    pad(out, &mut parts.spacers, first);
+                    let pad =
+                        |out: &mut AttributedText, parts: &mut TextAttachments, w: f32, opening| {
+                            if w > 0.0 {
+                                parts.alignments.pad(out.len_utf16(), opening);
+                                out.push_attachment(crate::geometry::size_pt(w, 0.0), inner);
+                            }
+                        };
+                    pad(out, parts, first, true);
                     self.collect_text(c, inner, out, parts, in_press || press);
-                    pad(out, &mut parts.spacers, last);
+                    pad(out, parts, last, false);
                     // A link with a hint (its URL) hears the pointer come
                     // over its characters and leave them. A span that takes
                     // no presses (a `RichEditor`'s link mark: the editor's
@@ -13868,9 +13937,13 @@ impl<M: TextEngine> Core<M> {
         if let Some(l) = self.nodes[key as usize].layout {
             // Padding of spans is no view's.
             let cx = self.text_cx(l);
-            if !cx.spacers.is_empty() {
+            if !cx.alignments.spacers.is_empty() {
                 let mut indices = cx.text.attachments.iter().map(|a| a.index);
-                points.retain(|_| indices.next().is_none_or(|i| !cx.spacers.contains(&i)));
+                points.retain(|_| {
+                    indices
+                        .next()
+                        .is_none_or(|i| !cx.alignments.spacers.contains(&i))
+                });
             }
         }
         let attached = self.nodes[key as usize]
@@ -14493,6 +14566,44 @@ impl<M: TextEngine> Core<M> {
         self.mount.push(MountItem::ViewProps { id, props });
     }
 
+    /// Cells still have their old frames here. Whole rows above the
+    /// viewport have already contributed their change in `measured`.
+    fn change_above(&self, key: Key, view: NodeId, anchored: f32) -> Option<f32> {
+        let list = self.nodes[key as usize].list.as_ref()?;
+        if list.horizontal
+            || list.parent
+            || list.inverted
+            || list.columns != 1
+            || list.follow_end.is_some()
+        {
+            return None;
+        }
+        let offset = list.offset - anchored;
+        let view = self.key(view).ok()?;
+        let node = &self.nodes[view as usize];
+        let old = node.frame.size;
+        let new = self.rounded_layout(node.layout?).size;
+        if old.width.0 != new.width || old.height.0 == new.height {
+            return None;
+        }
+        let mut cell = view;
+        let mut top = -offset;
+        while self.nodes[cell as usize].parent != key {
+            let part = &self.nodes[cell as usize];
+            if part.parent == NO_KEY || part.scroll.is_some() {
+                return None;
+            }
+            top += part.frame.origin.y.0;
+            cell = part.parent;
+        }
+        let row = self.nodes[cell as usize].frame;
+        top += row.origin.y.0;
+        (row.origin.y.0 + row.size.height.0 > offset
+            && top + old.height.0.min(new.height) <= 0.0
+            && top + old.height.0 < list.viewport)
+            .then_some(new.height - old.height.0)
+    }
+
     /// [`Core::update_lists`] for list `key`; `outer`: where a list in its
     /// parent's viewport is in the view it is virtualized against.
     fn update_list(
@@ -14669,13 +14780,29 @@ impl<M: TextEngine> Core<M> {
         // first, a mount item before the commands. Counted the other way,
         // a report between the two would replay the `ScrollBy` over the
         // `ScrollTo` and leave the list believed away from where it is.
+        let keep_passage = anchor == kept && retarget.is_none() && asked_instant.is_none();
         let mut scrolls_to = Vec::new();
-        for (target, command) in &mut self.commands {
-            if *target != id {
+        for i in 0..self.commands.len() {
+            if self.commands[i].0 != id {
                 continue;
             }
+            if let Command::KeepBelow(view) = self.commands[i].1 {
+                if keep_passage && let Some(by) = self.change_above(key, view, anchor) {
+                    let list = self.nodes[key as usize].list.as_mut().expect("list");
+                    let to = list.clamped(list.offset + by);
+                    anchor += to - list.offset;
+                    list.jump(to);
+                }
+                continue;
+            }
+            let command = &mut self.commands[i].1;
             let list = self.nodes[key as usize].list.as_mut().expect("list");
             let (pin, animated) = match *command {
+                Command::KeepIndex { index, from_top } => {
+                    anchor += list.keep_index(index, from_top.0);
+                    retarget = None;
+                    continue;
+                }
                 Command::ScrollToIndex {
                     index,
                     animated,
@@ -14759,7 +14886,8 @@ impl<M: TextEngine> Core<M> {
         let list = self.nodes[key as usize].list.as_mut().expect("list");
         list.paced = paced;
         let mut binds = Vec::new();
-        let edges = list.update_window(&mut binds);
+        ready.clear();
+        let edges = list.update_window_and_reclaim(&mut binds, &mut ready);
         if edges.end {
             self.events.push(crate::element::JsEvent::Event(
                 id,
@@ -14796,32 +14924,26 @@ impl<M: TextEngine> Core<M> {
             }
         }
 
-        // Position cells that show their item (the window may have
-        // changed which ones). Descendant frames only change when the
-        // cell was laid out again.
-        let list = self.nodes[key as usize].list.as_ref().expect("list");
-        let sticky = list.sticky_enabled();
-        ready.clear();
-        ready.extend(
-            list.slots
-                .iter()
-                .filter_map(|s| s.ready().map(|i| (i, s.cell))),
-        );
-        // A cell bound just now to the row it already shows (it took it
-        // back after the items changed) gets no render to lay it out
-        // again, and was not ready when the list measured above: measured
-        // now, the rows after it are placed after its real size.
-        for &(index, cell) in &ready {
+        for (index, cell) in ready.drain(..) {
             if self.awaiting_renders.binary_search(&cell).is_ok() {
                 continue;
             }
             if let Some(cell_layout) = self.nodes.get(cell as usize).and_then(|c| c.layout) {
                 let size = main_of(self.rounded_layout(cell_layout).size);
                 let list = self.nodes[key as usize].list.as_mut().expect("list");
-                list.measured_unknown(index, size);
+                self.extent_changed |= list.measure_reclaimed(index, size);
             }
         }
+        // Position cells that show their item (the window may have
+        // changed which ones). Descendant frames only change when the
+        // cell was laid out again.
         let list = self.nodes[key as usize].list.as_ref().expect("list");
+        let sticky = list.sticky_enabled();
+        ready.extend(
+            list.slots
+                .iter()
+                .filter_map(|s| s.ready().map(|i| (i, s.cell))),
+        );
         let content_len = list.content_len();
         let blocks = list.blocks();
         // Cells left without an item, or not showing theirs yet (a paced
@@ -14849,12 +14971,7 @@ impl<M: TextEngine> Core<M> {
         // In its parent's viewport, the cells start inside the list's
         // border and padding.
         let inset = outer.map_or((0.0, 0.0), |o| o.inset);
-        let unbound: Vec<Key> = list
-            .slots
-            .iter()
-            .filter(|s| s.ready().is_none() && s.cell != u32::MAX)
-            .map(|s| s.cell)
-            .collect();
+        let slots = list.slots.len();
         let changed = std::mem::take(
             &mut self.nodes[key as usize]
                 .list
@@ -14862,22 +14979,43 @@ impl<M: TextEngine> Core<M> {
                 .expect("list")
                 .items_changed,
         );
-        for cell in unbound {
-            let frame = self.nodes[cell as usize].frame;
+        for index in 0..slots {
+            let list = self.nodes[key as usize].list.as_ref().expect("list");
+            let slot = list.slots[index];
+            let cell = slot.cell;
+            if cell == u32::MAX || slot.ready().is_some() {
+                continue;
+            }
+            let mut frame = self.nodes[cell as usize].frame;
             if frame.size.width.0.is_nan() {
                 // Never placed: nowhere to move it from.
                 self.set_spare(cell, true);
                 continue;
             }
-            let (start, size) = if horizontal {
-                (frame.origin.x.0 - inset.0, frame.size.width.0)
+            let (origin, size) = if horizontal {
+                (&mut frame.origin.x, frame.size.width.0)
             } else {
-                (frame.origin.y.0 - inset.0, frame.size.height.0)
+                (&mut frame.origin.y, frame.size.height.0)
             };
+            if relayout
+                && !changed
+                && !self.nodes[cell as usize].spare
+                && slot.index.is_none()
+                && let Some(i) = slot.placed
+                && slot.rendered == Some(i)
+                && slot.requested == Some(i)
+            {
+                let at = list.to_content(list.item_at(i), list.row_extent(i).max(size));
+                *origin = Points(at + inset.0);
+            }
+            let start = origin.0 - inset.0;
             if start + size <= window_start || start >= window_end {
                 if changed {
                     self.set_spare(cell, true);
                 } else {
+                    if relayout {
+                        self.set_frame(cell, frame);
+                    }
                     self.set_left_behind(cell, true);
                 }
                 continue;
@@ -15534,7 +15672,14 @@ fn commit_text<M: TextEngine>(
             EventKind::TextLayout,
             text_lines(engine, &text, &layout),
         ));
-        keep_geometry(geometry_engine, geometries, id, &layout, &text, &cx.spacers);
+        keep_geometry(
+            geometry_engine,
+            geometries,
+            id,
+            &layout,
+            &text,
+            &cx.alignments.spacers,
+        );
     }
     if !text.attachments.is_empty() {
         placements.push((key, layout.clone(), content));
@@ -16480,13 +16625,22 @@ fn apply_native(control: &mut NativeProps, prop: NativeProp) {
         (NativeProps::WebView(p), P::Zoomable(v)) => p.zoomable = v,
         (NativeProps::WebView(p), P::UrlSchemes(v)) => p.url_schemes = v,
         (NativeProps::WebView(p), P::DeferDownloads(v)) => p.defer_downloads = v,
+        // One source: a URL replaces the open file, and the file the URL.
         (NativeProps::Video(p), P::Source(v)) => {
+            p.file = None;
             p.source = match v {
                 crate::WebSource::Uri(uri) => Some(uri),
                 _ => None,
             }
         }
-        (NativeProps::Video(p), P::Src(v)) => p.source = v,
+        (NativeProps::Video(p), P::Src(v)) => {
+            p.file = None;
+            p.source = v;
+        }
+        (NativeProps::Video(p), P::File(v)) => {
+            p.source = None;
+            p.file = Some(v);
+        }
         (NativeProps::Video(p), P::Poster(v)) => p.poster = v,
         (NativeProps::Video(p), P::Paused(v)) => p.paused = v,
         (NativeProps::Video(p), P::Muted(v)) => p.muted = v,
@@ -16947,8 +17101,6 @@ fn shown_by(item: &MountItem) -> Shown {
 struct TextAttachments<'a> {
     /// Where each sits in its line.
     alignments: crate::AttachmentAlignments,
-    /// The empty attachments standing for spans' horizontal padding.
-    spacers: Vec<u32>,
     /// The baselines of their own the views holding text stand by
     /// ([`Core::attachment_baselines`]).
     baselines: &'a [(Key, Points)],

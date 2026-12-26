@@ -1,8 +1,8 @@
 //! Admission: a round starts only with a build no accepted or pending delete has touched.
 
-use kumochi_protocol::message::{AssistantName, ControlToShell, Deleted, ThreadId};
+use kumochi_protocol::message::{AssistantName, ControlToShell, DataToShell, Deleted, ThreadId};
 
-use super::{R, T, build_context, built, ends_failed, fresh, request};
+use super::{R, T, build_context, built, ends_failed, fresh, kept, request};
 use crate::context::{ConnectionTag, Origin, RunSnapshot};
 use crate::coordinator::{
     BuildContext, BuildKey, ContextBuilt, Coordinator, Effect, Input, SendKey, Stale, StoreOp,
@@ -119,6 +119,7 @@ fn kumo_build(attempt: u64, snapshot: Option<RunSnapshot>) -> Effect {
         drawings: crate::drawing::Digest::default(),
         picture_models: Vec::new(),
         key_results: Vec::new(),
+        refused_draws: 0,
     }))
 }
 
@@ -162,6 +163,11 @@ fn answered(thread: ThreadId) -> Effect {
     })
 }
 
+/// Kumo's chat now says a task was deleted.
+fn noted() -> Effect {
+    Effect::Data(DataToShell::EventsChanged { thread: MAIN })
+}
+
 /// Run 10 in Kumo's thread, its turn stored and its first build out.
 fn kumo_building() -> Coordinator {
     let mut core = fresh();
@@ -173,7 +179,7 @@ fn kumo_building() -> Coordinator {
     .expect("a turn is never stale");
     assert_eq!(
         core.handle(Input::TurnStored { run: R }).expect("current"),
-        vec![kumo_build(1, None)]
+        vec![kept(R), kumo_build(1, None)]
     );
     core
 }
@@ -192,7 +198,7 @@ fn a_build_that_read_a_thread_deleted_since_it_began_waits_for_the_delete_and_bu
     );
     assert_eq!(
         core.handle(hidden(B)).expect("pending"),
-        vec![kumo_build(2, None), answered(B)]
+        vec![kumo_build(2, None), answered(B), noted()]
     );
     assert_eq!(
         core.handle(kumo_built(2, &[MAIN])).expect("current"),
@@ -204,7 +210,10 @@ fn a_build_that_read_a_thread_deleted_since_it_began_waits_for_the_delete_and_bu
 fn a_delete_answered_before_the_old_result_arrives_still_voids_it() {
     let mut core = kumo_building();
     core.handle(delete(B)).expect("accepted");
-    assert_eq!(core.handle(hidden(B)).expect("pending"), vec![answered(B)]);
+    assert_eq!(
+        core.handle(hidden(B)).expect("pending"),
+        vec![answered(B), noted()]
+    );
     assert_eq!(
         core.handle(kumo_built(1, &[MAIN, B])).expect("current"),
         vec![kumo_build(2, None)],
@@ -224,7 +233,7 @@ fn a_delete_pending_when_the_build_began_voids_it_even_once_answered() {
     core.handle(delete(B)).expect("accepted");
     assert_eq!(
         core.handle(Input::TurnStored { run: R }).expect("current"),
-        vec![kumo_build(1, None)]
+        vec![kept(R), kumo_build(1, None)]
     );
     core.handle(hidden(B)).expect("pending");
     assert_eq!(
@@ -292,6 +301,7 @@ fn a_rebuild_reuses_the_snapshot_the_first_build_read() {
         key: key(1),
         snapshot: Some(snapshot.clone()),
         result: Ok(crate::context::Built {
+            left_out: false,
             request: request(),
             sources: vec![MAIN, B],
         }),
@@ -318,7 +328,7 @@ fn a_build_too_large_fails_the_run_on_its_budget_and_a_failed_one_on_the_store()
         .expect("a turn is never stale");
         assert_eq!(
             core.handle(Input::TurnStored { run: R }).expect("current"),
-            vec![build_context(R, T, 1)]
+            vec![kept(R), build_context(R, T, 1)]
         );
         let result = Input::ContextBuilt(ContextBuilt {
             key: key(1),
@@ -401,7 +411,8 @@ fn a_known_local_build_gathers_its_drawings_but_no_key_results() {
         core.handle(Input::Engines(
             ConnectionKind::ChatGpt,
             Availability::Ready(Ready {
-                images: vec![ModelSlug::new("m").expect("slug")],
+                models: vec![super::routes::info("m")],
+                images: Some(vec![ModelSlug::new("m").expect("slug")]),
                 ..Ready::fixture()
             }),
         ))
@@ -485,7 +496,8 @@ fn every_picture_route_takes_a_screen_digest_and_nothing_else_does() {
         core.handle(Input::Engines(
             kind,
             Availability::Ready(Ready {
-                images: vec![model.clone()],
+                models: vec![super::routes::info("m")],
+                images: Some(vec![model.clone()]),
                 ..Ready::fixture()
             }),
         ))

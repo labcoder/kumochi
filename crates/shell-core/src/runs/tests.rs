@@ -155,6 +155,7 @@ fn carry_on_uses_the_displayed_interruption_and_needs_current_replacement_consen
             state: TaskState::NeedsYou,
         }),
         last_line: String::new(),
+        app: None,
     };
     let working = WorkingTask {
         thread: ThreadId(9),
@@ -433,6 +434,40 @@ fn a_stopped_turns_refusal_returns_new_without_its_text() {
     assert_eq!(runs.target(), Target::New);
 }
 
+/// A thread named for a turn the brain never kept was never made, whatever the error, so New is the
+/// target again; the failure of a turn it kept leaves the task. Mutation: return New only for the
+/// known refusals.
+#[test]
+fn a_new_turn_the_brain_never_kept_returns_new_whatever_the_error() {
+    for (error, unkept) in [
+        (None, true),
+        (Some(ErrorKey::ModelUnavailable), true),
+        (Some(ErrorKey::LocalMoved), true),
+        (None, false),
+        (Some(ErrorKey::ModelUnavailable), false),
+    ] {
+        let mut runs = answering(1);
+        assert!(runs.select_thread(None));
+        submit(&mut runs, "first");
+        let (run, thread) = (RunId(11), ThreadId(22));
+        let origin = Some(RunOrigin::Typed { turn: 1 });
+        runs.apply_state(run, thread, Phase::Thinking, origin);
+        if unkept {
+            runs.turn_unkept(run);
+        }
+        let reason = error.map(Into::into);
+        let (applied, _) = runs.apply_run_state(run, thread, Phase::Failed, reason, None);
+        let case = format!("{error:?}, unkept {unkept}");
+        assert_eq!(applied.restore.is_some(), unkept, "{case}");
+        let target = if unkept {
+            Target::New
+        } else {
+            Target::Task(thread)
+        };
+        assert_eq!(runs.target(), target, "{case}");
+    }
+}
+
 #[test]
 fn scene_registration_is_exact_and_lasts_until_the_raw_end_on_this_pair() {
     let mut runs = Runs::default();
@@ -560,7 +595,7 @@ fn newer_keyed_answers_never_borrow_older_cancelled_or_deleted_prefixes() {
                 stop: Some(stop(21)),
                 credit: BYTES,
                 visible: false,
-                restore: None
+                restore: None,
             },
         );
         assert!(runs.submitted.is_empty());
@@ -598,6 +633,7 @@ fn switching_a_cached_main_row_before_settings_keeps_kumo_symbolic() {
         choice: None,
         task: None,
         last_line: String::new(),
+        app: None,
     };
     let mut runs = Runs::default();
     runs.select_thread(Some(ThreadId(9)));
@@ -787,6 +823,38 @@ fn a_new_incarnation_can_reuse_the_number_of_an_unclassified_retired_run() {
     assert_eq!(applied.credit, 0, "the new pair cannot repay the old one");
     assert_eq!(data(&mut runs, text(4, "new incarnation")), BYTES);
     assert_eq!(runs.shown().unwrap().text, "new incarnation");
+}
+
+/// The model on this computer is named only while the run that moved to it goes on, and a new brain
+/// that reuses the run's number doesn't inherit it. Mutations: ignore which run is live; keep it
+/// when the pair goes.
+#[test]
+fn the_model_a_run_moved_to_is_named_only_while_that_run_goes_on() {
+    use kumochi_protocol::message::ModelName;
+
+    let moved = |run| {
+        let mut runs = Runs::default();
+        runs.connected(1);
+        state(&mut runs, 4, Phase::Thinking, None);
+        runs.moved_to_local(RunId(run), ModelName::new("Qwen3 8B").unwrap());
+        runs
+    };
+    assert_eq!(moved(3).answering_locally(), None, "another run's");
+    let mut runs = moved(4);
+    assert_eq!(runs.answering_locally(), Some("Qwen3 8B"));
+    state(&mut runs, 4, Phase::Answering, None);
+    assert_eq!(runs.answering_locally(), Some("Qwen3 8B"));
+    state(&mut runs, 4, Phase::Done, None);
+    assert_eq!(runs.answering_locally(), None, "it ended");
+    state(&mut runs, 5, Phase::Thinking, None);
+    assert_eq!(runs.answering_locally(), None, "the next one didn't move");
+
+    let mut runs = moved(4);
+    runs.disconnected();
+    runs.met(Incarnation(2));
+    runs.connected(2);
+    state(&mut runs, 4, Phase::Thinking, None);
+    assert_eq!(runs.answering_locally(), None, "another brain's run 4");
 }
 
 #[test]
@@ -1277,6 +1345,42 @@ fn state(runs: &mut Runs, run: u64, phase: Phase, origin: Option<RunOrigin>) -> 
 
 fn data(runs: &mut Runs, message: DataToShell) -> u32 {
     runs.apply_data(message, BYTES)
+}
+
+/// A run whose answer is told written before its first state is named keeps it. Its first stop
+/// leaves it unfenced and no longer working, the next has nothing to stop here, and a lost link
+/// forgets it. Mutations: drop the word of a run not named yet; quiet a written run at every stop;
+/// count a quieted run as working.
+#[test]
+fn a_written_answer_loses_only_its_voice_at_a_stop() {
+    let run = RunId(2);
+    let fenced = Some(ControlToBrain::Stop {
+        run,
+        revealed: Vec::new(),
+    });
+    let quieted = Some(ControlToBrain::StopSpeech { run });
+    let stopped = |run, voice| super::Stopped {
+        run,
+        voice,
+        pictured: None,
+    };
+    let mut runs = answering(1);
+    data(&mut runs, DataToShell::ReplyWritten { run });
+    assert_eq!(runs.quiet_run(RunId(1)), None, "another run's word");
+    state(&mut runs, 2, Phase::Answering, None);
+    assert_eq!(runs.stop(), stopped(None, quieted));
+    assert!(!runs.output_fenced(run));
+    assert!(!runs.working(), "only its drawing could still move");
+    assert_eq!(runs.stop(), stopped(None, None));
+    assert_eq!(runs.fence_run(run), fenced, "its drawing's stop");
+    assert!(runs.output_fenced(run));
+
+    let mut lost = answering(2);
+    data(&mut lost, DataToShell::ReplyWritten { run });
+    lost.disconnected();
+    lost.connected(2);
+    assert_eq!(lost.quiet_run(run), None);
+    assert_eq!(lost.stop(), stopped(None, None));
 }
 
 /// M143-2: a failure queued before Esc but applied after it shows no notice, whether Esc

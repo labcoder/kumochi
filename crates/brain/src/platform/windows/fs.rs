@@ -107,7 +107,7 @@ fn waiting_out_holds<T>(
 ) -> io::Result<T> {
     for _ in 1..HOLD_ATTEMPTS {
         match op() {
-            Err(error) if held(&error) => pause(),
+            Err(error) if is_held(&error) => pause(),
             done => return done,
         }
     }
@@ -115,7 +115,7 @@ fn waiting_out_holds<T>(
 }
 
 /// Whether another handle on the file, opened without the sharing this one needs, blocks it.
-fn held(error: &io::Error) -> bool {
+pub(crate) fn is_held(error: &io::Error) -> bool {
     error.raw_os_error() == Some(ERROR_SHARING_VIOLATION.cast_signed())
 }
 

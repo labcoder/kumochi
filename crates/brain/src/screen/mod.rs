@@ -29,6 +29,8 @@ mod wire;
 
 pub use crate::supervise::{Generation, WorkerLost};
 pub use actor::serve;
+#[cfg(draw_replay)]
+pub use actor::serve_marks;
 #[cfg(any(windows, target_os = "macos"))]
 pub(crate) use capture::Capturer;
 pub(crate) use capture::Failure;
@@ -52,9 +54,9 @@ pub(crate) use encode::JPEG_CAP;
 pub(crate) use frame::RawFrame;
 #[cfg(target_os = "macos")]
 pub(crate) use frame::byte_len;
-pub(crate) use ink::InkBounds;
 #[cfg(debug_assertions)]
 pub(crate) use ink::paint as paint_pointer;
+pub(crate) use ink::{InkBounds, ReleaseInk};
 #[cfg(all(windows, any(test, feature = "test-support")))]
 pub(crate) use mask::MaskSet;
 pub use mask::Unavailable;

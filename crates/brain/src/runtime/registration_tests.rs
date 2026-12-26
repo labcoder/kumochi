@@ -313,3 +313,36 @@ async fn a_full_control_queue_refuses_the_receipt_without_opening_admission() {
     assert_eq!(control.try_recv(), Err(mpsc::error::TryRecvError::Empty));
     brain.close().await;
 }
+
+/// A full control queue loses the pair when the screen offer's mandatory answer cannot be
+/// queued: nothing is silently dropped and the shell is not left draining a dead request.
+/// Mutation: swallow the answer's `Full` and keep the pair.
+#[tokio::test]
+async fn a_full_control_queue_loses_the_pair_instead_of_dropping_the_offer_answer() {
+    let scratch = Scratch::new("queued-offer-full");
+    let mut brain = test_support::brain(&scratch, "");
+    let queue = RefCell::new(DataQueue::new(window()));
+    let ready = Notify::new();
+    let (out, mut control) = mpsc::channel(1);
+    let mut tap = Tap::from_env();
+    let mut link = Link::new(&out, &queue, &ready, &mut tap);
+    let registration = Cell::new(Registration::Awaiting);
+    link.registration = Some(&registration);
+    link.control(&ControlToShell::Ping).unwrap();
+    assert_eq!(
+        brain.control_frame(
+            ControlToBrain::ScreenOfferFor(None),
+            0,
+            &mut link,
+            &mut None,
+            &mut crate::runtime::preview::PreviewWork::default()
+        ),
+        Err(Ended::Lost)
+    );
+    assert_eq!(
+        control.try_recv().unwrap(),
+        frame::encode(&ControlToShell::Ping, Pipe::Control).unwrap()
+    );
+    assert_eq!(control.try_recv(), Err(mpsc::error::TryRecvError::Empty));
+    brain.close().await;
+}

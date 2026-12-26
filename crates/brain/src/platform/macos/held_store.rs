@@ -5,7 +5,6 @@
 //! of the binding's FFI and `unsafe` live here.
 
 use std::ffi::{CStr, CString, OsStr, OsString, c_char, c_int};
-use std::fs::File;
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd, IntoRawFd as _, OwnedFd};
 use std::os::unix::ffi::OsStrExt as _;
@@ -178,6 +177,15 @@ pub(crate) fn bound() -> bool {
     BINDING.get().is_some()
 }
 
+/// The held volume is selected by custody, never by following the folder name again.
+pub(in crate::platform) fn folder(dir: &Path) -> io::Result<BorrowedFd<'static>> {
+    let binding = BINDING
+        .get()
+        .filter(|binding| binding.path.as_bytes() == dir.as_os_str().as_bytes())
+        .ok_or(Refused)?;
+    Ok(binding.product.as_fd())
+}
+
 /// The held descriptor and the last name of a store path; any other path refuses.
 fn resolve(path: &CStr) -> Result<(BorrowedFd<'static>, &CStr), Refused> {
     locate(path).map(|(_, folder, leaf)| (folder, leaf))
@@ -300,29 +308,46 @@ pub(in crate::platform) fn link_file(from: &Path, to: &Path) -> io::Result<()> {
     )?)
 }
 
-/// Moves the flushed `from` over `to` within the held folder and syncs the folder, as
-/// `platform::replace_file` does by pathname; macOS replaces a store file only in tests.
-#[cfg(test)]
+/// Orders the WAL's removal before the rename. The store confirms the resulting name before
+/// reopening, even on a rename error.
 pub(in crate::platform) fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
+    if !entry_is_file(from)? || !entry_is_file(to)? {
+        return Err(Refused.into());
+    }
     let (folder, from) = resolve_path(from)?;
     let (_, to) = resolve_path(to)?;
-    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    File::from(rustix::fs::openat(folder, &from, flags, Mode::empty())?).sync_all()?;
-    rustix::fs::renameat(folder, &from, folder, &to)?;
-    File::from(rustix::io::fcntl_dupfd_cloexec(folder, 3)?).sync_all()
+    sync_folder(folder)?;
+    Ok(rustix::fs::renameat(folder, &from, folder, &to)?)
 }
 
 /// Flushes the file `path` names in the held folder, which no connection has open.
 pub(in crate::platform) fn flush_file(path: &Path) -> io::Result<()> {
     let (folder, leaf) = resolve_path(path)?;
     let flags = OFlags::WRONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    File::from(rustix::fs::openat(folder, &leaf, flags, Mode::empty())?).sync_all()
+    let file = rustix::fs::openat(folder, &leaf, flags, Mode::empty())?;
+    Ok(rustix::fs::fcntl_fullfsync(file)?)
 }
 
 /// Makes a published name durable by syncing the held folder itself.
 pub(in crate::platform) fn confirm_file(path: &Path) -> io::Result<()> {
     let (folder, _) = resolve_path(path)?;
-    File::from(rustix::io::fcntl_dupfd_cloexec(folder, 3)?).sync_all()
+    sync_folder(folder)
+}
+
+/// Fail the nth directory sync once, in an isolated purge test.
+#[cfg(test)]
+pub(crate) static FAIL_PURGE_SYNC: std::sync::atomic::AtomicU8 =
+    std::sync::atomic::AtomicU8::new(0);
+
+fn sync_folder(folder: BorrowedFd<'_>) -> io::Result<()> {
+    #[cfg(test)]
+    {
+        use std::sync::atomic::Ordering::Relaxed;
+        if FAIL_PURGE_SYNC.try_update(Relaxed, Relaxed, |n| n.checked_sub(1)) == Ok(1) {
+            return Err(io::Error::other("injected directory sync failure"));
+        }
+    }
+    Ok(rustix::fs::fcntl_fullfsync(folder)?)
 }
 
 /// A C path SQLite passed, or `None` for a null pointer.

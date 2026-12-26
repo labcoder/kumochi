@@ -7,16 +7,16 @@
 //! value or the parser's diagnostics: both can hold names.
 
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use crate::platform::{SettingsRead, SettingsWrite};
+use crate::platform::{SessionLock, SettingsRead, SettingsWrite};
 use crate::store::choice::StoredChoice;
 use kumochi_protocol::constants::{CONFIG_FILE, DEFAULT_ASSISTANT_NAME};
 use kumochi_protocol::message::{
-    AccountView, AppearanceSettings, AssistantName, DEFAULT_WARN_ON_WORKING_QUIT, DockPosition,
-    ErrorKey, HelpInstructions, MaxFrameRate, MicrophoneId, OnboardingStep, RepoName, RunId,
-    SettingsOp, SettingsView, ShellTuning, ShortcutChord, ShortcutView, SttUnload, ThreadId,
-    UserName,
+    AccountView, AppearanceSettings, AssistantName, ConnectionKind, DEFAULT_WARN_ON_WORKING_QUIT,
+    DockPosition, ErrorKey, HelpInstructions, MaxFrameRate, MicrophoneId, ModelChoice,
+    OnboardingStep, RepoName, RunId, SettingsOp, SettingsView, ShellTuning, ShortcutChord,
+    ShortcutView, SpokenLanguage, SttUnload, ThreadId, UserName,
 };
 use kumochi_protocol::voice::VoicePart;
 use toml::{Table, Value};
@@ -26,6 +26,7 @@ use tuning::{
     ContextTuning, DrawingTuning, GitHubTuning, ModelTuning, OAuthTuning, RunTuning, TokenTuning,
 };
 
+pub(crate) mod local_server;
 pub(crate) mod tuning;
 
 const ASSISTANT_NAME: &str = "assistant_name";
@@ -47,6 +48,7 @@ const APPEARANCE: &str = "appearance";
 const LOOK: &str = "look";
 const BACKDROP: &str = "backdrop";
 const KUMO_RATE: &str = "kumo_rate";
+const DOCK_WIDTH: &str = "dock_width";
 const VOICE: &str = "voice";
 const MICROPHONE: &str = "microphone";
 const TALK_BACK: &str = "talk_back";
@@ -56,6 +58,7 @@ const SCREEN_HOLDS: &str = "screen_holds";
 const SHOW_SCREEN: &str = "show_screen";
 const INSTALLED: &str = "installed";
 const REMOVING: &str = "removing";
+const SPOKEN_LANGUAGE: &str = "spoken_language";
 
 /// Why a settings change was refused.
 #[derive(Debug, thiserror::Error)]
@@ -76,9 +79,6 @@ pub(crate) enum ConfigError {
     /// A repository default must belong to a positive GitHub account ID.
     #[error("github default account must be positive")]
     InvalidGitHubAccount,
-    /// An along-edge position must fit within the usable span.
-    #[error("dock position is outside its edge")]
-    InvalidDockPosition,
     /// A voice install, remove or cancel, which this build refuses until its installer lands.
     #[error("voice can't be installed or removed yet")]
     VoiceUnavailable,
@@ -89,11 +89,9 @@ impl ConfigError {
     pub(crate) fn key(&self) -> ErrorKey {
         match self {
             Self::Unreadable => ErrorKey::ConfigUnreadable,
-            Self::NoHome
-            | Self::Write(_)
-            | Self::Unconfirmed
-            | Self::InvalidGitHubAccount
-            | Self::InvalidDockPosition => ErrorKey::SettingsRefused,
+            Self::NoHome | Self::Write(_) | Self::Unconfirmed | Self::InvalidGitHubAccount => {
+                ErrorKey::SettingsRefused
+            }
             Self::VoiceUnavailable => ErrorKey::VoiceUnavailable,
         }
     }
@@ -127,19 +125,41 @@ enum Refusal {
     Unreadable,
 }
 
-/// Whether the saved default names the local server.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// The default a turn is sent under. Its thread may have no model of its own, so this decides who
+/// reads its words, however long its write waits and whatever the default is by then.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DefaultIntent {
-    /// It names another connection or none, or there's no settings folder.
-    #[default]
-    Other,
-    /// It names the local server, however malformed the rest of it is.
-    Local,
-    /// The file exists but couldn't be read, so it may name the local server.
+    /// It names another connection's model or none, or there's no settings folder.
+    Other(Option<ModelChoice>),
+    /// It's this choice of a model on this computer.
+    Local(ModelChoice),
+    /// It may name the local server but can't be used: the file couldn't be read, or the rest of
+    /// a local default is malformed.
     Unknown,
 }
 
-/// A change staged for writing. [`Pending::write`] blocks, so it runs off the core loop.
+impl DefaultIntent {
+    /// The model it names, if it's one that can be used.
+    pub(crate) fn choice(&self) -> Option<&ModelChoice> {
+        match self {
+            Self::Other(choice) => choice.as_ref(),
+            Self::Local(choice) => Some(choice),
+            Self::Unknown => None,
+        }
+    }
+}
+
+impl From<ModelChoice> for DefaultIntent {
+    fn from(choice: ModelChoice) -> Self {
+        if choice.connection == ConnectionKind::LocalChat {
+            Self::Local(choice)
+        } else {
+            Self::Other(Some(choice))
+        }
+    }
+}
+
+/// A change staged for writing. [`Pending::write_for`] blocks, so it runs off the core loop.
 pub(crate) struct Pending {
     path: PathBuf,
     table: Table,
@@ -246,7 +266,21 @@ impl Config {
 
     /// Uses the legacy in-use test for unmarked profiles, and records a known fresh profile's
     /// unfinished onboarding before ordinary use can give it history. Called once at start.
-    pub(crate) fn count_in_use(&mut self, account: &AccountView, high_water: RunId) {
+    pub(crate) fn count_in_use(
+        &mut self,
+        account: &AccountView,
+        high_water: RunId,
+        profile: &SessionLock,
+    ) {
+        self.count_in_use_with(account, high_water, |pending| pending.write_for(profile));
+    }
+
+    fn count_in_use_with(
+        &mut self,
+        account: &AccountView,
+        high_water: RunId,
+        write: impl FnOnce(&Pending) -> Result<(), ConfigError>,
+    ) {
         let Ok(table) = &self.table else {
             return;
         };
@@ -256,11 +290,14 @@ impl Config {
             && !table.contains_key(ONBOARDED)
             && matches!(account, AccountView::SignedOut { .. })
         {
-            self.remember_onboarding_owed();
+            self.remember_onboarding_owed(write);
         }
     }
 
-    fn remember_onboarding_owed(&mut self) {
+    fn remember_onboarding_owed(
+        &mut self,
+        write: impl FnOnce(&Pending) -> Result<(), ConfigError>,
+    ) {
         let Ok((path, mut table)) = self.editable() else {
             tracing::warn!("unable to record that onboarding is owed");
             return;
@@ -268,7 +305,7 @@ impl Config {
         table.insert(ONBOARDED.to_owned(), Value::Boolean(false));
         let view = view_of(&table, self.view.main_thread, self.in_use);
         let pending = Pending { path, table, view };
-        match pending.write() {
+        match write(&pending) {
             Ok(()) => self.commit(pending),
             Err(ConfigError::Unconfirmed) => {
                 self.unconfirmed(pending);
@@ -288,13 +325,30 @@ impl Config {
         &self.view
     }
 
-    pub(crate) fn implicit_talk_back(&self) -> bool {
+    /// Whether installing `part` turns talk-back on now, which only a user who never chose gets.
+    pub(crate) fn turns_on_talk_back(&self, part: VoicePart) -> bool {
+        part.turns_on_talk_back() && self.implicit_talk_back()
+    }
+
+    fn implicit_talk_back(&self) -> bool {
         self.table.as_ref().is_ok_and(|table| {
             table
                 .get(VOICE)
                 .and_then(Value::as_table)
                 .is_none_or(|voice| !voice.contains_key(TALK_BACK))
         })
+    }
+
+    /// Whether the user's Off for show-screen is known to be on disk: a stored `false` under its own
+    /// key, or under `screen_holds` when it has none. A file that can't be read, a value that isn't
+    /// a boolean and a write whose outcome isn't known all read as off without being one.
+    pub(crate) fn show_screen_saved_off(&self) -> bool {
+        let Ok(table) = &self.table else {
+            return false;
+        };
+        let voice = table.get(VOICE).and_then(Value::as_table);
+        let stored = voice.and_then(|voice| voice.get(SHOW_SCREEN).or(voice.get(SCREEN_HOLDS)));
+        !self.unconfirmed && stored.and_then(Value::as_bool) == Some(false)
     }
 
     pub(crate) fn queued_hold_preferences_known(&self) -> bool {
@@ -351,9 +405,21 @@ impl Config {
             .map_or(StoredChoice::Invalid, default_choice_of)
     }
 
-    /// What the saved default says about the local server. A file that couldn't be read may
-    /// name it, so it's [`DefaultIntent::Unknown`], never a guess.
-    pub(crate) fn local_intent(&self) -> DefaultIntent {
+    /// What `choice`, the default a run takes now, names. A file that couldn't be read may name the
+    /// local server, so it's [`DefaultIntent::Unknown`], never a guess.
+    pub(crate) fn local_intent(&self, choice: StoredChoice) -> DefaultIntent {
+        if let StoredChoice::Valid {
+            connection: connection @ ConnectionKind::LocalChat,
+            model,
+            effort: Some(effort),
+        } = choice
+        {
+            return DefaultIntent::Local(ModelChoice {
+                model,
+                effort,
+                connection,
+            });
+        }
         match &self.table {
             Err(Refusal::Unreadable) => DefaultIntent::Unknown,
             Ok(table)
@@ -363,9 +429,9 @@ impl Config {
                     .and_then(Value::as_str)
                     == Some("LocalChat") =>
             {
-                DefaultIntent::Local
+                DefaultIntent::Unknown
             }
-            Err(Refusal::NoHome) | Ok(_) => DefaultIntent::Other,
+            Err(Refusal::NoHome) | Ok(_) => DefaultIntent::Other(choice.default_model()),
         }
     }
 
@@ -445,24 +511,10 @@ impl Config {
             SettingsOp::SetUserName(None) => {
                 table.remove(USER_NAME);
             }
-            SettingsOp::SetLook(look) => {
-                appearance_mut(&mut table).insert(
-                    LOOK.to_owned(),
-                    Value::try_from(look).expect("a look is a string"),
-                );
-            }
-            SettingsOp::SetBackdrop(backdrop) => {
-                appearance_mut(&mut table).insert(
-                    BACKDROP.to_owned(),
-                    Value::try_from(backdrop).expect("a backdrop is a string"),
-                );
-            }
-            SettingsOp::SetKumoRate(rate) => {
-                appearance_mut(&mut table).insert(
-                    KUMO_RATE.to_owned(),
-                    Value::try_from(rate).expect("a Kumo rate is a string"),
-                );
-            }
+            SettingsOp::SetLook(look) => set_appearance(&mut table, LOOK, look),
+            SettingsOp::SetBackdrop(backdrop) => set_appearance(&mut table, BACKDROP, backdrop),
+            SettingsOp::SetKumoRate(rate) => set_appearance(&mut table, KUMO_RATE, rate),
+            SettingsOp::SetDockWidth(width) => set_appearance(&mut table, DOCK_WIDTH, width),
             SettingsOp::FinishOnboarding => {
                 table.insert(ONBOARDED.to_owned(), Value::Boolean(true));
                 table.remove(ONBOARDING_FROM);
@@ -489,9 +541,6 @@ impl Config {
                 table.insert(DEFAULT_MODEL.to_owned(), value);
             }
             SettingsOp::SetDockPosition(position) => {
-                if !position.is_valid() {
-                    return Err(ConfigError::InvalidDockPosition);
-                }
                 let value = Value::try_from(position)
                     .expect("a dock position is a string or an edge and integer");
                 table.insert(DOCK_POSITION.to_owned(), value);
@@ -503,6 +552,7 @@ impl Config {
                 table.insert(WARN_ON_WORKING_QUIT.to_owned(), Value::Boolean(enabled));
             }
             SettingsOp::SetHelpInstructions(help) => set_help(&mut table, help),
+            SettingsOp::SetLocalServer(server) => local_server::set(&mut table, server),
             SettingsOp::SetShortcut(Some(chord)) => {
                 let value =
                     Value::try_from(chord).expect("a shortcut is a table of small integers");
@@ -527,10 +577,13 @@ impl Config {
             SettingsOp::SetSttUnload(unload) => {
                 voice_mut(&mut table).insert(STT_UNLOAD.to_owned(), stt_unload_value(unload));
             }
+            SettingsOp::SetSpokenLanguage(language) => set_spoken_language(&mut table, language),
             SettingsOp::InstallVoice(_)
             | SettingsOp::LoadSpeechInput
             | SettingsOp::RemoveVoice(_)
             | SettingsOp::CancelVoiceInstall => return Err(ConfigError::VoiceUnavailable),
+            // Taken before they're staged: neither writes anything.
+            SettingsOp::CheckLocalServer | SettingsOp::ListLocalModels(_) => {}
         }
         let view = view_of(&table, self.view.main_thread, self.in_use);
         Ok(Pending { path, table, view })
@@ -585,14 +638,14 @@ impl Config {
     }
 
     /// Stages `part`'s install: it joins `installed`, and every other name stays. The first
-    /// spoken replies install also turns talk-back on, unless the user already chose.
+    /// install of a CPU voice also turns talk-back on, unless the user already chose.
     ///
     /// # Errors
     /// As [`Config::stage`].
     pub(crate) fn stage_activate(&self, part: VoicePart) -> Result<Pending, ConfigError> {
         let (path, mut table) = self.editable()?;
         let voice = voice_mut(&mut table);
-        if part == VoicePart::SpokenReplies && self.implicit_talk_back() {
+        if self.turns_on_talk_back(part) {
             voice.insert(TALK_BACK.to_owned(), Value::Boolean(true));
         }
         listed_add(voice, INSTALLED, part);
@@ -668,24 +721,41 @@ impl Pending {
     /// # Errors
     /// [`ConfigError::Write`] when any step fails and the old file is untouched;
     /// [`ConfigError::Unconfirmed`] when that isn't known.
+    pub(crate) fn write_for(&self, profile: &SessionLock) -> Result<(), ConfigError> {
+        self.write_with(|path, text| profile.write_settings(path, text))
+    }
+
+    #[cfg(test)]
     pub(crate) fn write(&self) -> Result<(), ConfigError> {
+        self.write_with(crate::platform::write_settings)
+    }
+
+    fn write_with(
+        &self,
+        replace: impl FnOnce(&Path, &[u8]) -> Result<(), SettingsWrite>,
+    ) -> Result<(), ConfigError> {
         let text = toml::to_string(&self.table)
             .map_err(|_| ConfigError::Write(io::Error::from(io::ErrorKind::InvalidData)))?;
-        crate::platform::write_settings(&self.path, text.as_bytes()).map_err(|error| match error {
+        replace(&self.path, text.as_bytes()).map_err(|error| match error {
             SettingsWrite::Unchanged(error) => ConfigError::Write(error),
             SettingsWrite::Unconfirmed => ConfigError::Unconfirmed,
         })
     }
 }
 
-fn appearance_mut(table: &mut Table) -> &mut Table {
+/// Saves one appearance choice, leaving the others as they are.
+fn set_appearance(table: &mut Table, key: &str, choice: impl serde::Serialize) {
+    let choice = Value::try_from(choice).expect("an appearance choice is a string");
     let value = table
         .entry(APPEARANCE)
         .or_insert_with(|| Value::Table(Table::new()));
     if !value.is_table() {
         *value = Value::Table(Table::new());
     }
-    value.as_table_mut().expect("appearance holds a table")
+    value
+        .as_table_mut()
+        .expect("appearance holds a table")
+        .insert(key.to_owned(), choice);
 }
 
 fn appearance_of(table: &Table) -> AppearanceSettings {
@@ -704,10 +774,15 @@ fn appearance_of(table: &Table) -> AppearanceSettings {
         .get(KUMO_RATE)
         .and_then(|value| value.clone().try_into().ok())
         .unwrap_or_default();
+    let dock_width = section
+        .get(DOCK_WIDTH)
+        .and_then(|value| value.clone().try_into().ok())
+        .unwrap_or_default();
     AppearanceSettings {
         look,
         backdrop,
         kumo_rate,
+        dock_width,
     }
 }
 
@@ -778,7 +853,6 @@ fn view_of(table: &Table, main_thread: ThreadId, in_use: bool) -> SettingsView {
                 .clone()
                 .try_into::<DockPosition>()
                 .ok()
-                .filter(|position| position.is_valid())
                 .or_else(|| invalid(DOCK_POSITION))
         })
         .unwrap_or_default();
@@ -843,7 +917,24 @@ fn view_of(table: &Table, main_thread: ThreadId, in_use: bool) -> SettingsView {
         microphone: microphone_of(table),
         warn_on_working_quit,
         help_instructions,
+        spoken_language: spoken_language_of(table),
     }
+}
+
+/// The language spoken replies use; an absent or unknown one is English.
+fn spoken_language_of(table: &Table) -> SpokenLanguage {
+    let Some(value) = table
+        .get(VOICE)
+        .and_then(Value::as_table)
+        .and_then(|voice| voice.get(SPOKEN_LANGUAGE))
+    else {
+        return SpokenLanguage::default();
+    };
+    SpokenLanguage::ALL
+        .into_iter()
+        .find(|language| value.as_str() == Some(language.tag()))
+        .or_else(|| invalid(SPOKEN_LANGUAGE))
+        .unwrap_or_default()
 }
 
 /// The saved help instructions; an invalid value reads as none and stays until the user sets it.
@@ -875,6 +966,11 @@ fn stored_bool<const DEFAULT: bool>(table: &Table, key: &str) -> bool {
         Some(Value::Boolean(value)) => *value,
         Some(_) => invalid(key).unwrap_or(DEFAULT),
     }
+}
+
+fn set_spoken_language(table: &mut Table, language: SpokenLanguage) {
+    let tag = Value::String(language.tag().to_owned());
+    voice_mut(table).insert(SPOKEN_LANGUAGE.to_owned(), tag);
 }
 
 fn set_microphone(table: &mut Table, id: Option<MicrophoneId>) {

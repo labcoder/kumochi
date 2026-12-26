@@ -1,0 +1,1 @@
+{"records":[{"begin":{"scene":"fixture-overlap","surface":"screen","alt":"Two overlapping boxes on the generated picture."}},{"step":{"id":"rear","put":[{"highlight":{"id":"rear","target":{"box":[120,120,240,60]},"style":"box"}}]}},{"step":{"id":"front","put":[{"highlight":{"id":"front","target":{"box":[240,120,240,60]},"style":"box"}}]}},{"end":{}}]}

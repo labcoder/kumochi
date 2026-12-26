@@ -4,7 +4,6 @@ mod capture;
 mod clock;
 mod container;
 mod credential;
-mod dump;
 mod elements;
 #[cfg(feature = "test-support")]
 pub use elements::measurement::{WindowProbe, WindowSample, WindowSession};
@@ -13,12 +12,11 @@ pub(crate) mod fake_claude;
 mod fault;
 mod folders;
 mod fs;
-mod job;
 mod library;
+mod memory;
 #[expect(dead_code, reason = "A6 opens OCR; tests never run native recognition")]
 pub(crate) mod ocr;
 mod pipe;
-mod policy;
 mod process;
 mod protected;
 mod root_store;
@@ -26,12 +24,13 @@ mod spawn;
 
 pub(crate) use capture::{DISPLAY_CAPTURE, display_at, screen_capturer};
 #[cfg(draw_replay)]
+pub(crate) use capture::{MARKS_PICTURE, marks_capturer};
+#[cfg(draw_replay)]
 pub(crate) use clock::qpc_now;
 pub(crate) use clock::{qpc_age, qpc_at, qpc_left};
 pub use container::Container;
 pub(crate) use credential::WindowsCredentialStore;
 pub use credential::{delete_instance, store_instance};
-pub(crate) use dump::DumpExclusion;
 pub(crate) use elements::screen_elements;
 #[cfg(debug_assertions)]
 pub(crate) use fault::call_throwing_export;
@@ -41,15 +40,17 @@ pub use fault::raise_access_violation;
 pub use folders::{config_dir, data_dir, product_folder, session_lock_path};
 pub use fs::{STORE_SWAP, free_space, links_unsupported, model_free_space, replace_file};
 pub(crate) use fs::{
-    confirm_file, create_new_file, entry_is_file, flush_file, len, link_file, publish_file,
-    remove_file,
+    confirm_file, create_new_file, entry_is_file, flush_file, is_held, len, link_file,
+    publish_file, remove_file,
 };
 #[cfg(target_arch = "x86_64")]
-pub(crate) use job::own_process_limit;
-pub use job::{Helper, Job};
+pub(crate) use kumochi_process::own_process_limit;
+pub use kumochi_process::system_env;
+pub use kumochi_process::{Helper, Job};
 pub(super) use library::{
     Library, RawExport, missing_dependency, modules, open_locked, system_dir,
 };
+pub(crate) use memory::{free_card_memory, installed_memory};
 #[cfg(test)]
 pub(crate) use pipe::test_pair;
 pub(crate) use pipe::{
@@ -59,7 +60,6 @@ pub use pipe::{
     PipeServer, client_image, client_process, create_owner_only, exit_code, has_exited,
     process_image, server_image, session_id,
 };
-pub use policy::system_env;
 pub use process::{detached_command, launch_detached};
 #[cfg(test)]
 pub(super) use protected::final_path_matches;

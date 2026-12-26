@@ -4,7 +4,11 @@ use kumochi_protocol::message::{DataToShell, ReplyMood};
 
 use super::{Effect, Run, admission::BuildKey};
 
+#[path = "../../../../locales/reply-openings.rs"]
+mod reply_openings;
+
 const OPENING_BYTES: usize = 256;
+const QUESTION_MARKS: [char; 3] = ['?', '‽', '？'];
 
 #[derive(Default)]
 pub(super) enum Opening {
@@ -81,25 +85,80 @@ impl fmt::Debug for Opening {
     }
 }
 
-fn separator(ch: char) -> bool {
-    ch.is_whitespace() || ".!,".contains(ch)
+fn english_tail<'a>(text: &'a str, phrase: &str) -> Option<&'a str> {
+    let (head, tail) = text.split_at_checked(phrase.len())?;
+    head.eq_ignore_ascii_case(phrase).then_some(tail)
 }
 
-// shortcut: English-only, a handful of openers, Neutral otherwise; use a model-supplied mood
-// or a locale-backed list when multilingual replies land.
+fn ends_standalone_cue(tail: &str) -> bool {
+    let rest = if let Some(rest) = tail.strip_prefix('!') {
+        rest.trim_start_matches('!')
+            .trim_start_matches(|ch| matches!(ch, '\u{1f300}'..='\u{1faff}'))
+    } else if let Some(rest) = tail.strip_prefix('.') {
+        rest
+    } else {
+        return false;
+    };
+    rest.is_empty() || rest.starts_with(char::is_whitespace)
+}
+
+fn has_complement(tail: &str) -> bool {
+    if !tail.starts_with(char::is_whitespace) {
+        return false;
+    }
+    let tail = tail.trim_start();
+    let body = tail
+        .strip_suffix('.')
+        .unwrap_or_else(|| tail.trim_end_matches('!'))
+        .trim_end();
+    if body.ends_with([
+        ',', ';', ':', '-', '–', '—', '(', '[', '{', '“', '‘', '«', '‹', '&', '+', '.', '…',
+    ]) || body
+        .trim_end_matches(|ch: char| !ch.is_alphanumeric() && !QUESTION_MARKS.contains(&ch))
+        .ends_with(QUESTION_MARKS)
+    {
+        return false;
+    }
+    let mut words = body
+        .split(|ch: char| !ch.is_alphanumeric())
+        .filter(|word| !word.is_empty());
+    let first = words.next().unwrap_or_default();
+    let last = words.next_back();
+    let end = last.unwrap_or(first);
+    let is_one_of = |word: &str, candidates: &[&str]| {
+        candidates
+            .iter()
+            .any(|item| word.eq_ignore_ascii_case(item))
+    };
+    !first.is_empty()
+        && !is_one_of(first, &["no", "not", "never", "or", "but", "if"])
+        && (last.is_some() || !is_one_of(first, &["about", "from", "of", "on", "to"]))
+        && !is_one_of(
+            end,
+            &[
+                "a", "an", "the", "my", "your", "our", "their", "and", "or", "but",
+            ],
+        )
+        && !body
+            .chars()
+            .any(|ch| ch.is_control() && !ch.is_whitespace())
+}
+
 fn classify(text: &str) -> ReplyMood {
     let text = text.trim();
-    if text.ends_with('?') {
+    if text.ends_with(QUESTION_MARKS) {
         return ReplyMood::Neutral;
+    }
+    if ["congratulations", "that's wonderful news"]
+        .iter()
+        .any(|phrase| english_tail(text, phrase).is_some_and(ends_standalone_cue))
+    {
+        return ReplyMood::Excited;
     }
     for (mood, phrases) in [
         (
             ReplyMood::Excited,
-            &[
-                "congratulations on",
-                "congratulations",
-                "that's wonderful news",
-            ][..],
+            &["congratulations on", "that's wonderful news"][..],
         ),
         (
             ReplyMood::Sad,
@@ -110,28 +169,22 @@ fn classify(text: &str) -> ReplyMood {
             &["i'm glad to hear", "i’m glad to hear"][..],
         ),
     ] {
-        for phrase in phrases {
-            let Some((head, tail)) = text.split_at_checked(phrase.len()) else {
-                continue;
-            };
-            if head.eq_ignore_ascii_case(phrase)
-                && tail.starts_with(separator)
-                && (phrase != &"congratulations" || tail.starts_with(['.', '!', ',']))
-                && !tail
-                    .trim_start_matches(|ch: char| !ch.is_alphabetic())
-                    .split(|ch: char| !ch.is_alphabetic())
-                    .next()
-                    .is_some_and(|word| {
-                        ["no", "not", "never"]
-                            .iter()
-                            .any(|w| word.eq_ignore_ascii_case(w))
-                    })
-            {
-                return mood;
-            }
+        if phrases
+            .iter()
+            .any(|phrase| english_tail(text, phrase).is_some_and(has_complement))
+        {
+            return mood;
         }
     }
-    ReplyMood::Neutral
+    reply_openings::SENTENCES
+        .iter()
+        .find(|(sentence, _)| {
+            text.chars()
+                .flat_map(char::to_lowercase)
+                .map(|ch| if ch == '’' { '\'' } else { ch })
+                .eq(sentence.chars())
+        })
+        .map_or(ReplyMood::Neutral, |&(_, mood)| mood)
 }
 
 pub(super) fn released(run: &mut Run, key: BuildKey, text: &str, effects: &mut Vec<Effect>) {
@@ -217,6 +270,106 @@ mod tests {
             Some(ReplyMood::Neutral)
         );
         assert_eq!(opening.finish(), None);
+    }
+
+    #[test]
+    fn ambiguous_english_openings_stay_neutral() {
+        let mut opening = Opening::default();
+        assert_eq!(opening.push("Congratulations, or"), None);
+        assert_eq!(opening.push("\n"), Some(ReplyMood::Neutral));
+        assert_eq!(opening.finish(), None);
+    }
+
+    #[test]
+    fn english_cues_need_a_standalone_celebration_or_a_complement() {
+        use ReplyMood::{Excited, Happy, Neutral, Sad};
+
+        for (text, expected) in [
+            ("Congratulations!", Excited),
+            ("Congratulations!!", Excited),
+            ("That's wonderful news.", Excited),
+            ("That's wonderful news for the team!", Excited),
+            ("Congratulations on graduating!", Excited),
+            ("Congratulations on **your promotion**!", Excited),
+            ("I’m glad to hear the fix landed in `main`.", Happy),
+            ("I'm glad to hear that (finally).", Happy),
+            ("Congratulations on your new role 🎉!", Excited),
+            ("I'm glad to hear it works :)", Happy),
+            ("I'm glad to hear cafe\u{301}.", Happy),
+            ("I'm glad to hear that", Happy),
+            ("I’m sorry to hear you got in.", Sad),
+            ("Congratulations, or", Neutral),
+            ("Congratulations, or condolences.", Neutral),
+            ("Congratulations!\0", Neutral),
+            ("Congratulations on.", Neutral),
+            ("Congratulations on your", Neutral),
+            ("That's wonderful news, if true.", Neutral),
+            ("That's wonderful news if true.", Neutral),
+            ("I'm glad to hear.", Neutral),
+            ("I'm glad to hear that\0.", Neutral),
+            ("I'm glad to hear what?!", Neutral),
+            ("I'm glad to hear what?🎉", Neutral),
+            ("I'm glad to hear that...", Neutral),
+            ("I'm glad to hear the following:", Neutral),
+            ("I'm glad to hear that [", Neutral),
+            ("Congratulations on the launch &", Neutral),
+            ("I'm glad to hear what‽", Neutral),
+            ("I'm glad to hear what？", Neutral),
+            ("I’m sorry to hear about", Neutral),
+        ] {
+            assert_eq!(classify(text), expected, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn stable_english_and_catalog_openings_agree_at_every_utf8_split() {
+        use ReplyMood::{Excited, Happy, Neutral};
+
+        for (text, expected) in [
+            ("Congratulations, or\ncondolences?", Neutral),
+            ("Congratulations!🎉 You did it.", Excited),
+            ("I’m glad to hear that! Next.", Happy),
+            ("Félicitations\u{202f}! Oui.", Excited),
+        ] {
+            for at in (0..=text.len()).filter(|&at| text.is_char_boundary(at)) {
+                let mut opening = Opening::default();
+                let decisions = [
+                    opening.push(&text[..at]),
+                    opening.push(&text[at..]),
+                    opening.finish(),
+                ];
+                assert_eq!(
+                    decisions.into_iter().flatten().collect::<Vec<_>>(),
+                    [expected],
+                    "{text:?} at byte {at}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn multilingual_openings_require_a_complete_catalog_sentence() {
+        use ReplyMood::{Excited, Happy, Neutral, Sad};
+
+        for (text, expected) in [
+            ("¡ENHORABUENA!", Excited),
+            ("Siento mucho oír eso.", Sad),
+            ("Me alegra saberlo.", Happy),
+            ("FÉLICITATIONS\u{202f}!", Excited),
+            ("Je suis désolé de l'apprendre.", Sad),
+            ("Ça me fait plaisir de l’apprendre.", Happy),
+            ("Parabéns!", Excited),
+            ("Lamento saber disso.", Sad),
+            ("Fico feliz em saber disso.", Happy),
+            ("«Parabéns!»", Neutral),
+            ("¡Enhorabuena?", Neutral),
+            ("Félicitations, ou pas ?", Neutral),
+            ("Fico feliz em saber disso", Neutral),
+            ("Fico feliz em saber disso mesmo.", Neutral),
+            ("Fico feliz em saber disso\0.", Neutral),
+        ] {
+            assert_eq!(classify(text), expected);
+        }
     }
 
     #[test]

@@ -239,14 +239,19 @@ mod tests {
                 "--target",
                 "x86_64-pc-windows-msvc",
                 "--package",
-                "kumochi-shell",
+                "kumochi-shell-nsh",
                 "--package",
                 "kumochi-brain",
                 "--bins",
             ]),
             (
                 "x86_64-pc-windows-msvc",
-                vec!["--package", "kumochi-shell", "--package", "kumochi-brain"]
+                vec![
+                    "--package",
+                    "kumochi-shell-nsh",
+                    "--package",
+                    "kumochi-brain"
+                ]
             )
         );
         assert_eq!(

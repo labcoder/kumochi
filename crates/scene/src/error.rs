@@ -421,6 +421,7 @@ pub struct StepError {
     /// Stable content-free code.
     pub code: ErrorCode,
     dimension: Option<DimensionRange>,
+    draw_step: Option<u32>,
 }
 impl StepError {
     /// Builds a failure at a field of the model's step.
@@ -441,6 +442,7 @@ impl StepError {
             path,
             code,
             dimension: None,
+            draw_step: None,
         }
     }
 
@@ -449,12 +451,23 @@ impl StepError {
         self
     }
 
+    /// Points at the position of a step that had no written identifier.
+    #[must_use]
+    pub fn for_draw_step(mut self, position: Option<u32>) -> Self {
+        if position.is_some() {
+            self.step = None;
+            self.draw_step = position;
+        }
+        self
+    }
+
     /// Formats a model reply with its step id and any known constraint, never field values.
     pub fn tool_text(&self) -> String {
         use std::fmt::Write;
-        let mut text = match &self.step {
-            Some(step) => format!("step {}: {self}", step.as_str()),
-            None => self.to_string(),
+        let mut text = match (&self.step, self.draw_step) {
+            (_, Some(position)) => format!("step {position} of this call: {self}"),
+            (Some(step), None) => format!("step {}: {self}", step.as_str()),
+            (None, None) => self.to_string(),
         };
         match self.dimension {
             Some(DimensionRange::Scale) => write!(
@@ -477,7 +490,7 @@ impl StepError {
                 .expect("writing to a string cannot fail");
             }
             None if self.code == ErrorCode::HeaderMismatch => text.push_str(
-                ": keep the listed scene, version and surface; omit size or repeat it exactly",
+                ": keep the listed scene, version and surface; screen drawings must match their picture",
             ),
             None => {}
         }

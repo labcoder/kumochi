@@ -2,20 +2,25 @@
 //! the name's editor, each posting only what the pump decides on.
 
 use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 use kumochi_protocol::message::ThreadId;
-use nsh_core::element::{Component, NoEvent, Root, Scope};
-use nsh_core::{Command, Core, EventKind, EventPayload, MountItem, NodeId, Points, Size as Extent};
+use nsh_core::element::{Component, NoEvent, Root, Scope, provide_context};
+use nsh_core::{
+    Command, Core, EventKind, EventPayload, MountItem, NodeId, PayloadValue, Points, Size as Extent,
+};
 
 use super::tests::{shown, texts};
 use super::*;
 use crate::platform::TextEngine;
+use crate::ui::focus;
 use crate::ui::theme as palette;
 
 thread_local! {
     static POSTED: RefCell<Vec<TasksInput>> = const { RefCell::new(Vec::new()) };
     static CONFIRMED: Cell<u32> = const { Cell::new(0) };
     static CARDS: RefCell<Option<Cards>> = const { RefCell::new(None) };
+    static ESCAPES: Cell<u32> = const { Cell::new(0) };
 }
 
 fn post(input: TasksInput) {
@@ -31,11 +36,14 @@ impl Component for Tab {
     type Event = NoEvent;
 
     fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        provide_context(focus::Escape(Rc::new(|| {
+            ESCAPES.set(ESCAPES.get() + 1);
+        })));
         let state = TasksState::fixture();
         state.cards.set(CARDS.take().expect("cards for the tab"));
         view()
             .size_full()
-            .child(task_header(state, || false, post))
+            .child(task_header(state, || false, || false, post))
             .child(content(state, || false, post))
             .child(delete_question(state, post, || {
                 CONFIRMED.set(CONFIRMED.get() + 1);
@@ -48,6 +56,11 @@ impl Component for Tab {
                     .label("take")
                     .on_change(move |_: &str| state.renamed(ThreadId(4), None)),
             )
+            .child(
+                text_input()
+                    .label("elsewhere")
+                    .on_change(move |_: &str| state.renamed(ThreadId(5), None)),
+            )
     }
 }
 
@@ -59,6 +72,7 @@ fn task_open() -> Cards {
             title: "Clouds deck".into(),
             group: Some(Group::Done),
             stopped: None,
+            app: None,
         },
         assistant: "Kumo".into(),
         ..shown()
@@ -269,11 +283,21 @@ fn rename_edits_in_place_shows_the_pumps_refusal_and_gives_the_focus_back() {
     let rename = pressable(&items, "Rename");
     assert!(press(&mut core, rename));
     let opened = settled(&mut core, &mut items);
+    assert_eq!(
+        POSTED.take(),
+        [TasksInput::RenameStarted {
+            thread: ThreadId(4)
+        }]
+    );
     let name = field(&items, "Rename");
+    let fault = crate::platform::panel::ring_fault(&mut core, name);
+    assert_eq!(fault, None, "its focus ring");
     assert_eq!(focused(&opened), [name], "the field takes the focus");
     let typed = EventPayload::Text {
         text: "Trip".into(),
         count: 1,
+        stamp: core.input_stamp(name),
+        splice: None,
     };
     core.component_event(name, EventKind::ChangeText, &typed);
     let _typed = settled(&mut core, &mut items);
@@ -291,6 +315,8 @@ fn rename_edits_in_place_shows_the_pumps_refusal_and_gives_the_focus_back() {
     let edit = EventPayload::Text {
         text: "x".into(),
         count: 1,
+        stamp: core.input_stamp(field(&items, "refuse")),
+        splice: None,
     };
     core.component_event(field(&items, "refuse"), EventKind::ChangeText, &edit);
     let _refused = settled(&mut core, &mut items);
@@ -302,15 +328,72 @@ fn rename_edits_in_place_shows_the_pumps_refusal_and_gives_the_focus_back() {
     assert_eq!(POSTED.take(), []);
 }
 
+/// An Esc as the focused field reports it to its own `on_key_press`.
+fn escape(core: &mut Core<TextEngine>, field: NodeId) {
+    let press = EventPayload::Map(vec![("key", PayloadValue::Str("Escape".into()))]);
+    core.component_event(field, EventKind::KeyPress, &press);
+}
+
 #[test]
-fn cancel_closes_the_editor_and_posts_nothing() {
+fn escape_routes_to_the_host_and_leaves_the_editor_open() {
+    let (mut core, mut items) = mount(task_open());
+    ESCAPES.set(0);
+    assert!(press_on(&mut core, &items, "Rename"));
+    let _opened = settled(&mut core, &mut items);
+    assert_eq!(
+        POSTED.take(),
+        [TasksInput::RenameStarted {
+            thread: ThreadId(4)
+        }],
+        "the open editor is reported"
+    );
+    escape(&mut core, field(&items, "Rename"));
+    let _pressed = settled(&mut core, &mut items);
+    assert_eq!(ESCAPES.get(), 1, "the host decides the press");
+    assert!(
+        texts(&items).contains(&"Save".to_owned()),
+        "the editor stays for the pump's answer"
+    );
+}
+
+#[test]
+fn an_answer_closes_only_the_editor_it_names() {
+    let (mut core, mut items) = mount(task_open());
+    assert!(press_on(&mut core, &items, "Rename"));
+    let _opened = settled(&mut core, &mut items);
+    let edit = EventPayload::Text {
+        text: "x".into(),
+        count: 1,
+        stamp: core.input_stamp(field(&items, "elsewhere")),
+        splice: None,
+    };
+    core.component_event(field(&items, "elsewhere"), EventKind::ChangeText, &edit);
+    let _ = settled(&mut core, &mut items);
+    assert!(
+        texts(&items).contains(&"Save".to_owned()),
+        "another task's answer leaves it open"
+    );
+}
+
+#[test]
+fn cancel_closes_the_editor_and_posts_no_rename() {
     let (mut core, mut items) = mount(task_open());
     assert!(press_on(&mut core, &items, "Rename"));
     let _opened = settled(&mut core, &mut items);
     assert!(texts(&items).contains(&"Save".to_owned()));
     assert!(press_on(&mut core, &items, "Cancel"));
     let closed = settled(&mut core, &mut items);
-    assert_eq!(POSTED.take(), []);
+    assert_eq!(
+        POSTED.take(),
+        [
+            TasksInput::RenameStarted {
+                thread: ThreadId(4)
+            },
+            TasksInput::RenameEnded {
+                thread: ThreadId(4)
+            }
+        ]
+    );
     let said = texts(&items);
     assert!(!said.contains(&"Save".to_owned()), "the editor closed");
     assert!(

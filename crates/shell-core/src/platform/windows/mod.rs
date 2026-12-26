@@ -1,10 +1,18 @@
 //! Win32 implementations of the core's platform functions.
 
+pub(super) mod above;
+pub(super) mod activation;
+pub(super) mod app_name;
+pub(super) mod clip;
 pub(super) mod clipboard;
+pub(crate) mod contained;
 mod credential;
 mod folders;
+pub mod foreground;
+pub(super) mod host;
 pub mod keys;
 pub(super) mod microphone;
+pub(crate) mod picked;
 pub(super) mod pipe;
 pub mod presence;
 mod process;
@@ -104,7 +112,7 @@ mod owned_link_tests {
                 kumochi_protocol::message::AudioSession::QueuedRequired,
                 kumochi_protocol::message::Narration::Plain,
                 AtReady::new(|| Ok(())),
-                mode,
+                mode.into(),
             );
             assert_eq!(
                 prepared.map(drop).map_err(|error| error.kind()),
@@ -118,8 +126,12 @@ mod owned_link_tests {
     fn no_relaunch_policy_admits_an_owned_link() {
         for mode in [StartMode::Normal, StartMode::Draw] {
             for normal in [Relaunch::Ordinary, Relaunch::Never] {
-                let route =
-                    crate::link::owned(AtReady::new(|| Ok(())), mode, ProductIdentity::DEV, normal);
+                let route = crate::link::owned(
+                    AtReady::new(|| Ok(())),
+                    mode.into(),
+                    ProductIdentity::DEV,
+                    normal,
+                );
                 assert_eq!(
                     route.map(drop).map_err(|error| error.kind()),
                     Err(std::io::ErrorKind::Unsupported),

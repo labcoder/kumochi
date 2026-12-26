@@ -31,16 +31,19 @@ mod activation;
 mod admit;
 mod conduction;
 pub(crate) use conduction::RetirementLane;
+mod dismiss;
+pub use dismiss::DismissTarget;
 pub mod overlay_input;
 pub mod owner;
 mod paint;
 mod placement;
 mod prepare;
+mod preview;
 mod recovery;
 mod refuse;
 mod scene;
 mod screen;
-mod snapshot;
+pub(crate) mod snapshot;
 mod swap;
 pub mod text_profile;
 mod timing;
@@ -77,7 +80,9 @@ use kumochi_scene::{
 use activation::Activation;
 use admit::{Held, Lane};
 pub use paint::{Drawn, Frames, PaintTicket, Sample, SceneCache, Stage};
+pub use placement::{BACKING_RADIUS, Backing};
 pub use prepare::{AdmitJob, Completion, PrepareJob, RecoveryJob};
+pub use preview::PreviewRefused;
 use recovery::Phase;
 pub use refuse::{Disposal, Naming, Refuser};
 use scene::{Cut, Out, Ready, Running, Scene, Ticket};
@@ -88,6 +93,7 @@ pub use timing::{DrawKey, DrawTiming};
 use watch::Watch;
 
 use crate::platform::screen_watch::{Changed, Sources};
+use crate::presence::kumo::Motion;
 use crate::runs::{Registration, RunDisposition};
 
 /// The layout algorithm this shell prepares with; the brain stores it with each scene.
@@ -131,6 +137,10 @@ pub enum Broken {
 
 /// What the caller does, in order.
 #[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "a step has at most a few effects, and each is moved once to its worker"
+)]
 pub enum Effect {
     /// Grant this much data credit on the current connection.
     Credit(u32),
@@ -140,10 +150,14 @@ pub enum Effect {
     Prepare(PrepareJob),
     /// Run on a background executor, then pass the answer to [`Presenter::completed`].
     Recover(RecoveryJob),
+    RecoveryRejected,
     /// Run on a background executor, then pass the answer to [`Presenter::completed`].
     Admit(AdmitJob),
     /// A consumption refused as busy can be retried now, before this scene admits again.
-    ConsumptionReady { scene: SceneId, index: u32 },
+    ConsumptionReady {
+        scene: SceneId,
+        index: u32,
+    },
 }
 
 /// Every v1 scene the shell mirrors, and the work preparing them.
@@ -153,7 +167,9 @@ pub struct Presenter {
     pub input: overlay_input::OverlayOwner,
     surface: SurfaceGeometry,
     drawing_stage: Option<kumochi_scene::geom::Rect>,
+    selected_cards: [Option<SceneId>; MAX_VISIBLE_SCENES],
     theme: Arc<Theme>,
+    motion: Motion,
     generation: Option<u64>,
     phase: Phase,
     assembler: Assembler,
@@ -196,6 +212,12 @@ pub struct Presenter {
     listening: bool,
     /// The display the overlay covers, where a screen scene's view is placed.
     display: Option<ScreenDisplay>,
+    /// A stored drawing shown again from history, never a mirrored scene.
+    preview: Option<preview::Preview>,
+    /// When another app was last seen to come forward: what was on screen by then goes.
+    switched: Option<Instant>,
+    /// A listed card's dismissal the brain may still ignore.
+    dismissal: Option<dismiss::Dismissal>,
     /// This presenter's dropper liveness in tests; `None` asks the process-wide dropper.
     #[cfg(any(test, feature = "test-support"))]
     dropper: Option<bool>,
@@ -209,7 +231,9 @@ impl Presenter {
             input: overlay_input::OverlayOwner::default(),
             surface,
             drawing_stage: None,
+            selected_cards: [None; MAX_VISIBLE_SCENES],
             theme,
+            motion: Motion::Full,
             generation: None,
             phase: Phase::Offline,
             assembler: Assembler::default(),
@@ -234,6 +258,9 @@ impl Presenter {
             changed: Changed::default(),
             listening: false,
             display: None,
+            preview: None,
+            switched: None,
+            dismissal: None,
             #[cfg(any(test, feature = "test-support"))]
             dropper: None,
         }
@@ -256,6 +283,28 @@ impl Presenter {
         self.theme = theme;
     }
 
+    /// Follows the system's setting, kept across connections. [`Motion::Reduced`] finishes what
+    /// still moves, in place; [`Motion::Full`] changes only the steps that start later. The
+    /// caller draws the change.
+    pub fn set_motion(&mut self, motion: Motion) {
+        self.motion = motion;
+        if motion == Motion::Full {
+            return;
+        }
+        let mut frames = self.frames.borrow_mut();
+        for (id, scene) in &mut self.scenes {
+            if scene.cut == Cut::Open && !scene.skipping {
+                scene.view.settle(scene.sampled_ms.unwrap_or(0));
+                frames.reposition(
+                    *id,
+                    &scene.view,
+                    &scene.theme,
+                    self.watch.dismissed_marks(*id),
+                );
+            }
+        }
+    }
+
     /// A new connection preserves clear intent because stored scene ids survive brain restarts.
     pub fn connected(&mut self, generation: u64) {
         self.disconnected();
@@ -266,6 +315,8 @@ impl Presenter {
 
     /// The connection ended: every job is cancelled and every scene, charge and held frame goes.
     pub fn disconnected(&mut self) {
+        self.end_preview();
+        self.selected_cards = [None; MAX_VISIBLE_SCENES];
         self.conduction = None;
         self.ready.clear();
         self.discard_replacement();
@@ -317,6 +368,7 @@ impl Presenter {
     ) -> Result<Vec<Effect>, Broken> {
         let mut out = Out::default();
         if self.generation == Some(generation) {
+            out.asked = self.assembler.clear_intent;
             let cleared: Vec<_> = scenes
                 .iter()
                 .filter(|named| self.cleared.contains(&named.scene))
@@ -359,6 +411,10 @@ impl Presenter {
     ) -> Result<Vec<Effect>, Broken> {
         let mut out = Out::default();
         let current = self.generation == Some(generation) && self.dropper_running();
+        if current && crate::link::scene_naming(&frame).is_some() {
+            // Live drawing comes first: a stored drawing never holds the host against it.
+            self.end_preview();
+        }
         if current {
             self.heed(now, &mut out)?;
             self.expire_marks(now, &mut out)?;
@@ -414,6 +470,7 @@ impl Presenter {
                         .ok_or(Broken::Window)?;
                     self.held.push_back((frame, bytes, disposition));
                 }
+                self.dismiss_again(&mut out);
             }
             Ok(_) | Err(_) => {}
         }
@@ -459,6 +516,15 @@ impl Presenter {
                 scenes,
                 global,
                 slot,
+            } if self.previews(id) => {
+                drop((slot, global));
+                self.preview_recovered(id, scenes);
+            }
+            Completion::Recovered {
+                id,
+                scenes,
+                global,
+                slot,
             } => {
                 drop(slot);
                 let late = match &self.phase {
@@ -468,7 +534,7 @@ impl Presenter {
                     _ => None,
                 };
                 match late {
-                    Some(true) => self.abandon(now, &mut out)?,
+                    Some(true) => self.recovery_timed_out(now, &mut out)?,
                     Some(false) => {
                         if let Phase::Recovering(recovery) =
                             std::mem::replace(&mut self.phase, Phase::Assembling)
@@ -507,7 +573,7 @@ impl Presenter {
         }
         if matches!(&self.phase, Phase::Recovering(recovery) if now >= recovery.started + RECOVERY_DEADLINE)
         {
-            self.abandon(now, &mut out)?;
+            self.recovery_timed_out(now, &mut out)?;
         }
         self.pump_all(now, &mut out)?;
         Ok(out.finish())
@@ -594,6 +660,7 @@ impl Presenter {
         let run = self.fenced.map_or(run, |fenced| fenced.max(run));
         self.fenced = Some(run);
         if self.recovery_incomplete() {
+            out.asked = true;
             self.abandon(now, &mut out)?;
         } else if !matches!(self.phase, Phase::Live) {
             out.credit(self.assembler.clear().credit);
@@ -651,11 +718,7 @@ impl Presenter {
     pub fn stop_owned(&mut self, run: RunId, now: Instant) -> Result<Vec<Effect>, Broken> {
         let mut owned = [None; MAX_VISIBLE_SCENES];
         for (slot, (id, scene)) in owned.iter_mut().zip(&self.scenes) {
-            if scene.activation.owned_by(run)
-                || scene.running.as_ref().is_some_and(|work| work.run == run)
-                || scene.ready.iter().any(|work| work.run == run)
-                || scene.queue.iter().any(|work| work.run == run)
-            {
+            if scene.worked_by(run) {
                 *slot = Some(*id);
             }
         }
@@ -714,10 +777,14 @@ impl Presenter {
     /// # Errors
     /// [`Broken`] when a held frame applied after clearing recovery can't be mirrored.
     pub fn clear(&mut self, now: Instant) -> Result<Vec<Effect>, Broken> {
+        self.end_preview();
         let successor = self.frames.borrow().successor();
         self.discard_replacement();
         self.stopped_begins = [None; MAX_VISIBLE_SCENES];
-        let mut out = Out::default();
+        let mut out = Out {
+            asked: true,
+            ..Out::default()
+        };
         if self.recovery_incomplete() {
             self.abandon(now, &mut out)?;
         } else if !matches!(self.phase, Phase::Live) {
@@ -829,6 +896,10 @@ impl Presenter {
         }
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one match with an arm for each live scene frame"
+    )]
     fn live(
         &mut self,
         frame: Deferred<DataToShell>,
@@ -926,6 +997,13 @@ impl Presenter {
                 revision,
                 cut,
             } => self.cut_applied(*scene, *revision, cut, out),
+            DataToShell::SceneEnd { scene, .. } => {
+                if let Some(scene) = self.scenes.get_mut(scene) {
+                    let revision = scene.state.view().revision();
+                    scene.drawn_at.get_or_insert(revision);
+                }
+                Ok(())
+            }
             DataToShell::ScenesRemoved { scenes } => {
                 self.removed(scenes, now, out)?;
                 self.narration_retirement_consumed(RetirementLane::Scenes);
@@ -957,6 +1035,7 @@ impl Presenter {
             self.expire(lane, out);
             return Ok(());
         }
+        let deadline = lane.deadline();
         let Lane {
             run,
             scene: id,
@@ -967,7 +1046,15 @@ impl Presenter {
             ..
         } = lane;
         let fenced = self.fenced.is_some_and(|fenced| run <= fenced);
+        // A run writes its draw calls in order: this one's step means the earlier are written.
+        for (_, older) in self.scenes.range_mut(..id) {
+            if older.worked_by(run) {
+                let revision = older.state.view().revision();
+                older.drawn_at.get_or_insert(revision);
+            }
+        }
         let scene = self.scenes.get_mut(&id).ok_or(Broken::Order)?;
+        scene.first.get_or_insert((run, deadline));
         let candidate = result.ok_or(Broken::Step)?.map_err(|_| Broken::Step)?;
         let preparation = scene
             .state
@@ -1045,6 +1132,7 @@ impl Presenter {
         scene.activation.retain(scene.state.view());
         scene.cut = Cut::Applied;
         scene.skipping = false;
+        scene.drawn_at = Some(0);
         if let Some(state) = &mut self.conduction {
             state.fence(|key| key.scene == id);
         }
@@ -1063,23 +1151,32 @@ impl Presenter {
             StopOutcome::Cleared => None,
         };
         if let Some(rest) = rest {
-            let before = scene.view.staged_2d_bounds();
             let mut view = placement::resting_view(
                 &rest,
                 scene.state.view().activated(),
-                scene.view.stage().or(self.drawing_stage),
+                self.drawing_stage,
                 scene.state.view().header(),
                 self.display,
             );
+            view.keep_place_of(&scene.view);
+            if let (Some(stage), Some(band)) = (self.drawing_stage, scene.view.band()) {
+                view.set_band(stage, band);
+            }
             if let Some(at) = stopped {
                 view.carry_spin(&scene.view, at);
             }
+            let begin = self.scenes[&id].state.view().header();
+            if let Some((stage, band)) = self.stage_for(id, begin, &view, &self.selected_cards) {
+                view.set_band(stage, band);
+            }
+            let scene = self.scenes.get_mut(&id).expect("the cut scene remains");
             let cache = self.stage.stage(&view);
             let cache_bytes = cache.bytes();
+            let old_cache = self.frames.borrow_mut().replaced(id, &view, cache);
             let old = (
                 std::mem::replace(&mut scene.rest, rest),
                 std::mem::replace(&mut scene.view, view),
-                self.frames.borrow_mut().replaced(id, cache),
+                old_cache,
             );
             drop(Deferred::new(
                 old,
@@ -1093,8 +1190,7 @@ impl Presenter {
                 self.release(id);
                 self.forget(id, out);
             } else {
-                let after = self.scenes[&id].view.staged_2d_bounds();
-                self.refresh_kept_after(id, before, after);
+                self.refresh_kept_after(id);
             }
         } else {
             self.release(id);
@@ -1345,6 +1441,7 @@ impl Presenter {
             state.release(&mut self.global).expect(BOUND);
             let frame = self.frames.borrow_mut().take(id);
             drop(Deferred::new((rest, view, frame, activation), bytes));
+            self.refresh_kept_after(id);
         }
     }
 

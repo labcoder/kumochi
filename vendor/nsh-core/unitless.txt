@@ -1,3 +1,4 @@
+# Modified for Kumochi: the reader viewport's zoom (docs/development/shell-nsh.md).
 # Public API of nsh-core with bare floats that have no unit (geometry::unit_types,
 # docs/dev/geometry.md): one item path per line, then the reason.
 

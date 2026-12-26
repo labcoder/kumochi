@@ -92,16 +92,10 @@ pub enum Effect {
 }
 
 /// The physical participants that stayed down through release, redacted in diagnostics.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub struct TalkHeld<const N: usize = 2>(pub [Option<PhysicalKey>; N]);
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct TalkHeld(pub [Option<PhysicalKey>; 4]);
 
-impl Default for TalkHeld {
-    fn default() -> Self {
-        Self([None; 2])
-    }
-}
-
-impl<const N: usize> std::fmt::Debug for TalkHeld<N> {
+impl std::fmt::Debug for TalkHeld {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TalkHeld").finish_non_exhaustive()
     }
@@ -165,6 +159,14 @@ impl Gesture {
         matches!(self.timing.phase, Phase::Active { .. }) || self.timing.first_tap.is_some()
     }
 
+    /// Forgets every key held, so only a fresh chord is recognized again. Returns what it ends.
+    #[must_use]
+    pub fn reset(&mut self) -> [Option<Effect>; 3] {
+        self.down = [false; 2];
+        self.other = [0; 16];
+        self.timing.block()
+    }
+
     fn recover(
         &mut self,
         event: Event,
@@ -213,9 +215,7 @@ impl Gesture {
             if !matches!(self.timing.phase, Phase::Ready) {
                 report(hold::InputReason::Reset);
             }
-            self.down = [false; 2];
-            self.other = [0; 16];
-            return self.timing.block();
+            return self.reset();
         }
         if matches!(self.timing.phase, Phase::Blocked) {
             return [None; 3];
@@ -433,7 +433,7 @@ mod tests {
 
     #[test]
     fn held_physical_modifiers_are_redacted() {
-        let both = TalkHeld([PhysicalKey::new(7), PhysicalKey::new(511)]);
+        let both = TalkHeld([PhysicalKey::new(7), PhysicalKey::new(511), None, None]);
         assert_eq!(format!("{both:?}"), "TalkHeld { .. }");
         assert_eq!(format!("{:?}", TalkHeld::default()), "TalkHeld { .. }");
     }

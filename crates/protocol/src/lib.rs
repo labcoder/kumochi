@@ -5,6 +5,7 @@ pub mod constants;
 pub mod frame;
 pub mod geometry;
 pub mod key_submission;
+pub mod local_tier;
 pub mod message;
 pub mod platform;
 pub mod preview;

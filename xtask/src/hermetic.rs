@@ -49,8 +49,6 @@ const END_LIMIT: Duration = Duration::from_secs(10);
 /// What the shell and the brain each log at start, so an image names its role.
 pub(crate) const SHELL_ROLE: &str = "shell started";
 pub(crate) const BRAIN_ROLE: &str = "brain started";
-/// What only a brain built with `kumochi-brain/gate-fixture` logs at start.
-pub(crate) const GATE_FIXTURE: &str = "gate fixture engine active";
 
 /// Refuses the image `exe` unless it carries the Gate edition, which only a Gate-identity build
 /// logs, `role` and both folder override names, and not the release identity. An image from before the override would follow
@@ -193,7 +191,7 @@ pub(crate) fn build(
         "--quiet",
         "--locked",
         "--features",
-        &features(packages, root)?,
+        "kumochi-protocol/gate-identity",
     ]);
     for package in packages {
         cargo.args(["--package", package]);
@@ -216,32 +214,10 @@ pub(crate) fn build(
     Ok((profile, started.elapsed()))
 }
 
-/// The gate identity, and the shell's gate recorder when `root`'s shell has that feature: a
-/// checkout from before it always builds the recorder in.
-fn features(packages: &[&str], root: &Path) -> Result<String> {
-    let mut features = "kumochi-protocol/gate-identity".to_owned();
-    if packages.contains(&"kumochi-shell") {
-        let manifest = fs::read_to_string(root.join("crates/shell/Cargo.toml"))
-            .context("can't read the shell's manifest")?;
-        let manifest: toml::Table = manifest
-            .parse()
-            .map_err(|_| anyhow!("the shell's manifest isn't valid TOML"))?;
-        if manifest
-            .get("features")
-            .and_then(toml::Value::as_table)
-            .is_some_and(|features| features.contains_key("gate-recorder"))
-        {
-            features.push_str(",kumochi-shell/gate-recorder");
-        }
-    }
-    Ok(features)
-}
-
 /// Refuses the images `packages` built into `profile` unless each is compatible with its role.
 fn require_built(profile: &Path, packages: &[&str]) -> Result<()> {
     for package in packages {
         let (exe, role) = match *package {
-            "kumochi-shell" => (SHELL_EXE, SHELL_ROLE),
             "kumochi-shell-nsh" => (NSH_SHELL_EXE, SHELL_ROLE),
             "kumochi-brain" => (BRAIN_EXE, BRAIN_ROLE),
             other => bail!("{other} is not a Gate image"),
@@ -301,19 +277,6 @@ impl Folders {
         self.local
             .join(GATE.data_dir)
             .join(kumochi_protocol::voice::MODELS_DIR)
-    }
-
-    /// Lists speech input as installed with Hold to talk on, so the brain loads the model the run
-    /// placed in [`Self::models`] at start.
-    pub(crate) fn install_speech_input(&self) -> Result<()> {
-        fs::write(
-            self.roaming.join(GATE.data_dir).join(CONFIG_FILE),
-            format!(
-                "{SETTINGS}\n[voice]\ninstalled = [\"{}\"]\nhold_to_talk = true\n",
-                kumochi_protocol::voice::VoicePart::SpeechInput.dir()
-            ),
-        )
-        .context("writing the gate settings")
     }
 
     /// Makes the drawing replay the default, caps frames at `max_frame_rate` and lists spoken
@@ -952,47 +915,6 @@ mod tests {
     }
 
     #[test]
-    fn the_shell_gets_its_recorder_only_where_its_manifest_has_one() {
-        let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .expect("workspace");
-        let both = ["kumochi-shell", "kumochi-brain"];
-        assert_eq!(
-            features(&both, workspace).expect("this workspace"),
-            "kumochi-protocol/gate-identity,kumochi-shell/gate-recorder"
-        );
-        assert_eq!(
-            features(&["kumochi-brain"], workspace).expect("brain only"),
-            "kumochi-protocol/gate-identity"
-        );
-        let old = scratch::dir("gate-old-shell");
-        fs::create_dir_all(old.join("crates/shell")).expect("shell folder");
-        fs::write(
-            old.join("crates/shell/Cargo.toml"),
-            "[features]\ngate-draw-replay = []\n",
-        )
-        .expect("old manifest");
-        assert_eq!(
-            features(&both, &old).expect("an old checkout"),
-            "kumochi-protocol/gate-identity"
-        );
-        fs::write(
-            old.join("crates/shell/Cargo.toml"),
-            "[features]\n\"gate-recorder\"=[]\n",
-        )
-        .expect("quoted manifest");
-        assert_eq!(
-            features(&both, &old).expect("a quoted key"),
-            "kumochi-protocol/gate-identity,kumochi-shell/gate-recorder"
-        );
-        assert!(features(&both, &old.join("missing")).is_err());
-        assert_eq!(
-            features(&["kumochi-brain"], &old.join("missing")).expect("no shell read"),
-            "kumochi-protocol/gate-identity"
-        );
-    }
-
-    #[test]
     fn scoped_gate_images_are_not_ordinary_gate_prebuilts() {
         let dir = scratch::dir("gate-mode");
         for (name, role) in [(SHELL_EXE, SHELL_ROLE), (BRAIN_EXE, BRAIN_ROLE)] {
@@ -1056,21 +978,24 @@ mod tests {
         )
         .expect("brain");
         require_built(&profile, &["kumochi-brain"]).expect("slice2's brain alone");
-        let error = require_built(&profile, &["kumochi-shell", "kumochi-brain"])
+        let error = require_built(&profile, &["kumochi-shell-nsh", "kumochi-brain"])
             .expect_err("no shell was built");
-        assert_eq!(error.to_string(), format!("{SHELL_EXE} is unavailable"));
+        assert_eq!(error.to_string(), format!("{NSH_SHELL_EXE} is unavailable"));
         fs::write(
-            profile.join(SHELL_EXE),
+            profile.join(NSH_SHELL_EXE),
             image("shell started", ProductIdentity::GATE),
         )
         .expect("shell");
-        require_built(&profile, &["kumochi-shell", "kumochi-brain"]).expect("the current pair");
+        require_built(&profile, &["kumochi-shell-nsh", "kumochi-brain"]).expect("the current pair");
         fs::write(
             profile.join(BRAIN_EXE),
             "brain started|Kumochi Gate instance",
         )
         .expect("a baseline brain from before the override");
-        for packages in [&["kumochi-brain"][..], &["kumochi-shell", "kumochi-brain"]] {
+        for packages in [
+            &["kumochi-brain"][..],
+            &["kumochi-shell-nsh", "kumochi-brain"],
+        ] {
             let error = require_built(&profile, packages).expect_err("an old brain");
             assert_eq!(
                 format!("{error:#}"),
@@ -1135,12 +1060,6 @@ mod tests {
             fs::read_to_string(dir.join("roaming/Kumochi Gate/config.toml")).expect("settings"),
             "default_model = { connection = \"AnthropicKey\", model = \"claude-haiku-5-5\", \
              effort = \"Low\" }\nonboarded = true\n\n[claude_code]\nenabled = false\n"
-        );
-        folders.install_speech_input().expect("speech input listed");
-        assert_eq!(
-            fs::read_to_string(dir.join("roaming/Kumochi Gate/config.toml")).expect("settings"),
-            "onboarded = true\n\n[claude_code]\nenabled = false\n\n[voice]\n\
-             installed = [\"speech-input\"]\nhold_to_talk = true\n"
         );
         folders
             .narrate_drawing(60)

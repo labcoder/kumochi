@@ -326,6 +326,7 @@ fn kind_of(failure: Failure) -> &'static str {
         Failure::Protocol => "protocol",
         Failure::Rebuild => "rebuild",
         Failure::Spent => "spent",
+        Failure::Unreachable => "unreachable",
         Failure::Transport => "transport",
         Failure::Withheld => "withheld",
         Failure::Request => "request",

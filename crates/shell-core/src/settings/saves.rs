@@ -1,14 +1,14 @@
 //! Settings save dispatch and the native work that surrounds a save.
 
 use kumochi_protocol::message::{
-    AssistantName, Backdrop, ConnectionKind, ControlToBrain, DockPosition, ErrorKey, KumoRate,
-    Look, MaxFrameRate, MicrophoneId, ModelSlug, SttUnload,
+    AssistantName, Backdrop, ConnectionKind, ControlToBrain, DockPosition, DockWidth, ErrorKey,
+    KumoRate, Look, MaxFrameRate, MicrophoneId, ModelSlug, SpokenLanguage, SttUnload,
 };
 use kumochi_protocol::voice::VoicePart;
 
 use super::{
-    Field, Pending, Settings, SettingsOp, SettingsView, Slot, TaskbarChoice, Update, VoiceAction,
-    VoiceIntent,
+    Field, LocalPress, Pending, Settings, SettingsOp, SettingsView, Slot, TaskbarChoice, Update,
+    VoiceAction, VoiceIntent,
 };
 use crate::link::{LinkHandle, Session, output::Denied};
 use crate::strings::Text;
@@ -27,10 +27,13 @@ pub enum Save {
     WarnOnWorkingQuit(bool),
     SuppressQuitWarning(u64),
     SttUnload(SttUnload),
+    SpokenLanguage(SpokenLanguage),
     Voice(VoiceIntent),
     Microphone(Option<MicrophoneId>),
     /// Save one choice without changing the other appearance settings.
     Appearance(AppearanceChange),
+    /// The model server on this computer.
+    Local(LocalPress),
 }
 
 #[derive(Clone, Copy)]
@@ -48,6 +51,8 @@ pub enum AppearanceChange {
     Backdrop(Backdrop),
     /// Set the frame pacing policy for Kumo.
     KumoRate(KumoRate),
+    /// Set how wide the peek and the docked panel are.
+    DockWidth(DockWidth),
 }
 
 impl AppearanceChange {
@@ -134,6 +139,7 @@ impl Settings {
                 self.send_show_screen(on, send)
             }
             Save::SttUnload(policy) => self.send_stt_unload(policy, send),
+            Save::SpokenLanguage(language) => self.send_spoken_language(language, send),
             Save::WarnOnWorkingQuit(on) => {
                 self.send_quit_warning(QuitWarningWrite::General(on), send)
             }
@@ -141,6 +147,7 @@ impl Settings {
                 self.send_quit_warning(QuitWarningWrite::Dialog(request), send)
             }
             Save::Microphone(id) => self.send_microphone(id, send),
+            Save::Local(press) => self.press_local(press, send),
             Save::Voice(intent) => {
                 let queued = self.send_voice_setup(
                     intent,

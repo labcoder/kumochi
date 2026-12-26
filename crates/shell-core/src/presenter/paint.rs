@@ -10,10 +10,11 @@ use std::{
 };
 
 use kumochi_protocol::message::{MAX_VISIBLE_SCENES, SceneId};
-use kumochi_scene::{Frame, PreparedActivation, SceneView};
+use kumochi_scene::{Frame, Handle, PreparedActivation, SceneView, layout::CardRect, theme::Theme};
 
 use super::{
     Broken, Effect, Presenter,
+    placement::Backing,
     scene::{Cut, Out, Scene},
 };
 
@@ -31,6 +32,14 @@ pub trait Stage {
     fn fixed_bytes(&self) -> usize;
 }
 
+#[repr(u8)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SlotMotion {
+    Still,
+    Moving,
+    InstalledInk,
+}
+
 pub(super) struct Slot {
     pub(super) frame: Frame,
     /// Staged from the view this frame samples; it goes wherever the frame goes.
@@ -40,17 +49,45 @@ pub(super) struct Slot {
     /// The activated bound of the last sample at this epoch.
     pub(super) sampled: Option<u32>,
     sampled_ms: Option<u64>,
-    moving: bool,
+    motion: SlotMotion,
     wake: Option<u64>,
     /// The bound a shown overlay last painted at this epoch.
     painted: Cell<Option<u32>>,
     /// The painted bound already acknowledged at this epoch.
     acknowledged: Option<u32>,
+    /// The epoch the scene took this slot at: a ticket from before it is of another drawing.
+    since: u64,
+    /// When a shown overlay first presented the scene, kept through its later steps, cuts and hosts.
+    first_presented: Cell<Option<Instant>>,
     /// A primitive failed to paint, so the scene paints no more and is cleared.
     pub(super) failed: Cell<bool>,
+    /// The backing of the view this frame sampled, if it shows a standalone diagram.
+    backing: Option<Backing>,
+    /// The view's card at its last sample or reposition, backed or not: what an older picture's
+    /// card is compared with.
+    card: Option<CardRect>,
     /// The activation this epoch installed hasn't begun: its first sample with something to
     /// paint is kept until a shown overlay paints it.
     pending: bool,
+    /// The last sample's ink may be outside its card ([`SceneView::travels`]).
+    travels: bool,
+}
+
+impl Slot {
+    /// Keeps the first time; a paint loop reads no clock after it.
+    fn first_presented(&self, at: impl FnOnce() -> Instant) {
+        if self.first_presented.get().is_none() {
+            self.first_presented.set(Some(at()));
+        }
+    }
+
+    pub(super) fn draws_ink(&self) -> bool {
+        !self.failed.get() && !self.frame.items().is_empty()
+    }
+
+    pub(super) fn retains_ink(&self) -> bool {
+        self.draws_ink() || (!self.failed.get() && self.motion == SlotMotion::InstalledInk)
+    }
 }
 
 /// What one sample found.
@@ -101,6 +138,8 @@ pub struct Frames {
     pub shown: bool,
     /// Re-placements of a sampled pose in place, by any path.
     placements: u64,
+    /// Samples since which ink may be somewhere else ([`Presenter::moves`]).
+    moves: u64,
 }
 
 impl Frames {
@@ -143,12 +182,17 @@ impl Frames {
                 epoch,
                 sampled: None,
                 sampled_ms: None,
-                moving: false,
+                motion: SlotMotion::Still,
                 wake: None,
                 painted: Cell::new(None),
                 acknowledged: None,
+                since: epoch,
+                first_presented: Cell::new(None),
                 failed: Cell::new(false),
                 pending: false,
+                travels: false,
+                backing: None,
+                card: None,
             },
         ));
         self.slots
@@ -162,12 +206,16 @@ impl Frames {
     pub(super) fn replaced(
         &mut self,
         scene: SceneId,
+        view: &SceneView,
         cache: Box<dyn SceneCache>,
     ) -> Box<dyn SceneCache> {
         let slot = self
             .reset(scene)
             .expect("each adopted scene has a frame slot");
         slot.frame.clear();
+        if view.card().is_some() && view.selects_ink_at(0) {
+            slot.motion = SlotMotion::InstalledInk;
+        }
         std::mem::replace(slot.cache.get_mut(), cache)
     }
 
@@ -181,12 +229,16 @@ impl Frames {
         view: &mut SceneView,
         activation: PreparedActivation,
         cache: Box<dyn SceneCache>,
+        at: u64,
     ) -> Box<dyn SceneCache> {
         let slot = self
             .reset(scene)
             .expect("each adopted scene has a frame slot");
         view.install(activation, &mut slot.frame)
             .expect("the presenter staged it from this view in the same update");
+        if view.card().is_some() && view.selects_ink_at(at) {
+            slot.motion = SlotMotion::InstalledInk;
+        }
         // shortcut: a predecessor still waiting for its first paint keeps its staged clock; hold
         // the next activation until that paint if back-to-back steps show the gap.
         slot.pending = true;
@@ -195,6 +247,9 @@ impl Frames {
 
     /// Starts a new epoch for the scene's frame, forgetting what was sampled and painted.
     fn reset(&mut self, scene: SceneId) -> Option<&mut Slot> {
+        if self.successor() == Some(scene) && self.painted(scene).is_some() {
+            self.discard_retirement();
+        }
         let epoch = self.next_epoch();
         let (_, slot) = self
             .slots
@@ -204,17 +259,27 @@ impl Frames {
         slot.epoch = epoch;
         slot.sampled = None;
         slot.sampled_ms = None;
-        slot.moving = false;
+        slot.motion = SlotMotion::Still;
         slot.wake = None;
         slot.painted.set(None);
         slot.acknowledged = None;
         slot.pending = false;
+        slot.backing = None;
+        slot.card = None;
         // `failed` stays set: a paint failure is terminal and paint_failed clears the scene.
         Some(slot)
     }
 
-    /// Re-places the last sampled pose without beginning or dropping a pending entrance.
-    pub(super) fn reposition(&mut self, scene: SceneId, view: &SceneView) {
+    /// Re-places the last sampled pose without beginning or dropping a pending entrance. A card
+    /// that only placement made possible is resolved now with the scene's palette, as a sample
+    /// that already ran for this bound would not resolve it again.
+    pub(super) fn reposition(
+        &mut self,
+        scene: SceneId,
+        view: &SceneView,
+        theme: &Theme,
+        dismissed: Option<&[Handle]>,
+    ) {
         let (_, slot) = self
             .slots
             .iter_mut()
@@ -224,7 +289,16 @@ impl Frames {
         if let Some(at) = slot.sampled_ms {
             view.frame(at, &mut slot.frame)
                 .expect("placement preserves the view generation");
+            if let Some(dismissed) = dismissed {
+                slot.frame.hide_items(dismissed);
+            }
         }
+        slot.card = view.card();
+        slot.backing = match (slot.backing, slot.card) {
+            (Some(backing), Some(card)) => Some(Backing { card, ..backing }),
+            (None, Some(_)) => Backing::of(view, theme),
+            _ => None,
+        };
         self.placements += 1;
         self.invalidated = true;
     }
@@ -263,13 +337,14 @@ impl Frames {
     /// releases the scene, so the frame goes to the dropper rather than being cleared here.
     pub(super) fn sample<'a>(
         &mut self,
-        views: impl Iterator<Item = (SceneId, &'a SceneView, u64)>,
+        views: impl Iterator<Item = (SceneId, &'a SceneView, &'a Theme, u64)>,
+        watch: &super::watch::Watch,
     ) -> Result<Sample, SceneId> {
         let mut sample = Sample {
             visible: false,
-            changed: std::mem::take(&mut self.invalidated),
+            changed: false,
         };
-        for (scene, view, now_ms) in views {
+        for (scene, view, theme, now_ms) in views {
             let (_, slot) = self
                 .slots
                 .iter_mut()
@@ -289,15 +364,32 @@ impl Frames {
             if view.frame(now_ms, &mut slot.frame).is_err() {
                 return Err(scene);
             }
+            if let Some(dismissed) = watch.dismissed_marks(scene) {
+                slot.frame.hide_items(dismissed);
+            }
             let bound = Some(view.activated());
+            // The layout only moves with the bound, so the backing is resolved once a bound.
+            if slot.sampled != bound {
+                slot.card = view.card();
+                slot.backing = Backing::of(view, theme);
+            }
+            let travels = view.travels(now_ms);
+            self.moves += u64::from(slot.sampled != bound || slot.travels);
+            slot.travels = travels;
             let moving = view.animating(now_ms);
             let advanced = slot.sampled_ms.is_some_and(|before| now_ms > before);
             sample.changed |= slot.sampled != bound
                 || advanced
-                    && (slot.moving || moving || slot.wake.is_some_and(|wake| wake <= now_ms));
+                    && (slot.motion == SlotMotion::Moving
+                        || moving
+                        || slot.wake.is_some_and(|wake| wake <= now_ms));
             slot.sampled = bound;
             slot.sampled_ms = Some(now_ms);
-            slot.moving = moving;
+            slot.motion = if moving {
+                SlotMotion::Moving
+            } else {
+                SlotMotion::Still
+            };
             slot.wake = view.next_wake(now_ms);
             sample.visible |= !slot.frame.items().is_empty();
         }
@@ -314,7 +406,6 @@ impl Frames {
                     .flatten()
                     .any(|p| !p.slot.failed.get());
         }
-        sample.changed |= std::mem::take(&mut self.invalidated);
         Ok(sample)
     }
 
@@ -335,6 +426,7 @@ impl Frames {
             match result {
                 Ok(()) if live && shown && !slot.frame.items().is_empty() => {
                     slot.painted.set(slot.sampled);
+                    slot.first_presented(Instant::now);
                 }
                 Ok(()) => {}
                 Err(_) => {
@@ -400,7 +492,10 @@ impl Frames {
             };
             let result = paint(ticket, &slot.frame, &mut **slot.cache.borrow_mut());
             match result {
-                Ok(Drawn::Now) if ticket.counts => slot.painted.set(ticket.bound),
+                Ok(Drawn::Now) if ticket.counts => {
+                    slot.painted.set(ticket.bound);
+                    slot.first_presented(Instant::now);
+                }
                 Ok(_) => {}
                 Err(_) => {
                     slot.failed.set(true);
@@ -455,6 +550,24 @@ impl Frames {
         }
     }
 
+    /// The ticket's picture was on screen at `at`, whether or not its answer still counts for
+    /// [`Frames::presented`]: a later step or a cut doesn't undo what was seen.
+    pub fn seen(&self, ticket: PaintTicket, at: Instant) {
+        let live = self.slots.iter().flatten();
+        if let Some((_, slot)) = live
+            .filter(|_| ticket.counts)
+            .find(|(id, slot)| *id == ticket.scene && slot.since <= ticket.epoch)
+        {
+            slot.first_presented(|| at);
+        }
+    }
+
+    /// When the scene was first on screen; none before that, or once it failed.
+    pub(super) fn first_seen(&self, scene: SceneId) -> Option<Instant> {
+        let (_, slot) = self.slots.iter().flatten().find(|(id, _)| *id == scene)?;
+        slot.first_presented.get().filter(|_| !slot.failed.get())
+    }
+
     /// A later answer: the ticket's picture couldn't be drawn. Marks the live slot with its
     /// scene and epoch, or else the frozen picture with them, for [`Presenter::paint_failed`].
     /// Whether it newly marked one. The ticket must come from this presenter's
@@ -488,27 +601,49 @@ impl Frames {
         if !self.shown {
             return scenes;
         }
-        let handoff = self
-            .retirement
-            .as_ref()
-            .filter(|retirement| retirement.epoch.is_none());
+        let drawn = self
+            .selected_slots()
+            .filter(|(_, slot, _)| slot.draws_ink());
+        for (place, (id, ..)) in scenes.iter_mut().zip(drawn) {
+            *place = Some(id);
+        }
+        scenes
+    }
+
+    pub(super) fn selected_slots(
+        &self,
+    ) -> impl Iterator<Item = (SceneId, &Slot, Option<&super::swap::FrozenPicture>)> {
+        let handoff = self.handing_off();
         let live = self
             .slots
             .iter()
             .flatten()
-            .filter(|(id, _)| handoff.is_none_or(|retirement| *id != retirement.successor))
-            .map(|(id, slot)| (*id, slot));
+            .filter(move |(id, _)| handoff.is_none_or(|retirement| *id != retirement.successor))
+            .map(|(id, slot)| (*id, slot, None));
         let frozen = handoff
             .into_iter()
             .flat_map(|retirement| retirement.pictures.iter().flatten())
-            .map(|picture| (picture.id, &picture.slot));
-        let drawn = live
-            .chain(frozen)
-            .filter(|(_, slot)| !slot.failed.get() && !slot.frame.items().is_empty());
-        for (place, (id, _)) in scenes.iter_mut().zip(drawn) {
-            *place = Some(id);
+            .map(|picture| (picture.id, &picture.slot, Some(picture)));
+        live.chain(frozen)
+    }
+
+    /// The backing of the picture `scene` paints now, if it shows a standalone diagram. A
+    /// frozen picture keeps the one it sampled, palette and all.
+    #[must_use]
+    pub fn backing(&self, scene: SceneId) -> Option<Backing> {
+        let (_, slot, _) = self.selected_slots().find(|(id, ..)| *id == scene)?;
+        slot.backing
+    }
+
+    /// The card round what the picture `scene` shows, backed or not: the bounds a later plate may
+    /// not draw over. A frozen picture's is its kept frame's.
+    #[must_use]
+    pub fn card(&self, scene: SceneId) -> Option<CardRect> {
+        let (_, slot, picture) = self.selected_slots().find(|(id, ..)| *id == scene)?;
+        match picture {
+            Some(picture) => picture.card(),
+            None => slot.card,
         }
-        scenes
     }
 
     /// The bound a shown overlay last painted for `scene`, at its current epoch.
@@ -553,6 +688,13 @@ impl Frames {
     fn next_epoch(&mut self) -> u64 {
         self.epoch += 1;
         self.epoch
+    }
+
+    /// The epoch `scene` took its slot at, once a shown overlay has presented it: another drawing
+    /// under the same id has another.
+    pub(super) fn birth(&self, scene: SceneId) -> Option<u64> {
+        let (_, slot) = self.slots.iter().flatten().find(|(id, _)| *id == scene)?;
+        slot.first_presented.get().map(|_| slot.since)
     }
 
     pub(super) fn epoch(&self, scene: SceneId) -> Option<u64> {
@@ -615,7 +757,16 @@ impl Presenter {
 
     /// The scenes whose pictures a shown overlay paints now.
     pub fn on_screen(&self) -> [Option<SceneId>; MAX_VISIBLE_SCENES] {
-        self.frames.borrow().on_screen()
+        let mut scenes = self.frames.borrow().on_screen();
+        // A stored drawing shown again is never live membership.
+        if let Some(preview) = &self.preview {
+            for scene in &mut scenes {
+                if *scene == Some(preview.scene) {
+                    *scene = None;
+                }
+            }
+        }
+        scenes
     }
 
     /// Samples every scene's view at `now_ms`. A scene whose frame its view refuses is
@@ -652,18 +803,31 @@ impl Presenter {
                     time(scene)
                 }
             };
+            let preview = self.preview.as_ref().and_then(|preview| {
+                let shown = preview.shown.as_ref()?;
+                // At rest from its first sample, as a recovered scene is.
+                Some((preview.scene, &shown.view, preview.theme.as_ref(), 0))
+            });
             let views = self
                 .scenes
                 .iter()
-                .map(|(id, scene)| (*id, &scene.view, at(scene)));
-            let sampled = self.frames.borrow_mut().sample(views);
+                .map(|(id, scene)| (*id, &scene.view, scene.theme.as_ref(), at(scene)))
+                .chain(preview);
+            let sampled = self.frames.borrow_mut().sample(views, &self.watch);
             match sampled {
-                Ok(sample) => {
-                    let frames = self.frames.borrow();
+                Ok(mut sample) => {
+                    self.reflow_selection();
+                    let mut frames = self.frames.borrow_mut();
+                    let invalidated = std::mem::take(&mut frames.invalidated);
+                    sample.changed |= invalidated;
+                    frames.moves += u64::from(invalidated);
                     for (id, scene) in &mut self.scenes {
                         scene.sampled_ms = frames.sampled_ms(*id);
                     }
                     return (sample, out.finish());
+                }
+                Err(id) if self.preview.as_ref().is_some_and(|p| p.scene == id) => {
+                    self.end_preview();
                 }
                 Err(id) => {
                     self.release(id);
@@ -673,12 +837,37 @@ impl Presenter {
         }
     }
 
+    /// Rises with each sample whose ink may be somewhere the last one's wasn't: a scene, step or
+    /// place that came, went or changed, or ink that [travelled](Self::ink_travels). A fade or
+    /// another motion that stays in its card leaves it.
+    #[must_use]
+    pub fn moves(&self) -> u64 {
+        self.frames.borrow().moves
+    }
+
+    /// Whether some picture's motion can carry its ink outside its card.
+    #[must_use]
+    pub fn ink_travels(&self) -> bool {
+        self.frames
+            .borrow()
+            .selected_slots()
+            .any(|(_, slot, _)| slot.travels)
+    }
+
     /// Clears every scene whose frame failed to paint.
     pub fn paint_failed(&mut self) -> Vec<Effect> {
         self.frames.borrow_mut().retire_failed_pictures();
         let mut out = Out::default();
         let failed = self.frames.borrow().failed();
         for id in failed.into_iter().flatten() {
+            if self
+                .preview
+                .as_ref()
+                .is_some_and(|preview| preview.scene == id)
+            {
+                self.end_preview();
+                continue;
+            }
             self.release(id);
             self.forget_failed(id, &mut out);
         }

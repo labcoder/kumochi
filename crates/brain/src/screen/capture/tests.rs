@@ -1,8 +1,8 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use kumochi_protocol::geometry::PhysicalRect;
 use kumochi_protocol::geometry::WindowRef;
+use kumochi_protocol::geometry::{DisplayId, PhysicalRect};
 
 use super::*;
 use crate::screen::wire::CaptureId;
@@ -29,6 +29,7 @@ impl Capturer for Fake {
     fn capture_display(
         &mut self,
         _: PhysicalPoint,
+        _: Option<DisplayId>,
         _: u32,
         _: u64,
         deadline: Deadline,
@@ -104,6 +105,7 @@ impl Rig {
         };
         let (acquired, _) = self.fake.capture_display(
             PhysicalPoint([0, 0]),
+            None,
             8,
             1,
             expires,

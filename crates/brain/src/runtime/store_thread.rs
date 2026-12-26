@@ -17,27 +17,30 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::{
-    ConnectionKind, Deleted, ErrorKey, HeldScreen, RunId, SceneId, ThreadId, UserError,
+    ConnectionKind, Deleted, ErrorKey, HeldScreen, LocalModelId, ModelChoice, ModelSlug, RunId,
+    SceneId, ThreadId, UserError,
 };
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::{oneshot, watch};
 
 use crate::config::DefaultIntent;
+use crate::connections::local::named;
 use crate::context::ConnectionTag;
 use crate::coordinator::{
-    ClearMainKey, Input, LocalArrival, MainChatStored, ScreenGrantRefusal, StoreOp,
+    Audience, ClearMainKey, Input, LocalArrival, MainChatStored, ScreenGrantRefusal, StoreOp,
 };
 use crate::dispatch::Committed;
-use crate::platform::SessionLock;
+use crate::platform::{InstanceLock, SessionLock};
 use crate::store::{
-    Begun, Cancel, Copied, Deletion, EventKind, LocalBind, NewEvent, Side, Store, StoreError, Swap,
-    UnsentScreen, cleared_body,
+    Begun, Cancel, Claim, Copied, Deletion, EventKind, LocalBind, LocalClaim, NewEvent, Side,
+    Store, StoreError, Swap, UnsentScreen, cleared_body,
 };
 use attention::Attention;
 use page_reader::{Barrier, Checkpoints, Exit, Read};
 
 /// How often the thread looks at a running helper.
 const POLL: Duration = Duration::from_millis(50);
+const READ_RETRY: Duration = Duration::from_secs(1);
 /// Free space a copy leaves for foreground writes [guess]. shortcut: the snapshot's FTS rebuild
 /// may grow it by about the index's size before old segments are freed, which this doesn't
 /// count; add `events_fts_idx`'s size once indexes near 256 MiB.
@@ -182,6 +185,7 @@ impl Job {
 /// The purge's side of the thread: what's running and when to try next.
 struct Purger {
     schedule: Schedule,
+    custody: Option<Arc<InstanceLock>>,
     next: Option<Instant>,
     retry: Duration,
     job: Option<Job>,
@@ -198,13 +202,14 @@ struct Purger {
 
 impl Purger {
     /// Due at once when a purge is owed or its files are left from an earlier session.
-    fn new(schedule: Schedule, store: &Store) -> Self {
+    fn holding(schedule: Schedule, store: &Store, custody: Option<Arc<InstanceLock>>) -> Self {
         let due = store.purge_pending() || store.leftovers().exist();
         let store_swap = schedule.store_swap;
         Self {
             retry: schedule.first_retry,
             next: due.then(Instant::now),
             schedule,
+            custody,
             job: None,
             swap: None,
             side: store.side(),
@@ -252,7 +257,7 @@ impl Purger {
         if self.swap.take().is_some() {
             self.remove(store, Some(Attempt::Stale));
         }
-        if self.job.is_none() && store.purge_pending() {
+        if self.job.is_none() && store.serving() && store.purge_pending() {
             if self.unsupported {
                 self.answer_unsupported_clear();
             } else {
@@ -309,6 +314,11 @@ impl Purger {
     /// Swaps the copy in. While a side connection is in use it waits, polled, up to `SWAP_WAIT`
     /// since `since`, and none starts new work meanwhile.
     fn try_swap(&mut self, store: &mut Store, copied: Copied, since: Instant) {
+        if self.custody.as_ref().is_some_and(|lock| !lock.intact()) {
+            tracing::warn!("the history folder changed; cleanup will retry later");
+            self.side.end_swap();
+            return self.settle(Attempt::Failed, store);
+        }
         let attempt = match store.swap(&copied) {
             Ok(Swap::Blocked) if since.elapsed() < SWAP_WAIT => {
                 #[cfg(test)]
@@ -324,6 +334,9 @@ impl Purger {
             Err(error) => failed(&error),
         };
         self.side.end_swap();
+        if !store.serving() {
+            return self.settle(attempt, store);
+        }
         // The old store, or the copy the swap didn't use, is left to remove.
         self.remove(store, Some(attempt));
     }
@@ -331,8 +344,9 @@ impl Purger {
     /// Removes what an earlier attempt left, or else copies the store if a purge is owed, no
     /// run is active and the volume has room.
     fn start(&mut self, store: &mut Store) {
-        if let Err(error) = store.reconnect() {
-            return self.settle(failed(&error), store);
+        if store.reconnect().is_err() {
+            // The swap logged the failure; don't repeat it every second while reads are down.
+            return self.settle(Attempt::Failed, store);
         }
         if store.leftovers().exist() {
             return self.remove(store, None);
@@ -351,7 +365,10 @@ impl Purger {
         };
         match (self.schedule.free_space)(owed.folder()) {
             Ok(free) if free >= owed.needs().saturating_add(RESERVE) => {}
-            Ok(_) => return self.settle(Attempt::NoRoom, store),
+            Ok(_) => {
+                tracing::warn!("not enough space for history cleanup; it will retry later");
+                return self.settle(Attempt::NoRoom, store);
+            }
             Err(error) => return self.settle(failed(&StoreError::Purge(error)), store),
         }
         #[cfg(test)]
@@ -386,14 +403,20 @@ impl Purger {
         }
     }
 
-    fn settle(&mut self, attempt: Attempt, store: &Store) {
+    fn settle(&mut self, mut attempt: Attempt, store: &Store) {
         let now = Instant::now();
-        let clean =
-            attempt == Attempt::Done && !store.purge_pending() && !store.leftovers().exist();
+        let mut clean = false;
+        if attempt == Attempt::Done {
+            match store.purge_finished() {
+                Ok(finished) => clean = finished,
+                Err(error) => attempt = failed(&error),
+            }
+        }
         self.next = match attempt {
             // A deletion while the files were removed owes another purge.
             Attempt::Done => (!clean).then(|| now + self.schedule.quiet),
             Attempt::Busy | Attempt::Unsupported => None,
+            Attempt::Failed if !store.serving() => Some(now + READ_RETRY),
             Attempt::Stale | Attempt::Blocked | Attempt::NoRoom | Attempt::Failed => {
                 let at = now + self.retry;
                 self.retry = (self.retry * 2).min(self.schedule.last_retry);
@@ -505,7 +528,7 @@ impl StoreThread {
         )?;
         #[cfg(test)]
         let after_close = schedule.after_close.take();
-        let mut purger = Purger::new(schedule, &store);
+        let mut purger = Purger::holding(schedule, &store, custody.shared_custody().cloned());
         let history_cleanup = purger.history_cleanup.subscribe();
         thread::Builder::new()
             .name("store".to_owned())
@@ -913,9 +936,22 @@ fn serve_op(
                 .reconnect()
                 .and_then(|()| store.note_default_model(&choice))
             {
-                Ok(Some(thread)) => answer(acks, Input::DefaultModelNoted { thread }),
+                Ok(Some(thread)) => answer(acks, Input::LineNoted { thread }),
                 Ok(None) => {}
                 Err(_) => tracing::warn!("a default model's note wasn't stored"),
+            }
+            purger.op_arrived(store);
+            false
+        }
+        StoreOp::NoteOlderLeftOut { thread, run } => {
+            purger.op_arriving();
+            match store
+                .reconnect()
+                .and_then(|()| store.note_older_left_out(thread, run))
+            {
+                Ok(true) => answer(acks, Input::LineNoted { thread }),
+                Ok(false) => {}
+                Err(_) => tracing::warn!("a left-out note wasn't stored"),
             }
             purger.op_arrived(store);
             false
@@ -962,6 +998,19 @@ fn serve_op(
                     result: stored.then_some(()).ok_or(ScreenGrantRefusal::Store),
                 },
             );
+            false
+        }
+        StoreOp::NoteTaskStopped { thread, task, run } => {
+            purger.op_arriving();
+            match store
+                .reconnect()
+                .and_then(|()| store.note_task_stopped(thread, task, run))
+            {
+                Ok(true) => answer(acks, Input::LineNoted { thread }),
+                Ok(false) => {}
+                Err(_) => tracing::warn!("Kumo's note that a task stopped wasn't stored"),
+            }
+            purger.op_arrived(store);
             false
         }
         StoreOp::RestoreScreen { run } => {
@@ -1013,13 +1062,58 @@ fn serve_op(
             purger.op_arrived(store);
             false
         }
+        StoreOp::ReachedCloud { run, to } => {
+            purger.op_arriving();
+            match store
+                .reconnect()
+                .and_then(|()| store.reached_cloud(run, &to))
+            {
+                Ok(Some(thread)) => answer(acks, Input::LineNoted { thread }),
+                Ok(None) => {}
+                Err(_) => tracing::warn!(
+                    "a sent turn's words weren't marked the cloud's; they stay local"
+                ),
+            }
+            purger.op_arrived(store);
+            false
+        }
+        StoreOp::FallBack {
+            thread,
+            run,
+            local,
+            moved,
+        } => {
+            purger.op_arriving();
+            let endpoint = local.endpoint.to_string();
+            let server = (ConnectionTag(local.tag), endpoint.as_str(), &local.model);
+            let stored = store
+                .reconnect()
+                .and_then(|()| store.fall_back(thread, run, server, &moved))
+                .unwrap_or_else(|error| {
+                    tracing::warn!(%error, "a move to the local model wasn't stored");
+                    false
+                });
+            answer(
+                acks,
+                Input::FellBack {
+                    thread,
+                    run,
+                    stored,
+                },
+            );
+            purger.op_arrived(store);
+            false
+        }
         StoreOp::BeginTurn {
             thread,
             title,
+            app,
             run,
             text,
+            written,
             screen,
             local_default,
+            audience,
             local,
             replaced,
             generation,
@@ -1028,29 +1122,43 @@ fn serve_op(
             if generation.is_some() && store.generation(thread)? != generation {
                 return Ok(Input::TurnRefused {
                     run,
-                    reason: ErrorKey::ScreenUnavailable.into(),
+                    reason: picture_unavailable(screen).into(),
                 });
             }
             Ok(
-                match turn_route(store, thread, local_default, local, screen)? {
+                match turn_route(store, thread, (local_default, &audience), local, screen)? {
                     Err(reason) => Input::TurnRefused { run, reason },
-                    Ok(Some(tag)) => {
-                        match store.begin_local_turn(thread, tag, run, &text, screen)? {
-                            LocalBind::Bound => Input::TurnStored { run },
+                    Ok(local) => {
+                        let title = title.as_deref();
+                        let claim = claim(local.as_ref(), &audience);
+                        let sets = local.is_some() && store.follows_default(thread)?;
+                        match store.begin_linked_turn(
+                            (thread, title, app.as_ref()),
+                            run,
+                            (&text, written),
+                            screen,
+                            replaced,
+                            claim,
+                        )? {
+                            LocalBind::Bound => {
+                                if sets {
+                                    answer(acks, Input::TaskSet { thread });
+                                }
+                                Input::TurnStored { run }
+                            }
                             LocalBind::Moved => Input::TurnRefused {
                                 run,
                                 reason: ErrorKey::LocalMoved.into(),
+                            },
+                            LocalBind::Unlisted => Input::TurnRefused {
+                                run,
+                                reason: ErrorKey::LocalModelGone.into(),
                             },
                             LocalBind::Refused => Input::TurnRefused {
                                 run,
                                 reason: crate::coordinator::model_unavailable(),
                             },
                         }
-                    }
-                    Ok(None) => {
-                        let title = title.as_deref();
-                        store.begin_turn_replacing(thread, title, run, &text, screen, replaced)?;
-                        Input::TurnStored { run }
                     }
                 },
             )
@@ -1060,18 +1168,29 @@ fn serve_op(
             run,
             repeats: (event, how),
             local_default,
+            audience,
             local,
             replaced,
         } => write(store, purger, acks, run, "repeat", |store| {
-            let local = local.map(|tag| LocalArrival { tag, screen: false });
-            let reason = match turn_route(store, thread, local_default, local, None)? {
+            let reason = match turn_route(store, thread, (local_default, &audience), local, None)? {
                 Err(reason) => reason,
-                Ok(tag) => match store.begin_repeat(thread, run, event, how, tag, replaced)? {
-                    Begun::Stored => return Ok(Input::TurnStored { run }),
-                    Begun::Unrepeatable => ErrorKey::NotRepeatable.into(),
-                    Begun::LocalMoved => ErrorKey::LocalMoved.into(),
-                    Begun::LocalRefused => crate::coordinator::model_unavailable(),
-                },
+                Ok(local) => {
+                    let claim = claim(local.as_ref(), &audience);
+                    let sets = local.is_some() && store.follows_default(thread)?;
+                    match store.begin_repeat(thread, run, event, how, claim, replaced)? {
+                        Begun::Stored => {
+                            if sets {
+                                answer(acks, Input::TaskSet { thread });
+                            }
+                            return Ok(Input::TurnStored { run });
+                        }
+                        Begun::Unrepeatable => ErrorKey::NotRepeatable.into(),
+                        Begun::Unasked => ErrorKey::LocalUnsent.into(),
+                        Begun::LocalMoved => ErrorKey::LocalMoved.into(),
+                        Begun::LocalUnlisted => ErrorKey::LocalModelGone.into(),
+                        Begun::LocalRefused => crate::coordinator::model_unavailable(),
+                    }
+                }
             };
             Ok(Input::TurnRefused { run, reason })
         }),
@@ -1201,29 +1320,87 @@ fn clear(store: &mut Store, scenes: Vec<SceneId>) -> Input {
     Input::ScenesCleared { scenes, ok }
 }
 
-/// Where a turn of `thread` is stored: bound to the local server `local` names, on the saved
-/// route, or refused. A local task's turn is kept only bound to the server it arrived under, and
-/// with a picture only when it was taken for that server, which takes pictures; a screen that
-/// went as not included is kept as it is. One that inherits a local default, or a default that
-/// can't be read and may name it, never.
+/// Why a turn whose picture can't go is refused: an attached image's own line, or the screen's.
+fn picture_unavailable(screen: Option<HeldScreen>) -> ErrorKey {
+    if matches!(screen, Some(HeldScreen::Image)) {
+        ErrorKey::ImageUnavailable
+    } else {
+        ErrorKey::ScreenUnavailable
+    }
+}
+
+/// A turn for a model on this computer: the server it arrived under, and the local default a
+/// thread with no choice of its own follows.
+struct LocalTurn {
+    tag: ConnectionTag,
+    endpoint: String,
+    slug: ModelSlug,
+    model: LocalModelId,
+    default: Option<ModelChoice>,
+}
+
+impl LocalTurn {
+    fn claim(&self) -> LocalClaim<'_> {
+        LocalClaim {
+            tag: self.tag,
+            endpoint: &self.endpoint,
+            model: &self.model,
+            slug: &self.slug,
+            default: self.default.as_ref(),
+        }
+    }
+}
+
+/// Who a turn [`turn_route`] let through is stored for: the local server that answers it, else the
+/// cloud model its words were sent on to by name, else the cloud.
+fn claim<'a>(local: Option<&'a LocalTurn>, audience: &'a Audience) -> Claim<'a> {
+    match (local, audience) {
+        (Some(local), _) => Claim::Local(local.claim()),
+        (None, Audience::SentOn(to)) => Claim::SentOn(to),
+        (None, Audience::Any | Audience::Local) => Claim::Cloud,
+    }
+}
+
+/// Who a turn of `thread` is stored for: the local server `local` names, the cloud with none, or
+/// nobody, with why. The thread's own choice says which, else the default. A local turn is kept
+/// only for the server it arrived under, and with a picture only when it was taken for that
+/// server, which takes pictures; a screen that went as not included is kept as it is. Under a
+/// default that can't be used and may name a local model, no turn is stored, nor is one whose
+/// cloud model isn't in its `audience`.
 fn turn_route(
     store: &Store,
     thread: ThreadId,
-    local_default: DefaultIntent,
-    local: Option<LocalArrival>,
+    (local_default, audience): (DefaultIntent, &Audience),
+    local: Result<LocalArrival, UserError>,
     screen: Option<HeldScreen>,
-) -> Result<Result<Option<ConnectionTag>, UserError>, StoreError> {
-    Ok(match (store.saved_route(thread)?, local_default) {
-        (Some(ConnectionKind::LocalChat), _) => match local {
-            None => Err(ErrorKey::LocalOff.into()),
-            Some(local) if screen.is_some_and(HeldScreen::is_picture) && !local.screen => {
-                Err(ErrorKey::ScreenUnavailable.into())
-            }
-            Some(local) => Ok(Some(ConnectionTag(local.tag))),
-        },
-        (None, DefaultIntent::Local) => Err(ErrorKey::LocalOff.into()),
-        (None, DefaultIntent::Unknown) => Err(ErrorKey::ConfigUnreadable.into()),
-        _ => Ok(None),
+) -> Result<Result<Option<LocalTurn>, UserError>, StoreError> {
+    let default = match (store.saved_route(thread)?, local_default) {
+        (Some(ConnectionKind::LocalChat), _) => None,
+        (None, DefaultIntent::Local(choice)) => Some(choice),
+        (None, DefaultIntent::Unknown) => return Ok(Err(ErrorKey::ConfigUnreadable.into())),
+        (_, default) => {
+            let admitted = match audience {
+                Audience::Any => true,
+                Audience::Local => false,
+                Audience::SentOn(to) => store.runs_on(thread, default.choice().cloned(), to)?,
+            };
+            return Ok(admitted
+                .then_some(None)
+                .ok_or_else(|| ErrorKey::LocalUnsent.into()));
+        }
+    };
+    Ok(match local {
+        Err(reason) => Err(reason),
+        Ok(local) if screen.is_some_and(HeldScreen::is_picture) && !local.screen => {
+            Err(picture_unavailable(screen).into())
+        }
+        Ok(local) => Ok(Some(LocalTurn {
+            tag: ConnectionTag(local.tag),
+            endpoint: local.endpoint.to_string(),
+            slug: named(local.endpoint, &local.model).slug,
+            model: local.model,
+            default,
+        })),
     })
 }
 

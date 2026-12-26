@@ -407,10 +407,15 @@ fn mcp_json_names_the_bridge_and_nothing_else() {
 #[test]
 fn input_debug_shows_no_chunk_bytes() {
     let marker = b"MARKER-7f3a".to_vec();
-    let shown = format!("{:?}", Input::Chunk(marker.clone()));
-    assert_eq!(shown, "Chunk { bytes: 11 }");
     let bytes = format!("{marker:?}");
-    assert!(!shown.contains("MARKER") && !shown.contains(&bytes[1..bytes.len() - 1]));
+    for (input, expected) in [
+        (Input::Chunk(marker.clone()), "Chunk { bytes: 11 }"),
+        (Input::Seed(marker), "Seed { bytes: 11 }"),
+    ] {
+        let shown = format!("{input:?}");
+        assert_eq!(shown, expected);
+        assert!(!shown.contains("MARKER") && !shown.contains(&bytes[1..bytes.len() - 1]));
+    }
 }
 
 /// S3.

@@ -1,5 +1,6 @@
 use kumochi_protocol::message::{
-    FailReason, RunId, TaskCounts, TaskFact, TaskRunOutcome, TaskState, ThreadId, ThreadTitle,
+    AppName, DataToShell, FailReason, PageOf, RunId, TaskCounts, TaskFact, TaskResult,
+    TaskRunOutcome, TaskSeek, TaskState, ThreadId, ThreadTitle,
 };
 use rusqlite::params;
 
@@ -439,6 +440,46 @@ fn first_line_reads_markdown_as_plain_text() {
 }
 
 #[test]
+fn a_listed_task_carries_the_app_it_was_started_from_and_the_notice_does_not() {
+    let scratch = Scratch::new("task-app-row");
+    let mut store = opened(&scratch);
+    let main = store.main_thread().unwrap();
+    let (linked, plain) = (ThreadId(main.0 + 1), ThreadId(main.0 + 2));
+    let app = AppName::new("Notes").unwrap();
+    for (task, run, app) in [(linked, 1, Some(&app)), (plain, 2, None)] {
+        store
+            .begin_linked_turn(
+                (task, Some("task"), app),
+                RunId(run),
+                ("ask", true),
+                None,
+                None,
+                crate::store::Claim::Cloud,
+            )
+            .unwrap();
+    }
+    for search in [None, Some("ask")] {
+        let page = PageOf::Tasks {
+            search: search.map(str::to_owned),
+            seek: TaskSeek::First,
+        };
+        let DataToShell::TaskPage {
+            result: TaskResult::Window { mut tasks, .. },
+            ..
+        } = store.pages().read_page(1, page, None).unwrap()
+        else {
+            panic!("a task page");
+        };
+        tasks.sort_by_key(|row| row.id.0);
+        let apps: Vec<_> = tasks.into_iter().map(|row| (row.id, row.app)).collect();
+        assert_eq!(apps, [(linked, Some(app.clone())), (plain, None)]);
+    }
+    store.end_run(linked, RunId(1), &[], RunEnd::Done).unwrap();
+    let notice = store.task_attention().unwrap().unwrap();
+    assert_eq!((notice.id, notice.app), (linked, None));
+}
+
+#[test]
 fn a_listed_task_carries_the_first_line_of_its_last_message() {
     let scratch = Scratch::new("task-last-line");
     let mut store = opened(&scratch);
@@ -487,4 +528,32 @@ fn a_listed_task_carries_the_first_line_of_its_last_message() {
     assert!(lines.contains(&(quiet, String::new())));
     assert!(lines.contains(&(main, String::new())));
     assert_eq!(lines.len(), 3);
+}
+
+/// The reader opens 32 quotes and list items in one another and reads the marks past them as
+/// words, however many come. Mutations: open one more; open them all; drop the marks past them.
+#[test]
+fn markers_past_the_nesting_limit_are_words() {
+    use markdown::mdast::{Node, Text};
+
+    for (marker, opens) in [("> ", 32), ("1. ", 32), ("- ", 32), ("> - ", 16)] {
+        for count in [opens, opens + 1, 8_000, 32_000] {
+            let source = format!("{}deep", marker.repeat(count));
+            let root = markdown::to_mdast(&source, &markdown::ParseOptions::gfm()).expect("GFM");
+            let (mut depth, mut node) = (0, &root);
+            while let Some([child, ..]) = node.children().map(Vec::as_slice) {
+                depth += usize::from(matches!(child, Node::Blockquote(_) | Node::ListItem(_)));
+                node = child;
+            }
+            assert_eq!(depth, 32, "{count} of {marker}");
+            let Node::Text(Text { value, .. }) = node else {
+                panic!("words after {count} of {marker}");
+            };
+            assert_eq!(
+                *value,
+                source[marker.len() * opens..],
+                "{count} of {marker}"
+            );
+        }
+    }
 }

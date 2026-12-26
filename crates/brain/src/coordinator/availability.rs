@@ -3,16 +3,21 @@
 //! sign-in each kind had ready when it arrived, and its first build binds the route of its
 //! choice's kind under that sign-in. Before then, a change to a kind takes it out of the arrival
 //! and the run ends once none is left; after, only a change to the route's own kind ends it. The
-//! model check (S4) runs once, on the first build, against the route's catalog.
+//! first build pins the model's effort; a send checks the pin without changing it.
 
+use std::time::Duration;
+
+use kumochi_protocol::local_tier;
 use kumochi_protocol::message::{
-    Action, ConnectionKind, DeliveryProof, Effort, ErrorKey, HistoryFailureCause, ModelChoice,
-    ModelInfo, ModelSlug, RunId, UserError, effective_effort,
+    Action, ConnectionKind, ControlToShell, DeliveryProof, Effort, ErrorKey, HistoryFailureCause,
+    ModelChoice, ModelInfo, ModelSlug, RunId, ScreenOff, UserError, admit_effort,
 };
 
-use super::{Coordinator, Effect, SendKey, Stale};
+use super::fallback::Proof;
+use super::{Coordinator, Effect, Run, SendKey, Stale};
 use crate::connections::facts::{self, KINDS, PerKind};
-use crate::connections::model::error::Failure as Stream;
+use crate::connections::model::error::{Failure as Stream, RejectionOrigin};
+use crate::context::window::{Limits, Window};
 use crate::context::{ConnectionTag, Route};
 use crate::engines::{EngineFailure, Finish};
 use crate::store::Failure;
@@ -38,6 +43,20 @@ pub(super) enum Finding {
     Waiting { until: tokio::time::Instant },
 }
 
+/// How long a turn waits for a word from the model on this computer before the shell hears so.
+const SLOW: Duration = Duration::from_secs(10);
+
+/// A run's one wait for a word from the model on this computer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum LocalWait {
+    /// Nothing of it has gone to that model.
+    #[default]
+    NotYet,
+    Until(tokio::time::Instant),
+    /// A word came, or the shell heard.
+    Over,
+}
+
 /// A usable connection and its catalog.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ready {
@@ -46,8 +65,9 @@ pub struct Ready {
     /// The account's catalog; empty until it's read.
     pub(crate) models: Vec<ModelInfo>,
     /// The listed models a picture may go to: the route's own fact, fresh from its current
-    /// sign-in, which for `ChatGPT` is its account's catalog listing image input.
-    pub(crate) images: Vec<ModelSlug>,
+    /// sign-in, which for `ChatGPT` is its account's catalog listing image input. `None` while
+    /// that fact is unconfirmed, such as after a failed recheck that keeps the catalog.
+    pub(crate) images: Option<Vec<ModelSlug>>,
     /// The dev fixture answers, so its draw calls draw though no request offers the tool.
     #[cfg(any(test, debug_assertions, feature = "gate-fixture"))]
     pub(crate) trusted_draw: bool,
@@ -67,7 +87,7 @@ impl Ready {
                     .expect("the replay model has a valid name"),
                 supported_efforts: EffortSet::new([Effort::Low]),
             }],
-            images: Vec::new(),
+            images: Some(Vec::new()),
             #[cfg(any(test, debug_assertions, feature = "gate-fixture"))]
             trusted_draw: false,
         }
@@ -79,7 +99,7 @@ impl Ready {
         Self {
             connection: ConnectionTag(0),
             models: Vec::new(),
-            images: Vec::new(),
+            images: Some(Vec::new()),
             trusted_draw: true,
         }
     }
@@ -87,6 +107,13 @@ impl Ready {
     #[cfg(any(test, debug_assertions, feature = "gate-fixture"))]
     fn trusted(&self) -> bool {
         self.trusted_draw
+    }
+
+    /// Whether `choice`'s model is one this kind lists. The dev fixture answers any.
+    pub(super) fn lists(&self, choice: Option<&ModelChoice>) -> bool {
+        self.trusted()
+            || choice
+                .is_some_and(|choice| self.models.iter().any(|model| model.slug == choice.model))
     }
 
     #[cfg(not(any(test, debug_assertions, feature = "gate-fixture")))]
@@ -162,46 +189,97 @@ impl PictureRoutes {
     }
 }
 
-/// The Anthropic key a Messages post or a Check found refused, with the post's own attempt.
+/// The Anthropic key a Messages post or a Check found refused, with the post's own attempt and what
+/// its refusal proves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct RefusedKey(pub(crate) ConnectionTag, pub(crate) Option<SendKey>);
+pub struct RefusedKey(
+    pub(crate) ConnectionTag,
+    pub(crate) Option<(SendKey, RejectionOrigin)>,
+);
 
-/// The sign-in each connection kind had ready when a turn arrived, and whether the account
-/// fenced `ChatGPT`'s history. A run is bound to one of them at its first build, by its model
-/// choice's kind.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Arrived(PerKind<Option<ConnectionTag>>, bool);
+/// The sign-in each connection kind had ready when a turn arrived, whether the account fenced
+/// `ChatGPT`'s history, and the local server's identity then. A run is bound to one of them at
+/// its first build, by its model choice's kind.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Arrived(
+    PerKind<Option<ConnectionTag>>,
+    bool,
+    Option<Box<super::store_op::LocalArrival>>,
+);
 
 impl Arrived {
     /// Whether `ChatGPT` was fenced, so a build that answers on it reads no history at all.
-    pub(crate) fn chatgpt_blocked(self) -> bool {
+    pub(crate) fn chatgpt_blocked(&self) -> bool {
         self.1
     }
 
     /// Nothing ready, with `ChatGPT` fenced.
     #[cfg(test)]
     pub(crate) fn blocked() -> Self {
-        Self(PerKind::default(), true)
+        Self(PerKind::default(), true, None)
     }
 
-    pub(super) fn get(self, kind: ConnectionKind) -> Option<ConnectionTag> {
+    pub(super) fn get(&self, kind: ConnectionKind) -> Option<ConnectionTag> {
         self.0[kind]
     }
 
+    /// The local server this turn arrived under, its identity frozen then.
+    pub(super) fn local(&self) -> Option<super::store_op::LocalArrival> {
+        self.2.as_deref().cloned()
+    }
+
+    /// The context size of the local server it arrived under; none while that isn't known yet.
+    pub(crate) fn window(&self) -> Option<Window> {
+        let local = self.2.as_ref();
+        local.map_or(Some(Window::of(None)), |local| {
+            Some(local.served.as_ref()?.window)
+        })
+    }
+
+    /// What a request to that server may hold, and the drawing tool only for a model that may draw. None
+    /// while its context size isn't known yet.
+    pub(crate) fn limits(&self) -> Option<Limits> {
+        let mut limits = self.window()?.limits();
+        limits.draw = limits.draw.filter(|_| {
+            (self.2.as_ref()).is_some_and(|local| local_tier::draws(local.model.as_str()))
+        });
+        Some(limits)
+    }
+
+    /// Takes what the server it arrived under said of its model, which makes it ready for this turn.
+    pub(super) fn serve(&mut self, served: super::Served) {
+        if let Some(local) = &mut self.2 {
+            self.0[ConnectionKind::LocalChat] = Some(ConnectionTag(local.tag));
+            local.served = Some(served);
+        }
+    }
+
     /// The tag `choice`'s kind had at arrival, which the run's stored rounds carry; `ChatGPT`'s
-    /// for no choice, and `ConnectionTag(0)` when that kind had none (`RunSnapshot::connection`).
-    pub(crate) fn replay(self, choice: Option<&ModelChoice>) -> ConnectionTag {
-        self.get(choice.map_or(ConnectionKind::ChatGpt, |choice| choice.connection))
+    /// for no choice, the saved local server's whether or not it was ready, and `ConnectionTag(0)` when
+    /// that kind had none (`RunSnapshot::connection`).
+    pub(crate) fn replay(&self, choice: Option<&ModelChoice>) -> ConnectionTag {
+        let kind = choice.map_or(ConnectionKind::ChatGpt, |choice| choice.connection);
+        let saved = self
+            .2
+            .as_ref()
+            .filter(|_| kind == ConnectionKind::LocalChat);
+        self.get(kind)
+            .or_else(|| saved.map(|local| ConnectionTag(local.tag)))
             .unwrap_or(ConnectionTag(0))
     }
 
-    /// Replaces `kind`'s arrival, so a run built later reads the tag its stored turn was
-    /// written with.
-    pub(super) fn set(&mut self, kind: ConnectionKind, tag: Option<ConnectionTag>) {
-        self.0[kind] = tag;
+    /// Replaces the local arrival, so a run built later reads the identity its stored turn was written
+    /// with, and the tag that server was `ready` under then, if it was.
+    pub(crate) fn set_local(
+        &mut self,
+        local: Option<super::store_op::LocalArrival>,
+        ready: Option<ConnectionTag>,
+    ) {
+        self.0[ConnectionKind::LocalChat] = ready;
+        self.2 = local.map(Box::new);
     }
 
-    pub(super) fn is_empty(self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         KINDS.into_iter().all(|kind| self.0[kind].is_none())
     }
 
@@ -240,7 +318,7 @@ pub(crate) fn model_unavailable() -> UserError {
     .expect("one action is within the limit")
 }
 
-/// The reason a local run gets when the server it was bound to is gone or replaced: a task never
+/// The reason a local run gets when the server it was bound to is gone or replaced: a run never
 /// moves to another server.
 pub(crate) fn local_moved() -> UserError {
     ErrorKey::LocalMoved.into()
@@ -257,7 +335,40 @@ impl Coordinator {
         &self.availability[kind]
     }
 
+    /// Which of `catalog`'s models take a picture on `kind` now, in its order, by
+    /// [`Self::picture_model`] alone: what `Models` tells the shell with that catalog. `None`,
+    /// unknown, when the catalog is empty or the answer isn't known for each of its models, such
+    /// as one `kind`'s ready listing doesn't hold.
+    pub(crate) fn image_models(
+        &self,
+        kind: ConnectionKind,
+        catalog: &[ModelInfo],
+    ) -> Option<Vec<ModelSlug>> {
+        let Availability::Ready(ready) = self.availability_of(kind) else {
+            return None;
+        };
+        let mut images = Vec::new();
+        for model in catalog {
+            if !ready.models.iter().any(|listed| listed.slug == model.slug) {
+                return None;
+            }
+            match self.picture_model(kind, &model.slug) {
+                Ok(_) => images.push(model.slug.clone()),
+                Err(ScreenOff::ModelCantSee) => {}
+                Err(_) => return None,
+            }
+        }
+        (!catalog.is_empty()).then_some(images)
+    }
+
+    /// Each kind whose availability changed since the last take, so its image answer may have.
+    pub(crate) fn take_image_models(&mut self) -> Vec<ConnectionKind> {
+        let owed = std::mem::take(&mut self.images_owed);
+        KINDS.into_iter().filter(|kind| owed[*kind]).collect()
+    }
+
     /// Which routes may carry a picture.
+    #[cfg(test)]
     pub(crate) fn pictures(&self) -> PictureRoutes {
         self.pictures
     }
@@ -265,6 +376,7 @@ impl Coordinator {
     #[cfg(test)]
     pub(crate) fn set_pictures(&mut self, pictures: PictureRoutes) {
         self.pictures = pictures;
+        self.images_owed = crate::connections::facts::PerKind::new(|_| true);
         self.lose_pictures(None);
         self.revoke_pictures();
     }
@@ -273,35 +385,63 @@ impl Coordinator {
     /// the run's own sign-in is still ready, and that sign-in's fresh fact says the model takes
     /// them.
     pub(super) fn pictured(&self, route: Route, model: Option<&ModelSlug>) -> bool {
-        matches!(self.availability_of(route.kind), Availability::Ready(ready) if ready.connection == route.tag)
-            && model.is_some_and(|model| self.takes_pictures(route.kind, model))
+        model
+            .and_then(|model| self.picture_model(route.kind, model).ok())
+            .is_some_and(|(current, _)| current == route)
     }
 
-    /// Whether `kind` may take a picture for `model` now, whatever its sign-in: by its switch
-    /// and its fresh fact. A route that lists no models, the dev fixture's included, takes none.
-    pub(crate) fn takes_pictures(&self, kind: ConnectionKind, model: &ModelSlug) -> bool {
+    /// The currently offered model and its exact route, if it is listed and takes pictures.
+    /// An empty catalog (including an unread catalog) or an unconfirmed picture fact is not
+    /// evidence a model is text-only.
+    pub(crate) fn picture_model(
+        &self,
+        kind: ConnectionKind,
+        model: &ModelSlug,
+    ) -> Result<(Route, &ModelInfo), ScreenOff> {
         let Availability::Ready(ready) = self.availability_of(kind) else {
-            return false;
+            return Err(ScreenOff::NotReady);
         };
-        self.pictures.allows(kind) && ready.images.contains(model)
+        let Some(images) = ready.images.as_ref().filter(|_| !ready.models.is_empty()) else {
+            return Err(ScreenOff::NotReady);
+        };
+        if !self.pictures.allows(kind) || !images.contains(model) {
+            return Err(ScreenOff::ModelCantSee);
+        }
+        let model = ready
+            .models
+            .iter()
+            .find(|info| info.slug == *model)
+            .ok_or(ScreenOff::ModelCantSee)?;
+        let route = Route {
+            kind,
+            tag: ready.connection,
+        };
+        Ok((route, model))
+    }
+
+    pub(crate) fn takes_pictures(&self, kind: ConnectionKind, model: &ModelSlug) -> bool {
+        self.picture_model(kind, model).is_ok()
     }
 
     pub(super) fn picture_models(&self) -> Vec<(Route, Vec<ModelSlug>)> {
         KINDS
             .into_iter()
-            .filter_map(|kind| match self.availability_of(kind) {
-                Availability::Ready(ready)
-                    if self.pictures.allows(kind) && !ready.images.is_empty() =>
-                {
-                    Some((
-                        Route {
-                            kind,
-                            tag: ready.connection,
-                        },
-                        ready.images.clone(),
-                    ))
-                }
-                _ => None,
+            .filter_map(|kind| {
+                let Availability::Ready(ready) = self.availability_of(kind) else {
+                    return None;
+                };
+                let models: Vec<_> = ready
+                    .images
+                    .iter()
+                    .flatten()
+                    .filter(|slug| self.takes_pictures(kind, slug))
+                    .cloned()
+                    .collect();
+                let route = Route {
+                    kind,
+                    tag: ready.connection,
+                };
+                (!models.is_empty()).then_some((route, models))
             })
             .collect()
     }
@@ -339,7 +479,24 @@ impl Coordinator {
             }
         }
         arrived.1 = self.chatgpt_fenced;
+        arrived.2 = self.local_arrival.clone().map(Box::new);
         arrived
+    }
+
+    /// The local server saved now, ready or not: what an arriving turn records, with the identity it
+    /// has at that moment.
+    pub(crate) fn set_local_arrival(&mut self, local: Option<super::store_op::LocalArrival>) {
+        self.local_arrival = local;
+    }
+
+    /// Whether `local` is still the saved server.
+    pub(super) fn local_saved(&self, local: &super::store_op::LocalArrival) -> bool {
+        (self.local_arrival.as_ref()).is_some_and(|now| now.same_server(local))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn local_arrival(&self) -> Option<&super::store_op::LocalArrival> {
+        self.local_arrival.as_ref()
     }
 
     /// Whether the account's sign-in keeps `ChatGPT`'s history from a turn that arrives now: one
@@ -362,6 +519,9 @@ impl Coordinator {
         now: Availability,
         effects: &mut Vec<Effect>,
     ) {
+        if self.availability[kind] != now {
+            self.images_owed[kind] = true;
+        }
         self.availability[kind] = now;
         self.lose_pictures(None);
         self.revoke_pictures();
@@ -378,7 +538,7 @@ impl Coordinator {
         let Some((run, route, arrived)) = self
             .current
             .live()
-            .map(|current| (current.id, current.route, current.arrived))
+            .map(|current| (current.id, current.route, current.arrived.clone()))
         else {
             return;
         };
@@ -400,7 +560,11 @@ impl Coordinator {
                 };
                 let current = self.current.live_mut().expect("the run is current");
                 current.arrived.0[kind] = None;
-                current.arrived.is_empty().then_some(reason)
+                if kind == ConnectionKind::LocalChat {
+                    current.arrived.2 = None;
+                }
+                // A saved local server may still answer it, once it's checked.
+                (current.arrived.is_empty() && current.arrived.2.is_none()).then_some(reason)
             }
         };
         if let Some(reason) = reason {
@@ -446,8 +610,8 @@ impl Coordinator {
             return;
         };
         let run = current.id;
-        let failure = match attempt {
-            Some(SendKey::Build(key))
+        let (failure, proof) = match attempt {
+            Some((SendKey::Build(key), origin))
                 if current.started()
                     && !current.finishing
                     && current.build.as_ref().is_some_and(|build| {
@@ -455,17 +619,26 @@ impl Coordinator {
                     }) =>
             {
                 current.retain_failed_reply(effects);
-                super::history_failure::from_evidence(
+                let refused = (key.round == 1 && current.progress.first_grant == Some(key))
+                    .then_some(DeliveryProof::NotAccepted);
+                let later = (key.round > 1 && origin == RejectionOrigin::Whole)
+                    .then_some(DeliveryProof::Unproven);
+                let failure = super::history_failure::from_evidence(
                     current,
                     HistoryFailureCause::AnthropicKeyRejected,
-                    (key.round == 1 && current.progress.first_grant == Some(key))
-                        .then_some(DeliveryProof::NotAccepted),
-                )
+                    refused.or(later),
+                );
+                let whole = refused.filter(|_| origin == RejectionOrigin::Whole);
+                (failure, whole.map(|_| Proof::Refused))
             }
-            _ => Failure::Engine,
+            _ => (Failure::Engine, None),
         };
-        self.close_grants(run);
         let rejected = crate::connections::anthropic::error::Failure::Credential.user_error();
+        current.error = Some(rejected.clone());
+        self.close_grants(run);
+        if proof.is_some() && self.fall_back(failure, proof, effects) {
+            return;
+        }
         self.fail_with(run, failure, rejected, effects)
             .expect("the run is current");
     }
@@ -507,12 +680,47 @@ impl Coordinator {
             }
             current.finding = None;
             let run = current.id;
-            let at = now + self.tuning.wall_clock;
-            current.control.0.end = at.into_std();
-            effects.push(Effect::ArmDeadlineAt { run, at });
+            self.rearm(run, Duration::ZERO, effects);
             self.build(run, 1, effects);
         }
         true
+    }
+
+    /// Starts `run`'s wall clock again from now, with `more` on top.
+    pub(super) fn rearm(&mut self, run: RunId, more: Duration, effects: &mut Vec<Effect>) {
+        let at = tokio::time::Instant::now() + more + self.tuning.wall_clock;
+        if let Ok(current) = self.current(run) {
+            current.control.0.end = at.into_std();
+            effects.push(Effect::ArmDeadlineAt { run, at });
+        }
+    }
+
+    /// `run` goes to the model on this computer: its deadline allows for a server that is loading it
+    /// or busy, and its first such step starts [`SLOW`].
+    pub(super) fn wait_for_local(&mut self, run: RunId, effects: &mut Vec<Effect>) {
+        self.rearm(run, crate::connections::local::FIRST_OUTPUT, effects);
+        if let Ok(current) = self.current(run)
+            && current.local_wait == LocalWait::NotYet
+        {
+            current.local_wait = LocalWait::Until(tokio::time::Instant::now() + SLOW);
+        }
+    }
+
+    /// When the shell is due to hear that the live run still waits for the model on this computer.
+    pub(crate) fn local_slow_at(&self) -> Option<tokio::time::Instant> {
+        match self.current.live()?.local_wait {
+            LocalWait::Until(at) => Some(at),
+            LocalWait::NotYet | LocalWait::Over => None,
+        }
+    }
+
+    pub(super) fn local_slow(&mut self, effects: &mut Vec<Effect>) {
+        if let Some(run) = self.current.live_mut()
+            && matches!(run.local_wait, LocalWait::Until(_))
+        {
+            run.local_wait = LocalWait::Over;
+            effects.push(Effect::Control(ControlToShell::LocalSlow { run: run.id }));
+        }
     }
 
     /// A typed turn on Claude Code that arrived while it was being found and has no sign-in for it
@@ -585,33 +793,35 @@ impl Coordinator {
         }
     }
 
-    /// Whether a send on `route` may go to `model`: on any route but the key's and the local
-    /// server's, yes; on those, only while the ready catalog offers the exact model and any
-    /// effort already in the body.
+    /// Ask `refusal` first: only a ready catalog can withdraw a model or level.
+    pub(super) fn withdrawn(&self, run: &Run) -> Option<UserError> {
+        let route = run.route?;
+        if route.kind == ConnectionKind::ChatGpt && run.chatgpt_granted {
+            return None;
+        }
+        let choice = run.snapshot.as_ref()?.choice.as_ref()?;
+        (!self.offered(route, Some(choice.model.as_str()), run.effective_effort))
+            .then(model_unavailable)
+    }
+
     pub(super) fn offered(
         &self,
         route: Route,
         model: Option<&str>,
         effort: Option<Effort>,
     ) -> bool {
-        if !matches!(
-            route.kind,
-            ConnectionKind::AnthropicKey | ConnectionKind::LocalChat
-        ) {
-            return true;
-        }
-        let (Availability::Ready(ready), Some(model)) = (self.availability_of(route.kind), model)
-        else {
+        let Availability::Ready(ready) = self.availability_of(route.kind) else {
             return false;
         };
-        ready.models.iter().any(|offered| {
-            offered.slug.as_str() == model
-                && effort.is_none_or(|level| {
-                    offered
-                        .supported_efforts
-                        .is_some_and(|set| set.contains(level))
-                })
-        })
+        ready.trusted()
+            || ready.models.iter().any(|offered| {
+                Some(offered.slug.as_str()) == model
+                    && effort.is_none_or(|level| {
+                        offered
+                            .supported_efforts
+                            .is_some_and(|set| set.contains(level))
+                    })
+            })
     }
 
     /// Why a run on `route` can't go on, if it can't: another sign-in on its kind needs a sign-in
@@ -637,7 +847,7 @@ impl Coordinator {
     /// notice's Sign in starts `ChatGPT`'s.
     pub(super) fn route_for(
         &self,
-        arrived: Arrived,
+        arrived: &Arrived,
         choice: Option<&ModelChoice>,
     ) -> Result<Route, UserError> {
         let kind = choice.map_or(ConnectionKind::ChatGpt, |choice| choice.connection);
@@ -654,8 +864,23 @@ impl Coordinator {
         }
     }
 
-    /// S4: a run's model must be in its route's catalog, as its first build read it. The
-    /// thread's choice is never changed, and nothing goes to another model.
+    /// The local server a turn arrived under, or why there was none.
+    pub(super) fn local_for(
+        &self,
+        arrived: &Arrived,
+    ) -> Result<super::store_op::LocalArrival, UserError> {
+        arrived
+            .local()
+            .ok_or_else(|| match self.availability_of(ConnectionKind::LocalChat) {
+                Availability::Unavailable(reason) => reason.clone(),
+                Availability::Ready(_) | Availability::Finding => {
+                    ErrorKey::LocalNotAnswering.into()
+                }
+            })
+    }
+
+    /// `answers_on` checks the catalog for a hold or typed picture. A run's first build
+    /// checks the model and level together in `resolve_effort`.
     pub(super) fn unlisted(
         &self,
         kind: ConnectionKind,
@@ -664,28 +889,33 @@ impl Coordinator {
         let Availability::Ready(ready) = self.availability_of(kind) else {
             return Some(sign_in_needed());
         };
-        let listed = choice
-            .is_some_and(|choice| ready.models.iter().any(|model| model.slug == choice.model));
-        (!listed && !ready.trusted()).then(model_unavailable)
+        (!ready.lists(choice)).then(model_unavailable)
     }
 
-    pub(super) fn resolve_chatgpt_effort(
+    pub(super) fn resolve_effort(
         &self,
         route: Route,
         choice: Option<&ModelChoice>,
-    ) -> Option<Effort> {
-        let choice = choice.filter(|choice| choice.connection == route.kind)?;
+    ) -> Result<Option<Effort>, UserError> {
         let Availability::Ready(ready) = self.availability_of(route.kind) else {
-            return None;
+            return Err(model_unavailable());
         };
         if route.tag != ready.connection {
-            return None;
+            return Err(model_unavailable());
         }
+        if ready.trusted() {
+            return Ok(None);
+        }
+        let choice = choice
+            .filter(|choice| choice.connection == route.kind)
+            .ok_or_else(model_unavailable)?;
         let model = ready
             .models
             .iter()
-            .find(|model| model.slug == choice.model)?;
-        Some(effective_effort(model.supported_efforts?, choice.effort))
+            .find(|model| model.slug == choice.model)
+            .ok_or_else(model_unavailable)?;
+        admit_effort(route.kind, model.supported_efforts, choice.effort)
+            .map_err(|_| model_unavailable())
     }
 
     /// The dev fixture's draw calls draw without being offered.
@@ -714,6 +944,7 @@ impl Coordinator {
                 Some(error)
             }
             Finish::Failed(EngineFailure::ClaudeSignedOut { notice, .. }) => Some(notice),
+            Finish::Failed(EngineFailure::ClaudeProvider(key)) => Some(key.into()),
             Finish::Failed(EngineFailure::Access(None)) => Some(
                 route
                     .and_then(|route| self.refusal(route))
@@ -733,7 +964,11 @@ impl Coordinator {
         }
     }
 
-    /// Ends the current run as failed, telling the shell why.
+    /// Ends the current run as failed, telling the shell why. A generic `Engine` refusal before
+    /// any grant that could carry this user turn is saved as `NotSent` with the cause
+    /// `history_failure::refused` gives it: an inline
+    /// rewrite may have sent the previous summary, never this turn. Any other failure, and any
+    /// after that grant, stays as given.
     #[track_caller]
     pub(super) fn fail_with(
         &mut self,
@@ -742,7 +977,28 @@ impl Coordinator {
         reason: UserError,
         effects: &mut Vec<Effect>,
     ) -> Result<(), Stale> {
-        self.current(run)?.error = Some(reason);
+        let current = self.current(run)?;
+        let refused = super::history_failure::refused(reason.key());
+        current.error = Some(reason);
+        let failure = match failure {
+            Failure::Engine if current.progress.first_grant.is_none() => {
+                super::history_failure::from_evidence(
+                    current,
+                    refused,
+                    Some(DeliveryProof::NotSent),
+                )
+            }
+            failure => failure,
+        };
+        // What history saves proves only that a turn was never sent: a refusal it keeps as not
+        // accepted may have been cut.
+        let unsent = matches!(
+            failure,
+            Failure::Connection(failure) if failure.delivery == DeliveryProof::NotSent
+        );
+        if self.fall_back(failure, unsent.then_some(Proof::Unsent), effects) {
+            return Ok(());
+        }
         self.fail(run, failure, effects)
     }
 }

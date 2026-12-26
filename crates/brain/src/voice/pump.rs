@@ -7,23 +7,24 @@
 mod tests;
 
 use std::future;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-use kumochi_protocol::message::{RunId, SegmentId};
+use kumochi_protocol::message::{Content, RunId, SegmentId, SpokenLanguage};
+use kumochi_protocol::voice::VoicePart;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 use super::gpu::Resident;
-use super::tts::{Speak, TtsError, TtsEvent, TtsHandle};
+use super::supertonic;
+use super::tts::{OPENING, Speak, TtsError, TtsEvent, TtsHandle};
 
 /// TTS events one Speak's channel holds before the TTS thread parks [guess].
 const CHANNEL: usize = 4;
 
 // shortcut: five seconds is provisional until first PCM is measured on the current build.
 const FIRST_PCM_LIMIT: Duration = Duration::from_secs(5);
-const GPU_FIRST_PCM_LIMIT: Duration = Duration::from_secs(15);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OutputMode {
@@ -43,7 +44,20 @@ struct Active {
     segment: SegmentId,
     generation: u32,
     events: mpsc::Receiver<TtsEvent>,
+    /// The Supertonic this Speak uses, if it does: once that retires, no more of its audio is
+    /// forwarded, however long ago it was made.
+    supertonic: Option<Weak<supertonic::Resident>>,
     first_pcm: Option<Instant>,
+    /// The rate and text to speak again on the CPU if the GPU fails; `None` once that can't happen.
+    retry: Option<(u32, String)>,
+}
+
+struct Preview {
+    ask: u64,
+    until: Instant,
+    segment: SegmentId,
+    rate: u32,
+    text: Content,
 }
 
 pub(crate) struct Pump {
@@ -51,9 +65,21 @@ pub(crate) struct Pump {
     output: OutputMode,
     /// The run whose speech the pump serves; only a Speak changes it.
     run: Option<RunId>,
-    gpu: Option<Arc<Resident>>,
+    /// The language the run speaks, kept if the setting changes during it.
+    language: SpokenLanguage,
+    /// The GPU voice the run speaks with, or `None` for the CPU's. Weak: only the voice's owner
+    /// keeps it, and its container, alive.
+    gpu: Option<Weak<Resident>>,
+    /// The CPU voice for what Phonon can't speak, as the runtime last found it. Weak for the same
+    /// reason.
+    supertonic: Option<Weak<supertonic::Resident>>,
+    /// How long a GPU voice has to make a reply's [`OPENING`]: as long as that takes to play.
+    opening: Duration,
+    /// Whether any of the run's audio was forwarded, after which it never changes voice.
+    heard: bool,
     /// Samples the pump may still read: granted minus read. A frame may overshoot it.
     credit: u64,
+    preview: Option<Preview>,
     active: Option<Active>,
     /// The one event read ahead: audio waiting for credit, which nothing passes.
     held: Option<TtsEvent>,
@@ -79,8 +105,13 @@ impl Pump {
             tts,
             output: OutputMode::Legacy,
             run: None,
+            language: SpokenLanguage::default(),
             gpu: None,
+            supertonic: None,
+            opening: OPENING,
+            heard: false,
             credit: 0,
+            preview: None,
             active: None,
             held: None,
         }
@@ -90,50 +121,116 @@ impl Pump {
         self.output = output;
     }
 
+    /// Gives a GPU voice `limit` for a reply's opening, however slowly a test runs.
+    #[cfg(test)]
+    pub(crate) fn set_opening(&mut self, limit: Duration) {
+        self.opening = limit;
+    }
+
+    /// The voice the next Speaks use for what Phonon can't speak.
+    pub(crate) fn set_supertonic(&mut self, voice: Option<&Arc<supertonic::Resident>>) {
+        self.supertonic = voice.map(Arc::downgrade);
+    }
+
     /// The TTS handle the pump reads, for loads and unloads.
     pub(crate) fn tts(&self) -> &TtsHandle {
         &self.tts
     }
 
-    /// Hands TTS one segment of `run` at the output `rate`, ending any Speak still held.
+    /// Hands TTS one segment of `run` at the output `rate`, ending any Speak still held. A run's
+    /// first segment sets its language and its voice.
     pub(crate) fn speak(
         &mut self,
         run: RunId,
         segment: SegmentId,
         rate: u32,
         text: String,
+        language: SpokenLanguage,
         available_gpu: Option<Arc<Resident>>,
     ) {
-        self.serve(run, available_gpu);
+        let available_gpu = available_gpu.filter(|gpu| gpu.usable());
+        self.serve(run, language, available_gpu.as_ref());
         self.stop();
-        let (out, events) = mpsc::channel(CHANNEL);
-        let generation = self.tts.generation();
-        let speak = Speak {
-            segment: segment.0,
-            generation,
+        self.dispatch(segment, rate, text);
+    }
+
+    pub(crate) fn wait_for_gpu(
+        &mut self,
+        run: RunId,
+        segment: SegmentId,
+        rate: u32,
+        text: Content,
+        language: SpokenLanguage,
+        ask: u64,
+    ) {
+        self.serve(run, language, None);
+        self.preview = Some(Preview {
+            ask,
+            until: Instant::now() + OPENING,
+            segment,
             rate,
             text,
-            out,
-            gpu: self.gpu.clone(),
-        };
-        // A busy owner drops the Speak, which closes `events`: the segment fails like any
-        // stream that ends early.
-        let dispatched = self.tts.try_speak(speak).is_ok();
-        if !dispatched {
-            tracing::warn!("tts was busy; the segment fails");
+        });
+    }
+
+    pub(crate) fn waiting_for_gpu(&self) -> Option<u64> {
+        self.preview.as_ref().map(|preview| preview.ask)
+    }
+
+    pub(crate) fn start_preview(&mut self, gpu: Option<Arc<Resident>>) {
+        if let Some(preview) = self.preview.take() {
+            self.gpu = gpu
+                .filter(|_| Instant::now() < preview.until)
+                .as_ref()
+                .map(Arc::downgrade);
+            self.dispatch(preview.segment, preview.rate, preview.text.into_string());
         }
+    }
+
+    fn dispatch(&mut self, segment: SegmentId, rate: u32, text: String) {
+        let retry = (self.gpu.is_some() && !self.heard).then(|| (rate, text.clone()));
+        let (out, events) = mpsc::channel(CHANNEL);
+        let generation = self.tts.generation();
+        // A lost GPU voice or a busy owner drops the Speak, which closes `events`: the segment
+        // fails like any stream that ends early.
+        let mut supertonic = None;
+        let dispatched = match self.gpu.as_ref().map(Weak::upgrade) {
+            Some(None) => {
+                tracing::warn!("the reply's GPU voice is gone; the segment fails");
+                false
+            }
+            gpu => {
+                let gpu = gpu.flatten();
+                supertonic = self
+                    .supertonic
+                    .clone()
+                    .filter(|_| gpu.is_none() && self.language != SpokenLanguage::English);
+                let speak = Speak {
+                    segment: segment.0,
+                    generation,
+                    rate,
+                    text,
+                    language: self.language,
+                    out,
+                    gpu,
+                    opening: retry.is_some().then_some(self.opening),
+                    supertonic: supertonic.as_ref().and_then(Weak::upgrade),
+                };
+                let sent = self.tts.try_speak(speak).is_ok();
+                if !sent {
+                    tracing::warn!("tts was busy; the segment fails");
+                }
+                sent
+            }
+        };
         self.active = Some(Active {
             segment,
             generation,
             events,
-            first_pcm: (dispatched && self.output == OutputMode::Conducted).then(|| {
-                Instant::now()
-                    + if self.gpu.is_some() {
-                        GPU_FIRST_PCM_LIMIT
-                    } else {
-                        FIRST_PCM_LIMIT
-                    }
-            }),
+            supertonic,
+            first_pcm: (dispatched && self.output == OutputMode::Conducted)
+                .then(|| Instant::now() + FIRST_PCM_LIMIT),
+            retry,
         });
     }
 
@@ -198,39 +295,97 @@ impl Pump {
 
     /// The next TTS event for the run served. Audio waits for credit; `Done`, a failure, or a
     /// stream that closes without `Done` (a synthesis failure) don't, though they never pass
-    /// audio still waiting. Pending while there's nothing to forward; it's cancel-safe.
+    /// audio still waiting. A GPU failure before any of the run's audio was forwarded isn't one of
+    /// them: the CPU speaks that segment again, and the rest of the run. Any later one is
+    /// [`TtsError::GpuVoice`], which ends the run's speech. Pending while there's nothing to
+    /// forward; it's cancel-safe.
     pub(crate) async fn next(&mut self) -> (RunId, TtsEvent) {
-        let (Some(run), Some(active)) = (self.run, self.active.as_mut()) else {
-            return future::pending().await;
-        };
-        if self.held.is_none() {
-            let event = active
-                .events
-                .recv()
-                .await
-                .unwrap_or_else(|| closed(active.segment));
-            active.first_pcm = None;
-            self.held = Some(event);
+        if let Some(preview) = &self.preview {
+            tokio::time::sleep_until(preview.until).await;
+            self.start_preview(None);
         }
-        if self.credit == 0 && matches!(self.held, Some(TtsEvent::Pcm { .. })) {
-            return future::pending().await;
-        }
-        let event = self.held.take().expect("an event was just held");
-        match &event {
-            TtsEvent::Pcm { samples, .. } => {
-                let read = u64::try_from(samples.len()).unwrap_or(u64::MAX);
-                self.credit = self.credit.saturating_sub(read);
+        loop {
+            let (Some(run), Some(active)) = (self.run, self.active.as_mut()) else {
+                return future::pending().await;
+            };
+            if self.held.is_none() {
+                let event = active
+                    .events
+                    .recv()
+                    .await
+                    .unwrap_or_else(|| closed(active.segment));
+                active.first_pcm = None;
+                self.held = Some(event);
             }
-            TtsEvent::Done { .. } | TtsEvent::Failed { .. } => self.active = None,
+            if matches!(self.held, Some(TtsEvent::Pcm { .. })) {
+                let retired = |voice: &Weak<supertonic::Resident>| {
+                    voice.upgrade().is_none_or(|voice| !voice.usable())
+                };
+                if active.supertonic.as_ref().is_some_and(retired) {
+                    let segment = active.segment;
+                    self.stop();
+                    return (run, closed(segment));
+                }
+                if self.credit == 0 {
+                    return future::pending().await;
+                }
+            }
+            let mut event = self.held.take().expect("an event was just held");
+            match &mut event {
+                TtsEvent::Pcm { samples, .. } => {
+                    if !self.heard
+                        && let Some(voice) = self.gpu.as_ref().and_then(Weak::upgrade)
+                    {
+                        voice.admission().missed_opening = false;
+                    }
+                    self.heard = true;
+                    active.retry = None;
+                    let read = u64::try_from(samples.len()).unwrap_or(u64::MAX);
+                    self.credit = self.credit.saturating_sub(read);
+                }
+                TtsEvent::Done { .. } => self.active = None,
+                TtsEvent::Failed { error, .. } => {
+                    let (segment, retry) = (active.segment, active.retry.take());
+                    self.active = None;
+                    if let Some((rate, text)) = retry {
+                        tracing::warn!("the GPU voice failed before any sound; the CPU speaks");
+                        self.gpu = None;
+                        self.dispatch(segment, rate, text);
+                        continue;
+                    }
+                    if self.gpu.is_some() {
+                        *error = TtsError::GpuVoice;
+                    }
+                }
+            }
+            return (run, event);
         }
-        (run, event)
     }
 
-    fn serve(&mut self, run: RunId, available_gpu: Option<Arc<Resident>>) {
+    pub(crate) fn serves(&self, run: RunId) -> bool {
+        self.run == Some(run)
+    }
+
+    /// The run whose speech removing `part` stops: it speaks with that voice, or in a language
+    /// spoken only while that voice is installed.
+    pub(crate) fn needing(&self, part: VoicePart) -> Option<RunId> {
+        let needs = part == VoicePart::speaking(self.language)
+            || part == VoicePart::SpokenRepliesGpu && self.gpu.is_some();
+        self.run.filter(|_| needs)
+    }
+
+    fn serve(
+        &mut self,
+        run: RunId,
+        language: SpokenLanguage,
+        available_gpu: Option<&Arc<Resident>>,
+    ) {
         if self.run != Some(run) {
             self.stop();
             self.run = Some(run);
-            self.gpu = available_gpu.filter(|gpu| gpu.usable());
+            self.language = language;
+            self.gpu = available_gpu.map(Arc::downgrade);
+            self.heard = false;
             self.credit = 0;
         }
     }
@@ -238,6 +393,7 @@ impl Pump {
     /// Moves TTS's generation and drops the receiver and any held event, which fences every
     /// event still coming.
     fn stop(&mut self) {
+        self.preview = None;
         self.held = None;
         if self.active.take().is_some() {
             self.tts.cancel();

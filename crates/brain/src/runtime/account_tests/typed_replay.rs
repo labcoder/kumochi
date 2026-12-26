@@ -227,6 +227,7 @@ async fn sign_out_closes_an_active_responses_stream_and_refuses_the_next_turn() 
                 DataToShell::Models {
                     connection: ConnectionKind::ChatGpt,
                     models,
+                    ..
                 } if models.is_empty() => {}
                 DataToShell::RunEnd { run } => {
                     assert_eq!(run, next);
@@ -250,7 +251,10 @@ async fn sign_out_closes_an_active_responses_stream_and_refuses_the_next_turn() 
     brain.close().await;
     assert_eq!(
         outcomes(&scratch),
-        [outcome("failed", "engine"), outcome("failed", "engine")]
+        [
+            outcome("failed", "engine"),
+            outcome("failed", "connection/refused/not_sent")
+        ]
     );
 }
 
@@ -396,7 +400,10 @@ async fn typed_replay_stop_during_refresh_does_not_send_the_stopped_turn() {
     brain.close().await;
     assert_eq!(
         outcomes(&scratch),
-        [outcome("interrupted", "stop"), ("done".into(), None)]
+        [
+            outcome("interrupted", "connection/stopped/not_sent"),
+            ("done".into(), None)
+        ]
     );
     assert_eq!(
         saved_refresh(&scratch, &store),

@@ -7,7 +7,9 @@
 //! newer ask is freed here and reported `Discarded`, and `unload` only touches its own ask.
 
 mod gpu;
+pub(crate) use gpu::OPENING;
 mod phonon;
+mod supertonic;
 #[cfg(test)]
 mod tests;
 
@@ -15,15 +17,15 @@ use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use tokio::runtime::Handle;
 use tokio::sync::mpsc::{self, error::TrySendError};
 use tokio::sync::watch;
 
-use super::gpu::Resident;
-use super::{LoadEvent, Reports};
+use super::{LoadEvent, Reports, gpu as gpu_voice, supertonic as cpu_voice};
 use kumochi_audio::Resampler;
-use kumochi_protocol::message::MAX_SEGMENT_SECONDS;
+use kumochi_protocol::message::{MAX_SEGMENT_SECONDS, SpokenLanguage};
 
 pub(crate) const SAMPLE_RATE: u32 = 24_000;
 pub(crate) use kumochi_protocol::message::MAX_SAY_BYTES;
@@ -42,16 +44,25 @@ pub(crate) enum TtsError {
     NotLoaded,
     #[error("the text can't be spoken")]
     Text,
+    #[error("no loaded voice speaks this language")]
+    Language,
     #[error("spoken replies failed to load")]
     Load,
     #[error("the speech model path is unsafe")]
     ModelPath,
     #[error("speech synthesis failed")]
     Synthesis,
+    #[error("the GPU voice missed its opening deadline")]
+    SlowOpening,
+    #[error("the GPU voice was still cancelling an earlier request")]
+    Cancelling,
     #[error("speech synthesis produced an invalid sample")]
     NonFinite,
     #[error("the speech is longer than 30 seconds")]
     TooLong,
+    /// The reply's GPU voice failed after some of the reply was heard. No other voice may finish it.
+    #[error("the reply's GPU voice failed")]
+    GpuVoice,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,8 +94,14 @@ pub(crate) struct Speak {
     /// The output rate the audio is resampled to; a checked rate.
     pub rate: u32,
     pub text: String,
+    pub language: SpokenLanguage,
     pub out: mpsc::Sender<TtsEvent>,
-    pub gpu: Option<Arc<Resident>>,
+    pub gpu: Option<Arc<gpu_voice::Resident>>,
+    /// While nothing of the reply was heard: how long `gpu` has to make its first [`OPENING`] of
+    /// audio, all of it held until then, before the Speak fails with nothing sent.
+    pub opening: Option<Duration>,
+    /// The voice for what Phonon can't speak, or `None` while it isn't ready.
+    pub supertonic: Option<Arc<cpu_voice::Resident>>,
 }
 
 impl Speak {
@@ -316,10 +333,9 @@ impl Owner {
                         }
                     }
                 }
-                Next::Speak(speak) => match &engine {
-                    Some((_, loaded)) => self.speak(loaded, &speak),
-                    None => speak.fail(TtsError::NotLoaded),
-                },
+                Next::Speak(speak) => {
+                    self.speak(engine.as_ref().map(|(_, loaded)| loaded), &speak);
+                }
             }
         }
     }
@@ -372,15 +388,18 @@ impl Owner {
     }
 
     /// Returning drops the stream, which stops and joins Phonon's workers on this thread.
-    fn speak<E: Engine>(&mut self, engine: &E, speak: &Speak) {
+    fn speak<E: Engine>(&mut self, engine: Option<&E>, speak: &Speak) {
         let mine = speak.generation;
         if self.moved(mine) {
             return;
         }
-        if speak.text.is_empty() || speak.text.len() > MAX_SAY_BYTES || speak.text.contains('\0') {
-            self.deliver(&speak.out, mine, failed(speak.segment, TtsError::Text));
+        let failure = if speak.text.is_empty()
+            || speak.text.len() > MAX_SAY_BYTES
+            || speak.text.contains('\0')
+        {
+            Some(TtsError::Text)
         } else if let Some(voice) = &speak.gpu {
-            let text = crate::voice_gpu::text::english(&speak.text);
+            let text = crate::voice_gpu::text::spelled(speak.language, &speak.text);
             let runtime = self.runtime.clone();
             let _entered = runtime.enter();
             let stream = gpu::frames(
@@ -390,23 +409,44 @@ impl Owner {
                 runtime.clone(),
                 self.generation.clone(),
             );
-            self.synthesize(speak, (voice.rate, 1.0), stream);
-        } else {
+            let failure = self.synthesize(speak, (voice.rate, 1.0), stream);
+            match failure {
+                Some(TtsError::SlowOpening) => voice.missed_opening(),
+                Some(TtsError::Cancelling) | None => {}
+                Some(_) => voice.lost(),
+            }
+            failure
+        } else if speak.language != SpokenLanguage::English {
+            match &speak.supertonic {
+                Some(voice) => {
+                    let text = crate::voice_gpu::text::spelled(speak.language, &speak.text);
+                    let (runtime, generation) = (self.runtime.clone(), self.generation.clone());
+                    let stream = supertonic::frames(voice, &text, speak, runtime, generation);
+                    self.synthesize(speak, (voice.rate, 1.0), stream)
+                }
+                None => Some(TtsError::Language),
+            }
+        } else if let Some(engine) = engine {
             match engine.stream(&speak.text) {
                 Ok(stream) => self.synthesize(speak, engine.format(), stream),
-                Err(error) => {
-                    self.deliver(&speak.out, mine, failed(speak.segment, error));
-                }
+                Err(error) => Some(error),
             }
+        } else {
+            Some(TtsError::NotLoaded)
+        };
+        if let Some(error) = failure {
+            self.deliver(&speak.out, mine, failed(speak.segment, error));
         }
     }
 
+    /// Speaks `stream` and says how it failed, which the caller delivers. A Speak that was stopped
+    /// didn't fail.
     fn synthesize(
         &mut self,
         speak: &Speak,
         (source_rate, gain): (u32, f32),
         mut stream: impl Iterator<Item = Result<Vec<f32>, TtsError>>,
-    ) {
+    ) -> Option<TtsError> {
         let Speak {
             segment,
             generation: mine,
@@ -420,11 +460,11 @@ impl Owner {
         let (mut total, mut audio) = (0usize, Vec::new());
         loop {
             if self.moved(mine) || out.is_closed() {
-                return;
+                return None;
             }
             let frame = stream.next();
-            if self.moved(mine) {
-                return;
+            if self.moved(mine) || out.is_closed() {
+                return None;
             }
             audio.clear();
             let ended = match frame {
@@ -436,14 +476,8 @@ impl Owner {
                     resampler.push(&frame, &mut audio);
                     false
                 }
-                Some(Ok(_)) => {
-                    self.deliver(out, mine, failed(segment, TtsError::NonFinite));
-                    return;
-                }
-                Some(Err(error)) => {
-                    self.deliver(out, mine, failed(segment, error));
-                    return;
-                }
+                Some(Ok(_)) => return Some(TtsError::NonFinite),
+                Some(Err(error)) => return Some(error),
             };
             total += audio.len();
             let pcm = to_pcm(&audio, gain);
@@ -452,14 +486,13 @@ impl Owner {
                 None => Some(TtsError::NonFinite),
                 Some(_) => None,
             };
-            if let Some(error) = failure {
-                self.deliver(out, mine, failed(segment, error));
-                return;
+            if failure.is_some() {
+                return failure;
             }
             if let Some(samples) = pcm.filter(|samples| !samples.is_empty())
                 && !self.deliver(out, mine, TtsEvent::Pcm { segment, samples })
             {
-                return;
+                return None;
             }
             if ended {
                 break;
@@ -469,6 +502,7 @@ impl Owner {
             let total = u32::try_from(total).unwrap_or(u32::MAX);
             self.deliver(out, mine, TtsEvent::Done { segment, total });
         }
+        None
     }
 
     /// Sends without ever blocking on a full channel: it waits for room or for the generation to

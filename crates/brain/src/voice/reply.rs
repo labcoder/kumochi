@@ -20,7 +20,7 @@ use std::ops::Range;
 use kumochi_protocol::message::{
     Cursor, MAX_AHEAD_SEGMENTS, MAX_SAY_BYTES, MAX_SEGMENTS_PER_RUN, MAX_UNPLAYED_SECONDS,
     OutputGeneration, RunId, SceneId, SegmentId, SegmentStart, SpeechDecision, SpeechDispatch,
-    SpeechPcm, SpeechPromise, SpeechRetirement, StepRef,
+    SpeechPcm, SpeechPromise, SpeechRetirement, SpokenLanguage, StepRef,
 };
 
 use super::segment::{Cut, Segmenter};
@@ -40,6 +40,7 @@ pub(crate) enum Speech {
     Speak {
         segment: SegmentId,
         text: String,
+        language: SpokenLanguage,
     },
     /// Send the shell audio, or a segment's final chunk.
     Pcm(SpeechPcm),
@@ -167,6 +168,8 @@ struct Segment {
 /// One spoken run's speech state, owned by the coordinator's run.
 pub(crate) struct Reply {
     run: RunId,
+    /// The language every segment is spoken in, however the setting changes meanwhile.
+    language: SpokenLanguage,
     rate: u32,
     generation: OutputGeneration,
     segmenter: Segmenter,
@@ -190,12 +193,14 @@ impl Reply {
     /// `rate` is the checked output rate from `AudioOutput`.
     pub(crate) fn new(
         run: RunId,
+        language: SpokenLanguage,
         rate: u32,
         generation: OutputGeneration,
         mode: ReportMode,
     ) -> Self {
         Self {
             run,
+            language,
             rate,
             generation,
             segmenter: Segmenter::default(),
@@ -226,6 +231,10 @@ impl Reply {
         self.retirement.is_some()
             && self.synthesis == Synthesis::Open
             && self.segments.len() < max_segments()
+            && !self
+                .segments
+                .first()
+                .is_some_and(|first| first.failed && first.sent == 0)
     }
 
     pub(crate) fn reply_end(&self, segment: SegmentId) -> Option<usize> {
@@ -279,6 +288,13 @@ impl Reply {
         reserved
     }
 
+    /// Whether a drawing step may wait for this reply's sentence. The voice for the other
+    /// languages takes about two seconds to start one.
+    // shortcut: English only until the next sentence is made ahead (OSC-2004).
+    pub(crate) fn times_steps(&self) -> bool {
+        self.language == SpokenLanguage::English
+    }
+
     /// Binds a reserved segment to its durable scene before announcing it. A producer that
     /// stopped during the write still owes an empty final, unless the run was revoked.
     pub(crate) fn publish_say(
@@ -323,6 +339,11 @@ impl Reply {
         self.closed = true;
         self.pump(out);
         self.progressed(out);
+    }
+
+    /// The answer is fully written: only its speech is left.
+    pub(crate) fn is_closed(&self) -> bool {
+        self.closed
     }
 
     /// Audio TTS made for `segment`, at the output rate. Audio for any other segment is stale.
@@ -847,6 +868,7 @@ impl Reply {
             out.push(Speech::Speak {
                 segment: id(next),
                 text,
+                language: self.language,
             });
             self.progressed(out);
         }
@@ -990,10 +1012,15 @@ impl fmt::Debug for Speech {
                 .field("start", start)
                 .field("output_generation", output_generation)
                 .finish(),
-            Self::Speak { segment, text } => f
+            Self::Speak {
+                segment,
+                text,
+                language,
+            } => f
                 .debug_struct("Speak")
                 .field("segment", segment)
                 .field("text", &text.len())
+                .field("language", language)
                 .finish(),
             Self::Pcm(pcm) => f.debug_tuple("Pcm").field(pcm).finish(),
             Self::DecisionTaken(key) => f.debug_tuple("DecisionTaken").field(key).finish(),

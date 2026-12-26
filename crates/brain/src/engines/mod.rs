@@ -31,7 +31,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use kumochi_protocol::message::{Effort, RunId, ThreadId, UserError};
+use kumochi_protocol::message::{ErrorKey, RunId, ThreadId, UserError};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::AbortHandle;
 use tokio::time::Instant;
@@ -180,7 +180,7 @@ impl SendGate {
     /// Waits for leave to send. A brain that's gone, or a coordinator that never answers
     /// because the round was dropped, means `Rebuild`: nothing is sent.
     pub async fn ask(&self) -> Answer {
-        self.ask_for(None, None).await
+        self.ask_for(None).await
     }
 
     /// As [`ask`](Self::ask), for a send whose lease is held for up to `hold` from now: one that
@@ -190,25 +190,15 @@ impl SendGate {
         expect(dead_code, reason = "C5b-1b's question round is the first caller")
     )]
     pub(crate) async fn ask_held(&self, hold: Duration) -> Answer {
-        self.ask_for(Some(hold), None).await
+        self.ask_for(Some(hold)).await
     }
 
-    pub(crate) async fn ask_anthropic(&self, effort: Option<Effort>) -> Answer {
-        self.ask_for(None, effort).await
-    }
-
-    async fn ask_for(&self, hold: Option<Duration>, effort: Option<Effort>) -> Answer {
+    async fn ask_for(&self, hold: Option<Duration>) -> Answer {
         let (answer, answered) = oneshot::channel();
         lock(&self.asks).push((self.key, answer));
-        let input = match effort {
-            Some(effort) => Input::AnthropicSendReady {
-                key: self.key,
-                effort,
-            },
-            None => Input::SendReady {
-                key: self.key,
-                hold,
-            },
+        let input = Input::SendReady {
+            key: self.key,
+            hold,
         };
         if self.inputs.send(input).is_err() {
             return Answer::Rebuild;
@@ -228,8 +218,8 @@ pub enum Answer {
 
 /// A granted send. Dropping it, wherever it is, reports `SendUnsent` on the store-reply channel,
 /// which the brain always drains, so a lost grant settles too; `SendSettled` instead once the
-/// transport has said it attempted a write of its request.
-// shortcut: Claude Code's ungranted text sends do not mark writes; only its granted seed does.
+/// transport has said it attempted a write of its request. One that carries words sent on to its
+/// model reports that at once too, with `SendWrote`: Claude Code's end can come much later, or never.
 #[derive(Debug)]
 #[must_use = "dropping a SendLease settles its send"]
 pub struct SendLease {
@@ -237,6 +227,8 @@ pub struct SendLease {
     /// `None` once abandoned.
     inputs: Option<mpsc::UnboundedSender<Input>>,
     unsent: bool,
+    /// It carries words the user sent on to its model.
+    words: bool,
     /// The coordinator's revocable grant for the picture the request carries.
     picture: Option<PictureGrant>,
     picture_receipt: Option<oneshot::Sender<PictureReceipt>>,
@@ -255,6 +247,7 @@ impl SendLease {
             lease,
             inputs: Some(inputs),
             unsent: true,
+            words: false,
             picture: None,
             picture_receipt: None,
         }
@@ -263,6 +256,16 @@ impl SendLease {
     /// Lets the send write only while `picture`, the grant for the picture it carries, is open.
     pub(crate) fn with_picture(mut self, picture: Option<PictureGrant>) -> Self {
         self.picture = picture;
+        self
+    }
+
+    /// With `words`, the send carries words the user sent on to its model.
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "whether it carries words sent on"
+    )]
+    pub(crate) fn with_words(mut self, words: bool) -> Self {
+        self.words = words;
         self
     }
 
@@ -304,6 +307,12 @@ impl crate::connections::model::Lease for SendLease {
 
     fn wrote(&mut self) {
         self.unsent = false;
+        if std::mem::take(&mut self.words)
+            && let Some(inputs) = &self.inputs
+            && inputs.send(Input::SendWrote { lease: self.lease }).is_err()
+        {
+            tracing::debug!("a send wrote after the brain ended");
+        }
     }
 
     fn carries_picture(&self) -> bool {
@@ -359,6 +368,8 @@ pub(crate) fn answer(asks: &Asks, key: SendKey, answer: Answer) {
 /// What an engine produces during a round.
 #[derive(Clone, PartialEq, Eq)]
 pub enum TurnEvent {
+    /// A local round's model produced its first output: the wait for it to load is over.
+    Began,
     /// More of the visible answer.
     TextDelta(String),
     /// Every text item the round opened has closed, so the text so far ends on a whole token.
@@ -417,6 +428,7 @@ pub enum TurnEvent {
 impl fmt::Debug for TurnEvent {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Began => f.write_str("Began"),
             Self::TextDelta(text) => f.debug_tuple("TextDelta").field(&text.len()).finish(),
             Self::TextClosed => f.write_str("TextClosed"),
             Self::TextOpened(phase) => f.debug_tuple("TextOpened").field(phase).finish(),
@@ -498,7 +510,9 @@ impl Finish {
             Self::ReceiptOrdered => FinishLog::of("receipt_ordered"),
             Self::Interrupted => FinishLog::of("interrupted"),
             Self::Failed(failure) => match failure {
-                EngineFailure::Provider => FinishLog::failed("provider"),
+                EngineFailure::Provider | EngineFailure::ClaudeProvider(_) => {
+                    FinishLog::failed("provider")
+                }
                 EngineFailure::Stream(Responses::Provider(error)) => FinishLog::refused(*error),
                 EngineFailure::Stream(failure) => FinishLog {
                     detail: Some(stream_kind(*failure)),
@@ -600,6 +614,7 @@ fn stream_kind(failure: crate::connections::model::error::Failure) -> &'static s
         Failure::Protocol => "protocol",
         Failure::Rebuild => "rebuild",
         Failure::Spent => "spent",
+        Failure::Unreachable => "unreachable",
         Failure::Transport => "transport",
         Failure::Withheld => "withheld",
         Failure::Request => "request",
@@ -612,6 +627,8 @@ fn stream_kind(failure: crate::connections::model::error::Failure) -> &'static s
 pub enum EngineFailure {
     /// The engine's provider reported the round failed.
     Provider,
+    /// A failed Claude Code result with a known assistant error, still subject to the status check.
+    ClaudeProvider(ErrorKey),
     /// The Responses stream failed, was refused, or broke its rules.
     Stream(crate::connections::model::error::Failure),
     /// The Anthropic stream failed, was refused, or broke its rules.
@@ -796,7 +813,10 @@ pub enum Refused {
 pub struct Cancel(AbortHandle, Arc<crate::platform::ConnectCut>);
 
 impl Cancel {
-    fn spawn(by: Option<Instant>, work: impl Future<Output = ()> + Send + 'static) -> Self {
+    pub(crate) fn spawn(
+        by: Option<Instant>,
+        work: impl Future<Output = ()> + Send + 'static,
+    ) -> Self {
         let stop = Arc::default();
         let work = crate::platform::connect_owned_scope(by, &stop, work);
         Self(tokio::spawn(work).abort_handle(), stop)
@@ -871,7 +891,8 @@ async fn collect(
             TurnEvent::TextDelta(delta) if text.len() + delta.len() <= limit => {
                 text.push_str(&delta);
             }
-            TurnEvent::TextClosed
+            TurnEvent::Began
+            | TurnEvent::TextClosed
             | TurnEvent::TextOpened(_)
             | TurnEvent::OutputItem { .. }
             | TurnEvent::KeyCall { .. }
@@ -1020,6 +1041,28 @@ mod tests {
         grant.close();
         drop(held);
         assert!(lease.admit().is_none());
+    }
+
+    /// A send that carries words sent on says so at its first write, not at its end, and any other
+    /// says nothing until its end. Mutations: say it for every send; say it at each write.
+    #[test]
+    fn a_send_with_words_sent_on_says_when_it_first_writes() {
+        use crate::connections::model::Lease as _;
+        for words in [false, true] {
+            let (_, inputs, mut received) = gated();
+            let mut held = SendLease::new(lease(), inputs).with_words(words);
+            assert!(received.try_recv().is_err(), "a grant alone");
+            held.wrote();
+            held.wrote();
+            let wrote = Input::SendWrote { lease: lease() };
+            assert_eq!(received.try_recv().ok(), words.then_some(wrote));
+            assert!(received.try_recv().is_err(), "once");
+            drop(held);
+            assert_eq!(
+                received.try_recv(),
+                Ok(Input::SendSettled { lease: lease() })
+            );
+        }
     }
 
     #[tokio::test]
@@ -1385,6 +1428,7 @@ more"
         for (failure, name) in [
             (Failure::Protocol, "protocol"),
             (Failure::Truncated, "truncated"),
+            (Failure::Unreachable, "unreachable"),
             (Failure::Transport, "transport"),
             (Failure::Request, "request"),
             (Failure::Incomplete, "incomplete"),

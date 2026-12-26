@@ -31,6 +31,7 @@ use kumochi_protocol::tap::{self, Direction, Record};
 
 use crate::hermetic::{self, Folders, Profile, Run};
 use crate::platform;
+use crate::stage_nsh;
 
 /// The cheapest current model the key route serves with tools.
 const MODEL: &str = "claude-haiku-5-5";
@@ -45,8 +46,9 @@ const LEDGER: &str = "anthropic-key.ledger";
 const STEP: Duration = Duration::from_mins(10);
 /// How long the final launch must stay without a key, a check or a run.
 const QUIET: Duration = Duration::from_secs(30);
-/// How long the shell gets to exit after its window is closed.
-const QUIT: Duration = Duration::from_secs(60);
+/// When the launch that only stays quiet quits on its own: well past [`QUIET`], so a slow start
+/// still leaves it whole.
+const QUIET_QUIT_MS: u64 = 60_000;
 /// How long the brain gets to open its pipe before the shell starts.
 const LISTEN: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_millis(250);
@@ -104,7 +106,7 @@ const PLAN: [Launch; 3] = [
             messages: 0,
         },
         steps: &[step(
-            "Paste key A into Settings > Accounts > Anthropic API key.",
+            "Paste key A into Settings > Connections > Anthropic API key.",
             None,
             Expect::Pasted,
         )],
@@ -198,8 +200,11 @@ pub(super) fn quiet() -> Result<()> {
 fn run_plan(plan: &[Launch]) -> Result<()> {
     let run = Run::begin("anthropic-key")?;
     let checked = (|| {
-        let (debug, took) =
-            hermetic::build(&["kumochi-shell", "kumochi-brain"], Profile::Debug, None)?;
+        let (debug, took) = hermetic::build(
+            &["kumochi-shell-nsh", "kumochi-brain"],
+            Profile::Debug,
+            None,
+        )?;
         println!("build_seconds={:.1}", took.as_secs_f64());
         let folders = run.folders("key")?;
         folders.choose_model("AnthropicKey", MODEL)?;
@@ -208,6 +213,8 @@ fn run_plan(plan: &[Launch]) -> Result<()> {
             .parent()
             .context("a launch folder has a parent")?
             .to_owned();
+        let bin = taps.join("bin");
+        stage_nsh::stage(&debug, &bin)?;
         // A run that spends nothing neither needs nor touches the ledger.
         let mut ledger = spends(plan)
             .then(|| ledger_path().and_then(|path| Ledger::create(&path)))
@@ -223,8 +230,8 @@ fn run_plan(plan: &[Launch]) -> Result<()> {
             );
             let tap = taps.join(format!("tap-{number}.bin"));
             supervise(
-                brain_command(&debug.join(BRAIN_EXE), &folders, &tap, launch.slice),
-                shell_command(&debug.join(SHELL_EXE), &folders),
+                brain_command(&bin.join(BRAIN_EXE), &folders, &tap, launch.slice),
+                shell_command(&bin.join(SHELL_EXE), &folders, launch.steps),
                 &tap,
                 launch.steps,
                 run.job(),
@@ -256,12 +263,20 @@ fn brain_command(brain: &Path, folders: &Folders, tap: &Path, slice: Slice) -> C
 
 /// The gate shell, with both key budgets at zero: a brain it starts, such as one replacing a
 /// brain that died, inherits them and can't open a single key connection.
-fn shell_command(shell: &Path, folders: &Folders) -> Command {
+fn shell_command(shell: &Path, folders: &Folders, steps: &[Step]) -> Command {
     let mut command = clean(shell, folders);
     command
         .env(LIVE_KEY_CATALOG_BUDGET_ENV, "0")
         .env(LIVE_KEY_MESSAGES_BUDGET_ENV, "0");
+    if quits_alone(steps) {
+        command.arg(format!("--quit-after-ms={QUIET_QUIT_MS}"));
+    }
     command
+}
+
+/// Whether the launch needs nobody at the desk, so its shell quits by itself.
+fn quits_alone(steps: &[Step]) -> bool {
+    steps.iter().all(|step| step.expect == Expect::Quiet)
 }
 
 fn clean(exe: &Path, folders: &Folders) -> Command {
@@ -358,8 +373,8 @@ impl Ledger {
 }
 
 /// Starts the launch's brain, then its shell once the brain listens, so the shell connects to that
-/// brain instead of starting one; runs the steps, then closes the shell and waits for every product
-/// process to exit.
+/// brain instead of starting one; runs the steps, then waits for the shell to quit, by the owner's
+/// hand unless it [quits alone](quits_alone), and for every product process to exit.
 fn supervise(
     mut brain: Command,
     mut shell: Command,
@@ -370,18 +385,12 @@ fn supervise(
     let image = std::fs::canonicalize(brain.get_program()).context("the gate brain's image")?;
     let mut brain = brain.spawn().context("starting the gate brain")?;
     let pipe = Pipe::Control.name(platform::gate_pipe::session_id()?);
-    let listen = Instant::now() + LISTEN;
-    while !platform::gate_pipe::listening(&pipe) {
-        ensure!(
-            brain.try_wait()?.is_none(),
-            "the gate brain exited before it listened"
-        );
-        ensure!(
-            Instant::now() < listen,
-            "the gate brain didn't listen in {LISTEN:?}"
-        );
-        thread::sleep(POLL);
-    }
+    await_limited(
+        || Ok(brain.try_wait()?.is_none()),
+        || platform::gate_pipe::listening(&pipe),
+        tap,
+        LISTEN,
+    )?;
     let mut child = shell.spawn().context("starting the gate shell")?;
     let ours = [brain.id(), child.id()];
     let mut cursor = 0;
@@ -396,9 +405,11 @@ fn supervise(
             crate::live::end(&mut brain),
         ]);
     }
-    platform::close_shell_window(&mut child).context("closing the gate shell")?;
+    if !quits_alone(steps) {
+        println!("Quit Kumochi from its tray menu.");
+    }
     let me = std::process::id();
-    let deadline = Instant::now() + QUIT;
+    let deadline = Instant::now() + STEP;
     loop {
         let running = platform::processes()?;
         if running.iter().all(|entry| entry.pid == me) {
@@ -410,14 +421,17 @@ fn supervise(
             Ok(false) => anyhow!(
                 "another product process started while the launch quit; the shell and brain were ended"
             ),
-            Ok(true) if Instant::now() >= deadline => anyhow!(
-                "the launch didn't exit in {QUIT:?} after the shell's window closed; the shell and \
-                 brain were ended"
-            ),
-            Ok(true) => {
-                thread::sleep(POLL);
-                continue;
-            }
+            Ok(true) => match quiet_after(tap, cursor) {
+                Err(error) => error,
+                Ok(()) if Instant::now() >= deadline => anyhow!(
+                    "the launch didn't exit in {STEP:?} after its last step; the shell and brain \
+                     were ended"
+                ),
+                Ok(()) => {
+                    thread::sleep(POLL);
+                    continue;
+                }
+            },
         };
         return crate::session::combine([
             Err(error),
@@ -425,6 +439,41 @@ fn supervise(
             crate::live::end(&mut brain),
         ]);
     }
+    quiet_after(tap, cursor)
+}
+
+/// Waits until the brain listens and has started its tap, so the shell never starts, and no key is
+/// asked for, beside a brain that ignores its slice. One build setting, debug assertions, turns on
+/// both the brain's request limits and its tap, in the same crate; without it the brain listens all
+/// the same, records nothing and has no limit.
+fn await_limited(
+    mut running: impl FnMut() -> Result<bool>,
+    listening: impl Fn() -> bool,
+    tap: &Path,
+    limit: Duration,
+) -> Result<()> {
+    let deadline = Instant::now() + limit;
+    loop {
+        let listens = listening();
+        if listens && File::open(tap).is_ok_and(|mut file| tap::read_header(&mut file).is_ok()) {
+            return Ok(());
+        }
+        ensure!(running()?, "the gate brain exited before it listened");
+        ensure!(
+            Instant::now() < deadline,
+            if listens {
+                "the gate brain listens but didn't start its tap, so its request limits aren't \
+                 proven; build it with debug assertions"
+            } else {
+                "the gate brain didn't listen in time"
+            }
+        );
+        thread::sleep(POLL.min(limit));
+    }
+}
+
+/// Fails if the brain reported anything after the last step but a key that is ready or gone.
+fn quiet_after(tap: &Path, cursor: usize) -> Result<()> {
     let after = &read(tap)?[cursor..];
     ensure!(
         after
@@ -733,7 +782,7 @@ mod tests {
     fn the_shell_and_any_brain_it_starts_get_no_key_budget_or_tap() {
         let dir = scratch::dir("anthropic-key-shell");
         let folders = Folders::create(&dir).expect("folders");
-        let command = shell_command(Path::new("kumochi.exe"), &folders);
+        let command = shell_command(Path::new("kumochi.exe"), &folders, PLAN[0].steps);
         let set = |name: &str| {
             command
                 .get_envs()
@@ -752,6 +801,28 @@ mod tests {
         );
         assert_eq!(set("LOCALAPPDATA"), None);
         assert_eq!(set("APPDATA"), None);
+    }
+
+    #[test]
+    fn only_the_launch_with_nothing_to_do_quits_by_itself() {
+        let dir = scratch::dir("anthropic-key-quit");
+        let folders = Folders::create(&dir).expect("folders");
+        let args = PLAN.each_ref().map(|launch| {
+            shell_command(Path::new("kumochi.exe"), &folders, launch.steps)
+                .get_args()
+                .map(OsStr::to_os_string)
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(
+            args,
+            [
+                vec![],
+                vec![],
+                vec![std::ffi::OsString::from("--quit-after-ms=60000")]
+            ],
+            "a launch with the owner at the desk is theirs to quit"
+        );
+        assert!(QUIET < Duration::from_millis(QUIET_QUIT_MS));
     }
 
     /// Product processes as (pid, parent, shell).
@@ -874,6 +945,51 @@ mod tests {
             !quits(&[(1, 0, false), (30, 10, true)]),
             "a shell the brain relaunched"
         );
+    }
+
+    /// A brain built without debug assertions listens, but has no request limit and starts no tap.
+    #[test]
+    fn a_brain_that_listens_without_its_tap_is_refused() {
+        let dir = scratch::dir("anthropic-key-limited");
+        let path = dir.join("tap.bin");
+        let ready = |running: bool, listening: bool| {
+            await_limited(
+                || Ok(running),
+                || listening,
+                &path,
+                Duration::from_millis(1),
+            )
+        };
+        assert!(ready(true, true).is_err(), "no tap");
+        fs::write(&path, "not a tap").expect("tap");
+        assert!(ready(true, true).is_err(), "not a tap's header");
+        let mut header = Vec::new();
+        tap::write_header(&mut header).expect("header");
+        fs::write(&path, header).expect("tap");
+        assert!(ready(true, false).is_err(), "it doesn't listen yet");
+        assert!(ready(false, false).is_err(), "it exited");
+        ready(true, true).expect("a limited brain that listens");
+    }
+
+    #[test]
+    fn a_record_after_the_last_step_stops_the_quit() {
+        let dir = scratch::dir("anthropic-key-quitting");
+        let path = dir.join("tap.bin");
+        let mut bytes = Vec::new();
+        tap::write_header(&mut bytes).expect("header");
+        fs::write(&path, &bytes).expect("tap");
+        quiet_after(&path, 0).expect("nothing more");
+        let error = Record {
+            pipe: Pipe::Control,
+            direction: Direction::ToShell,
+            op: "Error".to_owned(),
+            len: 0,
+            payload: None,
+        };
+        tap::write(&mut bytes, &error).expect("written");
+        fs::write(&path, &bytes).expect("tap");
+        assert!(quiet_after(&path, 0).is_err());
+        quiet_after(&path, 1).expect("a step already took it");
     }
 
     #[test]

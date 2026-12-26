@@ -9,18 +9,27 @@ use std::time::{Duration, Instant};
 use kumochi_protocol::message::KumoRate;
 use kumochi_shell_core::link::LinkState;
 use kumochi_shell_core::presence::frame_rate::Focus;
-use kumochi_shell_core::presence::geometry::peek::RoundedRect;
+use kumochi_shell_core::presence::geometry::peek::{KUMO_UNITS as BODY, RoundedRect};
 use kumochi_shell_core::presence::kumo::{
-    DONE, Facts, FrameState, IDLE_BLINK, Mood, Motion, Presenter, Run, Voice, Wake, voice_level,
+    Body, DONE, Facts, FrameState, IDLE_BLINK, Mood, Motion, Presenter, Run, Voice, Wake,
+    voice_level,
 };
 use kumochi_shell_core::voice::level::VoiceLevel;
 
 use crate::platform::shell::{DockGeometry, Told};
-use crate::ui::motion::between;
+use crate::ui::motion::{KumoTravel, between};
 use crate::ui::theme::{Backdrop, Look, Size};
 
+mod away;
+pub(crate) use away::Sheet;
 #[cfg(all(test, windows))]
 mod mounted_tests;
+mod puffs;
+pub(crate) use puffs::display_at;
+#[cfg(test)]
+pub(crate) use puffs::tests::DISPLAYS;
+mod smoke;
+use smoke::{Drift, Smoke};
 #[cfg(test)]
 mod tests;
 pub(crate) mod view;
@@ -28,10 +37,6 @@ pub(crate) mod view;
 /// Whether a Ready Kumo blinks at rest in the panel's header, where it's ambient. Off for now;
 /// the peek still blinks.
 const HEADER_BLINKS: bool = false;
-
-/// The drawn body's width in its own units, with the floor at 0. Kumo's width in points over
-/// this is the points in one unit.
-const BODY: f32 = 1.82;
 
 /// The drawn body's width over the presenter's cloud's, 1.82 to about 1.6: an offset in the
 /// presenter's units times this is the same offset in the drawing's.
@@ -51,7 +56,7 @@ pub(crate) struct Words {
     pub(crate) pose: [f32; 4],
     /// Each eye's centre, half width and half height, left then right.
     pub(crate) eyes: [[f32; 4]; 2],
-    /// Each eye's lid, smile and droop.
+    /// Each eye's lid, smile, droop and signed bend (positive down).
     pub(crate) lids: [[f32; 4]; 2],
     /// The inner light's colour and strength.
     pub(crate) light: [f32; 4],
@@ -59,12 +64,17 @@ pub(crate) struct Words {
     pub(crate) glow: [f32; 4],
     /// Grey mix, the mouth's opening, the rain and the rain's seconds.
     pub(crate) fx: [f32; 4],
+    lid_support: f32,
+    drift: f32,
 }
 
 impl Words {
     /// The words in the order `kumo.wgsl` indexes them, first in its one uniform.
-    pub(crate) fn packed(self) -> [[f32; 4]; 8] {
-        let ([left, right], [left_lid, right_lid]) = (self.eyes, self.lids);
+    pub(crate) fn packed(self, peek_share: f32) -> [[f32; 4]; 8] {
+        let ([mut left, mut right], [left_lid, right_lid]) = (self.eyes, self.lids);
+        let support = self.lid_support * peek_share;
+        left[3] += support;
+        right[3] += support;
         [
             self.pose, left, left_lid, right, right_lid, self.light, self.glow, self.fx,
         ]
@@ -95,7 +105,9 @@ pub(crate) fn words(pose: &FrameState) -> Words {
             pose.opacity,
         ],
         eyes,
-        lids: pose.eyes.map(|eye| [eye.lid, eye.smile, eye.droop, 0.0]),
+        lids: pose
+            .eyes
+            .map(|eye| [eye.lid, eye.smile, eye.droop, eye.lid_bend * RATIO]),
         light: [red, green, blue, pose.glow_k],
         glow: [
             LIGHT[0] + (pose.glow_pos.x - idle.glow_pos.x) * RATIO,
@@ -104,6 +116,8 @@ pub(crate) fn words(pose: &FrameState) -> Words {
             pose.rim_k,
         ],
         fx: [1.0 - pose.saturation, pose.mouth, pose.rain, pose.rain_secs],
+        lid_support: 0.0,
+        drift: 0.0,
     }
 }
 
@@ -120,6 +134,16 @@ const SPREAD: [f32; 2] = [0.93, 0.06];
 /// The box the shader draws around Kumo, in body units from the floor's centre: its half width,
 /// its rise and its drop. The light fades to nothing inside it.
 const BOX: [f32; 3] = [2.1, 2.4, 1.1];
+const HEADER_UNIT: f32 = 40.0 / BODY;
+/// Where Kumo's floor sits in an open panel, from the side the layout starts at and from the top.
+/// Text size doesn't move him.
+const HEADER_FLOOR: [f32; 2] = [40.0, 41.0];
+/// The width at that side of the panel that Kumo stands in, with the gap to what is beside him.
+pub(crate) const HEADER_ROOM: f32 = 68.0;
+
+const PUFF_WIDTH: f32 = 15.0;
+const PUFF_SCALE: f32 = 1.5;
+const PUFF_WOBBLE: f32 = 2.0;
 
 /// Where Kumo and the trail go in the overlay, in points.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -136,6 +160,8 @@ pub(crate) struct Place {
     pub(crate) puffs: [[f32; 4]; 3],
     /// The card: left, top and width.
     pub(crate) card: [f32; 3],
+    peek_share: f32,
+    header: f32,
 }
 
 impl Place {
@@ -145,108 +171,230 @@ impl Place {
     }
 
     /// The words the shader places by, in the order `kumo.wgsl` indexes them after the pose's.
-    pub(crate) fn packed(self) -> [[f32; 4]; 5] {
-        let [near, mid, far] = self.puffs;
+    fn packed(self, drift: f32) -> [[f32; 4]; 5] {
+        let [near, mid, far] = smoke::sample(self.puffs, drift);
         [self.k, [self.reach, 0.0, 0.0, 0.0], near, mid, far]
+    }
+
+    /// The same picture with the body at `body` instead of on its perch: the box moves with it at
+    /// its own size, its shadow and light leave the perch, and the trail fades.
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::as_conversions,
+        reason = "a place on the overlay fits layout points"
+    )]
+    fn lifted(self, body: Body, geometry: DockGeometry) -> Self {
+        if !self.drawn() {
+            return self;
+        }
+        let [left, top, width, height] = self.frame;
+        let [x, y, unit, perch] = self.k;
+        let scale = f64::from(geometry.scale);
+        let home = [left + x, top + y];
+        let [across, down] = [0, 1].map(|i| {
+            let at = (body.floor[i] - f64::from(geometry.envelope[i])) / scale;
+            at as f32 - home[i]
+        });
+        let away = across.hypot(down);
+        let held = (body.width / scale) as f32 / BODY;
+        let trail = (1.0 - away / TRAIL_FADE).max(0.0);
+        Self {
+            frame: [left + across, top + down, width, height],
+            k: [x, y, held, (perch * unit - away) / held],
+            puffs: self
+                .puffs
+                .map(|[x, y, unit, alpha]| [x - across, y - down, unit, alpha * trail]),
+            ..self
+        }
+    }
+
+    /// The same picture with his body out of sight, for where he isn't drawn: the trail stays.
+    fn vacated(self) -> Self {
+        let [_, y, unit, perch] = self.k;
+        Self {
+            k: [NOBODY, y, unit, perch],
+            ..self
+        }
+    }
+
+    /// Whether nothing shows in it: his body is out of sight and so is the trail.
+    fn empty(self) -> bool {
+        self.k[0] <= NOBODY && self.puffs.iter().all(|[.., alpha]| *alpha <= 0.0)
     }
 }
 
-/// Kumo on the foot of the dock's square for it (`Shapes::kumo`), as wide as the square or a
-/// preset's `width` points, with three still puffs from its crown, or from the card's side
-/// nearest the bar, to where the bar was. Where the window leaves less room above the card than
-/// the tallest pose needs, Kumo sits deeper in the card, so nothing is cut. At no `travel` he is
-/// on the bar, where an opening mounts him before it moves; whether a resting dock has one is
-/// its caller's. `header` blends the peek perch into the panel header.
-pub(crate) fn place(
-    geometry: DockGeometry,
-    width: Option<f32>,
-    travel: f32,
-    header: f32,
-) -> Option<Place> {
-    let local = |rect| geometry.local_shape(RoundedRect { rect, radius: 0.0 });
-    let [square_left, _, square_width, ..] = local(geometry.shapes.kumo());
-    let width = width.unwrap_or(square_width);
-    if !width.is_finite() || width <= 0.0 {
-        return None;
-    }
-    let [left, top, card_width, card_height, _] = geometry.local_shape(geometry.shapes.card());
-    let [bar_left, bar_top, bar_width, bar_height, _] =
-        geometry.local_shape(geometry.shapes.pill());
-    let [_, _, window_width, window_height, _] = local(geometry.envelope);
-    let [px, py, pw, ph, _] = geometry.local_shape(geometry.shapes.panel());
-    let peek_unit = width / BODY;
-    let settled_unit = between(peek_unit, 40.0 / BODY, header);
-    let header_x = px + 40.0_f32.min(pw * 0.5);
-    let header_y = py + 41.0_f32.min(ph);
-    let peek_x = square_left + square_width / 2.0;
-    let peek_y = (top + SINK * peek_unit).max(HEAD * peek_unit);
-    let (perch_x, perch_y) = (
-        between(peek_x, header_x, header),
-        between(peek_y, header_y, header),
-    );
-    // A work area too small for the card can leave a window too small for Kumo: its word alone
-    // then, not a cut cloud.
-    let [across, sag] = SPREAD.map(|part| part * settled_unit);
-    if perch_x < across || perch_x + across > window_width || perch_y + sag > window_height {
-        return Some(Place {
-            card: [left, top, card_width],
-            ..Place::default()
-        });
-    }
-    let bar = [bar_left + bar_width / 2.0, bar_top + bar_height / 2.0];
-    let unit = between(peek_unit * 0.35, settled_unit, travel);
-    let x = between(bar[0], perch_x, travel);
-    let y = between(bar[1], perch_y, travel);
-    let reach = (BOX[1] * unit).min(y);
-    let surface = between(bar[1], between(top, header_y, header), travel);
-    let near = if bar[1] < top {
-        [peek_x, peek_y - 1.014 * peek_unit]
-    } else if bar[1] > top + card_height {
-        [peek_x, top + card_height]
-    } else if bar[0] < left {
-        [left, top + card_height / 2.0]
-    } else {
-        [left + card_width, top + card_height / 2.0]
-    };
-    let panel_near = [bar[0].clamp(px, px + pw), bar[1].clamp(py, py + ph)];
-    let near =
-        std::array::from_fn(|i| between(bar[i], between(near[i], panel_near[i], header), travel));
-    let mut puffs = trail(near, bar, travel);
-    let mut edges = [
-        x - BOX[0] * unit,
-        y - reach,
-        x + BOX[0] * unit,
-        y + BOX[2] * unit,
-    ];
-    for [x, y, unit, alpha] in puffs {
-        if alpha > 0.0 {
+/// Where in its box a body is that nobody sees.
+const NOBODY: f32 = -1e5;
+
+/// How far, in points, Kumo leaves his perch before the trail is gone.
+pub(crate) const TRAIL_FADE: f32 = 24.0;
+
+/// Kumo as he rests on the open peek, which is what a press can take; none where the peek isn't
+/// open or has no room for him.
+pub(crate) fn pull_body(geometry: DockGeometry) -> Option<Body> {
+    body_at(geometry.peek_open().then_some(geometry)?, 1.0)
+}
+
+/// Kumo as he goes into the bar of a closed dock; none while the panel or a preview shows.
+pub(crate) fn bar_body(geometry: DockGeometry) -> Option<Body> {
+    let closed = geometry.visibility.is_some()
+        && !geometry.peek_open()
+        && geometry.panel.is_none()
+        && geometry.preview.is_none();
+    body_at(closed.then_some(geometry)?, 0.0)
+}
+
+/// Kumo `travel` of the way from the bar to the peek.
+fn body_at(geometry: DockGeometry, travel: f32) -> Option<Body> {
+    let step = (travel, 0.0);
+    let place = DockPlacement::new(geometry, None, false)?.at(KumoTravel {
+        glass: step,
+        body: step,
+    });
+    let scale = f64::from(geometry.scale);
+    place.drawn().then(|| Body {
+        floor: [0, 1].map(|i| {
+            f64::from(geometry.envelope[i]) + f64::from(place.frame[i] + place.k[i]) * scale
+        }),
+        width: f64::from(place.k[2] * BODY) * scale,
+    })
+}
+
+/// The fixed shader box and perches for one dock placement. The body and puffs move inside it,
+/// so a renderer still showing its last bitmap never stretches it to a different aspect ratio.
+#[derive(Clone, Copy, PartialEq)]
+struct DockPlacement {
+    frame: [f32; 4],
+    window: [f32; 2],
+    card: [f32; 3],
+    bar: [f32; 2],
+    peek: [f32; 2],
+    head: [f32; 2],
+    near: [[f32; 2]; 2],
+    peek_unit: f32,
+}
+
+impl DockPlacement {
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the layout's direction, as the platform gives it"
+    )]
+    fn new(geometry: DockGeometry, width: Option<f32>, rtl: bool) -> Option<Self> {
+        let local = |rect| geometry.local_shape(RoundedRect { rect, radius: 0.0 });
+        let [square_left, _, square_width, ..] = local(geometry.shapes.kumo());
+        let width = width.unwrap_or(square_width);
+        if !width.is_finite() || width <= 0.0 {
+            return None;
+        }
+        let [left, top, card_width, card_height, _] = geometry.local_shape(geometry.shapes.card());
+        let [x, y, w, h, _] = geometry.local_shape(geometry.shapes.pill());
+        let [_, _, window_width, window_height, _] = local(geometry.envelope);
+        let [px, py, pw, ph, _] = geometry.local_shape(geometry.shapes.panel());
+        let peek_unit = width / BODY;
+        let bar = [x + w / 2.0, y + h / 2.0];
+        let peek = [
+            square_left + square_width / 2.0,
+            (top + SINK * peek_unit).max(HEAD * peek_unit),
+        ];
+        let lead = HEADER_FLOOR[0].min(pw * 0.5);
+        let head = [
+            px + if rtl { pw - lead } else { lead },
+            py + HEADER_FLOOR[1].min(ph),
+        ];
+        let card_near = if bar[1] < top {
+            [peek[0], peek[1] - 1.014 * peek_unit]
+        } else if bar[1] > top + card_height {
+            [peek[0], top + card_height]
+        } else if bar[0] < left {
+            [left, top + card_height / 2.0]
+        } else {
+            [left + card_width, top + card_height / 2.0]
+        };
+        let panel_near = [bar[0].clamp(px, px + pw), bar[1].clamp(py, py + ph)];
+        let unit = peek_unit.max(HEADER_UNIT);
+        let mut edges = [
+            bar[0].min(peek[0]).min(head[0]) - BOX[0] * unit,
+            bar[1].min(peek[1]).min(head[1]) - BOX[1] * unit,
+            bar[0].max(peek[0]).max(head[0]) + BOX[0] * unit,
+            bar[1].max(peek[1]).max(head[1]) + BOX[2] * unit,
+        ];
+        let pad = PUFF_WOBBLE + 1.6 * PUFF_WIDTH * PUFF_SCALE / BODY;
+        for [x, y] in [bar, card_near, panel_near] {
             edges = [
-                edges[0].min(x - 1.5 * unit),
-                edges[1].min(y - 1.6 * unit),
-                edges[2].max(x + 1.5 * unit),
-                edges[3].max(y + 0.5 * unit),
+                edges[0].min(x - pad),
+                edges[1].min(y - pad),
+                edges[2].max(x + pad),
+                edges[3].max(y + pad),
             ];
         }
+        let x = edges[0].floor().max(0.0);
+        let y = edges[1].floor().max(0.0);
+        let w = edges[2].ceil().min(window_width) - x;
+        let h = edges[3].ceil().min(window_height) - y;
+        (w > 0.0 && h > 0.0).then_some(Self {
+            frame: [x, y, w, h],
+            window: [window_width, window_height],
+            card: [left, top, card_width],
+            bar,
+            peek,
+            head,
+            near: [card_near, panel_near],
+            peek_unit,
+        })
     }
-    let [x0, y0] = [edges[0].floor().max(0.0), edges[1].floor().max(0.0)];
-    let [x1, y1] = [
-        edges[2].ceil().min(window_width),
-        edges[3].ceil().min(window_height),
-    ];
-    if x1 <= x0 || y1 <= y0 {
-        return None;
+
+    fn at(self, journey: KumoTravel) -> Place {
+        let KumoTravel {
+            glass: (travel, header),
+            body: (body_travel, body_header),
+        } = journey;
+        let settled_unit = between(self.peek_unit, HEADER_UNIT, header);
+        let [perch_x, perch_y] =
+            std::array::from_fn(|i| between(self.peek[i], self.head[i], body_header));
+        let [across, sag] = SPREAD.map(|part| part * settled_unit);
+        if perch_x < across || perch_x + across > self.window[0] || perch_y + sag > self.window[1] {
+            return Place {
+                card: self.card,
+                header,
+                ..Place::default()
+            };
+        }
+        let [x0, y0, ..] = self.frame;
+        let [bar_x, bar_y] = self.bar;
+        let unit = between(self.peek_unit * 0.35, settled_unit, travel);
+        let x = between(bar_x, perch_x, body_travel);
+        let y = between(bar_y, perch_y, body_travel);
+        let surface = between(
+            bar_y,
+            between(self.card[1], self.head[1], body_header),
+            body_travel,
+        );
+        let near = std::array::from_fn(|i| {
+            between(
+                self.bar[i],
+                between(self.near[0][i], self.near[1][i], header),
+                travel,
+            )
+        });
+        let puffs =
+            trail(near, self.bar, travel).map(|[x, y, unit, alpha]| [x - x0, y - y0, unit, alpha]);
+        Place {
+            frame: self.frame,
+            k: [x - x0, y - y0, unit, (y - surface) / unit],
+            reach: (BOX[1] * unit).min(y) / unit,
+            puffs,
+            card: self.card,
+            peek_share: travel * (1.0 - header),
+            header,
+        }
     }
-    for puff in &mut puffs {
-        puff[0] -= x0;
-        puff[1] -= y0;
-    }
-    Some(Place {
-        frame: [x0, y0, x1 - x0, y1 - y0],
-        k: [x - x0, y - y0, unit, (y - surface) / unit],
-        reach: reach / unit,
-        puffs,
-        card: [left, top, card_width],
-    })
+}
+
+/// How far Kumo reaches at his widest and lowest in an open panel, from the side the layout starts
+/// at and from the top.
+#[cfg(test)]
+pub(crate) fn header_reach() -> [f32; 2] {
+    std::array::from_fn(|i| HEADER_FLOOR[i] + SPREAD[i] * HEADER_UNIT)
 }
 
 fn trail(near: [f32; 2], bar: [f32; 2], travel: f32) -> [[f32; 4]; 3] {
@@ -254,8 +402,8 @@ fn trail(near: [f32; 2], bar: [f32; 2], travel: f32) -> [[f32; 4]; 3] {
     let length = across.hypot(down).max(1.0);
     [(0.2_f32, 0.0_f32), (0.5, 2.1), (0.8, 4.2)].map(|(along, turn)| {
         // Smaller toward the bar, and a little off the line so it isn't a row of circles.
-        let unit = (15.0 - 9.0 * along) * (length / 26.0).clamp(0.3, 1.5) / BODY;
-        let wobble = (along * TAU + turn).sin() * 2.0 / length;
+        let unit = (PUFF_WIDTH - 9.0 * along) * (length / 26.0).clamp(0.3, PUFF_SCALE) / BODY;
+        let wobble = (along * TAU + turn).sin() * PUFF_WOBBLE / length;
         [
             near[0] + across * along - down * wobble,
             near[1] + down * along + across * wobble + 0.54 * unit,
@@ -376,6 +524,7 @@ pub(crate) struct Input {
     /// Whether the shader draws. The plain views hold still, so they take no frames.
     pub(crate) shader: bool,
     pub(crate) focus: Focus,
+    smoke: Smoke,
 }
 
 impl Input {
@@ -391,6 +540,7 @@ impl Input {
             motion: if still { Motion::Reduced } else { Motion::Full },
             shader: shader && !preset.is_some_and(|preset| preset.plain),
             focus: preset.map_or(Focus::Main, |preset| preset.focus),
+            smoke: Smoke::Off,
         }
     }
 }
@@ -408,6 +558,7 @@ pub(crate) struct Shown {
 #[derive(Debug)]
 pub(crate) struct Stage {
     presenter: Presenter,
+    drift: Drift,
     rate: KumoRate,
     /// What the pending hold hears, which Kumo follows while listening: a silent level while no
     /// hold is pending.
@@ -422,6 +573,7 @@ impl Stage {
     pub(crate) fn new(facts: Facts, now: Instant, spoken: VoiceLevel) -> Self {
         Self {
             presenter: Presenter::new(facts.mood(now), 1),
+            drift: Drift::default(),
             rate: KumoRate::Balanced,
             heard: VoiceLevel::default(),
             spoken,
@@ -439,10 +591,21 @@ impl Stage {
         self.presenter.set_idle_blink(idle_blink);
         let level = voice_level(input.told.at(now).mood(now), &self.heard, &self.spoken);
         let shown = self.presenter.present(input.told, now, motion, level);
+        let mut words = words(&shown.pose);
+        words.lid_support = shown.lid_support * RATIO;
+        let mut wake = shown.next_wake;
+        let smoke = if motion == Motion::Full {
+            input.smoke
+        } else {
+            Smoke::Off
+        };
+        words.drift = self
+            .drift
+            .step(now, smoke, shown.state, self.rate, &mut wake);
         Shown {
             state: shown.state,
-            words: words(&shown.pose),
-            wake: shown.next_wake,
+            words,
+            wake,
         }
     }
 

@@ -25,11 +25,19 @@ fn task(store: &Store, id: u64, title: &str) {
         .unwrap();
 }
 
+/// Says `text` in a run of `task` for the cloud, numbered as the task is.
 fn say(store: &Store, id: u64, task: u64, kind: &str, text: &str) {
     store
         .conn
         .execute(
-            "INSERT INTO events(id,thread,kind,text,created_ms) VALUES (?1,?2,?3,?4,0)",
+            "INSERT OR IGNORE INTO runs(id,thread,state,started_ms,cloud) VALUES (?1,?1,'done',0,1)",
+            [i64::try_from(task).unwrap()],
+        )
+        .unwrap();
+    store
+        .conn
+        .execute(
+            "INSERT INTO events(id,thread,run,kind,text,created_ms) VALUES (?1,?2,?2,?3,?4,0)",
             params![
                 i64::try_from(id).unwrap(),
                 i64::try_from(task).unwrap(),

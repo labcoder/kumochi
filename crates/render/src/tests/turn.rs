@@ -22,24 +22,29 @@ use std::{
 };
 
 use kumochi_protocol::message::SceneId;
+use kumochi_scene::display::Prim;
 #[cfg(windows)]
-use kumochi_scene::{display::Prim, geom::Vec2};
+use kumochi_scene::geom::Vec2;
 #[cfg(windows)]
 use windows::Win32::Foundation::HWND;
 
 use super::{FAMILY, filler};
 use crate::{
-    BatchLease, Cursor, Event, EventSink, Exit, FrameLease, GeometryId, HostId, Open, Opened,
-    Outcome, Refusal, RenderCache, Renderer, Report, RequestId, Shutdown, SubmissionId, Tick,
+    BatchLease, BuildInput, Color, Cursor, Event, EventSink, Exit, Failure, FrameLease, GeometryId,
+    HostId, Label, LabelHalo, Open, Opened, Outcome, Refusal, RenderCache, Renderer, Report,
+    RequestId, Sheet, Shutdown, SubmissionId, Tick,
     handle::REFUSE_SPAWN,
     limits::PICTURES,
-    stage::{Control, Signal, Stage, Submission, Timer, Turn, fresh, queues},
+    stage::{
+        Control, LabelPage, LabelPlan, ScaleCell, Signal, Stage, Submission, Timer, Turn,
+        draw_labels, fresh, queues,
+    },
 };
 #[cfg(windows)]
 use crate::{
-    BuildInput, Drawn, Failure, FrameBuf, Gpu, HostEnd, Mesh, Sheet, Swap, View,
+    Drawn, FrameBuf, Gpu, HostEnd, Mesh, Swap, View,
     limits::{GPU_BUDGET, MAX_IN_FLIGHT, UPLOADED},
-    stage::{Raster, Sight, Step, TRACE, Woke, dispatch, probe},
+    stage::{RELEASED, RETIRE_WAIT, Raster, Sight, Step, TRACE, Warmth, Woke, dispatch, probe},
 };
 
 /// None in a copy of the test binary that runs one case alone: the lock is a device of its own
@@ -96,7 +101,7 @@ pub(super) struct Rig {
     signal: Arc<Signal>,
     /// The owner's end of the warm wish.
     #[cfg(windows)]
-    pub(super) warm: Arc<AtomicBool>,
+    pub(super) warm: Arc<Warmth>,
     /// The owner's end of the host's visibility.
     #[cfg(windows)]
     pub(super) sight: Arc<Sight>,
@@ -163,7 +168,7 @@ impl Rig {
     /// Queues a frame listing one picture for `host`.
     fn submit(&self, host: HostId, input: Option<BatchLease>) -> SubmissionId {
         let mut buf = FrameLease::new(self.renderer);
-        let listed = buf.picture(SceneId(1), GeometryId(1), None, |list| {
+        let listed = buf.picture(SceneId(1), GeometryId(1), None, None, None, |list| {
             list.push(filler(0, 0, 3))
         });
         assert_eq!(listed, Ok(true));
@@ -179,7 +184,7 @@ impl Rig {
     ) -> SubmissionId {
         let mut buf = FrameLease::new(self.renderer);
         for &(scene, view, hold) in pictures {
-            let listed = buf.picture(SceneId(scene), view.id(), hold, |list| {
+            let listed = buf.picture(SceneId(scene), view.id(), hold, None, None, |list| {
                 list.push(super::filler_for(view, 0))
             });
             assert_eq!(listed, Ok(true));
@@ -394,10 +399,22 @@ fn a_retire_queued_behind_an_open_for_its_host_is_answered_after_it() {
     else {
         panic!("an open, then a retire: {reports:?}");
     };
+    let Turn::Idle(due) = turn else {
+        panic!("nothing is left to take: {turn:?}");
+    };
     assert_eq!(
-        (turn, first, opened, result.is_ok(), second, retired, gone),
         (
-            Turn::Idle(None),
+            due.is_some(),
+            first,
+            opened,
+            result.is_ok(),
+            second,
+            retired,
+            gone
+        ),
+        (
+            // Only a host that opened had a device, whose memory is due back.
+            cfg!(windows),
             open,
             host,
             cfg!(windows),
@@ -560,6 +577,56 @@ pub(super) fn opened() -> (Rig, HostId, HWND) {
     (rig, host, hwnd)
 }
 
+#[cfg(windows)]
+#[test]
+fn a_pending_retire_keeps_the_next_open_queued_until_woken() {
+    let (mut rig, host, hwnd) = opened();
+    let next = HostId::next();
+    let [retire, open] = [RequestId::next(), RequestId::next()];
+    rig.send(Control::Retire {
+        request: retire,
+        host,
+    });
+    rig.send(Control::Open {
+        open: Open::default(),
+        request: open,
+        host: next,
+    });
+    let now = Instant::now();
+    let due = now + Duration::from_secs(2);
+    RETIRE_WAIT.set(Some(due));
+    let waiting = rig.stage.turn(&|| now);
+    let still_waiting = rig.stage.turn(&|| now);
+    let reports = rig.reports();
+    let hidden = !probe::visible(hwnd);
+    let held = probe::exists(hwnd);
+    RETIRE_WAIT.set(None);
+    assert_eq!(
+        (waiting, still_waiting),
+        (Turn::Idle(Some(due)), Turn::Idle(Some(due)))
+    );
+    assert_eq!(reports.len(), 0);
+    assert!(
+        hidden && held,
+        "the old window is hidden and still owns its slot"
+    );
+
+    rig.signal.raise();
+    assert!(matches!(
+        rig.stage.sleep(Some(due), now),
+        Some(Woke::Signal)
+    ));
+    rig.turn();
+    assert!(matches!(
+        rig.reports().as_slice(),
+        [
+            Report::Retired { request, host: gone, gone: true },
+            Report::Opened { request: asked, host: shown, result: Ok(_) }
+        ] if (*request, *gone, *asked, *shown) == (retire, host, open, next)
+    ));
+    assert!(!probe::exists(hwnd));
+}
+
 /// Opens a host on `rig`'s stage.
 #[cfg(windows)]
 pub(super) fn open(rig: &mut Rig) -> (HostId, HWND) {
@@ -592,6 +659,7 @@ pub(super) fn elsewhere(rig: &mut Rig) {
     let window = rig.stage.window().expect("a live host");
     let opened = window.opened();
     window.pretend(Opened {
+        origin: opened.origin,
         scale: opened.scale * 2.0,
         size: opened.size,
         excluded: None,
@@ -1017,6 +1085,7 @@ fn a_host_less_hand_over_allocates_and_frees_nothing_once_warm() {
     let (host, request) = renderer.open().expect("an open is sent");
     assert!(matches!(inbox.control(), Ok(Control::Open { .. })));
     let result = Ok(Opened {
+        origin: [0, 0],
         scale: 1.0,
         size: [8, 8],
         excluded: None,
@@ -1296,6 +1365,40 @@ fn a_hold_is_removed_by_the_timer_and_one_that_runs_out_during_a_build_is_left_o
     );
 }
 
+/// An app switch is judged by when a drawing was presented, so the cleanup after the present never
+/// counts; a tick due by the end of it still rides. Mutations: time the frame after the release;
+/// ask for the tick at the frame's time.
+#[cfg(windows)]
+#[test]
+fn a_frame_is_timed_at_its_present_and_takes_a_tick_due_once_its_cleanup_is_done() {
+    let (mut rig, host, _) = opened();
+    let (one, two) = (shape(1), shape(2));
+    let batch = rig.batch(&[&one, &two]);
+    rig.list(host, &[(1, &one, None), (2, &two, None)], Some(batch));
+    rig.turn();
+    drop(rig.reports());
+    let start = Instant::now();
+    rig.send(Control::Tick);
+    let Turn::Idle(Some(due)) = rig.stage.turn(&|| start) else {
+        panic!("a wanted tick is due");
+    };
+    let submission = rig.list(host, &[(2, &two, None)], None);
+    RELEASED.set(0);
+    rig.stage
+        .turn(&|| if RELEASED.get() == 0 { start } else { due });
+    assert_eq!(RELEASED.get(), 1, "the first picture's geometry went back");
+    let reports = rig.reports();
+    let timed = matches!(
+        reports[..],
+        [Report::Frame { submission: answered, at, outcomes, tick: Some(tick), .. }]
+            if answered == submission
+                && at == start
+                && outcomes == earned(&[Outcome::Presented])
+                && tick.at == due
+    );
+    assert!(timed, "{reports:?}");
+}
+
 #[cfg(windows)]
 #[test]
 fn a_frame_that_unlists_a_picture_and_carries_a_batch_presents_the_cut_before_it_uploads() {
@@ -1517,6 +1620,13 @@ fn the_last_host_s_retire_drops_its_device_and_the_next_open_draws_on_a_new_one(
     redraws(&mut rig);
 }
 
+#[test]
+fn a_new_stage_reserves_a_picture_mesh_and_a_bounded_card_mesh() {
+    let rig = rig();
+    assert_eq!(rig.stage.mesh_reserved(), crate::Mesh::BYTES);
+    assert_eq!(rig.stage.plates_reserved(), crate::Mesh::CARDS_BYTES);
+}
+
 #[cfg(windows)]
 #[test]
 fn the_last_host_s_retire_gives_back_the_mesh_and_the_label_raster_and_the_next_open_remakes_them()
@@ -1524,6 +1634,7 @@ fn the_last_host_s_retire_gives_back_the_mesh_and_the_label_raster_and_the_next_
     let holds = |rig: &mut Rig| {
         (
             rig.stage.mesh_reserved(),
+            rig.stage.plates_reserved(),
             rig.stage.label_page().1.is_some(),
         )
     };
@@ -1532,7 +1643,7 @@ fn the_last_host_s_retire_gives_back_the_mesh_and_the_label_raster_and_the_next_
     let labelled = super::cache(3, 1, &[super::label("a")]);
     rig.list(host, &[(3, &labelled, None)], Some(rig.batch(&[&labelled])));
     settle(&mut rig);
-    let held = (Mesh::BYTES, true);
+    let held = (Mesh::BYTES, Mesh::CARDS_BYTES, true);
     assert_eq!(
         (answers(&rig.reports()), holds(&mut rig)),
         (presented.clone(), held),
@@ -1551,7 +1662,7 @@ fn the_last_host_s_retire_gives_back_the_mesh_and_the_label_raster_and_the_next_
     };
     assert_eq!(
         (rig.reports(), holds(&mut rig)),
-        (vec![retired], (size_of::<Mesh>(), false)),
+        (vec![retired], (size_of::<Mesh>(), size_of::<Mesh>(), false)),
         "a stage with no host holds neither"
     );
     let (next, _) = open(&mut rig);
@@ -1805,7 +1916,7 @@ fn a_build_a_frame_stops_listing_is_wiped_when_the_next_geometry_begins() {
     let mut sheet = Sheet::new();
     sheet.begin(b.id());
     let part = input.part(b.id()).expect("its part");
-    assert_eq!(alone.extend(&mut sheet, &input, part), Ok(()));
+    assert_eq!(alone.extend(&mut sheet, &input, part, 1.0), Ok(()));
     input.wipe();
     let (staged, page) = rig.stage.label_page();
     assert_eq!(staged.placed(), sheet.placed(), "only b's label");
@@ -1832,6 +1943,384 @@ fn a_label_the_page_cannot_hold_fails_its_picture_and_its_restart_the_same_way()
         answers(&rig.reports()),
         [(earned(&[Outcome::Failed(Failure::Label)]), Some(0)); 2]
     );
+}
+
+/// A page that remembers all ink, even after a wipe.
+struct Fake {
+    layouts: Vec<u16>,
+    shaped: usize,
+    ink: Vec<u16>,
+    painted: Vec<u16>,
+    refuse_paint: bool,
+    #[cfg(not(any(windows, target_os = "macos")))]
+    clear: bool,
+}
+
+impl Fake {
+    fn new() -> Self {
+        Self {
+            layouts: Vec::with_capacity(crate::limits::MAX_LABELS),
+            shaped: 0,
+            ink: Vec::new(),
+            painted: Vec::new(),
+            refuse_paint: false,
+            #[cfg(not(any(windows, target_os = "macos")))]
+            clear: true,
+        }
+    }
+
+    fn assert_reused_layouts(&self, allocation: *const u16) {
+        assert_eq!(self.layouts.len(), 0);
+        assert_eq!(self.layouts.capacity(), crate::limits::MAX_LABELS);
+        assert_eq!(self.layouts.as_ptr(), allocation);
+    }
+}
+
+impl LabelPage for Fake {
+    type Layout = u16;
+
+    fn layouts(&mut self) -> &mut Vec<u16> {
+        &mut self.layouts
+    }
+
+    fn shape(
+        &mut self,
+        text: &str,
+        _: crate::stage::Shape,
+        _: Option<Color>,
+    ) -> Option<LabelPlan<u16>> {
+        self.shaped += 1;
+        Some(LabelPlan {
+            size: [100, 19],
+            scaled: (text != "limited").then_some(ScaleCell {
+                size: [98.0, 17.0],
+                ascent: 12.0,
+            }),
+            label: ink_label(256),
+            layout: 0,
+        })
+    }
+
+    fn paint(&mut self, placed: &[crate::stage::Placed], layouts: &[u16]) -> Result<(), Failure> {
+        if placed.len() != layouts.len() {
+            return Err(Failure::Build);
+        }
+        self.ink.extend(placed.iter().map(|p| p.label.scale));
+        self.painted.extend(placed.iter().map(|p| p.label.scale));
+        (!self.refuse_paint).then_some(()).ok_or(Failure::Label)
+    }
+
+    #[cfg(not(any(windows, target_os = "macos")))]
+    fn wipe(&mut self) -> bool {
+        if self.ink.is_empty() {
+            return true;
+        }
+        if self.clear {
+            self.ink.clear();
+        }
+        self.clear
+    }
+}
+
+/// A label of `scale`, with the fields the page reads.
+fn ink_label(scale: u16) -> Label {
+    Label {
+        baseline: 0,
+        left: 1,
+        anchor: [0.0; 2],
+        color: Color {
+            rgb: 0x33_66_99,
+            opacity: 1.0,
+        },
+        recolour: true,
+        halo: LabelHalo::Off,
+        scale,
+    }
+}
+
+#[test]
+fn a_page_that_fills_at_twice_the_scale_draws_only_at_its_own_size() {
+    // A hundred 14 px labels: the page holds 80 at twice their size and all of them at their
+    // own.
+    let labels: Vec<Prim> = (0..100).map(|_| super::label("a")).collect();
+    let view = super::cache(1, 1, &labels);
+    let mut input = BuildInput::new();
+    assert_eq!(input.add(&view, Cursor::START), Ok(None));
+    let mut sheet = Sheet::new();
+    sheet.begin(view.id());
+    let mut page = Fake::new();
+    let allocation = page.layouts.as_ptr();
+    let part = input.part(view.id()).expect("its part");
+    assert_eq!(
+        draw_labels(&mut page, &mut sheet, &input, part, 2.0),
+        Ok(())
+    );
+    assert_eq!(
+        page.painted.iter().filter(|&&scale| scale != 256).count(),
+        0,
+        "a scale that cannot fit must not paint any ink"
+    );
+    assert_eq!(page.painted, vec![256; 100]);
+    assert_eq!(page.shaped, 100, "fallback must not shape any label twice");
+    page.assert_reused_layouts(allocation);
+    let mut clean_sheet = Sheet::new();
+    clean_sheet.begin(view.id());
+    let mut clean = Fake::new();
+    let part = input.part(view.id()).expect("its part");
+    assert_eq!(
+        draw_labels(&mut clean, &mut clean_sheet, &input, part, 1.0),
+        Ok(())
+    );
+    let cells = |sheet: &Sheet| -> Vec<(u32, [u16; 4], u16)> {
+        sheet
+            .placed()
+            .iter()
+            .map(|label| (label.prim, label.cell, label.label.scale))
+            .collect()
+    };
+    assert_eq!(cells(&sheet), cells(&clean_sheet));
+    assert_eq!(page.ink, clean.ink);
+
+    for (count, scale) in [(80, 512), (81, 256)] {
+        let view = super::cache(1, 1, &labels[..count]);
+        input.wipe();
+        assert_eq!(input.add(&view, Cursor::START), Ok(None));
+        sheet.begin(view.id());
+        let part = input.part(view.id()).expect("its part");
+        let mut bounded = Fake::new();
+        assert_eq!(
+            draw_labels(&mut bounded, &mut sheet, &input, part, 2.0),
+            Ok(())
+        );
+        assert_eq!(bounded.painted, vec![scale; count]);
+        assert_eq!(bounded.shaped, count);
+    }
+}
+
+#[test]
+fn mixed_script_and_limited_parts_shape_each_label_once() {
+    for (last, scale) in [("e\u{0301} — שלום", 320), ("limited", 256)] {
+        let labels = [
+            super::label("first"),
+            super::label("second"),
+            super::label(last),
+        ];
+        let view = super::cache(1, 1, &labels);
+        let mut input = BuildInput::new();
+        assert_eq!(input.add(&view, Cursor::START), Ok(None));
+        let part = input.part(view.id()).expect("one part");
+        let mut sheet = Sheet::new();
+        sheet.begin(view.id());
+        let mut page = Fake::new();
+        assert_eq!(
+            draw_labels(&mut page, &mut sheet, &input, part, 1.25),
+            Ok(())
+        );
+        assert_eq!(page.shaped, labels.len());
+        assert_eq!(page.painted, vec![scale; labels.len()]);
+    }
+}
+
+#[test]
+fn a_continued_part_keeps_the_prefix_cells_and_primitive_numbers() {
+    let mut prims = vec![super::bordered([4.0, 4.0], 0.0, 1.0)];
+    prims.extend(vec![super::label(&"🙂".repeat(400)); 164]);
+    let view = super::cache(1, 1, &prims);
+    let mut input = BuildInput::new();
+    let next = input
+        .add(&view, Cursor::START)
+        .expect("the first part copies")
+        .expect("the text fills the batch");
+    let mut sheet = Sheet::new();
+    sheet.begin(view.id());
+    let mut page = Fake::new();
+    let part = input.part(view.id()).expect("the first part");
+    assert_eq!(
+        draw_labels(&mut page, &mut sheet, &input, part, 1.0),
+        Ok(())
+    );
+    let prefix = sheet.placed().to_vec();
+    assert_eq!(prefix.len(), 163);
+    assert_eq!(prefix[0].prim, 1, "the border has no label");
+
+    input.wipe();
+    assert_eq!(input.add(&view, next), Ok(None));
+    let part = input.part(view.id()).expect("the continued part");
+    assert_eq!(
+        draw_labels(&mut page, &mut sheet, &input, part, 1.0),
+        Ok(())
+    );
+    let (tail, kept) = sheet.placed().split_last().expect("the continued sheet");
+    assert_eq!(kept, prefix);
+    assert_eq!(tail.prim, 164);
+    assert_eq!(tail.cell, [300, 152, 100, 19]);
+}
+
+#[test]
+#[cfg(not(any(windows, target_os = "macos")))]
+fn a_failed_page_cleanup_does_not_block_the_next_shape_or_allow_old_ink() {
+    let mut rig = rig();
+    let text = super::cache(1, 1, &[super::label("a")]);
+    let labelled = rig.batch(&[&text]);
+    let plain = rig.batch(&[&shape(2)]);
+    let page = || Fake {
+        clear: false,
+        ..Fake::new()
+    };
+    let upload = (0, None, true);
+    rig.stage.set_page(page());
+    assert_eq!(rig.stage.build_without_device(&labelled), upload);
+    assert_eq!(rig.stage.build_without_device(&plain), upload);
+    rig.stage.set_page(page());
+    assert_eq!(rig.stage.build_without_device(&labelled), upload);
+    assert_eq!(
+        rig.stage.build_without_device(&labelled),
+        (0, Some((text.id(), Failure::Label)), false)
+    );
+}
+
+#[test]
+#[cfg(not(any(windows, target_os = "macos")))]
+fn a_failed_page_cleanup_at_replacement_cannot_resume_the_discarded_prefix() {
+    let text = "🙂".repeat(400);
+    let split = |id| {
+        super::cache(
+            id,
+            super::BATCH_TEXT_BYTES / text.len() + 1,
+            &[super::label(&text)],
+        )
+    };
+    let (a, b) = (split(2), split(1));
+    let mut first = BuildInput::new();
+    let next = first
+        .add(&a, Cursor::START)
+        .expect("a copies")
+        .expect("two batches");
+    let mut tail = BuildInput::new();
+    assert_eq!(tail.add(&a, next), Ok(None));
+    let mut replacement = BuildInput::new();
+    assert_eq!(replacement.add(&b, Cursor::START), Ok(Some(next)));
+
+    let mut interrupted = rig();
+    interrupted.stage.set_page(Fake {
+        clear: false,
+        ..Fake::new()
+    });
+    assert_eq!(
+        interrupted.stage.build_without_device(&first),
+        (1, None, false)
+    );
+    assert_eq!(
+        interrupted.stage.build_without_device(&replacement),
+        (0, Some((b.id(), Failure::Label)), false)
+    );
+    assert_eq!(
+        interrupted.stage.build_without_device(&tail),
+        (0, None, false),
+        "a's tail cannot upload without its prefix"
+    );
+
+    let mut uninterrupted = rig();
+    uninterrupted.stage.set_page(Fake::new());
+    assert_eq!(
+        uninterrupted.stage.build_without_device(&first),
+        (1, None, false)
+    );
+    assert_eq!(
+        uninterrupted.stage.build_without_device(&tail),
+        (0, None, true)
+    );
+}
+
+#[test]
+#[cfg(not(any(windows, target_os = "macos")))]
+fn a_stale_tail_cannot_borrow_the_current_tail_later_in_the_same_batch() {
+    let split = |id, word| {
+        let mut labels =
+            vec![super::label(&"🙂".repeat(400)); super::BATCH_TEXT_BYTES / 1600 + 1];
+        labels.push(super::label(word));
+        super::cache(id, 1, &labels)
+    };
+    let (a, b) = (split(2, "east"), split(1, "west"));
+    let mut rig = rig();
+    rig.stage.set_page(Fake::new());
+    let mut batch = BuildInput::new();
+    let next = batch
+        .add(&a, Cursor::START)
+        .expect("a copies")
+        .expect("a splits");
+    assert_eq!(rig.stage.build_without_device(&batch), (1, None, false));
+    batch.wipe();
+    assert_eq!(batch.add(&b, Cursor::START), Ok(Some(next)));
+    assert_eq!(rig.stage.build_without_device(&batch), (1, None, false));
+
+    batch.wipe();
+    assert_eq!(batch.add(&a, next), Ok(None));
+    assert_eq!(batch.add(&b, next), Ok(None));
+    assert_eq!(rig.stage.build_without_device(&batch), (0, None, false));
+    batch.wipe();
+    assert_eq!(batch.add(&b, next), Ok(None));
+    assert_eq!(rig.stage.build_without_device(&batch), (0, None, true));
+}
+
+#[test]
+fn a_failed_paint_is_not_a_fit_refusal() {
+    let labels: Vec<Prim> = (0..3).map(|_| super::label("a")).collect();
+    let view = super::cache(1, 1, &labels);
+    let mut input = BuildInput::new();
+    assert_eq!(input.add(&view, Cursor::START), Ok(None));
+    let mut sheet = Sheet::new();
+    sheet.begin(view.id());
+    let mut page = Fake {
+        refuse_paint: true,
+        ..Fake::new()
+    };
+    let allocation = page.layouts.as_ptr();
+    let part = input.part(view.id()).expect("its part");
+    assert_eq!(
+        draw_labels(&mut page, &mut sheet, &input, part, 2.0),
+        Err(Failure::Label)
+    );
+    assert_eq!(
+        page.painted,
+        vec![512; 3],
+        "only the admitted scale painted"
+    );
+    assert_eq!(page.ink, page.painted);
+    assert_eq!(page.shaped, 3);
+    page.assert_reused_layouts(allocation);
+    assert_eq!(sheet.placed(), []);
+    page.refuse_paint = false;
+    assert_eq!(
+        draw_labels(&mut page, &mut sheet, &input, part, 2.0),
+        Ok(())
+    );
+    assert_eq!(sheet.placed().len(), 3);
+    for (placed, (prim, x)) in sheet.placed().iter().zip([(0, 0), (1, 198), (2, 396)]) {
+        assert_eq!(placed.prim, prim);
+        assert_eq!(placed.cell, [x, 0, 198, 36]);
+    }
+}
+
+#[test]
+fn a_page_that_does_not_fit_at_either_scale_keeps_no_ink_or_placement() {
+    let labels = vec![super::label("a"); 321];
+    let view = super::cache(1, 1, &labels);
+    let mut input = BuildInput::new();
+    assert_eq!(input.add(&view, Cursor::START), Ok(None));
+    let mut sheet = Sheet::new();
+    sheet.begin(view.id());
+    let mut page = Fake::new();
+    let allocation = page.layouts.as_ptr();
+    let part = input.part(view.id()).expect("its part");
+    assert_eq!(
+        draw_labels(&mut page, &mut sheet, &input, part, 2.0),
+        Err(Failure::Label)
+    );
+    assert_eq!(page.painted.len(), 0);
+    assert_eq!(page.shaped, labels.len());
+    page.assert_reused_layouts(allocation);
+    assert_eq!(sheet.placed(), []);
 }
 
 #[cfg(windows)]
@@ -2314,6 +2803,162 @@ fn an_upload_the_device_refuses_answers_nothing_presented_and_ends_the_host_afte
             }],
             0
         )
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_live_hold_rebuilds_its_pruned_suffix_during_a_split_picture_upload() {
+    use crate::{
+        HoldLine,
+        limits::ROUND_POINTS,
+        stage::{HoldPaint, LineBuf},
+    };
+    use kumochi_protocol::{
+        geometry::{DisplayRef, PhysicalRect, TrailSample},
+        message::GestureId,
+    };
+
+    let (mut rig, host, _) = opened();
+    let (one, tall) = (shape(1), long(2));
+    let (batch, from) = half(&rig, &one, &tall);
+    let size = rig.stage.direct().1.size();
+    let start = Instant::now();
+    let mut line = LineBuf::with_capacity(ROUND_POINTS);
+    line.set_hold(HoldLine {
+        gesture: GestureId(1),
+        display: DisplayRef(PhysicalRect {
+            origin: [0, 0],
+            size,
+        }),
+        start,
+        frozen_at: None,
+        samples: &[
+            TrailSample {
+                offset: [4, 4],
+                born_ms: 0,
+            },
+            TrailSample {
+                offset: [10, 10],
+                born_ms: 100,
+            },
+            TrailSample {
+                offset: [20, 10],
+                born_ms: 100,
+            },
+        ],
+        width: 8.0,
+    });
+    let last = rest(&rig, &tall, from);
+    let (yes, later) = (Outcome::Presented, Outcome::Dropped);
+    for (ms, batch, pictures, taken, indices) in [
+        (1499, Some(batch), [yes, later], Some(2), 72),
+        (1500, None, [yes, later], None, 36),
+        (1501, Some(last), [yes, yes], Some(1), 36),
+    ] {
+        let mut frame = rig.lease();
+        for (scene, view) in [(SceneId(1), &one), (SceneId(2), &tall)] {
+            assert_eq!(
+                frame.picture(scene, view.id(), None, None, None, |list| {
+                    list.push(super::filler_for(view, 0))
+                }),
+                Ok(true)
+            );
+        }
+        frame.set_line(&line);
+        rig.queue(host, frame, batch);
+        let at = start + Duration::from_millis(u64::from(ms));
+        rig.stage.turn(&|| at);
+        let event = rig.events.try_recv().expect("a frame receipt");
+        assert_eq!(
+            event.hold_frame().map(|(_, draw)| draw),
+            Some(Some(Ok(HoldPaint::Timed(ms))))
+        );
+        assert_eq!(answers(&[*event.as_report()]), [(earned(&pictures), taken)]);
+        assert_eq!(rig.stage.direct().0.line_len(), indices);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn the_stage_keeps_a_presented_opaque_hold_during_a_split_picture_upload() {
+    use crate::{
+        HoldLine,
+        limits::ROUND_POINTS,
+        stage::{HoldPaint, LineBuf},
+    };
+    use kumochi_protocol::{
+        geometry::{DisplayRef, PhysicalRect, TrailSample},
+        message::GestureId,
+    };
+
+    let surface_charge = {
+        let (mut rig, _, _) = opened();
+        rig.stage.direct().0.charged()
+    };
+    let mut rig = rig();
+    rig.stage
+        .lend(Gpu::software(surface_charge).expect("Direct3D 12's software adapter"));
+    let (host, _) = open(&mut rig);
+    let opened = rig.stage.window().expect("the host is live").opened();
+    let start = Instant::now();
+    let at = start + Duration::from_millis(100);
+    let samples = [[4, 10], [10, 10], [20, 10]].map(|offset| TrailSample { offset, born_ms: 0 });
+    let hold = HoldLine {
+        gesture: GestureId(1),
+        display: DisplayRef(PhysicalRect {
+            origin: opened.origin,
+            size: opened.size,
+        }),
+        start,
+        frozen_at: None,
+        samples: &samples[..2],
+        width: 8.0,
+    };
+    let mut line = LineBuf::with_capacity(ROUND_POINTS);
+    assert!(line.set_hold(hold));
+    let mut frame = rig.lease();
+    frame.set_line(&line);
+    rig.queue(host, frame, None);
+    rig.stage.turn(&|| at);
+    let event = rig.events.try_recv().expect("the first hold frame");
+    assert_eq!(
+        event.hold_frame().map(|(_, paint)| paint),
+        Some(Some(Ok(HoldPaint::Opaque)))
+    );
+    let gpu = rig.stage.direct().0;
+    let (draws, indices) = (gpu.submitted(), gpu.line_len());
+    assert!(indices > 0, "the stage drew the first stroke");
+
+    let tall = long(1);
+    let mut batch = BatchLease::new(rig.renderer);
+    assert!(matches!(batch.add(&tall, Cursor::START), Ok(Some(_))));
+    assert!(line.set_hold(HoldLine {
+        samples: &samples,
+        ..hold
+    }));
+    let mut frame = rig.lease();
+    assert_eq!(
+        frame.picture(SceneId(1), tall.id(), None, None, None, |list| {
+            list.push(super::filler_for(&tall, 0))
+        }),
+        Ok(true)
+    );
+    frame.set_line(&line);
+    rig.queue(host, frame, Some(batch));
+    rig.stage.turn(&|| at);
+    let event = rig.events.try_recv().expect("the split frame");
+    assert_eq!(
+        answers(&[*event.as_report()]),
+        [(earned(&[Outcome::Dropped]), Some(1))]
+    );
+    assert_eq!(event.hold_frame().map(|(_, paint)| paint), Some(None));
+    let gpu = rig.stage.direct().0;
+    assert_eq!(gpu.submitted(), draws + 1);
+    assert_eq!(
+        gpu.line_len(),
+        indices,
+        "the stage kept drawing the presented stroke"
     );
 }
 

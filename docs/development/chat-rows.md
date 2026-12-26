@@ -71,6 +71,11 @@ flowchart LR
   `chat_settle`, for both histories, and projects again when a step's label changes; a drawing
   that is gone reads as the plain count. Live rows don't count steps, which the shell draws apart
   from the chat.
+- **Drawings to show again.** A stored row also names the scenes its steps drew
+  (`WorkRow::drawings`), each once, oldest first, keeping the newest four, and carried when a
+  row of steps joins its draw call's row. One on screen now isn't offered. Each carries how far
+  its ask has got (`Preview`: asking, ready or unavailable), which the row shows as
+  Show drawing, Getting the drawing…, Hide drawing or Couldn't show that drawing.
 - **Same order, live and stored.** The brain holds a call's place in the unstored reply from
   its `CallStarted` and writes its `ToolCall` event there when it ends, so text heard after a
   call's start (a draw's unspoken `say`) stays after its row. A call still open when the
@@ -96,14 +101,15 @@ flowchart LR
 Delivery, cause and the held screen come from the stored event. `Mine::screen` is what a hold
 carried into the turn, as the page reads it: a picture read as `Attached` or `Screen` is the
 receipt that a request carrying it may have been written, which the page shows only once sent;
+`Image` is the same receipt for an image the user attached;
 `Unsent` says no request carried it; a picture that wasn't included or was withdrawn is its own
 value; and a text-only turn has none (a typed turn with a captured picture reads as any held one
 does). The module also decides the repeat a message offers from its
 page alone, and only for the thread's newest message read at the newest end, as the store repeats
-only that one: a NotSent failure is tried again whatever its hold held (a repeat carries no
-screenshot, and one whose hold reads `Unsent` says so in its label), a broken-off answer, an
-Unproven delivery or a failure with no recorded delivery is asked again, and NotAccepted offers
-nothing.
+only that one: a NotSent failure is tried again whatever its hold held, a broken-off answer, an
+Unproven delivery or a failure with no recorded delivery is asked again, and NotAccepted is
+tried again under `Refused` and offers nothing under any other cause. A repeat carries no picture. Try
+again says so when its hold reads `Unsent` or `Image`, and Ask again when it reads `Image`; the page never gives a NotSent failure to a message whose picture went.
 A `Repeated` original keeps its stored line, offers nothing and sets `asked_below`. The caller
 supplies only what a press is doing (`MineFacts::asking`, from `Runs::asking`), and
 `ChatRows::offered` answers the decision's re-check. This module does not admit a repeat or
@@ -113,7 +119,7 @@ infer a run outcome from a saved assistant segment.
 
 `Tail` says whether the window reaches the newest event, or is not yet known.
 `Reading` is the user's intent.
-Follow only when both say to follow. Pass scrolling intent and the reached edge separately
+Follow only when both say to follow. Pass the reader's place and the page `Wants::look` chose
 to `Threads::chat_scrolled`; a reader near the last loaded row is still reading. Latest
 sets the caller's intent back to following and calls `Threads::latest_chat`. If the newest
 page is loaded, it stays loaded; an incompatible older read is retired without freeing its
@@ -127,14 +133,35 @@ window, if trimming the oldest rows leaves their anchor in place.
 Capture `Mapping` when asking the host to measure a list index; a changed row-key sequence
 or history revision invalidates it. The host also checks that the surface and viewport dimensions
 still match. `measured_anchor` accepts a current index and returns a retained event ID and
-offset; for a non-message row it snaps to the nearest stored message. If the event is
+offset; for a non-message row it snaps to the nearest stored message, and the host keeps how far
+that message was from the top ([NativeShell](shell-nsh.md)). If the event is
 evicted, there is no anchor to restore.
 
+## Asking for a page
+
+`Wants` is the page of history a reader is owed, and `Wants::look` is the only rule that asks
+for one, the same for both edges. It knows nothing about how the list is drawn.
+
+| Part | What it is | Who changes it |
+| --- | --- | --- |
+| `Wants` | The edge the reader is heading for, or `Fitting`, or nothing | Any reader motion sets the edge, and turning round replaces it. Opening the conversation or jumping to the newest sets `Fitting`. An admitted page sets nothing. |
+| `at` | The edges in view at the host's last settled look, or the one the reader has just come near, for the current visit and `Mapping` | The host, each time the list settles or the reader nears an edge |
+| `more` | Whether each side has more to load, or `None` while a read is in flight | `Threads` |
+
+A page is asked for when the reader is heading for an edge, the look found that edge in view or near,
+that side has more and no read is in flight. A list that fits its viewport shows both edges and
+no motion can reach either, so `Fitting` asks for one page, older first, each time the
+conversation is opened or the reader jumps to the newest.
+
+`Wants::look` spends the want only when `Threads::chat_scrolled` admits the page. So a page that
+arrives never asks for the next by itself, however the list settles, and a refused page or a
+move made while another read was in flight is still owed at the next look.
+
 The greeting offers typing alone while the dock's keys aren't heard: the backend has none, or
-they were refused or lost. While they're heard it also names the message box's talk chord
-(`input::shortcut::HEARD`), even if the shortcut editor's listener is unavailable. It reads
-`shortcut::keys_heard`, the keys' state in the shortcut section the pump last published, so a
-loss after the greeting shows changes it in place.
+they were refused or lost. The same goes while the shortcut is off, because its keys refused it or
+the settings can't be read. Otherwise it also names the message box's talk chord. It reads `shortcut::heard_chord`, the live
+chord in the shortcut section the pump last published, so a newly saved shortcut or a loss after
+the greeting shows changes it in place.
 
 The greeting appears only for a confirmed empty history. An empty first page for a known
 thread and a committed Clear are confirmation; a failed read is not. Pass the pending

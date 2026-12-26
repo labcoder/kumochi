@@ -16,15 +16,15 @@ use std::thread::{self, JoinHandle, Thread};
 use std::time::{Duration, Instant};
 
 use async_channel::{Receiver, Sender, WeakSender};
-use kumochi_protocol::constants::{SCOPED_GATE, StartMode};
+use kumochi_protocol::constants::{ParentBoundStart, SCOPED_GATE, StartMode};
 use kumochi_protocol::frame::{self, FrameError, Pipe};
 use kumochi_protocol::message::{
-    AccountView, AudioSession, ClearChatOutcome, ConnectionsView, ControlToBrain, ControlToShell,
-    DataToBrain, DataToShell, Deleted, EraseState, ErrorKey, GestureId, GitHubView, HoldStatus,
-    Incarnation, IssueSession, MAX_PENDING_TURNS, MAX_VISIBLE_SCENES, Narration, Phase, RunId,
-    RunOrigin, SceneDescriptor, SceneDescriptorV1, SettingsOp, SettingsView, ShellTuning,
-    TaskCounts, TextMetricsV1, ThreadId, ThreadOp, ThreadRow, UserError, VoicePreviewAction,
-    VoicePreviewState,
+    AccountView, AudioSession, ClearChatOutcome, ConnectionOp, ConnectionsView, ControlToBrain,
+    ControlToShell, DataToBrain, DataToShell, Deleted, EraseState, ErrorKey, GestureId, GitHubView,
+    HoldStatus, Incarnation, IssueSession, LocalModelList, LocalServerView, LoopbackAddress,
+    MAX_PENDING_TURNS, MAX_VISIBLE_SCENES, ModelName, Narration, Phase, RunId, RunOrigin,
+    SceneDescriptor, SceneDescriptorV1, SettingsOp, SettingsView, ShellTuning, TaskCounts,
+    TextMetricsV1, ThreadId, ThreadOp, ThreadRow, UserError, VoicePreviewAction, VoicePreviewState,
 };
 use kumochi_protocol::preview::{PreviewFailure, PreviewText};
 use kumochi_protocol::voice::VoicePart;
@@ -32,16 +32,19 @@ use kumochi_protocol::voice::VoicePart;
 use kumochi_scene::deferred::Deferred;
 use zeroize::{Zeroize, Zeroizing};
 
+use crate::attach::Attachment;
 use crate::instance::FirstTouchError;
 use crate::platform::microphone::CollectionGate;
 use crate::platform::{self, Connection, HANDSHAKE_TIMEOUT, PipeClient, RETRY_DELAY};
 #[cfg(any(test, feature = "test-support"))]
 use crate::speaker;
 
+mod attached;
 mod erase;
 mod history;
 mod microphone;
 mod narrated;
+mod outgoing;
 pub mod output;
 pub mod policy;
 mod queued;
@@ -49,6 +52,8 @@ mod reader;
 
 pub use history::PageSend;
 pub use narrated::Wake as NarrationWake;
+pub use outgoing::Outgoing;
+use outgoing::turn_of;
 use reader::read_data;
 pub use reader::scene_naming;
 
@@ -132,6 +137,11 @@ pub enum LinkEvent {
         generation: u64,
         state: kumochi_protocol::message::ScreenHolds,
     },
+    /// The answer to one screen offer request, never a broadcast.
+    ScreenOfferAnswered {
+        generation: u64,
+        state: kumochi_protocol::message::ScreenHolds,
+    },
     /// What a screen hold carried into its turn, from the control pipe.
     HoldScreen {
         generation: u64,
@@ -154,6 +164,17 @@ pub enum LinkEvent {
         generation: u64,
         request: u32,
         result: Result<PreviewText, PreviewFailure>,
+    },
+    /// The model server saved on this computer and where it stands, or none.
+    LocalServer {
+        generation: u64,
+        saved: Option<LocalServerView>,
+    },
+    /// What the server at `address` lists, or why that wasn't read.
+    LocalModels {
+        generation: u64,
+        address: LoopbackAddress,
+        result: Result<LocalModelList, UserError>,
     },
     HistoryCleanupPending {
         generation: u64,
@@ -289,6 +310,12 @@ pub enum LinkEvent {
         /// Why, when the brain said: a repeat the store refused.
         reason: Option<UserError>,
     },
+    /// Whether the brain kept this run's turn, from the control pipe. One it never kept fails next.
+    TurnKept {
+        generation: u64,
+        run: RunId,
+        kept: bool,
+    },
     /// The brain changed a listed thread, from the control pipe.
     ThreadsChanged,
     /// The current pair's committed notice, not a run phase or a list read.
@@ -301,6 +328,17 @@ pub enum LinkEvent {
     TaskCounts {
         generation: u64,
         counts: TaskCounts,
+    },
+    /// The model on this computer now answers `run`, from connection `generation`'s control pipe.
+    MovedToLocal {
+        generation: u64,
+        run: RunId,
+        model: ModelName,
+    },
+    /// `run` still waits for its first word from the model on this computer.
+    LocalSlow {
+        generation: u64,
+        run: RunId,
     },
     /// A run asked to move the typed input, from connection `generation`'s control pipe.
     Focus {
@@ -624,6 +662,10 @@ enum Attendance {
 /// What the data writer sends.
 enum DataOut {
     Submit(DataToBrain),
+    /// The name of the app a new task is linked to, then the turn that starts it.
+    Linked(Box<[DataToBrain; 2]>),
+    /// An attached turn, until [`LinkHandle::send_attached`] takes a refused one back.
+    Attached(Option<Box<attached::Attached>>),
     /// Credit is waiting in the connection's [`SessionIo`].
     Credit,
 }
@@ -664,6 +706,27 @@ struct QueuedInput {
     consent_answers: u32,
 }
 
+fn changes_hold_route(message: &ControlToBrain) -> bool {
+    match message {
+        ControlToBrain::AccountOp(op) => op.changes_hold_route(),
+        ControlToBrain::Connection(op) => op.changes_hold_route(),
+        _ => false,
+    }
+}
+
+/// Whether `message` could change which account a model's requests go to. A model or settings write
+/// can't: who it sends to is read again from the brain's answer. Nor can a key check, which only
+/// reads: the brain's answer names the key it found.
+fn changes_account(message: &ControlToBrain) -> bool {
+    changes_hold_route(message)
+        && !matches!(
+            message,
+            ControlToBrain::Connection(
+                ConnectionOp::CheckAnthropicKey | ConnectionOp::ReconcileAnthropicKey { .. }
+            )
+        )
+}
+
 impl Session {
     // shortcut: a SetModel revokes held input and bumps `choice_revision`, which stands in for
     // the chat's committed `ChoiceRev` because this shell is its only writer; a second writer
@@ -677,8 +740,7 @@ impl Session {
                         | SettingsOp::SetHoldToTalk(false)
                         | SettingsOp::RemoveVoice(VoicePart::SpeechInput)
                 )
-        ) || matches!(message, ControlToBrain::AccountOp(op) if op.changes_hold_route())
-            || matches!(message, ControlToBrain::Connection(op) if op.changes_hold_route())
+        ) || changes_hold_route(message)
             || self.io.queued
                 && matches!(message, ControlToBrain::Settings(op) if op.changes_hold_consent())
     }
@@ -759,10 +821,15 @@ struct Shared {
     input: AtomicU64,
     // Only the UI thread reads or writes this stamp, so Relaxed is enough.
     input_generation: AtomicU64,
+    /// The newest hold a Stop has ended. Hold numbers never restart, so later holds are above it.
+    stopped: AtomicU64,
     /// The gesture whose held words the UI keeps, with `REVOKED` once its input was revoked.
     recovery: AtomicU64,
     recovery_generation: AtomicU64,
     choice: AtomicU64,
+    /// Counts the erases and the operations [`changes_account`] names.
+    account: AtomicU64,
+    unnamed: attached::Unnamed,
     quit_sent: AtomicBool,
     gate_quit_by: OnceLock<Instant>,
     /// The control pipe while connected, so Quit can bound its writes.
@@ -807,6 +874,8 @@ struct Shared {
     erase_owed: erase::OwedErase,
     /// An erase ended an ordinary link: the shell exits with `SHELL_EXIT_RESTART`.
     restart: AtomicBool,
+    /// The terminal erase attempt's own child was reaped; only then can its shell relaunch itself.
+    restart_reaped: AtomicBool,
 }
 
 /// Why a link's latest attempt failed. First-touch and profile recovery refusals survive Quit.
@@ -841,11 +910,25 @@ pub(crate) enum Relaunch {
 
 /// First touch at READY: the shell's own step once its brain child is ready and the shell is
 /// hardened, before the instance item is read. A refusal ends the attempt with nothing read.
-pub struct AtReady(Box<dyn Fn() -> Result<(), FirstTouchError> + Send + Sync>);
+pub struct AtReady(Box<dyn Fn() -> Result<ReadyAccess, FirstTouchError> + Send + Sync>);
+
+/// The kind of authenticated first frame first touch can admit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadyAccess {
+    Ordinary,
+    MaintenanceOnly,
+}
 
 impl AtReady {
     #[must_use]
     pub fn new(touch: impl Fn() -> Result<(), FirstTouchError> + Send + Sync + 'static) -> Self {
+        Self::with_access(move || touch().map(|()| ReadyAccess::Ordinary))
+    }
+
+    #[must_use]
+    pub fn with_access(
+        touch: impl Fn() -> Result<ReadyAccess, FirstTouchError> + Send + Sync + 'static,
+    ) -> Self {
         Self(Box::new(touch))
     }
 
@@ -853,7 +936,7 @@ impl AtReady {
     ///
     /// # Errors
     /// Why first touch refused.
-    pub fn run(&self) -> Result<(), FirstTouchError> {
+    pub fn run(&self) -> Result<ReadyAccess, FirstTouchError> {
         (self.0)()
     }
 }
@@ -880,7 +963,7 @@ impl Attempt {
             reader::DataEnd::Drained => true,
             reader::DataEnd::Eof => shared.quitting(),
             reader::DataEnd::Cancelled => self.control_eof.load(Ordering::Acquire),
-            reader::DataEnd::Failed => false,
+            reader::DataEnd::Failed | reader::DataEnd::Partial => false,
         };
         if !normal {
             self.fault.store(true, Ordering::Release);
@@ -1149,7 +1232,8 @@ impl Shared {
                 Some(QueuedHold::Recognized(*gesture))
             }
             ControlToBrain::KeyUp { gesture, .. }
-            | ControlToBrain::ScreenRelease { gesture, .. } => {
+            | ControlToBrain::ScreenRelease { gesture, .. }
+            | ControlToBrain::ScreenReleaseVisible { gesture, .. } => {
                 if *hold != Some(QueuedHold::Listening(*gesture)) || !self.input_is(*gesture) {
                     return false;
                 }
@@ -1259,17 +1343,21 @@ fn presented(speaking: &output::Speaking) -> Option<RunId> {
         .map(|(run, _)| *run)
 }
 
-/// Revokes one hold's input from the view, before the pump hears the press that asked it. It
-/// sends nothing: the hold's cancel stays its owner's.
+/// Ends holds from the view, before the pump hears the Stop that asked it. It sends nothing: a
+/// hold's cancel stays its owner's.
 #[derive(Clone, Debug)]
 pub struct InputFence(Arc<Shared>);
 
 impl InputFence {
-    /// [`LinkHandle::revoke_input_of`].
-    pub fn revoke(&self, gesture: GestureId) -> bool {
-        self.0
-            .revoke_input_if(|input| input == u64::from(gesture.0))
-            .is_some()
+    /// A Stop shown for connection `pair` ends every hold recognized by now, even one the pump
+    /// hasn't heard of. On a newer connection it ends none. The newest hold is read first, so one
+    /// recognized on a newer connection means the check sees that connection.
+    pub fn stop_holds(&self, pair: u64) {
+        let newest = self.0.microphone.latest();
+        if self.0.generations.load(Ordering::Acquire) == pair {
+            self.0.stopped.fetch_max(newest, Ordering::AcqRel);
+            self.0.revoke_input_if(|input| input <= newest);
+        }
     }
 }
 
@@ -1497,6 +1585,11 @@ impl LinkHandle {
     pub fn choice_revision(&self) -> u64 {
         self.shared.choice.load(Ordering::Acquire)
     }
+    /// Moves with an erase and every operation that could change which account a model's requests
+    /// go to, and with no model or settings write, unlike [`Self::choice_revision`].
+    pub fn account_revision(&self) -> u64 {
+        self.shared.account.load(Ordering::Acquire)
+    }
     pub fn link_generation(&self) -> u64 {
         self.shared.generations.load(Ordering::Acquire)
     }
@@ -1540,6 +1633,10 @@ impl LinkHandle {
     pub fn was_revoked(&self, gesture: GestureId) -> bool {
         self.shared.recovery.load(Ordering::Acquire) & !(DEFERRED_CANCEL | MUTATION_CANCEL_SENT)
             == u64::from(gesture.0) | REVOKED
+    }
+    /// Whether a Stop ended `gesture`, so it must not start or go on.
+    pub fn hold_stopped(&self, gesture: GestureId) -> bool {
+        u64::from(gesture.0) <= self.shared.stopped.load(Ordering::Acquire)
     }
     /// The view's fence on held input.
     pub fn input_fence(&self) -> InputFence {
@@ -1751,6 +1848,12 @@ impl LinkHandle {
         self.shared.restart.load(Ordering::SeqCst)
     }
 
+    /// Whether a restarting link has reaped its own brain child.
+    #[must_use]
+    pub fn restart_reaped(&self) -> bool {
+        self.shared.restart_reaped.load(Ordering::Acquire)
+    }
+
     /// Why the latest attempt failed, until an attempt connects.
     #[must_use]
     pub fn reason(&self) -> Option<Refusal> {
@@ -1808,7 +1911,7 @@ impl LinkHandle {
     }
 
     /// Whether [`LinkHandle::retry`] can start another attempt after `Failed`: false for a link
-    /// with no worker, and for first light's, which ends on its first failure.
+    /// with no worker, a drawing replay or an owned launch with a live request cap.
     #[must_use]
     pub fn retries(&self) -> bool {
         self.retry_sender().is_some()
@@ -1833,9 +1936,9 @@ impl LinkHandle {
     }
 
     /// Queues a control message for `session`'s brain. False when the connection ended or the
-    /// mailbox refused. Stop, drawing clears and scene refusals don't take the outbox lock. Once an
-    /// erase is sent or reported, the connection takes only `Quitting` and `EraseProfile`, and
-    /// no `EraseProfile` while the one it sent is unsettled.
+    /// mailbox refused. Stop, drawing clears, dismissals and scene refusals don't take the outbox
+    /// lock. Once an erase is sent or reported, the connection takes only `Quitting` and
+    /// `EraseProfile`, and no `EraseProfile` while the one it sent is unsettled.
     /// shortcut: control Debug prints physical points for assertions; use only redacted kinds if adding diagnostics here.
     #[expect(
         clippy::too_many_lines,
@@ -1871,8 +1974,11 @@ impl LinkHandle {
         if matches!(
             &message,
             ControlToBrain::Stop { .. }
+                | ControlToBrain::StopSpeech { .. }
                 | ControlToBrain::StopScenes { .. }
                 | ControlToBrain::ClearDrawing { .. }
+                | ControlToBrain::ClearScenes { .. }
+                | ControlToBrain::DismissDrawing { .. }
                 | ControlToBrain::SceneFailed { .. }
         ) {
             #[cfg(any(test, feature = "test-support"))]
@@ -1901,6 +2007,22 @@ impl LinkHandle {
                 && shared.mutation_cancelled(*gesture, session.generation)
             {
                 return true;
+            }
+            // An attached turn goes to the sign-in it was sent for. The brain pins that only when it
+            // takes the turn up, so one still on its way is taken back before the change is told.
+            if (erase || changes_hold_route(&message))
+                && let Some(turn) = shared.unnamed.on(session.generation)
+                && !shared.queue_control(
+                    session,
+                    out,
+                    input,
+                    ControlToBrain::WithdrawAttached { turn },
+                )
+            {
+                return false;
+            }
+            if erase || changes_account(&message) {
+                shared.account.fetch_add(1, Ordering::AcqRel);
             }
             if mutation {
                 let cancelled = shared.revoke_input();
@@ -2082,45 +2204,93 @@ impl LinkHandle {
     /// # Errors
     /// [`SendDenied::Busy`] when the pair is up but closed to this input now; [`SendDenied::Offline`]
     /// when the session, its outbox or its pipe is gone.
-    pub fn send_data(&self, session: &Session, message: DataToBrain) -> Result<(), SendDenied> {
+    pub fn send_data(
+        &self,
+        session: &Session,
+        message: impl Into<Outgoing>,
+    ) -> Result<(), SendDenied> {
         use kumochi_protocol::constants::TYPED_SCREEN;
         use kumochi_protocol::message::ScreenChoice;
+        let Outgoing { message, app } = message.into();
         let mic = if let DataToBrain::MicPcm(packet) = &message {
             Some(packet.gesture)
         } else {
             None
         };
         let queued_turn = match &message {
+            // It goes only with its image, through [`Self::send_attached`].
             DataToBrain::TextSubmit {
-                turn,
-                screen: ScreenChoice::None,
+                screen: ScreenChoice::Attached(_) | ScreenChoice::AttachedSentOn(_),
                 ..
-            }
-            | DataToBrain::ReplaceTask { turn, .. }
-            | DataToBrain::Repeat { turn, .. }
-            | DataToBrain::AskAbout { turn, .. } => Some(*turn),
+            } => return Err(SendDenied::Busy),
             DataToBrain::TextSubmit {
-                turn,
-                screen: ScreenChoice::Screen(_),
+                screen: ScreenChoice::Include { .. },
                 ..
-            } if TYPED_SCREEN => Some(*turn),
-            DataToBrain::TextSubmit { .. } if session.io.queued => {
-                return Err(SendDenied::Busy);
+            } if session.io.queued => return Err(SendDenied::Busy),
+            DataToBrain::TextSubmit {
+                screen: ScreenChoice::Screen(_) | ScreenChoice::ScreenSentOn(..),
+                ..
+            } if !TYPED_SCREEN => {
+                if session.io.queued {
+                    return Err(SendDenied::Busy);
+                }
+                None
             }
-            _ => None,
+            message => turn_of(message),
         };
-        let out = DataOut::Submit(message);
+        let out = match app.zip(turn_of(&message)) {
+            Some((app, turn)) => {
+                DataOut::Linked(Box::new([DataToBrain::TaskApp { turn, app }, message]))
+            }
+            None => DataOut::Submit(message),
+        };
+        self.queue_data(session, &mut Some(out), queued_turn, mic)
+    }
+
+    /// Queues `submit` with the image it names, as [`Self::send_data`] queues a typed turn: one
+    /// item, all of it or none.
+    ///
+    /// # Errors
+    /// Why it wasn't queued, as [`Self::send_data`] says it, with the image back.
+    pub fn send_attached(
+        &self,
+        session: &Session,
+        submit: impl Into<Outgoing>,
+        image: Attachment,
+    ) -> Result<(), (SendDenied, Attachment)> {
+        let attached = attached::Attached::new(submit.into(), image)
+            .map_err(|image| (SendDenied::Busy, image))?;
+        let turn = attached.turn();
+        let mut out = Some(DataOut::Attached(Some(Box::new(attached))));
+        // Before it's queued, so no answer or account change can come between.
+        let unnamed = &self.shared.unnamed;
+        let before = unnamed.replace(Some((session.generation, turn)));
+        self.queue_data(session, &mut out, Some(turn), None)
+            .map_err(|denied| {
+                unnamed.replace(before);
+                let Some(DataOut::Attached(kept)) = &mut out else {
+                    unreachable!("a refused item is given back")
+                };
+                let kept = kept.take().expect("only the writer sends it");
+                (denied, kept.into_image())
+            })
+    }
+
+    /// Queues what `out` holds, which stays there when it's refused.
+    fn queue_data(
+        &self,
+        session: &Session,
+        out: &mut Option<DataOut>,
+        queued_turn: Option<u32>,
+        mic: Option<GestureId>,
+    ) -> Result<(), SendDenied> {
         if !session.open() || (mic.is_some() && self.is_quitting()) {
             return Err(SendDenied::Offline);
         }
         #[cfg(any(test, feature = "test-support"))]
-        let out = {
-            let (out, sent) = self.record(session, out, queued_turn);
-            if let Some(sent) = sent {
-                return sent;
-            }
-            out
-        };
+        if let Some(sent) = self.record(session, out, queued_turn) {
+            return sent;
+        }
         self.shared
             .outbox(session, |outbox| {
                 // Under the outbox, so a microphone packet can't follow an erase queued meanwhile.
@@ -2129,25 +2299,26 @@ impl LinkHandle {
                 {
                     return Err(SendDenied::Offline);
                 }
-                let turn = matches!(
-                    &out,
-                    DataOut::Submit(
-                        DataToBrain::TextSubmit { .. }
-                            | DataToBrain::ReplaceTask { .. }
-                            | DataToBrain::Repeat { .. }
-                            | DataToBrain::AskAbout { .. }
-                    )
-                );
+                let turn = match &out {
+                    Some(DataOut::Attached(_) | DataOut::Linked(_)) => true,
+                    Some(DataOut::Submit(message)) => turn_of(message).is_some(),
+                    Some(DataOut::Credit) | None => false,
+                };
                 if turn && outbox.submits.load(Ordering::SeqCst) == u32::MAX {
                     self.shared.lose(session.generation, &session.alive);
                     self.shared
                         .abort_connection(session.generation, &outbox.pipe);
                     return Err(SendDenied::Offline);
                 }
-                let enqueue = || match outbox.data.try_send(out) {
-                    Ok(()) => Ok(()),
-                    Err(async_channel::TrySendError::Full(_)) => Err(SendDenied::Busy),
-                    Err(async_channel::TrySendError::Closed(_)) => Err(SendDenied::Offline),
+                let mut enqueue = || {
+                    let sending = out.take().expect("an item is queued once");
+                    let (denied, refused) = match outbox.data.try_send(sending) {
+                        Ok(()) => return Ok(()),
+                        Err(async_channel::TrySendError::Full(out)) => (SendDenied::Busy, out),
+                        Err(async_channel::TrySendError::Closed(out)) => (SendDenied::Offline, out),
+                    };
+                    *out = Some(refused);
+                    Err(denied)
                 };
                 let queued = if session.io.queued && queued_turn.is_some() {
                     if outbox.queued_input.hold.is_some() {
@@ -2184,19 +2355,17 @@ impl LinkHandle {
 
 #[cfg(any(test, feature = "test-support"))]
 impl LinkHandle {
-    /// Hands `out` to this handle's recording, if it has one: the message back and what the
-    /// send did, or `None` when no recording stands in for a real pair.
+    /// Hands `out` to this handle's recording, if it has one, frame by frame: what the send did,
+    /// or `None` when no recording stands in for a real pair.
     fn record(
         &self,
         session: &Session,
-        out: DataOut,
+        out: &mut Option<DataOut>,
         queued_turn: Option<u32>,
-    ) -> (DataOut, Option<Result<(), SendDenied>>) {
-        let Some(recording) = self.recording.as_ref() else {
-            return (out, None);
-        };
+    ) -> Option<Result<(), SendDenied>> {
+        let recording = self.recording.as_ref()?;
         if self.shared.erase_fenced(session.generation) {
-            return (out, Some(Err(SendDenied::Offline)));
+            return Some(Err(SendDenied::Offline));
         }
         // A queued session's scripted pair refuses a turn while it keeps turns out, as the
         // output owner does until the speaking run's quiet receipt.
@@ -2204,22 +2373,25 @@ impl LinkHandle {
             && queued_turn.is_some()
             && (self.shared.output.pair_for_tests(session.generation)).is_some_and(|p| !p.turns)
         {
-            return (out, Some(Err(SendDenied::Busy)));
+            return Some(Err(SendDenied::Busy));
         }
-        let mut out = out;
-        let sent = match &mut out {
-            DataOut::Submit(message) => {
-                match recording
-                    .try_send(std::mem::replace(message, DataToBrain::Credit { bytes: 0 }))
-                {
-                    Ok(()) => Ok(()),
-                    Err(async_channel::TrySendError::Full(_)) => Err(SendDenied::Busy),
-                    Err(async_channel::TrySendError::Closed(_)) => Err(SendDenied::Offline),
-                }
-            }
-            DataOut::Credit => Err(SendDenied::Offline),
+        let keep = |message| match recording.try_send(message) {
+            Ok(()) => Ok(()),
+            Err(async_channel::TrySendError::Full(_)) => Err(SendDenied::Busy),
+            Err(async_channel::TrySendError::Closed(_)) => Err(SendDenied::Offline),
         };
-        (out, Some(sent))
+        Some(match out {
+            Some(DataOut::Submit(message)) => {
+                keep(std::mem::replace(message, DataToBrain::Credit { bytes: 0 }))
+            }
+            Some(DataOut::Linked(frames)) => {
+                frames.iter().try_for_each(|frame| keep(frame.clone()))
+            }
+            Some(DataOut::Attached(Some(attached))) => {
+                attached.frames(|message| keep(message.clone()))
+            }
+            Some(DataOut::Attached(None) | DataOut::Credit) | None => Err(SendDenied::Offline),
+        })
     }
 
     /// A handle with no link thread, pipe or outbox, so every send reports the connection gone.
@@ -2237,7 +2409,7 @@ impl LinkHandle {
         }
     }
 
-    /// [`LinkHandle::detached`] on a link that ends on its first failure, as first light's.
+    /// [`LinkHandle::detached`] on a link that ends on its first failure, as the drawing replay's.
     pub fn detached_without_retry() -> Self {
         let mut link = Self::detached();
         if let Some(worker) = &mut link.worker {
@@ -2377,8 +2549,7 @@ struct Link {
     shared: Arc<Shared>,
     relaunch: Relaunch,
     at_ready: Option<AtReady>,
-    /// What a child brain is started to serve; only first light asks for the drawing replay.
-    mode: StartMode,
+    start: ParentBoundStart,
 }
 
 /// A link that hasn't started connecting, so the UI can arm the keyboard first. Dropping it
@@ -2414,7 +2585,7 @@ pub fn prepare(
     let route = Route {
         relaunch: Relaunch::Ordinary,
         at_ready: None,
-        mode: StartMode::Normal,
+        start: StartMode::Normal.into(),
     };
     let link = linked(
         &events,
@@ -2428,12 +2599,11 @@ pub fn prepare(
 }
 
 /// The policy an owned Normal start runs under. Production passes only this.
-// shortcut: relaunch stays off until PR 7 turns it on with the spend change it brings (D19).
-pub(crate) const NORMAL_OWNED: Relaunch = Relaunch::Never;
+pub(crate) const NORMAL_OWNED: Relaunch = Relaunch::Ordinary;
 
 /// Prepares a link that owns its brain as a child in the caller's `audio` session: `at_ready`
-/// runs at each child's READY, before the instance item is read. Its child brain serves `mode`:
-/// the configured engines, or the offline drawing replay, which never restarts.
+/// runs at each child's READY, before the instance item is read. Replay and capped starts never
+/// restart, so a fresh brain cannot reset a session's cap.
 ///
 /// # Errors
 /// `Unsupported`, before any worker, unless this host may own a brain child as this edition;
@@ -2443,11 +2613,11 @@ pub fn prepare_owned(
     audio: AudioSession,
     narration: Narration,
     at_ready: AtReady,
-    mode: StartMode,
+    launch: ParentBoundStart,
 ) -> std::io::Result<(LinkHandle, LinkStart)> {
     let route = owned(
         at_ready,
-        mode,
+        launch,
         kumochi_protocol::constants::ProductIdentity::ACTIVE,
         NORMAL_OWNED,
     )?;
@@ -2467,28 +2637,31 @@ pub fn prepare_owned(
 pub(crate) struct Route {
     relaunch: Relaunch,
     at_ready: Option<AtReady>,
-    mode: StartMode,
+    start: ParentBoundStart,
 }
 
 /// An owned link's route. The host's admission comes first, whatever the policy, so no policy
-/// lets a host that can't own a brain child reach one. Draw never relaunches; Normal runs `normal`.
+/// lets a host that can't own a brain child reach one. Only an uncapped Normal runs `normal`.
 pub(crate) fn owned(
     at_ready: AtReady,
-    mode: StartMode,
+    start: ParentBoundStart,
     identity: kumochi_protocol::constants::ProductIdentity,
     normal: Relaunch,
 ) -> std::io::Result<Route> {
     if !platform::admits_owned(identity) {
         return Err(std::io::ErrorKind::Unsupported.into());
     }
-    let relaunch = match mode {
-        StartMode::Draw => Relaunch::Never,
-        StartMode::Normal => normal,
+    let relaunch = match start {
+        ParentBoundStart {
+            mode: StartMode::Normal,
+            live_budget: None,
+        } => normal,
+        _ => Relaunch::Never,
     };
     Ok(Route {
         relaunch,
         at_ready: Some(at_ready),
-        mode,
+        start,
     })
 }
 
@@ -2529,7 +2702,7 @@ fn linked(
             route.relaunch
         },
         at_ready: route.at_ready,
-        mode: route.mode,
+        start: route.start,
     })
 }
 
@@ -2600,7 +2773,7 @@ pub(crate) fn start_scripted_with(
         shared: Arc::new(Shared::default()),
         relaunch,
         at_ready: None,
-        mode: StartMode::Normal,
+        start: StartMode::Normal.into(),
     };
     let (handle, start) = start(link, events);
     let word = Arc::clone(&start.link.shared.spawn);
@@ -2737,7 +2910,7 @@ impl Link {
                 },
                 |_| drawing.clone(),
                 self.at_ready.as_ref(),
-                self.mode,
+                self.start,
             )
         });
     }
@@ -2816,6 +2989,14 @@ impl Link {
                 self.shared.set_reason(Some(Refusal::Lost));
             }
             let settled = child.map(platform::ChildOwner::settle);
+            let restart = self.relaunch == Relaunch::Ordinary
+                && attempt.generation.get().is_some_and(|&generation| {
+                    self.shared.erase_owed.on(generation)
+                        && self.shared.erase_fence.load(Ordering::SeqCst) != generation
+                });
+            if restart && matches!(settled, Some(platform::Settled::Reaped(_))) {
+                self.shared.restart_reaped.store(true, Ordering::Release);
+            }
             if self.quitting() {
                 if let Some(settled) = settled {
                     let _first = self.shared.quit_end.set(QuitEnd {
@@ -2826,12 +3007,7 @@ impl Link {
                 return;
             }
             // An erase unanswered on an ordinary connection outranks every reason it ended.
-            if self.relaunch == Relaunch::Ordinary
-                && attempt.generation.get().is_some_and(|&generation| {
-                    self.shared.erase_owed.on(generation)
-                        && self.shared.erase_fence.load(Ordering::SeqCst) != generation
-                })
-            {
+            if restart {
                 self.shared.restart.store(true, Ordering::SeqCst);
                 let _notified = events.send_blocking(LinkEvent::State(LinkState::Restarting));
                 return;
@@ -3167,7 +3343,6 @@ impl Link {
         let spawned = (|| {
             if let Some((started, deadline)) = registration {
                 let shared = Arc::clone(&self.shared);
-                let plain = !self.shared.narrated;
                 let events = events.clone();
                 spawn_helper("queued-start-deadline", &mut helpers, move || {
                     if started
@@ -3175,7 +3350,7 @@ impl Link {
                         .is_err()
                     {
                         shared.output.end(generation);
-                    } else if plain {
+                    } else {
                         shared
                             .output
                             .watch_preview_end(generation, |notice| match notice {
@@ -3225,6 +3400,9 @@ impl Link {
                         &ended.shared,
                         || ended.alive.load(Ordering::Acquire) && !closing.load(Ordering::Acquire),
                     );
+                    if sent == reader::DataEnd::Partial {
+                        data.abort();
+                    }
                     if let Some((attempt, notify)) = receipt {
                         attempt.data_ended(sent, &ended.shared);
                         if sent == reader::DataEnd::Drained && ended.shared.quitting() {
@@ -3533,6 +3711,9 @@ fn watch<const SCOPED: bool>(
                 error,
                 origin,
             })) => {
+                if let Some(RunOrigin::Typed { turn }) = origin {
+                    shared.unnamed.answered(generation, turn);
+                }
                 // The speaker plays a run's frames only once control has named it.
                 if run > named.0 {
                     named = (run, thread);
@@ -3665,9 +3846,6 @@ fn watch<const SCOPED: bool>(
                             shared.output.excuse_registration(generation);
                         }
                     }
-                    EraseState::Complete { .. } if maintenance => {
-                        *attendance = Attendance::Handover;
-                    }
                     _ => {}
                 }
                 if let Some(request) = request
@@ -3695,7 +3873,8 @@ fn watch<const SCOPED: bool>(
                 {
                     shared.restart.store(true, Ordering::SeqCst);
                 }
-                // Restarting ends the connection here, whether or not the brain closes it.
+                // Deliver the receipt before closing the pair; the maintenance child waits for
+                // this close so its data EOF or reap cannot cut off the control reader first.
                 if events
                     .send_blocking(LinkEvent::ProfileErase {
                         generation,
@@ -3704,8 +3883,14 @@ fn watch<const SCOPED: bool>(
                         maintenance,
                     })
                     .is_err()
-                    || state == EraseState::Restarting
                 {
+                    return;
+                }
+                if maintenance && matches!(state, EraseState::Complete { .. }) {
+                    *attendance = Attendance::Handover;
+                    return;
+                }
+                if state == EraseState::Restarting {
                     return;
                 }
             }
@@ -3714,6 +3899,7 @@ fn watch<const SCOPED: bool>(
                 thread,
                 reason,
             })) => {
+                shared.unnamed.answered(generation, turn);
                 if queued.is_some() {
                     shared.output.queued_refused(generation, turn);
                 }
@@ -3723,6 +3909,18 @@ fn watch<const SCOPED: bool>(
                         turn,
                         thread,
                         reason,
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            Ok(Some(ControlToShell::TurnKept { run, kept })) => {
+                if events
+                    .send_blocking(LinkEvent::TurnKept {
+                        generation,
+                        run,
+                        kept,
                     })
                     .is_err()
                 {
@@ -3788,6 +3986,26 @@ fn watch<const SCOPED: bool>(
                         thread,
                         run,
                     })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            Ok(Some(ControlToShell::MovedToLocal { run, model })) => {
+                if events
+                    .send_blocking(LinkEvent::MovedToLocal {
+                        generation,
+                        run,
+                        model,
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            Ok(Some(ControlToShell::LocalSlow { run })) => {
+                if events
+                    .send_blocking(LinkEvent::LocalSlow { generation, run })
                     .is_err()
                 {
                     return;
@@ -3987,6 +4205,14 @@ fn watch<const SCOPED: bool>(
                     return;
                 }
             }
+            Ok(Some(ControlToShell::ScreenOfferAnswered(state))) => {
+                if events
+                    .send_blocking(LinkEvent::ScreenOfferAnswered { generation, state })
+                    .is_err()
+                {
+                    return;
+                }
+            }
             Ok(Some(ControlToShell::HoldScreen { gesture, outcome })) => {
                 if events
                     .send_blocking(LinkEvent::HoldScreen {
@@ -4023,6 +4249,26 @@ fn watch<const SCOPED: bool>(
             )) => {
                 if events
                     .send_blocking(LinkEvent::ModelChoice { generation, reply })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            Ok(Some(ControlToShell::LocalServer(saved))) => {
+                if events
+                    .send_blocking(LinkEvent::LocalServer { generation, saved })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            Ok(Some(ControlToShell::LocalModels { address, result })) => {
+                if events
+                    .send_blocking(LinkEvent::LocalModels {
+                        generation,
+                        address,
+                        result,
+                    })
                     .is_err()
                 {
                     return;
@@ -4204,7 +4450,9 @@ fn write_data<const SCOPED: bool>(
                         #[cfg(any(test, feature = "test-support"))]
                         if matches!(
                             message,
-                            DataToBrain::TextSubmit { .. } | DataToBrain::ReplaceTask { .. }
+                            DataToBrain::TextSubmit { .. }
+                                | DataToBrain::ReplaceTask { .. }
+                                | DataToBrain::LocalText { .. }
                         ) && shared.hold_text_writer.load(Ordering::Acquire) != 0
                         {
                             shared.hold_text_writer.store(2, Ordering::Release);
@@ -4231,8 +4479,29 @@ fn write_data<const SCOPED: bool>(
                         && (!credit.queued || (open() && shared.input_is(packet.gesture)))
                 })
             }
+            DataOut::Linked(frames) => (frames.iter())
+                .try_for_each(|frame| write_data_frame(&mut writer, frame, &mut encoded, || true)),
+            DataOut::Attached(attached) => attached.iter().try_for_each(|attached| {
+                let mut image = attached::Guarded::for_frames();
+                attached.frames(|message| {
+                    let encoded = match message {
+                        DataToBrain::ImageChunk { .. } => &mut image.bytes,
+                        _ => &mut encoded,
+                    };
+                    write_data_frame(&mut writer, message, encoded, || true)
+                })
+            }),
             DataOut::Credit => Ok(()),
         };
+        // The brain ends a pair that begins another upload over one left open, and keeps an app's
+        // name for the next turn of its number, so nothing follows part of either turn.
+        if let (DataOut::Attached(_) | DataOut::Linked(_), Err(error)) = (&out, &submitted) {
+            tracing::warn!(%error, "an attached or linked turn wasn't written whole");
+            return match error {
+                FrameError::Io(error) => reader::DataEnd::from_io(error),
+                _ => reader::DataEnd::Partial,
+            };
+        }
         drop(out);
         let bytes = credit.bytes.swap(0, Ordering::SeqCst);
         let credited = if bytes > 0 && (!SCOPED || !shared.quitting()) {
@@ -4285,6 +4554,8 @@ pub mod fixture;
 #[path = "link_tests.rs"]
 mod tests;
 
+#[cfg(test)]
+mod attached_tests;
 #[cfg(test)]
 mod disconnected_tests;
 

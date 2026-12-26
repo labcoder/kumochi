@@ -4,8 +4,10 @@
 pub(crate) mod button;
 pub(crate) mod card;
 pub(crate) mod control;
+pub(crate) mod disclosure;
 pub(crate) mod dropdown;
 pub(crate) mod focus;
+pub(crate) mod glyph;
 pub(crate) mod keycap;
 pub(crate) mod kumo;
 #[expect(
@@ -21,6 +23,7 @@ pub(crate) mod switch;
 pub(crate) mod tab;
 pub(crate) mod text;
 pub(crate) mod theme;
+pub(crate) mod written;
 
 #[cfg(test)]
 mod sensitive_tests;

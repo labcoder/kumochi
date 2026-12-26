@@ -114,7 +114,13 @@ impl Component for App {
                 || None,
                 (move || settings.connections.with(|p| p.needs_you), || 0),
                 |_, _| {},
-                (view(), view()),
+                (
+                    view(),
+                    view(),
+                    None,
+                    view(),
+                    typing_view::HeaderEnd::mounted(),
+                ),
             ))
             .child(settings_view::content(
                 settings,
@@ -521,17 +527,13 @@ fn connections_mount_disconnect_requires_its_own_cancel_first_consent() {
 
     let confirmation = app.press(opener);
     let stale = named(&confirmation, AccessibilityRole::Button, "Disconnect");
-    let new_rows = app.event(listed());
+    app.event(listed());
     assert!(
         !app.core.listens(stale, EventKind::Press),
         "new row retires consent"
     );
     assert!(app.controls.is_empty());
-    let confirmation = app.press(named(
-        &new_rows,
-        AccessibilityRole::Button,
-        "GitHub, Disconnect",
-    ));
+    let confirmation = app.press(opener);
     app.press(named(
         &confirmation,
         AccessibilityRole::Button,
@@ -569,8 +571,9 @@ fn inline_binding_requires_a_current_visit_and_ends_at_coverage() {
     };
     assert!(ask(&mut shell, visit.clone()).is_none());
     shell.connections.last.inline = Some(super::Inline {
-        verified: false,
-        busy: false,
+        view: KeyView::Missing,
+        revision: None,
+        attempt: None,
     });
     assert!(ask(&mut shell, Visit::default()).is_none());
     let (host, binding) = ask(&mut shell, visit.clone()).expect("current host");
@@ -755,6 +758,57 @@ fn the_chat_asks_for_a_model_only_once_every_engine_reads_not_set_up() {
     assert_eq!(shell.chat.card(), Some(Card::NoModel));
     shell.apply(key_row(KeyView::Ready));
     assert_eq!(shell.chat.card(), None, "a key that works can answer");
+}
+
+/// A saved local model is all someone needs: once its list arrives nothing asks for a model, and the
+/// chip has its name, whether or not its server has answered.
+#[test]
+fn a_listed_local_model_is_a_model_to_think_with_and_names_the_chip() {
+    use kumochi_protocol::message::{
+        ConnectionKind, DataToShell, Effort, ModelChoice, ModelInfo, ModelName, ModelSlug,
+    };
+    use kumochi_shell_core::picker::{Chip, chip};
+    use kumochi_shell_core::threads::chat::Card;
+
+    let (mut shell, _controls) = with_panel(Instant::now());
+    let choice = ModelChoice {
+        model: ModelSlug::new("local-0000000000000007").expect("slug"),
+        effort: Effort::Low,
+        connection: ConnectionKind::LocalChat,
+    };
+    let list = |models| LinkEvent::Data {
+        generation: 1,
+        message: DataToShell::Models {
+            connection: ConnectionKind::LocalChat,
+            models,
+            images: None,
+        },
+        bytes: 20,
+    };
+    shell.apply(LinkEvent::Account {
+        generation: 1,
+        view: AccountView::SignedOut {
+            revocation_unconfirmed: false,
+        },
+    });
+    shell.apply(key_row(KeyView::Missing));
+    assert_eq!(shell.chat.card(), Some(Card::NoModel));
+
+    let name = ModelName::new("qwen3:4b").expect("name");
+    shell.apply(list(vec![ModelInfo {
+        slug: choice.model.clone(),
+        display_name: name.clone(),
+        supported_efforts: None,
+    }]));
+    assert_eq!(shell.chat.card(), None);
+    let named = Chip::Model {
+        name: &name,
+        effort: None,
+    };
+    assert_eq!(chip(&shell.prefs, Some(&choice)), named);
+
+    shell.apply(list(Vec::new()));
+    assert_eq!(shell.chat.card(), Some(Card::NoModel), "it was removed");
 }
 
 #[test]
@@ -977,6 +1031,42 @@ fn press_chatgpt(shell: &mut Shell, host: Host, kind: ActionKind, now: Instant) 
 
 fn sent(controls: &Receiver<ControlToBrain>) -> Vec<ControlToBrain> {
     std::iter::from_fn(|| controls.try_recv().ok()).collect()
+}
+
+#[test]
+fn manage_usage_waits_for_the_current_chatgpt_reply_even_before_repaint() {
+    use crate::platform::surface_view::manage_usage;
+    use nsh_core::element::{Runtime, create_root};
+
+    let now = Instant::now();
+    let (mut shell, controls) = with_panel(now);
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let (root, (settings, usage)) = create_root(|| {
+        let settings = Settings::new(crate::platform::shortcut_section);
+        assert!(!manage_usage(None).get(), "no live Settings owner");
+        (settings, manage_usage(Some(settings)))
+    });
+    shell.apply(chatgpt(SIGNED_OUT));
+    publish(&mut shell, settings, now);
+    assert!(usage.get());
+    press_chatgpt(&mut shell, PANEL, ActionKind::SignIn, now);
+    assert_eq!(
+        sent(&controls),
+        [ControlToBrain::AccountOp(AccountOp::SignIn)]
+    );
+    publish(&mut shell, settings, now);
+    assert!(!usage.get_untracked(), "a press from the previous paint");
+    shell.apply(LinkEvent::Account {
+        generation: 2,
+        view: AccountView::SigningIn,
+    });
+    publish(&mut shell, settings, now);
+    assert!(!usage.get());
+    shell.apply(chatgpt(AccountView::SigningIn));
+    publish(&mut shell, settings, now);
+    assert!(usage.get_untracked(), "the request was answered");
+    root.dispose();
 }
 
 #[test]

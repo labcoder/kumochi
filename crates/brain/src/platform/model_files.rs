@@ -39,6 +39,16 @@ pub(crate) struct ModelFiles {
 }
 
 impl ModelFiles {
+    #[cfg(target_os = "macos")]
+    pub(super) fn from_opened(
+        files: impl Iterator<Item = Result<File, Untrusted>>,
+    ) -> Result<Self, Untrusted> {
+        Ok(Self {
+            files: files.collect::<Result<_, _>>()?,
+            _parents: Vec::new(),
+        })
+    }
+
     pub(crate) fn open(dir: &Path, names: &[&str]) -> Result<Self, Untrusted> {
         validate_model_path(dir)?;
         let parents = hold_model_chain(dir)?;

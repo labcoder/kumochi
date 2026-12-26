@@ -3,9 +3,7 @@
 use std::ffi::OsString;
 use std::io;
 use std::os::windows::ffi::OsStringExt as _;
-use std::os::windows::io::{
-    AsHandle as _, AsRawHandle, BorrowedHandle, FromRawHandle as _, OwnedHandle,
-};
+use std::os::windows::io::{AsHandle as _, AsRawHandle, BorrowedHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 
 use tokio::net::windows::named_pipe::{
@@ -23,9 +21,8 @@ use windows_sys::Win32::Security::{
 use windows_sys::Win32::System::Pipes::{GetNamedPipeClientProcessId, GetNamedPipeServerProcessId};
 use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows_sys::Win32::System::Threading::{
-    GetExitCodeProcess, GetProcessId, OpenProcess, PROCESS_ACCESS_RIGHTS, PROCESS_NAME_WIN32,
-    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW,
-    WaitForSingleObject,
+    GetExitCodeProcess, GetProcessId, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW, WaitForSingleObject,
 };
 
 use kumochi_storage::user_sid;
@@ -398,15 +395,7 @@ pub fn server_image(client: &impl AsRawHandle) -> io::Result<PathBuf> {
     process_image(open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION)?.as_handle())
 }
 
-pub(super) fn open_process(pid: u32, rights: PROCESS_ACCESS_RIGHTS) -> io::Result<OwnedHandle> {
-    // SAFETY: plain call; a null result is checked below.
-    let raw = unsafe { OpenProcess(rights, 0, pid) };
-    if raw.is_null() {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: `raw` is a process handle we own; OwnedHandle closes it once.
-    Ok(unsafe { OwnedHandle::from_raw_handle(raw) })
-}
+pub(super) use kumochi_process::open_process;
 
 /// The executable `process` runs.
 ///

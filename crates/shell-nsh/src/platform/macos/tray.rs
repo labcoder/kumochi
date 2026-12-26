@@ -15,7 +15,10 @@ use nsh_core::element::desktop::{MenuItem, popup_tray_menu, set_tray, tray};
 use nsh_core::element::{Owner, spawn};
 use nsh_core::image::ImageData;
 
+use kumochi_shell_core::platform::host::HostId;
+
 use crate::platform::shell::NativeEvent;
+use crate::platform::shell::seat::Perched;
 use crate::platform::shell::tray::{Reply, Ticket};
 use crate::platform::tray_menu::{Labels, picked};
 
@@ -86,7 +89,7 @@ pub(super) fn placed(position: usize) {
 pub(super) fn menu(
     ticket: Ticket,
     anchor: TrayAnchor,
-    escape: Option<Escape>,
+    escape: Option<(Escape, u64)>,
     root: Owner,
     natives: &Sender<NativeEvent>,
 ) {
@@ -218,8 +221,53 @@ impl crate::platform::Dock for super::Mac {
         super::dock::present(want);
     }
 
+    fn place_again() {
+        super::dock::fit();
+    }
+
     fn settle(id: u64) {
         super::dock::settle(id);
+    }
+
+    fn grant_pull(stamp: u64) -> bool {
+        super::pointer::grant_pull(stamp);
+        true
+    }
+
+    fn cancel_pull() {
+        super::pointer::cancel_pull();
+    }
+
+    fn place_kumo(frame: [i32; 4], scale: f32) -> bool {
+        super::binding::place_kumo(frame, scale)
+    }
+
+    fn place_puffs(frame: [i32; 4], scale: f32) -> bool {
+        super::binding::place_puffs(frame, scale)
+    }
+
+    fn stand_kumo(host: Option<HostId>) -> bool {
+        super::binding::stand_kumo(host).is_some()
+    }
+
+    fn hide_kumo() {
+        super::binding::hide_kumo();
+    }
+
+    fn grip_kumo(grip: Option<(HostId, Perched)>) -> bool {
+        super::handle::grip(grip)
+    }
+
+    fn after_frame(serve: fn()) {
+        super::handle::after_frame(serve);
+    }
+
+    fn tell(event: NativeEvent) {
+        super::binding::tell(event);
+    }
+
+    fn natives() -> Option<Sender<NativeEvent>> {
+        super::binding::natives()
     }
 
     fn offer(id: Option<u64>) -> Option<bool> {
@@ -233,7 +281,7 @@ impl crate::platform::Dock for super::Mac {
     fn tray_menu(
         ticket: Ticket,
         at: TrayAnchor,
-        escape: Option<Escape>,
+        escape: Option<(Escape, u64)>,
         root: Owner,
         natives: &Sender<NativeEvent>,
     ) {

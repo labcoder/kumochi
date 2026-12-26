@@ -491,6 +491,47 @@ fn a_full_speech_evidence_ring_does_not_change_pcm_or_progress() {
 }
 
 #[test]
+fn a_silenced_playback_keeps_every_receipt_and_level_and_hands_the_device_only_zeros() {
+    use std::time::Duration;
+
+    use kumochi_protocol::message::{RunId, SegmentId};
+
+    use super::Source;
+
+    let source = Source {
+        run: RunId(5),
+        generation: 3,
+        segment: SegmentId(8),
+        at: 0,
+    };
+    let play = |silent| {
+        let (mut submit, mut playback) = pair(SOURCE_RATE, 2);
+        playback.silent = silent;
+        let spoken = submit.control.spoken.clone();
+        submit
+            .packet_for(&[16_384; 120], PacketKind::End, Some(source))
+            .unwrap();
+        let mut out = [99.0; 480];
+        playback.fill_at(&mut out, Some(Duration::from_millis(10)));
+        let seen = (
+            submit.observed.pop().expect("the packet's receipt"),
+            submit.sound.pop().expect("the packet's sound"),
+            submit.control.handed(),
+            spoken.read().to_bits(),
+        );
+        (out, seen)
+    };
+    let (heard, timed) = play(false);
+    let (blank, silenced) = play(true);
+    assert!(heard.iter().any(|&sample| sample != 0.0));
+    assert_eq!(blank.map(f32::to_bits), [0; 480]);
+    assert_eq!(
+        silenced, timed,
+        "the voice's timing and level are the real ones"
+    );
+}
+
+#[test]
 fn missing_device_time_reports_handoff_without_confirming_presentation() {
     use kumochi_protocol::message::{RunId, SegmentId};
 

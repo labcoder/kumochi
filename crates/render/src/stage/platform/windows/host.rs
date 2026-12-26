@@ -265,6 +265,7 @@ fn display() -> Option<Opened> {
     (dpi != 0 && size[0] != 0 && size[1] != 0).then_some(Opened {
         scale,
         size,
+        origin: [area.left, area.top],
         excluded: None,
     })
 }
@@ -371,8 +372,8 @@ impl Window {
                 &name,
                 PCWSTR::null(),
                 WS_POPUP,
-                0,
-                0,
+                opened.origin[0],
+                opened.origin[1],
                 width,
                 height,
                 None,

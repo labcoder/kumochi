@@ -43,7 +43,7 @@ impl Job {
         match self.0 {}
     }
 
-    /// Ends the contained processes and waits for them to exit.
+    /// Refuses new processes from now on, then ends the contained ones and waits for them to exit.
     ///
     /// # Errors
     /// On platforms where a job exists, returns an error if termination can't be confirmed.
@@ -125,6 +125,10 @@ pub struct Helper(Infallible);
 
 #[cfg(not(target_os = "macos"))]
 impl Helper {
+    pub(crate) const fn admit(&mut self) -> io::Result<()> {
+        match self.0 {}
+    }
+
     /// The helper's process id.
     #[must_use]
     pub const fn pid(&self) -> u32 {
@@ -186,6 +190,9 @@ pub fn launch_detached(_: &Path, _: &[(&str, &str)]) -> io::Result<Child> {
 pub fn system_env() -> io::Result<Vec<(OsString, OsString)>> {
     Err(io::ErrorKind::Unsupported.into())
 }
+
+/// Nothing to quiet: no contained worker serves here.
+pub const fn quiet_failures() {}
 
 #[cfg(test)]
 mod tests {

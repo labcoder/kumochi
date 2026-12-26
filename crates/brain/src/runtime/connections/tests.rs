@@ -7,7 +7,7 @@ use crate::connections::vault::{Vault, fake::FakeStore};
 use crate::platform::credential::{CredentialStore, CredentialStoreError, SecretBytes};
 use crate::runtime::account::Net;
 use crate::test_support::{self, Scratch};
-use kumochi_protocol::message::UserError;
+use kumochi_protocol::message::{ErrorKey, UserError};
 use std::sync::Arc;
 use tokio::sync::Notify;
 use tokio::time::{Duration, timeout};
@@ -43,37 +43,108 @@ async fn a_local_choice_is_refused_by_its_own_engine_never_the_default() {
     brain.close().await;
 }
 
-/// No build serves a local server yet, so the brain refuses one as the default, whatever the
-/// shell sends, and starts no write.
+/// A model on this computer is saved as the default only when it's the saved server's own.
 #[tokio::test]
-async fn a_local_default_model_is_refused_and_nothing_is_written() {
+async fn only_the_saved_servers_model_is_kept_as_a_local_default() {
+    use crate::connections::local::endpoint::LoopbackEndpoint;
+    use crate::connections::local::named;
     use crate::runtime::settings::{Change, Queued};
-    use kumochi_protocol::message::{Effort, ModelChoice, ModelSlug, SettingsOp};
-    let scratch = Scratch::new("dormant-local-default");
+    use kumochi_protocol::message::{Effort, LocalModelId, ModelChoice, ModelSlug, SettingsOp};
+    let scratch = Scratch::new("local-default-saved");
     let mut brain = test_support::brain(&scratch, "");
-    let before = brain.config.default_choice();
-    brain.settings_ops.push_back(Queued {
-        change: Change::User(SettingsOp::SetDefaultModel(ModelChoice {
-            connection: ConnectionKind::LocalChat,
-            model: ModelSlug::new("gpt-6-luna").expect("model"),
-            effort: Effort::Low,
-        })),
-        epoch: brain.epoch + 1,
-    });
-    brain.pump_settings(None).expect("pumped");
-    assert!(brain.config_write.is_none(), "no write started");
-    assert!(brain.settings_ops.is_empty());
-    assert_eq!(brain.config.default_choice(), before);
+    let server = LoopbackEndpoint::for_tests("127.0.0.1:9");
+    let id = LocalModelId::new("m").expect("id");
+    let own = named(server, &id).slug;
+    for (serving, model, kept) in [
+        (false, own.clone(), false),
+        (true, ModelSlug::new("local-other").expect("slug"), false),
+        (true, own, true),
+    ] {
+        if serving {
+            brain
+                .set_local_server(Some((server, id.clone())))
+                .expect("serving");
+        }
+        brain.settings_ops.push_back(Queued {
+            change: Change::User(SettingsOp::SetDefaultModel(ModelChoice {
+                connection: ConnectionKind::LocalChat,
+                model: model.clone(),
+                effort: Effort::Low,
+            })),
+            epoch: brain.epoch + 1,
+        });
+        brain.pump_settings(None).expect("pumped");
+        assert_eq!(brain.config_write.is_some(), kept, "{serving} {model:?}");
+        assert!(brain.settings_ops.is_empty());
+    }
     brain.close().await;
 }
 
-/// A local default saved by hand, malformed or not, sets the coordinator's flag from the start,
-/// and no edit in the app replaces it, so a turn typed under it never meets another route.
+/// The saved server's own model is taken as the default only while that server is ready with it;
+/// one saved before stays when its server goes away.
 #[tokio::test]
-async fn a_saved_local_default_is_heard_at_start_and_kept() {
+async fn a_local_default_is_saved_only_while_its_server_is_ready() {
+    use crate::connections::local::endpoint::LoopbackEndpoint;
+    use crate::connections::local::named;
+    use crate::coordinator::{Availability, Input};
+    use crate::runtime::settings::{Change, Queued};
+    use kumochi_protocol::message::{Effort, LocalModelId, ModelChoice, SettingsOp};
+    let scratch = Scratch::new("local-default-ready");
+    let mut brain = test_support::brain(&scratch, "");
+    let server = LoopbackEndpoint::for_tests("127.0.0.1:9");
+    let id = LocalModelId::new("m").expect("id");
+    let own = ModelChoice {
+        connection: ConnectionKind::LocalChat,
+        model: named(server, &id).slug,
+        effort: Effort::Low,
+    };
+    let save = |brain: &mut Brain| {
+        brain.settings_ops.push_back(Queued {
+            change: Change::User(SettingsOp::SetDefaultModel(own.clone())),
+            epoch: brain.epoch + 1,
+        });
+        brain.pump_settings(None).expect("pumped");
+        assert!(brain.settings_ops.is_empty());
+        brain.config_write.is_some()
+    };
+    brain
+        .set_local_server(Some((server, id.clone())))
+        .expect("serving");
+    for away in [
+        Availability::Finding,
+        Availability::Unavailable(ErrorKey::LocalNotAnswering.into()),
+        Availability::Unavailable(ErrorKey::LocalModelGone.into()),
+    ] {
+        brain.offline(Input::Engines(ConnectionKind::LocalChat, away.clone()));
+        assert_eq!(
+            brain.local.slug.as_ref(),
+            Some(&own.model),
+            "the server is still the one saved"
+        );
+        assert!(!save(&mut brain), "{away:?}");
+    }
+    brain
+        .set_local_server(Some((server, id)))
+        .expect("serving again");
+    assert!(save(&mut brain), "ready");
+    brain.drain_settings().await;
+    brain.offline(Input::Engines(
+        ConnectionKind::LocalChat,
+        Availability::Unavailable(ErrorKey::LocalNotAnswering.into()),
+    ));
+    assert_eq!(brain.default_model(), Some(own.clone()));
+    brain.close().await;
+    assert_eq!(scratch.config().view().default_model, Some(own));
+}
+
+/// A malformed local default is unknown, so no turn that follows it is answered elsewhere, and
+/// choosing a cloud model replaces it.
+#[tokio::test]
+async fn a_malformed_local_default_is_unknown_until_another_is_chosen() {
+    use crate::config::DefaultIntent;
     use crate::runtime::settings::{Change, Queued};
     use kumochi_protocol::message::{Effort, ModelChoice, ModelSlug, SettingsOp};
-    let scratch = Scratch::new("dormant-local-intent");
+    let scratch = Scratch::new("local-default-malformed");
     std::fs::create_dir_all(scratch.dir()).expect("folder");
     std::fs::write(
         scratch.dir().join(kumochi_protocol::constants::CONFIG_FILE),
@@ -82,11 +153,9 @@ async fn a_saved_local_default_is_heard_at_start_and_kept() {
     .expect("written");
     let mut brain = test_support::brain(&scratch, "");
     assert_eq!(
-        brain.coordinator.local_default,
-        crate::config::DefaultIntent::Local,
-        "read at start"
+        brain.config.local_intent(brain.default_choice()),
+        DefaultIntent::Unknown
     );
-    let before = brain.config.default_choice();
     brain.settings_ops.push_back(Queued {
         change: Change::User(SettingsOp::SetDefaultModel(ModelChoice {
             connection: ConnectionKind::ChatGpt,
@@ -96,12 +165,7 @@ async fn a_saved_local_default_is_heard_at_start_and_kept() {
         epoch: brain.epoch + 1,
     });
     brain.pump_settings(None).expect("pumped");
-    assert!(brain.config_write.is_none(), "no write started");
-    assert_eq!(brain.config.default_choice(), before);
-    assert_eq!(
-        brain.config.local_intent(),
-        crate::config::DefaultIntent::Local
-    );
+    assert!(brain.config_write.is_some(), "the write started");
     brain.close().await;
 }
 
@@ -746,13 +810,7 @@ async fn connection_replay_is_tagged_and_outer_carriers_redact_the_key() {
         generation,
         result: Ok(vec![]),
     });
-    assert_eq!(
-        accounts.connections.models_unsent(),
-        Some(DataToShell::Models {
-            connection: ConnectionKind::AnthropicKey,
-            models: vec![]
-        })
-    );
+    assert_eq!(accounts.connections.models_unsent(), Some(Vec::new()));
     assert_eq!(accounts.connections.models_unsent(), None);
     accounts.connections.read = Some(tokio::spawn(std::future::pending()));
     accounts.connection_event(ConnectionEvent::Checked {
@@ -813,13 +871,23 @@ async fn step(accounts: &mut Accounts) -> bool {
 
 const IMAGE_CATALOG: &str = r#"{"data":[{"type":"model","id":"claude-opus-5-5","display_name":"Opus","capabilities":{"image_input":{"supported":true}}}],"has_more":false}"#;
 
-/// The models the key's route reports may take a picture now.
-fn pictured(accounts: &Accounts) -> Vec<String> {
+/// The models the key's route reports may take a picture now; `None` while it can't say.
+fn pictured(accounts: &Accounts) -> Option<Vec<String>> {
     match accounts.connections.route_input() {
         Some(Input::Engines(_, Availability::Ready(ready))) => ready
             .images
+            .map(|images| images.iter().map(|slug| slug.as_str().to_owned()).collect()),
+        _ => panic!("the key's route isn't ready"),
+    }
+}
+
+/// The models the key's route offers for text.
+fn listed(accounts: &Accounts) -> Vec<String> {
+    match accounts.connections.route_input() {
+        Some(Input::Engines(_, Availability::Ready(ready))) => ready
+            .models
             .iter()
-            .map(|slug| slug.as_str().to_owned())
+            .map(|model| model.slug.as_str().to_owned())
             .collect(),
         _ => panic!("the key's route isn't ready"),
     }
@@ -840,13 +908,18 @@ async fn only_a_verifying_check_of_the_current_key_makes_its_picture_facts_fresh
     let (mut accounts, _) = ready_then_checking(&scratch, peer).await;
     assert_eq!(
         pictured(&accounts),
-        ["claude-opus-5-5"],
+        Some(vec!["claude-opus-5-5".to_owned()]),
         "the last conclusive fact"
     );
     let stale = accounts.connections.generation;
     settle(&mut accounts).await;
     assert_eq!(accounts.connections.view.anthropic, KeyView::Unconfirmed);
-    assert_eq!(pictured(&accounts), Vec::<String>::new(), "text only");
+    assert_eq!(pictured(&accounts), None, "unknown, never none");
+    assert_eq!(
+        listed(&accounts),
+        ["claude-opus-5-5"],
+        "the text catalog stays"
+    );
     accounts.connection_event(ConnectionEvent::Op(ConnectionOp::CheckAnthropicKey));
     assert_ne!(accounts.connections.generation, stale);
     let late = CatalogModel {
@@ -868,14 +941,13 @@ async fn only_a_verifying_check_of_the_current_key_makes_its_picture_facts_fresh
         }),
         vec![]
     );
-    assert_eq!(
-        pictured(&accounts),
-        Vec::<String>::new(),
-        "an older Check can't restore it"
-    );
+    assert_eq!(pictured(&accounts), None, "an older Check can't restore it");
     settle(&mut accounts).await;
     assert_eq!(accounts.connections.view.anthropic, KeyView::Ready);
-    assert_eq!(pictured(&accounts), ["claude-opus-5-5"]);
+    assert_eq!(
+        pictured(&accounts),
+        Some(vec!["claude-opus-5-5".to_owned()])
+    );
     accounts.connection_event(ConnectionEvent::Refused {
         tag: accounts
             .connections
@@ -899,11 +971,14 @@ async fn a_check_the_key_worker_wont_take_leaves_text_and_no_picture_fact() {
     let scratch = Scratch::new("key-picture-closed-worker");
     let (mut accounts, _) = ready_then_checking(&scratch, peer(IMAGE_CATALOG)).await;
     settle(&mut accounts).await;
-    assert_eq!(pictured(&accounts), ["claude-opus-5-5"]);
+    assert_eq!(
+        pictured(&accounts),
+        Some(vec!["claude-opus-5-5".to_owned()])
+    );
     drop(accounts.jobs.take());
     accounts.connection_event(ConnectionEvent::Op(ConnectionOp::CheckAnthropicKey));
     assert_eq!(accounts.connections.view.anthropic, KeyView::Unconfirmed);
-    assert_eq!(pictured(&accounts), Vec::<String>::new());
+    assert_eq!(pictured(&accounts), None);
     assert!(
         accounts.connections.verified.is_some(),
         "the verified key keeps its text"
@@ -1058,24 +1133,20 @@ async fn a_reconnect_is_offered_the_catalog_a_send_is_still_granted_on() {
             "the connected shell takes its update"
         );
         accounts.connections.connected();
-        let offered = accounts
-            .connections
-            .models_unsent()
-            .map(|models| match models {
-                DataToShell::Models { connection, models } => (
-                    connection,
-                    models
-                        .iter()
-                        .map(|model| {
-                            (
-                                model.slug.as_str().to_owned(),
-                                model.display_name.as_str().to_owned(),
-                            )
-                        })
-                        .collect::<Vec<_>>(),
-                ),
-                _ => panic!("only the key's models"),
-            });
+        let offered = accounts.connections.models_unsent().map(|models| {
+            (
+                ConnectionKind::AnthropicKey,
+                models
+                    .iter()
+                    .map(|model| {
+                        (
+                            model.slug.as_str().to_owned(),
+                            model.display_name.as_str().to_owned(),
+                        )
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        });
         let kept = [
             ("claude-haiku-5-5".to_owned(), "Kept model".to_owned()),
             ("claude-sonnet-5-5".to_owned(), "Second model".to_owned()),
@@ -1116,10 +1187,7 @@ async fn a_pending_catalog_update_offers_no_models_once_the_fence_is_closed() {
         }
         assert_eq!(
             accounts.connections.models_unsent(),
-            Some(DataToShell::Models {
-                connection: ConnectionKind::AnthropicKey,
-                models: Vec::new(),
-            }),
+            Some(Vec::new()),
             "reconnect: {reconnect}"
         );
         assert_eq!(
@@ -1137,7 +1205,7 @@ async fn a_pending_catalog_update_offers_no_models_once_the_fence_is_closed() {
 /// does; a refusing one finishes without asking, so it never connects.
 async fn asks_to_send(
     brain: &Brain,
-    tag: Option<crate::context::ConnectionTag>,
+    local: Option<crate::coordinator::LocalArrival>,
     model: &kumochi_protocol::message::ModelSlug,
 ) -> bool {
     use crate::context::{InputItem, ModelRequest, Origin, Role};
@@ -1171,7 +1239,7 @@ async fn asks_to_send(
     };
     let (events, _seen) = tokio::sync::mpsc::channel(1);
     let (inputs, mut asks) = tokio::sync::mpsc::unbounded_channel();
-    let round = brain.local_engine_on(tag).start(
+    let round = brain.local_engine_on(local.as_ref()).start(
         request,
         events,
         SendGate::new(key, Asks::default(), inputs),
@@ -1192,25 +1260,37 @@ async fn asks_to_send(
 #[tokio::test]
 async fn a_replaced_local_server_is_retired_before_its_replacement_is_heard() {
     use crate::connections::local::endpoint::LoopbackEndpoint;
-    use crate::context::ConnectionTag;
-    use kumochi_protocol::message::ModelSlug;
+    use crate::connections::local::named;
+    use kumochi_protocol::message::LocalModelId;
 
     let scratch = Scratch::new("local-server-replaced");
     let mut brain = test_support::brain(&scratch, "");
     let endpoint = LoopbackEndpoint::for_tests("127.0.0.1:1");
-    let model = ModelSlug::new("claude-sonnet-5-5").expect("model");
+    let model = LocalModelId::new("local-model").expect("id");
+    let named = named(endpoint, &model);
+    let (slug, tag) = (named.slug, named.tag.0);
     brain
-        .set_local_server(Some((endpoint, model.clone(), ConnectionTag(5))))
+        .set_local_server(Some((endpoint, model.clone())))
         .expect("set");
     let old = brain.local.server.as_ref().expect("a server").fence.clone();
     assert!(old.open());
     assert_owned_refusal(&mut brain, ConnectionKind::LocalChat, model_unavailable()).await;
-    assert!(asks_to_send(&brain, Some(ConnectionTag(5)), &model).await);
-    for tag in [Some(ConnectionTag(9)), None] {
-        assert!(!asks_to_send(&brain, tag, &model).await, "{tag:?}");
+    let arrival = |tag: u64| crate::coordinator::LocalArrival {
+        tag,
+        endpoint,
+        model: model.clone(),
+        screen: false,
+        served: Some(crate::coordinator::Served::plain(model.as_str())),
+    };
+    assert!(asks_to_send(&brain, Some(arrival(tag)), &slug).await);
+    for local in [Some(arrival(tag ^ 1)), None] {
+        assert!(
+            !asks_to_send(&brain, local.clone(), &slug).await,
+            "{local:?}"
+        );
     }
     brain
-        .set_local_server(Some((endpoint, model, ConnectionTag(9))))
+        .set_local_server(Some((LoopbackEndpoint::for_tests("127.0.0.1:2"), model)))
         .expect("replaced");
     assert!(!old.open(), "the old server is retired");
     let new = brain

@@ -1,13 +1,13 @@
 //! A typed turn that asks for the screen (OSC-1105): checked in the order a hold's release is,
 //! with its thread's recipient read first, then captured as a hold's screen is and handed to its
-//! run for the recipient it pinned. Dormant: nothing in production admits one yet.
+//! run for the recipient it pinned. With `TYPED_SCREEN` off, every one is refused in order.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use kumochi_protocol::constants::TYPED_SCREEN;
 use kumochi_protocol::geometry::PointerPath;
-use kumochi_protocol::message::{ControlToShell, LeaseGeneration, ScreenHolds};
+use kumochi_protocol::message::{ControlToShell, LeaseGeneration};
 
 use super::NoScreen;
 use super::screen::{Aim, Outcome, ScreenEvent, capturing, retire, work};
@@ -29,9 +29,9 @@ pub(super) struct Typed {
     pending: Option<(TypedKey, TypedTurn)>,
     /// The one turn whose screen is being captured; later turns wait behind it too.
     capture: Option<Capture>,
-    /// Tests admit typed screen turns; production reads `TYPED_SCREEN`.
+    /// A test's own switch, in place of `TYPED_SCREEN`.
     #[cfg(test)]
-    pub(super) on: bool,
+    pub(super) on: Option<bool>,
     /// The last turn's verdict: the recipient it pinned, or why it was refused.
     #[cfg(test)]
     pub(super) last: Option<Result<PictureRecipient, NoScreen>>,
@@ -111,14 +111,14 @@ impl Typed {
     }
 
     #[cfg(not(test))]
-    #[expect(clippy::unused_self, reason = "tests switch it on")]
-    fn on(&self) -> bool {
+    #[expect(clippy::unused_self, reason = "a test has its own switch")]
+    pub(super) fn on(&self) -> bool {
         TYPED_SCREEN
     }
 
     #[cfg(test)]
-    fn on(&self) -> bool {
-        TYPED_SCREEN || self.on
+    pub(super) fn on(&self) -> bool {
+        self.on.unwrap_or(TYPED_SCREEN)
     }
 
     /// Takes `lease` once: a lease named before, or one that lapsed, never captures.
@@ -210,8 +210,9 @@ impl super::Holds {
         let stop = Arc::<AtomicBool>::default();
         let aim = Aim {
             point: typed.release.pointer.0,
+            display: typed.release.display,
             excluded: typed.release.excluded_qpc,
-            ink: PointerPath(Vec::new()),
+            ink: PointerPath(Vec::new()).into(),
         };
         drop(tokio::spawn(work(
             Arc::clone(client),
@@ -348,7 +349,7 @@ impl Brain {
                 retire(self.holds.screen.as_ref(), key, generation);
                 NoScreen::Uncaptured
             }
-            Outcome::Held => return Ok(None),
+            Outcome::Held | Outcome::Retired => return Ok(None),
             _ if capture.generation != generation => return Ok(None),
             Outcome::Sealed(context) if live => {
                 let capture = self.holds.typed.capture.take().expect("the live capture");
@@ -360,6 +361,8 @@ impl Brain {
                 }
                 NoScreen::Uncaptured
             }
+            Outcome::Closed(Closed::Refused(Refusal::DisplayChanged)) => NoScreen::DisplayChanged,
+            Outcome::Closed(Closed::Refused(Refusal::Mirrored)) => NoScreen::Mirrored,
             Outcome::Closed(_) | Outcome::Unsupported => NoScreen::Uncaptured,
         };
         let capture = self.holds.typed.capture.take().expect("the live capture");
@@ -373,6 +376,7 @@ impl Brain {
             Input::TypedRefused {
                 turn: capture.typed.turn,
                 thread: capture.typed.thread,
+                reason: why.reason(),
             }
         } else {
             refused
@@ -397,6 +401,8 @@ impl Brain {
                     text: typed.text,
                     screen: Screen::Picture(context.into_jpeg(), ink, geometry),
                     recipient,
+                    picked: crate::coordinator::Picked::Screen,
+                    sent_on: typed.sent_on,
                 }))
             }
             verdict => {
@@ -406,6 +412,7 @@ impl Brain {
                 Input::TypedRefused {
                     turn: typed.turn,
                     thread: typed.thread,
+                    reason: None,
                 }
             }
         }
@@ -432,17 +439,19 @@ impl Brain {
         choice: Option<&kumochi_protocol::message::ModelChoice>,
     ) -> Result<(), NoScreen> {
         let named = self
-            .offer_named(Some(typed.release.notice))
+            .offer_standing(Some(typed.release.notice))
+            .and_then(|sent| sent.for_typed().ok())
             .ok_or(NoScreen::Unoffered)?;
         let read = choice.map(|choice| (choice.connection, &choice.model));
-        match self.display_gate(read.or(Some(named))) {
-            ScreenHolds::On { .. } => Ok(()),
-            ScreenHolds::Off(off) => Err(NoScreen::Gate(off)),
+        let gate = self.display_gate(read.or(Some((named.connection, named.slug))));
+        match gate.for_typed() {
+            Ok(_) => Ok(()),
+            Err(off) => Err(NoScreen::Gate(off)),
         }
     }
 
     /// After the read and again at hand-over: a stop or lapse meanwhile, the offer and gate again,
-    /// the read choice as the offer's own, and its sign-in.
+    /// the read choice as the offer's own and the one its words were sent on to, and its sign-in.
     fn typed_recipient(
         &self,
         typed: &TypedTurn,
@@ -452,17 +461,18 @@ impl Brain {
         self.holds.typed.live_lease(typed.release.lease)?;
         let choice = snapshot.defaults.choice.as_ref();
         self.typed_offered(typed, choice)?;
-        let offered = match &self.holds.screen_sent {
-            Some((
-                ScreenHolds::On {
-                    connection, slug, ..
-                },
-                _,
-            )) => choice
-                .is_some_and(|choice| choice.connection == *connection && choice.model == *slug),
-            _ => false,
-        };
-        if !offered {
+        let offered = self.holds.screen_sent.as_ref().is_some_and(|(sent, _)| {
+            sent.for_typed().is_ok_and(|offer| {
+                choice.is_some_and(|choice| {
+                    choice.connection == offer.connection && choice.model == *offer.slug
+                })
+            })
+        });
+        let sent_on = typed.sent_on.as_ref().is_none_or(|to| {
+            choice
+                .is_some_and(|choice| choice.connection == to.connection && choice.model == to.slug)
+        });
+        if !offered || !sent_on {
             return Err(NoScreen::OtherModel);
         }
         self.coordinator
@@ -482,6 +492,7 @@ impl Brain {
         verdict: Result<PictureRecipient, NoScreen>,
     ) -> Input {
         tracing::info!(refused = ?verdict.as_ref().err(), "typed screen turn");
+        let reason = verdict.as_ref().err().and_then(|why| why.reason());
         #[cfg(test)]
         {
             self.holds.typed.last = Some(verdict);
@@ -491,6 +502,7 @@ impl Brain {
         Input::ScreenTurn {
             turn: typed.turn,
             thread: typed.thread,
+            reason,
         }
     }
 }

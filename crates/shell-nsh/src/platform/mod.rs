@@ -19,7 +19,7 @@ mod calendar;
     all(not(windows), not(test)),
     expect(
         dead_code,
-        reason = "only Windows' backend sees an excluded window destroyed until the Mac's (C7)"
+        reason = "only Windows' backend sees an excluded window destroyed: the Mac's cover changes none"
     )
 )]
 #[path = "../capture.rs"]
@@ -29,17 +29,23 @@ use calendar::local_date;
 #[path = "../clipboard.rs"]
 pub(crate) mod clipboard;
 
+/// The exit code for a build or system this shell doesn't run on, as the brain's.
+#[cfg(not(windows))]
+const UNSUPPORTED: u8 = 69;
+
 #[cfg(not(windows))]
 fn local_date(utc: time::UtcDateTime) -> Option<time::Date> {
     let offset = time::UtcOffset::local_offset_at(utc.into()).ok()?;
     Some(utc.checked_to_offset(offset)?.date())
 }
 
+#[path = "../attach_view.rs"]
+pub(crate) mod attach_view;
 #[path = "../chat_view.rs"]
 pub(crate) mod chat_view;
 #[path = "../check_source.rs"]
 mod check_source;
-#[cfg(all(test, windows))]
+#[cfg(test)]
 #[expect(
     unsafe_code,
     reason = "the test build's allocator forwards to the system's"
@@ -98,6 +104,11 @@ pub(crate) mod panel;
 pub(crate) mod popout;
 #[path = "../quit_question.rs"]
 pub(crate) mod quit_question;
+#[path = "../screen_view.rs"]
+pub(crate) mod screen_view;
+// Built only where a system has sources to answer for.
+#[cfg(any(windows, target_os = "macos"))]
+mod screen_watch;
 #[path = "../settings_view.rs"]
 pub(crate) mod settings_view;
 #[cfg_attr(
@@ -136,17 +147,17 @@ pub(crate) use windows::Windows as Os;
 #[cfg(all(test, windows))]
 pub(crate) use windows::fine_held;
 
-#[cfg(any(windows, target_os = "macos"))]
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, Weak};
 
 use async_channel::Sender;
-use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect};
-use kumochi_protocol::message::{GestureId, ModelChoice};
+use kumochi_protocol::geometry::monitor::Monitor;
+use kumochi_protocol::geometry::{DisplayId, PhysicalPoint, PhysicalRect, ReleasePointer};
+use kumochi_protocol::message::{GestureId, ModelChoice, Narration};
 use kumochi_shell_core::grants::place::Area;
 use kumochi_shell_core::grants::{
     AttemptId, Grant, How, ReadId, Refused, Route as GrantRoute, Seen,
@@ -168,7 +179,9 @@ pub(crate) use app::shortcut_section;
 
 use crate::launch::{Launch, LaunchError};
 use capture::{Held, Op, Reply};
+use kumochi_shell_core::platform::host::HostId;
 use panel::{Location, Placement, Shaped};
+use shell::seat::Perched;
 use shell::tray::Ticket;
 use shell::voice_settings::Work;
 use shell::{
@@ -177,6 +190,9 @@ use shell::{
 };
 
 pub(crate) type NormalWindows = [Option<(WindowState, WindowRef)>; 2];
+
+pub(crate) type SetTaskbar =
+    fn(Option<shell::TaskbarAttempt>) -> kumochi_shell_core::settings::TaskbarApplication;
 
 /// The process's edges, which each system's backend answers: `main` starts, then the root runs.
 pub(crate) trait Host {
@@ -191,14 +207,22 @@ pub(crate) trait Host {
     const VOICE_MODELS: kumochi_shell_core::settings::VoiceModels =
         kumochi_shell_core::settings::VoiceModels::NONE;
 
+    /// The UI-thread setter, absent on hosts without an optional taskbar button.
+    /// With no attempt it removes the button at shutdown.
+    const SET_TASKBAR: Option<SetTaskbar> = None;
+
     /// What `start` admitted, which `main` holds for the process's life.
     type Held;
 
     /// Admits the launch before the backstop arms; an `Err` is the process's exit code.
     fn start(launch: Result<Launch, LaunchError>) -> Result<(Launch, Self::Held), ExitCode>;
 
-    /// Prepares the root's link, which reports on `events`.
-    fn link(events: Sender<LinkEvent>) -> std::io::Result<(LinkHandle, LinkStart)>;
+    /// Prepares the root's link, which reports on `events` and asks each pair for `narration`.
+    fn link(
+        events: Sender<LinkEvent>,
+        narration: Narration,
+        live_budget: Option<u32>,
+    ) -> std::io::Result<(LinkHandle, LinkStart)>;
 
     /// The default model the shell sends on each open connection, for a brain this backend starts
     /// on the drawing replay with no settings file to name it; none where the launcher names it.
@@ -219,6 +243,11 @@ pub(crate) trait Host {
     /// The one quit's last step, off the engine thread: what the backend holds for the process is
     /// released. The quit writes nothing after it, and a later line from anywhere may be dropped.
     fn release();
+
+    /// Hands off an erase after the backend releases its process resources.
+    fn restart() {
+        std::process::exit(i32::from(kumochi_protocol::constants::SHELL_EXIT_RESTART));
+    }
 
     /// Registers the backend's marker components and runs `root` until the app quits.
     fn run(root: Root) -> ExitCode;
@@ -281,6 +310,16 @@ pub(crate) trait Log: Send + 'static {
     fn log(self);
 }
 
+/// Writes a startup failure's log line off the UI and engine threads. The runtime's blocking
+/// pool can panic when the OS refuses a thread, so this warning is best-effort.
+pub(crate) fn note_failure(log: impl FnOnce() + Send + 'static) {
+    drop(
+        std::thread::Builder::new()
+            .name("kumochi-note".into())
+            .spawn(log),
+    );
+}
+
 /// Nothing to report, for a backend with nothing to clean up or watch.
 impl Log for () {
     fn log(self) {}
@@ -322,12 +361,63 @@ pub(crate) trait Dock {
     /// Shows the dock as the pump wants it.
     fn present(want: Presentation);
 
+    /// Fits the placed dock to what it is sized for, once that changed, or as soon as the pointer
+    /// lets go of it. No display change is told. On the UI thread.
+    fn place_again() {}
+
     /// Settles the bar's preview `id`.
     fn settle(id: u64);
 
     /// Delivers the grant to the native source, which posts any refusal in input order.
     /// False when no source can receive it.
     fn grant_pull(_stamp: u64) -> bool {
+        false
+    }
+
+    /// Ends a press on Kumo as shutdown starts, granted or not, and gives back the pointer and
+    /// plain Esc it took. It asks nothing of any view.
+    fn cancel_pull() {}
+
+    /// Puts Kumo's own window at `frame`, in physical pixels where `scale` make a point of the
+    /// dock's display, neither raising it nor taking the keyboard. On the UI thread. Whether it is there now.
+    fn place_kumo(_frame: [i32; 4], _scale: f32) -> bool {
+        false
+    }
+
+    /// Shows Kumo's own window directly above `host`'s in the stacking order, or above every
+    /// window with none, and never takes the keyboard; whether it's there. On the UI thread.
+    fn stand_kumo(_host: Option<HostId>) -> bool {
+        false
+    }
+
+    /// Hides Kumo's own window until it next stands somewhere. On the UI thread.
+    fn hide_kumo() {}
+
+    /// Lets a press take Kumo where he sits, directly above that host and under his own window, or
+    /// nowhere with none. Without it he only can't be picked up; whether his own window is still
+    /// directly above the host. On the UI thread.
+    fn grip_kumo(_grip: Option<(HostId, Perched)>) -> bool {
+        true
+    }
+
+    /// Runs `serve` on the UI thread once the frame being shown is through, so that a window it
+    /// orders is where it was put by the time it looks. The UI framework runs what it is given inside
+    /// the frame.
+    fn after_frame(serve: fn()) {
+        serve();
+    }
+
+    /// Tells the pump `event` from the UI thread.
+    fn tell(_event: NativeEvent) {}
+
+    /// Where [`Self::tell`] goes, for another thread to tell the pump. On the UI thread.
+    fn natives() -> Option<Sender<NativeEvent>> {
+        None
+    }
+
+    /// Puts the puffs' sheet at `frame` as [`Self::place_kumo`] does his window, and directly
+    /// behind that window while it is there.
+    fn place_puffs(_frame: [i32; 4], _scale: f32) -> bool {
         false
     }
 
@@ -347,7 +437,7 @@ pub(crate) trait Dock {
     fn tray_menu(
         ticket: Ticket,
         at: Self::TrayAnchor,
-        escape: Option<kumochi_shell_core::escape::Escape>,
+        escape: Option<(kumochi_shell_core::escape::Escape, u64)>,
         root: Owner,
         natives: &Sender<NativeEvent>,
     );
@@ -370,7 +460,7 @@ pub(crate) trait Watch {
     /// Why the system's transparency setting isn't followed; the dock stays Solid.
     type Unwatched: Log;
 
-    /// Readies the pointer's screen watch before the dock's snapshot.
+    /// Readies the pointer's screen watch when the app starts, long before any release starts it.
     fn screen_prepare(route: &Sender<NativeEvent>);
 
     /// Carries out the pump's screen-watch `ask`.
@@ -379,21 +469,25 @@ pub(crate) trait Watch {
     /// Ends the screen watch.
     fn screen_shutdown();
 
-    /// Starts watching for fullscreen on the primary display.
-    fn fullscreen_start();
+    /// Starts watching the window in front: which app it belongs to, and whether it's fullscreen on
+    /// the primary display.
+    fn fullscreen_start(route: &Sender<NativeEvent>);
 
-    /// Stops watching for fullscreen.
+    /// Stops watching the window in front.
     fn fullscreen_stop() -> Option<Self::Summary>;
 
     /// Tells `route` the richest backdrop the system can draw, now and at each change.
     fn backdrop_start(route: Sender<NativeEvent>) -> Result<(), Self::Unwatched>;
 
-    /// Ends the backdrop's subscription.
+    /// Ends the backdrop's subscription. Quit always reaches this one, so the Mac also ends the app
+    /// in front's and full screen's here.
     fn backdrop_stop();
 
-    /// The input counter a screen release is stamped with, on the brain's clock; none where it
-    /// isn't read yet, which leaves every hold voice only. Any thread.
+    /// The input counter on the brain's clock, including for drawing paint stamps. Any thread.
     const INPUT_COUNTER: Option<fn() -> i64>;
+
+    /// The counter for an implemented screen release path; none leaves holds voice only.
+    const RELEASE_COUNTER: Option<fn() -> i64> = None;
 
     /// Where the pointer is, in physical desktop pixels; none when it can't be read. Any thread.
     fn cursor() -> Option<PhysicalPoint>;
@@ -401,6 +495,26 @@ pub(crate) trait Watch {
     /// The primary display, which a drawing's host covers, in physical desktop pixels, and its
     /// scale; none when it can't be read. Any thread.
     fn primary_display() -> Option<(PhysicalRect, f32)>;
+
+    fn display_at(point: PhysicalPoint) -> Option<(PhysicalRect, f32)> {
+        Self::primary_display().filter(|(display, _)| display.contains(point))
+    }
+
+    /// Every monitor and its name, for a hold's release to name the one under its pointer; none
+    /// when they can't be read. It takes milliseconds, so it runs on the blocking pool from the
+    /// hold's start. Without it, the keys name the display as they read the pointer.
+    const MONITORS: Option<fn() -> Option<Vec<Monitor>>> = None;
+
+    /// Reads the frontmost ordinary window of another app, by its number, where the system tells
+    /// of no other window of the app in front coming forward by itself: a release reads it, and
+    /// again before its first mark. The read gives none when it can't tell. Any thread.
+    const FRONT_WINDOW: Option<fn() -> Option<u32>> = None;
+
+    /// Where the pointer is, with the display it's on named as it's read, so that another one can't
+    /// pass for it once the displays change; no name where the system has none. Any thread.
+    fn pointed() -> Option<(ReleasePointer, Option<DisplayId>)> {
+        Self::cursor().map(|point| (ReleasePointer(point), None))
+    }
 }
 
 /// The engine's timers, which a paced frame loop waits on between the frames it draws.
@@ -414,6 +528,9 @@ pub(crate) trait Timers {
 
 /// The system's own color scheme, which drawings under Match system take.
 pub(crate) trait Scheme {
+    /// Whether text fields paint the theme's `selection`, for a system whose own ignores the look.
+    const THEMED_SELECTION: bool = true;
+
     /// Whether the system's apps are dark now, whatever look the app's windows show; any thread.
     fn system_dark() -> bool;
 }
@@ -426,9 +543,15 @@ pub(crate) trait Aids {
     /// The blocked microphone's button, named for the settings it opens.
     const MICROPHONE_SETTINGS: kumochi_shell_core::strings::Text;
 
-    /// Whether this system's package places Kumochi's own documents beside the executable, for
-    /// About to look for and open.
+    /// Whether this system's package carries Kumochi's own documents for About to open.
     const DOCUMENTS: bool;
+
+    /// Where the package puts About's documents given the path to the running executable.
+    fn documents_dir(exe: &Path) -> Option<PathBuf> {
+        exe.parent()
+            .filter(|_| Self::DOCUMENTS)
+            .map(Path::to_path_buf)
+    }
 
     /// Starts announcing what's posted on the returned sender, on the engine thread, from a task
     /// `root` owns, until its deadline.
@@ -458,6 +581,8 @@ pub(crate) enum GrantReport {
     Gone(AttemptId),
     /// The helper shows, and the grant is due a read.
     Due(AttemptId),
+    /// The helper's tile ended its drag; not a permission result.
+    Dropped(AttemptId),
     /// A periodic read that didn't run: the helper it was for no longer showed.
     Unread(Grant, ReadId),
 }
@@ -588,14 +713,53 @@ pub(crate) const WINDOW_MARKER: &str = "shell/window-marker";
 /// The typing panel's marker, which its content mounts.
 pub(crate) const PANEL_MARKER: &str = "shell/panel-marker";
 
+/// The open picker serial, or zero. Native keys also check the panel owns the foreground.
+pub(crate) static DISMISS_ESCAPE: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(any(windows, target_os = "macos"))]
+fn dismiss_escape_owner() -> Option<u64> {
+    let serial = DISMISS_ESCAPE.load(std::sync::atomic::Ordering::Relaxed);
+    (serial != 0).then_some(serial)
+}
+
+/// The marker of Kumo's own window, which its content mounts.
+pub(crate) const KUMO_MARKER: &str = "shell/kumo-marker";
+
+/// The marker of the sheet Kumo's puffs show on.
+pub(crate) const PUFF_MARKER: &str = "shell/puff-marker";
+
 /// The dock's marker, which the root's dock window mounts.
 pub(crate) const DOCK_MARKER: &str = "shell/marker";
+
+pub(crate) const GRANT_TILE: &str = "shell/grant-tile";
+pub(crate) const GRANT_TILE_ENDED: &str = "ended";
 
 /// The quit question's marker, which its window mounts.
 pub(crate) const QUIT_MARKER: &str = "shell/quit-marker";
 
 /// A marker's one prop: `true` once its parent is the window it marks.
 pub(crate) const ADOPTED: &str = "adopted";
+
+pub(crate) type PanelFrame =
+    Result<Option<Placement>, kumochi_shell_core::presence::stage::admission::SiteChanged>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ComposerFocus {
+    Request,
+    Deferred,
+    #[cfg(target_os = "macos")]
+    Already(NodeId),
+}
+
+impl ComposerFocus {
+    fn early(self) -> Option<NodeId> {
+        match self {
+            #[cfg(target_os = "macos")]
+            Self::Already(node) => Some(node),
+            Self::Request | Self::Deferred => None,
+        }
+    }
+}
 
 /// The shared windows' asks of the system, on the UI thread.
 pub(crate) trait Panels {
@@ -625,9 +789,18 @@ pub(crate) trait Panels {
         false
     }
 
-    /// Restores and activates the pop-out's window while `current` holds; `true` only once it is
-    /// confirmed shown and in front.
-    fn popout_restore(current: impl Fn() -> bool) -> bool;
+    /// Whether the system can ever bring an app's windows back; where it can't, the window-open
+    /// record is neither written nor read.
+    const POPOUT_CAN_REOPEN: bool = false;
+
+    /// Restores and activates the pop-out's window while `current` holds: `Some(true)` only once it
+    /// is confirmed shown and in front, `Some(false)` when it won't be. `None` while it was asked
+    /// for and isn't there yet: the next look has `asked`, and only reads it.
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "whether the window was asked for before"
+    )]
+    fn popout_restore(asked: bool, current: impl Fn() -> bool) -> Option<bool>;
 
     /// The panel geometry the placed dock confirms for `opening`; `None` once it doesn't.
     fn dock_geometry(opening: u64) -> Option<DockGeometry>;
@@ -636,13 +809,13 @@ pub(crate) trait Panels {
     fn dock_busy() -> bool;
 
     /// Serves `opening` from now, and gives the panel's frame against the dock placed at
-    /// `position`; `Some(None)` when there is no dock to measure. `None` to ask again: inside a
-    /// dock turn, or while the previous opening still holds or is taking the foreground.
-    #[expect(
-        clippy::option_option,
-        reason = "`None` asks again after a dock turn; `Some(None)` refuses the opening"
-    )]
-    fn frame(opening: u64, position: Position) -> Option<Option<Placement>>;
+    /// `position`; `Ok(None)` when there is no dock to measure, or `SiteChanged` when the proof no
+    /// longer fits. `None` waits out a native turn or the previous opening.
+    fn frame(
+        opening: u64,
+        position: Position,
+        permit: Option<kumochi_shell_core::presence::stage::admission::Permit>,
+    ) -> Option<PanelFrame>;
 
     /// Installs the input shape of the placement the dock confirms for `opening`, once the panel
     /// is shown and moved to it; `Gone` once the opening, its placement or `due` is gone. `None`
@@ -657,11 +830,13 @@ pub(crate) trait Panels {
 
     /// Gives the visible panel the keyboard, once per opening: `Activated` once it is read back
     /// in front, `Refused` when it can't be, `Shown` for an opening already tried. `None` to ask
-    /// again inside a dock turn.
-    fn show(opening: u64) -> Option<TypingEvent>;
+    /// again inside a dock turn. `field` is the panel's own input, which a platform may focus in
+    /// the same turn.
+    fn show(opening: u64, field: Option<NodeId>) -> Option<(TypingEvent, ComposerFocus)>;
 
-    /// Whether the activated panel still holds the keyboard for `opening`, so its field counts.
-    fn confirm_field(opening: u64) -> bool;
+    /// Whether the activated panel still holds the keyboard for `opening`. If an early `field`
+    /// was reported, it must still be the first responder.
+    fn confirm_field(opening: u64, field: Option<NodeId>) -> bool;
 
     /// Where the foreground went while `opening` is lost; `None` once it isn't served. A window
     /// of Kumochi's own process, such as the quit question or the pop-out, is never `Elsewhere`.

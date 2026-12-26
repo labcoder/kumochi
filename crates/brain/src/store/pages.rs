@@ -1,6 +1,6 @@
 use kumochi_protocol::frame::{self, FrameError, Pipe};
 use kumochi_protocol::message::{
-    DataToShell, DeliveryProof, EventId, HeldScreen, HistoryFailure, MAX_LAST_LINE_BYTES,
+    AppName, DataToShell, DeliveryProof, EventId, HeldScreen, HistoryFailure, MAX_LAST_LINE_BYTES,
     MAX_PAGE_BYTES, MAX_PAGE_ROWS, MAX_TITLE_CHARS, PageEvent, PageEventKind, PageOf, RunId,
     SceneId, TaskCounts, TaskEdge, TaskFact, TaskResult, TaskRun, TaskRunOutcome, TaskSeek,
     TaskState, ThreadCursor, ThreadId, ThreadKind, ThreadRow, WorkingTask,
@@ -47,6 +47,9 @@ const PAGE_KINDS: &[(&str, ReadKind)] = &[
     ("task_deleted", |_| Ok(PageEventKind::TaskDeleted)),
     ("model_changed", model_changed_kind),
     ("task_stopped", task_stopped_kind),
+    ("turns_left_out", |_| Ok(PageEventKind::TurnsLeftOut)),
+    ("older_left_out", |_| Ok(PageEventKind::OlderLeftOut)),
+    ("fell_back", fell_back_kind),
     ("draft", issue_kind),
     ("action", issue_kind),
 ];
@@ -404,7 +407,11 @@ impl Pages<'_> {
     fn attach_task_facts(&self, threads: &mut [ThreadRow], now: i64) -> Result<(), StoreError> {
         let mut query = self
             .0
-            .prepare("SELECT run, outcome, activity_ms, priority FROM task_facts WHERE thread = ?1")
+            .prepare(
+                "SELECT run, outcome, activity_ms, priority,
+                        (SELECT app FROM threads WHERE id = ?1)
+                 FROM task_facts WHERE thread = ?1",
+            )
             .map_err(|_| StoreError::Read)?;
         let mut said = self
             .0
@@ -418,10 +425,13 @@ impl Pages<'_> {
             .iter_mut()
             .filter(|row| row.kind == ThreadKind::Thread)
         {
-            let fact = query
-                .query_row([bounded_id(thread.id.0)], |row| task_fact(row, 0, now))
+            let (fact, app) = query
+                .query_row([bounded_id(thread.id.0)], |row| {
+                    Ok((task_fact(row, 0, now)?, row.get::<_, Option<String>>(4)?))
+                })
                 .map_err(|_| StoreError::Read)?;
             thread.task = Some(fact);
+            thread.app = app.and_then(|app| AppName::new(&app).ok());
             thread.last_line = said
                 .query_row(
                     params![
@@ -691,16 +701,20 @@ impl Pages<'_> {
                    WHEN e.kind = 'tool_call' AND octet_length(e.body) <= 96 THEN CAST(e.body AS BLOB)
                    WHEN e.kind = 'model_changed' THEN CASE WHEN e.body IS NULL THEN NULL
                        WHEN octet_length(e.body) <= 160 THEN CAST(e.body AS BLOB) ELSE X'' END
+                   WHEN e.kind = 'fell_back' AND octet_length(e.body) <= 512 THEN CAST(e.body AS BLOB)
                  END,
-                 r.screen, r.state = 'active', r.state = 'failed', e.created_ms,
-                 CASE WHEN r.state = 'failed' AND octet_length(r.reason) <= ?7 THEN r.reason END,
-                 (SELECT x.repeat FROM runs x WHERE e.kind = 'user' AND x.repeats = e.id)
+                 r.screen, r.state = 'active', {failed}, e.created_ms,
+                 CASE WHEN octet_length(r.reason) <= ?7 THEN r.reason END,
+                 (SELECT x.repeat FROM runs x WHERE e.kind = 'user' AND x.repeats = e.id),
+                 r.sent_on IS NOT NULL OR {fell_back}, r.written IS 1
                  FROM events e
              JOIN threads t ON t.id = e.thread AND t.state = 'live'
              LEFT JOIN runs r ON e.kind = 'user' AND r.id = e.run AND r.thread = e.thread
              WHERE e.thread = ?1 AND e.id BETWEEN ?2 AND ?6
              AND e.kind IN ({shown})
-             ORDER BY e.id {order} LIMIT ?3"
+             ORDER BY e.id {order} LIMIT ?3",
+                failed = super::history_failure::shown_failed!(),
+                fell_back = super::repeat::fell_back!(),
             ))
             .map_err(|_| StoreError::Read)?;
         let rows = query
@@ -738,6 +752,7 @@ impl Pages<'_> {
                         kind,
                         text: String::from_utf8(text).map_err(|_| rusqlite::Error::InvalidQuery)?,
                         cut: false,
+                        written: row.get(13)?,
                     })
                 },
             )
@@ -792,6 +807,22 @@ fn stopped_task(body: Option<&[u8]>) -> rusqlite::Result<PageEventKind> {
     Ok(PageEventKind::TaskStopped {
         thread: ThreadId(thread),
         run: RunId(run),
+    })
+}
+
+fn fell_back_kind(row: &Row<'_>) -> rusqlite::Result<PageEventKind> {
+    let super::FellBack {
+        why,
+        from,
+        model,
+        without_screen,
+    } = serde_json::from_slice(row.get_ref(5)?.as_blob()?)
+        .map_err(|_| rusqlite::Error::InvalidQuery)?;
+    Ok(PageEventKind::FellBack {
+        why,
+        from,
+        model,
+        without_screen,
     })
 }
 
@@ -851,6 +882,9 @@ fn user_event_kind(row: &Row<'_>) -> rusqlite::Result<PageEventKind> {
             failure,
             screen,
         });
+    }
+    if failed && row.get(12)? {
+        return Ok(PageEventKind::FailedLocal { failure });
     }
     Ok(match (failed, failure, screen) {
         (false, _, None) => PageEventKind::User,
@@ -984,6 +1018,7 @@ fn thread_row(row: &Row<'_>) -> rusqlite::Result<ThreadRow> {
         )?,
         task: None,
         last_line: String::new(),
+        app: None,
     })
 }
 

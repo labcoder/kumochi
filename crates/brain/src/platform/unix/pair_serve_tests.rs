@@ -148,6 +148,218 @@ fn reported(seen: &mpsc::Receiver<async_mpsc::UnboundedReceiver<Seen>>) -> Vec<S
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one authenticated exchange observes both sides of the startup and close barriers"
+)]
+async fn maintenance_reports_erasing_on_the_pair_while_the_first_attempt_is_blocked() {
+    use kumochi_protocol::message::{EraseState, ShellTuning};
+    use tokio::sync::oneshot;
+
+    use crate::erase::Models;
+
+    let (pair, ends) = inherited();
+    let shell = fixture();
+    let item = Item::default();
+    let (finish, blocked) = oneshot::channel();
+    let (erased, erased_result) = oneshot::channel();
+    let (retiring, mut retired) = oneshot::channel();
+    let complete = EraseState::Complete {
+        remote_confirmed: false,
+        others: 2,
+    };
+    let mut blocked = Some(blocked);
+    let mut erased = Some(erased);
+    let deadline = by();
+    let (settled, ()) = bounded(Box::pin(async {
+        tokio::join!(
+            async {
+                let mut root = Root::<Item>::new();
+                let (mut greeted, _committed) = root
+                    .admit(
+                        pair,
+                        &shell,
+                        deadline,
+                        || Ok(custody()),
+                        || Ok(item.clone()),
+                    )
+                    .await
+                    .expect("a committed pair");
+                super::InheritedPair::maintain(&mut greeted, &shell, deadline, |models| {
+                    assert_eq!(models, Models::Keep, "the recorded choice goes first");
+                    let blocked = blocked.take().expect("one attempt");
+                    let erased = erased.take().expect("one result");
+                    tokio::spawn(async move {
+                        blocked.await.expect("the shell saw Erasing");
+                        erased
+                            .send(())
+                            .expect("the shell observes the worker result");
+                        complete
+                    })
+                })
+                .await
+                .expect("maintenance finished on the pair");
+                retiring
+                    .send(())
+                    .expect("the shell observes child retirement");
+                Box::pin(root.settle(None, greeted)).await
+            },
+            async {
+                let mut greeter = parent(ends, &item).await;
+                let welcome = greeter.hellos().await;
+                let ControlToShell::Welcome {
+                    incarnation,
+                    issue_epoch,
+                } = welcome
+                else {
+                    panic!("the greeting didn't answer Welcome");
+                };
+                greeter.metrics().await;
+                let first = tokio::time::timeout(
+                    Duration::from_secs(5),
+                    greeter.control_until(|frame| {
+                        matches!(frame, ControlToShell::ProfileErase { .. })
+                    }),
+                )
+                .await
+                .expect("the pair's first-frame deadline");
+                assert_eq!(
+                    first,
+                    [
+                        ControlToShell::ShellTuning {
+                            session: IssueSession {
+                                incarnation,
+                                epoch: issue_epoch
+                            },
+                            tuning: ShellTuning::default(),
+                        },
+                        ControlToShell::ProfileErase {
+                            request: None,
+                            state: EraseState::Erasing
+                        },
+                    ]
+                );
+                finish.send(()).expect("the attempt is still held");
+                erased_result.await.expect("the worker can now complete");
+                assert!(
+                    tokio::time::timeout(SHORT, &mut retired).await.is_err(),
+                    "with the control reader delayed, the child can't close data or reap first"
+                );
+                let last = greeter.control_until(|_| true).await;
+                assert_eq!(
+                    last,
+                    [ControlToShell::ProfileErase {
+                        request: None,
+                        state: complete
+                    }]
+                );
+                drop(greeter);
+                retired
+                    .await
+                    .expect("the shell closed after consuming Complete");
+            },
+        )
+    }))
+    .await;
+    assert_eq!(settled.item, crate::runtime::Stage::Confirmed);
+}
+
+#[tokio::test]
+#[cfg(target_os = "macos")]
+async fn an_owed_erase_on_a_committed_pair_uses_the_custody_loan_and_skips_ordinary_stages() {
+    use kumochi_protocol::constants::DATA_DIR;
+    use kumochi_protocol::message::EraseState;
+    use std::os::unix::fs::DirBuilderExt as _;
+
+    use crate::erase::{Finalization, Models};
+    use crate::platform::SessionLock;
+
+    let scratch = Scratch::trusted("pair-owed-erase");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(scratch.dir())
+        .expect("a private Support fixture");
+    let custody = SessionCustody::bootstrap_at(scratch.dir()).expect("real fixture custody");
+    let product = scratch.dir().join(DATA_DIR);
+    crate::erase::mark(&product, Models::Remove).expect("a pending erase in the held product");
+    std::fs::write(product.join("sentinel"), b"held fixture").expect("the held product");
+    let item = Item::default();
+    let shell = fixture();
+    let (pair, ends) = inherited();
+    let ((result, stages), frames) = bounded(Box::pin(async {
+        tokio::join!(
+            run_on_fixtures(
+                &scratch,
+                pair,
+                &shell,
+                by(),
+                item.clone(),
+                custody,
+                Script {
+                    erase: Some(|profile: &Arc<SessionLock>, choice, _: &mut Finalization| {
+                        assert_eq!(
+                            choice,
+                            Models::Keep,
+                            "the worker consults the recorded choice"
+                        );
+                        assert!(
+                            profile.custody().is_some(),
+                            "a loan from the committed pair"
+                        );
+                        assert_eq!(
+                            std::fs::read(profile.data_dir().join("sentinel"))
+                                .expect("the loan's root"),
+                            b"held fixture"
+                        );
+                        Ok(7)
+                    }),
+                    ..Script::default()
+                },
+            ),
+            async {
+                let mut greeter = parent(ends, &item).await;
+                assert!(matches!(
+                    greeter.hellos().await,
+                    ControlToShell::Welcome { .. }
+                ));
+                greeter.metrics().await;
+                greeter
+                    .control_until(|frame| {
+                        matches!(
+                            frame,
+                            ControlToShell::ProfileErase {
+                                state: EraseState::Complete { .. },
+                                ..
+                            }
+                        )
+                    })
+                    .await
+            },
+        )
+    }))
+    .await;
+    assert_eq!(result, Ok(()));
+    assert_eq!(stages, ["clear"]);
+    assert!(matches!(
+        frames.as_slice(),
+        [
+            ControlToShell::ShellTuning { .. },
+            ControlToShell::ProfileErase {
+                request: None,
+                state: EraseState::Erasing
+            },
+            ControlToShell::ProfileErase {
+                request: None,
+                state: EraseState::Complete {
+                    remote_confirmed: false,
+                    others: 7
+                },
+            }
+        ]
+    ));
+}
+
+#[tokio::test]
 async fn text_metrics_are_handed_over_once_and_the_frame_buffered_after_them_is_served() {
     let scratch = Scratch::new("pair-handover");
     let item = Item::default();
@@ -687,8 +899,11 @@ fn leaf_gate(
         .truncate(false)
         .open(scratch.dir().join("edition.helpers.lock"))
         .expect("the lock file");
-    let gate = HelpersGate::open(admitting(lock, image.clone()), Duration::from_millis(20))
-        .expect("the gate");
+    let gate = HelpersGate::open(
+        admitting(lock, image.clone(), crate::platform::LeafLaunch::fixture()),
+        Duration::from_millis(20),
+    )
+    .expect("the gate");
     let (sent, started) = mpsc::channel();
     gate.when_open(Box::new(move |job| {
         sent.send(crate::platform::Job::spawn_piped(

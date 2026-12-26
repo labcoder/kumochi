@@ -58,6 +58,7 @@ allow-wildcard-paths = true
 # NativeShell's update and network paths stay off (docs/development/shell-nsh.md).
 [[bans.features]]
 crate = "nsh-platform-windows"
+# `video` is on, without the sounds `media` adds.
 deny = ["net", "updater", "websocket", "webview", "dev", "js", "media"]
 [[bans.features]]
 crate = "nsh-platform-macos"
@@ -68,6 +69,10 @@ deny = ["updater", "loader", "websocket"]
 [[bans.features]]
 crate = "nsh-engine"
 deny = ["net", "updater", "js-core"]
+[[bans.features]]
+crate = "nsh-base"
+deny = ["math", "emoji-picker", "highlight"]
+reason = "each embeds third-party fonts, emoji data or syntax sets the notices don't cover; review the license first"
 [[bans.features]]
 crate = "nsh-core"
 deny = ["svg"]

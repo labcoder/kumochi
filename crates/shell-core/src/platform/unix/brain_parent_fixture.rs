@@ -46,12 +46,10 @@ impl Drop for FixtureOwner {
 fn isolated_owned_brain_exits_cooperatively_when_its_shell_exits() {
     use kumochi_brain::platform::{Containment, ContainmentTier, Mode, containment, supports};
 
-    let parent_bound = if supports(Mode::ParentBound) {
+    assert_eq!(
+        containment(Mode::ParentBound),
         Containment::RuntimeEnabled(ContainmentTier::Group)
-    } else {
-        Containment::Staged(ContainmentTier::Group)
-    };
-    assert_eq!(containment(Mode::ParentBound), parent_bound);
+    );
     assert_eq!(containment(Mode::Detached), Containment::Unsupported);
     assert!(!supports(Mode::Detached));
 
@@ -59,6 +57,10 @@ fn isolated_owned_brain_exits_cooperatively_when_its_shell_exits() {
     let (mut owner, owner_leg) = UnixStream::pair().expect("owner release channel");
     timed(&brain);
     timed(&owner);
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "Rust opens descriptors close-on-exec, so this start inherits only its own stdio"
+    )]
     let mut parent = FixtureOwner(
         Command::new(std::env::current_exe().expect("fixture executable"))
             .args(args(OWNER))

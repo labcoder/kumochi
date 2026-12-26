@@ -1,4 +1,4 @@
-// Modified for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; sensitive inputs; retained scroll content; a video's open file (docs/development/shell-nsh.md).
 //! The host elements beyond views, texts and images: inputs, scroll views,
 //! navigation stacks and their screens, modals, canvases, web views, videos
 //! and the embedder's native components, with their props and typed events. Their props are the
@@ -102,7 +102,10 @@ pub(crate) fn set_in(props: &mut Vec<Prop>, prop: Prop) {
 
 /// A prop that holds an input's text: a sensitive input keeps none ([`crate::sensitive`]).
 pub(crate) fn is_text_value(prop: &Prop) -> bool {
-    matches!(prop, Prop::Value(_) | Prop::DefaultValue(_))
+    matches!(
+        prop,
+        Prop::Value(_) | Prop::StampedValue(_) | Prop::DefaultValue(_)
+    )
 }
 
 /// Sets the prop `prop` makes of `value`: now when it is static, else as a
@@ -743,6 +746,11 @@ pub fn video(url: impl IntoReactive<String>) -> Video {
     })
 }
 
+/// A video playing `file`, which the app already opened: no URL, so no capability decides on it.
+pub fn video_file(file: crate::VideoFile) -> Video {
+    Video(ElNode::new(Tag::Video)).set(Prop::Native(NativeProp::File(file)))
+}
+
 /// A view whose box a renderer of the app's own draws with the GPU, under
 /// its children: give it the renderer with `nsh-gpu`'s `GpuViewExt::renderer`
 /// (or one a UI set registered, [`GpuView::renderer_named`]) and its props
@@ -761,6 +769,21 @@ impl Input {
     /// [`Self::on_change`]).
     pub fn value(self, text: impl IntoReactive<String>) -> Self {
         self.bind_prop(text, |text: String| Prop::Value(text))
+    }
+
+    /// The text, when the component controls it and writes it: as [`Self::value`], and each
+    /// new stamp sends it again though it did not change ([`crate::StampedValue`]).
+    pub fn stamped_value(self, value: impl IntoReactive<crate::StampedValue>) -> Self {
+        self.bind_prop(value, Prop::StampedValue)
+    }
+
+    /// The field showed or rejected a staged value.
+    pub fn on_input_write<M>(self, listener: impl IntoListener<crate::InputWrite, M>) -> Self {
+        self.listen(
+            EventKind::InputWrite,
+            listener.into_listener(),
+            events::input_write,
+        )
     }
 
     /// The first text, when the input keeps its own.
@@ -961,6 +984,27 @@ impl Input {
         )
     }
 
+    /// The user edited the text of an input bound with [`Self::stamped_value`]: its whole text and
+    /// the stamp of the last value it showed ([`crate::StampedEdit`]), so the app can tell an edit
+    /// made on its newest write from one made on older text.
+    pub fn on_stamped_change<M>(self, listener: impl IntoListener<crate::StampedEdit, M>) -> Self {
+        self.listen(
+            EventKind::ChangeText,
+            listener.into_listener(),
+            events::stamped_edit,
+        )
+    }
+
+    /// The return (enter) key was pressed in an input bound with [`Self::stamped_value`]: its text
+    /// and the stamp of the last value it showed ([`crate::StampedEdit`]).
+    pub fn on_stamped_submit<M>(self, listener: impl IntoListener<crate::StampedEdit, M>) -> Self {
+        self.listen(
+            EventKind::SubmitEditing,
+            listener.into_listener(),
+            events::stamped_edit,
+        )
+    }
+
     /// The return (enter) key was pressed (the text).
     pub fn on_submit<M>(self, listener: impl IntoListener<str, M>) -> Self {
         self.listen(
@@ -1018,6 +1062,12 @@ impl Input {
 }
 
 impl Scroll {
+    /// Keeps this viewport's content mounted, including offscreen focus stops.
+    /// Set once for a bounded form; nested scroll views keep their own policy.
+    pub fn keep_content_mounted(self) -> Self {
+        self.set(Prop::Scroll(ScrollProp::KeepContentMounted))
+    }
+
     /// Scrolls horizontally.
     pub fn horizontal(self) -> Self {
         self.set(Prop::Horizontal(true))

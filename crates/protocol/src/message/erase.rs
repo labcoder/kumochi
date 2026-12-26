@@ -21,8 +21,8 @@ pub enum EraseState {
     },
     /// Everything is gone and the profile is new.
     Complete {
-        /// Every account with a remote sign-out confirmed it. False when one couldn't be reached,
-        /// even if its local copy is gone.
+        /// The former remote-sign-out flag, kept in this position for recorded frames. New
+        /// brains always send false; new shells ignore it.
         remote_confirmed: bool,
         /// Credentials another profile of this edition wrote, still in the credential store and
         /// never touched: this profile is its own authority file. Appended.

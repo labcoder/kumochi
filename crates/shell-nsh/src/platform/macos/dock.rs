@@ -14,14 +14,13 @@ use kumochi_shell_core::presence::surface::{Failure, Outcome, SurfaceId};
 use nsh_platform_macos::objc2::MainThreadMarker;
 #[cfg(not(test))]
 use nsh_platform_macos::objc2::rc::Retained;
-#[cfg(not(test))]
-use nsh_platform_macos::objc2_app_kit::NSScreen;
-use nsh_platform_macos::objc2_app_kit::{NSWindow, NSWindowOrderingMode};
+use nsh_platform_macos::objc2_app_kit::{NSScreen, NSWindow, NSWindowOrderingMode};
 use nsh_platform_macos::objc2_foundation::{NSPoint, NSRect, NSSize};
 
 use super::{binding, pointer};
 use crate::drawing::Anchor;
-use crate::platform::shell::peek::DockPicture;
+use crate::platform::screen_watch::Display;
+use crate::platform::shell::peek::{DockPicture, sized};
 use crate::platform::shell::{DockGeometry, NativeEvent, Presentation};
 
 thread_local! {
@@ -39,6 +38,8 @@ thread_local! {
     static WANTED: Cell<Option<Position>> = const { Cell::new(None) };
     /// The displays changed inside a Place's resize or a preview's move, which handles it as it ends.
     static DISPLAYS_CHANGED: Cell<bool> = const { Cell::new(false) };
+    /// The display the dock is placed on, as the pump watches it.
+    static DISPLAY: Display = const { Display::new(binding::tell) };
     /// The placed dock's window number.
     static NUMBER: Cell<Option<isize>> = const { Cell::new(None) };
     /// The number of this app's key window, as its notices last told.
@@ -57,9 +58,11 @@ pub(super) fn place(
 ) -> Outcome {
     SURFACE.set(Some(surface));
     WANTED.set(Some(position));
+    // As on Windows, a Place ends the display's marker, and the dock it leaves placed makes
+    // the next: that is how a display change, which places the dock again, replaces it.
+    DISPLAY.with(Display::end);
     let Some((mut geometry, mut frame)) = geometry(position, mtm) else {
-        window.orderOut(None);
-        hidden();
+        withdraw(|| window.orderOut(None));
         return Outcome::Failed(Failure::Os);
     };
     let turn = begin();
@@ -75,8 +78,7 @@ pub(super) fn place(
             return Outcome::Failed(Failure::Os);
         }
         let Some(next) = self::geometry(position, mtm) else {
-            window.orderOut(None);
-            hidden();
+            withdraw(|| window.orderOut(None));
             return Outcome::Failed(Failure::Os);
         };
         (geometry, frame) = next;
@@ -90,13 +92,16 @@ pub(super) fn place(
     }
     order_front(window, mtm);
     if window.frame() != frame || !window.isVisible() {
-        window.orderOut(None);
-        hidden();
+        withdraw(|| window.orderOut(None));
+        return Outcome::Failed(Failure::Os);
+    }
+    if !draw(geometry) {
         return Outcome::Failed(Failure::Os);
     }
     super::tray::placed(geometry.position.standard_index());
-    draw(geometry);
     anchor(window.windowNumber());
+    // What it is sized for may have changed inside the resize.
+    fit();
     Outcome::Done
 }
 
@@ -141,20 +146,26 @@ pub(super) fn front(keyed: Keyed) -> Front {
 
 /// Hides `window`, the dock, in place; a dock never placed is hidden already.
 pub(super) fn hide(window: &NSWindow) -> Outcome {
-    WANTED.set(None);
-    window.orderOut(None);
-    forget();
+    hide_with(|| window.orderOut(None));
     if window.isVisible() {
         return Outcome::Failed(Failure::Os);
     }
     Outcome::Done
 }
 
+fn hide_with(order_out: impl FnOnce()) {
+    WANTED.set(None);
+    PICTURE.set(DockPicture::default());
+    withdraw(order_out);
+}
+
 /// The displays changed: places the dock again where the pump last asked, over the new desktop, as
 /// Windows does on its display change, and tells the pump if where it shows changed. Inside a
 /// Place's resize that Place frames again over the new desktop and answers for it, and inside a
-/// preview's move the dock is placed again once the move ends.
+/// preview's move the dock is placed again once the move ends. A placed dock's marker is replaced
+/// first, as on Windows, so no capture goes on the old one while that Place waits.
 pub(super) fn displays_changed() {
+    DISPLAY.with(Display::changed);
     if busy() {
         DISPLAYS_CHANGED.set(true);
         return;
@@ -184,6 +195,8 @@ pub(super) fn present(want: Presentation) {
     }
     moved();
     redraw();
+    // A changed picture drops the press that held the dock still.
+    fit();
 }
 
 /// Admits the typing panel's opening `ticket` into the dock placed at `position`, and gives the
@@ -196,6 +209,25 @@ pub(super) fn admit_panel(ticket: u64, position: Position) -> Option<DockGeometr
         redraw();
     }
     panel_geometry(ticket).filter(|g| g.position == position)
+}
+
+pub(super) fn admit_placed_panel(
+    ticket: u64,
+    position: Position,
+    permit: Option<kumochi_shell_core::presence::stage::admission::Permit>,
+) -> Result<Option<DockGeometry>, kumochi_shell_core::presence::stage::admission::SiteChanged> {
+    let position = if let Some(permit) = permit {
+        let Some(g) = PLACED.get() else {
+            return Ok(None);
+        };
+        if !permit.allows(ticket, g.panel_site(), std::time::Instant::now()) {
+            return Err(kumochi_shell_core::presence::stage::admission::SiteChanged);
+        }
+        g.position
+    } else {
+        position
+    };
+    Ok(admit_panel(ticket, position))
 }
 
 /// The geometry the placed dock confirms for the typing panel's opening `ticket`.
@@ -214,19 +246,24 @@ pub(super) fn while_placing<R>(run: impl FnOnce() -> R) -> R {
     ran
 }
 
-/// Where the dock needs to move if the bar's preview changed.
+/// Where the dock needs to move if the bar's preview changed, or what it is sized for did and the
+/// pointer lets it.
 fn next_move() -> Option<DockGeometry> {
     let g = PLACED.get()?;
+    let area = pointer::area(PICTURE.get().current().place(g));
     let preview = pointer::preview();
-    if preview == g.preview {
+    if preview == g.preview && area == g.area {
         return None;
     }
-    DockGeometry::shown(g.position, preview, g.area, g.scale, None)
+    DockGeometry::shown(g.position, preview, area, g.scale, None)
 }
 
 /// Moves the placed dock in its window to where the bar's preview shows it, or back to its
-/// place, once no Place is running. Moving the window lays the root out, as a Place does, so a
-/// Hide or newer Place inside it supersedes the move, and a preview changed inside it moves again.
+/// place, and fits it to its sizes, once no Place is running. Moving the window lays the root out,
+/// as a Place does, so a Hide or newer Place inside it supersedes the move, and a preview changed
+/// inside it moves again.
+/// A preview that doesn't read back ends the drag and frames the saved place. If that doesn't
+/// read back either the dock hides, and the pump, told it left, asks its place again.
 pub(super) fn moved() {
     let mut restore = None;
     while !busy()
@@ -249,12 +286,19 @@ pub(super) fn moved() {
         {
             restore = Some(saved);
         } else {
-            if let Some(window) = SURFACE.get().and_then(binding::window) {
-                window.orderOut(None);
-            }
             hidden();
             return;
         }
+    }
+}
+
+/// Fits the placed dock to its sizes if they changed while the pointer held it and it has let go.
+pub(super) fn fit() {
+    if PLACED
+        .get()
+        .is_some_and(|g| pointer::area(PICTURE.get().current().place(g)) != g.area)
+    {
+        moved();
     }
 }
 
@@ -312,10 +356,21 @@ thread_local! {
     static FRAMED: Cell<Option<[i32; 4]>> = const { Cell::new(None) };
 }
 
-/// Without `AppKit`: the window goes where it's framed.
+/// Without `AppKit`: the window goes where it's framed if that is on whole points, as `AppKit`
+/// floors a frame's half point (read on macOS 26.5 at 2x, OSC-1746), and elsewhere if not.
 #[cfg(test)]
 fn reframe(g: DockGeometry) -> bool {
-    FRAMED.set(Some(g.envelope));
+    let whole = frame(g.envelope, g.scale, 0.0).is_some_and(|frame| {
+        [
+            frame.origin.x,
+            frame.origin.y,
+            frame.size.width,
+            frame.size.height,
+        ]
+        .iter()
+        .all(|side| side.fract() == 0.0)
+    });
+    FRAMED.set(whole.then_some(g.envelope));
     if let Some(inside) = INSIDE.take() {
         inside();
     }
@@ -332,9 +387,20 @@ fn kept(g: DockGeometry) -> bool {
     FRAMED.get() == Some(g.envelope)
 }
 
-/// Confirms the dock shows at `g` as the pump wants it drawn.
-fn draw(g: DockGeometry) {
-    confirm(PICTURE.get().current().place(g));
+/// Confirms the picture only when its input is in place. A refused panel loses the
+/// whole placement, so the pump can ask for it again as for a failed visual frame.
+fn draw(g: DockGeometry) -> bool {
+    let before = PLACED.get();
+    let Some((g, hover)) = pointer::place(PICTURE.get().current().place(g), before) else {
+        hidden();
+        return false;
+    };
+    PLACED.set(Some(g));
+    told(before, Some(g));
+    if let Some(hover) = hover {
+        binding::tell(hover);
+    }
+    true
 }
 
 /// Draws the placed dock with what was presented, once no Place is running: also after a Place a
@@ -345,12 +411,6 @@ fn redraw() {
     {
         draw(placed);
     }
-}
-
-/// Records the dock hidden by the pump, forgetting what was presented.
-fn forget() {
-    PICTURE.set(DockPicture::default());
-    hidden();
 }
 
 /// A Place is setting the frame, so the panel's asks wait for it.
@@ -377,25 +437,22 @@ pub(super) fn peek_opening() -> PeekOpening {
         .map_or(PeekOpening::Closed, PeekOpening::Shown)
 }
 
-/// Confirms the dock shows as `g`, telling the pump if that changed, then whether the pointer
-/// is over it, which the pump hears only of a dock it knows.
-fn confirm(g: DockGeometry) {
-    let before = PLACED.get();
-    let g = g.confirmed_after(before);
-    PLACED.set(Some(g));
-    let hover = pointer::set(Some(g));
-    told(before, Some(g));
-    if let Some(hover) = hover {
-        binding::tell(hover);
-    }
+fn hidden() {
+    withdraw(|| {
+        if let Some(window) = SURFACE.get().and_then(binding::window) {
+            window.orderOut(None);
+        }
+    });
 }
 
-/// Records the dock hidden: a Place still running is superseded, and the pump is told the
-/// pointer left, then that it was hidden if it was placed.
-fn hidden() {
+/// Disarm input before the visual disappears. Report the leave and loss of placement
+/// only after both windows are out, including on Retire and failed placement.
+fn withdraw(order_out: impl FnOnce()) {
     begin();
     let before = PLACED.take();
-    if let Some(left) = pointer::set(None) {
+    let left = pointer::hide();
+    order_out();
+    if let Some(left) = left {
         binding::tell(left);
     }
     told(before, None);
@@ -413,8 +470,13 @@ fn current(turn: u64) -> bool {
     TURN.get() == turn
 }
 
-/// Tells the pump where the dock shows now, if that isn't what it was told `before`.
+/// Tells the pump where the dock shows now, if that isn't what it was told `before`, after the
+/// display's marker, which lives while the dock is placed.
 fn told(before: Option<DockGeometry>, now: Option<DockGeometry>) {
+    DISPLAY.with(|display| match now {
+        Some(_) => display.ensure_placed(),
+        None => display.end(),
+    });
     if let Some(event) = placed(before, now) {
         binding::tell(event);
     }
@@ -435,7 +497,7 @@ fn geometry(position: Position, mtm: MainThreadMarker) -> Option<(DockGeometry, 
     let work = desktop::primary_work_area(mtm).ok()?;
     let geometry = placing(
         position,
-        work.area,
+        sized(work.area),
         f32::from(u16::try_from(work.scale).ok()?),
     )?;
     let primary = f64::from(work.primary_height);
@@ -449,9 +511,15 @@ fn placing(position: Position, area: DockArea, scale: f32) -> Option<DockGeometr
 }
 
 /// The primary display's height in points.
-#[cfg(not(test))]
 pub(super) fn primary(mtm: MainThreadMarker) -> Option<f64> {
     Some(NSScreen::screens(mtm).firstObject()?.frame().size.height)
+}
+
+#[cfg(not(test))]
+pub(super) fn visual_number() -> Option<isize> {
+    let window = SURFACE.get().and_then(binding::window)?;
+    let number = window.windowNumber();
+    (window.isVisible() && number > 0).then_some(number)
 }
 
 /// `envelope` (`[x, y, width, height]`, top-left physical pixels) as a bottom-left frame in points
@@ -474,11 +542,12 @@ mod tests {
     use std::num::NonZeroU64;
 
     use async_channel::Receiver;
-    use kumochi_protocol::message::{DockEdge, DockPosition};
+    use kumochi_protocol::message::{DockEdge, DockPosition, Permille};
     use kumochi_shell_core::presence::geometry::peek::{DisplayTop, Visibility};
     use kumochi_shell_core::presence::wanted::PeekEvent;
 
     use super::*;
+    use crate::platform::shell::peek::sizes_changed;
 
     const OPEN: Presentation = Presentation {
         panel: None,
@@ -494,6 +563,7 @@ mod tests {
                 width: 2000,
                 cutout: None,
             }),
+            ..DockArea::default()
         };
         let g = placing(Position::TopCenter, area, 1.0).expect("fits");
         assert_eq!(g.shapes.pill().rect, [968, 0, 64, 6]);
@@ -513,6 +583,7 @@ mod tests {
                     width: 2880,
                     cutout: Some([1300, 1580, 64]),
                 }),
+                ..DockArea::default()
             };
             let at = |position| placing(position, area, 2.0).expect("fits").shapes;
             let center = at(Position::TopCenter);
@@ -547,11 +618,49 @@ mod tests {
 
     fn heard_placements(heard: &Receiver<NativeEvent>) -> Vec<Option<DockGeometry>> {
         std::iter::from_fn(|| heard.try_recv().ok())
-            .map(|event| match event {
-                NativeEvent::DockPlaced(geometry) => geometry,
+            .filter_map(|event| match event {
+                NativeEvent::DockPlaced(geometry) => Some(geometry),
+                // The display's marker follows each placement; its own test reads it.
+                NativeEvent::Display(_) | NativeEvent::ScreenWoke => None,
                 _ => panic!("only placements are told"),
             })
             .collect()
+    }
+
+    /// The pump refuses a capture until it has a display marker, so one comes as the dock is
+    /// drawn in place, and it is set as the dock hides. Mutations: tell none at the placement;
+    /// make another at each draw; leave it unset at the hide.
+    #[test]
+    fn the_display_s_marker_lives_while_the_dock_is_placed() {
+        let (_placed, heard) = a_placed_dock();
+        present(OPEN);
+        present(Presentation {
+            panel: None,
+            peek: Some(Visibility::Rest),
+        });
+        let told = |heard: &Receiver<NativeEvent>| {
+            let events: Vec<_> = std::iter::from_fn(|| heard.try_recv().ok()).collect();
+            let woken = events
+                .iter()
+                .filter(|event| matches!(event, NativeEvent::ScreenWoke))
+                .count();
+            let markers: Vec<_> = events
+                .into_iter()
+                .filter_map(|event| match event {
+                    NativeEvent::Display(marker) => Some(marker),
+                    _ => None,
+                })
+                .collect();
+            (markers, woken)
+        };
+        let (markers, woken) = told(&heard);
+        let [marker] = &markers[..] else {
+            panic!("one marker for the placed dock: {}", markers.len());
+        };
+        assert!(!marker.is_set() && woken == 0);
+        hidden();
+        let (later, woken) = told(&heard);
+        assert!(marker.is_set() && later.is_empty() && woken == 1);
     }
 
     /// On the top-centre bar, and on the left side, halfway down.
@@ -559,7 +668,10 @@ mod tests {
     const SIDE: [i32; 2] = [5, 700];
     const LEFT_HALF: Position = Position::Along {
         edge: DockEdge::Left,
-        permille: 503,
+        permille: match Permille::new(503) {
+            Some(permille) => permille,
+            None => panic!("a test permille is within the span"),
+        },
     };
 
     /// `placed` showing at its bar's preview on the left side, halfway down.
@@ -716,6 +828,73 @@ mod tests {
     }
 
     #[test]
+    fn a_proof_for_a_different_work_area_does_not_admit_glass() {
+        use kumochi_shell_core::presence::stage::admission::Wait;
+        use std::time::{Duration, Instant};
+
+        let (placed, heard) = a_placed_dock();
+        present(Presentation {
+            panel: Some(5),
+            peek: Some(Visibility::Open),
+        });
+        assert_eq!(heard_placements(&heard), [Some(opened(placed, 1))]);
+        let now = Instant::now() + Duration::from_secs(30);
+        let mut wait = Wait::new(5, now);
+        let mut old = placed.panel_site();
+        old.work[2] += 128;
+        let stale = wait.offer(now, old, Some(old)).expect("old proof");
+        assert_eq!(
+            admit_placed_panel(5, placed.position, Some(stale)),
+            Err(kumochi_shell_core::presence::stage::admission::SiteChanged)
+        );
+        assert_eq!(heard_placements(&heard), []);
+        wait.rejected();
+        let current = wait
+            .offer(now, placed.panel_site(), Some(placed.panel_site()))
+            .expect("current proof");
+        let admitted = DockGeometry {
+            panel: Some(5),
+            visibility: Some(Visibility::Open),
+            ..placed
+        };
+        assert_eq!(
+            admit_placed_panel(5, placed.position, Some(current)),
+            Ok(Some(admitted))
+        );
+        assert_eq!(heard_placements(&heard), [Some(admitted)]);
+    }
+
+    #[test]
+    fn an_expired_proof_admits_at_the_docks_new_position() {
+        use kumochi_shell_core::presence::stage::admission::Wait;
+        use std::time::{Duration, Instant};
+
+        let (placed, heard) = a_placed_dock();
+        present(Presentation {
+            panel: Some(5),
+            peek: Some(Visibility::Open),
+        });
+        assert_eq!(heard_placements(&heard), [Some(opened(placed, 1))]);
+        let old = DockGeometry::new(Position::MiddleLeft, placed.area, placed.scale, None)
+            .expect("the old position fits");
+        let now = Instant::now();
+        let mut wait = Wait::new(5, now.checked_sub(Duration::from_secs(1)).unwrap());
+        let expired = wait
+            .offer(now, old.panel_site(), None)
+            .expect("the deadline passed");
+        let admitted = DockGeometry {
+            panel: Some(5),
+            visibility: Some(Visibility::Open),
+            ..placed
+        };
+        assert_eq!(
+            admit_placed_panel(5, old.position, Some(expired)),
+            Ok(Some(admitted))
+        );
+        assert_eq!(heard_placements(&heard), [Some(admitted)]);
+    }
+
+    #[test]
     fn the_bar_previews_in_place_refusing_the_panel_and_settles_only_its_own_drop() {
         let (placed, heard) = a_placed_dock();
         present(Presentation {
@@ -757,7 +936,8 @@ mod tests {
         });
         pointer::drag(BAR, SIDE);
         pointer::let_go(SIDE);
-        assert_eq!(std::iter::from_fn(|| heard.try_recv().ok()).count(), 3);
+        // The display's marker, then the three placements.
+        assert_eq!(std::iter::from_fn(|| heard.try_recv().ok()).count(), 4);
         let left = placing(Position::MiddleLeft, placed.area, placed.scale).expect("a geometry");
         assert_eq!((left.position, left.preview), (Position::MiddleLeft, None));
         assert_eq!(pointer::preview(), None);
@@ -822,8 +1002,85 @@ mod tests {
         assert_eq!(heard_placements(&heard), [Some(opened(placed, 2))]);
     }
 
+    /// Drags the bar of a dock at the top centre of `area`, at 2x, from `bar` through each of
+    /// `path`: every step's preview reads back and the drag goes on.
+    fn swept(area: DockArea, bar: [i32; 2], path: impl Iterator<Item = [i32; 2]>) {
+        let (notices, _heard) = async_channel::unbounded();
+        binding::watch(notices);
+        let placed = DockGeometry::new(Position::TopCenter, area, 2.0, None).expect("a geometry");
+        PLACED.set(Some(placed));
+        present(OPEN);
+        pointer::drag(bar, [bar[0], bar[1] + 96]);
+        for at in path {
+            pointer::drag_to(at);
+            let preview = pointer::preview().expect("the drag goes on");
+            let shown = PLACED.get().expect("the dock is placed");
+            assert_eq!(
+                (shown.preview, FRAMED.get()),
+                (Some(preview), Some(shown.envelope)),
+                "at {at:?}"
+            );
+        }
+        assert_eq!(
+            pointer::native::ESCAPES.get(),
+            1,
+            "the drag still holds plain Esc"
+        );
+    }
+
+    /// On a 2x display the bar's preview read back for a step or two, then landed on an odd
+    /// pixel, a half point `AppKit` floors, and the drag ended (OSC-1746). The area is the display
+    /// that was seen on; the pointer crosses every pixel of its top and of its left side.
+    /// Mutation: start each shape where its centre and half its size fall.
     #[test]
-    fn a_preview_move_that_does_not_read_back_hides_the_dock() {
+    fn a_preview_reads_back_at_every_pixel_the_pointer_crosses_at_2x() {
+        let area = DockArea {
+            work: [124, 66, 3332, 2168],
+            top: Some(DisplayTop {
+                width: 3456,
+                cutout: Some([1542, 1912, 64]),
+            }),
+            ..DockArea::default()
+        };
+        let across = (0..3456).map(|x| [x, 166]);
+        let down = (66..2234).map(|y| [130, y]);
+        swept(area, [1728, 70], across.chain(down));
+    }
+
+    /// A short work area clips a side's panel to an odd height, 599 points here and 479 below,
+    /// and half of that is no whole point: the panel pads the dock's window, so its frame went
+    /// off whole points whatever the bar's centre was. The pointer crosses every pixel of the
+    /// left side. Mutation: start each shape where its centre and half its size fall.
+    #[test]
+    fn a_preview_reads_back_down_a_side_whose_panel_is_599_points_tall() {
+        let area = DockArea {
+            work: [0, 48, 2560, 1294],
+            top: Some(DisplayTop {
+                width: 2560,
+                cutout: None,
+            }),
+            ..DockArea::default()
+        };
+        swept(area, [1280, 10], (48..1342).map(|y| [10, y]));
+    }
+
+    #[test]
+    fn a_preview_reads_back_down_a_side_whose_panel_is_479_points_tall() {
+        let area = DockArea {
+            work: [0, 48, 1600, 1054],
+            top: Some(DisplayTop {
+                width: 1600,
+                cutout: None,
+            }),
+            ..DockArea::default()
+        };
+        swept(area, [800, 10], (48..1102).map(|y| [10, y]));
+    }
+
+    /// The dock doesn't stay hidden: the pump asks its place again for the `None` told here
+    /// (`a_dock_the_system_dropped_is_asked_back_to_its_place_once`). Mutation: tell nothing.
+    #[test]
+    fn a_dock_that_reads_back_at_neither_frame_ends_the_drag_and_tells_the_pump_it_left() {
         let (placed, heard) = a_placed_dock();
         present(OPEN);
         STRAYS.set(2);
@@ -835,14 +1092,156 @@ mod tests {
         assert_eq!(pointer::native::ESCAPES.get(), 0);
     }
 
+    /// The placed dock's marker is set inside the move, before the Place that waits for its end,
+    /// and the pump is told its replacement. Mutation: replace the marker only once the move ends.
     #[test]
     fn a_display_change_inside_a_preview_move_waits_and_ends_the_move() {
         let (placed, heard) = a_placed_dock();
         present(OPEN);
-        INSIDE.set(Some(displays_changed));
+        let first = DISPLAY
+            .with(Display::current)
+            .expect("the placed dock's marker");
+        INSIDE.set(Some(|| {
+            let old = DISPLAY
+                .with(Display::current)
+                .expect("the placed dock's marker");
+            displays_changed();
+            assert!(old.is_set(), "set inside the move");
+        }));
         pointer::drag(BAR, SIDE);
-        assert_eq!(heard_placements(&heard), [Some(opened(placed, 1))]);
+        let events: Vec<_> = std::iter::from_fn(|| heard.try_recv().ok()).collect();
+        let replaced = events
+            .iter()
+            .filter(|event| matches!(event, NativeEvent::Display(marker) if !marker.is_set()))
+            .count();
+        assert!(first.is_set() && replaced == 1, "one live marker is told");
+        let placements: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                NativeEvent::DockPlaced(geometry) => Some(*geometry),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(placements, [Some(opened(placed, 1))]);
         assert!(!DISPLAYS_CHANGED.get());
+    }
+
+    /// `placed` with its card `taller` than usual.
+    fn grown(placed: DockGeometry, taller: u16) -> DockGeometry {
+        let area = DockArea {
+            taller,
+            ..placed.area
+        };
+        let g = DockGeometry::new(placed.position, area, placed.scale, None).expect("fits");
+        assert_ne!(g.shapes, placed.shapes);
+        g
+    }
+
+    /// The peek's words need a card `taller` than usual.
+    fn needs(taller: u16) {
+        assert!(sizes_changed(|sizes| sizes.taller = taller));
+        <crate::platform::Os as crate::platform::Dock>::place_again();
+    }
+
+    /// Mutations: fit it mid-drag; place it as a display change does; keep the first height; don't
+    /// fit it as the drag ends.
+    #[test]
+    fn a_dragged_dock_takes_the_newest_height_only_once_it_is_let_go() {
+        let (placed, heard) = a_placed_dock();
+        present(OPEN);
+        pointer::drag(BAR, SIDE);
+        drop(heard_placements(&heard));
+        needs(24);
+        needs(48);
+        assert_eq!(pointer::preview(), Some(LEFT_HALF), "the drag goes on");
+        assert_eq!(heard_placements(&heard), []);
+        pointer::let_go(SIDE);
+        let Ok(NativeEvent::BarReleased { stamp, .. }) = heard.try_recv() else {
+            panic!("the drop is told");
+        };
+        assert_eq!(heard_placements(&heard), [], "a drop waits for its replay");
+        settle(stamp);
+        let fitted = grown(placed, 48);
+        assert_eq!(heard_placements(&heard), [Some(opened(fitted, 2))]);
+
+        pointer::drag(BAR, SIDE);
+        assert_eq!(heard_placements(&heard), [Some(previewing(fitted))]);
+        needs(24);
+        assert_eq!(heard_placements(&heard), []);
+        pointer::press_other();
+        let fitted = opened(grown(placed, 24), 3);
+        assert_eq!(heard_placements(&heard), [Some(fitted)], "a lost drag too");
+        sizes_changed(|sizes| sizes.taller = 0);
+    }
+
+    /// Mutations: fit it under the pointer; wait for the peek to close; don't fit it as the pointer
+    /// leaves.
+    #[test]
+    fn an_open_peek_under_the_pointer_takes_its_height_once_that_leaves() {
+        let (placed, heard) = a_placed_dock();
+        present(OPEN);
+        let [x, y, ..] = placed.shapes.card().rect;
+        pointer::move_to([x + 20, y + 40]);
+        while heard.try_recv().is_ok() {}
+        needs(24);
+        assert_eq!(heard_placements(&heard), []);
+        pointer::move_to([5, 700]);
+        assert!(matches!(
+            heard.try_recv(),
+            Ok(NativeEvent::Pointer(PeekEvent::HoverLeft))
+        ));
+        let fitted = opened(grown(placed, 24), 1);
+        assert_eq!(heard_placements(&heard), [Some(fitted)]);
+
+        pointer::move_to([x + 20, y + 40]);
+        while heard.try_recv().is_ok() {}
+        needs(0);
+        assert_eq!(heard_placements(&heard), []);
+        present(Presentation::default());
+        assert!(
+            matches!(heard.try_recv(), Ok(NativeEvent::DockPlaced(Some(g))) if g == placed),
+            "or as it closes"
+        );
+
+        present(OPEN);
+        let card = [x + 20, y + 40];
+        pointer::drag(card, card);
+        while heard.try_recv().is_ok() {}
+        needs(24);
+        assert_eq!(heard_placements(&heard), [], "nor while it is pressed");
+        present(Presentation::default());
+        let last = std::iter::from_fn(|| heard.try_recv().ok())
+            .filter_map(|event| match event {
+                NativeEvent::DockPlaced(g) => g,
+                _ => None,
+            })
+            .last();
+        assert_eq!(last, Some(grown(placed, 24)));
+        sizes_changed(|sizes| sizes.taller = 0);
+    }
+
+    /// Mutations: keep the area it was placed with; let the panel go; place it as a display change
+    /// does.
+    #[test]
+    fn a_new_text_size_grows_an_open_panel_and_keeps_it_open() {
+        use kumochi_shell_core::presence::geometry::peek::TextSize;
+
+        let (placed, heard) = a_placed_dock();
+        let panel = Presentation {
+            panel: Some(5),
+            peek: Some(Visibility::Open),
+        };
+        present(panel);
+        admit_panel(5, placed.position).expect("admitted");
+        drop(heard_placements(&heard));
+        for (text, wide) in [(1.5, 780), (2.25, 1170), (1.0, 520)] {
+            assert!(sizes_changed(|sizes| sizes.text = TextSize::new(text)));
+            <crate::platform::Os as crate::platform::Dock>::place_again();
+            let [Some(grown)] = heard_placements(&heard)[..] else {
+                panic!("placed once at {text}");
+            };
+            assert_eq!((grown.panel, grown.shapes.panel().rect[2]), (Some(5), wide));
+        }
     }
 
     #[test]
@@ -909,6 +1308,41 @@ mod tests {
     }
 
     #[test]
+    fn refused_input_withdraws_the_dock_instead_of_confirming_the_card() {
+        let (placed, heard) = a_placed_dock();
+        let rest = Presentation {
+            peek: Some(Visibility::Rest),
+            panel: None,
+        };
+        present(rest);
+        assert_eq!(heard_placements(&heard), [Some(rest.place(placed))]);
+        pointer::native::REFUSE_INPUT.set(true);
+        present(OPEN);
+        assert_eq!(heard_placements(&heard), [None]);
+        assert_eq!(PLACED.get(), None);
+        assert_eq!(pointer::acts_on(), None);
+        assert_eq!(pointer::native::INPUT.get(), None);
+        assert_eq!(peek_opening(), PeekOpening::Closed);
+        pointer::native::REFUSE_INPUT.set(false);
+        draw(placed);
+        assert_eq!(heard_placements(&heard), [Some(opened(placed, 1))]);
+    }
+
+    #[test]
+    fn hiding_disarms_input_before_the_visual_leaves_and_reports_afterwards() {
+        let (placed, heard) = a_placed_dock();
+        present(OPEN);
+        assert_eq!(heard_placements(&heard), [Some(opened(placed, 1))]);
+        assert_eq!(pointer::native::INPUT.get(), Some(placed.shapes.bounds()));
+        hide_with(|| {
+            assert_eq!(pointer::native::INPUT.get(), None, "the visual is leaving");
+            assert_eq!(pointer::acts_on(), None, "the visual is leaving");
+            assert!(heard.is_empty());
+        });
+        assert_eq!(heard_placements(&heard), [None]);
+    }
+
+    #[test]
     fn the_pump_hears_the_dock_before_the_hover_over_it_and_the_leave_before_the_hide() {
         let (placed, heard) = a_placed_dock();
         pointer::native::AT.set(Some([1260, 10]));
@@ -917,8 +1351,11 @@ mod tests {
         assert!(
             matches!(
                 told.as_slice(),
-                [NativeEvent::DockPlaced(Some(g)), NativeEvent::Pointer(PeekEvent::HoverEntered)]
-                    if *g == opened(placed, 1)
+                [
+                    NativeEvent::Display(_),
+                    NativeEvent::DockPlaced(Some(g)),
+                    NativeEvent::Pointer(PeekEvent::HoverEntered)
+                ] if *g == opened(placed, 1)
             ),
             "{} told",
             told.len()
@@ -930,6 +1367,7 @@ mod tests {
                 told.as_slice(),
                 [
                     NativeEvent::Pointer(PeekEvent::HoverLeft),
+                    NativeEvent::ScreenWoke,
                     NativeEvent::DockPlaced(None)
                 ]
             ),
@@ -942,7 +1380,7 @@ mod tests {
     fn a_pump_hide_forgets_the_picture_and_a_failed_place_keeps_it() {
         let (placed, heard) = a_placed_dock();
         present(OPEN);
-        forget();
+        hide_with(|| {});
         draw(placed);
         assert_eq!(
             heard_placements(&heard),

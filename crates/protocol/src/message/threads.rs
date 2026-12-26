@@ -6,12 +6,17 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use super::settings::checked;
-use super::{ConnectionKind, NameError, ThreadId};
+use super::{ConnectionKind, ErrorKey, NameError, ThreadId};
 
 /// The longest thread title, in Unicode scalar values.
 pub const MAX_TITLE_CHARS: usize = 80;
+/// The longest name of an app a task is linked to, in Unicode scalar values [local policy].
+pub const MAX_APP_NAME_CHARS: usize = 64;
 /// The longest model slug, in bytes.
 pub const MAX_SLUG_BYTES: usize = 64;
+/// The longest id of a model on the user's own server, in bytes [local policy]: `llama-server` lists
+/// a model it was given no alias for by its file path, and this holds any Windows `MAX_PATH` one.
+pub const MAX_LOCAL_MODEL_BYTES: usize = 1024;
 /// The most models one catalog lists [local policy].
 pub const MAX_MODELS: usize = 200;
 /// The longest model display name, in Unicode scalar values [local policy].
@@ -99,6 +104,165 @@ impl TryFrom<String> for ModelSlug {
 impl From<ModelSlug> for String {
     fn from(slug: ModelSlug) -> String {
         slug.0
+    }
+}
+
+/// An app's name broke the rule.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "an app's name is 1–64 characters on one line, with a letter or digit and no control or hidden direction characters"
+)]
+pub struct AppNameError;
+
+/// The name of the app a task is linked to, as its system shows it, never a window's title:
+/// 1–[`MAX_APP_NAME_CHARS`] characters on one line, one of them a letter or digit, with nothing that
+/// reorders or hides text. The app chooses it and it's screen text, so `Debug` prints only its length.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct AppName(String);
+
+impl AppName {
+    /// Checks `text` against the rule, trimming it first.
+    ///
+    /// # Errors
+    /// [`AppNameError`] when it's empty, too long, or holds a character the rule leaves out.
+    pub fn new(text: &str) -> Result<Self, AppNameError> {
+        let name = checked(text, MAX_APP_NAME_CHARS).map_err(|_| AppNameError)?;
+        // Marks that turn text around, and characters that show nothing. The joiners U+200C and
+        // U+200D stay, since real names use them.
+        let hides = |c| {
+            matches!(c, '\u{61C}' | '\u{200B}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{3164}' | '\u{FEFF}'
+                | '\u{E0000}'..='\u{E0FFF}')
+        };
+        // The Hangul fillers count as letters and draw nothing.
+        let draws =
+            |c: char| c.is_alphanumeric() && !matches!(c, '\u{115F}' | '\u{1160}' | '\u{FFA0}');
+        if name.contains(hides) || !name.contains(draws) {
+            return Err(AppNameError);
+        }
+        Ok(Self(name))
+    }
+
+    /// The name's text.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for AppName {
+    type Error = AppNameError;
+
+    fn try_from(text: String) -> Result<Self, AppNameError> {
+        Self::new(&text)
+    }
+}
+
+impl From<AppName> for String {
+    fn from(name: AppName) -> String {
+        name.0
+    }
+}
+
+impl fmt::Debug for AppName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "AppName(len={})", self.0.chars().count())
+    }
+}
+
+/// A local model's id broke the rule.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "a local model's id is 1–1024 bytes on one line, not all spaces, with no control characters"
+)]
+pub struct LocalModelError;
+
+/// A model on the user's own server, by the id that server lists, kept exactly as sent:
+/// 1–[`MAX_LOCAL_MODEL_BYTES`] bytes on one line, not all spaces, with no control characters. It can
+/// be a file path that holds the user's name, so `Debug` prints only its length.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct LocalModelId(String);
+
+impl fmt::Debug for LocalModelId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "LocalModelId(len={})", self.0.len())
+    }
+}
+
+impl LocalModelId {
+    /// Checks `text` against the rule, changing nothing in it.
+    ///
+    /// # Errors
+    /// [`LocalModelError`] when it breaks the rule.
+    pub fn new(text: &str) -> Result<Self, LocalModelError> {
+        Self::try_from(text.to_owned())
+    }
+
+    /// The id, as the server lists it.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// What to show for it: the id, or only the file's name when the id is a path, cut to fit a
+    /// [`ModelName`].
+    ///
+    /// # Panics
+    /// Never: a checked id's part is one line and not all spaces.
+    #[must_use]
+    pub fn shown(&self) -> ModelName {
+        let name = self.own_name().trim();
+        let cut: String = name.chars().take(MAX_MODEL_NAME_CHARS).collect();
+        ModelName::new(&cut).expect("a checked id's part is one line and not all spaces")
+    }
+
+    /// The whole id, or the whole of the file's name when the id is a path.
+    #[must_use]
+    pub fn own_name(&self) -> &str {
+        let id = self.as_str();
+        id.rsplit(['/', '\\'])
+            .find(|part| self.is_path() && !part.trim().is_empty())
+            .unwrap_or(id)
+    }
+
+    /// Whether the id names a file by its path, whose folders can hold the user's name: rooted,
+    /// relative, on a drive, or a model file's own. An Ollama name's slashes separate its registry and
+    /// namespace, and its list gives every name a tag, so none reads as one.
+    fn is_path(&self) -> bool {
+        let id = self.as_str();
+        let drive = id.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+            && id.as_bytes().get(1) == Some(&b':');
+        id.starts_with(['/', '~'])
+            || id.starts_with("./")
+            || id.starts_with("../")
+            || id.contains('\\')
+            || drive
+            || id.to_ascii_lowercase().ends_with(".gguf")
+    }
+}
+
+impl TryFrom<String> for LocalModelId {
+    type Error = LocalModelError;
+
+    fn try_from(text: String) -> Result<Self, LocalModelError> {
+        if text.len() <= MAX_LOCAL_MODEL_BYTES
+            && !text.trim().is_empty()
+            && !text
+                .chars()
+                .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+        {
+            Ok(Self(text))
+        } else {
+            Err(LocalModelError)
+        }
+    }
+}
+
+impl From<LocalModelId> for String {
+    fn from(id: LocalModelId) -> String {
+        id.0
     }
 }
 
@@ -209,6 +373,27 @@ pub fn effective_effort(supported: EffortSet, wanted: Effort) -> Effort {
         .unwrap_or_else(|| supported.lowest())
 }
 
+/// The level to send for a listed model, or `None` to omit it. Never changes the saved choice.
+///
+/// # Errors
+/// [`ErrorKey::ModelUnavailable`] when the route requires a level it can't supply.
+pub fn admit_effort(
+    connection: ConnectionKind,
+    supported: Option<EffortSet>,
+    wanted: Effort,
+) -> Result<Option<Effort>, ErrorKey> {
+    let listed = supported.is_some_and(|levels| levels.contains(wanted));
+    match connection {
+        ConnectionKind::ChatGpt => supported
+            .map(|levels| Some(effective_effort(levels, wanted)))
+            .ok_or(ErrorKey::ModelUnavailable),
+        ConnectionKind::ClaudeCode if listed => Ok(Some(wanted)),
+        ConnectionKind::ClaudeCode => Err(ErrorKey::ModelUnavailable),
+        ConnectionKind::AnthropicKey => Ok(listed.then_some(wanted)),
+        ConnectionKind::LocalChat => Ok(None),
+    }
+}
+
 /// The model and effort a thread runs on.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelChoice {
@@ -268,6 +453,20 @@ pub enum SavedChoice {
     /// Saved, but this build can't run it: an effort it doesn't know or a malformed record. Runs
     /// refuse it; a Set or Clear replaces it.
     Unavailable,
+    /// This model on this computer, which can't be changed. No brain sends it now that a task may
+    /// change its model after a local turn; it keeps its place on the wire.
+    Kept(ModelChoice),
+}
+
+impl SavedChoice {
+    /// The thread's own model, when it has one this build can run.
+    #[must_use]
+    pub fn own(&self) -> Option<&ModelChoice> {
+        match self {
+            Self::Chosen(own) | Self::Kept(own) => Some(own),
+            Self::Inherit | Self::Unavailable => None,
+        }
+    }
 }
 
 /// The brain's committed answer about one thread's model choice.
@@ -333,6 +532,28 @@ mod tests {
     }
 
     #[test]
+    fn effort_admission_distinguishes_a_refusal_from_a_provider_default() {
+        use ConnectionKind::{AnthropicKey, ChatGpt, ClaudeCode, LocalChat};
+        use Effort::{High, Low};
+        let low = EffortSet::new([Low]);
+        let high = EffortSet::new([High]);
+        let unavailable = Err(ErrorKey::ModelUnavailable);
+        for (route, levels, expected) in [
+            (ChatGpt, None, unavailable),
+            (ChatGpt, low, Ok(Some(Low))),
+            (ClaudeCode, None, unavailable),
+            (ClaudeCode, low, unavailable),
+            (ClaudeCode, high, Ok(Some(High))),
+            (AnthropicKey, None, Ok(None)),
+            (AnthropicKey, low, Ok(None)),
+            (AnthropicKey, high, Ok(Some(High))),
+            (LocalChat, high, Ok(None)),
+        ] {
+            assert_eq!(admit_effort(route, levels, High), expected, "{route:?}");
+        }
+    }
+
+    #[test]
     fn resolution_uses_the_highest_supported_effort_at_or_below_the_wanted_effort() {
         use Effort::{High, Low, Max, Medium, XHigh};
         for (bits, wanted, expected) in [
@@ -369,6 +590,52 @@ mod tests {
     }
 
     #[test]
+    fn app_names_are_one_trimmed_line_of_1_to_64_characters_that_hide_nothing() {
+        let ok = |text: &str| AppName::new(text).map(|name| name.as_str().to_owned());
+        assert_eq!(ok("  Notes \t"), Ok("Notes".to_owned()));
+        for joined in ["می\u{200C}خواهم", "👩\u{200D}💻 Code"] {
+            assert_eq!(ok(joined), Ok(joined.to_owned()));
+        }
+        assert_eq!(ok("Ignore \"this\""), Ok("Ignore \"this\"".to_owned()));
+        assert_eq!(ok(&"界".repeat(MAX_APP_NAME_CHARS)), Ok("界".repeat(64)));
+        for bad in [
+            "",
+            " \n ",
+            &"a".repeat(65),
+            "No\ntes",
+            "No\u{7}tes",
+            "No\u{2028}tes",
+            "No\u{202E}tes",
+            "No\u{2066}tes",
+            "No\u{200F}tes",
+            "No\u{E0041}tes",
+            "\u{200B}",
+            "Notes\u{2060}",
+            "Notes\u{2064}",
+            "\u{3164}",
+            "No\u{FEFF}tes",
+            "Notes\u{E0100}",
+            "Notes\u{E0FFF}",
+            "\u{200D}\u{200C}",
+            "\u{AD}",
+            "\u{180E}",
+            "\u{2800}",
+            "\u{FE0F}",
+            "\u{115F}\u{1160}",
+            "\u{FFA0}",
+        ] {
+            assert_eq!(ok(bad), Err(AppNameError), "{bad:?}");
+        }
+        let bytes = postcard::to_allocvec(&"a\nb").expect("encodes");
+        assert_eq!(
+            postcard::from_bytes::<AppName>(&bytes),
+            Err(postcard::Error::SerdeDeCustom)
+        );
+        let name = AppName::new("Notes").expect("a name");
+        assert_eq!(format!("{name:?}"), "AppName(len=5)");
+    }
+
+    #[test]
     fn slugs_are_1_to_64_bytes_of_lowercase_digits_dots_underscores_and_dashes() {
         let ok = |text: &str| ModelSlug::new(text).map(|slug| slug.as_str().to_owned());
         assert_eq!(ok("gpt-6.1_sol"), Ok("gpt-6.1_sol".to_owned()));
@@ -379,6 +646,40 @@ mod tests {
         let bytes = postcard::to_allocvec(&"Not-A-Slug").expect("encodes");
         assert_eq!(
             postcard::from_bytes::<ModelSlug>(&bytes),
+            Err(postcard::Error::SerdeDeCustom)
+        );
+    }
+
+    #[test]
+    fn a_local_models_id_is_kept_exactly_and_refused_only_by_length_or_line() {
+        for kept in [
+            "local-model",
+            "openbmb/minicpm5-2b:q4_K_M",
+            r"C:\Users\Zoë Q\models\Qwen3.5-4B-Q4_K_M.gguf",
+            " spaced ",
+            &"a".repeat(1024),
+        ] {
+            let id = LocalModelId::new(kept).expect("an id");
+            assert_eq!(id.as_str(), kept);
+            assert_eq!(
+                format!("{id:?}"),
+                format!("LocalModelId(len={})", kept.len())
+            );
+        }
+        for bad in [
+            "",
+            "  ",
+            "a\nb",
+            "a\0",
+            "a\u{85}b",
+            "a\u{2028}b",
+            &"a".repeat(1025),
+        ] {
+            assert_eq!(LocalModelId::new(bad), Err(LocalModelError), "{bad:?}");
+        }
+        let bytes = postcard::to_allocvec(&"a\nb").expect("encodes");
+        assert_eq!(
+            postcard::from_bytes::<LocalModelId>(&bytes),
             Err(postcard::Error::SerdeDeCustom)
         );
     }

@@ -1,3 +1,4 @@
+// Modified for Kumochi: reconcile a selection before releasing its highlights (docs/development/shell-nsh.md).
 //! Selectable views (`View`'s `selectable`, a view whose
 //! `ViewProps::selectable_view` is set): one selection across the texts of
 //! the area's subtree, from text to text in document order, as a browser
@@ -246,7 +247,7 @@ struct Current {
     surface: u64,
     area: NshView,
     model: SelectionModel,
-    /// The texts that show a highlight.
+    /// The texts between the ends, even where the range is empty.
     highlighted: Vec<NshView>,
     /// Where the button went down (area coordinates), while it is down.
     down: Option<(f32, f32)>,
@@ -300,11 +301,14 @@ impl Current {
         if let Some(nodes) = self.kept.changed(&self.model) {
             keep_rendered(self.surface, nodes);
         }
-        let ranges = self.model.ranges(texts);
+        let ranges = self.model.parts(texts);
         let mut highlighted = Vec::with_capacity(ranges.len());
         for (i, range) in ranges {
             let view = &texts.views[i];
-            set_range(view, Some((range.start, range.end)));
+            set_range(
+                view,
+                (!range.is_empty()).then_some((range.start, range.end)),
+            );
             highlighted.push(view.clone());
         }
         for view in std::mem::replace(&mut self.highlighted, highlighted) {
@@ -556,7 +560,18 @@ pub(crate) fn end_batch(surface: &Rc<Surface>) {
         return;
     }
     let texts = Texts::of(&current.area);
-    current.model.texts_changed(&texts);
+    current.model.reconcile(
+        current.area.state().props.native_id.as_deref(),
+        &texts,
+        current.highlighted.iter().map(|view| {
+            let text = view.state().text.as_ref()?.text.clone();
+            Some((u64::from(view.id()), text))
+        }),
+    );
+    if current.dragging && current.model.focus().is_none() {
+        end(current);
+        return;
+    }
     current.apply(&texts);
     put(current);
 }
@@ -807,7 +822,7 @@ fn copy(surface: u64, area: Option<&NshView>) {
 }
 
 /// The selected text of `area`, if it is current and has a selection.
-fn selected_text(surface: u64, area: Option<&NshView>) -> Option<String> {
+pub(crate) fn selected_text(surface: u64, area: Option<&NshView>) -> Option<String> {
     let current = take(surface, area)?;
     let text = (!current.model.is_empty()).then(|| {
         let texts = Texts::of(&current.area);

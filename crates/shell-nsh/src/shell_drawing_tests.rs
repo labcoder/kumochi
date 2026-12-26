@@ -27,6 +27,8 @@ use crate::words::catalog;
 
 const A: SceneId = SceneId(1);
 const B: SceneId = SceneId(2);
+const C: SceneId = SceneId(3);
+const D: SceneId = SceneId(4);
 const PANEL: SpeechEscapeOwner = SpeechEscapeOwner::Panel;
 pub(super) const OUTSIDE: SpeechEscapeOwner = SpeechEscapeOwner::Outside;
 
@@ -50,6 +52,14 @@ struct Timers {
     set: RefCell<Vec<Instant>>,
     dropped: RefCell<Vec<Instant>>,
     fired: Cell<Option<Instant>>,
+}
+
+fn timer(timers: &Rc<Timers>, at: Instant) -> Timer {
+    timers.set.borrow_mut().push(at);
+    Timer {
+        at,
+        timers: Rc::clone(timers),
+    }
 }
 
 /// One of the pump's timers: ready once the test fires its deadline, noted when dropped.
@@ -172,13 +182,7 @@ fn rigged(host: Host, admitted_at: Option<Instant>) -> (Rig, impl Future<Output 
     let acts = Rc::new(RefCell::new(Vec::new()));
     let timers = Rc::new(Timers::default());
     let (done, set) = (Rc::clone(&acts), Rc::clone(&timers));
-    let timer = move |at| {
-        set.set.borrow_mut().push(at);
-        Timer {
-            at,
-            timers: Rc::clone(&set),
-        }
-    };
+    let timer = move |at| timer(&set, at);
     let running = run(
         shell,
         link_events,
@@ -244,7 +248,7 @@ fn seed_admission(shell: &mut Shell, at: Instant) {
 }
 
 /// The opens the stage was asked for, other requests dropped.
-fn opens(stage: &fixture::Stage) -> Vec<(HostId, RequestId)> {
+pub(super) fn opens(stage: &fixture::Stage) -> Vec<(HostId, RequestId)> {
     let asked = stage.controls().into_iter();
     let opens = asked.filter_map(|asked| match asked {
         Asked::Open { host, request, .. } => Some((host, request)),
@@ -436,6 +440,7 @@ fn the_root_s_drawing_owner_draws_through_serve_in_place_of_the_refuser() {
         Some(link),
         chat::Chat::default(),
         CutView::default(),
+        pull::KumoPull::default(),
         link_events,
         native_events,
         Some(Drawing {
@@ -483,6 +488,7 @@ fn a_root_whose_preparations_did_not_start_links_nothing_and_quits() {
         link,
         chat::Chat::default(),
         CutView::default(),
+        pull::KumoPull::default(),
         link_events,
         native_events,
         drawing,
@@ -515,6 +521,7 @@ fn a_normal_launch_on_a_non_hosting_stage_credits_a_retained_drawing_and_never_f
         Some(link),
         chat::Chat::default(),
         CutView::default(),
+        pull::KumoPull::default(),
         link_events,
         native_events,
         None::<NoDrawing>,
@@ -672,6 +679,168 @@ fn the_pump_with_the_stage_attached_never_wakes_itself_at_rest() {
     assert_eq!((rig.acts.borrow().len(), rig.sink_len()), (0, 0));
 }
 
+#[cfg(windows)]
+#[test]
+fn an_authored_rest_owns_one_fine_timer_until_the_wait_ends() {
+    use crate::platform::fine_held;
+
+    #[derive(Debug, Clone, Copy)]
+    enum End {
+        Link,
+        Removed,
+        Escape,
+        Replaced,
+        Hidden,
+    }
+
+    for end in [
+        End::Link,
+        End::Removed,
+        End::Escape,
+        End::Replaced,
+        End::Hidden,
+    ] {
+        let (rig, running) = closed();
+        let mut running = pin!(running);
+        let (host, armed) = authored_rest(&rig, running.as_mut());
+        assert_eq!(fine_held(), 1, "exactly one fine timer before {end:?}");
+        let (set, dropped) = (rig.set(), rig.dropped());
+        drain(running.as_mut());
+        assert_eq!(fine_held(), 1, "an unchanged rest still holds one guard");
+        assert_eq!(rig.set(), set, "the same wait wasn't rearmed");
+        assert_eq!(rig.dropped(), dropped, "the same wait wasn't dropped");
+
+        match end {
+            End::Link => {
+                rig.links.close();
+                assert_eq!(poll(running.as_mut()), Poll::Ready(()));
+            }
+            End::Removed => {
+                rig.send([scene(1, DataToShell::ScenesRemoved { scenes: vec![A] }, 10)]);
+            }
+            End::Escape => {
+                rig.natives
+                    .try_send(NativeEvent::KeysLost(KeysLoss::Failed))
+                    .expect("the key listener can fall back to the on-screen Esc control");
+                rig.natives
+                    .try_send(NativeEvent::Picked(Pick::Escape(Escape::Stop, 1)))
+                    .expect("the native route");
+            }
+            End::Replaced => {
+                rig.send([scene(
+                    1,
+                    DataToShell::ScenesReplaced {
+                        scenes: vec![A],
+                        successor: B,
+                    },
+                    10,
+                )]);
+            }
+            End::Hidden => {
+                let ended = rig.stage().report(StageReport::Ended {
+                    host,
+                    why: kumochi_render::HostEnd::Display,
+                });
+                assert!(rig.sink.post(ended).is_ok());
+            }
+        }
+        if !matches!(end, End::Link) {
+            drain(running.as_mut());
+        }
+        assert!(
+            rig.dropped()[dropped.len()..].contains(&armed),
+            "the old wait ended: {end:?}"
+        );
+        assert_eq!(fine_held(), 0, "no fine timer after {end:?}");
+        if matches!(end, End::Escape) {
+            assert!(rig.heard().iter().any(|control| {
+                matches!(control, ControlToBrain::StopScenes { run, cuts }
+                    if *run == RUN && cuts.len() == 1 && cuts[0].scene == A
+                        && cuts[0].cut.activated == 1)
+            }));
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn firing_an_already_due_authored_rest_releases_its_fine_timer() {
+    use crate::platform::fine_held;
+
+    let (mut shell, _heard, _stage) = presented(&Jobs::default());
+    let at = Instant::now();
+    shell.drive(|driver| driver.arm_watchdog(Some((at, owner::WakeKind::AuthoredRest))));
+    let (_links, links) = async_channel::unbounded();
+    let (_natives, natives) = async_channel::unbounded();
+    let (_sink, events) = route();
+    let timers = Rc::new(Timers::default());
+    let mut running = pin!(run(
+        shell,
+        links,
+        natives,
+        Some(Stage {
+            events,
+            timer: |at| timer(&timers, at),
+        }),
+        WIRED,
+        |_| {},
+        |_| {},
+    ));
+    assert!(poll(running.as_mut()).is_pending());
+    assert_eq!(timers.set.borrow().as_slice(), &[at]);
+    assert_eq!(fine_held(), 1);
+    timers.fired.set(Some(at));
+    assert!(poll(running.as_mut()).is_pending());
+    assert_eq!(timers.dropped.borrow().as_slice(), &[at]);
+    assert_eq!(fine_held(), 0);
+}
+
+#[cfg(windows)]
+fn authored_rest<F: Future<Output = ()>>(rig: &Rig, mut running: Pin<&mut F>) -> (HostId, Instant) {
+    use crate::platform::fine_held;
+
+    let (_, open) = connected(1);
+    rig.send(open);
+    drain(running.as_mut());
+    assert_eq!(fine_held(), 0, "no fine timer before a rest");
+
+    let delayed = step(
+        r#"{"step":{"id":"first","put":[{"shape":{"id":"now","kind":"rect","box":[0,0,10,10],"enter":"none"}},{"shape":{"id":"later","kind":"rect","box":[20,0,10,10],"enter":"none","delay":1500}}]}}"#,
+    );
+    let started = Instant::now();
+    rig.send([
+        drawing_started(),
+        scene(1, begin(A), 10),
+        scene(1, commit_frame(A, 0, delayed), 20),
+    ]);
+    drain(running.as_mut());
+    let &[(host, request)] = opens(rig.stage()).as_slice() else {
+        panic!("one drawing host");
+    };
+    assert_eq!(fine_held(), 0, "the unopened host has no fine timer");
+    assert!(rig.sink.post(rig.stage().opened(host, request)).is_ok());
+    drain(running.as_mut());
+    for _ in 0..16 {
+        let Some(frame) = rig.stage().answer(Outcome::Presented, None) else {
+            break;
+        };
+        assert!(rig.sink.post(frame).is_ok());
+        drain(running.as_mut());
+    }
+    assert!(rig.heard().contains(&ControlToBrain::StepShown {
+        run: RUN,
+        scene: A,
+        index: 0,
+    }));
+    let rest = Duration::from_millis(1500);
+    let (set, dropped) = (rig.set(), rig.dropped());
+    let &[armed] = &set[dropped.len()..] else {
+        panic!("one nondropped timer for the authored rest");
+    };
+    assert!((started + rest..=Instant::now() + rest).contains(&armed));
+    (host, armed)
+}
+
 /// Polls once: true when the pump waited without waking itself.
 fn quiet<F: Future>(running: Pin<&mut F>, cx: &mut Context<'_>, wakes: &Wakes) -> bool {
     let before = wakes.0.load(Ordering::Relaxed);
@@ -812,7 +981,7 @@ fn artwork_after_dock_placement(placement_notice: Option<NativeEvent>) {
     assert_eq!(rig.heard(), [shown(b)]);
 }
 
-fn answered_paint(
+pub(super) fn answered_paint(
     stage: &fixture::Stage,
     tick: Option<Tick>,
     expected: (HostId, usize),
@@ -866,9 +1035,17 @@ fn drawing_started() -> LinkEvent {
 }
 
 fn drawing_alone(shell: &mut Shell) {
+    drawing_alone_with(shell, rect("a"));
+}
+
+pub(super) fn dismissible_drawing(shell: &mut Shell) {
+    drawing_alone_with(shell, step(FILLED));
+}
+
+fn drawing_alone_with(shell: &mut Shell, first: kumochi_scene::Step) {
     shell.apply(drawing_started());
     shell.apply(scene(1, begin(A), 10));
-    shell.apply(scene(1, commit_frame(A, 0, rect("a")), 20));
+    shell.apply(scene(1, commit_frame(A, 0, first), 20));
     shell.apply(LinkEvent::RunState {
         generation: 1,
         run: RUN,
@@ -916,7 +1093,7 @@ fn stopped(scene: SceneId, activated: u32) -> ControlToBrain {
 }
 
 /// Runs every job asked off the UI thread, and those their completions ask, inline: how many.
-fn prepare(shell: &mut Shell, jobs: &Jobs) -> usize {
+pub(super) fn prepare(shell: &mut Shell, jobs: &Jobs) -> usize {
     let mut ran = 0;
     loop {
         let asked: Vec<_> = jobs.borrow_mut().drain(..).collect();
@@ -1072,6 +1249,68 @@ fn plain_escape_stops_a_speaking_drawing_run_while_its_data_credit_is_held() {
         30,
         "the held credit goes back to the brain"
     );
+}
+
+/// Esc while Kumo reads out a fully written answer tells the brain and the speaker, and the
+/// drawing still takes its waiting step; the next Esc stops the drawing. Mutation: fence a written
+/// run as any other.
+#[test]
+fn esc_over_a_written_answer_stops_its_voice_and_the_next_stops_its_drawing() {
+    let jobs = Jobs::default();
+    let (mut shell, heard, _stage) = escapable(&jobs);
+    speaking_run(&mut shell);
+    shell.apply(scene(1, begin(A), 10));
+    shell.apply(scene(1, commit_frame(A, 0, rect("a")), 20));
+    shell.apply(LinkEvent::Data {
+        generation: 1,
+        message: DataToShell::ReplyWritten { run: RUN },
+        bytes: 2,
+    });
+    drop(controls(&heard));
+    let stops = |shell: &Shell| {
+        let output = shell.link.output();
+        output.speech_for_tests(|speech| std::mem::take(&mut speech.stops))
+    };
+    key_escape(&mut shell, OUTSIDE);
+    assert_eq!(controls(&heard), [ControlToBrain::StopSpeech { run: RUN }]);
+    assert_eq!(stops(&shell), [(RUN, false)]);
+    assert_eq!(shell.chat.runs().stoppable(), Some(RUN));
+    prepare(&mut shell, &jobs);
+    let shown = shell
+        .drive(|driver| kumochi_shell_core::presenter::fixture::activated(driver.presenter(), A));
+    assert_eq!(shown, Some(1), "the waiting step still shows");
+    drop(controls(&heard));
+    key_escape(&mut shell, OUTSIDE);
+    assert_eq!(controls(&heard), [stopped(A, 1)]);
+    assert_eq!(shell.chat.runs().stoppable(), None);
+}
+
+/// Once its voice is stopped, a written answer with no drawing leaves Esc to the typing panel,
+/// though its `RunEnd` isn't here yet. Mutation: count a quieted run as working.
+#[test]
+fn esc_after_a_written_answers_voice_stopped_closes_the_panel() {
+    let jobs = Jobs::default();
+    let (mut shell, heard, _stage) = escapable(&jobs);
+    open(&mut shell);
+    active(&mut shell, 1);
+    speaking_run(&mut shell);
+    shell.apply(LinkEvent::Data {
+        generation: 1,
+        message: DataToShell::ReplyWritten { run: RUN },
+        bytes: 2,
+    });
+    drop((controls(&heard), owed(&mut shell)));
+    let mut press = || {
+        let hides = typed(&mut shell, [TypingEvent::Escape(1)]);
+        let output = shell.link.output();
+        output.speech_for_tests(|speech| speech.lease = None);
+        shell.native(NativeEvent::Tick, Instant::now());
+        hides
+    };
+    assert_eq!(press(), Vec::<String>::new(), "the first stops the voice");
+    assert_eq!(controls(&heard), [ControlToBrain::StopSpeech { run: RUN }]);
+    assert_eq!(press(), ["Hide { opening: 1, restore: true }"]);
+    assert_eq!(controls(&heard), [], "and tells the brain nothing more");
 }
 
 #[test]
@@ -1257,7 +1496,7 @@ pub(super) fn presented(jobs: &Jobs) -> (Shell, Receiver<ControlToBrain>, fixtur
 }
 
 /// [`presented`], its roles `report`'s.
-fn presented_with(
+pub(super) fn presented_with(
     jobs: &Jobs,
     report: Report,
 ) -> (Shell, Receiver<ControlToBrain>, fixture::Stage) {
@@ -1269,17 +1508,1512 @@ fn presented_with(
 }
 
 fn show(shell: &mut Shell, jobs: &Jobs, stage: &fixture::Stage) {
+    show_on(shell, jobs, stage, |host, request| {
+        stage.opened(host, request)
+    });
+}
+
+pub(super) fn show_on(
+    shell: &mut Shell,
+    jobs: &Jobs,
+    stage: &fixture::Stage,
+    open_host: impl FnOnce(HostId, RequestId) -> kumochi_render::Event,
+) {
     prepare(shell, jobs);
     shell.drawn();
     let [(host, request)] = opens(stage)[..] else {
         panic!("the prepared step opens the host once");
     };
-    shell.stage(stage.opened(host, request));
+    shell.stage(open_host(host, request));
     shell.drawn();
     while let Some(event) = stage.answer(Outcome::Presented, None) {
         shell.stage(event);
         shell.drawn();
     }
+}
+
+fn drawing_at_dock(dock: DockGeometry) -> (Shell, fixture::Stage) {
+    let (shell, stage, ..) = step_at_dock(dock, STILL_A);
+    (shell, stage)
+}
+
+/// The connection ends at the first control sent once the receiver is dropped.
+fn step_at_dock(
+    dock: DockGeometry,
+    first: &str,
+) -> (Shell, fixture::Stage, Jobs, Receiver<ControlToBrain>) {
+    let jobs = Jobs::default();
+    let (mut shell, heard, stage) = escapable_with(&jobs, WIRED);
+    super::tests::profile(&mut shell, 1);
+    shell.native(NativeEvent::DockPlaced(Some(dock)), Instant::now());
+    shell.apply(drawing_started());
+    shell.apply(scene(1, begin(A), 10));
+    shell.apply(scene(1, commit_frame(A, 0, step(first)), 20));
+    show(&mut shell, &jobs, &stage);
+    shell.owed.clear();
+    (shell, stage, jobs, heard)
+}
+
+fn drawing_card(shell: &mut Shell) -> kumochi_scene::geom::Rect {
+    shell
+        .drive(|driver| {
+            let mut cards = [None; kumochi_protocol::message::MAX_VISIBLE_SCENES];
+            driver.presenter().cards(&mut cards);
+            cards[0].expect("a visible card").0
+        })
+        .expect("the drawing owner")
+}
+
+#[test]
+fn an_equal_geometry_display_replacement_revokes_the_picker_offer() {
+    use crate::drawing::DismissChoice;
+    use kumochi_protocol::geometry::PhysicalRect;
+    use kumochi_shell_core::presence::geometry::Position;
+    use kumochi_shell_core::{platform::screen_watch::Changed, presenter::DismissTarget};
+
+    let jobs = Jobs::default();
+    let (mut shell, heard, stage) = escapable(&jobs);
+    let now = Instant::now();
+    let old_display = Changed::default();
+    let display = PhysicalRect {
+        origin: [0, 0],
+        size: [1280, 800],
+    };
+    shell.drive(|driver| {
+        driver.drawings.primary = || {
+            Some((
+                PhysicalRect {
+                    origin: [0, 0],
+                    size: [1280, 800],
+                },
+                1.0,
+            ))
+        };
+    });
+    let dock =
+        DockGeometry::new(Position::BottomCenter, [0, 0, 1280, 800], 1.0, None).expect("dock");
+    shell.native(NativeEvent::DockPlaced(Some(dock)), now);
+    shell.native(NativeEvent::Display(old_display.clone()), now);
+    open(&mut shell);
+    shell.native(NativeEvent::Typing(TypingEvent::Shown(1)), now);
+    shell.native(NativeEvent::Typing(TypingEvent::Activated(1)), now);
+    shell.apply(drawing_started());
+    shell.apply(scene(1, begin(A), 10));
+    shell.apply(scene(1, commit_frame(A, 0, step(STILL_A)), 20));
+    show_on(&mut shell, &jobs, &stage, |host, request| {
+        stage.opened_on(
+            host,
+            request,
+            kumochi_render::Opened {
+                origin: display.origin,
+                size: display.size,
+                scale: 1.0,
+                excluded: None,
+            },
+        )
+    });
+    drop(controls(&heard));
+
+    let choice = DismissChoice::Listed(DismissTarget::Card(A));
+    let old = picker_offer(&mut shell, 1, now);
+    old_display.set();
+    shell.native(NativeEvent::Display(Changed::default()), now);
+    let fresh = picker_offer(&mut shell, 2, now);
+    picker_confirm(&mut shell, old, choice, now);
+    assert_eq!(controls(&heard), []);
+    picker_confirm(&mut shell, fresh, choice, now);
+    assert_eq!(
+        controls(&heard),
+        [ControlToBrain::DismissDrawing {
+            scene: A,
+            revision: 1,
+            cut_revision: 0
+        }]
+    );
+}
+
+#[test]
+fn the_picker_refuses_an_off_display_point_and_an_offer_from_before_a_move() {
+    use crate::drawing::DismissChoice;
+    use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect};
+    use kumochi_shell_core::presence::geometry::Position;
+    use kumochi_shell_core::presenter::DismissTarget;
+
+    const DISPLAY: PhysicalRect = PhysicalRect {
+        origin: [0, 0],
+        size: [1280, 800],
+    };
+    let jobs = Jobs::default();
+    let (mut shell, heard, stage) = escapable_with(&jobs, WIRED);
+    shell.drive(|driver| {
+        driver.drawings.primary = || Some((DISPLAY, 1.0));
+    });
+    let dock =
+        DockGeometry::new(Position::TopLeft, [0, 0, 1280, 800], 1.0, None).expect("dock fits");
+    let now = Instant::now();
+    shell.native(NativeEvent::DockPlaced(Some(dock)), now);
+    open(&mut shell);
+    shell.native(NativeEvent::Typing(TypingEvent::Shown(1)), now);
+    shell.native(NativeEvent::Typing(TypingEvent::Activated(1)), now);
+    shell.apply(drawing_started());
+    shell.apply(scene(1, begin(A), 10));
+    let filled = step(
+        r#"{"step":{"id":"a","put":[
+        {"shape":{"id":"a","kind":"rect","box":[0,0,120,100],"fill":"blue","enter":"none"}}
+    ]}}"#,
+    );
+    shell.apply(scene(1, commit_frame(A, 0, filled), 20));
+    show_on(&mut shell, &jobs, &stage, |host, request| {
+        stage.opened_on(
+            host,
+            request,
+            kumochi_render::Opened {
+                origin: DISPLAY.origin,
+                size: DISPLAY.size,
+                scale: 1.0,
+                excluded: None,
+            },
+        )
+    });
+    let _ = controls(&heard);
+    let offer = picker_offer(&mut shell, 1, now);
+    assert_eq!(offer.targets.len(), 1);
+    assert_eq!(offer.targets[0].0, DismissTarget::Card(A));
+
+    picker_confirm(
+        &mut shell,
+        Arc::clone(&offer),
+        DismissChoice::Point(PhysicalPoint([1280, 0])),
+        now,
+    );
+    let moved = DockGeometry::new(dock.position, [0, 0, 1280, 820], 1.0, None).expect("dock fits");
+    shell.native(NativeEvent::DockPlaced(Some(moved)), now);
+    picker_confirm(
+        &mut shell,
+        offer,
+        DismissChoice::Listed(DismissTarget::Card(A)),
+        now,
+    );
+    assert_eq!(controls(&heard), []);
+
+    shell.drawn();
+    while let Some(event) = stage.answer(Outcome::Presented, None) {
+        shell.stage(event);
+        shell.drawn();
+    }
+    let offer = picker_offer(&mut shell, 2, now);
+    let ink = drawing_card(&mut shell).center();
+    assert_eq!(
+        shell
+            .drive(|driver| driver.presenter().pick_dismissal(ink))
+            .flatten(),
+        Some(DismissTarget::Card(A)),
+    );
+    #[expect(
+        clippy::as_conversions,
+        clippy::cast_possible_truncation,
+        reason = "the 1280×800 fixture bounds its center"
+    )]
+    let point = PhysicalPoint([ink.x.round() as i32, ink.y.round() as i32]);
+    picker_confirm(&mut shell, offer, DismissChoice::Point(point), now);
+    assert_eq!(
+        controls(&heard),
+        [ControlToBrain::DismissDrawing {
+            scene: A,
+            revision: 1,
+            cut_revision: 0
+        }]
+    );
+}
+
+fn picker_offer(shell: &mut Shell, serial: u64, now: Instant) -> Arc<crate::drawing::DismissOffer> {
+    assert_eq!(shell.dismissal_connection(1), Some(1));
+    shell.native(NativeEvent::ArmDismissal { opening: 1, serial }, now);
+    shell
+        .owed
+        .drain(..)
+        .find_map(|owed| match owed {
+            Owed::Next(Next::DismissOffer(found, Some(offer))) if found == serial => {
+                Some(offer.into())
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("the current picture offers targets for serial {serial}"))
+}
+
+fn picker_confirm(
+    shell: &mut Shell,
+    offer: Arc<crate::drawing::DismissOffer>,
+    choice: crate::drawing::DismissChoice,
+    now: Instant,
+) {
+    shell.native(
+        NativeEvent::ConfirmDismissal {
+            opening: 1,
+            serial: 1,
+            offer,
+            choice,
+        },
+        now,
+    );
+}
+
+const DISMISS_AREA: kumochi_protocol::geometry::PhysicalRect =
+    kumochi_protocol::geometry::PhysicalRect {
+        origin: [0, 0],
+        size: [2560, 1440],
+    };
+
+fn dismissal_panel(jobs: &Jobs) -> (Shell, Receiver<ControlToBrain>, fixture::Stage) {
+    use kumochi_shell_core::presence::geometry::Position;
+
+    let (mut shell, heard, stage) = escapable(jobs);
+    let now = Instant::now();
+    let dock =
+        DockGeometry::new(Position::BottomCenter, [0, 0, 2560, 1440], 1.0, None).expect("dock");
+    shell.drive(|driver| driver.drawings.primary = || Some((DISMISS_AREA, 1.0)));
+    shell.native(NativeEvent::DockPlaced(Some(dock)), now);
+    shell.native(NativeEvent::Display(Changed::default()), now);
+    open(&mut shell);
+    shell.native(NativeEvent::Typing(TypingEvent::Shown(1)), now);
+    shell.native(NativeEvent::Typing(TypingEvent::Activated(1)), now);
+    (shell, heard, stage)
+}
+
+pub(super) fn dismissal_updates(shell: &mut Shell) -> Vec<bool> {
+    let mut changed = Vec::new();
+    super::settle(shell, &mut drop, &mut |event| {
+        if let Next::DismissAvailable(available) = event {
+            changed.push(available);
+        }
+    });
+    changed
+}
+
+#[test]
+fn a_failed_primary_read_is_retried_on_the_next_drawing_sample_not_an_idle_turn() {
+    thread_local! {
+        static READS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    let jobs = Jobs::default();
+    let (mut shell, _heard, stage) = dismissal_panel(&jobs);
+    shell.apply(drawing_started());
+    shell.apply(scene(1, begin(A), 10));
+    shell.apply(scene(1, commit_frame(A, 0, step(FILLED)), 20));
+    prepare(&mut shell, &jobs);
+    shell.drawn();
+    let [(host, request)] = opens(&stage)[..] else {
+        panic!("the drawing opens one host");
+    };
+    shell.stage(stage.opened_on(
+        host,
+        request,
+        kumochi_render::Opened {
+            origin: DISMISS_AREA.origin,
+            size: DISMISS_AREA.size,
+            scale: 1.0,
+            excluded: None,
+        },
+    ));
+    shell.drawn();
+    shell.drive(|driver| {
+        driver.drawings.primary = || {
+            READS.with(|reads| {
+                let first = reads.replace(reads.get() + 1) == 0;
+                (!first).then_some((DISMISS_AREA, 1.0))
+            })
+        };
+    });
+    assert_eq!(dismissal_updates(&mut shell), [false; 0]);
+    assert_eq!(READS.get(), 1);
+    assert_eq!(dismissal_updates(&mut shell), [false; 0]);
+    assert_eq!(READS.get(), 1, "the same sample costs no display read");
+
+    let receipt = stage
+        .answer(Outcome::Presented, None)
+        .expect("the first paint");
+    shell.stage(receipt);
+    shell.drawn();
+    assert_eq!(dismissal_updates(&mut shell), [true]);
+    assert_eq!(READS.get(), 2);
+
+    let mut next = rect("next");
+    next.start = kumochi_scene::record::Start::Now;
+    shell.apply(scene(1, commit_frame(A, 1, next), 20));
+    prepare(&mut shell, &jobs);
+    shell.drawn();
+    shell.stage(
+        stage
+            .answer(Outcome::Presented, None)
+            .expect("the next paint on the same host"),
+    );
+    shell.drawn();
+    assert_eq!(dismissal_updates(&mut shell), [false; 0]);
+    assert_eq!(READS.get(), 2, "the same display and host already matched");
+}
+
+#[test]
+fn the_panel_is_told_once_when_the_first_and_last_target_change_availability() {
+    let jobs = Jobs::default();
+    let (mut shell, heard, stage) = dismissal_panel(&jobs);
+    let now = Instant::now();
+    let changes = dismissal_updates;
+    assert_eq!(changes(&mut shell), [false; 0]);
+    dismissible_drawing(&mut shell);
+    assert_eq!(changes(&mut shell), [false; 0], "nothing is presented");
+    show_on(&mut shell, &jobs, &stage, |host, request| {
+        stage.opened_on(
+            host,
+            request,
+            kumochi_render::Opened {
+                origin: DISMISS_AREA.origin,
+                size: DISMISS_AREA.size,
+                scale: 1.0,
+                excluded: None,
+            },
+        )
+    });
+    assert_eq!(changes(&mut shell), [true]);
+    let offer = picker_offer(&mut shell, 1, now);
+    assert_eq!(
+        offered_targets(&offer),
+        [kumochi_shell_core::presenter::DismissTarget::Card(A)]
+    );
+    assert_eq!(changes(&mut shell), [false; 0], "no duplicate update");
+    drop(controls(&heard));
+    picker_confirm(
+        &mut shell,
+        offer,
+        crate::drawing::DismissChoice::Listed(kumochi_shell_core::presenter::DismissTarget::Card(
+            A,
+        )),
+        now,
+    );
+    assert_eq!(
+        controls(&heard),
+        [ControlToBrain::DismissDrawing {
+            scene: A,
+            revision: 1,
+            cut_revision: 0,
+        }]
+    );
+    assert_eq!(changes(&mut shell), [false; 0], "still on screen");
+    shell.apply(scene(1, DataToShell::ScenesRemoved { scenes: vec![A] }, 10));
+    shell.drawn();
+    assert_eq!(changes(&mut shell), [false]);
+    assert_eq!(changes(&mut shell), [false; 0]);
+}
+
+#[test]
+fn the_picker_only_selects_a_screen_mark_outside_the_panel() {
+    use crate::drawing::DismissChoice;
+    use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect};
+    use kumochi_protocol::message::RunId;
+    use kumochi_scene::Handle;
+    use kumochi_scene::geom::Vec2;
+    use kumochi_shell_core::presence::geometry::Position;
+    use kumochi_shell_core::presenter::DismissTarget;
+
+    const AREA: PhysicalRect = PhysicalRect {
+        origin: [0, 0],
+        size: [1280, 800],
+    };
+    let jobs = Jobs::default();
+    let (mut shell, _heard, stage) = escapable(&jobs);
+    let now = Instant::now();
+    let dock =
+        DockGeometry::new(Position::BottomCenter, [0, 0, 1280, 800], 1.0, None).expect("dock fits");
+    let [x, y, ..] = dock.panel_site().panel;
+    shell.drive(|driver| driver.drawings.primary = || Some((AREA, 1.0)));
+    shell.native(NativeEvent::DockPlaced(Some(dock)), now);
+    shell.native(NativeEvent::Display(Changed::default()), now);
+    open(&mut shell);
+    shell.native(NativeEvent::Typing(TypingEvent::Shown(1)), now);
+    shell.native(NativeEvent::Typing(TypingEvent::Activated(1)), now);
+    shell.drive(|driver| {
+        driver.marks_released(
+            Some(RunOrigin::Typed { turn: 9 }),
+            LeaseGeneration(9),
+            RunId(0),
+            TalkHeld::default(),
+            now,
+        );
+        assert!(
+            driver.presenter().screen_unchanged(),
+            "the fixture watch listens"
+        );
+    });
+    shell.apply(drawing_started());
+    show_picker_marks(&mut shell, A, AREA, [x + 64, y + 64]);
+    show_on(&mut shell, &jobs, &stage, |host, request| {
+        stage.opened_on(
+            host,
+            request,
+            kumochi_render::Opened {
+                origin: AREA.origin,
+                size: AREA.size,
+                scale: 1.0,
+                excluded: None,
+            },
+        )
+    });
+    let inside = DismissTarget::Mark(A, Handle::new(1, 0).expect("first mark"));
+    let outside = DismissTarget::Mark(A, Handle::new(1, 1).expect("second mark"));
+    let under_panel = [x + 79, y + 79];
+    let [px, py] = under_panel.map(|axis| f32::from(i16::try_from(axis).expect("small fixture")));
+    assert_eq!(
+        shell
+            .drive(|driver| driver.presenter().pick_dismissal(Vec2::new(px, py)))
+            .flatten(),
+        Some(inside)
+    );
+    let offer = picker_offer(&mut shell, 1, now);
+    assert_eq!(offer.targets[0], (outside, Some(Text::TopLeft)));
+    picker_confirm(
+        &mut shell,
+        offer,
+        DismissChoice::Point(PhysicalPoint(under_panel)),
+        now,
+    );
+    let targets = |shell: &mut Shell| {
+        shell
+            .drive(|driver| driver.presenter().dismiss_targets())
+            .expect("drawing owner")
+    };
+    assert_eq!(targets(&mut shell), [outside, inside]);
+    let offer = picker_offer(&mut shell, 2, now);
+    picker_confirm(
+        &mut shell,
+        offer,
+        DismissChoice::Point(PhysicalPoint([55, 55])),
+        now,
+    );
+    assert_eq!(targets(&mut shell), [inside]);
+}
+
+/// The picker open over `drawings`, each one step, and two screen marks named by `D`.
+fn picking(
+    jobs: &Jobs,
+    drawings: &[(SceneId, &str)],
+) -> (Shell, Receiver<ControlToBrain>, fixture::Stage) {
+    let untitled: Vec<_> = drawings
+        .iter()
+        .map(|&(id, step)| (id, step, None))
+        .collect();
+    picking_titled(jobs, &untitled)
+}
+
+/// [`picking`] with a title for each drawing that has one.
+fn picking_titled(
+    jobs: &Jobs,
+    drawings: &[(SceneId, &str, Option<&str>)],
+) -> (Shell, Receiver<ControlToBrain>, fixture::Stage) {
+    use kumochi_protocol::geometry::PhysicalRect;
+    use kumochi_protocol::message::RunId;
+    use kumochi_shell_core::presence::geometry::Position;
+
+    const AREA: PhysicalRect = PhysicalRect {
+        origin: [0, 0],
+        size: [2560, 1440],
+    };
+    let (mut shell, heard, stage) = escapable(jobs);
+    let now = Instant::now();
+    let dock = DockGeometry {
+        panel: Some(1),
+        ..DockGeometry::new(Position::BottomCenter, [0, 0, 2560, 1440], 1.0, None).expect("dock")
+    };
+    shell.drive(|driver| driver.drawings.primary = || Some((AREA, 1.0)));
+    shell.native(NativeEvent::DockPlaced(Some(dock)), now);
+    shell.native(NativeEvent::Display(Changed::default()), now);
+    open(&mut shell);
+    shell.native(NativeEvent::Typing(TypingEvent::Shown(1)), now);
+    shell.native(NativeEvent::Typing(TypingEvent::Activated(1)), now);
+    shell.drive(|driver| {
+        driver.marks_released(
+            Some(RunOrigin::Typed { turn: 9 }),
+            LeaseGeneration(9),
+            RunId(0),
+            TalkHeld::default(),
+            now,
+        );
+    });
+    shell.apply(drawing_started());
+    for (id, first, title) in drawings {
+        let mut header = kept_header(&format!("s{}", id.0));
+        header.begin.title = title.map(|title| title.to_owned().try_into().expect("a title"));
+        shell.apply(scene(1, DataToShell::SceneBegin { scene: *id, header }, 10));
+        shell.apply(scene(1, commit_frame(*id, 0, step(first)), 20));
+    }
+    show_picker_marks(&mut shell, D, AREA, [90, 40]);
+    show_on(&mut shell, jobs, &stage, |host, request| {
+        stage.opened_on(
+            host,
+            request,
+            kumochi_render::Opened {
+                origin: AREA.origin,
+                size: AREA.size,
+                scale: 1.0,
+                excluded: None,
+            },
+        )
+    });
+    drop(controls(&heard));
+    (shell, heard, stage)
+}
+
+const FILLED: &str = r#"{"step":{"id":"s","put":[
+    {"shape":{"id":"s","kind":"rect","box":[0,0,120,100],"fill":"blue","enter":"none"}}
+]}}"#;
+
+/// Still fading in, and then moving, for as long as a test looks.
+const RESTLESS: &str = r#"{"step":{"id":"s","put":[
+    {"shape":{"id":"s","kind":"rect","box":[0,0,120,100],"fill":"blue","enter":"fade","dur":30000}},
+    {"anim":{"target":"s","track":"x","ease":"linear","keys":[[0,0],[30000,40]]}}
+]}}"#;
+
+/// Mutations: keep the title's own line breaks; print a title.
+#[test]
+fn the_list_names_a_drawing_by_its_title_on_one_line_and_never_logs_it() {
+    use kumochi_shell_core::presenter::DismissTarget;
+
+    let jobs = Jobs::default();
+    let (mut shell, _heard, _stage) = picking_titled(
+        &jobs,
+        &[
+            (A, FILLED, None),
+            (B, FILLED, None),
+            (C, FILLED, Some(" Rain\n cycle ")),
+        ],
+    );
+    let offer = picker_offer(&mut shell, 1, Instant::now());
+    let named: Vec<_> = [A, B, C]
+        .into_iter()
+        .map(|id| {
+            let at = offered_targets(&offer)
+                .iter()
+                .position(|target| *target == DismissTarget::Card(id))
+                .expect("listed");
+            let name = &offer.names[at];
+            (name.title.as_deref(), name.side)
+        })
+        .collect();
+    assert_eq!(
+        named,
+        [(None, None), (None, None), (Some("Rain cycle"), None)],
+        "each stands in a part of the display of its own"
+    );
+    assert!(!format!("{offer:?}").contains("Rain"));
+}
+
+/// The two marks [`picking`] shows, then the cards of `ids`: the picker's order.
+fn listed(ids: &[SceneId]) -> Vec<kumochi_shell_core::presenter::DismissTarget> {
+    use kumochi_scene::Handle;
+    use kumochi_shell_core::presenter::DismissTarget::{Card, Mark};
+
+    let marks = [1, 0].map(|index| Mark(D, Handle::new(1, index).expect("a mark")));
+    let cards = ids.iter().rev().map(|id| Card(*id));
+    marks.into_iter().chain(cards).collect()
+}
+
+fn targets(shell: &mut Shell) -> Vec<kumochi_shell_core::presenter::DismissTarget> {
+    shell
+        .drive(|driver| driver.presenter().dismiss_targets())
+        .expect("the drawing owner")
+}
+
+fn offered_targets(
+    offer: &crate::drawing::DismissOffer,
+) -> Vec<kumochi_shell_core::presenter::DismissTarget> {
+    offer.targets.iter().map(|(target, _)| *target).collect()
+}
+
+/// The offer a refused choice opened the picker again on.
+fn picker_again(shell: &mut Shell) -> Option<crate::drawing::DismissOffer> {
+    shell.owed.drain(..).find_map(|owed| match owed {
+        Owed::Next(Next::DismissAgain {
+            opening: 1,
+            serial: 1,
+            offer,
+        }) => Some(offer.expect("something to choose")),
+        _ => None,
+    })
+}
+
+fn dismissal(id: SceneId) -> ControlToBrain {
+    dismissal_at(id, 1)
+}
+
+fn dismissal_at(id: SceneId, revision: u32) -> ControlToBrain {
+    ControlToBrain::DismissDrawing {
+        scene: id,
+        revision,
+        cut_revision: 0,
+    }
+}
+
+/// A pointer at the middle of `id`'s card.
+fn over(shell: &mut Shell, id: SceneId) -> crate::drawing::DismissChoice {
+    let card = kumochi_shell_core::presenter::DismissTarget::Card(id);
+    let middle = shell
+        .drive(|driver| driver.presenter().dismiss_target_position(card))
+        .flatten()
+        .expect("the card");
+    #[expect(
+        clippy::as_conversions,
+        clippy::cast_possible_truncation,
+        reason = "the fixture's display bounds its card"
+    )]
+    let point = kumochi_protocol::geometry::PhysicalPoint([
+        middle.x.round() as i32,
+        middle.y.round() as i32,
+    ]);
+    crate::drawing::DismissChoice::Point(point)
+}
+
+/// Mutations: clear every drawing for one; take the topmost target for the listed one; take the
+/// oldest card under the pointer.
+#[test]
+fn the_picker_takes_one_of_several_drawings_by_pointer_or_from_the_list() {
+    use crate::drawing::DismissChoice;
+    use kumochi_shell_core::presenter::DismissTarget::Card;
+
+    let jobs = Jobs::default();
+    let (mut shell, heard, stage) = picking(&jobs, &[(A, FILLED), (B, FILLED), (C, FILLED)]);
+    let now = Instant::now();
+    let gone = |shell: &mut Shell, id| {
+        assert_eq!(controls(&heard), [dismissal(id)]);
+        shell.apply(scene(
+            1,
+            DataToShell::ScenesRemoved { scenes: vec![id] },
+            10,
+        ));
+        shell.drawn();
+        while let Some(event) = stage.answer(Outcome::Presented, None) {
+            shell.stage(event);
+            shell.drawn();
+        }
+        assert_eq!(controls(&heard), [], "nothing else is asked of the brain");
+    };
+    assert_eq!(targets(&mut shell), listed(&[A, B, C]));
+
+    let over = over(&mut shell, B);
+    let offer = picker_offer(&mut shell, 1, now);
+    picker_confirm(&mut shell, offer, over, now);
+    gone(&mut shell, B);
+    assert_eq!(targets(&mut shell), listed(&[A, C]), "by pointer");
+
+    let offer = picker_offer(&mut shell, 2, now);
+    picker_confirm(&mut shell, offer, DismissChoice::Listed(Card(A)), now);
+    gone(&mut shell, A);
+    assert_eq!(targets(&mut shell), listed(&[C]), "from the list");
+}
+
+/// The list opens and stays good over a picture that never rests, while the pointer is sent to the
+/// list. Mutations: offer or take a listed choice only on the exact frame; judge the pointer by
+/// anything less.
+#[test]
+fn the_list_dismisses_a_still_or_a_moving_drawing_or_a_mark_while_one_moves() {
+    use crate::drawing::DismissChoice;
+    use kumochi_protocol::geometry::PhysicalPoint;
+    use kumochi_shell_core::presenter::DismissTarget::Card;
+
+    let mark = listed(&[])[0];
+    for (choice, asked) in [
+        (Card(A), Some(dismissal(A))),
+        (Card(B), Some(dismissal(B))),
+        (mark, None),
+    ] {
+        let jobs = Jobs::default();
+        let (mut shell, heard, stage) = picking(&jobs, &[(A, FILLED), (B, RESTLESS)]);
+        refresh(&mut shell, &stage);
+        let now = Instant::now();
+        let offer = picker_offer(&mut shell, 1, now);
+        assert_eq!(offered_targets(&offer), listed(&[A, B]));
+        assert_eq!(offer.notice(), Some(Text::DismissMoving), "it says so");
+        let frames: usize = (0..4).map(|_| refresh(&mut shell, &stage)).sum();
+        assert!(frames > 0, "the picture moved on");
+        drop(controls(&heard));
+
+        let over = DismissChoice::Point(PhysicalPoint([105, 55]));
+        picker_confirm(&mut shell, Arc::clone(&offer), over, now);
+        let again = picker_again(&mut shell).expect("the list again");
+        assert_eq!(again.notice(), Some(Text::DismissMoving));
+        assert_eq!(controls(&heard), []);
+        assert_eq!(targets(&mut shell), listed(&[A, B]), "a pointer takes none");
+
+        picker_confirm(&mut shell, offer, DismissChoice::Listed(choice), now);
+        assert!(picker_again(&mut shell).is_none(), "{choice:?} was taken");
+        assert_eq!(controls(&heard), Vec::from_iter(asked));
+        let left = targets(&mut shell);
+        assert_eq!(left.contains(&mark), choice != mark);
+        assert_eq!(left.len(), if choice == mark { 3 } else { 4 });
+    }
+}
+
+/// Mutations: take any drawing under its id; take the topmost in its place.
+#[test]
+fn a_listed_drawing_that_went_is_not_dismissed_and_the_list_says_so() {
+    use crate::drawing::DismissChoice;
+    use kumochi_shell_core::presenter::DismissTarget::Card;
+
+    for replaced in [true, false] {
+        let jobs = Jobs::default();
+        let (mut shell, heard, stage) = picking(&jobs, &[(A, FILLED), (B, RESTLESS)]);
+        let now = Instant::now();
+        let offer = picker_offer(&mut shell, 1, now);
+        let (id, after) = if replaced {
+            let scenes = vec![A];
+            let frame = DataToShell::ScenesReplaced {
+                scenes,
+                successor: C,
+            };
+            shell.apply(scene(1, frame, 10));
+            (C, listed(&[B, C]))
+        } else {
+            // Another drawing takes A's id on the same connection.
+            shell.drive(|driver| {
+                let presenter = driver.presenter();
+                presenter.connected(1);
+                presenter
+                    .described(1, &kumochi_scene::text::Bounded::default(), now)
+                    .expect("empty membership");
+            });
+            (A, vec![Card(A)])
+        };
+        let header = kept_header("other");
+        shell.apply(scene(1, DataToShell::SceneBegin { scene: id, header }, 10));
+        shell.apply(scene(1, commit_frame(id, 0, step(FILLED)), 20));
+        for _ in 0..4 {
+            prepare(&mut shell, &jobs);
+            refresh(&mut shell, &stage);
+        }
+        assert_eq!(targets(&mut shell), after, "replaced: {replaced}");
+        drop(controls(&heard));
+
+        picker_confirm(&mut shell, offer, DismissChoice::Listed(Card(A)), now);
+        assert_eq!(controls(&heard), [], "replaced: {replaced}");
+        assert_eq!(targets(&mut shell), after);
+        let again = picker_again(&mut shell).expect("the list again");
+        assert_eq!(again.notice(), Some(Text::DismissChanged));
+        assert_eq!(offered_targets(&again), after);
+    }
+}
+
+/// A still picture hides that a step is waiting. Mutations: let the pointer take a drawing with a
+/// step it lacks; close the picker without a word; ask again after a pointer.
+#[test]
+fn a_pointer_never_dismisses_a_step_that_was_not_shown() {
+    for arrived in [true, false] {
+        let jobs = Jobs::default();
+        let (mut shell, heard, _stage) = picking(&jobs, &[(A, FILLED)]);
+        let now = Instant::now();
+        let over = over(&mut shell, A);
+        let offer = picker_offer(&mut shell, 1, now);
+        assert_eq!(offer.notice(), None, "nothing moves");
+        let late = scene(1, commit_frame(A, 1, rect("b")), 20);
+        if arrived {
+            shell.apply(late);
+            picker_confirm(&mut shell, offer, over, now);
+            let again = picker_again(&mut shell).expect("the list");
+            assert_eq!(again.notice(), Some(Text::DismissMoving));
+            assert_eq!(controls(&heard), []);
+        } else {
+            picker_confirm(&mut shell, offer, over, now);
+            assert!(picker_again(&mut shell).is_none());
+            assert_eq!(controls(&heard), [dismissal(A)]);
+            shell.apply(late);
+            assert_eq!(controls(&heard), [], "the person never saw it");
+        }
+    }
+}
+
+/// Steps land while the person chooses and while the brain hears of it. Mutations: name the
+/// revision on screen; never ask again.
+#[test]
+fn a_listed_drawing_or_mark_that_only_gained_steps_is_dismissed() {
+    use crate::drawing::DismissChoice;
+    use kumochi_scene::{Record, parse_screen_draw_record};
+    use kumochi_shell_core::presenter::DismissTarget::Card;
+
+    let still = |id: &str| {
+        let mut step = rect(id);
+        step.start = kumochi_scene::record::Start::Now;
+        step
+    };
+    let asked = |heard: &Receiver<ControlToBrain>| -> Vec<ControlToBrain> {
+        let mut said = controls(heard);
+        said.retain(|control| matches!(control, ControlToBrain::DismissDrawing { .. }));
+        said
+    };
+    for shown in [false, true] {
+        let jobs = Jobs::default();
+        let (mut shell, heard, stage) = picking(&jobs, &[(A, FILLED), (B, RESTLESS)]);
+        let now = Instant::now();
+        let mark = listed(&[])[0];
+        let settle = |shell: &mut Shell| {
+            for _ in 0..4 {
+                prepare(shell, &jobs);
+                refresh(shell, &stage);
+            }
+        };
+        let offer = picker_offer(&mut shell, 1, now);
+        shell.apply(scene(1, commit_frame(A, 1, still("b")), 20));
+        let more = br#"{"step":{"id":"more","start":"now","put":[
+            {"highlight":{"id":"more","target":{"box":[300,40,30,30]},"style":"box","enter":"none"}}
+        ]}}"#;
+        let Record::Step(more) = parse_screen_draw_record(more).expect("a mark") else {
+            panic!("mark step")
+        };
+        shell.apply(scene(1, commit_frame(D, 1, more), 20));
+        if shown {
+            settle(&mut shell);
+        }
+        assert!(targets(&mut shell).contains(&Card(A)), "still offered");
+        drop(controls(&heard));
+
+        let choice = DismissChoice::Listed(mark);
+        picker_confirm(&mut shell, Arc::clone(&offer), choice, now);
+        assert!(picker_again(&mut shell).is_none(), "shown: {shown}");
+        picker_confirm(&mut shell, offer, DismissChoice::Listed(Card(A)), now);
+        assert!(picker_again(&mut shell).is_none(), "shown: {shown}");
+        assert_eq!(asked(&heard), [dismissal_at(A, 2)], "shown: {shown}");
+
+        shell.apply(scene(1, commit_frame(A, 2, still("c")), 20));
+        assert_eq!(asked(&heard), [dismissal_at(A, 3)], "a step was on its way");
+        shell.apply(scene(1, commit_frame(A, 3, still("d")), 20));
+        assert_eq!(asked(&heard), [], "once");
+        settle(&mut shell);
+        let left = targets(&mut shell);
+        assert!(!left.contains(&mark), "the mark stays hidden");
+        assert_eq!(left.len(), 4, "the new mark, the other one and both cards");
+    }
+}
+
+fn show_picker_marks(
+    shell: &mut Shell,
+    id: SceneId,
+    area: kumochi_protocol::geometry::PhysicalRect,
+    [x, y]: [i32; 2],
+) {
+    use kumochi_protocol::message::SceneHeader;
+    use kumochi_scene::record::ScreenDisplay;
+    use kumochi_scene::{Record, parse_screen_draw_record, screen};
+
+    let Record::Begin(mut begin) = parse_screen_draw_record(
+        br#"{"begin":{"scene":"marks","surface":"screen","others":"keep","alt":""}}"#,
+    )
+    .expect("begin") else {
+        panic!("screen scene")
+    };
+    screen::stamp(
+        &mut begin,
+        area.size,
+        ScreenDisplay {
+            origin: area.origin,
+            size: area.size,
+            dpi: 96,
+        },
+    )
+    .expect("same display");
+    shell.apply(scene(
+        1,
+        DataToShell::SceneBegin {
+            scene: id,
+            header: SceneHeader {
+                begin,
+                layout_version: header().layout_version,
+            },
+        },
+        10,
+    ));
+    let marks = format!(
+        r#"{{"step":{{"id":"marks","put":[
+        {{"highlight":{{"id":"inside","style":"marker","target":{{"box":[{x}, {y}, 30, 30]}},"enter":"none"}}}},
+        {{"highlight":{{"id":"outside","style":"marker","target":{{"box":[40, 40, 30, 30]}},"enter":"none"}}}}
+    ]}}}}"#
+    );
+    let Record::Step(marks) = parse_screen_draw_record(marks.as_bytes()).expect("marks") else {
+        panic!("mark step")
+    };
+    shell.apply(scene(1, commit_frame(id, 0, marks), 20));
+}
+
+fn panel_opens(shell: &Shell) -> usize {
+    shell
+        .owed
+        .iter()
+        .filter(|owed| {
+            matches!(
+                owed,
+                Owed::Next(
+                    Next::Typing(TypingAsk::Open { .. })
+                        | Next::TypingPlaced(TypingAsk::Open { .. }, _)
+                )
+            )
+        })
+        .count()
+}
+
+fn overlapping_dock() -> DockGeometry {
+    use kumochi_shell_core::presence::geometry::Position;
+
+    DockGeometry::new(Position::Center, [0, 0, 1280, 800], 1.0, None)
+        .expect("the dock and panel fit")
+}
+
+#[test]
+fn chat_waits_for_the_repositioned_drawing_to_be_presented() {
+    let initial = overlapping_dock();
+    let dock = DockGeometry::new(initial.position, [0, 0, 1280, 820], 1.0, None)
+        .expect("the dock fits the changed work area");
+    let panel = dock.panel_site().bounds();
+    let (mut shell, stage) = drawing_at_dock(initial);
+    shell.native(NativeEvent::DockPlaced(Some(dock)), Instant::now());
+    assert!(
+        drawing_card(&mut shell).intersects(panel),
+        "the old drawing crosses the panel"
+    );
+    shell.drawn();
+    let old = stage
+        .answer(Outcome::Presented, None)
+        .expect("a frame of the old pose");
+
+    let now = Instant::now() + Duration::from_secs(30);
+    shell.native(NativeEvent::OpenTyping, now);
+    assert_eq!(panel_opens(&shell), 0, "the glass is still hidden");
+    shell.drawn();
+    assert!(
+        !drawing_card(&mut shell).intersects(panel),
+        "the new pose clears the glass"
+    );
+    assert_eq!(
+        panel_opens(&shell),
+        0,
+        "submitting the moved frame is not enough"
+    );
+    shell.stage(old);
+    assert_eq!(
+        panel_opens(&shell),
+        0,
+        "the old pose was presented too late"
+    );
+    shell.stage(
+        stage
+            .answer(Outcome::Dropped, None)
+            .expect("the moved pose"),
+    );
+    assert_eq!(panel_opens(&shell), 0, "a drop is not presentation");
+
+    shell.drawn();
+    shell.stage(
+        stage
+            .answer(Outcome::Presented, None)
+            .expect("the moved pose was submitted again"),
+    );
+    let opening = shell.panel().expect("Chat is wanted").opening.id();
+    let [permit] = shell
+        .owed
+        .iter()
+        .filter_map(|owed| match owed {
+            Owed::Next(Next::TypingPlaced(TypingAsk::Open { opening: id, .. }, permit))
+                if *id == opening =>
+            {
+                Some(*permit)
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>()[..]
+    else {
+        panic!("only the moved pose authorizes opening");
+    };
+    assert!(permit.allows(opening, dock.panel_site(), now));
+    assert_eq!(panel_opens(&shell), 1);
+}
+
+/// One 60 Hz refresh of a stage whose answers wait for it, so each carries the tick that moves the
+/// drawing on; how many frames it answered.
+fn refresh(shell: &mut Shell, stage: &fixture::Stage) -> usize {
+    let interval = Duration::from_millis(17);
+    std::thread::sleep(interval);
+    drop(stage.controls());
+    let tick = Tick {
+        at: Instant::now(),
+        interval: Some(interval),
+    };
+    let answered = stage.answer(Outcome::Presented, Some(tick));
+    let frames = usize::from(answered.is_some());
+    shell.stage(answered.unwrap_or_else(|| stage.report(StageReport::Tick(tick))));
+    shell.drawn();
+    frames
+}
+
+/// A drawing still animating moves on with each answer, which doesn't undo where it was shown.
+/// Mutation: renew the proof with every sample.
+#[test]
+fn chat_opens_on_a_moving_drawings_first_frame_clear_of_it() {
+    use kumochi_shell_core::presence::geometry::Position;
+
+    const FADING: &str = r#"{"step":{"id":"a","put":[
+        {"shape":{"id":"a","kind":"rect","box":[0,0,10,10],"enter":"fade","dur":10000}}
+    ]}}"#;
+    let beside = DockGeometry::new(Position::TopLeft, [0, 0, 2560, 1440], 1.0, None)
+        .expect("the dock and panel fit");
+    for (dock, in_the_way) in [(beside, false), (overlapping_dock(), true)] {
+        let panel = dock.panel_site().bounds();
+        let (mut shell, stage, _jobs, _heard) = step_at_dock(dock, FADING);
+        let before: usize = (0..4).map(|_| refresh(&mut shell, &stage)).sum();
+        assert!(before > 1, "it is still moving");
+        assert_eq!(drawing_card(&mut shell).intersects(panel), in_the_way);
+
+        let now = Instant::now() + Duration::from_secs(30);
+        shell.native(NativeEvent::OpenTyping, now);
+        shell.drawn();
+        assert_eq!(panel_opens(&shell), usize::from(!in_the_way));
+        assert!(!drawing_card(&mut shell).intersects(panel));
+        // At most the frame already out, then the moved one.
+        let mut frames = 0;
+        for _ in 0..8 {
+            if panel_opens(&shell) == 0 && frames < 2 {
+                frames += refresh(&mut shell, &stage);
+            }
+        }
+        assert_eq!(panel_opens(&shell), 1, "in the way: {in_the_way}");
+    }
+}
+
+#[test]
+fn turning_reduce_motion_on_draws_the_finished_picture_once_and_rests() {
+    let dock = overlapping_dock();
+    let (mut shell, stage, _jobs, _heard) = step_at_dock(dock, RESTLESS);
+    assert!((0..4).map(|_| refresh(&mut shell, &stage)).sum::<usize>() > 1);
+    shell.native(
+        NativeEvent::Motion(kumochi_shell_core::presence::kumo::Motion::Reduced),
+        Instant::now(),
+    );
+    shell.drawn();
+    let ink = shell
+        .drive(|driver| {
+            let frames = driver.presenter().frames();
+            let frames = frames.borrow();
+            let mut ink = Vec::new();
+            frames.paint_with(|_, frame, _| {
+                ink.extend(frame.items().iter().map(|item| item.opacity));
+                Ok::<_, ()>(kumochi_shell_core::presenter::Drawn::Later)
+            });
+            ink
+        })
+        .expect("the drawing owner");
+    assert_eq!(ink, [1.0]);
+    // At most the frame already out, then the finished one.
+    let frames: usize = (0..6).map(|_| refresh(&mut shell, &stage)).sum();
+    assert!((1..=2).contains(&frames), "{frames} frames");
+}
+
+#[test]
+fn turning_reduce_motion_on_draws_a_drawing_that_waits_without_frames() {
+    const WAITING: &str = r#"{"step":{"id":"s","put":[
+        {"shape":{"id":"now","kind":"rect","box":[0,0,10,10],"enter":"none"}},
+        {"shape":{"id":"later","kind":"rect","box":[20,0,10,10],"enter":"none","delay":30000}}
+    ]}}"#;
+    let (mut shell, stage, _jobs, _heard) = step_at_dock(overlapping_dock(), WAITING);
+    for _ in 0..4 {
+        refresh(&mut shell, &stage);
+    }
+    shell.drawn();
+    assert!(stage.answer(Outcome::Presented, None).is_none(), "it rests");
+    shell.native(
+        NativeEvent::Motion(kumochi_shell_core::presence::kumo::Motion::Reduced),
+        Instant::now(),
+    );
+    shell.drawn();
+    assert!(stage.answer(Outcome::Presented, None).is_some());
+}
+
+/// Whether the last sample's ink lies over `panel`, wherever its card is.
+fn ink_over(shell: &mut Shell, panel: kumochi_scene::geom::Rect) -> bool {
+    let frames = shell
+        .drive(|driver| driver.presenter().frames())
+        .expect("the drawing owner");
+    let mut over = false;
+    frames.borrow().paint_with(|_, frame, _| {
+        over |= frame.items().iter().any(|item| {
+            item.primitives.iter().any(|prim| {
+                matches!(prim, kumochi_scene::display::Prim::Rect { rect, .. }
+                    if item.transform.bounds(*rect).intersects(panel))
+            })
+        });
+        Ok::<_, ()>(kumochi_shell_core::presenter::Drawn::Later)
+    });
+    over
+}
+
+/// The card rests beside Chat's place while a track holds the ink over it. Mutations: compare the
+/// cards alone; take a frame from during the motion once it ends.
+#[test]
+fn chat_waits_out_a_motion_that_carries_ink_over_its_place() {
+    use kumochi_shell_core::presence::geometry::Position;
+
+    let dock = DockGeometry::new(Position::TopLeft, [0, 0, 2560, 1440], 1.0, None)
+        .expect("the dock and panel fit");
+    let panel = dock.panel_site().bounds();
+    let crossing = |ms: u32| {
+        format!(
+            r#"{{"step":{{"id":"a","put":[
+            {{"shape":{{"id":"a","kind":"rect","box":[0,0,200,200],"enter":"none"}}}},
+            {{"anim":{{"target":"a","track":"x","ease":"linear","keys":[[0,-600],[{ms},-600],[{},0]]}}}}
+        ]}}}}"#,
+            ms + 1
+        )
+    };
+
+    let (mut shell, stage, _jobs, _heard) = step_at_dock(dock, &crossing(30_000));
+    let now = Instant::now() + Duration::from_secs(30);
+    assert!(
+        !drawing_card(&mut shell).intersects(panel),
+        "it rests clear"
+    );
+    assert!(ink_over(&mut shell, panel), "its ink doesn't");
+    shell.native(NativeEvent::OpenTyping, now);
+    shell.drawn();
+    for _ in 0..4 {
+        refresh(&mut shell, &stage);
+        assert_eq!(panel_opens(&shell), 0, "a frame that rides with a refresh");
+    }
+    if let Some(answered) = stage.answer(Outcome::Presented, None) {
+        shell.stage(answered);
+    }
+    assert_eq!(panel_opens(&shell), 0, "the newest pose's own frame");
+    shell.due(now + Duration::from_millis(99));
+    assert_eq!(panel_opens(&shell), 0);
+    shell.due(now + Duration::from_millis(100));
+    assert_eq!(panel_opens(&shell), 1, "the limit stays");
+
+    let (mut shell, stage, _jobs, _heard) = step_at_dock(dock, &crossing(200));
+    shell.native(
+        NativeEvent::OpenTyping,
+        Instant::now() + Duration::from_secs(30),
+    );
+    shell.drawn();
+    while ink_over(&mut shell, panel) {
+        assert_eq!(panel_opens(&shell), 0, "its ink is over the place");
+        refresh(&mut shell, &stage);
+    }
+    assert_eq!(panel_opens(&shell), 0, "no frame shows it back yet");
+    for _ in 0..4 {
+        refresh(&mut shell, &stage);
+    }
+    assert_eq!(
+        panel_opens(&shell),
+        1,
+        "a frame of the rested drawing opens it"
+    );
+}
+
+/// A step that lands while Chat waits replaces what the frame already out shows. Mutation: take
+/// any answered frame for the proof.
+#[test]
+fn chat_waits_for_a_frame_of_the_step_that_landed_meanwhile() {
+    let (mut shell, stage, jobs, _heard) = step_at_dock(overlapping_dock(), STILL_A);
+    shell.native(
+        NativeEvent::OpenTyping,
+        Instant::now() + Duration::from_secs(30),
+    );
+    shell.drawn();
+    let moved = stage
+        .answer(Outcome::Presented, None)
+        .expect("the moved frame");
+    let mut second = rect("b");
+    second.start = kumochi_scene::record::Start::Now;
+    shell.apply(scene(1, commit_frame(A, 1, second), 20));
+    while prepare(&mut shell, &jobs) > 0 {
+        shell.drawn();
+    }
+    shell.stage(moved);
+    assert_eq!(panel_opens(&shell), 0, "it shows the step before");
+    shell.drawn();
+    let mut frames = 0;
+    for _ in 0..8 {
+        if panel_opens(&shell) == 0 && frames < 2 {
+            frames += refresh(&mut shell, &stage);
+        }
+    }
+    assert!(frames > 0, "only a new frame opens it");
+    assert_eq!(panel_opens(&shell), 1);
+}
+
+#[test]
+fn chat_fails_open_at_the_original_deadline_after_the_dock_moves() {
+    let dock = overlapping_dock();
+    let (mut shell, _stage) = drawing_at_dock(dock);
+    let now = Instant::now() + Duration::from_secs(30);
+    shell.native(NativeEvent::OpenTyping, now);
+    let moved = DockGeometry::new(dock.position, [0, 0, 1920, 1200], 1.5, None)
+        .expect("the dock fits its new display");
+    shell.native(
+        NativeEvent::DockPlaced(Some(moved)),
+        now + Duration::from_millis(75),
+    );
+    shell.due(now + Duration::from_millis(99));
+    assert_eq!(panel_opens(&shell), 0);
+    shell.due(now + Duration::from_millis(100));
+    assert_eq!(panel_opens(&shell), 1);
+    shell.due(now + Duration::from_millis(101));
+    assert_eq!(panel_opens(&shell), 1, "the deadline releases only once");
+}
+
+#[test]
+fn hiding_a_waiting_chat_never_sends_its_open_or_waits_for_a_hide_receipt() {
+    use kumochi_shell_core::presence::wanted::Event;
+
+    let (mut shell, stage) = drawing_at_dock(overlapping_dock());
+    let now = Instant::now() + Duration::from_secs(30);
+    shell.native(NativeEvent::OpenTyping, now);
+    shell.drawn();
+    let late = stage
+        .answer(Outcome::Presented, None)
+        .expect("the moved pose");
+    shell.surface(Event::TrayClicked, now + Duration::from_millis(1));
+    shell.stage(late);
+    shell.due(now + Duration::from_millis(100));
+    assert_eq!(panel_opens(&shell), 0);
+    assert!(shell.panel().is_none());
+    assert!(!shell.panel_hiding(), "no native panel was asked");
+}
+
+/// Mutation: let either ask wait on after its lease ended.
+#[test]
+fn a_panel_waiting_for_its_place_is_refused_once_its_lease_ends() {
+    use kumochi_shell_core::presence::wanted::Event;
+
+    let ended = ShortcutLease {
+        serial: 7,
+        epoch: 0,
+    };
+    for event in [Event::DoubleTap, Event::SeatedDoubleTap] {
+        let (mut shell, _stage) = drawing_at_dock(overlapping_dock());
+        let now = Instant::now() + Duration::from_secs(30);
+        shell.surface_from_shortcut(event, now, Some(ended));
+        assert!(shell.waiting_panel().is_some(), "a drawing is in its place");
+        assert_eq!(shell.follow_panel_placement(now), None);
+        assert!(shell.panel().is_none(), "{event:?}");
+    }
+}
+
+#[test]
+fn a_drawing_outside_the_glass_does_not_delay_chat() {
+    use kumochi_shell_core::presence::geometry::Position;
+
+    let dock = DockGeometry::new(Position::TopLeft, [0, 0, 2560, 1440], 1.0, None)
+        .expect("the dock and panel fit");
+    let (mut shell, _stage) = drawing_at_dock(dock);
+    assert!(!drawing_card(&mut shell).intersects(dock.panel_site().bounds()));
+    shell.native(NativeEvent::OpenTyping, Instant::now());
+    assert_eq!(panel_opens(&shell), 1);
+    assert!(shell.owed.iter().any(|owed| matches!(
+        owed,
+        Owed::Next(Next::TypingPlaced(TypingAsk::Open { .. }, _))
+    )));
+}
+
+#[test]
+fn a_modelled_clear_pose_does_not_open_chat_over_the_last_presented_drawing() {
+    let old = overlapping_dock();
+    let (mut shell, stage) = drawing_at_dock(old);
+    let tall = DockGeometry::new(old.position, [0, 0, 1280, 1600], 1.0, None).unwrap();
+    let panel = tall.panel_site().bounds();
+    assert!(drawing_card(&mut shell).intersects(panel));
+    let now = Instant::now() + Duration::from_secs(30);
+    shell.native(NativeEvent::DockPlaced(Some(tall)), now);
+    shell.drawn();
+    assert!(!drawing_card(&mut shell).intersects(panel));
+    shell.native(NativeEvent::OpenTyping, now);
+    assert_eq!(
+        panel_opens(&shell),
+        0,
+        "the last presented pose still overlaps"
+    );
+    shell.stage(stage.answer(Outcome::Dropped, None).unwrap());
+    assert_eq!(
+        panel_opens(&shell),
+        0,
+        "dropping a pose does not clear the old ink"
+    );
+    shell.drawn();
+    shell.stage(stage.answer(Outcome::Presented, None).unwrap());
+    assert_eq!(panel_opens(&shell), 1);
+}
+
+#[test]
+fn a_receipt_for_the_same_logical_stage_cannot_prove_the_new_work_area() {
+    let old = overlapping_dock();
+    let (mut shell, stage) = drawing_at_dock(old);
+    let now = Instant::now() + Duration::from_secs(30);
+    shell.native(NativeEvent::OpenTyping, now);
+    shell.drawn();
+    let before = drawn_stage(&shell);
+    let late = stage.answer(Outcome::Presented, None).unwrap();
+    let new = DockGeometry::new(old.position, [0, 0, 1279, 800], 1.0, None).unwrap();
+    shell.native(
+        NativeEvent::DockPlaced(Some(new)),
+        now + Duration::from_millis(1),
+    );
+    assert_eq!(
+        drawn_stage(&shell),
+        before,
+        "a work-area-only change can keep the stage"
+    );
+    shell.stage(late);
+    assert_eq!(
+        panel_opens(&shell),
+        0,
+        "the old receipt is not proof for the new work area"
+    );
+    shell.drawn();
+    shell.stage(stage.answer(Outcome::Presented, None).unwrap());
+    assert_eq!(panel_opens(&shell), 1);
+}
+
+#[test]
+fn a_revoked_shortcut_does_not_send_a_held_open_or_owe_hidden() {
+    use kumochi_shell_core::presence::wanted::Event;
+
+    let (mut shell, stage) = drawing_at_dock(overlapping_dock());
+    let now = Instant::now() + Duration::from_secs(30);
+    shell.surface_from_shortcut(
+        Event::DoubleTap,
+        now,
+        Some(super::ShortcutLease {
+            serial: 0,
+            epoch: 0,
+        }),
+    );
+    assert!(shell.panel().is_some());
+    shell.drawn();
+    if let Some(frame) = stage.answer(Outcome::Presented, None) {
+        shell.stage(frame);
+    }
+    shell.due(now + Duration::from_millis(100));
+    assert!(
+        shell.panel().is_none(),
+        "an unowned opening must be canceled"
+    );
+    assert!(
+        !shell.panel_hiding(),
+        "an unowned opening cannot acknowledge Hidden"
+    );
+}
+
+#[test]
+fn a_rejected_panel_offer_does_not_post_again_until_a_new_site_or_the_deadline() {
+    let dock = overlapping_dock();
+    let (mut shell, stage) = drawing_at_dock(dock);
+    let now = Instant::now() + Duration::from_secs(30);
+    shell.native(NativeEvent::OpenTyping, now);
+    let opening = shell.panel().unwrap().opening.id();
+    shell.drawn();
+    shell.stage(stage.answer(Outcome::Presented, None).unwrap());
+    assert_eq!(panel_opens(&shell), 1);
+    shell.owed.clear();
+    shell.native(
+        NativeEvent::Typing(TypingEvent::PlacementChanged(opening)),
+        now + Duration::from_millis(20),
+    );
+    shell.drawn();
+    shell.due(now + Duration::from_millis(99));
+    assert_eq!(panel_opens(&shell), 0, "the old proof cannot be re-posted");
+    shell.due(now + Duration::from_millis(100));
+    assert_eq!(panel_opens(&shell), 1, "the original deadline still opens");
+}
+
+#[test]
+fn a_rejected_offer_releases_the_hide_that_overtook_it() {
+    use kumochi_shell_core::presence::wanted::Event;
+
+    let (mut shell, opening, now) = offered_drawing_panel();
+    shell.surface(Event::TrayClicked, now);
+    shell.drawn();
+    assert!(shell.panel().is_none());
+    assert!(
+        shell.panel_hiding(),
+        "Hide cannot yet know the dock rejected it"
+    );
+    shell.native(
+        NativeEvent::Typing(TypingEvent::PlacementChanged(opening)),
+        now,
+    );
+    assert!(
+        !shell.panel_hiding(),
+        "the rejected offer will never report Hidden"
+    );
+    assert_eq!(panel_opens(&shell), 0);
+}
+
+#[test]
+fn a_rejected_offer_ends_the_opening_when_dock_loss_overtakes_it() {
+    use kumochi_shell_core::presence::surface::Outcome as DockOutcome;
+
+    let (mut shell, opening, now) = offered_drawing_panel();
+    let replace = shell
+        .native(NativeEvent::DockPlaced(None), now)
+        .expect("the dock is asked back");
+    shell.drawn();
+    shell.native(
+        NativeEvent::Typing(TypingEvent::PlacementChanged(opening)),
+        now,
+    );
+    assert!(
+        shell.panel().is_none(),
+        "dock loss leaves neither native ownership nor a waiter"
+    );
+    assert!(!shell.panel_hiding());
+    shell.due(now + Duration::from_millis(100));
+    assert_eq!(panel_opens(&shell), 0);
+    let later = now + Duration::from_millis(200);
+    shell.native(NativeEvent::DockPlaced(Some(overlapping_dock())), later);
+    shell.native(
+        NativeEvent::Receipt(replace.request.answer(DockOutcome::Done)),
+        later,
+    );
+    shell.native(NativeEvent::OpenTyping, later);
+    let fresh = shell
+        .panel()
+        .expect("a fresh opening after the dock returns")
+        .opening
+        .id();
+    assert_ne!(fresh, opening);
+    shell.native(
+        NativeEvent::Typing(TypingEvent::PlacementChanged(opening)),
+        later,
+    );
+    assert_eq!(
+        shell
+            .panel()
+            .expect("old rejection leaves the fresh one alone")
+            .opening
+            .id(),
+        fresh
+    );
+}
+
+fn offered_drawing_panel() -> (Shell, u64, Instant) {
+    let (mut shell, stage) = drawing_at_dock(overlapping_dock());
+    let now = Instant::now() + Duration::from_secs(30);
+    shell.native(NativeEvent::OpenTyping, now);
+    shell.drawn();
+    shell.stage(
+        stage
+            .answer(Outcome::Presented, None)
+            .expect("the moved pose"),
+    );
+    let opening = shell.panel().expect("the wanted opening").opening.id();
+    assert_eq!(
+        panel_opens(&shell),
+        1,
+        "the permit already reached the dock"
+    );
+    shell.owed.clear();
+    (shell, opening, now)
 }
 
 #[test]
@@ -1622,14 +3356,55 @@ fn the_next_turns_drawing_waits_for_its_own_name_not_the_stopped_turns() {
 }
 
 fn second_scene_header() -> kumochi_protocol::message::SceneHeader {
+    kept_header("second")
+}
+
+/// A scene named `name` that keeps the scenes before it.
+fn kept_header(name: &str) -> kumochi_protocol::message::SceneHeader {
     let mut header = header();
-    header.begin.scene = "second".to_owned().try_into().expect("a scene name");
+    header.begin.scene = name.to_owned().try_into().expect("a scene name");
     header.begin.others = kumochi_scene::record::Others::Keep;
     header
 }
 
 fn drawing_with_a_pending_second_scene(
     jobs: &Jobs,
+) -> (
+    Shell,
+    Session,
+    Receiver<ControlToBrain>,
+    fixture::Stage,
+    HostId,
+) {
+    let drawn = drawing_with_pending_scenes(jobs, step(STILL_A), [(B, "second", rect("b"))]);
+    assert_eq!(drawn.1.granted(), 40, "B's commit still owes 20 bytes");
+    drawn
+}
+
+/// One scene's share of the visible scenes' path cap, as the brain's saturated Stop draws it:
+/// 2,500 flattened segments, which their halos charge twice, shown at once.
+fn at_the_path_cap(id: &str) -> kumochi_scene::Step {
+    let long = "M0 0 C0 20000 20000 20000 20000 0 ".repeat(4);
+    let short = format!("M0 0 {}", "L0 0 ".repeat(452));
+    step(&format!(
+        r#"{{"step":{{"id":"{id}","put":[{{"path":{{"id":"long","d":"{long}","enter":"none"}}}},{{"path":{{"id":"short","d":"{short}","enter":"none"}}}}]}}}}"#
+    ))
+}
+
+/// The path segments the shown scenes charge, and how many scenes.
+fn charged(shell: &mut Shell) -> (usize, usize) {
+    let usage = shell
+        .drive(|driver| kumochi_shell_core::presenter::fixture::usage(driver.presenter()))
+        .expect("a drawing owner");
+    (usage.scenes, usage.segments)
+}
+
+/// A drawing run with A shown from `first`, then `pending`'s scenes committed while the first of
+/// them waits for its admission.
+fn drawing_with_pending_scenes<const N: usize>(
+    jobs: &Jobs,
+    first: kumochi_scene::Step,
+    pending: [(SceneId, &str, kumochi_scene::Step); N],
 ) -> (
     Shell,
     Session,
@@ -1650,7 +3425,7 @@ fn drawing_with_a_pending_second_scene(
     drop(controls(&heard));
     let _ = shell.apply(answering());
     let _ = shell.apply(scene(1, begin(A), 10));
-    let _ = shell.apply(scene(1, commit_frame(A, 0, step(STILL_A)), 20));
+    let _ = shell.apply(scene(1, commit_frame(A, 0, first), 20));
     assert_eq!(prepare(&mut shell, jobs), 2, "admit and prepare A");
     shell.drawn();
     let [(host, request)] = opens(&stage)[..] else {
@@ -1676,13 +3451,14 @@ fn drawing_with_a_pending_second_scene(
         ]
     );
 
-    let second = DataToShell::SceneBegin {
-        scene: B,
-        header: second_scene_header(),
-    };
-    let _ = shell.apply(scene(1, second, 10));
-    let _ = shell.apply(scene(1, commit_frame(B, 0, rect("b")), 20));
-    assert_eq!(pair.granted(), 40, "B's commit still owes 20 bytes");
+    for (id, name, step) in pending {
+        let begin = DataToShell::SceneBegin {
+            scene: id,
+            header: kept_header(name),
+        };
+        let _ = shell.apply(scene(1, begin, 10));
+        let _ = shell.apply(scene(1, commit_frame(id, 0, step), 20));
+    }
     assert_eq!(jobs.borrow().len(), 1, "B's admission is outstanding");
     assert_eq!(controls(&heard), []);
     drop(stage.controls());
@@ -1727,16 +3503,8 @@ fn escape_with_room_sends_one_stop_with_both_scene_cuts() {
     assert_eq!(controls(&heard), [], "B was neither prepared nor shown");
 }
 
-fn reconnect_after_refused_stop(
-    shell: &mut Shell,
-    stage: &fixture::Stage,
-    host: HostId,
-) -> Session {
-    assert!(matches!(
-        shell.apply(LinkEvent::State(LinkState::Reconnecting)),
-        Some(Act::Reconnecting)
-    ));
-    shell.drawn();
+/// Answers `host`'s retirement and its barrier.
+fn retired(shell: &mut Shell, stage: &fixture::Stage, host: HostId) {
     let [
         Asked::Retire { host: old, request },
         Asked::Barrier { request: barrier },
@@ -1756,6 +3524,19 @@ fn reconnect_after_refused_stop(
         cleared: false,
     }));
     shell.drawn();
+}
+
+fn reconnect_after_refused_stop(
+    shell: &mut Shell,
+    stage: &fixture::Stage,
+    host: HostId,
+) -> Session {
+    assert!(matches!(
+        shell.apply(LinkEvent::State(LinkState::Reconnecting)),
+        Some(Act::Reconnecting)
+    ));
+    shell.drawn();
+    retired(shell, stage, host);
 
     let next = Session::detached(2, Incarnation(2));
     shell.link.set_recorded_generation(2);
@@ -1856,6 +3637,174 @@ fn escape_with_a_full_control_queue_recovers_both_scenes_on_the_next_pair() {
     assert!(next.open());
 }
 
+/// A at the path cap and shown, with B, C and D each at it too and still to show: the four
+/// visible scenes at their whole path budget.
+fn four_scenes_at_the_path_cap(
+    jobs: &Jobs,
+) -> (
+    Shell,
+    Session,
+    Receiver<ControlToBrain>,
+    fixture::Stage,
+    HostId,
+) {
+    let mut drawn = drawing_with_pending_scenes(
+        jobs,
+        at_the_path_cap("one"),
+        [
+            (B, "two", at_the_path_cap("two")),
+            (C, "three", at_the_path_cap("three")),
+            (D, "four", at_the_path_cap("four")),
+        ],
+    );
+    assert_eq!(charged(&mut drawn.0), (1, 5_000), "A holds its share");
+    drawn
+}
+
+/// With room on the control pipe, Esc over the four visible scenes at the path cap sends one Stop
+/// naming all four, A with both its objects shown and the three waiting with none. The waiting
+/// scenes are still admitted, as the brain keeps them, at exactly the whole path budget; their
+/// bytes all come back and none of them is shown.
+#[test]
+fn escape_with_room_at_the_path_cap_sends_one_stop_with_four_scene_cuts() {
+    use kumochi_protocol::message::{SceneCut, SceneCuts};
+    use kumochi_scene::{Handle, StopCut};
+
+    let jobs = Jobs::default();
+    let (mut shell, pair, heard, _stage, _) = four_scenes_at_the_path_cap(&jobs);
+    key_escape(&mut shell, OUTSIDE);
+    let shown = [0, 1].map(|slot| Handle::new(1, slot).expect("A's object"));
+    let waiting = |scene| SceneCut {
+        scene,
+        cut: StopCut {
+            activated: 0,
+            revealed: Bounded::default(),
+        },
+    };
+    let cuts = SceneCuts::new(vec![
+        SceneCut {
+            scene: A,
+            cut: StopCut {
+                activated: 1,
+                revealed: Bounded::new(shown.to_vec()).expect("two objects"),
+            },
+        },
+        waiting(B),
+        waiting(C),
+        waiting(D),
+    ])
+    .expect("four distinct scene cuts");
+    assert_eq!(
+        controls(&heard),
+        [ControlToBrain::StopScenes { run: RUN, cuts }]
+    );
+    assert!(pair.open());
+    assert_eq!(shell.chat.runs().stoppable(), None);
+    assert_eq!(prepare(&mut shell, &jobs), 3, "B's, C's and D's admissions");
+    assert_eq!(pair.granted(), 30 + 3 * 30, "every waiting byte comes back");
+    assert_eq!(
+        charged(&mut shell),
+        (4, 20_000),
+        "the whole path budget, legally"
+    );
+    assert_eq!(controls(&heard), [], "none was shown");
+}
+
+/// With the control pipe full, Esc over the four scenes at the path cap ends the pair, and the
+/// next pair restores all four at the whole path budget in one batch and one four-picture paint;
+/// the next Esc clears all four.
+#[test]
+fn escape_with_a_full_control_queue_recovers_four_scenes_at_the_path_cap() {
+    use kumochi_protocol::frame::{self, Pipe};
+    use kumochi_protocol::message::SceneDescriptorV1;
+    use kumochi_shell_core::presenter::fixture::{painted, snapshot};
+
+    let jobs = Jobs::default();
+    let (mut shell, pair, heard, stage, host) = four_scenes_at_the_path_cap(&jobs);
+    let frames = shell.drive(|driver| driver.presenter().frames()).unwrap();
+    let scenes = [A, B, C, D];
+    let bounds = || scenes.map(|id| painted(&frames.borrow(), id).map(|(_, bound)| bound));
+    assert_eq!(bounds(), [Some(1), None, None, None]);
+    for _ in 0..64 {
+        assert!(shell.link.send_control(&pair, ControlToBrain::Pong));
+    }
+    assert!(!shell.link.send_control(&pair, ControlToBrain::Pong));
+    assert!(pair.open(), "full, not already closed");
+
+    assert_eq!(key_escape(&mut shell, OUTSIDE), ["end"]);
+    assert!(!pair.open());
+    assert_eq!(bounds(), [None; 4]);
+    assert_eq!(controls(&heard), vec![ControlToBrain::Pong; 64]);
+    assert_eq!(key_escape(&mut shell, OUTSIDE), Vec::<String>::new());
+    assert_eq!(controls(&heard), [], "making room did not replay the Stop");
+
+    let next = reconnect_after_refused_stop(&mut shell, &stage, host);
+    let descriptors =
+        scenes.map(|id| SceneDescriptorV1::new(id, 1, 1, 1).expect("one committed step"));
+    let _ = shell.apply(LinkEvent::ScenesV1 {
+        generation: 2,
+        scenes: Bounded::new(descriptors.to_vec()).expect("four scenes"),
+    });
+    assert_eq!(
+        prepare(&mut shell, &jobs),
+        1,
+        "only B's cancelled admission"
+    );
+    assert_eq!((pair.granted(), next.granted()), (40, 0));
+    assert_eq!(controls(&heard), []);
+
+    let mut credit = 0;
+    for (index, (id, name)) in scenes
+        .into_iter()
+        .zip(["one", "two", "three", "four"])
+        .enumerate()
+    {
+        let mut frame = snapshot(id, at_the_path_cap(name));
+        let DataToShell::SceneSnapshotV1 { chunk } = &mut frame else {
+            panic!("a snapshot");
+        };
+        chunk.header = Some(kept_header(name));
+        let bytes = u32::try_from(frame::encode(&frame, Pipe::Data).unwrap().len()).unwrap();
+        let _ = shell.apply(scene(2, frame, bytes));
+        credit += bytes;
+        assert_eq!(next.granted(), credit);
+        assert_eq!(
+            jobs.borrow().len(),
+            usize::from(index == 3),
+            "one batch only after all four snapshots"
+        );
+    }
+    assert_eq!(prepare(&mut shell, &jobs), 1);
+    assert_eq!(
+        charged(&mut shell),
+        (4, 20_000),
+        "the whole path budget, legally"
+    );
+    shell.drawn();
+    let [(reopened, request)] = opens(&stage)[..] else {
+        panic!("one host for all four restored scenes");
+    };
+    assert_ne!(reopened, host);
+    shell.stage(stage.opened(reopened, request));
+    shell.drawn();
+    assert_eq!(bounds(), [None; 4], "submission is not a paint");
+    shell.stage(answered_paint(&stage, None, (reopened, 4)));
+    shell.drawn();
+    assert_eq!(bounds(), [Some(1); 4]);
+    assert_eq!(next.granted(), credit);
+    assert_eq!(controls(&heard), [], "no replay or live acks");
+
+    key_escape(&mut shell, OUTSIDE);
+    assert_eq!(
+        controls(&heard),
+        [ControlToBrain::ClearDrawing {
+            scene_ids: scenes.to_vec()
+        }]
+    );
+    assert_eq!(bounds(), [None; 4]);
+    assert!(next.open());
+}
+
 /// The plain Esc asks the next settle owes.
 fn escape_asks(shell: &mut Shell) -> Vec<EscapeAsk> {
     shell.escape_settle();
@@ -1906,6 +3855,271 @@ fn plain_escape_is_asked_for_while_a_drawing_is_shown_and_its_press_never_dismis
     );
     assert_eq!(key_escape(&mut shell, OUTSIDE), Vec::<String>::new());
     assert_eq!(controls(&heard), [], "a late press does nothing");
+}
+
+/// The process now in front, as the platform reports it, and what the brain is then told.
+fn in_front(
+    shell: &mut Shell,
+    heard: &Receiver<ControlToBrain>,
+    process: u32,
+) -> Vec<ControlToBrain> {
+    seen_in_front(shell, heard, process, Instant::now())
+}
+
+/// [`in_front`], as the platform saw it at `at` and the pump reached it now.
+fn seen_in_front(
+    shell: &mut Shell,
+    heard: &Receiver<ControlToBrain>,
+    process: u32,
+    at: Instant,
+) -> Vec<ControlToBrain> {
+    let next = shell.native(NativeEvent::Front(process, at), Instant::now());
+    assert!(next.is_none(), "a switch asks no request of the binding");
+    controls(heard)
+}
+
+const EDITOR: u32 = u32::MAX - 1;
+const BROWSER: u32 = u32::MAX;
+
+#[test]
+fn another_app_in_front_takes_the_drawing_down_once_and_our_own_window_never_does() {
+    let jobs = Jobs::default();
+    let (mut shell, heard, _stage) = presented(&jobs);
+    let drawn = |shell: &mut Shell| {
+        shell
+            .drive(|driver| driver.presenter().drawn())
+            .expect("the drawing owner")
+    };
+    // The first report is the app the drawing is shown over; our own window comes and goes.
+    for process in [EDITOR, std::process::id(), 0, EDITOR] {
+        assert_eq!(in_front(&mut shell, &heard, process), [], "{process}");
+        assert!(drawn(&mut shell), "{process}");
+    }
+    assert_eq!(in_front(&mut shell, &heard, std::process::id()), []);
+    assert_eq!(
+        in_front(&mut shell, &heard, BROWSER),
+        [ControlToBrain::ClearScenes { scene_ids: vec![A] }]
+    );
+    shell.drawn();
+    assert!(!drawn(&mut shell));
+    assert_eq!(in_front(&mut shell, &heard, BROWSER), [], "told twice");
+    assert_eq!(in_front(&mut shell, &heard, EDITOR), [], "nothing is shown");
+}
+
+#[test]
+fn an_app_switch_before_a_drawing_shows_is_the_app_it_is_shown_over() {
+    let jobs = Jobs::default();
+    let (mut shell, heard, stage) = escapable(&jobs);
+    for process in [EDITOR, BROWSER, std::process::id()] {
+        assert_eq!(in_front(&mut shell, &heard, process), []);
+    }
+    drawing_alone(&mut shell);
+    show(&mut shell, &jobs, &stage);
+    drop(controls(&heard));
+    assert_eq!(in_front(&mut shell, &heard, BROWSER), [], "back to it");
+    assert_eq!(
+        in_front(&mut shell, &heard, EDITOR),
+        [ControlToBrain::ClearScenes { scene_ids: vec![A] }]
+    );
+}
+
+#[test]
+fn an_app_switch_during_an_answer_takes_its_drawings_and_leaves_it_running() {
+    let jobs = Jobs::default();
+    let (mut shell, _pair, heard, stage, host) = drawing_with_a_pending_second_scene(&jobs);
+    assert_eq!(in_front(&mut shell, &heard, EDITOR), []);
+    assert_eq!(
+        in_front(&mut shell, &heard, BROWSER),
+        [ControlToBrain::ClearScenes { scene_ids: vec![A] }],
+        "no Stop, and B hasn't shown yet"
+    );
+    assert!(shell.chat.runs().working());
+    let shown_over_the_browser = ControlToBrain::StepShown {
+        run: RUN,
+        scene: B,
+        index: 0,
+    };
+    shell.drawn();
+    retired(&mut shell, &stage, host);
+    prepare(&mut shell, &jobs);
+    shell.drawn();
+    let [(host, request)] = opens(&stage)[..] else {
+        panic!("B opens a host of its own");
+    };
+    shell.stage(stage.opened(host, request));
+    shell.drawn();
+    while let Some(event) = stage.answer(Outcome::Presented, None) {
+        shell.stage(event);
+        shell.drawn();
+    }
+    assert!(controls(&heard).contains(&shown_over_the_browser));
+    assert_eq!(
+        in_front(&mut shell, &heard, EDITOR),
+        [ControlToBrain::ClearScenes { scene_ids: vec![B] }],
+        "it was shown over the browser"
+    );
+}
+
+#[test]
+fn an_app_switch_before_the_first_paint_leaves_the_drawing_to_show_over_the_new_app() {
+    let jobs = Jobs::default();
+    let (mut shell, heard, stage) = escapable(&jobs);
+    assert_eq!(in_front(&mut shell, &heard, EDITOR), []);
+    drawing_alone(&mut shell);
+    prepare(&mut shell, &jobs);
+    shell.drawn();
+    let [(host, request)] = opens(&stage)[..] else {
+        panic!("the prepared step opens the host once");
+    };
+    shell.stage(stage.opened(host, request));
+    shell.drawn();
+    drop(controls(&heard));
+    // Its first paint is out, unanswered.
+    assert_eq!(in_front(&mut shell, &heard, BROWSER), []);
+    while let Some(event) = stage.answer(Outcome::Presented, None) {
+        shell.stage(event);
+        shell.drawn();
+    }
+    assert_eq!(
+        controls(&heard),
+        [ControlToBrain::StepShown {
+            run: RUN,
+            scene: A,
+            index: 0
+        }]
+    );
+    assert_eq!(
+        in_front(&mut shell, &heard, EDITOR),
+        [ControlToBrain::ClearScenes { scene_ids: vec![A] }]
+    );
+}
+
+/// Both orders of a drawing's first frame and a switch, whichever the pump hears first: only the
+/// one presented over the last app goes. Mutations: compare with when the pump heard; don't look
+/// again at a receipt.
+#[test]
+fn a_switch_takes_what_was_presented_before_it_whichever_the_pump_hears_first() {
+    use std::cmp::Ordering;
+
+    let orders = [Ordering::Less, Ordering::Equal, Ordering::Greater];
+    for (switch, frame_first) in orders.into_iter().flat_map(|o| [(o, true), (o, false)]) {
+        let case = format!("switch to frame: {switch:?}, frame heard first: {frame_first}");
+        let presented_first = switch != Ordering::Less;
+        let jobs = Jobs::default();
+        let (mut shell, heard, stage) = escapable(&jobs);
+        assert_eq!(in_front(&mut shell, &heard, EDITOR), []);
+        drawing_alone(&mut shell);
+        first_paint_out(&mut shell, &jobs, &stage);
+        drop(controls(&heard));
+        let mut frame = stage.answer(Outcome::Presented, None);
+        let Some(&StageReport::Frame { at, .. }) = frame.as_ref().map(StageEvent::as_report) else {
+            panic!("the first paint");
+        };
+        let apart = Duration::from_millis(1);
+        let seen = match switch {
+            Ordering::Less => at.checked_sub(apart).expect("a clock past its start"),
+            Ordering::Equal => at,
+            Ordering::Greater => at + apart,
+        };
+        if let Some(frame) = frame.take_if(|_| frame_first) {
+            shell.stage(frame);
+        }
+        let mut told = seen_in_front(&mut shell, &heard, BROWSER, seen);
+        if let Some(frame) = frame {
+            assert_eq!(told, [], "{case}");
+            shell.stage(frame);
+            told = controls(&heard);
+        }
+        shell.drawn();
+        let shown = shell.drive(|driver| driver.presenter().drawn());
+        assert_eq!(shown, Some(!presented_first), "{case}");
+        let mut left = in_front(&mut shell, &heard, EDITOR);
+        let clear = ControlToBrain::ClearScenes { scene_ids: vec![A] };
+        let step = ControlToBrain::StepShown {
+            run: RUN,
+            scene: A,
+            index: 0,
+        };
+        let gone = if presented_first {
+            &mut told
+        } else {
+            &mut left
+        };
+        assert_eq!(gone.pop(), Some(clear), "{case}");
+        assert_eq!((told, left), (vec![step], vec![]), "{case}");
+    }
+}
+
+/// A's clear cuts the frame B first showed in while its receipt is still queued. Mutation: record
+/// a first frame only when its receipt still counts.
+#[test]
+fn a_switch_takes_a_drawing_whose_first_receipt_the_clear_of_another_cut() {
+    let jobs = Jobs::default();
+    let (mut shell, _pair, heard, stage, _host) = drawing_with_a_pending_second_scene(&jobs);
+    assert_eq!(in_front(&mut shell, &heard, EDITOR), []);
+    prepare(&mut shell, &jobs);
+    shell.drawn();
+    let both = stage
+        .answer(Outcome::Presented, None)
+        .expect("B's first paint, beside A");
+    drop(controls(&heard));
+    assert_eq!(
+        in_front(&mut shell, &heard, BROWSER),
+        [ControlToBrain::ClearScenes { scene_ids: vec![A] }]
+    );
+    shell.drawn();
+    shell.stage(both);
+    assert_eq!(
+        controls(&heard),
+        [ControlToBrain::ClearScenes { scene_ids: vec![B] }],
+        "the cut voided the receipt, so its step isn't told"
+    );
+}
+
+/// A second step installed before the first one's receipt starts a new paint, and the drawing was
+/// still shown over the last app. Mutation: tie the first frame to the newest step's paint.
+#[test]
+fn a_switch_takes_a_drawing_whose_next_step_landed_before_its_first_receipt() {
+    for presented in [true, false] {
+        let jobs = Jobs::default();
+        let (mut shell, heard, stage) = escapable(&jobs);
+        assert_eq!(in_front(&mut shell, &heard, EDITOR), []);
+        shell.apply(drawing_started());
+        shell.apply(scene(1, begin(A), 10));
+        shell.apply(scene(1, commit_frame(A, 0, rect("a")), 20));
+        first_paint_out(&mut shell, &jobs, &stage);
+        let outcome = if presented {
+            Outcome::Presented
+        } else {
+            Outcome::Dropped
+        };
+        let first = stage.answer(outcome, None).expect("the first paint");
+        let mut second = rect("b");
+        second.start = kumochi_scene::record::Start::Now;
+        shell.apply(scene(1, commit_frame(A, 1, second), 20));
+        while prepare(&mut shell, &jobs) > 0 {
+            shell.drawn();
+        }
+        let steps = shell.drive(|driver| {
+            kumochi_shell_core::presenter::fixture::activated(driver.presenter(), A)
+        });
+        assert_eq!(steps, Some(2), "the second step is installed");
+        shell.stage(first);
+        drop(controls(&heard));
+        let left = in_front(&mut shell, &heard, BROWSER);
+        assert_eq!(left.len(), usize::from(presented), "presented: {presented}");
+    }
+}
+
+/// The host opened for A's one prepared step, with its first paint submitted and unanswered.
+fn first_paint_out(shell: &mut Shell, jobs: &Jobs, stage: &fixture::Stage) {
+    prepare(shell, jobs);
+    shell.drawn();
+    let [(host, request)] = opens(stage)[..] else {
+        panic!("the prepared step opens the host once");
+    };
+    shell.stage(stage.opened(host, request));
+    shell.drawn();
 }
 
 #[test]
@@ -2045,7 +4259,7 @@ fn failed_keys_and_a_refused_plain_escape_put_the_shortcut_first_and_stop_below(
         (
             "Kumochi can’t hear your shortcut.",
             "Stop",
-            Some(Action::Escape(Escape::Stop)),
+            Some(Action::Escape(Escape::Stop, 1)),
             true
         )
     );
@@ -2067,7 +4281,7 @@ fn a_lost_chord_and_newer_keys_leave_the_own_plain_escape_lease_working() {
     );
     assert_eq!(
         peek_button(&mut shell),
-        Some(("Stop".into(), Some(Action::Escape(Escape::Stop)))),
+        Some(("Stop".into(), Some(Action::Escape(Escape::Stop, 1)))),
         "the refusal puts Esc's Stop on the peek"
     );
     let newer = KeyEffect::Ended(kumochi_protocol::message::GestureId(9));
@@ -2081,7 +4295,7 @@ fn a_lost_chord_and_newer_keys_leave_the_own_plain_escape_lease_working() {
     shell.native(NativeEvent::KeysLost(KeysLoss::Failed), Instant::now());
     assert_eq!(
         shell.escape_control(Instant::now()),
-        Some(Escape::Stop),
+        Some((Escape::Stop, 1)),
         "the lease's refusal stays shown"
     );
     assert_eq!(escape_asks(&mut shell), [], "the hold stays asked");
@@ -2193,38 +4407,44 @@ fn a_refused_plain_escape_puts_esc_on_the_peek_until_its_presses_end_the_drawing
     let [stop, clear] = [Escape::Stop, Escape::Clear];
     assert_eq!(
         refused(&mut shell, KeyEffect::EscapeRefused(true)),
-        Some(("Stop".to_owned(), Some(Action::Escape(stop)))),
+        Some(("Stop".to_owned(), Some(Action::Escape(stop, 1)))),
         "Windows refused the drawing's Esc, so the peek offers its stop"
     );
     let now = Instant::now();
-    let press = |shell: &mut Shell, shown| {
-        let next = shell.native(NativeEvent::Picked(Pick::Escape(shown)), now);
+    let press = |shell: &mut Shell, shown, pair| {
+        let next = shell.native(NativeEvent::Picked(Pick::Escape(shown, pair)), now);
         assert!(next.is_none(), "a press asks no request of the binding");
     };
-    press(&mut shell, stop);
+    press(&mut shell, stop, 2);
+    assert_eq!(
+        controls(&heard),
+        [],
+        "another connection's Stop does nothing"
+    );
+    press(&mut shell, stop, 1);
     assert_eq!(controls(&heard), [stopped(A, 1)], "the press stops it");
     assert_eq!(
         peek_button(&mut shell),
-        Some(("Clear".to_owned(), Some(Action::Escape(clear))))
+        Some(("Clear".to_owned(), Some(Action::Escape(clear, 1))))
     );
-    press(&mut shell, stop);
+    press(&mut shell, stop, 1);
     assert_eq!(
         controls(&heard),
         [],
         "a Stop pressed before it became Clear clears nothing"
     );
-    press(&mut shell, clear);
+    press(&mut shell, clear, 2);
     assert_eq!(
         controls(&heard),
         [ControlToBrain::ClearDrawing { scene_ids: vec![A] }],
-        "the second press clears it"
+        "a drawing outlives its connection, so any connection's Clear clears it"
     );
     shell.drawn();
     shell.native(NativeEvent::Tick, now);
     let gone = peek_button(&mut shell).expect("the peek changes");
     assert_eq!(gone.1, None, "nothing left to stop or clear");
     assert_eq!(escape_asks(&mut shell), [EscapeAsk::Release]);
-    press(&mut shell, clear);
+    press(&mut shell, clear, 1);
     assert_eq!(controls(&heard), [], "a late press does nothing");
 }
 
@@ -2235,12 +4455,12 @@ fn peek_stop_does_not_stop_a_run_for_stale_speech() {
     speaking_run(&mut shell);
     assert_eq!(
         refused(&mut shell, KeyEffect::EscapeRefused(true)),
-        Some(("Stop".to_owned(), Some(Action::Escape(Escape::Stop))))
+        Some(("Stop".to_owned(), Some(Action::Escape(Escape::Stop, 1))))
     );
     shell.session.as_ref().expect("the speech pair").close();
 
     shell.native(
-        NativeEvent::Picked(Pick::Escape(Escape::Stop)),
+        NativeEvent::Picked(Pick::Escape(Escape::Stop, 1)),
         Instant::now(),
     );
     assert_eq!(shell.chat.runs().stoppable(), Some(RUN));
@@ -2259,7 +4479,7 @@ fn peek_stop_cannot_become_clear_at_speech_expiry() {
         .expect("one millisecond before the lease ends");
     let press = |shell: &mut Shell, now| {
         shell.speech.lease = Some((1, RUN, until));
-        shell.native(NativeEvent::Picked(Pick::Escape(Escape::Stop)), now);
+        shell.native(NativeEvent::Picked(Pick::Escape(Escape::Stop, 1)), now);
         controls(&heard)
     };
 
@@ -2273,7 +4493,7 @@ fn peek_stop_cannot_become_clear_at_speech_expiry() {
         [],
         "at expiry the old Stop pick does not match Clear"
     );
-    shell.native(NativeEvent::Picked(Pick::Escape(Escape::Clear)), until);
+    shell.native(NativeEvent::Picked(Pick::Escape(Escape::Clear, 1)), until);
     assert_eq!(
         controls(&heard),
         [ControlToBrain::ClearDrawing { scene_ids: vec![A] }]
@@ -2290,7 +4510,9 @@ fn tray_menu(shell: &mut Shell) -> (tray::Ticket, Option<Escape>) {
         .owed
         .drain(..)
         .filter_map(|owed| match owed {
-            Owed::Next(Next::Tray(tray::Ask::Menu(ticket, _, escape))) => Some((ticket, escape)),
+            Owed::Next(Next::Tray(tray::Ask::Menu(ticket, _, escape))) => {
+                Some((ticket, escape.map(|(shown, _)| shown)))
+            }
             _ => None,
         })
         .collect();
@@ -2317,7 +4539,7 @@ fn the_tray_menu_mirrors_the_peeks_esc_control_and_its_pick_stops_the_drawing() 
         Some(Escape::Stop),
         "the menu offers the peek's stop"
     );
-    let pick = Some(Pick::Escape(Escape::Stop));
+    let pick = Some(Pick::Escape(Escape::Stop, 1));
     shell.native(
         NativeEvent::Tray(tray::Reply::MenuClosed(ticket, pick)),
         Instant::now(),
@@ -2330,12 +4552,12 @@ fn offered(shell: &mut Shell, now: Instant) -> (Option<Action>, Option<Escape>) 
     shell.native(NativeEvent::Tick, now);
     let peek = peek_button(shell).and_then(|(_, action)| action);
     let (ticket, tray) = tray_menu(shell);
-    let pick = Some(Pick::Escape(Escape::Stop));
+    let pick = Some(Pick::Escape(Escape::Stop, 1));
     shell.native(
         NativeEvent::Tray(tray::Reply::MenuClosed(ticket, pick)),
         now,
     );
-    shell.native(NativeEvent::Picked(Pick::Escape(Escape::Stop)), now);
+    shell.native(NativeEvent::Picked(Pick::Escape(Escape::Stop, 1)), now);
     (peek, tray)
 }
 
@@ -2344,7 +4566,7 @@ fn refused_with_voice(jobs: &Jobs) -> (Shell, Receiver<ControlToBrain>) {
     let (mut shell, heard, _stage) = presented(jobs);
     assert_eq!(
         refused(&mut shell, KeyEffect::EscapeRefused(true)).map(|button| button.1),
-        Some(Some(Action::Escape(Escape::Stop))),
+        Some(Some(Action::Escape(Escape::Stop, 1))),
         "the peek offers the drawing's stop"
     );
     shell.link.output().begin_quiet(1);
@@ -2353,6 +4575,8 @@ fn refused_with_voice(jobs: &Jobs) -> (Shell, Receiver<ControlToBrain>) {
     let view = kumochi_protocol::message::VoiceView {
         speech_input: ready,
         spoken_replies: ready,
+        multilingual: None,
+        gpu: None,
     };
     shell.apply(LinkEvent::Voice {
         generation: 1,
@@ -2400,13 +4624,121 @@ fn a_pending_hold_takes_esc_before_the_peeks_control() {
         "Esc cancels the hold"
     );
     drop(controls(&heard));
-    let stop = Some(Action::Escape(Escape::Stop));
+    let stop = Some(Action::Escape(Escape::Stop, 1));
     assert_eq!(offered(&mut shell, now), (stop, Some(Escape::Stop)));
     assert_eq!(
         controls(&heard),
         [stopped(A, 1)],
         "and its pick stops the drawing"
     );
+}
+
+/// The Esc that ends a hold does nothing else, with its keys still down or already let go, and the
+/// next one stops the drawing. Let go, its keys tell the press as plain Esc before the hold's end.
+/// Mutation: give a press to the drawing while a hold is pending.
+#[test]
+fn the_esc_that_ends_a_hold_leaves_the_drawing_for_the_next_one() {
+    use super::hold::tests::{recognize, sent, warm};
+    let gesture = kumochi_protocol::message::GestureId(1);
+    for let_go in [false, true] {
+        let jobs = Jobs::default();
+        let (mut shell, heard) = refused_with_voice(&jobs);
+        let now = Instant::now();
+        if let_go {
+            sent(&mut shell);
+        } else {
+            warm(&mut shell, gesture, now);
+            recognize(&mut shell, gesture, None, now);
+        }
+        assert_eq!(shell.hold.state.escape_owner(), Some(gesture));
+        drop(controls(&heard));
+        if let_go {
+            key_escape(&mut shell, OUTSIDE);
+        }
+        let stamp = kumochi_shell_core::voice::Stamp {
+            target: (None, 0),
+            session: 1,
+            choice: shell.link.choice_revision(),
+        };
+        let key = HoldKey::End {
+            gesture,
+            cancelled: true,
+            released_at: now,
+            qpc: 4,
+            pointer: None,
+            display: None,
+            held: kumochi_shell_core::input::TalkHeld::default(),
+            continuous: false,
+        };
+        shell.native(NativeEvent::Hold { stamp, key }, now);
+        assert_eq!(shell.hold.state.escape_owner(), None, "let go {let_go}");
+        let mut hold_s = vec![ControlToBrain::GestureCancel { gesture }];
+        if !let_go {
+            hold_s.push(ControlToBrain::VoiceHoldStopped { gesture });
+        }
+        assert_eq!(
+            controls(&heard),
+            hold_s,
+            "let go {let_go}: the hold's own end and nothing else"
+        );
+        key_escape(&mut shell, OUTSIDE);
+        assert_eq!(controls(&heard), [stopped(A, 1)], "let go {let_go}");
+    }
+}
+
+/// A Stop pressed on the peek after a hold was recognized, but before the peek could show it, ends
+/// that hold and then stops the drawing it was pressed for: a hold that listens, and one that waits
+/// for the speech it cut, whose fully written answer goes on drawing. Mutation: leave the hold in the
+/// way of the pick.
+#[test]
+fn a_peek_stop_ends_the_hold_it_marked_and_the_drawing() {
+    use kumochi_protocol::message::GestureId;
+    use kumochi_shell_core::link::output::{ActiveRun, PairForTests, TurnBlock};
+
+    use super::hold::tests::{key, recognize, warm};
+    let hold = GestureId(1);
+    for waits in [false, true] {
+        let jobs = Jobs::default();
+        let (mut shell, heard) = refused_with_voice(&jobs);
+        let now = Instant::now();
+        if waits {
+            shell.apply(LinkEvent::Data {
+                generation: 1,
+                message: DataToShell::ReplyWritten { run: RUN },
+                bytes: 2,
+            });
+            let pair = PairForTests {
+                session: 1,
+                block: TurnBlock::Speech,
+                active: Some(ActiveRun::Live(RUN)),
+                ready: false,
+                turns: false,
+            };
+            (shell.link.output()).speech_for_tests(|speech| speech.pair = Some(pair));
+            let recognized = HoldKey::Recognized {
+                gesture: hold,
+                generation: shell.link.microphone_gate().arm(hold),
+                qpc: 2,
+                checked: None,
+                cut: Some((RUN, true, None)),
+                pointer: None,
+            };
+            key(&mut shell, recognized, now);
+            assert_eq!(shell.hold_waiting(1), Some(hold));
+        } else {
+            warm(&mut shell, hold, now);
+            recognize(&mut shell, hold, None, now);
+            assert_eq!(shell.hold.state.escape_owner(), Some(hold));
+        }
+        drop(controls(&heard));
+
+        shell.link.set_recorded_generation(1);
+        shell.link.input_fence().stop_holds(1);
+        shell.native(NativeEvent::Picked(Pick::Escape(Escape::Stop, 1)), now);
+        assert!(!shell.hold_takes_escape(), "waits {waits}: the hold ended");
+        let told = controls(&heard);
+        assert!(told.contains(&stopped(A, 1)), "waits {waits}: {told:?}");
+    }
 }
 
 #[test]
@@ -2424,11 +4756,11 @@ fn keys_that_cannot_hold_escape_put_esc_on_the_peek_too() {
     );
     assert_eq!(
         copy.action,
-        Some(Action::Escape(Escape::Stop)),
+        Some(Action::Escape(Escape::Stop, 1)),
         "nothing holds the drawing's Esc, so the peek offers its stop"
     );
     assert_eq!(escape_asks(&mut shell), [EscapeAsk::Release]);
-    let press = NativeEvent::Picked(Pick::Escape(Escape::Stop));
+    let press = NativeEvent::Picked(Pick::Escape(Escape::Stop, 1));
     assert!(shell.native(press, Instant::now()).is_none());
     assert_eq!(controls(&heard), [stopped(A, 1)], "the press stops it");
 }
@@ -2445,8 +4777,8 @@ fn an_unwired_escape_role_puts_esc_on_the_peek_and_never_asks_a_hold() {
     );
     shell.native(NativeEvent::Tick, Instant::now());
     let (_, action) = peek_button(&mut shell).expect("the drawing's copy");
-    assert_eq!(action, Some(Action::Escape(Escape::Stop)));
-    let press = NativeEvent::Picked(Pick::Escape(Escape::Stop));
+    assert_eq!(action, Some(Action::Escape(Escape::Stop, 1)));
+    let press = NativeEvent::Picked(Pick::Escape(Escape::Stop, 1));
     assert!(shell.native(press, Instant::now()).is_none());
     assert_eq!(controls(&heard), [stopped(A, 1)], "the press stops it");
 }
@@ -2459,7 +4791,7 @@ fn a_tray_pick_the_peek_no_longer_shows_does_nothing() {
     let (ticket, escape) = tray_menu(&mut shell);
     assert_eq!(escape, Some(Escape::Stop));
     refused(&mut shell, KeyEffect::EscapeRefused(false));
-    let pick = Some(Pick::Escape(Escape::Stop));
+    let pick = Some(Pick::Escape(Escape::Stop, 1));
     shell.native(
         NativeEvent::Tray(tray::Reply::MenuClosed(ticket, pick)),
         Instant::now(),
@@ -2476,7 +4808,7 @@ fn a_held_escape_newer_keys_or_a_playing_sample_take_the_control_away() {
     let jobs = Jobs::default();
     let (mut shell, _heard, _stage) = presented(&jobs);
     let button = |shell: &mut Shell, effect| refused(shell, effect).and_then(|(_, action)| action);
-    let shown = Some(Action::Escape(Escape::Stop));
+    let shown = Some(Action::Escape(Escape::Stop, 1));
     assert_eq!(button(&mut shell, KeyEffect::EscapeRefused(true)), shown);
     assert_eq!(
         button(&mut shell, KeyEffect::EscapeRefused(false)),
@@ -2514,7 +4846,7 @@ fn a_held_escape_newer_keys_or_a_playing_sample_take_the_control_away() {
         "a playing sample would take the press first"
     );
     shell.native(
-        NativeEvent::Picked(Pick::Escape(Escape::Stop)),
+        NativeEvent::Picked(Pick::Escape(Escape::Stop, 1)),
         Instant::now(),
     );
     assert!(
@@ -2937,3 +5269,75 @@ fn a_retired_hold_s_late_run_is_cancelled_beside_another_run_s_scene() {
     );
     assert!(pair.open());
 }
+
+/// A drawing seal that ends the pair still gives a thinking hold's words back: the hold's loss
+/// reads its target before the chat forgets the pair. Mutation: forget the pair's chat at the seal
+/// without the hold's loss.
+#[test]
+fn a_drawing_seal_still_gives_the_held_words_back() {
+    let jobs = Jobs::default();
+    let (shell, heard, _stage) = escapable(&jobs);
+    let settings = super::tests::settings_at(1, DockPosition::Center);
+    let (mut shell, _heard) = super::hold::tests::ready_on((shell, heard), settings);
+    super::hold::tests::thinking_in_chat(&mut shell);
+    shell.apply(LinkEvent::Data {
+        generation: 1,
+        message: DataToShell::HoldWords {
+            gesture: GestureId(1),
+            words: "held".into(),
+        },
+        bytes: 4,
+    });
+    shell.apply(LinkEvent::Data {
+        generation: 1,
+        message: DataToShell::RunEnd { run: RUN },
+        bytes: 5,
+    });
+    shell.apply(scene(1, begin(A), 10));
+    shell.apply(scene(1, commit_frame(A, 0, step(STILL_A)), 20));
+    assert!(shell.session.is_none(), "the seal ended the pair");
+    shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    let says = shell.hold.failed(Instant::now()).map(|(_, text)| text);
+    assert_eq!(says, Some(Text::HoldLostRestored));
+}
+
+/// The link closes the pair and wakes the pump while a shown drawing's next step is being prepared,
+/// and its loss isn't heard yet. The step's refused control drops the session as a seal does, and
+/// gives a released hold's words back the same way, before custody ends the hold. Mutation: count
+/// only a sealed pair as lost.
+#[test]
+fn a_scene_control_refused_on_a_closed_pair_still_gives_the_held_words_back() {
+    use super::hold::tests::{ready_on, released_on};
+
+    let jobs = Jobs::default();
+    let (mut shell, heard, stage) = escapable(&jobs);
+    shell.apply(drawing_started());
+    shell.apply(scene(1, begin(A), 10));
+    shell.apply(scene(1, commit_frame(A, 0, rect("a")), 20));
+    show(&mut shell, &jobs, &stage);
+    let settings = super::tests::settings_at(1, DockPosition::Center);
+    let ready = ready_on((shell, heard), settings);
+    let (mut shell, _heard) = released_on(ready, Instant::now());
+    shell.apply(LinkEvent::Data {
+        generation: 1,
+        message: DataToShell::HoldWords {
+            gesture: GestureId(1),
+            words: "held".into(),
+        },
+        bytes: 4,
+    });
+    shell.apply(scene(1, commit_frame(A, 1, rect("a2")), 20));
+    shell.session.as_ref().expect("pair 1 is up").close();
+    shell.native(NativeEvent::Tick, Instant::now());
+    shell.chat_settle(Instant::now());
+    prepare(&mut shell, &jobs);
+    shell.drawn();
+    assert!(shell.session.is_none(), "the refusal dropped the session");
+    shell.chat_settle(Instant::now());
+    shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    let says = shell.hold.failed(Instant::now()).map(|(_, text)| text);
+    assert_eq!(says, Some(Text::HoldLostRestored));
+}
+
+#[path = "shell_narration_tests.rs"]
+mod narration;

@@ -12,8 +12,8 @@ use kumochi_shell_core::grants::{Access, Grant, How, Open, RowState};
 use kumochi_shell_core::strings::{Strings, Text};
 use nsh_core::element::desktop::current_window;
 use nsh_core::element::{
-    IntoElement, ParentElement, Signal, Stored, Styled, announce_for_accessibility, cleanup,
-    computed, dynamic, effect, px, untracked, view,
+    Accessible, IntoElement, ParentElement, Signal, Stored, Styled, announce_for_accessibility,
+    cleanup, computed, dynamic, effect, font_scale, px, untracked, view,
 };
 
 use crate::platform::erase::Screen;
@@ -262,7 +262,21 @@ fn row_view(
     let notes = view()
         .gap(px(2.0))
         .child(caption(strings.with_app(words.purpose)))
-        .children(face.line.map(|line| caption(strings.with_app(line))))
+        .children(face.line.map(|line| {
+            view()
+                .flex_row()
+                .items_start()
+                .gap(px(4.0))
+                .children(
+                    matches!(line, Text::GrantAllowed | Text::GrantReopen).then(|| {
+                        caption("✓")
+                            .flex_shrink_0()
+                            .text_color(|| theme().primary)
+                            .accessibility_elements_hidden(true)
+                    }),
+                )
+                .child(caption(strings.with_app(line)).min_w(px(0.0)))
+        }))
         .children(face.path.then(|| caption(strings.with_app(words.path))));
     let buttons: Vec<_> = face
         .buttons
@@ -288,9 +302,14 @@ fn row_view(
             .accessibility_label(format!("{name}, {label}"))
         })
         .collect();
+    let multiple = buttons.len() > 1;
     let drawn = setting::row(name, notes, move |_| {
-        view().flex_row().flex_wrap().gap(px(8.0)).children(buttons)
-    });
+        setting::action_strip().children(buttons)
+    })
+    .style_when(
+        move || multiple || font_scale() > 1.0,
+        |s| s.flex_col().items_stretch().gap(px(8.0)),
+    );
     if face.waiting {
         view()
             .px(|| px(length(Size::GapGroupHeader, 8.0)))

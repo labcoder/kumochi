@@ -1,0 +1,7 @@
+Supertonic 3 by Supertone, BigScience Open RAIL-M License.
+Original model: https://huggingface.co/Supertone/supertonic-3
+Kumochi uses the sherpa-onnx project's int8 ONNX export at the pinned source in inventory.json,
+downloaded unchanged and only when the user installs it. The conversion quantizes the weights
+and converts the model to ONNX; Supertone does not endorse Kumochi.
+The model and its derivatives are subject to the use restrictions in paragraph 5 and Attachment A
+of the license below, which apply to everyone who uses them.

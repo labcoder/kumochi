@@ -1,10 +1,10 @@
-//! The brain's side of a hold's screen work: one frame in the worker, from its capture through its
-//! walk to its image, or its release.
+//! The brain's side of a hold's or typed turn's screen work: one frame in the worker, from its
+//! capture through its walk to its image, or its release.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use kumochi_protocol::geometry::{PhysicalPoint, PointerPath};
+use kumochi_protocol::geometry::{DisplayId, PhysicalPoint};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::time::Instant;
 
@@ -115,6 +115,20 @@ impl HoldClient {
         )?))
     }
 
+    /// Starts the screen marks replay's worker, which makes each hold's picture and never
+    /// captures.
+    ///
+    /// # Errors
+    /// A process or thread creation failure.
+    #[cfg(draw_replay)]
+    pub(crate) fn start_marks(exe: PathBuf, jobs: Arc<Job>) -> std::io::Result<Self> {
+        Ok(Self::new(crate::supervise::start_as::<Holds>(
+            exe,
+            crate::SCREEN_MARKS_WORKER,
+            jobs,
+        )?))
+    }
+
     pub(crate) fn new(inner: Handle<Holds>) -> Self {
         Self {
             inner,
@@ -152,9 +166,10 @@ impl HoldClient {
         self.inner.lost()
     }
 
-    /// Captures the display nearest `point` for `owner`, drawn after `excluded`, the shell's
-    /// exclusion stamp, with `ink` to paint when it's sealed, under a ticket that runs out at
-    /// `deadline` or [`MAX_TTL`] after the worker receives it, whichever is sooner.
+    /// Captures the display that holds `point`, which the shell named `display`, for `owner`,
+    /// drawn after `excluded`, the shell's exclusion stamp, with `ink` to paint when it's sealed,
+    /// under a ticket that runs out at `deadline` or [`MAX_TTL`] after the worker receives it,
+    /// whichever is sooner.
     ///
     /// # Errors
     /// `Refused(Stale)` for a retired hold or typed turn, without asking the worker; otherwise
@@ -164,16 +179,28 @@ impl HoldClient {
         &self,
         owner: Owner,
         point: PhysicalPoint,
+        display: Option<DisplayId>,
         excluded: u64,
-        ink: PointerPath,
+        ink: impl Into<super::ink::ReleaseInk>,
         deadline: CaptureDeadline,
     ) -> Result<Held, Closed> {
-        self.capture(owner, deadline, |key, ticket| Request::Display {
-            key,
-            ticket,
-            point,
-            excluded,
-            ink,
+        self.capture(owner, deadline, |key, ticket| match ink.into() {
+            super::ink::ReleaseInk::Opaque(ink) => Request::Display {
+                key,
+                ticket,
+                point,
+                display,
+                excluded,
+                ink,
+            },
+            super::ink::ReleaseInk::Visible(ink) => Request::DisplayVisible {
+                key,
+                ticket,
+                point,
+                display,
+                excluded,
+                ink,
+            },
         })
         .await
     }
@@ -324,7 +351,7 @@ pub(crate) async fn hold_frame(
     id: u64,
     request: Request,
 ) {
-    let Request::Display { key, .. } = request else {
+    let (Request::Display { key, .. } | Request::DisplayVisible { key, .. }) = request else {
         panic!("not a capture: {request:?}")
     };
     let meta = super::wire::FrameMeta {

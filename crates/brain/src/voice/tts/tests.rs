@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc as std_mpsc};
 use std::time::Duration;
 
+use kumochi_protocol::message::SpokenLanguage;
 use kumochi_protocol::voice::{MODEL_FILES, VoicePart};
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -257,7 +258,10 @@ impl Harness {
                 rate,
                 text: text.into(),
                 out,
+                language: SpokenLanguage::English,
                 gpu: None,
+                opening: None,
+                supertonic: None,
             })
             .expect("nothing else is waiting");
         events
@@ -379,7 +383,10 @@ fn unload_while_full_rejects_the_waiting_speak_and_drops_the_model() {
             rate: SAMPLE_RATE,
             text: "third".into(),
             out,
+            language: SpokenLanguage::English,
             gpu: None,
+            opening: None,
+            supertonic: None,
         }),
         Err(TtsBusy)
     );

@@ -4,6 +4,7 @@ use nsh_core::element::{Runtime, create_root};
 use std::time::Instant;
 
 use super::*;
+use crate::platform::shell::chat::attach::Seen;
 
 #[test]
 fn a_settings_section_follows_the_selected_tab_to_each_host() {
@@ -62,7 +63,7 @@ fn a_chat_visit_retires_when_the_other_host_takes_the_shared_draft() {
         state.tasks(),
         move || state.owns(panel_stamp).then_some(chat::Host::Panel(1)),
         natives.clone(),
-        state.fence(),
+        state.presses(),
     );
     let (root, b) = create_root(|| {
         window.chat_mount(
@@ -74,7 +75,7 @@ fn a_chat_visit_retires_when_the_other_host_takes_the_shared_draft() {
                     .then_some(chat::Host::Window(generation))
             },
             natives,
-            state.fence(),
+            state.presses(),
         )
     });
     assert!(reports.is_empty());
@@ -109,6 +110,9 @@ fn a_chat_visit_retires_when_the_other_host_takes_the_shared_draft() {
     };
     assert_eq!(words, "lisbon", "the visit carries the field's words");
     assert_eq!(tasks.host(), current.host());
+    // Typing moves only the shared signal: the visit reads it untracked and stays.
+    state.tasks().search.set("lisb".into());
+    assert!(reports.is_empty(), "a keystroke restarts no visit");
     window.navigate(None, state, |n| n.choose(Tab::Chat, Intent::Roved));
     let Ok(NativeEvent::Chat(reopened, chat::Input::Enter)) = reports.try_recv() else {
         panic!("returning to Chat created a new visit");
@@ -157,7 +161,7 @@ fn a_panel_activated_after_its_mount_enters_chat_and_tasks_as_that_opening() {
             }
         },
         natives,
-        state.fence(),
+        state.presses(),
     );
     for id in [1, 2] {
         opening.set(Some(id));
@@ -194,6 +198,7 @@ fn the_conversation_waits_for_the_page_of_what_the_box_addresses() {
         title: String::new(),
         group: None,
         stopped: None,
+        app: None,
     };
     let on_task = Some(Target::Task(task));
     assert!(caught_up(on_task, &open, Some(task)));
@@ -253,7 +258,9 @@ fn a_task_named_before_browse_lists_it_reads_as_a_new_one() {
     let runtime = Runtime::default();
     let _entered = runtime.enter();
     let state = ViewState::new();
-    let hint = state.box_state(signal(true)).hint;
+    let hint = state
+        .box_state(signal(true), BoxEditor::new(state.editors()))
+        .hint;
     let open = |title: &str| {
         state.tasks.cards.set(Cards {
             open: Opened::Task {
@@ -261,6 +268,7 @@ fn a_task_named_before_browse_lists_it_reads_as_a_new_one() {
                 title: title.into(),
                 group: None,
                 stopped: None,
+                app: None,
             },
             ..Cards::default()
         });
@@ -294,8 +302,11 @@ fn each_address_gets_its_own_box_and_a_named_new_task_keeps_its() {
         title: format!("task {id}"),
         group: None,
         stopped: None,
+        app: None,
     };
-    let seat = state.box_state(signal(true)).seat;
+    let seat = state
+        .box_state(signal(true), BoxEditor::new(state.editors()))
+        .seat;
     let seat = move || seat.get_untracked();
     assert_eq!(seat(), 0);
     open(task(4));
@@ -340,7 +351,9 @@ fn each_address_gets_its_own_box_and_a_named_new_task_keeps_its() {
 /// did; only a tell that says nothing leaves it. Mutation: leave the notice to the next edit.
 #[test]
 fn a_sent_press_clears_the_last_refusal() {
-    use kumochi_shell_core::custody::{Custody, Facts, Field, Host, Kind, Pressed, SlotKey};
+    use kumochi_shell_core::custody::{
+        Custody, Facts, Field, Host, Kind, Pressed, Reader, SlotKey,
+    };
     use kumochi_shell_core::presence::typing::Admission;
 
     use crate::platform::shell::chat::boxed::BoxTold;
@@ -376,7 +389,7 @@ fn a_sent_press_clears_the_last_refusal() {
         text: Text::TurnBusy,
     }));
     assert_eq!(state.refusal.get_untracked(), Some(Text::TurnBusy));
-    field.press();
+    field.press(Seen::default());
     let BoxInput::Press { source, .. } = take() else {
         panic!("the box pressed");
     };
@@ -387,6 +400,7 @@ fn a_sent_press_clears_the_last_refusal() {
         turn: 1,
         working: None,
         needs_you: &[],
+        to: Reader::Unknown { local: false },
     };
     let Pressed::Send(permit) = custody.press(source, Kind::Plain, &facts) else {
         panic!("the press sends");
@@ -401,9 +415,10 @@ fn a_sent_press_clears_the_last_refusal() {
 }
 
 /// The box's route outlives the host content it was made under: an entry made while no visit
-/// shows is answered as stale, the box enters again once the visit begins, and its leave after the
-/// content went still reaches the pump with that visit. Mutation: keep the last visit in the
-/// content's own state, or drop an entry with no visit unanswered.
+/// shows is answered as stale, the box enters again once the visit begins, and its leave and late
+/// words after the content went still reach the pump with that visit. Mutation: keep the last
+/// visit in the content's own state, drop an entry with no visit unanswered, or route late words
+/// only while a visit shows.
 #[test]
 fn the_boxs_route_answers_every_entry_and_outlives_its_content() {
     use kumochi_shell_core::custody::{Custody, Entered, Field, Host, SlotKey};
@@ -427,7 +442,7 @@ fn the_boxs_route_answers_every_entry_and_outlives_its_content() {
             state.tasks(),
             move || state.owns(stamp).then_some(chat::Host::Panel(1)),
             natives,
-            state.fence(),
+            state.presses(),
         );
         let editor = BoxEditor::new(state.editors());
         editor.connect(ChatMount::composing(Some(&mount), state.editors()));
@@ -474,11 +489,18 @@ fn the_boxs_route_answers_every_entry_and_outlives_its_content() {
         reports.try_recv(),
         Ok(NativeEvent::Chat(left, chat::Input::Leave)) if left == visit
     ));
-    editor.unmount();
+    editor.leave();
     assert!(matches!(
         reports.try_recv(),
         Ok(NativeEvent::Compose(left, compose::Input::Box(BoxInput::Leave { .. }))) if left == visit
     ));
+    assert!(!editor.edited("late"));
+    assert!(matches!(
+        reports.try_recv(),
+        Ok(NativeEvent::Compose(late, compose::Input::Box(BoxInput::Late { .. }))) if late == visit
+    ));
+    editor.unmount();
+    assert!(reports.is_empty(), "a box that left leaves once");
 }
 
 /// A card's reply field routes as the box does, over the Tasks visit: an entry made while no
@@ -509,7 +531,7 @@ fn a_cards_route_answers_every_entry_and_outlives_its_content() {
             state.tasks(),
             move || state.owns(stamp).then_some(chat::Host::Panel(1)),
             natives,
-            state.fence(),
+            state.presses(),
         );
         let editor = BoxEditor::card(state.editors());
         let reply = ChatMount::replying(Some(&mount), state.editors());
@@ -585,6 +607,7 @@ fn a_stop_with_no_visit_revokes_nothing_and_posts_nothing() {
     let (natives, reports) = async_channel::unbounded();
     let (link, _data) = LinkHandle::recording();
     let held = GestureId(1);
+    assert!(link.microphone_gate().arm(held).is_ok(), "recognized");
     link.track_input(held);
     let chat = Conversation::new(chat::Chat::default());
     let state = ViewState::with_chat(chat, Some(link.input_fence()));
@@ -601,14 +624,13 @@ fn a_stop_with_no_visit_revokes_nothing_and_posts_nothing() {
             state.tasks(),
             move || state.owns(stamp).then_some(chat::Host::Panel(1)),
             natives,
-            state.fence(),
+            state.presses(),
         )
     });
     let post = ChatMount::composing(Some(&mount), state.editors());
     let stop = compose::StopFor {
         pair: 1,
         hold: Some(held),
-        waiting_hold: None,
         run: None,
         newest: 0,
         waiting: None,
@@ -652,6 +674,7 @@ impl<const WINDOW: bool> nsh_core::element::Component for Worded<WINDOW> {
             row: signal(None),
             targets: None,
         };
+        let end = HeaderEnd::mounted();
         typing_view::header(
             header.navigation,
             header.admitted,
@@ -659,8 +682,50 @@ impl<const WINDOW: bool> nsh_core::element::Component for Worded<WINDOW> {
             || Some(STATUS.into()),
             (|| false, || 0),
             |_, _| {},
-            host_controls(host, header, ViewState::new(), |_| {}, None),
+            host_controls(host, header, ViewState::new(), |_| {}, None, (None, end)),
         )
+    }
+}
+
+/// [`Worded`] with the Tasks count showing, laid out right to left when `RTL`.
+struct Sized<const WINDOW: bool, const RTL: bool>;
+
+impl<const WINDOW: bool, const RTL: bool> nsh_core::element::Component for Sized<WINDOW, RTL> {
+    type Props = ();
+    type Event = nsh_core::element::NoEvent;
+
+    fn view((): (), _: nsh_core::element::Scope<Self::Event>) -> impl IntoElement {
+        use nsh_core::element::{LayoutDirection, Styled};
+        let host = if WINDOW {
+            HostKind::Window
+        } else {
+            HostKind::Panel
+        };
+        let header = Header {
+            navigation: signal(Navigation::default()),
+            admitted: signal(true),
+            row: signal(None),
+            targets: None,
+        };
+        let end = HeaderEnd::mounted();
+        let end = if WINDOW { end.in_words() } else { end };
+        view()
+            .size_full()
+            .flex_col()
+            .direction(if RTL {
+                LayoutDirection::Rtl
+            } else {
+                LayoutDirection::Ltr
+            })
+            .child(typing_view::header(
+                header.navigation,
+                header.admitted,
+                std::array::from_fn(|_| nsh_core::element::element_ref()),
+                || Some(STATUS.into()),
+                (|| true, || 12),
+                |_, _| {},
+                host_controls(host, header, ViewState::new(), |_| {}, None, (None, end)),
+            ))
     }
 }
 
@@ -748,4 +813,545 @@ fn a_long_status_is_cut_to_one_line_and_the_host_button_stays_inside() {
         );
         assert_eq!((lines, cut), (1, nsh_core::EllipsizeMode::Tail), "{label}");
     }
+}
+
+/// Sets the text size as a platform does: for measuring, and for what the views read.
+fn at_text_size(core: &mut nsh_core::Core<crate::platform::TextEngine>, width: f32, scale: f32) {
+    use nsh_core::{Points, Size as Extent};
+    core.set_font_scale(scale);
+    core.set_environment(nsh_core::element::Environment {
+        window: Extent::new(Points(width), Points(600.0)),
+        font_scale: scale,
+        ..Default::default()
+    });
+}
+
+/// The header's frame and those of everything in it: Kumo's place, the three tabs, the status and
+/// the host's button, as laid out at text size `scale`.
+fn header_frames(
+    (window, rtl): (bool, bool),
+    scale: f32,
+) -> (
+    nsh_core::Bounds<nsh_core::Points>,
+    Vec<(String, nsh_core::Bounds<nsh_core::Points>)>,
+) {
+    use nsh_core::{Core, MountItem, Points, Size as Extent};
+    let tokens = crate::ui::theme::tokens().expect("the product theme");
+    let width = tokens
+        .number(crate::ui::theme::Size::PanelWidth.token())
+        .expect("the panel's width");
+    let mut core = Core::new(
+        crate::platform::TextEngine::default(),
+        Extent::new(Points(width), Points(600.0)),
+    );
+    core.set_tokens(tokens);
+    at_text_size(&mut core, width, scale);
+    if window {
+        // The pop-out at its smallest, which keeps its button's words.
+        let extent = Extent::new(Points(width), Points(480.0));
+        let bounds = nsh_core::Bounds::new(nsh_core::Point::default(), extent);
+        core.set_environment(nsh_core::element::Environment {
+            window: extent,
+            font_scale: scale,
+            window_state: Some(nsh_core::desktop::WindowState::new(
+                bounds,
+                nsh_core::desktop::WindowPlacement::default(),
+            )),
+            ..Default::default()
+        });
+    }
+    core.mount_root(&match (window, rtl) {
+        (false, false) => nsh_core::element::Root::new::<Sized<false, false>>(|| ()),
+        (false, true) => nsh_core::element::Root::new::<Sized<false, true>>(|| ()),
+        (true, false) => nsh_core::element::Root::new::<Sized<true, false>>(|| ()),
+        (true, true) => nsh_core::element::Root::new::<Sized<true, true>>(|| ()),
+    });
+    let items = core.commit().expect("the header").items;
+    let frame = |node| {
+        let (left, right) = placed(&items, node);
+        let (mut top, mut id, mut height) = (0.0, Some(node), None);
+        while let Some(at) = id {
+            if let Some(laid) = items.iter().rev().find_map(|item| match item {
+                MountItem::Frame { id, frame } if *id == at => Some(*frame),
+                _ => None,
+            }) {
+                top += laid.origin.y.0;
+                height.get_or_insert(laid.size.height);
+            }
+            id = parent(&items, at);
+        }
+        nsh_core::Bounds::new(
+            nsh_core::Point::new(Points(left), Points(top)),
+            Extent::new(Points(right - left), height.expect("laid out")),
+        )
+    };
+    let text_node = |words: &str| {
+        items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::Text { id, text, .. } if text.text == words => Some(*id),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no text reads {words:?}"))
+    };
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let strings = crate::words::catalog();
+    let label = strings.get(if window {
+        Text::BackToDock
+    } else {
+        Text::OpenAsWindow
+    });
+    let button = parent(&items, text_node(&label)).expect("the label's button");
+    // The label's row, then the tab around it.
+    let tab = |word| {
+        let row = parent(&items, text_node(&strings.get(word))).expect("the tab's row");
+        parent(&items, row).expect("the tab")
+    };
+    let list = parent(&items, tab(Text::PanelChat)).expect("the tab list");
+    let lead = parent(&items, list).expect("Kumo's place and the tabs");
+    let header = parent(&items, lead).expect("the header");
+    let mut parts = vec![(String::from(&*label), frame(button))];
+    for word in [Text::PanelChat, Text::Threads, Text::Settings] {
+        parts.push((String::from(&*strings.get(word)), frame(tab(word))));
+    }
+    parts.push((STATUS.into(), frame(text_node(STATUS))));
+    (frame(header), parts)
+}
+
+/// OSC-593: at every text size the header keeps its tabs, status and host button inside the panel
+/// and clear of each other; the status gives way before anything wraps, and never a button.
+#[test]
+fn the_header_keeps_every_control_inside_at_every_text_size() {
+    let mut wrong = Vec::new();
+    for scale in [1.0, 1.25, 1.5, 1.75, 2.0, 2.25] {
+        for (window, rtl) in [(false, false), (false, true), (true, false), (true, true)] {
+            let (header, parts) = header_frames((window, rtl), scale);
+            let at = format!("{scale}× window={window} rtl={rtl}");
+            for (i, (name, part)) in parts.iter().enumerate() {
+                // Only the status may be cut away.
+                if (part.size.width.0 < 20.0 && name != STATUS)
+                    || part.left() < header.left()
+                    || part.right() > header.right()
+                    || part.top() < header.top()
+                    || part.bottom() > header.bottom()
+                {
+                    wrong.push(format!("{at}: {name} {part:?} outside {header:?}"));
+                }
+                for (other, next) in &parts[i + 1..] {
+                    if part.left() < next.right()
+                        && next.left() < part.right()
+                        && part.top() < next.bottom()
+                        && next.top() < part.bottom()
+                    {
+                        wrong.push(format!("{at}: {name} overlaps {other}"));
+                    }
+                }
+            }
+            if scale < 1.25 && (header.size.height.0 - 60.0).abs() > 0.5 {
+                wrong.push(format!("{at}: one row became {header:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+thread_local! {
+    /// The task counts the next [`Counted`] header is sent.
+    static COUNTS: std::cell::RefCell<Option<async_channel::Receiver<u32>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// A host's header, the pop-out's when `WINDOW`, with a task count a test can change while it
+/// stays mounted.
+struct Counted<const WINDOW: bool>;
+
+impl<const WINDOW: bool> nsh_core::element::Component for Counted<WINDOW> {
+    type Props = ();
+    type Event = nsh_core::element::NoEvent;
+
+    fn view((): (), _: nsh_core::element::Scope<Self::Event>) -> impl IntoElement {
+        let count = signal(0);
+        let counts = COUNTS.take().expect("the test's counts");
+        nsh_core::element::spawn(async move {
+            while let Ok(next) = counts.recv().await {
+                count.set(next);
+            }
+        });
+        let header = Header {
+            navigation: signal(Navigation::default()),
+            admitted: signal(true),
+            row: signal(None),
+            targets: None,
+        };
+        let end = HeaderEnd::mounted();
+        view().size_full().flex_col().child(typing_view::header(
+            header.navigation,
+            header.admitted,
+            std::array::from_fn(|_| nsh_core::element::element_ref()),
+            || Some(STATUS.into()),
+            (|| false, move || count.get()),
+            |_, _| {},
+            host_controls(
+                if WINDOW {
+                    HostKind::Window
+                } else {
+                    HostKind::Panel
+                },
+                header,
+                ViewState::new(),
+                |_| {},
+                None,
+                (None, end),
+            ),
+        ))
+    }
+}
+
+/// A task that starts or stops needing you never moves the host's button or resizes the header,
+/// at any width around where the button wraps. Mutation: give the count its place only while it
+/// shows.
+#[test]
+fn the_task_count_never_moves_the_host_button_to_another_row() {
+    use nsh_core::{Core, MountItem, Points, Size as Extent};
+    for scale in [1.0, 1.25, 1.5, 2.25] {
+        let (mut one_row, mut two_rows) = (false, false);
+        // Large text also sweeps below the pop-out's smallest width, to reach the wrap point with
+        // either text engine.
+        let narrowest = if scale > 1.0 { 360_u16 } else { 520 };
+        for width in (narrowest..=920).step_by(2) {
+            let (send, counts) = async_channel::unbounded();
+            COUNTS.set(Some(counts));
+            let mut core = Core::new(
+                crate::platform::TextEngine::default(),
+                Extent::new(Points(f32::from(width)), Points(600.0)),
+            );
+            core.set_tokens(crate::ui::theme::tokens().expect("the product theme"));
+            at_text_size(&mut core, f32::from(width), scale);
+            core.mount_root(&nsh_core::element::Root::new::<Counted<true>>(|| ()));
+            let mut items = core.commit().expect("the header").items;
+            let label = items
+                .iter()
+                .find_map(|item| match item {
+                    MountItem::Text { id, text, .. } if text.text == "Back to the dock" => {
+                        Some(*id)
+                    }
+                    _ => None,
+                })
+                .expect("the host's label");
+            let button = parent(&items, label).expect("the label's button");
+            // The button, then the wrapper, the word's and button's item and the header.
+            let lane = parent(&items, parent(&items, button).expect("the wrapper"))
+                .expect("the button's item");
+            let header = parent(&items, lane).expect("the header");
+            let mut seen = Vec::new();
+            for count in [0, 1, 12, 100, 0] {
+                send.try_send(count).expect("the header listens");
+                core.run_component_tasks();
+                // A count that changes nothing has nothing to commit.
+                items.extend(core.commit().into_iter().flat_map(|mounted| mounted.items));
+                if count > 0 {
+                    let digits = if count < 100 {
+                        count.to_string()
+                    } else {
+                        "99+".into()
+                    };
+                    assert!(
+                        items.iter().any(|item| matches!(
+                            item,
+                            MountItem::Text { text, .. } if text.text == digits
+                        )),
+                        "the count {digits} shows"
+                    );
+                }
+                let frame = |node| {
+                    items
+                        .iter()
+                        .rev()
+                        .find_map(|item| match item {
+                            MountItem::Frame { id, frame } if *id == node => Some(*frame),
+                            _ => None,
+                        })
+                        .expect("laid out")
+                };
+                seen.push((
+                    frame(header).size.height,
+                    frame(lane).origin.y,
+                    placed(&items, button),
+                ));
+            }
+            assert!(
+                seen.windows(2).all(|pair| pair[0] == pair[1]),
+                "{scale}× at {width}: {seen:?}"
+            );
+            let height = seen[0].0.0;
+            one_row |= (height - 60.0).abs() < 0.5;
+            two_rows |= height > 60.5;
+            if scale < 1.25 {
+                assert!((height - 60.0).abs() < 0.5, "{width}: {height}");
+            }
+        }
+        assert!(one_row, "{scale}×: the widths reach one row");
+        assert_eq!(
+            two_rows,
+            scale > 1.0,
+            "{scale}×: the widths cross the wrap point"
+        );
+    }
+}
+
+/// The rows of a docked header at `width` and text size `scale`, after each of `counts`: how many
+/// rows its two items make, its height, and the host button's left and right.
+fn docked_rows(width: f32, scale: f32, counts: &[u32]) -> Vec<(usize, f32, (f32, f32))> {
+    use nsh_core::{Core, MountItem, Points, Size as Extent};
+    let (send, counts_in) = async_channel::unbounded();
+    COUNTS.set(Some(counts_in));
+    let mut core = Core::new(
+        crate::platform::TextEngine::default(),
+        Extent::new(Points(width), Points(600.0)),
+    );
+    core.set_tokens(crate::ui::theme::tokens().expect("the product theme"));
+    at_text_size(&mut core, width, scale);
+    core.mount_root(&nsh_core::element::Root::new::<Counted<false>>(|| ()));
+    let mut items = core.commit().expect("the header").items;
+    let label = items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Text { id, text, .. } if text.text == "Open as window" => Some(*id),
+            _ => None,
+        })
+        .expect("the host's label");
+    let button = parent(&items, label).expect("the label's button");
+    let end = parent(&items, parent(&items, button).expect("the wrapper")).expect("its item");
+    let header = parent(&items, end).expect("the header");
+    let lead = items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Insert { parent, child, .. } if *parent == header && *child != end => {
+                Some(*child)
+            }
+            _ => None,
+        })
+        .expect("Kumo's place and the tabs");
+    counts
+        .iter()
+        .map(|&count| {
+            send.try_send(count).expect("the header listens");
+            core.run_component_tasks();
+            items.extend(core.commit().into_iter().flat_map(|mounted| mounted.items));
+            let frame = |node| {
+                items
+                    .iter()
+                    .rev()
+                    .find_map(|item| match item {
+                        MountItem::Frame { id, frame } if *id == node => Some(*frame),
+                        _ => None,
+                    })
+                    .expect("laid out")
+            };
+            let below = frame(end).origin.y >= frame(lead).origin.y + frame(lead).size.height;
+            (
+                1 + usize::from(below),
+                frame(header).size.height.0,
+                placed(&items, button),
+            )
+        })
+        .collect()
+}
+
+/// Above default text a count that comes or goes moves no tab, and without one the word sits in the
+/// middle of its tab, as at default text. Mutations: keep the count's empty place after the word;
+/// give it none.
+#[test]
+fn a_tab_s_word_sits_in_its_middle_and_a_count_moves_no_tab() {
+    use nsh_core::{Core, MountItem, Points, Size as Extent};
+    for scale in [1.0, 1.25, 1.5, 2.25] {
+        let (send, counts) = async_channel::unbounded();
+        COUNTS.set(Some(counts));
+        let mut core = Core::new(
+            crate::platform::TextEngine::default(),
+            Extent::new(Points(1000.0), Points(600.0)),
+        );
+        core.set_tokens(crate::ui::theme::tokens().expect("the product theme"));
+        at_text_size(&mut core, 1000.0, scale);
+        core.mount_root(&nsh_core::element::Root::new::<Counted<false>>(|| ()));
+        let mut items = core.commit().expect("the header").items;
+        let mut seen = Vec::new();
+        for count in [0, 1, 100, 0] {
+            send.try_send(count).expect("the header listens");
+            core.run_component_tasks();
+            items.extend(core.commit().into_iter().flat_map(|mounted| mounted.items));
+            let tabs = ["Chat", "Tasks", "Settings"].map(|word| {
+                let word = items.iter().find_map(|item| match item {
+                    MountItem::Text { id, text, .. } if text.text == word => Some(*id),
+                    _ => None,
+                });
+                let word = word.expect("the tab's word");
+                let face = parent(&items, word).expect("its face");
+                let [(left, right), (from, to)] = [word, face].map(|id| placed(&items, id));
+                if count == 0 {
+                    let off = (left - from) - (to - right);
+                    assert!(off.abs() <= 1.0, "{scale}×: {off} off the middle");
+                }
+                (from, to)
+            });
+            seen.push(tabs);
+        }
+        if scale > 1.0 {
+            let moved = seen.iter().flatten().zip(seen.iter().skip(1).flatten());
+            for ((from, to), (next_from, next_to)) in moved {
+                let by = (from - next_from).abs().max((to - next_to).abs());
+                assert!(by <= 0.5, "{scale}×: a tab moved by {by}");
+            }
+        }
+    }
+}
+
+/// The count's circle grows with its digits, so they have the room around them they have at default
+/// text: one digit in a circle, the widest count inside the place kept for it, and no taller tab.
+/// Mutations: keep the circle's height, least width or radius as at default text; or the sides of
+/// the widest count, which then takes two lines.
+#[test]
+fn a_count_s_circle_grows_with_its_digits_inside_its_tab() {
+    use nsh_core::{Core, MountItem, Points, Size as Extent};
+    for scale in [2.25, 2.0, 1.5, 1.25, 1.0] {
+        let (send, counts) = async_channel::unbounded();
+        COUNTS.set(Some(counts));
+        let mut core = Core::new(
+            crate::platform::TextEngine::default(),
+            Extent::new(Points(1000.0), Points(600.0)),
+        );
+        core.set_tokens(crate::ui::theme::tokens().expect("the product theme"));
+        at_text_size(&mut core, 1000.0, scale);
+        core.mount_root(&nsh_core::element::Root::new::<Counted<false>>(|| ()));
+        let mut items = core.commit().expect("the header").items;
+        let mut tab_height = None;
+        for (count, shown) in [(0, None), (1, Some("1")), (100, Some("99+"))] {
+            send.try_send(count).expect("the header listens");
+            core.run_component_tasks();
+            items.extend(core.commit().into_iter().flat_map(|mounted| mounted.items));
+            let words = |said: &str| {
+                items.iter().rev().find_map(|item| match item {
+                    MountItem::Text { id, text, .. } if text.text == said => Some(*id),
+                    _ => None,
+                })
+            };
+            let size = |id| core.measure(id).expect("laid out").frame.size;
+            let tab = parent(&items, words("Tasks").expect("the tab's word")).expect("its face");
+            let height = size(tab).height.0;
+            assert_eq!(
+                *tab_height.get_or_insert(height),
+                height,
+                "{scale}×, {count}"
+            );
+            let Some(shown) = shown else { continue };
+            let digits = words(shown).expect("the count");
+            let circle = parent(&items, digits).expect("its circle");
+            let place = parent(&items, circle).expect("its place");
+            let [digits, place] = [digits, place].map(size);
+            let [width, tall] = [size(circle).width.0, size(circle).height.0];
+            assert!((tall - 18.0 * scale).abs() <= 0.5, "{scale}×: {tall} tall");
+            assert!(digits.height.0 < tall, "{scale}×: {digits:?} in {tall}");
+            let sides = if count > 1 && scale > 1.0 { 6.0 } else { 10.0 };
+            assert!(
+                digits.width.0 + sides <= width + 1.0,
+                "{scale}×: {digits:?} in {width}"
+            );
+            assert!(
+                width <= place.width.0 + 0.5,
+                "{scale}×: {width} in {place:?}"
+            );
+            if count == 1 {
+                assert!((width - tall).abs() <= 0.5, "{scale}×: {width} by {tall}");
+            }
+            let radius = items.iter().rev().find_map(|item| match item {
+                MountItem::ViewStyle { id, style } if *id == circle => Some(style.border_radius),
+                _ => None,
+            });
+            let radius = radius.expect("the circle's style").0;
+            assert!(
+                (radius - 9.0 * scale).abs() <= 0.01,
+                "{scale}×: {radius} round"
+            );
+        }
+    }
+}
+
+/// A portrait dock at default text: a first waiting task never adds a row. Mutation: wrap at
+/// every text size.
+#[test]
+fn a_narrow_dock_keeps_one_row_at_default_text() {
+    for (rows, height, _) in docked_rows(476.0, 1.0, &[0, 1, 0]) {
+        assert_eq!(rows, 1);
+        assert!((height - 60.0).abs() < 0.5, "{height}");
+    }
+}
+
+/// The narrowest docks at the largest text: the word and the button share the second row, never a
+/// third. Mutation: let the word and the button wrap apart.
+#[test]
+fn a_narrow_dock_at_the_largest_text_takes_two_rows_and_keeps_the_button_inside() {
+    for (rows, height, (left, right)) in docked_rows(340.0, 2.25, &[0, 1, 0]) {
+        assert_eq!(rows, 2, "{height}");
+        assert!(height <= 120.0, "{height}");
+        assert!(left >= 0.0 && right <= 340.0, "{left}..{right}");
+    }
+}
+
+/// B2: a click on the host's button (Open as window, Back to the dock) leaves the keyboard where it
+/// is, so letters typed as the box moves hosts stay in the box; a press in a `focusable(false)` view
+/// keeps the focus, while the button itself stays a Tab stop. Mutation: drop the wrapper.
+#[test]
+fn a_click_on_the_host_button_leaves_the_keyboard_in_the_box() {
+    use nsh_core::{Core, MountItem, Points, Size as Extent};
+    for (window, label) in [(false, "Open as window"), (true, "Back to the dock")] {
+        let mut core = Core::new(
+            crate::platform::TextEngine::default(),
+            Extent::new(Points(400.0), Points(60.0)),
+        );
+        core.set_tokens(crate::ui::theme::tokens().expect("the product theme"));
+        core.mount_root(&if window {
+            nsh_core::element::Root::new::<Worded<true>>(|| ())
+        } else {
+            nsh_core::element::Root::new::<Worded<false>>(|| ())
+        });
+        let items = core.commit().expect("the header").items;
+        let label_id = items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::Text { id, text, .. } if text.text == label => Some(*id),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no text reads {label:?}"));
+        let button = parent(&items, label_id).expect("the label's button");
+        let wrapper = parent(&items, button).expect("the button's wrapper");
+        let focusable = |node| {
+            items.iter().rev().find_map(|item| match item {
+                MountItem::ViewProps { id, props } if *id == node => Some(props.focusable),
+                _ => None,
+            })
+        };
+        assert_eq!(focusable(wrapper), Some(Some(false)), "{label}");
+        assert_ne!(
+            focusable(button),
+            Some(Some(false)),
+            "{label}: still a Tab stop"
+        );
+    }
+}
+
+#[test]
+fn pick_another_model_waits_for_a_chip_that_takes_a_press() {
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let (root, ()) = create_root(|| {
+        let composer = signal(Composer::default());
+        let picks = picks(composer);
+        assert!(picks.get());
+        let mut read_only = Composer::default();
+        read_only.chip.read_only = true;
+        composer.set(read_only);
+        assert!(!picks.get());
+    });
+    root.dispose();
 }

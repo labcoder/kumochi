@@ -1,13 +1,20 @@
 # Third-party source notices
 
-## NativeShell (development shell)
+## NativeShell
 
-The unshipped `kumochi-shell-nsh` links [NativeShell v0.9.0](https://github.com/longbridge/nsh/tree/v0.9.0)
+`kumochi-shell-nsh` links [NativeShell v0.9.0](https://github.com/longbridge/nsh/tree/v0.9.0)
 under [Apache-2.0](https://github.com/longbridge/nsh/blob/v0.9.0/LICENSE-APACHE). Its layout dependency
 [Taffy 0.16.1](https://crates.io/crates/taffy/0.16.1) is available under MIT.
 `nsh-core`, `nsh-engine`, `nsh-gpu`, `nsh-platform-windows` and `nsh-platform-macos` 0.9.0 are vendored under `vendor/`, each with
 its Apache-2.0 license and a `patch.diff` of Kumochi's changes (docs/development/shell-nsh.md).
 shell-core adapts one more file (below), and the optional updater isn't linked.
+
+## markdown 1.0.0
+
+[markdown-rs](https://crates.io/crates/markdown/1.0.0) is vendored under `vendor/markdown/`
+with its [MIT license](vendor/markdown/license). `patch.diff` records the list-item fix from
+[upstream pull request 267](https://github.com/wooorm/markdown-rs/pull/267) and the local
+Setext heading fix and nesting limit.
 
 ## CLDR number spell-out data
 
@@ -211,12 +218,21 @@ Kumochi downloads these only when the user installs voice. Pins and provenance a
 - **Phonon 31M English** and the **Juniper** voice by Gradium, licensed under Apache-2.0, from
   [gradium/phonon-31m-en](https://huggingface.co/gradium/phonon-31m-en) and
   [gradium/phonon-voices](https://huggingface.co/gradium/phonon-voices).
+- **Supertonic 3** by Supertone, licensed under the BigScience Open RAIL-M License
+  ([full text](assets/licenses/BigScience-Open-RAIL-M.txt)), from
+  [Supertone/supertonic-3](https://huggingface.co/Supertone/supertonic-3). Kumochi uses the int8
+  ONNX export by the sherpa-onnx project
+  (`csukuangfj2/sherpa-onnx-supertonic-3-tts-int8-2026-05-11`), which quantizes and converts the
+  weights. Paragraph 5 and Attachment A of the license restrict what anyone may use the model for,
+  including giving medical advice, impersonating someone without their consent, and spreading
+  machine-made content without saying it is machine-made. Kumochi downloads it only when the user
+  installs it.
 - **LFM3-Audio 2B** by Liquid AI (`Q4_K_M` weights and the `Q8_0` audio projector), licensed under
-  the LFM Open License v1.0, from
+  the LFM Open License v1.0 ([full text](assets/licenses/LFM-Open-License-1.0.txt)), from
   [LiquidAI/LFM3-Audio-2B-GGUF](https://huggingface.co/LiquidAI/LFM3-Audio-2B-GGUF). Section 5
   limits Commercial Use: it's licensed only while the user's Legal Entity stays under annual
   revenue of 10 million US dollars, and qualified non-profits are exempt for non-commercial or
-  research purposes. Nothing offers this part yet.
+  research purposes. Kumochi downloads it only when the user installs it.
 
 ## Voice native runtime (shipped beside `kumochid.exe`)
 

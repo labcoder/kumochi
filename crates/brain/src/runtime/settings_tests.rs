@@ -127,6 +127,11 @@ async fn the_screen_gate_is_sent_at_connect_and_after_a_change_that_moves_it() {
             "the gate didn't close as Off was taken, before its save"
         );
         assert_eq!(gate_or_settings(&mut shell).await, "Settings answer=true");
+        assert_eq!(
+            gate_or_settings(&mut shell).await,
+            "TypedOff(NotReady)",
+            "typed messages hear the model's reason only once Off is saved"
+        );
         shell.send(&op(SettingsOp::SetScreenHolds(true))).await;
         assert_eq!(gate_or_settings(&mut shell).await, "Settings answer=true");
         shell.send(&op(SettingsOp::SetShowScreen(true))).await;
@@ -290,6 +295,68 @@ async fn a_held_write_never_holds_up_stop_and_the_changes_behind_it_wait() {
     assert_eq!(ended, Ended::Lost);
     brain.close().await;
     assert_eq!(scratch.config().view().assistant_name.as_str(), "Cirrus");
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn a_queued_save_cannot_write_into_the_replacement_of_an_erasing_profile() {
+    use std::fs;
+    use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+
+    use crate::erase::{Models, mark_profile};
+    use crate::startup::custody::SessionCustody;
+
+    let scratch = Scratch::trusted("settings-erase-replacement");
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(scratch.dir())
+        .expect("private fixtures");
+    let custody = SessionCustody::bootstrap_at(scratch.dir()).expect("held product");
+    let profile = custody.lend_fixture().expect("session loan");
+    let local = profile.data_dir().to_owned();
+    let mut brain = test_support::brain(&scratch, "");
+    brain.config = crate::config::Config::load(Some(local.clone()), ThreadId(1));
+    brain.profile = profile;
+    let release = brain.hold_config_write();
+    brain
+        .queue_settings(
+            SettingsOp::SetAssistantName(AssistantName::new("Nimbus").expect("valid")),
+            None,
+        )
+        .expect("queue settings");
+    brain.pump_settings_offline();
+    mark_profile(&brain.profile, Models::Remove).expect("record the erase");
+    let moved = scratch.dir().join("moved");
+    fs::rename(&local, &moved).expect("move the held product");
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&local)
+        .expect("a private replacement");
+    let settings = local.join(CONFIG_FILE);
+    let staged = local.join(format!("{CONFIG_FILE}.tmp"));
+    for (path, bytes) in [(&settings, b"replacement"), (&staged, b"staged-data")] {
+        fs::write(path, bytes).expect("replacement sentinel");
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).expect("private sentinel");
+    }
+    let (completed, written) = tokio::sync::oneshot::channel();
+    release
+        .send(Gate::WriteAndSignal(completed))
+        .expect("a queued write");
+    let did_write = tokio::time::timeout(super::PATIENCE, written)
+        .await
+        .expect("bounded completion")
+        .expect("write outcome");
+    brain.close().await;
+
+    assert_eq!(
+        fs::read(&settings).expect("replacement settings"),
+        b"replacement"
+    );
+    assert_eq!(
+        fs::read(&staged).expect("replacement stage"),
+        b"staged-data"
+    );
+    assert!(!did_write, "the moved custody cannot save");
 }
 
 #[tokio::test]
@@ -539,7 +606,7 @@ async fn a_user_name_drained_after_a_disconnect_never_reaches_the_tap() {
 
 #[tokio::test]
 async fn appearance_changes_are_answered_and_reconnect_hears_the_saved_choices() {
-    use kumochi_protocol::message::{AppearanceSettings, Backdrop, KumoRate, Look};
+    use kumochi_protocol::message::{AppearanceSettings, Backdrop, DockWidth, KumoRate, Look};
 
     let scratch = Scratch::new("settings-appearance");
     let mut brain = test_support::brain(&scratch, "");
@@ -552,6 +619,7 @@ async fn appearance_changes_are_answered_and_reconnect_hears_the_saved_choices()
                 look: Look::MatchSystem,
                 backdrop: Backdrop::Glass,
                 kumo_rate: KumoRate::Balanced,
+                dock_width: DockWidth::Medium,
             }
         );
         shell.scenes().await;
@@ -562,12 +630,16 @@ async fn appearance_changes_are_answered_and_reconnect_hears_the_saved_choices()
         shell
             .send(&op(SettingsOp::SetKumoRate(KumoRate::Uncapped)))
             .await;
+        shell
+            .send(&op(SettingsOp::SetDockWidth(DockWidth::Large)))
+            .await;
         assert_eq!(
             shell.answer().await.appearance,
             AppearanceSettings {
                 look: Look::Day,
                 backdrop: Backdrop::Glass,
                 kumo_rate: KumoRate::Balanced,
+                dock_width: DockWidth::Medium,
             }
         );
         assert_eq!(
@@ -576,6 +648,7 @@ async fn appearance_changes_are_answered_and_reconnect_hears_the_saved_choices()
                 look: Look::Day,
                 backdrop: Backdrop::Solid,
                 kumo_rate: KumoRate::Balanced,
+                dock_width: DockWidth::Medium,
             }
         );
         assert_eq!(
@@ -584,6 +657,16 @@ async fn appearance_changes_are_answered_and_reconnect_hears_the_saved_choices()
                 look: Look::Day,
                 backdrop: Backdrop::Solid,
                 kumo_rate: KumoRate::Uncapped,
+                dock_width: DockWidth::Medium,
+            }
+        );
+        assert_eq!(
+            shell.answer().await.appearance,
+            AppearanceSettings {
+                look: Look::Day,
+                backdrop: Backdrop::Solid,
+                kumo_rate: KumoRate::Uncapped,
+                dock_width: DockWidth::Large,
             }
         );
         drop(shell);
@@ -600,6 +683,7 @@ async fn appearance_changes_are_answered_and_reconnect_hears_the_saved_choices()
                 look: Look::Day,
                 backdrop: Backdrop::Solid,
                 kumo_rate: KumoRate::Uncapped,
+                dock_width: DockWidth::Large,
             }
         );
         drop(shell);
@@ -616,6 +700,7 @@ async fn appearance_changes_are_answered_and_reconnect_hears_the_saved_choices()
     assert_eq!(saved["appearance"]["look"].as_str(), Some("day"));
     assert_eq!(saved["appearance"]["backdrop"].as_str(), Some("solid"));
     assert_eq!(saved["appearance"]["kumo_rate"].as_str(), Some("uncapped"));
+    assert_eq!(saved["appearance"]["dock_width"].as_str(), Some("large"));
 }
 
 #[tokio::test]
@@ -944,6 +1029,7 @@ fn build(run: u64, attempt: u64, snapshot: Option<RunSnapshot>) -> BuildContext 
         drawings: crate::drawing::Digest::default(),
         picture_models: Vec::new(),
         key_results: Vec::new(),
+        refused_draws: 0,
     }
 }
 

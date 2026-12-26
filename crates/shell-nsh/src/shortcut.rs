@@ -10,6 +10,7 @@ use kumochi_shell_core::input::shortcut::{
     capture::Outcome,
 };
 use kumochi_shell_core::link::Session;
+use kumochi_shell_core::platform::SYSTEM_ESCAPE;
 use kumochi_shell_core::presence::role::{Capability, Report, Role};
 use kumochi_shell_core::strings::{Strings, Text};
 use nsh_base::theme;
@@ -30,6 +31,7 @@ use crate::platform::{Host as _, Os};
 use crate::ui::button::{Kind, action_button};
 use crate::ui::control::focus_ring;
 use crate::ui::setting::title;
+use crate::ui::theme::{Size, length};
 use crate::words::catalog;
 
 pub(crate) fn keys_wired() -> bool {
@@ -60,28 +62,28 @@ pub(crate) fn arm_keys() {
     report_keys(Report::wired(&[Role::Keys]));
 }
 
-/// Whether the dock's keys are heard now, as the pump last published them: a binding that reads
-/// it follows a later loss, so a hint names the chord only while holding it works.
-pub(crate) fn keys_heard() -> bool {
-    global::<Section>().get().can_listen()
+/// The live chord while the dock's keys are heard, as the pump last published them: a hint names
+/// it only while holding it works, and follows a later loss or a newly saved chord.
+pub(crate) fn heard_chord() -> Option<ShortcutChord> {
+    let section = global::<Section>().get();
+    section.named.filter(|_| section.can_listen())
 }
 
 #[cfg(test)]
 thread_local! {
-    static LOSING: std::cell::RefCell<Option<async_channel::Sender<()>>> =
+    static LOSING: std::cell::RefCell<Option<async_channel::Sender<Section>>> =
         const { std::cell::RefCell::new(None) };
 }
 
 /// Readies the entered runtime to lose its keys on [`lose_keys_now`], as a `KeysLost` after
-/// mounting does.
+/// mounting does, or to follow a chord on [`save_chord_now`].
 #[cfg(test)]
 pub(crate) fn lose_keys_later() {
     let (lose, losing) = async_channel::bounded(1);
     LOSING.set(Some(lose));
     drop(nsh_core::element::spawn(async move {
-        if losing.recv().await.is_ok() {
-            let gone = KeysState::Lost(KeysLoss::Failed);
-            global::<Section>().set(Section::project(&Binding::default(), gone));
+        while let Ok(section) = losing.recv().await {
+            global::<Section>().set(section);
         }
     }));
 }
@@ -89,18 +91,41 @@ pub(crate) fn lose_keys_later() {
 /// Loses the keys of the runtime readied last, once its tasks run.
 #[cfg(test)]
 pub(crate) fn lose_keys_now() {
-    LOSING
-        .take()
-        .expect("a readied runtime")
-        .try_send(())
-        .expect("its task waits");
+    let gone = KeysState::Lost(KeysLoss::Failed);
+    publish_now(Section::project(&Binding::default(), gone));
 }
 
-pub(crate) static REQUESTED: AtomicU64 = AtomicU64::new(0);
-pub(crate) static CLOSED_THROUGH: AtomicU64 = AtomicU64::new(0);
-pub(crate) static ACTIVE: AtomicU64 = AtomicU64::new(0);
+/// Publishes `chord` as the saved one in the runtime readied last, once its tasks run.
 #[cfg(test)]
-pub(crate) static TEST_BINDING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub(crate) fn save_chord_now(chord: ShortcutChord) {
+    let mut binding = Binding::default();
+    binding.authoritative(1, ShortcutView::Custom(chord));
+    publish_now(Section::project(&binding, KeysState::Armed));
+}
+
+#[cfg(test)]
+fn publish_now(section: Section) {
+    LOSING.with_borrow(|losing| {
+        (losing.as_ref().expect("a readied runtime"))
+            .try_send(section)
+            .expect("its task waits");
+    });
+}
+
+/// Declares the lease ratchet's numbers: one of each in the process, or in a test build one for each
+/// thread, since tests run side by side and any shell in one can retire a route.
+macro_rules! ratchet {
+    ($($name:ident)*) => {$(
+        #[cfg(not(test))]
+        pub(crate) static $name: AtomicU64 = AtomicU64::new(0);
+        #[cfg(test)]
+        pub(crate) static $name: tests::PerThread = {
+            thread_local! { static OWN: AtomicU64 = const { AtomicU64::new(0) } }
+            tests::PerThread(&OWN)
+        };
+    )*};
+}
+ratchet!(REQUESTED CLOSED_THROUGH ACTIVE);
 
 /// One fresh neutral on a particular installed binding, not just the Settings serial.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -173,6 +198,8 @@ pub(crate) enum Event {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Section {
     pub(crate) route: Route,
+    /// The chord that talks and opens Chat, which the hints name; none while none can be heard.
+    named: Option<ShortcutChord>,
     saved: Option<ShortcutView>,
     candidate: Option<ShortcutChord>,
     saving: bool,
@@ -265,7 +292,6 @@ pub(crate) fn section(
             leave(route.serial, Action::Leave);
         }
     });
-    let escape = press;
     nsh_core::element::effect(move || {
         let section = model.get();
         if !section.can_listen()
@@ -289,7 +315,7 @@ pub(crate) fn section(
         .gap(px(8.0))
         .text_color(|| theme().foreground)
         .child(title(label.clone()))
-        .child(pad_view(model, pad, invoker, escape, label))
+        .child(pad_view(model, pad, invoker, press, label))
         .child(
             view()
                 .flex_row()
@@ -298,6 +324,7 @@ pub(crate) fn section(
                 .children(invokers)
                 .children(writes),
         )
+        .child(under_buttons(model))
         .child(when(
             move || model.get().can_listen(),
             move || text(pass_through.clone()).text_color(|| theme().muted_foreground),
@@ -306,9 +333,12 @@ pub(crate) fn section(
 }
 
 /// Input Monitoring's row for keys lost for want of it, shown only then and drawn afresh from each
-/// row: Allow while no attempt is open and the read isn't on, disabled while one checks or
-/// launches; Show System Settings once System Settings was opened; Not now whenever an attempt is
-/// open. Each press carries the revision and attempt it was drawn with, and its section's claim.
+/// row: Allow while unread or while a prompt may still be possible. A failed read offers
+/// Open Settings and Check again, even when the last good read said access was on.
+/// Checking and launching disable the action; a handoff offers Show System Settings and the
+/// system's prompt while it is still available.
+/// Not now is offered throughout the attempt. Each press carries the revision and attempt it was
+/// drawn with, and its section's claim.
 fn allow(
     model: Signal<Section>,
     strings: &Strings,
@@ -323,7 +353,10 @@ fn allow(
     });
     let labels = [
         Text::ShortcutAllow,
+        Text::GrantOpenSettings,
+        Text::GrantCheckAgain,
         Text::ShortcutShowSettings,
+        Text::GrantAskMacos,
         Text::ShortcutNotNow,
     ]
     .map(|text| strings.get(text));
@@ -331,7 +364,7 @@ fn allow(
         let Some(row) = row.get() else {
             return view().into_element();
         };
-        let [allow, show, not_now] = labels.clone();
+        let [allow, settings, check, show, ask_macos, not_now] = labels.clone();
         let pressed = |how| {
             let ask = ask.clone();
             let visit = visit.clone();
@@ -345,21 +378,35 @@ fn allow(
             }
         };
         let open = row.open;
-        let allows = match open {
-            None => row.seen.access != Access::On,
-            Some((_, state)) => matches!(state, Open::Checking | Open::Launching),
+        let in_settings = matches!(open, Some((_, Open::Settings(_))));
+        let primary = match open {
+            None if row.failed => Some((settings, How::Settings, false)),
+            None if row.seen.access == Access::On => None,
+            None if row.seen.access == Access::Off && !row.prompt => {
+                Some((settings, How::Settings, false))
+            }
+            None => Some((allow, How::Main, false)),
+            Some((_, Open::Checking | Open::Launching)) => Some((allow, How::Main, true)),
+            Some(_) => None,
         };
         let dismiss = ask.clone();
+        let retry = ask.clone();
         view()
             .flex_row()
             .flex_wrap()
             .gap(px(8.0))
-            .children(allows.then(|| {
-                action_button(allow, Kind::Primary, move || open.is_some())
-                    .on_press(pressed(How::Main))
+            .children(primary.map(|(label, how, disabled)| {
+                action_button(label, Kind::Primary, move || disabled).on_press(pressed(how))
             }))
-            .children(matches!(open, Some((_, Open::Settings(_)))).then(|| {
+            .children((open.is_none() && row.failed).then(|| {
+                action_button(check, Kind::Secondary, || false)
+                    .on_press(move || retry(GrantPress::Check))
+            }))
+            .children(in_settings.then(|| {
                 action_button(show, Kind::Primary, || false).on_press(pressed(How::Settings))
+            }))
+            .children((in_settings && row.prompt).then(|| {
+                action_button(ask_macos, Kind::Secondary, || false).on_press(pressed(How::Request))
             }))
             .children(open.map(|(id, _)| {
                 action_button(not_now, Kind::Secondary, || false)
@@ -405,15 +452,89 @@ fn pad_view(
             }
         })
         .child(
-            text(move || model.get().description())
-                .accessibility_live_region(|| LiveRegion::Polite),
+            // One element, always here, so a screen reader hears a change to either as one line.
+            // The texts it draws are hidden from it: a change to one would be announced too.
+            view()
+                .accessible(true)
+                .label(move || model.get().description())
+                .accessibility_live_region(|| LiveRegion::Polite)
+                .child(when(
+                    move || model.get().chord().is_some(),
+                    move || {
+                        text(move || {
+                            let chord = model.get().chord();
+                            chord.map_or_else(String::new, |chord| catalog().shortcut_name(chord))
+                        })
+                        .text_size(|| px(length(Size::TextDisplay, 28.0)))
+                        .line_height(|| px(length(Size::LeadingDisplay, 34.0)))
+                        // Stops growing before the rest of the text, as the section's title does.
+                        .max_font_size_multiplier(1.75)
+                        .accessibility_elements_hidden(true)
+                    },
+                ))
+                .child(when(
+                    move || model.get().chord().is_none(),
+                    move || text(move || model.get().split().0).accessibility_elements_hidden(true),
+                )),
         )
+        .child(when(
+            move || model.get().can_listen() && model.get().chord().is_some(),
+            move || {
+                view()
+                    .pt(px(4.0))
+                    .child(gesture(Text::HoldToTalk, move || {
+                        matches!(
+                            model.get().feedback,
+                            Some(Feedback::Practiced(
+                                Practiced::HoldDetected | Practiced::Held
+                            ))
+                        )
+                    }))
+                    .child(gesture(Text::ShortcutTapToType, move || {
+                        model.get().feedback == Some(Feedback::Practiced(Practiced::DoubleTap))
+                    }))
+            },
+        ))
+}
+
+/// What the section says besides its top line. Under the buttons, so it never moves the one just
+/// pressed; the live line at the top says it to a screen reader.
+fn under_buttons(model: Signal<Section>) -> impl IntoElement {
+    when(
+        move || !model.get().split().1.is_empty(),
+        move || text(move || model.get().split().1).accessibility_elements_hidden(true),
+    )
+}
+
+/// What one use of the shortcut does, checked once Try it here has just seen it.
+fn gesture(does: Text, seen: impl Fn() -> bool + Clone + 'static) -> impl IntoElement {
+    let marked = seen.clone();
+    let shown = move || if marked() { 1.0_f32 } else { 0.0 };
+    let ink = move || {
+        if seen() {
+            theme().foreground
+        } else {
+            theme().muted_foreground
+        }
+    };
+    view()
+        .flex_row()
+        .gap(px(4.0))
+        .child(
+            text(catalog().get(does))
+                .text_color(ink)
+                .flex_shrink(1.0)
+                .min_w(px(0.0)),
+        )
+        // Always takes its room, so the line never wraps because of it.
+        .child(text("✓").opacity(shown).accessibility_elements_hidden(true))
 }
 
 impl Section {
     pub(super) fn project(binding: &Binding, role: KeysState) -> Self {
         Self {
             route: binding.route(),
+            named: binding.named(),
             saved: binding.stored(),
             candidate: binding.candidate(),
             saving: binding.saving(),
@@ -464,7 +585,35 @@ impl Section {
         }
     }
 
+    /// The saved shortcut, or the default in use where the saved one can't be.
+    fn chord(self) -> Option<ShortcutChord> {
+        match self.saved? {
+            ShortcutView::Default | ShortcutView::Invalid => Some(keys::DEFAULT),
+            ShortcutView::Custom(chord) => Some(chord),
+            ShortcutView::Unverified => None,
+        }
+    }
+
+    /// The keys, then what the section says of them.
     pub(super) fn description(self) -> String {
+        let keys = self.chord().map(|chord| catalog().shortcut_name(chord));
+        let status = Some(self.status()).filter(|status| !status.is_empty());
+        keys.into_iter()
+            .chain(status)
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// [`Self::description`] as drawn: the top line, which is the keys or why there are none, and
+    /// the lines under the buttons.
+    fn split(self) -> (String, String) {
+        let all = self.description();
+        let (top, rest) = all.split_once('\n').unwrap_or((&all, ""));
+        (top.to_owned(), rest.to_owned())
+    }
+
+    /// What the section says besides the keys, a line each.
+    fn status(self) -> String {
         let strings = catalog();
         if self.saved.is_none() {
             match self.role {
@@ -473,23 +622,16 @@ impl Section {
                 KeysState::Armed => {}
             }
         }
-        let chord = match self.saved {
-            Some(ShortcutView::Default | ShortcutView::Invalid) => Some(keys::DEFAULT),
-            Some(ShortcutView::Custom(chord)) => Some(chord),
-            _ => None,
-        };
-        let mut line = chord.map_or_else(
-            || strings.get(Text::ShortcutUnverified),
-            |chord| strings.shortcut_name(chord),
-        );
+        let chord = self.chord();
+        let mut lines = Vec::new();
+        if chord.is_none() {
+            lines.push(strings.get(Text::ShortcutUnverified));
+        }
         if let Some(candidate) = self.candidate.filter(|_| self.can_listen()) {
-            line.push('\n');
-            line.push_str(&strings.get(Text::ShortcutUnsaved));
-            line.push(' ');
-            line.push_str(&strings.shortcut_name(candidate));
+            let unsaved = strings.get(Text::ShortcutUnsaved);
+            lines.push(format!("{unsaved} {}", strings.shortcut_name(candidate)));
             if candidate != keys::DEFAULT {
-                line.push('\n');
-                line.push_str(&strings.get(Text::ShortcutSavePracticeOnly));
+                lines.push(strings.get(Text::ShortcutSaveReplaces));
             }
         }
         let detail = if self.role == KeysState::Unwired && chord.is_some() {
@@ -518,32 +660,26 @@ impl Section {
             }
         };
         if let Some(detail) = detail {
-            line.push('\n');
-            line.push_str(&if detail == Text::ShortcutUnwired {
+            lines.push(if detail == Text::ShortcutUnwired {
                 strings.with_app(detail)
             } else {
                 strings.get(detail)
             });
         }
         if let KeysState::Lost(loss) = self.role {
-            line.push('\n');
-            line.push_str(&lost_line(&strings, loss));
+            lines.push(lost_line(&strings, loss));
         }
-        if let Some(note) = match self.saved {
-            Some(ShortcutView::Custom(_)) if self.can_listen() => {
-                Some(Text::ShortcutGlobalUnavailable)
-            }
-            Some(ShortcutView::Invalid) => Some(Text::ShortcutOldValue),
-            _ => None,
-        } {
-            line.push('\n');
-            line.push_str(&strings.get(note));
+        if self.saved == Some(ShortcutView::Invalid) {
+            lines.push(strings.get(Text::ShortcutOldValue));
         }
         if self.voice_over && chord.is_some_and(voice_over_modifier) {
-            line.push('\n');
-            line.push_str(&strings.with_keys(Text::ShortcutVoiceOver, keys::DEFAULT));
+            lines.push(strings.with_keys(Text::ShortcutVoiceOver, keys::DEFAULT));
         }
-        line
+        let shown = self.candidate.or(chord).filter(|_| self.can_listen());
+        if let Some(opens) = shown.and_then(system_escape) {
+            lines.push(strings.get(opens));
+        }
+        lines.join("\n")
     }
 }
 
@@ -553,6 +689,13 @@ fn voice_over_modifier(chord: ShortcutChord) -> bool {
     const CONTROL: u8 = 1 | 2;
     const OPTION: u8 = 4;
     chord.modifiers() & CONTROL != 0 && chord.modifiers() & OPTION != 0
+}
+
+/// What Esc also opens while `chord` is held, when the system keeps that combination for itself.
+fn system_escape(chord: ShortcutChord) -> Option<Text> {
+    let (modifiers, opens) = SYSTEM_ESCAPE;
+    let sided = chord.modifiers();
+    ((sided | sided >> 1) & 0b0101_0101 == modifiers).then_some(opens)
 }
 
 /// What a section says of lost keys: the permission to turn on, or that they can't be heard.
@@ -601,24 +744,41 @@ pub(super) mod tests {
         static ACTIONS: RefCell<Vec<Action>> = const { RefCell::new(Vec::new()) };
     }
 
-    /// The ratchet held at a test's values, given back however the test ends.
+    /// An [`AtomicU64`] of the calling thread's own.
+    pub(crate) struct PerThread(pub(super) &'static std::thread::LocalKey<AtomicU64>);
+
+    impl PerThread {
+        pub(crate) fn load(&self, order: Ordering) -> u64 {
+            self.0.with(|own| own.load(order))
+        }
+
+        pub(crate) fn store(&self, value: u64, order: Ordering) {
+            self.0.with(|own| own.store(value, order));
+        }
+
+        pub(crate) fn swap(&self, value: u64, order: Ordering) -> u64 {
+            self.0.with(|own| own.swap(value, order))
+        }
+
+        pub(crate) fn fetch_max(&self, value: u64, order: Ordering) -> u64 {
+            self.0.with(|own| own.fetch_max(value, order))
+        }
+    }
+
+    /// The ratchet held at a test's values, given back however the test ends, for the next test on
+    /// its thread.
     pub(crate) struct Ratchet {
         before: (u64, u64, u64),
-        _binding: std::sync::MutexGuard<'static, ()>,
     }
 
     impl Ratchet {
         pub(crate) fn at(requested: u64, active: u64) -> Self {
-            let binding = TEST_BINDING
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
             Self {
                 before: (
                     REQUESTED.swap(requested, Ordering::SeqCst),
                     ACTIVE.swap(active, Ordering::SeqCst),
                     CLOSED_THROUGH.load(Ordering::SeqCst),
                 ),
-                _binding: binding,
             }
         }
     }
@@ -667,6 +827,26 @@ pub(super) mod tests {
         assert_eq!(ratchet(), (6, 0));
     }
 
+    /// Tests run side by side and their routes all count up from 1, so one that retires its own must
+    /// not end another's lease. Mutation: share the ratchet's numbers.
+    #[test]
+    fn a_route_retired_in_another_test_leaves_this_ones_lease() {
+        let _ratchet = Ratchet::at(1, 9);
+        CLOSED_THROUGH.store(0, Ordering::SeqCst);
+        let lease = Lease {
+            serial: 1,
+            epoch: 9,
+        };
+        let other = std::thread::spawn(|| {
+            advance(1);
+            Lease::retire(1);
+        });
+        other.join().expect("the other test");
+        assert!(lease.current());
+        Lease::retire(1);
+        assert!(!lease.current(), "its own does");
+    }
+
     #[test]
     fn the_practice_status_shows_a_hold_without_retiring_its_route() {
         let mut binding = Binding::default();
@@ -685,6 +865,71 @@ pub(super) mod tests {
             released.description().lines().nth(1),
             Some("Hold detected.")
         );
+    }
+
+    fn texts(items: &[MountItem], words: &str) -> Vec<nsh_core::NodeId> {
+        let found = items.iter().filter_map(|item| match item {
+            MountItem::Text { id, text, .. } if text.text == words => Some(*id),
+            _ => None,
+        });
+        found.collect()
+    }
+
+    /// The check on the line that says `words`.
+    fn check_beside(
+        core: &Core<ApproxTextEngine>,
+        items: &[MountItem],
+        words: &str,
+    ) -> nsh_core::NodeId {
+        let top = |id| core.measure(id).expect("laid out").page.y;
+        let line = top(texts(items, words)[0]);
+        let mut checks = texts(items, "✓").into_iter();
+        checks.find(|id| top(*id) == line).expect("its check")
+    }
+
+    /// Mutations: mark both lines; mark the other one; mark neither.
+    #[test]
+    fn a_practiced_press_checks_what_it_does() {
+        let seen = |practiced| {
+            let (core, items) = mount(Section {
+                saved: Some(ShortcutView::Default),
+                feedback: practiced,
+                ..Section::project(&Binding::default(), KeysState::Armed)
+            });
+            ["Hold to talk", "Double-tap to type"].map(|line| {
+                let check = check_beside(&core, &items, line);
+                let style = items.iter().rev().find_map(|item| match item {
+                    MountItem::ViewStyle { id, style } if *id == check => Some(style.opacity),
+                    _ => None,
+                });
+                // A plain style isn't mounted.
+                style.unwrap_or(1.0) > 0.0
+            })
+        };
+        let practiced = |outcome| seen(Some(Feedback::Practiced(outcome)));
+        assert_eq!(seen(None), [false, false]);
+        assert_eq!(practiced(Practiced::HoldDetected), [true, false]);
+        assert_eq!(practiced(Practiced::Held), [true, false]);
+        assert_eq!(practiced(Practiced::DoubleTap), [false, true]);
+        assert_eq!(practiced(Practiced::Cancelled), [false, false]);
+    }
+
+    /// Mutation: let the line keep its full width.
+    #[test]
+    fn a_wrapped_line_leaves_room_for_its_check() {
+        let (mut core, items) = mount(Section {
+            saved: Some(ShortcutView::Default),
+            feedback: Some(Feedback::Practiced(Practiced::DoubleTap)),
+            ..Section::project(&Binding::default(), KeysState::Armed)
+        });
+        core.set_font_scale(2.25);
+        core.set_viewport(Size::new(Points(248.0), Points(900.0)));
+        core.commit();
+        let words = "Double-tap to type";
+        let [line, check] = [texts(&items, words)[0], check_beside(&core, &items, words)]
+            .map(|id| core.measure(id).expect("laid out").frame);
+        assert_eq!(check.origin.x, line.origin.x + line.size.width + px(4.0));
+        assert!(check.origin.x + check.size.width <= px(248.0), "{check:?}");
     }
 
     #[test]
@@ -870,28 +1115,35 @@ pub(super) mod tests {
 
     /// The buttons a mount shows, by label, each with whether it's disabled.
     fn buttons(items: &[MountItem]) -> Vec<(&'static str, bool)> {
-        ["Allow Input Monitoring…", "Show System Settings", "Not now"]
-            .into_iter()
-            .filter(|label| {
-                items
-                    .iter()
-                    .any(|item| matches!(item, MountItem::Text { text, .. } if text.text == *label))
-            })
-            .map(|label| {
-                let button = control(items, label);
-                let disabled = items
-                    .iter()
-                    .rev()
-                    .find_map(|item| match item {
-                        MountItem::ViewProps { id, props } if *id == button => {
-                            Some(props.accessibility.state.disabled)
-                        }
-                        _ => None,
-                    })
-                    .expect("the button's state");
-                (label, disabled)
-            })
-            .collect()
+        [
+            "Allow Input Monitoring…",
+            "Open Settings",
+            "Check again",
+            "Show System Settings",
+            "Ask macOS instead",
+            "Not now",
+        ]
+        .into_iter()
+        .filter(|label| {
+            items
+                .iter()
+                .any(|item| matches!(item, MountItem::Text { text, .. } if text.text == *label))
+        })
+        .map(|label| {
+            let button = control(items, label);
+            let disabled = items
+                .iter()
+                .rev()
+                .find_map(|item| match item {
+                    MountItem::ViewProps { id, props } if *id == button => {
+                        Some(props.accessibility.state.disabled)
+                    }
+                    _ => None,
+                })
+                .expect("the button's state");
+            (label, disabled)
+        })
+        .collect()
     }
 
     fn allow(revision: u64) -> GrantPress {
@@ -928,8 +1180,90 @@ pub(super) mod tests {
         assert_eq!(PRESSES.take(), [], "no editor action");
     }
 
+    #[test]
+    fn only_settings_left_draws_and_sends_open_settings() {
+        let Rows { idle, .. } = rows();
+        for row in [
+            RowState {
+                seen: Seen {
+                    offer: Offer::Settings,
+                    ..idle.seen
+                },
+                prompt: false,
+                ..idle
+            },
+            RowState {
+                prompt: false,
+                ..idle
+            },
+            RowState {
+                failed: true,
+                ..idle
+            },
+        ] {
+            let (mut core, items) = mount(lost(row));
+            let mut expected = vec![("Open Settings", false)];
+            if row.failed {
+                expected.push(("Check again", false));
+            }
+            assert_eq!(buttons(&items), expected, "{row:?}");
+            let button = control(&items, "Open Settings");
+            assert!(core.component_event(button, EventKind::Press, &EventPayload::None));
+            assert_eq!(
+                ASKS.take(),
+                [GrantPress::Ask {
+                    grant: Grant::Keys,
+                    revision: row.revision,
+                    how: How::Settings,
+                    visit: SECTION_VISIT.with(Visit::claim),
+                }]
+            );
+        }
+    }
+
+    #[test]
+    fn a_failed_read_after_allowed_can_be_retried_from_shortcut() {
+        let mut grants = Grants::new(&[Grant::Keys]);
+        let unread = grants.row(Grant::Keys).expect("the unread row");
+        assert_eq!(
+            buttons(&mount(lost(unread)).1),
+            [("Allow Input Monitoring…", false)]
+        );
+        let [Effect::Read(Grant::Keys, first)] = grants.refresh()[..] else {
+            panic!("the first read");
+        };
+        grants.read(
+            Grant::Keys,
+            first,
+            Some(Seen {
+                access: Access::On,
+                offer: Offer::Settings,
+            }),
+            Page::Current,
+        );
+        let [Effect::Read(Grant::Keys, second)] = grants.refresh()[..] else {
+            panic!("the next read");
+        };
+        grants.read(Grant::Keys, second, None, Page::Current);
+        let row = grants.row(Grant::Keys).expect("the failed row");
+        assert_eq!(
+            row.seen.access,
+            Access::On,
+            "keep the last good observation"
+        );
+        let (mut core, items) = mount(lost(row));
+        assert_eq!(
+            buttons(&items),
+            [("Open Settings", false), ("Check again", false)]
+        );
+        assert_eq!(ASKS.take(), []);
+        let button = control(&items, "Check again");
+        assert!(core.component_event(button, EventKind::Press, &EventPayload::None));
+        assert_eq!(ASKS.take(), [GrantPress::Check]);
+    }
+
     /// Each state draws its own buttons: none once the read is on, a disabled Allow with Not now
-    /// while the check is out, and Show System Settings with Not now once System Settings was
+    /// while the check is out, and Show System Settings, Ask macOS instead and Not now once Settings was
     /// opened. Mutations: offer Allow when on; drop Not now before System Settings opens; keep
     /// Allow after.
     #[test]
@@ -947,7 +1281,11 @@ pub(super) mod tests {
         );
         assert_eq!(
             buttons(&mount(lost(opened)).1),
-            [("Show System Settings", false), ("Not now", false)]
+            [
+                ("Show System Settings", false),
+                ("Ask macOS instead", false),
+                ("Not now", false),
+            ]
         );
     }
 
@@ -980,6 +1318,38 @@ pub(super) mod tests {
         );
     }
 
+    #[test]
+    fn the_shortcuts_handoff_offers_the_prompt_until_it_is_spent() {
+        let Rows { opened, .. } = rows();
+        let (post, updates) = async_channel::bounded(1);
+        UPDATES.set(Some(updates));
+        let (mut core, items) = mount(lost(opened));
+        let request = control(&items, "Ask macOS instead");
+        assert!(core.component_event(request, EventKind::Press, &EventPayload::None));
+        assert_eq!(
+            ASKS.take(),
+            [GrantPress::Ask {
+                grant: Grant::Keys,
+                revision: opened.revision,
+                how: How::Request,
+                visit: SECTION_VISIT.with(Visit::claim),
+            }]
+        );
+        let spent = RowState {
+            revision: opened.revision + 1,
+            prompt: false,
+            ..opened
+        };
+        post.try_send(lost(spent)).expect("room for one");
+        core.run_component_tasks();
+        let items = core.commit().expect("the spent row").items;
+        assert!(!core.component_event(request, EventKind::Press, &EventPayload::None));
+        assert!(!items.iter().any(
+            |item| matches!(item, MountItem::Text { text, .. } if text.text == "Ask macOS instead")
+        ));
+        assert_eq!(ASKS.take(), []);
+    }
+
     /// A row drawn again is new buttons: the old Allow is gone, so it can't send the newer row's
     /// revision, and the new one sends its own. Mutation: read the revision when pressed.
     #[test]
@@ -1001,6 +1371,153 @@ pub(super) mod tests {
         assert_eq!(ASKS.take(), [allow(later.revision)]);
     }
 
+    /// The one element that says the keys and what the section says of them.
+    fn live_line(items: &[MountItem]) -> nsh_core::NodeId {
+        items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::ViewProps { id, props }
+                    if props.accessibility.live_region == LiveRegion::Polite
+                        && props.accessibility.label.is_some() =>
+                {
+                    Some(*id)
+                }
+                _ => None,
+            })
+            .expect("the spoken line")
+    }
+
+    /// The newest label `of` was given.
+    fn label(items: &[MountItem], of: nsh_core::NodeId) -> String {
+        let given = items.iter().rev().find_map(|item| match item {
+            MountItem::ViewProps { id, props } if *id == of => props.accessibility.label.clone(),
+            MountItem::AccessibilityLabel { id, label } if *id == of => label.clone(),
+            _ => None,
+        });
+        given.expect("a label").to_string()
+    }
+
+    /// Whatever a press makes the section say, the buttons stay under the pointer, however the text
+    /// wraps. Mutations: draw what it says over them; give the check room only once it shows.
+    #[test]
+    fn what_the_section_says_never_moves_its_buttons() {
+        let chord = ShortcutChord::new(1, Some(6)).expect("allowed");
+        for (width, scale) in [(440.0, 1.0), (145.0, 1.0), (248.0, 2.25), (154.0, 2.25)] {
+            for saved in [
+                ShortcutView::Default,
+                ShortcutView::Custom(chord),
+                ShortcutView::Invalid,
+                ShortcutView::Unverified,
+            ] {
+                let rest = Section {
+                    saved: Some(saved),
+                    ..Section::project(&Binding::default(), KeysState::Armed)
+                };
+                let (post, updates) = async_channel::bounded(1);
+                UPDATES.set(Some(updates));
+                let (mut core, items) = mount(rest);
+                core.set_font_scale(scale);
+                core.set_viewport(Size::new(Points(width), Points(3000.0)));
+                core.commit();
+                let buttons = ["Press to set", "Try it here", "Save shortcut"]
+                    .map(|label| control(&items, label));
+                let places = |core: &Core<ApproxTextEngine>| {
+                    buttons.map(|button| core.measure(button).expect("laid out").page)
+                };
+                let at_rest = places(&core);
+                let says = |feedback| Section {
+                    feedback: Some(feedback),
+                    ..rest
+                };
+                let waits = |target| Section {
+                    route: Route {
+                        target,
+                        ..rest.route
+                    },
+                    ..rest
+                };
+                for next in [
+                    waits(Target::Capture(1)),
+                    waits(Target::Practice(1, chord)),
+                    says(Feedback::Practiced(Practiced::HoldDetected)),
+                    says(Feedback::Practiced(Practiced::DoubleTap)),
+                    says(Feedback::Cancelled),
+                    says(Feedback::Refused),
+                    says(Feedback::SaveFailed),
+                    Section {
+                        candidate: Some(keys::DEFAULT),
+                        ..rest
+                    },
+                    Section {
+                        candidate: Some(chord),
+                        saving: true,
+                        ..rest
+                    },
+                ] {
+                    post.try_send(next).expect("room for one");
+                    core.run_component_tasks();
+                    let said = core.commit().expect("a change").items;
+                    assert_eq!(texts(&said, &next.split().1).len(), 1);
+                    let now = places(&core);
+                    assert_eq!(now, at_rest, "{width} {scale} {}", next.description());
+                }
+            }
+        }
+    }
+
+    /// Keys known at last, then a practiced press, are changes to the line already there: a new
+    /// line isn't announced. The texts drawn in it are hidden, so no change is announced twice.
+    /// Mutations: mount the line with its keys; leave out the status; read either text too.
+    #[test]
+    fn the_keys_and_their_status_are_one_line_that_stays() {
+        let shown = |saved, feedback| Section {
+            saved: Some(saved),
+            feedback,
+            ..Section::project(&Binding::default(), KeysState::Armed)
+        };
+        let (post, updates) = async_channel::bounded(1);
+        UPDATES.set(Some(updates));
+        let start = shown(ShortcutView::Unverified, None);
+        let (mut core, mut items) = mount(start);
+        let line = live_line(&items);
+        let says = |core: &Core<ApproxTextEngine>, items: &[MountItem], section: Section| {
+            assert_eq!(label(items, line), section.description());
+            assert!(core.measure(line).expect("still there").frame.size.height > px(0.0));
+            let drawn: Vec<_> = items
+                .iter()
+                .filter_map(|item| match item {
+                    MountItem::Insert { parent, child, .. } if *parent == line => Some(*child),
+                    _ => None,
+                })
+                .filter(|child| core.measure(*child).is_some())
+                .collect();
+            assert_eq!(drawn.len(), 1);
+            let hidden = items.iter().rev().find_map(|item| match item {
+                MountItem::ViewProps { id, props } if *id == drawn[0] => {
+                    Some(props.accessibility.hidden)
+                }
+                _ => None,
+            });
+            assert_eq!(hidden, Some(true), "{}", section.description());
+        };
+        says(&core, &items, start);
+        let custom = ShortcutView::Custom(ShortcutChord::new(1, Some(6)).expect("allowed"));
+        for next in [
+            shown(ShortcutView::Default, None),
+            shown(custom, None),
+            shown(
+                ShortcutView::Default,
+                Some(Feedback::Practiced(Practiced::DoubleTap)),
+            ),
+            shown(ShortcutView::Default, None),
+        ] {
+            post.try_send(next).expect("room for one");
+            core.run_component_tasks();
+            items.extend(core.commit().expect("a change").items);
+            says(&core, &items, next);
+        }
+    }
+
     pub(in crate::platform) fn mounted_practice(
         start: Section,
     ) -> impl FnMut(Option<Section>) -> ([bool; 3], String) {
@@ -1009,17 +1526,7 @@ pub(super) mod tests {
         let (mut core, mut items) = mount(start);
         let buttons =
             ["Press to set", "Try it here", "Restore default"].map(|label| control(&items, label));
-        let status = items
-            .iter()
-            .find_map(|item| match item {
-                MountItem::Text { id, text, .. }
-                    if text.text.starts_with(&format!("{LEFT_CTRL} + F6\n")) =>
-                {
-                    Some(*id)
-                }
-                _ => None,
-            })
-            .expect("saved custom status");
+        let live = live_line(&items);
         move |next| {
             if let Some(next) = next {
                 post.try_send(next).unwrap();
@@ -1040,15 +1547,7 @@ pub(super) mod tests {
                     })
                     .expect("mounted button state")
             });
-            let description = items
-                .iter()
-                .rev()
-                .find_map(|item| match item {
-                    MountItem::Text { id, text, .. } if *id == status => Some(text.text.clone()),
-                    _ => None,
-                })
-                .expect("mounted shortcut status");
-            (disabled, description)
+            (disabled, label(&items, live))
         }
     }
 
@@ -1103,9 +1602,7 @@ pub(super) mod tests {
         let section = Section::project(&binding, KeysState::Armed);
         assert_eq!(
             section.description(),
-            format!(
-                "{LEFT_CTRL} + F6\nThe custom shortcut is saved, but isn’t active outside this control."
-            )
+            format!("{LEFT_CTRL} + F6{}", escape_line(1))
         );
         let (_core, items) = mount(Section::project(&binding, KeysState::Unwired));
         let labels: Vec<_> = items
@@ -1115,9 +1612,9 @@ pub(super) mod tests {
                 _ => None,
             })
             .collect();
-        let status =
-            format!("{LEFT_CTRL} + F6\nThis build of Kumochi doesn’t listen for a shortcut yet.");
-        assert!(labels.contains(&status.as_str()));
+        assert!(labels.contains(&format!("{LEFT_CTRL} + F6").as_str()));
+        assert!(labels.contains(&"This build of Kumochi doesn’t listen for a shortcut yet."));
+        assert!(!labels.contains(&"Hold to talk"));
         assert!(!labels.contains(&"Other apps can still respond to these keys."));
     }
 
@@ -1159,6 +1656,7 @@ pub(super) mod tests {
                 serial: 5,
                 target: Target::Off,
             },
+            named: Some(keys::DEFAULT),
             saved: Some(ShortcutView::Default),
             candidate: Some(keys::DEFAULT),
             saving: false,
@@ -1194,8 +1692,8 @@ pub(super) mod tests {
             candidate.description(),
             format!(
                 "{DEFAULT}\nNot saved: {LEFT_CTRL} + F6\n\
-                 Saving this turns off the default shortcut. The new shortcut is for Try it here only. \
-                 Choose Restore default to use the default shortcut again."
+                 Once saved, this is your shortcut in every app. Choose Restore default to switch back.{}",
+                escape_line(1)
             )
         );
         assert_eq!(
@@ -1228,10 +1726,7 @@ pub(super) mod tests {
                 saved: Some(ShortcutView::Custom(chord)),
                 ..Section::project(&Binding::default(), KeysState::Armed)
             };
-            let saved = format!(
-                "{}\nThe custom shortcut is saved, but isn’t active outside this control.",
-                strings.shortcut_name(chord)
-            );
+            let saved = strings.shortcut_name(chord);
             (section.voicing(voice_over).description(), saved)
         };
         for modifiers in [1 | 4, 2 | 4, 1 | 4 | 64] {
@@ -1241,7 +1736,56 @@ pub(super) mod tests {
         }
         for modifiers in [1 | 64, 4 | 64, 2 | 128] {
             let (running, saved) = described(modifiers, true);
-            assert_eq!(running, saved);
+            assert_eq!(running, format!("{saved}{}", escape_line(modifiers)));
+        }
+    }
+
+    /// The line, on one of its own, a heard chord takes when this system keeps Esc with its
+    /// modifiers.
+    pub(crate) fn escape_line(modifiers: u8) -> &'static str {
+        match modifiers {
+            1..=3 if !cfg!(target_os = "macos") => {
+                "\nWith these keys, pressing Esc to cancel can also open Start."
+            }
+            68 | 132 | 196 if cfg!(target_os = "macos") => {
+                "\nWith these keys, pressing Esc to cancel can also open Force Quit."
+            }
+            _ => "",
+        }
+    }
+
+    /// Esc's other effect is named while its chord is recorded and once it is saved, on either
+    /// side, and for no other chord. Mutations: read left keys alone; match a chord that only
+    /// contains the combination; read the saved chord under a recorded one; say it of keys that
+    /// aren't heard.
+    #[test]
+    fn a_chord_whose_escape_the_system_keeps_says_what_it_opens() {
+        let strings = catalog();
+        for modifiers in 1..=u8::MAX {
+            let Ok(chord) = ShortcutChord::new(modifiers, Some(6)) else {
+                continue;
+            };
+            let saved = Section {
+                saved: Some(ShortcutView::Custom(chord)),
+                ..Section::project(&Binding::default(), KeysState::Armed)
+            };
+            let (name, line) = (strings.shortcut_name(chord), escape_line(modifiers));
+            assert_eq!(saved.description(), format!("{name}{line}"));
+            let recorded = |candidate, saved| Section {
+                candidate: Some(candidate),
+                saved: Some(saved),
+                ..Section::project(&Binding::default(), KeysState::Armed)
+            };
+            let recording = recorded(chord, ShortcutView::Default).description();
+            assert!(recording.ends_with(line), "{recording}");
+            assert_eq!(recording.contains("pressing Esc"), !line.is_empty());
+            let replacing = recorded(keys::DEFAULT, ShortcutView::Custom(chord)).description();
+            assert!(!replacing.contains("pressing Esc"), "{replacing}");
+            let lost = Section {
+                role: KeysState::Lost(KeysLoss::Failed),
+                ..saved
+            };
+            assert!(!lost.description().contains("pressing Esc"));
         }
     }
 

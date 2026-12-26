@@ -12,11 +12,8 @@ pub(super) const NANOS: u64 = 1_000_000_000;
 
 /// How long ago `t_qpc` was taken, or None when it's later than `now`.
 #[cfg_attr(
-    not(any(windows, test)),
-    expect(
-        dead_code,
-        reason = "only Windows stamps input on a clock the brain reads"
-    )
+    not(any(windows, target_os = "macos", test)),
+    expect(dead_code, reason = "only Windows and macOS read shell stamp ages")
 )]
 pub(super) fn age(now: u64, frequency: u64, t_qpc: u64) -> Option<Duration> {
     Some(span(now.checked_sub(t_qpc)?, frequency))

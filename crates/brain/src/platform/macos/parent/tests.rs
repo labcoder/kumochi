@@ -1,16 +1,26 @@
 use std::cell::Cell;
-use std::io::{Read as _, Write as _};
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use super::{
-    ParentWatch, Unconfirmed, Verdict, change, confirm_receipt, io, parent_id, thread, wait, watch,
+    Armed, DecisionWatch, ParentWatch, Unconfirmed, Verdict, change, confirm_receipt, io,
+    parent_id, thread, wait, watch,
 };
 use crate::shell_process::ShellProcess;
 
 const PID: u32 = 42;
 const STOP: usize = 3;
 const BOUND: Duration = Duration::from_secs(5);
+
+impl ParentWatch {
+    fn arm_with(
+        parent: impl Fn() -> u32,
+        start: impl FnOnce(Armed, watch::Sender<Verdict>) -> io::Result<thread::JoinHandle<()>>,
+    ) -> Result<(u32, Self), Unconfirmed> {
+        Self::start(parent, libc::NOTE_EXIT, start)
+    }
+}
 
 fn exit_note() -> libc::kevent {
     libc::kevent {
@@ -115,6 +125,102 @@ fn lineage_gap_gets_one_final_poll_for_the_original_note() {
     );
 }
 
+#[test]
+fn an_exec_ends_the_watched_parent_execution() {
+    let mut exec = Some(libc::kevent {
+        fflags: libc::NOTE_EXEC,
+        ..exit_note()
+    });
+    assert_eq!(
+        wait(
+            PID,
+            STOP,
+            |_| Ok(Some(exec.take().expect("exec ended the watch"))),
+            || PID
+        ),
+        Some(Verdict::Exited)
+    );
+}
+
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the spawn lock covers the owned fixture launch"
+)]
+fn the_deciding_queue_sees_exit_and_exec_without_a_lifetime_thread() {
+    for event in ["exit", "exec"] {
+        let mut leaf = {
+            let _spawn = crate::platform::spawn_lock();
+            OwnedChild(
+                Command::new(std::env::current_exe().unwrap())
+                    .args([
+                        "--exact",
+                        "platform::macos::parent::tests::admission_loss_entry",
+                        "--ignored",
+                        "--test-threads=1",
+                    ])
+                    .env_clear()
+                    .env("KUMOCHI_TEST_QUEUED_LOSS", event)
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .unwrap(),
+            )
+        };
+        leaf.assert_code(70);
+    }
+}
+
+#[test]
+#[ignore = "subprocess entry: checks exit status and no ACK on a queued Darwin event"]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the spawn lock covers the owned fixture launch"
+)]
+fn admission_loss_entry() {
+    let Ok(event) = std::env::var("KUMOCHI_TEST_QUEUED_LOSS") else {
+        return;
+    };
+    let exec = match event.as_str() {
+        "exec" => true,
+        "exit" => false,
+        _ => panic!("unknown terminal event"),
+    };
+    let mut child = {
+        let _spawn = crate::platform::spawn_lock();
+        OwnedChild(
+            Command::new("/bin/sh")
+                .args(["-c", "read line; exec /bin/sh -c 'echo execed; read hold'"])
+                .env_clear()
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        )
+    };
+    let decision = DecisionWatch::for_pid(child.0.id()).unwrap();
+    let finish = super::super::leaf::tests::refusal_after_parent_event(&decision, || {
+        if exec {
+            child.0.stdin.as_mut().unwrap().write_all(b"go\n").unwrap();
+            let mut output = BufReader::new(child.0.stdout.take().unwrap());
+            let (sent, read) = std::sync::mpsc::channel();
+            let reader = thread::spawn(move || {
+                let mut line = String::new();
+                output.read_line(&mut line).unwrap();
+                sent.send(line).ok();
+            });
+            assert_eq!(read.recv_timeout(BOUND).unwrap(), "execed\n");
+            reader.join().unwrap();
+            assert_eq!(child.0.try_wait().unwrap(), None);
+        } else {
+            child.0.kill().unwrap();
+            child.reap();
+        }
+    });
+    drop(child);
+    finish();
+}
+
 #[tokio::test]
 async fn eof_and_exit_note_are_independent_in_both_orders() {
     for eof_first in [true, false] {
@@ -189,8 +295,12 @@ impl OwnedChild {
     }
 
     fn assert_success(&mut self) {
+        self.assert_code(0);
+    }
+
+    fn assert_code(&mut self, expected: i32) {
         let status = self.reap();
-        if !status.success() {
+        if status.code() != Some(expected) {
             let mut report = String::new();
             self.0
                 .stdout

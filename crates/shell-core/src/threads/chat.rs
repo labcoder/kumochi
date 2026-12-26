@@ -4,8 +4,8 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use kumochi_protocol::message::{
-    DeliveryProof, DraftId, EventId, HeldScreen, HistoryFailure, HistoryFailureCause, PageEvent,
-    PageEventKind, RepeatHow, RunId, ThreadId, Tool,
+    DeliveryProof, DraftId, EventId, HeldScreen, HistoryFailureCause, MAX_VISIBLE_SCENES,
+    PageEvent, PageEventKind, RepeatHow, RunId, SceneId, ThreadId, Tool,
 };
 
 use super::{HistoryAnchor, HistoryEdge, Read, Threads, WindowReading};
@@ -14,9 +14,13 @@ use crate::runs::{Asking, Shown};
 use crate::strings::Text;
 
 mod card;
+mod fell_back;
 mod handoff;
+mod wants;
 
 pub use card::{Card, CardFacts, Connected, card};
+pub use fell_back::fell_back_line;
+pub use wants::{Edges, Wants};
 
 /// A local calendar day, counted from the Unix epoch in the reader's time zone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -71,8 +75,13 @@ pub struct Mine {
     /// in a way its delivery allows repeating.
     pub repeat: Option<RepeatHow>,
     pub asking: Asking,
+    /// Its words were for a model on this computer, and never reached the cloud model they were
+    /// sent on to.
+    pub for_local: bool,
     /// A later message repeated this one.
     pub asked_below: bool,
+    /// The person typed or spoke it, as the page says.
+    pub written: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,6 +108,17 @@ pub struct WorkRow {
     pub opens: bool,
     /// A stored row's first and last event, read again for its entries.
     pub events: Option<(EventId, EventId)>,
+    /// The stored drawings its work made, oldest first, each shown again on its own. Drawings on
+    /// screen now, and a live row's, aren't offered.
+    pub drawings: [Option<RowDrawing>; MAX_VISIBLE_SCENES],
+}
+
+/// A stored drawing a work row offers to show again, and how far that has got.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RowDrawing {
+    pub scene: SceneId,
+    /// None until it is the drawing asked for; then how far it got, and its ask's id.
+    pub preview: Option<(super::Preview, u32)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -166,6 +186,12 @@ pub enum Notice {
     ModelChanged,
     /// Kumo's note that the user's turn in its chat stopped a working task.
     TaskStopped,
+    /// The next turn leaves out the ones before it, which were for a model on this computer.
+    TurnsLeftOut,
+    /// Older turns no longer fit the context of the model on this computer.
+    OlderLeftOut,
+    /// The model on this computer took the turn before it, and why.
+    FellBack,
     Screen,
 }
 
@@ -201,6 +227,14 @@ pub struct ChatRows {
 impl ChatRows {
     pub fn rows(&self) -> &[(RowKey, Row)] {
         &self.rows
+    }
+
+    /// Whether `event` is a failed message whose words were for a model on this computer and never
+    /// reached the cloud model they were sent on to.
+    pub fn for_local(&self, event: EventId) -> bool {
+        self.rows.iter().any(
+            |(key, row)| matches!((key, row), (RowKey::Event(id), Row::Mine(mine)) if *id == event && mine.for_local),
+        )
     }
 
     /// How these rows offer repeating `event`.
@@ -244,6 +278,37 @@ impl ChatRows {
         self.revision = Some(threads.history_revision());
         self.rows = rows;
         handoff
+    }
+
+    /// The rows above `key`'s that hold the same answer's text, oldest first: work splits an answer
+    /// into several. None when its first rows may not be loaded.
+    pub fn answer_above(&self, threads: &Threads, key: RowKey) -> Option<Vec<RowKey>> {
+        let stored = |id: EventId| threads.events.iter().find(|event| event.id == id);
+        let run = match key {
+            RowKey::Answer(run) | RowKey::AnswerAfter(run, _) => run,
+            RowKey::Event(id) => match stored(id)?.run {
+                Some(run) => run,
+                None => return Some(Vec::new()),
+            },
+            _ => return None,
+        };
+        let oldest = threads.events.last().and_then(|event| event.run);
+        if threads.before.is_some() && oldest == Some(run) {
+            return None;
+        }
+        let same = |key: RowKey| match key {
+            RowKey::Answer(of) | RowKey::AnswerAfter(of, _) => of == run,
+            RowKey::Event(id) => stored(id).is_some_and(|event| event.run == Some(run)),
+            _ => false,
+        };
+        let end = self.rows.iter().position(|(at, _)| *at == key)?;
+        Some(
+            self.rows[..end]
+                .iter()
+                .filter(|(at, row)| matches!(row, Row::Kumo(_)) && same(*at))
+                .map(|(at, _)| *at)
+                .collect(),
+        )
     }
 
     /// Resolve a current measurement to the nearest stored message. For a decoration or a
@@ -467,32 +532,32 @@ fn project(
         })
         .flatten();
     let mut days = HashSet::new();
+    let (mut in_preview, mut later) = (false, Vec::new());
     for group in threads.history_groups() {
         let event = &group[0];
         if preview.is_some_and(|answer| previewed(event, answer.run)) {
             // The live preview stands for it until it hands over.
+            in_preview = true;
+        } else if in_preview && !is_mine(&event.kind) {
+            // Its place is inside or after the live preview: it waits for the same handover, or
+            // follows a preview that none is coming for.
+            later.push(event);
         } else if is_work(&event.kind) {
             if !fold_work(&mut rows, group, threads) {
-                let day = day_at(event.created_ms);
-                if days.insert(day) {
-                    rows.push((RowKey::Day(day), Row::Day));
-                }
                 let work = WorkRow {
                     run: event.run.unwrap_or_default(),
                     tally: Tally::default(),
                     now: None,
                     opens: false,
                     events: Some((event.id, event.id)),
+                    drawings: [None; MAX_VISIBLE_SCENES],
                 };
-                rows.push((RowKey::Event(event.id), Row::Work(work)));
+                let row = (RowKey::Event(event.id), Row::Work(work));
+                push_dated(&mut rows, &mut days, day_at(event.created_ms), row);
                 fold_work(&mut rows, group, threads);
             }
         } else if let Some(row) = project_event(event, newest, &facts) {
-            let day = day_at(event.created_ms);
-            if days.insert(day) {
-                rows.push((RowKey::Day(day), Row::Day));
-            }
-            rows.push(row);
+            push_dated(&mut rows, &mut days, day_at(event.created_ms), row);
         }
         if note.is_some_and(|note| note.after == Some(event.id)) {
             rows.push((RowKey::Notice(Notice::Screen, Some(event.id)), Row::Notice));
@@ -508,23 +573,58 @@ fn project(
             answer,
             run.shown.filter(|shown| shown.run == answer.run),
         );
+        if hands_over(threads, answer) {
+            later.clear();
+        }
+        for event in later {
+            if let Some(row) = project_event(event, newest, &facts) {
+                push_dated(&mut rows, &mut days, day_at(event.created_ms), row);
+            }
+        }
     }
     rows.extend(newer);
     if rows.is_empty() && threads.before.is_none() && !threads.has_newer_events() {
-        rows.push(if !threads.known_chat_thread() {
-            (RowKey::Notice(Notice::Unavailable, None), Row::Notice)
-        } else if run.clearing == threads.open
-            || matches!(
-                (current_read(threads), threads.event_needed),
-                (Some(Read::Repair | Read::Refresh), _) | (_, Some(Read::Repair | Read::Refresh))
-            )
-        {
-            (RowKey::Loading(HistoryEdge::Inside), Row::Loading)
-        } else {
-            (RowKey::Greeting, Row::Greeting)
-        });
+        rows.push(empty_row(threads, run.clearing));
     }
     rows
+}
+
+/// The one row of a conversation with nothing in it.
+fn empty_row(threads: &Threads, clearing: Option<ThreadId>) -> (RowKey, Row) {
+    if !threads.known_chat_thread() {
+        (RowKey::Notice(Notice::Unavailable, None), Row::Notice)
+    } else if clearing == threads.open
+        || matches!(
+            (current_read(threads), threads.event_needed),
+            (Some(Read::Repair | Read::Refresh), _) | (_, Some(Read::Repair | Read::Refresh))
+        )
+    {
+        (RowKey::Loading(HistoryEdge::Inside), Row::Loading)
+    } else {
+        (RowKey::Greeting, Row::Greeting)
+    }
+}
+
+/// Whether the live preview gives way to the saved answer, now or later.
+fn hands_over(threads: &Threads, live: LiveAnswer) -> bool {
+    match live.answer {
+        Answer::Writing => true,
+        Answer::Done => threads.hands_over(live.run),
+        Answer::Stopped | Answer::BrokeOff | Answer::Stored => false,
+    }
+}
+
+/// Adds `row`, under a heading for its `day` when that's the first of it.
+fn push_dated(
+    rows: &mut Vec<(RowKey, Row)>,
+    days: &mut HashSet<Day>,
+    day: Day,
+    row: (RowKey, Row),
+) {
+    if days.insert(day) {
+        rows.push((RowKey::Day(day), Row::Day));
+    }
+    rows.push(row);
 }
 
 /// Counts a stored work group into the last row, when that is its run's stored work row. The
@@ -543,6 +643,12 @@ fn fold_work(rows: &mut Vec<(RowKey, Row)>, group: &[PageEvent], threads: &Threa
         work.tally.count(&event.kind);
         if let PageEventKind::NoVisual { scene } = event.kind {
             work.tally.on_screen |= threads.drawing_label(scene) == Text::ThreadDrawingShown;
+        }
+        if let Some((_, scene)) = super::drawing_group(event)
+            && threads.drawing_label(scene) != Text::ThreadDrawingShown
+        {
+            let preview = threads.drawing_preview(scene);
+            drew(&mut work.drawings, RowDrawing { scene, preview });
         }
         *first = (*first).min(event.id);
         *last = (*last).max(event.id);
@@ -581,12 +687,34 @@ fn take_drawn_steps(rows: &mut Vec<(RowKey, Row)>, group: &[PageEvent]) {
     let (_, Row::Work(steps)) = &rows[at] else {
         return;
     };
-    let steps = steps.tally;
+    let (drawings, steps) = (steps.drawings, steps.tally);
     rows.remove(at);
     if let Some((_, Row::Work(row))) = rows.last_mut() {
         row.tally.steps = row.tally.steps.saturating_add(steps.steps);
         row.tally.on_screen |= steps.on_screen;
+        for drawing in drawings.into_iter().flatten() {
+            drew(&mut row.drawings, drawing);
+        }
     }
+}
+
+/// Adds a drawing to a row's, once, after those before it.
+// shortcut: a row keeps its newest four drawings; a run drawing more is rare, so list more if one
+// is ever asked for.
+fn drew(drawings: &mut [Option<RowDrawing>; MAX_VISIBLE_SCENES], drawing: RowDrawing) {
+    if drawings
+        .iter()
+        .flatten()
+        .any(|kept| kept.scene == drawing.scene)
+    {
+        return;
+    }
+    if let Some(free) = drawings.iter_mut().find(|place| place.is_none()) {
+        *free = Some(drawing);
+        return;
+    }
+    drawings.rotate_left(1);
+    drawings[MAX_VISIBLE_SCENES - 1] = Some(drawing);
 }
 
 /// The live answer's text parts and work rows, in the order they arrived. An answer with no
@@ -621,6 +749,7 @@ fn live_rows(rows: &mut Vec<(RowKey, Row)>, answer: LiveAnswer, shown: Option<&S
                     && part + 1 == groups.len()
                     && shown.is_some_and(|shown| shown.turn.ends_with_work()),
                 events: None,
+                drawings: [None; MAX_VISIBLE_SCENES],
             };
             rows.push((RowKey::Work(answer.run, n(part)), Row::Work(row)));
         }
@@ -636,33 +765,20 @@ fn is_mine(kind: &PageEventKind) -> bool {
             | PageEventKind::FailedHeldTurn { .. }
             | PageEventKind::ConnectionFailed { .. }
             | PageEventKind::Repeated { .. }
+            | PageEventKind::FailedLocal { .. }
     )
 }
 
-/// What the newest message's page offers: one that never left is tried again, and one that may
-/// have been read is asked again. A repeat carries no screenshot, whatever its hold held.
+/// What the newest message's page offers: one that never left, or was refused with no cause to fix,
+/// is tried again, and one that may have been read is asked again. A repeat carries no screenshot, whatever its hold held.
 fn repeat(kind: &PageEventKind) -> Option<RepeatHow> {
-    match kind {
-        PageEventKind::ConnectionFailed {
-            failure:
-                HistoryFailure {
-                    delivery: DeliveryProof::NotSent,
-                    ..
-                },
-            ..
-        } => Some(RepeatHow::TryAgain),
-        PageEventKind::ConnectionFailed {
-            failure:
-                HistoryFailure {
-                    delivery: DeliveryProof::PartialAnswer | DeliveryProof::Unproven,
-                    ..
-                },
-            ..
-        }
-        | PageEventKind::FailedUser
-        | PageEventKind::FailedHeldTurn { .. } => Some(RepeatHow::AskAgain),
-        _ => None,
-    }
+    let failure = match kind {
+        PageEventKind::ConnectionFailed { failure, .. } => Some(*failure),
+        PageEventKind::FailedLocal { failure } => *failure,
+        PageEventKind::FailedUser | PageEventKind::FailedHeldTurn { .. } => None,
+        _ => return None,
+    };
+    RepeatHow::offered(failure)
 }
 
 fn project_event(
@@ -679,7 +795,7 @@ fn project_event(
             Delivery::Failed(Some(failure.delivery)),
             Some(failure.cause),
         ),
-        PageEventKind::Repeated { failure, .. } => (
+        PageEventKind::Repeated { failure, .. } | PageEventKind::FailedLocal { failure } => (
             Delivery::Failed(failure.map(|failure| failure.delivery)),
             failure.map(|failure| failure.cause),
         ),
@@ -710,6 +826,24 @@ fn project_event(
                 Row::Notice,
             ));
         }
+        PageEventKind::TurnsLeftOut => {
+            return Some((
+                RowKey::Notice(Notice::TurnsLeftOut, Some(event.id)),
+                Row::Notice,
+            ));
+        }
+        PageEventKind::OlderLeftOut => {
+            return Some((
+                RowKey::Notice(Notice::OlderLeftOut, Some(event.id)),
+                Row::Notice,
+            ));
+        }
+        PageEventKind::FellBack { .. } => {
+            return Some((
+                RowKey::Notice(Notice::FellBack, Some(event.id)),
+                Row::Notice,
+            ));
+        }
         PageEventKind::Note
         | PageEventKind::ToolCall { .. }
         | PageEventKind::SceneStep
@@ -737,7 +871,9 @@ fn project_event(
                 None
             },
             asking,
+            for_local: matches!(event.kind, PageEventKind::FailedLocal { .. }),
             asked_below: matches!(event.kind, PageEventKind::Repeated { .. }),
+            written: event.written,
         }),
     ))
 }

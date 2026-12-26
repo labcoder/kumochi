@@ -182,7 +182,7 @@ fn authenticated_with_output(
         shared: Arc::new(shared),
         relaunch: super::Relaunch::Ordinary,
         at_ready: None,
-        mode: kumochi_protocol::constants::StartMode::Normal,
+        start: kumochi_protocol::constants::StartMode::Normal.into(),
     };
     let (handle, start) = start(link, sender);
     let link = thread::spawn(move || {
@@ -329,7 +329,7 @@ pub(super) fn attended_with(
         shared,
         relaunch: super::Relaunch::Ordinary,
         at_ready: None,
-        mode: kumochi_protocol::constants::StartMode::Normal,
+        start: kumochi_protocol::constants::StartMode::Normal.into(),
     };
     attended_prepared(label, start(link, sender), events, incarnation)
 }
@@ -416,6 +416,7 @@ pub(super) fn settings_view() -> kumochi_protocol::message::SettingsView {
         microphone: None,
         warn_on_working_quit: true,
         help_instructions: None,
+        spoken_language: kumochi_protocol::message::SpokenLanguage::English,
     }
 }
 

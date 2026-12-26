@@ -73,9 +73,15 @@ const ARMED: u64 = 1;
 const OPENING: u64 = 2;
 const RUNNING: u64 = 3;
 const COLLECTING: u64 = 4;
-const RELEASED: u64 = 5;
-const CANCELLED: u64 = 6;
-const RETIRED: u64 = 7;
+/// The keys are up and the release is reading when: nothing new collects, and a worker with audio
+/// to cut waits for the time.
+const RELEASING: u64 = 5;
+const RELEASED: u64 = 6;
+const CANCELLED: u64 = 7;
+const RETIRED: u64 = 8;
+/// The gate's word holds one of these states below its gesture.
+const STATE_BITS: u32 = 4;
+const STATE: u64 = (1 << STATE_BITS) - 1;
 
 /// Fixed diagnostics only; foreign errors and driver identifiers never escape.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -156,6 +162,8 @@ const MISSING_SHARE_DIVISOR: u64 = 4;
 )]
 pub(super) struct PacketBoundary {
     listening: bool,
+    /// The keys are up. A polled device's packet that can't be used no longer fails the hold.
+    released: bool,
     failed: Option<MicError>,
     started: Option<Instant>,
     discontinuities: u32,
@@ -185,6 +193,20 @@ impl PacketBoundary {
         if mode == Mode::Collecting {
             self.listening = true;
         }
+        self.released |= mode == Mode::Release;
+    }
+
+    pub(super) fn released(&self) -> bool {
+        self.released
+    }
+
+    /// Whether a packet has a sound timestamp and no frames are missing before it.
+    pub(super) fn continues(&self, packet: PacketStatus) -> bool {
+        !packet.timestamp_error
+            && packet.captured_at != 0
+            && self
+                .next_position
+                .is_none_or(|next| packet.position <= next)
     }
 
     pub(super) fn packet(
@@ -302,11 +324,17 @@ pub(in crate::platform) fn copy_batch(
 
 /// Native input closes this atomic fence without borrowing GPUI.
 #[derive(Clone, Debug, Default)]
-pub struct CollectionGate(Arc<AtomicU64>);
+pub struct CollectionGate {
+    state: Arc<AtomicU64>,
+    /// When the latest collecting gesture's keys came up, in the capture clock's units. Only the
+    /// release that claimed a gesture writes it, before publishing `RELEASED`. One left by an
+    /// earlier gesture is before the next one's acceptance edge.
+    key_up: Arc<AtomicU64>,
+}
 
 impl CollectionGate {
     pub fn latest(&self) -> u64 {
-        self.0.load(Ordering::Acquire) >> 3
+        self.state.load(Ordering::Acquire) >> STATE_BITS
     }
 
     /// Arms a strictly newer nonzero gesture only after the prior join receipt, or after the
@@ -325,17 +353,20 @@ impl CollectionGate {
     }
 
     fn arm_at(&self, gesture: GestureId, at: Instant) -> Result<Generation, MicError> {
-        let old = self.0.load(Ordering::Acquire);
-        if gesture.0 == 0 || u64::from(gesture.0) <= old >> 3 || old & 7 != 0 && old & 7 != RETIRED
+        let old = self.state.load(Ordering::Acquire);
+        if gesture.0 == 0
+            || u64::from(gesture.0) <= old >> STATE_BITS
+            || old & STATE != 0 && old & STATE != RETIRED
         {
             return Err(MicError::Stale);
         }
-        let key = u64::from(gesture.0) << 3;
-        self.0
+        let key = u64::from(gesture.0) << STATE_BITS;
+        self.state
             .compare_exchange(old, key | ARMED, Ordering::AcqRel, Ordering::Acquire)
             .map_err(|_| MicError::Stale)?;
         Ok(Generation {
-            gate: Arc::clone(&self.0),
+            gate: Arc::clone(&self.state),
+            key_up: Arc::clone(&self.key_up),
             gesture,
             at,
             startup: Arc::new(Startup::default()),
@@ -344,36 +375,70 @@ impl CollectionGate {
 
     /// Normal release can never downgrade an earlier cancellation.
     pub fn release(&self, gesture: GestureId) {
-        transition(&self.0, gesture, RELEASED);
+        #[cfg(windows)]
+        self.release_at(gesture, super::windows::microphone::collection_end);
+        // Only an adapter that reads its device after key-up needs to know when that was.
+        #[cfg(not(windows))]
+        transition(&self.state, gesture, RELEASED);
+    }
+
+    /// Closes collection, then times key-up, then publishes the release. Key-up is the moment
+    /// timed here, right after the gate closes, so whatever a worker takes while still collecting
+    /// came before it. A hold that wasn't collecting has no time, nor does one whose clock can't
+    /// be read.
+    #[cfg_attr(
+        all(not(windows), not(test)),
+        expect(dead_code, reason = "native capture and its tests time key-up")
+    )]
+    fn release_at(&self, gesture: GestureId, clock: impl FnOnce() -> Result<u64, MicError>) {
+        let Some(from) = transition(&self.state, gesture, RELEASING) else {
+            return;
+        };
+        if from == COLLECTING
+            && let Ok(at) = clock()
+        {
+            self.key_up.store(at, Ordering::Relaxed);
+        }
+        transition(&self.state, gesture, RELEASED);
     }
 
     /// Cancellation upgrades normal release and is terminal for this generation.
     pub fn cancel(&self, gesture: GestureId) {
-        transition(&self.0, gesture, CANCELLED);
+        transition(&self.state, gesture, CANCELLED);
     }
 
     /// Reset/input-session loss needs no deferred gesture identifier lookup.
     pub fn cancel_current(&self) {
-        let current = self.0.load(Ordering::Acquire);
-        if let Some(id) = u32::try_from(current >> 3).ok().filter(|id| *id != 0) {
+        let current = self.state.load(Ordering::Acquire);
+        if let Some(id) = u32::try_from(current >> STATE_BITS)
+            .ok()
+            .filter(|id| *id != 0)
+        {
             self.cancel(GestureId(id));
         }
     }
 }
 
-/// An unclaimed generation has no source to join, so any end of it retires it at once.
-fn transition(gate: &AtomicU64, gesture: GestureId, target: u64) {
-    let key = u64::from(gesture.0) << 3;
-    let _unchanged = gate.try_update(Ordering::AcqRel, Ordering::Acquire, |old| {
-        let target = if old & 7 == ARMED { RETIRED } else { target };
-        (old & 7 != 0 && old >> 3 == key >> 3 && old & 7 < target).then_some(key | target)
-    });
+/// Moves the gesture forward to `target` and returns the state it left, or `None` when it is
+/// already there or past it. An unclaimed generation has no source to join, so any end of it
+/// retires it at once.
+fn transition(gate: &AtomicU64, gesture: GestureId, target: u64) -> Option<u64> {
+    let gesture = u64::from(gesture.0);
+    gate.try_update(Ordering::AcqRel, Ordering::Acquire, |old| {
+        let state = old & STATE;
+        let target = if state == ARMED { RETIRED } else { target };
+        (state != 0 && old >> STATE_BITS == gesture && state < target)
+            .then_some(gesture << STATE_BITS | target)
+    })
+    .ok()
+    .map(|old| old & STATE)
 }
 
 /// A checked, single-start generation; cloning it cannot grant a second open.
 #[derive(Clone, Debug)]
 pub struct Generation {
     gate: Arc<AtomicU64>,
+    key_up: Arc<AtomicU64>,
     gesture: GestureId,
     at: Instant,
     startup: Arc<Startup>,
@@ -384,6 +449,8 @@ struct Startup {
     deadline: OnceLock<Instant>,
     /// The acceptance edge in the platform capture clock's units (Windows: QPC in 100 ns).
     accepted_edge: AtomicU64,
+    /// The same moment on the hold limit's clock, read just after it.
+    accepted_at: OnceLock<Instant>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -414,7 +481,7 @@ impl Generation {
     }
 
     pub fn retired(&self) -> bool {
-        self.gate.load(Ordering::Acquire) == (u64::from(self.gesture.0) << 3 | RETIRED)
+        self.gate.load(Ordering::Acquire) == (u64::from(self.gesture.0) << STATE_BITS | RETIRED)
     }
 
     /// Retired, or a newer gesture armed, which needs this one retired first: both read from one
@@ -422,7 +489,7 @@ impl Generation {
     pub fn finished(&self) -> bool {
         let state = self.gate.load(Ordering::Acquire);
         let gesture = u64::from(self.gesture.0);
-        state >> 3 > gesture || state == (gesture << 3 | RETIRED)
+        state >> STATE_BITS > gesture || state == (gesture << STATE_BITS | RETIRED)
     }
 
     /// Claims this generation's single start (`Armed → Opening`), for [`MicOwner::start_reserved`].
@@ -445,7 +512,7 @@ impl Generation {
     }
 
     fn advance(&self, from: u64, to: u64) -> Result<(), MicError> {
-        let key = u64::from(self.gesture.0) << 3;
+        let key = u64::from(self.gesture.0) << STATE_BITS;
         self.gate
             .compare_exchange(key | from, key | to, Ordering::AcqRel, Ordering::Acquire)
             .map(|_| ())
@@ -463,13 +530,15 @@ impl Generation {
         expect(dead_code, reason = "native capture and its tests record the edge")
     )]
     fn accept_edge(&self, clock: impl FnOnce() -> Result<u64, MicError>) -> Result<(), MicError> {
-        if self.gate.load(Ordering::Acquire) != (u64::from(self.gesture.0) << 3 | RUNNING) {
+        if self.gate.load(Ordering::Acquire) != (u64::from(self.gesture.0) << STATE_BITS | RUNNING)
+        {
             return Err(MicError::Stale);
         }
         let edge = clock()?;
         if edge == 0 {
             return Err(MicError::Timestamp);
         }
+        self.startup.accepted_at.get_or_init(Instant::now);
         self.startup
             .accepted_edge
             .compare_exchange(0, edge, Ordering::Relaxed, Ordering::Relaxed)
@@ -478,32 +547,47 @@ impl Generation {
     }
 
     #[cfg_attr(
-        all(not(windows), not(test)),
+        not(test),
         expect(
             dead_code,
-            reason = "native capture and its tests poll collection authority"
+            reason = "only the dormant Mac capture and tests poll collection authority"
         )
     )]
     pub(super) fn collecting(&self, session: &AtomicBool) -> bool {
         self.mode(session, Instant::now()) == Ok(Mode::Collecting)
     }
 
-    /// The collecting transition publishes the acceptance timestamp to the capture worker.
+    /// Where a released hold's audio ends: key-up or the hold limit, whichever came first, in the
+    /// packets' 100 ns units. Waits out a release still timing key-up, so hold no native buffer
+    /// here. `None` when nothing more may be kept: a hold that never collected, whose key-up has
+    /// no time, or that ended any other way.
+    #[cfg_attr(
+        all(not(windows), not(test)),
+        expect(dead_code, reason = "native capture and its tests cut at key-up")
+    )]
+    pub(super) fn audio_end(&self, session: &AtomicBool) -> Option<u64> {
+        let releasing = u64::from(self.gesture.0) << STATE_BITS | RELEASING;
+        while self.mode(session, Instant::now()) == Ok(Mode::Release) {
+            if self.gate.load(Ordering::Acquire) == releasing {
+                thread::yield_now();
+                continue;
+            }
+            let start = self.startup.accepted_edge.load(Ordering::Relaxed);
+            let accepted_at = self.startup.accepted_at.get()?;
+            let left = self.hold_deadline().saturating_duration_since(*accepted_at);
+            let limit = u64::try_from(left.as_nanos() / 100)
+                .map_or(u64::MAX, |left| start.saturating_add(left));
+            let end = self.key_up.load(Ordering::Relaxed).min(limit);
+            return (start < end).then_some(end);
+        }
+        None
+    }
+
+    /// The acceptance edge for audio captured while collecting. It survives key-up, which ends
+    /// what may be kept but not what was; a cancel, session loss or deadline ends it.
     #[cfg_attr(
         all(not(windows), not(test)),
         expect(dead_code, reason = "native capture and its tests read the edge")
-    )]
-    pub(super) fn capture_cutoff(&self, session: &AtomicBool) -> Option<u64> {
-        self.collecting(session)
-            .then(|| self.startup.accepted_edge.load(Ordering::Relaxed))
-    }
-
-    /// The acceptance edge for cycles a native ring committed while collecting. Unlike
-    /// [`Self::capture_cutoff`] it survives key-up, which bars new copies but keeps those; a
-    /// cancel, session loss or deadline ends it.
-    #[cfg_attr(
-        any(not(test), not(target_os = "macos")),
-        expect(dead_code, reason = "only the Mac drain keeps committed cycles")
     )]
     pub(super) fn committed_cutoff(&self, session: &AtomicBool) -> Option<u64> {
         matches!(
@@ -515,14 +599,14 @@ impl Generation {
 
     pub fn mode(&self, session: &AtomicBool, now: Instant) -> Result<Mode, MicError> {
         let state = self.gate.load(Ordering::Acquire);
-        if state >> 3 != u64::from(self.gesture.0) {
+        if state >> STATE_BITS != u64::from(self.gesture.0) {
             return Err(MicError::Stale);
         }
         let error = if !session.load(Ordering::Acquire) {
             Some(MicError::SessionLost)
-        } else if (state & 7 < COLLECTING
+        } else if (state & STATE < COLLECTING
             && self.startup.deadline.get().is_some_and(|end| now >= *end))
-            || (state & 7 < RELEASED && now.saturating_duration_since(self.at) >= HOLD_LIMIT)
+            || (state & STATE < RELEASING && now.saturating_duration_since(self.at) >= HOLD_LIMIT)
         {
             Some(MicError::Deadline)
         } else {
@@ -532,10 +616,10 @@ impl Generation {
             self.cancel();
             return Err(error);
         }
-        match state & 7 {
+        match state & STATE {
             ARMED..=RUNNING => Ok(Mode::Preparing),
             COLLECTING => Ok(Mode::Collecting),
-            RELEASED => Ok(Mode::Release),
+            RELEASING | RELEASED => Ok(Mode::Release),
             _ => Err(MicError::Cancelled),
         }
     }

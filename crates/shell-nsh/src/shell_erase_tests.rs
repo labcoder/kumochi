@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use async_channel::Receiver;
 use kumochi_protocol::message::{
     AppearanceSettings, AssistantName, Backdrop, Category, ControlToBrain, DockPosition,
-    EraseState, Incarnation, KumoRate, Look, Remaining, SettingsOp,
+    EraseState, ErrorKey, Incarnation, KumoRate, Look, Remaining, SettingsOp, UserError,
 };
 use kumochi_shell_core::link::{LinkEvent, LinkHandle, LinkState, Session};
 use kumochi_shell_core::onboarding::Welcome;
@@ -192,13 +192,17 @@ fn welcome_and_privacy_agree_on_whether_a_talk_hold_can_share_the_screen() {
         }
     }
 
-    let capable = "With screen sharing on, releasing the default talk shortcut can send one screenshot of the display under your pointer with your words to your selected model, if it supports screenshots. If you use Claude Code, its local process handles the image and may keep a copy. The image isn’t saved in chat history.";
+    let capable = "With screen sharing on, releasing the talk shortcut can send one screenshot of the display under your pointer with your words to your selected model, if it supports screenshots. If you use Claude Code, its local process handles the image and may keep a copy. The image isn’t saved in chat history.";
     let save_only = "The shortcut can’t take or send screenshots in this session. The setting saves your choice, which may apply after a restart.";
     for (drawing, counter, expected) in [
-        (false, false, save_only),
-        (false, true, save_only),
-        (true, false, save_only),
-        (true, true, capable),
+        (false, Some(false), save_only),
+        (false, Some(true), save_only),
+        (true, Some(false), save_only),
+        (true, Some(true), capable),
+        #[cfg(windows)]
+        (true, None, capable),
+        #[cfg(target_os = "macos")]
+        (true, None, save_only),
     ] {
         let (link, heard) = recording();
         let mut shell = if drawing {
@@ -210,7 +214,16 @@ fn welcome_and_privacy_agree_on_whether_a_talk_hold_can_share_the_screen() {
         } else {
             Shell::new(link)
         };
-        shell.counter = counter.then_some::<fn() -> i64>(|| 0);
+        if let Some(counter) = counter {
+            shell.counter = counter.then_some::<fn() -> i64>(|| 0);
+        } else {
+            assert!(<crate::platform::Os as crate::platform::Watch>::INPUT_COUNTER.is_some());
+            assert_eq!(
+                <crate::platform::Os as crate::platform::Watch>::RELEASE_COUNTER.is_some(),
+                expected == capable,
+                "the platform's own release counter"
+            );
+        }
         shell.show(Page::Welcome(Welcome::Shortcut));
         shell.erase_screen();
         SCREEN.set(Some(shell.screen));
@@ -234,7 +247,7 @@ fn welcome_and_privacy_agree_on_whether_a_talk_hold_can_share_the_screen() {
         assert_eq!(
             copy,
             [expected, expected],
-            "drawing={drawing}, counter={counter}"
+            "drawing={drawing}, counter={counter:?}"
         );
         assert!(texts.contains(&"You can turn screen sharing off in Settings → Privacy."));
         assert!(!texts.iter().any(|text| text.contains("Try it here")));
@@ -290,12 +303,7 @@ fn the_erase_receipt_belongs_to_the_first_visit_to_language() {
         (
             false,
             3,
-            vec![
-                format!(
-                    "{COMPLETE} Not all provider sign-outs were confirmed. You can check your sessions with your providers."
-                ),
-                catalog().erase_others_left(3),
-            ],
+            vec![COMPLETE.to_owned(), catalog().erase_others_left(3)],
         ),
     ] {
         let mut shell = Shell::new(LinkHandle::detached());
@@ -335,10 +343,7 @@ fn the_erase_receipt_belongs_to_the_first_visit_to_language() {
             press(&mut shell, Press::Close { window });
             press(&mut shell, Press::Unshown { window });
         }
-        let expected = Some(Notice {
-            remote_confirmed,
-            others,
-        });
+        let expected = Some(Notice { others });
         assert_eq!(shell.screen.welcome.notice, expected);
         assert_eq!(mounted_erase_receipt(&shell.screen), lines);
         let welcome_window = shell.screen.window;
@@ -380,13 +385,7 @@ fn finish_later_while_offline_spends_the_receipt_without_finishing() {
     });
     shell.apply(fresh(1));
     shell.erase_screen();
-    assert_eq!(
-        shell.screen.welcome.notice,
-        Some(Notice {
-            remote_confirmed: false,
-            others: 0
-        })
-    );
+    assert_eq!(shell.screen.welcome.notice, Some(Notice { others: 0 }));
     sent(&heard);
     shell.apply(LinkEvent::State(LinkState::Reconnecting));
     close(&mut shell);
@@ -481,12 +480,14 @@ fn welcome_resumes_saved_progress_and_only_ready_can_finish() {
         (OnboardingStep::Greeting, Welcome::Greeting),
         (OnboardingStep::YourName, Welcome::YourName),
         (OnboardingStep::Accounts, Welcome::Connect),
+        (OnboardingStep::Permissions, Welcome::Voice),
         (OnboardingStep::Voice, Welcome::Voice),
         (OnboardingStep::Shortcut, Welcome::Shortcut),
         (OnboardingStep::Ready, Welcome::Ready),
     ] {
         let (link, heard) = recording();
         let mut shell = Shell::new(link);
+        shell.grants = kumochi_shell_core::grants::Grants::new(&[]);
         connect(&mut shell, 1);
         let mut event = fresh(1);
         let LinkEvent::Settings { view, .. } = &mut event else {
@@ -538,6 +539,12 @@ fn welcome_resumes_saved_progress_and_only_ready_can_finish() {
                 answer: true,
             });
             shell.erase_screen();
+            assert_eq!(shell.screen.page, Page::Welcome(Welcome::Ready));
+            shell.native(
+                NativeEvent::Tick,
+                Instant::now() + super::welcome::DEPARTURE,
+            );
+            shell.erase_screen();
             assert_eq!(shell.screen.page, Page::Hidden);
         } else {
             assert_eq!(sent(&heard), []);
@@ -548,12 +555,180 @@ fn welcome_resumes_saved_progress_and_only_ready_can_finish() {
     }
 }
 
+/// Settings for a profile whose Welcome is at Ready, its dock saved at the bottom left.
+fn at_ready(generation: u64) -> LinkEvent {
+    let mut event = settings_at(generation, DockPosition::BottomLeft);
+    let LinkEvent::Settings { view, .. } = &mut event else {
+        unreachable!("the fixture sends settings")
+    };
+    view.onboarded = false;
+    view.onboarding_from = kumochi_protocol::message::OnboardingStep::Ready;
+    event
+}
+
+/// The brain's answer that finishes the profile `at_ready` opened.
+fn finished(generation: u64) -> LinkEvent {
+    let mut event = at_ready(generation);
+    let LinkEvent::Settings { view, answer, .. } = &mut event else {
+        unreachable!("the fixture sends settings")
+    };
+    view.onboarded = true;
+    *answer = true;
+    event
+}
+
+/// Welcome on Ready over a placed dock, with nothing owed or sent yet.
+fn ready_over_a_dock(now: Instant) -> (Shell, Receiver<ControlToBrain>) {
+    let (mut shell, heard) = placed_with_a_profile(now);
+    shell.apply(at_ready(1));
+    shell.erase_screen();
+    assert_eq!(shell.screen.page, Page::Welcome(Welcome::Ready));
+    sent(&heard);
+    shell.owed.clear();
+    (shell, heard)
+}
+
+fn opens_peek(shell: &Shell) -> bool {
+    shell.owed.iter().any(
+        |owed| matches!(owed, Owed::Next(Next::Present(p)) if p.peek == Some(Visibility::Open)),
+    )
+}
+
+/// The brain's accepted finish for what Ready's Finish asked, and the wake the leave armed.
+fn leave_begun(shell: &mut Shell, heard: &Receiver<ControlToBrain>) -> Instant {
+    welcome_input(shell, 1, WelcomeInput::Finish);
+    assert_eq!(
+        sent(heard),
+        [ControlToBrain::Settings(SettingsOp::FinishOnboarding)]
+    );
+    let before = Instant::now();
+    shell.apply(finished(1));
+    let after = Instant::now();
+    shell.erase_screen();
+    let wakes: Vec<_> = shell
+        .owed
+        .iter()
+        .filter_map(|owed| match owed {
+            Owed::Next(Next::Wake(at)) => Some(*at),
+            _ => None,
+        })
+        .collect();
+    let [until] = wakes[..] else {
+        panic!("one wake for the leave, not {wakes:?}");
+    };
+    assert!(
+        (before + super::welcome::DEPARTURE..=after + super::welcome::DEPARTURE).contains(&until),
+        "the leave lasts the departure"
+    );
+    until
+}
+
+/// Requirement 2.7 without a moving window: an accepted finish this window asked for keeps Ready
+/// up while Kumo leaves toward the dock, then closes it and opens the peek in one turn. Mutation:
+/// close on the accepted view (main's behaviour), or drop the landing.
+#[test]
+fn an_asked_finish_keeps_ready_while_kumo_leaves_then_opens_the_peek() {
+    let now = Instant::now();
+    let (mut shell, heard) = ready_over_a_dock(now);
+    let until = leave_begun(&mut shell, &heard);
+    assert_eq!(shell.screen.page, Page::Welcome(Welcome::Ready));
+    assert_eq!(
+        shell.screen.welcome.leaving,
+        Some([-1, 1]),
+        "toward the saved bottom-left dock"
+    );
+    assert!(shell.screen.welcome.saving, "the page's buttons are off");
+    assert!(!opens_peek(&shell), "nothing opens over Welcome");
+
+    shell.owed.clear();
+    welcome_input(&mut shell, 1, WelcomeInput::Back);
+    let early = until
+        .checked_sub(Duration::from_millis(1))
+        .expect("the leave began after the clock's start");
+    shell.native(NativeEvent::Woke(until), early);
+    shell.erase_screen();
+    assert_eq!(
+        shell.screen.page,
+        Page::Welcome(Welcome::Ready),
+        "neither a press nor an early wake ends the leave"
+    );
+    assert!(
+        shell
+            .owed
+            .iter()
+            .any(|owed| matches!(owed, Owed::Next(Next::Wake(at)) if *at == until)),
+        "an early wake is asked for again"
+    );
+
+    shell.owed.clear();
+    shell.native(NativeEvent::Woke(until), until);
+    shell.erase_screen();
+    assert_eq!(shell.screen.page, Page::Hidden);
+    assert_eq!(shell.screen.welcome.leaving, None);
+    assert!(opens_peek(&shell), "Kumo arrives on the dock's peek");
+    assert_eq!(sent(&heard), [], "the leave sends the brain nothing");
+
+    shell.owed.clear();
+    shell.native(NativeEvent::Tick, until + Duration::from_millis(1));
+    assert!(!presents(&shell), "the landing happens once");
+}
+
+/// Only a finish this window asked for plays the leave; a link drop keeps the ask (the landing a
+/// reconnect used to lose), and closing the window or Esc mid-leave lands at once.
+#[test]
+fn an_unasked_finish_closes_quietly_and_an_asked_one_survives_a_reconnect_and_a_close() {
+    let now = Instant::now();
+    let (mut shell, _) = ready_over_a_dock(now);
+    shell.apply(finished(1));
+    shell.erase_screen();
+    assert_eq!(shell.screen.page, Page::Hidden);
+    assert!(!opens_peek(&shell), "nothing this window asked for");
+    assert!(
+        !shell
+            .owed
+            .iter()
+            .any(|owed| matches!(owed, Owed::Next(Next::Wake(_)))),
+        "no leave was armed"
+    );
+
+    let exits: [fn(u64) -> Press; 2] = [
+        |window| Press::Close { window },
+        |window| Press::WelcomeEscape { window },
+    ];
+    for exit in exits {
+        let (mut shell, heard) = ready_over_a_dock(now);
+        welcome_input(&mut shell, 1, WelcomeInput::Finish);
+        sent(&heard);
+        connect(&mut shell, 2);
+        shell.apply(finished(2));
+        shell.erase_screen();
+        assert_eq!(
+            shell.screen.page,
+            Page::Welcome(Welcome::Ready),
+            "a finish the brain took before the drop still plays the leave"
+        );
+        assert_eq!(shell.screen.welcome.leaving, Some([-1, 1]));
+        shell.owed.clear();
+        let window = shell.screen.window;
+        press(&mut shell, exit(window));
+        assert_eq!(shell.screen.page, Page::Hidden);
+        assert!(opens_peek(&shell), "leaving early lands at once");
+        shell.owed.clear();
+        shell.native(
+            NativeEvent::Tick,
+            Instant::now() + super::welcome::DEPARTURE,
+        );
+        assert!(!presents(&shell), "and its wake lands nothing more");
+    }
+}
+
 #[test]
 fn continue_records_each_step_without_requiring_an_account_or_name() {
     use kumochi_protocol::message::OnboardingStep;
 
     let (link, heard) = recording();
     let mut shell = Shell::new(link);
+    shell.grants = kumochi_shell_core::grants::Grants::new(&[]);
     connect(&mut shell, 1);
     shell.apply(fresh(1));
     shell.erase_screen();
@@ -578,6 +753,60 @@ fn continue_records_each_step_without_requiring_an_account_or_name() {
             )]
         );
     }
+}
+
+#[test]
+fn welcome_with_grant_rows_records_permissions_without_waiting_for_access() {
+    use kumochi_protocol::message::OnboardingStep;
+    use kumochi_shell_core::grants::{Grant, Grants};
+    use kumochi_shell_core::onboarding::WelcomePages;
+
+    let (link, heard) = recording();
+    let mut shell = Shell::new(link);
+    shell.grants = Grants::new(&[Grant::Keys]);
+    connect(&mut shell, 1);
+    let LinkEvent::Settings { mut view, .. } = fresh(1) else {
+        unreachable!("fixture settings");
+    };
+    view.onboarding_from = OnboardingStep::Accounts;
+    shell.apply(LinkEvent::Settings {
+        generation: 1,
+        view: view.clone(),
+        answer: false,
+    });
+    shell.erase_screen();
+    sent(&heard);
+    assert_eq!(shell.screen.page, Page::Welcome(Welcome::Connect));
+    welcome_input(&mut shell, 1, WelcomeInput::Continue);
+    assert_eq!(shell.screen.page, Page::Welcome(Welcome::Permissions));
+    assert_eq!(shell.screen.welcome.pages, WelcomePages::WithPermissions);
+    assert_eq!(
+        sent(&heard),
+        [ControlToBrain::Settings(
+            SettingsOp::CompleteOnboardingStep(OnboardingStep::Accounts)
+        )]
+    );
+    welcome_input(&mut shell, 1, WelcomeInput::Continue);
+    assert_eq!(shell.screen.page, Page::Welcome(Welcome::Voice));
+    assert_eq!(
+        sent(&heard),
+        [ControlToBrain::Settings(
+            SettingsOp::CompleteOnboardingStep(OnboardingStep::Permissions)
+        )]
+    );
+    welcome_input(&mut shell, 1, WelcomeInput::Back);
+    assert_eq!(shell.screen.page, Page::Welcome(Welcome::Permissions));
+
+    let mut resumed = Shell::new(LinkHandle::detached());
+    resumed.grants = Grants::new(&[Grant::Keys]);
+    connect(&mut resumed, 1);
+    view.onboarding_from = OnboardingStep::Permissions;
+    resumed.apply(LinkEvent::Settings {
+        generation: 1,
+        view,
+        answer: false,
+    });
+    assert_eq!(resumed.page, Page::Welcome(Welcome::Permissions));
 }
 
 #[test]
@@ -1596,6 +1825,7 @@ fn appearance_projects_initial_live_and_reconnected_settings_but_not_stale_views
             look: Look::Dusk,
             backdrop: Backdrop::Blurred,
             kumo_rate: KumoRate::Balanced,
+            ..AppearanceSettings::default()
         }]
     );
     view(&mut shell, 1, Look::Day, Backdrop::Blurred, Update::Answer);
@@ -1607,11 +1837,13 @@ fn appearance_projects_initial_live_and_reconnected_settings_but_not_stale_views
                 look: Look::Day,
                 backdrop: Backdrop::Blurred,
                 kumo_rate: KumoRate::Balanced,
+                ..AppearanceSettings::default()
             },
             AppearanceSettings {
                 look: Look::Day,
                 backdrop: Backdrop::Solid,
                 kumo_rate: KumoRate::Balanced,
+                ..AppearanceSettings::default()
             },
         ]
     );
@@ -1639,6 +1871,7 @@ fn appearance_projects_initial_live_and_reconnected_settings_but_not_stale_views
             look: Look::Day,
             backdrop: Backdrop::Solid,
             kumo_rate: KumoRate::Balanced,
+            ..AppearanceSettings::default()
         }]
     );
 }
@@ -1799,6 +2032,8 @@ fn first_light_voice_refuses_old_presses_without_starting_work_or_changing_choic
         view: VoiceView {
             speech_input: PartState::NotInstalled,
             spoken_replies: PartState::Ready,
+            multilingual: None,
+            gpu: None,
         },
     });
     shell.check.start = Some(Box::new(|_, _| panic!("capture must not start")));
@@ -1866,6 +2101,8 @@ fn windows_voice_offers_both_models_and_refreshes_the_microphone() {
         view: VoiceView {
             speech_input: PartState::NotInstalled,
             spoken_replies: PartState::NotInstalled,
+            multilingual: None,
+            gpu: None,
         },
     });
     let section = shell.prefs.voice_section(shell.voice_host());
@@ -1898,6 +2135,8 @@ fn settings_rechecks_each_model_before_acting_on_a_stale_row() {
         view: VoiceView {
             speech_input: PartState::NotInstalled,
             spoken_replies: PartState::Ready,
+            multilingual: None,
+            gpu: None,
         },
     });
     let wired = shell.prefs.voice_section(shell.voice_host());
@@ -1934,6 +2173,99 @@ fn settings_rechecks_each_model_before_acting_on_a_stale_row() {
         sent(&heard),
         [ControlToBrain::Settings(SettingsOp::SetHoldToTalk(false))]
     );
+}
+
+/// The host installs the other voice and saves a language only where the brain offers that voice.
+#[test]
+fn the_other_voice_and_its_language_are_taken_only_where_offered() {
+    use crate::platform::settings_view::VoicePress;
+    use kumochi_protocol::message::{PartState, SpokenLanguage, VoiceView};
+    use kumochi_protocol::voice::VoicePart;
+
+    let (mut shell, heard, panel) = with_panel(Instant::now());
+    shell.voice_models = super::VoiceModels::BOTH;
+    let offer = |shell: &mut Shell, multilingual| {
+        shell.apply(LinkEvent::Voice {
+            generation: 1,
+            view: VoiceView {
+                speech_input: PartState::NotInstalled,
+                spoken_replies: PartState::Ready,
+                multilingual,
+                gpu: None,
+            },
+        });
+    };
+    let press = |shell: &mut Shell, press| {
+        let press = SettingsPress::Voice {
+            generation: 1,
+            press,
+        };
+        in_panel(shell, panel, press);
+        sent(&heard)
+    };
+    offer(&mut shell, None);
+    sent(&heard);
+    let spanish = VoicePress::Language(SpokenLanguage::Spanish);
+    assert_eq!(press(&mut shell, spanish), []);
+    offer(&mut shell, Some(PartState::NotInstalled));
+    let section = shell.prefs.voice_section(shell.voice_host());
+    let install = section.languages.expect("offered").model.setup;
+    let install = install.expect("install the voice");
+    assert_eq!(
+        press(&mut shell, VoicePress::Model(install)),
+        [ControlToBrain::Settings(SettingsOp::InstallVoice(
+            VoicePart::SpokenRepliesMultilingual
+        ))]
+    );
+    assert_eq!(
+        press(&mut shell, spanish),
+        [ControlToBrain::Settings(SettingsOp::SetSpokenLanguage(
+            SpokenLanguage::Spanish
+        ))]
+    );
+    offer(&mut shell, None);
+    assert_eq!(press(&mut shell, VoicePress::Model(install)), []);
+}
+
+#[test]
+fn the_graphics_cards_voice_is_installed_only_where_offered() {
+    use crate::platform::settings_view::VoicePress;
+    use kumochi_protocol::message::{CardVoice, PartState, VoiceView};
+    use kumochi_protocol::voice::VoicePart;
+
+    let (mut shell, heard, panel) = with_panel(Instant::now());
+    shell.voice_models = super::VoiceModels::BOTH;
+    let offer = |shell: &mut Shell, gpu| {
+        shell.apply(LinkEvent::Voice {
+            generation: 1,
+            view: VoiceView {
+                speech_input: PartState::NotInstalled,
+                spoken_replies: PartState::Ready,
+                multilingual: None,
+                gpu,
+            },
+        });
+    };
+    let absent = CardVoice {
+        state: PartState::NotInstalled,
+        setup: true,
+        files: false,
+    };
+    offer(&mut shell, Some(absent));
+    let section = shell.prefs.voice_section(shell.voice_host());
+    let install = section.graphics_card.expect("offered").setup;
+    let press = SettingsPress::Voice {
+        generation: 1,
+        press: VoicePress::Model(install.expect("install the voice")),
+    };
+    let part = VoicePart::SpokenRepliesGpu;
+    let sends = [ControlToBrain::Settings(SettingsOp::InstallVoice(part))];
+    for (gpu, sends) in [(None, &[][..]), (Some(absent), &sends)] {
+        offer(&mut shell, gpu);
+        sent(&heard);
+        in_panel(&mut shell, panel, press.clone());
+        assert_eq!(sent(&heard), sends);
+    }
 }
 
 #[test]
@@ -1983,6 +2315,8 @@ fn welcome_voice_refuses_model_setup_and_removal_but_saves_choices() {
         view: VoiceView {
             speech_input: PartState::NotInstalled,
             spoken_replies: PartState::Ready,
+            multilingual: None,
+            gpu: None,
         },
     });
     shell.erase_screen();
@@ -2299,6 +2633,40 @@ fn the_frame_rate_choice_reaches_the_same_queue_and_waits_for_its_saved_answer()
             _ => None,
         }),
         Some(KumoRate::Uncapped),
+    );
+}
+
+/// A refused microphone or frame rate reaches its row with the brain's own reason.
+#[test]
+fn a_refused_microphone_or_frame_rate_reaches_its_row_with_its_reason() {
+    use kumochi_shell_core::settings::Save;
+
+    let (mut shell, heard, _panel) = with_panel(Instant::now());
+    sent(&heard);
+    let id = kumochi_protocol::message::MicrophoneId::new("usb").unwrap();
+    for save in [
+        Save::Microphone(Some(id)),
+        Save::Appearance(AppearanceChange::KumoRate(KumoRate::Uncapped)),
+    ] {
+        let session = shell.session.as_ref();
+        let pair = session.map(|session| (&shell.link, session));
+        assert_eq!(shell.prefs.apply_save(save, pair).result, Ok(true));
+        shell.apply(LinkEvent::Error {
+            generation: 1,
+            error: ErrorKey::ConfigUnreadable.into(),
+        });
+        let mut kept = settings_at(1, DockPosition::Center);
+        if let LinkEvent::Settings { answer, .. } = &mut kept {
+            *answer = true;
+        }
+        shell.apply(kept);
+    }
+    shell.erase_screen();
+    let microphone = shell.microphone_view().refused;
+    let rate = shell.screen.general.rate_error.clone();
+    assert_eq!(
+        [microphone, rate].map(|error| error.as_ref().map(UserError::key)),
+        [Some(ErrorKey::ConfigUnreadable); 2]
     );
 }
 

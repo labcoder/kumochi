@@ -4,14 +4,14 @@
 use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, Read as _};
 use std::os::unix::fs::PermissionsExt as _;
-use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
+use super::super::mac_group::Group;
 use super::tests::exited_within;
-use super::{HelpersLock, Job, KillRefused, admit_helpers, faults};
+use super::{HelpersLock, Job, KillRefused, LeafLaunch, admit_helpers, faults};
 use crate::runtime::Stage;
 use crate::startup::parent_bound::gate::admitting;
 use crate::startup::parent_bound::{HelpersGate, joined};
@@ -21,16 +21,34 @@ const BOUND: Duration = Duration::from_secs(10);
 const SPEECH: &str = crate::SPEECH_WORKER;
 const BRAIN: &str = "KUMOCHI_HELPERS_TEST_BRAIN";
 const HERE: &str = "platform::unix::process::helpers_tests::";
+const LEAF_PID: &str = "leaf.pid";
 const RETRY: Duration = Duration::from_millis(20);
+const ADMIT: &str = concat!(
+    "printf '\\0010123456789abcdef' >&3\n",
+    "/bin/dd bs=1 count=122 <&3 >/dev/null 2>/dev/null || exit 1\n",
+    "printf '\\003' >&3\n",
+);
 
-/// The lock file and an executable leaf image in a fresh scratch folder.
+/// The lock file and an executable leaf image in a fresh scratch folder. The image has already run
+/// once: macOS checks a new executable the first time it runs, one at a time across the whole Mac,
+/// and on a busy one that can outlast a test's deadline. A shipped leaf runs its brain's own image,
+/// which has passed.
 fn fixture(label: &str, leaf: &str) -> (Scratch, PathBuf, PathBuf) {
     let scratch = Scratch::new(label);
     std::fs::create_dir_all(scratch.dir()).expect("scratch");
     let lock = scratch.dir().join("edition.helpers.lock");
     let image = scratch.dir().join("leaf");
-    std::fs::write(&image, format!("#!/bin/sh\n{leaf}")).expect("the leaf image");
+    let script = format!("#!/bin/sh\n[ $# -gt 0 ] || exit 0\n{leaf}");
+    std::fs::write(&image, script).expect("the leaf image");
     std::fs::set_permissions(&image, std::fs::Permissions::from_mode(0o700)).expect("executable");
+    let spawning = crate::platform::spawn_lock();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "one child, started under the spawn lock and reaped here"
+    )]
+    let mut first = Command::new(&image).spawn().expect("the first run");
+    drop(spawning);
+    assert!(first.wait().expect("its end").success());
     (scratch, lock, image)
 }
 
@@ -71,13 +89,13 @@ fn frees_within(path: &Path, bound: Duration) -> bool {
 }
 
 /// A production job starts only the image it recorded, with one argument naming a leaf role; the
-/// leaf gets the lock on 4 and nothing on 3 or 5. Mutation: drop the image check.
+/// leaf gets the admission socket on 3, the lock on 4 and nothing on 5.
 #[test]
 fn an_admitted_job_starts_only_its_own_image_in_a_leaf_role() {
     let leaf =
-        "[ -e /dev/fd/4 ] && [ ! -e /dev/fd/3 ] && [ ! -e /dev/fd/5 ] && printf '%s' \"$1\"\n";
+        "[ -e /dev/fd/4 ] && [ ! -e /dev/fd/5 ] && printf '%s' \"$1\" >&3 && printf '%s' \"$1\"\n";
     let (_scratch, path, image) = fixture("helpers-launch", leaf);
-    let job = Job::admitted(held(&path), image.clone()).expect("the job");
+    let job = Job::admitted(held(&path), image.clone(), LeafLaunch::fixture()).expect("the job");
     let foreign = Path::new("/bin/sh");
     for (exe, arg) in [
         (foreign, SPEECH),
@@ -102,67 +120,168 @@ fn an_admitted_job_starts_only_its_own_image_in_a_leaf_role() {
     );
 }
 
-/// Stands in for a brain when the parent test runs it: holds the lock, starts one leaf, prints its
+#[test]
+fn a_leaf_can_acknowledge_and_then_observe_framing_eof() {
+    let (_scratch, path, image) = fixture(
+        "helpers-admission",
+        &format!("{ADMIT}if ! read line; then printf 'eof'; fi\n"),
+    );
+    let job = Job::admitted(held(&path), image.clone(), LeafLaunch::fixture()).unwrap();
+    let (mut helper, super::ChildPipes { stdin, mut stdout }) =
+        Job::spawn_piped(&image, SPEECH, &[&job]).unwrap();
+    assert_eq!(helper.admit().map_err(|error| error.kind()), Ok(()));
+    assert_eq!(
+        helper.admit().map_err(|error| error.kind()),
+        Err(ErrorKind::InvalidInput)
+    );
+    assert!(!helper.exits_within(Duration::ZERO).unwrap());
+    drop(stdin);
+    assert!(helper.exits_within(BOUND).unwrap());
+    let mut sent = String::new();
+    stdout.read_to_string(&mut sent).unwrap();
+    assert_eq!((helper.exit_code().unwrap(), sent.as_str()), (0, "eof"));
+}
+
+#[cfg(speech_leaf_fixture)]
+#[tokio::test]
+async fn speech_fixture_confirms_loss_without_launching_a_replacement() {
+    use crate::speech::{Generation, SpeechError, SpeechSupervisor};
+
+    let (_scratch, path, image) = fixture(
+        "single-speech-leaf",
+        &format!(
+            "printf 'start\\n' >> \"${{0%/*}}/starts\"\n{ADMIT}/bin/dd bs=1 count=1 >/dev/null 2>/dev/null\nexit 1\n"
+        ),
+    );
+    let job = Arc::new(Job::admitted(held(&path), image.clone(), LeafLaunch::fixture()).unwrap());
+    let speech = SpeechSupervisor::start_once(image.clone(), Arc::clone(&job)).unwrap();
+    let mut exits = speech.exits();
+    let second = || Job::spawn_piped(&image, SPEECH, &[&job]).map(drop);
+    assert_eq!(second().unwrap_err().kind(), ErrorKind::Other);
+    assert!(matches!(
+        speech.unload_owned(Generation(0)).await,
+        Err(SpeechError::WorkerLost)
+    ));
+    let exit = tokio::time::timeout(BOUND, exits.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((exit.generation, exit.confirmed), (Generation(0), true));
+    assert_eq!(second().unwrap_err().kind(), ErrorKind::Other);
+    assert_eq!(
+        std::fs::read_to_string(image.with_file_name("starts")).unwrap(),
+        "start\n"
+    );
+    job.all_reaped().unwrap();
+}
+
+#[tokio::test]
+async fn speech_fixture_restarts_after_the_previous_leaf_has_been_reaped() {
+    use crate::speech::{Generation, SpeechError, SpeechSupervisor};
+    use crate::supervise::Dispatch;
+
+    let (_scratch, path, image) = fixture(
+        "restart-speech-leaf",
+        &format!(
+            "{ADMIT}marker=\"${{0%/*}}/started\"\nif [ -f \"$marker\" ]; then while read -r line; do :; done; exit 0; fi\n\
+             : > \"$marker\"\n/bin/dd bs=1 count=1 >/dev/null 2>/dev/null\nexit 1\n"
+        ),
+    );
+    let job = Arc::new(Job::admitted(held(&path), image.clone(), LeafLaunch::fixture()).unwrap());
+    let speech = SpeechSupervisor::start(image, Arc::clone(&job)).unwrap();
+    let mut exits = speech.exits();
+    assert_eq!(
+        speech.unload_owned(Generation(0)).await,
+        Err(SpeechError::WorkerLost)
+    );
+    let exit = tokio::time::timeout(BOUND, exits.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((exit.generation, exit.confirmed), (Generation(0), true));
+    let (send, mut dispatch) = tokio::sync::watch::channel(Dispatch::Pending);
+    tokio::select! {
+        result = dispatch.changed() => result.unwrap(),
+        _ = speech.load_tracked(PathBuf::new(), PathBuf::new(), send) => panic!("replacement never held the request"),
+    }
+    assert_eq!(*dispatch.borrow(), Dispatch::Dispatched(Generation(1)));
+    let ending = speech.ending();
+    job.refuse();
+    drop(speech);
+    assert!(ending.confirmed().await);
+    job.all_reaped().unwrap();
+}
+
+#[tokio::test]
+async fn the_supervisor_abandons_and_reaps_a_leaf_that_refuses_admission() {
+    let (_scratch, path, image) = fixture(
+        "helpers-supervisor-refusal",
+        "printf '\\3770123456789abcdef' >&3\nread line\n",
+    );
+    let job = Arc::new(Job::admitted(held(&path), image.clone(), LeafLaunch::fixture()).unwrap());
+    let refused = crate::speech::SpeechSupervisor::start(image, Arc::clone(&job));
+    assert_eq!(
+        refused.map(drop).map_err(|error| error.kind()),
+        Err(ErrorKind::InvalidData)
+    );
+    assert_eq!(job.all_reaped().map_err(|error| error.kind()), Ok(()));
+}
+
+#[test]
+fn retirement_ends_a_registered_leaf_during_its_exchange() {
+    let (_scratch, path, image) = fixture("helpers-retire-admission", "exec /bin/sleep 30\n");
+    let job = Job::admitted(held(&path), image.clone(), LeafLaunch::fixture()).unwrap();
+    let (mut helper, _pipes) = Job::spawn_piped(&image, SPEECH, &[&job]).unwrap();
+    let retiring = std::thread::scope(|scope| {
+        let exchange = scope.spawn(|| helper.admit().map_err(|error| error.kind()));
+        job.refuse();
+        assert_eq!(
+            job.retire_by(Instant::now() + BOUND)
+                .map_err(|error| error.kind()),
+            Ok(())
+        );
+        exchange.join().unwrap()
+    });
+    assert_eq!(retiring, Err(ErrorKind::UnexpectedEof));
+    assert_eq!(
+        helper.admit().map_err(|error| error.kind()),
+        Err(ErrorKind::InvalidInput)
+    );
+    assert_eq!(job.all_reaped().map_err(|error| error.kind()), Ok(()));
+}
+
+/// Stands in for a brain when the parent test runs it: holds the lock, starts one leaf, records its
 /// pid and exits without its job's cleanup, as a crashed brain would.
 fn brain_child(scratch: &Path) {
     let path = scratch.join("edition.helpers.lock");
-    let job = Job::admitted(held(&path), scratch.join("leaf")).expect("the job");
+    let job =
+        Job::admitted(held(&path), scratch.join("leaf"), LeafLaunch::fixture()).expect("the job");
     let (helper, _pipes) =
         Job::spawn_piped(&scratch.join("leaf"), SPEECH, &[&job]).expect("a leaf");
-    println!("leaf={}", helper.pid());
+    std::fs::write(scratch.join(LEAF_PID), helper.pid().to_string())
+        .expect("record the leaf's pid");
     std::process::exit(0);
-}
-
-/// The brain stand-in's own process group. Its leader stays an unreaped zombie until the group
-/// is ended, so the group's id can't be reused: a signal to it reaches only the stand-in's leaf.
-struct Group(Child);
-
-impl Group {
-    fn id(&self) -> libc::pid_t {
-        libc::pid_t::try_from(self.0.id()).expect("a pid fits")
-    }
-}
-
-impl Drop for Group {
-    fn drop(&mut self) {
-        // SAFETY: a signal to the group whose leader this test still holds unreaped.
-        unsafe { libc::kill(-self.id(), libc::SIGKILL) };
-        self.0.wait().ok();
-    }
 }
 
 /// Runs the brain stand-in in a group of its own and returns once it has exited, unreaped, with
 /// its leaf's pid.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the brain stand-in is spawned under the shared spawn lock"
-)]
 fn run_brain(test: &str, scratch: &Path) -> (Group, libc::pid_t) {
     let spawning = crate::platform::spawn_lock();
-    let child = Command::new(std::env::current_exe().expect("the test binary"))
+    let mut command = Command::new(std::env::current_exe().expect("the test binary"));
+    command
         .args(["--exact", &format!("{HERE}{test}"), "--nocapture"])
         .env(BRAIN, scratch)
-        .process_group(0)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("the brain stand-in");
+        .stdout(Stdio::null());
+    let (group, _, _) = Group::spawn(&mut command).expect("the brain stand-in");
     drop(spawning);
-    let mut group = Group(child);
-    let mut out = String::new();
-    group
-        .0
-        .stdout
-        .take()
-        .expect("its output")
-        .read_to_string(&mut out)
-        .expect("read to its end");
-    assert!(exited_within(group.0.id(), BOUND), "the stand-in exited");
-    let leaf = out
-        .lines()
-        .find_map(|line| line.strip_prefix("leaf="))
-        .and_then(|pid| pid.parse().ok())
-        .expect("the leaf's pid");
+    let status = group
+        .observe_exit(Instant::now() + BOUND)
+        .expect("the stand-in exited");
+    assert_eq!(status.exit_status(), Some(0), "the stand-in exited cleanly");
+    let leaf = std::fs::read_to_string(scratch.join(LEAF_PID))
+        .expect("read the leaf's pid")
+        .parse()
+        .expect("parse the leaf's pid");
     (group, leaf)
 }
 
@@ -179,7 +298,7 @@ fn state(pid: libc::pid_t) -> Option<(u32, u32)> {
 
 /// Whether `pid` is seen in `group` with a status `wanted` accepts within the bound.
 fn seen_within(pid: libc::pid_t, group: &Group, wanted: impl Fn(u32) -> bool) -> bool {
-    let group = u32::try_from(group.id()).expect("a positive group");
+    let group = group.id().as_raw_nonzero().get().unsigned_abs();
     let by = Instant::now() + BOUND;
     while Instant::now() < by {
         if let Some((status, pgid)) = state(pid)
@@ -233,13 +352,40 @@ fn a_leaf_keeps_the_lock_after_its_brain_is_gone_running_or_stopped() {
     }
 }
 
+#[test]
+fn speech_fixture_rejects_a_late_zero_and_stops_its_lock_holder() {
+    let (scratch, path, _) = fixture("speech-fixture-late-leader", STOPPING);
+    let (mut group, pid) = run_brain(
+        "a_leaf_keeps_the_lock_after_its_brain_is_gone_running_or_stopped",
+        scratch.dir(),
+    );
+    assert!(seen_within(pid, &group, |status| status == libc::SSTOP));
+    assert!(
+        busy(&path),
+        "the stopped leaf still holds the actual job lock"
+    );
+    assert_eq!(
+        group
+            .finish(Instant::now(), || Ok(()))
+            .expect_err("a late zero is not success")
+            .kind(),
+        ErrorKind::TimedOut,
+    );
+    assert!(
+        frees_within(&path, BOUND),
+        "the owned-group fallback freed the stopped leaf's lock"
+    );
+}
+
 /// A held lock whose descriptor can't be kept fails the admission and frees the lock at once,
 /// rather than reading as busy. Mutation: every failure gives the file back.
 #[test]
 fn a_lock_that_cant_be_kept_fails_and_frees_at_once() {
     let (_scratch, path, image) = fixture("helpers-dup", "exit 0\n");
+    // A launch on another thread copies every open file for a moment, and with it this lock.
+    let _spawning = crate::platform::spawn_lock();
     faults::DUP_FAILS.set(true);
-    let admitted = admit_helpers(open(&path), image);
+    let admitted = admit_helpers(open(&path), image, LeafLaunch::fixture());
     faults::DUP_FAILS.set(false);
     let code = match admitted {
         Ok(Err(error)) => error.raw_os_error(),
@@ -261,7 +407,11 @@ fn a_gate_opens_only_on_a_free_lock_and_never_after_teardown() {
     let (_scratch, path, image) = fixture("helpers-gate", "exec /bin/sleep 30\n");
     let other = open(&path);
     other.try_lock().expect("another root holds the lock");
-    let gate = HelpersGate::open(admitting(open(&path), image.clone()), RETRY).expect("the gate");
+    let gate = HelpersGate::open(
+        admitting(open(&path), image.clone(), LeafLaunch::fixture()),
+        RETRY,
+    )
+    .expect("the gate");
     let (sent, ran) = mpsc::channel();
     let first = sent.clone();
     gate.when_open(Box::new(move |job| {
@@ -291,7 +441,8 @@ fn a_gate_opens_only_on_a_free_lock_and_never_after_teardown() {
         Err(ErrorKind::Other),
         "a refusing job starts nothing"
     );
-    let late = HelpersGate::open(admitting(open(&path), image), RETRY).expect("a second gate");
+    let late = HelpersGate::open(admitting(open(&path), image, LeafLaunch::fixture()), RETRY)
+        .expect("a second gate");
     let (sent, ran) = mpsc::channel();
     late.when_open(Box::new(move |_| sent.send(()).expect("sent")));
     assert!(late.stop().is_none(), "the held lock kept it shut");
@@ -308,7 +459,11 @@ fn a_gate_opens_only_on_a_free_lock_and_never_after_teardown() {
 #[test]
 fn a_stop_lands_while_a_launch_holds_the_spawn_lock() {
     let (_scratch, path, image) = fixture("helpers-stop-launch", "exit 0\n");
-    let gate = HelpersGate::open(admitting(open(&path), image.clone()), RETRY).expect("the gate");
+    let gate = HelpersGate::open(
+        admitting(open(&path), image.clone(), LeafLaunch::fixture()),
+        RETRY,
+    )
+    .expect("the gate");
     let (sent, opened) = mpsc::channel();
     gate.when_open(Box::new(move |_| sent.send(()).expect("sent")));
     opened
@@ -338,7 +493,8 @@ fn a_stop_drops_every_start_not_yet_claimed() {
     let (_scratch, path, image) = fixture("helpers-claims", "exit 0\n");
     let other = open(&path);
     other.try_lock().expect("another root holds the lock");
-    let gate = HelpersGate::open(admitting(open(&path), image), RETRY).expect("the gate");
+    let gate = HelpersGate::open(admitting(open(&path), image, LeafLaunch::fixture()), RETRY)
+        .expect("the gate");
     let (entered, first_in) = mpsc::channel();
     let (release, released) = mpsc::channel::<()>();
     gate.when_open(Box::new(move |_| {
@@ -371,7 +527,8 @@ fn a_start_can_spawn_tasks_on_the_runtime_that_opened_the_gate() {
         .build()
         .expect("a runtime");
     let spawned = runtime.block_on(async move {
-        let gate = HelpersGate::open(admitting(open(&path), image), RETRY).expect("the gate");
+        let gate = HelpersGate::open(admitting(open(&path), image, LeafLaunch::fixture()), RETRY)
+            .expect("the gate");
         let (sent, ran) = tokio::sync::oneshot::channel();
         gate.when_open(Box::new(move |job| {
             drop(tokio::spawn(async move {
@@ -393,7 +550,9 @@ fn a_start_can_spawn_tasks_on_the_runtime_that_opened_the_gate() {
 #[test]
 fn a_retirement_short_of_its_target_still_confirms_a_reaped_join() {
     let (_scratch, path, image) = fixture("helpers-late", "exec /bin/sleep 30\n");
-    let job = Arc::new(Job::admitted(held(&path), image.clone()).expect("the job"));
+    let job = Arc::new(
+        Job::admitted(held(&path), image.clone(), LeafLaunch::fixture()).expect("the job"),
+    );
     let (_helper, _pipes) = Job::spawn_piped(&image, SPEECH, &[&job]).expect("a leaf");
     job.refuse();
     let retire = Arc::clone(&job);
@@ -418,7 +577,9 @@ fn a_retirement_short_of_its_target_still_confirms_a_reaped_join() {
 #[test]
 fn a_spawn_in_flight_holds_up_no_retirement_and_fails_the_join() {
     let (_scratch, path, image) = fixture("helpers-in-flight", "exec /bin/sleep 30\n");
-    let job = Arc::new(Job::admitted(held(&path), image.clone()).expect("the job"));
+    let job = Arc::new(
+        Job::admitted(held(&path), image.clone(), LeafLaunch::fixture()).expect("the job"),
+    );
     let (entered_tx, entered) = mpsc::channel();
     let (release, released) = mpsc::channel();
     let spawning = Arc::clone(&job);
@@ -466,7 +627,7 @@ fn a_spawn_in_flight_holds_up_no_retirement_and_fails_the_join() {
 #[test]
 fn a_reap_after_the_target_is_seen_at_the_next_look() {
     let (_scratch, path, image) = fixture("helpers-reap", "read line\n");
-    let job = Job::admitted(held(&path), image.clone()).expect("the job");
+    let job = Job::admitted(held(&path), image.clone(), LeafLaunch::fixture()).expect("the job");
     let (helper, pipes) = Job::spawn_piped(&image, SPEECH, &[&job]).expect("a leaf");
     let refused = KillRefused::new(helper.pid());
     let retired = job.retire_by(Instant::now()).map_err(|error| error.kind());
@@ -490,7 +651,9 @@ fn a_reap_after_the_target_is_seen_at_the_next_look() {
 #[test]
 fn a_leaf_left_running_fails_the_join() {
     let (_scratch, path, image) = fixture("helpers-unreaped", "exec /bin/sleep 30\n");
-    let job = Arc::new(Job::admitted(held(&path), image.clone()).expect("the job"));
+    let job = Arc::new(
+        Job::admitted(held(&path), image.clone(), LeafLaunch::fixture()).expect("the job"),
+    );
     let (helper, _pipes) = Job::spawn_piped(&image, SPEECH, &[&job]).expect("a leaf");
     let refused = KillRefused::new(helper.pid());
     let runtime = tokio::runtime::Builder::new_current_thread()

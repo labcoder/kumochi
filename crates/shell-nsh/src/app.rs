@@ -21,10 +21,10 @@ use kumochi_shell_core::grants::Effect;
 use kumochi_shell_core::input::shortcut::binding::Action;
 use kumochi_shell_core::link::LinkHandle;
 use kumochi_shell_core::platform::clipboard::KeyClipboardRead;
-use kumochi_shell_core::presence::exclusion::machine::Slot;
-use kumochi_shell_core::presence::kumo::Mood;
+use kumochi_shell_core::presence::kumo::{Mood, Motion};
 use kumochi_shell_core::presence::surface::{Failure, Outcome};
 use kumochi_shell_core::presence::wanted::PeekEvent;
+use kumochi_shell_core::settings::TaskbarApplication;
 use kumochi_shell_core::voice::gates::CutView;
 use nsh_core::access::{Capabilities, OpenUrlGrant, WindowsGrant};
 use nsh_core::desktop::{
@@ -38,14 +38,14 @@ use nsh_core::element::desktop::{
 use nsh_core::element::{
     AnyElement, Component, Element, ElementRef, IntoElement, Memo, NoEvent, Owner, Props, Root,
     Scope, Signal, blocking, computed, dark, effect, element_ref, global, native, open_path, px,
-    run_on_main_thread, signal, spawn, timer, timer_until,
+    reduce_motion, run_on_main_thread, signal, spawn, timer, timer_until,
 };
 use nsh_core::storage::Storage;
 
 use crate::drawing::{Drawings, text_profiles};
 use crate::launch::Launch;
 use crate::platform::backstop::{Backstop, Order};
-use crate::platform::capture::{Answer, Ask, Held, Op, Reply};
+use crate::platform::capture::{Answer, Ask, Held, Reply};
 use crate::platform::chat_view::LINK_SCHEMES;
 use crate::platform::erase::{self as erase_view, Page, Press, Screen};
 use crate::platform::grant_helper::Helper as GrantHelper;
@@ -144,7 +144,7 @@ pub(crate) fn app_capabilities() -> Capabilities {
     let mut windows = WindowsGrant::default();
     windows.overlay = true;
     windows.kinds = vec![WindowKind::Normal, WindowKind::Panel, WindowKind::Dialog];
-    windows.max = Some(6);
+    windows.max = Some(7);
     let mut capabilities = Capabilities::default();
     capabilities.application = true;
     capabilities.clipboard = true;
@@ -256,6 +256,7 @@ const DRAW_FIXTURE: &str = "Draw the timing fixture.";
 #[derive(Clone, PartialEq, Props)]
 struct EmptyAppProps {
     quit_after_ms: Option<u64>,
+    live_budget: Option<u32>,
 }
 
 /// The dock's app. Its tasks follow the link, bind its window, place it and quit it once.
@@ -312,8 +313,9 @@ impl Component for EmptyApp {
                 }
             })
         });
-        let (drawing, link, events) =
-            shell::linked(started, |draws| shell::started(draws.then(text_profiles)));
+        let (drawing, link, events) = shell::linked(started, |draws| {
+            shell::started(draws.then(text_profiles), props.live_budget)
+        });
         let cuts = CutView::default();
         let cleanups = watch_platform(link.clone(), natives.clone(), cuts.clone());
         let shortcut = global::<ShortcutSection>();
@@ -334,9 +336,11 @@ impl Component for EmptyApp {
         let kumo = signal(shell::Told::UNLINKED);
         let hold_level = settings.heard;
         let chords = signal(0_u64);
+        let pulls = shell::pull::KumoPull::default();
         let facts = displayed_facts(kumo, reveal, preset);
         let mood = bar_status(facts, preset, natives.clone());
         shown_palette(natives.clone());
+        shown_motion(natives.clone());
         let chat = shell::chat::Chat::new(super::chat_view::local_day);
         let conversation = super::chat_view::Conversation::new(chat.clone());
         let shared_view = surface_view::ViewState::with_chat(
@@ -354,6 +358,7 @@ impl Component for EmptyApp {
         let spoken = link
             .as_ref()
             .map_or_default(|link| link.output().spoken_level());
+        let owner = Rc::new(Quit::new(backstop.clone(), link.clone()));
         let popout = popout::Popout::new(
             root,
             natives.clone(),
@@ -364,10 +369,10 @@ impl Component for EmptyApp {
                 facts,
                 spoken: spoken.clone(),
             },
+            owner.asked(),
         );
         let quit_question = quit_question::QuitQuestion::new(root, natives.clone());
         let grant_helper = GrantHelper::new(root, natives.clone(), Os::helper_shown);
-        let owner = Rc::new(Quit::new(backstop.clone(), link.clone()));
         let asker = |owner: &Rc<Quit>| {
             let owner = Rc::clone(owner);
             let natives = natives.clone();
@@ -399,6 +404,7 @@ impl Component for EmptyApp {
         let speech = Os::announce_start(link.clone(), root);
         playback_wakes(link.as_ref(), &natives, root);
         let quit_panel = Rc::clone(&panel);
+        let taskbar_quit = Rc::clone(&owner);
         let acts = move |act: Act| match act {
             Act::Opened => backstop.tell(Order::Connected(Instant::now())),
             Act::Reconnecting => backstop.tell(Order::Reconnecting(Instant::now())),
@@ -434,11 +440,19 @@ impl Component for EmptyApp {
             }
             Act::Waiting => backstop.tell(Order::Offered(Instant::now())),
             Act::Retry(link) => drop(blocking(move || link.retry())),
+            Act::RetryNarration(session, retry) => {
+                let report = natives.clone();
+                drop(blocking(move || {
+                    (retry.0)();
+                    drop(report.try_send(NativeEvent::NarrationRetried(session)));
+                }));
+            }
         };
         spawn(shell::serve(
             link,
             chat,
             cuts,
+            pulls.clone(),
             events,
             heard,
             drawing,
@@ -450,9 +464,21 @@ impl Component for EmptyApp {
                 Next::Renamed(thread, notice) => shared_view.renamed(thread, notice),
                 Next::Compose(told) => shared_view.told(told),
                 Next::Composer(composer) => shared_view.composer(*composer),
+                Next::PickImage(id) => {
+                    let natives = poster.clone();
+                    root.run(|| shared_view.pick_image(id, natives));
+                }
+                Next::SealImage(seal) => {
+                    let route = poster.clone();
+                    drop(blocking(move || {
+                        let (id, sealed) = seal.run();
+                        route.try_send(NativeEvent::ImageSealed(id, sealed)).ok();
+                    }));
+                }
                 Next::DockPlaced(placed) => {
                     geometry.set(placed);
                     panel.placed(placed);
+                    drop(run_on_main_thread(move || shell::seat::dock(placed)));
                     hold_peek(placed, &poster);
                 }
                 Next::Kumo(facts) => kumo.set(facts),
@@ -482,7 +508,10 @@ impl Component for EmptyApp {
                     );
                 }
                 Next::Heard(level) => hold_level.set(level),
-                Next::ChordDown => chords.update(|count| *count += 1),
+                Next::ChordDown => {
+                    chords.update(|count| *count += 1);
+                    conversation.hush();
+                }
                 Next::Screen(next) => show(next),
                 Next::Connections(next) => {
                     if settings
@@ -526,6 +555,15 @@ impl Component for EmptyApp {
                             .ok();
                     }));
                 }
+                Next::Monitors(gesture) => {
+                    let route = poster.clone();
+                    drop(blocking(move || {
+                        let monitors = Os::MONITORS.and_then(|read| read());
+                        route
+                            .try_send(NativeEvent::Monitors(gesture, monitors))
+                            .ok();
+                    }));
+                }
                 Next::ProfileFolder => open_profile_folder(root, &poster),
                 Next::Shortcut(next) => {
                     if shortcut::advance(next.route.serial) {
@@ -544,6 +582,31 @@ impl Component for EmptyApp {
                 Next::Check(ask) => root.run(|| check_source::run(ask, &poster)),
                 Next::Drawable(most) => appearance.drawable.set(most),
                 Next::Appearance(saved) => appearance.apply(saved, preset.and_then(|p| p.look)),
+                Next::Taskbar(attempt, session) => {
+                    if !taskbar_quit.begun() {
+                        let route = poster.clone();
+                        let due = Instant::now() + ANSWER;
+                        ask(
+                            move || {
+                                Some(
+                                    Os::SET_TASKBAR
+                                        .filter(|_| session.open() && Instant::now() < due)
+                                        .map_or(TaskbarApplication::Unconfirmed, |set| {
+                                            set(Some(attempt))
+                                        }),
+                                )
+                            },
+                            Some(due),
+                            root,
+                            move |answer| {
+                                drop(route.try_send(NativeEvent::Taskbar(
+                                    attempt,
+                                    answer.flatten().unwrap_or(TaskbarApplication::Unconfirmed),
+                                )));
+                            },
+                        );
+                    }
+                }
                 Next::Announce(said) => drop(speech.try_send((said, Instant::now() + ANSWER))),
                 Next::PeekCopy(lines) => copy.set(lines),
                 Next::Present(want) => drop(run_on_main_thread(move || Os::present(want))),
@@ -553,6 +616,15 @@ impl Component for EmptyApp {
                 Next::Post(next) => post(&next, &poster, root, marker),
                 Next::Offer(id) => offer(id, &poster, root),
                 Next::Typing(ask) => panel.ask(ask),
+                Next::DismissAvailable(available) => panel.dismiss_available.set(available),
+                Next::DismissOffer(serial, offer) => panel.dismiss_offer(serial, offer),
+                Next::DismissAgain {
+                    opening,
+                    serial,
+                    offer,
+                } => panel.dismiss_again(opening, serial, offer),
+                Next::DismissEscape(serial) => panel.dismiss_escape(serial),
+                Next::TypingPlaced(ask, permit) => panel.ask_placed(ask, Some(permit)),
                 Next::Window(ask) => popout.ask(ask),
                 Next::ReadKeptWindow => reopen_left_window(&poster),
                 Next::KeepWindow(true) => keep_window(),
@@ -598,6 +670,7 @@ impl Component for EmptyApp {
                     (backdrop, appearance.saved),
                     (hold_level, spoken.clone()),
                     chords,
+                    pulls.clone(),
                 )
             });
         dock.into_element()
@@ -753,24 +826,13 @@ fn end_process(code: u8) {
     std::process::exit(i32::from(code));
 }
 
-/// Writes a startup failure's log line on a thread of its own, or drops it when the OS refuses one:
-/// the runtime's blocking pool panics on that refusal, and a shell short of threads must still
-/// reach its quit.
-fn note_failure(log: fn()) {
-    drop(
-        std::thread::Builder::new()
-            .name("kumochi-note".into())
-            .spawn(log),
-    );
-}
-
 fn watch_platform(
     link: Option<LinkHandle>,
     route: Sender<NativeEvent>,
     cuts: CutView,
 ) -> Receiver<()> {
     if link.is_none() {
-        note_failure(|| tracing::error!("can't start the link"));
+        crate::platform::note_failure(|| tracing::error!("can't start the link"));
     }
     let (reports, cleanups) = async_channel::unbounded::<<Os as Dock>::CleanupFailure>();
     let (done, logged) = async_channel::bounded(1);
@@ -784,8 +846,11 @@ fn watch_platform(
         Os::wire(route.clone());
         Os::watch_cleanup(reports);
         let backdrop = Os::backdrop_start(route.clone());
-        Os::fullscreen_start();
+        Os::fullscreen_start(&route);
+        // The mouse worker makes its window on its own thread, and a start before that refuses.
+        Os::screen_prepare(&route);
         if let Some(link) = link {
+            shell::fence_stops(link.input_fence());
             <Os as Keys>::watch(link, route, cuts);
         }
         backdrop
@@ -835,14 +900,8 @@ fn post(next: &Post, natives: &Sender<NativeEvent>, root: Owner, marker: Element
 /// `Lost` if it never comes back.
 fn exclude(asked: Ask, held: Option<Held>, natives: &Sender<NativeEvent>, root: Owner) {
     let natives = natives.clone();
-    let route = natives.clone();
     ask(
-        move || {
-            if asked.slot == Slot::Dock && asked.op == Op::Snapshot {
-                Os::screen_prepare(&route);
-            }
-            Some(Os::exclude(asked.slot, asked.op, held))
-        },
+        move || Some(Os::exclude(asked.slot, asked.op, held)),
         None,
         root,
         move |answered| {
@@ -919,6 +978,19 @@ fn shown_palette(route: Sender<NativeEvent>) {
             Theme::light()
         };
         route.try_send(NativeEvent::Palette(Arc::new(theme))).ok();
+    });
+}
+
+/// Tells the pump how much the system lets drawings move, now and whenever that changes.
+fn shown_motion(route: Sender<NativeEvent>) {
+    let reduced = computed(reduce_motion);
+    effect(move || {
+        let motion = if reduced.get() {
+            Motion::Reduced
+        } else {
+            Motion::Full
+        };
+        route.try_send(NativeEvent::Motion(motion)).ok();
     });
 }
 
@@ -1007,7 +1079,17 @@ fn leave(
     };
     panel.end();
     // Here, not in the retire barrier: a binding that doesn't settle by `ANSWER` skips the barrier.
-    drop(run_on_main_thread(Os::backdrop_stop));
+    let taskbar = natives.clone();
+    drop(run_on_main_thread(move || {
+        Os::cancel_pull();
+        shell::seat::quit();
+        Os::backdrop_stop();
+        if let Some(set) = Os::SET_TASKBAR
+            && set(None) != TaskbarApplication::Applied
+        {
+            drop(taskbar.try_send(NativeEvent::Noted("the taskbar button couldn't be removed")));
+        }
+    }));
     let asked = Instant::now();
     let (drawn, proved) = async_channel::bounded::<()>(1);
     let told = natives.try_send(NativeEvent::QuitBegun(drawn)).is_ok();
@@ -1040,7 +1122,7 @@ fn leave(
             if restart {
                 // `run_app` ends the process with 0 or 1 on its own, so the restart's code can't
                 // wait for it.
-                std::process::exit(i32::from(constants::SHELL_EXIT_RESTART));
+                Os::restart();
             }
             quit();
         })
@@ -1113,11 +1195,13 @@ pub(crate) fn run(launch: &Launch, deadline: Option<Instant>, backstop: Backstop
         .get()
         .and_then(|preset| preset.look)
         .unwrap_or_default();
+    let live_budget = launch.live_budget;
     let root = Root::new::<EmptyApp>(move || EmptyAppProps {
         quit_after_ms: deadline.map(|deadline| {
             let left = deadline.saturating_duration_since(Instant::now());
             u64::try_from(left.as_millis()).unwrap_or(u64::MAX)
         }),
+        live_budget,
     })
     .app_id(constants::SHELL_APP_ID)
     .capabilities(app_capabilities())
@@ -1134,7 +1218,7 @@ pub(crate) fn run(launch: &Launch, deadline: Option<Instant>, backstop: Backstop
 
 #[cfg(test)]
 #[path = "app_tests.rs"]
-mod tests;
+pub(in crate::platform) mod tests;
 
 /// How long the admitted profile folder stays held for an open that hasn't answered, so a file
 /// request that never answers can't keep it until the root ends.
@@ -1178,13 +1262,13 @@ async fn opened_holding<T>(
     }
 }
 
-/// Opens `document` from beside the executable in the system's viewer, telling `natives` if it
+/// Opens a packaged `document` in the system's viewer, telling `natives` if it
 /// couldn't. Only a `Document` names what opens.
 fn open_document(root: Owner, document: Document, natives: &Sender<NativeEvent>) {
     let failed = natives.clone();
     root.run(|| {
         drop(spawn(async move {
-            let opened = match document.beside_exe() {
+            let opened = match document.path() {
                 Some(path) => open_path(path).await.is_ok(),
                 None => false,
             };

@@ -17,7 +17,7 @@ use crate::message::{
 };
 
 /// The start of every recording, with the format's version.
-pub const MAGIC: [u8; 5] = *b"KTAP\x03";
+pub const MAGIC: [u8; 5] = *b"KTAP\x05";
 
 /// The longest op name.
 const MAX_OP: usize = 32;
@@ -92,6 +92,7 @@ impl Tapped for ControlToBrain {
             Self::VoiceHoldStopped { .. } => "VoiceHoldStopped",
             Self::ScreenHoldRecognized { .. } => "ScreenHoldRecognized",
             Self::ScreenRelease { .. } => "ScreenRelease",
+            Self::ScreenReleaseVisible { .. } => "ScreenReleaseVisible",
             Self::SceneSkipped { .. } => "SceneSkipped",
             Self::StepReady { .. } => "StepReady",
             Self::ReadModel { .. } => "ReadModel",
@@ -103,6 +104,11 @@ impl Tapped for ControlToBrain {
             Self::ScreenOfferFor(_) => "ScreenOfferFor",
             Self::LinkPreview { .. } => "LinkPreview",
             Self::CancelLinkPreview { .. } => "CancelLinkPreview",
+            Self::DismissDrawing { .. } => "DismissDrawing",
+            Self::ClearScenes { .. } => "ClearScenes",
+            Self::WithdrawAttached { .. } => "WithdrawAttached",
+            Self::HoldApp { .. } => "HoldApp",
+            Self::StopSpeech { .. } => "StopSpeech",
         }
     }
 
@@ -147,6 +153,9 @@ impl Tapped for ControlToBrain {
                 }
                 | Self::CancelPictured { through: _ }
                 | Self::CancelLinkPreview { request: _ }
+                | Self::ClearScenes { scene_ids: _ }
+                | Self::WithdrawAttached { turn: _ }
+                | Self::StopSpeech { run: _ }
         )
     }
 }
@@ -161,6 +170,7 @@ impl Tapped for ControlToShell {
             Self::Scenes { .. } => "Scenes",
             Self::ThreadDeleted { .. } => "ThreadDeleted",
             Self::TurnRefused { .. } => "TurnRefused",
+            Self::TurnKept { .. } => "TurnKept",
             Self::Settings { .. } => "Settings",
             Self::Error(_) => "Error",
             Self::ScenesV1 { .. } => "ScenesV1",
@@ -200,6 +210,11 @@ impl Tapped for ControlToShell {
             Self::VoiceHoldStatus { .. } => "VoiceHoldStatus",
             Self::VoiceHoldStopAccepted { .. } => "VoiceHoldStopAccepted",
             Self::ScreenHolds(_) => "ScreenHolds",
+            Self::ScreenOfferAnswered(_) => "ScreenOfferAnswered",
+            Self::LocalServer(_) => "LocalServer",
+            Self::LocalModels { .. } => "LocalModels",
+            Self::MovedToLocal { .. } => "MovedToLocal",
+            Self::LocalSlow { .. } => "LocalSlow",
             Self::HoldScreen { .. } => "HoldScreen",
             Self::FixtureEngineActive => "FixtureEngineActive",
             Self::ShellTuning { .. } => "ShellTuning",
@@ -231,6 +246,7 @@ impl Tapped for ControlToShell {
                     turn: _,
                     reason: _
                 }
+                | Self::TurnKept { run: _, kept: _ }
                 | Self::Error(_)
                 | Self::GitHubError(_)
                 | Self::ThreadsChanged
@@ -241,10 +257,12 @@ impl Tapped for ControlToShell {
                     anthropic_revision: _,
                     claude_code: _
                 })
-                // Part states, error keys and byte counts only.
+                // Part states, error keys, byte counts and whether files exist only.
                 | Self::Voice(VoiceView {
                     speech_input: _,
-                    spoken_replies: _
+                    spoken_replies: _,
+                    multilingual: _,
+                    gpu: _
                 })
                 | Self::TaskCounts(TaskCounts {
                     needs_you: _,
@@ -271,6 +289,12 @@ impl Tapped for DataToBrain {
             Self::AskAbout { .. } => "AskAbout",
             Self::Repeat { .. } => "Repeat",
             Self::ScenePreviewRequest { .. } => "ScenePreviewRequest",
+            Self::ImageBegin { .. } => "ImageBegin",
+            Self::ImageChunk { .. } => "ImageChunk",
+            Self::ImageAbort { .. } => "ImageAbort",
+            Self::LocalText { .. } => "LocalText",
+            Self::RepeatSentOn { .. } => "RepeatSentOn",
+            Self::TaskApp { .. } => "TaskApp",
         }
     }
 
@@ -311,6 +335,8 @@ impl Tapped for DataToShell {
             Self::Work { .. } => "Work",
             Self::ReplySpeech { .. } => "ReplySpeech",
             Self::ReplySegment { .. } => "ReplySegment",
+            Self::ReplyUnsegmented { .. } => "ReplyUnsegmented",
+            Self::ReplyWritten { .. } => "ReplyWritten",
             Self::ReplyMood { .. } => "ReplyMood",
             Self::TaskPage { .. } => "TaskPage",
             Self::ScenePreview { .. } => "ScenePreview",
@@ -433,13 +459,17 @@ pub fn write_header(writer: &mut impl Write) -> io::Result<()> {
 /// # Errors
 /// Fails on a cut, older or unknown header.
 pub fn read_header(reader: &mut impl Read) -> Result<(), FrameError> {
-    let mut magic = [0; MAGIC.len()];
-    reader.read_exact(&mut magic).map_err(truncated)?;
-    if magic == MAGIC {
+    if read_magic(reader)? == MAGIC {
         Ok(())
     } else {
         Err(malformed())
     }
+}
+
+fn read_magic(reader: &mut impl Read) -> Result<[u8; MAGIC.len()], FrameError> {
+    let mut magic = [0; MAGIC.len()];
+    reader.read_exact(&mut magic).map_err(truncated)?;
+    Ok(magic)
 }
 
 /// Appends one record.
@@ -542,7 +572,12 @@ pub fn read(reader: &mut impl Read) -> Result<Option<Record>, FrameError> {
 /// # Errors
 /// Fails on a bad header or record, naming the record, or when the output fails.
 pub fn dump(reader: &mut impl Read, out: &mut impl Write) -> Result<u64, DumpError> {
-    read_header(reader).map_err(|source| DumpError::Record { seq: 0, source })?;
+    let first = |source| DumpError::Record { seq: 0, source };
+    match read_magic(reader).map_err(first)? {
+        MAGIC => {}
+        [b'K', b'T', b'A', b'P', found] => return Err(DumpError::Version { found }),
+        _ => return Err(first(malformed())),
+    }
     let mut seq = 0u64;
     while let Some(record) = read(reader).map_err(|source| DumpError::Record { seq, source })? {
         let arrow = match record.direction {
@@ -564,6 +599,15 @@ pub fn dump(reader: &mut impl Read, out: &mut impl Write) -> Result<u64, DumpErr
 /// Why a recording couldn't be printed.
 #[derive(Debug, thiserror::Error)]
 pub enum DumpError {
+    /// The recording is in another version of the format; none of its records were read.
+    #[error(
+        "this recording is format version {found}, but this build reads version {current}; dump it with the build that made it",
+        current = MAGIC[4]
+    )]
+    Version {
+        /// The recording's version.
+        found: u8,
+    },
     /// The header or a record is bad.
     #[error("record {seq}")]
     Record {

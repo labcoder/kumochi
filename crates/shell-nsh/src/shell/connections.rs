@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-use kumochi_protocol::message::{RepoName, UserCode};
+use kumochi_protocol::message::{KeyCheckOutcome, KeyView, RepoName, UserCode};
 use kumochi_shell_core::connections::{Action, ActionKind, Connections, RepoChoices, Row, Surface};
 use kumochi_shell_core::key_paste::{
     Attempt, ClipboardAttempt, KeyPaste, KeyWriteJob, KeyWriteResult,
@@ -146,14 +146,16 @@ pub(crate) struct Projection {
     pub(crate) inline: Option<Inline>,
     pub(crate) admission: Option<Admission>,
     pub(crate) needs_you: bool,
+    pub(crate) can_manage_usage: bool,
     pub(crate) repo_choices: Option<RepoChoices>,
     pub(crate) challenge: Option<Challenge>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Inline {
-    pub(crate) verified: bool,
-    pub(crate) busy: bool,
+    pub(crate) view: KeyView,
+    pub(crate) revision: Option<u64>,
+    pub(crate) attempt: Option<(u64, KeyCheckOutcome)>,
 }
 
 impl Projection {
@@ -163,6 +165,7 @@ impl Projection {
             inline: None,
             admission: None,
             needs_you: model.needs_you(now),
+            can_manage_usage: model.can_manage_usage(),
             repo_choices: model.repo_choices(),
             challenge: model
                 .device_challenge(now)
@@ -229,6 +232,16 @@ impl Shell {
     /// Whether every engine's state has arrived and none is set up.
     pub(super) fn no_engine(&self) -> bool {
         self.connections.model.no_engine(Instant::now())
+    }
+
+    pub(super) fn accounts(&self) -> &Connections {
+        &self.connections.model
+    }
+
+    /// The accounts, for a test to offer Paste on and press.
+    #[cfg(test)]
+    pub(super) fn connections_for_tests(&mut self) -> &mut Connections {
+        &mut self.connections.model
     }
 
     pub(super) fn connections_heard(&mut self, event: &LinkEvent) {

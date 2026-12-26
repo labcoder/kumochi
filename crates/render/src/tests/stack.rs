@@ -257,7 +257,7 @@ pub(super) fn destroy(window: &Window) {
 
 /// Moves the stage's window out of the topmost band.
 #[cfg(windows)]
-fn untop(window: &Window) {
+pub(super) fn untop(window: &Window) {
     probe::untop(window.handle().expect("a window"));
 }
 

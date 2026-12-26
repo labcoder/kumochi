@@ -4,6 +4,7 @@
 use std::process::ExitCode;
 
 use async_channel::Sender;
+use kumochi_protocol::message::Narration;
 use kumochi_shell_core::instance::InstanceLock;
 use kumochi_shell_core::link::{LinkEvent, LinkHandle, LinkStart};
 use kumochi_shell_core::presence::role::Report;
@@ -63,11 +64,15 @@ impl Host for Unsupported {
     type Held = InstanceLock;
 
     fn start(_launch: Result<Launch, LaunchError>) -> Result<(Launch, InstanceLock), ExitCode> {
-        Err(ExitCode::from(crate::UNSUPPORTED))
+        Err(ExitCode::from(super::UNSUPPORTED))
     }
 
     /// Never reached, since `start` refuses first.
-    fn link(_events: Sender<LinkEvent>) -> std::io::Result<(LinkHandle, LinkStart)> {
+    fn link(
+        _events: Sender<LinkEvent>,
+        _narration: Narration,
+        _live_budget: Option<u32>,
+    ) -> std::io::Result<(LinkHandle, LinkStart)> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
 
@@ -79,7 +84,7 @@ impl Host for Unsupported {
 
     /// Never reached, since `start` refuses first; it answers unsupported too.
     fn run(_root: Root) -> ExitCode {
-        ExitCode::from(crate::UNSUPPORTED)
+        ExitCode::from(super::UNSUPPORTED)
     }
 }
 

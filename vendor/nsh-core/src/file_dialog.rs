@@ -1,3 +1,4 @@
+// Modified for Kumochi: test file-request answer redaction (docs/development/shell-nsh.md).
 //! The system's file dialogs and file manager for local paths: the open
 //! and save dialogs ([`OpenDialog`], [`SaveDialog`]; shown with
 //! [`crate::element::pick_paths`] and [`crate::element::pick_save_path`]),
@@ -35,6 +36,9 @@
 use std::path::{Path, PathBuf};
 
 use crate::EventPayload;
+
+mod owned;
+pub use owned::{PickBackend, PickControl, PickTicket, RunningPick};
 
 /// What the open dialog lets the user pick ([`OpenDialog::kind`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -282,6 +286,8 @@ pub enum FileRequest {
     /// Move the item to the trash: answer with where it went when the
     /// platform says (none otherwise), or the error.
     MoveToTrash(PathBuf),
+    /// One file for a specific mounted window. Only the ticket may answer.
+    OwnedOpen(PickTicket),
 }
 
 /// Adds `filter` unless it has no extensions left.
@@ -337,6 +343,48 @@ impl EventPayload {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_request_debug_omits_paths_and_error_text() {
+        let marker = "synthetic-file-sentinel";
+        let bytes = format!("{:?}", marker.as_bytes()).replace(' ', "");
+        let byte_sequence = bytes.trim_matches(['[', ']']);
+        let path = Path::new("/notes").join(marker);
+        let picked = EventPayload::file_answer(17, vec![path.clone()]);
+        let failed = EventPayload::file_failed(18, marker);
+        for answer in [&picked, &failed] {
+            let js = crate::element::JsEvent::Event(
+                crate::ROOT_ID,
+                crate::EventKind::FileRequest,
+                answer.clone(),
+            );
+            for mut shown in [
+                format!("{answer:?}"),
+                format!("{answer:#?}"),
+                format!("{js:?}"),
+            ] {
+                assert!(!shown.contains(marker));
+                shown.retain(|c| !c.is_ascii_whitespace());
+                assert!(!shown.contains(byte_sequence));
+            }
+        }
+        assert_eq!(
+            picked,
+            EventPayload::FileRequest {
+                id: 17,
+                paths: vec![path],
+                error: None
+            }
+        );
+        assert_eq!(
+            failed,
+            EventPayload::FileRequest {
+                id: 18,
+                paths: vec![],
+                error: Some(marker.into())
+            }
+        );
+    }
 
     #[test]
     fn filters_lose_dots_case_and_empty_extensions() {

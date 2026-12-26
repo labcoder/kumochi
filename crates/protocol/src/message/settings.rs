@@ -3,9 +3,12 @@
 
 use std::fmt;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
-use super::{ModelChoice, ShortcutChord, ShortcutView, ThreadId};
+use super::{
+    LocalServer, LoopbackAddress, ModelChoice, ShortcutChord, ShortcutView, SpokenLanguage,
+    ThreadId,
+};
 use crate::voice::VoicePart;
 
 /// The longest name, in Unicode scalar values.
@@ -226,15 +229,55 @@ pub enum DockPosition {
     Along {
         /// The edge the dock rests on.
         edge: DockEdge,
-        /// Thousandths of the usable span, checked by the brain before saving.
-        permille: u16,
+        /// Thousandths of the usable span.
+        permille: Permille,
     },
 }
 
-impl DockPosition {
-    /// The denominator of an along-edge position.
-    pub const MAX_PERMILLE: u16 = 1000;
+/// Thousandths of a span: 0 to 1000, the denominator included. It is made once, checked, at the
+/// wire and config boundary, so everything past it can rely on the range.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(transparent)]
+pub struct Permille(u16);
 
+impl Permille {
+    /// The whole span: the far end of an along-edge place.
+    pub const MAX: Self = Self(1000);
+    /// The middle of the span.
+    pub const MID: Self = Self(500);
+    /// The near end.
+    pub const ZERO: Self = Self(0);
+
+    /// `value` as a place, if it is within the span.
+    #[must_use]
+    pub const fn new(value: u16) -> Option<Self> {
+        if value <= Self::MAX.0 {
+            Some(Self(value))
+        } else {
+            None
+        }
+    }
+
+    /// The thousandths.
+    #[must_use]
+    pub const fn get(self) -> u16 {
+        self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for Permille {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = u16::deserialize(deserializer)?;
+        Self::new(value).ok_or_else(|| {
+            serde::de::Error::invalid_value(
+                serde::de::Unexpected::Unsigned(u64::from(value)),
+                &"a permille of at most 1000",
+            )
+        })
+    }
+}
+
+impl DockPosition {
     /// The nine named positions in the tray menu's row-major order.
     pub const ALL: [Self; 9] = [
         Self::TopLeft,
@@ -247,12 +290,6 @@ impl DockPosition {
         Self::BottomCenter,
         Self::BottomRight,
     ];
-
-    /// Whether this position can be saved.
-    #[must_use]
-    pub const fn is_valid(self) -> bool {
-        !matches!(self, Self::Along { permille, .. } if permille > Self::MAX_PERMILLE)
-    }
 }
 
 /// First-run onboarding steps. Wire positions are append-only; see [`OnboardingStep::progress`].
@@ -276,6 +313,8 @@ pub enum OnboardingStep {
     Greeting,
     /// The `NativeShell` voice choices, between connecting accounts and the shortcut.
     Voice,
+    /// The `NativeShell` permissions page after connecting accounts.
+    Permissions,
 }
 
 impl OnboardingStep {
@@ -285,7 +324,8 @@ impl OnboardingStep {
         match self {
             Self::Welcome | Self::Greeting => Some(Self::YourName),
             Self::YourName => Some(Self::Accounts),
-            Self::Accounts => Some(Self::Voice),
+            Self::Accounts => Some(Self::Permissions),
+            Self::Permissions => Some(Self::Voice),
             Self::Voice => Some(Self::Shortcut),
             Self::Shortcut => Some(Self::Ready),
             Self::Ready => None,
@@ -301,9 +341,10 @@ impl OnboardingStep {
             Self::Greeting => 1,
             Self::YourName => 2,
             Self::Accounts => 3,
-            Self::Voice => 4,
-            Self::Shortcut => 5,
-            Self::Ready => 6,
+            Self::Permissions => 4,
+            Self::Voice => 5,
+            Self::Shortcut => 6,
+            Self::Ready => 7,
         }
     }
 }
@@ -347,6 +388,20 @@ pub enum KumoRate {
     Uncapped,
 }
 
+/// How wide the dock's peek and panel are in `NativeShell`, before the text size and the display's
+/// limits. The shell keeps the widths themselves.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DockWidth {
+    /// The narrowest choice.
+    Small,
+    /// The usual width.
+    #[default]
+    Medium,
+    /// The widest choice.
+    Large,
+}
+
 /// The saved `NativeShell` appearance choices.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppearanceSettings {
@@ -356,6 +411,8 @@ pub struct AppearanceSettings {
     pub backdrop: Backdrop,
     /// The pacing policy for animated Kumo.
     pub kumo_rate: KumoRate,
+    /// How wide the peek and the docked panel are.
+    pub dock_width: DockWidth,
 }
 
 /// A settings change, shell to brain. Each one is answered by exactly one
@@ -414,6 +471,17 @@ pub enum SettingsOp {
     /// them. An older brain ends the connection on this tag (an unknown variant), and every
     /// later change with it.
     SetHelpInstructions(Option<HelpInstructions>),
+    /// Save the model server on this computer and check it, or remove it. Appended.
+    SetLocalServer(Option<LocalServer>),
+    /// Check the saved model server again; it saves nothing. Appended.
+    CheckLocalServer,
+    /// Read which models the server at this address lists; it saves nothing. A newer one takes its
+    /// place, and the last is answered with [`super::ControlToShell::LocalModels`]. Appended.
+    ListLocalModels(LoopbackAddress),
+    /// Choose the language spoken replies use, from the next reply. Appended.
+    SetSpokenLanguage(SpokenLanguage),
+    /// Choose how wide the peek and the docked panel are. Appended.
+    SetDockWidth(DockWidth),
 }
 
 impl SettingsOp {
@@ -425,7 +493,8 @@ impl SettingsOp {
             Self::SetTalkBack(_)
             | Self::SetShowScreen(_)
             | Self::SetScreenHolds(_)
-            | Self::InstallVoice(VoicePart::SpokenReplies) => true,
+            | Self::SetLocalServer(_) => true,
+            Self::InstallVoice(part) => part.turns_on_talk_back(),
             Self::SetAssistantName(_)
             | Self::SetUserName(_)
             | Self::FinishOnboarding
@@ -434,7 +503,6 @@ impl SettingsOp {
             | Self::SetDockPosition(_)
             | Self::SetTaskbar(_)
             | Self::SetSttUnload(_)
-            | Self::InstallVoice(_)
             | Self::RemoveVoice(_)
             | Self::CancelVoiceInstall
             | Self::SetHoldToTalk(_)
@@ -446,7 +514,11 @@ impl SettingsOp {
             | Self::SetKumoRate(_)
             | Self::SetMicrophone(_)
             | Self::SetWarnOnWorkingQuit(_)
-            | Self::SetHelpInstructions(_) => false,
+            | Self::SetHelpInstructions(_)
+            | Self::CheckLocalServer
+            | Self::ListLocalModels(_)
+            | Self::SetSpokenLanguage(_)
+            | Self::SetDockWidth(_) => false,
         }
     }
 }
@@ -525,6 +597,8 @@ pub struct SettingsView {
     /// Appended last so an older shell reads it as trailing bytes and refuses the view, never
     /// misreads an earlier field.
     pub help_instructions: Option<HelpInstructions>,
+    /// The language spoken replies use. Appended.
+    pub spoken_language: SpokenLanguage,
 }
 
 /// The most frames a second Kumo draws. The shell paces to the display, so the rate it runs at
@@ -583,36 +657,43 @@ impl From<MaxFrameRate> for Option<u16> {
 mod tests {
     use super::{
         AssistantName, DockEdge, DockPosition, MAX_NAME_CHARS, MaxFrameRate, NameError, NotACap,
-        SettingsOp, SettingsView, SttUnload, ThreadId, UserName,
+        Permille, SettingsOp, SettingsView, SpokenLanguage, SttUnload, ThreadId, UserName,
     };
     use crate::voice::VoicePart;
+
+    const fn place(value: u16) -> Permille {
+        match Permille::new(value) {
+            Some(permille) => permille,
+            None => panic!("a test permille is within the span"),
+        }
+    }
 
     const ALONG_POSITIONS: [(DockPosition, &[u8]); 4] = [
         (
             DockPosition::Along {
                 edge: DockEdge::Top,
-                permille: 0,
+                permille: place(0),
             },
             &[5, 9, 0, 0],
         ),
         (
             DockPosition::Along {
                 edge: DockEdge::Bottom,
-                permille: 237,
+                permille: place(237),
             },
             &[5, 9, 1, 237, 1],
         ),
         (
             DockPosition::Along {
                 edge: DockEdge::Left,
-                permille: 500,
+                permille: place(500),
             },
             &[5, 9, 2, 244, 3],
         ),
         (
             DockPosition::Along {
                 edge: DockEdge::Right,
-                permille: 1000,
+                permille: place(1000),
             },
             &[5, 9, 3, 232, 7],
         ),
@@ -639,6 +720,7 @@ mod tests {
             microphone: None,
             warn_on_working_quit: super::DEFAULT_WARN_ON_WORKING_QUIT,
             help_instructions: None,
+            spoken_language: crate::message::SpokenLanguage::English,
         }
     }
 
@@ -700,7 +782,7 @@ mod tests {
             (
                 wire_view(),
                 [1, b'K', 0, 1, 1, 0, 0, 1, 0, 1, 0, 1, 0, 0, 0],
-                &[0, 0, 2, 0, 0, 1, 0][..],
+                &[0, 0, 2, 0, 1, 0, 1, 0, 0][..],
             ),
             (
                 SettingsView {
@@ -712,16 +794,18 @@ mod tests {
                         look: super::Look::Dusk,
                         backdrop: super::Backdrop::Solid,
                         kumo_rate: super::KumoRate::Uncapped,
+                        dock_width: super::DockWidth::Large,
                     },
                     microphone: Some(super::MicrophoneId::new("{a}").unwrap()),
                     warn_on_working_quit: false,
                     help_instructions: Some(super::HelpInstructions::new("Hola\ny tu").unwrap()),
+                    spoken_language: SpokenLanguage::BrazilianPortuguese,
                     ..wire_view()
                 },
                 [1, b'K', 0, 1, 1, 0, 0, 1, 1, 1, 0, 0, 0, 1, 0],
                 &[
-                    1, 2, 1, 24, 1, 1, 1, 1, 3, b'{', b'a', b'}', 0, 1, 9, b'H', b'o', b'l', b'a',
-                    10, b'y', b' ', b't', b'u',
+                    1, 2, 1, 24, 1, 1, 1, 2, 1, 3, b'{', b'a', b'}', 0, 1, 9, b'H', b'o', b'l',
+                    b'a', 10, b'y', b' ', b't', b'u', 3,
                 ],
             ),
             (
@@ -735,11 +819,12 @@ mod tests {
                         look: super::Look::Day,
                         backdrop: super::Backdrop::Blurred,
                         kumo_rate: super::KumoRate::Balanced,
+                        dock_width: super::DockWidth::Small,
                     },
                     ..wire_view()
                 },
                 [1, b'K', 0, 1, 1, 0, 0, 1, 1, 0, 0, 0, 0, 0, 1],
-                &[2, 2, 0, 0, 0, 1, 0],
+                &[2, 2, 0, 0, 0, 0, 1, 0, 0],
             ),
             (
                 SettingsView {
@@ -747,7 +832,7 @@ mod tests {
                     ..wire_view()
                 },
                 [1, b'K', 0, 1, 1, 0, 0, 1, 0, 1, 0, 1, 0, 0, 0],
-                &[3, 0, 2, 0, 0, 1, 0],
+                &[3, 0, 2, 0, 1, 0, 1, 0, 0],
             ),
         ] {
             for (tag, suffix, message) in [
@@ -825,6 +910,9 @@ mod tests {
             (SettingsOp::SetKumoRate(super::KumoRate::Uncapped), [20, 1]),
             (SettingsOp::SetWarnOnWorkingQuit(false), [22, 0]),
             (SettingsOp::SetWarnOnWorkingQuit(true), [22, 1]),
+            (SettingsOp::SetDockWidth(super::DockWidth::Small), [28, 0]),
+            (SettingsOp::SetDockWidth(super::DockWidth::Medium), [28, 1]),
+            (SettingsOp::SetDockWidth(super::DockWidth::Large), [28, 2]),
         ] {
             assert_eq!(postcard::to_allocvec(&op).unwrap(), expected);
             assert_eq!(postcard::from_bytes::<SettingsOp>(&expected).unwrap(), op);
@@ -905,6 +993,10 @@ mod tests {
             (9, SettingsOp::InstallVoice(VoicePart::SpeechInput)),
             (9, SettingsOp::InstallVoice(VoicePart::SpokenReplies)),
             (9, SettingsOp::InstallVoice(VoicePart::SpokenRepliesGpu)),
+            (
+                9,
+                SettingsOp::InstallVoice(VoicePart::SpokenRepliesMultilingual),
+            ),
             (10, SettingsOp::RemoveVoice(VoicePart::SpeechInput)),
             (10, SettingsOp::RemoveVoice(VoicePart::SpokenReplies)),
             (11, SettingsOp::CancelVoiceInstall),
@@ -915,6 +1007,7 @@ mod tests {
             (15, SettingsOp::SetShowScreen(false)),
             (15, SettingsOp::SetShowScreen(true)),
             (16, SettingsOp::LoadSpeechInput),
+            (27, SettingsOp::SetSpokenLanguage(SpokenLanguage::French)),
         ];
         for (tag, op) in ops {
             let bytes = postcard::to_allocvec(&op).expect("encodes");
@@ -930,12 +1023,13 @@ mod tests {
         );
         assert!(postcard::from_bytes::<SettingsOp>(&[12]).is_err());
         assert!(postcard::from_bytes::<SettingsOp>(&[12, 2]).is_err());
-        assert!(postcard::from_bytes::<SettingsOp>(&[13, 8]).is_err());
+        assert!(postcard::from_bytes::<SettingsOp>(&[13, 9]).is_err());
         assert!(postcard::from_bytes::<SettingsOp>(&[14]).is_err());
         assert!(postcard::from_bytes::<SettingsOp>(&[14, 2]).is_err());
         assert!(postcard::from_bytes::<SettingsOp>(&[15]).is_err());
         assert!(postcard::from_bytes::<SettingsOp>(&[8, 3]).is_err());
-        assert!(postcard::from_bytes::<SettingsOp>(&[9, 3]).is_err());
+        assert!(postcard::from_bytes::<SettingsOp>(&[9, 4]).is_err());
+        assert!(postcard::from_bytes::<SettingsOp>(&[27, 4]).is_err());
         assert_eq!(SttUnload::default(), SttUnload::Kept);
     }
 
@@ -951,6 +1045,7 @@ mod tests {
             ([13, 5], OnboardingStep::Language),
             ([13, 6], OnboardingStep::Greeting),
             ([13, 7], OnboardingStep::Voice),
+            ([13, 8], OnboardingStep::Permissions),
         ];
         for (bytes, step) in steps {
             let op = SettingsOp::CompleteOnboardingStep(step);
@@ -961,7 +1056,7 @@ mod tests {
             );
         }
         let view = SettingsView {
-            onboarding_from: OnboardingStep::Shortcut,
+            onboarding_from: OnboardingStep::Permissions,
             talk_back: true,
             stt_unload: SttUnload::After1Hour,
             ..view()
@@ -1062,6 +1157,11 @@ mod tests {
             postcard::from_bytes::<SettingsOp>(&[5, 9, 3, 232]),
             Err(postcard::Error::DeserializeUnexpectedEnd)
         );
+        assert_eq!(
+            postcard::from_bytes::<SettingsOp>(&[5, 9, 0, 233, 7]),
+            Err(postcard::Error::SerdeDeCustom),
+            "1001 is past the end"
+        );
     }
 
     #[test]
@@ -1124,6 +1224,7 @@ mod tests {
             SettingsOp::SetScreenHolds(true),
             SettingsOp::SetScreenHolds(false),
             SettingsOp::InstallVoice(VoicePart::SpokenReplies),
+            SettingsOp::InstallVoice(VoicePart::SpokenRepliesMultilingual),
         ] {
             assert!(op.changes_hold_consent(), "{op:?}");
         }
@@ -1134,6 +1235,7 @@ mod tests {
             SettingsOp::CancelVoiceInstall,
             SettingsOp::SetHoldToTalk(false),
             SettingsOp::LoadSpeechInput,
+            SettingsOp::SetSpokenLanguage(SpokenLanguage::Spanish),
         ] {
             assert!(!op.changes_hold_consent(), "{op:?}");
         }

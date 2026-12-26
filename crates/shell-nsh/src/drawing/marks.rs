@@ -9,7 +9,7 @@ use std::time::Instant;
 use kumochi_protocol::message::{GestureId, LeaseGeneration, RunId, RunOrigin};
 use kumochi_scene::record::ScreenDisplay;
 use kumochi_shell_core::input::TalkHeld;
-use kumochi_shell_core::platform::screen_watch::{Changed, Sources};
+use kumochi_shell_core::platform::screen_watch::{Changed, Sources, Unstarted};
 use kumochi_shell_core::presenter::owner;
 
 use super::Driver;
@@ -35,17 +35,17 @@ impl Relay {
 
 impl Sources for Relay {
     /// Asks the UI thread to start; whether it did comes back as `WatchStarted`.
-    fn start(&mut self, changed: Changed, held: TalkHeld) -> bool {
+    fn start(&mut self, changed: Changed, held: TalkHeld) -> Result<(), Unstarted> {
         let mut relayed = self.0.borrow_mut();
         let Some(lease) = relayed.lease else {
-            return false;
+            return Err(Unstarted::NotNow);
         };
         relayed.asks.push(WatchAsk::Start {
             lease,
             held,
             changed,
         });
-        true
+        Ok(())
     }
 
     fn stop(&mut self) {
@@ -78,6 +78,51 @@ impl Driver<'_> {
         let effects = self.drawings.presenter.screen_released(after, held, now);
         self.drawings.watched = origin.map(|origin| Watched { origin, run: None });
         owner::scene_effects(self, effects);
+        self.drawings.front = self.drawings.front_window.and_then(|read| read());
+        if self.drawings.front_window.is_some() && self.drawings.front.is_none() {
+            // A window that can't be read can't be seen to stay: no picture goes and no mark shows.
+            self.marks_changed();
+        }
+    }
+
+    /// A step of `run` is about to reach the presenter, which can show the watched release's
+    /// first mark for it.
+    pub(crate) fn marks_step(&mut self, run: RunId) {
+        let watched = self.drawings.watched;
+        if watched.is_some_and(|watched| watched.run == Some(run)) {
+            self.front_read_again();
+        }
+    }
+
+    /// A step was judged: once the marks show, the window the release read is forgotten, so a
+    /// scene that takes their place later reads nothing.
+    pub(super) fn marks_judged(&mut self) {
+        if self.drawings.presenter.marks_shown().is_some() {
+            self.drawings.front = None;
+        }
+    }
+
+    /// Before the watched release's first mark can show, the window it read in front is read
+    /// again: another one there, or none that can be read, is a changed screen. Nothing is read
+    /// once the marks show or the screen has changed.
+    // shortcut: a window of the app in front that comes forward by itself between the release and
+    // the picture is in the picture, and one that comes while marks are up leaves them until the
+    // next input or their limit (docs/development/screen.md); name the release's window to the
+    // screen worker if that is seen in use.
+    fn front_read_again(&mut self) {
+        let drawings = &mut *self.drawings;
+        let Some((read, front)) = drawings.front_window.zip(drawings.front) else {
+            return;
+        };
+        let presenter = &drawings.presenter;
+        let waiting = presenter.marks_shown().is_none() && presenter.screen_unchanged();
+        let moved = waiting && read() != Some(front);
+        if moved || !waiting {
+            drawings.front = None;
+        }
+        if moved {
+            self.marks_changed();
+        }
     }
 
     /// The next hold was recognized: marks that are up go, and expected ones will be skipped.
@@ -120,6 +165,8 @@ impl Driver<'_> {
         } else if first {
             watched.run = Some(run);
             self.drawings.presenter.screen_run(run, Instant::now());
+            // A step of this run that came before its name is judged as soon as it is named.
+            self.front_read_again();
         }
     }
 
@@ -138,9 +185,12 @@ impl Driver<'_> {
     /// `run`'s terminal state and `RunEnd` are both in: its shown marks go 60 seconds from `now`,
     /// and the watchdog is armed for that limit.
     pub(crate) fn marks_ended(&mut self, run: RunId, now: Instant) {
-        self.drawings.presenter.run_ended(run, now);
-        let moving = self.drawings.presenter.animating(now);
-        owner::watchdog(self, now, moving);
+        if self.drawings.presenter.run_ended(run, now) {
+            owner::draw_changed_at(self, now);
+        } else {
+            let moving = self.drawings.presenter.animating(now);
+            owner::watchdog(self, now, moving);
+        }
     }
 
     /// Screen holds were switched off: marks that are up go, and none shows for a hold already

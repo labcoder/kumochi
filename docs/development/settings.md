@@ -31,16 +31,17 @@ reads as no settings; a missing anchor refuses. A save creates the product folde
 it's missing, unlinks any leftover `config.toml.tmp` unread, writes the new text to that
 reserved name with `O_EXCL` at 0600, flushes it, and syncs the anchor. It then checks the old
 file, the staged copy and the folder again, and both names, renames, and flushes the folder
-and the file. These are samples under the brain's
-session lock, not a defence against another process of the same user.
+and the file. Both the ordinary startup's onboarding save and queued saves in a running Mac
+brain use the product directory already held by the session instead of reopening the path.
+They refuse stale custody rather than unlinking a staged file or publishing new settings in a
+replacement folder.
 
 A save ends three ways. It's saved; it's unchanged, because nothing was published or a rename
 error left the old file and the staged copy provably where they were; or it's unconfirmed,
 because a barrier, a rename error or the final recheck left the outcome unproved. An unconfirmed
 save shows its change with screen holds and the screen's picture off, answers
 `SettingsRefused`, and refuses every later change until a restart reads the file again.
-Windows and Linux never report one. The macOS brain still refuses to start, so none of this is
-reached outside its native tests.
+Windows and Linux never report one.
 
 Linux and macOS unit tests use the same settings writer with an explicit scratch directory. Run
 the macOS tests only in a private, sandbox-confined, single-writer scratch root. The adapter
@@ -113,13 +114,14 @@ conflict with Task Manager. This also rules out the Ctrl+left Alt+Shift+Win alia
 refuses Shift+Win+F23, left Alt+F4 and Win+Ctrl+F4, including their sided variants and supersets.
 
 The settings snapshot distinguishes an override that passed storage validation, a missing
-override and an invalid field. A stored custom chord does not authorize recognition.
-Missing or reset means left Ctrl+left Alt. An invalid field falls back to that default without
+override and an invalid field. A stored custom chord is the live one only once the shell's keys
+have checked it ([input.md](input.md#shortcut-capture-practice-and-binding)).
+Missing or reset means the platform's default. An invalid field falls back to that default, as does
+a function key this platform's keyboards can't send (F21 to F24 on the Mac), without
 rewriting the field; unrelated saves preserve it and other unknown settings. A wholly unreadable
 file keeps the existing read-only defaults. A paired `SetShortcut` save or reset uses the
-existing atomic write and ordered answer. This is storage and wire only: the live chord is
-still left Ctrl+left Alt. No editor sends this operation yet, and nothing installs the stored
-chord or projects its modifiers onto an Escape registration.
+existing atomic write and ordered answer. NativeShell's shortcut editor sends it. Nothing projects
+the chord's modifiers onto an Escape registration.
 
 ## Shell editor
 
@@ -155,7 +157,11 @@ A current link refusal also returns a dock rollback as soon as the optimistic ch
 so native placement doesn't wait for a settings snapshot that can be lost on disconnect.
 
 **Model** (`shell-core/settings/model.rs`): Presence hands each `DataToShell::Models` catalog to
-the settings model, which keeps one per connection and drops them on disconnect. Core presents
+the settings model, which keeps one per connection and drops them on disconnect.
+`set_image_models` keeps the image answer that came with a catalog, and `takes_images` says
+whether a choice's model takes an image: `None`, unknown, when that connection's newest catalog
+doesn't say, and after a disconnect. An attached image goes only to a model that does
+([custody](custody.md#an-attached-image)). Core presents
 the offered catalogs in a fixed order (ChatGPT, Anthropic API key, Claude Code) and preserves each
 catalog's model ranking. It checks the newest queued or saved choice by connection and slug, so
 moving rows or showing the same slug on two connections doesn't change what's checked. General
@@ -164,7 +170,7 @@ If that radio disappears or the link reconnects, focus returns to the Settings f
 of the row that took its place. General draws one radio per choice and asks Core to send
 `SetDefaultModel` with the newest choice's wanted effort on the same connection, else `Low`.
 NativeShell's model picker sends a whole choice, its level included, with `send_model_choice`.
-The brain resolves ChatGPT's actual request effort at admission; this layer doesn't rewrite
+The brain resolves the actual request effort at admission; this layer doesn't rewrite
 the saved choice to match the catalog.
 
 **Picker** (`shell-core/picker.rs`): the model and thinking picker, the one popover both the
@@ -177,8 +183,9 @@ the picked model's, never the highlighted one's, so they can't change under a po
 to them, and a search that hides the picked model leaves them alone. A model click picks it and
 stays open, keeping the level when the model lists it, else the nearest below (`effective_effort`;
 the catalog carries no per-model default); a level click, a double-click or Enter picks and
-closes; Esc closes, keeping what was picked. `chip` names a choice as its catalog does, with its
-level when the model lists levels, and says Pick another once catalogs are held and none offers it.
+closes; Esc closes, keeping what was picked. `chip` uses the [same rule as admission](runs.md#availability)
+to show the effective level, Provider default for an omitted key effort, or no level on a local
+model. It says Pick another when the catalog can't supply the model or a required level.
 
 Enter or blur validates with the protocol's name types and queues the change. An unchanged
 normalized name sends no operation, including inline renames. While saving, that field is readonly and says Saving…;
@@ -191,7 +198,9 @@ FIFO. Only `answer: true` consumes its head and clears that field's saving state
 settings error (`SettingsRefused`, `ConfigUnreadable` or `VoiceUnavailable`) belongs to that head; any other
 `UserError` is a general brain notice and never fails a pending save. `answer: false` updates
 saved values but never completes an operation. Errors remain after the refused answer. An answer to another field cannot erase
-them. A successful retry of the field that produced the dock notice clears that notice and
+them. An unconfirmed renewal still reaches the account row, but cannot take the notice
+from a refused save: its setting owns both the row warning and **Check settings**.
+A successful retry of the field that produced the dock notice clears that notice and
 its full typing-panel explanation; an unsolicited view or reconnect does not. The status panel shows
 only **Check settings**, not recovery prose, until the dock's peek returns. The full explanation remains
 beside the field and in the typing panel. A new turn also clears the retained typing/dock notice.
@@ -204,7 +213,8 @@ before new saves are available. A late answer from another generation is ignored
 The **Max frame rate** radio group sends its choice at once and checks the newest queued choice
 right away, before the brain answers. Its slot in the FIFO belongs to no field, so its answer
 completes no field and its refusal marks none. Choosing the current value sends nothing.
-See [frame rate](frame-rate.md).
+NativeShell's row is a dropdown: it keeps a refusal's reason (`frame_rate_error`), a send the link
+refused included, and says Saving… while any of its writes is out. See [frame rate](frame-rate.md).
 
 The Voice tab adds SpeechInput's existing `SetSttUnload` preference to the same settings FIFO.
 One idle-policy write may be pending; its requested radio stays selected with Saving… while
@@ -338,8 +348,11 @@ keyboard behavior remains unverified.
 Taskbar choices use the existing answer FIFO, with a distinct slot kind. The newest unfailed
 pending choice wins until an answer supplies the saved value. The checkbox is unavailable
 without an authoritative view. Failed admission leaves the selection unchanged and General
-explains the failure; no taskbar intent is replayed after disconnect. A successful taskbar
-answer clears only a taskbar refusal, not a name, frame-rate or dock-position refusal.
+explains the failure; no taskbar intent is replayed after disconnect. A taskbar refusal keeps
+its own reason for the connection and saved choice. Another row's refusal or retry doesn't
+replace it, and a taskbar answer leaves that row's warning alone. A taskbar refusal replaces
+an older general notice that belongs to no failed setting, without clearing the account row.
+The dock's global status includes taskbar failures; Bar position reports only its own failed save.
 
 On Windows, `platform/windows/taskbar.rs` owns a separate unowned zero-area window at the
 primary monitor origin. It uses `WS_POPUP | WS_SYSMENU` and exactly
@@ -358,7 +371,7 @@ The mechanism follows Microsoft's documented APPWINDOW/NOACTIVATE rules, not cal
 taskbar observations: UIA and MSAA both failed an ordinary-window positive control. Native
 window lifecycle tests are ignored in ordinary gates and require an approved window turn.
 Actual button visibility, click, Alt-Tab's blank preview, taskbar Close and Explorer restart
-remain owner installed-build checks. The Mac's [Dock presence](shell-nsh.md#the-mac-first-light)
+remain owner installed-build checks. The Mac's [Dock presence](shell-nsh.md#the-mac)
 follows open normal windows, not this Windows preference.
 
 A tray pick moves the dock immediately and joins the settings answer FIFO when admitted.
@@ -425,7 +438,7 @@ tokens instead ([buttons.md](buttons.md)).
 Debug builds accept `--accounts-fixture=<state> --quit-after-ms=<1..120000>` and optional
 `--accounts-appearance=light|dark|large|constrained`. For example, run `target/debug/kumochi.exe
 --accounts-fixture=refused-unconfirmed --accounts-appearance=light --quit-after-ms=5000`
-after building the shell. Fixed states cover waiting/offline, signed-out/unconfirmed,
+after `cargo build -p kumochi-shell`, since only the old GPUI shell has it. Fixed states cover waiting/offline, signed-out/unconfirmed,
 signing-in/busy, enabled/no-email/declined/unavailable, retry/sign-in-again, signing-out,
 refused/refused-unconfirmed, not-durable/not-durable-unconfirmed, confirmation and backlog.
 `general-error` opens General with a locally rejected empty assistant name, for checking
@@ -450,16 +463,19 @@ than growing the window with the text. The existing Settings content region owns
 | `assistant_name` | 1–24 characters | `Kumo` |
 | `user_name` | 1–24 characters, or absent | absent (unset) |
 | `onboarded` | boolean | absent: `true` for a profile in use at start, else `false`; a known fresh profile records `false` before ordinary use |
-| `onboarding_from` | `welcome`, `greeting`, `your_name`, `accounts`, `voice`, `shortcut` or `ready` | absent or invalid: `welcome` |
+| `onboarding_from` | `welcome`, `language`, `greeting`, `your_name`, `accounts`, `permissions`, `voice`, `shortcut` or `ready` | absent or invalid: `welcome` |
 | `max_frame_rate` | 30, 60, 72, 120 or 144, or absent | absent (Automatic) |
 | `default_model` | a table: `connection` (`ChatGpt`, `ClaudeCode` or `AnthropicKey`; absent means `ChatGpt`), `model` (a model slug) and `effort` (`Low` to `Max`, any case), or absent | absent until a catalog is read, or until Claude Code is the only connection |
+| `local_server` | a table: `endpoint` (`127.0.0.1:<port>` or `[::1]:<port>`), `model` (the id the server lists, up to 1,024 bytes) and `pictures` (a table: the `endpoint` and `model` the yes was given for; absent means no), or absent | absent |
 | `dock_position` | `top_left`, `top_center`, `top_right`, `middle_left`, `center`, `middle_right`, `bottom_left`, `bottom_center`, `bottom_right`, or an along-edge table | `top_center` |
 | `show_in_taskbar` | boolean | `false` |
 | `[appearance] look` | `match_system`, `dusk` or `day` | `match_system` |
 | `[appearance] backdrop` | `glass`, `blurred` or `solid` | `glass` |
 | `[appearance] kumo_rate` | `balanced` or `uncapped` | `balanced` |
+| `[appearance] dock_width` | `small`, `medium` or `large` | `medium` |
 | `[voice] talk_back` | boolean | `false` |
 | `[voice] stt_unload` | `kept`, `15m` or `1h` | `kept` |
+| `[voice] spoken_language` | `en`, `es`, `fr` or `pt-BR`; Settings changes it from the next answer | `en` |
 | `[voice] hold_to_talk` | boolean | `true` |
 | `[voice] show_screen` | boolean | `true`, or `false` when `screen_holds` was refused |
 | `help_instructions` | free text, 1–2000 characters, several lines | absent (none) |
@@ -480,8 +496,9 @@ the next successful settings write. Without a successful write, another launch m
 remember it after use. An unconfirmed write freezes settings writes until restart.
 `FinishOnboarding` writes `onboarded = true` and removes `onboarding_from`; `onboarded = false` asks for onboarding
 again. `CompleteOnboardingStep` stores the step after the one completed in `onboarding_from`,
-only when that is further than the stored one; completing `accounts` records Voice, `voice` records
-Shortcut and `shortcut` records Ready, without finishing onboarding.
+only when that is further than the stored one. Completing `accounts` records `permissions` on
+both platforms, `permissions` records `voice`, `voice` records `shortcut` and `shortcut` records
+`ready`, without finishing onboarding. A build without a Permissions page resumes at Voice.
 
 **Voice settings** live in a `[voice]` table. `SetTalkBack`, `SetSttUnload` and `SetHoldToTalk` save
 `talk_back`, `stt_unload` and `hold_to_talk` through the same queue and atomic save as every other change, and
@@ -496,7 +513,8 @@ installed part, and an install adds its part to `installed` under epoch 0 once i
 Missing `hold_to_talk` uses the named on-by-default choice; a present value of the wrong type
 fails closed to off without rewriting the file. Its setter changes no other voice preference.
 
-`show_screen` is whether a hold may also show the model a picture of the screen, taken when the
+`show_screen` is whether a hold (never a typed message that asks for the screen, which carries its
+own consent) may also show the model a picture of the screen, taken when the
 hold is released. `SetShowScreen` saves it. A press the link can't take keeps the saved value and
 shows the row's unavailable line, which a new press replaces and a disconnect clears. It has
 its own key so that `screen_holds`, a choice about the window under the pointer, is never read
@@ -504,7 +522,8 @@ as consent to the whole screen. A file without `show_screen` reads as `DEFAULT_S
 with one exception: someone who refused the window's picture isn't switched to the whole screen
 unasked, so a `screen_holds` that is stored off, or isn't a boolean and so reads as off, makes a
 missing `show_screen` off too. A value of the wrong type reads as off, and so does a file that
-can't be read. The Privacy tab's checkbox sends the op (`presence/settings/privacy.rs`);
+can't be read. Only a stored `false`, under either key, counts as the user's own Off, which leaves typed
+messages their offer; the others offer nothing. The Privacy tab's checkbox sends the op (`presence/settings/privacy.rs`);
 `screen_holds` keeps its key, and no interface sets it any more. `ScreenHolds` speaks for `show_screen`
 ([ipc](ipc.md#screen-holds)). The brain checks it when a screen hold is recognized, released and run, and turning it
 off withdraws every run's screen picture ([engines](engines.md)). `screen_holds` withdraws
@@ -550,6 +569,32 @@ without its own saved choice a typed run ends with `ModelUnavailable` and Open S
 `SignInNeeded` while signed out, as it does while `config.toml` is unreadable; a hold ends with
 `ChoiceChanged` after recognition (`NoConnection` when no account is ready), and title and summary jobs stop quietly. An invalid
 `default_model` is never rewritten; remove the key to reset it.
+
+`local_server` is the model server on this computer the user saved. The brain checks it as it
+starts, after each save, when asked again and when a turn comes to one that isn't ready, and never
+while `LOCAL_CHAT` is off (see
+[engines](engines.md#the-local-servers-check)). Nothing else names the server: choices and tasks
+carry a name worked out from that endpoint and model, so changing either one, here or by hand, makes
+it another server, and changing it back makes it the same one again.
+`pictures` is the user's yes to sending screenshots to this server, whose model they say can read
+them. It holds the `endpoint` and `model` it was given for and counts only while both equal the
+table's own; putting an edited one back makes it count again. It's separate from `show_screen`, which
+still decides whether the screen's picture is taken at all. A table whose endpoint or model is missing
+or isn't readable names no server and stays on disk.
+
+A local model is saved as `default_model` only while its server is ready and lists it; a choice saved
+earlier stays while the server is away. With no saved default and ChatGPT signed out, the saved server's
+model stands in as the default. `SettingsView` shows it as one, and the settings go out again when it
+comes or goes, but nothing is written.
+
+`SetLocalServer(Some(LocalServer { address, model, pictures }))` appends tag 24 and saves the table,
+and `None` removes it. The address is a `LoopbackAddress`, so a message naming any other host, or a
+port of zero, doesn't decode. Once the file is written the brain checks the saved server; a removed one
+is retired in the same step. While `LOCAL_CHAT` is off a save is refused as `LocalOff` and nothing is
+written, though a removal still works. `CheckLocalServer` appends tag 25: it checks the saved server
+again and writes nothing. `ListLocalModels(address)` appends tag 26: it reads what the server at that
+address lists, to pick from, and writes nothing either ([engines](engines.md#the-local-servers-check)).
+The shell's side is [below](#the-model-server-on-this-computer).
 
 **Names** follow one rule, checked by `AssistantName` and `UserName` in `crates/protocol` on
 both sides: trimmed, 1–24 Unicode scalar values, one line, with no control characters and no
@@ -611,8 +656,8 @@ no shell is connected, and Quit and close write what's left before they end.
   budget. Its waits for ended runs and for the store each keep their own 2 s, so closing as a
   whole can take longer.
 - A change becomes the settings only once the file is replaced, so a failed write changes
-  neither memory nor disk. An unconfirmed one (macOS only) is taken with the screen off, and
-  every later change is refused until a restart. A leftover `config.toml.tmp` is never read; the next write overwrites
+  neither memory nor disk. An unconfirmed one (macOS only) is taken with the screen off, typed
+  messages included, and every later change is refused until a restart. A leftover `config.toml.tmp` is never read; the next write overwrites
   it.
 - Keys this build doesn't know survive every write, so a newer build's settings outlive a
   downgrade.
@@ -625,23 +670,39 @@ full-width strip beneath the model status.
 
 `shell-core::settings::Settings::voice_section` projects the saved choices and the current
 brain's `VoiceView` into one framework-free section. Use voice saves the hold-to-talk choice,
-Speak answers aloud saves talk-back, and Free up memory when idle sets the speech-input unload
+Speak answers aloud saves talk-back, and Free memory when idle sets the speech-input unload
 policy. All three retain the ordered Settings answer, pending and refusal behavior.
 
 Hearing you and Talking back read their exact installed model-file sizes from the shared
 catalog (670,478,772 and 65,051,089 bytes), and use the brain's checked byte counts while
 downloading. The view passes the offered intent to `Save::Voice`; install and retry use
 `InstallVoice` so the existing downloader can reuse verified files and resume a partial.
-Cancel remains one **global** setup action; when both parts can offer it, Hearing you
+Cancel remains one **global** setup action; when several parts can offer it, the first row
 gets the button. Remove uses `RemoveVoice` for an installed part whose worker can release
 it, and for a storage failure so unfinished cleanup can be retried without reinstalling.
-Neither waits on the shell thread, and the row never infers completion from a request answer.
+Neither waits on the shell thread, and the row never infers completion from a request answer. Until
+that answer comes, the pressed model's line says what it's doing, such as "Removing…"; a Cancel shows
+on every model with a setup to cancel.
 
 A lost brain link clears the live state and sends no settings command. With the link up, a
 host-reported loss of Internet suppresses install and retry but not inspecting progress,
 cancelling, loading installed speech input, or removing an installed part. If reachability
 is unknown, an explicit install can still try and report the brain's actual failure. The
 host can use OS reachability; it never probes a remote endpoint for this section.
+
+**Voice language** and **Talking back in other languages** show only where `VoiceView.multilingual` is
+present, which is where [Supertonic](voice.md#spanish-french-and-brazilian-portuguese) can run: on
+Windows x64. The language saves `SetSpokenLanguage`. While the chosen language's voice isn't installed, its
+help says answers stay as text. Kumo's voice, Play and the restart note follow the voice of the saved
+language.
+
+**Graphics card voice** shows only where `VoiceView.gpu` is present: on Windows x64 with a big
+enough card, or with files of [the GPU voice](voice.md#the-gpu-voice-worker) left to remove. It speaks
+only beside the voice of the saved language, so Install and Retry need that one installed and a card that can run it. Without both
+the row stays only while there's a setup to cancel or files to remove, and says "Can't run on this
+graphics card" if the card is the reason. A reply in a language without its own voice stays text. Its size counts its libraries. A full card reads "Installed · waiting for graphics memory",
+and a failure "Installed · not in use", since answers go on in the other voice. While it's ready,
+Kumo's voice names it.
 
 The host supplies observations for microphone devices, permission and sample availability.
 Use stable device IDs, not list positions, and pass an action through a fresh section at
@@ -656,19 +717,89 @@ a failed check says access couldn't be checked. On the Mac, a permission macOS c
 macOS 14, or an undocumented value) is unsupported, not blocked. The dispatcher runs this work only
 where `Aids::MICROPHONES` is on, and each backend names its Blocked button (`MICROPHONE_SETTINGS`).
 Welcome's Check microphone needs a listed microphone and a system whose capture runs
-(`MicOwner::CAPTURES`), so the Mac lists microphones but offers no check until its capture lands. Choosing a microphone is a local host action. Play requests the single Juniper sample from the host only when Talking back is
+(`MicOwner::CAPTURES`), so the Mac lists microphones but offers no check until its capture lands. Choosing a microphone is a local host action. Play requests a sample from the host only when the saved language's voice is
 ready and playback is available, independently of Speak answers aloud. These typed host
 actions do not prompt, enumerate devices, open Settings or play audio in `shell-core`.
 The NativeShell mount owns those adapters, including keeping device work and playback off
 the UI thread.
 
+## The model server on this computer
+
+`shell_core::settings::local` holds what Settings › Models says of the user's own model server.
+NativeShell's `settings_view/local.rs` draws `Settings::local_section()` and sends each press as
+`Save::Local(LocalPress)`, only while `LOCAL_CHAT` is on.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Address: none saved
+    Address --> Looking: Find, a loopback address
+    Looking --> Address: nothing answered, with the reason
+    Looking --> Picking: the list arrived
+    Picking --> Saved: Pick
+    Saved --> Saved: Pick, Pictures, Check
+    Saved --> Address: Remove
+```
+
+- **Finding saves nothing.** `Find` sends `ListLocalModels`, and only `Pick` sends `SetLocalServer`.
+- **A list counts only for the address it was read at.** One that arrives after the user typed another
+  address, or for a server no longer saved, isn't shown. The brain answers `ListLocalModels` before
+  it sends that list, and from then on never sends an older one. So a list that arrives while a
+  request is unanswered is an older request's, even at the same address, and is dropped.
+- **Only a listed model is picked,** at the address its row was read at, and never one that runs on
+  Ollama's servers.
+- **One save at a time, to the end.** The answer to `SetLocalServer` comes before the `LocalServer`
+  that tells what it left, so a taken save stays in progress until that arrives. A refused one ends at once.
+- **Finding keeps the focus.** Enter leaves it in the address, and Find models isn't disabled while a
+  list is read, since the system takes the focus from a disabled control. A second press asks nothing, and
+  neither does one while a server is being saved, whose list it would replace.
+- **One read of an address at a time.** A list read has its own place in the queue of settings
+  answers, so a refused read ends the wait and never marks a setting as not saved.
+- **Pictures are asked for only where they can go.** While `LOCAL_PICTURES` is off, as in every
+  build now, the brain sends the server none, and the section has no switch for them
+  (`LocalSection::pictures`).
+- **Pictures belong to one model.** `Pick` always saves `pictures: false`, and `Pictures` names the
+  server and model the user saw, so it's dropped once another is saved. The yes is refused while the
+  list says the model reads text alone. `LocalServerState::Ready` says so only once a yes is saved,
+  so with no list a yes can still be given; the brain then sends no pictures. A saved yes can always
+  be taken back.
+- **The saved model always has a row,** even when its server is away or no longer lists it.
+- **The models that fit this computer come first** (`LocalSection::suggested`), strongest first, and
+  the strongest is marked as recommended. The shell calls `fitting` ([the local
+  tiers](engines.md#the-local-tiers)) with the memory that came with the list, so nothing is suggested
+  before a list is read. Nothing is picked for the user. A suggestion the server doesn't list shows, but
+  can't be picked.
+- **A suggested model above what the memory holds can't be picked.** One already saved stays in use and
+  says it's too big: the memory check never changes a saved choice. Memory that couldn't be read
+  suggests the lightest and rules nothing out. The server's other models aren't measured, so they stay
+  open to pick.
+- **A pick moves no row.** When a server lists one suggested model under two names, the suggestion
+  takes the same one whichever is in use.
+- **A model keeps its radio, and so the keyboard focus.** NativeShell knows a row by its server and
+  model, not by its words, in one list of the suggested models and the others: it stays mounted while
+  its notes change and as it moves to the suggestions when the list first arrives. One that can no
+  longer be picked while it has the focus stays a stop until the focus leaves, and one that moves in the
+  list while it has the focus is scrolled back into view (`ui::radio::row`).
+- **What was never tried is said.** `LocalTier::tried` knows that both graphics-card models ran only on
+  a 24 GiB card and that none ran on a Mac.
+- **Ready means a turn can be sent.** The server's check doesn't ask where a model runs, so a saved
+  model whose list says it runs on Ollama's servers says that instead.
+- **No answer moves what's under it.** The address's row keeps room for every status it can show
+  (`FINDING`, `SAVED` and `REASONS`). `saving_notes` says "Not saved" for any other, so a new reason a
+  check can give is added there.
+- A dropped connection forgets the server and its list but keeps the typed address.
+- `Debug` prints no address, id or name, since an id can be a path with the user's name in it.
+  `LocalModelId::shown` gives the name to show: the id, or a path's file name.
+
 ## NativeShell appearance
 
-NativeShell saves Theme, Backdrop and Kumo's frame rate independently and renders only confirmed
-saves. A pending group shows Saving and keeps the confirmed selection visible while its
+NativeShell saves Theme, Backdrop, the panel width and Kumo's frame rate independently and renders only
+confirmed saves. The brain keeps the panel width as a choice, and the shell turns it into points
+([presence](presence.md#dock-shapes)) and places the dock again once it is confirmed, open or closed. That waits while
+the bar or Kumo is held, a drop waits for its replay, or an open peek is pressed or under the
+pointer. A pending group shows Saving and keeps the confirmed selection visible while its
 controls are disabled. `Settings::appearance_saving` and `appearance_not_saved` both report
 `AppearanceFields`, one flag per choice, so a refusal shows under the choice it was for: Theme or
-Backdrop in Appearance, the frame rate in General. An existing file without `[appearance]` uses Match system, Glass and Balanced;
+Backdrop in Appearance, the frame rate in General. An existing file without `[appearance]` uses Match system, Glass, Medium and Balanced;
 saving one choice leaves the rest of the file intact. The shell shows `ui::theme::effective`: the
 saved choice lowered to the richest backdrop the system draws, so Glass shows as Blurred on
 Windows and on Macs before macOS 26, and as Solid while Reduce Transparency is on. Lowering
@@ -753,6 +884,9 @@ Connected or Failed. There is no OpenAI API key row: no engine uses one. `needs_
 for a failure or a GitHub device flow waiting for the user, even while Settings is closed;
 not setting up an optional connection does not light the dot.
 
+`Connections::can_manage_usage` follows the ChatGPT request, not the row's Checking status.
+The next account snapshot on this connection releases the wait even if sign-in is still running.
+
 Each row also carries its notes and, when Failed, a notice. The Anthropic key row's notes are
 `KeyPaste::NOTES` (what the key is, that Anthropic checks it, who bills), as on the GPUI row,
 plus the replace note whenever the row offers Paste, so Welcome and Settings warn before a
@@ -764,14 +898,20 @@ rows have none of these yet.
 
 In NativeShell, provider actions wrap within the available width in both Settings and Welcome.
 Wrapping keeps the original tab order. Welcome still omits Disconnect and the GitHub row.
+A button stays mounted, and so keeps the keyboard focus, while its row offers the same action under
+the same words. Its press sends the action of the row as it shows then, never the one it was made with.
+A row takes its Check away as it starts checking, so a Check with the focus stays until the focus
+leaves: while the row doesn't offer it, it looks and reads as unavailable, and a press does nothing.
 
 The shell sets the link generation before forwarding account events in link order. The model
 discards stale generations and returns typed operations through the same control dispatcher as
 the existing accounts surface; it does not discover credentials, perform network or clipboard
-I/O, or start sign-in. Check routes to ChatGPT's saved-sign-in read or explicit model-load
-recovery, Anthropic's request-bound reconciliation, or GitHub verification/listing. It never
-uses ChatGPT's generic Retry, Anthropic's legacy Check or Claude Code's Look again: those can
-commit credential changes or complete pending deletion. Claude Code currently has no separate
+I/O, or start sign-in. Check routes to ChatGPT's saved-sign-in read, explicit model-load
+recovery or Retry, Anthropic's request-bound reconciliation, or GitHub verification/listing.
+ChatGPT's Retry may finish saving a sign-in the person already approved, but never starts a
+sign-in or a sign-out; while the row shows an unfinished sign-out, Check doesn't offer it. Check
+never uses Anthropic's legacy Check or Claude Code's Look again: those can commit credential
+changes or complete pending deletion. Claude Code currently has no separate
 non-destructive Check. Cleanup retries are Disconnect actions, not Checks. The view must
 confirm a Disconnect before passing its original action back. An
 action is tied to the displayed row and is invalid after the relevant state changes, the

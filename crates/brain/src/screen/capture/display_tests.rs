@@ -13,7 +13,7 @@ fn held(size: [u32; 2], ink: Vec<PhysicalPoint>) -> Rig {
             bounds: rect(size),
             dpi: 144,
         },
-        ink,
+        kumochi_protocol::geometry::PointerPath(ink).into(),
     );
     rig
 }
@@ -52,6 +52,52 @@ fn a_display_that_moved_rescaled_or_vanished_refuses_and_releases_its_frame() {
         assert_eq!(rig.screen.frame().image(), None);
         assert_eq!(seal(&mut rig), Err(Refusal::Stale.into()));
     }
+}
+
+#[test]
+fn visible_ink_can_only_be_sealed_on_its_presented_display() {
+    use kumochi_protocol::geometry::{DisplayRef, VisiblePath, VisiblePoint, VisibleTrail};
+
+    let size = [40, 30];
+    let actual = rect(size);
+    let path = VisiblePath::try_from(vec![
+        VisiblePoint {
+            point: PhysicalPoint([-2550, 10]),
+            alpha: std::num::NonZeroU8::MIN,
+        },
+        VisiblePoint {
+            point: PhysicalPoint([-2540, 10]),
+            alpha: std::num::NonZeroU8::MAX,
+        },
+    ])
+    .unwrap();
+    let capture = |display| {
+        let mut rig = held(size, Vec::new());
+        rig.screen.display_at = |bounds| Some((bounds, 144));
+        rig.screen.pin(
+            Shown {
+                bounds: actual,
+                dpi: 144,
+            },
+            ReleaseInk::Visible(VisibleTrail {
+                display: DisplayRef(display),
+                path: path.clone(),
+            }),
+        );
+        rig
+    };
+    let mut wrong = capture(PhysicalRect {
+        origin: [-2559, 0],
+        ..actual
+    });
+    assert_eq!(seal(&mut wrong), Err(Refusal::DisplayChanged.into()));
+    assert_eq!(wrong.screen.frame().image(), None);
+    let mut matching = capture(actual);
+    assert_eq!(
+        seal(&mut matching).unwrap().ink().map(|ink| ink.focus),
+        Some([15, 10])
+    );
+    assert_eq!(matching.screen.frame().image(), None);
 }
 
 #[test]

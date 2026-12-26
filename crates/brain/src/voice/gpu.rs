@@ -1,231 +1,158 @@
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
 
-use tokio::sync::{mpsc, watch};
+use kumochi_protocol::local_tier::Memory;
+use kumochi_protocol::message::SpokenLanguage;
+use tokio::sync::watch;
 
-use super::{LoadEvent, Reports};
+use super::LoadEvent;
+pub(crate) use super::resident::Card;
+use super::resident::{Owner, Worker};
 use crate::platform::Job;
-use crate::supervise::Generation;
+use crate::supervise::{Ending, Generation, SpawnFailure};
 use crate::voice_gpu::{
-    GpuVoiceError, GpuVoiceHandle, GpuVoiceSupervisor, Lang, LoadFailure, Speech,
+    GpuVoiceError, GpuVoiceHandle, GpuVoiceSupervisor, LoadFailure, Speech, Spoken, memory,
 };
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
-pub(crate) struct Gpu {
-    commands: mpsc::UnboundedSender<Command>,
-    ready: watch::Sender<Option<Arc<Resident>>>,
+/// How long the voice stays quiet after a Speak before it may give way to a full card, so the rest of
+/// its answer can still be spoken [guess].
+// shortcut: a longer pause inside an answer ends its speech; have the coordinator report a reply's
+// end if that happens in practice.
+const GIVE_WAY_AFTER: Duration = Duration::from_secs(10);
+
+pub(crate) type Gpu = Owner<GpuVoiceHandle>;
+pub(crate) type Resident = super::resident::Resident<GpuVoiceHandle>;
+
+/// Whether a computer with `memory` has a card big enough for the voice.
+pub(crate) fn fits(memory: Memory) -> bool {
+    matches!(memory, Memory::Graphics(bytes) if memory::admits(bytes))
 }
 
-enum Command {
-    Load(PathBuf, u64),
-    Stop(u64, LoadEvent),
-}
+impl Worker for GpuVoiceHandle {
+    const NAME: &'static str = "gpu";
 
-pub(crate) struct Resident {
-    pub(crate) rate: u32,
-    ask: u64,
-    voice: GpuVoiceHandle,
-    loaded: Generation,
-    ended: watch::Receiver<Option<Generation>>,
-    retired: AtomicBool,
-    seq: AtomicU64,
-    commands: mpsc::WeakUnboundedSender<Command>,
+    fn start(exe: PathBuf, jobs: Arc<Job>, limit: Arc<Job>) -> Result<Self, SpawnFailure> {
+        GpuVoiceSupervisor::start_owned(exe, jobs, limit)
+    }
+
+    async fn load(&self, dir: PathBuf) -> Result<(u32, Generation), LoadEvent> {
+        self.load_tracked(dir)
+            .await
+            .map(|(model, loaded)| (model.rate, loaded))
+            .map_err(|error| {
+                tracing::warn!(?error, "GPU voice load refused");
+                refused(error)
+            })
+    }
+
+    fn ended(&self) -> watch::Receiver<Option<Generation>> {
+        self.ended()
+    }
+
+    fn ending(&self) -> Ending {
+        self.ending()
+    }
 }
 
 impl Resident {
-    pub(crate) fn usable(&self) -> bool {
-        !self.retired.load(Ordering::Acquire)
-            && self.ended.borrow().is_none_or(|end| end < self.loaded)
+    pub(super) fn missed_opening(&self) {
+        let mut admission = self.admission();
+        if std::mem::replace(&mut admission.missed_opening, true) {
+            self.end(admission, LoadEvent::Lost);
+        }
     }
 
-    pub(crate) fn speak(&self, text: String) -> Result<Speech, GpuVoiceError> {
-        let seq = self.seq.fetch_add(1, Ordering::Relaxed);
-        self.voice.speak_prepared(seq, Lang::English, text)
+    pub(crate) fn speak(
+        self: &Arc<Self>,
+        language: SpokenLanguage,
+        text: String,
+    ) -> Result<Speaking<'_>, GpuVoiceError> {
+        let mut admission = self.admission();
+        if !self.takes_speaks(&admission) {
+            return Err(GpuVoiceError::WorkerLost);
+        }
+        let seq = admission.next;
+        admission.next += 1;
+        let speech = self.voice.speak_prepared(seq, language, text)?;
+        Ok(Speaking {
+            voice: self,
+            speech,
+            behind_cancel: admission.pending_cancels != 0,
+        })
     }
 
-    pub(crate) fn lost(&self) {
-        if !self.retired.swap(true, Ordering::AcqRel)
-            && let Some(commands) = self.commands.upgrade()
-        {
-            commands.send(Command::Stop(self.ask, LoadEvent::Lost)).ok();
+    /// Whether the voice still speaks and the Speak numbered `next` hasn't started.
+    fn quiet(&self, next: u64) -> bool {
+        let admission = self.admission();
+        self.takes_speaks(&admission) && admission.next == next
+    }
+
+    /// Unloads the voice as `event` if the Speak numbered `next` hasn't started.
+    fn give_way(&self, next: u64, event: LoadEvent) {
+        let admission = self.admission();
+        if admission.next == next {
+            self.end(admission, event);
         }
     }
 }
 
-fn track_loss(resident: &Arc<Resident>) {
-    let mut ended = resident.ended.clone();
-    let loaded = resident.loaded;
-    let resident = Arc::downgrade(resident);
-    drop(tokio::spawn(async move {
-        if ended
-            .wait_for(|end| end.is_some_and(|end| end >= loaded))
-            .await
-            .is_ok()
-            && let Some(resident) = resident.upgrade()
-        {
-            resident.lost();
-        }
-    }));
+/// A Speak under way. However it ends, a Stop included, the voice then unloads if the card is short
+/// of memory once it has been quiet, unless another Speak starts first and decides again. If the card
+/// can't be read, what a Speak that ran to its end said of the worker's own budget decides.
+pub(crate) struct Speaking<'a> {
+    voice: &'a Arc<Resident>,
+    speech: Speech,
+    pub(super) behind_cancel: bool,
 }
 
-impl Gpu {
-    pub(crate) fn start(exe: PathBuf, jobs: Arc<Job>, reports: Reports) -> Self {
-        let (commands, receive) = mpsc::unbounded_channel();
-        let (ready, _) = watch::channel(None);
-        drop(tokio::spawn(run(
-            exe,
-            jobs,
-            reports,
-            receive,
-            commands.downgrade(),
-            ready.clone(),
-        )));
-        Self { commands, ready }
-    }
-
-    pub(crate) fn ready(&self) -> Option<Arc<Resident>> {
-        self.ready
-            .borrow()
-            .as_ref()
-            .filter(|voice| voice.usable())
-            .cloned()
-    }
-
-    pub(crate) fn load(&self, dir: PathBuf, ask: u64) {
-        self.commands.send(Command::Load(dir, ask)).ok();
-    }
-
-    pub(crate) fn unload(&self, ask: u64) {
-        retire(&self.ready, ask);
-        self.commands
-            .send(Command::Stop(ask, LoadEvent::Unloaded))
-            .ok();
+impl Speaking<'_> {
+    pub(crate) async fn next(&mut self) -> Option<Result<Spoken, GpuVoiceError>> {
+        self.speech.next().await
     }
 }
 
-fn retire(ready: &watch::Sender<Option<Arc<Resident>>>, ask: u64) {
-    ready.send_if_modified(|current| {
-        if let Some(voice) = current.as_ref().filter(|voice| voice.ask == ask) {
-            voice.retired.store(true, Ordering::Release);
-            *current = None;
-            true
-        } else {
-            false
-        }
-    });
-}
-
-async fn stop(job: Arc<Job>, ask: u64, ready: &watch::Sender<Option<Arc<Resident>>>) -> bool {
-    retire(ready, ask);
-    matches!(
-        tokio::task::spawn_blocking(move || job.shut_down()).await,
-        Ok(Ok(()))
-    )
-}
-
-async fn run(
-    exe: PathBuf,
-    jobs: Arc<Job>,
-    reports: Reports,
-    mut receive: mpsc::UnboundedReceiver<Command>,
-    commands: mpsc::WeakUnboundedSender<Command>,
-    ready: watch::Sender<Option<Arc<Resident>>>,
-) {
-    let mut current = None;
-    let mut unconfirmed = false;
-    while let Some(command) = receive.recv().await {
-        match command {
-            Command::Load(dir, ask) => {
-                if let Some((old, job)) = current.take() {
-                    unconfirmed = !stop(job, old, &ready).await;
-                    reports.send(
-                        old,
-                        if unconfirmed {
-                            LoadEvent::Unavailable
-                        } else {
-                            LoadEvent::Unloaded
-                        },
-                    );
-                }
-                if unconfirmed {
-                    reports.send(ask, LoadEvent::Unavailable);
-                    continue;
-                }
-                let Ok(limit) = Job::limited(1).map(Arc::new) else {
-                    reports.send(ask, LoadEvent::Failed);
-                    continue;
+impl Drop for Speaking<'_> {
+    fn drop(&mut self) {
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let (at_budget, cancel) = (self.speech.low_memory(), self.speech.settle());
+        let next = {
+            let mut admission = self.voice.admission();
+            admission.pending_cancels += usize::from(cancel.is_some());
+            admission.next
+        };
+        let card = self.voice.card.clone();
+        let voice = Arc::downgrade(self.voice);
+        drop(runtime.spawn(async move {
+            if let Some(cancel) = cancel {
+                cancel.await;
+                let Some(voice) = voice.upgrade() else {
+                    return;
                 };
-                let (bin, root, worker) = (exe.clone(), Arc::clone(&jobs), Arc::clone(&limit));
-                let opened = tokio::task::spawn_blocking(move || {
-                    GpuVoiceSupervisor::start_owned(bin, root, worker)
-                })
-                .await
-                .unwrap_or_else(|_| Err(std::io::Error::other("worker start task failed")));
-                let outcome = match opened {
-                    Ok(voice) => voice
-                        .load_tracked(dir)
-                        .await
-                        .map(|(model, loaded)| (voice, model, loaded)),
-                    Err(error) => {
-                        tracing::warn!(kind = ?error.kind(), "GPU voice worker did not start");
-                        Err(GpuVoiceError::WorkerLost)
-                    }
-                };
-                match outcome {
-                    Ok((voice, model, loaded)) => {
-                        let resident = Arc::new(Resident {
-                            rate: model.rate,
-                            ask,
-                            ended: voice.ended(),
-                            voice,
-                            loaded,
-                            retired: AtomicBool::new(false),
-                            seq: AtomicU64::new(0),
-                            commands: commands.clone(),
-                        });
-                        track_loss(&resident);
-                        ready.send_replace(Some(resident));
-                        current = Some((ask, limit));
-                        reports.send(ask, LoadEvent::Loaded);
-                    }
-                    Err(error) => {
-                        tracing::warn!(?error, "GPU voice load refused");
-                        unconfirmed = !stop(limit, ask, &ready).await;
-                        reports.send(
-                            ask,
-                            if unconfirmed {
-                                LoadEvent::Unavailable
-                            } else {
-                                refused(error)
-                            },
-                        );
-                    }
-                }
+                voice.admission().pending_cancels -= 1;
             }
-            Command::Stop(ask, event) => {
-                if current.as_ref().is_some_and(|(active, _)| *active == ask)
-                    && let Some((_, job)) = current.take()
-                {
-                    unconfirmed = !stop(job, ask, &ready).await;
-                }
-                reports.send(
-                    ask,
-                    if unconfirmed {
-                        LoadEvent::Unavailable
-                    } else {
-                        event
-                    },
-                );
+            tokio::time::sleep(GIVE_WAY_AFTER).await;
+            if !voice.upgrade().is_some_and(|voice| voice.quiet(next)) {
+                return;
             }
-        }
-    }
-    if let Some((ask, job)) = current
-        && !stop(job, ask, &ready).await
-    {
-        reports.send(ask, LoadEvent::Unavailable);
+            let free = match &card {
+                Some(card) => card.free().await,
+                None => None,
+            };
+            let event = match free {
+                Some(free) if memory::short(free) => LoadEvent::NoRoom,
+                None if at_budget => LoadEvent::Failed,
+                _ => return,
+            };
+            if let Some(voice) = voice.upgrade() {
+                voice.give_way(next, event);
+            }
+        }));
     }
 }
 

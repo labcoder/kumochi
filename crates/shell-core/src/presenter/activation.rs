@@ -2,9 +2,12 @@
 
 use std::time::{Duration, Instant};
 
-use kumochi_protocol::message::{DataToShell, MAX_VISIBLE_SCENES, RunId, SceneFailure, SceneId};
+use kumochi_protocol::message::{
+    ControlToBrain, DataToShell, MAX_VISIBLE_SCENES, RunId, SceneFailure, SceneId,
+};
 use kumochi_scene::{SceneState, limits::MAX_STEPS, record::Start};
 
+use super::owner::WakeKind;
 use super::{Broken, Cut, DrawKey, DrawTiming, Effect, Out, Presenter, window::ConsumeError};
 
 pub(super) struct Activation {
@@ -31,6 +34,10 @@ pub struct Shown {
 
 impl Activation {
     pub(super) const BYTES: usize = size_of::<Self>();
+
+    pub(super) fn acknowledged(&self) -> bool {
+        self.installed.is_none_or(|step| step.acknowledged)
+    }
 
     pub(super) fn new(state: &SceneState, now: Instant) -> Self {
         let mut ends = [None; MAX_STEPS];
@@ -188,7 +195,9 @@ impl Presenter {
             return Ok(());
         }
         self.frames.borrow_mut().expire_retirement(now);
-        if self.frames.borrow().guards_successor(id) {
+        if self.frames.borrow().guards_successor(id)
+            || self.waits_for_older(id).is_some_and(|until| now < until)
+        {
             return Ok(());
         }
         let Some(scene) = self.scenes.get(&id) else {
@@ -220,7 +229,7 @@ impl Presenter {
         } else {
             None
         };
-        match self.consume_ready(id, index, now, time, 0) {
+        match self.consume_ready_into(id, index, now, time, 0, out) {
             Ok(consumed) => {
                 if let (Some(at), Some(observe)) = (onset, self.draw_timing.as_mut()) {
                     observe(DrawTiming::Onset { key, at });
@@ -264,8 +273,12 @@ impl Presenter {
                     scene.activation.halt();
                 }
                 out.effects.extend(effects);
+                if current {
+                    self.acknowledge_dismissed_marks(id, out);
+                }
             }
-            Err(ConsumeError::Busy) => {}
+            Err(ConsumeError::Busy | ConsumeError::Cleared) => {}
+            Err(ConsumeError::Broken(broken)) => return Err(broken),
             Err(ConsumeError::Residency) => {
                 self.fail(id, run, index, SceneFailure::Residency, now, out)?;
             }
@@ -342,6 +355,21 @@ impl Presenter {
         shown
     }
 
+    fn acknowledge_dismissed_marks(&mut self, id: SceneId, out: &mut Out) {
+        if self.dismissed_screen() == Some(id)
+            && let Some(scene) = self.scenes.get_mut(&id)
+            && let Some(step) = &mut scene.activation.installed
+            && !step.acknowledged
+        {
+            step.acknowledged = true;
+            out.effects.push(Effect::Control(ControlToBrain::StepShown {
+                run: step.run,
+                scene: id,
+                index: step.index,
+            }));
+        }
+    }
+
     pub fn animating(&self, now: Instant) -> bool {
         self.scenes.values().any(|scene| {
             scene.cut == Cut::Open
@@ -351,6 +379,10 @@ impl Presenter {
     }
 
     pub fn next_wake(&self, now: Instant) -> Option<Instant> {
+        self.timed_wake(now).map(|(at, _)| at)
+    }
+
+    pub(super) fn timed_wake(&self, now: Instant) -> Option<(Instant, WakeKind)> {
         let frames = self.frames.borrow();
         self.scenes
             .iter()
@@ -364,23 +396,32 @@ impl Presenter {
                         scene.pending_consumption.is_none() && !frames.guards_successor(*id)
                     })
                     .and_then(|head| {
-                        let due = scene
-                            .activation
-                            .due(scene.state.view(), head.step.index)
-                            .ok()?;
+                        let state = scene.state.view();
+                        let due = scene.activation.due(state, head.step.index).ok()?;
                         let authored = scene
                             .activation
                             .origin
                             .checked_add(Duration::from_millis(due))?;
+                        let authored = self
+                            .waits_for_older(*id)
+                            .map_or(authored, |until| authored.max(until));
                         let key = DrawKey {
                             run: head.run,
                             scene: *id,
                             index: head.step.index,
                         };
+                        let kind = if state
+                            .step(head.step.index)
+                            .is_some_and(|step| matches!(step.start, Start::After { .. }))
+                        {
+                            WakeKind::AuthoredRest
+                        } else {
+                            WakeKind::Ordinary
+                        };
                         match self.conducted_onset(key) {
-                            Ok(Some(at)) => Some(authored.max(at)),
-                            Ok(None) => Some(authored),
-                            Err(()) => (authored > now).then_some(authored),
+                            Ok(Some(at)) if at > authored => Some((at, WakeKind::Ordinary)),
+                            Ok(_) => Some((authored, kind)),
+                            Err(()) => (authored > now).then_some((authored, WakeKind::Ordinary)),
                         }
                     });
                 head.into_iter()
@@ -389,6 +430,7 @@ impl Presenter {
                             .activation
                             .origin
                             .checked_add(Duration::from_millis(at))
+                            .map(|at| (at, WakeKind::AuthoredRest))
                     }))
                     .min()
             })

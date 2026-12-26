@@ -1,7 +1,7 @@
 # Voice native runtime
 
 Speech input runs Parakeet through sherpa-onnx's C API, loaded at run time from an owner-only
-copy under the user's local application data folder (see voice.md, "Staging"). Nothing links to it at build time, so builds, tests and CI never need it, and
+copy under the user's local application data folder (see voice.md, "Staging"). Nothing links to it at build time, so ordinary builds, tests and CI never need it, and
 voice stays optional. Loading it at run time doesn't change what shipping it obliges, which is
 what this page records.
 
@@ -58,20 +58,96 @@ RTLD_LOCAL` on unix, which refuses a relative path so nothing is searched for), 
 the size and SHA-256 check a pin passes through a held handle before it loads. sherpa-onnx's ABI,
 its recognizer and the telemetry call above sit on that and build everywhere. Where a pin may load
 from is each platform's load policy: Windows stages the pins and checks the import closure
-(`platform/sherpa/staging.rs`); the Mac has none yet, so speech input stays off there until G4
-adds one.
+(`platform/sherpa/staging.rs`); the Mac checks a signed package in a headless Dev fixture
+only (`platform/macos/speech_package.rs`). Mac speech input stays off.
 
-An absolute path to `dlopen` names only the library itself. In a process without the hardened
-runtime, dyld still resolves its dependencies through its install names, `@rpath` and the
-`DYLD_*` variables, and nothing about the load proves which image was mapped. So G4's Mac policy
-must add an identity check of the loaded image and a dependency check before speech activates
-there; `check_pin` alone isn't enough.
+An absolute path to `dlopen` names only the library itself. dyld resolves its dependencies
+separately. Checking a mapped file later can't prevent an initializer running. The Mac
+[Dev packaging check](mac-dev-bundle.md#dormant-speech-leaf-check) therefore keeps hardened
+library validation on (Apple or the executable's team), then restricts non-Apple libraries
+to that team **and** the two final CodeDirectory hashes. These are code identities, not file
+digests. The control applies to the brain executable in every role. Apple system code,
+including Core ML, is not excluded.
 
-That policy will differ, not just port. Apple documents that under the hardened runtime a
-library loads only if Apple or the app's own team signed it, so a downloaded third-party
-library won't load and the Mac natives will likely ship inside the signed bundle rather than be
-fetched and staged (not yet checked on a signed build). The shared hash check still applies to
-whatever path that policy hands it.
+Before signing, `mac-bundle` checks the staged bytes against the two upstream pins and
+reads the arm64 load commands with `otool`. The brain has no private startup link or run
+path. Each dylib in its `Contents/Frameworks` has its own `@rpath` install name and only
+`@loader_path` as a run path. The only private import is sherpa's `@rpath/libonnxruntime.dylib`.
+The check rejects unknown commands, embedded environment overrides, weak, lazy, upward
+and re-export load commands, and any `LC_LOAD_DYLIB` with an `options` line.
+The outer signature covers the nested helper; `codesign` must read back the exact two-hash
+constraint. An unrecognized tool output fails packaging.
+
+## Signed Mac speech package
+
+The packager writes the protocol module's 88-byte `SignedLibraries` record to the helper's
+`Contents/Resources/speech-libraries.bin` before sealing it. After the header come two fixed
+slots, ONNX Runtime then sherpa-onnx: final signed size and raw SHA-256, no paths. It isn't
+on the speech wire. The codec alone doesn't authenticate files.
+
+The [signed package check](mac-dev-bundle.md#dormant-speech-leaf-check) requires arm64
+macOS 14 or later. The worker resolves its executable path once, so a linked parent,
+different case or a renamed outer `.app` need not change the path used for export
+checks. The helper layout stays fixed. On the first `Unload` or fixed `Load` the seated
+worker opens the record and two dylibs without following links. Each must be a regular,
+single-link file on the app's
+own local volume. It refuses placeholders before opening them. Security checks the
+nested helper seal strictly and offline.
+The helper must have the Dev brain identifier, Apple development signing, hardened
+runtime and exactly the three expected grants. Dynamic validity binds **both** running
+processes to the verified helper's CodeDirectory hash. The worker then checks both
+signed sizes and SHA-256 pins and rechecks all three names against the held files.
+
+The operator verifies the signed executable pin, including its library policy, before
+launch. No other writer may change the installation during the check. The worker does
+not infer exclusive access from folder permissions: descriptors do not freeze names.
+
+The worker checks for already loaded copies by absolute path and `@rpath` install
+name with `RTLD_NOLOAD`. It opens ORT by absolute path with `NOW | LOCAL | FIRST`.
+`FIRST` limits symbol lookup, not imports. `dladdr` checks each export's source path
+before use, not the backing file's identity. Only after API 28 disables telemetry
+does the worker open sherpa the same way, resolve the shared table and check
+`2.0.1` / `af2d8d81`. A failed step ends the worker without a successful reply. Windows
+releases its staged DLLs on failure, but the Mac keeps each opened library until
+exit because ORT registers Objective-C classes and `dlclose` cannot guarantee a clean reload.
+
+## Offline Mac arm64 ABI fixture
+
+The test-only `platform::sherpa::arm64_fixture` exercises the pinned sherpa/ORT pair without
+starting a worker, creating a recognizer or opening a microphone. It reads the two arm64
+libraries extracted from `sherpa-onnx-v2.0.1-osx-arm64-shared-lib.tar.bz2` from the same v2.0.1
+release. The archive SHA-256 is
+`e2d57ad9c83803d6c48f259caa66e44879bd4c4724c61f0d51a277b411bffb1d`. The fixture uses the two
+upstream `protocol::voice::mac_arm64` pins, separate from the Windows manifests. It checks each
+library's byte count and SHA-256 while copying into a fresh private APFS directory. It
+checks the sealed files before loading the staged paths, ONNX Runtime first, then checks the
+pathnames reported for both exports. A nonprivate stage parent or same-size library with the
+wrong hash must refuse.
+The normal arm64 Mac CI runs those two refusal tests with local scratch and synthetic bytes.
+It does not need the vendor archive or run the native load.
+
+With the pins already extracted, build the brain test binary with
+`cargo test --locked --offline -p kumochi-brain --lib --no-run`. Run the reported executable
+alone with a clean environment (Cargo itself may add `DYLD_*` settings). `fixture_parent`
+must be the physical (canonical) path to a fresh 0700 directory under a trusted local APFS
+folder, outside an app profile. Use `pwd -P` inside it to resolve any symlinks.
+Run under a trusted account with the fixture as the only writer to its scratch tree. The
+held files are checked before `dlopen`, but `dlopen` uses their pathnames. The later `dladdr`
+checks compare pathnames, not file identity. This does not protect against a concurrent
+same-user rename or replacement.
+
+```sh
+env -i KUMOCHI_ARM64_SPEECH_LIBS="$extracted_lib_dir" \
+  STORAGE_ADMISSION_FIXTURE_PARENT="$fixture_parent" \
+  "$brain_test_binary" --exact \
+  platform::sherpa::arm64_fixture::pinned_arm64_speech_abi_loads_from_a_private_stage \
+  --ignored --test-threads=1
+```
+
+The fixture verifies ORT's API and the shared sherpa release and export checks. The loaded
+libraries stay mapped until that test process exits. No models or binaries are redistributed
+by this test. This is an ABI check, not a transcript, signed bundle, production loader or
+capture check; model decode, dependency auditing and signing remain separate gates.
 
 ## Telemetry
 
@@ -204,7 +280,7 @@ the two DLLs.
 
 ## The GPU runtime
 
-The dormant GPU voice part runs LFM3-Audio through llama.cpp's multimodal library. Unlike the
+The GPU voice part runs LFM3-Audio through llama.cpp's multimodal library. Unlike the
 CPU runtime it doesn't ship: the brain downloads it with the part's weights (see voice.md, "The
 natives archive").
 

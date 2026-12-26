@@ -21,6 +21,28 @@ impl Chat {
     }
 }
 
+/// Carry on and Repeat send the button's own words, so the draft still there keeps the line that its
+/// screen came off. Mutation: drop the line with any send from its conversation.
+#[test]
+fn a_canned_send_leaves_the_drafts_dropped_screen_line() {
+    use kumochi_shell_core::custody::{Pressed, Reader, SlotKey};
+    use kumochi_shell_core::presence::typing::Admission;
+
+    let mut shell = Shell::new(LinkHandle::detached());
+    let _ = shell.apply(LinkEvent::Connected(Session::detached(1, Incarnation(1))));
+    let _ = shell.apply(settings_at(1, DockPosition::Center));
+    let mut m = shell.chat.0.borrow_mut();
+    m.compose.screen_gone = vec![SlotKey::Kumo];
+    let to = Reader::Unknown { local: false };
+    let facts = m.runs.facts(Admission::Proceed, &[], to);
+    let pressed = (m.compose.boxes.custody).press_canned(SlotKey::Kumo, &facts);
+    let Pressed::Send(permit) = pressed else {
+        panic!("nothing keeps it: {pressed:?}");
+    };
+    let _ = m.sent(permit, 1, "Carry on.".into());
+    assert_eq!(m.compose.screen_gone, [SlotKey::Kumo]);
+}
+
 #[test]
 fn maintenance_as_the_first_control_report_repays_early_data_once() {
     let mut shell = Shell::new(LinkHandle::detached());
@@ -261,6 +283,7 @@ fn a_first_sentence_speech_reaches_after_its_work_arrived_changes_the_rows() {
         finished: None,
         silent: false,
         heard: false,
+        unspoken: [0; kumochi_shell_core::speaker::SEGMENT_WORDS],
     };
     shell
         .chat
@@ -277,6 +300,191 @@ fn a_first_sentence_speech_reaches_after_its_work_arrived_changes_the_rows() {
             hidden.wrapping_add(1)
         ),
         "speech reached the first part, so its row is projected once"
+    );
+}
+
+#[test]
+fn a_fully_shown_paced_reply_keeps_its_name_until_speech_opens_it() {
+    use kumochi_protocol::message::SegmentId;
+    use kumochi_shell_core::speaker::Frontier;
+
+    let mut shell = Shell::new(LinkHandle::detached());
+    let _ = shell.apply(LinkEvent::Connected(Session::detached(1, Incarnation(1))));
+    let _ = shell.apply(settings_at(1, DockPosition::Center));
+    let data = |message| LinkEvent::Data {
+        generation: 1,
+        message,
+        bytes: 8,
+    };
+    let run = RunId(7);
+    for event in [
+        LinkEvent::RunState {
+            generation: 1,
+            run,
+            thread: ThreadId(1),
+            phase: Phase::Answering,
+            origin: None,
+            error: None,
+        },
+        data(DataToShell::ReplySpeech { run, spoken: true }),
+        data(DataToShell::AssistantText {
+            run,
+            delta: "One. Two.".into(),
+        }),
+        data(DataToShell::ReplySegment {
+            run,
+            segment: SegmentId(0),
+            text_end: 5,
+        }),
+        data(DataToShell::ReplySegment {
+            run,
+            segment: SegmentId(1),
+            text_end: 9,
+        }),
+    ] {
+        let _ = shell.apply(event);
+    }
+    let seen = |shell: &Shell| {
+        let m = shell.chat.0.borrow();
+        let shown = m.runs.shown().unwrap();
+        (
+            shown.part(0).0.to_owned(),
+            shown.pacing.paced(),
+            shown.pacing.unspoken().collect::<Vec<_>>(),
+        )
+    };
+    let level = |started: Option<u32>, finished: Option<u32>, silent, unspoken: &[u32]| {
+        let mut bits = [0; kumochi_shell_core::speaker::SEGMENT_WORDS];
+        for &id in unspoken {
+            let id = usize::try_from(id).expect("test segment id");
+            bits[id / 64] |= 1_u64 << (id % 64);
+        }
+        Frontier {
+            run,
+            started: started.map(SegmentId),
+            finished: finished.map(SegmentId),
+            silent,
+            heard: false,
+            unspoken: bits,
+        }
+    };
+    shell
+        .chat
+        .0
+        .borrow_mut()
+        .runs
+        .frontier(level(Some(0), None, false, &[]), Instant::now());
+    shell.chat_settle(Instant::now());
+    assert_eq!(seen(&shell), ("One. ".to_owned(), true, vec![]));
+    shell
+        .chat
+        .0
+        .borrow_mut()
+        .runs
+        .frontier(level(Some(1), Some(0), false, &[]), Instant::now());
+    shell.chat_settle(Instant::now());
+    assert_eq!(
+        seen(&shell),
+        ("One. Two.".to_owned(), true, vec![]),
+        "every word shows, and the run still paces"
+    );
+    shell
+        .chat
+        .0
+        .borrow_mut()
+        .runs
+        .frontier(level(None, None, true, &[]), Instant::now());
+    shell.chat_settle(Instant::now());
+    assert_eq!(
+        seen(&shell),
+        ("One. Two.".to_owned(), false, vec![]),
+        "a silent voice opens the run with no new text"
+    );
+}
+
+#[test]
+fn a_skip_only_frontier_change_marks_the_chat_changed() {
+    use kumochi_protocol::message::SegmentId;
+    use kumochi_shell_core::speaker::{Frontier, SEGMENT_WORDS};
+
+    let mut shell = Shell::new(LinkHandle::detached());
+    let _ = shell.apply(LinkEvent::Connected(Session::detached(1, Incarnation(1))));
+    let _ = shell.apply(settings_at(1, DockPosition::Center));
+    let data = |message| LinkEvent::Data {
+        generation: 1,
+        message,
+        bytes: 8,
+    };
+    let run = RunId(7);
+    for event in [
+        LinkEvent::RunState {
+            generation: 1,
+            run,
+            thread: ThreadId(1),
+            phase: Phase::Answering,
+            origin: None,
+            error: None,
+        },
+        data(DataToShell::ReplySpeech { run, spoken: true }),
+        data(DataToShell::AssistantText {
+            run,
+            delta: "One. Two.".into(),
+        }),
+        data(DataToShell::ReplySegment {
+            run,
+            segment: SegmentId(0),
+            text_end: 5,
+        }),
+        data(DataToShell::ReplySegment {
+            run,
+            segment: SegmentId(1),
+            text_end: 9,
+        }),
+    ] {
+        let _ = shell.apply(event);
+    }
+    let level = |unspoken: &[u32]| {
+        let mut bits = [0; SEGMENT_WORDS];
+        for &id in unspoken {
+            let id = usize::try_from(id).expect("test segment id");
+            bits[id / 64] |= 1_u64 << (id % 64);
+        }
+        Frontier {
+            run,
+            started: Some(SegmentId(1)),
+            finished: Some(SegmentId(1)),
+            silent: false,
+            heard: false,
+            unspoken: bits,
+        }
+    };
+    let now = Instant::now();
+    shell.chat.0.borrow_mut().runs.frontier(level(&[]), now);
+    shell.chat_settle(now);
+    let mut m = shell.chat.0.borrow_mut();
+    m.visit = Some(Visit::new(Host::Panel(1)));
+    m.changed = false;
+    drop(m);
+    // The same high-water marks and reveal, but segment 0 is now known to have had no audio.
+    shell.chat.0.borrow_mut().runs.frontier(level(&[0]), now);
+    shell.settle_answer(now);
+    let mut m = shell.chat.0.borrow_mut();
+    assert!(m.changed, "a skip-only change refreshes the name");
+    assert_eq!(
+        m.runs
+            .shown()
+            .unwrap()
+            .pacing
+            .unspoken()
+            .collect::<Vec<_>>(),
+        vec![0..5]
+    );
+    m.changed = false;
+    drop(m);
+    shell.settle_answer(now);
+    assert!(
+        !shell.chat.0.borrow().changed,
+        "an unchanged frontier leaves the name alone"
     );
 }
 
@@ -445,6 +653,7 @@ fn the_histories_follow_the_scene_the_presenter_has_on_screen() {
         kind: PageEventKind::NoVisual { scene },
         text: String::new(),
         cut: false,
+        written: false,
     };
     let replies: Vec<DataToShell> = {
         let mut m = shell.chat.0.borrow_mut();
@@ -469,6 +678,7 @@ fn the_histories_follow_the_scene_the_presenter_has_on_screen() {
                             choice: None,
                             task: None,
                             last_line: String::new(),
+                            app: None,
                         }],
                         next: None,
                     },

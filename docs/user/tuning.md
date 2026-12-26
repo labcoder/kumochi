@@ -8,7 +8,7 @@ Kumochi never adds a `[tuning]` table itself. Settings saves keep the table Kumo
 
 ## How to change a limit
 
-1. Choose **Quit** in Kumochi. A Settings save can overwrite edits you make while Kumochi runs.
+1. Choose **Quit Kumochi** in the tray menu. A Settings save can overwrite edits you make while Kumochi runs.
 2. Open `%APPDATA%\Kumochi\config.toml` in a text editor. A debug build uses the `Kumochi Dev`
    folder instead. If the file is missing, create the folder if needed and save a plain text file
    there. Make sure its full name is `config.toml`, not `config.toml.txt`.
@@ -80,7 +80,9 @@ content_idle_s = 600
 
 These limit how many tool rounds or calls an answer may use, and how long it may take. The
 rounds limit applies when Kumochi runs the tool loop for a direct provider. Native Claude Code
-uses its own fixed turn limit. The counts below can only be made lower.
+uses its own fixed turn limit. The counts below can only be made lower. For a model on this computer
+`wall_clock_s` starts once the answer does, since loading the model can take minutes. A model that runs
+in Ollama needs Ollama 0.18.0 or later.
 
 ```toml
 [tuning.runs]

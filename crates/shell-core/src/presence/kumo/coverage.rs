@@ -112,8 +112,8 @@ mod tests {
     use super::{CUTOFF, Placement, Span, device_spans, row_hulls};
     use crate::presence::kumo::frame::FrameState;
     use crate::presence::kumo::look::Look;
-    use crate::presence::kumo::math::v2;
-    use crate::presence::kumo::neck::{GooShader, Neck, Piece, Rect};
+    use crate::presence::kumo::math::{Rect, v2};
+    use crate::presence::kumo::neck::{GooShader, Neck, Piece};
     use crate::presence::kumo::raster::Renderer;
     use crate::presence::kumo::shape::Silhouette;
 

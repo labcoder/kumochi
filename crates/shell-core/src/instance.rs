@@ -165,6 +165,24 @@ impl InstanceLock {
         self.storage.as_ref()
     }
 
+    pub(crate) fn retry_log_storage(&mut self) {
+        if self.storage.is_none()
+            && let Held::Admitted { lock } = &self.held
+        {
+            self.storage = lock.open_logs().ok();
+        }
+    }
+
+    pub(crate) fn plain_logs_leaf(&self) -> bool {
+        let Held::Admitted { lock } = &self.held else {
+            return false;
+        };
+        matches!(
+            lock.erase_plain(Path::new(kumochi_protocol::constants::LOGS_DIR)),
+            Ok(Some(_))
+        )
+    }
+
     /// Inspects the admitted chain this lock was taken in again, as a later brain's READY needs:
     /// the same folders, still named where they were and still private.
     ///
@@ -173,7 +191,13 @@ impl InstanceLock {
     /// admitted.
     pub fn check(&self) -> Result<(), FirstTouchError> {
         match &self.held {
-            Held::Admitted { lock } => lock.check().map_err(|_| FirstTouchError::Refused),
+            Held::Admitted { lock } => {
+                lock.check().map_err(|_| FirstTouchError::Refused)?;
+                if let Some(storage) = &self.storage {
+                    storage.check().map_err(|_| FirstTouchError::Refused)?;
+                }
+                Ok(())
+            }
             Held::File { .. } => Err(FirstTouchError::Refused),
         }
     }

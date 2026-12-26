@@ -8,11 +8,13 @@ use std::time::{Duration, Instant};
 use kumochi_protocol::message::GestureId;
 
 use super::{
-    Flags, KeysRefused, MacKeys, Port, Raw, Tap, admit, exact, keyboard_ticks, unanswered,
+    Flags, KeysRefused, MacKeys, Port, Raw, Scope, Tap, admit, exact, keyboard_ticks, unanswered,
 };
 use crate::input::hold::{Fence, Intent};
-use crate::input::{Edge, Event, Gesture, Key};
+use crate::input::shortcut::{self, Wants};
+use crate::input::{Edge, Event, Gesture, Key, PhysicalKey};
 use crate::platform::delivery::{EventTime, Refusal};
+use crate::platform::mac_focused::Focused;
 use crate::platform::microphone::CollectionGate;
 
 #[test]
@@ -151,6 +153,85 @@ fn keys_dropped_while_heard_end_the_gesture() {
     assert_eq!(*log.borrow(), [Ok(Event::Reset)]);
 }
 
+/// The screen watch armed on the tap's thread hears what the tap decodes: a key before the hold's
+/// delivery, never a repeat, and lost keys as a change. Mutations: tell the watch after the
+/// delivery; hand it a repeat; lose the keys without the `Reset`.
+#[test]
+fn the_screen_watch_hears_each_key_before_the_hold_and_lost_keys_as_a_change() {
+    use crate::input::TalkHeld;
+    use crate::platform::screen_watch::rule::{disarm, tests::watch};
+
+    let (bit, wakes) = watch(TalkHeld::default());
+    let seen: Rc<RefCell<Vec<bool>>> = Rc::default();
+    let (delivered, read) = (Rc::clone(&seen), bit.clone());
+    let tap = Tap::new(
+        Box::new(move |_, _| {
+            delivered.borrow_mut().push(read.is_set());
+            None
+        }),
+        Box::new(|_| {}),
+        Flags(0x9),
+        Box::new(|| true),
+    );
+    let repeat = Raw::KeyDown {
+        keycode: 0,
+        repeat: true,
+        flags: Flags(0x9),
+        posted: false,
+    };
+    tap.hear(repeat, None);
+    assert_eq!(
+        (bit.is_set(), wakes.len()),
+        (false, 0),
+        "a repeat is no press"
+    );
+    tap.hear(TYPED, None);
+    assert_eq!(*seen.borrow(), [true], "set before the key is delivered");
+    assert_eq!(wakes.len(), 1);
+
+    bit.clear();
+    tap.lose(KeysRefused::Disabled);
+    assert_eq!(
+        (bit.is_set(), wakes.len()),
+        (true, 2),
+        "lost keys are a change"
+    );
+    disarm();
+}
+
+/// Mutations: answer for a tap that lost its keys, that has no port, whose port is disabled or
+/// whose grant reads refused now; act on what is read.
+#[test]
+fn only_a_live_tap_that_can_hear_now_hears() {
+    assert!(!super::hears(), "no tap was made on this thread");
+    let hears = |tap: &Rc<Tap>| {
+        super::MADE.set(Rc::downgrade(tap));
+        super::hears()
+    };
+    assert!(!hears(&logged(&Log::default())), "a tap with no port");
+    let log = Log::default();
+    let (refused, asked) = on_port(&log, || false, true, true);
+    assert!(!hears(&refused), "a grant revoked with no notice yet");
+    let (disabled, _) = on_port(&log, || true, false, true);
+    assert!(!hears(&disabled), "a port disabled with no notice yet");
+    assert!(
+        log.borrow().is_empty() && asked.borrow().is_empty(),
+        "a read loses no keys and enables nothing"
+    );
+    let (tap, _) = on_port(&log, || true, true, true);
+    assert_eq!(
+        hears(&tap),
+        !super::secure_input(),
+        "a live tap hears unless secure input hides what is typed"
+    );
+    tap.lose(KeysRefused::NotGranted);
+    assert!(!hears(&tap), "lost keys hear nothing");
+    let (tap, _) = on_port(&log, || true, true, true);
+    super::MADE.set(Rc::downgrade(&tap));
+    drop(tap);
+    assert!(!super::hears(), "a dropped tap hears nothing");
+}
+
 /// The first delivery loses the keys, once. Mutation: no `gone` check between one event's
 /// deliveries.
 #[test]
@@ -184,6 +265,105 @@ fn keys_lost_by_a_delivery_deliver_nothing_more_of_that_event() {
         ],
         "the loss's Reset, then nothing of left Option or the key"
     );
+}
+
+/// What a focused attempt told, and when, in order.
+type Told = Rc<RefCell<Vec<(shortcut::Event, Instant)>>>;
+
+/// A focused attempt reading the keys for a window that stays key, telling `told` each event and
+/// asking for no deadline after it.
+fn focused(told: &Told, deadline: Option<Instant>) -> Scope {
+    let (focused, _) = Focused::start(0, || true);
+    let heard = Rc::clone(told);
+    Scope {
+        focused,
+        front: Box::new(|| true),
+        tell: Box::new(move |event, at| {
+            heard.borrow_mut().push((event, at.instant));
+            Wants::Keys(None)
+        }),
+        wants: Wants::Keys(deadline),
+    }
+}
+
+/// A claimed plain Esc disarms both deadlines, retires the focused attempt with `Uncertain` and
+/// keeps the flags before running its cancellation instead of ordinary delivery; a later
+/// ordinary event delivers exactly its own key and the retired attempt hears nothing more.
+/// Mutations: run `cancel` first; deliver the `Reset` too; reseed the flags.
+#[test]
+fn a_claimed_plain_escape_retires_the_deadline_and_scope_without_ordinary_delivery() {
+    let log = Log::default();
+    let tap = logged(&log);
+    let due = Instant::now() + Duration::from_secs(60);
+    tap.deadline.set(Some(due));
+    tap.prev.set(Flags(0x9));
+    let told: Told = Rc::default();
+    tap.scope.replace(Some(focused(&told, Some(due))));
+    let cancelled: Cell<Option<Instant>> = Cell::new(None);
+    let keys = MacKeys {
+        tap: Rc::clone(&tap),
+    };
+    let before = Instant::now();
+    keys.on_claimed_plain_escape(|at| {
+        assert_eq!(tap.deadline.get(), None, "the live deadline is disarmed");
+        assert_eq!(
+            tap.scope.borrow().as_ref().and_then(Scope::deadline),
+            None,
+            "the focused deadline is retired"
+        );
+        assert_eq!(tap.prev.get(), Flags(0x9), "the flags last seen are kept");
+        assert_eq!(
+            *told.borrow(),
+            [(shortcut::Event::Uncertain, at)],
+            "the attempt told Uncertain once"
+        );
+        cancelled.set(Some(at));
+    });
+    let at = cancelled.get().expect("cancelled once");
+    assert!(
+        at >= before && at <= Instant::now(),
+        "at the time it happened"
+    );
+    assert_eq!(tap.prev.get(), Flags(0x9), "the flags stay after too");
+    assert!(
+        log.borrow().is_empty(),
+        "a claimed plain Esc is not ordinary delivery"
+    );
+    tap.hear(TYPED, None);
+    assert_eq!(
+        *log.borrow(),
+        [Ok::<_, KeysRefused>(Event::Key {
+            key: Key::Other(PhysicalKey::new(0).expect("0 is a key slot")),
+            edge: Edge::Down,
+        })],
+        "no chord edge from a reseeded flag"
+    );
+    assert_eq!(told.borrow().len(), 1, "the retired attempt hears no more");
+}
+
+/// A claimed plain Esc on lost keys runs its cancellation once and changes nothing: no focused
+/// read, no deadline or flag rewrite, no reschedule from the flags last seen. Mutations: read
+/// and reschedule anyway; skip `cancel`.
+#[test]
+fn a_claimed_plain_escape_on_lost_keys_only_cancels() {
+    let log = Log::default();
+    let tap = logged(&log);
+    let due = Instant::now() + Duration::from_secs(60);
+    tap.deadline.set(Some(due));
+    tap.prev.set(Flags(0x9));
+    let told: Told = Rc::default();
+    tap.scope.replace(Some(focused(&told, Some(due))));
+    tap.gone.set(true);
+    let cancelled = Cell::new(0);
+    let keys = MacKeys {
+        tap: Rc::clone(&tap),
+    };
+    keys.on_claimed_plain_escape(|_| cancelled.set(cancelled.get() + 1));
+    assert_eq!(cancelled.get(), 1, "cancelled once");
+    assert_eq!(tap.deadline.get(), Some(due), "the deadline is left alone");
+    assert_eq!(tap.prev.get(), Flags(0x9), "the flags are not rewritten");
+    assert!(told.borrow().is_empty(), "no focused read");
+    assert!(log.borrow().is_empty(), "no ordinary delivery");
 }
 
 /// A port that comes back enabled when asked only if `reenables`, and keeps what it was asked.

@@ -1,3 +1,4 @@
+// Modified for Kumochi: the app's quit handling (docs/development/shell-nsh.md).
 //! `AppView` (one surface as an AppKit view, for embedding) and the
 //! standalone app ([`run_app`]: one `AppView` filling a window).
 

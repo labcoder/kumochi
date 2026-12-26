@@ -10,18 +10,18 @@ use std::time::Instant;
 
 use kumochi_protocol::geometry::PhysicalPoint;
 use kumochi_protocol::message::{
-    AudioSession, Content, ControlToBrain, GestureId, HoldFailure, HoldStatus, Incarnation,
-    NoticeRevision, Phase, RunId, ThreadId,
+    AudioSession, ClearChatOutcome, Content, ControlToBrain, GestureId, HoldFailure, HoldStatus,
+    Incarnation, NoticeRevision, Phase, RunId, ThreadId,
 };
 
 use super::{
-    Cancel, Collection, Discard, Hold, Offer, ReceiptStep, Recognition, Refused, Release, RunStep,
-    Source, Stamp, State, StatusStep, Unsent, VoiceOnly, discard,
+    Cancel, Collection, Discard, FailureReason, Hold, Offer, ReceiptStep, Recognition, Refused,
+    Release, RunStep, Source, Stamp, State, StatusStep, Unsent, VoiceOnly, discard,
 };
 use crate::link::Session;
 use crate::link::output::Denied;
 use crate::platform::microphone::{CollectionGate, Finalization, MicError};
-use crate::runs::{Applied, HoldState, Refused as RunRefused};
+use crate::runs::{Applied, HoldState, Refused as RunRefused, Runs};
 use crate::strings::Text;
 
 const STAMP: Stamp = Stamp {
@@ -65,6 +65,45 @@ fn clear_discards_only_that_threads_held_words() {
     state.discard_thread_recovery(ThreadId(7));
     state.words(STAMP.session, GestureId(1), "late".into());
     assert!(!state.lose(|_| false, STAMP.target, |_| panic!("cleared words")));
+}
+
+#[test]
+fn only_a_committed_or_unanswered_clear_prevents_main_voice_recovery() {
+    let committed = ClearChatOutcome::CleanupPending {
+        last_run: Some(RunId(1)),
+    };
+    for (main, outcome, expected) in [
+        (ThreadId(7), Some(committed), None),
+        (ThreadId(7), None, None),
+        (ThreadId(8), Some(committed), Some("held")),
+        (ThreadId(8), None, Some("held")),
+        (ThreadId(7), Some(ClearChatOutcome::Busy), Some("held")),
+    ] {
+        let (mut voice, _gate) = holding(Source::Sent);
+        voice.words(STAMP.session, GestureId(1), "held".into());
+        let mut runs = Runs::default();
+        runs.connected(STAMP.session);
+        runs.settings(main);
+        runs.confirm_clear_main_chat(|_| true).unwrap();
+        if let Some(outcome) = outcome {
+            let _update = runs.apply_main_chat_clear(&mut voice, STAMP.session, 1, main, outcome);
+        }
+        runs.discard_unconfirmed_voice_recovery(&mut voice);
+        let mut restored = None;
+        voice.lose(
+            |_| false,
+            STAMP.target,
+            |words| {
+                restored = Some(words);
+                true
+            },
+        );
+        assert_eq!(
+            restored.as_ref().map(Content::as_str),
+            expected,
+            "{main:?} {outcome:?}"
+        );
+    }
 }
 
 #[test]
@@ -299,18 +338,21 @@ fn offer(epoch: u64) -> Offer {
 }
 
 #[test]
-fn a_hold_with_no_ready_connection_ends_by_pointing_to_accounts() {
-    let (state, _gate) = holding(Source::Waiting);
-    let failed = state.status(
-        4,
-        GestureId(1),
-        HoldStatus::Failed(HoldFailure::NoConnection),
-        || Text::VoiceUnloaded,
-    );
-    assert_eq!(
-        failed,
-        StatusStep::Failed(HoldFailure::NoConnection, Text::HoldNoConnection)
-    );
+fn a_hold_nothing_can_answer_ends_by_saying_what_to_do() {
+    use HoldFailure::{LocalNotAnswering, LocalUnavailable, NoConnection};
+    for (reason, text) in [
+        (NoConnection, Text::HoldNoConnection),
+        (LocalNotAnswering, Text::HoldLocalNotAnswering),
+        (LocalUnavailable, Text::HoldLocalUnavailable),
+    ] {
+        let (state, _gate) = holding(Source::Waiting);
+        let failed = state.status(4, GestureId(1), HoldStatus::Failed(reason), || {
+            Text::VoiceUnloaded
+        });
+        assert_eq!(failed, StatusStep::Failed(reason, text));
+        let ending = crate::voice::owner::ending(text);
+        assert_eq!(ending, Some(crate::presence::wanted::Ending::Failed));
+    }
 }
 
 #[test]
@@ -449,41 +491,48 @@ fn a_release_is_current_only_under_its_own_target_choice_and_pair() {
     let open = Session::detached(STAMP.session, Incarnation(1));
     let yes = || true;
     let never = || -> bool { panic!("read after the hold refused") };
-    let permits = |gesture, target, choice, session| {
-        state.permits(GestureId(gesture), yes, || (target, choice, session), never)
+    let refusal = |gesture, target, choice, session| {
+        state.refusal(GestureId(gesture), yes, || (target, choice, session), never)
     };
-    assert!(state.permits(
-        GestureId(1),
-        yes,
-        || (STAMP.target, STAMP.choice, Some(&open)),
-        yes
-    ));
-    assert!(!permits(2, STAMP.target, STAMP.choice, Some(&open)));
-    assert!(!permits(
-        1,
-        (Some(ThreadId(7)), 4),
-        STAMP.choice,
-        Some(&open)
-    ));
-    assert!(!permits(1, STAMP.target, 3, Some(&open)));
+    assert_eq!(
+        state.refusal(
+            GestureId(1),
+            yes,
+            || (STAMP.target, STAMP.choice, Some(&open)),
+            yes
+        ),
+        None
+    );
+    assert_eq!(
+        refusal(2, STAMP.target, STAMP.choice, Some(&open)),
+        Some(FailureReason::ScreenHoldEnded)
+    );
+    let moved = Some(FailureReason::ScreenTargetMoved);
+    assert_eq!(
+        refusal(1, (Some(ThreadId(7)), 4), STAMP.choice, Some(&open)),
+        moved
+    );
+    assert_eq!(refusal(1, STAMP.target, 3, Some(&open)), moved);
     let next = Session::detached(STAMP.session + 1, Incarnation(1));
-    assert!(!permits(1, STAMP.target, STAMP.choice, Some(&next)));
+    assert_eq!(refusal(1, STAMP.target, STAMP.choice, Some(&next)), moved);
     let seen = || (STAMP.target, STAMP.choice, Some(&open));
-    assert!(
-        !state.permits(
+    assert_eq!(
+        state.refusal(
             GestureId(1),
             || false,
             || panic!("read after untrusted input"),
             never
         ),
+        Some(FailureReason::ScreenInputMoved),
         "an untrusted release"
     );
-    assert!(
-        !state.permits(GestureId(1), yes, seen, || false),
+    assert_eq!(
+        state.refusal(GestureId(1), yes, seen, || false),
+        Some(FailureReason::ScreenLeaseLapsed),
         "a revoked lease"
     );
     open.close();
-    assert!(!permits(1, STAMP.target, STAMP.choice, Some(&open)));
+    assert_eq!(refusal(1, STAMP.target, STAMP.choice, Some(&open)), moved);
 }
 
 #[test]

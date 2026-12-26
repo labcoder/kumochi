@@ -46,7 +46,7 @@ fn a_cloned_offer_reuses_the_canonical_schema_set_without_copying() {
     );
     assert_eq!(
         schema.description,
-        include_str!("../../../prompts/draw.md"),
+        crate::dispatch::sent(include_str!("../../../prompts/draw.md")),
         "the canonical description"
     );
     assert!(std::ptr::eq(offer.schemas(), copy.schemas()));
@@ -107,6 +107,7 @@ fn running(brain: &mut Brain) -> BuildKey {
             key,
             snapshot: None,
             result: Ok(Built {
+                left_out: false,
                 request: ModelRequest {
                     choice: None,
                     instructions: "built".to_owned(),

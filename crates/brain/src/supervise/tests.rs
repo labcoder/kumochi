@@ -461,6 +461,36 @@ async fn a_request_during_exit_confirmation_is_served_by_the_replacement_after_t
 }
 
 #[tokio::test]
+async fn a_supervisor_is_over_only_after_its_worker_was_or_wasnt_seen_to_exit() {
+    for confirmed in [true, false] {
+        let rig = super::fixture::start::<Test>();
+        let mut over = Box::pin(rig.handle.ending().confirmed());
+        drop(rig.handle);
+        let early = tokio::time::timeout(Duration::from_millis(50), &mut over).await;
+        assert!(early.is_err(), "over before the exit was settled");
+        rig.confirm.send(confirmed).expect("still waiting");
+        let seen = tokio::time::timeout(Duration::from_secs(5), over).await;
+        assert_eq!(seen, Ok(confirmed));
+    }
+}
+
+/// Its pipes never close and its handle stays, so nothing ends the supervisor.
+#[tokio::test(start_paused = true)]
+async fn a_supervisor_that_never_ends_counts_as_an_unseen_exit_after_ten_seconds() {
+    let rig = super::fixture::start::<Test>();
+    let asked = Instant::now();
+    let seen = tokio::time::timeout(ENDING * 2, rig.handle.ending().confirmed()).await;
+    assert_eq!((seen, asked.elapsed()), (Ok(false), ENDING));
+    rig.actor.abort();
+}
+
+#[tokio::test]
+async fn a_first_start_says_whether_its_process_was_seen_to_exit() {
+    let unseen = supervise::<Test>(|| Err(SpawnFailure::ExitUnconfirmed));
+    assert!(matches!(unseen, Err(SpawnFailure::ExitUnconfirmed)));
+}
+
+#[tokio::test]
 async fn an_unseen_exit_refuses_held_and_later_requests_by_type_without_a_respawn() {
     let rig = confirming().await;
     let (mut exits, mut losses) = (rig.handle.exits(), rig.handle.lost());

@@ -175,3 +175,62 @@ fn an_observed_timeout_warns_even_after_the_pair_is_cancelled() {
         "{text}"
     );
 }
+
+/// The order the user acted in decides who gets a picture sent around "Use the default": one whose
+/// model was read first keeps it through its run's first build, and one read after the change goes to
+/// the default. Another model picked in between is what that build finds, so the picture goes to
+/// neither. Mutation: read the default for a chat whose own model is still stored.
+#[test]
+fn a_picture_goes_to_the_model_its_chat_had_when_it_was_sent() {
+    use crate::coordinator::{Arrived, TypedKey, TypedRead, TypedSnapshot};
+
+    let default = || Some(choice("default-model"));
+    let read = |turn| {
+        let StoreOp::BuildContext(build) = build(2, 1, default()) else {
+            unreachable!("build makes a build");
+        };
+        StoreOp::ReadTyped(TypedRead {
+            control: build.control,
+            snapshot: TypedSnapshot {
+                key: TypedKey { epoch: 0, turn },
+                thread: Some(ThreadId(2)),
+                generation: None,
+                defaults: build.snapshot.expect("a snapshot"),
+                arrived: Arrived::default(),
+            },
+        })
+    };
+    for (change, finishes_on) in [(None, "own-model"), (Some("picked"), "picked")] {
+        let scratch = Scratch::new("picture-order");
+        let mut store = Store::open(&scratch.db()).expect("store");
+        store.recover().expect("recovered");
+        with_thread(&mut store, 2);
+        let running = run(store, None);
+        let set = |request, to: Option<&str>| StoreOp::SetModel {
+            session: 1,
+            request,
+            thread: ThreadId(2),
+            choice: to.map(choice),
+        };
+        let pinned = || match running.ack() {
+            Input::TypedPrepared { result, .. } => result.expect("a read").defaults.choice,
+            other => panic!("not a typed read: {other:?}"),
+        };
+        assert!(running.thread.send(set(1, Some("own-model"))));
+        assert!(matches!(running.ack(), Input::ModelSet { .. }));
+        assert!(running.thread.send(read(1)));
+        let before = pinned();
+        assert_eq!(before, Some(choice("own-model")));
+        assert!(running.thread.send(set(2, change)));
+        assert!(matches!(running.ack(), Input::ModelSet { .. }));
+        assert!(running.thread.send(build(2, 1, before)));
+        assert_eq!(made(running.ack()).1, Some(choice(finishes_on)));
+        assert!(running.thread.send(read(2)));
+        assert_eq!(
+            pinned(),
+            Some(choice(change.unwrap_or("default-model"))),
+            "one sent after the change never goes to the old model"
+        );
+        running.thread.close().blocking_recv().expect("closed");
+    }
+}

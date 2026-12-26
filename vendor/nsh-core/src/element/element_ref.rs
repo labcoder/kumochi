@@ -1,3 +1,4 @@
+// Modified for Kumochi: keep a list row or passage in place while a scroll goes on (docs/development/shell-nsh.md).
 //! Handles to the elements a component renders (TS: `ref`), to send
 //! them commands: focus an input, scroll a scroll view, drive a web view or
 //! a video, call a native component; and to the components it renders, to
@@ -600,6 +601,22 @@ impl ElementRef {
             view_position,
             view_offset,
         });
+    }
+
+    /// Keeps row `index` of a list `from_top` below the start of its
+    /// viewport as rows change around it, moving a wheel's glide or a
+    /// gesture along where [`Self::scroll_to_index`] would end it.
+    /// Only for a list that isn't inverted and owns its scroll.
+    pub fn keep_index(&self, index: u32, from_top: Points) {
+        self.send(Command::KeepIndex { index, from_top });
+    }
+
+    /// Keep what shows below `view` in this vertical list when it changes
+    /// height in this commit. A view whose top shows keeps its top instead.
+    pub fn keep_below(&self, view: ElementRef) {
+        if let Some(id) = view.node() {
+            self.send(Command::KeepBelow(id));
+        }
     }
 
     /// Scrolls the scroll views around the element so it shows, placed by

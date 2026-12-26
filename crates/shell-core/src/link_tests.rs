@@ -10,7 +10,7 @@ use kumochi_protocol::message::{
 };
 
 use super::fixture::*;
-use super::{Attendance, Link, LinkEvent, LinkHandle, Session, Shared, start};
+use super::{Attendance, Link, LinkEvent, LinkHandle, SendDenied, Session, Shared, start};
 use crate::platform::connect_test::{
     LinkError, connect_with, handshake_pair, read_shell_tuning, welcome,
 };
@@ -115,6 +115,24 @@ fn correlation_keys_cross_real_control_frames_into_the_runs_owner() {
     assert_eq!(thread, Some(ThreadId(1)));
     assert_eq!(reason, Some(ErrorKey::NotRepeatable.into()));
     runs.refused(turn, thread, reason.as_ref());
+    frame::write(
+        &mut &link.control,
+        &ControlToShell::TurnKept {
+            run: RunId(11),
+            kept: true,
+        },
+        Pipe::Control,
+    )
+    .expect("the kept turn written");
+    let LinkEvent::TurnKept {
+        generation,
+        run,
+        kept: true,
+    } = next(&events)
+    else {
+        panic!("the kept turn's run");
+    };
+    assert_eq!((generation, run), (session.generation(), RunId(11)));
     let (applied, _) = runs.apply_run_state(
         RunId(11),
         ThreadId(1),
@@ -139,14 +157,20 @@ fn voice_status_crosses_the_real_control_pipe_with_its_connection_generation() {
         VoiceView {
             speech_input: PartState::Ready,
             spoken_replies: PartState::NotInstalled,
+            multilingual: None,
+            gpu: None,
         },
         VoiceView {
             speech_input: PartState::Unloaded,
             spoken_replies: PartState::Downloading { done: 1, total: 2 },
+            multilingual: None,
+            gpu: None,
         },
         VoiceView {
             speech_input: PartState::NotInstalled,
             spoken_replies: PartState::Ready,
+            multilingual: None,
+            gpu: None,
         },
     ] {
         frame::write(
@@ -254,6 +278,25 @@ fn screen_hold_messages_cross_the_real_control_pipe_with_reader_generation() {
         };
         assert_eq!(generation, session.generation());
         assert_eq!(received, state);
+        frame::write(
+            &mut &link.control,
+            &ControlToShell::ScreenOfferAnswered(state.clone()),
+            Pipe::Control,
+        )
+        .expect("answer written");
+        let answer = next(&events);
+        assert!(!answer.stale(Some(session.generation())));
+        assert!(answer.stale(None));
+        assert!(answer.stale(Some(session.generation() + 1)));
+        let LinkEvent::ScreenOfferAnswered {
+            generation,
+            state: received,
+        } = answer
+        else {
+            panic!("not an offer answer");
+        };
+        assert_eq!(generation, session.generation());
+        assert_eq!(received, state);
     }
     for outcome in [
         HeldScreen::Attached,
@@ -282,6 +325,42 @@ fn screen_hold_messages_cross_the_real_control_pipe_with_reader_generation() {
     }
     drop(link.control);
     assert!(link.link.join().expect("joined"));
+}
+
+/// A linked turn, with an image or without, is one item in the queue, so one the link refuses leaves
+/// no app for the plain turn that takes its number. Mutation: queue the name ahead of its turn.
+#[test]
+fn a_refused_linked_turn_names_no_app_for_the_next_of_its_number() {
+    use super::attached_tests::{from_notes, plain, submit};
+    use super::{DataOut, SendDenied};
+    let (_brain, pipe) = pair("linked-outbox");
+    let link = LinkHandle::detached();
+    let session = Session::detached(7, Incarnation(1));
+    let (control, _controls) = async_channel::bounded(1);
+    let (data, queued) = async_channel::bounded(1);
+    *link.shared.outbox.lock().expect("outbox lock") = Some(super::Outbox {
+        generation: 7,
+        control,
+        data,
+        pipe: Arc::new(pipe),
+        submits: std::sync::atomic::AtomicU32::new(0),
+        queued_input: super::QueuedInput::default(),
+        closing: Arc::default(),
+    });
+    assert_eq!(link.send_data(&session, from_notes(plain(1))), Ok(()));
+    assert_eq!(
+        link.send_data(&session, from_notes(plain(2))),
+        Err(SendDenied::Busy)
+    );
+    let image = crate::attach::sealed_of(&[1, 2, 3]);
+    let (denied, _) = link
+        .send_attached(&session, from_notes(submit(2, "look")), image)
+        .expect_err("the queue is full");
+    assert_eq!(denied, SendDenied::Busy);
+    assert!(matches!(queued.try_recv(), Ok(DataOut::Linked(_))));
+    assert_eq!(link.send_data(&session, plain(2)), Ok(()));
+    assert!(matches!(queued.try_recv(), Ok(DataOut::Submit(ref sent)) if *sent == plain(2)));
+    assert!(queued.is_empty());
 }
 
 #[test]
@@ -581,6 +660,7 @@ fn page_frames_decode_on_their_session_and_earn_exact_credit_when_applied_or_dro
             choice: None,
             task: None,
             last_line: String::new(),
+            app: None,
         }],
         next: Some(ThreadCursor {
             id: ThreadId(3),
@@ -598,6 +678,7 @@ fn page_frames_decode_on_their_session_and_earn_exact_credit_when_applied_or_dro
             kind: PageEventKind::User,
             text: "private text".to_owned(),
             cut: true,
+            written: false,
         }],
         next: Some(EventId(4)),
     };
@@ -964,7 +1045,7 @@ fn bare_link() -> Link {
         shared: Arc::new(Shared::default()),
         relaunch: super::Relaunch::Ordinary,
         at_ready: None,
-        mode: kumochi_protocol::constants::StartMode::Normal,
+        start: kumochi_protocol::constants::StartMode::Normal.into(),
     }
 }
 
@@ -1772,6 +1853,7 @@ fn the_brain_s_first_frames_with_the_account_view_keep_the_connection() {
         microphone: None,
         warn_on_working_quit: true,
         help_instructions: None,
+        spoken_language: kumochi_protocol::message::SpokenLanguage::English,
     };
     let origin = IssueSession {
         incarnation: Incarnation(4),
@@ -5431,9 +5513,96 @@ fn assert_refused_queued_replacement(handle: &LinkHandle) {
     );
 }
 
+/// Words past the frame's cap, which `Runs` refuses before they're queued, leave their image's
+/// upload open. Mutation: leave the pipe up.
+#[test]
+fn an_attached_turn_written_in_part_ends_the_connection() {
+    let link = attended("attached-in-part");
+    let session = connected(link.events.recv_blocking().expect("connected"));
+    link.data.set_timeout(Some(PATIENCE));
+    let long = attached_text(1, &"x".repeat(Pipe::Data.max_payload()));
+    (link.handle)
+        .send_attached(&session, long, crate::attach::sealed_of(&[1, 2, 3]))
+        .expect("queued");
+    let read = || frame::read::<DataToBrain>(&mut &*link.data, Pipe::Data);
+    assert_eq!(
+        read().expect("the upload"),
+        Some(DataToBrain::ImageBegin { turn: 1, len: 3 })
+    );
+    assert!(matches!(
+        read().expect("its one chunk"),
+        Some(DataToBrain::ImageChunk { turn: 1, .. })
+    ));
+    assert_eq!(read().expect("the shell's end closes"), None);
+    drop(link.control);
+    assert!(link.link.join().expect("joined"));
+}
+
+/// The brain's answer to an attached turn, a refusal or its run's name, ends the shell's part in
+/// keeping it to its sign-in; one still unanswered is taken back before the change is told.
+/// Mutations: miss either answer; tell the change first.
+#[test]
+fn an_attached_turn_is_taken_back_only_until_the_brain_answers_it() {
+    use kumochi_protocol::message::AccountOp;
+
+    let link = attended("attached-answered");
+    let events = patient(link.events);
+    let session = connected(next(&events));
+    let change = ControlToBrain::AccountOp(AccountOp::SignOut);
+    let refused = ControlToShell::TurnRefused {
+        turn: 1,
+        thread: None,
+        reason: None,
+    };
+    let origin = Some(RunOrigin::Typed { turn: 2 });
+    let named = run_state(1, ThreadId(1), Phase::Thinking, origin);
+    let told = || {
+        frame::read::<ControlToBrain>(&mut &link.control, Pipe::Control)
+            .expect("a control")
+            .expect("open")
+    };
+    for (turn, answer) in [(1, Some(refused)), (2, Some(named)), (3, None)] {
+        let image = crate::attach::sealed_of(&[1, 2, 3]);
+        (link.handle)
+            .send_attached(&session, attached_text(turn, "look"), image)
+            .expect("queued");
+        for _ in 0..3 {
+            let frame = frame::read::<DataToBrain>(&mut &*link.data, Pipe::Data);
+            assert!(frame.expect("a frame").is_some());
+        }
+        let answered = answer.is_some();
+        if let Some(answer) = answer {
+            frame::write(&mut &link.control, &answer, Pipe::Control).expect("answered");
+            drop(next(&events));
+        }
+        assert!(link.handle.send_control(&session, change.clone()));
+        if !answered {
+            assert_eq!(told(), ControlToBrain::WithdrawAttached { turn });
+        }
+        assert_eq!(told(), change);
+    }
+    link.handle.end(&session);
+    drop(link.control);
+    assert!(link.link.join().expect("joined"));
+}
+
+fn attached_text(turn: u32, text: &str) -> DataToBrain {
+    use kumochi_protocol::message::{ConnectionKind, ModelSlug, ScreenChoice, ScreenRecipient};
+
+    DataToBrain::TextSubmit {
+        turn,
+        screen: ScreenChoice::Attached(ScreenRecipient {
+            connection: ConnectionKind::ChatGpt,
+            slug: ModelSlug::new("synthetic-model").expect("a slug"),
+        }),
+        thread: None,
+        text: text.into(),
+    }
+}
+
 #[test]
 fn queued_fresh_intent_and_full_enqueue_do_not_replay_or_reserve_a_turn() {
-    use super::DataOut;
+    use super::{DataOut, SendDenied};
 
     let link = attended_queued("queued-intent");
     let events = patient(link.events);
@@ -5448,6 +5617,11 @@ fn queued_fresh_intent_and_full_enqueue_do_not_replay_or_reserve_a_turn() {
             .send_data(&session, queued_text(1, "early"))
             .is_err()
     );
+    let image = crate::attach::sealed_of(&[1, 2, 3]);
+    let (denied, image) = (link.handle)
+        .send_attached(&session, attached_text(1, "early"), image)
+        .expect_err("the same gate as a plain turn");
+    assert_eq!(denied, SendDenied::Busy);
     acknowledge_queued(&link.control, output);
     assert!(link.handle.admits_text(Some(&session)));
 
@@ -5461,6 +5635,15 @@ fn queued_fresh_intent_and_full_enqueue_do_not_replay_or_reserve_a_turn() {
         link.handle
             .send_data(&session, queued_text(1, "full"))
             .is_err()
+    );
+    let (denied, image) = (link.handle)
+        .send_attached(&session, attached_text(1, "full"), image)
+        .expect_err("no room for it");
+    assert_eq!((denied, image.jpeg()), (SendDenied::Busy, &[1, 2, 3][..]));
+    let on_its_way = link.handle.shared.unnamed.on(session.generation());
+    assert_eq!(
+        on_its_way, None,
+        "a refused send leaves nothing to take back"
     );
     let (_, mut history) = crate::threads::Threads::bounded_pair();
     history.connected();
@@ -6123,6 +6306,10 @@ fn stopped_narrated_run_drains_only_its_valid_late_announcement() {
     .unwrap();
     assert!(matches!(next(&events), LinkEvent::SceneData { .. }));
     assert!(offered_stop(link.handle.output(), session.generation(), run).is_ok());
+    let LinkEvent::NarrationReady(wake) = next(&events) else {
+        panic!("the stop wakes the presenter for the run's waiting steps");
+    };
+    assert!(session.accepts_narration(wake));
     let mut announcement = DataToShell::SegmentQueued {
         run,
         segment,
@@ -6514,11 +6701,12 @@ fn an_in_flight_old_promise_drains_only_once_after_the_next_named_run() {
         )
         .unwrap();
         let mut event = next(&events);
-        while let LinkEvent::NarrationReady(wake) = event {
-            assert!(
-                !session.accepts_narration(wake),
-                "A was stopped before B was named"
-            );
+        let promised = matches!(at, At::Announcement | At::After | At::Wrong | At::Duplicate);
+        if promised {
+            let LinkEvent::NarrationReady(wake) = event else {
+                panic!("one wake for A, whose promise was in when it stopped, at {at:?}")
+            };
+            assert!(session.accepts_narration(wake), "B has promised nothing");
             event = next(&events);
         }
         assert!(matches!(event, LinkEvent::RunState { run, .. } if run == new));
@@ -6661,6 +6849,172 @@ fn queued_pair_closed(link: thread::JoinHandle<bool>, control: &PipeClient, data
         None,
         "the original data pipe was closed"
     );
+}
+
+/// A turn is reserved before the writer takes it, and a talk-back change replaces the pair.
+/// Mutation: count the turn as work only once it is written.
+#[cfg(debug_assertions)]
+#[test]
+fn a_talk_back_change_waits_for_a_typed_turn_that_is_not_written_yet() {
+    use super::output::Denied;
+
+    let (id, hello, probe, brain) =
+        kumochi_brain::ipc::offline_text_peer("0 text A written reply.".into());
+    probe.release_ack();
+    probe.release_run();
+    probe.allow_data_credit();
+    let pipe = authenticated_primed(id, hello);
+    let events = patient(pipe.events.clone());
+    let session = connected(next(&events));
+    let wait = |label: &str, done: &mut dyn FnMut() -> bool| {
+        let limit = Instant::now() + PATIENCE;
+        while !done() {
+            assert!(Instant::now() < limit, "{label}");
+            thread::sleep(Duration::from_millis(2));
+        }
+    };
+    wait("the pair admits a turn", &mut || {
+        pipe.handle.admits_text(Some(&session))
+    });
+    pipe.hold_text();
+    assert!(
+        pipe.handle
+            .send_data(&session, queued_text(1, "keep this turn"))
+            .is_ok()
+    );
+    wait("the writer holds the turn", &mut || pipe.text_held());
+    assert_eq!(
+        pipe.handle.send_talk_back(&session, true),
+        Err(Denied::Busy)
+    );
+    assert!(session.open(), "the turn keeps its pair");
+    pipe.release_text();
+
+    let (mut done, mut ended, mut reply) = (false, false, String::new());
+    while !(done && ended) {
+        match next(&events) {
+            LinkEvent::RunState { phase, .. } => done |= phase == Phase::Done,
+            LinkEvent::Data { message, bytes, .. } => {
+                match message {
+                    DataToShell::AssistantText { delta, .. } => reply.push_str(delta.as_str()),
+                    DataToShell::RunEnd { .. } => ended = true,
+                    _ => {}
+                }
+                session.grant(bytes);
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(reply, "A written reply.");
+    wait("an idle pair takes the change", &mut || {
+        pipe.handle.send_talk_back(&session, true).is_ok()
+    });
+    pipe.handle.end(&session);
+    pipe.link.join().unwrap();
+    assert!(brain.join().unwrap());
+}
+
+/// Mutation: send Stop, or the quiet receipt, on the data pipe, behind the speech that waits there.
+#[cfg(debug_assertions)]
+#[test]
+fn a_stop_quiets_a_reply_while_the_brains_data_waits_for_credit() {
+    let _device = serialize_playback();
+    let script = "0 text Distinct sound. More\n5000 text Never.";
+    let (id, hello, probe, brain) = kumochi_brain::ipc::offline_plain_peer(script.into(), 2_200);
+    probe.release_ack();
+    probe.release_run();
+    let pipe = authenticated_primed(id, hello);
+    let events = patient(pipe.events);
+    let session = connected(next(&events));
+    let limit = Instant::now() + PATIENCE;
+    while !pipe.handle.admits_text(Some(&session)) {
+        assert!(
+            Instant::now() < limit && session.open(),
+            "a turn is admitted"
+        );
+        thread::sleep(Duration::from_millis(2));
+    }
+    assert!(
+        pipe.handle
+            .send_data(&session, queued_text(1, "speak"))
+            .is_ok()
+    );
+    let mut playback = pipe
+        .playback
+        .recv_timeout(PATIENCE)
+        .expect("the reply opens the fake route");
+    let run = RunId(1);
+    let mut interrupted = false;
+    // One short block, under the first progress report, so the cut segment has a single receipt.
+    let mut until = |label: &str, done: &mut dyn FnMut(u64, bool) -> bool| {
+        let limit = Instant::now() + PATIENCE;
+        loop {
+            for event in events.try_iter() {
+                match event {
+                    LinkEvent::Data { bytes, .. } => session.grant(bytes),
+                    LinkEvent::RunState {
+                        run: ended,
+                        phase: Phase::Interrupted,
+                        ..
+                    } => interrupted |= ended == run,
+                    _ => {}
+                }
+            }
+            let block: &mut [f32] = if playback.handed() < 48 {
+                &mut [0.0; 48]
+            } else {
+                &mut []
+            };
+            playback.render(block);
+            if done(playback.presented_prefix(), interrupted) {
+                return;
+            }
+            assert!(Instant::now() < limit && session.open(), "{label}");
+            thread::sleep(Duration::from_millis(2));
+        }
+    };
+    until(
+        "speech was heard with more of it waiting",
+        &mut |heard, _| heard > 0 && probe.data_blocked() && probe.data_credits().0 > 0,
+    );
+    assert_eq!(probe.stop(), RunId(0));
+
+    assert!(pipe.handle.send_control(
+        &session,
+        ControlToBrain::Stop {
+            run,
+            revealed: Vec::new(),
+        },
+    ));
+    session.stop_playback(run);
+    until("the brain takes the stop and its quiet", &mut |_, ended| {
+        ended
+            && probe.stop() == run
+            && probe
+                .accepted_quiet()
+                .is_some_and(|(quiet, _)| quiet == run)
+    });
+    let mut samples = [1.0; 48];
+    playback.render(&mut samples);
+    assert!(samples.iter().all(|sample| *sample == 0.0), "silent");
+    assert_eq!(probe.data_credits().1, 0, "none of it waited for credit");
+    let [receipt] = probe.retired(run)[..] else {
+        panic!("one retirement for the cut segment");
+    };
+    assert!(receipt.heard > 0 && !receipt.final_segment);
+    assert_eq!(
+        probe.accepted_quiet(),
+        Some((
+            run,
+            Some(kumochi_protocol::message::Cursor {
+                segment: receipt.segment,
+                sample: receipt.heard,
+            })
+        ))
+    );
+    pipe.handle.end(&session);
+    assert!(pipe.link.join().unwrap());
+    assert!(brain.join().unwrap());
 }
 
 #[cfg(debug_assertions)]
@@ -6830,7 +7184,7 @@ fn a_show_screen_write_settling_after_reconnect_leaves_the_hold_s_cancel_to_the_
 
 #[cfg(debug_assertions)]
 #[test]
-fn a_queued_pair_refuses_screen_turns_while_typed_screen_is_dormant() {
+fn a_queued_pair_takes_a_covered_screen_turn_and_never_an_include() {
     use kumochi_protocol::geometry::{PhysicalPoint, ReleasePointer};
     use kumochi_protocol::message::{LeaseGeneration, NoticeRevision, ScreenChoice, TypedRelease};
 
@@ -6852,24 +7206,26 @@ fn a_queued_pair_refuses_screen_turns_while_typed_screen_is_dormant() {
         thread::sleep(Duration::from_millis(2));
     }
     let lease = LeaseGeneration(1);
-    for screen in [
-        ScreenChoice::Screen(Box::new(TypedRelease {
-            lease,
-            t_qpc: 10,
-            excluded_qpc: 10,
-            pointer: ReleasePointer(PhysicalPoint([0, 0])),
-            notice: NoticeRevision::FIRST,
-        })),
-        ScreenChoice::Include { lease },
-    ] {
+    let send = |screen| {
         let turn = DataToBrain::TextSubmit {
             turn: 1,
-            screen: screen.clone(),
+            screen,
             thread: Some(ThreadId(1)),
             text: "look".into(),
         };
-        assert!(pipe.handle.send_data(&session, turn).is_err(), "{screen:?}");
-    }
+        pipe.handle.send_data(&session, turn)
+    };
+    let include = send(ScreenChoice::Include { lease });
+    assert!(matches!(include, Err(SendDenied::Busy)), "{include:?}");
+    let covered = send(ScreenChoice::Screen(Box::new(TypedRelease {
+        lease,
+        t_qpc: 10,
+        excluded_qpc: 10,
+        pointer: ReleasePointer(PhysicalPoint([0, 0])),
+        display: None,
+        notice: NoticeRevision::FIRST,
+    })));
+    assert!(covered.is_ok(), "{covered:?}");
     pipe.handle.end(&session);
     assert!(pipe.link.join().unwrap());
     assert!(brain.join().unwrap());

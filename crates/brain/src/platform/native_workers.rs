@@ -8,8 +8,6 @@ use crate::{BrainError, config::Config, runtime::Brain};
 use crate::engines::claude_code::lane::{Host, Lane};
 use crate::{runtime::claude, speech, voice};
 
-const GPU_VOICE_ENABLED: bool = false;
-
 pub(crate) enum ClaudeSetting {
     Enabled,
     Disabled,
@@ -106,6 +104,7 @@ fn start_voice(
 ) {
     use voice::Reports;
     use voice::stt::SttHandle;
+    use voice::supertonic::Supertonic;
     use voice::tts::TtsHandle;
 
     let runtime = tokio::runtime::Handle::current();
@@ -121,30 +120,47 @@ fn start_voice(
         })
         .ok();
     let (tts_reports, tts_heard) = Reports::new();
+    let windows_x64 = cfg!(all(windows, target_arch = "x86_64"));
+    let (supertonic_reports, supertonic_heard) = Reports::new();
+    let supertonic = windows_x64.then(|| {
+        Supertonic::start(
+            exe.to_path_buf(),
+            Arc::clone(jobs),
+            supertonic_reports,
+            None,
+        )
+    });
     let tts = TtsHandle::spawn(runtime, tts_reports)
         .inspect_err(|error| {
             tracing::warn!(target: env!("CARGO_CRATE_NAME"), kind = ?error.kind(), "spoken replies can't start");
         })
         .ok();
-    if !models
-        .join(kumochi_protocol::voice::VoicePart::SpokenRepliesGpu.dir())
-        .exists()
-    {
+    if brain.gpu_container_unowned(&models) {
         drop(tokio::task::spawn_blocking(
             crate::voice_gpu::forget_container,
         ));
     }
     let fetcher = Arc::new(voice::download::Online(models.clone()));
     let (gpu_reports, gpu_heard) = Reports::new();
-    let gpu = (GPU_VOICE_ENABLED && cfg!(all(windows, target_arch = "x86_64")))
-        .then(|| voice::gpu::Gpu::start(exe.to_path_buf(), Arc::clone(jobs), gpu_reports));
+    let fits = windows_x64 && voice::gpu::fits(crate::platform::installed_memory());
+    let gpu = fits.then(|| {
+        voice::gpu::Gpu::start(
+            exe.to_path_buf(),
+            Arc::clone(jobs),
+            gpu_reports,
+            Some(voice::gpu::Card::new(crate::platform::free_card_memory)),
+        )
+    });
     brain.attach_voice(
         models,
         stuck,
-        (stt, tts, gpu),
-        [stt_heard, tts_heard, gpu_heard],
+        (stt, tts, gpu, supertonic),
+        [stt_heard, tts_heard, gpu_heard, supertonic_heard],
         fetcher,
     );
+    if windows_x64 {
+        brain.find_card_voice();
+    }
 }
 
 /// The folder Claude Code's sign-in folder is made in: Kumochi's folder under the local
@@ -226,7 +242,7 @@ fn only_job_containment_admits_native_workers() {
             let admitted = match super::containment(mode) {
                 Containment::RuntimeEnabled(Kernel) => true,
                 Containment::RuntimeEnabled(Group) => need == Group,
-                Containment::Staged(_) | Containment::Unsupported => false,
+                Containment::Unsupported => false,
             };
             let result = contained(mode, need);
             assert_eq!(result.is_ok(), admitted, "{mode:?} needing {need:?}");

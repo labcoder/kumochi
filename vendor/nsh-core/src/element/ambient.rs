@@ -1,3 +1,4 @@
+// Modified for Kumochi: revocable, single-consumer file selection; unclaimed focus.
 //! What components that run once read of the surface and ask of the
 //! platform, as free functions (TS: `nsh`'s accessors and modules).
 //!
@@ -17,6 +18,7 @@ use std::{
     time::Duration,
 };
 
+use crate::file_dialog::{FileRequest, PickControl, PickTicket};
 use rustc_hash::FxHashMap;
 
 use super::{
@@ -703,6 +705,13 @@ pub fn dialog(dialog: AlertDialogRequest) -> DialogAnswer {
     answer
 }
 
+/// Run the last fallback once if this commit removed focus and nothing else took it.
+/// The callback must check that its destination still lives.
+#[doc(hidden)]
+pub fn if_focus_unclaimed(f: impl FnOnce() + 'static) {
+    executor().focus_fallback.set(Some(Box::new(f)));
+}
+
 /// Unfocuses the focused input, hiding the software keyboard.
 pub fn dismiss_keyboard() {
     act(Action::Command(crate::ROOT_ID, Command::Blur));
@@ -995,6 +1004,86 @@ pub fn pick_paths(
         crate::file_dialog::FileRequest::OpenDialog(dialog),
         FileAnswer::OpenDialog,
     )
+}
+
+/// A single file choice. Dropping the future before transfer revokes the request.
+#[must_use]
+pub struct OwnedPath {
+    control: PickControl,
+    wake: Answer<()>,
+    origin: Option<std::rc::Weak<super::desktop::WindowPicks>>,
+}
+
+impl OwnedPath {
+    /// Keep this outside the waiting task to revoke and observe retirement.
+    pub fn control(&self) -> PickControl {
+        self.control.clone()
+    }
+
+    fn unwatch(&mut self) -> bool {
+        self.origin
+            .take()
+            .and_then(|weak| weak.upgrade())
+            .is_some_and(|origin| origin.forget(&self.control))
+    }
+}
+
+impl Drop for OwnedPath {
+    fn drop(&mut self) {
+        if self.origin.is_some() {
+            self.unwatch();
+            self.control.cancel();
+        }
+    }
+}
+
+impl Future for OwnedPath {
+    type Output = Result<Option<PathBuf>, String>;
+
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        std::task::ready!(std::pin::Pin::new(&mut self.wake).poll(cx));
+        let origin = self.origin.take().and_then(|weak| weak.upgrade());
+        if !origin.is_some_and(|origin| origin.transfer(&self.control)) {
+            self.control.cancel();
+        }
+        std::task::Poll::Ready(self.control.take())
+    }
+}
+
+/// Request one file, with `dialog`'s title and file types, from the live window captured by
+/// `current_window` during render. Ordinary file-dialog support does not opt a platform into this
+/// operation.
+pub fn pick_path_for(
+    window: &super::desktop::WindowRef,
+    dialog: crate::file_dialog::OpenDialog,
+) -> OwnedPath {
+    let control = PickControl::new();
+    let (wake, slot) = Answer::new();
+    let Some((node, picks)) = window.pick_origin() else {
+        control.refuse("file selection needs a mounted window");
+        slot.borrow_mut().deliver(());
+        return OwnedPath {
+            control,
+            wake,
+            origin: None,
+        };
+    };
+    picks.watch(control.clone());
+    let origin = Rc::downgrade(&picks);
+    // Armed before the host is notified, so an unwinding notifier still revokes the request.
+    let pick = OwnedPath {
+        control: control.clone(),
+        wake,
+        origin: Some(origin.clone()),
+    };
+    act(Action::FileRequest(
+        FileRequest::OwnedOpen(PickTicket::new(node, dialog, control.clone())),
+        FileAnswer::Owned(origin, control, slot),
+    ));
+    pick
 }
 
 /// Shows the system's save dialog and gives the path the user chose to

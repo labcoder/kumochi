@@ -108,7 +108,7 @@ fn a_refusal_with_an_appended_key_reads_whole_and_an_older_reader_shows_it_undec
     // A catalog that ends before this tag refuses it the same way as any later one, so the
     // record is still read and only its fields are lost.
     let mut unread = payload;
-    unread[1] = 61;
+    unread[1] = u8::try_from(ErrorKey::ALL.len()).expect("a one-byte tag");
     let unread = Record {
         payload: Some(unread),
         ..record.clone()
@@ -122,6 +122,41 @@ fn a_refusal_with_an_appended_key_reads_whole_and_an_older_reader_shows_it_undec
     read_header(&mut file).expect("header");
     assert_eq!(read(&mut file).expect("reads"), Some(record));
     assert_eq!(read(&mut file).expect("reads"), Some(unread));
+    assert_eq!(read(&mut file).expect("clean end"), None);
+}
+
+#[test]
+fn a_named_clear_appends_a_recorded_tag_and_an_older_reader_shows_it_undecoded() {
+    use crate::message::{MAX_VISIBLE_SCENES, SceneId};
+
+    let clear = ControlToBrain::ClearScenes {
+        scene_ids: vec![SceneId(u64::MAX); MAX_VISIBLE_SCENES],
+    };
+    let frame = crate::frame::encode(&clear, Pipe::Control).expect("fits the pipe's cap");
+    assert_eq!(
+        crate::frame::read(&mut frame.as_slice(), Pipe::Control).expect("reads one frame"),
+        Some(clear.clone())
+    );
+    let record = record(Direction::ToBrain, &clear);
+    let payload = record.payload.clone().expect("only scene ids");
+    assert_eq!(payload[..2], [50, 4]);
+    assert_eq!(record.describe(), format!("{clear:?}"));
+
+    // A reader whose catalog ends before this tag refuses it as this one refuses the next.
+    let mut unread = payload;
+    unread[0] = 52;
+    let unread = Record {
+        payload: Some(unread),
+        ..record.clone()
+    };
+    assert_eq!(
+        unread.describe(),
+        format!("undecodable {} bytes: malformed message", unread.len)
+    );
+    let mut file = std::io::Cursor::new(recording(&[unread.clone(), record.clone()]));
+    read_header(&mut file).expect("header");
+    assert_eq!(read(&mut file).expect("reads"), Some(unread));
+    assert_eq!(read(&mut file).expect("reads on"), Some(record));
     assert_eq!(read(&mut file).expect("clean end"), None);
 }
 
@@ -203,6 +238,7 @@ fn view() -> ControlToShell {
             microphone: None,
             warn_on_working_quit: true,
             help_instructions: None,
+            spoken_language: crate::message::SpokenLanguage::English,
         },
         answer: true,
     }
@@ -479,6 +515,21 @@ fn an_account_op_keeps_its_fields_and_the_account_view_only_its_name() {
 }
 
 #[test]
+fn the_stores_word_on_a_turn_keeps_its_run() {
+    let run = crate::message::RunId(5);
+    let records = [record(
+        Direction::ToShell,
+        &ControlToShell::TurnKept { run, kept: false },
+    )];
+    let mut out = Vec::new();
+    dump(&mut recording(&records).as_slice(), &mut out).expect("dumps");
+    assert_eq!(
+        String::from_utf8(out).expect("utf-8"),
+        "    0 Control brain -> shell  TurnKept { run: RunId(5), kept: false }\n1 frames\n"
+    );
+}
+
+#[test]
 fn task_counts_keep_their_fields() {
     let records = [record(
         Direction::ToShell,
@@ -669,25 +720,36 @@ fn quit_warning_changes_do_not_add_a_settings_payload_to_the_tap() {
 fn headers_must_be_this_version() {
     use super::DumpError;
 
-    read_header(&mut &b"KTAP\x03"[..]).expect("version 3");
+    read_header(&mut &b"KTAP\x05"[..]).expect("version 5");
     assert!(matches!(
         read_header(&mut &b"KTA"[..]),
         Err(FrameError::Truncated)
     ));
-    for bad in [*b"XXXX\x02", [0, 0, 0, 0, 0]] {
+    for bad in [*b"XXXX\x02", *b"KTAP\x04", [0, 0, 0, 0, 0]] {
         assert!(
             matches!(read_header(&mut &bad[..]), Err(FrameError::Malformed(_))),
             "{bad:?}"
         );
     }
     let mut out = Vec::new();
+    for old in [2, 3, 4] {
+        let file = [b'K', b'T', b'A', b'P', old, 0xFF, 0xFF];
+        let refused = dump(&mut &file[..], &mut out).expect_err("an older version");
+        assert_eq!(
+            refused.to_string(),
+            format!(
+                "this recording is format version {old}, but this build reads version 5; dump it with the build that made it"
+            )
+        );
+    }
     assert!(matches!(
-        dump(&mut &b"KTAP\x02"[..], &mut out),
+        dump(&mut &b"XXXX\x05"[..], &mut out),
         Err(DumpError::Record {
             seq: 0,
             source: FrameError::Malformed(_)
         })
     ));
+    assert!(out.is_empty(), "nothing of a refused recording is printed");
 }
 
 #[test]

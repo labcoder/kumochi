@@ -21,7 +21,7 @@ use crate::voice::stt::{SttHandle, held_for_runtime_checked, pending_results, ru
 
 const G: GestureId = GestureId(17);
 
-struct Requested(mpsc::UnboundedSender<crate::engines::RunRequest>);
+pub(super) struct Requested(pub(super) mpsc::UnboundedSender<crate::engines::RunRequest>);
 
 impl std::fmt::Debug for Requested {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -138,14 +138,19 @@ fn install_input(
     brain.attach_voice(
         scratch.dir().join("models"),
         &[],
-        (Some(stt), None, None),
-        [heard, tts, Reports::new().1],
+        (Some(stt), None, None, None),
+        [heard, tts, Reports::new().1, Reports::new().1],
         Arc::<super::voice::HeldFetch>::clone(&fetch),
     );
     let (installed, effects) = Installer::start(
-        [Durable::Installed, Durable::Absent, Durable::Absent],
-        [Ok(true); 3],
-        [true, false, false],
+        [
+            Durable::Installed,
+            Durable::Absent,
+            Durable::Absent,
+            Durable::Absent,
+        ],
+        [Ok(true); 4],
+        [true, false, false, false],
         &[],
         true,
     );
@@ -615,6 +620,42 @@ async fn exact_ordered_pcm_and_independent_resampling_tail_reach_one_real_hold_r
     }
 }
 
+/// The screen marks replay's hold runs with its fixed words, audible or as quiet as a hold that
+/// would otherwise end empty, and its audio never reaches the speech model.
+#[cfg(draw_replay)]
+#[tokio::test]
+async fn a_marks_hold_runs_its_fixed_words_without_the_speech_model() {
+    use crate::engines::responses::replay::MARKS_WORDS;
+
+    for samples in [vec![121, 31, 41, 51], vec![103, -103]] {
+        let scratch = Scratch::trusted("hold-marks-words");
+        let (mut brain, _release, mut decoded, _fetch) =
+            input(&scratch, samples.clone(), "the speech model's words").await;
+        brain.marks = true;
+        let ((control, data), mut shell) = duplex();
+        let mut tap = Tap::from_env();
+        let client = async {
+            opened(&mut shell).await;
+            recognize(&mut shell).await;
+            packet(&mut shell, 16_000, 0, true, samples.clone()).await;
+            release_source(&mut shell, 1).await;
+            status(&mut shell, HoldStatus::Transcribing).await;
+            let (run, _) = shell.state().await;
+            shell.held(G, MARKS_WORDS).await;
+            shell.read_to_end(run).await;
+            drop(shell);
+        };
+        let (_, ()) = tokio::time::timeout(super::PATIENCE, async {
+            tokio::join!(brain.serve(control, data, &mut tap), client)
+        })
+        .await
+        .unwrap();
+        assert_eq!(decoded.try_recv(), Err(mpsc::error::TryRecvError::Empty));
+        brain.close().await;
+        assert_eq!(users(&scratch), [MARKS_WORDS], "{samples:?}");
+    }
+}
+
 #[tokio::test]
 async fn accepted_sparse_capture_pcm_reaches_transcription() {
     let scratch = Scratch::trusted("hold-sparse-capture");
@@ -925,10 +966,6 @@ async fn a_screen_hold_reaches_its_run_with_its_picture(
     let (mut brain, release, mut decoded, _fetch) =
         input(&scratch, vec![105, -5], "words and a picture").await;
     let mut rig = seeing(&mut brain);
-    brain.fixture = Some(crate::coordinator::Ready {
-        images: vec![kumochi_protocol::message::ModelSlug::new("gpt-6-sol").unwrap()],
-        ..crate::coordinator::Ready::fixture()
-    });
     let mut observed = brain.observe();
     let (seen, mut requests) = mpsc::unbounded_channel();
     let (started, mut round) = mpsc::unbounded_channel();
@@ -1054,7 +1091,11 @@ async fn a_voice_hold_uses_the_committed_task_model_and_effort() {
     let (mut brain, release, mut decoded, _fetch) =
         input(&scratch, vec![105, -5], "new spoken words").await;
     let (_, choice) = image_recipients(&mut brain);
-    assert!(brain.account.takes_images(choice.connection, &choice.model));
+    assert!(
+        brain
+            .coordinator
+            .takes_pictures(choice.connection, &choice.model)
+    );
     let (send, mut requests) = mpsc::unbounded_channel();
     brain.engine = Box::new(Requested(send));
     let ((control, data), mut shell) = duplex();
@@ -1123,13 +1164,17 @@ async fn a_voice_hold_uses_the_committed_task_model_and_effort() {
 
 /// A task committed to a model that can see, under a default that can't: the hold reads and runs
 /// the task's exact choice, but the offer, arm and release still follow the default, so today the
-/// screen hold goes on as voice with no capture and no picture line.
+/// screen hold goes on as voice with no capture, and says the screen wasn't ready.
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one refused screen hold through the running brain"
+)]
 async fn a_screen_hold_on_a_seeing_task_under_a_blind_default_runs_its_exact_choice_as_voice() {
     use crate::context::InputItem;
     use crate::runtime::hold::tests::{screen_hold, set};
     use kumochi_protocol::message::{
-        AudioSession, CaptureFailure, ScreenHolds, ScreenOff, SettingsOp,
+        AudioSession, CaptureFailure, HeldScreen, ScreenClass, ScreenHolds, ScreenOff, SettingsOp,
     };
 
     let scratch = Scratch::new("hold-exact-seeing-recipient");
@@ -1148,19 +1193,17 @@ async fn a_screen_hold_on_a_seeing_task_under_a_blind_default_runs_its_exact_cho
         connection: ConnectionKind::ChatGpt,
     };
     set(&mut brain, SettingsOp::SetDefaultModel(blind.clone()));
-    let gate = |brain: &Brain, choice: &ModelChoice| {
-        brain.picture_gate(
+    let gate = |choice: &ModelChoice| {
+        crate::runtime::screen_gate::picture_gate(
+            &brain.coordinator,
             Some((choice.connection, &choice.model)),
             brain.holds.can_capture_display(),
-            brain.show_screen_enabled(),
+            crate::runtime::screen_gate::Consent::new(brain.show_screen_enabled(), false),
         )
     };
-    assert_eq!(
-        gate(&brain, &blind),
-        ScreenHolds::Off(ScreenOff::ModelCantSee)
-    );
+    assert_eq!(gate(&blind), ScreenHolds::Off(ScreenOff::ModelCantSee));
     assert!(matches!(
-        gate(&brain, &exact),
+        gate(&exact),
         ScreenHolds::On { slug, connection: ConnectionKind::ChatGpt, .. } if slug == exact.model
     ));
     let (send, mut requests) = mpsc::unbounded_channel();
@@ -1186,6 +1229,13 @@ async fn a_screen_hold_on_a_seeing_task_under_a_blind_default_runs_its_exact_cho
         release.send(()).unwrap();
         let (run, phase) = shell.state().await;
         assert_eq!(phase, Phase::Thinking);
+        assert_eq!(
+            shell.control().await,
+            Some(ControlToShell::HoldScreen {
+                gesture: G,
+                outcome: HeldScreen::NotIncluded(ScreenClass::NotReady),
+            })
+        );
         assert!(matches!(shell.data().await, DataToShell::Models { .. }));
         assert_eq!(
             shell.data().await,
@@ -1261,10 +1311,6 @@ async fn a_screen_hold_on_a_seeing_task_asked_about_under_a_blind_default_sends_
         connection: ConnectionKind::ChatGpt,
     };
     set(&mut brain, SettingsOp::SetDefaultModel(blind));
-    brain.fixture = Some(crate::coordinator::Ready {
-        images: vec![exact.model.clone()],
-        ..crate::coordinator::Ready::fixture()
-    });
     let mut observed = brain.observe();
     let (seen, mut requests) = mpsc::unbounded_channel();
     let (started, mut round) = mpsc::unbounded_channel();
@@ -1290,7 +1336,7 @@ async fn a_screen_hold_on_a_seeing_task_asked_about_under_a_blind_default_sends_
                 .await
                 .expect("in time")
                 .expect("readable");
-            if let Some(ControlToShell::ScreenHolds(state)) = next {
+            if let Some(ControlToShell::ScreenOfferAnswered(state)) = next {
                 break state;
             }
         };
@@ -1825,6 +1871,88 @@ async fn held_words_go_out_up_to_their_bound_and_are_never_cut() {
         brain.close().await;
         assert_eq!(users(&scratch), [words], "the turn keeps every word");
     }
+}
+
+/// A hold's new task keeps the last app named for that hold, and never one named for another.
+/// Mutations: take any gesture's name; keep the first; drop it at the hand-over.
+#[tokio::test]
+async fn a_held_new_task_keeps_the_app_named_for_its_own_hold() {
+    let other = GestureId(G.0 + 1);
+    for (names, stored) in [
+        (vec![(G, "Mail"), (G, "Notes")], Some("Notes")),
+        (vec![(other, "Notes")], None),
+    ] {
+        let scratch = Scratch::new("hold-app");
+        let (mut brain, release, mut decoded, _) =
+            input(&scratch, vec![108, -17], "linked words").await;
+        let ((control, data), mut shell) = duplex();
+        let mut tap = Tap::from_env();
+        let client = async {
+            opened(&mut shell).await;
+            recognize(&mut shell).await;
+            packet(&mut shell, 16_000, 0, true, vec![108, -17]).await;
+            for (gesture, name) in names {
+                let app = kumochi_protocol::message::AppName::new(name).expect("a name");
+                shell.send(&ControlToBrain::HoldApp { gesture, app }).await;
+            }
+            release_source(&mut shell, 1).await;
+            status(&mut shell, HoldStatus::Transcribing).await;
+            assert_eq!(decoded.recv().await, Some(()));
+            release.send(()).unwrap();
+            let (run, _) = shell.state().await;
+            shell.held(G, "linked words").await;
+            let task = shell.thread.expect("the new task").0;
+            assert_eq!(super::linked_app(&scratch, task).as_deref(), stored);
+            shell.read_to_end(run).await;
+            drop(shell);
+        };
+        let (ended, ()) = tokio::join!(brain.serve(control, data, &mut tap), client);
+        assert_eq!(ended, Ended::Lost);
+        brain.close().await;
+    }
+}
+
+/// A name that comes while the hold's thread is still being read goes with its words too. Mutation:
+/// take a name only once that read is back.
+#[tokio::test]
+async fn a_held_new_task_keeps_an_app_named_before_the_hold_was_ready() {
+    let scratch = Scratch::new("hold-app-early");
+    let (mut brain, release, mut decoded, _) =
+        input(&scratch, vec![108, -17], "linked words").await;
+    let read = brain.hold_store(|op| matches!(op, crate::coordinator::StoreOp::ReadHold(_)));
+    let ((control, data), mut shell) = duplex();
+    let mut tap = Tap::from_env();
+    let client = async {
+        opened(&mut shell).await;
+        recognize_for(&mut shell, G).await;
+        let app = kumochi_protocol::message::AppName::new("Notes").expect("a name");
+        shell
+            .send(&ControlToBrain::HoldApp { gesture: G, app })
+            .await;
+        // Its answer says the brain has taken the name.
+        shell.send(&ControlToBrain::ScreenOfferFor(None)).await;
+        while !matches!(
+            shell.control().await,
+            Some(ControlToShell::ScreenOfferAnswered(_))
+        ) {}
+        read.send(()).unwrap();
+        status(&mut shell, HoldStatus::Admitted).await;
+        packet(&mut shell, 16_000, 0, true, vec![108, -17]).await;
+        release_source(&mut shell, 1).await;
+        status(&mut shell, HoldStatus::Transcribing).await;
+        assert_eq!(decoded.recv().await, Some(()));
+        release.send(()).unwrap();
+        let (run, _) = shell.state().await;
+        shell.held(G, "linked words").await;
+        let task = shell.thread.expect("the new task").0;
+        let stored = super::linked_app(&scratch, task);
+        assert_eq!(stored.as_deref(), Some("Notes"));
+        shell.read_to_end(run).await;
+        drop(shell);
+    };
+    let (ended, ()) = tokio::join!(brain.serve(control, data, &mut tap), client);
+    assert_eq!(ended, Ended::Lost);
+    brain.close().await;
 }
 
 #[tokio::test]

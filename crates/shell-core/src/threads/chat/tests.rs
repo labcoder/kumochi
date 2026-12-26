@@ -1,9 +1,11 @@
 use super::*;
 use crate::runs::turn::Entry;
+use crate::strings::Strings;
 use crate::threads::MainHistoryInvalidation::{CommittedClear, UnconfirmedClear};
 use kumochi_protocol::message::{
-    CallOutcome, DataToBrain, DataToShell, HeldScreen, HistoryFailure, MAX_VISIBLE_SCENES, PageOf,
-    SceneId, ScreenClass, ThreadKind, ThreadRow, Work,
+    CallOutcome, ConnectionKind, DataToBrain, DataToShell, FallbackReason, HeldScreen,
+    HistoryFailure, MAX_VISIBLE_SCENES, ModelName, PageOf, SceneId, ScreenClass, ThreadKind,
+    ThreadRow, Work,
 };
 
 mod card;
@@ -35,6 +37,7 @@ fn request(threads: &mut Threads) -> (u32, PageOf) {
                     choice: None,
                     task: None,
                     last_line: String::new(),
+                    app: None,
                 }],
                 next: None,
             });
@@ -53,6 +56,7 @@ fn event(id: u64, bytes: usize) -> PageEvent {
         kind: PageEventKind::User,
         text: "x".repeat(bytes),
         cut: false,
+        written: false,
     }
 }
 
@@ -797,7 +801,9 @@ fn delivery_cause_receipt_and_repeat_are_projected_independently_without_text() 
                 screen,
                 repeat: None,
                 asking,
+                for_local: false,
                 asked_below: false,
+                written: false,
             }),
         )
     };
@@ -844,10 +850,18 @@ fn delivery_cause_receipt_and_repeat_are_projected_independently_without_text() 
 }
 
 #[test]
+#[expect(clippy::too_many_lines, reason = "one row per page kind")]
 fn only_the_newest_message_offers_the_repeat_its_delivery_allows() {
     let failed = |delivery, screen| PageEventKind::ConnectionFailed {
         failure: HistoryFailure {
-            cause: HistoryFailureCause::AnthropicCredit,
+            cause: match delivery {
+                DeliveryProof::NotSent | DeliveryProof::NotAccepted => {
+                    HistoryFailureCause::AnthropicCredit
+                }
+                DeliveryProof::PartialAnswer | DeliveryProof::Unproven => {
+                    HistoryFailureCause::AnthropicBusy
+                }
+            },
             delivery,
         },
         screen,
@@ -879,12 +893,38 @@ fn only_the_newest_message_offers_the_repeat_its_delivery_allows() {
     let cases = [
         (failed(DeliveryProof::NotAccepted, None), None, false),
         (
+            PageEventKind::ConnectionFailed {
+                failure: HistoryFailure {
+                    cause: HistoryFailureCause::Refused,
+                    delivery: DeliveryProof::NotAccepted,
+                },
+                screen: None,
+            },
+            Some(RepeatHow::TryAgain),
+            false,
+        ),
+        (
             failed(DeliveryProof::PartialAnswer, changed),
             Some(RepeatHow::AskAgain),
             false,
         ),
         (unproven, Some(RepeatHow::AskAgain), false),
         (PageEventKind::FailedUser, Some(RepeatHow::AskAgain), false),
+        (
+            PageEventKind::FailedLocal { failure: None },
+            Some(RepeatHow::AskAgain),
+            false,
+        ),
+        (
+            PageEventKind::FailedLocal {
+                failure: Some(HistoryFailure {
+                    cause: HistoryFailureCause::Refused,
+                    delivery: DeliveryProof::NotSent,
+                }),
+            },
+            Some(RepeatHow::TryAgain),
+            false,
+        ),
         (
             PageEventKind::FailedHeldTurn {
                 screen: HeldScreen::Withdrawn,
@@ -1149,6 +1189,7 @@ fn a_live_turn_puts_its_work_in_one_row_between_its_texts() {
             now,
             opens,
             events: None,
+            drawings: [None; MAX_VISIBLE_SCENES],
         })
     };
 
@@ -1169,6 +1210,7 @@ fn a_live_turn_puts_its_work_in_one_row_between_its_texts() {
                 now: Some(Tool::Draw),
                 opens: false,
                 events: None,
+                drawings: [None; MAX_VISIBLE_SCENES],
             })
         )
     );
@@ -1248,6 +1290,7 @@ fn a_reopened_turn_folds_its_notes_calls_and_steps_into_one_row() {
         now: None,
         opens: false,
         events: Some((EventId(3), EventId(7))),
+        drawings: [None; MAX_VISIBLE_SCENES],
     };
     assert_eq!(
         chat.rows()[2..],
@@ -1301,6 +1344,7 @@ fn a_row_of_drawing_steps_alone_says_them_once_and_has_nothing_to_open() {
         now: None,
         opens: false,
         events: Some((EventId(3), EventId(5))),
+        drawings: [None; MAX_VISIBLE_SCENES],
     };
     assert_eq!(
         chat.rows()[2..],
@@ -1374,6 +1418,79 @@ fn a_row_of_stored_steps_follows_whether_its_drawing_is_on_screen() {
     assert!(
         !threads.follow_drawn(shown(7)),
         "the same scenes change nothing"
+    );
+}
+
+/// A stored row offers each drawing its steps made once, oldest first, except one on screen now,
+/// and reads how far the one asked for has got. Mutations: offer a drawing per step; offer the one
+/// on screen; never read the ask.
+#[test]
+fn a_row_offers_each_stored_drawing_once_but_not_one_on_screen() {
+    let mut threads = open();
+    let (id, _) = request(&mut threads);
+    let run = RunId(9);
+    let step = |id, scene| PageEvent {
+        text: String::new(),
+        ..of_run(
+            run,
+            id,
+            PageEventKind::NoVisual {
+                scene: SceneId(scene),
+            },
+        )
+    };
+    let stored = vec![
+        of_run(run, 6, PageEventKind::AssistantText),
+        step(5, 7),
+        step(4, 7),
+        step(3, 8),
+        of_run(run, 2, PageEventKind::AssistantText),
+        event(1, 4),
+    ];
+    page(&mut threads, id, stored, None);
+    let mut chat = ChatRows::default();
+    let drawings = |chat: &ChatRows| {
+        chat.rows()
+            .iter()
+            .find_map(|(_, row)| match row {
+                Row::Work(work) => Some(work.drawings),
+                _ => None,
+            })
+            .expect("one work row")
+    };
+    let offered = |scene, preview| {
+        Some(RowDrawing {
+            scene: SceneId(scene),
+            preview,
+        })
+    };
+    update(&mut chat, &threads);
+    assert_eq!(
+        drawings(&chat),
+        [offered(8, None), offered(7, None), None, None]
+    );
+    assert!(
+        threads.ask_drawing(SceneId(8)),
+        "the row's drawing is asked for"
+    );
+    let mut drawn = [None; MAX_VISIBLE_SCENES];
+    drawn[0] = Some(SceneId(7));
+    assert!(threads.follow_drawn(drawn));
+    update(&mut chat, &threads);
+    assert_eq!(
+        drawings(&chat),
+        [
+            offered(
+                8,
+                Some((
+                    crate::threads::Preview::Asking,
+                    threads.drawing_ask().expect("asked")
+                ))
+            ),
+            None,
+            None,
+            None
+        ]
     );
 }
 
@@ -1738,6 +1855,7 @@ fn drawing_handoff_does_not_guess_from_a_cut_utf8_tail() {
         &shown,
         vec![PageEvent {
             cut: true,
+            written: false,
             ..drawing_text(run, 5, "café")
         }],
         Some(5),
@@ -1881,6 +1999,7 @@ fn drawing_handoff_keeps_the_proven_prefix_before_a_later_cut() {
         id,
         vec![PageEvent {
             cut: true,
+            written: false,
             ..drawing_text(run, 4, "βeta")
         }],
         Some(4),
@@ -2008,6 +2127,7 @@ fn an_older_page_never_rekeys_a_later_work_row() {
                 now: None,
                 opens: false,
                 events: Some((EventId(7), EventId(7))),
+                drawings: [None; MAX_VISIBLE_SCENES],
             })
         )
     );
@@ -2058,31 +2178,35 @@ fn a_live_turn_past_the_kept_prefix_shows_one_cut_part_and_its_work() {
 }
 
 #[test]
-fn a_model_change_is_its_own_notice_between_messages() {
-    let mut threads = open();
-    let mut chat = ChatRows::default();
-    let (id, _) = request(&mut threads);
-    let changed = PageEvent {
-        kind: PageEventKind::ModelChanged { choice: None },
-        text: String::new(),
-        ..event(2, 0)
-    };
-    page(
-        &mut threads,
-        id,
-        vec![event(3, 1), changed, event(1, 1)],
-        None,
-    );
-    update(&mut chat, &threads);
-    assert_eq!(
-        keys(&chat),
-        [
-            RowKey::Day(Day(1)),
-            RowKey::Event(EventId(1)),
-            RowKey::Notice(Notice::ModelChanged, Some(EventId(2))),
-            RowKey::Event(EventId(3)),
-        ]
-    );
+fn a_model_change_and_a_left_out_line_are_their_own_notices_between_messages() {
+    for (kind, notice) in [
+        (
+            PageEventKind::ModelChanged { choice: None },
+            Notice::ModelChanged,
+        ),
+        (PageEventKind::TurnsLeftOut, Notice::TurnsLeftOut),
+        (PageEventKind::OlderLeftOut, Notice::OlderLeftOut),
+    ] {
+        let mut threads = open();
+        let mut chat = ChatRows::default();
+        let (id, _) = request(&mut threads);
+        let line = PageEvent {
+            kind,
+            text: String::new(),
+            ..event(2, 0)
+        };
+        page(&mut threads, id, vec![event(3, 1), line, event(1, 1)], None);
+        update(&mut chat, &threads);
+        assert_eq!(
+            keys(&chat),
+            [
+                RowKey::Day(Day(1)),
+                RowKey::Event(EventId(1)),
+                RowKey::Notice(notice, Some(EventId(2))),
+                RowKey::Event(EventId(3)),
+            ]
+        );
+    }
 }
 
 /// Kumo's note that the user's turn stopped a task is its own notice, keyed by its event, between
@@ -2132,4 +2256,445 @@ fn an_issue_event_projects_its_own_draft() {
             Row::Issue(DraftId(9))
         ))
     );
+}
+
+/// A draft is told of while its run goes on, and its card is stored among text and work the live
+/// answer still stands for as one piece. The card waits for the saved answer, so it never shows above
+/// words that came before it, and the open chat ends as a reopened one. Mutation: show it at once.
+#[test]
+fn a_card_drafted_after_live_text_waits_for_the_saved_answer() {
+    let drafted = |call| Work::CallStarted {
+        call,
+        tool: Tool::DraftIssue,
+    };
+    let mut said = vec![
+        Ok("First."),
+        Err(search(0)),
+        Err(ended(0, CallOutcome::Done)),
+        Err(drafted(0)),
+        Err(ended(0, CallOutcome::Done)),
+    ];
+    let shown = turn(said.clone());
+    let run = shown.run;
+    let preview = |answer, shown| RunPreview {
+        answer: Some(LiveAnswer {
+            thread: MAIN,
+            run,
+            created_ms: DAY_MS,
+            answer,
+        }),
+        clearing: None,
+        shown: Some(shown),
+    };
+    let facts = |_| MineFacts::default();
+    let of = |id| RowKey::Event(EventId(id));
+    let call = |id, tool| {
+        let done = PageEventKind::ToolCall {
+            call: 0,
+            tool,
+            outcome: CallOutcome::Done,
+        };
+        of_run(run, id, done)
+    };
+    let mut card = event(6, 5);
+    card.kind = PageEventKind::Issue { draft: DraftId(9) };
+    let mut stored = vec![
+        call(7, Tool::DraftIssue),
+        card,
+        call(3, Tool::SearchHistory),
+        drawing_text(run, 2, "First."),
+        event(1, 1),
+    ];
+
+    let mut threads = open();
+    let mut chat = ChatRows::default();
+    let (id, _) = request(&mut threads);
+    page(&mut threads, id, events(1..=1), None);
+    chat.update(&threads, preview(Answer::Writing, &shown), day, facts);
+    let live = [
+        RowKey::Day(Day(1)),
+        of(1),
+        RowKey::Answer(run),
+        RowKey::Work(run, 0),
+    ];
+    assert_eq!(keys(&chat), live);
+
+    threads.events_changed(MAIN);
+    let (id, _) = request(&mut threads);
+    page(&mut threads, id, stored.clone(), None);
+    chat.update(&threads, preview(Answer::Writing, &shown), day, facts);
+    assert_eq!(keys(&chat), live, "the card waits");
+    assert!(matches!(
+        threads.requests()[..],
+        [DataToBrain::IssueCardsRequest { .. }]
+    ));
+
+    said.push(Ok("Drafted."));
+    let shown = turn(said);
+    threads.settled(MAIN, run);
+    chat.update(&threads, preview(Answer::Done, &shown), day, facts);
+    assert_eq!(keys(&chat)[..4], live);
+    assert_eq!(keys(&chat)[4..], [RowKey::AnswerAfter(run, 0)]);
+
+    stored.insert(0, drawing_text(run, 8, "Drafted."));
+    threads.run_state(MAIN);
+    let (id, _) = request(&mut threads);
+    page(&mut threads, id, stored.clone(), None);
+    let handoff = chat
+        .update(&threads, preview(Answer::Done, &shown), day, facts)
+        .expect("the saved answer takes over");
+    assert_eq!(
+        *handoff.keys,
+        [
+            (RowKey::AnswerAfter(run, 0), of(8)),
+            (RowKey::Answer(run), of(2)),
+        ]
+    );
+    let saved = [
+        RowKey::Day(Day(1)),
+        of(1),
+        of(2),
+        of(3),
+        RowKey::Notice(Notice::Issue, Some(EventId(6))),
+        of(7),
+        of(8),
+    ];
+    assert_eq!(keys(&chat), saved);
+
+    let mut threads = open();
+    let mut reopened = ChatRows::default();
+    let (id, _) = request(&mut threads);
+    page(&mut threads, id, stored, None);
+    update(&mut reopened, &threads);
+    assert_eq!(keys(&reopened), saved);
+}
+
+/// What was stored during an answer waits only while its preview is to hand over. One that was cut
+/// short never does, nor a finished one this history wasn't told of, so it follows those. Mutation:
+/// wait whatever became of the answer.
+#[test]
+fn what_was_stored_during_an_answer_follows_a_preview_that_never_hands_over() {
+    let run = RunId(9);
+    let shown = turn(vec![Ok("First.")]);
+    let mut card = event(3, 1);
+    card.kind = PageEventKind::Issue { draft: DraftId(9) };
+    let mut deleted = event(4, 0);
+    deleted.kind = PageEventKind::TaskDeleted;
+    deleted.created_ms = 2 * DAY_MS;
+    let stored = vec![deleted, card, drawing_text(run, 2, "First."), event(1, 1)];
+    let mut threads = open();
+    let live = [
+        RowKey::Day(Day(1)),
+        RowKey::Event(EventId(1)),
+        RowKey::Answer(run),
+    ];
+    let later = [
+        RowKey::Notice(Notice::Issue, Some(EventId(3))),
+        RowKey::Day(Day(2)),
+        RowKey::Notice(Notice::TaskDeleted, Some(EventId(4))),
+    ];
+    for (answer, settled, follows) in [
+        (Answer::Writing, false, false),
+        (Answer::Stopped, false, true),
+        (Answer::BrokeOff, false, true),
+        (Answer::Done, true, false),
+        (Answer::Done, false, true),
+    ] {
+        threads.select(Some(MAIN));
+        let (id, _) = request(&mut threads);
+        page(&mut threads, id, stored.clone(), None);
+        if settled {
+            threads.settled(MAIN, run);
+        }
+        let preview = RunPreview {
+            answer: Some(LiveAnswer {
+                thread: MAIN,
+                run,
+                created_ms: DAY_MS,
+                answer,
+            }),
+            clearing: None,
+            shown: Some(&shown),
+        };
+        let mut chat = ChatRows::default();
+        chat.update(&threads, preview, day, |_| MineFacts::default());
+        let mut expected = live.to_vec();
+        expected.extend(follows.then_some(later).into_iter().flatten());
+        assert_eq!(keys(&chat), expected, "{answer:?} {settled}");
+    }
+}
+
+#[test]
+fn an_answers_rows_above_are_its_own_text_and_unknown_while_older_ones_may_be() {
+    let said = |id, run: Option<u64>, kind| PageEvent {
+        run: run.map(RunId),
+        kind,
+        ..event(id, 1)
+    };
+    let text = || PageEventKind::AssistantText;
+    let work = PageEventKind::NoVisual { scene: SceneId(1) };
+    let newest_first = vec![
+        said(7, None, text()),
+        said(6, Some(2), text()),
+        said(5, Some(1), text()),
+        said(4, Some(1), work),
+        said(3, Some(1), text()),
+        said(2, Some(1), PageEventKind::User),
+        said(1, Some(2), text()),
+    ];
+    let above = |events: &[PageEvent], next, id| {
+        let mut threads = open();
+        let (asked, _) = request(&mut threads);
+        page(&mut threads, asked, events.to_vec(), next);
+        let mut chat = ChatRows::default();
+        update(&mut chat, &threads);
+        chat.answer_above(&threads, RowKey::Event(EventId(id)))
+    };
+    let row = |id| RowKey::Event(EventId(id));
+    assert_eq!(above(&newest_first, None, 5), Some(vec![row(3)]));
+    assert_eq!(above(&newest_first, None, 3), Some(vec![]));
+    assert_eq!(above(&newest_first, None, 7), Some(vec![]));
+    assert_eq!(above(&newest_first[..3], Some(5), 5), None);
+    assert_eq!(above(&newest_first[..3], Some(5), 6), Some(vec![]));
+    assert_eq!(above(&newest_first[..3], None, 5), Some(vec![]));
+    assert_eq!(above(&newest_first, None, 9), None, "no such row");
+}
+
+fn fell_back(id: u64, run: u64) -> PageEvent {
+    PageEvent {
+        run: Some(RunId(run)),
+        kind: PageEventKind::FellBack {
+            why: FallbackReason::PlanUsedUp,
+            from: ConnectionKind::ChatGpt,
+            model: ModelName::new("Qwen3 8B").expect("name"),
+            without_screen: false,
+        },
+        text: String::new(),
+        ..event(id, 0)
+    }
+}
+
+/// The line saying which model took a turn stands under that turn, above its live answer and above
+/// the stored one. Mutation: leave the event out of the rows.
+#[test]
+fn a_fell_back_line_stands_between_its_turn_and_the_answer() {
+    let run = RunId(4);
+    let mut threads = open();
+    let mut chat = ChatRows::default();
+    let (id, _) = request(&mut threads);
+    let asked = PageEvent {
+        run: Some(run),
+        ..event(1, 1)
+    };
+    page(&mut threads, id, vec![fell_back(2, 4), asked.clone()], None);
+    let shown = Shown::replied(1);
+    let preview = RunPreview {
+        answer: Some(LiveAnswer {
+            thread: MAIN,
+            run,
+            created_ms: DAY_MS,
+            answer: Answer::Writing,
+        }),
+        clearing: None,
+        shown: Some(&shown),
+    };
+    chat.update(&threads, preview, day, |_| MineFacts::default());
+    let line = RowKey::Notice(Notice::FellBack, Some(EventId(2)));
+    let above = [RowKey::Day(Day(1)), RowKey::Event(EventId(1)), line];
+    assert_eq!(keys(&chat)[..3], above);
+    assert_eq!(keys(&chat)[3..], [RowKey::Answer(run)]);
+
+    let mut threads = open();
+    let (id, _) = request(&mut threads);
+    let answer = PageEvent {
+        run: Some(run),
+        kind: PageEventKind::AssistantText,
+        ..event(3, 1)
+    };
+    page(&mut threads, id, vec![answer, fell_back(2, 4), asked], None);
+    let mut chat = ChatRows::default();
+    update(&mut chat, &threads);
+    assert_eq!(keys(&chat)[..3], above);
+    assert_eq!(keys(&chat)[3..], [RowKey::Event(EventId(3))]);
+}
+
+/// A turn's move can take away the left-out line above it, or leave it when it's another server's.
+/// The open chat then shows what a reopened one does, even when Stop had it read the page again before
+/// it heard of the move. Mutation: keep every row the open chat has.
+#[test]
+fn an_open_chat_drops_a_line_the_store_took_away_as_a_reopened_one_does() {
+    let left_out = PageEvent {
+        kind: PageEventKind::TurnsLeftOut,
+        ..event(2, 0)
+    };
+    for kept in [false, true] {
+        let mut stored = vec![fell_back(4, 4), event(3, 1), left_out.clone(), event(1, 1)];
+        let was = stored[1..].to_vec();
+        stored.retain(|event| kept || event.id != EventId(2));
+        let above = [RowKey::Day(Day(1)), RowKey::Event(EventId(1))];
+        let warning = kept.then_some(RowKey::Notice(Notice::TurnsLeftOut, Some(EventId(2))));
+        let below = [
+            RowKey::Event(EventId(3)),
+            RowKey::Notice(Notice::FellBack, Some(EventId(4))),
+        ];
+        let expected: Vec<_> = above.into_iter().chain(warning).chain(below).collect();
+
+        let mut reopened = open();
+        let (id, _) = request(&mut reopened);
+        page(&mut reopened, id, stored.clone(), None);
+        let mut chat = ChatRows::default();
+        update(&mut chat, &reopened);
+        assert_eq!(keys(&chat), expected, "reopened, kept: {kept}");
+
+        let mut threads = open();
+        let (id, _) = request(&mut threads);
+        page(&mut threads, id, was, None);
+        let mut chat = ChatRows::default();
+        update(&mut chat, &threads);
+        for changed in [Threads::run_state, Threads::events_changed] {
+            changed(&mut threads, MAIN);
+            let (id, _) = request(&mut threads);
+            page(&mut threads, id, stored.clone(), None);
+            update(&mut chat, &threads);
+        }
+        assert_eq!(keys(&chat), expected, "open, kept: {kept}");
+    }
+}
+
+/// A refresh reads the loaded rows page by page, and each page drops only rows it reaches down to.
+/// Mutations: keep every row; leave out either end of what a page covers.
+#[test]
+fn each_page_of_a_refresh_drops_only_the_rows_it_would_hold() {
+    let mut threads = open();
+    let (id, _) = request(&mut threads);
+    page(&mut threads, id, events(71..=120), Some(71));
+    assert!(threads.history_scrolled(HistoryEdge::Older));
+    let (id, _) = request(&mut threads);
+    page(&mut threads, id, events(21..=70), Some(21));
+    threads.events_changed(MAIN);
+    let mut left: Vec<_> = (21..=120).rev().map(EventId).collect();
+    for (before, rows, next, gone) in [(None, 71..=120, 71, 118), (Some(71), 21..=70, 21, 40)] {
+        let (id, asked) = request(&mut threads);
+        let before = before.map(EventId);
+        assert_eq!(
+            asked,
+            PageOf::Events {
+                thread: MAIN,
+                before
+            }
+        );
+        let mut rows = events(rows);
+        rows.retain(|event| event.id != EventId(gone));
+        page(&mut threads, id, rows, Some(next));
+        left.retain(|event| *event != EventId(gone));
+        let shown: Vec<_> = threads.events.iter().map(|event| event.id).collect();
+        assert_eq!(shown, left);
+    }
+}
+
+/// A turn fell back when a line of its own run says so. Mutations: take any run's line; or a
+/// line and a turn with no run at all.
+#[test]
+fn only_a_turn_with_its_own_line_fell_back() {
+    let mut threads = open();
+    let (id, _) = request(&mut threads);
+    let turn = |id, run| PageEvent {
+        run,
+        kind: PageEventKind::FailedLocal { failure: None },
+        ..event(id, 1)
+    };
+    let mut stray = fell_back(4, 1);
+    stray.run = None;
+    let events = vec![
+        turn(5, None),
+        stray,
+        turn(3, Some(RunId(5))),
+        fell_back(2, 4),
+        turn(1, Some(RunId(4))),
+    ];
+    page(&mut threads, id, events, None);
+    let said = [1, 3, 5, 9].map(|id| threads.fell_back(EventId(id)));
+    assert_eq!(said, [true, false, false, false]);
+}
+
+/// What the person reads for each reason and connection, written out by hand.
+#[test]
+fn a_fell_back_line_says_why_and_which_model_answered() {
+    use ConnectionKind::{AnthropicKey, ChatGpt, ClaudeCode};
+    use FallbackReason::{
+        KeyRefused, NotWorking, OutOfCredit, Outage, PlanUnavailable, PlanUsedUp, SignedOut,
+        Unavailable, Unreachable,
+    };
+
+    let strings = Strings::english();
+    let model = ModelName::new("Qwen3 8B").expect("name");
+    for (why, from, sentence) in [
+        (SignedOut, ChatGpt, "I couldn't use my ChatGPT sign-in."),
+        (SignedOut, ClaudeCode, "Claude Code is signed out."),
+        (
+            SignedOut,
+            AnthropicKey,
+            "I don't have an Anthropic key I can use.",
+        ),
+        (PlanUsedUp, ChatGpt, "Your ChatGPT plan is used up for now."),
+        (
+            PlanUnavailable,
+            ChatGpt,
+            "I can't use this ChatGPT plan right now.",
+        ),
+        (KeyRefused, AnthropicKey, "Anthropic turned my key down."),
+        (
+            OutOfCredit,
+            AnthropicKey,
+            "You're out of API credit. Check Billing in the Claude Console.",
+        ),
+        (
+            FallbackReason::AnthropicSpendLimit,
+            AnthropicKey,
+            "You've reached your Anthropic spending limit. Check Spend limits in the Claude Console.",
+        ),
+        (
+            FallbackReason::AnthropicBilling,
+            AnthropicKey,
+            "Check your billing details in the Claude Console.",
+        ),
+        (
+            FallbackReason::AnthropicPermission,
+            AnthropicKey,
+            "This Anthropic key can't do that. Check its workspace in the Claude Console.",
+        ),
+        (
+            FallbackReason::Unknown,
+            AnthropicKey,
+            "Anthropic wasn't available.",
+        ),
+        (Unreachable, ChatGpt, "I couldn't reach ChatGPT."),
+        (Unreachable, AnthropicKey, "I couldn't reach Anthropic."),
+        (Outage, ChatGpt, "ChatGPT didn't take this message."),
+        (Outage, AnthropicKey, "Anthropic didn't take this message."),
+        (
+            NotWorking,
+            ClaudeCode,
+            "Claude Code isn't working right now.",
+        ),
+        (Unavailable, ChatGpt, "ChatGPT wasn't available."),
+        (Unavailable, AnthropicKey, "Anthropic wasn't available."),
+        (PlanUsedUp, ClaudeCode, "Claude Code wasn't available."),
+    ] {
+        for (without_screen, end) in [(false, "."), (true, ", without your screenshot.")] {
+            let line = PageEventKind::FellBack {
+                why,
+                from,
+                model: model.clone(),
+                without_screen,
+            };
+            assert_eq!(
+                fell_back_line(&strings, &line),
+                Some(format!(
+                    "{sentence} I moved this one to Qwen3 8B on this computer{end}"
+                )),
+                "{why:?} {from:?}"
+            );
+        }
+    }
 }

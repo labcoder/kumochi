@@ -1,6 +1,7 @@
 [package]
 name = "kumochi-brain"
 description = "Kumochi's headless brain, kumochid."
+default-run = "kumochid"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,13 +12,25 @@ publish.workspace = true
 name = "kumochid"
 path = "src/main.rs"
 
+[[bin]]
+name = "kumochi-picture"
+path = "src/picture/main.rs"
+required-features = ["picture-helper"]
+
+[[test]]
+name = "picture_worker"
+required-features = ["picture-helper", "test-support"]
+
 [dependencies]
 base64 = "0.22"
 fluent-bundle.workspace = true
+kumochi-attach-seal.workspace = true
 kumochi-audio.workspace = true
+kumochi-process.workspace = true
 kumochi-protocol.workspace = true
 kumochi-scene.workspace = true
 kumochi-storage = { path = "../storage" }
+kumochi-svg-draw = { workspace = true, features = ["draw"] }
 getrandom.workspace = true
 # A real tokenizer for a page's metadata: total and linear over a bounded prefix.
 html5ever = "0.27"
@@ -76,6 +89,7 @@ tower-service = "0.3"
 x509-parser = "0.18"
 objc2-core-foundation = { version = "=0.3.2", default-features = false, features = [
     "std",
+    "CFArray",
     "CFBase",
     "CFCGTypes",
     "CFData",
@@ -132,14 +146,11 @@ windows-sys = { version = "0.61", features = [
     "Win32_Security_Authorization",
     "Win32_Security_Credentials",
     "Win32_Security_Cryptography",
-    "Win32_Security_Isolation",
     "Win32_Storage_FileSystem",
-    "Win32_System_Com",
     "Win32_System_Diagnostics_Debug",
     "Win32_System_ErrorReporting",
     "Win32_System_IO",
     "Win32_System_Ioctl",
-    "Win32_System_JobObjects",
     "Win32_System_LibraryLoader",
     "Win32_System_Performance",
     "Win32_System_Pipes",
@@ -156,11 +167,13 @@ windows-sys = { version = "0.61", features = [
 workspace = true
 
 [features]
-# Admits the parent-bound brain on macOS for first light, as the Dev edition only, with one model
-# request; without it every Mac brain still exits 69.
+# The macOS debug build's offline drawing replay (`--draw-replay`). Parent-bound needs no feature.
 first-light = []
+picture-helper = []
+speech-leaf-fixture = []
+speech-leaf-libraries = ["speech-leaf-fixture"]
 gate-draw-replay = []
-# hold-gate's Listening row: ChatGPT reads ready with no account, so a hold is admitted and opens
+# An offline Listening state on a desk: ChatGPT reads ready with no account, so a hold is admitted and opens
 # the microphone, and every run fails at once without sending. Only a gate prebuild's command line
 # sets it, and the brain doesn't compile it without kumochi-protocol/gate-identity.
 gate-fixture = []
@@ -177,6 +190,15 @@ kumochi-storage = { path = "../storage", features = ["test-support"] }
 yasna = { version = "0.6", features = ["time"] }
 
 [target.'cfg(windows)'.dev-dependencies]
-# Lets tests read the access a handle was granted.
-windows-sys = { version = "0.61", features = ["Wdk_Foundation"] }
+kumochi-process = { workspace = true, features = ["test-support"] }
+image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+kumochi-shell-core = { workspace = true, features = ["test-support"] }
+# Lets tests read the access a handle was granted, and put a synthetic value on the clipboard.
+windows-sys = { version = "0.61", features = [
+    "Wdk_Foundation",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
 kumochi-storage = { path = "../storage", features = ["test-support"] }

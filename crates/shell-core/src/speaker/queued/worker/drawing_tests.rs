@@ -99,6 +99,10 @@ impl FakeIo {
         );
     }
 
+    fn events(&self) -> Vec<Ordered> {
+        self.0.lock().unwrap().ordered.clone()
+    }
+
     fn writes(&self) -> usize {
         self.0.lock().unwrap().writes
     }
@@ -293,6 +297,226 @@ fn narrated_pcm_waits_for_local_application_and_exact_allow() {
             }
         ]
     );
+}
+
+/// Reserves and allows `binding`'s line, as the bridge does, in the steps at `now`.
+fn narrate_allowed(
+    worker: &mut Worker,
+    input: &Input,
+    port: &Port,
+    binding: Binding,
+    now: Duration,
+) {
+    input.narrate(binding.assignment).unwrap();
+    step(worker, port, now);
+    assert!(
+        !worker.engine.queue.discarded(binding.assignment.segment),
+        "nothing decides a line before its Allow"
+    );
+    assert!(input.allow(binding));
+    step(worker, port, now);
+}
+
+const fn unheard(binding: Binding) -> Ordered {
+    Ordered::Ended {
+        binding,
+        played: false,
+    }
+}
+
+#[test]
+fn with_no_device_each_step_ends_at_once_before_any_of_its_sound_is_made() {
+    let (mut worker, input, port, requests, replies) = fake();
+    let io = FakeIo::attach(&mut worker, &port);
+    io.0.lock().unwrap().requires_narration = true;
+    input.command(Command::Expect).unwrap();
+    step(&mut worker, &port, ms(0));
+    let Request::Open(generation, _) = requests.try_recv().unwrap() else {
+        panic!("expected an open");
+    };
+    let first = io.view(1, 0, View::Eligible);
+    narrate_allowed(&mut worker, &input, &port, first, ms(1));
+    assert_eq!(
+        io.events(),
+        [Ordered::Applied(first)],
+        "a device still opening may play the line"
+    );
+    assert!(replies.send(Reply::Opened(generation, None)).is_ok());
+    step(&mut worker, &port, ms(2));
+    io.picture(
+        first,
+        RouteStamp::Unstamped,
+        PictureState::Ended(Picture::Silent),
+    );
+
+    let second = io.view(2, 1, View::Eligible);
+    narrate_allowed(&mut worker, &input, &port, second, ms(3));
+    io.picture(
+        second,
+        RouteStamp::Unstamped,
+        PictureState::Ended(Picture::Silent),
+    );
+    assert_eq!(
+        io.events(),
+        [
+            Ordered::Applied(first),
+            unheard(first),
+            Ordered::Applied(second),
+            unheard(second)
+        ]
+    );
+
+    let mut returned = Vec::new();
+    input.submit(packet(9, 0, 2_400, Some(2_400))).unwrap();
+    worker
+        .step(&port, &mut [0; 480], &mut |c| returned.push(c), ms(4))
+        .unwrap();
+    assert_eq!(worker.engine.progress.consumed, 2_400);
+    assert_eq!(worker.engine.progress.heard, 0);
+    assert_eq!(returned.len(), 1, "the late sound's credit goes back once");
+}
+
+/// Submits `packets` one a step from `now`, as the reader feeds the one-slot mailbox, and returns
+/// the credit that came back.
+fn late_sound(
+    worker: &mut Worker,
+    input: &Input,
+    port: &Port,
+    packets: Vec<Packet>,
+    now: Duration,
+) -> Vec<u64> {
+    let mut returned = Vec::new();
+    for packet in packets {
+        input.submit(packet).expect("the last packet was taken");
+        worker
+            .step(port, &mut [0; 480], &mut |c| returned.push(c.origin), now)
+            .unwrap();
+    }
+    returned
+}
+
+#[test]
+fn a_dropped_line_takes_its_late_sound_while_its_step_is_still_the_last() {
+    let (mut worker, input, port, requests, replies) = fake();
+    let io = FakeIo::attach(&mut worker, &port);
+    io.0.lock().unwrap().requires_narration = true;
+    input.command(Command::Expect).unwrap();
+    step(&mut worker, &port, ms(0));
+    let Request::Open(generation, _) = requests.try_recv().unwrap() else {
+        panic!("expected an open");
+    };
+    assert!(replies.send(Reply::Opened(generation, None)).is_ok());
+    step(&mut worker, &port, ms(1));
+    let only = io.view(1, 0, View::Eligible);
+    narrate_allowed(&mut worker, &input, &port, only, ms(2));
+    assert_eq!(io.events(), [Ordered::Applied(only), unheard(only)]);
+
+    let packets = vec![
+        packet(11, 0, 2_400, None),
+        packet(12, 1, 2_400, None),
+        packet(13, 2, 480, Some(5_280)),
+    ];
+    assert_eq!(
+        late_sound(&mut worker, &input, &port, packets, ms(3)),
+        [11, 12, 13],
+        "each packet is taken and its credit goes back once"
+    );
+    assert!(worker.pending_packet.is_none());
+    assert_eq!(worker.engine.progress.consumed, 5_280);
+    assert_eq!(worker.engine.progress.heard, 0);
+    assert_eq!(io.events(), [Ordered::Applied(only), unheard(only)]);
+}
+
+#[test]
+fn a_line_allowed_while_a_retry_opens_plays_on_the_device_it_finds() {
+    static OCCUPIED: AtomicBool = AtomicBool::new(false);
+    let (mut worker, input, port, requests, replies) = fake();
+    let io = FakeIo::attach(&mut worker, &port);
+    io.0.lock().unwrap().requires_narration = true;
+    input.command(Command::Expect).unwrap();
+    step(&mut worker, &port, ms(0));
+    let Request::Open(generation, _) = requests.try_recv().unwrap() else {
+        panic!("expected an open");
+    };
+    assert!(replies.send(Reply::Opened(generation, None)).is_ok());
+    step(&mut worker, &port, ms(1));
+    input.command(Command::Expect).unwrap();
+    step(&mut worker, &port, ms(1_000));
+    let Request::Open(retry, control) = requests.try_recv().unwrap() else {
+        panic!("expected the retry");
+    };
+
+    let line = io.view(1, 0, View::Eligible);
+    narrate_allowed(&mut worker, &input, &port, line, ms(1_001));
+    assert_eq!(
+        io.events(),
+        [Ordered::Applied(line)],
+        "the retry may find a device for the line"
+    );
+    let (transport, mut playback) = FakePlayback::open(control, &OCCUPIED);
+    assert!(replies.send(Reply::Opened(retry, Some(transport))).is_ok());
+    step(&mut worker, &port, ms(1_002));
+    input.submit(packet(7, 0, 480, Some(480))).unwrap();
+    step(&mut worker, &port, ms(1_003));
+    playback.fill(&mut [0.0; 960], ms(1_010));
+    step(&mut worker, &port, ms(1_060));
+    assert_eq!(worker.engine.progress.heard, 480);
+}
+
+#[test]
+fn a_device_lost_mid_line_ends_its_step_once_none_replaces_it() {
+    static OCCUPIED: AtomicBool = AtomicBool::new(false);
+    let (mut worker, input, port, requests, replies) = fake();
+    let io = FakeIo::attach(&mut worker, &port);
+    io.0.lock().unwrap().requires_narration = true;
+    let first = io.view(1, 0, View::Eligible);
+    worker.engine.expect(ms(0));
+    let generation = worker.engine.request(ms(0)).unwrap();
+    assert!(worker.engine.opened(generation, Opened::Physical, ms(0)));
+    let mut playback = physical(&mut worker, generation, &OCCUPIED);
+    narrate_allowed(&mut worker, &input, &port, first, ms(0));
+    input.submit(packet(7, 0, 2_400, None)).unwrap();
+    step(&mut worker, &port, ms(1));
+    playback.fill(&mut [0.0; 480], ms(2));
+    step(&mut worker, &port, ms(20));
+    io.view(1, 0, View::Shown);
+    step(&mut worker, &port, ms(21));
+    assert_eq!(
+        io.events(),
+        [Ordered::Applied(first)],
+        "a line that is playing keeps its step"
+    );
+
+    worker.recover(ms(30));
+    let mut now = 30;
+    let reopened = loop {
+        assert!(now < 1_500, "the worker asks for another device");
+        now += 1;
+        playback.fill(&mut [0.0; 48], ms(now));
+        step(&mut worker, &port, ms(now));
+        match requests.try_recv() {
+            Ok(Request::Retire(lost)) => assert!(replies.send(Reply::Retired(lost)).is_ok()),
+            Ok(Request::Open(generation, _)) => break generation,
+            _ => {}
+        }
+    };
+    assert_eq!(
+        io.events(),
+        [Ordered::Applied(first)],
+        "a device may still replace the lost one"
+    );
+    assert!(replies.send(Reply::Opened(reopened, None)).is_ok());
+    step(&mut worker, &port, ms(now + 1));
+    assert_eq!(io.events(), [Ordered::Applied(first), unheard(first)]);
+
+    let heard = worker.engine.progress.heard;
+    let packets = vec![packet(8, 1, 2_400, None), packet(9, 2, 480, Some(5_280))];
+    assert_eq!(
+        late_sound(&mut worker, &input, &port, packets, ms(now + 2)),
+        [8, 9]
+    );
+    assert_eq!(worker.engine.progress.consumed, 5_280);
+    assert_eq!(worker.engine.progress.heard, heard, "none of it was heard");
 }
 
 #[test]

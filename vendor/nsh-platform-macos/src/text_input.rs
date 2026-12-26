@@ -1,4 +1,4 @@
-// Modified for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; an edit says the range it replaced; sensitive inputs; auto focus as its batch ends; a held return submits once; a text's focused link (docs/development/shell-nsh.md).
 //! Text inputs: an `NSTextField` (single line; `NSSecureTextField` for
 //! `secureTextEntry`) or an `NSTextView` in an `NSScrollView`
 //! (`multiline`) at the content box the core laid out (inside padding and
@@ -72,8 +72,8 @@ use std::{
 
 use block2::RcBlock;
 use nsh_core::{
-    Bounds, Color, EventKind, EventPayload, InputConfig, PayloadValue, Points, SubmitBehavior,
-    TextAlign, ViewKind,
+    Bounds, Color, EventKind, EventPayload, InputConfig, InputSplice, PayloadValue, Points,
+    SubmitBehavior, TextAlign, ValueFate, ViewKind,
     geometry::{Point, Size, px},
     tailwind::state,
     text_edit::{char_len, clip_chars},
@@ -466,12 +466,20 @@ pub(crate) struct InputState {
     /// (`onChangeText`) or set from JS. A callback that sees another text
     /// comes before the change that reports it.
     known: RefCell<String>,
+    /// What the user's edit since `known` replaced: `None` with no edit since, `Some(None)`
+    /// when no range is sure, as for a composition's edits or more than one
+    /// (Modified for Kumochi).
+    replaced: Cell<Option<Option<InputSplice>>>,
     /// The text an input method is composing, while a composition is in
     /// progress.
     composition: RefCell<Option<String>>,
-    /// A value from JS (text, count) that came during a composition,
+    /// A value from JS (text, count, stamp) that came during a composition,
     /// applied when it ends.
-    pending_value: RefCell<Option<(String, u32)>>,
+    pending_value: RefCell<Option<(String, u32, u64)>>,
+    rejected: Cell<Option<u64>>,
+    /// The stamp of the last app value the field shows (`MountItem::InputValue`), reported with
+    /// each edit so the app can tell an edit made on its newest write; 0 before any.
+    shown_stamp: Cell<u64>,
     /// A locale or kern update arrived during an IME composition and is deferred until
     /// the composition ends so storage/typing attributes are not rewritten over
     /// marked text.
@@ -502,6 +510,26 @@ struct Ctx {
     surface: Weak<Surface>,
     view: objc2::rc::Weak<NSView>,
     input: Weak<InputState>,
+}
+
+/// What a return does in an ordinary field (Modified for Kumochi).
+#[derive(Debug, PartialEq, Eq)]
+enum Return {
+    Breaks,
+    Submits { blur: bool },
+    Nothing,
+}
+
+/// `breaks`: the return breaks the line whatever `behavior` is, as Shift+Return does. A held return
+/// submits once, and never a field the focus moved to under it.
+fn on_return(behavior: SubmitBehavior, breaks: bool) -> Return {
+    match behavior {
+        SubmitBehavior::Newline => Return::Breaks,
+        _ if breaks => Return::Breaks,
+        _ if crate::navigation::current_repeat() => Return::Nothing,
+        SubmitBehavior::Submit => Return::Submits { blur: false },
+        SubmitBehavior::BlurAndSubmit => Return::Submits { blur: true },
+    }
 }
 
 impl Ctx {
@@ -571,6 +599,8 @@ impl Ctx {
         let Some((surface, view, input)) = self.get() else {
             return;
         };
+        // What the edits this reports replaced; a change the app made reports none.
+        let splice = input.replaced.take().flatten();
         if input.sensitive() {
             return;
         }
@@ -594,10 +624,11 @@ impl Ctx {
         }
         // Always reported: the engine keeps the text for layout and for
         // dropping stale values, whether JS listens or not.
+        let stamp = input.shown_stamp.get();
         surface.event(
             view.id(),
             EventKind::ChangeText,
-            EventPayload::Text { text, count },
+            EventPayload::Text { text, count, stamp, splice },
         );
         if !composing {
             self.composition_changed();
@@ -646,12 +677,15 @@ impl Ctx {
         let composing = marked.is_some();
         *input.composition.borrow_mut() = marked;
         if !composing {
-            if let Some((value, count)) = input.pending_value.take() {
+            // A composition says no range, and leaves none for the edit after it
+            // (Modified for Kumochi).
+            input.replaced.set(None);
+            if let Some((value, count, stamp)) = input.pending_value.take() {
                 // Only if JS saw every edit (a commit that changed the text was
                 // reported before).
                 let seen = input.editor.borrow().text() == *input.known.borrow();
                 if seen {
-                    input.apply_value(&value, count);
+                    input.apply_value(&value, count, stamp);
                 }
             }
             if input.pending_locale.replace(false) {
@@ -678,6 +712,15 @@ impl Ctx {
                 ("text", PayloadValue::Str(text)),
             ])
         });
+        if !composing && let Some(stamp) = input.rejected.take() {
+            self.send(EventKind::InputWrite, || {
+                nsh_core::InputWrite {
+                    stamp,
+                    shown: false,
+                }
+                .payload()
+            });
+        }
     }
 
     /// The caret or selection may have moved.
@@ -943,14 +986,19 @@ impl Ctx {
             self.send(EventKind::SubmitEditing, || EventPayload::Text {
                 text: String::new(),
                 count: 0,
+                stamp: 0,
+                splice: None,
             });
             return true;
         }
         let text = input.editor.borrow().text();
         let count = input.count.get();
+        let stamp = input.shown_stamp.get();
         self.send(EventKind::SubmitEditing, || EventPayload::Text {
             text,
             count,
+            stamp,
+            splice: None,
         });
         if blur {
             self.unfocus();
@@ -1061,17 +1109,13 @@ impl Ctx {
         // submits on return (Option+Return and Control+Return are
         // commands of their own: see `command`).
         let shift = input.key_mods.get().contains(NSEventModifierFlags::Shift);
-        match behavior {
-            SubmitBehavior::Newline => false,
-            _ if multiline && shift => false,
-            SubmitBehavior::Submit => {
-                self.submitted(false);
+        match on_return(behavior, multiline && shift) {
+            Return::Breaks => false,
+            Return::Submits { blur } => {
+                self.submitted(blur);
                 true
             }
-            SubmitBehavior::BlurAndSubmit => {
-                self.submitted(true);
-                true
-            }
+            Return::Nothing => true,
         }
     }
 
@@ -1107,6 +1151,11 @@ impl Ctx {
         replacement: Option<&NSString>,
     ) -> bool {
         let Some(input) = self.user_edit() else {
+            // An edit the adapter makes itself says no range, and ends one the editor asked
+            // about and never made (Modified for Kumochi).
+            if let (Some(input), Some(_)) = (self.input.upgrade(), replacement) {
+                input.replaced.set(Some(None));
+            }
             return true;
         };
         if input.sensitive() {
@@ -1124,6 +1173,7 @@ impl Ctx {
             if range.length > 0 {
                 self.key_press("Backspace");
             }
+            input.replacing(text_view, range, 0);
             return true;
         }
         // A single line never holds a line break: pasted ones become
@@ -1147,6 +1197,7 @@ impl Ctx {
             self.key_press(key_of(fit));
         }
         if fit.len() == text.len() && !flattened {
+            input.replacing(text_view, range, replacement.length());
             return true;
         }
         // The edit as asked never happens (a clipped one, made here, is
@@ -1295,6 +1346,15 @@ pub(crate) fn tab(surface: &Surface, from: &NSView, backward: bool) -> bool {
         Some(input) => Retained::from(input.ns()),
         None => Retained::from(from),
     };
+    // The stops inside the view it is on come first: the links of its text.
+    // Not for a view a modal covers.
+    let here = NshView::from_ns(from).filter(|view| view.ns().isDescendantOf(&scope));
+    if let Some(view) = &here
+        && let Some(stop) =
+            crate::input::next_stop(view, Some(crate::input::focused_link(view)), backward)
+    {
+        return crate::input::focus_stop(&window, view, stop);
+    }
     let mut at = start.clone();
     // Bounded: a loop always comes back, but a broken one must not hang.
     for _ in 0..1 << 16 {
@@ -1310,28 +1370,34 @@ pub(crate) fn tab(surface: &Surface, from: &NSView, backward: bool) -> bool {
             return false;
         };
         if next == start || &*next == from {
-            return false;
+            // Nothing else takes the focus: around to its own other end.
+            return here.is_some_and(|view| {
+                crate::input::next_stop(&view, None, backward)
+                    .is_some_and(|stop| crate::input::focus_stop(&window, &view, stop))
+            });
         }
         if raised_input(&next).is_some() {
             at = next;
             continue;
         }
+        let mut ours = None;
         let (target, stop) = match raised_editor(&next) {
             Some((input, editor)) => {
                 let stop = input.seen_by_keys() && held_stop(&editor);
                 (editor, stop)
             }
             None if crate::view::is_ours(&next) => {
-                let stop =
-                    NshView::from_ns(&next).is_some_and(|view| crate::input::is_key_stop(&view));
-                (next.clone(), stop)
+                ours = NshView::from_ns(&next)
+                    .and_then(|view| Some((crate::input::next_stop(&view, None, backward)?, view)));
+                (next.clone(), ours.is_some())
             }
             None => {
                 let stop = held_seen(&next) && held_stop(&next);
                 (next.clone(), stop)
             }
         };
-        let stop = stop && target.canBecomeKeyView();
+        // A text takes the focus only for a link of its own.
+        let stop = stop && (matches!(ours, Some((Some(_), _))) || target.canBecomeKeyView());
         // A text view's clip view comes right before it in the loop and
         // gives the focus back to it: skip the views around `from`.
         if stop
@@ -1339,7 +1405,10 @@ pub(crate) fn tab(surface: &Surface, from: &NSView, backward: bool) -> bool {
             && !from.isDescendantOf(&next)
             && !start.isDescendantOf(&next)
         {
-            return crate::popup::make_first_responder(&window, Some(&target));
+            return match ours {
+                Some((link, view)) => crate::input::focus_stop(&window, &view, link),
+                None => crate::popup::make_first_responder(&window, Some(&target)),
+            };
         }
         at = next;
     }
@@ -2750,6 +2819,9 @@ fn undo_replayed() {
         let Some(input) = cx.user_edit() else {
             continue;
         };
+        // An undo or a redo says no range, whatever the editor asked on the way
+        // (Modified for Kumochi).
+        input.replaced.set(None);
         let text = input.editor.borrow().text();
         if text != *input.known.borrow() {
             cx.changed();
@@ -3177,6 +3249,24 @@ impl InputState {
         self.restyling.set(false);
     }
 
+    /// The user is replacing `range` of `editor`'s text with `inserted` UTF-16 units. One
+    /// edit of plain text since the last report says its range; a composition's edits, a
+    /// second edit, or one cut to fit say none (Modified for Kumochi).
+    fn replacing(&self, editor: &NSTextView, range: NSRange, inserted: usize) {
+        let unit = |n: usize| u32::try_from(n).ok();
+        let composing =
+            self.marking.get() || editor.hasMarkedText() || self.composition.borrow().is_some();
+        let sure = self.replaced.get().is_none() && !composing;
+        let edit = || {
+            Some(InputSplice {
+                start: unit(range.location)?,
+                end: unit(range.location.checked_add(range.length)?)?,
+                inserted: unit(inserted)?,
+            })
+        };
+        self.replaced.set(Some(if sure { edit() } else { None }));
+    }
+
     /// Sets the text without reporting it, keeping the caret where it was
     /// (at the end if it was there).
     fn replace_text(&self, text: &str) {
@@ -3204,18 +3294,31 @@ impl InputState {
             editor.select(caret, caret);
         }
         self.applying.set(false);
+        // The app's write is no edit, and what was asked before it says nothing of the next
+        // (Modified for Kumochi).
+        self.replaced.set(None);
         self.flush_pending_placeholder_if_empty();
         self.update_placeholder();
         self.cx.selection_changed();
         self.cx.caret_later();
     }
 
-    /// JS's text, unless the user typed since JS saw `count`.
-    fn apply_value(&self, text: &str, count: u32) {
-        if count < self.count.get() || self.editor.borrow().text() == text {
-            return;
+    /// JS's text, unless the user typed since JS saw `count`. The field
+    /// reports `stamp` with its edits once it shows the text.
+    fn apply_value(&self, text: &str, count: u32, stamp: u64) {
+        match ValueFate::of(count, self.count.get(), self.editor.borrow().text() == text) {
+            ValueFate::Shown => {
+                // An edit the field hasn't reported is part of what the app now takes as
+                // shown (Modified for Kumochi).
+                self.replaced.set(None);
+                self.shown_stamp.set(stamp);
+            }
+            ValueFate::Apply => {
+                self.replace_text(text);
+                self.shown_stamp.set(stamp);
+            }
+            ValueFate::Stale => {}
         }
-        self.replace_text(text);
     }
 
     /// The text color: an animated one over the config's.
@@ -3388,6 +3491,7 @@ pub(crate) fn create(surface: &Rc<Surface>, view: &NshView) {
             lift: RefCell::new(None),
             clips: RefCell::new(Vec::new()),
             count: Cell::new(0),
+            shown_stamp: Cell::new(0),
             applying: Cell::new(false),
             clipping: Cell::new(false),
             marking: Cell::new(false),
@@ -3399,8 +3503,10 @@ pub(crate) fn create(surface: &Rc<Surface>, view: &NshView) {
             pressing: Cell::new(false),
             focus_click: Cell::new(false),
             known: RefCell::new(String::new()),
+            replaced: Cell::new(None),
             composition: RefCell::new(None),
             pending_value: RefCell::new(None),
+            rejected: Cell::new(None),
             pending_locale: Cell::new(false),
             pending_placeholder: Cell::new(false),
             editing: Cell::new(false),
@@ -4495,7 +4601,32 @@ pub(crate) fn focus_after_navigation(surface: &Surface) {
 fn auto_focus(surface: &Rc<Surface>, input: &Rc<InputState>) {
     if input.sensitive() {
         defer_focus(surface, input, PendingFocus::Automatic);
+    } else if surface.applying() {
+        surface.mounted_focus.borrow_mut().push(Rc::downgrade(input));
+        return;
     }
+    focus_on_draw(surface, input);
+}
+
+/// The batch is whole: the inputs it mounted with `autoFocus` take focus in
+/// its turn, before a key typed after it arrives. One not in a window yet, or
+/// in an anchored overlay whose panel takes its view later, waits for a draw.
+pub(crate) fn batch_applied(surface: &Rc<Surface>) {
+    for input in surface.mounted_focus.take().iter().filter_map(Weak::upgrade) {
+        let overlay = input.cx.get().is_some_and(|(_, view, _)| {
+            std::iter::successors(Some(view), NshView::parent_view)
+                .any(|v| v.state().props().overlay_anchor.is_some())
+        });
+        let shown = !overlay && input.editor.borrow().responder().window().is_some();
+        if shown {
+            input.focus_editor(false);
+        } else {
+            focus_on_draw(surface, &input);
+        }
+    }
+}
+
+fn focus_on_draw(surface: &Rc<Surface>, input: &Rc<InputState>) {
     let weak = Rc::downgrade(input);
     let mut frames = 0;
     surface.add_draw_callback(move |_, _| {
@@ -5299,7 +5430,7 @@ pub(crate) fn current_text(view: &NshView) -> Option<String> {
 /// `InputValue`: JS's text, unless the user typed since JS saw `count`;
 /// during a composition it waits for the composition to end. True when it
 /// is dropped as stale now: a selection JS set with it is stale too.
-pub(crate) fn value(view: &NshView, text: &str, count: u32) -> bool {
+pub(crate) fn value(view: &NshView, text: &str, count: u32, stamp: u64) -> bool {
     let Some(input) = view.state().input.clone() else {
         return false;
     };
@@ -5308,13 +5439,83 @@ pub(crate) fn value(view: &NshView, text: &str, count: u32) -> bool {
         return true;
     }
     if input.composition.borrow().is_some() || editor.marked_text().is_some() {
-        *input.pending_value.borrow_mut() = Some((text.to_owned(), count));
+        *input.pending_value.borrow_mut() = Some((text.to_owned(), count, stamp));
         return false;
     }
     *input.pending_value.borrow_mut() = None;
     let stale = count < input.count.get();
-    input.apply_value(text, count);
+    input.apply_value(text, count, stamp);
     stale
+}
+
+pub(crate) fn staged(
+    surface: &Surface,
+    view: &NshView,
+    text: &str,
+    count: u32,
+    stamp: u64,
+    stage: &nsh_core::InputStage,
+) {
+    let reject = || surface.event(view.id(), EventKind::InputWrite, stage.rejected(stamp));
+    let Some(input) = view
+        .state()
+        .input
+        .clone()
+        .filter(|input| !input.sensitive())
+    else {
+        return reject();
+    };
+    let editor = input.editor.borrow().clone();
+    let marked = editor.marked_text();
+    if input.composition.borrow().is_some() || marked.is_some() {
+        stage.cancel();
+        input.rejected.set(Some(stamp));
+        if marked.is_some() {
+            input.cx.compose(&input, marked);
+        }
+        return;
+    }
+    if count != input.count.get() || !stage.claim() {
+        return reject();
+    }
+    let previous = input.shown_stamp.get();
+    if let Some(join) = stage.join
+        && let Some(editing) = editor
+            .editing()
+            .and_then(|e| e.downcast::<NSTextView>().ok())
+        && editor.text() != text
+    {
+        let selection = editor.selection().map(|s| join.selection(s));
+        let range = NSRange::new(0, editing.string().length());
+        let replacement = NSString::from_str(text);
+        input.applying.set(true);
+        editing.breakUndoCoalescing();
+        input.clipping.set(true);
+        // SAFETY: The range is the live editor's whole string on the main thread.
+        unsafe { editing.insertText_replacementRange(&replacement, range) };
+        input.clipping.set(false);
+        editing.breakUndoCoalescing();
+        if let Some((start, end)) = selection {
+            editor.select(start, end);
+        }
+        *input.known.borrow_mut() = text.to_owned();
+        input.replaced.set(None);
+        input.shown_stamp.set(stamp);
+        input.applying.set(false);
+        input.cx.selection_changed();
+        input.cx.caret_later();
+    } else {
+        input.apply_value(text, count, stamp);
+    }
+    let actual = editor.text();
+    if actual != text {
+        *input.known.borrow_mut() = actual;
+        input.shown_stamp.set(previous);
+        stage.failed();
+        return reject();
+    }
+    let result = nsh_core::InputWrite { stamp, shown: true };
+    surface.event(view.id(), EventKind::InputWrite, result.payload());
 }
 
 /// The view's animated values changed (a frame of a native animation):

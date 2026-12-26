@@ -1,5 +1,63 @@
 #[cfg(not(target_os = "macos"))]
 use std::io;
+
+/// No checked open of a picked file here: intake fails closed.
+pub(crate) mod picked {
+    use std::fs::File;
+    use std::path::Path;
+
+    use crate::attach::{SealError, Unread};
+
+    pub(crate) fn open(_: &Path) -> Result<(File, u64), SealError> {
+        Err(SealError::Unavailable)
+    }
+
+    /// Never reached, since no file opens; a read's failure has no reason more precise here.
+    pub(crate) fn unread(_: &std::io::Error) -> SealError {
+        SealError::Unreadable(Unread::Failed)
+    }
+
+    /// Nothing to cancel: no picked file is ever opened here.
+    pub(crate) fn cancel<T>(_: &std::thread::JoinHandle<T>) {}
+}
+
+/// No checked open of a named video here: its card says it can't be played.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn open_clip(_: &Path) -> Result<std::fs::File, crate::attach::Unread> {
+    Err(crate::attach::Unread::Failed)
+}
+
+/// No contained worker here: what needs one fails closed.
+pub(crate) mod contained {
+    use std::io;
+    use std::time::Duration;
+
+    use crate::platform::{ContainedChild, ContainedWorker};
+
+    #[derive(Debug)]
+    pub(crate) enum Ender {}
+
+    impl Ender {
+        pub(crate) fn end(&self) {
+            match *self {}
+        }
+
+        pub(crate) fn ended_within(&self, _: Duration) -> bool {
+            match *self {}
+        }
+
+        pub(crate) fn succeeded(&self) -> bool {
+            match *self {}
+        }
+    }
+
+    pub(crate) fn start(
+        _: &ContainedWorker<'_>,
+        _: &dyn Fn() -> Option<Duration>,
+    ) -> io::Result<ContainedChild> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
 #[cfg(not(target_os = "macos"))]
 use std::path::Path;
 

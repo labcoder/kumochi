@@ -3,15 +3,15 @@
 //! before the one `ScreenRelease` goes. Whatever stops it short leaves the hold voice only, and
 //! its line says why (voice.md).
 
-use kumochi_protocol::geometry::{PhysicalPoint, PointerPath};
-use kumochi_protocol::message::{ControlToBrain, GestureId, LeaseGeneration};
+use kumochi_protocol::geometry::{DisplayId, PhysicalPoint, PointerPath, VisibleTrail};
+use kumochi_protocol::message::{GestureId, LeaseGeneration};
 
 use super::line::Sampler;
 use super::owner::{Ctx, Owner, Step, Steps};
 use super::{FailureReason, FailureStage, Offer, Release, Stamp, VoiceOnly};
 use crate::link::Session;
 use crate::presence::exclusion::machine::Error;
-use crate::runs::{HoldRelease, ScreenTarget};
+use crate::runs::{HoldInk, HoldRelease, ScreenTarget};
 use crate::strings::Text;
 
 /// What a release rechecks, read fresh from the host at each check.
@@ -30,7 +30,7 @@ pub struct Screen<'a> {
     pub offer: Option<Offer>,
 }
 
-/// A screen release waiting for the host to stop the line and cover presence. No `Debug`: it
+/// A screen release waiting for the host to settle the line and cover presence. No `Debug`: it
 /// carries where the pointer was.
 #[must_use]
 pub struct Cover {
@@ -40,13 +40,18 @@ pub struct Cover {
     qpc: u64,
 }
 
+impl Cover {
+    pub const fn pointer(&self) -> PhysicalPoint {
+        self.pointer
+    }
+}
+
 /// A covered release waiting for the host to start the screen watch.
 #[must_use]
 pub struct Watch {
     pub gesture: GestureId,
-    lease: LeaseGeneration,
     session: Session,
-    message: ControlToBrain,
+    release: HoldRelease,
 }
 
 impl Owner<'_> {
@@ -110,7 +115,7 @@ impl Owner<'_> {
         screen: &Screen<'_>,
         live: Option<&L>,
     ) -> Option<PhysicalPoint> {
-        if !live.is_some_and(|live| self.permits(cx, gesture, None, live)) {
+        if live.is_none_or(|live| self.refusal(cx, gesture, None, live).is_some()) {
             cx.runs.hold_screen_refused(gesture);
             return None;
         }
@@ -146,6 +151,46 @@ impl Owner<'_> {
         sampler: Option<Sampler>,
         cover: Option<(Result<LeaseGeneration, Error>, impl FnOnce() -> i64)>,
         target: ScreenTarget<'_>,
+    ) -> (Steps, Option<Watch>) {
+        self.covered_with(cx, ticket, cover, target, |pointer| {
+            let path = sampler
+                .filter(|sampler| {
+                    let size = sampler.display();
+                    [0, 1]
+                        .into_iter()
+                        .all(|axis| u32::try_from(pointer.0[axis]).is_ok_and(|at| at < size[axis]))
+                })
+                .map_or_else(
+                    || PointerPath(Vec::new()),
+                    |sampler| sampler.finish(pointer),
+                );
+            Some(HoldInk::Opaque(path))
+        })
+    }
+
+    /// Settles a `NativeShell` release from the frame that really presented its trail, or leaves it
+    /// voice only. It cannot substitute an opaque path. `ink` comes with the display it names.
+    pub fn covered_visible(
+        &mut self,
+        cx: &mut Ctx<'_>,
+        ticket: Cover,
+        ink: Option<(VisibleTrail, Option<DisplayId>)>,
+        cover: Option<(Result<LeaseGeneration, Error>, impl FnOnce() -> i64)>,
+        target: ScreenTarget<'_>,
+    ) -> (Steps, Option<Watch>) {
+        self.covered_with(cx, ticket, cover, target, |pointer| {
+            ink.filter(|(ink, _)| ink.display.0.contains(pointer))
+                .map(|(ink, display)| HoldInk::Visible(ink, display))
+        })
+    }
+
+    fn covered_with(
+        &mut self,
+        cx: &mut Ctx<'_>,
+        ticket: Cover,
+        cover: Option<(Result<LeaseGeneration, Error>, impl FnOnce() -> i64)>,
+        target: ScreenTarget<'_>,
+        ink: impl FnOnce(PhysicalPoint) -> Option<HoldInk>,
     ) -> (Steps, Option<Watch>) {
         let mut steps = Steps::default();
         let Cover {
@@ -183,66 +228,77 @@ impl Owner<'_> {
                 return (steps, None);
             }
         };
-        // The line was drawn on the overlay's display, so a picture of another one carries none.
-        let path = sampler
-            .filter(|sampler| {
-                let size = sampler.display();
-                [0, 1]
-                    .into_iter()
-                    .all(|axis| u32::try_from(pointer.0[axis]).is_ok_and(|at| at < size[axis]))
-            })
-            .map_or_else(
-                || PointerPath(Vec::new()),
-                |sampler| sampler.finish(pointer),
-            );
+        let Some(ink) = ink(pointer) else {
+            cx.runs.hold_screen_refused(gesture);
+            steps.push(release_failed(gesture, lease, FailureReason::StaleReceipt));
+            self.settled(gesture, &mut steps);
+            return (steps, None);
+        };
         let release = HoldRelease {
             pointer,
-            path,
+            ink,
             lease,
             t_qpc: qpc,
             excluded_qpc,
         };
-        let Some(message) = cx.runs.screen_release(gesture, target, release) else {
-            steps.push(release_failed(gesture, lease));
+        if !cx.runs.releases_screen(gesture, target) {
+            steps.push(release_failed(
+                gesture,
+                lease,
+                FailureReason::ScreenReleaseNotDue,
+            ));
             self.settled(gesture, &mut steps);
             return (steps, None);
-        };
+        }
         let watch = Watch {
             gesture,
-            lease,
             session,
-            message,
+            release,
         };
         (steps, Some(watch))
     }
 
-    /// Whether `watch`'s release may still go; the host starts the screen watch only if so.
-    pub fn holds(&self, cx: &Ctx<'_>, watch: &Watch, live: &impl Live) -> bool {
-        self.permits(cx, watch.gesture, Some(watch.lease), live)
+    /// Whether `watch`'s release may still go, or the guard that refuses it; the host starts the
+    /// screen watch only if it may.
+    /// # Errors
+    /// The first guard that refuses the release.
+    pub fn holds(
+        &self,
+        cx: &Ctx<'_>,
+        watch: &Watch,
+        live: &impl Live,
+    ) -> Result<(), FailureReason> {
+        self.refusal(cx, watch.gesture, Some(watch.release.lease), live)
+            .map_or(Ok(()), Err)
     }
 
-    /// The host started the screen watch when `started`. The watch starts before the message is
-    /// written: the brain takes the picture only once it reads it, so the sources are listening
-    /// before the picture exists. Either way the release settles.
-    #[expect(
-        clippy::fn_params_excessive_bools,
-        reason = "whether the host started the watch"
-    )]
+    /// The host started the screen watch, or says why it didn't or why the watch lapsed. The
+    /// watch starts before the message is written: the brain takes the picture only once it reads
+    /// it, so the sources are listening before the picture exists. Either way the release settles.
     pub fn watched(
         &mut self,
         cx: &mut Ctx<'_>,
         watch: Watch,
-        started: bool,
+        started: Result<(), FailureReason>,
         live: &impl Live,
+        target: ScreenTarget<'_>,
     ) -> Steps {
         let mut steps = Steps::default();
-        if started
-            && self.holds(cx, &watch, live)
-            && cx.link.send_control(&watch.session, watch.message)
-        {
-            steps.push(Step::Leased(watch.lease));
-        } else {
-            steps.push(release_failed(watch.gesture, watch.lease));
+        let permitted = started.and_then(|()| self.holds(cx, &watch, live));
+        let lease = watch.release.lease;
+        let message = cx.runs.screen_release(watch.gesture, target, watch.release);
+        let original = self.state.pending.as_ref().and_then(super::Hold::offer);
+        let offered = original.is_some() && self.gates.offer_now() == original;
+        let sent = permitted
+            .and_then(|()| guard(offered, FailureReason::ScreenOfferChanged))
+            .and_then(|()| message.ok_or(FailureReason::ScreenReleaseNotDue))
+            .and_then(|message| {
+                let sent = cx.link.send_control(&watch.session, message);
+                guard(sent, FailureReason::ScreenReleaseSend)
+            });
+        match sent {
+            Ok(()) => steps.push(Step::Leased(lease)),
+            Err(reason) => steps.push(release_failed(watch.gesture, lease, reason)),
         }
         self.settled(watch.gesture, &mut steps);
         steps
@@ -254,14 +310,14 @@ impl Owner<'_> {
         steps.push(Step::Stopping(gesture));
     }
 
-    fn permits(
+    fn refusal(
         &self,
         cx: &Ctx<'_>,
         gesture: GestureId,
         lease: Option<LeaseGeneration>,
         live: &impl Live,
-    ) -> bool {
-        self.state.permits(
+    ) -> Option<FailureReason> {
+        self.state.refusal(
             gesture,
             || live.input_continuous() && cx.link.input_is(gesture),
             || {
@@ -276,8 +332,13 @@ impl Owner<'_> {
     }
 }
 
-fn release_failed(gesture: GestureId, lease: LeaseGeneration) -> Step {
-    tracing::warn!(stage = ?FailureStage::Release, reason = ?FailureReason::ScreenReleaseSend, "held speech input failed");
+#[expect(clippy::fn_params_excessive_bools, reason = "the guard's own reading")]
+fn guard(holds: bool, reason: FailureReason) -> Result<(), FailureReason> {
+    if holds { Ok(()) } else { Err(reason) }
+}
+
+fn release_failed(gesture: GestureId, lease: LeaseGeneration, reason: FailureReason) -> Step {
+    tracing::warn!(stage = ?FailureStage::Release, ?reason, "held speech input failed");
     Step::ReleaseFailed(gesture, lease)
 }
 

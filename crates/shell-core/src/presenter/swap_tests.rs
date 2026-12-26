@@ -4,6 +4,7 @@ use kumochi_protocol::message::{DataToShell, SceneId};
 use kumochi_scene::{
     Step,
     geom::{Rect, Vec2},
+    layout::CardRect,
     limits::MAX_RESIDENT_BYTES,
     motion::FrameItem,
     record::Start,
@@ -188,6 +189,42 @@ fn a_zero_alpha_first_sample_hands_off_and_its_paint_starts_the_entrance_clock()
         panic!("one successor shape")
     };
     assert_eq!(last.opacity, 1.0);
+}
+
+#[test]
+fn a_frozen_card_hands_off_at_the_first_nonempty_successor_sample() {
+    let (mut presenter, now) = fixture(&[LIVE]);
+    presenter.set_stage(Rect {
+        origin: Vec2::new(-200.0, -150.0),
+        size: Vec2::new(400.0, 300.0),
+    });
+    replace(&mut presenter, &[LIVE], NEXT, now);
+    begin(&mut presenter, NEXT, now);
+    let mut cards = [None; 4];
+    presenter.cards(&mut cards);
+    assert_eq!(presenter.on_screen(), [Some(LIVE), None, None, None]);
+    let old = CardRect(Rect {
+        origin: Vec2::new(-78.0, -78.0),
+        size: Vec2::new(156.0, 156.0),
+    });
+    assert_eq!(cards, [Some(old), None, None, None]);
+    prepare(
+        &mut presenter,
+        0,
+        step(
+            r#"{"step":{"id":"new","put":[{"shape":{"id":"r","kind":"rect","box":[0,0,30,20],"enter":"none"}}]}}"#,
+        ),
+        now,
+    );
+    presenter.advance(GENERATION, now).expect("activation");
+    presenter.sample_at(now).expect("sample");
+    presenter.cards(&mut cards);
+    assert_eq!(presenter.on_screen(), [Some(NEXT), None, None, None]);
+    let new = CardRect(Rect {
+        origin: Vec2::new(-98.0, -88.0),
+        size: Vec2::new(196.0, 176.0),
+    });
+    assert_eq!(cards, [Some(new), None, None, None]);
 }
 
 #[test]

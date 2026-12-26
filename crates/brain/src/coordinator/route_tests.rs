@@ -19,7 +19,7 @@ const CHATGPT: ConnectionKind = ConnectionKind::ChatGpt;
 const CLAUDE: ConnectionKind = ConnectionKind::ClaudeCode;
 const KEY: ConnectionKind = ConnectionKind::AnthropicKey;
 
-fn info(slug: &str) -> ModelInfo {
+pub(super) fn info(slug: &str) -> ModelInfo {
     ModelInfo {
         slug: ModelSlug::new(slug).expect("slug"),
         display_name: ModelName::new("A model").expect("name"),
@@ -36,7 +36,7 @@ fn ready(kind: ConnectionKind, tag: u64, models: &[&str]) -> Input {
             connection: ConnectionTag(tag),
             models: models.iter().map(|slug| info(slug)).collect(),
             trusted_draw: false,
-            images: Vec::new(),
+            images: Some(Vec::new()),
         }),
     )
 }
@@ -106,6 +106,7 @@ fn built(choice: Option<ModelChoice>) -> Input {
         key: key(),
         snapshot: Some(defaults(choice)),
         result: Ok(Built {
+            left_out: false,
             request: ModelRequest {
                 choice: None,
                 instructions: String::new(),
@@ -231,7 +232,7 @@ fn a_kind_whose_sign_in_changed_since_arrival_is_refused_at_the_first_build() {
         connection: ConnectionTag(8),
         models: vec![info("m")],
         trusted_draw: false,
-        images: Vec::new(),
+        images: Some(Vec::new()),
     });
     let refused = core
         .handle(built(Some(choice(CHATGPT, "m"))))
@@ -447,14 +448,14 @@ fn a_pending_hold_fails_only_on_its_own_kinds_change_once_its_kind_is_known() {
         connection: ConnectionTag(8),
         models: vec![info("m")],
         trusted_draw: false,
-        images: Vec::new(),
+        images: Some(Vec::new()),
     });
     let claude = |tag| {
         Availability::Ready(Ready {
             connection: ConnectionTag(tag),
             models: vec![info("m")],
             trusted_draw: false,
-            images: Vec::new(),
+            images: Some(Vec::new()),
         })
     };
     assert!(!core.hold_availability_changes(CHATGPT, &chatgpt, Some(&hold)));
@@ -532,10 +533,12 @@ pub(super) fn pictured(tag: u64, images: &[&str]) -> Availability {
         connection: ConnectionTag(tag),
         models: vec![info("m")],
         trusted_draw: false,
-        images: images
-            .iter()
-            .map(|slug| ModelSlug::new(slug).expect("slug"))
-            .collect(),
+        images: Some(
+            images
+                .iter()
+                .map(|slug| ModelSlug::new(slug).expect("slug"))
+                .collect(),
+        ),
     })
 }
 
@@ -571,6 +574,7 @@ pub(crate) fn built_for(key: BuildKey, choice: &ModelChoice) -> Input {
         key,
         snapshot: (key.attempt == 1).then(|| defaults(Some(choice.clone()))),
         result: Ok(Built {
+            left_out: false,
             request: ModelRequest {
                 choice: Some(choice.clone()),
                 instructions: String::new(),
@@ -637,6 +641,43 @@ pub(crate) fn pictured_run(
 }
 
 #[test]
+fn a_claude_code_choice_needs_its_exact_level_before_launch() {
+    let mut core = typed(vec![ready(CLAUDE, 7, &["m"])]);
+    let mut wanted = choice(CLAUDE, "m");
+    wanted.effort = Effort::High;
+    let effects = core.handle(built(Some(wanted))).unwrap();
+    assert_eq!(failure(&effects), Some(model_unavailable()));
+    assert!(!started(&effects));
+}
+
+#[test]
+fn a_first_grant_requires_the_pinned_level_on_the_exact_model() {
+    for kind in [CHATGPT, CLAUDE, KEY] {
+        let mut core = typed(vec![ready(kind, 7, &["m"])]);
+        assert!(started(
+            &core.handle(built(Some(choice(kind, "m")))).unwrap()
+        ));
+        let Input::Engines(_, Availability::Ready(mut refreshed)) = ready(kind, 7, &["m", "n"])
+        else {
+            unreachable!()
+        };
+        refreshed.models[0].supported_efforts =
+            kumochi_protocol::message::EffortSet::new([Effort::High]);
+        core.handle(Input::Engines(kind, Availability::Ready(refreshed)))
+            .unwrap();
+        let key = SendKey::Build(key());
+        let effects = core.handle(Input::SendReady { key, hold: None }).unwrap();
+        assert_eq!(failure(&effects), Some(model_unavailable()), "{kind:?}");
+        assert!(effects.contains(&Effect::Rebuild(key)));
+        assert!(
+            !effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::Grant(_)))
+        );
+    }
+}
+
+#[test]
 fn a_key_send_is_granted_with_an_effort_its_model_advertises() {
     let mut core = typed(vec![ready(KEY, 7, &["m"])]);
     let effects = core
@@ -645,10 +686,7 @@ fn a_key_send_is_granted_with_an_effort_its_model_advertises() {
     assert!(started(&effects));
     let key = SendKey::Build(key());
     let effects = core
-        .handle(Input::AnthropicSendReady {
-            key,
-            effort: Effort::Low,
-        })
+        .handle(Input::SendReady { key, hold: None })
         .expect("current send");
     assert!(
         effects
@@ -665,10 +703,7 @@ fn a_pictured_key_send_rechecks_its_effort_after_screen_authorization() {
     assert!(started(&built));
     let key = SendKey::Build(key());
     let effects = core
-        .handle(Input::AnthropicSendReady {
-            key,
-            effort: Effort::Low,
-        })
+        .handle(Input::SendReady { key, hold: None })
         .expect("current send");
     let [
         Effect::Store(StoreOp::GrantScreen { lease }),
@@ -1419,6 +1454,7 @@ fn a_written_picture_lost_stops_every_later_send_of_its_run() {
                 JobAsk {
                     generation: Generation(5),
                     built: Built {
+                        left_out: false,
                         request: ModelRequest {
                             choice: Some(choice(kind, "m")),
                             instructions: String::new(),
@@ -1743,4 +1779,234 @@ fn a_local_rounds_calls_are_answered_and_its_round_stored() {
         "{effects:?}"
     );
     assert_eq!(failure(&effects), None);
+}
+
+/// What run 10's end saves, when `effects` end it.
+fn saved_end(effects: &[Effect]) -> Option<crate::store::RunEnd> {
+    effects.iter().find_map(|effect| match effect {
+        Effect::Store(StoreOp::EndRun { run: R, end, .. }) => Some(*end),
+        _ => None,
+    })
+}
+
+/// A first build refused before any grant saves its turn as not sent, whatever refused it:
+/// nothing connected at arrival, or a model the route's catalog doesn't list.
+#[test]
+fn a_first_build_refused_before_any_grant_saves_the_turn_as_not_sent() {
+    use crate::store::{Failure, RunEnd};
+    use kumochi_protocol::message::{DeliveryProof, HistoryFailure, HistoryFailureCause};
+
+    let not_sent = RunEnd::Failed(Failure::Connection(HistoryFailure {
+        cause: HistoryFailureCause::Refused,
+        delivery: DeliveryProof::NotSent,
+    }));
+    let mut unconnected = typed(vec![unavailable(CHATGPT, sign_in())]);
+    let unconnected = unconnected.handle(built(None)).expect("current");
+    let mut unlisted = typed(vec![ready(CHATGPT, 7, &["m"])]);
+    let unlisted = unlisted
+        .handle(built(Some(choice(CHATGPT, "gone"))))
+        .expect("current");
+    for (case, effects, reason) in [
+        ("unconnected", unconnected, sign_in()),
+        ("unlisted", unlisted, model_unavailable()),
+    ] {
+        assert_eq!(failure(&effects), Some(reason), "{case}");
+        assert!(!started(&effects), "{case}");
+        assert_eq!(saved_end(&effects), Some(not_sent), "{case}");
+    }
+}
+
+/// The model run 10's words are sent on to.
+fn words_to() -> kumochi_protocol::message::ScreenRecipient {
+    kumochi_protocol::message::ScreenRecipient {
+        connection: KEY,
+        slug: ModelSlug::new("m").expect("slug"),
+    }
+}
+
+/// How many times `effects` make a turn the cloud's.
+fn reached(effects: &[Effect]) -> usize {
+    let written = |effect: &&Effect| matches!(effect, Effect::Store(StoreOp::ReachedCloud { .. }));
+    effects.iter().filter(written).count()
+}
+
+fn ask_to_send() -> Input {
+    Input::SendReady {
+        key: SendKey::Build(key()),
+        hold: None,
+    }
+}
+
+/// Run 10, written for a local model and sent on to a cloud one by name.
+fn words_sent_on() -> Coordinator {
+    let mut core = Coordinator::new(ThreadId(1), ThreadId(3), RunId(9), Vec::new());
+    core.handle(ready(KEY, 7, &["m"])).expect("ready");
+    let taken = core.handle(Input::LocalTurn {
+        turn: 1,
+        thread: None,
+        working: None,
+        sent_on: Some(words_to()),
+        text: "hi".into(),
+    });
+    assert_eq!(reached(&taken.expect("a turn")), 0);
+    core
+}
+
+/// The same run with its first request, whose key this returns, waiting for its grant.
+pub(crate) fn sent_on_built() -> (Coordinator, SendKey) {
+    let mut core = words_sent_on();
+    core.handle(Input::TurnStored { run: R }).expect("current");
+    let started = core.handle(built(Some(choice(KEY, "m")))).expect("current");
+    assert_eq!(reached(&started), 0, "a request that waits for its grant");
+    (core, SendKey::Build(key()))
+}
+
+/// The same run with that request granted, which alone says nothing.
+fn sent_on_granted() -> (Coordinator, crate::coordinator::LeaseId) {
+    let (mut core, _) = sent_on_built();
+    let granted = core.handle(ask_to_send()).expect("current");
+    assert_eq!(reached(&granted), 0, "nothing is written yet");
+    (core, lease_of(&granted))
+}
+
+/// Words sent on to a cloud model by name stay the user's when their run ends before any grant.
+/// Mutation: write them as the cloud's when the engine starts.
+#[test]
+fn a_turn_sent_on_is_never_the_clouds_without_a_grant() {
+    type Cut = (&'static str, fn() -> Input);
+
+    let cuts: [Cut; 5] = [
+        ("stopped", || Input::Stop {
+            run: R,
+            revealed: Vec::new(),
+        }),
+        ("replaced", || Input::Turn {
+            turn: 2,
+            thread: Some(T),
+            text: "now".into(),
+        }),
+        ("signed out", || unavailable(KEY, sign_in())),
+        ("model gone", || ready(KEY, 7, &["n"])),
+        ("shell lost", || Input::ShellLost),
+    ];
+    for (name, cut) in cuts {
+        for (at, before) in [
+            Vec::new(),
+            vec![Input::TurnStored { run: R }],
+            vec![Input::TurnStored { run: R }, built(Some(choice(KEY, "m")))],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut core = words_sent_on();
+            let mut effects = Vec::new();
+            for input in before.into_iter().chain([cut()]) {
+                effects.extend(core.handle(input).expect("current"));
+            }
+            // A late ask, as from a transport that hasn't heard yet.
+            effects.extend(core.handle(ask_to_send()).unwrap_or_default());
+            assert_eq!(reached(&effects), 0, "{name} at {at}");
+            assert!(
+                !effects
+                    .iter()
+                    .any(|effect| matches!(effect, Effect::Grant(_))),
+                "{name} at {at}"
+            );
+        }
+    }
+}
+
+/// Words sent on to a cloud model by name are the cloud's once a send that carries them may have
+/// written, which is stored once, as the send says so or as it settles. Nothing the round says counts:
+/// a child process can speak and stop before anything is written to it. A send that wrote nothing
+/// leaves them the user's, whichever comes first, its receipt or the round's end. Mutations: write it
+/// at the grant; write it for a send that wrote nothing or for anything the round says; forget the
+/// model after a send that wrote nothing.
+#[test]
+fn a_turn_sent_on_is_the_clouds_only_once_its_model_may_have_it() {
+    use crate::connections::anthropic::error::Failure as Anthropic;
+    use crate::engines::{EngineFailure, Finish, Tokens, TurnEvent, Usage};
+
+    let again = || Input::Turn {
+        turn: 2,
+        thread: Some(T),
+        text: "now".into(),
+    };
+    let stop = || Input::Stop {
+        run: R,
+        revealed: Vec::new(),
+    };
+    let marked = Effect::Store(StoreOp::ReachedCloud {
+        run: R,
+        to: words_to(),
+    });
+    let event = |event| Input::Engine { key: key(), event };
+    let says = || event(TurnEvent::TextDelta("Hel".into()));
+    let fails = || {
+        event(TurnEvent::Finished(Finish::Failed(
+            EngineFailure::Anthropic(Anthropic::Unreachable),
+        )))
+    };
+    let cut = || event(TurnEvent::Finished(Finish::Truncated));
+    let empty = || event(TurnEvent::Finished(Finish::Completed));
+    let ends: [&dyn Fn() -> Input; 5] = [&stop, &again, &fails, &cut, &empty];
+    for ends in ends {
+        let (mut core, lease) = sent_on_granted();
+        let sent = core
+            .handle(Input::SendSettled { lease })
+            .expect("its lease");
+        assert!(sent.contains(&marked), "{sent:?}");
+        assert_eq!(reached(&core.handle(says()).expect("current")), 0);
+        assert_eq!(reached(&core.handle(ends()).expect("current")), 0);
+
+        let (mut core, lease) = sent_on_granted();
+        assert!(core.carries_words(lease));
+        let wrote = core.handle(Input::SendWrote { lease }).expect("its lease");
+        assert!(wrote.contains(&marked), "{wrote:?}");
+        assert!(!core.carries_words(lease));
+        assert_eq!(reached(&core.handle(says()).expect("current")), 0);
+        assert_eq!(reached(&core.handle(ends()).expect("current")), 0);
+        let late = core
+            .handle(Input::SendSettled { lease })
+            .expect("its lease");
+        assert_eq!(reached(&late), 0);
+
+        let (mut core, lease) = sent_on_granted();
+        assert_eq!(reached(&core.handle(ends()).expect("current")), 0);
+        let late = core
+            .handle(Input::SendSettled { lease })
+            .expect("its lease");
+        assert_eq!(reached(&late), 1, "it may have gone before the run ended");
+
+        let (mut core, lease) = sent_on_granted();
+        assert_eq!(reached(&core.handle(ends()).expect("current")), 0);
+        let late = core.handle(Input::SendWrote { lease }).expect("its lease");
+        assert_eq!(reached(&late), 1, "it's still going out");
+
+        for receipt_first in [false, true] {
+            let (mut core, lease) = sent_on_granted();
+            let used = event(TurnEvent::Usage(Usage {
+                whole: Tokens::default(),
+                first_request: None,
+            }));
+            for said in [says(), used] {
+                assert_eq!(reached(&core.handle(said).expect("current")), 0);
+            }
+            let mut inputs = [Input::SendUnsent { lease }, ends()];
+            if !receipt_first {
+                inputs.reverse();
+            }
+            for input in inputs {
+                assert_eq!(reached(&core.handle(input).expect("current")), 0);
+            }
+        }
+    }
+
+    let (mut core, lease) = sent_on_granted();
+    core.handle(Input::SendUnsent { lease }).expect("its lease");
+    let lease = lease_of(&core.handle(ask_to_send()).expect("current"));
+    let sent = core
+        .handle(Input::SendSettled { lease })
+        .expect("its lease");
+    assert!(sent.contains(&marked), "a later send carries them");
 }

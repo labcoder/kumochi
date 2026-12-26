@@ -21,10 +21,11 @@ use std::{
 
 mod metrics;
 mod page;
+mod stroke;
 mod wide;
 pub use metrics::TextMetricsV1;
 pub use page::{LABEL_HALO, LabelCell, Shelf, backs_its_labels, label_cell};
-pub use wide::{ProfileMeasure, WideMeasure};
+pub use wide::{ProfileMeasure, WIDE_LINE, WideMeasure};
 
 /// Text shaping parameters shared with painting.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -128,6 +129,7 @@ pub enum Prim {
         align: Align,
     },
 }
+
 /// Prepared geometry belonging to one deterministic object identity.
 #[derive(Clone, PartialEq)]
 pub struct Item {
@@ -146,6 +148,8 @@ pub struct Item {
     /// Whether its layout's halo paints under its strokes: ink with no backing of its own, so
     /// it reads over any desktop. An item that paints its own backing has none.
     pub halo: bool,
+    /// Whether every label it paints lies whole on one of its own fills, of at least half opacity.
+    pub grounded: bool,
 }
 // Every prepared object holds one, so a field that grows it grows the scene's retained bytes.
 #[cfg(target_pointer_width = "64")]
@@ -160,6 +164,8 @@ pub struct DisplayList {
 /// Prim-unit dash and gap of a dashed stroke, measured before the item transform, so dashes
 /// scale with their object and their count never depends on pose or display.
 pub const DASH: [f32; 2] = [6.0, 4.0];
+/// How far a halo reaches past the ink on each side, in primitive units.
+pub const HALO: f32 = 2.0;
 /// Vertices one tessellation build may emit: a third of lyon's u16 vertex index space.
 pub const BUILD_VERTEX_LIMIT: usize = 21_845;
 /// Fill units of one fill: what [`tessellate_fill`] emits for it, as [`fill_units`] counts.

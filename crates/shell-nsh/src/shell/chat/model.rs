@@ -4,14 +4,14 @@
 
 use std::time::Instant;
 
-use kumochi_protocol::message::{
-    ConnectionKind, ControlToBrain, ModelChoice, SavedChoice, ThreadId,
-};
+use kumochi_protocol::message::{ControlToBrain, SavedChoice, ThreadId};
 use kumochi_shell_core::link::LinkEvent;
 use kumochi_shell_core::picker::{Pick, Picker};
-use kumochi_shell_core::runs::{Choice, Target};
+use kumochi_shell_core::runs::{Choice, ScreenTarget, Target};
+use kumochi_shell_core::settings::Settings;
 
 use super::super::{Next, Owed, Shell};
+use super::Model;
 
 /// What the message box's chip edits, from the open chat and the brain's committed answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,8 +23,27 @@ pub(super) enum ChipTarget {
     Chat(ThreadId),
     /// Not answered for this chat yet, or a write is unanswered: the chip reads Checking.
     Unsettled,
-    /// The brain takes no write for it: the chat is gone, or the default is local or unknown.
+    /// The brain takes no write for it: the chat is gone or stays on its local model, or there's
+    /// no default.
     ReadOnly,
+}
+
+impl Model {
+    pub(super) fn chip_choice(&self) -> Choice {
+        if self.lent.is_some() {
+            Choice::Unknown
+        } else {
+            self.runs.model_choice()
+        }
+    }
+
+    pub(super) fn screen_request_target<'a>(&self, settings: &'a Settings) -> ScreenTarget<'a> {
+        if self.lent.is_some() {
+            ScreenTarget::Unsettled
+        } else {
+            self.runs.screen_request_target(settings)
+        }
+    }
 }
 
 impl Shell {
@@ -32,12 +51,10 @@ impl Shell {
     /// gets a choice of its own from here.
     pub(super) fn chip_target(&self) -> ChipTarget {
         let m = self.chat.0.borrow();
-        // shortcut: the brain refuses every write to a chat on a local model, and to every chat
-        // while its saved default is local or its settings couldn't be read; the shell sees the
-        // last only as no default. Revisit when LOCAL_CHAT ships a route a chat may be set to.
-        let remote = |choice: &ModelChoice| choice.connection != ConnectionKind::LocalChat;
-        let writable = self.prefs.default_model_choice().is_some_and(remote);
-        match (m.runs.model_choice(), m.runs.thread()) {
+        // shortcut: no default also means settings the brain couldn't read, so no chat is written
+        // then; let one be once the brain tells the two apart.
+        let writable = self.prefs.default_model_choice().is_some();
+        match (m.chip_choice(), m.runs.thread()) {
             (Choice::NoThread, _) => ChipTarget::Global,
             (
                 Choice::Found {
@@ -48,7 +65,7 @@ impl Shell {
             ) if m.runs.target() == Target::Kumo => ChipTarget::Global,
             (Choice::Unknown, _) => ChipTarget::Unsettled,
             (Choice::Found { choice, .. }, Some(thread))
-                if writable && !matches!(&choice, SavedChoice::Chosen(own) if !remote(own)) =>
+                if writable && !matches!(choice, SavedChoice::Kept(_)) =>
             {
                 ChipTarget::Chat(thread)
             }
@@ -65,9 +82,13 @@ impl Shell {
         match (target, pick) {
             (ChipTarget::Global, Pick::Model(choice)) => {
                 let link = &self.link;
-                self.prefs.send_model_choice(choice, |op| {
+                let sent = self.prefs.send_model_choice(choice, |op| {
                     link.send_control(&session, ControlToBrain::Settings(op))
-                })
+                });
+                if sent {
+                    self.screen_recheck();
+                }
+                sent
             }
             (ChipTarget::Chat(_), pick) => {
                 let choice = match pick {
@@ -80,7 +101,7 @@ impl Shell {
                 };
                 let sent = self.link.send_control(&session, write.clone());
                 if !sent {
-                    m.runs.model_unsent(&write);
+                    m.runs.model_unsent(&write, now);
                 }
                 sent
             }
@@ -126,17 +147,32 @@ impl Shell {
         target
     }
 
-    /// Sends the target's owed read, if any, and asks to be woken at `Runs::model_due` when that
-    /// moved, so a failed read's retry or a lost answer's deadline needs no other event.
+    /// Sends the target's owed read and screen request, if any, and asks to be woken at the
+    /// nearest of their deadlines when that moved, so a failed read's retry, a lost answer's
+    /// deadline or a screen request's timer needs no other event.
     pub(super) fn model_settle(&mut self, now: Instant) {
         let mut m = self.chat.0.borrow_mut();
-        if let Some(session) = self.session.as_ref().filter(|s| s.open())
-            && let Some(read) = m.runs.model_read(now)
-            && !self.link.try_send_read(session, read.clone())
-        {
-            m.runs.model_unsent(&read);
+        if let Some(session) = self.session.as_ref().filter(|s| s.open()) {
+            if let Some(read) = m.runs.model_read(now)
+                && !self.link.try_send_read(session, read.clone())
+            {
+                m.runs.model_unsent(&read, now);
+            }
+            let due = m.runs.screen_ask_due().is_some_and(|at| at <= now);
+            let epoch = m.runs.screen_epoch();
+            if due || epoch != m.screen_asked {
+                m.screen_asked = epoch;
+                let target = m.screen_request_target(&self.prefs);
+                let link = &self.link;
+                m.runs
+                    .screen_ask(target, now, |ask| link.try_send_read(session, ask));
+                self.screen_publish = true;
+            }
         }
-        let due = m.runs.model_due();
+        let due = match (m.runs.model_due(), m.runs.screen_ask_due()) {
+            (Some(model), Some(screen)) => Some(model.min(screen)),
+            (model, screen) => model.or(screen),
+        };
         if std::mem::replace(&mut m.choice_at, due) != due
             && let Some(at) = due
         {

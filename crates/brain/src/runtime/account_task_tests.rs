@@ -207,6 +207,87 @@ async fn recovered_by(op: AccountOp, service: &'static str) {
 
 #[tokio::test(flavor = "current_thread")]
 async fn account_close_fences_launch_before_tokio_polls_the_aborted_listener() {
+    Box::pin(pending_browser_launch(BrowserDecision::Cancel)).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[cfg(any(windows, target_os = "macos"))]
+async fn a_recorded_erase_cancels_a_waiting_browser_before_quit() {
+    Box::pin(pending_browser_launch(BrowserDecision::Recorded)).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[cfg(any(windows, target_os = "macos"))]
+async fn a_definite_erase_marker_refusal_leaves_a_waiting_browser_alone() {
+    Box::pin(pending_browser_launch(BrowserDecision::Refused)).await;
+}
+
+enum BrowserDecision {
+    Cancel,
+    #[cfg(any(windows, target_os = "macos"))]
+    Recorded,
+    #[cfg(any(windows, target_os = "macos"))]
+    Refused,
+}
+
+impl BrowserDecision {
+    fn apply(self, brain: &mut crate::runtime::Brain) -> usize {
+        match self {
+            Self::Cancel => {
+                brain.account.handle(Input::Op(AccountOp::CancelSignIn));
+                0
+            }
+            #[cfg(any(windows, target_os = "macos"))]
+            Self::Recorded | Self::Refused => {
+                use kumochi_protocol::message::EraseState;
+
+                use crate::coordinator::{Effect as CoreEffect, EraseKey};
+                use crate::erase::Models;
+
+                let recorded = matches!(self, Self::Recorded);
+                assert!(
+                    brain.account.fence_issuing(),
+                    "a waiting browser owns no permit"
+                );
+                assert_eq!(
+                    brain.record_erase_by(
+                        EraseKey {
+                            epoch: 0,
+                            request: 1,
+                            models: Models::Remove,
+                        },
+                        |profile, models| {
+                            if recorded {
+                                crate::erase::mark_profile(profile, models)
+                            } else {
+                                Err(crate::platform::Untrusted::Io)
+                            }
+                        },
+                    ),
+                    [CoreEffect::Control(ControlToShell::ProfileErase {
+                        request: Some(1),
+                        state: if recorded {
+                            EraseState::Restarting
+                        } else {
+                            EraseState::Failed
+                        },
+                    })],
+                    "the marker outcome determines whether the profile is restarting"
+                );
+                assert_eq!(
+                    brain.account.gate().fenced(),
+                    recorded,
+                    "definite refusal releases the fence"
+                );
+                usize::from(!recorded)
+            }
+        }
+    }
+}
+
+async fn pending_browser_launch(decision: BrowserDecision) {
+    use crate::test_support::{self, Scratch};
+
     struct Opener(Arc<AtomicUsize>);
     impl Launcher for Opener {
         fn launch(&self, _: &LaunchTarget) -> Result<(), LaunchError> {
@@ -215,8 +296,8 @@ async fn account_close_fences_launch_before_tokio_polls_the_aborted_listener() {
         }
     }
 
-    let scratch = crate::test_support::Scratch::new("account-close-browser-fence");
-    let mut accounts = crate::test_support::accounts(&scratch);
+    let scratch = Scratch::trusted("account-close-browser-fence");
+    let mut accounts = test_support::accounts(&scratch);
     let opened = Arc::new(AtomicUsize::new(0));
     accounts.net.launcher = Arc::new(Opener(Arc::clone(&opened)));
     let wait = Duration::from_secs(10);
@@ -241,11 +322,13 @@ async fn account_close_fences_launch_before_tokio_polls_the_aborted_listener() {
     .await
     .expect("the blocking worker owns a launch permission");
 
-    accounts.handle(Input::Op(AccountOp::CancelSignIn));
+    let mut brain = test_support::brain_with(&scratch, "", accounts);
+    let expected = decision.apply(&mut brain);
     release.send(()).unwrap();
     holder.join().unwrap();
     let started = std::time::Instant::now();
-    while Arc::strong_count(&cancelled) > 2 {
+    let retained = usize::from(brain.account.listener.is_some());
+    while Arc::strong_count(&cancelled) > 2 + retained {
         assert!(
             started.elapsed() < wait,
             "the blocking worker did not finish"
@@ -254,10 +337,14 @@ async fn account_close_fences_launch_before_tokio_polls_the_aborted_listener() {
     }
     assert!(
         !pending.is_finished(),
-        "the listener has not been polled since Close"
+        "the listener has not been polled since the decision"
     );
-    assert_eq!(opened.load(Ordering::SeqCst), 0);
-    accounts.close(Instant::now(), Instant::now()).await;
+    assert_eq!(
+        opened.load(Ordering::SeqCst),
+        expected,
+        "only a definite refusal leaves the launch pending"
+    );
+    brain.close().await;
 }
 
 #[tokio::test(start_paused = true)]

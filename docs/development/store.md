@@ -34,13 +34,9 @@ configuration file. The shared OS lookup ignores `HOME` and refuses if it can't 
 absolute path. Computing it doesn't open the database or create the folder. The native
 runtime and direct file-logging startup remain refused.
 
-Linux and macOS unit tests use the shared purge swap at an explicit scratch path. The macOS
-root must be private, sandbox-confined and single-writer. The adapter uses the same file
-publication barrier as [settings](settings.md) and the OS's caller-available blocks for the
-purger's capacity check. Darwin's `statfs` supplies wide counters; only its two explicit
-unsupported-link errors permit the direct replacement fallback. An uncertain publication stops
-the test process before reopen or alias cleanup. Windows sharing-mode tests stay Windows-only.
-No non-Windows production store startup, swap or capacity fallback is enabled.
+Only Linux and macOS **tests** may swap at an unbound scratch path. Uncertain publication there
+stops the test process before reopen or alias cleanup. A Mac brain measures space and replaces
+the store only through custody's held product folder. There's no fallback to the pathname.
 On Linux, direct file-logging startup returns `NativeRuntime` before resolving a data path.
 
 ## macOS shell-file admission
@@ -98,9 +94,12 @@ These primitives do not certify the real anchor or native races, make kernel ope
 | Table | Holds |
 |---|---|
 | `threads` | Title, timestamps, `state` (`live` or `deleting`), `deletion_generation`, `kind` (`main` or `thread`), `title_source` (`words`, `model` or `user`), and the nullable `model` and `effort`. `AUTOINCREMENT`, so a deleted thread's id never comes back for a new thread that late work could be mistaken for |
-| `runs` | One per user turn: thread, `state` (`active`, `done`, `interrupted`, `failed`), reason, timestamps. `AUTOINCREMENT`, so a run id is never issued twice, even after the thread holding the highest one is deleted. Since version 6, a spoken run's heard point ([voice](voice.md#a-spoken-run)): `heard_segment`, `heard_sample` and `heard_text`, all NULL (unknown) or all set. Since version 8, `screen` records only a screen hold's outcome, never picture bytes or the recipient. A held picture starts as `pending_attached` (window) or `pending_screen` (screen). Neither shows a mark, even in an ended run. Before the first send carrying that picture gets a transport grant, the store commits the corresponding `granted_*` class and the coordinator rechecks admission. A write attempt settles it as `attached` or `screen`; those marks never change. A send proved unsent restores pending if the same picture may still go, or records `unsent` when no request carried it, or the applicable omission (`withdrawn` or `model_cant_see`). Other omissions (`not_ready`, `nothing_there`, `cant_share`, `unreadable`, `too_large`, `changed`) are written with the turn. If an authorization is still unsettled, terminal history shows a conservative mark and recovery converts it to the sent class. Recovery clears all pending classes instead. This can over-report if Kumochi exits after the authorization commits but before the first write or its unsent settlement commits. Unknown or NULL values show no mark; older builds also don't recognize the new authorization classes. `unsent` shows no mark and no picture line, and an older build reads it as no screen at all, with the ordinary retry. Since version 10, `protected`: set in the transaction of each scene step the run writes, 1 once a step came from a run whose request carried a picture or a protected digest, 0 while every step was public. NULL for a run that wrote no step and every older run; NULL and 1 keep its scenes from every model after a restart |
+| `runs` | One per user turn: thread, `state` (`active`, `done`, `interrupted`, `failed`), reason, timestamps. `AUTOINCREMENT`, so a run id is never issued twice, even after the thread holding the highest one is deleted. Since version 6, a spoken run's heard point ([voice](voice.md#a-spoken-run)): `heard_segment`, `heard_sample` and `heard_text`, all NULL (unknown) or all set. Since version 8, `screen` records only a screen hold's outcome, never picture bytes or the recipient. A held picture starts as `pending_attached` (window), `pending_screen` (screen) or `pending_image` (an image the user attached to a typed message). None shows a mark, even in an ended run. Before the first send carrying that picture gets a transport grant, the store commits the corresponding `granted_*` class and the coordinator rechecks admission. A write attempt settles it as `attached`, `screen` or `image`; those marks never change. A send proved unsent restores pending if the same picture may still go, or records `unsent` when no request carried it, or the applicable omission (`withdrawn` or `model_cant_see`). Other omissions (`not_ready`, `nothing_there`, `cant_share`, `unreadable`, `too_large`, `changed`, `mirrored`) are written with the turn. If an authorization is still unsettled, terminal history shows a conservative mark and recovery converts it to the sent class. Recovery clears all pending classes instead. This can over-report if Kumochi exits after the authorization commits but before the first write or its unsent settlement commits. Unknown or NULL values show no mark; older builds also don't recognize the new authorization classes. An older build shows no mark for any of the three `image` values and leaves a pending or granted one for a newer build's recovery. `unsent` shows no mark and no picture line, and an older build reads it as no screen at all, with the ordinary retry. Since version 10, `protected`: set in the transaction of each scene step the run writes, 1 once a step came from a run whose request carried a picture or a protected digest, 0 while every step was public. NULL for a run that wrote no step and every older run; NULL and 1 keep its scenes from every model after a restart |
 | `runs`, since version 19 | `repeats`, the failed user event a run's turn repeats, and `repeat`, how (`try_again` or `ask_again`): both set or both NULL, NULL for every other run and every older one. A unique partial index lets an event be repeated by one run at most ([Repeats](#repeats)). |
-| `events` | Thread, run, kind (`user`, `assistant_text`, `scene_step`, `revealed`, `scene_begin`, `scene_cleared`, `scene_cut`, `task_deleted`, `model_changed`, and a model round's `output_item` and `tool_result`, whose JSON `body` holds the native item with its connection, or the call id and its result, with no searchable text), searchable `text`, JSON `body`. A trigger refuses updates. An event's run must be an active run of the same thread, so a late completion after a run ends is refused; scene clears, v1 cuts and the `revealed` of a late Stop are written without one. A `task_deleted` note goes in Kumo's thread with no run and no text: it keeps no title, so a deleted task's name still leaves the files with it. A `model_changed` line has no run and no text; its `body` holds the choice's stored model, effort and connection, or nothing when a task went back to the default. A task's goes in with its choice, in the same transaction. Kumo's default lives in the settings file, so its line goes into Kumo's thread after that file commits: a failed insert leaves the setting standing with no line, since the line is a note and the settings are the authority. Only the user's own change writes one; the brain's repair of a withdrawn default doesn't. A `task_stopped` note goes in Kumo's thread with no run and no text, in the same transaction as the user's turn whose run stopped a working task; its `body` holds only the task's thread and stopped run ids (`{"thread":…,"run":…}`, at most 64 bytes, read strictly or the page fails). The coordinator names the run it ended for the turn (`replaced` on `BeginTurn`), and the store writes the note only when that exact run is stored ended `replaced` in a task and the turn is in Kumo's thread. Nothing is inferred from run ids, which a restart can issue again when a replacing turn never committed. A brain with the page-kind filter skips the kind; an older one fails the page |
+| `runs`, since version 21 | `cloud` (1 when every cloud model may read the turn), `local_tag` (the local server it was stored for) and `sent_on` (`connection/model`: the cloud model the user sent words for a local one on to, until they reach it). At most one is set, and none means nobody knows who it was for ([Who a run is for](#who-a-run-is-for)). |
+| `runs`, since version 23 | `written`: 1 when the person typed or spoke the turn's words, 0 for words Kumochi composed ([an ask about a drawing's part](runs.md#asking-about-a-part)) and for every older run, since nothing says who wrote those. A repeat copies it. Chat offers to play a video only for a path in a turn marked 1 |
+| `threads`, since version 22 | `app`: the name of the app a task was started from ([the app a task is linked to](#the-app-a-task-is-linked-to)). NULL for Kumo's thread, every task started another way and every older one |
+| `events` | Thread, run, kind (`user`, `assistant_text`, `scene_step`, `revealed`, `scene_begin`, `scene_cleared`, `scene_cut`, `task_deleted`, `model_changed`, `turns_left_out`, `older_left_out`, `fell_back`, and a model round's `output_item` and `tool_result`, whose JSON `body` holds the native item with its connection, or the call id and its result, with no searchable text), searchable `text`, JSON `body`. A trigger refuses updates. An event's run must be an active run of the same thread, so a late completion after a run ends is refused; scene clears, v1 cuts and the `revealed` of a late Stop are written without one. A `task_deleted` note goes in Kumo's thread with no run and no text: it keeps no title, so a deleted task's name still leaves the files with it. Its `body` is `{"hidden":true}` when the task was kept from Kumo's requests whole ([who a run is for](#who-a-run-is-for)); that note is only for the page, and no request reads it. A `model_changed` line has no run and no text; its `body` holds the choice's stored model, effort and connection, or nothing when a task went back to the default. A task's goes in with its choice, in the same transaction. Kumo's default lives in the settings file, so its line goes into Kumo's thread after that file commits: a failed insert leaves the setting standing with no line, since the line is a note and the settings are the authority. Only the user's own change writes one; the brain's repair of a withdrawn default doesn't. A `task_stopped` note goes in Kumo's thread with no run and no text, in the same transaction as the outcome of the run it stopped: for a turn that replaces a task's run directly, the user's turn names that run (`replaced` on `BeginTurn`) and the note is written with the turn; for a repeat admitted behind the run, it follows that run's `EndRun`. Its `body` holds only the task's thread and stopped run ids (`{"thread":…,"run":…}`, at most 64 bytes, read strictly or the page fails). The store writes the note only when that exact run is stored ended as replaced, sent or not, in a task and the turn is in Kumo's thread. Nothing is inferred from run ids, which a restart can issue again when a replacing turn never committed. A brain with the page-kind filter skips the kind; an older one fails the page. A `turns_left_out` line has no run, text or body: it's written in a turn's own transaction, just before the turn, when the thread's newest run is one that turn's model isn't sent ([who a run is for](#who-a-run-is-for)). An `older_left_out` line is as bare: it's written when a request to a local model first leaves out older turns that don't fit, and not again until a `model_changed` line follows it. A run whose turn is older than the thread's newest `model_changed` line writes none. A `fell_back` line belongs to its run and sits between the turn and its answer; its `body` holds only the reason, the cloud connection and the local model's display name (at most 512 bytes, read strictly or the page fails). Every build that knows version 21 filters page kinds, so an older one skips it and the version stays |
 | `events_fts` | FTS5 over `events.text`, kept by triggers, with FTS5's `secure-delete` on so a deleted row's entries leave the index at once. A deleted term can still survive whole as an `events_fts_idx` separator key until the purge rebuilds the index (see below) |
 | `purge_pending` | One row while deleted contents owe a purge, written with the content removal and cleared in the clean copy. Leftover files still count as owed cleanup after the swap |
 | `summaries` | Compaction's summaries: thread, `first_event`, `last_event`, `text`, the nullable `model` (none for the fixture), `created_ms`. Derived, so no full-text index: search finds the raw events, which stay. Inserted only while the thread is live in the deletion generation the summary was read in, so a delete during compaction stores nothing; the builder reads the newest. A deleted task's summaries go in the deletion's second transaction, and the purge clears their leftover copies like the events'. Version 4 |
@@ -126,14 +125,16 @@ Later slices add assets, sends and cleanup jobs, each as a
 new migration. Migrations are numbered by `PRAGMA user_version` and run forward only, and a
 brain refuses a file whose version is newer than it knows.
 
-The ordinary open migrates to version 19, all pending migrations in one transaction, so a crash
-leaves the file at the version it had. Version 17 adds the Done acknowledgement and task attention
+The ordinary open migrates to version 23, all pending migrations in one transaction, so a crash
+leaves the file at the version it had. Version 23 adds `runs.written`. Version 22 adds `threads.app`. Version 21 adds `runs.cloud`, `runs.local_tag` and
+`runs.sent_on` (see below). Version 20 adds the `local_tags` table (see below), so
+builds that know 19 refuse a file that may hold a tag's identity. Version 17 adds the Done acknowledgement and task attention
 index (see below). Version 16 changes no tables: older builds refuse a store
 that can contain `note` events. Version 15 adds `threads.local_tag` (see below), so builds that
 know 14 refuse a file that may hold a bound local task. Version 14 adds
 `threads.model_choice_rev` (see below). Version 12 adds the `chatgpt_recovery_context` table, and
 13 changes no schema: builds from before the profile's writer lock know at most 12, so they
-refuse the file instead of writing history without the lock. A file at 12 moves through 13 to 19
+refuse the file instead of writing history without the lock. A file at 12 moves through 13 to 23
 in that one transaction. Nothing writes or reads that table, so it stays empty; a row an older file holds (a tag
 and two IDs, no conversation content) is kept and changes nothing. A compile-time assert keeps
 the current version above 12.
@@ -192,7 +193,7 @@ a name no such build knows, and the old names are never read again:
   with it any owed purge is retried later. A database file that can't be removed keeps its
   journal and WAL until a later sweep removes it first, so an old build can never reopen it
   without its newest commits, such as a purge's deletion. Erase counts all three names as history,
-  and the first-light untouched check refuses a folder with any of them.
+  and the drawing replay's untouched check refuses a folder with any of them.
 - **Builds from before the move** find a `kumochi.db` that's empty or gone and start with empty
   history once the sweep has run; whatever they write there is removed by the next start of this
   build and never read. Until the sweep succeeds, after a crash or while another process holds the
@@ -259,8 +260,10 @@ The canonical reducer is the single writer and validates admission and cuts. The
 run/thread membership, first-step name reservation, the encoded-body cap and retry identity
 by scene/revision; appends and cuts do not reload or replay earlier drawing content. A new
 scene's first step waits for every earlier typed clear to commit, including a failed user
-clear. Replacement/cap eviction itself is atomic with the first step, so recovery never has
-to hide an uncleared visible scene to fit the cap.
+clear and one that came while the step was being laid out: a step ready to write waits in the
+pending slot, and a Stop, user clear or delete ends it there. A step its layout refuses has nothing
+to write, so it ends at once. Replacement/cap eviction itself is atomic with the first step, so
+recovery never has to hide an uncleared visible scene to fit the cap.
 
 Turn context doesn't read drawings from the store. When a build starts, the coordinator asks
 the drawing reducer for the thread's `Drawings on screen` line and passes it with the build,
@@ -319,8 +322,94 @@ rows read as `thread` and `words` with no model:
 |---|---|
 | `kind` | `main` for Kumo's thread, `thread` for a task. A unique partial index allows one `main`. It keeps these two values for good: changing a `CHECK` rebuilds the table, so later facts (origin, parent, archive) get their own nullable columns |
 | `title_source` | Who wrote the title: `words` (the first turn's first line, from `BeginTurn`), `model` or `user` |
-| `model`, `effort`, `connection` | The saved route, model and effort. Version 9 adds `connection` and backfills selected older rows as ChatGPT. Only three unset fields mean no choice; a partial row, invalid slug or unknown connection fails the read rather than falling back to another model. Pages retain the saved route/model independently of sign-in and catalogs; an unknown effort displays Medium without changing the saved row. An unknown connection fails the whole thread list and search read, so a new connection kind needs a schema version that older builds refuse. The spellings `chatgpt`, `anthropic_key`, `claude_code` and `local_chat` come from the kind's [facts](runs.md#connection-facts), which round bodies' `kind` shares. No build writes `local_chat` yet: the brain refuses a local thread or default choice, and a turn whose route is local (a hand-edited choice) and that arrived with no local server ready fails as `LocalOff` before its text, title or thread is stored, so no later route can replay it. So does a turn in a thread with no saved route while the settings file can't be read, since its default may name the local server; that one fails as `ConfigUnreadable`. Both refusals keep nothing, so the shell returns the typed text to an empty composer. A saved local route can't change in the app either: the store answers `Failed` to every later set or clear of a thread whose route is `local_chat`, and a default naming the local server refuses every thread's set or clear before the store, so a thread that inherits it stays local, and it (any `connection = "LocalChat"`, malformed or not) refuses every default edit. So the route a turn meets at the store is always the one it was typed under. Its schema version lands with its first writer |
-| `local_tag` | Version 15. The eight-byte tag of the local server a local task is bound to, NULL for every other thread. `Store::begin_local_turn` stamps it in the transaction that stores a tasks first local turn, and only on a live task whose saved route is `local_chat` with an effort this build can run and that has no runs or events, so a task saved local after it had history (which version 14 allowed) is refused and never adopted. A later turn is stored only under the same tag; another servers turn, the zero tag, a screen the coordinator didn't take for that server while it takes pictures, or a turn that arrived with no local server ready is refused with nothing written. A screen it did take for it goes in the runs row as a held turns does. `build_local` also requires the runs tag to match, and a cloud build refuses any thread whose route is `local_chat`, whatever its runs snapshot says. Recall never lists, searches, reads or replays a task whose route is `local_chat`, and a history result quotes one as unavailable, so a local tasks text reaches no other route. Nothing in a shipped build stamps it while `LOCAL_CHAT` is off |
+| `model`, `effort`, `connection` | The saved route, model and effort. Version 9 adds `connection` and backfills selected older rows as ChatGPT. Only three unset fields mean no choice; a partial row, invalid slug or unknown connection fails the read rather than falling back to another model. Pages retain the saved route/model independently of sign-in and catalogs; an unknown effort displays Medium without changing the saved row. An unknown connection fails the whole thread list and search read, so a new connection kind needs a schema version that older builds refuse. The spellings `chatgpt`, `anthropic_key`, `claude_code` and `local_chat` come from the kind's [facts](runs.md#connection-facts), which round bodies' `kind` shares. The choice of a local model is saved only while its server is ready and serves it. A turn whose route is local and that arrived with no local server saved fails as `LocalOff` before its text, title or thread is stored; while the switch is off, none counts as saved. One to a saved server that isn't ready is stored, then [waits for its check](engines.md#the-local-servers-check). So does one in a thread with no saved route while the default may name a local model but can't be used (an unreadable settings file, or a malformed local default), as `ConfigUnreadable`. These refusals keep nothing, so the shell returns the typed text to an empty composer. A thread with no saved route follows the default the settings hold as the turn is written; with none saved and no ChatGPT account, that's the model of the saved local server. Any live thread's choice may change, whatever turns it holds. A task that follows a local default is set to that model by its first local turn, so a later cloud default, such as after a sign-in, never moves it to a cloud model by itself; only the person's own change does. Kumo's chat keeps following the default. |
+| `local_tag` | Version 15. No longer written or read: it named the one local server a task was tied to. Version 21 gave each of that task's runs the tag, and the run is what says who a turn is for |
+
+A turn for a local server (`Store::begin_routed_turn`) needs a live thread whose choice, its own or the
+default's, is `local_chat` with an effort this build can run and the arriving server's own name. It's
+refused with nothing written for the zero tag, for another server than the choice names, for a screen
+the coordinator didn't take for that server while it takes pictures, or when no local server was saved
+as it arrived. That server needn't be ready. A screen it did take goes in the run's row as a held
+turn's does.
+
+`local_tags` (version 20) records each local tag's identity: `tag`, the eight bytes a run's
+`local_tag` holds, with the `endpoint` and `model` it named. `bind_local` reads it in the turn's
+transaction. A row that differs from the arrival's endpoint and model refuses the turn as moved;
+a missing row refuses too when any run still names the tag, since a turn from before version 20 has
+an unknown server and is never adopted by a new endpoint; otherwise the bind writes the row.
+The row goes when the last run naming its tag is removed, in the same transaction as that
+delete, so the table returns to zero with them. The check's probe keeps no memory of
+tags: a reused tag can become ready again, and this row and the engine's admission against
+the run's frozen arrival identity are what refuse the send.
+
+### Who a run is for
+
+A cloud model is never sent what was said to a model on this computer, or what that model said,
+drew or was told by a tool. A local model may read what was said to cloud ones, as text, but not
+another local server's words. The store decides it from the run, not from the thread's choice now:
+each run records who its turn was stored for, and `Reader` names who asks.
+
+| Run | A cloud request reads it | A request to local server *t* reads it |
+|---|---|---|
+| `cloud = 1` | whole | its messages, without rounds or notes |
+| `local_tag = t` | never | whole |
+| `sent_on = m` | only a request of model *m* that answers this very run | its messages |
+| another server's tag | never | never |
+| none (unknown) | never | never |
+
+Version 21 marked older runs `cloud`, except in a task saved on the local route, whose runs took
+the task's tag, or stay unknown when it has none. A writer that doesn't say leaves its run unknown.
+
+- **Words sent on.** Words written for a local model that the user sent on to a cloud model by name are
+  stored with `sent_on`, not as the cloud's. `Store::reached_cloud` is the only thing that ever makes a
+  stored run `cloud`: the coordinator queues it (`StoreOp::ReachedCloud`) once a request that carries
+  the words may have written any of itself, and it applies only to the model `sent_on` names. The send
+  says so (`SendWrote`): Claude Code's as its seed's first chunk is admitted, a ChatGPT or Anthropic key's as
+  its upload ends or is cut. What the round says proves nothing: Claude Code can speak and stop before
+  any of its seed is let through. A summary's rewrite doesn't carry them, so it doesn't count. Words sent on
+  with a screenshot or an attached image follow the same rule. A turn refused, stopped, replaced or
+  lost with nothing written stays local for good, and so does one whose mark couldn't be written or
+  whose brain ended before it heard of the write. When the mark lands after the run ended, the
+  thread's page is announced again.
+  Until then other threads aren't told of that turn, or of the whole task when it's the first, and the
+  task's own cloud requests leave that run out.
+- **Kumo's chat and a task** can each hold both kinds, so `Snapshot::conversation` filters their runs,
+  and `first_ask`, `uncovered` and `span` make a title and a summary from the cloud's alone. Nothing
+  ties a thread to a model: its next turn goes to whichever its choice names then.
+- **A turn keeps its model.** A change of the thread's choice doesn't touch a run under way, whose later
+  requests keep the model it started on. While the first build of a turn that arrived with a local
+  server saved hasn't read its model, the change waits for that (`Coordinator::turn_waits`), so the turn
+  isn't read as another model's. It never waits for the server to load that model. A turn sent after the
+  change is stored after it, so it goes to the new model. A picture already on its way when the change is
+  asked for goes to the model it was sent to, or to none: its message is refused when the change is stored
+  before its model is read, and its run fails when the first build finds another model picked. While the
+  change is unanswered the shell sends no other picture.
+- **What Kumo's cloud requests are told of a task**, by search, `read_history`, the task list and
+  quoted results, is worked out from its cloud runs alone (`CLOUD_EVENT`, `CLOUD_USE`): the hits and
+  whether there are more, the events and where a range goes on, the last use and so the list's order,
+  whether it's working and how it ended. The whole task is left out, title included, when its first
+  run isn't the cloud's, since its title may be those words, when its choice is local now, or when it
+  holds words no run wrote (`LOCAL_THREAD`), and its deletion note is shown to the user alone. A first
+  run that fell back was meant for a cloud model, so it hides the task only while `title_source` is
+  `words`: a cloud model's title, written after the first cloud run that ends well, or one the user
+  typed brings the task back, without that run. A task `create_task` made has the title source `model`
+  from the start, so it shows at once after its first turn falls back. Asked for by id, in a read, a
+  search or a `focus`, a hidden task answers what an id with no task does. That includes the task's own cloud requests, since
+  a read shows the title. While no stored run is anyone but the cloud's, a query looks no run up row by
+  row. A title the user typed can reach a cloud model, as any task's can, whatever the task holds.
+- **Repeats.** A turn is sent again only to a reader that may read it. One that isn't the cloud's goes to
+  a cloud model only when the user sent it on to that model by name, and the repeat is stored with
+  `sent_on` like any other such turn; without the name it's `Unasked`.
+- **A turn that fell back** ([runs.md](runs.md#falling-back)) was stored as the cloud's. `Store::fall_back`
+  gives its active run the local server's tag and writes the `fell_back` line in one transaction, so no
+  cloud request reads it from then on, whatever the cloud was already sent. It takes only a live
+  run in a live thread that isn't a local server's yet, under a tag that names that same server, and
+  otherwise writes nothing. A `turns_left_out` line the turn was stored with goes when it's about turns
+  this server does read. The turn's page kind on failure is `FailedLocal`, and since its words were
+  typed for a cloud model, they may go to one again, when the user names it.
+- **Drawings** carry who drew them ([the local engine](engines.md#the-local-engine)).
+
+The chat shows the `turns_left_out` line where a turn's model isn't sent the ones just before it.
 
 `StoredChoice` separates structural decoding from admission. Page display never contacts a provider.
 An unknown effort is refused for execution, as the by-id read calls it unavailable, rather than
@@ -352,6 +441,8 @@ not an unset selection. This replaces the old unknown-effort-to-default-model fa
   worker answers `ModelSet` with the committed `ChoiceRead` only after the write: `Found` with the
   written choice and revision, `Missing` for a hidden, missing or unrepresentable id, `Failed` for a
   failed write or an operation refused before the store. `Snapshot::model_choice` is the by-id read.
+  A change waits for a turn of its thread that isn't in the store yet, and for one sent on to a cloud
+  model by name, or that arrived with a local server saved, until its first build has read its model.
   An unknown effort reads as `Unavailable` and a run refuses it, matching that read; a list row still
   shows it as Medium. Neither write touches ordering, activity or history. Write failures log only
   fixed text.
@@ -360,6 +451,24 @@ not an unset selection. This replaces the old unknown-effort-to-default-model fa
   unchanged. No table is added, so `store::delete`'s table list and the remnants scan need nothing
   new. A test plants a renamed title and a model slug, deletes, purges, scans every file's bytes
   and restarts: neither survives, and a kept task keeps its choice.
+
+### The app a task is linked to
+
+A task started from an app keeps that app's name in `threads.app`, and nothing else about it: never
+a window's title, a path or an id. The name is only a label. It grants no capture, control or
+microphone access, and Kumochi looks nothing up with it.
+
+- **Written once.** `Store::begin_linked_turn` writes it in the transaction that creates the task.
+  Nothing changes it later, and it leaves the files with the task's row.
+- **Read by the task alone.** `Snapshot::linked_app` gives it to the task's own requests, which say
+  it in one line of the current turn. The app chose the name, so it's quoted as one JSON string and
+  the line says it is never an instruction. Kumo's chat, other tasks, titles, summaries, search and the
+  task list never read it.
+- **Shown to the user.** Each task row of a page carries the name for the open task's head. The bar's
+  notice row leaves it out.
+- **It follows the first message.** A model is told the name only if it may read the message that
+  brought it, or a repeat of that message ([who a run is for](#who-a-run-is-for)). Words for a
+  model on this computer that never reached a cloud one keep the name local too.
 
 ## Page reads and checkpoints
 
@@ -429,16 +538,51 @@ The winner's current title is read in the same statement and capped at the threa
 A new completion can briefly take the bar ahead of that saved ordering. Its read targets the
 exact committed run and returns nothing if that run is no longer the latest awake Done.
 
-A page marks a user event as failed only if that event's own run is stored as failed.
+A page marks a user event as failed only if that event's own run is stored as failed, or was
+stopped or replaced before anything could carry it. A message recorded as not sent or not accepted
+loses that mark once a later turn may have carried it (below).
 The existing run-end transaction can save a closed connection cause and delivery proof
 in `runs.reason` along with the last events, as `connection/{cause}/{delivery}`. It
 distinguishes a request that never left the app, an explicit rejection before any answer or
-effect, an answer that broke off, and, for a usage limit or a spent request budget, a cause with
-no delivery proof (`unproven`). Reasons written before `unproven` read unchanged. An older build
+effect, an answer that broke off, and a known cause with no delivery proof (`unproven`).
+An unknown cause name with a recognized delivery reads as `Refused` with that delivery;
+an unknown fallback reason gives the generic unavailable line. An older build
 decodes a reason it doesn't know as no recorded cause, so it reads an `unproven` turn as a generic
-failure that offers Ask again.
+failure that offers Ask again. A turn whose run the brain refused with a generic `Engine` failure
+before any grant that could carry this user turn is saved as `connection/refused/not_sent`, so it
+reads Not sent and offers Try again; a specific cause keeps its own code, the model on this computer's
+(`local_not_answering` and the five after it) included. An older build's store
+decoder reads that reason as a generic failure that offers Ask again, as every such refusal read
+before.
+
+A turn never sent because its provider couldn't be reached is saved as
+`connection/chatgpt_unreachable/not_sent` or `connection/anthropic_unreachable/not_sent`. An older
+build reads either as a generic failure that offers Ask again, which is how it reads its own. A run
+saved before these reasons keeps `engine`, which doesn't say why, so it still reads as generic.
+
+A turn its provider refused whole with a 4xx that names no cause is saved as
+`connection/refused/not_accepted`, so it reads Not delivered and offers Try again. A build from before
+that reason reads Not delivered with no button. A run saved as `engine` still reads as generic.
+
+A run that the user stopped, or a newer turn replaced, before that grant stays `interrupted`, with
+the reason `connection/stopped/not_sent` or `connection/replaced/not_sent`, and offers Try again. A
+run stopped or replaced after its grant keeps the reason `stop` or `replaced` and makes no claim. An
+older build reads a reason it doesn't know on an interrupted run as no claim too.
+
+The model's context sends a thread's earlier messages with its next turn, undelivered ones
+included. So, whatever the cause, a message whose reason ends in `not_sent` reads Not sent only
+while every later run that could have read it is recorded as not sent too, and one whose reason ends
+in `not_accepted` reads Not delivered only while every such run is recorded as either
+(`shown_failed`): a rejected request did leave the app, but it delivered nothing. Once a later one
+is working, answered, stopped or failed with any other record, the message reads as an ordinary
+one, with no cause. A later run could have read it only if its model may
+([Who a run is for](#who-a-run-is-for)): cloud turns never clear the label of a message for a local
+model, or of one sent on that never reached its cloud model, and another local server's turns never
+clear a local message's. A repeated message is left out of that context, so it keeps its failure.
+The stored reason never changes.
+
 History projects the typed values only onto that run's user event, keeping its held-screen
-metadata and any partial assistant reply. Older, unknown, and unproven outcomes, including
+metadata and any partial assistant reply. Outcomes with no recognized delivery, including
 crashes, stay generic; neither the generic mark nor the screen metadata proves delivery
 or a safe retry. The reason stores no provider text or payload. The run end only supplies
 these facts when the [original attempt proves them](runs.md#availability). No schema migration
@@ -633,13 +777,13 @@ clean copy, built off the store's thread so turns and runs don't wait for it:
    started, it takes the page reader's and the helper's connections, closing them, then
    TRUNCATE-checkpoints the WAL so no committed data lives only there, closes the
    file and checks that no WAL is left that SQLite could replay onto the new file. Then it
-   hard-links `history.db` as `history.db.purge-old`, moves the copy over `history.db` with
-   `MoveFileExW(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)`, which returns only once
-   the move is on disk, and reopens. `history.db` names a whole store at every instant. The
-   link keeps the old file's data alive, so the move only drops a name: without it the move
+   hard-links `history.db` as `history.db.purge-old`, moves the copy over `history.db` and
+   reopens without create. Windows uses `MoveFileExW(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)`.
+   The Mac orders the rename and reopen as described below. `history.db` names a whole store
+   at every instant. The link keeps the old file's data alive, so the move only drops a name: without it the move
    itself freed the old file, about 0.12 ms per MiB on the reference machine (115 ms at 984 MiB). If
-   the move fails, the extra name is removed at once, which is cheap while `history.db` still holds
-   the data.
+   the move fails with the candidate still there, the extra name is removed at once, which is cheap
+   while `history.db` still holds the data.
 5. **Remove**, on a helper. `purge-old` still holds the deleted rows' bytes, so the purge isn't
    done until it's deleted, along with any copy an attempt didn't use. Deleting the old store
    takes as long as freeing its space (about 60 ms at 515 MiB, 110 ms at 984 MiB on the reference
@@ -649,8 +793,24 @@ clean copy, built off the store's thread so turns and runs don't wait for it:
    sharing can keep its name after its deletion succeeds, until that process closes it. The
    reference machine's NTFS removes the name at once.
 
-**What store work waits for.** Only the swap stops the store thread: 7–21 ms from 46 MiB to
-984 MiB in a historical release build on the reference machine, 5 purges each. During a copy ops
+**On the Mac**, `fstatfs` measures the held volume's available blocks, not a replacement
+folder's space. The store thread checks custody before swapping so it won't replace the store
+in a folder known to have moved. A moved folder or too little space leaves the warning up and
+schedules a retry. All file operations stay relative to the held folder even if it moves later.
+
+`F_FULLFSYNC` flushes the finished copy, then the folder after checkpoint, close and link.
+That orders the removal of the old WAL before `renameat` replaces the live name. The folder
+is flushed again before reopening, even if the rename reported an error, and after the sweep
+before the warning can clear. A failed publication barrier keeps the store unavailable and
+the old copy intact until reconnect. On restart, a remaining old name also requires confirmation
+before opening. Darwin's `rename(2)` guarantees a destination throughout replacement; see
+`fcntl(2)` and `fsync(2)` for the APFS drive-cache barrier. The process-stop test covers six
+distinct on-disk states from commit through removal. It restarts under fresh custody and
+checks the kept chat and the bytes of the history files. It doesn't simulate power loss.
+
+**What store work waits for.** The swap pauses the store thread, as does the final directory
+sync on the Mac. The timings here are for Windows, not the Mac. The swap took 7–21 ms from
+46 MiB to 984 MiB in a historical release build on the reference machine, 5 purges each. During a copy ops
 share the disk with it. The worst op during a copy was 6 ms at 46 MiB, 19 ms at 515 MiB and 25 ms at
 984 MiB, plus one op of 60 ms at 232 MiB whose other four purges stayed under 7 ms. With no purge
 running the worst was 1–6 ms. A deletion a reader kept in the WAL is copied into the file by the
@@ -680,22 +840,23 @@ The purge is cleanup that can be retried:
   failed try. Until the removal, the old store keeps its space.
 - **It backs off.** A copy an op made stale, a drain a reader cut short, a swap a reader
   blocked past that wait, a move that failed, too little room, a file that can't be deleted and any SQLite or
-  file error leave the purge owed. Each leaves the old file serving, except a reopen that fails
-  after the move worked, which leaves the store unavailable until it opens again (below). The
-  next try waits 1 minute [guess], doubling up to 30 minutes [guess], so short turns spaced just
-  far enough apart can't make it copy the store again and again. A finished purge resets the
+  file error leave the purge owed. The current file keeps serving unless it can't be confirmed
+  or reopened (below). The next try waits 1 minute [guess], doubling up to 30 minutes [guess],
+  so short turns spaced just far enough apart can't make it copy the store again and again.
+  A finished purge resets the
   wait. Once nothing is owed the thread sleeps until an op arrives.
 - **A host without a purge stops.** When the platform's store interface says this host can't
-  swap the store, as it does on the macOS release build until the Mac store swap, the attempt
-  settles without a retry and logs one warning for the brain's lifetime. It doesn't matter
-  whether a run is active or what a free-space check would say. The purge stays owed, so a later
+  swap the store, the attempt settles without a retry and logs one warning for the brain's
+  lifetime. It doesn't matter whether a run is active or what a free-space check would say.
+  The purge stays owed, so a later
   build still cleans it, and a main-chat clear waiting on it is answered `CleanupUnsupported`:
   the rows are gone, but the file's old copies stay on disk, and the shell says so instead of
   claiming the data was wiped.
-- **A failed reopen recovers.** If the store can't be reopened after the move, it's unavailable:
-  every op fails rather than write anywhere else. Before each op, and on each retry, the thread
-  opens the file again, never creating it, checks its version, and reads `purge_pending` only
-  from a file it opened.
+- **A failed reopen recovers.** If the store can't be confirmed or reopened after the move,
+  every op fails rather than write anywhere else. The store thread retries the open every
+  second, independently of cleanup's backoff, so page reads recover without a write. It logs
+  the first failure, not every retry. A write also tries to reopen first. The thread never
+  creates a file on reopen; it checks the version and reads `purge_pending` from disk.
 - **It's retried at start.** The row survives a crash, and so do the purge's files, which count as
   owed even when the row is gone: a crash after the move leaves the clean store and
   `purge-old`. The store thread removes them on its helper as soon as it starts, before any copy;
@@ -717,7 +878,7 @@ with its live rows kept, which a plain move of the snapshot would fail.
 
 Beyond what deleting rows can reach: SSD wear levelling, the disk clusters a removed or
 truncated file frees (`purge-old`, the snapshot, the WAL), Volume Shadow Copy restore points,
-backups and the pagefile.
+APFS and Time Machine snapshots, backups, the Windows pagefile and macOS swap files.
 
 ## Repeats
 
@@ -725,16 +886,20 @@ backups and the pagefile.
 (`store/repeat.rs`), in one transaction. First it checks the original:
 - it's the live thread's newest user event;
 - its run failed in a way that allows that repeat, judged from the failure its page shows (a
-  NotSent contradicted by a sent picture is dropped first). `NotSent` allows `try_again`, and
-  `PartialAnswer`, `Unproven` or no recorded failure allows `ask_again`. `NotAccepted`, a done
-  run and a stopped run allow neither.
+  NotSent contradicted by a sent picture is dropped first). `RepeatHow::offered` is shared with
+  chat. `NotSent` always allows `try_again`. `NotAccepted` allows `try_again` for temporary
+  or unnamed refusals, but not an exhausted ChatGPT plan. `PartialAnswer` and `Unproven`
+  allow `ask_again` for those causes, including an exhausted plan. Other provider refusals
+  requiring a change allow neither. No recorded failure still allows `ask_again` on a failed run. A done
+  run and one stopped or replaced after its grant allow neither.
 
 The repeat's own user event is newer than the original, so the newest-turn rule also makes a
 repeat single-use; the `runs_repeats` unique index keeps that true in the file itself.
 
-Then it binds a local task as a typed turn would, writes the run and its user event with the
-original's words and no screen, and links the run. Anything else answers `Unrepeatable` and
-writes nothing.
+Then it checks that the turn's new route may read those words and binds a local task as a typed
+turn would, writes the run and its user event with the
+original's words, its `written` mark and no screen, and links the run. A local turn that a cloud model would get without
+the user naming it answers `Unasked`, and anything else `Unrepeatable`; both write nothing.
 
 A page shows the original as `Repeated { how, failure, screen }` from then on. The model's
 context leaves it out: `conversation`, `span` and the quote's `excerpt`
@@ -813,7 +978,7 @@ flowchart TD
     P --> D[Delete every other entry in the local and roaming folders]
     C -- remains --> D
     D --> E{A pass found nothing to delete?}
-    E -- yes, nothing left --> F[Remove .confirmed, .pending, then .proved] --> S
+    E -- yes, nothing left --> F[Remove .pending, then .proved] --> S
     E -- no --> G[Markers stay: Remaining reported, retried at the next start]
 ```
 
@@ -840,18 +1005,42 @@ name, the proof with its count when there is one, so a stop at any point leaves 
 choice owed. The settings file is never kept or read again after that; removing is never turned
 back into keeping.
 
-`erase-remote.confirmed`, made by the brain that accepted the erase once every remote sign-out
-confirmed, outlives an incomplete attempt, so an erase that takes several starts still reports
-them confirmed. It goes first once the erase is complete, so it never vouches for a later one.
+Any old `erase-remote.confirmed` file is removed as ordinary profile data, not read as proof.
+After an empty pass with durable credential proof, maintenance keeps the model choice and count
+in memory until all marker removals are durable. If the last unlink succeeds but its flush fails,
+Try again finishes those removals without opening the vault or repeating the sweep. Missing
+markers without that in-memory proof do not count as completion. A retry reacquires the checked
+parent chain before opening any marker and retains its proof if the chain is refused. If Try again changes Keep to
+Remove, it publishes the same credential proof under the Remove marker before sweeping again.
+When the last Keep name is already gone, the new proof is written and flushed under a staging
+name before renaming it into place; an unpublished staging file never authorizes an erase.
 The settings, the authority and SQLite's side files must be plain files with one name before
-they're read or opened, and stay open while they are, so no one can put another file at that name
-in between: the settings are read through the handle that checked them, and the authority's files
-are checked again once SQLite holds them, which covers a side file it made or found since. Names compare without case, as the file system does, and a roaming folder
-inside the local one, or the reverse, is refused before anything goes.
+they're read or opened. Settings are read through the handle that checked them. On Windows the
+authority's files are held while SQLite opens them; on Mac the held VFS admits each open relative
+to the held folder. The authority's files are checked again once SQLite holds them, covering a
+side file it made or found since. A roaming folder inside the local one, or the reverse, is
+refused before anything goes.
+
+Where the settings live is the profile's `erase::Settings`: `Apart`, a roaming folder of their own,
+on Windows, or `Local`, the local folder itself, on the Mac, where the configuration and data
+folders are one. Under `Local` the local sweep treats `config.toml` and its side files as the
+roaming sweep treats its folder: they go, except a kept models' listing, and stay, reported, while
+what's kept can't be told. Mac maintenance borrows the same product directory the session
+locked. Marker writes, model and settings reads, replacement of the kept listing, the Claude
+Code lock and each sweep operation resolve names relative to that held folder. A rename can
+invalidate custody and stop the erase, but cannot redirect it into a new product at the old
+path. The held SQLite VFS also uses that directory for the authority and its side files.
+It owns their opens; the erase checks their metadata without closing a second file descriptor,
+which would release SQLite's record locks on macOS.
 
 A complete erase keeps the admitted roaming root in place. It must be readable and empty except
 for the one-key `config.toml` when there are models to keep. The local folder retains only the
 profile lock and a running shell's instance lock, both empty and held, Claude Code's empty lock
-file, and any kept parts' manifest files. Passes repeat until one finds nothing to
+file, and any kept parts' manifest files. On Mac, a live lock that cannot be shown empty stops
+completion, and a distinct case variant is not treated as a bookkeeping name. Parent-bound maintenance also keeps the shell's
+admitted `logs` directory, but sweeps all its entries: the next READY checks the retained
+directory identity and the fresh brain can open a new named log. A plain file at `logs` is removed
+instead, since it isn't an admitted directory. [The shell can connect for maintenance only](ipc.md)
+while that file blocks log admission. Passes repeat until one finds nothing to
 delete, for a bounded settle (2 s) after which no pass starts; what
 won't go is reported by category (`Remaining`), and the markers stay for the next start.

@@ -1,4 +1,4 @@
-// Modified for Kumochi: reuse detached test views (docs/development/shell-nsh.md).
+// Modified for Kumochi: reuse detached test views and the content fit check; a text's focused link (docs/development/shell-nsh.md).
 //! CoreText text engine: typesets on the engine thread, draws on the main
 //! thread from finished `CTLine`s, so every text is laid out once.
 
@@ -621,8 +621,16 @@ impl CoreTextEngine {
         // CFString's UTF-8 decoder consumes a leading BOM, even when the
         // input is not an external representation. Keep it as a character:
         // the spans and attachments count it in their UTF-16 offsets.
-        let content = if text.text.starts_with('\u{feff}') {
-            let utf16: Vec<u16> = text.text.encode_utf16().collect();
+        let content = if text.text.starts_with('\u{feff}') || !alignments.span_padding().is_empty()
+        {
+            let mut utf16: Vec<u16> = text.text.encode_utf16().collect();
+            for &index in alignments.span_padding() {
+                utf16[index as usize] = match alignments.padding_breaks(index) {
+                    (true, _) => 0x00b4,
+                    (_, true) => b'!' as u16,
+                    _ => 0x2011,
+                };
+            }
             // SAFETY: a live buffer of exactly `utf16.len()` UTF-16 units;
             // CFStringCreateWithCharacters copies it.
             unsafe { CFString::with_characters(None, utf16.as_ptr(), utf16.len() as CFIndex) }
@@ -1846,6 +1854,11 @@ pub(crate) struct DrawnText {
     /// Its picture painted off the main thread, until it is first drawn
     /// ([`show_raster`]).
     raster: std::cell::Cell<Option<raster::Raster>>,
+    /// The link span the view's keyboard focus is on, by its node, kept
+    /// across new content and once the focus leaves, so that giving the
+    /// focus back to the view gives it to the link
+    /// ([`crate::input::held_link`]).
+    pub(crate) focused_link: std::cell::Cell<Option<nsh_core::NodeId>>,
 }
 
 /// A text view got new text or a new layout, and the picture of it the
@@ -1861,6 +1874,7 @@ pub(crate) fn set(
     let old = view.state_mut().text.take();
     let was = old.as_ref().is_some_and(|o| o.text.is_selectable());
     let cut = old.as_ref().is_some_and(|o| o.cut.get());
+    let focused_link = old.as_ref().and_then(|o| o.focused_link.get());
     // The area's selection is set again at the end of the batch; the same
     // content keeps its part until then.
     let area_range = old
@@ -1890,6 +1904,7 @@ pub(crate) fn set(
         selection,
         area_range: std::cell::Cell::new(area_range),
         raster: std::cell::Cell::new(raster),
+        focused_link: std::cell::Cell::new(focused_link),
     }));
     if was != text.is_selectable() {
         // The I-beam.
@@ -2180,7 +2195,7 @@ pub(crate) fn overflow_width(
 /// `LayoutAnimation`'s frames) counts as smaller even where its picture,
 /// in whole pixels, reaches the box: the text is drawn again at the size it
 /// stays at.
-fn cut(content: nsh_core::Bounds<nsh_core::Points>, layer: CGSize) -> bool {
+pub(crate) fn cut(content: nsh_core::Bounds<nsh_core::Points>, layer: CGSize) -> bool {
     layer.width < (content.origin.x.0 + content.size.width.0) as CGFloat
         || layer.height < (content.origin.y.0 + content.size.height.0) as CGFloat
 }
@@ -2771,6 +2786,16 @@ pub(crate) fn range_rects(state: &crate::view::ViewState, start: u32, end: u32) 
         return Vec::new();
     };
     selection_rects(layout, drawn.content, (start, end))
+}
+
+/// The box around [`range_rects`], none for characters that take no room.
+pub(crate) fn range_box(state: &crate::view::ViewState, start: u32, end: u32) -> Option<CGRect> {
+    range_rects(state, start, end).into_iter().reduce(|a, b| {
+        let (left, top) = (a.origin.x.min(b.origin.x), a.origin.y.min(b.origin.y));
+        let right = (a.origin.x + a.size.width).max(b.origin.x + b.size.width);
+        let bottom = (a.origin.y + a.size.height).max(b.origin.y + b.size.height);
+        CGRect::new(CGPoint::new(left, top), CGSize::new(right - left, bottom - top))
+    })
 }
 
 /// The rectangles (view coordinates) the selected `range` covers: the
@@ -5042,6 +5067,7 @@ mod tests {
             selection: None,
             area_range: Cell::new(None),
             raster: Cell::new(None),
+            focused_link: Cell::new(None),
         }));
 
         // Draws in a layer of `w` by `h`; `dirty` is the height a partial
@@ -5277,6 +5303,46 @@ mod hit_regressions {
             let zero = engine.layout(&prepared, Size::new(Points(100.0), Points(0.0)));
             assert!(engine.lines(&zero).is_empty());
         }
+    }
+
+    #[test]
+    fn inline_padding_does_not_pair_with_a_real_parenthesis() {
+        use nsh_core::{Core, MountItem, element::Root, prelude::*};
+
+        #[component]
+        fn Sentence() -> impl IntoElement {
+            text("(ראה API ")
+                .child(text("foo").px(px(4.0)))
+                .child(text(")"))
+        }
+
+        let mut core = Core::new(
+            CoreTextEngine::default(),
+            Size::new(Points(400.), Points(80.)),
+        );
+        core.mount_root(&Root::of::<Sentence>());
+        let batch = core.commit().unwrap();
+        let (sentence, layout) = batch
+            .items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::Text { text, layout, .. } => Some((text, layout)),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(sentence.attachments.len(), 2);
+        assert_eq!(
+            sentence.text_without_attachments(0..sentence.len_utf16()),
+            "(ראה API foo)"
+        );
+        let engine = CoreTextEngine::default();
+        let x = |at| {
+            let mut rects = Vec::new();
+            engine.range_rects(layout, at..at + 1, &mut rects);
+            assert_eq!(rects.len(), 1);
+            rects[0].origin.x
+        };
+        assert!(x(sentence.len_utf16() - 1) < x(5));
     }
 
     #[test]

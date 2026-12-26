@@ -381,3 +381,39 @@ mod windows {
         assert!(context.samplers.is_null() && context.ctx_other.is_null());
     }
 }
+
+#[test]
+fn every_prompt_uses_only_decodes_exercised_by_the_silent_sentence() {
+    fn batches(mut left: i32) -> Vec<(i32, bool)> {
+        let mut seen = Vec::new();
+        super::decode_prompt(|limit| {
+            assert!(left > 0 && limit > 0);
+            let width = left.min(limit);
+            left -= width;
+            seen.push((width, left == 0));
+            left
+        })
+        .unwrap();
+        assert_eq!(left, 0);
+        seen
+    }
+
+    let tokens = 43;
+    #[cfg(windows)]
+    {
+        let recorded = "<|startoftext|><|im_start|>system\nPerform TTS in American English using a \
+                        female voice.<|im_end|>\n<|im_start|>user\nGood morning, I hope you slept \
+                        well, and your notes for today are ready.<|im_end|>\n<|im_start|>assistant\n\
+                        <|audio_start|>";
+        assert!(
+            crate::platform::voice_worker::warm_up_prompt() == recorded,
+            "the recorded {tokens}-token prompt changed; remeasure it with the pinned voice"
+        );
+    }
+    let warmed = batches(tokens);
+    for length in 1..=1_123 {
+        for batch in batches(length) {
+            assert!(warmed.contains(&batch), "{length} tokens: cold {batch:?}");
+        }
+    }
+}

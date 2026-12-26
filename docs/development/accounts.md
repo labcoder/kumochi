@@ -85,7 +85,7 @@ In `shell-nsh` the row's Paste is the shared model's `ActionKind::PasteKey`, off
 `platform::clipboard::key_paste_admitted()` holds. That one predicate reads the build's system,
 profile, features and identity, and a table test covers it: every Windows build admits Paste,
 release included, since its bounded reader and Credential Manager stage writer are the ones the
-GPUI row already ships. On the Mac only a Dev debug build with `first-light` and
+GPUI row used. On the Mac only a Dev debug build with `first-light` and
 `key-paste-acceptance`, a feature that doesn't compile in release, admits it, until the signed
 paste checks (OSC-1131) pass; no other system does. The GPUI shell's own Paste doesn't ask. The
 Mac reader and writer also refuse at runtime unless the gate holds, but never build the GPUI
@@ -102,12 +102,15 @@ the same way and answers with `KeyWritten`. `KeyPaste` stays the one state machi
 settles at the deadline, and every carrier of the key prints only its name. A read, write or
 brain reply retires the key row's actions only when it advances or ends the pending operation,
 including a refusal or expiry. A late or duplicate result can't invalidate a newer Paste.
-A typed key takes the same path. `Connections::enter_key` accepts one only under the row's current
-Paste action, so typing is open exactly where Paste is, and `KeyPaste::entered` opens its own
+The legacy `Connections::enter_key` helper accepts text only under the row's current
+Paste action. `KeyPaste::entered` opens its own
 attempt at the submit: the same 2,048-byte bound on the raw text, the same validation and the same
 one-use plan, with the 30-second deadline counted from the submit. The text arrives as
 `Secret<Zeroizing<String>>`, and `PastedAnthropicKey` keeps it in that `Secret` until the stage
-write consumes it. The masked entry field that supplies it isn't wired in yet. `clippy.toml` disallows
+write consumes it. The [dormant inline field](shell-nsh.md) never calls this helper. Its
+Submit and Enter consume one draft into the key region of a wiped frame and fail closed
+until verify-before-save is integrated. It shares the rejection reasons, not the instructions
+to paste again. `clippy.toml` disallows
 NativeShell's `clipboard_text`: it reads the whole pasteboard unbounded, with no change-count or
 item check, so it must never carry a key. The row keeps the billing and per-failure notes and its
 saved line, as well as the GPUI row's paste disclosure and replace warning when applicable.
@@ -168,7 +171,12 @@ current key's latest Check verified it. An inconclusive Check, a failed load, a 
 replaced key clears it, and only the next verifying Check of the current generation restores it,
 so meanwhile the key keeps text and omits pictures with the truthful `ModelCantSee` line.
 
-The model list and order are unchanged. For each listed model, the picker receives only the
+Only the documented models, `known` in `connections/anthropic/models.rs`, are offered, in the
+provider's order; any other stays hidden until a release adds it. To add one, read its Anthropic
+model page, check its request rules against anthropic-messages.md ("Models that refuse a changed
+history"), then add its exact id there and its row to that table.
+
+For each listed model, the picker receives only the
 levels whose `capabilities.effort.<level>.supported` is literally `true` under an effort object
 with `supported: true`, as documented by the [Anthropic Models API](https://platform.claude.com/docs/en/api/models/list).
 Missing, false, malformed or unknown levels do not fail the Check or become picker options.
@@ -332,7 +340,7 @@ staged Anthropic targets in their dot form. These are 262 exact targets, not a s
 match. Ordinary opens don't read, write or delete legacy names, including the fixed staging
 name: no per-profile custody was recorded for them.
 
-A macOS `first-light` brain has a parent-bound preflight, once the pair is authenticated and before any store or
+A macOS brain has a parent-bound preflight, once the pair is authenticated and before any store or
 account opens, checks each of the 262 names by exact selector with a no-UI context and status
 alone, never asking for data or attributes back, and asks the start's `live` check (parent,
 session, clock) before each one. Only `errSecItemNotFound` is absence. A present item or any
@@ -684,9 +692,8 @@ A received set never has two owners and never none. A refused save holds the set
 lane; it is tried again once when the attempt moves (as a list entry, since its attempt is gone)
 or on Retry, never on every pass. A live attempt ends then with `CredentialsUnavailable` and
 Retry, since its code could only wait behind the held set.
-A recorded Delete everything takes a held set directly for revocation rather than retrying its
-save, even if the first sign-in never committed tokens. It counts an unconfirmed revocation at
-the sign-out checkpoint; it does not block local erasure.
+A recorded Delete everything drops an unsaved held set from memory instead of saving or revoking
+it. Maintenance removes the profile's durable local credentials; it does not contact providers.
 A pending flag a crash left behind becomes `outcome_unknown` as soon as the next start reads the
 vault, before any save could finish it as known, and a later success never clears it.
 
@@ -1074,7 +1081,7 @@ on every exit, including panic unwinding. `CredentialStore` is the seam for a ma
 On macOS, `platform::macos::credential::MacCredentialStore` is the native store, and
 `admitted_store()` returns it only through `MacCredentialStore::admitted`. A process that claims no
 application identifier, such as an unsigned or ad-hoc build, gets `Unsupported` there, so its
-not-found reads can never pass for an empty store. The signed first-light Dev brain opens the
+not-found reads can never pass for an empty store. The signed Dev brain opens the
 private store after parent-bound admission when the profile's authority is ready, not on a
 history-only open. The separate paste stage, `StageStore`, only reads and deletes in the
 instance group (see above). The private store uses the data protection keychain, never the
@@ -1092,7 +1099,15 @@ data can't be wiped). It keeps Windows' name and
 scratch name: a missing read came back not-found, a delete returned `errSecMissingEntitlement`
 (-34018), and nothing was written; signed CRUD, locked-store and UI behavior are Apple's documented
 expectations, not measured. The native contract test is ignored until a signed test host exists.
-`platform::credential::conformance` holds the exact-name contract both stores' tests run.
+`platform::credential::conformance` holds the exact-name contract both stores' tests run, and
+`lists_owned`, the listing contract an erase relies on.
+
+The Mac lists names as Windows does (`CredentialStore::owned`), so Delete everything can find every
+credential a profile wrote: one `SecItemCopyMatching` over the pinned group and service with
+`kSecMatchLimitAll` and `kSecReturnAttributes`, never `kSecReturnData`, so no value is copied.
+The accounts that start with the prefix come back in name order. The Keychain keeps no stamp, so
+none names an owner; an erase decides by its authority's rows, not by stamps. Not-found is an
+empty listing; any other status refuses it, and an erase that can't list reads as `Remains`.
 
 Credential Manager protects entries per Windows user, not per process. Any process running
 as the same Windows user can read these entries. The session lock coordinates cooperating
@@ -1454,8 +1469,10 @@ profile to downgrade. This does not enable Delete everything.
 
 Delete everything erases the profile's credentials with `Vault::erase`, at a start that has
 opened nothing else. It opens the authority without running ordinary startup cleanup, and only
-after `credentials.db` and its SQLite side files are shown to be plain files with one name, held
-so while SQLite opens them and checked again once it has. One pass removes every kind, sweeps
+after `credentials.db` and its SQLite side files are shown to be plain files with one name.
+Windows holds them while SQLite opens them. Mac maintenance binds SQLite to custody's held
+directory before opening the authority, and checks names without taking second descriptors to
+SQLite's locked files. Both check the side files again after the open. One pass removes every kind, sweeps
 every Removed generation (not just the bounded batch), then lists every name under
 `<service>/`, plus, with no authority, the names earlier builds wrote outside it.
 Only a generation name the authority has a row for is deleted, including a v6 quarantined
@@ -1467,10 +1484,15 @@ stays owed. It is `Clean` only when that pass finds nothing it may still owe and
 is Swept; the caller records that proof before it deletes `credentials.db`. A missing authority
 is never recreated.
 
+Keeping downloaded models preserves only the verified manifest, its folders and the scrubbed
+settings listing. A case or normalization variant is kept only when it reaches the same
+filesystem entry as the manifest name. A distinct entry is swept; an unverifiable entry leaves
+Models owed.
+
 Only a v6 authority is eligible for profile erase. Existing v5 rows have no custody, so a v5
 profile can't prove that all records under its authority are its own. The credential
 worker publishes which vault it opened (`Opened`: none, v5 or v6), and Delete everything refuses
-before it signs anything out or records the erase: `TooOld` on a v5 profile, for which the shell
+before it records the erase: `TooOld` on a v5 profile, for which the shell
 has text saying an older version made it, it can't be erased and to start a fresh profile, and
 `Failed` while no vault is open, so custody is unknown. There's no migration: a v5 profile stays
 unerasable (OSC-1352). A v5 authority's erase pass changes no row and deletes no name: it stays
@@ -1506,7 +1528,7 @@ the `.proved` marker it makes before deleting the authority, one byte more than 
 resume after a crash reports the proof's count without asking the store again (and without
 judging names it can no longer classify). An empty `.proved`, left by a stop between making the
 name and setting its length, proves nothing: the authority is still there, and the erase verifies
-again. `Complete { remote_confirmed, others }` carries it, and shell-core has the user's words
+again. The `others` count in `Complete` carries it, and shell-core has the user's words
 for it ready for the Delete everything screen: that many other Kumochi sign-in entries were left
 in the platform's credential store, weren't created by this profile and weren't touched
 (`erase-others-left`, `Strings::erase_others_left`).

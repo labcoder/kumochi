@@ -22,8 +22,9 @@ use std::time::{Duration, Instant, SystemTime};
 
 use kumochi_brain::platform::{Container, Job};
 use kumochi_brain::voice_gpu::{
-    DEADLINES, End, GpuVoiceError, GpuVoiceHandle, GpuVoiceSupervisor, Lang, LoadFailure, Spoken,
+    DEADLINES, End, GpuVoiceError, GpuVoiceHandle, GpuVoiceSupervisor, LoadFailure, Spoken,
 };
+use kumochi_protocol::message::SpokenLanguage;
 use kumochi_protocol::voice::{GPU_NATIVE_FILES, VoicePart};
 use windows_sys::Win32::UI::Shell::FOLDERID_LocalAppData;
 
@@ -74,6 +75,16 @@ impl Profile {
                 deleted => return deleted,
             }
         }
+    }
+}
+
+impl Profile {
+    /// Deletes the profile off this thread, so the supervisor's task can run out meanwhile and let
+    /// go of the container it starts replacements in.
+    async fn gone(self) {
+        tokio::task::spawn_blocking(move || drop(self))
+            .await
+            .expect("the profile is deleted");
     }
 }
 
@@ -131,7 +142,7 @@ fn now_ms() -> u128 {
 async fn speak(voice: &GpuVoiceHandle, seq: u64, rate: u32) -> (End, Duration, Duration, Duration) {
     let started = Instant::now();
     let mut speech = voice
-        .speak(seq, Lang::English, SENTENCE.to_owned())
+        .speak(seq, SpokenLanguage::English, SENTENCE.to_owned())
         .expect("the speak starts");
     let (mut samples, mut first) = (0, None);
     let end = loop {
@@ -177,6 +188,7 @@ async fn a_supervised_worker_is_confined_and_needs_its_natives() {
     );
     drop(voice);
     job.terminate().expect("the worker exits");
+    profile.gone().await;
 }
 
 /// Started outside a container, the worker refuses at once, while its stdin is still open.
@@ -252,6 +264,7 @@ async fn a_worker_whose_grant_is_refused_still_starts_contained() {
         drop(voice);
         job.terminate().expect("the worker exits");
     }
+    profile.gone().await;
 }
 
 /// `VOICE_GPU_NATIVES` and `VOICE_GPU_WEIGHTS` name the folders holding the pinned files. Don't
@@ -343,6 +356,6 @@ async fn measure_real_voice() {
             listing(&folder)
         );
     }
-    profile.delete().expect("the profile is deleted");
+    profile.gone().await;
     assert!(!folder.exists(), "the profile's folder goes with it");
 }

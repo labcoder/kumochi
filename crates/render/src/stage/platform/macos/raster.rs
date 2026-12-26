@@ -3,7 +3,7 @@
 //! logical pixel. It is made on the stage thread's first label, or at the warm, and lives on that
 //! thread.
 
-use std::{ptr, slice, str};
+use std::{ptr, slice};
 
 use objc2_core_foundation::{CFRetained, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{
@@ -11,10 +11,20 @@ use objc2_core_graphics::{
     CGContext, CGImageAlphaInfo, CGImageByteOrderInfo,
 };
 
-use super::text::Shaper;
-use crate::limits::{LABEL_HALO, LABEL_TEXT_UNITS, PAGE, label_cell};
-use crate::stage::platform::whole;
-use crate::stage::{BuildInput, Failure, Label, Part, Shape, Sheet, Weight, colour_glyphs, units};
+use super::{
+    super::RasterInitError,
+    text::{Line, Shaper},
+};
+use crate::limits::{LABEL_LAYOUT_BYTES, LABEL_TEXT_UNITS, MAX_LABELS, PAGE};
+use crate::stage::label::{LabelPlan, unfixed};
+use crate::stage::platform::{NativeLayout, shape_label};
+use crate::stage::{Color, Failure, Label, LabelPage, Placed, Shape};
+
+type PaintLayout = NativeLayout<Box<[Line]>>;
+const _: () = assert!(
+    MAX_LABELS * std::mem::size_of::<PaintLayout>() <= LABEL_LAYOUT_BYTES,
+    "Core Text paint layout slots must fit their fixed charge"
+);
 
 /// One geometry's labels on the page.
 pub(crate) struct Raster {
@@ -24,16 +34,17 @@ pub(crate) struct Raster {
     shaper: Shaper,
     /// One label's UTF-16 copy, zeroed after each label.
     text16: Vec<u16>,
+    layouts: Vec<PaintLayout>,
     /// Whether anything may have been drawn since the page was last cleared.
     dirty: bool,
 }
 
 impl Raster {
-    /// A raster shaping in `family`; none when the system lacks that family or Core Graphics
+    /// A raster shaping in `family`; unavailable when the system lacks that family or Core Graphics
     /// refuses the page.
-    pub(crate) fn new(family: &str) -> Option<Self> {
-        let shaper = Shaper::new(family)?;
-        let space = CGColorSpace::new_device_rgb()?;
+    pub(crate) fn new(family: &str) -> Result<Self, RasterInitError> {
+        let shaper = Shaper::new(family).ok_or(RasterInitError::Unavailable)?;
+        let space = CGColorSpace::new_device_rgb().ok_or(RasterInitError::Unavailable)?;
         // SAFETY: no data, so Core Graphics allocates the page and frees it with the context;
         // eight bits a channel, four channels a pixel, in the page's sizes.
         let page = unsafe {
@@ -46,41 +57,26 @@ impl Raster {
                 Some(&space),
                 CGImageAlphaInfo::PremultipliedFirst.0 | CGImageByteOrderInfo::Order32Little.0,
             )
-        }?;
+        }
+        .ok_or(RasterInitError::Unavailable)?;
         // The page is transparent, so text is grey coverage, never smoothed against a backdrop.
         CGContext::set_allows_font_smoothing(Some(&page), false);
         let mut raster = Self {
             page,
             shaper,
             text16: Vec::with_capacity(LABEL_TEXT_UNITS),
+            layouts: Vec::with_capacity(MAX_LABELS),
             dirty: true,
         };
         // Core Graphics doesn't document what a new page holds, so it is cleared before any label.
         raster.wipe();
-        Some(raster)
+        Ok(raster)
     }
 
-    /// Places and draws the labels of `part`, which the mesh has just taken.
-    ///
-    /// # Errors
-    /// [`Failure::Label`] for a label that can't be shaped or placed; the sheet's own failures
-    /// otherwise.
-    pub(crate) fn extend(
-        &mut self,
-        sheet: &mut Sheet,
-        input: &BuildInput,
-        part: Part<'_>,
-    ) -> Result<(), Failure> {
-        sheet.extend(input, part, |sheet, prim, shape| {
-            self.dirty = true;
-            self.label(sheet, input, prim, shape)
-        })
-    }
-
-    /// Clears the page if anything may be on it.
-    pub(crate) fn wipe(&mut self) {
+    /// Clears the page if anything may be on it; always clear once it returns.
+    pub(crate) fn wipe(&mut self) -> bool {
         if !self.dirty {
-            return;
+            return true;
         }
         let whole = CGRect::new(
             CGPoint::ZERO,
@@ -88,6 +84,7 @@ impl Raster {
         );
         CGContext::clear_rect(Some(&self.page), whole);
         self.dirty = false;
+        true
     }
 
     /// Lends the page's top `rows` rows, in place, to `read`: their bytes, premultiplied BGRA,
@@ -109,75 +106,70 @@ impl Raster {
             unsafe { slice::from_raw_parts_mut(data.cast::<u8>(), stride * usize::from(rows)) };
         Some(read(bytes, u32::try_from(stride).ok()?))
     }
+}
 
-    /// Copies a text shape's label and draws it, zeroing the copy on every path.
-    fn label(
-        &mut self,
-        sheet: &mut Sheet,
-        input: &BuildInput,
-        prim: u32,
-        shape: Shape,
-    ) -> Result<(), Failure> {
-        let Shape::Text { text, .. } = shape else {
-            return Ok(());
-        };
-        let text = input
-            .text(text)
-            .and_then(|bytes| str::from_utf8(bytes).ok())
-            .ok_or(Failure::Build)?;
-        units(text, &mut self.text16);
-        let drawn = self.draw(sheet, prim, shape, text);
-        self.text16.fill(0);
-        drawn
+impl LabelPage for Raster {
+    type Layout = PaintLayout;
+
+    fn layouts(&mut self) -> &mut Vec<PaintLayout> {
+        &mut self.layouts
     }
 
-    /// Shapes the copied label, `text`, places its cell and draws it there, clipped to the cell.
-    /// The shaped lines, which keep the text, go when it returns.
-    fn draw(
+    fn shape(
         &mut self,
-        sheet: &mut Sheet,
-        prim: u32,
-        shape: Shape,
         text: &str,
-    ) -> Result<(), Failure> {
-        let Shape::Text {
-            origin,
+        shape: Shape,
+        page_halo: Option<Color>,
+    ) -> Option<LabelPlan<PaintLayout>> {
+        let LabelPlan {
             size,
-            bold,
-            color,
-            max_width,
-            align,
-            halo,
-            ..
-        } = shape
-        else {
-            return Ok(());
-        };
-        let weight = if bold { Weight::Bold } else { Weight::Regular };
-        let shaped = self
-            .shaper
-            .shaped(&self.text16, size, weight, max_width, align)
-            .ok_or(Failure::Label)?;
-        let halo = halo && sheet.halo().is_some();
-        let cell =
-            label_cell(shaped.size, if halo { LABEL_HALO } else { 0 }).ok_or(Failure::Label)?;
-        let [left, top] = cell.inset;
-        let baseline = whole(shaped.ascent.round() + f32::from(top)).ok_or(Failure::Label)?;
-        let label = Label {
+            scaled,
+            label,
+            layout,
+        } = shape_label(
+            text,
+            shape,
+            page_halo,
+            &mut self.text16,
+            |text, size, weight, wrap, align| self.shaper.shaped(text, size, weight, wrap, align),
+        )?;
+        Some(LabelPlan {
+            size,
+            scaled,
+            label,
+            layout: NativeLayout {
+                data: layout.data.into_boxed_slice(),
+                left: layout.left,
+                ascent: layout.ascent,
+            },
+        })
+    }
+
+    fn paint(&mut self, placed: &[Placed], layouts: &[PaintLayout]) -> Result<(), Failure> {
+        self.dirty = true;
+        for (cell, layout) in placed.iter().zip(layouts) {
+            self.paint_cell(cell, layout);
+        }
+        Ok(())
+    }
+}
+
+impl Raster {
+    fn paint_cell(&self, placed: &Placed, shaped: &PaintLayout) {
+        let [x, y, width, height] = placed.cell.map(f32::from);
+        let Label {
             baseline,
             left,
-            anchor: [origin[0] + shaped.left, origin[1] + shaped.ascent],
             color,
-            recolour: !colour_glyphs(text),
-            halo,
-        };
-        let [width, height] = cell.size;
-        let [x, y] = sheet.place(prim, cell.size, label)?.map(f32::from);
+            scale,
+            ..
+        } = placed.label;
+        let scale = unfixed(scale);
         let [red, green, blue] = [1, 2, 3].map(|at| f64::from(color.rgb.to_be_bytes()[at]) / 255.0);
         // Core Graphics counts up from the page's bottom, where the sheet counts down from its top.
         let up = |down: f32| f64::from(f32::from(PAGE[1]) - down);
         let cell = CGRect::new(
-            CGPoint::new(f64::from(x), up(y + f32::from(height))),
+            CGPoint::new(f64::from(x), up(y + height)),
             CGSize::new(f64::from(width), f64::from(height)),
         );
         let top = y + f32::from(baseline) - shaped.ascent;
@@ -185,14 +177,25 @@ impl Raster {
         CGContext::save_g_state(context);
         CGContext::clip_to_rect(context, cell);
         CGContext::set_rgb_fill_color(context, red, green, blue, 1.0);
-        for (line, [across, down]) in &shaped.lines {
-            let pen = x + f32::from(left) - shaped.left + across;
-            CGContext::set_text_position(context, f64::from(pen), up(top + down));
+        if scale > 1.0 {
+            CGContext::translate_ctm(
+                context,
+                f64::from(x + f32::from(left)),
+                up(y + f32::from(baseline)),
+            );
+            CGContext::scale_ctm(context, f64::from(scale), f64::from(scale));
+        }
+        for (line, [across, down]) in &shaped.data {
+            let (pen, row) = if scale > 1.0 {
+                (across - shaped.left, f64::from(shaped.ascent - down))
+            } else {
+                (x + f32::from(left) - shaped.left + across, up(top + down))
+            };
+            CGContext::set_text_position(context, f64::from(pen), row);
             // SAFETY: a line and the page's context, which outlive the call.
             unsafe { line.draw(&self.page) };
         }
         CGContext::restore_g_state(context);
-        Ok(())
     }
 }
 

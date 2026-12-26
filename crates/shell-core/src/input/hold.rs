@@ -3,7 +3,7 @@ use std::time::Instant;
 
 use kumochi_protocol::message::GestureId;
 
-use super::{Edge, Effect, Event, Gesture, Key};
+use super::{Edge, Effect, Event, Gesture, Key, shortcut};
 use crate::platform::delivery::EventTime;
 use crate::platform::microphone::{CollectionGate, Generation, MicError};
 
@@ -40,7 +40,7 @@ pub enum InputReason {
 }
 
 /// Which event reached the hold threshold.
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 enum Recognition {
     Deadline,
     Scheduled,
@@ -66,6 +66,8 @@ pub enum Intent {
 pub struct Delivery {
     pub effects: [Option<Effect>; 3],
     pub intents: [Option<Intent>; 3],
+    /// A hold was recognized with no connection ready for it: it has no intent and armed nothing.
+    pub unheard: bool,
 }
 
 pub struct Fence {
@@ -127,7 +129,64 @@ impl Fence {
                     ..
                 }
         );
+        let by = match event {
+            Event::Key {
+                edge: Edge::Down, ..
+            } => Recognition::Repeat,
+            Event::Key { edge: Edge::Up, .. } => Recognition::Release,
+            Event::Scheduled => Recognition::Scheduled,
+            _ => Recognition::Deadline,
+        };
+        let mut delivery = self.settle(reduced, cancelled, by, session);
+        if matches!(event, Event::Reset | Event::Escape) {
+            self.gate.cancel_current();
+            if !delivery
+                .intents
+                .iter()
+                .any(|intent| matches!(intent, Some(Intent::End { .. })))
+            {
+                delivery.intents[0] = self.current.map(|gesture| Intent::End {
+                    gesture,
+                    cancelled: true,
+                });
+            }
+        }
+        delivery
+    }
+
+    /// What the saved custom chord's recognizer made of `event`, under the same gesture ids and
+    /// microphone gate as the default's.
+    pub fn reduce_shortcut(
+        &mut self,
+        reduced: &shortcut::Reduction,
+        event: shortcut::Event,
+        session: impl Fn() -> Option<u64>,
+    ) -> Delivery {
+        let by = match event {
+            shortcut::Event::Key {
+                edge: Edge::Down, ..
+            } => Recognition::Repeat,
+            shortcut::Event::Key { edge: Edge::Up, .. } => Recognition::Release,
+            _ => Recognition::Deadline,
+        };
+        self.settle(reduced.effects, reduced.cancelled, by, session)
+    }
+
+    /// The hold's intents for a recognizer's effects, with its microphone armed, released or
+    /// cancelled.
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "whether the keys cancelled the hold rather than released it"
+    )]
+    fn settle(
+        &mut self,
+        reduced: [Option<Effect>; 3],
+        cancelled: bool,
+        by: Recognition,
+        session: impl Fn() -> Option<u64>,
+    ) -> Delivery {
         let mut intents = std::array::from_fn(|_| None);
+        let mut unheard = false;
         for (at, effect) in reduced.iter().enumerate() {
             intents[at] = match effect {
                 Some(Effect::Listening) => {
@@ -144,16 +203,9 @@ impl Fence {
                         .map(|_| self.current.map_or(Intent::Unavailable, Intent::Warm))
                 }
                 Some(Effect::HoldStarted) => {
-                    let by = match event {
-                        Event::Key {
-                            edge: Edge::Down, ..
-                        } => Recognition::Repeat,
-                        Event::Key { edge: Edge::Up, .. } => Recognition::Release,
-                        Event::Scheduled => Recognition::Scheduled,
-                        _ => Recognition::Deadline,
-                    };
                     if self.origin.is_none() || self.origin != session() {
                         self.current = None;
+                        unheard = true;
                         tracing::debug!(stage = ?InputStage::Gesture, reason = ?InputReason::Paused, ?by, "held speech input boundary");
                         continue;
                     }
@@ -177,23 +229,12 @@ impl Fence {
                 _ => None,
             };
         }
-        if matches!(event, Event::Reset | Event::Escape) {
-            self.gate.cancel_current();
-            if !intents
-                .iter()
-                .any(|intent| matches!(intent, Some(Intent::End { .. })))
-            {
-                intents[0] = self.current.map(|gesture| Intent::End {
-                    gesture,
-                    cancelled: true,
-                });
-            }
-        }
         Delivery {
             effects: reduced.map(|effect| {
                 effect.filter(|effect| matches!(effect, Effect::OpenInput | Effect::Resting))
             }),
             intents,
+            unheard,
         }
     }
 }
@@ -689,8 +730,10 @@ mod tests {
                     panic!("a new chord arms capture");
                 };
                 assert_eq!(token.gesture(), GestureId(3));
+                assert!(!recognised.unheard);
                 token.discard_unstarted().unwrap();
             } else {
+                assert!(recognised.unheard, "the hold says it wasn't heard");
                 assert!(recognised.intents.iter().all(Option::is_none));
                 assert_eq!(gate.latest(), 0);
             }

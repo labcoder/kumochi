@@ -3,10 +3,10 @@
 use std::rc::Rc;
 use std::time::Instant;
 
-use kumochi_protocol::message::{Backdrop, KumoRate, Look};
+use kumochi_protocol::message::{Backdrop, DockWidth, KumoRate, Look};
 use kumochi_shell_core::presence::navigation::{Row, Section};
 use kumochi_shell_core::runs::Models;
-use kumochi_shell_core::settings::{AppearanceChange, AppearanceFields};
+use kumochi_shell_core::settings::{AppearanceChange, AppearanceFields, LocalPress};
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::voice::level::VoiceLevel;
 use nsh_base::{radio_group, tabs};
@@ -15,7 +15,7 @@ use nsh_core::element::desktop::current_window;
 use nsh_core::element::{
     Accessible, AnyElement, Element, ElementRef, ElementTarget, IntoElement, IntoReactive,
     ParentElement, Signal, Stored, Styled, View, computed, dynamic, effect, element_ref, px,
-    scroll, view, when,
+    scroll, signal, view, when,
 };
 use nsh_core::geometry::Axis;
 use nsh_core::{RevealOptions, ScrollAlignment};
@@ -25,7 +25,10 @@ use super::shell::chat::pick::PickInput;
 use super::shell::connections::{Input, Projection};
 use crate::platform::grants_view;
 use crate::platform::shell::GrantPress;
+use crate::platform::shell::tray::QuitAction;
 use crate::ui::dropdown::dropdown;
+use crate::ui::kumo::view::about_face;
+use crate::ui::question::on_section_key;
 use crate::ui::radio::card;
 use crate::ui::setting::{self, title};
 use crate::ui::tab::section_tab;
@@ -34,10 +37,15 @@ use crate::ui::theme::{LiveAppearance, Size, draws, effective, length};
 
 #[path = "settings_view/about.rs"]
 mod about;
+#[cfg(test)]
+#[path = "settings_view/about_tests.rs"]
+mod about_tests;
 #[path = "connections_view.rs"]
 mod connections_view;
 #[path = "settings_view/general.rs"]
 mod general;
+#[path = "settings_view/local.rs"]
+mod local;
 #[path = "settings_view/models.rs"]
 mod models;
 #[path = "settings_view/preview.rs"]
@@ -50,11 +58,12 @@ mod voice;
 use crate::words::catalog;
 pub(crate) use about::{AboutDisplay, Document};
 use connections_view::Mode;
-#[cfg(test)]
-pub(crate) use general::NameDisplay;
 pub(crate) use general::{
-    GeneralDisplay, GeneralPress, HelpInput, LoginBusy, LoginDisplay, NameInput,
+    FieldEscape, GeneralDisplay, GeneralPress, HelpInput, LoginBusy, LoginDisplay, NameInput,
+    TaskbarDisplay, TaskbarSaveNotice, TextField,
 };
+#[cfg(test)]
+pub(crate) use general::{FrameRateDisplay, NameDisplay};
 pub(crate) use privacy::{PrivacyDisplay, PrivacyPress};
 #[cfg(test)]
 pub(crate) use voice::Preference;
@@ -69,6 +78,7 @@ pub(super) enum PreferencePress {
     /// A press on a permission row.
     Grant(GrantPress),
     Pick(PickInput),
+    Local(LocalPress),
     Open(Document),
 }
 
@@ -197,6 +207,35 @@ pub(super) fn content(
     let (delete, erase_confirmation) = super::erase::consent(screen, visible, erase);
     let (clear, clear_confirmation) = privacy::consent(screen, visible, preference.clone());
     let displayed_generation = computed(move || screen.with(|s| s.appearance_generation));
+    let editing = signal(None::<TextField>);
+    // Ctrl+Tab and Ctrl+Shift+Tab step through the sections, wrapping, to the one then focused.
+    for (keys, step) in [("ctrl+tab", 1), ("ctrl+shift+tab", SECTIONS.len() - 1)] {
+        let select = select.clone();
+        let preference = preference.clone();
+        on_section_key(keys, move |_| {
+            // The working-task quit question is its own window, so no newer binding holds these.
+            let quitting = screen.with_untracked(|s| s.general.quit_action != QuitAction::Quit);
+            if !visible() || quitting {
+                return;
+            }
+            // Leaving takes the field in use away before its blur can save it.
+            let left = editing.get_untracked();
+            editing.set(None);
+            if let Some(field) = left
+                && let Some(generation) = displayed_generation.get_untracked()
+            {
+                let save = match field {
+                    TextField::Name(field) => GeneralPress::Name(field, NameInput::Save),
+                    TextField::Help => GeneralPress::Help(HelpInput::Save),
+                };
+                preference(generation, PreferencePress::General(save));
+            }
+            let at = SECTIONS.iter().position(|(shown, _)| *shown == section());
+            let (next, _) = SECTIONS[(at.unwrap_or_default() + step) % SECTIONS.len()];
+            select(next);
+            focus_section(refs, next);
+        });
+    }
     let recheck_microphone = preference.clone();
     effect(move || {
         if visible()
@@ -250,6 +289,7 @@ pub(super) fn content(
         ))
         .child(
             scroll()
+                .keep_content_mounted()
                 .flex_1()
                 .min_w(px(0.0))
                 .child(view().px(px(4.0)).pb(px(12.0)).child(dynamic(move || {
@@ -269,10 +309,11 @@ pub(super) fn content(
                             };
                             general::content(
                                 screen,
+                                move || visible() && section() == Section::General,
                                 appearance,
                                 generation,
                                 preference.clone(),
-                                focus_general,
+                                (editing, focus_general),
                             )
                             .into_element()
                         }
@@ -323,7 +364,7 @@ pub(super) fn content(
                             });
                             when(visible, move || shortcut(Rc::clone(&ask))).into_element()
                         }
-                        Section::About => about_section(screen, preference.clone()),
+                        Section::About => about_section(settings, visible, preference.clone()),
                         Section::Privacy => {
                             let generation = displayed_generation.get();
                             let preference = preference.clone();
@@ -364,13 +405,13 @@ fn section_tabs(
     select: impl Fn(Section) + Clone + 'static,
 ) -> impl IntoElement {
     let strings = catalog();
-    SECTIONS.into_iter().zip(refs).fold(
+    let sections = SECTIONS.into_iter().zip(refs).fold(
         tabs()
             .orientation(Some(Axis::Vertical))
             .accessibility_label(Some(strings.get(Text::Settings).into()))
             .flex_col()
             .flex_shrink_0()
-            .w(width)
+            .w_full()
             .p(px(4.0))
             .gap(px(4.0)),
         |list, ((target, label), control)| {
@@ -381,7 +422,14 @@ fn section_tabs(
                     .on_press(move || select(target)),
             )
         },
-    )
+    );
+    scroll()
+        .keep_content_mounted()
+        // Wider than `width` where larger text needs it: a name never breaks inside a word.
+        .min_w(width)
+        .min_h(px(0.0))
+        .flex_shrink_0()
+        .child(sections)
 }
 
 pub(super) fn welcome_connections(
@@ -427,14 +475,15 @@ fn appearance_section(
 ) -> impl IntoElement {
     let strings = catalog();
     let look = save.clone();
-    let backdrop = save;
+    let backdrop = save.clone();
+    let width = save;
     view()
         .gap(|| px(length(Size::GapGroupHeader, 8.0)))
         .child(title(strings.get(Text::Appearance)))
         .child(appearance_choices(
             screen,
             Text::AppearanceLook,
-            Some(Text::AppearanceLookHelp),
+            caption(strings.get(Text::AppearanceLookHelp)),
             [
                 (Look::MatchSystem, Text::AppearanceSystem),
                 (Look::Dusk, Text::AppearanceDusk),
@@ -455,7 +504,7 @@ fn appearance_section(
                     .child(appearance_choices(
                         screen,
                         Text::AppearanceBackdrop,
-                        Some(Text::AppearanceBackdropHelp),
+                        caption(catalog().get(Text::AppearanceBackdropHelp)),
                         listed
                             .into_iter()
                             .map(|(backdrop, text)| (backdrop, text, preview::backdrop(backdrop))),
@@ -466,8 +515,25 @@ fn appearance_section(
                     .child(caption(catalog().get(Text::AppearanceBackdropNote)))
             })
         }))
+        .child(appearance_choices(
+            screen,
+            Text::AppearanceWidth,
+            caption(move || {
+                let assistant = screen.with(|s| s.general.assistant_saved.clone());
+                catalog().with_names(Text::AppearanceWidthHelp, &assistant)
+            }),
+            [
+                (DockWidth::Small, Text::AppearanceWidthSmall),
+                (DockWidth::Medium, Text::AppearanceWidthMedium),
+                (DockWidth::Large, Text::AppearanceWidthLarge),
+            ]
+            .map(|(width, text)| (width, text, preview::width(width))),
+            move || appearance.saved.get().dock_width,
+            |saving| saving.dock_width,
+            move |choice| width(AppearanceChange::DockWidth(choice)),
+        ))
         .child(not_saved(screen, |refused| {
-            refused.look || refused.backdrop
+            refused.look || refused.backdrop || refused.dock_width
         }))
 }
 
@@ -517,14 +583,21 @@ fn frame_rate(
     let strings = catalog();
     let label = strings.get(Text::AppearanceKumoRate);
     let saving = move || screen.with(|screen| screen.appearance_saving.kumo_rate);
-    let notes = view()
-        .child(caption(strings.get(Text::AppearanceKumoRateHelp)))
-        .child(when(saving, move || {
-            view()
-                .accessibility_live_region(|| LiveRegion::Polite)
-                .child(caption(catalog().get(Text::SettingsSaving)))
-        }))
-        .child(not_saved(screen, |refused| refused.kumo_rate));
+    let status = move || {
+        let strings = catalog();
+        if saving() {
+            return Some(strings.get(Text::SettingsSaving));
+        }
+        screen.with(|screen| {
+            let unsent = screen.appearance_error.kumo_rate;
+            let refused = screen.general.rate_error.as_ref();
+            refused
+                .map(|error| strings.error(error))
+                .or_else(|| unsent.then(|| strings.get(Text::AppearanceNotSaved)))
+        })
+    };
+    let help = caption(strings.get(Text::AppearanceKumoRateHelp));
+    let notes = setting::saving_notes(help, status, []);
     setting::row(label.clone(), notes, move |notes| {
         dropdown(
             label,
@@ -548,7 +621,7 @@ fn frame_rate(
 fn appearance_choices<T: Copy + Eq + 'static>(
     screen: Signal<Screen>,
     label: Text,
-    help: Option<Text>,
+    help: nsh_core::element::Text,
     choices: impl IntoIterator<Item = (T, Text, View)>,
     selected: impl Fn() -> T + Copy + 'static,
     pending: fn(AppearanceFields) -> bool,
@@ -572,11 +645,12 @@ fn appearance_choices<T: Copy + Eq + 'static>(
                         .child(muted(catalog().get(Text::SettingsSaving)))
                 })),
         )
-        .children(help.map(|help| caption(strings.get(help))))
+        .child(help)
         .child(
             radio_group()
                 .accessibility_label(label)
                 .flex_row()
+                .flex_wrap()
                 .gap(px(12.0))
                 .children(choices.into_iter().map(|(value, text, picture)| {
                     let save = save.clone();
@@ -593,10 +667,13 @@ fn appearance_choices<T: Copy + Eq + 'static>(
 
 /// About, whose document presses go under the settings view shown.
 fn about_section(
-    screen: Signal<Screen>,
+    settings: Settings,
+    visible: impl Fn() -> bool + Copy + 'static,
     preference: impl Fn(u64, PreferencePress) + Clone + 'static,
 ) -> AnyElement {
-    about::content(screen, move |document| {
+    let screen = settings.screen;
+    let kumo = about_face(visible, settings.appearance.saved, settings.heard);
+    about::content(screen, visible, kumo, move |document| {
         if let Some(generation) = screen.with_untracked(|s| s.appearance_generation) {
             preference(generation, PreferencePress::Open(document));
         }

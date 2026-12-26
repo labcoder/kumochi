@@ -9,7 +9,8 @@ use kumochi_brain::{
     StartMode, VOICE_WORKER, logging,
 };
 use kumochi_protocol::constants::{
-    self, BRAIN_EXIT_BUSY, BRAIN_EXIT_FOLDER_UNTRUSTED, BRAIN_EXIT_STORE_FULL, ProductIdentity,
+    self, BRAIN_EXIT_BUSY, BRAIN_EXIT_FOLDER_UNTRUSTED, BRAIN_EXIT_STORE_FULL, ParentBoundStart,
+    ProductIdentity,
 };
 
 #[path = "main/platform.rs"]
@@ -23,15 +24,26 @@ const INCOMPLETE: u8 = 70;
 /// commit claim.
 const REFUSED: u8 = 76;
 
+#[cfg(speech_leaf_fixture)]
+use kumochi_brain::platform::speech_fixture::Check as SpeechCheck;
+
 #[derive(PartialEq, Eq)]
 enum Route {
     Detached,
-    ParentBound(StartMode),
+    ParentBound(ParentBoundStart),
     BadArguments,
     Bridge(String),
     Screen,
+    /// The screen worker that makes its picture for the screen marks replay.
+    #[cfg(draw_replay)]
+    ScreenMarks,
     Speech,
+    #[cfg(speech_leaf_fixture)]
+    SpeechLeafCheck(std::path::PathBuf, SpeechCheck),
     Voice,
+    Seal,
+    Svg,
+    ForgetContainers,
     Diagnostic(DevCheck),
 }
 
@@ -46,28 +58,75 @@ enum DevCheck {
     VoiceFetch,
 }
 
+/// Runs the screen worker on `serve` once its log is open.
+fn serve_screen(serve: fn() -> Result<(), kumochi_protocol::frame::FrameError>) -> ExitCode {
+    if logging::init(constants::SCREEN_LOG).is_err() {
+        return ExitCode::FAILURE;
+    }
+    if serve().is_err() {
+        tracing::error!(code = 1, "screen transport failed");
+        return ExitCode::FAILURE;
+    }
+    ExitCode::SUCCESS
+}
+
 fn route(mut args: impl Iterator<Item = OsString>) -> Route {
     match args.next().as_deref() {
-        Some(arg) if arg == PARENT_BOUND => match (args.next(), args.next()) {
-            (None, _) => Route::ParentBound(StartMode::Normal),
-            (Some(mode), None)
-                if mode == constants::DRAW_REPLAY_ARG
-                    && supports(Mode::ParentBound)
-                    && kumochi_brain::draw_replay(StartMode::Draw, ProductIdentity::ACTIVE)
-                        == Ok(StartMode::Draw) =>
-            {
-                Route::ParentBound(StartMode::Draw)
-            }
-            _ => Route::BadArguments,
-        },
+        Some(arg) if arg == PARENT_BOUND => {
+            parent_bound_args(args).map_or(Route::BadArguments, Route::ParentBound)
+        }
         Some(arg) if arg == MCP_BRIDGE => Route::Bridge(
             args.next()
                 .and_then(|arg| arg.into_string().ok())
                 .unwrap_or_default(),
         ),
         Some(arg) if arg == SCREEN_WORKER => Route::Screen,
-        Some(arg) if arg == SPEECH_WORKER => Route::Speech,
+        #[cfg(draw_replay)]
+        Some(arg) if arg == kumochi_brain::SCREEN_MARKS_WORKER => Route::ScreenMarks,
+        Some(arg) if arg == SPEECH_WORKER => {
+            if cfg!(speech_leaf_fixture) && args.next().is_some() {
+                Route::BadArguments
+            } else {
+                Route::Speech
+            }
+        }
+        #[cfg(speech_leaf_fixture)]
+        Some(arg) if arg == kumochi_brain::platform::speech_fixture::CHECK_ARG => {
+            use kumochi_brain::platform::speech_fixture::DECODE_ARG;
+            match (args.next(), args.next(), args.next()) {
+                (Some(path), None, None) => {
+                    Route::SpeechLeafCheck(path.into(), SpeechCheck::Unload)
+                }
+                (Some(path), Some(flag), None)
+                    if cfg!(feature = "speech-leaf-libraries") && flag == DECODE_ARG =>
+                {
+                    Route::SpeechLeafCheck(path.into(), SpeechCheck::Decode)
+                }
+                _ => Route::BadArguments,
+            }
+        }
         Some(arg) if arg == VOICE_WORKER => Route::Voice,
+        Some(arg) if arg == constants::SEAL_WORKER_ARG => {
+            if args.next().is_none() {
+                Route::Seal
+            } else {
+                Route::BadArguments
+            }
+        }
+        Some(arg) if arg == constants::SVG_WORKER_ARG => {
+            if args.next().is_none() {
+                Route::Svg
+            } else {
+                Route::BadArguments
+            }
+        }
+        Some(arg) if arg == constants::FORGET_CONTAINERS_ARG => {
+            if args.next().is_none() {
+                Route::ForgetContainers
+            } else {
+                Route::BadArguments
+            }
+        }
         Some(arg) if arg == constants::IMAGE_CHECK_ARG => Route::Diagnostic(DevCheck::Image),
         Some(arg) if arg == constants::IMAGE_DIAGNOSTIC_ARG => {
             Route::Diagnostic(DevCheck::ImageDiagnostic)
@@ -96,6 +155,35 @@ fn route(mut args: impl Iterator<Item = OsString>) -> Route {
     }
 }
 
+fn parent_bound_args(mut args: impl Iterator<Item = OsString>) -> Option<ParentBoundStart> {
+    let first = args.next();
+    let (mode, budget) = if first
+        .as_deref()
+        .is_some_and(|arg| arg == constants::DRAW_REPLAY_ARG)
+    {
+        if !supports(Mode::ParentBound)
+            || kumochi_brain::draw_replay(StartMode::Draw, ProductIdentity::ACTIVE)
+                != Ok(StartMode::Draw)
+        {
+            return None;
+        }
+        (StartMode::Draw, args.next())
+    } else {
+        (StartMode::Normal, first)
+    };
+    let live_budget = match budget {
+        None => None,
+        Some(arg) if cfg!(debug_assertions) && admits_parent_bound(ProductIdentity::ACTIVE) => {
+            let count = arg.to_str()?.strip_prefix(constants::LIVE_BUDGET_ARG)?;
+            Some(constants::live_budget_count(count)?)
+        }
+        Some(_) => return None,
+    };
+    args.next()
+        .is_none()
+        .then_some(ParentBoundStart { mode, live_budget })
+}
+
 fn gate_shell(mut args: impl Iterator<Item = OsString>) -> Option<std::num::NonZeroU32> {
     if args.next()? != PARENT_BOUND {
         return None;
@@ -106,15 +194,57 @@ fn gate_shell(mut args: impl Iterator<Item = OsString>) -> Option<std::num::NonZ
     (args.next().is_none() && raw == pid.to_string()).then_some(pid)
 }
 
+/// What a scoped Gate brain runs as: the brain for its one shell, that shell's sealing or
+/// drawing worker, which serves nothing outside its container, or the cleanup after the pair.
+#[derive(Debug, PartialEq, Eq)]
+enum Gated {
+    Shell(std::num::NonZeroU32),
+    Seal,
+    Svg,
+    ForgetContainers,
+}
+
+fn gated(args: &[OsString]) -> Option<Gated> {
+    match args {
+        [arg] if arg == constants::SEAL_WORKER_ARG => Some(Gated::Seal),
+        [arg] if arg == constants::SVG_WORKER_ARG => Some(Gated::Svg),
+        [arg] if arg == constants::FORGET_CONTAINERS_ARG => Some(Gated::ForgetContainers),
+        _ => gate_shell(args.iter().cloned()).map(Gated::Shell),
+    }
+}
+
+/// Runs a contained worker, whose exit is all it says of an error, once it has asked Windows not to
+/// report its crash.
+fn serve_contained(serve: fn() -> io::Result<()>) -> ExitCode {
+    kumochi_brain::platform::quiet_failures();
+    match serve() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(_) => ExitCode::FAILURE,
+    }
+}
+
+fn forget_containers() -> ExitCode {
+    match kumochi_brain::forget_containers() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(_) => ExitCode::FAILURE,
+    }
+}
+
 fn main() -> ExitCode {
     if constants::SCOPED_GATE {
-        let Some(pid) = gate_shell(std::env::args_os().skip(1)) else {
-            return ExitCode::from(BAD_ARGUMENTS);
+        let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+        return match gated(&args) {
+            Some(Gated::Shell(pid)) => {
+                if kumochi_brain::platform::admit_gate(pid).is_err() {
+                    return ExitCode::from(REFUSED);
+                }
+                run_detached()
+            }
+            Some(Gated::Seal) => serve_contained(kumochi_brain::seal_worker::serve),
+            Some(Gated::Svg) => serve_contained(kumochi_brain::svg_worker::serve),
+            Some(Gated::ForgetContainers) => forget_containers(),
+            None => ExitCode::from(BAD_ARGUMENTS),
         };
-        if kumochi_brain::platform::admit_gate(pid).is_err() {
-            return ExitCode::from(REFUSED);
-        }
-        return run_detached();
     }
     let route = route(std::env::args_os().skip(1));
     let mode = if matches!(route, Route::ParentBound(_)) {
@@ -124,6 +254,10 @@ fn main() -> ExitCode {
     };
     match route {
         Route::BadArguments => ExitCode::from(BAD_ARGUMENTS),
+        #[cfg(speech_leaf_fixture)]
+        Route::Speech => ExitCode::from(platform::speech_leaf()),
+        #[cfg(speech_leaf_fixture)]
+        Route::SpeechLeafCheck(path, check) => ExitCode::from(speech_leaf_check(&path, check)),
         _ if !supports(mode) => ExitCode::from(UNAVAILABLE),
         Route::ParentBound(start) => ExitCode::from(parent_bound(start)),
         Route::Detached => run_detached(),
@@ -134,16 +268,10 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
-        Route::Screen => {
-            if logging::init(constants::SCREEN_LOG).is_err() {
-                return ExitCode::FAILURE;
-            }
-            if kumochi_brain::screen::serve().is_err() {
-                tracing::error!(code = 1, "screen transport failed");
-                return ExitCode::FAILURE;
-            }
-            ExitCode::SUCCESS
-        }
+        Route::Screen => serve_screen(kumochi_brain::screen::serve),
+        #[cfg(draw_replay)]
+        Route::ScreenMarks => serve_screen(kumochi_brain::screen::serve_marks),
+        #[cfg(not(speech_leaf_fixture))]
         Route::Speech => {
             if logging::init(constants::SPEECH_LOG).is_err() {
                 return ExitCode::FAILURE;
@@ -161,20 +289,40 @@ fn main() -> ExitCode {
             }
             ExitCode::SUCCESS
         }
+        Route::Seal => serve_contained(kumochi_brain::seal_worker::serve),
+        Route::Svg => serve_contained(kumochi_brain::svg_worker::serve),
+        Route::ForgetContainers => forget_containers(),
         Route::Diagnostic(diagnostic) => run_diagnostic(diagnostic),
+    }
+}
+
+#[cfg(speech_leaf_fixture)]
+fn speech_leaf_check(path: &std::path::Path, check: SpeechCheck) -> u8 {
+    use std::io::Write as _;
+
+    match kumochi_brain::platform::speech_fixture::check(path, check) {
+        Ok(elapsed) => {
+            let receipt = check.receipt();
+            if writeln!(io::stdout().lock(), "{receipt}{}", elapsed.as_micros()).is_ok() {
+                0
+            } else {
+                INCOMPLETE
+            }
+        }
+        Err(error) => parent_bound_exit(Err(error)),
     }
 }
 
 /// Takes descriptors 3 and 4 only after the mode and identity checks, and before anything else in
 /// the process can open a descriptor. Only a supporting build's Dev edition gets that far.
-fn parent_bound(mode: StartMode) -> u8 {
+fn parent_bound(start: ParentBoundStart) -> u8 {
     if !admits_parent_bound(ProductIdentity::ACTIVE) {
         return UNAVAILABLE;
     }
     let Ok(fds) = platform::claim_inherited() else {
         return REFUSED;
     };
-    parent_bound_exit(kumochi_brain::run_parent_bound(fds, mode))
+    parent_bound_exit(kumochi_brain::run_parent_bound(fds, start))
 }
 
 fn parent_bound_exit(ran: Result<(), ParentBoundError>) -> u8 {

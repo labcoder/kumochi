@@ -13,7 +13,7 @@
 use super::expression::Motion;
 use super::frame::FrameState;
 use super::look::Look;
-use super::math::{Vec2, mix, smin, smoothstep, v2, v3};
+use super::math::{Rect, Vec2, mix, smin, smoothstep, v2, v3};
 use super::raster::{finish, surface, to_u8};
 use super::shape::{Framing, Silhouette};
 
@@ -44,13 +44,6 @@ const BODY_REACH: f32 = 0.5 + FILLET;
 const TILE: usize = 8;
 /// The largest scale the goo is shaded at; above it GPUI scales the image up.
 pub const MAX_SCALE: f32 = 1.0;
-
-/// A rectangle in logical pixels.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Rect {
-    pub origin: Vec2,
-    pub size: Vec2,
-}
 
 /// A tapered capsule: from, to, and its radius at each end.
 type Segment = (Vec2, Vec2, f32, f32);
@@ -671,13 +664,12 @@ fn tapered(p: Vec2, a: Vec2, b: Vec2, ra: f32, rb: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::{
-        Curve, GooMismatch, GooShader, MAX_SCALE, Neck, Piece, Rect, SNAP_LEN, State, pixels,
-        tapered,
+        Curve, GooMismatch, GooShader, MAX_SCALE, Neck, Piece, SNAP_LEN, State, pixels, tapered,
     };
     use crate::presence::kumo::expression::Motion;
     use crate::presence::kumo::frame::FrameState;
     use crate::presence::kumo::look::Look;
-    use crate::presence::kumo::math::{Vec2, v2};
+    use crate::presence::kumo::math::{Rect, Vec2, v2};
     use crate::presence::kumo::shape::Silhouette;
 
     const FRAME: f32 = 1.0 / 72.0;

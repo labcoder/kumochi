@@ -45,7 +45,7 @@ fn a_model_unavailable_refusal_is_not_busy() {
     assert!(runs.ask_repeat(EVENT, RepeatHow::TryAgain));
     let page = page(Some(RepeatHow::TryAgain));
     assert_eq!(
-        runs.decide_repeat(Admission::Proceed, &page, |_| Ok(())),
+        runs.decide_repeat(Admission::Proceed, &page, None, |_| Ok(())),
         RepeatDecision::Sent
     );
     let reason = ErrorKey::ModelUnavailable.into();
@@ -68,7 +68,7 @@ fn a_press_sends_the_event_once_and_its_refusal_puts_nothing_back() {
     let mut sent = Vec::new();
     let page = page(Some(RepeatHow::TryAgain));
     assert_eq!(
-        runs.decide_repeat(Admission::Proceed, &page, |message| {
+        runs.decide_repeat(Admission::Proceed, &page, None, |message| {
             sent.push(message);
             Ok(())
         }),
@@ -81,7 +81,7 @@ fn a_press_sends_the_event_once_and_its_refusal_puts_nothing_back() {
         "a press while it goes"
     );
     assert_eq!(
-        runs.decide_repeat(Admission::Proceed, &page, |_| panic!("used up")),
+        runs.decide_repeat(Admission::Proceed, &page, None, |_| panic!("used up")),
         RepeatDecision::Ignore
     );
     assert_eq!(
@@ -103,7 +103,7 @@ fn its_runs_first_state_settles_the_row() {
     assert!(runs.ask_repeat(EVENT, RepeatHow::AskAgain));
     let page = page(Some(RepeatHow::AskAgain));
     assert_eq!(
-        runs.decide_repeat(Admission::Proceed, page, |_| Ok(())),
+        runs.decide_repeat(Admission::Proceed, page, None, |_| Ok(())),
         RepeatDecision::Sent
     );
     assert_eq!(runs.asking(EVENT), Asking::Sending);
@@ -171,7 +171,7 @@ fn each_check_at_the_decision_refuses_with_its_reason_and_uses_the_press_up() {
         assert!(runs.ask_repeat(EVENT, RepeatHow::TryAgain));
         setup(&mut runs);
         assert_eq!(
-            runs.decide_repeat(admission, page(offered), |_| panic!("refused")),
+            runs.decide_repeat(admission, page(offered), None, |_| panic!("refused")),
             RepeatDecision::Refused(why),
             "case {n}"
         );
@@ -180,6 +180,7 @@ fn each_check_at_the_decision_refuses_with_its_reason_and_uses_the_press_up() {
             runs.decide_repeat(
                 Admission::Proceed,
                 page(Some(RepeatHow::TryAgain)),
+                None,
                 |_| panic!("used up")
             ),
             RepeatDecision::Ignore,
@@ -201,6 +202,7 @@ fn a_send_says_whether_the_pair_refused_or_is_gone() {
             runs.decide_repeat(
                 Admission::Proceed,
                 page(Some(RepeatHow::TryAgain)),
+                None,
                 |_| Err(denied)
             ),
             RepeatDecision::Refused(why),
@@ -211,12 +213,12 @@ fn a_send_says_whether_the_pair_refused_or_is_gone() {
 }
 
 #[test]
-fn a_wait_keeps_the_press_and_a_working_task_is_refused_never_asked_about() {
+fn a_wait_keeps_the_press_and_a_working_task_is_asked_about_first() {
     let mut runs = ready();
     let page = page(Some(RepeatHow::AskAgain));
     assert!(runs.ask_repeat(EVENT, RepeatHow::AskAgain));
     assert_eq!(
-        runs.decide_repeat(Admission::Wait, &page, |_| panic!("waits")),
+        runs.decide_repeat(Admission::Wait, &page, None, |_| panic!("waits")),
         RepeatDecision::Wait
     );
     assert_eq!(runs.asking(EVENT), Asking::Sending);
@@ -226,29 +228,67 @@ fn a_wait_keeps_the_press_and_a_working_task_is_refused_never_asked_about() {
     };
     runs.apply_state(working.run, working.thread, Phase::Thinking, None);
     assert_eq!(
-        runs.decide_repeat(Admission::Proceed, &page, |_| panic!("starts no send")),
-        RepeatDecision::Refused(RepeatRefusal::TaskWorking)
+        runs.decide_repeat(Admission::Proceed, &page, None, |_| panic!("asks first")),
+        RepeatDecision::Ask(working)
     );
+    assert_eq!(runs.repeat_asked(), Some(EVENT));
+    let mut sent = Vec::new();
     assert_eq!(
-        runs.asking(EVENT),
-        Asking::Refused(RepeatRefusal::TaskWorking)
+        runs.decide_repeat(Admission::Proceed, &page, Some(working), |message| {
+            sent.push(message);
+            Ok(())
+        }),
+        RepeatDecision::Sent
     );
-    // Even a press that named the working task sends nothing: a repeat can't stop it.
-    assert!(runs.ask_repeat(EVENT, RepeatHow::AskAgain));
-    assert_eq!(
-        runs.decide_repeat(Admission::Proceed, &page, |_| panic!("starts no send")),
-        RepeatDecision::Refused(RepeatRefusal::TaskWorking)
-    );
+    assert_eq!(sent, [repeat(1, RepeatHow::AskAgain, Some(working))]);
 
     let mut runs = ready();
     runs.apply_state(working.run, working.thread, Phase::Thinking, None);
     assert!(runs.ask_repeat(EVENT, RepeatHow::AskAgain));
+    assert_eq!(
+        runs.decide_repeat(Admission::Proceed, &page, None, |_| panic!("asks first")),
+        RepeatDecision::Ask(working)
+    );
     runs.drop_repeat();
     assert_eq!(runs.asking(EVENT), Asking::Idle, "Not now drops it");
     assert_eq!(
-        runs.decide_repeat(Admission::Proceed, &page, |_| panic!("dropped")),
+        runs.decide_repeat(Admission::Proceed, &page, Some(working), |_| panic!(
+            "dropped"
+        )),
         RepeatDecision::Ignore
     );
+}
+
+/// A confirmed task must be the one working: a confirmation for another task, or for one while
+/// nothing works, is refused as Busy and sends nothing.
+/// Mutation: drop the `working != confirmed` refusal in `decide_repeat`.
+#[test]
+fn a_confirmation_for_a_task_that_is_not_working_is_refused() {
+    let working = WorkingTask {
+        thread: ThreadId(8),
+        run: RunId(2),
+    };
+    let stale = WorkingTask {
+        thread: ThreadId(9),
+        run: RunId(3),
+    };
+    for (live, confirmed) in [(Some(working), stale), (None, working)] {
+        let mut runs = ready();
+        if let Some(live) = live {
+            runs.apply_state(live.run, live.thread, Phase::Thinking, None);
+        }
+        assert!(runs.ask_repeat(EVENT, RepeatHow::AskAgain));
+        assert_eq!(
+            runs.decide_repeat(
+                Admission::Proceed,
+                page(Some(RepeatHow::AskAgain)),
+                Some(confirmed),
+                |_| panic!("a mismatched confirmation sends nothing"),
+            ),
+            RepeatDecision::Refused(RepeatRefusal::Busy)
+        );
+        assert_eq!(runs.asking(EVENT), Asking::Refused(RepeatRefusal::Busy));
+    }
 }
 
 #[test]
@@ -266,7 +306,7 @@ fn a_store_refusal_settles_its_repeat_and_keeps_the_live_run_stoppable() {
     assert!(runs.ask_repeat(EVENT, RepeatHow::TryAgain));
     let page = page(Some(RepeatHow::TryAgain));
     assert_eq!(
-        runs.decide_repeat(Admission::Proceed, &page, |_| Ok(())),
+        runs.decide_repeat(Admission::Proceed, &page, None, |_| Ok(())),
         RepeatDecision::Sent
     );
     let reason: UserError = ErrorKey::NotRepeatable.into();

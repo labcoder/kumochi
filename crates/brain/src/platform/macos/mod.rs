@@ -17,50 +17,56 @@ pub(super) mod credential;
 pub(super) mod held_store;
 pub(super) mod instance;
 #[cfg_attr(
-    not(test),
+    not(any(test, speech_leaf_fixture)),
     expect(
         dead_code,
-        reason = "the macOS speech worker loop arms it before serving (OSC-1159)"
+        reason = "Mac leaf routes stay dormant until the signed composition passes"
     )
 )]
-#[expect(unsafe_code, reason = "a worker whose brain is gone ends with _exit")]
+#[expect(
+    unsafe_code,
+    reason = "the leaf checks inherited descriptors and code identity and ends with _exit"
+)]
 pub(super) mod leaf;
 pub(super) mod log;
+#[expect(unsafe_code, reason = "reads the installed memory from sysctl")]
+pub(super) mod memory;
 #[expect(
     unsafe_code,
     reason = "the parent watch owns Darwin process and kqueue calls"
 )]
 pub(super) mod parent;
 pub(super) mod settings;
+#[cfg(speech_leaf_fixture)]
+pub mod speech_fixture;
+#[cfg(speech_leaf_fixture)]
+#[expect(
+    unsafe_code,
+    reason = "Security validates signed speech code and its live status"
+)]
+mod speech_package;
 
 /// Parent-bound is the one launch with an adapter here: a private process group and the
-/// original-parent watch. It's runtime-enabled only in a `first-light` build, until a held store
-/// and an admitted log land, and staged otherwise.
+/// original-parent watch, on every build.
 pub(super) const fn launch_containment(mode: super::Mode) -> super::Containment {
     match mode {
-        super::Mode::ParentBound if cfg!(feature = "first-light") => {
+        super::Mode::ParentBound => {
             super::Containment::RuntimeEnabled(super::ContainmentTier::Group)
         }
-        super::Mode::ParentBound => super::Containment::Staged(super::ContainmentTier::Group),
         super::Mode::Detached => super::Containment::Unsupported,
     }
 }
 
 #[cfg(test)]
 #[test]
-fn only_parent_bound_has_a_group_tier_and_first_light_enables_it() {
+fn only_parent_bound_has_a_group_tier_and_every_build_enables_it() {
     use super::{Containment, ContainmentTier, Mode, containment, supports};
 
-    let first_light = cfg!(feature = "first-light");
     assert!(!supports(Mode::Detached));
-    assert_eq!(supports(Mode::ParentBound), first_light);
+    assert!(supports(Mode::ParentBound));
     assert_eq!(containment(Mode::Detached), Containment::Unsupported);
     assert_eq!(
         containment(Mode::ParentBound),
-        if first_light {
-            Containment::RuntimeEnabled(ContainmentTier::Group)
-        } else {
-            Containment::Staged(ContainmentTier::Group)
-        }
+        Containment::RuntimeEnabled(ContainmentTier::Group)
     );
 }

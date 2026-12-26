@@ -1,7 +1,8 @@
 //! V1 drawing effects share the coordinator's run fences, store FIFO and clear debt.
 
 use kumochi_protocol::message::{
-    DataToShell, Narration, RunId, SceneId, SegmentId, SegmentStart, StepRef, ThreadId,
+    ConnectionKind, DataToShell, Narration, RunId, SceneId, SegmentId, SegmentStart, StepRef,
+    ThreadId,
 };
 use kumochi_scene::display::TextMetricsV1;
 use kumochi_scene::record::Start;
@@ -45,7 +46,9 @@ impl Coordinator {
             .expect("the resolved run is current");
         let allocating = matches!(
             draw,
-            dispatch::DrawAction::Complete(_) | dispatch::DrawAction::Start
+            dispatch::DrawAction::Complete(_)
+                | dispatch::DrawAction::Small(_)
+                | dispatch::DrawAction::Start
         );
         if allocating
             && current.draw_calls.len()
@@ -102,6 +105,12 @@ impl Coordinator {
                 call,
                 error,
             },
+            dispatch::DrawAction::Small(args) => {
+                let Some(input) = current.small_input(call, args) else {
+                    return ended;
+                };
+                input
+            }
             dispatch::DrawAction::Start => return Dispatch::Committing,
             dispatch::DrawAction::Record { index, bytes } => crate::drawing::Input::Record {
                 thread,
@@ -117,18 +126,37 @@ impl Coordinator {
                 error,
             },
         };
-        let recipient = self
-            .current
-            .live()
-            .and_then(|run| run.picture_recipient.clone());
+        let policy = self.pin_drawing_custody(key);
+        if self.drawing_input_with(input, policy, effects).is_err() {
+            self.drawn(key, ToolOutput::Error(ToolError::Ended), effects);
+        }
+        Dispatch::Committing
+    }
+
+    fn pin_drawing_custody(&mut self, key: &LedgerKey) -> crate::drawing::RedrawPolicy {
+        use crate::drawing::RedrawPolicy;
+
+        let live = self.current.live();
+        let recipient = live.and_then(|run| run.picture_recipient.clone());
+        let route = live.and_then(|run| run.route);
+        if let Some(route) = route.filter(|route| route.kind == ConnectionKind::LocalChat) {
+            self.drawing.local_author(key.run, route.tag);
+        }
         self.drawing.author(key.run, recipient.as_ref());
         if let Some(canvas) = self.canvas() {
             self.drawing.canvas(key.run, canvas, recipient.as_ref());
         }
-        if self.drawing_input(input, effects).is_err() {
-            self.drawn(key, ToolOutput::Error(ToolError::Ended), effects);
+        let after_paint = route.is_some_and(|route| match key.route {
+            dispatch::Route::Model | dispatch::Route::ModelRound(_) => {
+                route.kind != ConnectionKind::LocalChat
+            }
+            dispatch::Route::Mcp(_) => route.kind == ConnectionKind::ClaudeCode,
+        });
+        if after_paint {
+            RedrawPolicy::AfterPaint
+        } else {
+            RedrawPolicy::Legacy
         }
-        Dispatch::Committing
     }
 
     /// What a screen scene of the current run may be drawn on, asked as the request that sent
@@ -145,6 +173,13 @@ impl Coordinator {
 
     pub(crate) fn drawing_described(&mut self) {
         self.drawing_held.clear();
+    }
+
+    /// Whether a pending delete holds back a step `run` drew.
+    pub(super) fn holds_step(&self, run: RunId) -> bool {
+        self.drawing_held.iter().any(|(_, frame, _)| {
+            matches!(frame, DataToShell::SceneStepCommit { run: source, .. } if *source == run)
+        })
     }
 
     pub(super) fn data_end(&mut self, run: RunId, thread: ThreadId, effects: &mut Vec<Effect>) {
@@ -215,7 +250,7 @@ impl Coordinator {
             self.drawing_output(
                 Output {
                     effects: vec![Effect::Store(StoreOp::ClearScenes { scenes })],
-                    calls: Vec::new(),
+                    ..Output::default()
                 },
                 &mut effects,
             );
@@ -279,9 +314,23 @@ impl Coordinator {
         input: Input,
         effects: &mut Vec<Effect>,
     ) -> Result<(), Stale> {
+        self.drawing_input_with(input, crate::drawing::RedrawPolicy::Legacy, effects)
+    }
+
+    fn drawing_input_with(
+        &mut self,
+        input: Input,
+        policy: crate::drawing::RedrawPolicy,
+        effects: &mut Vec<Effect>,
+    ) -> Result<(), Stale> {
         match &input {
             Input::Call { thread, run, .. }
             | Input::CheckedCall { thread, run, .. }
+            | Input::SmallCall {
+                thread,
+                build: BuildKey { run, .. },
+                ..
+            }
             | Input::Rejected { thread, run, .. }
             | Input::Record { thread, run, .. }
             | Input::CallFinished { thread, run, .. } => {
@@ -303,7 +352,7 @@ impl Coordinator {
             Input::StepFailed { run, scene, .. } => Some((*run, *scene)),
             _ => None,
         };
-        let output = self.drawing.handle(input)?;
+        let output = self.drawing.handle_with(input, policy)?;
         self.drawing_output(output, effects);
         if let Some((run, scene)) = failed {
             self.step_failed(run, scene, effects);
@@ -317,6 +366,7 @@ impl Coordinator {
     }
 
     fn apply_drawing_output(&mut self, output: Output, effects: &mut Vec<Effect>) {
+        self.dismiss_from_key_digest(&output.dismissed);
         for effect in output.effects {
             if let Effect::Data(message) = &effect
                 && let Some(thread) = scene_id(message).and_then(|scene| self.drawing.thread(scene))
@@ -418,7 +468,7 @@ impl Coordinator {
             && let Some(reply) = &mut current.reply
         {
             let start = match step.start {
-                Start::Speech if !plain_say => SegmentStart::Speech,
+                Start::Speech if !plain_say && reply.times_steps() => SegmentStart::Speech,
                 Start::Speech | Start::Now | Start::After { .. } => SegmentStart::Plain,
             };
             let step = StepRef {
@@ -522,7 +572,9 @@ impl Coordinator {
             if let Some(reply) = &mut run.reply {
                 reply.unspoken_text(line.len());
             }
+            let start = run.progress.delivered_bytes;
             Self::carry_reply_text(run, &line, effects);
+            speech::unsegmented_hint(run, start, effects);
         }
         self.drawing_output(output, effects);
         drop(self.drawing_reply.take_if(|held| held.serial == serial));
@@ -612,6 +664,24 @@ impl Coordinator {
         }
     }
 
+    /// The user or the shell clears the scenes `cleared` picks, which are still as they were.
+    pub(super) fn clears_from_key_digest(&mut self, cleared: impl Fn(SceneId) -> bool) {
+        let left = self.drawing.listable(cleared);
+        self.dismiss_from_key_digest(&left);
+    }
+
+    /// Scenes left the screen from these states: a live run whose first round listed one so goes
+    /// on without watching it.
+    fn dismiss_from_key_digest(&mut self, left: &[crate::drawing::PrivateScene]) {
+        if let Some(carried) = self
+            .current
+            .live_mut()
+            .and_then(|run| run.key_digest.as_mut())
+        {
+            carried.dismissed(left);
+        }
+    }
+
     pub(super) fn drawing_settle(&mut self, effects: &mut Vec<Effect>) {
         let output = self.drawing.clears_pending(self.clearing.len());
         self.drawing_output(output, effects);
@@ -635,10 +705,27 @@ impl Coordinator {
         self.drawing_output(
             Output {
                 effects: retried,
-                calls: Vec::new(),
+                ..Output::default()
             },
             effects,
         );
+    }
+}
+
+impl super::Run {
+    fn small_input(&self, call: crate::engines::CallId, args: Vec<u8>) -> Option<Input> {
+        let route = self
+            .route
+            .filter(|route| route.kind == ConnectionKind::LocalChat)?;
+        let build = self.build.as_ref()?;
+        let targets = build.drawings.small_targets_on(route.tag);
+        Some(Input::SmallCall {
+            thread: self.thread,
+            build: build.key(),
+            call,
+            targets: targets.to_vec(),
+            args,
+        })
     }
 }
 

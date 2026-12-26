@@ -7,10 +7,13 @@
 use serde::{Deserialize, Serialize};
 
 use crate::Secret;
-use crate::geometry::{PhysicalPoint, PhysicalRect, PointerPath, ReleasePointer, WindowRef};
+use crate::geometry::{
+    DisplayId, PhysicalPoint, PhysicalRect, PointerPath, ReleasePointer, VisibleTrail, WindowRef,
+};
 pub use kumochi_scene::display::TextMetricsV1;
 
 mod account;
+mod attach;
 mod connections;
 mod content;
 mod erase;
@@ -18,6 +21,7 @@ mod error;
 #[macro_use]
 mod github;
 mod issues;
+mod local;
 mod pages;
 mod scenes;
 #[macro_use]
@@ -31,6 +35,7 @@ pub use account::{
     AccountEmail, AccountOp, AccountRecovery, AccountView, Cleanup, EmailError, MANAGE_USAGE_URL,
     MAX_EMAIL_BYTES, PlanState, SavedSignInFailure,
 };
+pub use attach::{IMAGE_UPLOAD_TIME, ImageBytes, MAX_IMAGE_BYTES, MAX_IMAGE_CHUNK};
 pub use connections::{
     ANTHROPIC_KEY_BYTES, ClaudeCodeView, ClaudeVersion, ConnectionKind, ConnectionOp,
     ConnectionsView, KeyCheckFailure, KeyCheckOutcome, KeyRecoveryRead, KeyRejection,
@@ -52,11 +57,15 @@ pub use issues::{
     LookupResult, MAX_ISSUE_BODY_BYTES, MAX_ISSUE_CARDS, MAX_ISSUE_REVIEWS, MAX_ISSUE_TITLE_CHARS,
     StateVersion,
 };
+pub use local::{
+    LocalModelList, LocalModelRow, LocalServer, LocalServerState, LocalServerView, LoopbackAddress,
+    LoopbackError,
+};
 pub use pages::{
-    DeliveryProof, EventId, HistoryFailure, HistoryFailureCause, MAX_LAST_LINE_BYTES, PageEvent,
-    PageEventKind, PageOf, RepeatHow, TaskCounts, TaskEdge, TaskFact, TaskResult, TaskRun,
-    TaskRunOutcome, TaskSeek, TaskState, TaskTotals, TaskWorking, ThreadCursor, ThreadRow,
-    WorkingTask,
+    DeliveryProof, EventId, FallbackReason, HistoryFailure, HistoryFailureCause,
+    MAX_LAST_LINE_BYTES, PageEvent, PageEventKind, PageOf, RepeatHow, TaskCounts, TaskEdge,
+    TaskFact, TaskResult, TaskRun, TaskRunOutcome, TaskSeek, TaskState, TaskTotals, TaskWorking,
+    ThreadCursor, ThreadRow, WorkingTask,
 };
 pub use scenes::{
     MAX_SCENE_LOG_ENTRIES, MAX_SCENE_SNAPSHOT_BYTES, MAX_SCENE_STAGING_BYTES, SceneCut, SceneCuts,
@@ -65,25 +74,27 @@ pub use scenes::{
 };
 pub use settings::{
     AppearanceSettings, AssistantName, Backdrop, DEFAULT_HOLD_TO_TALK, DEFAULT_SCREEN_HOLDS,
-    DEFAULT_SHOW_SCREEN, DEFAULT_WARN_ON_WORKING_QUIT, DockEdge, DockPosition, HelpError,
-    HelpInstructions, KumoRate, Look, MAX_HELP_CHARS, MAX_NAME_CHARS, MaxFrameRate, MicrophoneId,
-    NameError, NotACap, OnboardingStep, SettingsOp, SettingsView, SttUnload, UserName,
+    DEFAULT_SHOW_SCREEN, DEFAULT_WARN_ON_WORKING_QUIT, DockEdge, DockPosition, DockWidth,
+    HelpError, HelpInstructions, KumoRate, Look, MAX_HELP_CHARS, MAX_NAME_CHARS, MaxFrameRate,
+    MicrophoneId, NameError, NotACap, OnboardingStep, Permille, SettingsOp, SettingsView,
+    SttUnload, UserName,
 };
 pub use shortcut::{InvalidShortcutChord, ShortcutChord, ShortcutView};
 pub use threads::{
-    ChoiceRead, ChoiceRev, Effort, EffortSet, EffortSetError, LISTED_MODELS_CALL_TOOLS,
-    MAX_MODEL_NAME_CHARS, MAX_MODELS, MAX_SLUG_BYTES, MAX_TITLE_CHARS, ModelChoice, ModelInfo,
-    ModelName, ModelSlug, SavedChoice, SlugError, ThreadKind, ThreadOp, ThreadTitle,
-    effective_effort,
+    AppName, AppNameError, ChoiceRead, ChoiceRev, Effort, EffortSet, EffortSetError,
+    LISTED_MODELS_CALL_TOOLS, LocalModelError, LocalModelId, MAX_APP_NAME_CHARS,
+    MAX_LOCAL_MODEL_BYTES, MAX_MODEL_NAME_CHARS, MAX_MODELS, MAX_SLUG_BYTES, MAX_TITLE_CHARS,
+    ModelChoice, ModelInfo, ModelName, ModelSlug, SavedChoice, SlugError, ThreadKind, ThreadOp,
+    ThreadTitle, admit_effort, effective_effort,
 };
 pub use tuning::{HOLD_DRAIN_TIMEOUT_MS, HOLD_START_TIMEOUT_MS, ShellTuning};
 pub use voice::{
-    Cursor, HoldFailure, HoldStatus, MAX_AHEAD_SEGMENTS, MAX_HOLD_CHUNKS, MAX_MIC_SAMPLES,
-    MAX_RATE, MAX_SAY_BYTES, MAX_SEGMENT_SECONDS, MAX_SEGMENTS_PER_RUN, MAX_SPEECH_SAMPLES,
-    MAX_TRANSCRIPT_BYTES, MAX_UNPLAYED_SECONDS, MIN_RATE, MicPcm, Narration, OutputGeneration,
-    PROGRESS_INTERVAL_MS, PartState, SegmentId, SegmentStart, SpeechDecision, SpeechDispatch,
-    SpeechPcm, SpeechPromise, SpeechRetirement, StepRef, Transcript, VoiceBound, VoiceView,
-    check_rate,
+    CardVoice, Cursor, HoldFailure, HoldStatus, MAX_AHEAD_SEGMENTS, MAX_HOLD_CHUNKS,
+    MAX_MIC_SAMPLES, MAX_RATE, MAX_SAY_BYTES, MAX_SEGMENT_SECONDS, MAX_SEGMENTS_PER_RUN,
+    MAX_SPEECH_SAMPLES, MAX_TRANSCRIPT_BYTES, MAX_UNPLAYED_SECONDS, MIN_RATE, MicPcm, Narration,
+    OutputGeneration, PROGRESS_INTERVAL_MS, PartState, SegmentId, SegmentStart, SpeechDecision,
+    SpeechDispatch, SpeechPcm, SpeechPromise, SpeechRetirement, SpokenLanguage, StepRef,
+    Transcript, VoiceBound, VoiceView, check_rate,
 };
 pub use work::{CallOutcome, Tool, Work};
 
@@ -131,8 +142,8 @@ pub struct ThreadId(pub u64);
 )]
 pub struct RunId(pub u64);
 
-/// Who a hold's picture goes to: a model on a route, at any effort.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// Who a hold's picture goes to: a model on a route, at any effort. `Debug` prints neither.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScreenRecipient {
     /// The route.
     pub connection: ConnectionKind,
@@ -140,11 +151,17 @@ pub struct ScreenRecipient {
     pub slug: ModelSlug,
 }
 
+impl std::fmt::Debug for ScreenRecipient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ScreenRecipient").finish_non_exhaustive()
+    }
+}
+
 /// A hold gesture, counted up by the shell on each connection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GestureId(pub u32);
 
-/// Names one `ScreenHolds::On` offer: the brain counts it up on each connection, from
+/// Names one `ScreenHolds::On` or `TypedOnly` offer: the brain counts it up on each connection, from
 /// [`Self::FIRST`], whenever what the offer authorizes changes. 0 never decodes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NoticeRevision(pub std::num::NonZeroU64);
@@ -208,7 +225,7 @@ pub enum RunOrigin {
     },
 }
 
-/// Whether a typed submit requests screen context. The brain refuses both screen choices in order,
+/// Whether a typed submit requests screen context. The brain refuses the screen choices in order,
 /// each answered by [`ControlToShell::TurnRefused`] and [`ControlToShell::CaptureFailed`], until
 /// it admits typed screen turns.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -222,6 +239,17 @@ pub enum ScreenChoice {
     },
     /// Include the display under the pointer, covered as [`TypedRelease`] says. Appended.
     Screen(Box<TypedRelease>),
+    /// Include the image uploaded for this turn by [`DataToBrain::ImageBegin`], for the model the
+    /// shell showed it going to. The brain refuses it in order until it admits attached images.
+    /// Appended.
+    Attached(ScreenRecipient),
+    /// [`Self::Attached`], with words written for the model on this computer that the user sent on
+    /// to the image's own model. Until a request carries them there, no other cloud model may have
+    /// them. Appended.
+    AttachedSentOn(ScreenRecipient),
+    /// [`Self::Screen`], with words like [`Self::AttachedSentOn`]'s, sent on to this model. The
+    /// brain refuses the turn if another would answer. Appended.
+    ScreenSentOn(Box<TypedRelease>, ScreenRecipient),
 }
 
 /// A typed send's covered screen, as a hold's [`ControlToBrain::ScreenRelease`] gives one.
@@ -236,6 +264,8 @@ pub struct TypedRelease {
     pub excluded_qpc: u64,
     /// The pointer at send, which picks the display.
     pub pointer: ReleasePointer,
+    /// The display under that pointer as the shell read it; none where the system names none.
+    pub display: Option<DisplayId>,
     /// The offer revision the screen check was ticked under.
     pub notice: NoticeRevision,
 }
@@ -408,7 +438,8 @@ pub enum ControlToBrain {
         /// Every known visible v1 scene's activated revision and finished objects.
         cuts: SceneCuts,
     },
-    /// The first paint containing a step; ordered before later cuts on this control pipe.
+    /// A step's first paint, or an activated screen step with all its marks dismissed by the user.
+    /// Ordered before later cuts on this control pipe.
     StepShown {
         /// The run that committed the step.
         run: RunId,
@@ -675,14 +706,16 @@ pub enum ControlToBrain {
         action: VoicePreviewAction,
     },
     /// The user stopped typed turns before the brain named their runs: no screen is captured or
-    /// sent for a [`ScreenChoice::Screen`] turn numbered at or below `through`. Appended.
+    /// sent, and no attached image is kept, for a turn with a picture numbered at or below
+    /// `through`. Appended.
     CancelPictured {
         /// The highest stopped turn on this connection.
         through: u32,
     },
     /// Asks the brain to make its [`ControlToShell::ScreenHolds`] speak for this model, the shown
-    /// chat's own committed choice; none for the default. Answered by exactly one `ScreenHolds`.
-    /// It authorizes nothing. Appended.
+    /// chat's own committed choice; none for the default. Answered by exactly one
+    /// [`ControlToShell::ScreenOfferAnswered`], or the pair is lost. It authorizes nothing.
+    /// Appended.
     ScreenOfferFor(Option<ScreenRecipient>),
     /// The user asked to load a preview of one link, by clicking "Load preview" on it. The brain
     /// fetches only the page's Open Graph title and description. Answered by one
@@ -700,6 +733,67 @@ pub enum ControlToBrain {
     CancelLinkPreview {
         /// The request number to stop.
         request: u32,
+    },
+    /// Releases a screen hold like `ScreenRelease`, carrying only ink that was visible.
+    ScreenReleaseVisible {
+        /// The released gesture.
+        gesture: GestureId,
+        /// The exclusion lease protecting capture.
+        lease: LeaseGeneration,
+        /// When the keys were released, in QPC ticks.
+        t_qpc: u64,
+        /// When the last window was excluded, in QPC ticks.
+        excluded_qpc: u64,
+        /// The pointer at release, which picks the display.
+        pointer: ReleasePointer,
+        /// The display under that pointer as the shell read it; none where the system names none.
+        display: Option<DisplayId>,
+        /// The visible trail and its display. An empty path means no ink.
+        ink: Box<VisibleTrail>,
+        /// The offer the hold was armed under.
+        notice: Option<NoticeRevision>,
+    },
+    /// Dismiss one presented overlay card. It is not a run Stop or a bulk clear. Appended.
+    DismissDrawing {
+        /// The card's scene.
+        scene: SceneId,
+        /// The highest committed revision known at confirmation.
+        revision: u32,
+        /// The revision of the last known effective cut, or zero.
+        cut_revision: u32,
+    },
+    /// The shell has already cleared exactly these scenes, without the user asking for a clear.
+    /// Unlike [`ControlToBrain::ClearDrawing`], a draw call that has stored no step goes on.
+    /// Appended.
+    ClearScenes {
+        /// The scenes cleared, at most [`MAX_VISIBLE_SCENES`]; more ends the connection.
+        scene_ids: Vec<SceneId>,
+    },
+    /// The shell takes back one turn with an attached image it has no answer to yet, ahead of a
+    /// change to the account its image could go to. The user stopped nothing: a turn whose run
+    /// hasn't begun is refused in its place, and one whose run has goes on with the sign-in it
+    /// pinned, as does every other turn. Appended.
+    WithdrawAttached {
+        /// The turn on this connection.
+        turn: u32,
+    },
+    /// The app that the new task of hold `gesture`'s words is linked to, sent as the keys come up,
+    /// before the hold's [`Self::KeyUp`]. It's only a name and permits nothing. The brain drops it
+    /// unless that hold is the pending one and is for a new thread; a second one replaces the
+    /// first. Never answered. Appended.
+    HoldApp {
+        /// The released gesture.
+        gesture: GestureId,
+        /// The app's own name.
+        app: AppName,
+    },
+    /// The first Esc or a hold over a run told [`DataToShell::ReplyWritten`]: only its speech ends,
+    /// and its drawing goes on. The run ends `Done` once the shell's [`Self::SpeechStopped`] says
+    /// its output is quiet. A run still being written goes on unspoken, and one already over
+    /// changes nothing. Appended.
+    StopSpeech {
+        /// The run.
+        run: RunId,
     },
 }
 
@@ -1071,6 +1165,43 @@ pub enum ControlToShell {
         /// The page's Open Graph text, or why it wasn't loaded.
         result: Result<crate::preview::PreviewText, crate::preview::PreviewFailure>,
     },
+    /// The one ordered answer to [`ControlToBrain::ScreenOfferFor`], distinct from an
+    /// unsolicited [`Self::ScreenHolds`] even when the gate hasn't changed. Appended.
+    ScreenOfferAnswered(ScreenHolds),
+    /// The saved model server on this computer and where it stands, on connect when one is saved
+    /// and on every change; `None` once it's removed. Appended.
+    LocalServer(Option<LocalServerView>),
+    /// The store's word on `run`'s turn, once, even when the run already ended. Until it comes the
+    /// shell keeps the words. A turn that wasn't kept exists only in the shell: that goes just
+    /// before the run's [`Phase::Failed`], which says why when there is something to tell. A kept
+    /// hold is told by [`DataToShell::HoldStored`] instead. Appended.
+    TurnKept {
+        /// The run, named by its first `RunState`.
+        run: RunId,
+        /// Whether the turn is in the chat now.
+        kept: bool,
+    },
+    /// The answer to the last [`SettingsOp::ListLocalModels`], sent only on the connection that
+    /// asked. Appended.
+    LocalModels {
+        /// The address it asked about.
+        address: LoopbackAddress,
+        /// What the server there lists, or why that wasn't read.
+        result: Result<LocalModelList, UserError>,
+    },
+    /// A live run's message moved to the model on this computer, which now answers it. Appended.
+    MovedToLocal {
+        /// The run, still live when this was sent.
+        run: RunId,
+        /// The model's name.
+        model: ModelName,
+    },
+    /// A live run has waited on the model on this computer for a while without a word. Said once a
+    /// run. Appended.
+    LocalSlow {
+        /// The run, still live when this was sent.
+        run: RunId,
+    },
 }
 
 /// What a screen hold carried into its turn. A picture (`Attached`, `Screen`) is told only once a
@@ -1091,6 +1222,9 @@ pub enum HeldScreen {
     /// A picture was held for the turn, but no request carrying it was ever written, so it
     /// never left. History only, like [`HeldScreen::Withdrawn`]. Appended.
     Unsent,
+    /// An image the user attached to a typed message, not their screen. History only, like
+    /// [`HeldScreen::Unsent`]. Appended.
+    Image,
 }
 
 impl HeldScreen {
@@ -1099,7 +1233,7 @@ impl HeldScreen {
     #[must_use]
     pub const fn is_picture(self) -> bool {
         match self {
-            Self::Attached | Self::Screen => true,
+            Self::Attached | Self::Screen | Self::Image => true,
             Self::NotIncluded(_) | Self::Withdrawn | Self::Unsent => false,
         }
     }
@@ -1123,6 +1257,8 @@ pub enum ScreenClass {
     Changed,
     /// The hold's thread is pinned to a model that can't be sent images. Appended.
     ModelCantSee,
+    /// The display under the pointer is mirrored, and one can't be captured yet. Appended.
+    Mirrored,
 }
 
 /// The image gate's state, for the standing notice and for which hold message the shell sends.
@@ -1141,6 +1277,74 @@ pub enum ScreenHolds {
     },
     /// Holds are voice only.
     Off(ScreenOff),
+    /// The user turned screen holds off, so holds are voice only, but a typed message that asks for
+    /// it may still show `model` the screen. Appended.
+    TypedOnly {
+        /// The chosen model's display name.
+        model: ModelName,
+        /// The route the message's picture goes on.
+        connection: ConnectionKind,
+        /// The model the message's picture goes to.
+        slug: ModelSlug,
+        /// This offer's revision.
+        revision: NoticeRevision,
+    },
+    /// The user turned screen holds off, and a typed message can't show the screen now either, for
+    /// this reason. Appended.
+    TypedOff(ScreenOff),
+}
+
+/// The model a [`ScreenHolds`] offers the screen to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScreenOffer<'a> {
+    /// The model's display name.
+    pub model: &'a ModelName,
+    /// The route its picture goes on.
+    pub connection: ConnectionKind,
+    /// The model its picture goes to.
+    pub slug: &'a ModelSlug,
+    /// The offer's revision.
+    pub revision: NoticeRevision,
+}
+
+impl ScreenHolds {
+    /// The offer as a hold may use it, or why it has none.
+    ///
+    /// # Errors
+    /// Says why holds are voice only; [`Self::TypedOnly`] and [`Self::TypedOff`] read as turned off.
+    pub const fn for_hold(&self) -> Result<ScreenOffer<'_>, ScreenOff> {
+        match self {
+            Self::TypedOnly { .. } | Self::TypedOff(_) => Err(ScreenOff::TurnedOff),
+            Self::On { .. } | Self::Off(_) => self.for_typed(),
+        }
+    }
+
+    /// The offer as a typed message that asks for the screen may use it, or why it has none.
+    ///
+    /// # Errors
+    /// Says why no typed message can show the screen.
+    pub const fn for_typed(&self) -> Result<ScreenOffer<'_>, ScreenOff> {
+        match self {
+            Self::On {
+                model,
+                connection,
+                slug,
+                revision,
+            }
+            | Self::TypedOnly {
+                model,
+                connection,
+                slug,
+                revision,
+            } => Ok(ScreenOffer {
+                model,
+                connection: *connection,
+                slug,
+                revision: *revision,
+            }),
+            Self::Off(off) | Self::TypedOff(off) => Err(*off),
+        }
+    }
 }
 
 /// Why holds are voice only.
@@ -1241,7 +1445,8 @@ pub enum DataToBrain {
     /// A stored message sent again as a new turn that names it. The brain reads its words from
     /// `event`, and no screenshot goes. Answered like a [`DataToBrain::TextSubmit`] by one run
     /// state or one refusal; a run whose turn the store can't repeat fails with
-    /// [`ErrorKey::NotRepeatable`]. Appended.
+    /// [`ErrorKey::NotRepeatable`], and a [`PageEventKind::FailedLocal`] one that a cloud model
+    /// would answer with [`ErrorKey::LocalUnsent`]. Appended.
     Repeat {
         /// Counted with ordinary typed turns on this connection.
         turn: u32,
@@ -1263,6 +1468,71 @@ pub enum DataToBrain {
         thread: ThreadId,
         /// The scene, as a history row's [`SceneId`] names it.
         scene: SceneId,
+    },
+    /// Opens the upload of turn `turn`'s attached image, `len` bytes in all. One upload is open
+    /// at a time; its chunks follow, then the turn's submit, within [`IMAGE_UPLOAD_TIME`].
+    /// Appended.
+    ImageBegin {
+        /// The turn whose submit names the image.
+        turn: u32,
+        /// The whole image, 1 to [`MAX_IMAGE_BYTES`] bytes.
+        len: u32,
+    },
+    /// The next part of turn `turn`'s image, 1 to [`MAX_IMAGE_CHUNK`] bytes. Appended.
+    ImageChunk {
+        /// The turn whose upload is open.
+        turn: u32,
+        /// The bytes, zeroed when dropped.
+        bytes: ImageBytes,
+    },
+    /// The shell dropped turn `turn`'s upload before its submit; the brain zeroes what arrived.
+    /// Appended.
+    ImageAbort {
+        /// The turn whose upload is open.
+        turn: u32,
+    },
+    /// A typed turn written for the model on this computer: a [`DataToBrain::TextSubmit`] with no
+    /// screen or, with `working`, a [`DataToBrain::ReplaceTask`]. If a cloud model other than
+    /// `sent_on` would answer it by the time the brain stores it, it's refused with
+    /// [`ErrorKey::LocalUnsent`] and nothing of it is kept or sent. Appended.
+    LocalText {
+        /// Counted with ordinary typed turns on this connection.
+        turn: u32,
+        /// The thread to continue, or `None` for a new one.
+        thread: Option<ThreadId>,
+        /// A confirmed replacement of one working task, as [`DataToBrain::ReplaceTask`]'s.
+        working: Option<WorkingTask>,
+        /// The one cloud model the user, told whose the words were, sent them on to.
+        sent_on: Option<ScreenRecipient>,
+        /// What the user typed.
+        text: Content,
+    },
+    /// A [`DataToBrain::Repeat`] of a [`PageEventKind::FailedLocal`] turn, which the user, told
+    /// whose its words were, sent on to one cloud model. If another would answer it by the time the
+    /// brain stores it, it's refused with [`ErrorKey::LocalUnsent`]. Appended.
+    RepeatSentOn {
+        /// As [`DataToBrain::Repeat`]'s.
+        turn: u32,
+        /// As [`DataToBrain::Repeat`]'s.
+        thread: ThreadId,
+        /// As [`DataToBrain::Repeat`]'s.
+        event: EventId,
+        /// As [`DataToBrain::Repeat`]'s.
+        how: RepeatHow,
+        /// As [`DataToBrain::Repeat`]'s.
+        working: Option<WorkingTask>,
+        /// The cloud model they sent it on to.
+        sent_on: ScreenRecipient,
+    },
+    /// The app that turn `turn`'s new task is linked to, sent directly before that turn's submit
+    /// frame, after any upload, in one step. It's only a name and permits nothing. The brain drops
+    /// it unless the next typed turn is `turn` and starts a task; a second one replaces the first.
+    /// Never answered. Appended.
+    TaskApp {
+        /// The turn that starts the task.
+        turn: u32,
+        /// The app's own name.
+        app: AppName,
     },
 }
 
@@ -1399,6 +1669,11 @@ pub enum DataToShell {
         connection: ConnectionKind,
         /// At most [`MAX_MODELS`], in the catalog's order.
         models: Vec<ModelInfo>,
+        /// Which of `models` take an image now, in their order: by the route's own switch and its
+        /// sign-in's fresh fact, never by whether the user shares their screen. A model left out
+        /// takes none. `None` when that isn't known for every one of them, so each is unknown.
+        /// When only this changes, the catalog is sent again with it.
+        images: Option<Vec<ModelSlug>>,
     },
     /// What a hold said.
     Transcript(Transcript),
@@ -1515,6 +1790,21 @@ pub enum DataToShell {
         thread: ThreadId,
         /// The part, or why nothing can be shown.
         part: ScenePreviewPart,
+    },
+    /// A display hint for a silent drawing line already sent as reply text.
+    ReplyUnsegmented {
+        /// The run whose reply is being shown.
+        run: RunId,
+        /// Inclusive start in run-global delivered UTF-8 bytes.
+        text_start: u32,
+        /// Exclusive end in run-global delivered UTF-8 bytes.
+        text_end: u32,
+    },
+    /// The run's answer is fully written: no text or drawing step follows, only the rest of its
+    /// speech and its [`Self::RunEnd`]. A run whose speech is already final sends none.
+    ReplyWritten {
+        /// The run.
+        run: RunId,
     },
 }
 
@@ -2164,6 +2454,7 @@ mod tests {
                 state: super::TaskState::Sleeping,
             }),
             last_line: "🌥".repeat(MAX_LAST_LINE_BYTES / 4),
+            app: None,
         };
         let list = DataToShell::ThreadList {
             request: u32::MAX,
@@ -2176,9 +2467,10 @@ mod tests {
         };
         // Per row: id, a 2-byte length and 320 bytes of title, time, kind, Some, a 1-byte length
         // and 64 bytes of slug, effort, connection, the task, then a 2-byte length and 200 bytes
-        // of last line.
+        // of last line, and no app. A page of long app names too ends early, as one of long titles
+        // from an older build does.
         let task_len = 1 + 1 + 10 + 1 + 10 + 1;
-        let row_len = 10 + 2 + 320 + 10 + 1 + 1 + 1 + 64 + 1 + 1 + task_len + 2 + 200;
+        let row_len = 10 + 2 + 320 + 10 + 1 + 1 + 1 + 64 + 1 + 1 + task_len + 2 + 200 + 1;
         let bytes = frame::encode(&list, Pipe::Data).unwrap();
         assert_eq!(MAX_PAGE_ROWS, 50);
         assert_eq!(MAX_PAGE_BYTES, 32 * 1024);
@@ -2273,13 +2565,43 @@ mod tests {
         };
         let models = DataToShell::Models {
             connection: super::ConnectionKind::ClaudeCode,
+            images: Some(vec![model.slug.clone(); MAX_MODELS]),
             models: vec![model; MAX_MODELS],
         };
         // Tag, the connection's tag and a two-byte count, then 200 times a one-byte slug length,
-        // 64 bytes of slug, a two-byte name length, 80 four-byte characters and Some(mask).
-        assert_eq!(payload(&models, Pipe::Data), 77_804);
+        // 64 bytes of slug, a two-byte name length, 80 four-byte characters and Some(mask); then
+        // Some, a two-byte count and 200 times a one-byte length and 64 bytes of slug.
+        assert_eq!(
+            payload(&models, Pipe::Data),
+            77_804 + 1 + 2 + MAX_MODELS * 65
+        );
         let bytes = postcard::to_allocvec(&models).expect("encode catalog");
         assert_eq!(postcard::from_bytes::<DataToShell>(&bytes), Ok(models));
+    }
+
+    /// Which models take an image trails the catalog: unknown is one byte, a list names slugs.
+    #[test]
+    fn a_catalogs_image_answer_trails_it() {
+        let one = |images| DataToShell::Models {
+            connection: super::ConnectionKind::AnthropicKey,
+            models: vec![ModelInfo {
+                slug: ModelSlug::new("m").expect("valid"),
+                display_name: ModelName::new("M").expect("valid"),
+                supported_efforts: None,
+            }],
+            images,
+        };
+        let encode = |message: &DataToShell| postcard::to_allocvec(message).expect("encodes");
+        let catalog = [13, 1, 1, 1, b'm', 1, b'M', 0];
+        assert_eq!(encode(&one(None)), [&catalog[..], &[0]].concat());
+        assert_eq!(
+            encode(&one(Some(vec![ModelSlug::new("m").expect("valid")]))),
+            [&catalog[..], &[1, 1, 1, b'm']].concat()
+        );
+        assert_eq!(
+            encode(&one(Some(Vec::new()))),
+            [&catalog[..], &[1, 0]].concat()
+        );
     }
 
     /// Every slot of the shell's 64-slot control queues is as large as the largest variant.

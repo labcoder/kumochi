@@ -10,7 +10,8 @@ use kumochi_shell_core::presence::geometry::Position;
 use windows::Win32::Foundation::HWND;
 
 use super::menu::{Handoff, Menu};
-use super::{Location, Placement, Shaped, TypingAsk, TypingEvent, binding, dock, shape, transient};
+use super::{Location, Shaped, TypingAsk, TypingEvent, binding, dock, shape, transient};
+use crate::platform::panel::Placement;
 use crate::platform::panel::serving::{self as shared, Slot};
 
 /// What the claim took: the panel read back in front, and the window in front before it.
@@ -27,11 +28,13 @@ impl Active {
     }
 }
 
-/// The opening's tray-menu continuity.
+/// The opening's tray-menu continuity, and Kumochi's window last in front while a dialog blocked the
+/// panel: the file window, or the one Windows shows while it downloads the picked file.
 #[derive(Clone, Copy, Default)]
 pub(super) struct Continuity {
     pub(super) menu: Menu,
     pub(super) handoff: Handoff,
+    pub(super) dialog: Option<HWND>,
 }
 
 /// The opening the UI thread serves.
@@ -42,21 +45,21 @@ thread_local! {
 }
 
 /// Serves `opening` from now, and gives its frame in points against the dock placed at
-/// `position` in the primary work area, at the dock's scale; `NotWin32` without the dock to
-/// measure, and `None` inside a dock turn or while the last opening holds or changes the
-/// foreground, to ask again.
-pub(super) fn frame(opening: u64, position: Position) -> Option<Result<Placement, WindowError>> {
+/// `position` in the primary work area, at the dock's scale. A missing dock refuses the frame;
+/// a changed site rejects the permit. Only a busy turn asks again.
+pub(super) fn frame(
+    opening: u64,
+    position: Position,
+    permit: Option<kumochi_shell_core::presence::stage::admission::Permit>,
+) -> Option<crate::platform::PanelFrame> {
     let continuity = Continuity {
         handoff: Handoff::new(transient::event_clock()),
         ..Continuity::default()
     };
-    SERVING
-        .with(|slot| shared::serve(slot, opening, dock::busy, continuity))
-        .then(|| {
-            dock::admit_panel(opening, position)
-                .map(Placement::from)
-                .ok_or(WindowError::NotWin32)
-        })
+    if !SERVING.with(|slot| shared::serve(slot, opening, dock::busy, continuity)) {
+        return None;
+    }
+    Some(dock::admit_placed_panel(opening, position, permit).map(|g| g.map(Placement::from)))
 }
 
 /// Installs the region of the placement the dock confirms for `opening` now, once the panel is
@@ -145,14 +148,40 @@ pub(super) fn location(window: HWND, front: HWND, proxy: Option<HWND>, menu: Men
     }
 }
 
-pub(super) fn departure(opening: u64) -> Option<Location> {
-    let serving = SERVING.get().filter(|s| s.opening == opening)?;
-    Some(location(
-        serving.held?.window,
-        focus::foreground(),
-        dock::proxy_window(),
-        serving.extra.menu,
-    ))
+/// Where the foreground is from `opening`'s panel. When a dialog's window goes and Windows hands the
+/// front to another app, which the user didn't choose, the panel or the dialog still open over it
+/// tries once to take the front back.
+pub(super) fn departure(
+    opening: u64,
+    front: HWND,
+    activate: impl FnOnce(HWND) -> Result<Option<Foreground>, WindowError>,
+) -> Option<Location> {
+    let mut serving = SERVING.get().filter(|s| s.opening == opening)?;
+    let panel = serving.held?.window;
+    let found = location(panel, front, dock::proxy_window(), serving.extra.menu);
+    let dialog = &mut serving.extra.dialog;
+    let mut handed = false;
+    match found {
+        Location::Panel => *dialog = None,
+        // The download's window keeps the front a while after the panel takes input again.
+        Location::Transient if *dialog != Some(front) => {
+            *dialog = (transient::blocked(panel) && transient::ours(front)).then_some(front);
+        }
+        // Spent at the first sight of another app: one still shown means the user switched.
+        Location::Elsewhere(app) => {
+            let gone = dialog.take().is_some_and(|w| !presence::shown(w));
+            handed = gone && app != 0;
+        }
+        Location::Transient | Location::Unknown => {}
+    }
+    SERVING.set(Some(serving));
+    if handed
+        && let Some(window) = transient::unblocked(panel)
+        && activate(window).is_ok()
+    {
+        return Some(Location::Transient);
+    }
+    Some(found)
 }
 
 /// Stops serving the hide's opening, giving the foreground back first for its `restore` while the

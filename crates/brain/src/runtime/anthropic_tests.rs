@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use kumochi_protocol::message::{Action, ErrorKey, KeyView, ScreenChoice};
+use kumochi_protocol::message::{Action, ConnectionKind, ErrorKey, KeyView, ScreenChoice};
 use serde_json::{Value, json};
 
 use super::*;
@@ -18,6 +18,8 @@ const SIG_2: &str = "SYNTHETIC-SIGNATURE-TWO";
 const CALL: &str = "toolu_reused";
 const MODEL: &str = "claude-sonnet-5-5";
 
+#[path = "anthropic_tests/local_words.rs"]
+pub(super) mod local_words;
 #[path = "anthropic_tests/pictured_stop.rs"]
 mod pictured_stop;
 
@@ -40,13 +42,17 @@ fn sse(events: &[Value]) -> Vec<u8> {
 }
 
 fn calls(signature: &str, query: &str) -> Vec<u8> {
+    tool_call(signature, "search_history", &json!({ "query": query }))
+}
+
+fn tool_call(signature: &str, name: &str, input: &Value) -> Vec<u8> {
     sse(&[
         json!({"type":"message_start","message":{"usage":{"input_tokens":5}}}),
         json!({"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}),
         json!({"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"synthetic thinking"}}),
         json!({"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":signature}}),
         json!({"type":"content_block_stop","index":0}),
-        json!({"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":CALL,"name":"search_history","input":{"query":query}}}),
+        json!({"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":CALL,"name":name,"input":input}}),
         json!({"type":"content_block_stop","index":1}),
         json!({"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":9}}),
         json!({"type":"message_stop"}),
@@ -64,6 +70,16 @@ fn answers(text: &str) -> Vec<u8> {
 }
 
 fn replay_brain(scratch: &Scratch, store: FakeStore, peer: Scripted, count: u32) -> Brain {
+    checking_brain(scratch, store, peer, (1, count))
+}
+
+/// [`replay_brain`] on a key that may be checked `checks` times.
+fn checking_brain(
+    scratch: &Scratch,
+    store: FakeStore,
+    peer: Scripted,
+    (checks, count): (u32, u32),
+) -> Brain {
     let lock = scratch.db().with_file_name("offline-key-runtime.lock");
     let worker = Worker::new(
         Box::new(move || Vault::with_service(store.clone(), "offline-key-runtime", &lock)),
@@ -72,7 +88,7 @@ fn replay_brain(scratch: &Scratch, store: FakeStore, peer: Scripted, count: u32)
     let mut accounts = Accounts::spawn_unconfigured(worker, test_support::net()).expect("worker");
     accounts
         .connections
-        .use_test_transport(Transport::offline(peer, 1, count));
+        .use_test_transport(Transport::offline(peer, checks, count));
     let mut brain = test_support::brain_with(scratch, "", accounts);
     brain.compact_at = u64::MAX;
     brain
@@ -92,13 +108,59 @@ fn seed_key(scratch: &Scratch) -> FakeStore {
     store
 }
 
+/// Types `text` into Kumo's chat as `turn` and reads its answer, `run`, to the end.
+async fn answered_turn(
+    shell: &mut Shell<tokio::io::DuplexStream>,
+    turn: u32,
+    run: RunId,
+    text: &str,
+) {
+    let message = DataToBrain::TextSubmit {
+        turn,
+        screen: ScreenChoice::None,
+        thread: Some(ThreadId(1)),
+        text: text.into(),
+    };
+    let frame = frame::encode(&message, Pipe::Data).expect("encodes");
+    shell.data_out.write_all(&frame).await.expect("submitted");
+    loop {
+        let (actual, phase) = shell.state().await;
+        assert_eq!(actual, run);
+        match phase {
+            Phase::Done => break,
+            Phase::Thinking | Phase::Answering => {}
+            _ => panic!("unexpected phase {phase:?}"),
+        }
+    }
+    assert!(shell.read_to_end(run).await > 0);
+}
+
 async fn play(
     scratch: &Scratch,
     store: FakeStore,
     turns: &[(u32, u64, &str)],
     responses: Vec<Vec<u8>>,
 ) -> Vec<String> {
-    let catalog = json!({"data":[{"type":"model","id":MODEL,"display_name":"Synthetic model"}],"has_more":false});
+    Box::pin(play_among(&[MODEL], scratch, store, turns, responses)).await
+}
+
+fn listing(ids: &[&str]) -> Value {
+    let entries: Vec<Value> = ids
+        .iter()
+        .map(|id| json!({"type":"model","id":id,"display_name":"Synthetic model"}))
+        .collect();
+    json!({"data":entries,"has_more":false})
+}
+
+/// [`play`] on a key whose catalog lists `offered`.
+async fn play_among(
+    offered: &[&str],
+    scratch: &Scratch,
+    store: FakeStore,
+    turns: &[(u32, u64, &str)],
+    responses: Vec<Vec<u8>>,
+) -> Vec<String> {
+    let catalog = listing(offered);
     let count = u32::try_from(responses.len()).expect("small");
     let peer = Scripted(Arc::new(Mutex::new(Script {
         responses: std::iter::once(http("application/json", &catalog.to_string()))
@@ -121,35 +183,21 @@ async fn play(
                 break;
             }
         }
-        let DataToShell::Models { connection, models } = shell.data().await else {
-            panic!("the verified catalog did not arrive");
-        };
-        assert_eq!(
-            connection,
-            kumochi_protocol::message::ConnectionKind::AnthropicKey
-        );
-        assert_eq!(models.len(), 1);
-        assert_eq!(models[0].slug.as_str(), MODEL);
-        for &(turn, id, text) in turns {
-            let run = RunId(id);
-            let message = DataToBrain::TextSubmit {
-                turn,
-                screen: ScreenChoice::None,
-                thread: Some(ThreadId(1)),
-                text: text.into(),
-            };
-            let frame = frame::encode(&message, Pipe::Data).expect("encodes");
-            shell.data_out.write_all(&frame).await.expect("submitted");
-            loop {
-                let (actual, phase) = shell.state().await;
-                assert_eq!(actual, run);
-                match phase {
-                    Phase::Done => break,
-                    Phase::Thinking | Phase::Answering => {}
-                    _ => panic!("unexpected phase {phase:?}"),
-                }
+        // A drawing left on screen is shown again first.
+        let (connection, models) = loop {
+            match shell.data().await {
+                DataToShell::Models {
+                    connection, models, ..
+                } => break (connection, models),
+                DataToShell::RunEnd { .. } => panic!("the verified catalog did not arrive"),
+                _ => {}
             }
-            assert!(shell.read_to_end(run).await > 0);
+        };
+        assert_eq!(connection, ConnectionKind::AnthropicKey);
+        let slugs: Vec<_> = models.iter().map(|model| model.slug.as_str()).collect();
+        assert_eq!(slugs, offered);
+        for &(turn, id, text) in turns {
+            answered_turn(&mut shell, turn, RunId(id), text).await;
         }
         drop(shell);
     };
@@ -195,6 +243,31 @@ async fn play(
                 .to_owned()
         })
         .collect()
+}
+
+/// A saved choice of an older model still runs on that model when the key lists newer ones first.
+#[tokio::test]
+async fn a_saved_older_model_keeps_answering_beside_the_newest_ones() {
+    let scratch = Scratch::new("offline-key-older-model");
+    let store = seed_key(&scratch);
+    let sent = Box::pin(play_among(
+        &[
+            "claude-opus-5-6",
+            "claude-sonnet-5-6",
+            "claude-fable-5-2",
+            MODEL,
+        ],
+        &scratch,
+        store,
+        &[(1, 1, "start")],
+        vec![answers("Done.")],
+    ))
+    .await;
+    let models: Vec<Value> = sent
+        .iter()
+        .map(|body| serde_json::from_str::<Value>(body).expect("a body")["model"].clone())
+        .collect();
+    assert_eq!(models, [MODEL]);
 }
 
 #[tokio::test]
@@ -674,8 +747,8 @@ async fn a_title_takes_the_last_attempt_and_its_compaction_is_refused_unsent() {
 
 /// A 401 on a Messages post fails its run with the rejected-key notice and leaves the key
 /// Unconfirmed, so Check again comes back and the next ask is refused here as unavailable instead
-/// of sending another refused request. A 403 only fails its run, with the same notice: it can
-/// concern one model, so the key stays Ready and the next ask sends.
+/// of sending another refused request. A 403 names the permission problem in the notice and
+/// history. It can concern one model, so the key stays Ready and the next ask sends.
 #[tokio::test]
 #[expect(
     clippy::too_many_lines,
@@ -694,25 +767,61 @@ async fn a_refused_post_leaves_the_key_unconfirmed_and_the_next_ask_unsent() {
             2,
             ErrorKey::AnthropicKeyRejected,
             ErrorKey::ModelUnavailable,
-            Some(HistoryFailureCause::AnthropicKeyRejected),
+            HistoryFailureCause::AnthropicKeyRejected,
         ),
         (
             403,
             r#"{"type":"error","error":{"type":"permission_error","message":"synthetic"}}"#,
             KeyView::Ready,
             3,
-            ErrorKey::AnthropicKeyRejected,
-            ErrorKey::AnthropicKeyRejected,
-            None,
+            ErrorKey::AnthropicPermission,
+            ErrorKey::AnthropicPermission,
+            HistoryFailureCause::AnthropicPermission,
+        ),
+        (
+            429,
+            include_str!("../../fixtures/anthropic/spend-limit.json"),
+            KeyView::Ready,
+            3,
+            ErrorKey::AnthropicSpendLimit,
+            ErrorKey::AnthropicSpendLimit,
+            HistoryFailureCause::AnthropicSpendLimit,
+        ),
+        (
+            400,
+            r#"{"type":"error","error":{"type":"invalid_request_error","message":"You have reached your specified API usage limits. PRIVATE_SPEND_MARKER"}}"#,
+            KeyView::Ready,
+            3,
+            ErrorKey::AnthropicSpendLimit,
+            ErrorKey::AnthropicSpendLimit,
+            HistoryFailureCause::AnthropicSpendLimit,
         ),
         (
             402,
             include_str!("../../fixtures/anthropic/billing-error.json"),
             KeyView::Ready,
             3,
-            ErrorKey::AnthropicCredit,
-            ErrorKey::AnthropicCredit,
-            Some(HistoryFailureCause::AnthropicCredit),
+            ErrorKey::AnthropicBilling,
+            ErrorKey::AnthropicBilling,
+            HistoryFailureCause::AnthropicBilling,
+        ),
+        (
+            503,
+            include_str!("../../fixtures/anthropic/billing-error.json"),
+            KeyView::Ready,
+            3,
+            ErrorKey::AnthropicBilling,
+            ErrorKey::AnthropicBilling,
+            HistoryFailureCause::AnthropicBilling,
+        ),
+        (
+            400,
+            r#"{"type":"error","error":{"type":"invalid_request_error","message":"In order to access this model, your organization or workspace must have data retention enabled."}}"#,
+            KeyView::Ready,
+            3,
+            ErrorKey::AnthropicRetention,
+            ErrorKey::AnthropicRetention,
+            HistoryFailureCause::AnthropicRetention,
         ),
     ] {
         let scratch = Scratch::new(&format!("offline-key-refused-post-{status}"));
@@ -791,7 +900,11 @@ async fn a_refused_post_leaves_the_key_unconfirmed_and_the_next_ask_unsent() {
         .await
         .expect("routed runtime finishes");
         assert_eq!(ended, Ended::Lost);
-        let open = vec![Action::OpenSettings];
+        let open = if status == 401 {
+            vec![Action::OpenSettings]
+        } else {
+            Vec::new()
+        };
         assert_eq!(
             outcomes,
             [
@@ -805,24 +918,28 @@ async fn a_refused_post_leaves_the_key_unconfirmed_and_the_next_ask_unsent() {
         let db = Store::open(&scratch.db()).expect("reopen durable history");
         let thread = db.main_thread().expect("main");
         let (rows, next) = db.pages().events_page(thread, None, 10).expect("history");
-        let kind = cause.map_or(PageEventKind::FailedUser, |cause| {
-            PageEventKind::ConnectionFailed {
-                failure: HistoryFailure {
-                    cause,
-                    delivery: DeliveryProof::NotAccepted,
-                },
-                screen: None,
-            }
-        });
+        let kind = PageEventKind::ConnectionFailed {
+            failure: HistoryFailure {
+                cause,
+                delivery: DeliveryProof::NotAccepted,
+            },
+            screen: None,
+        };
         assert_eq!(next, None);
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[1].kind, kind);
         assert_eq!(
             rows[0].kind,
-            if status == 402 {
-                kind
-            } else {
-                PageEventKind::FailedUser
+            match status {
+                // The rejected key's next ask is refused before any post, so it's saved as not sent.
+                401 => PageEventKind::ConnectionFailed {
+                    failure: HistoryFailure {
+                        cause: HistoryFailureCause::Refused,
+                        delivery: DeliveryProof::NotSent,
+                    },
+                    screen: None,
+                },
+                _ => kind,
             }
         );
         let script = peer.0.lock().expect("peer");
@@ -1097,6 +1214,150 @@ async fn a_title_never_posts_to_a_saved_model_the_catalog_does_not_offer() {
         "the catalog and the run's round, and no title"
     );
     assert_eq!(script.responses.len(), 1, "the title never connected");
+}
+
+/// The key's catalog tells the shell which models take an image, once for each check: unknown
+/// after a recheck that couldn't verify the key, the list again after one that did. Mutations:
+/// answer "none" on a failed recheck, or send the old catalog again beside the owed one.
+#[tokio::test]
+async fn a_failed_recheck_makes_the_catalogs_image_answer_unknown_until_a_good_one() {
+    use crate::coordinator::PictureRoutes;
+    use kumochi_protocol::message::{ConnectionOp, ModelSlug};
+
+    let scratch = Scratch::new("offline-key-image-answer");
+    let store = seed_key(&scratch);
+    let catalog = json!({
+        "data": [{"type": "model", "id": MODEL, "display_name": "Synthetic model",
+                  "capabilities": {"image_input": {"supported": true}}}],
+        "has_more": false
+    })
+    .to_string();
+    let failed = b"HTTP/1.1 500 Synthetic\r\nContent-Length: 2\r\n\r\n{}".to_vec();
+    let peer = Scripted(Arc::new(Mutex::new(Script {
+        responses: [
+            http("application/json", &catalog),
+            failed,
+            http("application/json", &catalog),
+        ]
+        .into(),
+        ..Script::default()
+    })));
+    let lock = scratch.db().with_file_name("offline-key-runtime.lock");
+    let worker = Worker::new(
+        Box::new(move || Vault::with_service(store.clone(), "offline-key-runtime", &lock)),
+        Arc::new(FixedClock(0)),
+    );
+    let mut accounts = Accounts::spawn_unconfigured(worker, test_support::net()).expect("worker");
+    accounts
+        .connections
+        .use_test_transport(Transport::offline(peer, 3, 0));
+    let mut brain = test_support::brain_with(&scratch, "", accounts);
+    brain
+        .coordinator
+        .set_pictures(PictureRoutes::new(true, false));
+    let ((control, data), mut shell) = duplex();
+    let mut tap = Tap::from_env();
+    let client = async {
+        let mut heard = Vec::new();
+        for check in [false, true, true] {
+            if check {
+                shell
+                    .send(&ControlToBrain::Connection(ConnectionOp::CheckAnthropicKey))
+                    .await;
+            }
+            loop {
+                if let DataToShell::Models {
+                    connection: ConnectionKind::AnthropicKey,
+                    models,
+                    images,
+                } = shell.data().await
+                {
+                    assert_eq!(models.len(), 1, "the same catalog each time");
+                    heard.push(images);
+                    break;
+                }
+            }
+        }
+        drop(shell);
+        heard
+    };
+    let (ended, heard) = timeout(PATIENCE, async {
+        tokio::join!(brain.serve(control, data, &mut tap), client)
+    })
+    .await
+    .expect("routed runtime finishes");
+    assert_eq!(ended, Ended::Lost);
+    let listed = Some(vec![ModelSlug::new(MODEL).expect("valid")]);
+    assert_eq!(heard, [listed.clone(), None, listed]);
+    brain.close().await;
+}
+
+/// When only the image answer changes, here because the key's worker is gone and no recheck can
+/// confirm it, the same catalog is sent again with the new answer. Mutation: skip the resend.
+#[tokio::test]
+async fn a_catalog_is_sent_again_when_only_its_image_answer_changes() {
+    use crate::coordinator::PictureRoutes;
+    use kumochi_protocol::message::{ConnectionOp, ModelSlug};
+
+    let scratch = Scratch::new("offline-key-image-resend");
+    let store = seed_key(&scratch);
+    let catalog = json!({
+        "data": [{"type": "model", "id": MODEL, "display_name": "Synthetic model",
+                  "capabilities": {"image_input": {"supported": true}}}],
+        "has_more": false
+    });
+    let peer = Scripted(Arc::new(Mutex::new(Script {
+        responses: [http("application/json", &catalog.to_string())].into(),
+        ..Script::default()
+    })));
+    let mut brain = replay_brain(&scratch, store, peer, 0);
+    brain
+        .coordinator
+        .set_pictures(PictureRoutes::new(true, false));
+    timeout(PATIENCE, async {
+        while brain.account.connections.anthropic() != KeyView::Ready {
+            let event = brain.account.next().await;
+            brain.account_input(event, None).expect("account event");
+        }
+    })
+    .await
+    .expect("the offline catalog is ready");
+    drop(brain.account.jobs.take());
+    let ((control, data), mut shell) = duplex();
+    let mut tap = Tap::from_env();
+    let client = async {
+        let mut heard = Vec::new();
+        while !matches!(heard.last(), Some((_, None))) {
+            if let DataToShell::Models {
+                connection: ConnectionKind::AnthropicKey,
+                models,
+                images,
+            } = shell.data().await
+            {
+                if heard.is_empty() {
+                    shell
+                        .send(&ControlToBrain::Connection(ConnectionOp::CheckAnthropicKey))
+                        .await;
+                }
+                heard.push((models, images));
+            }
+        }
+        drop(shell);
+        heard
+    };
+    let (ended, heard) = timeout(PATIENCE, async {
+        tokio::join!(brain.serve(control, data, &mut tap), client)
+    })
+    .await
+    .expect("the resend arrives");
+    assert_eq!(ended, Ended::Lost);
+    let [(first, listed), .., (again, _)] = heard.as_slice() else {
+        panic!("the catalog, then the same one again")
+    };
+    assert_eq!(first.len(), 1);
+    assert_eq!(first, again);
+    assert_eq!(listed, &Some(vec![ModelSlug::new(MODEL).expect("valid")]));
+    brain.close().await;
 }
 
 /// A Check's catalog read and a Messages post can both be refused on the same key. Whichever

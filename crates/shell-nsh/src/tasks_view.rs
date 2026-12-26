@@ -3,7 +3,8 @@
 
 use std::rc::Rc;
 
-use kumochi_protocol::message::{Phase, ThreadId};
+use kumochi_protocol::message::{ErrorKey, Phase, ThreadId};
+use kumochi_shell_core::button::Size as ButtonSize;
 use kumochi_shell_core::custody::SlotKey;
 use kumochi_shell_core::strings::{Strings, Text};
 use kumochi_shell_core::tasks::{Ago, Group, List, Open, Pending, Sleeping, Tally, ago};
@@ -11,23 +12,29 @@ use nsh_base::{button, theme};
 use nsh_core::element::{
     Accessible, AdaptiveColor, Element, ElementRef, FontWeight, Interactive, IntoElement,
     IntoReactive, ParentElement, ReadSignal, SharedString, Signal, StyleRefinement, Styled,
-    cleanup, computed, each, effect, element_ref, provide_context, px, request_animation_frame,
-    scroll, signal, stored, text, untracked, use_context, view, when,
+    cleanup, computed, each, effect, element_ref, font_scale, provide_context, px,
+    request_animation_frame, scroll, signal, stored, text, untracked, use_context, view, when,
 };
-use nsh_core::{LiveRegion, SubmitBehavior};
+use nsh_core::{EllipsizeMode, LiveRegion, StampedEdit, SubmitBehavior};
 
-use crate::platform::box_editor::{BoxEditor, Editors, Phase as Writing};
+use crate::platform::box_editor::{BoxEditor, Editors, Phase as Writing, answers};
 use crate::platform::shell::chat::TasksInput;
+use crate::platform::shell::chat::attach::Seen;
 use crate::platform::shell::chat::boxed::BoxTold;
-use crate::platform::shell::chat::compose;
+use crate::platform::shell::chat::compose::{self, kept_line};
 use crate::platform::shell::chat::tasks::{Card, CardLine, Cards, Opened};
-use crate::platform::typing_view::replace_question;
-use crate::ui::button::{Kind, action, action_button, compact};
-use crate::ui::control::{Pressable, clear, inked};
+use crate::platform::typing_view::{header_height, host_height, replace_question, short_for_text};
+use crate::ui::button::{Kind, action, action_button, compact, cut_to_fit, growing};
+use crate::ui::control::{Pressable, clear, focus_ring, inked};
 use crate::ui::focus::{self, keep_focus};
 use crate::ui::text::{body, heading, muted, muted_on_card};
 use crate::ui::theme::{Size, Tone, length, text_input};
 use crate::words::catalog;
+
+/// Under this height, in points, Search and New task scroll with the cards.
+const SHORT_HOST: f32 = 360.0;
+/// Between a card's title and its last message.
+const LINE_GAP: f32 = 4.0;
 
 /// The one open reply field's part, which the overview watches for the focus.
 #[derive(Clone, Copy)]
@@ -45,7 +52,7 @@ pub(crate) struct TasksState {
     /// The boxes and reply fields mounted now, by editor.
     pub(crate) editors: Editors,
     /// Why a card's last reply wasn't sent, under that card whether or not its field is open.
-    pub(crate) notice: Signal<Option<(ThreadId, Text)>>,
+    pub(crate) notice: Signal<Option<(ThreadId, Text, Option<ErrorKey>)>>,
     /// The task whose Delete… question shows; each host asks its own.
     pub(crate) asking: Signal<Option<ThreadId>>,
     /// The open task whose name is being edited, with why the last words weren't sent.
@@ -92,7 +99,7 @@ impl TasksState {
             (cards.groups.iter()).any(|(_, group)| group.iter().any(|card| card.id == thread))
         };
         if matches!(cards.list, List::Ready | List::Narrow) {
-            if (self.notice).with_untracked(|n| n.is_some_and(|(thread, _)| !listed(thread))) {
+            if (self.notice).with_untracked(|n| n.is_some_and(|(thread, ..)| !listed(thread))) {
                 self.notice.set(None);
             }
             let asks = |thread| {
@@ -121,17 +128,18 @@ impl TasksState {
     /// shows under its card, so one whose sent field closed still says so; a sent reply that
     /// leaves its field empty closes it.
     pub(crate) fn told(self, told: BoxTold) {
-        let to = match &told {
-            BoxTold::Unsent { thread, .. } => Some(*thread),
-            _ => self.answering.get_untracked(),
+        let (to, reason) = match &told {
+            BoxTold::Unsent { thread, reason, .. } => (Some(*thread), *reason),
+            _ => (self.answering.get_untracked(), None),
         };
         let cleared = match &told {
             BoxTold::Clear { write, .. } => Some(write.editor),
             _ => None,
         };
+        let reminds = matches!(told, BoxTold::Remind { .. });
         if let Some((text, thread)) = self.editors.told(told).zip(to) {
-            self.notice.set(Some((thread, text)));
-        } else if cleared.is_some()
+            self.notice.set(Some((thread, text, reason)));
+        } else if (cleared.is_some() || reminds)
             && let Some(thread) = to
         {
             self.unsay(thread);
@@ -143,7 +151,7 @@ impl TasksState {
 
     /// Takes `thread`'s notice away, leaving another card's.
     fn unsay(self, thread: ThreadId) {
-        if (self.notice).with_untracked(|notice| notice.is_some_and(|(on, _)| on == thread)) {
+        if (self.notice).with_untracked(|notice| notice.is_some_and(|(on, ..)| on == thread)) {
             self.notice.set(None);
         }
     }
@@ -186,6 +194,11 @@ pub(crate) fn content(
     let boarding = move || wide() && cards.with(|c| !c.groups.is_empty());
     keep_focus(listed, move || !wide(), home.clone());
     keep_focus(on_board, boarding, home.clone());
+    // Search and New task scroll with the cards where they would leave the list too little room.
+    let short = short_host();
+    let (fixed, scrolled) = (element_ref(), element_ref());
+    keep_focus(fixed, move || !short(), home.clone());
+    keep_focus(scrolled, short, home.clone());
     // The open reply, wherever its card is: a page that drops the card drops the reply with it,
     // and the focus it held moves to the tab from here, since the card's own watch goes too.
     let reply = element_ref();
@@ -204,7 +217,8 @@ pub(crate) fn content(
                 && (wide() || !c.groups.iter().any(|(group, _)| *group == Group::Sleeping))
         })
     };
-    let (named, footed, boarded) = (
+    let (named_search, named, footed, boarded) = (
+        Rc::clone(&strings),
         Rc::clone(&strings),
         Rc::clone(&strings),
         Rc::clone(&strings),
@@ -220,45 +234,50 @@ pub(crate) fn content(
             })
         }
     };
+    let search_row = move || {
+        let (titled, searched, start) = (titled.clone(), searched.clone(), start.clone());
+        view()
+            .flex_row()
+            .items_center()
+            .gap(px(8.0))
+            .style_with(hidden_when_empty)
+            .child(when(wide, move || {
+                view()
+                    .flex_1()
+                    .child(heading(titled.clone(), Size::TextTitle, Size::LeadingTitle))
+            }))
+            .child(
+                text_input()
+                    .flex_1()
+                    .style_with(move |s| if wide() { s.max_w(px(240.0)) } else { s })
+                    .label(named_search.get(Text::SearchThreads))
+                    .placeholder(named_search.get(Text::TasksSearch))
+                    .value(search)
+                    .on_change(move |words: &str| {
+                        search.set(words.to_owned());
+                        searched(TasksInput::Search(words.to_owned()));
+                    })
+                    .h(px(36.0))
+                    .px(px(12.0))
+                    .rounded(px(10.0))
+                    .bg(|| theme().secondary)
+                    .focus_visible(focus_ring)
+                    .text_size(|| px(length(Size::TextBody, 14.0)))
+                    .line_height(|| px(length(Size::LeadingBody, 20.0))),
+            )
+            .child(new_task(start))
+    };
+    let over_list = search_row.clone();
     view()
         .size_full()
         .flex_col()
         .gap(px(16.0))
         .px(inset(28.0))
         .py(inset(20.0))
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap(px(8.0))
-                .style_with(hidden_when_empty)
-                .child(when(wide, move || {
-                    view().flex_1().child(heading(
-                        titled.clone(),
-                        Size::TextTitle,
-                        Size::LeadingTitle,
-                    ))
-                }))
-                .child(
-                    text_input()
-                        .flex_1()
-                        .style_with(move |s| if wide() { s.max_w(px(240.0)) } else { s })
-                        .label(strings.get(Text::SearchThreads))
-                        .placeholder(strings.get(Text::TasksSearch))
-                        .value(search)
-                        .on_change(move |words: &str| {
-                            search.set(words.to_owned());
-                            searched(TasksInput::Search(words.to_owned()));
-                        })
-                        .h(px(36.0))
-                        .px(px(12.0))
-                        .rounded(px(10.0))
-                        .bg(|| theme().secondary)
-                        .text_size(|| px(length(Size::TextBody, 14.0)))
-                        .line_height(|| px(length(Size::LeadingBody, 20.0))),
-                )
-                .child(new_task(start)),
-        )
+        .child(when(
+            move || !short(),
+            move || over_list().element_ref(&fixed),
+        ))
         .child(when(empty, move || none_view(begin.clone())))
         .child(
             seam.bind(
@@ -280,6 +299,7 @@ pub(crate) fn content(
                     .flex_col()
                     .gap(px(20.0))
                     .pb(px(12.0))
+                    .child(when(short, move || search_row().element_ref(&scrolled)))
                     .child(first)
                     .child(second)
                     .child(
@@ -334,8 +354,8 @@ pub(crate) fn content(
 }
 
 /// A task open's head: All tasks, and Next to the following task that needs you, over the task's
-/// name with Rename and Delete…, and its state. A new task shows All tasks alone. Wide, the
-/// sidebar does what All tasks and Next do, so their bar goes.
+/// name with Rename and Delete…, its state, and the app it was started from. A new task shows All
+/// tasks alone. Wide, the sidebar does what All tasks and Next do, so their bar goes.
 #[expect(
     clippy::too_many_lines,
     reason = "the bar, the name row and the state, mounted together"
@@ -343,6 +363,7 @@ pub(crate) fn content(
 pub(crate) fn task_header(
     state: TasksState,
     wide: impl Fn() -> bool + Copy + 'static,
+    short_name: impl Fn() -> bool + Copy + 'static,
     send: impl Fn(TasksInput) + Clone + 'static,
 ) -> impl IntoElement {
     let strings = catalog();
@@ -354,6 +375,12 @@ pub(crate) fn task_header(
             Opened::Task {
                 id, title, group, ..
             } => Some((*id, title.clone(), *group)),
+            Opened::Overview | Opened::New => None,
+        })
+    };
+    let linked = move || {
+        cards.with(|c| match &c.open {
+            Opened::Task { app, .. } => app.clone(),
             Opened::Overview | Opened::New => None,
         })
     };
@@ -397,19 +424,28 @@ pub(crate) fn task_header(
                         move || {
                             let (named, send) = (Rc::clone(&named), send.clone());
                             view()
+                                .flex_shrink(1.0)
+                                .min_w(px(0.0))
                                 .flex_row()
                                 .items_center()
                                 .gap(px(8.0))
                                 .child(mark(Group::NeedsYou))
                                 .child(
-                                    action_button(
-                                        move || {
-                                            next().map_or_default(|(_, title)| {
-                                                named.with_task(Text::TasksNext, &title)
-                                            })
-                                        },
-                                        Kind::Link,
-                                        || false,
+                                    growing(
+                                        cut_to_fit(
+                                            move || {
+                                                next()
+                                                    .map_or_default(|(_, title)| {
+                                                        named.with_task(Text::TasksNext, &title)
+                                                    })
+                                                    .into()
+                                            },
+                                            Kind::Link,
+                                            ButtonSize::Default,
+                                            EllipsizeMode::Tail,
+                                            || false,
+                                        ),
+                                        ButtonSize::Default,
                                     )
                                     .on_press(move || {
                                         if let Some((id, _)) = next() {
@@ -425,7 +461,7 @@ pub(crate) fn task_header(
             move || open().is_some_and(|(_, title, _)| !title.is_empty()),
             move || {
                 let group = move || open().and_then(|(_, _, group)| group);
-                let strings = Rc::clone(&strings);
+                let (strings, words) = (Rc::clone(&strings), Rc::clone(&strings));
                 view()
                     .flex_col()
                     .gap(px(4.0))
@@ -435,6 +471,7 @@ pub(crate) fn task_header(
                     .child(edits::name_row(
                         state,
                         move || open().map(|(id, title, _)| (id, title)),
+                        short_name,
                         edit.clone(),
                     ))
                     .child(when(
@@ -457,6 +494,17 @@ pub(crate) fn task_header(
                                 )
                         },
                     ))
+                    .child(when(
+                        move || linked().is_some(),
+                        move || {
+                            let words = Rc::clone(&words);
+                            muted(move || {
+                                SharedString::from(
+                                    linked().map_or_default(|app| words.linked_app(app.as_str())),
+                                )
+                            })
+                        },
+                    ))
             },
         ))
 }
@@ -466,7 +514,7 @@ pub(crate) fn task_header(
 pub(crate) fn new_prompt() -> impl IntoElement {
     let strings = catalog();
     view()
-        .size_full()
+        .flex_grow(1.0)
         .flex_col()
         .justify_end()
         .gap(px(4.0))
@@ -584,6 +632,33 @@ enum Face {
     Column,
 }
 
+/// Whether the window that is rendering is too short for Search to stay over the list.
+fn short_host() -> impl Fn() -> bool + Copy + 'static {
+    let height = host_height();
+    let short = computed(move || height.get().is_some_and(|height| height < px(SHORT_HOST)));
+    move || short.get()
+}
+
+/// The lines a closed card gives its last message in a host short for its text, beside one for its
+/// title: two, or what the list's view holds. A focused card taller than the view doesn't scroll, so
+/// the next one may never be mounted for Tab.
+fn closed_lines() -> impl Fn() -> Option<u32> + Copy + 'static {
+    let (height, short) = (host_height(), short_for_text());
+    let lines = computed(move || {
+        let height = height.get().filter(|_| short.get())?;
+        // While Search stays over the list, its host is tall enough for both lines.
+        let view = height - header_height() - px(2.0 * length(Size::PadPanel, 16.0));
+        let line = length(Size::LeadingBody, 20.0) * font_scale();
+        let left = view.0 - line - LINE_GAP;
+        Some(if left >= 2.0 * line {
+            2
+        } else {
+            u32::from(left >= line)
+        })
+    });
+    move || lines.get()
+}
+
 /// A group's header and its cards, in `face`.
 fn group_view<S: Fn(TasksInput) + Clone + 'static>(
     item: ReadSignal<(Group, Vec<Card>)>,
@@ -662,8 +737,11 @@ fn card_view(
     (state, send): (TasksState, impl Fn(TasksInput) + Clone + 'static),
 ) -> impl IntoElement {
     let id = card.with_untracked(|card| card.id);
+    let closed_lines = closed_lines();
     let pending = move || card.with(|card| card.pending);
     let open = move || group == Group::NeedsYou && state.answering.get() == Some(id);
+    // An open card shows its every word.
+    let cut = move || closed_lines().filter(|_| !open());
     // The overview hands the focus a closing reply held to the tab.
     let part = use_context::<Reply>().map_or_else(element_ref, |Reply(part)| part);
     let (replied, named) = (Rc::clone(&strings), Rc::clone(&strings));
@@ -691,7 +769,7 @@ fn card_view(
     let said = Rc::clone(&aside);
     let lines = view()
         .flex_col()
-        .gap(px(4.0))
+        .gap(px(LINE_GAP))
         .child(
             view()
                 .flex_row()
@@ -701,18 +779,19 @@ fn card_view(
                 .child(
                     body(move || card.with(|card| card.title.clone()))
                         .flex_1()
+                        .number_of_lines(move || u32::from(cut().is_some()))
                         .font_weight(FontWeight::SEMIBOLD),
                 )
                 .child(caption(move || aside()).text_color(muted_on_card)),
         )
         .child(when(
-            move || under && !last_line().is_empty(),
+            move || under && !last_line().is_empty() && cut() != Some(0),
             move || {
                 let line = body(last_line).text_color(muted_on_card).pl(px(24.0));
                 if group == Group::Done {
                     line.truncate()
                 } else {
-                    line
+                    line.number_of_lines(move || cut().unwrap_or(0))
                 }
             },
         ));
@@ -770,22 +849,26 @@ fn notice_line(
 ) -> impl IntoElement + use<> {
     let strings = Rc::clone(strings);
     let said = move || {
-        (state.notice).with(|notice| notice.filter(|(on, _)| *on == thread).map(|(_, text)| text))
+        (state.notice).with(|notice| {
+            (notice.filter(|(on, ..)| *on == thread)).map(|(_, text, reason)| (text, reason))
+        })
     };
     when(
         move || said().is_some(),
         move || {
             let strings = Rc::clone(&strings);
-            caption(move || said().map_or_default(|text| strings.get(text)))
-                .pl(px(24.0))
-                .accessibility_live_region(|| LiveRegion::Polite)
-                .text_color(move || {
-                    let t = theme();
-                    match face {
-                        Face::List => inked(t.destructive, t.foreground, 0.3),
-                        Face::Column => t.destructive,
-                    }
-                })
+            caption(move || {
+                said().map_or_default(|(text, reason)| kept_line(&strings, text, reason))
+            })
+            .pl(px(24.0))
+            .accessibility_live_region(|| LiveRegion::Polite)
+            .text_color(move || {
+                let t = theme();
+                match face {
+                    Face::List => inked(t.destructive, t.foreground, 0.3),
+                    Face::Column => t.destructive,
+                }
+            })
         },
     )
 }
@@ -836,6 +919,11 @@ fn reply<S: Fn(TasksInput) + Clone + 'static>(
             && draft.with(|words| !words.trim().is_empty())
             && cards.with(|c| c.asking.is_none())
     };
+    let press = move || {
+        if sendable() {
+            editor.press(Seen::default());
+        }
+    };
     let opened = send;
     let open_label = strings.get(Text::TasksOpenTask);
     let field = element_ref();
@@ -858,29 +946,32 @@ fn reply<S: Fn(TasksInput) + Clone + 'static>(
                 .border_color(|| theme().primary)
                 .bg(|| theme().secondary)
                 .child(
-                    text_input()
+                    editor
+                        .bind(
+                            text_input(),
+                            move || {
+                                state.unsay(thread);
+                                if cards.with_untracked(|c| {
+                                    c.asking.as_ref().is_some_and(|q| q.thread == thread)
+                                }) {
+                                    editor.not_now(None);
+                                }
+                            },
+                            move || {
+                                if state.answering.get_untracked() == Some(thread) {
+                                    state.answering.set(None);
+                                }
+                            },
+                        )
                         .element_ref(&field)
                         .label(hint.clone())
                         .placeholder(hint)
-                        .value(draft)
-                        // Until custody's takeover lands, the field holds nothing it may change.
-                        .readonly(move || !writes())
+                        // Read-only only while a key would reach no draft (`BoxEditor::hears`).
+                        .readonly(move || !editor.hears())
                         .submit_behavior(SubmitBehavior::Submit)
-                        .on_change(move |words: &str| {
-                            if !editor.edited(words) {
-                                return;
-                            }
-                            state.unsay(thread);
-                            // The question asked about the words as they were, so an edit takes it back.
-                            if cards.with_untracked(|c| {
-                                c.asking.as_ref().is_some_and(|(on, _)| *on == thread)
-                            }) {
-                                editor.not_now();
-                            }
-                        })
-                        .on_submit(move |_: &str| {
+                        .on_stamped_submit(move |edit: &StampedEdit| {
                             if sendable() {
-                                editor.press();
+                                editor.submitted(edit.stamp, Seen::default());
                             }
                         })
                         .on_key_press(move |key: &str| {
@@ -900,13 +991,11 @@ fn reply<S: Fn(TasksInput) + Clone + 'static>(
                     compact(strings.get(Text::MessageSend), Kind::Primary, move || {
                         !sendable()
                     })
-                    .on_press(move || {
-                        if sendable() {
-                            editor.press();
-                        }
-                    }),
+                    .on_press(press),
                 ),
         )
+        .child(answers(editor, field, press))
+        .child(reminder(editor))
         .child(question(cards, thread, editor, field))
         .child(view().flex_row().child(action(
             open_label,
@@ -914,6 +1003,21 @@ fn reply<S: Fn(TasksInput) + Clone + 'static>(
             || false,
             move || opened(TasksInput::Open(Open::Task(thread))),
         )))
+}
+
+/// The line under a reply whose words were for the model on this computer (`BoxEditor::reminded`).
+fn reminder(editor: BoxEditor) -> impl IntoElement {
+    when(
+        move || editor.reminded().is_some(),
+        move || {
+            caption(move || editor.reminded().unwrap_or_default())
+                .accessibility_live_region(|| LiveRegion::Polite)
+                .text_color(|| {
+                    let t = theme();
+                    inked(t.destructive, t.foreground, 0.3)
+                })
+        },
+    )
 }
 
 /// The box's one-task question under `thread`'s reply, open while that reply would stop another
@@ -926,7 +1030,7 @@ fn question(
     field: ElementRef,
 ) -> impl IntoElement {
     let asked =
-        computed(move || cards.with(|c| c.asking.as_ref().is_some_and(|(on, _)| *on == thread)));
+        computed(move || cards.with(|c| c.asking.as_ref().is_some_and(|q| q.thread == thread)));
     let not_now = element_ref();
     let was = stored(false);
     effect(move || {
@@ -939,19 +1043,13 @@ fn question(
     let row = element_ref();
     keep_focus(row, move || asked.get(), move || field.focus());
     when(asked, move || {
-        cleanup(move || editor.not_now());
+        cleanup(move || editor.not_now(None));
         replace_question(
-            move || {
-                cards.with(|c| {
-                    c.asking
-                        .as_ref()
-                        .and_then(|(_, asking)| asking.task.clone())
-                })
-            },
+            move || cards.with(|c| c.asking.as_ref().and_then(|q| q.working.clone())),
             || false,
             not_now,
-            move || editor.not_now(),
-            move || editor.confirm(),
+            move || editor.not_now(None),
+            move || editor.confirm(None),
         )
         .element_ref(&row)
     })

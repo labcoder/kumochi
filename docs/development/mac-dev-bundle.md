@@ -1,25 +1,145 @@
-# macOS Dev bundle
+# macOS bundles
 
 A signed, provisioned bundle is the only way the brain gets its data protection keychain groups
-on macOS: an unsigned or ad-hoc Cargo build can't hold them, so it stays refused. `cargo xtask
-mac-bundle` builds that bundle for the Dev edition. It's for development on a Mac you've
-provisioned. With `--beta` it signs the same Dev edition with a Developer ID identity and
-Developer ID profiles instead, for beta artifacts, and notarizes it once this Mac has the notary
-credentials ([Notarization](#notarization)).
-It carries the GPUI shell unless `--shell nsh` asks for the NativeShell shell
-([shell-nsh.md](shell-nsh.md)). With `--first-light` it builds the Dev bundle with the brain's and
-the NativeShell shell's default-off `first-light` features; that flag is for first light only,
-needs `--shell nsh`, and is refused with `--beta`. `--key-paste`, only with `--first-light`, also
+on macOS: an unsigned or ad-hoc Cargo build can't hold them, so its shell opens but starts no
+brain, and its brain refuses before it makes or locks a data folder. `cargo xtask
+mac-bundle` builds that bundle for the Dev edition by default. It's for development on a Mac
+you've provisioned. `--beta` stages the distinct Release edition with a Developer ID Application
+certificate and two Release Developer ID profiles. That is packaging only: the Release shell and
+parent-bound brain still refuse to start, even if signed. The task does not acquire certificates
+or profiles. The existing beta notarization path still requires its own notary credentials
+([Notarization](#notarization)).
+Dev carries the GPUI shell unless `--shell nsh` asks for the NativeShell shell
+([shell-nsh.md](shell-nsh.md)). Release only stages NativeShell, which refuses Release at
+startup on the Mac. A NativeShell Dev bundle starts its Dev brain. With `--first-light` it also builds
+the brain's and the NativeShell shell's
+default-off `first-light` features, which add the offline drawing replay; that flag needs
+`--shell nsh` and is refused with `--beta`. `--key-paste`, only with `--first-light`, also
 turns on the NativeShell shell's `key-paste-acceptance`.
 
 ```text
-cargo xtask mac-bundle [--beta | --first-light [--key-paste]] [--shell nsh] --identity <sha1> --shell-profile <file> --brain-profile <file> --out <new-dir>
+cargo xtask mac-bundle [--beta | --first-light [--key-paste] | --speech-leaf-fixture [--speech-libraries <dir>]] [--shell nsh] [--live-budget=<count>] --identity <sha1> --shell-profile <file> --brain-profile <file> --out <new-dir>
 ```
+
+For an approved live check, `--live-budget=<count>` is accepted with `--shell nsh` and without
+`--beta`. It prints the explicit shell launch argument after staging; it doesn't embed the cap
+in the bundle or launch the shell. Pass the printed argument for the approved launch as shown
+in [Engines](engines.md).
+
+## Dormant speech leaf check
+
+`--speech-leaf-fixture` alone selects the brain's default-off `speech-leaf-fixture` feature
+in a debug Dev bundle. It excludes `--beta`, `--first-light`, `--key-paste` and
+`--live-budget`. It does not change provisioning, bundle identity, hardened runtime or the
+bare brain's exit-69 check. It is not a distribution mode.
+
+For the **signed package check**, add `--shell nsh --speech-libraries <dir>` to
+`--speech-leaf-fixture`. The signed package check has run only on arm64 macOS 26.
+Point `<dir>` at the local `lib` directory from the [pinned archive](voice-natives.md#offline-mac-arm64-abi-fixture).
+Use a new absolute `--out` on private local APFS, with a physical parent outside synced
+folders and no inherited ACL. No other writer may change the inputs or staging tree. The task
+creates the output at mode 0700. Discard incomplete output on any failure.
+
+The task signs both libraries, then signs the nested brain with a
+[library constraint](https://developer.apple.com/documentation/security/defining-launch-environment-and-library-constraints),
+then signs the shell. It checks the signed constraint and both sealed file pins before the
+usual bare launch. No download, speech request or library load is part of packaging.
+This selects the brain's `speech-leaf-libraries` feature, which requires the pair. Omit
+`--speech-libraries` for the original empty control. Only the explicitly run signed
+package and model tests load the libraries, on the first valid `Unload` or `Load`.
+Run the empty control when you change worker admission or shutdown; it needs no libraries.
+Run the signed package check when you change signing, packaging or the library checks.
+
+Before a separately authorized signed check:
+
+1. Pin the reviewed source head and Dev fixture bundle. Export `SIGNED_SPEECH_FIXTURE_BRAIN` as the
+   canonical absolute path of its nested `Contents/Helpers/<brain>.app/Contents/MacOS/<brain>`,
+   not a copy or the shell. Set `approved_sha256` to the reviewed artifact's lowercase
+   executable hash, not one computed from the candidate. Use `codesign --verify --strict --deep`
+   on the outer bundle and `codesign --verify --strict` on that nested executable.
+   With `codesign --display --verbose=4`, check that its signed identifier, team and
+   hardened runtime match the approved Dev fixture receipt. For the package check,
+   verify the [library constraint](voice-natives.md#loading-on-each-platform)
+   and [both sealed pins](voice-natives.md#signed-mac-speech-package) too.
+2. Export `SIGNED_SPEECH_FIXTURE_SCRATCH` as a fresh, empty, dedicated mode-0700 folder under a
+   canonical user-owned APFS parent, outside Application Support and file-provider paths. A
+   directory directly under root-owned `/tmp` does not qualify. The held-folder check verifies
+   privacy, not that the caller chose disposable scratch. Never reuse a previous scratch folder.
+
+With those checks complete and the run authorized, use the feature matching the package:
+
+```sh
+# Empty control
+printf '%s  %s\n' "$approved_sha256" "$SIGNED_SPEECH_FIXTURE_BRAIN" | shasum -a 256 -c - &&
+cargo test --locked --offline -p kumochi-brain --features speech-leaf-fixture --test entry -- \
+  --ignored --exact speech_fixture_signed_nested_brain_round_trip --nocapture
+
+# Signed package
+printf '%s  %s\n' "$approved_sha256" "$SIGNED_SPEECH_FIXTURE_BRAIN" | shasum -a 256 -c - &&
+cargo test --locked --offline -p kumochi-brain --features speech-leaf-libraries --test entry -- \
+  --ignored --exact speech_fixture_signed_nested_brain_round_trip --nocapture
+```
+
+The test starts the brain headless with an empty environment in a private process group. It
+requires a zero exit and `Unloaded; reaped; start-to-admitted-us=<micros>` before 15 seconds.
+The package check also requires the `Loaded; ` prefix. Receipts cannot substitute for
+one another. A missing, replaced or damaged library must produce no successful receipt.
+On failure it stops the owned group before reaping its leader; cleanup has a further two
+seconds. The nested leaf stays in that group, so a stopped leaf is covered by that fallback
+even when its own parent watch cannot run.
+The interval starts just before the shared supervisor spawns and ends when it returns ready.
+It covers admission only, not the later package check. Record the first run before warm
+repeats and compare it with the two-second admission deadline. Account for all fixture
+children before removing only the scratch directory created for this run. A failed run
+or group signal alone is not proof of cleanup; retain scratch until custody is confirmed.
+Neither check needs a shell launch, profile, credentials, model, microphone or network.
+Same-image exec ordering and lock recovery are separate checks.
+
+### Signed model loop
+
+Use the signed package checks and fresh scratch above. Before this run only, stage the four
+`VoicePart::SpeechInput` files under `$SIGNED_SPEECH_FIXTURE_SCRATCH/<Dev data folder>/models/speech-input`.
+Use `DATA_DIR` for this build, not a path under Application Support. Verify each size and SHA-256
+against `protocol::voice`. Use private 0700 folders and single-link 0400 regular files, all owned
+by this user with no ACL. No other writer may change the files or names during the run.
+
+```sh
+printf '%s  %s\n' "$approved_sha256" "$SIGNED_SPEECH_FIXTURE_BRAIN" | shasum -a 256 -c - &&
+cargo test --locked --offline -p kumochi-brain --features speech-leaf-libraries --test entry -- \
+  --ignored --exact speech_fixture_signed_model_round_trip --nocapture
+```
+
+The driver adds `--decode` after the scratch path. It requires
+`Decoded; Unloaded; reloaded; reaped; start-to-admitted-us=<micros>` and zero exit
+within 90 seconds: two 30-second loads, two parallel decode pairs, two 5-second unloads,
+two post-unload probes, admission and shutdown. This still times only admission.
+The [worker check](voice.md#the-speech-worker) uses synthetic silence and discards the
+results. It does not test recognition quality, microphone capture or product activation.
+
+### Manual library-constraint omission check
+
+Run only in an authorized signing session. Use the paired check above first. Keep
+the omission variation outside the product: there is no option to weaken signing.
+
+1. Copy the sealed bundle to fresh private staging. Use a private diagnostic build
+   of the same helper source. Keep the signed dylibs, their recorded pins, profiles
+   and entitlements byte-identical. In the policy omit only sherpa's
+   CodeDirectory hash from the helper's library constraint, leaving the team and
+   ORT hash. Sign the helper and then the shell with the same identity and runtime.
+2. Repeat strict verification, check the embedded constraint (not just the input
+   plist) and pin the new signed executable independently. Use the same headless
+   launch, one valid `Unload`, a fresh scratch folder and the same deadline.
+3. With private test instrumentation, time authentication from parent lookup through
+   the last name check, before loading. Require both pins, the first open and API 28
+   telemetry-off to pass. Clear `errno` before sherpa's actual load, require `dlopen`
+   to return null and sample `EPERM` immediately. Record only the stage and numbers.
+   Require no successful reply, exit 70, confirmed reap and a free lock. An earlier
+   refusal, a timeout or a failed test alone does not prove enforcement.
 
 ## First-light Anthropic API key check
 
 **Use all three flags.** Without `--key-paste` you can't add or replace a key. On a fresh
-profile that leaves no way to connect Claude: first light has no [Claude Code subscription
+profile that leaves no way to connect Claude: the Mac has no [Claude Code subscription
 host](claude-code.md). The flag doesn't control other accounts or checks of an already saved key.
 
 ```sh
@@ -46,8 +166,8 @@ cargo xtask mac-bundle --shell nsh --first-light --key-paste \
 
 ```mermaid
 flowchart LR
-  P[two profiles: development, or Developer ID with --beta] --> C{checked}
-  C --> B[cargo build --profile bundle: Dev shell, GPUI or NativeShell, and brain; both first-light features with --first-light]
+  P[two profiles: Dev development, or Release Developer ID with --beta] --> C{checked}
+  C --> B[build shell and brain: bundle profile for Dev, release profile for beta]
   B --> S[stage the bundle]
   S --> SB[sign the brain helper] --> SS[sign the shell app]
   SS --> V[verify signatures]
@@ -62,7 +182,7 @@ flowchart LR
   Mac: Apple Development without `--beta`, Developer ID Application with it; no name matching, so codesign can't pick a different one. Each
   profile is read once, and those bytes are both checked and embedded. It must be a current macOS
   profile from one team, authorize that certificate, name exactly the role's App ID from
-  `constants::AppleIds::DEV` under the profile's own App ID prefix, and allow the role's own
+  `constants::AppleIds::{DEV, RELEASE}` under the profile's own App ID prefix, and allow the role's own
   group and the shared instance group under that prefix. The prefix is read from the profile's
   `ApplicationIdentifierPrefix`, never assumed to be the team: they usually match, but an older
   App ID can have its own. Both profiles must share the team and the prefix. Without `--beta`
@@ -75,31 +195,38 @@ flowchart LR
   These checks read the profile's decoded contents without verifying Apple's signature on it, so
   they catch a wrong or stale profile early but aren't the authority: the system is, when it
   launches each app.
-- **The build.** `cargo build --profile bundle`. The workspace's `bundle` profile inherits
+- **The build.** Default: `cargo build --profile bundle`. The workspace's `bundle` profile inherits
   `dev` and pins debug assertions on, so the bundle is the Dev edition under the Dev names
   whatever `dev` itself sets, and it carries the `[profile.dev.package]` overrides. It differs
   in `opt-level = 3`, line-table debug info and no incremental cache. A plain dev build ran the shell's frame work unoptimized
   (OSC-1794): on a 120 Hz MacBook Pro display the largest gap between frames while the peek
   opened was 66 ms and while the panel opened 36 ms, against 28 ms and 19 ms optimized. A cold
   build took about 5 minutes there at four jobs, inside the task's 30-minute limit, and its
-  artifacts go to `target/bundle`, beside a dev build's rather than over it.
-- **Layout.** `Kumochi Dev.app/Contents/MacOS/kumochi`, with the brain nested at
-  `Contents/Helpers/kumochid.app` as a background-only app (`LSBackgroundOnly`). With
-  `--shell nsh` the shell's executable is `kumochi-shell-nsh`'s `kumochi-nsh`, carried under the
-  same name `kumochi`, and its `Info.plist` sets `LSUIElement`: it launches as a menu bar app,
-  then [joins the Dock](shell-nsh.md#the-mac-first-light) only while a normal window is open. Each app embeds
+  artifacts go to `target/bundle`, beside a dev build's rather than over it. `--beta` uses
+  `cargo build --profile release`. The task selects a protocol feature for the expected edition;
+  protocol compares it with its compiled `ProductIdentity::ACTIVE`, including any per-package
+  overrides, and refuses mismatches before staging. Cargo must also report the expected
+  debug assertions setting for both executables.
+- **Layout.** `Kumochi Dev.app/Contents/MacOS/kumochi` for Dev, `Kumochi.app/Contents/MacOS/kumochi`
+  for Release, with the brain nested at
+  `Contents/Helpers/kumochid.app` as a background-only app (`LSBackgroundOnly`). In NativeShell
+  bundles the shell's executable is `kumochi-shell-nsh`'s `kumochi-nsh`, carried under the name
+  `kumochi`, and its `Info.plist` sets `LSUIElement`. NativeShell Dev launches as a menu bar app,
+  then [joins the Dock](shell-nsh.md#the-mac) only while a normal window is open. Each app embeds
   its own profile at `Contents/embedded.provisionprofile`. The shell carries the app icon at
-  `Contents/Resources/AppIcon.icns`, named by `CFBundleIconFile`; the background-only brain has
-  none. The task writes the `.icns` itself from `assets/icon/app-{16,32,64,128,256}.png`, as PNG
+  `Contents/Resources/AppIcon.icns`, named by `CFBundleIconFile`, next to
+  the license files in `constants::DOCUMENTS`, which NativeShell's About page opens. The
+  background-only brain carries none of these resources. The task writes the `.icns` itself
+  from `assets/icon/app-{16,32,64,128,256}.png`, as PNG
   entries in the slots `iconutil` names 16, 32, 128 and 256 pt at 1x and 16, 32 and 128 pt at 2x,
   and refuses a source that isn't exactly its slot's size. Shortcut: the sources stop at 256 px,
   so 256 pt at 2x and 512 pt are left for macOS to scale up. The shell's `Info.plist` carries
   `NSMicrophoneUsageDescription`, the text macOS shows when Kumochi first asks for microphone
   access: `mac-microphone-usage` from `locales/en/shell.ftl`, which must stay one plain line.
 - **Version.** Both `Info.plist`s carry the crate version as `CFBundleShortVersionString` and the
-  build's Unix time in seconds as `CFBundleVersion`. Every bundle shares the Dev identifier, and
-  LaunchServices opens the highest `CFBundleVersion` it has registered for it, so the newest
-  build wins over older copies left in other folders. Before this, every copy carried the same
+  build's Unix time in seconds as `CFBundleVersion`. Copies of each edition share that edition's
+  identifier, and LaunchServices opens the highest `CFBundleVersion` registered for it, so the
+  newest build wins over older copies of that edition left in other folders. Before this, every copy carried the same
   version and LaunchServices could open a stale one (OSC-1741). A build time is used rather than
   a git count, because two builds of one commit must still differ.
 - **Signing.** The brain helper is signed first, then the shell, each with hardened runtime, no
@@ -115,28 +242,32 @@ flowchart LR
   flag. A universal app, or a slice signed with alternate digests, is refused, because the
   display shows only one of its slices or directories. The embedded profile must
   grant exactly the role's App ID and the team, so another role's profile can't stand in. The
-  signed App ID, team and keychain groups must be exactly that profile's prefixed App ID, team
+  signed bundle identifier must match the role's edition and the signed App ID, team and keychain
+  groups must be exactly that profile's prefixed App ID, team
   and granted groups, plus the audio-input exception on the shell only, and nothing else may be
   signed in. These run in both modes,
   so a Dev bundle is held to the same rule.
 - **Launch check.** A bare launch is detached, which no Mac build supports, so the signed brain
-  is run once with no arguments and must exit 69 within 10 s, with or without `--first-light`
-  (first light admits only the parent-bound entry); it's killed and reaped if it doesn't. The system
+  is run once with no arguments and must exit 69 within 10 s in every packaging mode;
+  it's killed and reaped if it doesn't. The system
   kills a binary whose signature or entitlements its profile doesn't authorize before `main`, so a
   69 shows the brain's were accepted. The shell isn't launched, so its signature is only checked
   statically.
 - **First-light mode.** `--first-light` changes only the build: `cargo build` gets
   `--features kumochi-brain/first-light,kumochi-shell-nsh/first-light`, and the profiles,
-  signing, K-8 checks and launch check are the Dev mode's. It's for first light only, never a
-  beta, and only with `--shell nsh`: the GPUI shell has no first-light link. Without the feature,
-  the NativeShell shell exits 69 on the Mac. `--key-paste` adds
+  signing, K-8 checks and launch check are the Dev mode's. It adds the debug-only drawing replay
+  and the draw timing flag, never in a beta, and only with `--shell nsh`: the GPUI shell has no
+  owned link. `--key-paste` adds
   `kumochi-shell-nsh/key-paste-acceptance` to that list and changes nothing else; it is refused
   without `--first-light` or when given twice. First-light success output says whether API-key
   Paste was enabled by the selected build features; it doesn't check Paste.
-- **Beta mode.** `--beta` changes only the identity and profile kind: `--identity` is a
-  Developer ID Application certificate's hash, and each profile a macOS Developer ID profile
-  for the same Dev App IDs. The bundle, entitlements and K-8 checks are the same, and the bundle
-  is then notarized when it can be ([Notarization](#notarization)).
+- **Identity matrix.** Apple Development signing uses `ai.kumochi.dev.shell` and
+  `ai.kumochi.dev.brain`, with the `ai.kumochi.dev.instance` shared Keychain group suffix.
+  `--beta` uses Developer ID Application signing for `ai.kumochi.shell` and `ai.kumochi.brain`,
+  with the `ai.kumochi.instance` suffix. The role's own Keychain group uses its own App ID.
+  Mixed editions and profiles for the wrong role are refused. The app group suffixes
+  `ai.kumochi.dev.shared` and `ai.kumochi.shared` are only reserved under the signing team;
+  neither bundle is granted an app group entitlement in this cut.
 - **Nothing identifying is printed or committed.** The team, identity and profile values stay in
   the output folder. Messages name only the option or the role, never a path or an argument's
   value. The stderr of codesign and the other tools, and Cargo's build output, which can name them
@@ -147,6 +278,20 @@ flowchart LR
   whole group is stopped once and the task fails, so a prompt nobody answers doesn't hang it, and
   a pipe a helper outside the group keeps open fails it 2 s later. The Cargo build gets 30
   minutes the same way, so a hung build fails the task; only `date` isn't bounded.
+
+## Picture helper container
+
+The [dormant picture helper](processes.md#the-dormant-mac-picture-helper) isn't installed by
+this task. Its only entitlement is App Sandbox, never the brain's Keychain grants or sandbox
+inheritance. Its edition's `AppleIds::picture` names a separate, writable
+`~/Library/Containers/<identifier>` even if the worker writes no files itself.
+
+Removal (OSC-2037) must account for that container independently of whether the person keeps
+chats. Stop new starts, wait for exclusive use, then remove only the verified container for
+this edition without following links into the person's folders. If macOS needs consent,
+denies access or the worker is still alive, leave removal incomplete and tell the person
+what remains. Moving the app to the Trash does not prove the container is gone. The hosted
+test inventories it and leaves disposal to the runner, not an unsandboxed recursive delete.
 
 ## Notarization
 

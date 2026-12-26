@@ -549,13 +549,17 @@ fn recover(conn: &Connection) -> Result<DrawingRecovery, StoreError> {
     for ((begin, thread), reading) in begins.into_iter().zip(readings) {
         let scene = SceneId(row_id(begin));
         match reading {
-            Some(reading) if reading.revision > 0 => recovery.scenes.push(StoredScene {
-                scene,
-                thread: ThreadId(row_id(thread)),
-                header: reading.header,
-                log: reading.log,
-                public: public(conn, begin, thread)?,
-            }),
+            Some(reading) if reading.revision > 0 => {
+                let (cloud, public) = contributors(conn, begin, thread)?;
+                recovery.scenes.push(StoredScene {
+                    scene,
+                    thread: ThreadId(row_id(thread)),
+                    header: reading.header,
+                    log: reading.log,
+                    public,
+                    cloud,
+                });
+            }
             Some(_) => {
                 skipped(begin);
                 recovery.skipped.push(scene);
@@ -566,16 +570,16 @@ fn recover(conn: &Connection) -> Result<DrawingRecovery, StoreError> {
     Ok(recovery)
 }
 
-/// Whether every run that wrote the scene begun at `begin` is marked public; an older or unmarked
-/// run isn't.
-fn public(conn: &Connection, begin: i64, thread: i64) -> Result<bool, StoreError> {
+/// Whether every run that wrote the scene begun at `begin` was the cloud's, and whether each is
+/// marked public too; an older or unmarked run isn't.
+fn contributors(conn: &Connection, begin: i64, thread: i64) -> Result<(bool, bool), StoreError> {
     Ok(conn.query_row(
-        "SELECT NOT EXISTS (SELECT 1 FROM events e LEFT JOIN runs r ON r.id = e.run
-             WHERE (e.id = ?1 OR (e.thread = ?2 AND e.id > ?1 AND e.kind = 'scene_step'
-                 AND CASE WHEN json_valid(e.body) THEN json_extract(e.body, '$.scene') END = ?1))
-             AND r.protected IS NOT 0)",
+        "SELECT min(r.cloud IS 1), min(r.cloud IS 1 AND r.protected IS 0)
+             FROM events e LEFT JOIN runs r ON r.id = e.run
+             WHERE e.id = ?1 OR (e.thread = ?2 AND e.id > ?1 AND e.kind = 'scene_step'
+                 AND CASE WHEN json_valid(e.body) THEN json_extract(e.body, '$.scene') END = ?1)",
         params![begin, thread],
-        |row| row.get(0),
+        |row| Ok((row.get(0)?, row.get(1)?)),
     )?)
 }
 

@@ -1,4 +1,4 @@
-//! The fake surfaces the exclusion's tests drive: eight numbered surfaces, each with an affinity.
+//! The fake surfaces the exclusion's tests drive: nine numbered surfaces, each with an affinity.
 
 use std::{cell::Cell, rc::Rc, time::Instant};
 
@@ -7,7 +7,7 @@ use kumochi_protocol::message::{CaptureFor, GestureId};
 use super::{Error, Exclusion, Key, Slot, Surfaces};
 
 pub const EXCLUDED: u32 = 17;
-pub const PRIOR: [u32; 8] = [0, 1, EXCLUDED, 4, 8, 16, 32, 64];
+pub const PRIOR: [u32; 9] = [0, 1, EXCLUDED, 4, 8, 16, 32, 64, 128];
 
 pub struct Surface {
     pub(crate) number: u32,
@@ -22,10 +22,10 @@ pub struct Prior {
 }
 
 pub struct Fake {
-    pub surfaces: [Option<Surface>; 8],
+    pub surfaces: [Option<Surface>; 9],
     pub(crate) get_failure: Option<usize>,
     pub set_failure: Option<usize>,
-    pub restore_failure: u8,
+    pub restore_failure: u16,
     pub controls: Option<async_channel::Receiver<kumochi_protocol::message::ControlToBrain>>,
 }
 
@@ -54,7 +54,7 @@ impl Fake {
         }
     }
 
-    pub fn affinities(&self) -> [u32; 8] {
+    pub fn affinities(&self) -> [u32; 9] {
         std::array::from_fn(|index| self.surfaces[index].as_ref().unwrap().affinity)
     }
 

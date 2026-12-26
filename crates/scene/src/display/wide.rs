@@ -4,7 +4,7 @@ use super::{MeasureError, TextMeasure, TextMetricsV1, TextStyle};
 use crate::limits::{MAX_COORD, MAX_LABEL_WIDTH};
 
 /// Line height in ems. The shell's Segoe UI is 1.33.
-const LINE: f32 = 1.5;
+pub const WIDE_LINE: f32 = 1.5;
 
 /// Measures text at least as large as a shell whose text layout keeps three promises: no
 /// character wider than [`advance`] gives it, lines no taller than 1.5 em, and breaks exactly
@@ -47,8 +47,27 @@ impl TextMeasure for WideMeasure {
         style: TextStyle,
         max_width: Option<f32>,
     ) -> Result<[f32; 2], MeasureError> {
-        let size = dimensions(text, style, max_width, LINE, |ch| advance(ch, None))?;
+        let size = dimensions(text, style, max_width, WIDE_LINE, |ch| advance(ch, None))?;
         within_geometry(size).then_some(size).ok_or(MeasureError)
+    }
+}
+
+impl WideMeasure {
+    /// The lines [`TextMeasure::measure`] counts in `text`, each without the spaces around it, for
+    /// a renderer that breaks no lines itself. Drawn in a face the promises above cover, none is
+    /// wider than the measured width.
+    pub fn lines(text: &str, style: TextStyle, max_width: Option<f32>) -> Vec<&str> {
+        let limit = ems(style, max_width);
+        let mut lines = Vec::new();
+        for line in text.split('\n') {
+            let mut from = 0;
+            wrap(line, limit, &|ch| advance(ch, None), |at| {
+                lines.push(line[from..at].trim_matches(' '));
+                from = at;
+            });
+            lines.push(line[from..].trim_matches(' '));
+        }
+        lines
     }
 }
 
@@ -118,26 +137,36 @@ fn dimensions(
     {
         return Err(MeasureError);
     }
-    let limit = max_width.map_or(MAX_LABEL_WIDTH, |width| width.min(MAX_LABEL_WIDTH)) / style.size;
+    let limit = ems(style, max_width);
     let mut width = 0.0_f32;
     let mut lines = 0.0_f32;
     for line in text.split('\n') {
-        let (full, breaks) = wrap(line, limit, &advance);
+        let full = wrap(line, limit, &advance, |_| lines += 1.0);
         width = width.max(full.min(limit));
-        lines += breaks + 1.0;
+        lines += 1.0;
     }
     Ok([width * style.size, lines * line_height * style.size])
 }
 
-/// One line's unwrapped width in ems, and how many breaks the rule makes in it at `limit` ems.
-fn wrap(line: &str, limit: f32, advance: &impl Fn(char) -> f32) -> (f32, f32) {
+/// The width a label wraps at, in ems.
+fn ems(style: TextStyle, max_width: Option<f32>) -> f32 {
+    max_width.map_or(MAX_LABEL_WIDTH, |width| width.min(MAX_LABEL_WIDTH)) / style.size
+}
+
+/// One line's unwrapped width in ems. Tells `broke` the byte each break the rule makes at `limit`
+/// ems falls before.
+fn wrap(
+    line: &str,
+    limit: f32,
+    advance: &impl Fn(char) -> f32,
+    mut broke: impl FnMut(usize),
+) -> f32 {
     let mut x = 0.0_f32;
     let mut start = (0, 0.0_f32);
     let mut candidate = None;
-    let mut breaks = 0.0_f32;
     let mut text = false;
     let mut previous = '\0';
-    for (index, ch) in line.chars().enumerate() {
+    for (index, ch) in line.char_indices() {
         let opens = if word(ch) { previous == ' ' } else { ch != ' ' };
         if opens && text {
             candidate = Some((index, x));
@@ -147,11 +176,11 @@ fn wrap(line: &str, limit: f32, advance: &impl Fn(char) -> f32) -> (f32, f32) {
         x += width;
         if x - start.1 > limit && index > start.0 {
             start = candidate.take().unwrap_or((index, x - width));
-            breaks += 1.0;
+            broke(start.0);
         }
         previous = ch;
     }
-    (x, breaks)
+    x
 }
 
 /// Characters the shell's text layout keeps with the one before: letters and digits of Latin,
@@ -315,6 +344,28 @@ mod tests {
         assert_eq!(custom.measure("WW", style, Some(25.0)), Ok([25.0, 40.0]));
         assert_eq!(measure("WW", Some(25.0)), [21.6, 15.0]);
         assert_eq!(custom.measure("中Ω🚀", style, None), Ok([90.0, 20.0]));
+    }
+
+    #[test]
+    fn the_lines_are_the_ones_the_measure_counts() {
+        let style = TextStyle {
+            size: 10.0,
+            bold: false,
+        };
+        let text = "Four words here, and\né日本語日本語 W";
+        for (width, expected) in [
+            (None, vec!["Four words here, and", "é日本語日本語 W"]),
+            (
+                Some(60.0),
+                vec!["Four", "words", "here, and", "é日本語日", "本語 W"],
+            ),
+        ] {
+            let lines = WideMeasure::lines(text, style, width);
+            assert_eq!(lines, expected);
+            let [_, height] = WideMeasure.measure(text, style, width).unwrap();
+            let counted = WIDE_LINE * style.size * f32::from(u8::try_from(lines.len()).unwrap());
+            assert_eq!(height, counted);
+        }
     }
 
     #[test]

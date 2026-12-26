@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use kumochi_protocol::message::{ConnectionKind, Deleted, Effort, HeldScreen, RunId, ThreadId};
+use kumochi_protocol::message::{ConnectionKind, Deleted, HeldScreen, RunId, ThreadId};
 use tokio::time::Instant;
 
 use super::availability::sign_in_needed;
@@ -124,6 +124,15 @@ pub(super) struct KeyDigest {
     pub(super) revoked: bool,
 }
 
+impl KeyDigest {
+    /// Stops watching the scenes in `left`, which the user or the shell took off the screen from
+    /// these states: the recipient was already sent them, so that withdraws nothing. One that had
+    /// changed since it was listed stays, and as it's gone it stops every later continuation.
+    pub(super) fn dismissed(&mut self, left: &[crate::drawing::PrivateScene]) {
+        self.scenes.retain(|listed| !left.contains(listed));
+    }
+}
+
 /// Which protected context a granted lease carries, apart from an attached picture.
 #[derive(Debug)]
 enum ContextGate {
@@ -150,6 +159,9 @@ pub(super) struct Lease {
     picture: Option<PictureGrant>,
     /// The protected context this send carries, which its grant also gates.
     context: Option<ContextGate>,
+    /// The cloud model the user sent the run's words on to, while this send carries them there and
+    /// may not have written them.
+    words: Option<kumochi_protocol::message::ScreenRecipient>,
 }
 
 /// The picture a send would carry, without any of its data or recipient.
@@ -168,7 +180,6 @@ pub(super) struct PendingScreenGrant {
     pub(super) id: LeaseId,
     hold: Option<Instant>,
     picture: Carried,
-    effort: Option<Effort>,
 }
 
 impl Coordinator {
@@ -196,6 +207,13 @@ impl Coordinator {
             .find(|held| held.id == lease)?
             .picture
             .clone()
+    }
+
+    /// Whether `lease`'s send carries words the user sent on to its model.
+    pub(crate) fn carries_words(&self, lease: LeaseId) -> bool {
+        self.leases
+            .iter()
+            .any(|held| held.id == lease && held.words.is_some())
     }
 
     pub(crate) fn code_picture_grants(&self, run: RunId) -> impl Iterator<Item = &PictureGrant> {
@@ -249,7 +267,7 @@ impl Coordinator {
                 Some(run)
                     if matches!(lease.context, Some(ContextGate::Replay)) && !run.exposed() =>
                 {
-                    Some(kumochi_protocol::message::ErrorKey::ScreenUnavailable.into())
+                    Some(run.picture_unavailable())
                 }
                 Some(run) => Some(run.picture_stopped()),
                 None => None,
@@ -326,8 +344,9 @@ impl Coordinator {
             })
     }
 
-    /// Whether the protected digest carried in `run`'s first Key request is still live, unchanged,
-    /// and never lost authority since round 1 was granted.
+    /// Whether the protected digest carried in `run`'s first Key request never lost authority since
+    /// round 1 was granted, and every scene it listed is still live and unchanged, or was until it
+    /// was cleared or closed.
     fn key_digest_current(
         &self,
         run: &super::Run,
@@ -337,11 +356,12 @@ impl Coordinator {
             !carried.revoked
                 && carried.recipient == *recipient
                 && self.pictured(carried.recipient.route, Some(&carried.recipient.model))
-                && self.drawing.private_scenes_current(
-                    run.thread,
-                    &carried.recipient,
-                    &carried.scenes,
-                )
+                && (carried.scenes.is_empty()
+                    || self.drawing.private_scenes_current(
+                        run.thread,
+                        &carried.recipient,
+                        &carried.scenes,
+                    ))
         })
     }
 
@@ -352,6 +372,9 @@ impl Coordinator {
         key: BuildKey,
         finish: crate::engines::Finish,
     ) -> Option<kumochi_protocol::message::UserError> {
+        use crate::connections::local::Failure as Local;
+        use crate::engines::{EngineFailure, Finish};
+
         let run = self.current.live().filter(|run| run.id == key.run);
         let withheld = matches!(
             finish,
@@ -369,6 +392,14 @@ impl Coordinator {
                 .filter(|(closed, _)| *closed == key)
         {
             return Some(cause.clone());
+        }
+        // The transports' own line names a screenshot.
+        if withheld && let Some(run) = run.filter(|run| run.attached()) {
+            return Some(run.picture_stopped());
+        }
+        // The server had the turn in an earlier round, so it can't read as one never reached.
+        if key.round > 1 && finish == Finish::Failed(EngineFailure::Local(Local::Unreachable)) {
+            return Some(Local::Truncated.user_error());
         }
         self.engine_reason(run.and_then(|run| run.route), finish)
     }
@@ -445,13 +476,12 @@ impl Coordinator {
         &mut self,
         key: SendKey,
         hold: Option<Duration>,
-        effort: Option<Effort>,
         effects: &mut Vec<Effect>,
     ) {
         let until = hold.map(|hold| Instant::now() + hold.min(MAX_HOLD));
         match key {
-            SendKey::Build(key) => self.send_ready(key, until, effort, None, effects),
-            SendKey::Job(key) => self.job_ready(key, until, effort, effects),
+            SendKey::Build(key) => self.send_ready(key, until, None, effects),
+            SendKey::Job(key) => self.job_ready(key, until, effects),
         }
     }
 
@@ -466,7 +496,6 @@ impl Coordinator {
         &mut self,
         key: BuildKey,
         hold: Option<Instant>,
-        effort: Option<Effort>,
         authorized: Option<Carried>,
         effects: &mut Vec<Effect>,
     ) {
@@ -522,16 +551,7 @@ impl Coordinator {
                 matches!(run.screen(), Some(crate::context::Screen::Withdrawn))
                     .then(|| kumochi_protocol::message::ErrorKey::ScreenUnavailable.into())
             })
-            .or_else(|| {
-                // A same-key refresh can drop the model or the body's effort after admission.
-                let model = run
-                    .snapshot
-                    .as_ref()
-                    .and_then(|snapshot| snapshot.choice.as_ref())
-                    .map(|choice| choice.model.as_str());
-                (!self.offered(run.route?, model, effort))
-                    .then(super::availability::model_unavailable)
-            });
+            .or_else(|| self.withdrawn(run));
         if let Some(reason) = refused {
             effects.push(Effect::Rebuild(SendKey::Build(key)));
             self.fail_with(key.run, Failure::Engine, reason, effects)
@@ -613,12 +633,7 @@ impl Coordinator {
                     .live_mut()
                     .expect("the run is current")
                     .progress
-                    .screen_grant = Some(PendingScreenGrant {
-                    id,
-                    hold,
-                    picture,
-                    effort,
-                });
+                    .screen_grant = Some(PendingScreenGrant { id, hold, picture });
                 effects.push(Effect::Store(StoreOp::GrantScreen { lease: id }));
                 self.arm_send(
                     id,
@@ -670,6 +685,9 @@ impl Coordinator {
         if let Some(run) = self.current.live_mut()
             && let Some(route) = run.route
         {
+            if route.kind == ConnectionKind::ChatGpt {
+                run.chatgpt_granted = true;
+            }
             if route.kind == ConnectionKind::AnthropicKey && !inline {
                 run.key_granted = true;
                 if key.round == 1 {
@@ -693,16 +711,56 @@ impl Coordinator {
         if !inline {
             run.progress.first_grant.get_or_insert(key);
         }
+        // A summary's rewrite carries none of them.
+        let words = run.sent_on.clone().filter(|to| {
+            !inline
+                && run.route.is_some_and(|route| route.kind == to.connection)
+                && (run.snapshot.as_ref())
+                    .and_then(|snapshot| snapshot.choice.as_ref())
+                    .is_some_and(|choice| choice.model == to.slug)
+        });
         if screen.is_some()
             && let Some(screen) = run.screen.as_mut()
         {
             screen.told = true;
         }
         self.grant(SendKey::Build(key), sources, hold, screen, effects);
-        if revocable && let Some(lease) = self.leases.last_mut() {
+        let lease = self.leases.last_mut().expect("just granted");
+        lease.words = words;
+        if revocable {
             lease.picture = Some(PictureGrant::new());
             lease.context = carried;
         }
+    }
+
+    /// `lease`'s send is about to write words the user sent on to its model.
+    pub(super) fn send_wrote(
+        &mut self,
+        lease: LeaseId,
+        effects: &mut Vec<Effect>,
+    ) -> Result<(), Stale> {
+        let at = self
+            .leases
+            .iter()
+            .position(|held| held.id == lease)
+            .ok_or(Stale)?;
+        self.words_reached(at, effects);
+        Ok(())
+    }
+
+    /// The cloud model the user sent a run's words on to may have them, since the send at `at` that
+    /// carries them may have written some. From here they're ordinary cloud history.
+    fn words_reached(&mut self, at: usize, effects: &mut Vec<Effect>) {
+        let SendKey::Build(BuildKey { run, .. }) = self.leases[at].id.key else {
+            return;
+        };
+        let Some(to) = self.leases[at].words.take() else {
+            return;
+        };
+        if let Some(current) = self.current.live_mut().filter(|current| current.id == run) {
+            current.sent_on = None;
+        }
+        effects.push(Effect::Store(StoreOp::ReachedCloud { run, to }));
     }
 
     /// Recheck the live request before turning a committed authorization into a transport lease.
@@ -731,13 +789,7 @@ impl Coordinator {
                 if result == Err(ScreenGrantRefusal::LaunchChanged) && same_build {
                     current.screen_lost.get_or_insert(super::Lost::Generation);
                 }
-                self.send_ready(
-                    key,
-                    waiting.hold,
-                    waiting.effort,
-                    Some(waiting.picture),
-                    effects,
-                );
+                self.send_ready(key, waiting.hold, Some(waiting.picture), effects);
             }
             Err(refusal) => {
                 effects.push(Effect::Rebuild(id.key));
@@ -787,6 +839,7 @@ impl Coordinator {
             screen,
             picture: None,
             context: None,
+            words: None,
         });
         effects.push(Effect::Grant(id));
         self.arm_send(id, hold, effects);
@@ -822,6 +875,9 @@ impl Coordinator {
             .ok_or(Stale)?;
         if let Some(carried) = self.leases[at].screen.take() {
             self.screen_settled(carried, unsent, effects);
+        }
+        if !unsent {
+            self.words_reached(at, effects);
         }
         let revoked = unsent
             && self.leases[at]

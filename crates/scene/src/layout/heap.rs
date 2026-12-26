@@ -157,7 +157,7 @@ fn op_bytes(op: &Op) -> usize {
                 + callout.text.as_str().len()
         }
         Op::Highlight(highlight) => target(&highlight.target),
-        Op::Diagram(_) => 0,
+        Op::Diagram(diagram) => optional(diagram.title.as_ref()),
         Op::Node(node) => node.label.as_str().len() + optional(node.sub.as_ref()),
         Op::Edge(edge) => {
             edge.from.as_str().len() + edge.to.as_str().len() + optional(edge.label.as_ref())
@@ -443,6 +443,7 @@ mod tests {
                 transform: crate::geom::Affine::default(),
                 opacity: 1.0,
                 halo: false,
+                grounded: false,
             };
             (id(i), Placed::new(item, Arc::clone(&source), None))
         });
@@ -550,9 +551,14 @@ mod tests {
         let Record::Step(record) = parse_record(br#"{"step":{"id":"s","say":"words","put":[{"diagram":{"id":"d"}},{"mermaid":{"in":"d","src":"flowchart LR\nsubgraph g[Group]\ndirection BT\nA <==>|join| B\nend\n"}}],"start":{"after":"before","ms":0}}}"#).expect("typed record") else { panic!("step"); };
         let original = Arc::new(record);
         let ((run, facts), _, [allocated, released]) = allocation::usage(|| {
-            let expanded =
-                crate::mermaid::expand(&original, 1, &std::collections::BTreeSet::new(), 600)
-                    .expect("bounded flowchart");
+            let expanded = crate::mermaid::expand(
+                &original,
+                1,
+                &std::collections::BTreeSet::new(),
+                &std::collections::BTreeMap::new(),
+                600,
+            )
+            .expect("bounded flowchart");
             (expanded.run, expanded.extras)
         });
         assert!(!Arc::ptr_eq(&original, &run));

@@ -5,8 +5,10 @@ use std::fmt;
 use std::time::{Duration, Instant};
 
 use super::drag::Generation;
-use super::perch::{Check, Drop, Extents, Placement, Targeting, WindowTarget};
-use crate::platform::host::{HostChange, HostId, Label, WatchGen};
+use super::perch::{
+    Check, Drop, Extents, Placement, Seat, Spot, Targeting, WindowTarget, seat_target, stand,
+};
+use crate::platform::host::{HostChange, HostFacts, HostId, Label, WatchGen};
 
 /// The perched body's side and the task card, in logical pixels.
 // shortcut: the card is the peek's size; C2b-3 sizes it from the text panel it opens.
@@ -61,7 +63,9 @@ impl fmt::Debug for Sample {
 /// A queued event that can affect a carry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
-    /// Interrupts the drop so it cannot publish.
+    /// Ends whatever carry is under way, whichever drag it belongs to, so it cannot publish. A
+    /// stamped step such as a drag's own Esc is checked against the live drag before it becomes
+    /// this, in a drain too.
     Cancel,
     /// A watched host changed.
     HostChanged {
@@ -84,7 +88,9 @@ impl Candidates {
         query: impl FnOnce([i32; 2]) -> Option<WindowTarget>,
     ) -> Sample {
         if !self.targeting.carries(drag) {
-            self.targeting.begin(drag);
+            if !self.targeting.begin(drag) {
+                return Sample::Same;
+            }
             self.read_at = None;
             self.title = None;
         }
@@ -194,17 +200,62 @@ pub fn decide<S>(
     candidates(owner).targeting.publish(drag, w)
 }
 
+/// The card-less drop on a release at `point` in `drag`: Kumo's seat on the window `named`, the
+/// generation whose label was showing, or `None` and he goes home. It never takes another window,
+/// even one now under the point. `query` reads that point once, between two drains of every queued
+/// event. `drag`'s carry is over either way, and a later one is left alone; on a seat, `named`'s
+/// running watch becomes the seat's.
+pub fn land<S>(
+    owner: &mut S,
+    drag: Generation,
+    named: WatchGen,
+    point: [i32; 2],
+    candidates: fn(&mut S) -> &mut Candidates,
+    query: impl FnOnce([i32; 2]) -> Option<HostFacts>,
+    mut drain: impl FnMut(&mut S),
+) -> Option<Seat> {
+    drain(owner);
+    let facts = query(point);
+    let target = facts.and_then(|facts| seat_target(&facts, point));
+    let check = candidates(owner)
+        .targeting
+        .first_check(drag, target.as_ref());
+    let body = match facts.as_ref().map(stand) {
+        Some(Spot::At(body)) if check == Check::Proceed => Some(body),
+        _ => None,
+    };
+    if body.is_some() {
+        drain(owner);
+    }
+    let carried = candidates(owner);
+    let seat = body.and_then(|body| {
+        let (host, changed) = carried.targeting.hand_over(drag, named)?;
+        let mut seat = Seat::new(host, named, body);
+        if changed {
+            seat.host_changed(named, HostChange::Moved);
+        }
+        Some(seat)
+    });
+    if carried.carries(drag) {
+        carried.end();
+    }
+    seat
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
     use std::time::{Duration, Instant};
 
-    use super::{Candidates, Event, READ_INTERVAL, Sample, decide};
-    use crate::platform::host::{HostChange, HostId, Label, PhysicalRect, WatchGen};
-    use crate::presence::perch::target_fixtures::{
-        HOST, OTHER, drag, host, placement_above, watch,
+    use super::{Candidates, Event, READ_INTERVAL, Sample, decide, land};
+    use crate::platform::host::{
+        HostChange, HostFacts, HostId, Label, PhysicalRect, Reading, WatchGen,
     };
-    use crate::presence::perch::{Placement, WindowTarget};
+    use crate::presence::kumo::Body;
+    use crate::presence::perch::target_fixtures::{
+        HOST, OTHER, drag, facts, host, placement_above, watch,
+    };
+    use crate::presence::perch::{Answer, Placement, Seat, WindowTarget};
 
     /// The perch on `host(HOST, 0)` at `EXTENTS`: centred above the caption, with the card on
     /// the left, since on the right it would cover the caption buttons.
@@ -252,6 +303,164 @@ mod tests {
             },
         );
         (placed, owner.drains)
+    }
+
+    /// A release at `STILL` in drag 1 of a carry labelled `HOST`, naming `named` or that label's
+    /// watch, over what `under` reads there, with `queued` waiting at each drain.
+    fn landed(
+        named: Option<WatchGen>,
+        under: Option<HostFacts>,
+        queued: impl FnOnce(WatchGen) -> [Vec<Event>; 2],
+    ) -> (Option<Seat>, Owner) {
+        let (candidates, w, _) = watching();
+        let mut owner = Owner {
+            candidates,
+            queued: queued(w),
+            drains: 0,
+        };
+        let seat = land(
+            &mut owner,
+            drag(1),
+            named.unwrap_or(w),
+            STILL,
+            |owner| &mut owner.candidates,
+            |point| {
+                assert_eq!(point, STILL);
+                under
+            },
+            |owner| {
+                for event in std::mem::take(&mut owner.queued[owner.drains]) {
+                    owner.candidates.event(event);
+                }
+                owner.drains += 1;
+            },
+        );
+        (seat, owner)
+    }
+
+    /// Mutations: start the seat under a new generation; keep the carry's claim on the watch.
+    #[test]
+    fn a_release_over_the_named_window_seats_kumo_under_the_same_watch() {
+        let (seat, owner) = landed(None, Some(facts(HOST, 0)), |_| [vec![], vec![]]);
+        let mut seat = seat.expect("he lands");
+        assert_eq!((seat.host(), seat.watch()), (HOST, watch(1)));
+        let body = Body {
+            floor: [500.0, 200.0],
+            width: 32.0,
+        };
+        assert_eq!(seat.body(), Some(body));
+        assert_eq!(seat.look(|_| panic!("nothing changed")), Answer::Stay);
+        assert_eq!(owner.candidates.watching(), None);
+    }
+
+    /// Mutations: skip either drain; drop the change the second one found.
+    #[test]
+    fn a_change_during_the_drop_is_never_lost() {
+        for queued in [|w| [vec![gone(w)], vec![]], |w| [vec![], vec![gone(w)]]] {
+            assert!(landed(None, Some(facts(HOST, 0)), queued).0.is_none());
+        }
+        for queued in [
+            |_| [vec![Event::Cancel], vec![]],
+            |_| [vec![], vec![Event::Cancel]],
+        ] {
+            assert!(landed(None, Some(facts(HOST, 0)), queued).0.is_none());
+        }
+        let (seat, _) = landed(None, Some(facts(HOST, 0)), |w| [vec![], vec![moved(w)]]);
+        let answer = seat
+            .expect("a move keeps the seat")
+            .look(|_| Some(Reading::Seen(facts(HOST, 50))));
+        assert!(matches!(answer, Answer::Move(body) if (body.floor[0] - 550.0).abs() < 1e-9));
+    }
+
+    /// Mutations: arm what's under the release; accept any live watch.
+    #[test]
+    fn a_release_never_takes_a_window_the_label_did_not_name() {
+        let quiet = |_| [vec![], vec![]];
+        assert!(landed(None, Some(facts(OTHER, 0)), quiet).0.is_none());
+        assert!(landed(None, None, quiet).0.is_none(), "nothing under it");
+        assert!(
+            landed(Some(watch(2)), Some(facts(HOST, 0)), quiet)
+                .0
+                .is_none(),
+            "another label's watch"
+        );
+        let mut full = facts(HOST, 0);
+        full.caption.captioned = false;
+        full.caption.work_area = full.caption.frame;
+        assert!(landed(None, Some(full), quiet).0.is_none(), "no place");
+    }
+
+    /// Mutation: let a late read begin the carry again.
+    #[test]
+    fn a_read_after_the_release_starts_nothing() {
+        let (_, mut owner) = landed(None, None, |_| [vec![], vec![]]);
+        let late = owner.candidates.sample(
+            drag(1),
+            [401, 210],
+            Instant::now() + 2 * READ_INTERVAL,
+            |_| panic!("no read after the end"),
+        );
+        assert_eq!(late, Sample::Same);
+        assert_eq!(owner.candidates.watching(), None);
+    }
+
+    fn arm(candidates: &mut Candidates, n: u64, id: HostId) -> WatchGen {
+        let read = |_: [i32; 2]| Some(host(id, 0));
+        match candidates.sample(drag(n), STILL, Instant::now(), read) {
+            Sample::Arm(armed, w, _) if armed == id => w,
+            other => panic!("carry {n} arms: {other:?}"),
+        }
+    }
+
+    /// Mutation: remember only the last carry to end.
+    #[test]
+    fn a_late_read_of_any_earlier_carry_leaves_the_current_one_alone() {
+        let mut candidates = Candidates::default();
+        for n in [1, 2] {
+            arm(&mut candidates, n, HOST);
+            candidates.end();
+        }
+        let w = arm(&mut candidates, 3, HOST);
+        for n in [1, 2] {
+            let late = candidates.sample(drag(n), STILL, Instant::now(), |_| {
+                panic!("no read for an earlier carry")
+            });
+            assert_eq!(late, Sample::Same);
+        }
+        assert!(candidates.carries(drag(3)));
+        assert_eq!(candidates.watching(), Some(w));
+    }
+
+    /// The next carry begins before the old drop runs, or in either of its drains. Mutation: end
+    /// whatever carry is under way.
+    #[test]
+    fn an_old_drop_leaves_the_next_carry_and_its_watch_alone() {
+        for begins in 0..3 {
+            let (mut candidates, w, _) = watching();
+            let mut next = None;
+            if begins == 0 {
+                next = Some(arm(&mut candidates, 2, OTHER));
+            }
+            let mut owner = (candidates, next, 0);
+            let seat = land(
+                &mut owner,
+                drag(1),
+                w,
+                STILL,
+                |owner| &mut owner.0,
+                |_| Some(facts(HOST, 0)),
+                |owner| {
+                    owner.2 += 1;
+                    if owner.2 == begins {
+                        owner.1 = Some(arm(&mut owner.0, 2, OTHER));
+                    }
+                },
+            );
+            assert!(seat.is_none(), "begins at {begins}");
+            let (candidates, next, _) = owner;
+            assert!(candidates.carries(drag(2)));
+            assert!(next.is_some() && candidates.watching() == next);
+        }
     }
 
     fn gone(w: WatchGen) -> Event {

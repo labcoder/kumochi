@@ -8,16 +8,26 @@ use kumochi_scene::deferred::Deferred;
 use kumochi_scene::display::TextMeasure;
 use kumochi_scene::text::Bounded;
 use kumochi_shell_core::link::policy::{self, Sent};
-use kumochi_shell_core::link::{LinkHandle, Session};
+use kumochi_shell_core::link::{LinkHandle, NarrationWake, Session};
 use kumochi_shell_core::presence::frame_rate::FrameLoop;
-use kumochi_shell_core::presenter::owner::{self, Port};
-use kumochi_shell_core::presenter::{Completion, Presenter, Sample};
+use kumochi_shell_core::presence::kumo::Motion;
+use kumochi_shell_core::presenter::owner::{self, Port, WakeKind};
+use kumochi_shell_core::presenter::{Completion, Presenter, PreviewRefused, Sample};
 use kumochi_shell_core::runs::{Applied, Registration};
 use kumochi_shell_core::settings::Settings;
+use kumochi_shell_core::threads::StoredDrawing;
 
 use super::cover::HostDriver;
 use super::{Drawings, Watchdog};
-use crate::platform::shell::Act;
+use crate::platform::shell::{Act, NarrationRetry};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum SavedDrawingNotice {
+    #[default]
+    Unseen,
+    Showing,
+    Dismissed,
+}
 
 /// shell-core's `owner::Port` over this shell: the link, its session and settings, and the drawing
 /// state.
@@ -26,6 +36,7 @@ pub(crate) struct Driver<'a> {
     pub(crate) session: &'a mut Option<Session>,
     pub(crate) prefs: &'a Settings,
     pub(crate) drawings: &'a mut Drawings,
+    pub(crate) saved_drawing_notice: &'a mut SavedDrawingNotice,
 }
 
 impl Drawings {
@@ -40,11 +51,21 @@ impl Driver<'_> {
     /// last one reaches it, and the host follows what is left to draw.
     pub(crate) fn connected(&mut self) {
         self.drawings.painter.reconnect();
-        if let Some(generation) = self.generation() {
-            self.drawings.presenter.connected(generation);
+        if let Some(session) = self.session.as_ref() {
+            self.drawings.presenter.connected(session.generation());
+            // The presenter drops the last pair's narration there, so each pair attaches its own.
+            session.attach_narration(&mut self.drawings.presenter);
         }
         // Recovered drawings start on a cleared screen, so none keeps the last session's stage.
         self.drawings.placed = None;
+        self.drawings.change_pose();
+        owner::draw_changed(self);
+    }
+
+    /// How much the system lets drawings move, at start and on each change. What a reduced motion
+    /// finished is drawn now.
+    pub(crate) fn motion(&mut self, motion: Motion) {
+        self.drawings.presenter.set_motion(motion);
         owner::draw_changed(self);
     }
 
@@ -63,6 +84,7 @@ impl Driver<'_> {
             applied,
         ) {
             owner::scene_effects(self, effects);
+            self.marks_judged();
         }
     }
 
@@ -92,6 +114,9 @@ impl Driver<'_> {
     ) {
         if self.generation() == Some(generation) {
             self.place();
+            if let DataToShell::SceneStepCommit { run, .. } = *frame {
+                self.marks_step(run);
+            }
         }
         let effects = self.drawings.presenter.data_with_disposition(
             generation,
@@ -101,6 +126,7 @@ impl Driver<'_> {
             Instant::now(),
         );
         owner::scene_effects(self, effects);
+        self.marks_judged();
     }
 
     /// Any other data frame: its bytes, on its own connection only.
@@ -127,6 +153,55 @@ impl Driver<'_> {
         let Ok(()) = owner::completed(self, done);
     }
 
+    /// The open pair's narration has news for the presenter; another pair's wake does nothing.
+    pub(crate) fn narration_ready(&mut self, wake: NarrationWake) {
+        let session = self.session.as_ref();
+        if session.is_some_and(|session| session.accepts_narration(wake)) {
+            owner::scene_effects(self, Ok(Vec::new()));
+        }
+    }
+
+    /// The wait for a busy narration is over: only the pair that asked for it resumes.
+    pub(crate) fn narration_retried(&mut self, waiting: &Session) {
+        let session = self.session.as_ref();
+        if session.is_some_and(|session| session.resumes_narration(waiting)) {
+            owner::scene_effects(self, Ok(Vec::new()));
+        }
+    }
+
+    /// Replays a stored drawing from history, shown once nothing live owns the host.
+    pub(crate) fn show_preview(&mut self, stored: StoredDrawing) -> Result<(), PreviewRefused> {
+        let effects = self.drawings.presenter.show_preview(stored)?;
+        owner::scene_effects(self, Ok(effects));
+        Ok(())
+    }
+
+    /// The stored drawing's request, while it is being replayed or shown.
+    pub(crate) fn preview(&self) -> Option<u32> {
+        self.drawings.presenter.preview()
+    }
+
+    /// Whether the stored drawing's still is installed.
+    pub(crate) fn preview_shown(&self) -> bool {
+        self.drawings.presenter.preview_shown()
+    }
+
+    /// Whether the stored drawing was on screen at the last app switch.
+    pub(crate) fn preview_left_over(&self) -> bool {
+        self.drawings.presenter.preview_left_over()
+    }
+
+    /// Whether a live drawing that was on screen at the last app switch still stands.
+    pub(crate) fn leaves_over(&self) -> bool {
+        self.drawings.presenter.leaves_over()
+    }
+
+    /// Takes the stored drawing down.
+    pub(crate) fn end_preview(&mut self) {
+        self.drawings.presenter.end_preview();
+        owner::draw_changed(self);
+    }
+
     fn end(&mut self, session: Session) {
         self.drawings
             .acts
@@ -135,6 +210,12 @@ impl Driver<'_> {
 }
 
 impl Port for Driver<'_> {
+    fn recovery_rejected(&mut self) {
+        if *self.saved_drawing_notice == SavedDrawingNotice::Unseen {
+            *self.saved_drawing_notice = SavedDrawingNotice::Showing;
+        }
+    }
+
     type Error = Infallible;
 
     fn presenter(&mut self) -> &mut Presenter {
@@ -214,19 +295,33 @@ impl Port for Driver<'_> {
 
     fn publish_plain_escape(&mut self) {}
 
-    /// This shell asks for plain narration, so there is none to update.
-    fn narration_refused(&mut self, _now: Instant) -> bool {
-        false
+    /// A closed pair isn't refused again: its end is already on its way.
+    fn narration_refused(&mut self, now: Instant) -> bool {
+        self.session.as_ref().is_some_and(|session| {
+            session.open()
+                && !session.update_narration(self.link, &mut self.drawings.presenter, now)
+        })
     }
 
-    fn retry_narration(&mut self) {}
+    fn retry_narration(&mut self) {
+        if let Some(session) = self.session.as_ref()
+            && let Some(retry) = session.retry_narration()
+        {
+            self.drawings.acts.push(Act::RetryNarration(
+                session.clone(),
+                NarrationRetry(Box::new(retry)),
+            ));
+        }
+    }
 
     fn follow_drawn(&mut self) {}
 
     /// Records the sample for the pump's next settle, which syncs the host and paints it: never
     /// inside an owner sequence. A drawing no host can show is refused there.
     fn sync(&mut self, sample: Sample) -> Result<(), Infallible> {
-        self.drawings.dirty |= sample.changed;
+        if sample.changed {
+            self.drawings.resampled();
+        }
         self.drawings.sample = Some(sample);
         Ok(())
     }
@@ -247,6 +342,8 @@ impl Port for Driver<'_> {
 
     fn end_connection(&mut self) {
         if let Some(session) = self.session.clone() {
+            // Sealed here, so its other holders see it closed before the blocking pool ends it.
+            session.close();
             self.end(session);
         }
     }
@@ -264,15 +361,21 @@ impl Port for Driver<'_> {
     }
 
     fn arm(&mut self, deadline: Option<Instant>) {
+        self.arm_watchdog(deadline.map(|at| (at, WakeKind::Ordinary)));
+    }
+
+    fn arm_watchdog(&mut self, wake: Option<(Instant, WakeKind)>) {
         let generation = self.generation();
-        self.drawings.watchdog = deadline.map(|deadline| Watchdog {
+        self.drawings.watchdog = wake.map(|(deadline, kind)| Watchdog {
             deadline,
             generation,
+            kind,
         });
     }
 
     fn cut(&mut self) {
         self.drawings.cut = true;
+        self.drawings.change_pose();
     }
 
     /// The host the painter names past a deadline is retired, or a late retire named once; the

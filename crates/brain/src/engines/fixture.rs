@@ -357,6 +357,7 @@ mod tests {
             },
             snapshot: None,
             result: Ok(Built {
+                left_out: false,
                 request: request().request,
                 sources: vec![ThreadId(1)],
             }),

@@ -1,21 +1,26 @@
 //! The Darwin system calls behind the shell's brain child: `posix_spawn`, an exact-pid
-//! `waitpid(WNOHANG)` and a read of SIGCHLD's disposition. The custody rules are the
+//! `waitpid(WNOHANG)`, a kqueue watch for its exit and a read of SIGCHLD's disposition. The custody rules are the
 //! shared owner's (`platform::child`); this file only makes the calls and classifies their results.
 
 use std::ffi::{CString, OsStr};
 use std::io;
-use std::os::fd::AsRawFd as _;
+use std::os::fd::{AsRawFd as _, OwnedFd};
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 use std::ptr;
-use std::sync::Arc;
 use std::sync::mpsc::RecvTimeoutError;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
-use kumochi_protocol::constants::{DRAW_REPLAY_ARG, PARENT_BOUND, StartMode};
+use kumochi_protocol::constants::{
+    BRAIN_CHILD_QUIT_GRACE, DRAW_REPLAY_ARG, PARENT_BOUND, ParentBoundStart, StartMode,
+    live_budget_arg,
+};
 
 use super::pair::{self, Action, ChildEnds, ShellEnds};
-use crate::platform::child::{ChildOwner, Exit, Observation, Os, Refusal, Report, SpawnWord};
+use crate::platform::child::{
+    ChildOwner, Exit, ExitWatch, Observation, Os, Refusal, Report, SpawnWord,
+};
 use crate::platform::unix::brain_group::{OwnedGroup, RetirementError, SET_SESSION};
 
 /// How long `start_brain` waits for the spawn report. A spawn takes milliseconds; this only
@@ -35,7 +40,7 @@ pub(crate) enum NotStarted {
     Pending,
 }
 
-/// Starts a parent-bound brain serving `mode` as the shell's child, with the control leg on its
+/// Starts a parent-bound brain as the shell's child, with the control leg on its
 /// descriptor 3 and the data leg on 4, and hands out the shell's ends only once the child exists.
 /// Retirement waits the link's Quit timeout before the kill, and again after. Blocks until the
 /// owner reports its one spawn attempt, until `by` or for `SPAWN_REPORT`, whichever ends first.
@@ -47,22 +52,23 @@ pub(crate) enum NotStarted {
 pub(crate) fn start_brain(
     brain: &Path,
     word: Arc<SpawnWord>,
-    mode: StartMode,
+    start: ParentBoundStart,
     by: Instant,
 ) -> Result<(ChildOwner, ShellEnds), NotStarted> {
     let (shell, child) = pair::pairs().map_err(Refusal::Spawn)?;
-    let arguments: &[&OsStr] = if mode == StartMode::Draw {
-        &[OsStr::new(PARENT_BOUND), OsStr::new(DRAW_REPLAY_ARG)]
-    } else {
-        &[OsStr::new(PARENT_BOUND)]
-    };
-    let os = Darwin::new(brain, arguments, child).map_err(Refusal::Spawn)?;
+    let budget = start.live_budget.map(live_budget_arg);
+    let mut arguments = vec![OsStr::new(PARENT_BOUND)];
+    if start.mode == StartMode::Draw {
+        arguments.push(OsStr::new(DRAW_REPLAY_ARG));
+    }
+    arguments.extend(budget.as_deref().map(OsStr::new));
+    let os = Darwin::new(brain, &arguments, child).map_err(Refusal::Spawn)?;
     Ok((reported(os, word, by)?, shell))
 }
 
 /// Starts the owner and waits for its spawn report, until `by` or for `SPAWN_REPORT` at most.
 fn reported(os: impl Os, word: Arc<SpawnWord>, by: Instant) -> Result<ChildOwner, NotStarted> {
-    let owner = ChildOwner::start(os, word, crate::link::QUIT_TIMEOUT).map_err(Refusal::Spawn)?;
+    let owner = ChildOwner::start(os, word, BRAIN_CHILD_QUIT_GRACE).map_err(Refusal::Spawn)?;
     started(owner.spawned(by.min(Instant::now() + SPAWN_REPORT))).map(|()| owner)
 }
 
@@ -88,6 +94,7 @@ pub(crate) struct Darwin {
     /// Taken by the spawn and closed when it returns, whether or not it made a child.
     ends: Option<ChildEnds>,
     group: Option<OwnedGroup>,
+    stop_watch: Weak<OwnedFd>,
 }
 
 impl Darwin {
@@ -109,6 +116,7 @@ impl Darwin {
             argv,
             ends: Some(ends),
             group: None,
+            stop_watch: Weak::new(),
         })
     }
 }
@@ -181,6 +189,52 @@ impl Os for Darwin {
         }
     }
 
+    fn exit_watch(&mut self) -> Option<ExitWatch> {
+        let pid = libc::uintptr_t::try_from(self.group.as_ref()?.leader()).ok()?;
+        // SAFETY: kqueue takes no arguments and returns a new descriptor or -1.
+        let raw = unsafe { libc::kqueue() };
+        if raw < 0 {
+            return None;
+        }
+        // SAFETY: a successful kqueue opened the descriptor, and nothing else owns it.
+        let queue = unsafe { <OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(raw) };
+        let change = libc::kevent {
+            ident: pid,
+            filter: libc::EVFILT_PROC,
+            flags: libc::EV_ADD | libc::EV_ONESHOT,
+            fflags: libc::NOTE_EXIT,
+            data: 0,
+            udata: ptr::null_mut(),
+        };
+        if let Err(error) = change_watch(&queue, &[stop_event(libc::EV_ADD, 0), change]) {
+            // A child that already exited can't be watched: the owner's next poll reaps it.
+            let gone: ExitWatch = Box::new(|| {});
+            return (error.raw_os_error() == Some(libc::ESRCH)).then_some(gone);
+        }
+        let queue = Arc::new(queue);
+        self.stop_watch = Arc::downgrade(&queue);
+        Some(Box::new(move || {
+            loop {
+                let mut event = std::mem::MaybeUninit::<libc::kevent>::uninit();
+                // SAFETY: the output slot is writable for one event; the queue lives in this
+                // closure, and a null timeout waits for the exit or owner's stop event.
+                let got = unsafe {
+                    libc::kevent(
+                        queue.as_raw_fd(),
+                        ptr::null(),
+                        0,
+                        event.as_mut_ptr(),
+                        1,
+                        ptr::null(),
+                    )
+                };
+                if got != -1 || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+                    return;
+                }
+            }
+        }))
+    }
+
     fn kill(&mut self) -> io::Result<()> {
         let group = self.group.as_ref().ok_or(io::ErrorKind::NotFound)?;
         match group.retire() {
@@ -190,6 +244,54 @@ impl Os for Darwin {
                 self.group = None;
                 Err(io::ErrorKind::NotFound.into())
             }
+        }
+    }
+}
+
+impl Drop for Darwin {
+    fn drop(&mut self) {
+        if let Some(queue) = self.stop_watch.upgrade()
+            && let Err(error) = change_watch(&queue, &[stop_event(0, libc::NOTE_TRIGGER)])
+        {
+            tracing::error!(
+                errno = error.raw_os_error(),
+                "couldn't stop the brain child exit watch"
+            );
+        }
+    }
+}
+
+fn stop_event(flags: u16, note: u32) -> libc::kevent {
+    libc::kevent {
+        ident: 0,
+        filter: libc::EVFILT_USER,
+        flags,
+        fflags: note,
+        data: 0,
+        udata: ptr::null_mut(),
+    }
+}
+
+fn change_watch(queue: &OwnedFd, changes: &[libc::kevent]) -> io::Result<()> {
+    let count = i32::try_from(changes.len()).expect("at most two changes");
+    loop {
+        // SAFETY: the queue and changes live through the call, with no event output.
+        if unsafe {
+            libc::kevent(
+                queue.as_raw_fd(),
+                changes.as_ptr(),
+                count,
+                ptr::null_mut(),
+                0,
+                ptr::null(),
+            )
+        } == 0
+        {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
         }
     }
 }
@@ -467,6 +569,116 @@ mod tests {
         ));
     }
 
+    /// The exit watch returns once the real child exits, not before, and leaves its reap to the
+    /// owner's poll, which may see the exit a moment after the watch does. Mutations: return at
+    /// once; reap in the watch.
+    #[test]
+    fn the_exit_watch_returns_when_the_real_child_exits_and_reaps_nothing() {
+        // The child waits for EOF on its control end, which the test's end gives when dropped,
+        // so a failing test never leaves it running.
+        let (release, ends) = pair::pairs().expect("pairs");
+        let mut child = Darwin::new(
+            Path::new("/bin/sh"),
+            &[OsStr::new("-c"), OsStr::new("read -r _ <&3; exit 4")],
+            ends,
+        )
+        .expect("launch");
+        child.spawn().expect("spawn");
+        let watch = child.exit_watch().expect("a watch");
+        let (returned, seen) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            watch();
+            let _seen = returned.send(());
+        });
+        assert!(
+            seen.recv_timeout(Duration::from_millis(200)).is_err(),
+            "not before the child is released"
+        );
+        drop(release);
+        assert_eq!(
+            seen.recv_timeout(BOUND),
+            Ok(()),
+            "the watch returned on the exit"
+        );
+        let by = Instant::now() + BOUND;
+        let mut seen = child.poll();
+        while seen == Observation::Running && Instant::now() < by {
+            std::thread::sleep(Duration::from_millis(5));
+            seen = child.poll();
+        }
+        assert_eq!(seen, Observation::Reaped(Exit::Code(4)));
+    }
+
+    #[test]
+    fn a_lost_owner_releases_its_native_exit_watch_while_the_child_is_alive() {
+        struct Lost {
+            darwin: Darwin,
+            returned: std::sync::mpsc::Sender<()>,
+        }
+
+        impl Os for Lost {
+            fn auto_reaps(&self) -> bool {
+                self.darwin.auto_reaps()
+            }
+
+            fn spawn(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+
+            fn poll(&mut self) -> Observation {
+                Observation::Lost
+            }
+
+            fn exit_watch(&mut self) -> Option<ExitWatch> {
+                let wait = self.darwin.exit_watch()?;
+                let returned = self.returned.clone();
+                Some(Box::new(move || {
+                    wait();
+                    let _seen = returned.send(());
+                }))
+            }
+
+            fn kill(&mut self) -> io::Result<()> {
+                Err(io::ErrorKind::Unsupported.into())
+            }
+        }
+
+        use std::process::{Command, Stdio};
+
+        // A real, live target for kqueue, held by the fixture so it can release and reap it
+        // even if the owner's simulated ECHILD leaves the watch stuck.
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "Rust opens descriptors close-on-exec, so this start inherits only its own stdio"
+        )]
+        let mut process = Command::new("/bin/cat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .expect("fixture child");
+        let mut darwin = sh("exit 0");
+        darwin.group = Some(OwnedGroup::from_spawn(process.id().try_into().unwrap()).unwrap());
+        let (returned, seen) = std::sync::mpsc::channel();
+        let owner = ChildOwner::start(Lost { darwin, returned }, Arc::default(), BOUND);
+        let reports = owner.as_ref().ok().map(|owner| {
+            (
+                owner.next(Instant::now() + BOUND),
+                owner.next(Instant::now() + BOUND),
+            )
+        });
+        let watch = seen.recv_timeout(BOUND);
+        let status = process.try_wait();
+        drop(process.stdin.take());
+        assert!(process.wait().expect("fixture child reaped").success());
+
+        assert!(matches!(
+            reports,
+            Some((Some(Report::Spawned), Some(Report::Settled(Settled::Lost))))
+        ));
+        assert_eq!(status.expect("live status"), None);
+        assert_eq!(watch, Ok(()), "the watch must end before the child exits");
+    }
+
     #[test]
     fn a_child_inherits_no_environment() {
         // Exits 1 when it was given any variable, so nothing is printed.
@@ -616,22 +828,33 @@ mod tests {
     }
 
     /// The brain's exit code when `start_brain` runs a script that exits 0 for an argv of exactly
-    /// `--parent-bound`, 2 for exactly `--parent-bound --draw-replay` and 1 for anything else.
-    fn argv_code(mode: StartMode) -> Exit {
+    /// `--parent-bound`, 2 for replay, 3 for the capped start, and 1 for anything else.
+    fn argv_code(start: ParentBoundStart) -> Exit {
         let dir = crate::scratch::dir("brain-argv");
         let brain = dir.join("kumochid");
         std::fs::write(
             &brain,
             "#!/bin/sh\n[ \"$*\" = --parent-bound ] && [ $# -eq 1 ] && exit 0\n\
-             [ \"$*\" = '--parent-bound --draw-replay' ] && [ $# -eq 2 ] && exit 2\nexit 1\n",
+             [ \"$*\" = '--parent-bound --draw-replay' ] && [ $# -eq 2 ] && exit 2\n\
+             [ \"$*\" = '--parent-bound --live-budget=2' ] && [ $# -eq 2 ] && exit 3\nexit 1\n",
         )
         .expect("fixture");
         std::fs::set_permissions(&brain, std::os::unix::fs::PermissionsExt::from_mode(0o700))
             .expect("executable");
+        // macOS checks a new executable the first time it runs, and on a busy Mac that can outlast
+        // `BOUND`.
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "Rust opens descriptors close-on-exec, so this start inherits only its own stdio"
+        )]
+        let first = std::process::Command::new(&brain)
+            .status()
+            .expect("the first run");
+        assert_eq!(first.code(), Some(1));
         let (owner, shell) = start_brain(
             &brain,
             Arc::new(SpawnWord::default()),
-            mode,
+            start,
             Instant::now() + BOUND,
         )
         .expect("start");
@@ -644,12 +867,23 @@ mod tests {
 
     #[test]
     fn start_brain_passes_only_the_parent_bound_argument() {
-        assert_eq!(argv_code(StartMode::Normal), Exit::Code(0));
+        assert_eq!(argv_code(StartMode::Normal.into()), Exit::Code(0));
     }
 
     #[test]
     fn start_brain_adds_the_draw_replay_argument_only_when_asked() {
-        assert_eq!(argv_code(StartMode::Draw), Exit::Code(2));
+        assert_eq!(argv_code(StartMode::Draw.into()), Exit::Code(2));
+    }
+
+    #[test]
+    fn start_brain_passes_the_explicit_live_budget_in_argv() {
+        assert_eq!(
+            argv_code(ParentBoundStart {
+                mode: StartMode::Normal,
+                live_budget: Some(2)
+            }),
+            Exit::Code(3)
+        );
     }
 
     #[test]
@@ -657,7 +891,7 @@ mod tests {
         let refused = start_brain(
             Path::new("/nonexistent/kumochid"),
             Arc::new(SpawnWord::default()),
-            StartMode::Normal,
+            StartMode::Normal.into(),
             Instant::now() + BOUND,
         );
         assert!(matches!(
@@ -670,7 +904,7 @@ mod tests {
             start_brain(
                 Path::new("/bin/test"),
                 word,
-                StartMode::Normal,
+                StartMode::Normal.into(),
                 Instant::now() + BOUND
             ),
             Err(NotStarted::Refused(Refusal::Quitting))
@@ -690,6 +924,9 @@ mod tests {
         }
         fn poll(&mut self) -> Observation {
             Observation::Lost
+        }
+        fn exit_watch(&mut self) -> Option<ExitWatch> {
+            None
         }
         fn kill(&mut self) -> io::Result<()> {
             Ok(())

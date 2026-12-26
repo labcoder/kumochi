@@ -16,9 +16,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, Tr
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetClassInfoExW,
     GetMessageExtraInfo, GetWindowLongPtrW, HWND_TOPMOST, IDC_ARROW, LoadCursorW, MA_NOACTIVATE,
-    RegisterClassExW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowLongPtrW,
-    SetWindowPos, UnregisterClassW, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCDESTROY, WNDCLASSEXW,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    RegisterClassExW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+    SetWindowLongPtrW, SetWindowPos, UnregisterClassW, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
+    WM_NCDESTROY, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_POPUP,
 };
 use windows::core::{HSTRING, PCWSTR};
 
@@ -126,6 +127,21 @@ impl Proxy {
         messages: Messages,
         reporter: impl Fn(CleanupFailure) + 'static,
     ) -> Result<Self, WindowError> {
+        Self::named("presence", mask_size, destroyed, messages, reporter)
+    }
+
+    /// As [`Self::new`], with a window class of its own under `name`: a class belongs to one proxy
+    /// at a time.
+    ///
+    /// # Errors
+    /// As [`Self::new`].
+    pub fn named(
+        name: &str,
+        mask_size: [i32; 2],
+        destroyed: Rc<Cell<bool>>,
+        messages: Messages,
+        reporter: impl Fn(CleanupFailure) + 'static,
+    ) -> Result<Self, WindowError> {
         let mask = HitMask::new(mask_size)?;
         let state = Rc::new(Shared {
             destroyed,
@@ -147,7 +163,7 @@ impl Proxy {
         // SAFETY: loads a shared system cursor, which is never destroyed.
         let cursor = unsafe { LoadCursorW(None, IDC_ARROW) }?;
 
-        let class_name = HSTRING::from(format!("{OBJECT_PREFIX}-presence"));
+        let class_name = HSTRING::from(format!("{OBJECT_PREFIX}-{name}"));
         let class = WNDCLASSEXW {
             cbSize: struct_size::<WNDCLASSEXW>(),
             lpfnWndProc: Some(proxy_proc),
@@ -261,6 +277,19 @@ impl Proxy {
         let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW;
         // SAFETY: `hwnd` is this thread's live window; only its z-order and visibility change.
         unsafe { SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, flags) }?;
+        Ok(())
+    }
+
+    /// Shows the proxy where it is in the stacking order, without activating it. Call after
+    /// `reshape`.
+    ///
+    /// # Errors
+    /// Fails when Windows refuses the change.
+    pub fn show_in_place(&mut self) -> Result<(), WindowError> {
+        let hwnd = self.window()?;
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW;
+        // SAFETY: `hwnd` is this thread's live window; only its visibility changes.
+        unsafe { SetWindowPos(hwnd, None, 0, 0, 0, 0, flags) }?;
         Ok(())
     }
 

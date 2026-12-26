@@ -7,13 +7,16 @@
 use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
+use std::task::Poll;
 use std::time::{Duration, Instant};
 
+use kumochi_protocol::geometry::monitor::Monitor;
+use kumochi_protocol::geometry::{DisplayId, VisibleTrail};
 use kumochi_protocol::message::{
-    CaptureFor, ControlToBrain, GestureId, HoldStatus, LeaseGeneration, Phase, RunId, RunOrigin,
-    ScreenHolds,
+    CaptureFor, ControlToBrain, DataToShell, GestureId, HoldStatus, LeaseGeneration, Phase, RunId,
+    RunOrigin,
 };
-use kumochi_shell_core::custody::{Enqueued, Follow, Retirement};
+use kumochi_shell_core::custody::{Custody, Enqueued, Follow, Reader, Retirement};
 use kumochi_shell_core::input::TalkHeld;
 use kumochi_shell_core::link::Session;
 use kumochi_shell_core::link::policy::{
@@ -22,15 +25,15 @@ use kumochi_shell_core::link::policy::{
 use kumochi_shell_core::platform::microphone::{
     Finalization, Generation, MicError, MicOwner, Reserved, Running, StopReason,
 };
+use kumochi_shell_core::platform::screen_watch::Changed;
 use kumochi_shell_core::presence::exclusion::machine::Error;
 use kumochi_shell_core::presence::wanted::{Ending, FAILED_LINGER, PeekEvent};
 use kumochi_shell_core::presenter::owner::{Port, scene_effects};
-use kumochi_shell_core::runs::{Applied, HoldState, RunTail, ScreenNotice, ScreenTarget};
+use kumochi_shell_core::runs::{Applied, RunTail, Runs, ScreenNotice, ScreenTarget};
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::voice::barge::Barge;
 use kumochi_shell_core::voice::gates::{After, CutView, Gates, RECHECK};
 use kumochi_shell_core::voice::level::VoiceLevel;
-use kumochi_shell_core::voice::line::Sampler;
 use kumochi_shell_core::voice::owner::{self, Ctx, Facts, Owner, Step, Steps, Ticket};
 use kumochi_shell_core::voice::release::{Cover, Live, Screen, Watch};
 use kumochi_shell_core::voice::source::{Forward, SourceEvent};
@@ -38,7 +41,10 @@ use kumochi_shell_core::voice::{
     Collection, FailureReason, FailureStage, Offer, Source, Stamp, State,
 };
 
-use super::chat::boxed::DrainSend;
+use crate::drawing::{Freeze, ReleaseTarget};
+
+use super::chat::boxed::{self, DrainSend};
+use super::reply::Answered;
 use super::{
     Act, Admission, Capture, HoldKey, KeysRole, Next, Owed, Page, Scenes, Shell, SurfaceEvent,
     WatchPhase,
@@ -49,14 +55,23 @@ use super::{
 pub(super) struct HoldOwner {
     pub(super) state: State,
     gates: Gates,
+    picture: Option<WaitingPicture>,
+    /// The monitors as the last screen hold started.
+    listing: Option<Listing>,
+    unnamed: Option<Unnamed>,
     /// The gates' next deadline, as the pump was last asked to wake for it.
     wake: Option<Instant>,
     /// The hold whose keys hold the talk Esc.
     escape: Option<GestureId>,
     /// The last failure and when it was noticed: the peek's line one for its linger.
-    failed: Option<(Instant, Text)>,
-    /// The run that took the last hold over, on its pair: its speech holds the peek's turn.
-    spoken: Option<(u64, RunId)>,
+    pub(super) failed: Option<(Instant, Text)>,
+    /// The last hold a screen reader heard why its screen was left out.
+    pub(super) reasoned: Option<GestureId>,
+    /// The run that took the last hold over: its speech or its words hold the peek's turn.
+    pub(super) answered: Option<Answered>,
+    /// Chat, Tasks, Settings or the window showed since the last hold began, so its reply stays off
+    /// the peek.
+    pub(super) covered: bool,
     /// The admitted hold's microphone until its running receipt is decided.
     mic: Option<Started>,
     /// Speaker stops for runs the brain took a stop of, offered in order; a hold's resume waits
@@ -223,11 +238,11 @@ impl Live for NshLive<'_> {
     }
 }
 
-/// A hold's release waiting for presence to be covered: its ticket, its line's sampler, and the
-/// keys it was released under.
+/// A hold's release waiting for presence to be covered: its ticket, its presented trail with the
+/// display it names, and the keys it was released under.
 pub(super) struct HoldCover {
     cover: Cover,
-    sampler: Option<Sampler>,
+    ink: Option<(VisibleTrail, Option<DisplayId>)>,
     keys: Option<u64>,
 }
 
@@ -235,6 +250,60 @@ pub(super) struct HoldCover {
 pub(super) struct HoldWatch {
     watch: Watch,
     keys: Option<u64>,
+}
+
+struct WaitingPicture {
+    cover: Cover,
+    /// The display the keys saw the pointer on as they came up.
+    display: Option<DisplayId>,
+    held: TalkHeld,
+    keys: Option<u64>,
+    target: ReleaseTarget,
+    deadline: Instant,
+}
+
+/// How long a release waits for its monitors before it goes without a name.
+const LIST_WAIT: Duration = Duration::from_millis(250);
+
+/// The monitors a hold's release takes its name from, listed off the engine thread from the hold's
+/// start. The pointer read as the keys come up is placed on them, and the screen worker refuses
+/// unless the same monitor is still there.
+struct Listing {
+    gesture: GestureId,
+    /// Set once the layout they were listed in changes.
+    layout: Option<Changed>,
+    /// Ready with none when they couldn't be read.
+    monitors: Poll<Option<Vec<Monitor>>>,
+}
+
+impl Listing {
+    fn moved(&self) -> bool {
+        self.layout.as_ref().is_none_or(Changed::is_set)
+    }
+}
+
+/// A hold's release whose picture waits for its monitors.
+struct Unnamed {
+    cover: Cover,
+    held: TalkHeld,
+    keys: Option<u64>,
+    picture: (ReleaseTarget, VisibleTrail),
+    deadline: Instant,
+}
+
+impl HoldOwner {
+    /// Takes the monitors listed for `gesture`, unless its release stopped waiting for them.
+    pub(super) fn listed(&mut self, gesture: GestureId, monitors: Option<Vec<Monitor>>) {
+        if let Some(listing) = self.listing_of(gesture)
+            && listing.monitors.is_pending()
+        {
+            listing.monitors = Poll::Ready(monitors);
+        }
+    }
+
+    fn listing_of(&mut self, gesture: GestureId) -> Option<&mut Listing> {
+        (self.listing.as_mut()).filter(|listing| listing.gesture == gesture)
+    }
 }
 
 impl HoldCover {
@@ -280,7 +349,12 @@ impl Shell {
         now: Instant,
         call: impl FnOnce(Owner<'_>, Ctx<'_>, &NshLive<'_>, ScreenTarget<'_>) -> T,
     ) -> T {
-        let target = self.chat.runs().screen_target(&self.prefs);
+        let target = self
+            .chat
+            .screen_runs()
+            .map_or(ScreenTarget::Unsettled, |runs| {
+                runs.screen_target(&self.prefs)
+            });
         let live = NshLive {
             capture: &self.capture,
             keys: &self.keys,
@@ -302,11 +376,25 @@ impl Shell {
         call(owner, cx, &live, target)
     }
 
-    /// The offer a first input may be seen under now: the brain's `On` for exactly the default
+    /// The offer a first input may be seen under now: the brain's `On` for exactly the selected
     /// model, by route and slug, while the show-screen choice is on and the chat's committed
     /// answer says the target runs on it, and only while this shell can cover, watch and stamp a
     /// release: drawings, a display, the watch and keys, and the input counter.
     pub(super) fn current_offer(&self) -> Option<Offer> {
+        self.offer_noticed(Runs::screen_notice)
+            .filter(|_| self.prefs.show_screen_choice() == Some(true))
+    }
+
+    /// [`Self::current_offer`] for a typed message that asks for the screen, whatever the
+    /// show-screen choice: that switch is for holds.
+    pub(super) fn typed_offer(&self) -> Option<Offer> {
+        self.offer_noticed(Runs::typed_screen_notice)
+    }
+
+    fn offer_noticed(
+        &self,
+        notice: for<'a> fn(&'a Runs, ScreenTarget<'a>) -> ScreenNotice<'a>,
+    ) -> Option<Offer> {
         let ready = matches!(self.scenes, Scenes::Drawn(_))
             && self.display.is_some()
             && !self.watch_failed
@@ -316,19 +404,16 @@ impl Shell {
             .session
             .as_ref()
             .filter(|session| ready && session.open())?;
-        let runs = self.chat.runs();
-        let Some(ScreenHolds::On { revision, .. }) = runs.screen_holds() else {
-            return None;
-        };
-        let notice = runs.screen_notice(runs.screen_target(&self.prefs));
-        (self.prefs.show_screen_choice() == Some(true) && matches!(notice, ScreenNotice::On(_)))
-            .then(|| Offer {
-                session: session.generation(),
-                choice: self.link.choice_revision(),
-                target: (runs.thread(), runs.revision()),
-                revision: *revision,
-                epoch: 0,
-            })
+        let runs = self.chat.screen_runs()?;
+        let revision = runs.screen_holds()?.for_typed().ok()?.revision;
+        let notice = notice(&runs, runs.screen_target(&self.prefs));
+        matches!(notice, ScreenNotice::On(_)).then(|| Offer {
+            session: session.generation(),
+            choice: self.link.choice_revision(),
+            target: (runs.thread(), runs.revision()),
+            revision,
+            epoch: 0,
+        })
     }
 
     /// A step of the dock's held talk chord.
@@ -358,12 +443,9 @@ impl Shell {
                     offer,
                 );
                 self.owner(|mut owner, cx| owner.key_down(&cx, off, gesture, stamp, qpc));
-                // A shell that refuses the chord's hold and typing panel opens no peek from it.
-                if !self.inert() && !matches!(self.page, Page::Welcome(_)) && !self.link_stopped() {
-                    self.owed.push(Owed::Next(Next::ChordDown));
-                }
-                return;
+                return self.chord_down();
             }
+            HoldKey::OverSpeech => return self.chord_down(),
             HoldKey::Recognized {
                 gesture,
                 generation,
@@ -379,6 +461,7 @@ impl Shell {
                 let refused = self.inert()
                     || matches!(self.page, Page::Welcome(_))
                     || stopped
+                    || self.link.hold_stopped(gesture)
                     || checked.is_some_and(|lease| !self.shortcut_current(lease));
                 // A refused gate arms nothing, so the dispatcher retires it and its inhibit.
                 self.hold
@@ -390,7 +473,7 @@ impl Shell {
                     }
                     self.release_talk();
                     if stopped {
-                        self.surface(SurfaceEvent::Peek(PeekEvent::Failed(now)), now);
+                        self.show_stopped(now);
                     }
                     return;
                 }
@@ -401,7 +484,6 @@ impl Shell {
                     }
                     (_, generation) => generation,
                 };
-                self.hold.state.lost = None;
                 let facts = Facts {
                     hold_to_talk: self.prefs.hold_to_talk_notice(self.voice_models),
                     view: self.prefs.view().is_some(),
@@ -416,8 +498,10 @@ impl Shell {
             HoldKey::End {
                 gesture,
                 cancelled,
+                released_at,
                 qpc,
                 pointer,
+                display,
                 held,
                 continuous,
             } => {
@@ -429,6 +513,9 @@ impl Shell {
                 if self.hold.barge.gesture() == Some(gesture) {
                     let steps = self.hold.barge.drop_hold(&self.hold.gates, Some(gesture));
                     return self.apply_barge(steps, now);
+                }
+                if !cancelled && !self.name_hold_app(gesture) {
+                    return self.end_hold(Text::HoldFailed, now);
                 }
                 let (show, offer, keys) = (
                     self.prefs.show_screen_choice(),
@@ -455,7 +542,7 @@ impl Shell {
                         )
                     });
                 if let Some(cover) = cover {
-                    self.hold_cover(cover, held, keys, now);
+                    self.hold_cover(cover, display, held, keys, released_at, now);
                 }
                 steps
             }
@@ -467,6 +554,28 @@ impl Shell {
         self.apply_hold(steps, now);
     }
 
+    /// The root hears of the chord's key-down, unless this shell refuses the chord's hold and typing
+    /// panel, and so opens no peek from it.
+    fn chord_down(&mut self) {
+        if !self.inert() && !matches!(self.page, Page::Welcome(_)) && !self.link_stopped() {
+            self.owed.push(Owed::Next(Next::ChordDown));
+        }
+    }
+
+    /// Tells the brain the app a released hold's new task is linked to, before the `KeyUp` that
+    /// sends its words. False when there is one and it couldn't go, so the words mustn't either.
+    fn name_hold_app(&self, gesture: GestureId) -> bool {
+        let pending = self.hold.state.pending.as_ref();
+        let Some(hold) = pending.filter(|hold| hold.token().gesture() == gesture) else {
+            return true;
+        };
+        let app = self.chat.hold_app(gesture);
+        app.is_none_or(|app| {
+            let named = ControlToBrain::HoldApp { gesture, app };
+            self.link.send_control(hold.session(), named)
+        })
+    }
+
     /// The brain's status for a hold.
     pub(super) fn hold_status(
         &mut self,
@@ -476,8 +585,7 @@ impl Shell {
         now: Instant,
     ) {
         let speech = self.prefs.speech_input_status();
-        self.chat
-            .custody(|custody| custody.status(gesture, generation, status));
+        self.chat.hold_status(gesture, generation, status);
         let steps = self
             .owner(|mut owner, cx| owner.status(cx, generation, gesture, status, || speech, now));
         self.apply_hold(steps, now);
@@ -493,13 +601,13 @@ impl Shell {
         applied: &mut Applied,
     ) {
         let (run, thread) = (tail.run, tail.thread);
-        if let Some(HoldState::Adopted(gesture)) = applied.hold {
+        if let Some(RunOrigin::Hold { gesture }) = origin {
             self.chat.adopted(gesture, generation, tail);
         }
         let steps = self.owner(|mut owner, mut cx| owner.run(&mut cx, run, thread, phase, applied));
         let now = Instant::now();
         self.apply_hold(steps, now);
-        self.spoken_settle(Some((run, phase)), now);
+        self.answer_settle(Some((run, phase)), now);
         // A cancelled input can be named while an unrelated scene is waiting behind it.
         let session = (self.session.clone()).filter(|s| s.generation() == generation);
         if let Some((stop, session)) = applied.stop.take().zip(session) {
@@ -531,37 +639,35 @@ impl Shell {
         }
     }
 
-    /// `run` on the open pair, if its speech is bound there.
-    fn speaks(&self, run: RunId) -> Option<(u64, RunId)> {
-        let session = self.session.as_ref().filter(|session| session.open())?;
-        session.frontier().filter(|level| level.run == run)?;
-        Some((session.generation(), run))
+    /// Finishes the hold a selection retired: revokes only its input, ends it in the voice owner,
+    /// and drains exactly its cancel. A cancel that can't be queued ends the pair.
+    pub(super) fn retire_selected_hold(&mut self, gesture: GestureId) {
+        let _revoked = self.link.revoke_input_of(gesture);
+        let mut steps = Steps::default();
+        self.owner(|mut owner, mut cx| {
+            if !owner.cancel_gesture(&mut cx, gesture, &mut steps) {
+                let deferred = (cx.session).and_then(|session| {
+                    cx.link.deferred_input_cancel(gesture, session.generation())
+                });
+                owner::drain(&mut cx, deferred.as_ref());
+            }
+        });
+        self.apply_hold(steps, Instant::now());
     }
 
-    /// Ends the peek's turn an answered hold's speech holds, as `owner::answered_ending` decides
-    /// from its run's playback, what the brain said of its speech and `state`, the run state
-    /// just applied if any.
-    fn spoken_settle(&mut self, state: Option<(RunId, Phase)>, now: Instant) {
-        let Some((generation, run)) = self.hold.spoken else {
-            return;
-        };
-        let level = (self.session.as_ref())
-            .filter(|session| session.generation() == generation && session.open())
-            .and_then(Session::frontier)
-            .filter(|level| level.run == run);
-        let speaks = (self.chat.runs().shown())
-            .filter(|shown| shown.run == run)
-            .and_then(|shown| shown.speaks);
-        let ended = state
-            .filter(|(at, phase)| {
-                *at == run && matches!(phase, Phase::Done | Phase::Failed | Phase::Interrupted)
-            })
-            .map(|(_, phase)| phase);
-        let Some(ending) = owner::answered_ending(level, speaks, ended) else {
-            return;
-        };
-        self.hold.spoken = None;
-        self.surface(SurfaceEvent::Peek(PeekEvent::TurnEnded(ending)), now);
+    /// A press of Esc is a hold's: one pending, or one waiting on the speech it cut.
+    pub(super) fn hold_takes_escape(&self) -> bool {
+        self.hold.state.escape_owner().is_some() || self.hold.barge.gesture().is_some()
+    }
+
+    /// Esc ends the hold that takes it. The owner hasn't heard of one that only waits, so that one
+    /// ends as its keys' own Esc ends it, and its notice stays.
+    pub(super) fn hold_escape(&mut self, now: Instant) {
+        if self.hold.state.escape_owner().is_some() {
+            return self.hold_cancel();
+        }
+        let steps = self.hold.barge.drop_hold(&self.hold.gates, None);
+        self.apply_barge(steps, now);
     }
 
     /// Any cancel: the pending hold ends, or a standing notice clears.
@@ -573,15 +679,40 @@ impl Shell {
         self.owner(|_, mut cx| owner::drain(&mut cx, queued.as_ref()));
     }
 
-    /// The brain was lost: a pending hold says so.
+    /// The brain was lost: a pending hold says so. Custody brings home the words of every hold it
+    /// never stored; the peek says so of the ones the box will show.
     pub(super) fn hold_lost(&mut self) {
-        // shortcut: no HoldWords or HoldStored reach this owner yet, so a lost brain's unstored
-        // words aren't kept to go back; route them and restore (OSC-1504).
         self.hold.gates.present(None);
         let dropped = self.hold.barge.drop_hold(&self.hold.gates, None);
         self.apply_barge(dropped, Instant::now());
+        // The voice owner has no words here, so of a pending hold it says they are lost.
         let steps = self.owner(|mut owner, cx| owner.lose(&cx, |_| false));
-        self.apply_hold(steps, Instant::now());
+        let now = Instant::now();
+        self.apply_hold(steps, now);
+        if let Some(pictured) = self.chat.custody(Custody::spoken_lost) {
+            self.hold_failed(boxed::spoken_says(pictured), now);
+        }
+    }
+
+    /// The peek says what became of a hold's words the brain never kept, once they are in the box.
+    pub(super) fn spoken_told(&mut self, now: Instant) {
+        if let Some(says) = self.chat.take_spoken() {
+            self.hold_failed(says, now);
+        }
+    }
+
+    /// A hold's words are custody's until the brain says it stored the turn.
+    pub(super) fn hold_data(&mut self, generation: u64, message: &DataToShell) {
+        match message {
+            DataToShell::HoldWords { gesture, words } => {
+                (self.chat).hold_words(*gesture, generation, words.clone());
+            }
+            DataToShell::HoldStored { gesture } => {
+                self.hold.state.stored(generation, *gesture);
+                (self.chat).custody(|custody| custody.stored(*gesture, generation));
+            }
+            _ => {}
+        }
     }
 
     /// A pair connected: the keys read its presentation for speech a hold may cut.
@@ -593,6 +724,7 @@ impl Shell {
     /// Quitting: hold-to-talk stops and a pending hold goes, with no step applied.
     pub(super) fn hold_quit(&mut self) {
         self.barge_quit();
+        self.hold.answered = None;
         let _turn_ended = self.owner(|mut owner, mut cx| owner.quit(&mut cx, || {}));
         self.release_talk();
     }
@@ -600,7 +732,7 @@ impl Shell {
     /// Steps the gates once something poked them or their deadline passed, and asks the pump to
     /// wake for the next.
     pub(super) fn hold_settle(&mut self, now: Instant) {
-        self.spoken_settle(None, now);
+        self.answer_settle(None, now);
         self.drain_stops(now);
         self.hold_resume(now);
         self.hold_collect(now);
@@ -983,19 +1115,71 @@ impl Shell {
         self.hold.poke();
     }
 
-    /// Stops the hold's line; its sampler, for a release's path.
-    fn stop_line(&mut self) -> Option<Sampler> {
-        let Scenes::Drawn(drawings) = &mut self.scenes else {
-            return None;
-        };
-        drawings.stop_line()
+    pub(super) fn stop_line(&mut self) {
+        if let Scenes::Drawn(drawings) = &mut self.scenes {
+            drawings.stop_line();
+        }
     }
 
     /// The screen notice may have changed, once per applied link batch: the offer is published,
     /// and a hold showing the screen under a notice that isn't `On` stops its line.
     pub(super) fn hold_screen_changed(&mut self) {
         let offer = self.current_offer();
-        let target = self.chat.runs().screen_target(&self.prefs);
+        self.publish_screen(offer);
+    }
+
+    /// Resolves the request target only when something that can move it changed, observes it,
+    /// and takes back a published offer that no longer holds before a release can advance.
+    pub(super) fn screen_moved(&mut self) {
+        if self.screen_stamp() == self.screen_seen {
+            return;
+        }
+        self.screen_sync();
+    }
+
+    fn screen_stamp(&self) -> (u64, u64) {
+        (self.chat.runs().screen_epoch(), self.link.choice_revision())
+    }
+
+    /// [`Self::screen_moved`] for a change outside `Runs`, such as a default or catalog update.
+    /// It also counts as a move inside `Runs`, so an ask owed while the target couldn't be named
+    /// is tried again instead of waiting for a timer it doesn't have.
+    pub(super) fn screen_recheck(&mut self) {
+        self.chat.runs_mut().screen_recheck();
+        self.screen_sync();
+    }
+
+    fn screen_sync(&mut self) {
+        self.screen_seen = self.screen_stamp();
+        self.screen_publish = true;
+        let target = self.chat.screen_request_target(&self.prefs);
+        self.chat.runs_mut().observe_screen_target(target);
+        let current = self.current_offer();
+        let same = |a: Option<Offer>, b: Option<Offer>| {
+            a.map(|offer| Offer { epoch: 0, ..offer }) == b.map(|offer| Offer { epoch: 0, ..offer })
+        };
+        let published = self.hold.gates.offer_now();
+        if published.is_some() && !same(current, published) {
+            self.publish_screen(None);
+        }
+    }
+
+    /// Publishes what the settled state supports after posting the view for that event.
+    pub(super) fn screen_settled(&mut self) {
+        if std::mem::take(&mut self.screen_publish) {
+            self.hold_screen_changed();
+        }
+    }
+
+    /// Publishes `offer` for the current hold target, and stops a hold's line under a notice
+    /// that isn't `On`.
+    fn publish_screen(&mut self, offer: Option<Offer>) {
+        let target = self
+            .chat
+            .screen_runs()
+            .map_or(ScreenTarget::Unsettled, |runs| {
+                runs.screen_target(&self.prefs)
+            });
         let mut runs = self.chat.runs_mut();
         let mut owner = Owner {
             state: &mut self.hold.state,
@@ -1011,25 +1195,198 @@ impl Shell {
         self.apply_hold(steps, Instant::now());
     }
 
-    /// Answers a release's [`Cover`]: the line stops first, then presence is covered for it, and
-    /// the cover's answer waits in the watch. A refused capture refuses the release at once.
-    fn hold_cover(&mut self, cover: Cover, held: TalkHeld, keys: Option<u64>, now: Instant) {
-        let sampler = self.stop_line();
-        let input = CaptureFor::Gesture(cover.gesture);
-        let ticket = HoldCover {
-            cover,
-            sampler,
-            keys,
+    fn hold_cover(
+        &mut self,
+        cover: Cover,
+        display: Option<DisplayId>,
+        held: TalkHeld,
+        keys: Option<u64>,
+        released_at: Instant,
+        now: Instant,
+    ) {
+        let pointer = cover.pointer();
+        let freeze = match &mut self.scenes {
+            Scenes::Drawn(drawings) => {
+                drawings.freeze_line(cover.gesture, pointer, released_at, now)
+            }
+            Scenes::Refused(_) => Freeze::Refused,
         };
-        let asked = (self.request_capture(input, Admission::Screen(held), now)).is_ok();
+        match freeze {
+            Freeze::Waiting(target, deadline) => {
+                self.hold.picture = Some(WaitingPicture {
+                    cover,
+                    display,
+                    held,
+                    keys,
+                    target,
+                    deadline,
+                });
+            }
+            Freeze::Empty(target) => {
+                self.stop_line();
+                self.cover_picture(
+                    cover,
+                    display,
+                    held,
+                    keys,
+                    Some((target, target.empty())),
+                    now,
+                );
+            }
+            Freeze::Refused => {
+                self.stop_line();
+                self.cover_picture(cover, display, held, keys, None, now);
+            }
+        }
+    }
+
+    pub(super) fn picture_due(&self) -> Option<Instant> {
+        let picture = self.hold.picture.as_ref().map(|waiting| waiting.deadline);
+        let unnamed = self.hold.unnamed.as_ref().map(|waiting| waiting.deadline);
+        picture.into_iter().chain(unnamed).min()
+    }
+
+    pub(super) fn frozen_picture_pending(&self) -> bool {
+        self.hold
+            .picture
+            .as_ref()
+            .is_some_and(|waiting| waiting.target.has_frozen_ink())
+    }
+
+    pub(super) fn settle_picture(&mut self, now: Instant) {
+        self.settle_unnamed(now);
+        let Some(waiting) = self.hold.picture.take() else {
+            return;
+        };
+        let gesture = waiting.cover.gesture;
+        let ink = match &mut self.scenes {
+            Scenes::Drawn(drawings)
+                if now < waiting.deadline
+                    && !self.quit
+                    && self.keys.heard()
+                    && waiting.keys == Some(self.keys.stamp)
+                    && self.hold.state.live(gesture)
+                    && self
+                        .display
+                        .as_ref()
+                        .is_some_and(|display| !display.is_set()) =>
+            {
+                match drawings.release_ink(gesture, waiting.target) {
+                    Ok(None) => {
+                        self.hold.picture = Some(waiting);
+                        return;
+                    }
+                    Ok(Some(ink)) => Some((waiting.target, ink)),
+                    Err(()) => None,
+                }
+            }
+            _ => None,
+        };
+        if let Scenes::Drawn(drawings) = &mut self.scenes {
+            drawings.finish_secondary(gesture);
+        }
+        self.cover_picture(
+            waiting.cover,
+            waiting.display,
+            waiting.held,
+            waiting.keys,
+            ink,
+            now,
+        );
+    }
+
+    /// A release that waited for its monitors goes on once they are listed, its hold has ended or
+    /// its wait is over.
+    fn settle_unnamed(&mut self, now: Instant) {
+        let Some(waiting) = self.hold.unnamed.take() else {
+            return;
+        };
+        let gesture = waiting.cover.gesture;
+        let live = !self.quit
+            && self.keys.heard()
+            && waiting.keys == Some(self.keys.stamp)
+            && self.hold.state.live(gesture);
+        let picture = match self.hold.listing_of(gesture).filter(|_| live) {
+            Some(listing) => {
+                if listing.monitors.is_pending() && !listing.moved() {
+                    if now < waiting.deadline {
+                        self.hold.unnamed = Some(waiting);
+                        return;
+                    }
+                    listing.monitors = Poll::Ready(None);
+                }
+                Some(waiting.picture)
+            }
+            None => None,
+        };
+        self.cover_picture(
+            waiting.cover,
+            None,
+            waiting.held,
+            waiting.keys,
+            picture,
+            now,
+        );
+    }
+
+    /// Asks for the cover a release's `picture` needs, once the monitor under its pointer has its
+    /// name. A layout that changed since the hold started leaves the picture out: the point and the
+    /// monitors would be of two layouts. Monitors that couldn't be read leave the name out.
+    fn cover_picture(
+        &mut self,
+        cover: Cover,
+        display: Option<DisplayId>,
+        held: TalkHeld,
+        keys: Option<u64>,
+        picture: Option<(ReleaseTarget, VisibleTrail)>,
+        now: Instant,
+    ) {
+        let (display, picture) = match (self.hold.listing_of(cover.gesture), picture) {
+            (Some(listing), Some(_)) if listing.moved() => (None, None),
+            (Some(listing), Some(picture)) => match &listing.monitors {
+                Poll::Pending => {
+                    self.hold.unnamed = Some(Unnamed {
+                        cover,
+                        held,
+                        keys,
+                        picture,
+                        deadline: now + LIST_WAIT,
+                    });
+                    return;
+                }
+                Poll::Ready(Some(monitors)) => {
+                    let on = |monitor: &&Monitor| monitor.bounds.contains(cover.pointer());
+                    match monitors.iter().find(on) {
+                        Some(monitor) => (monitor.name, Some(picture)),
+                        None => (None, None),
+                    }
+                }
+                Poll::Ready(None) => (display, Some(picture)),
+            },
+            (_, picture) => (display, picture),
+        };
+        let input = CaptureFor::Gesture(cover.gesture);
+        let target = picture.as_ref().map(|(target, _)| *target);
+        let ink = picture.map(|(_, ink)| (ink, display));
+        let ticket = HoldCover { cover, ink, keys };
+        let asked = target.is_some()
+            && self
+                .request_capture(input, Admission::Screen(held, target), now)
+                .is_ok();
         // Its watch may have left the wait as it was asked; the ticket is answered either way.
         let waiting = (self.watch.as_mut())
             .filter(|watch| asked && matches!(watch.phase, WatchPhase::Covering(_, None)));
-        match waiting {
-            Some(watch) => watch.phase = WatchPhase::Covering(held, Some(ticket)),
-            None => {
-                self.hold_covered(ticket, Err(Error::Busy), now);
-            }
+        if let Some(watch) = waiting {
+            watch.phase = WatchPhase::Covering(held, Some(ticket));
+        } else {
+            self.fade_picture(input, now);
+            self.hold_covered(ticket, Err(Error::Busy), now);
+        }
+    }
+
+    pub(super) fn fade_picture(&mut self, input: CaptureFor, now: Instant) {
+        if let (CaptureFor::Gesture(gesture), Scenes::Drawn(drawings)) = (input, &mut self.scenes) {
+            drawings.resume_fade(gesture, now);
         }
     }
 
@@ -1043,36 +1400,43 @@ impl Shell {
     ) -> Option<HoldWatch> {
         let HoldCover {
             cover: ticket,
-            sampler,
+            ink,
             keys,
         } = ticket;
         let gesture = ticket.gesture;
         let read = self.counter.map(|read| (cover, read));
         let (steps, watch) = self.owner_live(gesture, keys, now, |mut owner, mut cx, _, inputs| {
-            owner.covered(&mut cx, ticket, sampler, read, inputs)
+            owner.covered_visible(&mut cx, ticket, ink, read, inputs)
         });
         self.apply_hold(steps, now);
         let watch = watch?;
         let holds = self.owner_live(gesture, keys, now, |owner, cx, live, _| {
             owner.holds(&cx, &watch, live)
         });
-        if holds {
-            return Some(HoldWatch { watch, keys });
+        match holds {
+            Ok(()) => Some(HoldWatch { watch, keys }),
+            Err(reason) => {
+                self.hold_watched(HoldWatch { watch, keys }, Err(reason), now);
+                None
+            }
         }
-        self.hold_watched(HoldWatch { watch, keys }, false, now);
-        None
     }
 
-    /// The screen watch started when `started`: the release goes, or is refused, and settles.
-    #[expect(
-        clippy::fn_params_excessive_bools,
-        reason = "whether the host started the watch"
-    )]
-    pub(super) fn hold_watched(&mut self, ticket: HoldWatch, started: bool, now: Instant) {
+    /// The screen watch started, or the reason it didn't or lapsed: the release goes, or is
+    /// refused, and settles.
+    pub(super) fn hold_watched(
+        &mut self,
+        ticket: HoldWatch,
+        started: Result<(), FailureReason>,
+        now: Instant,
+    ) {
         let HoldWatch { watch, keys } = ticket;
-        let steps = self.owner_live(watch.gesture, keys, now, |mut owner, mut cx, live, _| {
-            owner.watched(&mut cx, watch, started, live)
-        });
+        let steps = self.owner_live(
+            watch.gesture,
+            keys,
+            now,
+            |mut owner, mut cx, live, target| owner.watched(&mut cx, watch, started, live, target),
+        );
         self.apply_hold(steps, now);
     }
 
@@ -1133,18 +1497,32 @@ impl Shell {
         });
         // Told the brain, or not: custody's hold opens, or ends unpublished.
         let opened = self.hold.state.owns(gesture);
+        let to = Reader::of(&self.chat.runs(), &self.prefs);
+        let pictured = (self.hold.state.recovery.as_ref()).is_some_and(|slot| slot.picture);
         self.chat.custody(|custody| {
             if opened {
                 custody.opened(gesture, pair);
+                custody.listens(gesture, pair, to, pictured);
             } else {
                 drop(custody.end(gesture, pair));
             }
         });
+        if opened && let Scenes::Drawn(drawings) = &mut self.scenes {
+            drawings.begin_line(gesture);
+            if pictured && drawings.lists_monitors {
+                self.hold.listing = Some(Listing {
+                    gesture,
+                    layout: self.display.clone(),
+                    monitors: Poll::Pending,
+                });
+                self.owed.push(Owed::Next(Next::Monitors(gesture)));
+            }
+        }
         self.apply_hold(steps, now);
     }
 
     /// Applies the owner's steps in order, answering each ticket.
-    fn apply_hold(&mut self, steps: impl IntoIterator<Item = Step>, now: Instant) {
+    pub(super) fn apply_hold(&mut self, steps: impl IntoIterator<Item = Step>, now: Instant) {
         for step in steps {
             match step {
                 Step::Notice { text, .. } => {
@@ -1157,22 +1535,21 @@ impl Shell {
                 // older answer's speech end its turn.
                 Step::TurnBegan => {
                     self.hold.failed = None;
-                    self.hold.spoken = None;
+                    self.hold.answered = None;
+                    self.hold.covered = self.peek.as_ref().is_some_and(|peek| peek.shows().0);
                     self.wake_stage();
                 }
                 Step::TurnEnded(answered) => {
-                    // The run that took the hold over keeps its turn while its speech is bound;
-                    // `spoken_settle` drops it at once if that speech can't sound.
-                    if let Some(spoken) = answered.and_then(|run| self.speaks(run)) {
-                        self.hold.spoken = Some(spoken);
-                    } else {
+                    // The run that took the hold over keeps its turn until `answer_settle` ends it.
+                    if !answered.is_some_and(|run| self.hold_answered(run)) {
                         let ending = self.hold.state.status.and_then(owner::ending);
                         let ended = PeekEvent::TurnEnded(ending.unwrap_or(Ending::Dropped));
                         self.surface(SurfaceEvent::Peek(ended), now);
                     }
                 }
+                // The loss shows once, at the refresh it asked for; a later one shows the status.
                 Step::Refresh => {
-                    if let Some(text) = self.hold.state.status {
+                    if let Some(text) = self.hold.state.lost.take().or(self.hold.state.status) {
                         self.hold_failed(text, now);
                     }
                 }
@@ -1210,10 +1587,10 @@ impl Shell {
                 Step::Admitted { dispatch: true } => self.hold.gates.poke(),
                 Step::StartLine(gesture, origin) => {
                     if let Scenes::Drawn(drawings) = &mut self.scenes {
-                        drawings.start_line(gesture, origin);
+                        drawings.start_line(gesture, origin, now);
                     }
                 }
-                Step::StopLine => drop(self.stop_line()),
+                Step::StopLine => self.stop_line(),
                 // The brain never saw this lease, or its release didn't go: it goes back now, and no
                 // later one does.
                 Step::Revoke(lease) => self.capture.revoked(lease),

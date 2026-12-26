@@ -109,7 +109,7 @@ jobs:
         with:
           tool: cargo-deny@0.20.2
       - run: cargo fmt --all --check
-      # kumochi-shell-nsh is gated in its own steps, so NativeShell's features stay out of the shipped crates' gates.
+      # kumochi-shell-nsh is gated in its own steps, so the other crates are also checked without NativeShell's features.
       - name: Deny (shared crates)
         run: cargo deny --locked --exclude kumochi-shell-nsh check
         if: steps.select.outputs.deny == 'true'
@@ -126,7 +126,7 @@ jobs:
           $baseline = @()
           if ($env:BASE) { $baseline = @('--base', $env:BASE) }
           cargo xtask check-platform-cfg @baseline
-      - run: cargo clippy -p kumochi-shell-core --lib --locked -- -D warnings
+      - run: cargo clippy -p kumochi-attach-seal -p kumochi-shell-core --lib --locked -- -D warnings
         if: steps.select.outputs.full == 'true'
       - run: cargo clippy --workspace --exclude kumochi-shell-nsh --all-targets --locked -- -D warnings
         if: steps.select.outputs.full == 'true'
@@ -211,6 +211,19 @@ jobs:
           # The tests' scratch folders make many durable writes, which the work disk takes 7-10x faster than C:.
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
+      # Ignored elsewhere because it replaces the session's clipboard and takes its front. It runs even
+      # when the tests above fail, since it shows what the worker's boundary allows.
+      - name: Test (a contained worker can't read the clipboard)
+        if: ${{ !cancelled() && matrix.lane != 'variants' && steps.select.outputs.full == 'true' }}
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test -p kumochi-brain --locked --lib -- --ignored --nocapture a_capped_job_keeps_the_clipboard 2>&1 \
+            | tee "$RUNNER_TEMP/clipboard.log"
+          grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/clipboard.log"
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
       - name: Test (GPUI shell only)
         if: matrix.lane != 'variants' && steps.select.outputs.full == 'false' && steps.select.outputs.gpui == 'true'
         run: cargo test -p kumochi-shell --locked
@@ -224,11 +237,29 @@ jobs:
         env:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
-      # The carried backend's reader rows, which Chat's reading place rests on (OSC-1715), its
+      # Ignored elsewhere because they start the real kumochid, which cargo doesn't build for them.
+      - name: Test (chat draws diagrams through the real worker)
+        if: matrix.lane != 'workspace' && steps.select.outputs.nsh == 'true'
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo build -p kumochi-brain --bin kumochid --locked
+          tests=platform::chat_view::pictures::tests::worker
+          cargo test -p kumochi-shell-nsh --locked --bin kumochi-nsh -- --ignored --exact --nocapture \
+            "$tests::the_real_worker_turns_an_svg_and_a_chart_into_pictures" \
+            "$tests::the_real_worker_refused_its_start_leaves_the_code" 2>&1 \
+            | tee "$RUNNER_TEMP/real-worker.log"
+          grep -q '^test result: ok\. 2 passed; 0 failed' "$RUNNER_TEMP/real-worker.log"
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+      # The carried backend's reader rows (OSC-1715) and focused scroll keys, its
       # file-request worker's answer when its thread can't start (#1479), the system's scheme
-      # it keeps reporting under a forced look (OSC-924), its text input, and the reuse of a
-      # see-through frame's backdrop placement list (OSC-1380).
-      - name: Test (the Windows backend's reader rows, file requests, color scheme, text input and backdrop reuse)
+      # it keeps reporting under a forced look (OSC-924), animation cadence, text input with the
+      # stamps its edits report (OSC-939), and the reuse of a see-through frame's backdrop
+      # placement list (OSC-1380), a video's open file, and the focus a closing dialog gives
+      # back (OSC-1988).
+      - name: Test (the Windows backend's reader rows, file requests, color scheme, animation cadence, text input, backdrop reuse, open video files and dialog focus)
         if: matrix.lane != 'workspace' && steps.select.outputs.full == 'true'
         shell: bash
         run: |
@@ -237,18 +268,33 @@ jobs:
           [[ ${#fonts[@]} -eq 1 && -d "${fonts[0]}" ]] || { echo "want one NativeShell checkout: ${fonts[*]}"; exit 1; }
           mkdir -p examples/gallery
           cp -R "${fonts[0]}" examples/gallery/
-          cargo test -p nsh-platform-windows --locked --lib -- scroll::tests::reader file_requests::tests \
+          cargo test -p nsh-platform-windows --locked --lib -- scroll::tests:: \
+            input::tests::removing_a_button_inside_a_selection_area_still_cancels_its_press \
+            file_requests::tests \
             system::tests::the_environment_keeps_the_systems_scheme_under_the_apps_appearance \
             text_input::sensitive text_input::tests::rich_text_ \
             text_input::tests::a_scale_change_reaches_explicitly_formatted_text \
+            text_input::tests::a_draft_ \
+            text_input::tests::a_closed_windows_ \
+            text_input::tests::an_explicit_selection_color_ \
+            text_input::tests::an_edit_reports_the_stamp_of_the_value_the_field_shows \
+            text_input::tests::a_staged_ \
+            text_input::tests::a_value_held_by_a_composition_is_dropped_once_the_commit_changed_the_text \
             richedit::tests::try_selection_and_try_set_selection keymap::tests:: \
-            render::tests::backdrop_placements_reuse
+            render::tests::backdrop_placements_reuse render::tests::areas_close_ \
+            shader::host::tests:: surface::tests::compositor_ decor::tests::an_outline_takes_ native::video:: \
+            window_state::tests::a_frameless_window_ app_window::tests::a_dialog_the_app_closes_ keyboard::tests::a_modal_
         env:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
       - name: Test (the owned link refuses here)
         if: matrix.lane != 'workspace' && steps.select.outputs.full == 'true'
-        run: cargo test -p kumochi-shell-core --features first-light --locked --lib owned_link_tests
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test -p kumochi-shell-core --locked --lib owned_link_tests 2>&1 \
+            | tee "$RUNNER_TEMP/owned-link.log"
+          grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/owned-link.log"
         env:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}

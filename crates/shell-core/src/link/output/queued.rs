@@ -209,18 +209,31 @@ impl Queued {
     }
 
     fn preview_ready(&self) -> bool {
-        let ended = DATA_ENDED | CONTROL_ENDED;
-        self.narrated.is_none()
-            && self.ready()
+        self.ready()
             && self.pending.is_none()
             && self.preview.is_none()
             && self.preview_completion.is_none()
             && self.predecessor.is_none()
-            && !self.owes_proof(RECEIPT_QUEUED)
+            && self.preview_idle()
+    }
+
+    /// A Conducted pair is idle for a Plain audition only between narration runs: the last one
+    /// ended, quiet where it owes a receipt, its promise handed off, and nothing left to deliver.
+    fn preview_idle(&self) -> bool {
+        let ended = DATA_ENDED | CONTROL_ENDED;
+        !self.owes_proof(RECEIPT_QUEUED)
             && self
                 .active
                 .as_ref()
                 .is_none_or(|run| run.proof.load(Ordering::Acquire) & ended == ended)
+            && (self.narrated.is_none() || self.narration_ended())
+    }
+
+    /// Whether `run` is the active preview, whose deadline `stop` armed.
+    pub(super) fn preview_stopped(&self, run: RunId) -> bool {
+        self.active
+            .as_ref()
+            .is_some_and(|active| active.preview && active.id == run)
     }
 
     fn settle_preview(&mut self) {
@@ -273,7 +286,10 @@ impl Queued {
             .run_end_by
             .get_or_insert(Instant::now() + HANDSHAKE_TIMEOUT);
         let accepted = active.input.as_ref().is_none_or(Input::stop);
-        if accepted && let Some(bridge) = &self.narrated {
+        if accepted
+            && !active.preview
+            && let Some(bridge) = &self.narrated
+        {
             active.stop_accepted = true;
             bridge.stop(run);
         }
@@ -359,15 +375,15 @@ impl Queued {
                 || self.pending.is_none()
                     && self.predecessor.is_none()
                     && !self.owes_proof(RECEIPT_QUEUED)
-                    && self.narration_ended(Narrated::idle))
+                    && self.narration_ended())
     }
 
     /// A narrated run is over once its exact `RunEnd` cleared its delivery and its promise handed off.
-    fn narration_ended(&self, idle: fn(&Narrated) -> bool) -> bool {
+    fn narration_ended(&self) -> bool {
         self.active
             .as_ref()
             .is_none_or(|run| run.delivery.is_none())
-            && self.narrated.as_deref().is_none_or(idle)
+            && self.narrated.as_deref().is_none_or(Narrated::idle)
     }
 
     fn delivery(&mut self, run: RunId, hold: &AtomicBool) -> Result<DeliveryTarget<'_>, ()> {
@@ -474,6 +490,7 @@ impl OutputOwner {
             preview.stopping = true;
             if let Some(run) = preview.run {
                 let _accepted = owner.stop(run);
+                self.preview_changed.notify_one();
             }
             if !delivered {
                 drop(state);
@@ -522,7 +539,7 @@ impl OutputOwner {
         true
     }
 
-    /// Runs on the Plain pair's registration helper, never a reader or a UI thread.
+    /// Runs on the queued pair's registration helper, never a reader or a UI thread.
     pub(in crate::link) fn watch_preview_end(
         &self,
         session: u64,
@@ -669,6 +686,9 @@ impl OutputOwner {
         state.speech_for_tests.stopped(session, (run, true));
         if let Some((_, owner)) = state.queue(session) {
             owner.stop(run);
+            if owner.preview_stopped(run) {
+                self.preview_changed.notify_one();
+            }
         }
         Ok(())
     }
@@ -968,7 +988,7 @@ impl OutputOwner {
     ) -> bool {
         let proof = Arc::new(AtomicU8::new(0));
         let speech = Speech::new(self.changed.clone(), self.spoken.clone());
-        let (output, wake, narrated) = {
+        let (output, wake, narrated, preview) = {
             let mut state = self.lock();
             let Some((output, owner)) = state.queue(session).filter(|(_, q)| {
                 q.ready() && !q.owes_proof(RECEIPT_QUEUED) && q.predecessor.is_none()
@@ -976,20 +996,20 @@ impl OutputOwner {
                 return false;
             };
             let origin = origin.into();
+            let preview = matches!(&origin, BindingOrigin::Preview(_));
             let offered = match origin {
                 BindingOrigin::Run(RunOrigin::Typed { turn }) => owner.pending == Some(turn),
                 BindingOrigin::Run(RunOrigin::Hold { .. }) => {
                     owner.pending.is_none()
                         && owner.preview.is_none()
-                        && (owner.talk_back == Some(false)
-                            || owner.narration_ended(Narrated::wait_idle))
+                        && (owner.talk_back == Some(false) || owner.narration_ended())
                 }
                 BindingOrigin::Preview(request) => {
-                    owner.narrated.is_none()
-                        && owner.preview.is_some_and(|preview| {
-                            preview.request == request && preview.run.is_none()
-                        })
+                    owner
+                        .preview
+                        .is_some_and(|preview| preview.request == request && preview.run.is_none())
                         && owner.active.as_ref().is_none_or(|active| active.id < run)
+                        && (owner.narrated.is_none() || owner.preview_idle())
                 }
             };
             if !offered {
@@ -1009,10 +1029,11 @@ impl OutputOwner {
                 owner.early_end = None;
                 proof.fetch_or(DATA_ENDED, Ordering::Relaxed);
             }
-            let preview = matches!(origin, BindingOrigin::Preview(_));
+            let mut stopping = false;
             if preview && let Some(preview) = owner.preview.as_mut() {
                 preview.run = Some(run);
-                if preview.stopping {
+                stopping = preview.stopping;
+                if stopping {
                     owner.stopped = run;
                 }
             }
@@ -1025,17 +1046,26 @@ impl OutputOwner {
                 preview,
                 input: None,
                 proof: Arc::clone(&proof),
-                delivery: (!silent && owner.narrated.is_some() && !ended).then(Delivery::default),
+                delivery: (!silent && !preview && owner.narrated.is_some() && !ended)
+                    .then(Delivery::default),
                 stop_accepted: false,
-                run_end_by: None,
+                run_end_by: stopping.then(|| Instant::now() + HANDSHAKE_TIMEOUT),
                 speech: speech.clone(),
             });
             owner.speaking.store(Some(Arc::new((run, speech.clone()))));
+            if stopping {
+                self.preview_changed.notify_one();
+            }
             if silent {
                 owner.wake();
                 return true;
             }
-            (output, Arc::clone(&owner.wake), owner.narrated.clone())
+            (
+                output,
+                Arc::clone(&owner.wake),
+                owner.narrated.clone(),
+                preview,
+            )
         };
         let out = out.clone();
         let exit = Arc::clone(&proof);
@@ -1070,7 +1100,7 @@ impl OutputOwner {
                 shared.output.end(session);
             }
         };
-        let result = if let Some(mode) = narrated {
+        let result = if let Some(mode) = narrated.filter(|_| !preview) {
             spawn(
                 run,
                 output,
@@ -1128,8 +1158,9 @@ impl OutputOwner {
             .playback_stop
             .store(Some(Arc::new((run, input.stop_signal()))));
         active.input = Some(input);
+        let preview = active.preview;
         owner.wake();
-        if let Some(bridge) = &owner.narrated {
+        if let Some(bridge) = owner.narrated.as_ref().filter(|_| !preview) {
             bridge.input_installed();
         }
         true
@@ -1293,9 +1324,17 @@ impl OutputOwner {
     }
 
     pub(in crate::link) fn revoke_queued(&self, session: u64, run: RunId) -> bool {
-        self.lock()
-            .speech_queue(session)
-            .is_some_and(|(_, owner)| owner.stop(run))
+        let mut state = self.lock();
+        let Some((_, owner)) = state.speech_queue(session) else {
+            return false;
+        };
+        let stopped = owner.stop(run);
+        let preview = owner.preview_stopped(run);
+        drop(state);
+        if preview {
+            self.preview_changed.notify_one();
+        }
+        stopped
     }
 
     pub(in crate::link) fn queued_terminal(&self, session: u64, run: RunId) {

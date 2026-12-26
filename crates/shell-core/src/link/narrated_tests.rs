@@ -2,6 +2,7 @@ use kumochi_protocol::message::{OutputGeneration, RunId, SegmentId, StepRef};
 
 use super::*;
 
+#[cfg(windows)]
 #[test]
 fn an_empty_contended_pass_rearms_once_and_only_on_its_pair() {
     use crate::link::fixture::{attended_queued_shared, connected};
@@ -268,7 +269,7 @@ fn a_full_absence_table_keeps_the_unbound_step_s_fallback_through_run_end_and_ro
         Ok(None),
         "B shows on its authored timing"
     );
-    bridge.state.lock().unwrap().handed_off = true;
+    bridge.handed_off.store(b.run.0, Ordering::Release);
     let c = Assignment {
         run: RunId(9),
         step: StepRef {

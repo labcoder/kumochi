@@ -1,10 +1,9 @@
-//! Emits `cfg(draw_replay)`, the one alias for "the offline drawing replay is compiled in": a
-//! Windows debug or `gate-draw-replay` build, or the macOS `first-light` debug build. The crate
-//! pins it against the same rule with a const assert, so the two can't drift.
+//! Selects the offline drawing replay and the dormant Mac speech-leaf fixture at build time.
 
 fn main() {
     println!("cargo::rerun-if-changed=build.rs");
     println!("cargo::rustc-check-cfg=cfg(draw_replay)");
+    println!("cargo::rustc-check-cfg=cfg(speech_leaf_fixture)");
     let os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let debug = std::env::var_os("CARGO_CFG_DEBUG_ASSERTIONS").is_some();
     let feature = |name: &str| std::env::var_os(format!("CARGO_FEATURE_{name}")).is_some();
@@ -15,5 +14,13 @@ fn main() {
     };
     if replay {
         println!("cargo::rustc-cfg=draw_replay");
+    }
+    if os == "macos"
+        && debug
+        && feature("SPEECH_LEAF_FIXTURE")
+        && !feature("FIRST_LIGHT")
+        && !feature("GATE_FIXTURE")
+    {
+        println!("cargo::rustc-cfg=speech_leaf_fixture");
     }
 }

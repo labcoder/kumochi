@@ -14,11 +14,15 @@
 //! hosts the renderer.
 
 mod draw;
+mod hold;
 mod label;
 mod rest;
 #[cfg(all(test, windows))]
 mod shader;
 mod surface;
+
+#[cfg(all(test, windows))]
+pub(crate) use hold::{Clock, Hold};
 
 use std::{
     cell::Cell,
@@ -34,18 +38,20 @@ use std::{
 
 pub use draw::{Drawn, View};
 pub use label::Page;
+#[cfg(test)]
+pub(crate) use label::words as label_words;
 #[cfg(all(test, windows))]
 pub(crate) use shader::{assert_lost_shader_allocations, shader_device};
 pub use surface::{Released, Surface};
 
 use super::{
     GeometryId, Layer, Mesh, Piece, Record, Vertex,
-    mesh::{range, span},
+    mesh::{ink_ranges, range, span},
     platform::{self, Watch},
 };
 use crate::limits::{
-    ABANDONED, INPUT_OBJECTS, INPUT_PRIMS, LINE_INDICES, LINE_PIECES, LINE_VERTICES, MAX_LABELS,
-    STAGE_RECORDS, UPLOADED,
+    ABANDONED, BACKING_CARDS, BACKING_INDICES, BACKING_PIECES, BACKING_VERTICES, INPUT_OBJECTS,
+    INPUT_PRIMS, LINE_INDICES, LINE_PIECES, LINE_VERTICES, MAX_LABELS, STAGE_RECORDS, UPLOADED,
 };
 
 /// The image format drawing needs, as GPUI's Windows renderer draws paths.
@@ -134,11 +140,22 @@ pub struct Gpu {
     layout: wgpu::BindGroupLayout,
     pipeline: wgpu::RenderPipeline,
     labels: label::Labels,
-    line: LineSlot,
+    line: StageSlot,
+    hold: Option<hold::Mask>,
+    hold_pipelines: Option<hold::Pipelines>,
+    line_owner: LineOwner,
+    backing: StageSlot,
+    /// Each backing card's index range in the slot, in the order the list draws them.
+    plates: [Option<(u32, u32)>; BACKING_CARDS],
     #[cfg(all(test, windows))]
     on_cpu: bool,
     #[cfg(all(test, windows))]
     refuse_second: bool,
+}
+
+enum LineOwner {
+    Standalone,
+    Opaque(hold::Opaque),
 }
 
 impl Gpu {
@@ -168,9 +185,20 @@ impl Gpu {
             return Err(GpuFailure::NoAdapter);
         }
         let mut budget = Budget::new(budget);
-        let records_bytes = bytes(STAGE_RECORDS + 1, draw::RECORD_BYTES)?;
-        let line_sizes = LineSlot::sizes()?;
-        budget.reserve(line_sizes.iter().sum::<u64>() + records_bytes)?;
+        let records_bytes = bytes(STAGE_RECORDS + 2, draw::RECORD_BYTES)?;
+        let line_sizes = [
+            bytes(LINE_VERTICES, VERTEX_WORDS * 4)?,
+            bytes(LINE_INDICES, 4)?,
+            bytes(LINE_PIECES, PIECE_WORDS * 4)?,
+        ];
+        let backing_sizes = [
+            bytes(BACKING_VERTICES, VERTEX_WORDS * 4)?,
+            bytes(BACKING_INDICES, 4)?,
+            bytes(BACKING_PIECES, PIECE_WORDS * 4)?,
+        ];
+        budget.reserve(
+            line_sizes.iter().sum::<u64>() + backing_sizes.iter().sum::<u64>() + records_bytes,
+        )?;
         let (instance, adapter, independent) = adapter(options)?;
         let format = adapter.get_texture_format_features(FORMAT);
         let needs =
@@ -211,18 +239,18 @@ impl Gpu {
         let latch = Arc::clone(&lost);
         device.on_uncaptured_error(Arc::new(move |_| latch.store(true, Ordering::Release)));
         let watch = Watch::new(&device, &queue).ok_or(GpuFailure::NoDevice)?;
-        let ((records, layout, pipeline, labels), line) = scoped(&device, || {
+        let ((records, layout, pipeline, labels), line, backing) = scoped(&device, || {
             let made = draw::pipeline(&device, records_bytes);
-            let line = LineSlot::new(&device, &made.1, &made.0, line_sizes);
-            (made, line)
+            let line = StageSlot::new(&device, &made.1, &made.0, line_sizes);
+            let backing = StageSlot::new(&device, &made.1, &made.0, backing_sizes);
+            (made, line, backing)
         })
         .map_err(|_| GpuFailure::NoDevice)?;
         // A pipeline that fails to link reports outside both scopes, to the handler.
         if lost.load(Ordering::Acquire) {
             return Err(GpuFailure::NoDevice);
         }
-        let mut tables = Vec::with_capacity(UPLOADED);
-        tables.extend((0..UPLOADED).map(|_| Tables::new()));
+        let tables = (0..UPLOADED).map(|_| Tables::new()).collect();
         Ok(Self {
             id: DEVICES.fetch_add(1, Ordering::Relaxed),
             #[cfg(all(test, windows))]
@@ -249,6 +277,11 @@ impl Gpu {
             pipeline,
             labels,
             line,
+            hold: None,
+            hold_pipelines: None,
+            line_owner: LineOwner::Standalone,
+            backing,
+            plates: [None; BACKING_CARDS],
         })
     }
 
@@ -389,9 +422,10 @@ impl Gpu {
         let failure = match made {
             Ok(([vertices, indices, _], bind, Some(atlas))) => match self.live() {
                 Ok(()) => {
-                    let [starts, objects] = mesh.tables();
+                    let (starts, objects, halos) = mesh.tables();
                     tables.starts.extend_from_slice(starts);
                     tables.objects.extend_from_slice(objects);
+                    tables.halos.extend_from_slice(halos);
                     let placed = labels.map_or(&[][..], |page| page.placed);
                     tables.prims.extend(placed.iter().map(|label| label.prim));
                     return Ok(Built {
@@ -431,6 +465,11 @@ impl Gpu {
     /// [`GpuFailure::Budget`] for a line past the slot; [`GpuFailure::Refused`] and
     /// [`GpuFailure::Lost`] as an upload's writes answer them. The slot draws nothing then.
     pub(crate) fn write_line(&mut self, mesh: &Mesh) -> Result<(), GpuFailure> {
+        self.clear_line();
+        self.write_line_slot(mesh)
+    }
+
+    fn write_line_slot(&mut self, mesh: &Mesh) -> Result<(), GpuFailure> {
         self.line.len = 0;
         self.usable()?;
         if mesh.vertices().len() > LINE_VERTICES
@@ -465,6 +504,57 @@ impl Gpu {
     /// The hold line's slot draws nothing from the next submission on.
     pub(crate) fn clear_line(&mut self) {
         self.line.len = 0;
+        self.line_owner = LineOwner::Standalone;
+        if let Some(mask) = &mut self.hold {
+            mask.clear();
+        }
+    }
+
+    fn release_hold(&mut self) {
+        if let Some(mask) = self.hold.take() {
+            self.release(mask.held.bytes, mask.held.last.get());
+        }
+    }
+
+    /// Writes the backing `mesh` holds into the backing's slot, drawn under every picture from
+    /// the next submission on. Nothing is created or charged: the slot was, at open.
+    ///
+    /// # Errors
+    /// [`GpuFailure::Budget`] for a backing past the slot; [`GpuFailure::Refused`] and
+    /// [`GpuFailure::Lost`] as an upload's writes answer them. The slot draws nothing then.
+    pub(crate) fn write_backing(
+        &mut self,
+        mesh: &Mesh,
+        plates: &[Option<(u32, u32)>; BACKING_CARDS],
+    ) -> Result<(), GpuFailure> {
+        self.backing.len = 0;
+        self.plates = [None; BACKING_CARDS];
+        self.usable()?;
+        if mesh.vertices().len() > BACKING_VERTICES
+            || mesh.indices().len() > BACKING_INDICES
+            || mesh.pieces().len() > BACKING_PIECES
+        {
+            return Err(GpuFailure::Budget);
+        }
+        let len = u32::try_from(mesh.indices().len()).map_err(|_| GpuFailure::Budget)?;
+        let buffers = [
+            &self.backing.vertices,
+            &self.backing.indices,
+            &self.backing.pieces,
+        ];
+        let staged = scoped(&self.device, || {
+            stage_mesh(&self.queue, buffers, mesh, &mut false)
+        });
+        self.staged(staged)?;
+        self.backing.len = len;
+        self.plates = *plates;
+        Ok(())
+    }
+
+    /// The backing's slot draws nothing from the next submission on.
+    pub(crate) fn clear_backing(&mut self) {
+        self.backing.len = 0;
+        self.plates = [None; BACKING_CARDS];
     }
 
     /// Gives back `built`'s geometry slot at once, and its charge once the last submission that
@@ -485,6 +575,7 @@ impl Gpu {
         tables.starts.clear();
         tables.objects.clear();
         tables.prims.clear();
+        tables.halos.clear();
         self.tables.push(tables);
         self.release(built.held.bytes, built.held.last.get());
         Ok(())
@@ -521,6 +612,12 @@ impl Gpu {
         self.budget.reclaim(self.retired.load(Ordering::Acquire));
         if self.budget.reserve(bytes).is_ok() {
             return Ok(());
+        }
+        if self.hold.as_ref().is_some_and(|mask| !mask.active()) {
+            self.release_hold();
+            if self.budget.reserve(bytes).is_ok() {
+                return Ok(());
+            }
         }
         if self.budget.waits_past(self.submitted) {
             self.submit(None)?;
@@ -703,25 +800,50 @@ pub struct Built {
 
 impl Built {
     /// Bytes one geometry slot's range tables reserve.
-    pub const TABLE_BYTES: usize =
-        size_of::<Tables>() + (INPUT_PRIMS + 1 + INPUT_OBJECTS + MAX_LABELS) * size_of::<u32>();
+    pub const TABLE_BYTES: usize = size_of::<Tables>()
+        + (INPUT_PRIMS + 1 + INPUT_OBJECTS + MAX_LABELS) * size_of::<u32>()
+        + INPUT_PRIMS * size_of::<u32>();
 
     /// The geometry it holds.
     pub fn geometry(&self) -> GeometryId {
         self.geometry
     }
 
-    /// The indices a record draws from this geometry, if it names primitives of one of its
-    /// objects: [`Mesh::range`] as it was when this geometry was uploaded.
+    /// The indices a record's primitives span from this geometry, halos included, if it names
+    /// primitives of one of its objects: [`Mesh::range`] as it was when this geometry was
+    /// uploaded. Drawing uses [`Self::ink_ranges`] and the halo ranges, so no halo draws twice.
     pub fn range(&self, record: &Record) -> Option<Range<u32>> {
         range(&self.tables.starts, &self.tables.objects, record)
+    }
+
+    /// The ink ranges a record draws, its primitives' halo prefixes left out and neighbouring
+    /// ink coalesced.
+    fn ink_ranges(&self, record: &Record) -> Option<impl Iterator<Item = Range<u32>> + '_> {
+        let span = self.span(record)?;
+        Some(ink_ranges(&self.tables.starts, &self.tables.halos, span))
+    }
+
+    /// The primitives `record` names, numbered across the geometry.
+    fn span(&self, record: &Record) -> Option<Range<u32>> {
+        span(&self.tables.starts, &self.tables.objects, record)
+    }
+
+    /// The halo indices primitive `prim` draws, empty when it has none.
+    fn halo(&self, prim: u32) -> Range<u32> {
+        let at = usize::try_from(prim).ok();
+        let start = at.and_then(|at| self.tables.starts.get(at)).copied();
+        let count = at.and_then(|at| self.tables.halos.get(at)).copied();
+        match (start, count) {
+            (Some(start), Some(count)) => start..start + count,
+            _ => 0..0,
+        }
     }
 
     /// Its labels' bind group and the vertices that draw the labels of the primitives `record`
     /// names, six a label; none without any.
     fn labels(&self, record: &Record) -> Option<(&wgpu::BindGroup, Range<u32>)> {
         let atlas = self.atlas.as_ref()?;
-        let span = span(&self.tables.starts, &self.tables.objects, record)?;
+        let span = self.span(record)?;
         let [first, end] = [span.start, span.end]
             .map(|prim| u32::try_from(self.tables.prims.partition_point(|at| *at < prim) * 6));
         let vertices = first.ok()?..end.ok()?;
@@ -735,6 +857,7 @@ impl Built {
         size_of::<Tables>()
             + (tables.starts.capacity() + tables.objects.capacity() + tables.prims.capacity())
                 * size_of::<u32>()
+            + tables.halos.capacity() * size_of::<u32>()
     }
 }
 
@@ -748,12 +871,13 @@ impl fmt::Debug for Built {
     }
 }
 
-/// A geometry's range tables, as its mesh's: each primitive's first index then the end, and
-/// each object's first primitive; and each label's primitive, in order.
+/// A geometry's range tables, as its mesh's: each primitive's first index then the end, each
+/// object's first primitive, each primitive's halo indices, and each label's primitive in order.
 struct Tables {
     starts: Vec<u32>,
     objects: Vec<u32>,
     prims: Vec<u32>,
+    halos: Vec<u32>,
 }
 
 impl Tables {
@@ -762,12 +886,15 @@ impl Tables {
             starts: Vec::with_capacity(INPUT_PRIMS + 1),
             objects: Vec::with_capacity(INPUT_OBJECTS),
             prims: Vec::with_capacity(MAX_LABELS),
+            halos: Vec::with_capacity(INPUT_PRIMS),
         }
     }
 }
 
-/// The hold line's buffers, made and charged once at open, and the indices it draws: none at 0.
-struct LineSlot {
+/// One stage-level geometry's buffers, made and charged once at open, and the indices it
+/// draws: none at 0. The hold line's, drawn over every picture, and the backing cards', drawn
+/// under them.
+struct StageSlot {
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
     pieces: wgpu::Buffer,
@@ -776,16 +903,7 @@ struct LineSlot {
     len: u32,
 }
 
-impl LineSlot {
-    /// Bytes of its vertex, index and piece buffers.
-    fn sizes() -> Result<[u64; 3], GpuFailure> {
-        Ok([
-            bytes(LINE_VERTICES, VERTEX_WORDS * 4)?,
-            bytes(LINE_INDICES, 4)?,
-            bytes(LINE_PIECES, PIECE_WORDS * 4)?,
-        ])
-    }
-
+impl StageSlot {
     fn new(
         device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,
@@ -901,6 +1019,13 @@ impl Budget {
 
 /// Words per encoded vertex: position, along, skip, reveal, weight and piece.
 const VERTEX_WORDS: usize = 7;
+const VERTEX_LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
+    array_stride: 28,
+    step_mode: wgpu::VertexStepMode::Vertex,
+    attributes: &wgpu::vertex_attr_array![
+        0 => Float32x2, 1 => Float32, 2 => Float32, 3 => Float32, 4 => Float32, 5 => Uint32
+    ],
+};
 /// Words per encoded piece: colour, opacity, length, flags and two of padding.
 const PIECE_WORDS: usize = 8;
 /// Piece flags, as drawing reads them.
@@ -908,6 +1033,7 @@ const DASHED: u32 = 1;
 const REVEALED: u32 = 2;
 const RETRACE: u32 = 4;
 const HALO: u32 = 8;
+const PLATE: u32 = 16;
 
 /// A vertex as drawing reads it, field by field.
 fn vertex_words(vertex: &Vertex) -> [u32; VERTEX_WORDS] {
@@ -931,11 +1057,15 @@ fn piece_words(piece: &Piece) -> [u32; PIECE_WORDS] {
         (piece.dashed, DASHED),
         (piece.revealed, REVEALED),
         (piece.retrace, RETRACE),
-        (piece.layer == Layer::Halo, HALO),
     ]
     .into_iter()
     .filter_map(|(set, flag)| set.then_some(flag))
-    .sum();
+    .sum::<u32>()
+        | match piece.layer {
+            Layer::Ink => 0,
+            Layer::Halo => HALO,
+            Layer::Plate => PLATE,
+        };
     [
         red,
         green,
@@ -1090,6 +1220,16 @@ impl Gpu {
         self.on_cpu
     }
 
+    pub(crate) fn assert_windows_warp(&self) {
+        let info = self.adapter.get_info();
+        assert!(
+            info.backend == wgpu::Backend::Dx12
+                && info.device_type == wgpu::DeviceType::Cpu
+                && info.name == "Microsoft Basic Render Driver",
+            "glass requires the DX12 CPU adapter Microsoft Basic Render Driver"
+        );
+    }
+
     pub(crate) fn charged(&self) -> u64 {
         self.budget.charged
     }
@@ -1180,13 +1320,6 @@ impl Gpu {
         matches!(self.wait(), Err(wgpu::PollError::Timeout))
     }
 
-    fn wait(&self) -> Result<wgpu::PollStatus, wgpu::PollError> {
-        self.device.poll(wgpu::PollType::Wait {
-            submission_index: None,
-            timeout: Some(std::time::Duration::from_secs(10)),
-        })
-    }
-
     /// Replaces the loss callback with one that polls its own device, then runs `then`. Test
     /// only.
     pub(crate) fn on_loss_polling(&self, then: impl Fn() + Send + Sync + 'static) {
@@ -1195,6 +1328,16 @@ impl Gpu {
             drop(device.poll(wgpu::PollType::Poll));
             then();
         });
+    }
+}
+
+#[cfg(all(test, any(windows, target_os = "macos")))]
+impl Gpu {
+    fn wait(&self) -> Result<wgpu::PollStatus, wgpu::PollError> {
+        self.device.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: Some(std::time::Duration::from_secs(10)),
+        })
     }
 
     /// The resolved image's pixels, row by row, each as its four bytes `[B, G, R, A]`. Test only:
@@ -1225,7 +1368,7 @@ impl Gpu {
         );
         self.queue.submit([encoder.finish()]);
         buffer.slice(..).map_async(wgpu::MapMode::Read, |_| {});
-        self.settle();
+        self.wait().expect("the submitted work finishes");
         let mapped = buffer.slice(..).get_mapped_range();
         let pixels = (0..height)
             .flat_map(|y| (0..width).map(move |x| y * row + x * 4))

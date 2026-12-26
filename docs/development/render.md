@@ -22,11 +22,13 @@ The renderer works on two threads that share no scene memory.
   `add` returns where the next batch starts. One batch can hold parts of several views. Each
   frame, `record` writes the frame's paint items into a `FrameBuf` as records, under the
   picture's hold, and `FrameBuf::set_swap` names the swap the frame waits on.
-- **The stage side** (`src/stage`) is what the stage thread will hold. `Mesh::begin` starts
-  one geometry, `Mesh::extend` builds each of its batches in order, and `Mesh::finish` ends it.
-  A batch out of order or for another geometry is refused as `Failure::Order`, and any refused
-  batch leaves the mesh as it was before it. A `Record` names an object, a range of its
-  primitives and the sampled pose, and `Mesh::range` resolves it to indices inside that object.
+- **The stage side** (`src/stage`) builds one geometry from `Mesh::begin` to `Mesh::finish`.
+  `Mesh::extend` selects that geometry's part from a batch. The stage thread already has
+  the current part, so it passes it directly to `Mesh::extend_part` and uses the same part
+  for labels. A wrong geometry or cursor returns `Failure::Order` without changing the
+  mesh or sheet, even if the expected part comes later in the batch.
+  A `Record` names an object, a range of its primitives and the sampled pose, and
+  `Mesh::range` resolves it to indices inside that object.
 
 A `Mesh` builds one geometry at a time, and `Mesh::begin` discards whatever it held. So all of
 one geometry's batches must arrive before another geometry begins on the same mesh, or the
@@ -75,13 +77,44 @@ It takes at most `ROUND_POINTS` (2,048) at `ROUND_WIDTH` (30, the brain's 5-pixe
 to an 8K display), whose round arcs `ROUND_VERTICES` and `ROUND_INDICES` bound; more is
 refused. A round line is built in a geometry of its own, which holds two: the caller paints
 its white edge first, then its pink core over it, as two lines on the same points. The
-stage builds the hold's own line the same way, through `Mesh::hold_line` (below). A
+opaque hold line uses the same builder, through `Mesh::hold_line` (below). A
 border is the band between a rect's outline and its inset, one quad of its own per outline
 edge. Main fills that band even-odd, which covers the same area.
 
-A draw-in or a dash phase changes per frame without a rebuild, so each vertex carries what a
-rasterizer needs to place it. A consumer interpolates `along`, `reveal` and `weight` across a
-triangle, and reads `skip` flat from the triangle's first index:
+The live NativeShell hold normally uses the analytic hold-mask builder rather than Lyon. It writes the
+pink core before the white edge so the core takes priority where both layers cover a
+sample. At joins and retraces the coverage pass must take the maximum alpha contribution
+per sample and layer before compositing, rather than blending each segment. Each pair emits one strip
+and two cap quads per layer: **16 vertices and 36 indices per pair, across both layers**.
+The mask interpolates `along` (the signed cap offset along the axis, zero on the strip)
+and `skip` (the signed offset across the axis), rejecting coverage outside the radius in
+`Piece::length`. Each vertex uses `reveal`, the endpoint's fade-start clock in milliseconds,
+to compute its rounded alpha byte before interpolation. The strip blends those alphas,
+and each cap keeps its endpoint's alpha. Coincident endpoints use the first for the whole disc.
+The builder reuses the reserved mesh and
+keeps the 30 px width limit.
+
+Picture strokes still use Lyon. The mask reuses the hold's upload slot. Its shader
+interpolates capsule offsets and endpoint alpha, writing max alpha into the core and rim
+channels of a four-sample RG8 coverage texture. The final draw adds the core's coverage
+and only the part of the rim's coverage above it, with alpha equal to the larger of the
+two channels. This preserves a fresh rim crossing a faded core without building up
+opacity on retraces. The pass blends
+once per sample over the pictures before the existing resolve. The full-target texture
+and 16 bytes of parameters are charged to the existing GPU budget; exceeding it refuses
+the mask rather than allocating beyond it.
+
+Births and the draw clock are whole milliseconds from the same monotonic hold start, through
+2^24 ms inclusive. A new revision validates the births and rebuilds the mesh; changing only
+the clock stages new parameters, not geometry. This stages a small transient write in
+wgpu, so live activation must coalesce ticks that cannot submit. The pipelines stay on the
+device; a clear removes the ink but leaves a same-size texture available for reuse. A size
+change or budget pressure on the idle texture retires its charge under the same
+tracked-submission accounting as other GPU resources.
+
+A picture draw-in or dash phase changes per frame without a rebuild. The picture pipeline
+interpolates `along`, `reveal` and `weight` across a triangle and reads `skip` flat from the
+triangle's first index:
 
 - **Strokes.** A pixel's source distance, which dashes and reveal walk, is the interpolated
   `along` plus the first vertex's `skip`, and its reveal is that distance over its piece's
@@ -109,12 +142,13 @@ triangle, and reads `skip` flat from the triangle's first index:
   points: the stroke 2 units wider on each side, or the band grown 2 units each way, as a piece
   of `Layer::Halo` with the line's dash and reveal. A dashed halo's dash window reaches 2 units
   past each end of its ink's (the shader's `GROW`, from `limits::HALO`), so every dash end is
-  haloed, and at today's 6-on, 4-off dash the halo under a dashed line is unbroken (a const assert in `limits.rs` fails the build if a `DASH` change breaks that). All of an object's halos come first, ranged
-  with its first primitive, so no halo covers its own object's earlier ink: an arrow's head, a
-  shape's fill. A colour track fades a halo
+  haloed, and at today's 6-on, 4-off dash the halo under a dashed line is unbroken (a const assert in `limits.rs` fails the build if a `DASH` change breaks that). All of an object's halos are ranged
+  with its first primitive, and a draw issues every record's halo ranges before any record's
+  ink, so no halo covers its own object's or an earlier object's ink: an arrow's head, a shape's
+  fill, a node's border. A colour track fades a halo
   piece but never recolours it. Round lines take none. The scene charges a haloed line's
   segments and a haloed border's outline points twice, so the mesh's reservation, derived from
-  its caps, holds both. A haloed item's text takes the same paint (see "Label halo" below).
+  its caps, holds both. A haloed item's text normally takes the same paint (see "Label halo" below).
 
 Known differences from main's painter:
 
@@ -176,10 +210,10 @@ platform module names (`platform::BACKEND`). Only the stage side names wgpu.
   release drops it when the device was at rest and otherwise forgets it and pins the device
   (below).
 - **Budget.** `Gpu` keeps a budget of requested resource bytes: the sizes its buffers and
-  textures ask wgpu for, not measured video memory. The record buffer, 6,001 records of 64
+  textures ask wgpu for, not measured video memory. The record buffer, 6,002 records of 64
   bytes, is the first charge: the most one of the stage's lists holds
-  (`limits::STAGE_RECORDS`), and the hold line's record. The line's slot comes with it,
-  3,162,176 bytes (below).
+  (`limits::STAGE_RECORDS`), the hold line's record and the backing's. The line's slot comes
+  with it, 3,162,176 bytes, and the backing's, 9,856 bytes (both below).
   An operation reserves its whole charge with checked arithmetic
   before it creates anything and creates inside validation and out-of-memory error scopes.
   wgpu holds a resource until the last submission that uses it, so a released charge waits for
@@ -224,7 +258,9 @@ platform module names (`platform::BACKEND`). Only the stage side names wgpu.
   slots (`limits::UPLOADED`): one per picture of a frame and one more for a geometry uploading
   in place of a shown one. So the mesh can build the next geometry while this one stays, and
   `Built::range` resolves a record as the mesh did when it was uploaded. A slot also keeps each
-  label's primitive, in order, so a record finds its labels. With every slot held,
+  primitive's halo index count, so the draw can issue every halo before any ink and leave the
+  halo prefixes out of the ink ranges, and each label's primitive, in order, so a record finds
+  its labels. With every slot held,
   an upload answers `Budget`. `Gpu::release_built` gives the slot back at once and the charge
   as above; one from another device is handed back unreleased, so its own device can still take
   it. A `Built` dropped instead keeps both for the device's life.
@@ -248,8 +284,12 @@ platform module names (`platform::BACKEND`). Only the stage side names wgpu.
   without labels, or opacity 0 or not finite) and pictures whose geometry wasn't given. A
   stroke-only picture at a reveal of 0 issues a draw and covers nothing. It is provisional, as a
   `Built` is: submitted with no error and no loss seen, not confirmed on the GPU, and never
-  presented. Text primitives keep their range boundaries and draw no triangles; their labels
-  are drawn as the next section says.
+  presented. Within a picture, every record's halo ranges are drawn first, then the records'
+  ink and labels, so a later object's halo stays under an earlier object's ink even when the
+  objects came in different batches. Each primitive's ink range starts after its own halo prefix,
+  so a halo is never drawn twice; neighbouring ink ranges with no halo between them coalesce.
+  Text primitives keep their range boundaries and draw no triangles; their labels are drawn as
+  the next section says.
 
 The fragment stage runs per sample. `along`, `reveal` and `weight` are interpolated at each of
 the four samples, so the end of a reveal or a dash inside a pixel covers part of it, as an edge
@@ -669,11 +709,24 @@ nothing settles.
   it does with no warm. A warm on a warm stage moves the end and makes a device the stage lacks, one lost
   or never made, without reporting again. The warm also starts the
   thread, so a replacement is warmed only after the old thread's `Shutdown::is_finished`, as it
-  is opened. The wish is a flag the stage takes at the top of each turn, not a control, so it
-  takes no control slot; once a warm from cold has made the device and the raster, or left one
-  it couldn't make to the next open, the stage reports `Warmed`, so an owner can hold work that
-  shouldn't wait on them until then. A device the warm can't make, or one lost
-  later, is left to the next open, which makes a new one or reports why.
+  is opened. The wish is a single replaceable value the stage takes at the top of each turn,
+  not a control, so it takes no control slot. A warm from cold reports `Warmed` after trying the device and raster,
+  so an owner can hold work that shouldn't wait on them until then. A device the warm can't make,
+  or one lost later, is left to the next open, which makes a new one or reports why.
+  `warm_hold` adds the latest eligible screen hold's image size; an ordinary warm does not
+  overwrite it. The stage prepares the analytic pipelines and mask before drawing, without a
+  host, geometry upload, or ink. An existing surface must match the requested size; without
+  one, the budget must fit both the mask and future surface, but only the mask stays charged.
+  An active trail is never replaced by a warm. An unused mask can be evicted under pressure,
+  and a real draw still prepares missing resources and decides admission.
+- **Give-back.** Windows' heaps keep part of what a dropped device freed. So `GIVE_BACK_AFTER`
+  (25 s) after the stage let its device go, it asks for that memory back. Any way of letting go
+  counts: a retire, a refused open, a warm's end or a loss. The time runs from the end of that
+  turn, after its cleanup, and the thread wakes for it once while it lives. A stage in use again by
+  then doesn't ask until its next let-go. `platform::GIVE_BACK` asks every low-fragmentation heap in
+  the process (`HeapOptimizeResources`), which return what they can. It is none on other systems,
+  since only Windows was measured, and nothing wakes there. The numbers are under "Memory across a
+  host's life".
 - **Closed.** `closed()` says the queues are gone for good, so a none from `open` isn't read as
   waiting for a retire: after a failed start, a settled `Stopped`, a send that found a queue
   full or gone, and from `new` without a wake.
@@ -871,6 +924,10 @@ leases are lost to their own.
   the connection, the host, a sequence number, the time, the placement count and the tickets.
   `Pass::failed` means call `paint_failed` once the borrow ends. It submits nothing before a
   confirmed show, on a hidden or an uncertain host, while a barrier is out or once closed.
+- **Picking.** `presented_submission(pose)` only proves the newest, complete presentation for the
+  sampled pose. It is unavailable while another frame or barrier is outstanding, a frame is
+  owed, or the host cannot paint. A cut, hide or connection change drops the proof. The
+  picker holds the submission, not just the pose, so a later paint at the same pose invalidates it.
 - **A hidden host.** A settled `Visibility` naming the current host reads the stage's state.
   While it reads hidden, `owed()` is false and `paint` submits nothing, so a `Dropped`
   answer, which still forgets a whole geometry and owes a frame, sends nothing until the host
@@ -899,7 +956,10 @@ leases are lost to their own.
   confirmed shown and not uncertain, from a submission at or after the fence: `mark_failed` for
   each failure, then `presented` for each presentation. A `Failed(Budget)` from a submission made
   before the presenter's latest re-placement (`Frames::placements`) is dropped and owes a frame;
-  a `Build` failure and a presentation from before one still apply.
+  a `Build` failure and a presentation from before one still apply. `Taken::presented_pose`
+  is stricter: it echoes the submitter's pose stamp only for the current placement, with at least
+  one listed picture, no recording failure, no swap waiting at submission, and every listed
+  picture positively presented and counted by the live epoch checks.
 - **The cut.** `cut(frames, now)` moves the fence to the next submission at once and sends a
   barrier that keeps `Frames::on_screen` and the waiting swap. With no buffer free, `paint` cuts
   by itself when a picture it last listed is no longer on screen and the swap doesn't name it.
@@ -933,7 +993,7 @@ unsatisfiable, and its 1 s open, retire and present deadlines.
 | Deadline | Value | Why |
 |---|---|---|
 | `OPEN_DEADLINE` | 3 s | an open can wait behind a release of about 2 s |
-| `RETIRE_DEADLINE` | 3 s | the same release |
+| `RETIRE_DEADLINE` | Windows: 3 s; macOS: 5 s | the same release, plus the separate 2 s macOS cutoff for proving the panel is gone |
 | `PRESENT_DEADLINE` | 1.5 s | the image wait and a draw; RB-4c sets it from a cold at-limit build |
 | `BARRIER_DEADLINE` | 1.5 s | a barrier presents once, as a frame does |
 
@@ -973,7 +1033,8 @@ and destroys its compositor target and host window itself, on its own queue.
   since it last asked, then `Signal`, then `Timer`; a count left by a wake already answered only
   sleeps again. The first wait that takes a watch gives it the semaphore, and a completion before
   then is still answered, since the wait reads the count first. Nothing signals while nothing is
-  handed, so an idle stage takes no wake. Main's occlusion notes on the host reach the same
+  handed, so an idle stage takes no wake. Main's occlusion notes, screen changes and retirement
+  proofs reach the same
   semaphore the watch's way: each wait hands it to the stage's lane, a note keeps what main read
   before it signals, and the wait answers a note as `Signal`, since the turn after any wake reads
   the host again. A note before the wait took the lane is still answered. `dispatch` notes
@@ -1037,23 +1098,24 @@ its host by a generation number. The panel is `platform/macos/panel.rs`'s and th
 `Window` is `platform/macos/window.rs`'s. `HOSTING` is on since first light's replay drew through
 the panel (step 8 of the checklist below); were it false, `Window::open` would answer `Window`
 with nothing made and nothing posted. `kumochi_render::HOSTS` exports that gate (true on
-Windows), and the shell starts a live presenter only where it is true, so a first-light build
+Windows), and the shell starts a live presenter only where it is true, so a Mac build
 presents a retained drawing as well as the replay's.
 
 - **Ops.** The stage thread's end, `Remote`, asks each op with a deadline: `open(opener, until,
-  grace)`, `ask(op, until)` and `destroy(until)`. Each posts the op to main's dispatch queue with
+  grace)`, `ask(op, until)` and `begin_destroy(until)`. Each posts the op to main's dispatch queue with
   its lane, the generation and a ticket, and the registry runs it there. The ops are `Open` (with
   the opener that makes the panel on main), `Place` and `Stack` with the anchor they read against,
   answered with where the panel reads, `Show`, `Hide` and `Destroy`. Main answers in the lane's one
-  reply slot, which holds the newest answer and the ticket it answers. A wait takes only its own
-  ticket's answer, so a late answer to an op that timed out is never read as a newer op's.
-- **Bound.** Each op gets `MAIN_OP_DEADLINE` (150 ms). A retire's teardown waits for three at most
-  (`TEARDOWN_MAIN_OPS`): the hide its blank also is, a destroy after that hide fails, and the last
-  destroy, so its ops take at most three deadlines. An open waits for five at most
+  reply slot. A wait takes only its own ticket's answer. A deferred destroy cannot overwrite an
+  answer to a newer ticket, or prove success after its own deadline.
+- **Bound.** Synchronous main ops get `MAIN_OP_DEADLINE` (150 ms). Teardown can wait for the
+  hide and a fallback destroy (`TEARDOWN_MAIN_OPS`). Final Mac retirement waits without
+  blocking the stage for `RETIRE_PROOF_GRACE` (2 s), within its 5 s `RETIRE_DEADLINE`.
+  Windows retains its 3 s overall deadline and synchronous retirement. An open waits for five at most
   (`OPEN_MAIN_OPS`): the open, the place, the show, the stack read and the destroy after a refused
   stack, of which one main doesn't answer uses two: the open and its destroy. `limits.rs` asserts
-  that the release's polling (`RELEASE_WAIT`, 2,000 polls of at least 1 ms), each set of ops and
-  `STAGE_SLACK` fit `RETIRE_DEADLINE` and `OPEN_DEADLINE`.
+  that the release's polling (`RELEASE_WAIT`, 2,000 polls of at least 1 ms), each set of ops,
+  any retirement proof wait, and `STAGE_SLACK` fit their overall deadlines.
 - **Cancel.** The stage owns at most one host, so one watermark per lane, `retired`, cancels
   its stale ops: a retire raises it to the host's generation before it posts `Destroy`. Main
   drops every op at or below the watermark unrun, but `Destroy`. A dropped op answers `Gone`
@@ -1064,24 +1126,32 @@ presents a retained drawing as well as the replay's.
 - **One host.** An `Open` while the lane holds a panel is refused unrun with `Ran(false)` in
   every build, and a debug assertion then names the invariant; a second host would need a
   watermark per host.
-- **Absence.** `Destroy` closes the panel and answers `Gone` only once main no longer finds it;
-  with no panel of its generation it answers `Gone` at once. A panel main still finds stays in
-  the registry, and the next `Destroy` tries again. A `Destroy` the stage stops waiting for is
-  not gone, as on Windows.
+- **Absence.** `Destroy` closes the panel and answers `Gone` only once both proofs below pass;
+  with no panel of its generation it answers `Gone` at once. AppKit can keep the hidden panel
+  alive and registered through the current event turn. If the first proof is incomplete, a
+  windowless event in this app's queue lets AppKit finish that turn without user input. Main
+  reads the proof again on later dispatches about 8 ms apart, at most one queued recheck per
+  destroy, with the last check scheduled before the deadline. Tracking a status menu can keep
+  the panel registered after it is ordered out. Blanking and hiding still happen immediately;
+  the longer wait is only for proof. The stage keeps the retired window's slot and control
+  order in its normal event loop. A drawing arriving meanwhile waits rather than opening a
+  second host. Proof at or after the deadline cannot turn `Lost` into `Gone`.
 - **Quit.** `kumochi_render::retire_all` is the one render call at quit. The NativeShell shell
   calls it on every system in the quit's last UI-thread barrier, before the backend's release,
   and skips it with the rest of that barrier when the pump doesn't settle in time. It does
   nothing on Windows. On the Mac it closes every panel synchronously on main and drops every
-  later op but `Destroy`. A stage still waiting reads `Gone` once main reaches its op, or
-  `Ran(false)` while main still finds its panel, which stays for a later `Destroy`. It joins no
-  thread, and nothing joins main.
+  later op but `Destroy`. A stage still waiting reads `Gone` only when main proves the panel gone
+  in time; a panel still found stays for a later `Destroy`. It joins no thread, and nothing joins
+  main.
 
 Its tests (`platform/macos/hosts/tests.rs`) drive the registry through a fake main queue, a
 `VecDeque` each test drains by hand: a retire before main runs the open, a stale place after a
 newer open, a destroy that times out, a destroy's deadline, an open that times out, a failed
-opener, an unverifiable close, a second open, `retire_all` with closable and stuck panels, and
-a wait that ends at its deadline or at its answer, and a second semaphore handed to a lane,
-which a debug assertion refuses. Beside them: a show keeps what the system
+opener, a close proved on a later turn, an unverifiable close, a proof after its deadline, a
+second open, `retire_all` with closable and stuck panels, and
+a wait that ends at its deadline or at its answer. A timely proof wakes the stage, and an older
+answer cannot replace the newer one or wake it again. A second semaphore handed to a lane is
+refused by a debug assertion. Beside them: a show keeps what the system
 reads, not a constant; a show not ordered in answers false and keeps nothing; a place and a stack
 read each answer their own read, given their anchor; and an older generation's write never
 overwrites a newer one's.
@@ -1103,7 +1173,8 @@ overwrites a newer one's.
   takes the layer off its root, orders the panel out and closes it inside an autorelease pool,
   then lets go of it and reads a weak reference to it: the panel is gone only once that reads
   nil, which proves it deallocated, and this app no longer finds a window by its number. One
-  still held stays in the registry, and the next `Destroy` reads both again.
+  still held stays in the registry while `Destroy` reads both again. It doesn't order the panel
+  back in or reattach its layer to check.
 - **`NoWindow`.** wgpu-hal's occlusion probe walks up from the metal layer and messages the first
   delegate it finds for `window`, off main. So the metal layer's delegate is `NoWindow`, an
   `NSObject` subclass whose `window` is nil and which answers no other delegate method. There is
@@ -1137,9 +1208,10 @@ holds the object. No test makes a window or a panel.
   read, and once after the open for a change before the panel observed them, so the read after each
   wait allocates nothing. `blank` and `attach` answer true with no hop: the layer joined its root on
   main, and the hide that follows a blank orders the panel out. `visible` reads the lane's occlusion
-  for the current generation. `exclude` answers refused and `restore` true: the Mac's capture leaves
-  the shell process out through its content filter, and until that capture is active nothing proves
-  the cover.
+  for the current generation. `exclude` answers covered and `restore` true, and neither changes
+  the panel: the Mac's capture leaves the whole shell process out through its content filter
+  ([screen.md](screen.md#local-shell-exclusion)), and main made the panel in that process. So a host
+  opens under a lease on the Mac as it does on Windows.
 - **Occlusion notes.** The panel observes `NSWindowDidChangeOcclusionStateNotification` with no
   queue, so AppKit runs the block on main as it posts. The block keeps the panel's
   `occlusionState` for its generation, then signals the stage's wait once the wait has handed
@@ -1213,11 +1285,12 @@ hosted drawing to look at.
    drawing's pixels. A capture that is all clear while the stage reports every present shown
    means the layer's drawables never reached the window server (see Configure).
 
-Also recorded there: that right after `close`, inside its autorelease pool and once the entry lets
-go, the panel's weak reference reads nil and its number finds no window, so `Destroy` answers `Gone`
-on its first try (if AppKit keeps it a run-loop turn longer, the first answer is `Ran(false)` and
-the stage's next `Destroy` must read it gone); that ordering below an anchor at the anchor's level
-reads `Behind`; and that the panel hosts the layer at the display's scale with no stale size. And
+Also recorded there: whether both the panel's weak reference and its window number are gone
+right after `close`, or only once a later AppKit turn ends; that ordering below an anchor at the
+anchor's level reads `Behind`; and that the panel hosts the layer at the display's scale with no
+stale size. When main can't prove retirement immediately, it posts one windowless wake and
+rechecks on later turns. Rechecks stop scheduling before the proof deadline; only a proof in
+time answers `Gone`, and a timed-out proof cannot free the stage's host slot. And
 measured there: the Mac's surface release time and each main op's latency, against
 `MAIN_OP_DEADLINE` and `STAGE_SLACK`, since the budget `limits.rs` asserts counts the release's
 floor, not its ceiling.
@@ -1228,7 +1301,8 @@ floor, not its ceiling.
 body the first `open` spawns; tests drive a `Stage` built by hand, with the turn's clock passed
 in.
 
-- **One turn.** It dispatches the thread's messages, takes every control in the order sent,
+- **One turn.** It dispatches the thread's messages, checks any pending retirement and waits again
+  if its receipt is still out, then takes controls in the order sent,
   presents a hidden host that reads visible again ("A hidden host"), removes the holds that ran
   out and presents what is left, then takes at most one frame while the device has room for it,
   then posts a tick that is due with no frame to ride, then reads the device once
@@ -1268,7 +1342,9 @@ in.
     read back keeps the cover, so it can be asked again. A window closed from outside answers
     `ok: false` until the stage takes its end, so a caller must not ask again in a loop.
   - `Retire` blanks, hides, gives the geometries and the surface back through the device,
-    destroys the window and reads once that it is gone. A failed blank or hide destroys the
+    then destroys the window. On Windows the proof is synchronous; on Mac the stage sleeps
+    on the receipt's wake or its deadline with the window hidden, and takes no following
+    control or frame before the receipt. A failed blank or hide destroys the
     window before the release, so nothing stays on screen through the release's wait of up to
     about 2 s. A window that isn't gone stays held, so no second one opens beside it. A retire
     for a host the stage holds no window for touches nothing and answers `gone: true`.
@@ -1283,9 +1359,9 @@ in.
 - **A frame.** For the host it can draw to, the shown list is cut to what the frame lists (the
   swap's frozen pictures stay until its deadline), and when something left and a batch rides, the
   cut is presented first, so a cleared picture never waits for a build. The batch's parts are
-  built in order and the build stops at the first it can't take: a continuation the mesh isn't
-  building, one with no free slot of `limits::UPLOADED`, or a part that fails, which cancels its
-  build. `taken` is that exact prefix; a part of a geometry already built counts and is skipped.
+  built in order and the build stops at the first it can't take. An out-of-order continuation
+  or no free slot in `limits::UPLOADED` leaves the open build intact; a build failure cancels
+  it. `taken` is the exact prefix; a part of a geometry already built counts and is skipped.
   The candidate is composed with a fresh clock reading, so a hold that ran out during the build is
   left out, and presented with exactly the geometries it draws from. Only then is it adopted and
   `Presented` let stand.
@@ -1463,17 +1539,16 @@ the list's reservation, not the usual capacity: the page fills first. A 14 px la
 cell of about 100 by 19 pixels, so the page holds on the order of 300.
 
 Each `Placed` keeps its primitive's number, its cell with its margins, its ink's column and
-baseline's row in the cell, whether the halo rings it, its anchor and colour, and whether a record's colour override
-recolours it. The anchor is where the leftmost ink, at the first line's baseline, sits in
+baseline's row in the cell, whether the halo rings it, its anchor and colour, whether a record's
+colour override recolours it, and the scale its cell was rastered at. The anchor is where the leftmost ink, at the first line's baseline, sits in
 primitive space, unrounded: the shape's origin moved by its alignment in the wrapping width
 and down by its ascent. A consumer rounds it and subtracts the baseline row to find where the
 cell's top goes.
 `Debug` on the sheet and on `Placed` prints no place and no colour.
 
 A page WIC won't lock for the upload fails the picture with `Label` too, with nothing uploaded.
-The painter takes `Failed(Label)` as it takes every failure but a stale `Budget`: the picture
-fails and isn't retried, since labels are shaped at their logical size and a new pose fails the
-same way.
+The painter treats a reported `Failed(Label)` as final for that picture. Only a fit refusal
+while planning a larger scale can choose 1×; upload failures don't.
 
 ## The label raster
 
@@ -1487,15 +1562,27 @@ has its own, below; on any other system there is no raster, so every label fails
 - **COM.** The raster joins the thread's single-threaded apartment, as a thread that owns a
   window should, and gives its count back when it goes. A thread already in the multithreaded
   apartment keeps it; the raster owns no count there and still draws.
-- **A part.** The labels of each part the mesh took are drawn in one Direct2D pass, which is
-  closed however the part ends; a pass Direct2D won't close fails the picture with `Label`.
-  Each label is copied through `stage::units` into the raster's UTF-16 copy, shaped by
-  `Shaper::shaped`, placed and drawn, and the copy is zeroed on every path.
-- **A cell.** The measure's size rounded up, with a pixel of margin on every side (`label_cell`),
-  and a haloed label's up to `LABEL_HALO` more, as much as the page leaves; the baseline row is
+- **Initial clear (Windows).** The raster isn't ready until Direct2D completes its first clear.
+  If `EndDraw` fails, the page is dropped and the raster stays unmade. The current labeled build,
+  if any, fails with `Label`; a later labeled build or a warm from cold can make a fresh page.
+- **A part.** `Sheet` shapes each label once at its logical size. Before any ink is drawn, it
+  tries the requested cell sizes on a copy of its shelf. If a layout hits a logical limit or the
+  larger cells don't fit, it packs the same layouts at 1×. It keeps at most `MAX_LABELS` native
+  layouts in a list reserved once by the raster, then draws just the admitted plan and releases
+  the layouts. Each label's UTF-16 scratch copy
+  is zeroed as soon as shaping returns. On Windows the admitted labels share a single Direct2D
+  pass. A refused `EndDraw` fails the picture; it cannot cause a different scale to be painted.
+- **A cell.** The layout's logical breaks, alignment and advances agree with the measure and do
+  not change with backing resolution. Direct2D and Core Graphics paint that layout at the
+  admitted density using a device transform and a physical cell clip, not a scaled 1× bitmap.
+  The scale is capped at `MAX_LABEL_SCALE`; a haloed label stays at 1× since its ring is a fixed
+  number of texels. The measure's size times the density is rounded up, with a pixel of margin on
+  every side (`label_cell`), and a haloed label's up to `LABEL_HALO` more, as much as the page
+  leaves; the baseline row is
   the rounded ascent plus the top margin. The layout is drawn so its leftmost ink starts a
-  margin in and its first baseline falls on that row, clipped to the cell. A label the shaper, the page
-  or the sheet refuses answers `Label`.
+  margin in and its first baseline falls on that row, clipped to the cell. The anchor and the
+  record's scale are in the label's own units, so drawing divides the cell by the scale. A
+  label the shaper, the page or the sheet refuses answers `Label`.
 - **Colour.** Text is drawn in its own colour at full alpha; the record's opacity is the
   consumer's. On a premultiplied target Direct2D draws text in grey coverage, never ClearType,
   so a recolour can scale the colour by alpha alone; a test pins it. A label holding a
@@ -1506,7 +1593,8 @@ has its own, below; on any other system there is no raster, so every label fails
   so a record's override misses them.
 - **Label halo.** A text shape of an item that takes the layout's halo and paints no fill of
   its own (`backs_its_labels`: a `Fill`, or a `Rect` with a fill) is haloed, the same rule on
-  both sides of the page fit. Once every label is drawn, and before the upload,
+  both sides of the page fit, and a haloed label is rastered at 1 so its ring keeps its exact
+  width. Once every label is drawn, and before the upload,
   `label::ring` rings each haloed cell in place: the halo is the disc of `LABEL_HALO` (2)
   pixels around the ink's alpha, kept to its cell. A label an override recolours becomes
   coverage, its ink alpha as drawn and the halo under the ink in red; the label pass paints the
@@ -1515,13 +1603,21 @@ has its own, below; on any other system there is no raster, so every label fails
   ink instead. The page's lock is therefore a mutable lend, and a haloed cell takes up to four
   more pixels in each direction, so free text packs less densely on the page; the scene's
   `fit_label_page` charges the same cells. D1 shows no text halo (GPUI is frozen).
-- **Wipe.** The sheet's placements are overwritten and forgotten, and the page is cleared if
-  anything was drawn on it since its last clear: after every upload, success or failure, when a
-  build is cancelled (a host's end, a barrier, a failed part) and when a build begins. So the
-  page is clear whenever a build starts, and a build a frame stopped listing keeps its ink only
-  until the next one begins. The upload reads the page in place, under a WIC read lock held for
-  that one call, before the wipe that follows it.
-  Dropping the raster clears the page once more.
+  For explicitly colored, static free text on a built-in overlay, the scene opts the label
+  into `LabelHalo::Contrast`. Only a recolourable label can switch: at upload, if the full
+  ring fails 4.5:1 against opaque ink on black or white, use the other built-in surface
+  only if it clears both. The model allows one byte of rounding per ink and premultiplied
+  ring channel, including ring alpha. Only the label's ring RGB changes. Supplied page
+  paint, color glyphs and live or resting color overrides keep their usual treatment.
+  This does not guarantee contrast for midtones, partial coverage, fades or overlaps.
+- **Wipe.** After each upload attempt, on cancellation and at the start of a build, the stage
+  discards placements and tries to clear any dirty page. `Sheet::wipe` overwrites entries
+  still in the list, not those `Sheet::cancel` already removed. The upload reads the page
+  in place, under a WIC read lock held for that one call. If cleanup
+  fails, the stage drops the raster; drop tries the clear once more. This doesn't undo an
+  upload or block geometry without text. The next label needs a freshly cleared page.
+  A replacement starts both mesh and sheet even after failed cleanup, so the discarded
+  geometry's tail can't finish without its earlier labels.
 
 The Mac's raster, `stage/platform/macos/raster.rs`, draws the same page with Core Graphics and
 Core Text and keeps every rule above but COM and the pass, which Core Graphics doesn't have.
@@ -1538,8 +1634,8 @@ Core Text and keeps every rule above but COM and the pass, which Core Graphics d
   alpha; Apple Color Emoji draws in its own. An emoji reaches the face's full ascent, which the
   baseline row rounds, so it may shade the cell's top margin row by under a pixel; it stays in
   the cell. Segoe UI's ascent rounds the same way on Windows.
-- **Label text.** Copied through `stage::units` and zeroed on every path, as on Windows; the
-  string, typesetter and lines made from it are let go when the label is drawn. Wipe and drop
+- **Label text.** Copied through `stage::units` and zeroed on every path, as on Windows. The
+  shaped lines are released when the plan is refused or its paint completes. Wipe and drop
   clear the page with `CGContextClearRect`.
 
 Not checked: where the drawn ink falls against GPUI's text for the same label.
@@ -1562,44 +1658,135 @@ vertices a label:
   2.5 and 9.5. A turn or a mirror moves the label without turning or flipping it, and the
   pose's area scales it, `sqrt(|det|)`. Words 10 and 11 of each record carry the target's
   size for this.
-- **Scale.** The atlas is rastered at 96 dpi, so at any other zoom, a display scale included,
-  it is stretched bilinearly until that stretch is judged against GPUI's text at the same scale,
-  marked `shortcut:` in the shader.
+- **Scale.** A geometry's labels raster at the scale its picture draws its text at: the square
+  root of the record pose's area times the window's scale, the same number the shader gets from
+  the clip pose and the target's size, kept to `MAX_LABEL_SCALE` (4). Only records of objects
+  with text count, so a shape at another pose doesn't make the labels beside it bigger, and a
+  screen scene is floored by its stable placement, since an entrance scales its first frames
+  down (Grow starts at a tenth of it). Split geometries stay at 1×. At a larger scale, a
+  full page or a logical limit on wrapping or height selects a 1× plan before painting.
+  Drawing divides each cell and its ink's origin by the stored scale. At matching zoom a
+  texel covers one pixel. Later poses resample the cached atlas without shaping text again.
 - **Colour.** The texel is premultiplied, so the label's and the record's opacity scale it once,
   clamped to 1, and blending is premultiplied. An override replaces the colour of a label
   without colour glyphs, `override × coverage`, and fades every label by its opacity.
+- **Words on a recoloured fill.** An override also paints its item's own fill, so words on that
+  fill (`LabelHalo::Filled`, which preparation decides as [`Item::grounded`](scene.md)) don't
+  take it. The label's vertex stage picks their ink from the override's colour in that frame: the
+  label's own where it reads at 4.5:1, otherwise the palette's foreground or surface
+  (`theme::label_inks`), whichever reads better. The ink switches in the frame where the fill
+  crosses the threshold, with no blend. On a midtone
+  neither may reach 4.5:1; the worst grey leaves 3.9:1 in Dusk and 4.0:1 in Day. The ratio takes
+  the fill as opaque. The two inks travel in the label's halo words, which such a label doesn't
+  use, so its 40 bytes, the records and the CPU's work per frame stay as they were. A label with
+  colour glyphs keeps its raster's ink, on a recoloured fill too.
 
 At the caps the five slots request about 52.6 MB of the device's budget: meshes of 32-byte GPU
 pieces, a full 2,621,440-byte atlas and 4,096 labels each, and the record buffer.
 
 ## The hold's line
 
-A hold's pointer line is the stage's top layer, drawn over every picture in the same pass,
-after the last picture's labels. It is no picture: it has no scene, ticket or geometry slot.
+A hold's pointer line is the stage's top layer, composited after the last picture's labels.
+It is not a picture: it has no scene, ticket or geometry slot.
 
 ```mermaid
 flowchart LR
-  A["Painter::set_line"] -->|"copied into every frame"| B["FrameBuf line + revision"]
-  B -->|"revision moved"| C["Mesh::hold_line"]
-  C --> D["Gpu::write_line: queue writes into the slot"]
-  D --> E["encode: one indexed draw after the pictures"]
+  A["Painter::set_hold"] --> B["FrameBuf trail and display"]
+  B -->|"stage or frozen clock selects the visible suffix"| C["Gpu::write_live_hold"]
+  C -->|"revision or visible suffix changed"| D["Stream hold geometry into its own slot"]
+  C --> E["One clock write on a clock-only frame"]
+  D --> F["Mask and composite"]
+  E --> F
+  C -->|"mask over budget"| O["Opaque stroke in the same line slot"]
+  F -->|"successful present only"| G["Paint mode on the matching frame receipt"]
+  O --> G
 ```
 
-- **Owner.** `Painter::set_line` copies the points into a buffer reserved at `ROUND_POINTS`.
-  A line past `ROUND_POINTS` or `ROUND_WIDTH`, or with a point not finite, is no line. Only a
-  change moves its revision and owes a frame. Every frame `paint` submits carries the current
-  line, or none, copied only into a buffer holding another revision, so a frame never depends
-  on an earlier one arriving.
-- **Stage.** `Stage::build_line` runs in each drawn frame and rebuilds only when the frame's
-  revision differs from the one built, so an unchanged line costs a compare. It reuses the
-  stage's `Mesh`, and while that mesh holds an unfinished geometry it waits: the
-  continuation comes with the next frame. A barrier keeps the line, and a host's end clears it.
+- **Owner.** A timed sample packs two display-local coordinates and its millisecond birth in
+  eight bytes. The painter and each frame buffer reserve room for `ROUND_POINTS` up front. The
+  painter retains the acknowledged trail separately. Native key-up sets the frozen clock and the
+  deadline, up to two measured refresh intervals from that edge (34 ms before a refresh is known,
+  from 8 to 68 ms with the interval clamped). Presence is covered only after that freeze's
+  matching receipt, not a queued moving frame. Subsequent paints keep the same clock and
+  samples until capture seals or terminates. A cut, hide, host loss or refusal to draw the hold
+  invalidates the frozen release.
+- **Stage.** One clock chooses the eligible suffix and the renderer acknowledges that exact
+  clock only after the swap chain accepts the frame. This is not a compositor display timestamp:
+  FIFO can retain an accepted frame before the user sees it. If the mask cannot fit the device
+  budget, the stage uses the original opaque stroke and returns that mode in the same receipt.
+  For example, a 7680×4320 surface and mask would need 1,061,683,216 bytes before the fixed
+  buffers, above the 863,371,264-byte cap. The opaque stroke uses the already charged line slot.
+  The same presented stroke revision reuses that slot, without tessellating or uploading again.
+  While a split picture owns the scratch mesh, a newer moving revision on the same display can
+  keep the last presented stroke of that hold on screen, but earns no trail receipt until its own
+  geometry draws. A frozen frame may reuse only the exact presented geometry and still needs its
+  own successful present; otherwise the busy stage draws no trail and release is voice only.
+  Close to the budget,
+  freeing picture resources mid-hold can let a later frame use the fading mask instead. An
+  opaque frozen receipt releases the full stroke, without fading. Other failures still refuse
+  the hold; a picture cut fences older
+  presentation receipts but not a refusal for the same hold, host, and connection. A secondary
+  release with a primary frame in flight keeps its trail and waits for the primary paint decision,
+  using the same key-up deadline. A refusal or unresolved deadline is voice only; a successful
+  answer does not send primary ink to the secondary. A stroke that was not refused may freeze as a
+  valid blank. A barrier, hidden or ended host clears either kind of live hold ink.
 - **GPU.** `Gpu::open` makes the slot's vertex, index and piece buffers at the caps of an edge
   and a core, `LINE_VERTICES` and `LINE_INDICES` (2 × `ROUND_VERTICES`, 2 ×
-  `ROUND_INDICES`) and 2 pieces, and charges them to the budget: 3,162,176 bytes. A
-  `write_line` only queues writes of the used part, so nothing is created or charged per tick.
-  The line's record is the record buffer's last slot, an identity pose in target pixels, staged
-  with each present while the line draws. Points are in the target's pixels, not world units.
+  `ROUND_INDICES`) and 2 pieces, and charges them to the budget: 3,162,176 bytes.
+  The timed line streams one pair at a time into the slot's mapped staging views only when its
+  geometry revision or visible suffix changes. It needs no second packed CPU mesh and uses
+  neither the picture build nor its scratch. The draw clock is a separate 16-byte uniform; only
+  the first transition to a frozen clock may rewind a queued moving frame. A repaint at the
+  same frozen clock writes neither geometry nor clock. The old opaque draw still stages the
+  record buffer's second-to-last slot. Points are in the target's pixels, not world units.
+
+## The backing cards
+
+A standalone diagram's picture carries one card, drawn immediately under that picture, so its
+labels stay readable over whatever the overlay covers. It is no picture and no frame-wide
+overlay: it travels inside the picture's own entry.
+
+```mermaid
+flowchart LR
+  A["the sampled view + its scene's palette"] --> B["Slot backing"]
+  B --> C["record: Picture backing and card, faded with its visible ink"]
+  C --> D["Show carry / keep: with its picture, always"]
+  D --> E["present_list: the slot holds exactly the list's cards"]
+  E --> F["Mesh::hold_backing"]
+  F --> G["encode: a card's range before its picture, unless plate_draws keeps it out"]
+```
+
+- **Owner.** `LayoutState::standalone_diagram` (scene) is the only eligibility rule, and
+  `Backing::of` reads it with the view's own card, which fits what is drawn (scene.md,
+  "Canvas and overlay placement"), and the palette of the scene the view belongs to, so a look change never recolours a shown drawing's card. `Frames::sample`
+  resolves it into the picture's slot once a bound, from the live scene's palette, a frozen
+  picture's kept slot or the preview's request palette; `Frames::backing` is what the painter
+  reads, and `Frames::card` hands over the card every placed picture was given, backed or not.
+  `record` writes both into the `Picture` with the opacity the most visible diagram item
+  earns: none while every diagram item is still at zero, the backing's 0.97 as they come in,
+  and never more for unrelated art beside the diagram.
+- **Edge.** One logical pixel inside the card's outline is a line in the palette's line color at
+  35% (`PLATE_LINE_OPACITY`), faded with the card. Over a window of nearly the plate's own color,
+  the line is what shows where the plate ends.
+- **Lifecycle.** `Show` carries, keeps, expires and drops a card exactly as it does its
+  picture's records: a cut, a swap deadline, a failed build or a hidden candidate cannot leave
+  an orphan card, because the card is part of what is retained or dropped.
+- **Stage.** `present_list` reconciles the device's slot with the exact list about to draw,
+  the shown list on a redraw or barrier included, before any image is taken: a changed set is
+  rebuilt in the mesh of its own, never the pictures', and an empty set only clears the
+  slot's length. A card the device can't take fails the present rather than drawing without it.
+  That mesh reserves only a card set (`Mesh::cards`, `BACKING_VERTICES`, `BACKING_INDICES`,
+  `BACKING_PIECES`, no range tables), and it is released with the picture mesh when the stage
+  goes cold and reserved again at the next open, so a host holds one bounded card scratch and
+  an idle stage holds none.
+- **GPU.** `Gpu::open` makes the slot's vertex, index and piece buffers at the caps of four
+  cards, `BACKING_VERTICES`, `BACKING_INDICES` and `BACKING_PIECES`, and charges them to the
+  budget: 9,856 bytes. `Gpu::stage_frame` stages the pictures' records, the line's record and
+  the backing's, the one path a draw and a present share, and `write_backing` keeps each card's
+  index range so `encode` draws a picture's card just under it. `FrameBuf::plate_draws` leaves a
+  card out when it would cover an earlier picture that draws ink: a placement that could not
+  make room overlaps it, and the newer plate must not hide what it overlapped. It reads the
+  composed list, so a picture the presenter kept for a swap still counts, carded or not.
 
 ## What is charged and what is fixed
 
@@ -1612,20 +1799,25 @@ returns its sum, a constant (`limits::FIXED_BYTES`):
 
 | Buffer | Sized for | Bytes |
 |---|---|---|
-| Three `FrameBuf`s | 4 pictures, 3,000 64-byte records (both passes of 1,500 objects) and a hold's line of 2,048 points | 3 × 208,736 |
-| The painter's hold line | 2,048 points of 8 bytes | 16,384 |
-| The stage's two lists | 5 pictures and 6,000 records each, for its one host | 2 × 384,392 |
+| Three `FrameBuf`s | 4 pictures, 3,000 64-byte records and one shared line reservation at 2,048 points | 3 × `FrameBuf::BYTES` |
+| Painter's requested and acknowledged line | One shared line reservation per list | 32,768 |
+| The stage's two lists | 5 pictures and 6,000 records each, for its one host | `Show::BYTES` |
 | One `BuildInput` batch | 4 views with their halo paint, 1,500 objects, 27,449 primitive headers, 42,048 points, 262,144 bytes of text | 2,038,188 |
-| One `Mesh` | 165,120 28-byte vertices, 376,896 indices, 47,602 16-byte pieces | 7,008,928 |
-| Five geometry slots' range tables | 27,450 primitive starts, 1,500 object starts and 4,096 label primitives each | 5 × 132,256 |
+| One `Mesh` | 165,120 28-byte vertices, 376,896 indices, 47,602 16-byte pieces, and its primitive, object and halo tables | 7,118,788 |
+| The backing cards' `Mesh` | 240 28-byte vertices, 720 indices, 8 16-byte pieces, no range tables | 10,344 |
+| Five geometry slots' range tables | 27,450 primitive starts, 1,500 object starts, 4,096 label primitives and 27,449 halo counts each | 5 × 242,076 |
 | lyon's working memory | an allowance, main's 2 MiB for the same tessellators | 2,097,152 |
 | One label `Sheet` | 4,096 36-byte placements | 147,544 |
 | The label page | 2,048 by 320 pixels, premultiplied BGRA | 2,621,440 |
 | The label raster's copy of one label | 1,600 UTF-16 units, its longest UTF-8 length | 3,200 |
-| Total | | 15,989,108 |
+| The label raster's layout slots | 4,096 slots, up to 24 bytes each | 98,304 |
+| Total | | `limits::FIXED_BYTES` |
 
-The range tables are reserved when a `Gpu` opens. The page and the label's copy are charged
-ahead of the label raster that reserves them. What the GPU's buffers and textures request is
+The range tables are reserved when a `Gpu` opens. The page, copy and compact paint layout slots
+are charged ahead of the raster that reserves them. The slots keep only the native layout or lines
+and the two paint offsets. The DirectWrite layouts and Core Text lines own transient native
+shaping storage; they are released at the end of the plan or when it is refused, not cached.
+What the GPU's buffers and textures request is
 charged to that device's budget instead, and wgpu's own allocations, such as the staged copies of
 a mesh or a frame's records, are the framework's. The handle's two queues allocate their slots,
 three frames and four control requests, once when it is linked; that heap is outside the sum.
@@ -1653,8 +1845,8 @@ lyon's tessellators grow their own working memory, which the mesh can't cap; the
 `record_allocations` test measures what they keep after builds at the fill cap against the
 allowance.
 
-The whole is held under a 16 MiB ceiling (`limits::FIXED_CEILING_BYTES`, a proposal, checked
-when the crate compiles), which leaves 870,276 bytes. The label page is its largest single
+The whole remains under the unchanged 16 MiB ceiling (`limits::FIXED_CEILING_BYTES`, checked
+when the crate compiles). The label page is its largest single
 term, and a second CPU copy of it doesn't fit, so the GPU upload reads the page where it is
 rastered. The label list's 4,096 is a reservation, not a capacity: the page fills first.
 
@@ -1743,5 +1935,15 @@ shell's numbers, and the fixture draws no labels, so the label raster and its pa
   thread takes back under 1 MiB more there, so what stays is not the stage's. After the second
   retire and the shutdown, +5.4 to +5.8 MiB stays. Process totals can't tell the driver's
   deferred releases from allocator retention.
+- Later changes raised what stays to +15.5 to +16.6 MiB 30 seconds after the first retire and
+  +10.6 to +10.9 MiB after the second (23 December 2026, three runs). Most of the first rise came
+  with the independent device ("A device lost mid-frame"). A test that asked the heaps to give
+  memory back at that point, 30 seconds in, was left with +14.8 to +14.9 and +9.0 to +9.2 MiB,
+  against limits of 15 and 10. The call took at most 0.12 ms, with nothing else busy. The stage now
+  asks by itself (**Give-back**, above). Asked 10 seconds in, it was left with +14.9 to +15.0 and
+  +10.1 to +11.2 MiB. After a second retire about 4 MiB more comes back late, and in all three
+  logged runs that was between 23 and 24 seconds. So it asks at 25, which left +14.7 to +14.9 and
+  +8.9 to +9.2 MiB. That leaves about a second to spare and is not a measured best: the bench reads
+  at 30.
 - The first open of a process took 83 to 152 ms to its first present. "First present" is the
   stage's answer, not ink on the display; the first-ink bar is measured outside the process.

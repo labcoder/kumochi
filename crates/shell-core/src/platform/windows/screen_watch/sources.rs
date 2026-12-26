@@ -34,25 +34,30 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{HSTRING, PCWSTR};
 
+use super::super::activation::{self, Listener};
 use super::super::presence::struct_size;
 use super::Wake;
 use crate::input::TalkHeld;
-use crate::platform::screen_watch::{Changed, Sources};
+use crate::platform::screen_watch::{Changed, MouseTriggers, Sources, Unstarted};
 
+/// Where the shell's activation messages go.
+static ACTIVATED: fn() = super::activated;
 /// Posted to the mouse window: arm it for the oldest watch whose bit waits in [`Shared`].
 const ARM: u32 = WM_APP + 1;
 /// Posted to the mouse window: its watch stopped.
 const DISARM: u32 = WM_APP + 2;
 /// HID generic desktop page, mouse usage.
 const MOUSE: (u16, u16) = (0x01, 0x02);
-/// The button flags of a press or a wheel turn. A move carries none of them.
-const PRESSES: u32 = RI_MOUSE_LEFT_BUTTON_DOWN
+/// The flags of a mouse button press.
+const BUTTONS: u32 = RI_MOUSE_LEFT_BUTTON_DOWN
     | RI_MOUSE_RIGHT_BUTTON_DOWN
     | RI_MOUSE_MIDDLE_BUTTON_DOWN
     | RI_MOUSE_BUTTON_4_DOWN
-    | RI_MOUSE_BUTTON_5_DOWN
-    | RI_MOUSE_WHEEL
-    | RI_MOUSE_HWHEEL;
+    | RI_MOUSE_BUTTON_5_DOWN;
+/// The flags of a wheel turn.
+const WHEELS: u32 = RI_MOUSE_WHEEL | RI_MOUSE_HWHEEL;
+/// The button flags of a press or a wheel turn. A move carries none of them.
+const PRESSES: u32 = BUTTONS | WHEELS;
 
 thread_local! {
     /// The mouse thread's state. Only that thread's window procedure touches it, one message
@@ -67,6 +72,8 @@ struct Mouse {
     wake: Option<Wake>,
     /// Where the bits of arms not dispatched yet wait.
     shared: Option<Arc<Shared>>,
+    /// How button presses vs wheel turns affect the watch.
+    triggers: MouseTriggers,
     /// The window was destroyed, so the thread's end has none to destroy.
     closed: bool,
 }
@@ -76,8 +83,10 @@ struct Armed {
     changed: Changed,
     /// The tick of the arm's message.
     at: u32,
-    /// This arm's one wake was queued.
+    /// This arm's one wake for `changed` was queued.
     woke: bool,
+    /// This arm's one wake for `clicked` was queued.
+    woke_click: bool,
 }
 
 impl Armed {
@@ -87,12 +96,18 @@ impl Armed {
     fn change(&mut self) -> bool {
         self.changed.set() && !std::mem::replace(&mut self.woke, true)
     }
+
+    /// Sets the watch's click bit (under `MouseTriggers::KeepShownMarksOnClick`). True when a
+    /// click wake is owed, independent of `woke` so a click never suppresses a later wheel wake.
+    fn click(&mut self) -> bool {
+        self.changed.set_click() && !self.woke && !std::mem::replace(&mut self.woke_click, true)
+    }
 }
 
 impl Mouse {
     /// One mouse record with button `flags`, whose message is from tick `time`. True when it
     /// owes its watch's wake. A move ends at the mask. A press or a wheel turn counts when the
-    /// window under the pointer is another process's, which `foreign` says, and sets the bit
+    /// window under the pointer is another process's, which `foreign` says, and sets its bit
     /// every time. A record from before the arm is the watch before's; one from the arm's own
     /// tick counts.
     fn record(&mut self, time: u32, flags: u32, foreign: impl FnOnce() -> bool) -> bool {
@@ -101,7 +116,19 @@ impl Mouse {
         };
         // Ticks wrap, so "earlier" is a negative difference.
         let earlier = time.wrapping_sub(armed.at).cast_signed() < 0;
-        !earlier && flags & PRESSES != 0 && foreign() && armed.change()
+        if earlier || flags & PRESSES == 0 {
+            return false;
+        }
+        match self.triggers {
+            MouseTriggers::ButtonsAndWheel => foreign() && armed.change(),
+            MouseTriggers::KeepShownMarksOnClick => {
+                if flags & WHEELS != 0 {
+                    foreign() && armed.change()
+                } else {
+                    foreign() && armed.click()
+                }
+            }
+        }
     }
 
     /// A record that couldn't be read, which counts as a change.
@@ -117,6 +144,7 @@ impl Mouse {
             changed,
             at,
             woke: false,
+            woke_click: false,
         });
     }
 
@@ -209,6 +237,10 @@ pub trait Native {
     fn registration(&self) -> Registration;
     /// Posts the mouse thread its arm for `changed`. False when it has no window.
     fn arm(&self, changed: Changed) -> bool;
+    /// The mouse thread ended, or never started: no later arm can succeed.
+    fn gone(&self) -> bool {
+        false
+    }
     fn disarm(&self) -> bool;
     fn register(&self) -> bool;
     fn remove(&self) -> bool;
@@ -223,9 +255,30 @@ pub trait Native {
 pub struct Win32 {
     shared: Arc<Shared>,
     hook: Option<HWINEVENTHOOK>,
+    /// Hears the first activation of a window that opened behind, which the hook misses. None
+    /// while a shell's own listener passes them on.
+    activations: Option<Listener>,
 }
 
 impl Win32 {
+    /// Keeps the `hook` Windows gave and hears activations beside it, or neither if it gave none.
+    fn hooked(&mut self, hook: HWINEVENTHOOK) -> bool {
+        if hook.is_invalid() {
+            return false;
+        }
+        self.hook = Some(hook);
+        if activation::listening() {
+            return true;
+        }
+        self.activations = Listener::new(&ACTIVATED)
+            .inspect_err(|error| {
+                let code = error.code().0;
+                tracing::warn!(code, "marks may stay over a window that opened behind");
+            })
+            .ok();
+        true
+    }
+
     fn post(&self, message: u32, lparam: LPARAM) -> bool {
         let Some(target) = self.shared.window() else {
             return false;
@@ -295,6 +348,10 @@ impl Native for Win32 {
         self.post(DISARM, LPARAM(0))
     }
 
+    fn gone(&self) -> bool {
+        self.shared.exited.load(Ordering::SeqCst)
+    }
+
     fn register(&self) -> bool {
         self.shared
             .window()
@@ -318,11 +375,11 @@ impl Native for Win32 {
                 WINEVENT_OUTOFCONTEXT,
             )
         };
-        self.hook = (!hook.is_invalid()).then_some(hook);
-        self.hook.is_some()
+        self.hooked(hook)
     }
 
     fn unhook(&mut self) -> bool {
+        self.activations = None;
         let Some(hook) = self.hook else {
             return true;
         };
@@ -362,11 +419,16 @@ impl ScreenSources {
     /// Spawns the mouse thread, which lives as long as the process. If it can't be spawned or
     /// can't make its window, every `start` says no and no marks are shown.
     pub fn new(wake: Wake) -> Self {
+        Self::with_triggers(wake, MouseTriggers::ButtonsAndWheel)
+    }
+
+    /// Spawns the mouse thread with `triggers` controlling how mouse clicks affect marks.
+    pub fn with_triggers(wake: Wake, triggers: MouseTriggers) -> Self {
         let shared = Arc::new(Shared::default());
         let (thread, thread_wake) = (Arc::clone(&shared), Arc::clone(&wake));
         let spawned = std::thread::Builder::new()
             .name("screen-watch".to_owned())
-            .spawn(move || mouse_thread(&thread, thread_wake));
+            .spawn(move || mouse_thread(&thread, thread_wake, triggers));
         if let Err(error) = spawned {
             let code = error.raw_os_error();
             tracing::warn!(
@@ -376,7 +438,14 @@ impl ScreenSources {
             );
             shared.exit();
         }
-        Self::over(Win32 { shared, hook: None }, wake)
+        Self::over(
+            Win32 {
+                shared,
+                hook: None,
+                activations: None,
+            },
+            wake,
+        )
     }
 }
 
@@ -421,20 +490,25 @@ impl<N: Native> ScreenSources<N> {
 }
 
 impl<N: Native> Sources for ScreenSources<N> {
-    fn start(&mut self, changed: Changed, held: TalkHeld) -> bool {
-        // What a failed stop left goes first, and nothing is armed over it.
-        if !self.release() {
-            return false;
+    fn start(&mut self, changed: Changed, held: TalkHeld) -> Result<(), Unstarted> {
+        // What a failed stop left goes first, here on the UI thread, whether or not the mouse
+        // thread is gone; nothing is armed over it.
+        let released = self.release();
+        if self.native.gone() {
+            return Err(Unstarted::Gone);
+        }
+        if !released {
+            return Err(Unstarted::NotNow);
         }
         // Registering over another component's mouse registration would take it from them,
         // and one that can't be read may be theirs.
         if self.native.registration() != Registration::None {
-            return false;
+            return Err(Unstarted::NotNow);
         }
         // The arm is queued before the registration exists, so no record is handled ahead of
-        // it.
+        // it. Until the mouse thread publishes its window there is nothing to post to.
         if !self.native.arm(changed.clone()) {
-            return false;
+            return Err(Unstarted::NotNow);
         }
         self.registered = self.native.register();
         self.hooked = self.registered && self.native.hook();
@@ -443,11 +517,12 @@ impl<N: Native> Sources for ScreenSources<N> {
             if !self.native.disarm() || left {
                 tracing::warn!(reason = "start", "a screen watch source was left behind");
             }
-            return false;
+            return Err(Unstarted::NotNow);
         }
         self.armed = true;
         super::arm(changed, Arc::clone(&self.wake), held);
-        true
+        super::seed();
+        Ok(())
     }
 
     fn stop(&mut self) {
@@ -474,25 +549,24 @@ impl<N: Native> Drop for ScreenSources<N> {
 unsafe extern "system" fn foreground_changed(
     _hook: HWINEVENTHOOK,
     _event: u32,
-    hwnd: HWND,
+    _hwnd: HWND,
     _object: i32,
     _child: i32,
     _thread: u32,
     _time: u32,
 ) {
-    if super::foreign(hwnd) {
-        super::changed();
-    }
+    super::foreground();
 }
 
 /// The mouse thread: one message-only window, read until it closes.
 // shortcut: a mouse thread that ends is never started again, so every later `start` says no
 // and no marks show until the app restarts; respawn it if that is ever seen in use.
-fn mouse_thread(shared: &Arc<Shared>, wake: Wake) {
+fn mouse_thread(shared: &Arc<Shared>, wake: Wake, triggers: MouseTriggers) {
     let class = HSTRING::from(format!("{OBJECT_PREFIX}-screen-watch"));
     MOUSE_WATCH.with_borrow_mut(|mouse| {
         mouse.wake = Some(wake);
         mouse.shared = Some(Arc::clone(shared));
+        mouse.triggers = triggers;
     });
     let mut ending = Ending {
         shared,

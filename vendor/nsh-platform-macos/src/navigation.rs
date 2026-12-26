@@ -1,4 +1,4 @@
-// Modified for Kumochi: sensitive screen departure (docs/development/shell-nsh.md).
+// Modified for Kumochi: sensitive screen departure; which key is a repeat; a text's focused link (docs/development/shell-nsh.md).
 //! Navigation stacks, screens, modals.
 //!
 //! A stack's screens are its child views; only the top one shows (and the
@@ -486,7 +486,7 @@ fn focused(root: &NshView) -> Option<objc2::rc::Weak<ViewObj>> {
     }
     while &*at != root {
         if let Some(view) = NshView::from_ns(&at)
-            && (view.kind() == ViewKind::Input || crate::input::is_key_stop(&view))
+            && (view.kind() == ViewKind::Input || crate::input::keeps_focus(&view))
         {
             let obj: &ViewObj = &view;
             return Some(objc2::rc::Weak::from(obj));
@@ -529,7 +529,7 @@ fn restore_focus(surface: &Surface, scope: &NSView, view: Option<objc2::rc::Weak
         {
             crate::text_input::focus(&view);
         }
-    } else if crate::input::is_key_stop(&view) {
+    } else if crate::input::keeps_focus(&view) {
         crate::popup::make_first_responder(&window, Some(view.ns()));
     }
 }
@@ -1612,6 +1612,8 @@ thread_local! {
     /// Whether the `KeyDown` currently being dispatched by an NSH window or
     /// text editor is an unmodified Escape (`None` outside key dispatch).
     static CURRENT_BARE_ESCAPE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    /// Whether that `KeyDown` is a held key's repeat (Modified for Kumochi).
+    static CURRENT_REPEAT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// True for an unmodified Escape `KeyDown` event.
@@ -1631,14 +1633,23 @@ pub(crate) fn with_key_event<R>(event: &NSEvent, f: impl FnOnce() -> R) -> R {
     if event.r#type() != NSEventType::KeyDown {
         return f();
     }
-    struct Guard(Option<bool>);
+    struct Guard(Option<bool>, bool);
     impl Drop for Guard {
         fn drop(&mut self) {
             CURRENT_BARE_ESCAPE.set(self.0);
+            CURRENT_REPEAT.set(self.1);
         }
     }
-    let _guard = Guard(CURRENT_BARE_ESCAPE.replace(Some(is_bare_escape(event))));
+    let _guard = Guard(
+        CURRENT_BARE_ESCAPE.replace(Some(is_bare_escape(event))),
+        CURRENT_REPEAT.replace(event.isARepeat()),
+    );
     f()
+}
+
+/// Whether the key being handled is a held one's repeat (Modified for Kumochi).
+pub(crate) fn current_repeat() -> bool {
+    CURRENT_REPEAT.get()
 }
 
 /// Whether the event currently triggering `cancelOperation:` is a bare Escape.

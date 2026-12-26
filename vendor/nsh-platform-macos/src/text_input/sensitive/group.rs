@@ -199,7 +199,7 @@ impl Field {
         if self.paste_pending() || !(group.available)() || self.editable().is_none() {
             return None;
         }
-        let state = self.ivars().draft.borrow().state();
+        let state = self.state();
         state.filled.then_some(Ticket {
             node: view.id(),
             epoch: state.epoch,
@@ -329,7 +329,7 @@ pub(crate) fn eye_resigned(surface: &Surface, id: nsh_core::NodeId) {
 pub(super) fn presented(field: &Field, button: &NshView) -> Option<SensitiveState> {
     let props = button.try_state()?;
     let a = &props.props().accessibility.state;
-    let state = field.ivars().draft.borrow().state();
+    let state = field.state();
     let pressed = if state.shown {
         nsh_core::Checked::True
     } else {
@@ -449,7 +449,7 @@ pub(crate) fn activate_control(
     };
     let dispatch = match intent {
         Intent::Hide => {
-            let state = field.ivars().draft.borrow().state();
+            let state = field.state();
             if !state.shown {
                 return Handled;
             }

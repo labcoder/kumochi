@@ -41,10 +41,11 @@ Restore errors don't drop selection notifications or Kumo's capture-loss/reconci
 all effects run, then the first error is reported. New bindings prune dead native handles and
 skip duplicates within their layer.
 
-The shell recognizes one shortcut, the platform's default chord: left Ctrl plus left Alt on
-Windows, with Raw Input and no low-level keyboard hook, and left Control plus left Command on a
-Mac. It also decides locally what Esc does, before the brain hears of it. Holding
-the shortcut admits voice-only input; it grants no screen capture authority.
+The shell recognizes one live shortcut: the saved custom chord, or else the platform's default,
+left Ctrl plus left Alt on Windows and left Control plus left Command on a Mac. Windows reads it
+with Raw Input and no low-level keyboard hook, the Mac with a listen-only event tap, so the keys
+always reach the app in front too. The GPUI shell hears only the default. The shell also decides
+locally what Esc does, before the brain hears of it. Holding the shortcut admits voice-only input; it grants no screen capture authority.
 
 ## Shortcut capture, practice and binding
 
@@ -52,7 +53,7 @@ the shortcut admits voice-only input; it grants no screen capture authority.
 
 The protocol's `ShortcutChord` owns only the rules a chord must meet; it names no default. Each
 platform's adapter does: shell-core's `platform::DEFAULT_CHORD`, which `input::shortcut::DEFAULT`
-and `HEARD` name, is left Ctrl + left Alt on Windows and left Control + left Command on a Mac,
+names, is left Ctrl + left Alt on Windows and left Control + left Command on a Mac,
 built with the const `ShortcutChord::new` so an invalid default fails to compile. The Mac
 avoids Control + Option because that is VoiceOver's modifier ([Apple](https://support.apple.com/guide/voiceover/commands-category-voe7adb19917/mac)):
 holding it would start VoiceOver's commands as well. A stored `ShortcutView::Default` follows
@@ -97,11 +98,13 @@ Esc during a custom tap or hold cancels the same way, and the chord's later rele
 finish it as a tap, hold or double-tap. Only a newer generation's neutral observation rearms
 the reducer.
 
-NativeShell selects custom chords only for the focused section. They don't route to the live
-hold, typing or picture paths, and never register a projected Escape. Global custom recognition
-still needs an attended physical AltGr check and a verified non-claiming cancellation path. Raw
-Input passes keys to the foreground app. The default's Escape lease and release behavior are
-unchanged.
+A custom hold takes the talk Esc with its own chord's modifiers, from recognition to its end
+(`ChordKeys::take_talk`). Any Esc the keys see still cancels it, so a refused one doesn't stop it
+talking, where the default's refusal does: that press then also reaches the app in front. Two
+refusals are the system's own and depend only on the chord (`platform::SYSTEM_ESCAPE`): Windows
+keeps Ctrl+Esc, which opens Start, and macOS keeps Option+Command+Esc, which opens Force Quit. The
+Shortcut section says so for such a chord as soon as it is recorded. A chord with Ctrl and Shift
+can't be saved, so none asks for Task Manager's Ctrl+Shift+Esc.
 
 `Capture` takes one scoped press, validates the full candidate on its first proven break, and
 offers it only after the last participant releases. It never saves on a valid prefix. `Practice`
@@ -109,6 +112,20 @@ uses the same recognizer. It acknowledges a hold after the deadline and fresh pr
 participants are still down, but keeps the practice route until all keys come up or the attempt
 is cancelled. Double-tap success still waits for a clean release. Practice doesn't issue input,
 speech, capture or focus effects.
+
+`Binding` names the one live chord. Its route is `Target::Custom` for a saved custom chord and
+`Target::Default` when none is saved or the saved one is invalid, and `Binding::named` is the
+chord every hint shows: it stays the saved one while an edit suspends the route.
+
+Losing the brain ends an edit but keeps the last confirmed chord live (`Binding::disconnected`), so
+the keys still hear it. The pump starts nothing without an open session, and once the link has
+failed a double tap shows the failure's line. A hold with no connection has no gesture, microphone
+or Esc: `Delivery::unheard` marks it and the pump hears only `KeyEffect::HoldUnheard`, which shows
+the same line. The kept chord is never `Binding::live`, so a press on it opens nothing on the next
+pair, whose own settings name the chord on a new route. An erase closes the binding, and so does a
+quit once the link has accepted it (`quitting_or_restarting`): nothing is heard, and a press already
+queued shows nothing. A shell that hasn't read settings since it started, or
+whose saved chord is unverified, doesn't know which chord to hear, so its keys stay off.
 
 `Binding` retires the listener route before an edit, practice or change. A check on the current
 route authorizes one `SetShortcut` on the same open Settings pair. The shell's existing Settings
@@ -118,11 +135,12 @@ override keeps the default without a migration. An unreadable profile or indeter
 unverified and cannot arm a shortcut; reconnect does not replace the brain's verified disk read.
 
 One router in shell-nsh (`listener.rs`) decides, for every system, whether the armed keys feed
-the focused section or the default chord. An editor's press passes only from the route that
+the focused section or the live chord. An editor's press passes only from the route that
 rendered it, from a window in front, and while it's the editor's newest press. Capture, practice
-and the save check then focus the keys on that window; the default route leases the chord to a
-new epoch only once the keys prove neutral. After the keys hear anything, a system tells the
-router's `heard` whether their input stayed continuous (`Continuity`); a break ends the lease
+and the save check then focus the keys on that window; a live route, which hears a custom chord
+through `Listen::listen`, leases its chord to a new epoch only once the keys prove neutral. So a
+save or Restore default takes effect without a restart, and never with a key down.
+After the keys hear anything, a system tells the router's `heard` whether their input stayed continuous (`Continuity`); a break ends the lease
 until the next neutral proof. Windows says so when a message moved its keys' shortcut epoch, which
 `Event::breaks_continuity` advances before the event is delivered; the Mac says so from that same
 rule on the event its tap delivered. Both tell the router after delivery, so the event that broke
@@ -132,12 +150,20 @@ it only its windows and its keys' focused scope through `Listen`.
 On Windows, the focused section reuses the dock's single Raw Input registration and physical
 device bank. Starting it checks that the editor is owned and in front. For each eligible record
 it checks the current layout and exact down set against the desktop's current key state. Presses
-before neutral do not count. Losing the window, layout, device or input evidence ends the attempt
-without a success or an inferred release. The section reports only the normalized candidate or a
+before neutral do not count. Practice allows for its chord's two keys changing at the same
+instant ([below](#a-saved-custom-chord)). Losing the window, layout, device or input evidence
+ends the attempt without a success or an inferred release. The section reports only the normalized candidate or a
 local outcome, never raw key text or physical identities. Windows uses a separate scoped timer
 on the existing proxy, so a practice check can't advance the live gesture. The Mac schedules
 the same focused check on its existing run-loop timer, accounting for the focused and live
 deadlines separately. Neither timer alone is proof that the chord is down.
+
+An Esc that ends Kumo's pull still breaks continuity. The dock's pointer claims the press
+(`on_claimed_plain_escape` on each system's keys), so the pump hears the pull's ending and no
+ordinary Esc, but the gesture's deadline is cleared and the router ends the lease; on Windows the
+keys also reset and the screen watch still hears it. A key let go while the lease is suspended may
+never reach the gesture, so the gesture forgets every held key too, and only a fresh chord after
+the next neutral proof counts.
 
 A plain Esc on the focused capture or practice control belongs to the UI. A fresh Raw Input press
 after neutral suspends the attempt before another key can advance it; the focused Escape
@@ -146,7 +172,51 @@ can establish neutral, but doesn't wait for a UI press that never arrived. A mod
 cancels without claiming a key or restoring focus. Unmount and loss of focus revoke the
 attempt, even if the focused pad has not yet received a route from the pump.
 
-Suspending the default also retires its queued typing requests: the pump checks the binding
+### A saved custom chord
+
+`Keys::listen_shortcut` (Windows) and `MacKeys::listen_shortcut` read the saved chord beside the
+default's decoding, from any window and with no owner. Each checked edge goes to `Hold::hear`, whose
+`shortcut::Live` is practice's recognizer. From its effects on, a custom hold takes the default's
+path: the same `Fence`, gesture ids, microphone gate, screenshot and `NativeEvent`s, on the
+router's `Legacy::Custom` lease. While that lease is out, `Hold::deliver` ignores the default's
+keys.
+
+```mermaid
+stateDiagram-v2
+    Neutral --> Chord: every key proved up
+    Chord --> Keys: a chord key goes down
+    Keys --> Chord: chord up and no tap waiting
+    Keys --> Neutral: another key, Esc, right Alt or any doubt
+```
+
+After each event `Live::wants` tells the adapter what to read next:
+
+- **`Neutral`**: nothing counts until every key is proved up. Any doubt comes back here, and so
+  does a `Reset` or Esc from the shared dispatcher.
+- **`Chord`**: only the chord's own keys. Any other key returns at once, so ordinary typing costs
+  no key-state read.
+- **`Keys`**: every key, and fresh proof of the held ones at a deadline: the gesture's own, then
+  every 250 ms while a hold lasts.
+
+Each chord edge is checked against the system's key state, which can be a moment ahead of the
+records when both keys go down or up together. So a press allows the chord's other key to be down
+early, and a release allows it either way. A key outside the chord, right Alt above all, must match
+exactly, and so must every key at the 300 ms deadline. fn counts as outside on the Mac, unless the
+chord has a function key. An edge isn't refused for waiting in the
+queue, as an editor's is after 50 ms, since a busy UI thread must not end a hold; it still counts
+from when it happened.
+
+A key-up can go untold: secure input starts, or an elevated window takes the front. So a hold's keys
+are proved again every 250 ms. A chord key found up may only be a release still to be read, so the
+hold waits for that key's release until the next proof is due. After that, or at a new press or the
+chord's other key coming up, it is cancelled even if the key is down again: neither can undo a lost
+release. Another key down, secure input or a
+changed layout cancels at once. A cancelled hold sends nothing.
+
+The boundary a key must come after is the time `Neutral` itself was proved, never the stamp of the
+event that asked for the proof. Keys still queued from before a new route or a reset can't count.
+
+Suspending the live chord also retires its queued typing requests: the pump checks the binding
 serial, and the native arrival checks the same neutral lease again before opening or moving
 focus. Passing the old lease check once doesn't let it survive a later retire. An ordinary new
 typing request from the tray doesn't carry a shortcut lease.
@@ -329,16 +399,21 @@ through each system's decoder and expects the same decisions.
   `Unwired`, which is no failure.
 
 - **No prompt but the user's.** `arm` reads Input Monitoring with `CGPreflightListenEventAccess`
-  and, without the grant, returns `NotGranted` before anything is made. Only the shortcut
-  section's **Allow Input Monitoring…**, shown for `NotGranted` alone, asks, through the
-  permissions machine and the Mac's permissions backend (permissions.md, "The pump" and "The
-  backend"). It reads the answer with `IOHIDCheckAccess`, which never prompts. While the user hasn't answered,
-  it calls `CGRequestListenEventAccess`, which prompts once. Once they have, it opens System
-  Settings at Privacy & Security, Input Monitoring (the fixed links live in shell-core's
-  `platform/macos/privacy.rs`), since macOS doesn't prompt again. A grant takes effect when Kumochi is reopened:
-  `KeysLost` stays final for the process.
+  and, without the grant, returns `NotGranted` before anything is made. The shortcut section shows
+  **Allow Input Monitoring…** before the first read or while an alert may still be possible, and
+  **Open Settings** when the alert is unavailable. A failed read offers **Open Settings** and
+  **Check again**, even after an earlier Allowed result. Check again only reads. The press goes
+  through the permissions machine and the Mac's permissions backend (permissions.md, "The pump"
+  and "The backend"). `IOHIDCheckAccess`
+  reads whether macOS can ask, without prompting. Allow can call `CGRequestListenEventAccess`
+  once or fall back to the Settings link; Open Settings only opens that link. The fixed Input
+  Monitoring links live in shell-core's `platform/macos/privacy.rs`. A grant takes effect when
+  Kumochi is reopened: `KeysLost` stays final for the process.
 - **Common modes.** The tap's source and its one timer run in `kCFRunLoopCommonModes`, so a menu
   being tracked doesn't stall a chord edge or a deadline.
+- **The screen watch hears it too.** Each decoded event goes to the screen watch's rule before
+  the hold's delivery, as Windows' dispatcher does, and `keys::hears` tells the watch whether
+  the tap can hear what is typed now ([presence.md](presence.md#the-macs-sources)).
 - **The flags start as the keyboard's.** `prev` is seeded from `CGEventSourceFlagsState` at arm,
   so a chord already down when the tap starts makes no press, as Windows refuses a stale make.
 - **Each event's timing.** A chord key's press carries its event's `CGEventTimestamp`, unscaled:
@@ -369,12 +444,18 @@ through each system's decoder and expects the same decisions.
   shell reads). On the Mac the hold's end drops its `MacEscape`, which clears its live serial and
   unregisters it inside that delivery, so a press queued before then is stale by its serial. A
   give-back Carbon refuses marks the talk Esc untrusted for the process, and an untrusted
-  give-back makes no later end continuous.
+  give-back makes no later end continuous. A custom hold's Esc is the same `MacEscape` with that
+  chord's modifiers.
 
 ### The Mac's focused listener
 
 The shortcut router's listener on the Mac is the same event tap (`macos/shortcut.rs`), so
 Settings and Welcome read a chord only while their window is key and Kumochi is the active app.
+The saved custom chord goes through the same `Focused`, from any app and without the 50 ms limit
+([above](#a-saved-custom-chord)). It tracks its function key from that key's own events, since the
+keyboard's state can be ahead of them, and lets fn stay down beside a chord with a function key:
+macOS sends F-keys as brightness and the like unless fn is held or the keyboard setting says
+otherwise.
 `MacKeys::focus_shortcut` keeps one attempt beside the tap and hands each event to
 `mac_focused::Focused` (shell-core, pure, tested on every system) first:
 
@@ -398,7 +479,7 @@ Settings and Welcome read a chord only while their window is key and Kumochi is 
   - a disabled, sleeping or resigned tap.
 
   Before neutral, only the last three of those end it.
-- **The default chord's lease.** After each delivered event the dock's keys tell the router's
+- **The live chord's lease.** After each delivered event the dock's keys tell the router's
   `heard` whether their continuity broke (`Event::breaks_continuity`: a `Reset` or Esc), and
   the router ends the lease until the next neutral proof. `ChordKeys::legacy` reads the router, so the talk chord counts only on a
   lease taken at a proven neutral, as on Windows. Each route install resets the tap's gesture
@@ -506,8 +587,8 @@ Shell-core exposes the ownership facts an Esc press can capture: the audio pair 
 the latest submitted turn (even before the brain names it), and the drawing and
 selection owners. A run that already sent a terminal state can still have an audible
 tail; that tail is a local speaker stop, not permission to stop another brain run.
-The speech route uses these audio facts on the queued Conducted session that the Windows connected
-launcher selects.
+The speech route uses these audio facts on the queued Conducted session that both Windows shells
+select when they draw.
 
 An Esc captured by an admitted voice gesture consumes only that gesture's receipt and held
 words. It takes screen marks, then compares the receipt's run with the ordinary effective
@@ -594,7 +675,9 @@ other key going down cancels the hold, and the chord is never held outside a hol
 
 - The talk hotkey cancels the hold and invalidates coverage without inventing a key-up.
   It stops no run and clears no drawing. Plain registered Esc does its usual work and also
-  invalidates coverage.
+  invalidates coverage. The NativeShell shell first revokes the input the press
+  cuts, then tells its pump of the press, then of the hold's cancelled end. So nothing more is sent
+  for that hold, a pending hold takes the press, and a drawing stays for the next one.
 - Windows is asked once per hold, before voice admission. If it refuses the registration,
   the typed refusal prevents microphone admission and screen context for that hold. A valid
   recognition still stops the run that was speaking at key-down, brain first and then the
@@ -606,6 +689,10 @@ other key going down cancels the hold, and the chord is never held outside a hol
   The plain Esc lease is separate, and keeps one ID for its keys' life: a plain press queued
   behind its give-back is still a press, unless a give-back failed. Then only a press while plain
   Esc is held counts, since Windows may still send the one it couldn't give back.
+- A saved custom chord's Esc is a third lease, with that chord's modifiers. Only its hold's end
+  gives it back, because the edges that retire the default's would drop it early: a held function
+  key repeats as another key going down. Its press resets the keys as the default's does, and an
+  uncertain give-back distrusts both.
 - A second ignored fixture, `cargo test -p kumochi-shell -- --ignored talk_keys_escape`,
   registers the chord beside plain Esc on a hidden window, sees a second registration refused,
   and sees dropping the chord free it and leave plain Esc held. Run it only in an approved
@@ -613,9 +700,10 @@ other key going down cancels the hold, and the chord is never held outside a hol
 
 ## Diagnostics for the input session
 
-Two opt-in flags serve the approved gate-session harness. A normal run uses neither, and
-creates no file. Both need a shell built with the `gate-recorder` feature (see
-[the gate observer](presence.md#gate-observer)); without it the shell refuses them at launch.
+Two opt-in flags of the old shell. No task passes either any more, and both go with that shell.
+A normal run uses neither, and creates no file. Both need a shell built with the `gate-recorder`
+feature (see [the gate observer](presence.md#gate-observer)); without it the shell refuses them
+at launch.
 
 - `--input-diagnostics=<file>` writes one line per input milestone, flushed as it happens, as
   `qpc=<QueryPerformanceCounter> <event> key=value…`. Durations are in microseconds since the
@@ -674,94 +762,31 @@ creates no file. Both need a shell built with the `gate-recorder` feature (see
   and an open typing panel shows its own Stop. They return to normal once Esc is held or no
   longer wanted.
 
-A paint isn't a present. The gate harness joins its exact Canvas QPC to the separately logged
-posted-completion interval and a unique eligible PresentMon row on the validated dock swapchain.
-Missing, reused or ambiguous joins remain unmeasured, and so do dropped ones everywhere but the
-Listening row; a Canvas marker alone never passes a present or display gate. Hold to talk can't
-show Listening before its 300 ms hold is recognised, the brain admits it and the microphone
-reports Running, so the shortcut row gates recognition → the submission of the line's first
-Listening dock present, ≤150ms for each launch's first hold and p95 ≤40ms for the rest, and
-reports key-down → that present beside it ([the hold to talk rows](#the-hold-to-talk-rows)). Hover gates the native pointer-entry QPC →
-the peek's first present at p95 ≤8ms. That QPC is read
-when the entering `WM_MOUSEMOVE` is dispatched to the proxy's window procedure. So it excludes
-OS routing and the message's wait in the UI thread's Win32 message queue before dispatch, and
-includes the wait from dispatch, through the presence event channel, to the presence handler. A change whose entry is missing or no later than the previous change
-stays in the denominator as `MissingEntry`; SendInput → present and state entry → present are
-reported beside it, not gated, so a build without entry counters still gives those two.
-Both reports retain display latency separately: missing display feedback is unmeasured there,
-not a fabricated zero or a failure of an otherwise valid present endpoint. Receipt body
-coverage and motion pacing still require displayed frames. The UI thread only
-queues lines; `tracing-appender`'s worker thread writes and flushes them, and drops lines if
-its queue ever fills rather than blocking. `main` creates the file and the worker before GPUI
-starts, and Quit drains the worker off the UI thread, so the UI thread never touches the disk.
-
 Unit tests cover the reducer's thresholds and sequences, scan-code naming and Esc ordering.
-Focus and double-tap feel need the approved desktop session. Its gate copy has no speech model,
-so it can't show Listening or judge hold feel; only `hold-gate --speech` installs one.
-The separate-process fixture owns its window loop in `platform/input_session/fixture.rs`.
-On Windows 8 and later, layout loading must run in the process that owns keyboard focus, so
-the runner sends a bounded numeric request to the foreground fixture and verifies its active
-layout acknowledgement before typing. The fixture tracks newly loaded handles and restores
-its original layout on request and on exit, including after a lost acknowledgement. The
-runner then checks the loaded-layout list. The approved session compares the owner's persistent language registry settings before and
-after its automated phases; a change stops the session and is reported, never silently repaired
-with registry writes.
 
-## One approved final-main gate session
+## Timing runs
 
-The separate `cold-start <path-session.txt>` task runs ten input-free cold launches in its own
-approved quiet window before the owner session. Both run as the gate identity and build the
-images they launch (see [the gate identity](gate-identity.md)). It uses the same create-new transcript and
-adjacent evidence-directory contract below, but never arms Ready or enters the input phase
-sequence. It is not an extra loop inside `gate-session`. Each launch in either task waits up to
-3 s for the brain and both its workers (screen and speech) and holds all of them, and refuses any
-other product process.
+### Watching for a quiet desktop
 
-The cold trace starts before process launch with the product executable-name filter; all its
-rows must later match that one owned PID. A completed PID-filtered warm capture identifies the
-dock swapchain. A chain that presents only at sync interval 0 beside one that waits for the
-display is a fill shader's own visual (NativeShell hosts a settled one, shell-nsh.md): the warm
-capture and the panel's identification set it aside, and the summary reports it as
-`hosted_swapchain` with its present count. Only beside a waiting chain is a chain told apart as
-hosted: GPUI's dock presents at interval 0 too, so a warm capture with no waiting chain takes its
-lone chain for the dock. Once the gate launches NativeShell, whose dock waits, `DOCK`
-(`capture.rs`) set to `Dock::Waits` refuses a warm chain that never waited. PresentMon 2.6 swallows the first present of each swapchain as a seed. From that
-chain's first CSV row, the harness derives seed present = `QPCTime − msBetweenPresents` and
-seed displayed = `first row displayed − msBetweenDisplayChange`, in checked QPC arithmetic.
-The present needs only its own positive interval. When the row is dropped or its display
-interval is zero, `NA` or would put the display before the present, the seed keeps its present
-and its display is unmeasured (`NA` in `cold.tsv`); it is never inferred.
-The derived seed must fit at least one recorded Dock paint/completion interval, and every
-containing interval must have begun before the first harness repaint; its cutoff is retained
-in `first-harness-repaint.txt`. Overlapping startup intervals are allowed because cold start
-measures creation to the first present, not a particular frame.
-The matching paint need not be the first recorded paint: only the first actual present is the
-seed. Missing, invalid or post-repaint seed evidence is unmeasured; no later
-ordinary row or warm-up repaint substitutes. `seed.txt` retains the first raw row and intervals.
-The 400ms gate is creation → first eligible dock **present**, with
-display latency reported beside it when available. The existing prelaunch name trace remains:
-launching suspended was not adopted, so a name-filter miss fails explicitly rather than
-changing the origin to resume. Process creation comes from `GetProcessTimes`, mapped from its UTC
-FILETIME through a precise-UTC/QPC bracket of at most 1ms. The anchor estimate is not a physical
-lower bound, because creation-timestamp granularity is outside that bracket. Ten conservative
-upper bounds produce nearest-rank p50/p95/max against 400ms. These are fresh
-processes, not a cache-flushed boot: binaries are hashed before each launch and OS caches are not
-purged. No input, foreground transfer, elevation or fixture is involved. Launch 1 starts a
-profile already marked onboarded, so onboarding's own start cost is unmeasured.
+`cargo xtask input-quiet <seconds>` watches raw keyboard and mouse input on a hidden window for
+an explicit 1 to 120 seconds, and is run before anything that needs an idle desktop. It prints
+each event's class (keyboard, mouse movement with signed deltas, button, wheel or other), its
+extra-information marker, and whether Kumochi's own focus or test marker exempts it. It logs no
+key codes, button identities, wheel values or text. A raw-input read failure or a session lock
+ends it with an error rather than passing for a quiet desktop. It sends no input, never activates
+a window or launches the product, and removes its registrations when it ends.
 
-`gate-session` replaces the old per-phase `input-session` launcher. Preparation, a green build,
-or a Good feel verdict does not authorize desktop input. Invoke it only after the owner's
-fresh approval, with the gate xtask and its release images already built (see
-[the gate identity](gate-identity.md)) and no builds or other heavy work running. It refuses existing product processes and never retries a failed
-input phase.
+### Cold start
+
+`xtask cold-start <path-session.txt>` runs ten input-free launches of NativeShell as the gate
+identity and holds the slowest to 400 ms from process creation to the dock's first present. It
+builds the images it launches, or takes pinned ones ([the gate identity](gate-identity.md)).
 
 The complete stdout **and** stderr transcript is required evidence. In Git Bash, choose a fresh
-absolute filename outside the repository, whose name ends in `-session.txt`, then use create-new
-redirection. Set `transcript` to that user-chosen path. Set `PRESENTMON_EXE` to the absolute path
-of your existing `PresentMon-2.6.0-x64.exe`; `gate-session`, `hover-gate` and `cold-start` require
-this explicit selection, with no PATH search or default executable. The pinned filename and 2.6
-CSV validation do not authenticate the executable's contents: obtain it from a trusted source.
-Do not run an unredirected session or reuse an old evidence directory:
+absolute filename outside the repository, in an existing folder, whose name ends in
+`-session.txt`, and redirect to it with create-new. Set `PRESENTMON_EXE` to the absolute path of
+your `PresentMon-2.6.0-x64.exe`: there is no PATH search or default. The pinned filename and the
+CSV checks don't authenticate the executable, so get it from a trusted source.
 
 ```bash
 set -o noclobber
@@ -769,182 +794,47 @@ set -o noclobber
 : "${PRESENTMON_EXE:?set PRESENTMON_EXE to your chosen absolute PresentMon-2.6.0-x64.exe path}"
 export PRESENTMON_EXE
 { git rev-parse HEAD && git status --short &&
-  ./target/release/xtask.exe gate-session "$transcript"; } >"$transcript" 2>&1
+  ./target/release/xtask.exe cold-start "$transcript"; } >"$transcript" 2>&1
 ```
 
-Run the release driver at normal priority; `nice -n 10` is only for builds and tests, never
-the measurement command. The parent directory must already exist. The runner verifies that both actual disk output
-handles resolve to the requested file before launching anything, then atomically creates its
-adjacent directory named by removing `-session.txt`. The transcript retains every calibration
-trial and every role's raw cycle/time row. Phase directories retain diagnostics, observer records, PresentMon
-commands/CSVs/exit status, recipient receipts, totals, limits and failed samples. Nothing deletes
-outliers or removes these files during cleanup. Binary SHA-256 identities and before/after
-display/background-process metadata identify the measurement environment.
+Run it at normal priority, with no builds or other heavy work. It checks that both output handles
+resolve to that file before it launches anything, then creates the folder named by removing
+`-session.txt`, which must not exist yet. It refuses other product processes, stops at the first
+launch it can't measure without retrying, and stops if the foreground window changes.
 
-### Feel, Ready and the persistent fixture
+Each launch works like this:
 
-One owned EDIT/Ready fixture remains alive throughout the session. Injection starts disabled.
-The initial release shell is bounded to 120 seconds while the owner has about 90 seconds to try
-the 300ms hold and double tap by hand and choose independent categorical feel verdicts.
-The dock is a short line at top center by default, not a separate test window. The gate copy
-has no speech model, so a hold is recognised but the line stays plain and nothing is recorded or
-sent; hovering the line may show Not installed in the status panel. Hold feel can't be judged in
-this copy, so Unrated is the right Hold verdict.
-The test window is only for verdicts and Ready. Ready stays disabled until the owner explicitly
-selects both verdicts, including Unrated if that is the owner's choice.
-The feel product writes `feel/milestones.log`; after its graceful exit, `feel/summary.txt`
-reports double-tap openings and focused/unfocused opens. The shell no longer logs holds, so
-holds aren't counted. These contain no text or keys, are not present timings, and do not
-replace the owner's verdicts or any automated gate.
-Missing or truncated feel diagnostics are reported as `summary=unmeasured`, without blocking
-otherwise authorized automated phases; failure to retain the summary itself still stops safely.
-During feel the owner also presses Alt-Tab once and separately reports whether a product window
-appears; this verdict may be an external owner reply, not a third GUI feel field. The nine
-placements remain runtime-unmeasured; this session adds no placement sweep or flag.
-The owner then physically clicks Ready, releases the button and stays hands-off until the
-fixture window closes (allow about 10 minutes, at most one hour). The first quiet second
-only opens injection; it is not permission to touch the mouse or keyboard again. Synthetic clicks,
-posted messages and keyboard activation cannot arm Ready. The native fixture arms only after
-button-up, then requires one guarded second with unchanged last-input time before injection
-opens. There is no synthetic foreground transfer or replacement Ready click between phases.
-Physical input or loss of fixture focus during that pre-injection second returns the fixture to
-waiting for a fresh physical Ready. The original 90s feel deadline does not restart; neither
-does the one-hour session limit. Once injection has opened, the existing sticky-abort rule
-applies and no Ready can reopen it. API/guard failures and a session lock still stop safely.
-The first native guard stop retains its cause (session lock, physical input, or raw-input read
-failure), phase and milliseconds since injection opened. Input metadata is limited to keyboard,
-mouse movement with signed deltas, button, wheel or other, and the extra-information marker
-when that device provides one. No key codes, button identities, wheel values or text are logged.
-The transcript and `session-result.txt` retain this snapshot before the fixture closes; later
-events cannot overwrite the first cause. These diagnostics do not relax or retry a stopped gate.
+- PresentMon starts first, filtered by the product's executable name. All its rows must match the
+  one process the run launched.
+- The run waits up to 3 s for the brain and both its workers, records for 3 s, and stops the trace.
+  The shell quits on its own after 8 s, and every process must exit cleanly.
+- The dock's chain is the one that presented at a sync interval above 0 and showed a present. A
+  chain that never waits is a fill shader's own visual, which NativeShell hosts once it has
+  settled ([shell-nsh.md](shell-nsh.md)). No waiting chain, or several, leaves the launch
+  unmeasured rather than guessed.
+- The trace doesn't name windows, so the run also looks at the launch's visible windows about every
+  4 ms until the trace stops. If it saw any but the dock and the dock's hit proxy, the launch is
+  unmeasured: a dock that presented once has no row, and another window's chain could stand in for
+  it. `windows.txt` keeps what it saw. A window that shows and hides between two looks isn't seen,
+  so the launch is also not measured when any gap between looks, from the process's creation until
+  the counted chain first showed a frame, could hold two frames of the primary display (13.9 ms at
+  144 Hz). `longest_window_gap_ms` in `cold.tsv` is that gap.
+- PresentMon 2.6 leaves out each chain's first present. From that chain's first CSV row the run
+  derives it: present = `QPCTime − msBetweenPresents`, displayed = the row's display time
+  `− msBetweenDisplayChange`, in checked QPC arithmetic. If a lost graphics device made the dock a
+  new chain after a single present, that first present is missed and the time reads late, never
+  early. A chain's rows must be in time order. The present needs only its own positive
+  interval. When the row is dropped, or its display interval is zero, `NA` or would put the
+  display before the present, the display is unmeasured (`NA` in `cold.tsv`), never inferred.
+  `seed.txt` keeps the raw row.
+- Process creation comes from `GetProcessTimes`, mapped from its UTC time through a precise
+  UTC and QPC bracket of at most 1 ms. The limit reads the conservative upper bound;
+  `anchor_estimate_ms` is not a physical lower bound, because the creation time's own granularity
+  is outside that bracket.
 
-Before an approved session, `cargo xtask input-quiet <seconds>` observes the same raw-input guard
-on a hidden window for an explicit 1–120 seconds. It prints content-free event classification,
-motion deltas and marker, including whether the guard would exempt a tagged event. Raw-input
-read failures are reported, not mistaken for a quiet desktop. It sends no input, never activates
-a window or launches the product, and removes its registrations when it ends. Running it on the
-reference machine still needs the owner's measurement window; building it does not start it.
-
-The product's separate `FOCUS_INPUT_MARKER` is accepted only on a zero-motion relative mouse
-event with no buttons or wheel; marked movement, absolute positioning and other devices remain
-physical input. Post-open owned product focus is still required by the focus phase. Pre-open
-quiet/foreground checks remain conservative if delayed focus work leaves the fixture unsettled.
-
-Good, Off, Broken and Unrated remain separate human results, not approval tokens or substitutes
-for measured gates. An Off or Unrated result needs owner disposition, but does not cancel already
-authorized measurements after Ready. If Ready is absent, the session stops without injecting.
-
-### Fixed automated order and bounds
-
-A scratch profile needs `onboarded = true` in its `config.toml`, or the onboarding window
-opens, takes focus and uses up the double-tap.
-
-Each automated phase launches a fresh stable shell PID at normal priority under the same
-fixture lease. Idle alone gets a 120-second product bound; every other phase gets 90 seconds,
-with its input cutoff at least 13 seconds before cleanup (77 seconds for instrumented phases).
-The whole session has a one-hour limit and reserves another 30 seconds for final
-cleanup; a phase cannot begin without its complete budget.
-
-1. The idle CPU row calibrates three saturated 2-second trials, settles for 30 seconds and
-   samples for 60. It sends no motion or input and omits the gate observer. Calibrated cycles
-   are the CPU gate, with GetProcessTimes alongside; the limit is 1% of one core. DWM and private
-   bytes are retained too.
-2. Resting receipts run for 20 seconds; the motion receipts return with the pull (C2a). The harmless EDIT covers the tested area. Only actual EDIT/proxy recipient counts,
-   screen points and QPCs prove delivery; WindowFromPoint checks alone are not receipts.
-   Every required category needs stable native and measured display coverage. Rest additionally
-   needs displayed-body receipts at the line's center and edge. Dropped-only or otherwise unavailable display evidence makes the phase
-   incomplete even when native routing succeeded.
-   Hovering the body opens the peek; candidate points exclude its rectangle so that
-   later receipt trials cannot target the panel instead of the proxy or covering EDIT.
-3. Hover runs after the resting receipts: 100 pointer entries onto the dock. Before each entry,
-   once the previous cycle has hidden the peek, it waits 1–8ms in a fixed jitter. After the entry
-   it waits a fixed 100ms, checks that the peek is visible, then leaves and waits until it hides.
-4. Focus requires a visible, foreground typing surface before typing a known draft. It dismisses
-   through local Esc, reopens, double-taps again while active, then clicks a second top-level
-   fixture window, distinct from the previous foreground. After the Dismissed mark, typing must
-   be hidden and that second window must still be foreground 300ms later. A guarded EDIT click
-   returns to the original fixture before closing the alternate. Both reopens use the non-content observation
-   to check draft preservation. Normal Esc dismissal must return foreground to the fixture;
-   there is no SetForegroundWindow workaround. Ordinary Esc must then reach the EDIT.
-5. Layouts types AltGr characters under two layouts and then holds the shortcut once
-   ([the hold to talk rows](#the-hold-to-talk-rows)).
-6. Free and fixture-contested global Esc use separate products but the same fixture. Contested
-   fallback visibility must exist before pointer movement and persist after leave.
-7. A separate bounded contested-Esc product exercises the rendered Stop button, using its
-   observed rectangle and exact owned panel HWND rather than a guessed coordinate. After the
-   guarded click, wanted/Stop visibility must clear. The fixture then releases its own Esc
-   reservation so ordinary Escape can reach the EDIT
-   with an EscapeIgnore acknowledgement. The idle fixture proves clearing this affordance,
-   not cancellation of a nonexistent backend request.
-
-Every instrumented phase also checks the observer's mask commits: each must own exactly its hit
-proxy, except a Kumo pull's, which the shell records as an empty mask over an area grown from the
-dock. No phase or cold start is meant to pull, so every reader of the observer refuses one, and
-a phase fails with `Kumo pull during <phase>`. Each phase's `pulls.txt` holds its count and
-whether the observer read completely.
-
-The layouts phase runs after focus, and Listening runs only in `hold-gate --speech`; both are
-described in [the hold to talk rows](#the-hold-to-talk-rows). Recursive read-only registry snapshots of the language settings, with
-missing-key/read status, are compared after the phases even on failure; any difference stops
-the session and is never repaired.
-
-For instrumented phases, a PID-filtered warm trace has an 8-second fixed backstop. Three
-input-free repaints and a guarded wait produce a completed CSV that must have zero loss and one
-eligible dock swapchain before the main trace starts. The main trace is seeded with six repaints
-100 ms apart, because a new trace records nothing for roughly its first 200 ms, sometimes longer.
-A resting dock doesn't paint again, so the resting-receipts phase fails a main trace with no
-present on the dock swapchain as a missed dock seed; the other phases don't check it.
-
-Every main-trace swapchain has the same first-present seed rule, including the status panel.
-The v1 CSV parser accepts a finite negative `msUntilRenderStart`: GPU work can start before
-the Present call. Other timing columns, including `msUntilRenderComplete` and `msUntilDisplayed`,
-remain nonnegative. The render-start offset does not change present/display endpoints or gate
-budgets; those still use raw QPC and the validated display delay.
-Joins consider that derived seed alongside raw rows, using the same uniqueness, drop and reuse
-checks. Reports retain each sample's CSV/seed provenance and the seed derivation; raw CSV rows
-stay unchanged. A seed is eligible only when the first emitted row is displayed, its
-`msBetweenDisplayChange` is positive, and the reconstructed seed display is at or after the
-seed present. PresentMon 2.6 initializes the swapchain's previous display timestamp to zero;
-`SeedFromFirstPresent` updates it only for a displayed seed, and `DeltaUnsignedMilliSeconds`
-returns zero when either timestamp is zero. Thus a positive first-row display interval proves
-the suppressed seed was displayed. Zero, missing or inconsistent display evidence leaves the
-seed ineligible even for present-only gates; raw present endpoints do not require this proof.
-The first emitted row's `Dropped` bit belongs to that row, not its seed; a dropped row cannot
-provide the display proof. Undisplayed-motion counts use raw rows only.
-
-Main trace backstops are fixed per phase:
-
-| Phase | Main backstop |
-| --- | ---: |
-| Hover, resting receipts | 30s |
-| Focus, layouts | 20s |
-| Listening, each batch | 40s |
-| Free Esc, contested persistence, Stop button | 10s |
-
-CPU rows have no main input trace. Normal completion stops only this harness's uniquely named
-ETW session earlier. The trace is
-finished and validated even if the trial fails, before the owned product exits and flushes its
-observer close/end records. A fresh PID requires a fresh warm validation.
-
-Immediately after the main trace starts, the input deadline is tightened to the earlier of the
-product cutoff and two seconds before that phase's trace bound. Acknowledged downs are
-released and the EDIT is uncovered before any potentially slow trace-finish wait, on both
-success and failure.
-
-After injection has opened, any physical input, lock/desktop change, foreign foreground/capture/menu/move loop,
-or phase error stops the whole session. A foreign foreground stop names only its process id
-(`foreground_pid=<n> owned=false`); the run's before and after process lists resolve the image.
-An empty foreground (pid 0) is allowed for at most 100 ms from its first sample, because
-activation handed to another process's window completes asynchronously. Only an owned window
-in front ends that grace; a foreign pid still stops at once, and a longer NULL stops with
-`foreground_pid=0` and its duration. Nothing is sent while the front is empty, except cleanup's
-releases of acknowledged downs. Each phase records the graces it used and the longest in
-`null-foreground.txt`, counting a grace still open at its end as its own.
-Cleanup releases only acknowledged injected downs,
-closes only owned windows/processes gracefully, and retains
-all errors. It never force-kills another process or repairs language settings. Cursor restoration
-is skipped after any abort, and otherwise remains guarded and confined to owned destinations.
-Actual Alt-Tab into owner applications remains manual or unmeasured.
+`cold.tsv` ends with nearest-rank p50, p95 and maximum; no outlier is dropped. These are fresh
+processes, not a cache-flushed boot: OS caches aren't purged. Launch 1 starts a profile already
+marked onboarded, so onboarding's own start cost is unmeasured.
 
 ### Offline drawing timing
 
@@ -960,7 +850,7 @@ or pointer motion. The recorded Responses plot is followed by three labeled synt
 steps in the same drawing. The run starts no build. Its trial deadline does not include
 all setup and the shared job's cleanup backstop.
 
-The timing endpoint is the same for every shell: the brain stamps each step's `StepShown` as
+The timing endpoint is the same for both shells: the brain stamps each step's `StepShown` as
 the control pipe delivers it, and a shell sends that at the counted paint. First step byte to
 that stamp is the timing of record, `first_step_byte_to_shown_ms`, and the receipt is
 refused without one for every step. The GPUI shell's opt-in observer also marks readiness,
@@ -972,7 +862,8 @@ matched”; it does not infer a display time from other surfaces.
 session that has just started, which includes any wait for a drawing device. It is information
 beside the timing of record, not a bar.
 
-`--nsh` times NativeShell's shell, staged as `kumochi.exe`. It has no observer: a Gate
+The run times NativeShell's shell, staged as `kumochi.exe`, unless `--gpui` says the pinned shell
+is the old one. NativeShell has no separate observer: a Gate
 build's `--draw-timing` asks the same question once its pair admits turns and the drawing
 stage it woke, as a hold's start would, reports `Warmed`, so step 0 times a stage that is warm
 by then, through the same submission a typed send makes, and the shell quits on its own after 30 seconds.
@@ -982,9 +873,27 @@ clock) when the presenter accepts the step as shown, and `lag_us` is how long be
 answered the presented frame that counted its paint. The report takes the lag off to get
 `accepted_paint_qpc` and gives `first_step_byte_to_accepted_paint_ms`, the endpoint the GPUI
 observer gives. It is stamped after the present returns; GPUI's observer stamps its paint before presenting.
+The shell reads its clock on both sides of the counter and dates the counter by the middle. If the
+two are more than 100 µs apart it writes no row, and the trial fails.
 Each row must name the brain's exact step and fall between its pipe queue and `StepShown`
-stamps. A NativeShell trial isn't narrated. The narration-time
-field is zero with the current presenter; authored entrances and delays still count.
+stamps. Before publishing a NativeShell trial, the report also requires a `draw-rest.stamps`
+row for each counted paint, in paint order, matching the shell PID, run, scene and index.
+
+```
+rest <pid> <run> <scene> <index> <ready_qpc> <active_qpc> <route> <woke> <due_us> <pump_us> <tick_us> <frame_us>
+```
+
+Readiness and activation are input-counter ticks between the brain's pipe queue and the
+reconstructed stage answer. `route` is `watchdog`, `frame`, or `other`. Ages are microseconds
+before activation: the watchdog deadline and pump wake (`due_us`, `pump_us`), and the scheduled
+tick and frame callback (`tick_us`, `frame_us`). `woke=0` means both watchdog ages are absent
+and stored as zero; with `woke=1`, a watchdog age can still be zero. Frame ages are zero on
+non-frame routes. Watchdog history on a frame route does not establish causality. The shell
+file has no header; the retained copy starts with `frequency <hz>` and then keeps the rows as
+written.
+
+The narration-time field is zero with the current presenter; authored entrances and delays
+still count.
 The report estimates narration overlap only if a narrated predecessor reserves time
 beyond its entrance.
 
@@ -1003,8 +912,35 @@ drawing clock reads or file writes. Their cost has not been measured end to end.
 
 With `KUMOCHI_DRAW_NARRATED=1` beside the Gate draw fixture, the Brain's replay gives its three
 timing steps `start: speech`, each with its own fixed sentence for the local spoken-replies
-voice. The recorded plot stays step 0. The Brain and the shell accept only `1`; the shell
-reads the variable only once it admits the fixture, so it never refuses any other launch.
+voice. The recorded plot stays step 0. The Brain accepts only `1`, and so does the old shell, once
+it admits the fixture.
+
+Nobody hears the voice. A Gate shell started with the variable plays it on the real output
+device and blanks each buffer as the last thing its callback does, after taking the timing and
+the level from it. So the onsets are the device's own, and the computer's volume stays as it is.
+
+NativeShell asks the narrated question once its own session reports Spoken replies ready, on top
+of what the Plain one waits for, and it looks again at each link event. It has no deadline of its
+own: if the voice never comes, the shell quits after 65 seconds with nothing drawn, and the trial
+fails. As each step activates on the narrated pair, it adds a row to `draw-onset.stamps`, beside
+its paint stamps:
+
+```
+onset <pid> <run> <scene> <index> <qpc> <ago_us> <conducted>
+```
+
+`qpc` is the input counter just after the step activated, and `ago_us` is how long before that the
+conductor predicted its speech would start, so the report takes one off the other to get the
+onset. `conducted=0` means the step activated on its authored clock, a silent fallback, with
+`ago_us` zero. Each row must name one of the brain's steps and fall between that step's pipe queue
+and accepted paint. The counter is dated as a paint's is; a wider pair of reads leaves the onset
+missing. NativeShell stamps neither the handoff to the speaker nor the Allow.
+
+When the speaker reports the last step's speech over, heard or not, the shell adds
+`ended <pid> <run> <scene> <index>`. Without that row the last step's onset counts as missing, so a
+trial whose shell quit during the last sentence can't pass.
+
+The rest of this section is the old shell's, up to the Brain's receipt, which both share.
 
 The shell submits the narrated fixture only once its own session reports Spoken replies
 ready and the brain has acknowledged its Conducted output registration, so the first sentence
@@ -1048,29 +984,59 @@ carried and the output rate. That mark never waits for the receipt's lock. A mar
 it busy is dropped, and a `speech_lost` row counts it; the rows after the first missing
 segment go too.
 
+#### Screen marks replay
+
+With `KUMOCHI_DRAW_MARKS=1` beside the Gate draw fixture on Windows, a screen hold gets a
+picture and the replay answers it with recorded screen marks, so the marks' native rows run with
+no account and no model. Nothing captures the screen: the screen worker's capturer is swapped
+for one that fills the frame with a grey checkerboard the size of the monitor nearest the hold's
+point, with that monitor's bounds and DPI. The rest of the hold is the real one: the shell's
+release starts its watch, the worker seals and shrinks the frame, and the run carries the
+picture. The replay lists its model as taking a picture, answers every first round that carries
+one with `fixtures/responses/draw_screen_marks.json` (a box with its label, an underline and an
+arrow, kept inside 720 by 460 picture pixels, so they land on any 16:9 or 16:10 display's
+picture; a portrait or 32:9 display's picture is smaller and refuses the steps outside it), and
+any other with nothing, so the draw-timing prompt itself draws nothing. Each run's marks begin
+a scene named for the run, the recorded name plus `-<run>`: the next hold clears them, and a
+cleared scene name never begins again in its thread.
+`KUMOCHI_DRAW_MARKS=overlap` answers with `draw_screen_marks_overlap.json` instead: a rear box
+at picture `[120,120,240,60]` and a later front box at `[240,120,240,60]`, whose top edges share
+the span from 240 to 360, for the rows that pick between overlapping ink. A hold's audio never
+reaches the speech model: its words are the fixed `Mark the fixture's screen.`, so a hold with
+no words starts its run. Its audio also skips the check that ends a quiet hold empty, so a quiet
+room at night still starts one; the hold still needs its microphone audio to arrive, as any hold
+does. The Brain decides marks mode once at start. It refuses any value but `1` or `overlap`, the
+narrated hooks beside it, any OS but Windows, and the variable on a start without the drawing
+replay. Only then does it start its screen worker with `--screen-marks`, which logs that it
+generates pictures and never opens a capture; the plain `--screen` worker never reads the
+variable. A contained worker must not decide this from an inherited environment.
+
 #### Narrated drawing timing
 
 `xtask draw-timing <transcript> --narrated <fps> <models-dir> [--prebuilt] <shell-sha256> <brain-sha256>`
-runs the same trial with the [narrated hooks](#narrated-drawing-hooks) on. The run copies the
+runs a trial with the [narrated hooks](#narrated-drawing-hooks) on, NativeShell's unless `--gpui`
+follows `<models-dir>`. The run copies the
 voice from `<models-dir>/spoken-replies`, checked against the manifest, into its own models
 folder. It lists the voice as installed with talk-back on, and sets `max_frame_rate` to
 `<fps>`, which must be one of the caps a user can pick. Use 144 on a 144 Hz display and 60 for
 the capped trial: Automatic would pace at 60 or 72 by display. A cap never changes the display
 mode. The product pacer divides the refresh by the smallest whole number that brings it to the
-cap or under, so 60 on a 144 Hz display draws at 48 fps. The run plays audio.
+cap or under, so 60 on a 144 Hz display draws at 48 fps. The run needs an output device and makes
+no sound.
 
-The trial stops the app only after all four paints and the last step's speech outcome: its
-`draw_spoken` row, or an onset with `conducted=0`. So each sentence's final audio is in before
-the Brain writes its receipt, all under the trial's 90-second deadline. The report prints
+NativeShell quits on its own after 65 seconds, under the trial's 90-second deadline. The old shell's
+trial stops the app only after all four paints and the last step's speech outcome: its
+`draw_spoken` row, or an onset with `conducted=0`. The report prints
 `speech_rows` and `speech_lost`, and leaves out the Plain recipe's step 3 after-delay, which
 the narrated recipe doesn't have.
 
 Each speech step becomes one row of `skew.txt`, with the run, scene, step index, onset and
 paint times from the drawing call, signed skew (paint minus onset), the display refresh rate
-and the frame cap, the narrate → Allow and Allow → onset splits, and `derived_gap_us`. That gap
+and the frame cap, the narrate → Allow and Allow → onset splits, which are `NA` for NativeShell,
+and `derived_gap_us`. That gap
 is derived, not observed: the step's onset minus the previous step's onset and the previous
 segment's synthesized length. `state` is `measured`, `silent` or `missing` (no onset row,
-or an unmapped one). `refresh_hz` is the display mode from `environment-before.txt` and
+an unmapped one, or a last sentence that hadn't ended). `refresh_hz` is the display mode from `environment-before.txt` and
 `environment-after.txt`. The trial fails if the two differ. A summary line follows with
 p50, p95 and max of signed and absolute skew, nearest rank, over the measured steps. `met` is
 `1` or `0` for whether p95 absolute skew is at most 50 ms, but only when every speech step
@@ -1082,183 +1048,6 @@ Each file must hold steps 1 to 3, in order, of one nonzero run and scene, with t
 that agree with their state and a cap a user can pick. It refuses a byte-identical repeat of
 an earlier file and files that mix refresh rates or caps. A fresh profile numbers its runs
 from one, so two launches may share a run and scene. Summarize each cap's trials separately.
-
-### The hover-only idle session
-
-`hover-gate <path-session.txt>` runs the hover phase alone, with the same transcript, evidence
-directory, fixture, guards and PresentMon bounds as `gate-session`. Only the opener differs.
-Nobody presses Ready. The runner waits until `GetLastInputInfo` shows ten minutes away.
-The fixture checks again during its single-use prepare; input between the runner's check and
-prepare aborts the run rather than retrying. A successful prepare grants one mouse-only
-activation admission and registers the native foreign-input guard before any injected event.
-The ordinary keyboard gate remains closed.
-
-The exact stdout line `activation_native_guard=armed` is flushed after native preparation
-and before the first mouse event. This is the outside watchdog's handoff contract: only that
-line transfers owner-input monitoring to the native tagged-input guard, before our own click
-changes the last-input tick.
-
-The runner temporarily raises only the fixture above other windows, without activating it.
-It chooses a harmless point inside the fixture EDIT and checks both the exact window and its
-process with `WindowFromPoint` immediately before moving the pointer and again before clicking.
-A stale snapshot, wrong point, foreign capture/menu or interrupted admission stops the run.
-If pre-move admission is refused, a fixed reason names its first failed check without reporting
-key identities, window handles or pointer coordinates. When that check is `edit_not_at_point`,
-the refusal also says what the look hit instead: its class and executable basename, whether it
-was nothing, the fixture's root, another fixture child or window, or someone else's window, and
-whether the fixture root is visible, topmost and at the frame it chose, and which frame that was
-(`preferred`, `right`, `left`, `lower`, `upper` or `shifted`). It also says whether the hit's
-top-level window is topmost, whether DWM cloaks the root (`no`, `app`, `shell`, `inherited`,
-`mixed` or `unread`), whether the root and the EDIT are `layered`, `transparent`, both or
-`opaque`, whether the EDIT is visible and enabled, and where the root sits against the
-foreground window in the Z order (`above_foreground`, `below_foreground`, `is_foreground`,
-`no_foreground` or `unread`). These are read straight after the look without another hit
-test. Any fact that can't be read, including a frame origin the fixture
-couldn't publish or that isn't a valid frame, reads `unread`. Publishing the origin is best-effort
-and never stops the fixture. A target that goes stale after admission
-and an OS `SendInput` refusal keep their own existing messages. The surrounding refusal still names
-the foreground executable and its PID, as before. The refusal remains terminal.
-Only tagged mouse input is allowed at this stage: no Alt-key trick, `AttachThreadInput`, or
-message/input to another app is used. The unattended fixture is created topmost and shown without
-activation, so it starts above the foreground window. Without the foreground right, a topmost
-raise sent while another app's maximized window was in front returned success on the reference
-machine and still left the root below it; a root born topmost sat above that window and stayed
-there. The attended fixture keeps its normal band. The prepare doesn't trust the raise's return
-value: it reads the fixture's extended style back and, if the fixture isn't topmost, refuses with
-its own fixed code, before the guard is announced armed and before any hit test. Just before the
-prepare is sent, the runner reads, changing nothing, whether the root is visible and topmost, its
-Z-order word against the foreground window and the milliseconds since the runner found the root.
-Only a failed prepare and an `edit_not_at_point` refusal report that read. Finalization returns the
-fixture to the normal band, even though it was born topmost, because the rest of the session
-expects it below the product's own topmost windows. It reads the style back after the demotion,
-and a style it can't read or a fixture still topmost fails the finalization.
-If that request fails or cannot arrive, the run refuses and closes its owned fixture instead.
-The demotion follows only a raise, so a prepare that refuses before raising leaves the fixture
-in the band it was born in, and only ending the fixture takes it away. Any failed session ends
-its fixture promptly: a window the runner knows gets `WM_CLOSE` and 2 s to close, then the
-runner terminates the fixture through its own process handle and waits at most 1 s to see it
-exit. A fixture whose window discovery never found, such as one that showed only after
-discovery gave up, is terminated at once. So a topmost fixture outlives a failed opener by at
-most about 4 s: the 1 s limit on the uncover request, the 2 s close grace and the 1 s exit check.
-Only a clean session waits for the fixture until the session deadline.
-
-After the click's receipt, the runner waits up to 250 ms for the fixture's root to come to the
-front, because activation completes asynchronously. An empty front or another window of the
-fixture's own process keeps it waiting; a foreign foreground, any input or a moved pointer ends
-the wait at once and refuses. `opener.txt` records the wait as `root_wait_ms`.
-If the confirmation that ends the wait refuses, it names its readings, each against its condition:
-`look` is `calm` or the first obstruction's word, `pointer_offset` and `receipt_offset` are the
-pointer's and the receipt's offsets from the click point in pixels (`none` with no receipt),
-`receipts` is the EDIT's receipt count, and `foreground` says what held the front against the
-root (`fixture_root`, `fixture_other_window`, `foreign` or `nothing`). The refusal also gives
-the wait's `root_wait_ms` and the foreground window's class and executable basename, read at
-the confirmation. It reports no titles, window text, handles or absolute coordinates.
-
-The native fixture must acknowledge the tagged click and be the exact foreground window with
-its EDIT focused before publishing Ready. The click changes the last-input tick, so only its
-acknowledged completion may establish the quiet-second stamp; foreign input never resets an
-admission into validity. The unchanged quiet second then opens normal keyboard injection.
-Foreign input, a lock, deadline or ownership mismatch ends the idle activation permanently.
-Pointer restoration still skips destinations outside the owned windows.
-
-```mermaid
-stateDiagram-v2
-    Waiting --> Activating: ten minutes away and guarded desktop
-    Activating --> Quiet: owned click receipt and exact foreground
-    Activating --> Aborted: input, ownership or deadline failure
-    Quiet --> Open: guarded quiet second
-    Quiet --> Aborted: foreign input or guard failure
-    Open --> Aborted: foreign input or guard failure
-```
-
-Refusal diagnostics include the foreground PID and executable basename and whether the input
-desktop is `Default`. Unavailable queries are reported as absent values, not treated as safe.
-No window title, full executable path or desktop name is logged. A physical Ready press during
-this task is refused. `gate-session` keeps its existing physical Ready path and feel verdicts;
-this separate admission never opens its keyboard gate early.
-
-### The unattended measured session
-
-`measure-gate <path-session.txt>` runs every measured phase of `gate-session`, with the same
-transcript, evidence directory, fixture, guards and PresentMon bounds, behind `hover-gate`'s
-idle opener. It has no Ready and no feel verdicts: it prints that, and its `owner-feel.txt`
-says `not_part_of_this_run`. The physical Ready in `gate-session` stays the only handoff for
-the owner's feel verdicts; the measured phases may also run unattended after ten idle minutes.
-Fixture requests distinguish a send failure, a Windows-reported timeout, and a delivered
-refusal. The unattended prepare refusal records the fixture's numeric code and a fixed reason,
-such as a non-Default input desktop, guard registration failure, insufficient idle time or input
-arriving during arming. These diagnostics neither retry a refusal nor change input admission.
-The unattended fixture starts clear of the cursor and returns to that frame after a cover phase.
-If no placement avoids the cursor or the still-hidden frame is already under it, startup refuses
-with exit code 13 without showing the window. Physical Ready uses the original frame. The
-unattended opener still refuses all queued input during arming; the refusal now records only
-the high-word category mask from `GetQueueStatus(QS_INPUT)`. There is no cursor restoration at
-activation. At session end the existing guarded restore moves only to a freshly verified owned
-point, and only after a successful session and cleanup; otherwise it leaves the pointer where it
-is. Because the fixture starts clear of the cursor, the starting point is usually not owned, so
-the restore usually skips. Once a session exists, its `final_cursor_restore` line names the restore
-outcome (`failed` if the restore itself erred). `pointer_left` says whether Windows accepted a
-move of the session's own with no completed restore after it; it is not a measured displacement.
-Every gate session then ends with `final_cursor=x,y`, sampled after the attempt to close the
-fixture and wait for it (not a confirmed close), or `unread`.
-
-### The hold to talk rows
-
-`hold-gate <path-session.txt> [--prebuilt <shell-sha256> <brain-sha256> [--speech <models-dir>
-<natives-dir>]]` runs the two hold to talk rows behind `hover-gate`'s idle opener, with the same
-transcript, evidence folder, fixture, guards and PresentMon bounds. With `--prebuilt` it starts
-no Cargo: it stages the pinned sibling images the way
-[prebuilt cold-start](gate-identity.md#prebuilt-idle-and-cold-start) does. `measure-gate` and `gate-session` run the layouts row too, never
-the Listening row.
-
-- **Layouts (AltGr typing).** German `00000407` and Spanish `0000040A` are loaded in turn in the
-  foreground fixture. Each types AltGr+Q (German) or AltGr+2 (Spanish) and then AltGr+E, and the
-  EDIT must hold exactly `@€`; no text is printed. From the AltGr press to the next left
-  Ctrl + left Alt make, no `hold warm` or `hold recognized` callback may fall, so AltGr's
-  synthetic left Ctrl never starts the shortcut. Then one held left Ctrl + left Alt must be
-  recognised by a callback after its own make. Once the product has quit, its whole log must
-  hold exactly two `hold warm`, two `hold recognized` and no `input opened`, so a late line
-  can't slip past the live check. The Gate copy has no speech model, so that hold ends in the Not installed
-  notice and opens no microphone. The fixture's original layout and the loaded-layout list are
-  restored and checked. `phases.tsv` counts three checks per layout: the typed pair, the quiet
-  AltGr window and the recognised hold.
-- **Listening (hold recognised → Listening on screen).** Only with `--speech`, which needs
-  `--prebuilt` images whose brain was also built with `kumochi-brain/gate-fixture`: the run has no
-  account, and the brain admits a hold only while a connection is ready, so without the fixture
-  route every hold ends in `voice failed reason=no-connection` before its microphone opens. The
-  fixture reads `ChatGPT` ready and fails every run at once without sending anything, and the
-  run's fresh profile has no account to reach; `hold-gate` refuses a prebuilt brain without it. The
-  images are
-  staged into the run's own `bin`, and before the first batch speech input's model files are
-  copied from `<models-dir>/speech-input/` (an installed models folder) into the launch's own
-  models folder and the native runtime from `<natives-dir>` beside the staged brain, each checked
-  against the manifest's size and SHA-256; nothing downloads and nothing lands outside the run.
-  The run's own settings then list speech input as installed, with Hold to talk on.
-  Ten batches, each its own launch inside the shell's two-minute quit bound and one main trace,
-  wait up to 20 s for `speech input ready=true` before their trace starts, and then make 10
-  holds: each keeps the keys down until
-  `listening on`, and 150 ms more, then releases, waits for a `listening off` after the release
-  and 1.5 s more. **Each hold opens the real microphone**; the audio stays in the brain and is
-  never stored. A silent hold starts no turn; transcribed noise would start a turn that the
-  fixture fails at once. The clock
-  starts at the native callback that recognised the hold and stops at the submission of the
-  present (PresentMon's `QPCTime`, its PresentStart) of the first dock frame painted between
-  `listening on` and `listening off`, whatever its `Dropped` flag. PresentMon credits at most
-  one present per window per DWM frame, and the dock and the panel are both DirectComposition
-  swapchains, so when the panel presents in the same frame the dock's present can be marked
-  dropped although it may have been shown; `Dropped` isn't used for that reason. Recognition → display
-  comes only from a row with `Dropped` = 0 and an `msUntilDisplayed`, or from the validated
-  first-present seed described above ("Every main-trace swapchain has the same first-present seed
-  rule"), which is reconstructed from the
-  swapchain's first emitted row. It is never inferred from another swapchain, and is reported with its coverage (how many of the
-  attempted holds have a measured display); key-down → that present is reported too, and neither is gated.
-  The gate (owner, 2026-11-27: option A) splits the holds: each launch's first hold is cold and
-  every one must be ≤150ms, and the other 90 are warm, at p95 ≤40ms over all attempted warm holds.
-  A hold that never reaches Listening or a present fails its batch. The span covers the brain's admission
-  round trip, the microphone start and the paint, so it is a target for the current input
-  model, not the old chord → Listening figure. Each `listening-NN/listening-joins.txt` holds
-  its batch's samples, and the evidence folder's `listening-display.txt` the summary lines, cold
-  and warm labelled apart.
 
 ## Voice hold authority
 

@@ -7,18 +7,23 @@ use kumochi_protocol::message::{
     ControlToBrain, DataToShell, RunId, SceneHeader, SceneId, SceneSnapshotChunk,
 };
 use kumochi_scene::{
-    Record, SceneEvent, Step, parse_screen_draw_record, record::ScreenDisplay, screen,
+    Record, SceneEvent, Step,
+    geom::{Rect, Vec2},
+    layout::CardRect,
+    parse_screen_draw_record,
+    record::ScreenDisplay,
+    screen,
     text::Bounded,
 };
 
 use super::super::{AdmitJob, Broken};
 use super::{
-    Effect, FRAME, GENERATION, LIVE, Presenter, RUN, Shaper, arrive, begin, commit_as, controls,
-    credit, data, described, jobs, live, logged, ms, only_admission, only_job, presenter, recovery,
-    rect, scene_ids, snapshot,
+    Effect, FRAME, GENERATION, LIVE, Presenter, RUN, Shaper, arrive, begin, clear_drawing,
+    commit_as, controls, credit, data, described, jobs, live, logged, ms, only_admission, only_job,
+    presenter, recovery, rect, scene_ids, snapshot,
 };
 use crate::input::TalkHeld;
-use crate::platform::screen_watch::{Changed, Sources};
+use crate::platform::screen_watch::{Changed, Sources, Unstarted};
 
 /// The newest run named when the keys came up; [`RUN`] is the hold's.
 const AFTER: RunId = RunId(4);
@@ -52,12 +57,16 @@ struct Scripted {
 }
 
 impl Sources for Scripted {
-    fn start(&mut self, changed: Changed, held: TalkHeld) -> bool {
+    fn start(&mut self, changed: Changed, held: TalkHeld) -> Result<(), Unstarted> {
         let mut log = self.log.borrow_mut();
         log.starts += 1;
         log.bit = Some(changed);
         log.held = Some(held);
-        self.starts
+        if self.starts {
+            Ok(())
+        } else {
+            Err(Unstarted::NotNow)
+        }
     }
 
     fn stop(&mut self) {
@@ -160,8 +169,312 @@ fn shown() -> (Presenter, Instant, Rc<RefCell<Log>>, Vec<Effect>) {
     (presenter, now, log, effects)
 }
 
+#[test]
+fn a_terminal_watch_with_no_remaining_mark_releases_the_scene_before_expiry() {
+    use super::super::DismissTarget;
+    use super::super::snapshot::Source;
+    use crate::threads::{DrawingKey, StoredDrawing};
+    use kumochi_protocol::message::ThreadId;
+    use kumochi_scene::Handle;
+    use kumochi_scene::deferred::Deferred;
+    use std::sync::Arc;
+
+    let (mut presenter, now, log, effects) = shown();
+    presenter
+        .completed(only_job(effects).run(&mut Shaper), now)
+        .expect("prepared mark");
+    presenter.advance(GENERATION, now).expect("activated mark");
+    let now = ms(now, 2_000);
+    presenter.sample_at(now).expect("sampled mark");
+    let frames = presenter.frames();
+    frames.borrow_mut().shown = true;
+    assert!(!frames.borrow().paint(|_, _| Ok::<_, ()>(())));
+    assert_eq!(
+        presenter.take_shown(GENERATION)[0]
+            .expect("mark shown")
+            .index,
+        0
+    );
+    presenter.begin_painted(now);
+    presenter.run_ended(RUN, now);
+    let target = DismissTarget::Mark(MARKS, Handle::new(1, 0).expect("only mark"));
+    assert_eq!(presenter.dismiss_targets(), [target]);
+    let effects = presenter
+        .dismiss_presented(target, ms(now, 100))
+        .expect("dismissal");
+    assert!(
+        !presenter.holds_scenes(),
+        "ordinary Esc must not clear a hidden terminal scene"
+    );
+    assert_eq!(presenter.marks_owner(), None);
+    assert_eq!(counts(&log), (1, 1));
+    assert_eq!(controls(&effects), [&cleared(&[MARKS])]);
+
+    let stored = StoredDrawing {
+        key: DrawingKey {
+            thread: ThreadId(1),
+            scene: LIVE,
+        },
+        request: 1,
+        source: Deferred::new(
+            Source {
+                scene: LIVE,
+                header: super::header(),
+                revision: 1,
+                committed: 1,
+                log: vec![SceneEvent::Step {
+                    revision: 1,
+                    step: Arc::new(rect("history")),
+                }],
+            },
+            0,
+        ),
+    };
+    let replay = recovery(
+        presenter
+            .show_preview(stored)
+            .expect("history can now own the host"),
+    );
+    presenter
+        .completed(replay.run(&mut Shaper), ms(now, 101))
+        .expect("replayed");
+    assert!(presenter.preview_shown());
+}
+
+#[test]
+fn a_callout_that_sits_out_does_not_keep_a_dismissed_terminal_watch() {
+    use super::super::DismissTarget;
+    use kumochi_scene::Handle;
+
+    let (mut presenter, now, log) = watched();
+    assert!(release(&mut presenter, AFTER, now).is_empty());
+    presenter.screen_run(RUN, now);
+    data(&mut presenter, begin_frame(MARKS), now).expect("screen scene");
+    let frames = presenter.frames();
+    let callout = br#"{"step":{"id":"callout","put":[
+        {"callout":{"id":"c","target":{"box":[600,300,80,40]},"text":"Save","enter":"none"}}
+    ]}}"#;
+    let fence = br#"{"step":{"id":"fence","put":[
+        {"highlight":{"id":"t","target":{"box":[550,270,180,26]},"enter":"none"}},
+        {"highlight":{"id":"b","target":{"box":[550,344,180,26]},"enter":"none"}},
+        {"highlight":{"id":"l","target":{"box":[560,301,36,38]},"enter":"none"}},
+        {"highlight":{"id":"r","target":{"box":[684,301,36,38]},"enter":"none"}}
+    ]}}"#;
+    for (index, source, when) in [
+        (0, callout.as_slice(), now),
+        (1, fence.as_slice(), ms(now, 1_000)),
+    ] {
+        let Record::Step(step) = parse_screen_draw_record(source).expect("screen step") else {
+            panic!("step");
+        };
+        let effects = commit_as(&mut presenter, RUN, MARKS, index, step, when).expect("committed");
+        presenter
+            .completed(only_job(effects).run(&mut Shaper), when)
+            .expect("prepared");
+        presenter.advance(GENERATION, when).expect("activated");
+        let sample = ms(when, 500);
+        presenter.sample_at(sample).expect("sampled");
+        frames.borrow_mut().shown = true;
+        assert!(!frames.borrow().paint(|_, _| Ok::<_, ()>(())));
+        assert_eq!(
+            presenter.take_shown(GENERATION)[0].expect("painted").index,
+            index
+        );
+        presenter.begin_painted(sample);
+    }
+    let hidden = Handle::new(1, 0).expect("callout");
+    let view = &presenter.scenes[&MARKS].view;
+    assert_eq!(
+        view.paint_sources()
+            .find(|(id, _)| *id == hidden)
+            .map(|(_, prims)| prims.len()),
+        Some(0)
+    );
+    let now = ms(now, 1_600);
+    presenter.run_ended(RUN, now);
+    let targets = presenter.dismiss_targets();
+    assert_eq!(
+        targets,
+        [3, 2, 1, 0].map(|index| {
+            DismissTarget::Mark(MARKS, Handle::new(2, index).expect("visible fence"))
+        })
+    );
+    for target in &targets[..3] {
+        let effects = presenter
+            .dismiss_presented(*target, now)
+            .expect("dismiss fence");
+        assert_eq!(controls(&effects), Vec::<&ControlToBrain>::new());
+    }
+    let effects = presenter
+        .dismiss_presented(targets[3], now)
+        .expect("dismiss last mark");
+    assert!(
+        !presenter.holds_scenes(),
+        "invisible callout must not own Esc or history"
+    );
+    assert_eq!(presenter.marks_owner(), None);
+    assert_eq!(counts(&log), (1, 1));
+    assert_eq!(controls(&effects), [&cleared(&[MARKS])]);
+}
+
+#[test]
+fn a_later_step_in_a_dismissed_screen_scene_is_acknowledged_without_showing_ink() {
+    use super::super::DismissTarget;
+    use kumochi_scene::Handle;
+
+    let (mut presenter, now, _log, effects) = shown();
+    presenter
+        .completed(only_job(effects).run(&mut Shaper), now)
+        .expect("prepared mark");
+    presenter.advance(GENERATION, now).expect("activated mark");
+    let now = ms(now, 2_000);
+    presenter.sample_at(now).expect("sampled mark");
+    let frames = presenter.frames();
+    frames.borrow_mut().shown = true;
+    assert!(!frames.borrow().paint(|_, _| Ok::<_, ()>(())));
+    assert_eq!(
+        presenter.take_shown(GENERATION)[0]
+            .expect("mark shown")
+            .index,
+        0
+    );
+    presenter.begin_painted(now);
+    let target = DismissTarget::Mark(MARKS, Handle::new(1, 0).expect("only mark"));
+    assert!(
+        presenter
+            .dismiss_presented(target, now)
+            .expect("dismissal")
+            .is_empty()
+    );
+    let Record::Step(remove) =
+        parse_screen_draw_record(br#"{"step":{"id":"remove","remove":["h"]}}"#)
+            .expect("remove the hidden mark")
+    else {
+        panic!("expected a step")
+    };
+    let effects = commit_as(&mut presenter, RUN, MARKS, 1, remove, now).expect("commit");
+    presenter
+        .completed(only_job(effects).run(&mut Shaper), now)
+        .expect("prepared");
+    let effects = presenter.advance(GENERATION, now).expect("activated");
+    assert_eq!(
+        controls(&effects),
+        [&ControlToBrain::StepShown {
+            run: RUN,
+            scene: MARKS,
+            index: 1
+        }]
+    );
+    let (sample, effects) = presenter.sample_at(now).expect("sampled empty scene");
+    assert!(!sample.visible);
+    assert!(effects.is_empty());
+    assert!(
+        presenter
+            .advance(GENERATION, now)
+            .expect("settled")
+            .is_empty()
+    );
+    assert!(presenter.run_ended(RUN, now), "the owner must settle now");
+    let effects = presenter.advance(GENERATION, now).expect("terminal settle");
+    assert_eq!(controls(&effects), [&cleared(&[MARKS])]);
+    assert!(!presenter.holds_scenes());
+}
+
+#[test]
+fn a_cards_empty_bounds_do_not_preempt_older_screen_ink() {
+    use super::super::DismissTarget;
+    use kumochi_scene::Handle;
+
+    let (mut presenter, now, _log) = watched();
+    release(&mut presenter, AFTER, now);
+    presenter.screen_run(RUN, now);
+    data(&mut presenter, begin_frame(MARKS), now).expect("a screen scene");
+    let Record::Step(mark) = parse_screen_draw_record(br#"{"step":{"id":"mark","put":[{"highlight":{"id":"wash","target":{"box":[100,50,30,15]},"style":"marker","enter":"none"}}]}}"#)
+        .expect("one marker") else { panic!("expected a step") };
+    let effects = commit_as(&mut presenter, RUN, MARKS, 0, mark, now).expect("marker");
+    presenter
+        .completed(only_job(effects).run(&mut Shaper), now)
+        .expect("prepared mark");
+    presenter.advance(GENERATION, now).expect("activated mark");
+    presenter.set_stage(Rect {
+        origin: Vec2::default(),
+        size: Vec2::new(400.0, 300.0),
+    });
+    begin(&mut presenter, SECOND, now);
+    let effects = commit_as(&mut presenter, AFTER, SECOND, 0, rect("a"), now).expect("overlay");
+    presenter
+        .completed(only_job(effects).run(&mut Shaper), now)
+        .expect("prepared overlay");
+    presenter
+        .consume_ready(SECOND, 0, now, 0, 0)
+        .expect("activated overlay");
+    presenter.sample_at(now).expect("sample");
+    presenter.frames.borrow_mut().shown = true;
+    assert_eq!(
+        presenter.pick_dismissal(Vec2::new(230.0, 115.0)),
+        Some(DismissTarget::Mark(
+            MARKS,
+            Handle::new(1, 0).expect("marker")
+        ))
+    );
+}
+
+#[test]
+fn a_point_dismissal_hides_one_mark_without_resetting_its_peers_or_watch() {
+    use kumochi_scene::Handle;
+
+    use super::super::DismissTarget;
+
+    let (mut presenter, now, log) = watched();
+    release(&mut presenter, AFTER, now);
+    presenter.screen_run(RUN, now);
+    data(&mut presenter, begin_frame(MARKS), now).expect("a screen scene");
+    let source = br#"{"step":{"id":"marks","put":[
+        {"highlight":{"id":"wash","target":{"box":[100,100,100,60]},"style":"marker","enter":"none"}},
+        {"highlight":{"id":"box","target":{"box":[500,100,100,60]},"style":"box","enter":"none"}}
+    ]}}"#;
+    let Record::Step(step) = parse_screen_draw_record(source).expect("two marks") else {
+        panic!("expected the step");
+    };
+    let effects = commit_as(&mut presenter, RUN, MARKS, 0, step, now).expect("mark step");
+    presenter
+        .completed(only_job(effects).run(&mut Shaper), now)
+        .expect("prepared");
+    presenter.advance(GENERATION, now).expect("activated");
+    presenter.sample_at(now).expect("the sampled picture");
+    let frames = presenter.frames();
+    frames.borrow_mut().shown = true;
+    assert!(!frames.borrow().paint(|_, _| Ok::<(), ()>(())));
+    presenter.begin_painted(now);
+    presenter.run_ended(RUN, now);
+    let wash = DismissTarget::Mark(MARKS, Handle::new(1, 0).expect("marker handle"));
+    let outline = DismissTarget::Mark(MARKS, Handle::new(1, 1).expect("outline handle"));
+    assert_eq!(
+        presenter.pick_dismissal(Vec2::new(300.0, 260.0)),
+        Some(wash)
+    );
+    assert_eq!(presenter.pick_dismissal(Vec2::new(1100.0, 260.0)), None);
+    assert_eq!(presenter.dismiss_targets(), [outline, wash]);
+    assert!(
+        presenter
+            .dismiss_presented(wash, ms(now, 500))
+            .expect("dismissal")
+            .is_empty()
+    );
+    assert_eq!(presenter.dismiss_targets(), [outline]);
+    assert_eq!(presenter.pick_dismissal(Vec2::new(300.0, 260.0)), None);
+    let (sample, _) = presenter.sample_at(ms(now, 59_999)).expect("before expiry");
+    assert!(sample.visible);
+    assert_eq!(presenter.dismiss_targets(), [outline]);
+    assert_eq!(counts(&log), (1, 0));
+    let (sample, effects) = presenter.sample_at(ms(now, 60_000)).expect("at expiry");
+    assert!(!sample.visible);
+    assert_eq!(controls(&effects), [&cleared(&[MARKS])]);
+    assert_eq!(counts(&log), (1, 1));
+}
+
 fn cleared(scenes: &[SceneId]) -> ControlToBrain {
-    ControlToBrain::ClearDrawing {
+    ControlToBrain::ClearScenes {
         scene_ids: scenes.to_vec(),
     }
 }
@@ -293,6 +606,43 @@ fn a_first_mark_is_shown_while_nothing_changed_since_the_release() {
 }
 
 #[test]
+fn cards_follow_the_shown_slots_without_giving_screen_marks_a_card() {
+    let (mut presenter, now, _log, effects) = shown();
+    presenter.set_stage(Rect {
+        origin: Vec2::default(),
+        size: Vec2::new(400.0, 300.0),
+    });
+    presenter
+        .completed(only_job(effects).run(&mut Shaper), now)
+        .expect("prepared mark");
+    presenter.advance(GENERATION, now).expect("activate marks");
+    begin(&mut presenter, SECOND, now);
+    let effects = commit_as(&mut presenter, AFTER, SECOND, 0, rect("a"), now).expect("overlay");
+    presenter
+        .completed(only_job(effects).run(&mut Shaper), now)
+        .expect("prepared overlay");
+    presenter
+        .consume_ready(SECOND, 0, now, 0, 0)
+        .expect("activate overlay");
+    presenter.sample_at(now).expect("sample");
+    presenter.frames.borrow_mut().shown = true;
+    assert_eq!(
+        presenter.on_screen(),
+        [Some(MARKS), Some(SECOND), None, None]
+    );
+    let card = CardRect(Rect {
+        origin: Vec2::new(122.0, 72.0),
+        size: Vec2::new(156.0, 156.0),
+    });
+    let mut cards = [Some(card); 4];
+    presenter.cards(&mut cards);
+    assert_eq!(cards, [None, Some(card), None, None]);
+    presenter.frames.borrow_mut().hide();
+    presenter.cards(&mut cards);
+    assert_eq!(cards, [None; 4]);
+}
+
+#[test]
 fn the_stop_frontier_without_the_mark_keeps_the_other_scene_s_work() {
     let (mut presenter, now, log, _) = shown();
     begin(&mut presenter, LIVE, now);
@@ -307,6 +657,513 @@ fn the_stop_frontier_without_the_mark_keeps_the_other_scene_s_work() {
     assert_eq!(scene_ids(&presenter), [LIVE]);
     assert_eq!(presenter.marks_owner(), None);
     assert_eq!(presenter.stoppable_run(), Some(AFTER));
+}
+
+#[test]
+fn a_click_invalidates_pending_capture_while_keeping_shown_marks_until_wheel() {
+    let (mut presenter, now, log) = watched();
+    release(&mut presenter, AFTER, now);
+    presenter.screen_run(RUN, now);
+    assert!(presenter.screen_unchanged());
+
+    // A click while pending capture / expecting invalidates screen_unchanged immediately
+    // and skips the incoming marks.
+    let changed = log.borrow().bit.clone().expect("watch bit");
+    assert!(changed.set_click());
+    assert!(!presenter.screen_unchanged());
+    let effects = presenter.source_woke(now).expect("click wake");
+    assert!(effects.is_empty());
+    assert!(!presenter.screen_unchanged());
+    assert_eq!(counts(&log), (1, 1));
+    let effects = marked(&mut presenter, RUN, MARKS, now);
+    assert_eq!(controls(&effects), [&skipped(MARKS)]);
+    assert_eq!(presenter.marks_shown(), None);
+
+    // Once marks are activated and shown, a click keeps them up and keeps sources listening
+    // for wheel/key.
+    release(&mut presenter, RUN, now);
+    presenter.screen_run(OTHER, now);
+    let effects = marked(&mut presenter, OTHER, SECOND, now);
+    assert_eq!(controls(&effects).len(), 0);
+    presenter
+        .completed(only_job(effects).run(&mut Shaper), now)
+        .expect("prepared");
+    presenter.advance(GENERATION, now).expect("activation");
+    assert_eq!(presenter.marks_shown(), Some(OTHER));
+    let changed = log.borrow().bit.clone().expect("watch bit");
+    assert!(changed.set_click());
+    assert!(presenter.source_woke(now).expect("click wake").is_empty());
+    assert_eq!(presenter.marks_shown(), Some(OTHER));
+    assert_eq!(counts(&log), (2, 1), "sources still listen after click");
+
+    // A subsequent wheel / change clears the shown marks.
+    assert!(changed.set());
+    let effects = presenter.source_woke(now).expect("wheel wake");
+    assert_eq!(controls(&effects), [&cleared(&[SECOND])]);
+    assert_eq!(presenter.marks_shown(), None);
+    assert_eq!(counts(&log), (2, 2));
+}
+
+#[test]
+fn a_click_keeps_activated_marks_without_restoring_capture_authority() {
+    let (mut presenter, now, log, effects) = shown();
+    presenter
+        .completed(only_job(effects).run(&mut Shaper), now)
+        .expect("prepared");
+    presenter.advance(GENERATION, now).expect("activation");
+    assert!(presenter.screen_unchanged());
+
+    let changed = log.borrow().bit.clone().expect("watch bit");
+    assert!(changed.set_click());
+    assert!(!presenter.screen_unchanged(), "before the click is read");
+    assert!(presenter.source_woke(now).expect("click wake").is_empty());
+    assert_eq!(presenter.marks_owner(), Some((RUN, MARKS)));
+    assert_eq!(counts(&log), (1, 0), "sources stay armed for the marks");
+    assert!(!presenter.screen_unchanged(), "after the click is read");
+
+    release(&mut presenter, RUN, now);
+    assert!(
+        presenter.screen_unchanged(),
+        "a new release has its own watch"
+    );
+}
+
+#[test]
+fn a_click_between_precheck_and_first_mark_judge_skips_the_mark() {
+    let (mut presenter, now, log) = watched();
+    release(&mut presenter, AFTER, now);
+    begin(&mut presenter, LIVE, now);
+    let canvas = DataToShell::SceneStepCommit {
+        run: AFTER,
+        scene: LIVE,
+        index: 0,
+        step: rect("a"),
+        speech: None,
+    };
+    let _busy = only_admission(arrive(&mut presenter, canvas, now).unwrap());
+    assert!(
+        arrive(&mut presenter, begin_frame(MARKS), now)
+            .unwrap()
+            .is_empty()
+    );
+    let mark = kumochi_scene::deferred::Deferred::new(mark_frame(RUN, MARKS), 0);
+    assert!(
+        presenter
+            .data_with_disposition(
+                GENERATION,
+                mark,
+                FRAME,
+                crate::runs::Registration::Unknown,
+                now
+            )
+            .unwrap()
+            .is_empty()
+    );
+    presenter.screen_run(RUN, now);
+
+    // Run the ordinary precheck while no click has arrived yet.
+    let mut out = super::super::Out::default();
+    presenter.check_marks(now, &mut out).expect("precheck");
+    assert!(out.finish().is_empty());
+
+    // A click arrives after precheck and before first-mark judgment while still Expecting.
+    let changed = log.borrow().bit.clone().expect("watch bit");
+    assert!(changed.set_click());
+
+    let mut out = super::super::Out::default();
+    presenter.judge(RUN, MARKS, crate::runs::RunDisposition::Live, &mut out);
+    let effects = out.finish();
+    assert_eq!(controls(&effects), [&skipped(MARKS)]);
+    assert_eq!(presenter.marks_owner(), None);
+    assert_eq!(presenter.marks_skipped(), Some(RUN));
+    assert_eq!(counts(&log), (1, 1));
+
+    // The queued click wake arrives afterwards and changes nothing.
+    assert!(presenter.source_woke(now).expect("late wake").is_empty());
+    assert_eq!(presenter.marks_owner(), None);
+    assert_eq!(counts(&log), (1, 1));
+}
+
+#[test]
+fn a_click_after_judge_before_step_0_activation_clears_unshown_mark() {
+    let (mut presenter, now, log) = watched();
+    release(&mut presenter, AFTER, now);
+    presenter.screen_run(RUN, now);
+    assert_eq!(
+        controls(&data(&mut presenter, begin_frame(MARKS), now).expect("begin")).len(),
+        0
+    );
+    let effects = data(
+        &mut presenter,
+        DataToShell::SceneStepCommit {
+            run: RUN,
+            scene: MARKS,
+            index: 0,
+            step: mark(),
+            speech: None,
+        },
+        now,
+    )
+    .expect("step 0 enters admission");
+    assert_eq!(controls(&effects).len(), 0);
+    assert_eq!(presenter.marks_owner(), Some((RUN, MARKS)));
+
+    // Step 0 is still in admission (`activated() == 0`), so it has not been presented yet.
+    // A click now must clear the unshown mark before it can ever activate.
+    let changed = log.borrow().bit.clone().expect("watch bit");
+    assert!(changed.set_click());
+    let effects = presenter.source_woke(now).expect("click while unshown");
+    assert_eq!(controls(&effects), [&cleared(&[MARKS])]);
+    assert_eq!(presenter.marks_owner(), None);
+    assert_eq!(counts(&log), (1, 1));
+}
+
+#[test]
+fn a_click_before_consumption_ready_retry_clears_unshown_mark() {
+    let (mut presenter, now, log) = watched();
+    release(&mut presenter, AFTER, now);
+    presenter.screen_run(RUN, now);
+    let step_0 = only_job(marked(&mut presenter, RUN, MARKS, now));
+    assert!(
+        presenter
+            .completed(step_0.run(&mut Shaper), now)
+            .expect("step 0 prepared")
+            .is_empty()
+    );
+    let step_1 = only_admission(arrive(&mut presenter, second_mark(MARKS), now).expect("step 1"));
+    assert!(
+        presenter
+            .advance(GENERATION, now)
+            .expect("busy on step 1")
+            .is_empty()
+    );
+    assert_eq!(presenter.scenes[&MARKS].pending_consumption, Some(0));
+    let effects = presenter
+        .completed(step_1.run(), now)
+        .expect("step 1 admitted");
+    assert!(effects.iter().any(|effect| matches!(
+        effect,
+        super::super::Effect::ConsumptionReady {
+            scene: MARKS,
+            index: 0
+        }
+    )));
+
+    let changed = log.borrow().bit.clone().expect("watch bit");
+    assert!(changed.set_click());
+    let effects = presenter
+        .consumption_ready(GENERATION, MARKS, 0, now)
+        .expect("retry after click");
+    assert_eq!(controls(&effects), [&cleared(&[MARKS])]);
+    assert_eq!(presenter.marks_owner(), None);
+    assert_eq!(scene_ids(&presenter), []);
+    assert_eq!(counts(&log), (1, 1));
+    assert!(presenter.source_woke(now).expect("queued wake").is_empty());
+}
+
+#[test]
+fn a_canceled_first_activation_under_residency_pressure_preserves_frozen_retirement() {
+    use super::super::fixture::Charged;
+    use kumochi_scene::limits::MAX_RESIDENT_BYTES;
+
+    let (mut presenter, now, log) = watched();
+    begin(&mut presenter, LIVE, now);
+    let live_admission = only_admission(
+        arrive(
+            &mut presenter,
+            DataToShell::SceneStepCommit {
+                run: AFTER,
+                scene: LIVE,
+                index: 0,
+                step: rect("live"),
+                speech: None,
+            },
+            now,
+        )
+        .expect("live step"),
+    );
+    let live_job = only_job(
+        presenter
+            .completed(live_admission.run(), now)
+            .expect("live admitted"),
+    );
+    assert!(
+        presenter
+            .completed(live_job.run(&mut Shaper), now)
+            .expect("live prepared")
+            .is_empty()
+    );
+    assert!(
+        presenter
+            .advance(GENERATION, now)
+            .expect("live activated")
+            .is_empty()
+    );
+    assert!(presenter.sample_at(now).is_ok());
+    assert!(
+        data(
+            &mut presenter,
+            DataToShell::ScenesReplaced {
+                scenes: vec![LIVE],
+                successor: SceneId(32),
+            },
+            now,
+        )
+        .is_ok()
+    );
+    let frozen = presenter.frames.borrow().retirement_bytes();
+    assert_ne!(frozen, 0);
+    assert!(presenter.frames.borrow().retirement.is_some());
+
+    release(&mut presenter, AFTER, now);
+    presenter.screen_run(RUN, now);
+    let step_0 = only_job(marked(&mut presenter, RUN, MARKS, now));
+    assert!(
+        presenter
+            .completed(step_0.run(&mut Shaper), now)
+            .expect("step 0 prepared")
+            .is_empty()
+    );
+    let step_1 = only_admission(arrive(&mut presenter, second_mark(MARKS), now).expect("step 1"));
+    assert!(
+        presenter
+            .advance(GENERATION, now)
+            .expect("busy on step 1")
+            .is_empty()
+    );
+    assert_eq!(presenter.scenes[&MARKS].pending_consumption, Some(0));
+    let effects = presenter
+        .completed(step_1.run(), now)
+        .expect("step 1 admitted");
+    assert!(effects.iter().any(|effect| matches!(
+        effect,
+        super::super::Effect::ConsumptionReady {
+            scene: MARKS,
+            index: 0
+        }
+    )));
+
+    // Charge enough so total > MAX_RESIDENT_BYTES while total - frozen <= MAX_RESIDENT_BYTES.
+    let head_charge = presenter.residency() + 1;
+    presenter.stage = Box::new(Charged(MAX_RESIDENT_BYTES - head_charge + frozen / 2));
+
+    let changed = log.borrow().bit.clone().expect("watch bit");
+    assert!(changed.set_click());
+    let effects = presenter
+        .consumption_ready(GENERATION, MARKS, 0, now)
+        .expect("canceled by click");
+    assert_eq!(controls(&effects), [&cleared(&[MARKS])]);
+    assert_eq!(presenter.marks_owner(), None);
+    assert_eq!(
+        presenter.frames.borrow().retirement_bytes(),
+        frozen,
+        "canceled first activation must not drop unrelated frozen retirement"
+    );
+    assert!(presenter.frames.borrow().retirement.is_some());
+}
+
+#[test]
+fn a_click_after_never_activated_scene_replacement_skips_successor() {
+    let (mut presenter, now, log) = watched();
+    release(&mut presenter, AFTER, now);
+    presenter.screen_run(RUN, now);
+    let _step_0 = only_job(marked(&mut presenter, RUN, MARKS, now));
+    let effects =
+        data(&mut presenter, replaced_by(SECOND), now).expect("replace before activation");
+    assert_eq!(controls(&effects).len(), 0);
+    assert_eq!(counts(&log), (1, 0));
+
+    let changed = log.borrow().bit.clone().expect("watch bit");
+    assert!(changed.set_click());
+    assert!(presenter.source_woke(now).expect("click wake").is_empty());
+    assert_eq!(counts(&log), (1, 1));
+
+    let effects = marked(&mut presenter, RUN, SECOND, now);
+    assert_eq!(controls(&effects), [&skipped(SECOND)]);
+    assert_eq!(presenter.marks_owner(), None);
+    assert_eq!(scene_ids(&presenter), []);
+}
+
+#[test]
+fn a_click_after_activated_scene_replacement_keeps_successor() {
+    let (mut presenter, now, log, effects) = shown();
+    assert!(
+        presenter
+            .completed(only_job(effects).run(&mut Shaper), now)
+            .expect("step 0 prepared")
+            .is_empty()
+    );
+    assert!(
+        presenter
+            .advance(GENERATION, now)
+            .expect("activate step 0")
+            .is_empty()
+    );
+    let effects = data(&mut presenter, replaced_by(SECOND), now).expect("replace after activation");
+    assert_eq!(controls(&effects).len(), 0);
+    assert_eq!(counts(&log), (1, 0));
+
+    let changed = log.borrow().bit.clone().expect("watch bit");
+    assert!(changed.set_click());
+    assert!(presenter.source_woke(now).expect("click wake").is_empty());
+    assert_eq!(counts(&log), (1, 0));
+
+    let effects = marked(&mut presenter, RUN, SECOND, now);
+    assert_eq!(controls(&effects).len(), 0);
+    assert_eq!(presenter.marks_owner(), Some((RUN, SECOND)));
+    assert_eq!(scene_ids(&presenter), [SECOND]);
+}
+
+#[test]
+fn an_over_budget_first_activation_with_pending_click_clears_without_residency_failure() {
+    use super::super::fixture::Charged;
+    use kumochi_protocol::message::SceneFailure;
+    use kumochi_scene::limits::MAX_RESIDENT_BYTES;
+
+    for click in [true, false] {
+        let (mut presenter, now, log, effects) = shown();
+        assert!(
+            presenter
+                .completed(only_job(effects).run(&mut Shaper), now)
+                .expect("step 0 prepared")
+                .is_empty()
+        );
+        let step_1 =
+            only_admission(arrive(&mut presenter, second_mark(MARKS), now).expect("step 1"));
+        assert!(
+            presenter
+                .advance(GENERATION, now)
+                .expect("busy on step 1")
+                .is_empty()
+        );
+        assert!(
+            presenter
+                .completed(step_1.run(), now)
+                .expect("step 1 admitted")
+                .iter()
+                .any(|effect| matches!(
+                    effect,
+                    super::super::Effect::ConsumptionReady {
+                        scene: MARKS,
+                        index: 0
+                    }
+                ))
+        );
+        presenter.stage = Box::new(Charged(MAX_RESIDENT_BYTES));
+
+        let changed = log.borrow().bit.clone().expect("watch bit");
+        if click {
+            assert!(changed.set_click());
+            let effects = presenter
+                .consumption_ready(GENERATION, MARKS, 0, now)
+                .expect("retry with pending click");
+            assert_eq!(controls(&effects), [&cleared(&[MARKS])]);
+            assert_eq!(presenter.marks_owner(), None);
+            assert_eq!(counts(&log), (1, 1));
+        } else {
+            assert!(changed.set());
+            let effects = presenter
+                .consumption_ready(GENERATION, MARKS, 0, now)
+                .expect("retry with ordinary change keeps baseline residency failure");
+            assert_eq!(
+                controls(&effects),
+                [&ControlToBrain::StepFailed {
+                    run: RUN,
+                    scene: MARKS,
+                    index: 0,
+                    reason: SceneFailure::Residency,
+                    cut: kumochi_scene::StopCut {
+                        activated: 0,
+                        revealed: kumochi_scene::text::Bounded::default(),
+                    },
+                }]
+            );
+            let effects = presenter.source_woke(now).expect("ordinary wake");
+            assert_eq!(controls(&effects), [&cleared(&[MARKS])]);
+            assert_eq!(counts(&log), (1, 1));
+        }
+    }
+}
+
+#[test]
+fn a_click_during_judge_skips_second_mark_without_reentering_drain() {
+    let (mut presenter, now, log, _) = shown();
+    assert_eq!(presenter.marks_owner(), Some((RUN, MARKS)));
+    assert_eq!(
+        controls(&data(&mut presenter, begin_frame(SECOND), now).expect("begin second")).len(),
+        0
+    );
+    let mark = kumochi_scene::deferred::Deferred::new(mark_frame(RUN, SECOND), 0);
+    assert!(
+        presenter
+            .data_with_disposition(
+                GENERATION,
+                mark,
+                FRAME,
+                crate::runs::Registration::Unknown,
+                now
+            )
+            .unwrap()
+            .is_empty()
+    );
+
+    // Precheck sees no change; then CLICKED_BIT is set right before judge(SECOND) while M1 is unactivated.
+    let mut out = super::super::Out::default();
+    presenter.check_marks(now, &mut out).expect("precheck");
+    assert!(out.finish().is_empty());
+    let changed = log.borrow().bit.clone().expect("watch bit");
+    assert!(changed.set_click());
+
+    let mut out = super::super::Out::default();
+    presenter.judge(RUN, SECOND, crate::runs::RunDisposition::Live, &mut out);
+    let effects = out.finish();
+    assert_eq!(
+        controls(&effects),
+        [&skipped(SECOND), &cleared(&[MARKS])],
+        "unsettled M2 must emit SceneSkipped, not ClearScene, while unactivated M1 clears"
+    );
+    assert_eq!(presenter.marks_owner(), None);
+    assert_eq!(counts(&log), (1, 1));
+}
+
+#[test]
+fn an_ordinary_change_during_judge_preserves_baseline_clear_drawing_on_wake() {
+    let (mut presenter, now, log) = watched();
+    release(&mut presenter, AFTER, now);
+    assert_eq!(
+        controls(&data(&mut presenter, begin_frame(MARKS), now).expect("begin")).len(),
+        0
+    );
+    let mark = kumochi_scene::deferred::Deferred::new(mark_frame(RUN, MARKS), 0);
+    assert!(
+        presenter
+            .data_with_disposition(
+                GENERATION,
+                mark,
+                FRAME,
+                crate::runs::Registration::Unknown,
+                now
+            )
+            .unwrap()
+            .is_empty()
+    );
+    presenter.screen_run(RUN, now);
+
+    // Precheck sees no change; then ordinary CHANGED_BIT is set before judge(MARKS).
+    let mut out = super::super::Out::default();
+    presenter.check_marks(now, &mut out).expect("precheck");
+    assert!(out.finish().is_empty());
+    set(&log);
+
+    let mut out = super::super::Out::default();
+    presenter.judge(RUN, MARKS, crate::runs::RunDisposition::Live, &mut out);
+    assert_eq!(controls(&out.finish()).len(), 0);
+    assert_eq!(presenter.marks_owner(), Some((RUN, MARKS)));
+
+    let effects = presenter.source_woke(now).expect("queued wake");
+    assert_eq!(controls(&effects), [&cleared(&[MARKS])]);
+    assert_eq!(presenter.marks_owner(), None);
+    assert_eq!(counts(&log), (1, 1));
 }
 
 #[test]
@@ -601,7 +1458,7 @@ fn the_setting_going_off_clears_the_marks_and_shows_none_after() {
 fn any_other_clear_of_the_shown_scene_stops_the_sources() {
     let (mut presenter, now, log, _) = shown();
     let effects = presenter.clear(now).expect("the user's clear");
-    assert_eq!(controls(&effects), [&cleared(&[MARKS])]);
+    assert_eq!(controls(&effects), [&clear_drawing(vec![MARKS])]);
     assert_eq!(counts(&log), (1, 1));
 
     let (mut presenter, now, log, _) = shown();
@@ -727,6 +1584,43 @@ fn second_mark(scene: SceneId) -> DataToShell {
     }
 }
 
+/// A mark keeps pointing at the same pixels as the next one shows, already prepared or arriving
+/// after it: the picture's size places them, never what is drawn. Mutation: place a screen scene
+/// by what it draws.
+#[test]
+fn a_shown_mark_points_at_the_same_pixels_when_the_next_one_shows() {
+    let second = || {
+        let DataToShell::SceneStepCommit { step, .. } = second_mark(MARKS) else {
+            panic!("a second mark");
+        };
+        step
+    };
+    let prepare = |presenter: &mut Presenter, effects, now| {
+        presenter
+            .completed(only_job(effects).run(&mut Shaper), now)
+            .expect("prepared");
+    };
+    for early in [true, false] {
+        let (mut presenter, now, _log, effects) = shown();
+        prepare(&mut presenter, effects, now);
+        for index in 0..2 {
+            if early == (index == 0) {
+                let effects = commit_as(&mut presenter, RUN, MARKS, 1, second(), now);
+                prepare(&mut presenter, effects.expect("the second mark"), now);
+            }
+            presenter
+                .consume_ready(MARKS, index, now, 0, 0)
+                .expect("activate");
+            let mut frame = kumochi_scene::Frame::new();
+            let view = &presenter.scenes[&MARKS].view;
+            view.frame(60_000, &mut frame).expect("frame");
+            assert_eq!(frame.screen_scale(), Some(2.0), "early={early} {index}");
+            let at = frame.items()[0].transform.0;
+            assert_eq!(at, [2.0, 0.0, 0.0, 2.0, 0.0, 0.0], "early={early} {index}");
+        }
+    }
+}
+
 /// An ordinary scene's step held behind the first mark's own admission, which is still out.
 fn admitting() -> (Presenter, Instant, Rc<RefCell<Log>>, AdmitJob) {
     let (mut presenter, now, log) = watched();
@@ -784,6 +1678,377 @@ fn a_clear_cancels_the_marks_own_admission_and_drops_its_late_answer() {
         assert_eq!(only_job(effects).scene(), LIVE);
         assert_eq!(scene_ids(&presenter), [LIVE]);
     }
+}
+
+#[test]
+fn an_app_switch_clears_the_overlays_with_their_admission_and_keeps_the_marks() {
+    let (mut presenter, now, log, marks) = shown();
+    presenter
+        .completed(only_job(marks).run(&mut Shaper), now)
+        .expect("marks prepared");
+    presenter.advance(GENERATION, now).expect("activate");
+    presenter.sample_at(now).expect("sample");
+    super::paint_shown(&mut presenter, now);
+    assert_eq!(presenter.on_screen(), [Some(MARKS), None, None, None]);
+    assert!(!presenter.overlays());
+    let other = SceneId(21);
+    for scene in [LIVE, other] {
+        begin(&mut presenter, scene, now);
+        let effects = commit_as(&mut presenter, RUN, scene, 0, rect("a"), now).expect("step");
+        presenter
+            .completed(only_job(effects).run(&mut Shaper), now)
+            .expect("overlay prepared");
+    }
+    presenter.advance(GENERATION, now).expect("activate");
+    presenter.sample_at(now).expect("sample");
+    super::paint_shown(&mut presenter, now);
+    assert_eq!(
+        presenter.on_screen(),
+        [Some(LIVE), Some(other), Some(MARKS), None]
+    );
+    let step = DataToShell::SceneStepCommit {
+        run: RUN,
+        scene: LIVE,
+        index: 1,
+        step: rect("b"),
+        speech: None,
+    };
+    let effects = arrive(&mut presenter, step, now).expect("a step");
+    let admission = only_admission(effects);
+    assert!(presenter.overlays());
+    let effects = presenter
+        .app_switched(Instant::now(), now)
+        .expect("a switch");
+    let [Effect::Credit(40), Effect::Control(message)] = effects.as_slice() else {
+        panic!("the step's withheld credit and one clear: {effects:?}");
+    };
+    assert_eq!(*message, cleared(&[SceneId(20), SceneId(21)]));
+    assert_eq!(scene_ids(&presenter), [MARKS]);
+    assert_eq!(presenter.on_screen(), [Some(MARKS), None, None, None]);
+    assert!(!presenter.overlays());
+    assert_eq!(counts(&log), (1, 0), "the watch goes on");
+    let late = presenter
+        .completed(admission.run(), now)
+        .expect("a late answer");
+    assert!(late.is_empty());
+    let effects = presenter
+        .app_switched(Instant::now(), now)
+        .expect("a second switch");
+    assert!(effects.is_empty(), "the marks are no overlay drawing");
+}
+
+#[test]
+fn a_switch_leaves_a_held_overlay_to_show_and_a_later_one_takes_it_but_no_screen_or_recovery() {
+    let (mut presenter, now, job) = super::recovering(vec![(LIVE, rect("a"))]);
+    assert!(!presenter.overlays());
+    let stale = presenter
+        .app_switched(Instant::now(), now)
+        .expect("stale switch");
+    assert!(stale.is_empty());
+    presenter
+        .completed(job.run(&mut Shaper), now)
+        .expect("rest");
+    presenter.sample_at(now).expect("sample");
+    super::paint_shown(&mut presenter, now);
+    let pending = super::commit_frame(LIVE, 1, rect("b"));
+    let admission = only_admission(arrive(&mut presenter, pending, now).expect("admit"));
+    let held = DataToShell::SceneBegin {
+        scene: SECOND,
+        header: super::header(),
+    };
+    let replacement = DataToShell::ScenesReplaced {
+        scenes: vec![LIVE],
+        successor: SECOND,
+    };
+    for frame in [
+        replacement,
+        held,
+        super::commit_frame(SECOND, 0, rect("new")),
+        begin_frame(MARKS),
+    ] {
+        assert!(arrive(&mut presenter, frame, now).expect("held").is_empty());
+    }
+    let effects = presenter.app_switched(Instant::now(), now).expect("switch");
+    assert_eq!(controls(&effects), [&cleared(&[LIVE])]);
+    let late = presenter.completed(admission.run(), now).expect("late");
+    assert!(late.is_empty());
+    // The held drawing goes on, and shows over the new app.
+    assert_eq!(scene_ids(&presenter), [SECOND]);
+    let admission = only_admission(effects);
+    let effects = presenter.completed(admission.run(), now).expect("admitted");
+    presenter
+        .completed(only_job(effects).run(&mut Shaper), now)
+        .expect("prepared");
+    assert_eq!(scene_ids(&presenter), [MARKS, SECOND]);
+    presenter.advance(GENERATION, now).expect("activate");
+    presenter.sample_at(now).expect("sample");
+    super::paint_shown(&mut presenter, now);
+    let effects = presenter
+        .app_switched(Instant::now(), now)
+        .expect("a second switch");
+    assert_eq!(controls(&effects), [&cleared(&[SECOND])]);
+    assert_eq!(scene_ids(&presenter), [MARKS]);
+    assert!(!presenter.live_work(now));
+    assert_eq!(presenter.stoppable_run(), None);
+    assert_eq!(
+        presenter.escape_scenes(),
+        Some([Some(MARKS), None, None, None])
+    );
+    assert_eq!(presenter.deadline(), None);
+
+    presenter.connected(GENERATION);
+    let effects = described(&mut presenter, &[LIVE, SECOND, SceneId(32)], now);
+    assert_eq!(controls(&effects), [&cleared(&[SceneId(20), SceneId(31)])]);
+    let frame = snapshot(SceneId(32), rect("fresh"));
+    let job = recovery(data(&mut presenter, frame, now).expect("fresh snapshot"));
+    presenter
+        .completed(job.run(&mut Shaper), now)
+        .expect("rest");
+    assert_eq!(scene_ids(&presenter), [SceneId(32)]);
+}
+
+#[test]
+fn a_switch_takes_a_frozen_picture_and_its_unshown_successor_shows_over_the_new_app() {
+    // The successor is prepared, or already sampled with its first paint still to come.
+    for sampled in [false, true] {
+        let (mut presenter, now) = live();
+        let draw = |presenter: &mut Presenter, scene| {
+            begin(presenter, scene, now);
+            let effects = commit_as(presenter, RUN, scene, 0, rect("a"), now).expect("step");
+            presenter
+                .completed(only_job(effects).run(&mut Shaper), now)
+                .expect("prepared");
+        };
+        let sample = |presenter: &mut Presenter| {
+            presenter.advance(GENERATION, now).expect("activate");
+            presenter.sample_at(now).expect("sample");
+        };
+        draw(&mut presenter, LIVE);
+        sample(&mut presenter);
+        super::paint_shown(&mut presenter, now);
+        let marker = DataToShell::ScenesReplaced {
+            scenes: vec![LIVE],
+            successor: SECOND,
+        };
+        data(&mut presenter, marker, now).expect("replacement");
+        draw(&mut presenter, SECOND);
+        if sampled {
+            sample(&mut presenter);
+        }
+        assert!(presenter.overlays(), "the old picture is still up");
+        let effects = presenter.app_switched(Instant::now(), now).expect("switch");
+        assert!(effects.is_empty(), "sampled: {sampled}");
+        assert_eq!(scene_ids(&presenter), [SECOND]);
+        assert!(!presenter.overlays(), "nothing of the last app's is left");
+        sample(&mut presenter);
+        super::paint_shown(&mut presenter, now);
+        assert_eq!(presenter.on_screen(), [Some(SECOND), None, None, None]);
+        let effects = presenter
+            .app_switched(Instant::now(), now)
+            .expect("a second switch");
+        assert_eq!(controls(&effects), [&cleared(&[SECOND])]);
+    }
+}
+
+#[test]
+fn a_switch_drops_the_retained_overlay_but_not_the_screen_successors_first_paint_guard() {
+    use crate::app_switch::{AppSwitch, Hook};
+    use kumochi_scene::record::Start;
+
+    let survivor = SceneId(21);
+    // Both event orders: the switch before the successor paints, and the successor painting first.
+    for (peers, paint_first) in [
+        (&[LIVE][..], false),
+        (&[LIVE, survivor][..], false),
+        (&[LIVE][..], true),
+    ] {
+        let (mut presenter, now, log) = watched();
+        for &scene in peers {
+            begin(&mut presenter, scene, now);
+            let effects = commit_as(&mut presenter, RUN, scene, 0, rect("a"), now).expect("step");
+            presenter
+                .completed(only_job(effects).run(&mut Shaper), now)
+                .expect("overlay prepared");
+        }
+        presenter.advance(GENERATION, now).expect("activate");
+        presenter.sample_at(now).expect("sample");
+        super::paint_shown(&mut presenter, now);
+        release(&mut presenter, AFTER, now);
+        presenter.screen_run(RUN, now);
+        let marker = DataToShell::ScenesReplaced {
+            scenes: vec![LIVE],
+            successor: MARKS,
+        };
+        data(&mut presenter, marker, now).expect("replacement");
+        let effects = marked(&mut presenter, RUN, MARKS, now);
+        presenter
+            .completed(only_job(effects).run(&mut Shaper), now)
+            .expect("first mark");
+        let mut second = second_mark(MARKS);
+        let DataToShell::SceneStepCommit { step, .. } = &mut second else {
+            unreachable!();
+        };
+        step.start = Start::Now;
+        let effects = data(&mut presenter, second, now).expect("second mark");
+        presenter
+            .completed(only_job(effects).run(&mut Shaper), now)
+            .expect("second prepared");
+        presenter.advance(GENERATION, now).expect("first mark");
+        presenter.sample_at(now).expect("handoff");
+        let frames = presenter.frames();
+        let mut deferred = None;
+        assert!(!frames.borrow().paint_with(|ticket, _, _| {
+            if ticket.scene == MARKS {
+                deferred = Some(ticket);
+            }
+            Ok::<_, ()>(super::super::Drawn::Later)
+        }));
+        assert_eq!(
+            frames.borrow().swap().unwrap().replaced,
+            [Some(LIVE), None, None, None]
+        );
+        assert!(
+            presenter.overlays(),
+            "the stage can still retain the overlay"
+        );
+        let mut switch = AppSwitch::new(40);
+        assert_eq!(switch.update(&presenter), Some(Hook::Start));
+        let first = deferred.expect("first epoch");
+        if paint_first {
+            assert!(frames.borrow().presented(first));
+            let next = ms(now, 1);
+            presenter.begin_painted(next);
+            presenter.advance(GENERATION, next).expect("second mark");
+            presenter.sample_at(next).expect("second sample");
+            assert_eq!(super::activated(&presenter, MARKS), 2);
+            assert_eq!(frames.borrow().swap(), None);
+            assert_eq!(switch.update(&presenter), Some(Hook::Stop));
+            begin(&mut presenter, SECOND, next);
+            let late = presenter
+                .app_switched(Instant::now(), next)
+                .expect("late switch");
+            assert!(late.is_empty());
+            assert_eq!(scene_ids(&presenter), [MARKS, SECOND]);
+            continue;
+        }
+        let effects = presenter.app_switched(Instant::now(), now).expect("switch");
+        if peers.contains(&survivor) {
+            assert_eq!(effects.len(), 1);
+            assert_eq!(controls(&effects), [&cleared(&[survivor])]);
+        } else {
+            assert!(effects.is_empty());
+        }
+        assert_eq!(frames.borrow().swap(), None);
+        assert_eq!(frames.borrow().on_screen(), [Some(MARKS), None, None, None]);
+        assert!(!presenter.overlays());
+        presenter.advance(GENERATION, ms(now, 1)).expect("redraw");
+        assert_eq!(super::activated(&presenter, MARKS), 1);
+        assert!(frames.borrow().presented(first));
+        presenter.advance(GENERATION, ms(now, 2)).expect("painted");
+        assert_eq!(super::activated(&presenter, MARKS), 2);
+        assert_eq!(counts(&log), (1, 0));
+    }
+}
+
+#[test]
+fn a_switch_between_the_marker_and_the_screen_begin_keeps_the_first_paint_guard() {
+    use kumochi_scene::record::Start;
+
+    let (mut presenter, now, _log) = watched();
+    // One shown overlay, which the replacement will freeze.
+    begin(&mut presenter, LIVE, now);
+    let effects = commit_as(&mut presenter, RUN, LIVE, 0, rect("a"), now).expect("a step");
+    presenter
+        .completed(only_job(effects).run(&mut Shaper), now)
+        .expect("overlay prepared");
+    presenter.advance(GENERATION, now).expect("activate");
+    presenter.sample_at(now).expect("sample");
+    super::paint_shown(&mut presenter, now);
+    release(&mut presenter, AFTER, now);
+    presenter.screen_run(RUN, now);
+    let marker = DataToShell::ScenesReplaced {
+        scenes: vec![LIVE],
+        successor: MARKS,
+    };
+    data(&mut presenter, marker, now).expect("replacement");
+    // The switch lands in the gap: the frozen overlay goes, the successor record stays.
+    let effects = presenter.app_switched(Instant::now(), now).expect("switch");
+    assert!(effects.is_empty(), "no live ID to clear");
+    // The successor begins only now, with two ready steps.
+    let effects = marked(&mut presenter, RUN, MARKS, now);
+    presenter
+        .completed(only_job(effects).run(&mut Shaper), now)
+        .expect("first mark");
+    let mut second = second_mark(MARKS);
+    let DataToShell::SceneStepCommit { step, .. } = &mut second else {
+        unreachable!();
+    };
+    step.start = Start::Now;
+    let effects = data(&mut presenter, second, now).expect("second mark");
+    presenter
+        .completed(only_job(effects).run(&mut Shaper), now)
+        .expect("second prepared");
+    presenter
+        .advance(GENERATION, now)
+        .expect("first activation");
+    presenter.sample_at(now).expect("handoff");
+    let frames = presenter.frames();
+    let mut deferred = None;
+    assert!(!frames.borrow().paint_with(|ticket, _, _| {
+        if ticket.scene == MARKS {
+            deferred = Some(ticket);
+        }
+        Ok::<_, ()>(super::super::Drawn::Later)
+    }));
+    presenter.advance(GENERATION, ms(now, 1)).expect("waits");
+    assert_eq!(
+        super::activated(&presenter, MARKS),
+        1,
+        "the second step waits for the first paint"
+    );
+    let first = deferred.expect("a mark ticket");
+    assert!(frames.borrow().presented(first));
+    presenter.advance(GENERATION, ms(now, 2)).expect("painted");
+    assert_eq!(super::activated(&presenter, MARKS), 2);
+}
+
+#[test]
+fn a_switch_keeps_the_inline_picture_in_a_mixed_replacement() {
+    use kumochi_scene::record::Surface;
+
+    let (mut presenter, now) = live();
+    for (scene, surface) in [(LIVE, Surface::Overlay), (SECOND, Surface::Inline)] {
+        let mut header = super::header();
+        header.begin.surface = surface;
+        let frame = DataToShell::SceneBegin { scene, header };
+        data(&mut presenter, frame, now).expect("begin");
+        let effects = commit_as(&mut presenter, RUN, scene, 0, rect("a"), now).expect("step");
+        presenter
+            .completed(only_job(effects).run(&mut Shaper), now)
+            .expect("prepared");
+    }
+    presenter.advance(GENERATION, now).expect("activate");
+    presenter.sample_at(now).expect("sample");
+    super::paint_shown(&mut presenter, now);
+    let replacement = DataToShell::ScenesReplaced {
+        scenes: vec![LIVE, SECOND],
+        successor: SceneId(32),
+    };
+    data(&mut presenter, replacement, now).expect("replacement");
+    assert_eq!(
+        presenter.on_screen(),
+        [Some(LIVE), Some(SECOND), None, None]
+    );
+    assert!(
+        presenter
+            .app_switched(Instant::now(), now)
+            .expect("switch")
+            .is_empty()
+    );
+    assert_eq!(presenter.on_screen(), [Some(SECOND), None, None, None]);
+    let swap = presenter.frames.borrow().swap().expect("inline handoff");
+    assert_eq!(swap.replaced, [None, Some(SECOND), None, None]);
+    assert!(!presenter.overlays());
 }
 
 #[test]
@@ -902,7 +2167,7 @@ fn a_handoff_that_fails_or_never_comes_ends_the_watch() {
     // The user clears before the successor begins.
     let (mut presenter, now, log) = passing();
     let effects = presenter.clear(now).expect("the user's clear");
-    assert_eq!(controls(&effects), [&cleared(&[SECOND])]);
+    assert_eq!(controls(&effects), [&clear_drawing(vec![SECOND])]);
     assert_eq!(counts(&log), (1, 1));
     // Another screen scene of the run is not the declared successor.
     let (mut presenter, now, log) = passing();
@@ -1134,9 +2399,12 @@ fn each_release_hands_the_sources_the_talk_keys_still_down() {
     for (after, held) in [
         (
             AFTER,
-            TalkHeld([crate::input::PhysicalKey::new(0x1D), None]),
+            TalkHeld([crate::input::PhysicalKey::new(0x1D), None, None, None]),
         ),
-        (RUN, TalkHeld([None, crate::input::PhysicalKey::new(0x38)])),
+        (
+            RUN,
+            TalkHeld([None, crate::input::PhysicalKey::new(0x38), None, None]),
+        ),
         (OTHER, TalkHeld::default()),
     ] {
         presenter
@@ -1462,6 +2730,44 @@ fn an_unplaceable_first_mark_is_skipped_while_the_marks_that_were_up_are_cleared
     let effects = presenter.completed(admission.run(), now).expect("admitted");
     assert_eq!(controls(&effects).len(), 0);
     assert_eq!(scene_ids(&presenter), [LIVE]);
+}
+
+#[test]
+fn another_app_in_front_clears_shown_marks_under_its_own_word_and_skips_expected_ones() {
+    let (mut presenter, now, log, _) = shown();
+    let bit = log.borrow().bit.clone().expect("started sources");
+    assert!(bit.set_foreground());
+    let mut effects = Vec::new();
+    let lines = logged(|| effects = presenter.source_woke(now).expect("a wake"));
+    assert_eq!(controls(&effects), [&cleared(&[MARKS])]);
+    assert_eq!(
+        lines
+            .matches("screen marks cleared reason=\"foreground\"")
+            .count(),
+        1
+    );
+    assert_eq!(lines.matches("screen marks").count(), 1);
+    assert_eq!(scene_ids(&presenter), []);
+    assert_eq!(counts(&log), (1, 1));
+    assert!(!bit.is_set(), "the wake read the bit");
+
+    // Before the first mark the switch is kept, and the mark it would have stood on is skipped.
+    let (mut presenter, now, log) = watched();
+    release(&mut presenter, AFTER, now);
+    presenter.screen_run(RUN, now);
+    log.borrow()
+        .bit
+        .as_ref()
+        .expect("started sources")
+        .set_foreground();
+    assert!(
+        !presenter.screen_unchanged(),
+        "a pending capture is invalidated"
+    );
+    let effects = marked(&mut presenter, RUN, MARKS, now);
+    assert_eq!(controls(&effects), [&skipped(MARKS)]);
+    assert_eq!(presenter.marks_skipped(), Some(RUN));
+    assert_eq!(counts(&log), (1, 1));
 }
 
 #[test]

@@ -527,7 +527,7 @@ async fn an_erase_is_busy_while_an_issue_is_filing() {
     let server = Arc::new(FilingServer::default());
     let (mut brain, action) = reviewed_filing_owner(&scratch, &server).await;
     brain.erase.roots = Some(crate::erase::Profile {
-        roaming: scratch.dir().to_owned(),
+        settings: crate::erase::Settings::Local,
         claude: scratch.dir().to_owned(),
     });
     brain.account.assume_custody();

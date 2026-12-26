@@ -4,16 +4,25 @@ use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::{ControlToBrain, MAX_VISIBLE_SCENES, RunId, SceneId};
 use kumochi_scene::{
-    SceneView, budget::Usage, deferred::Deferred, display::PaintWork, layout::LayoutState,
+    SceneView,
+    budget::Usage,
+    deferred::Deferred,
+    display::PaintWork,
+    layout::{CardRect, LayoutState},
     limits::MAX_RESIDENT_BYTES,
 };
 
-use super::{Activation, BOUND, Broken, Effect, Frames, Out, Presenter, paint::Slot, scene::Scene};
+use super::{
+    Activation, BOUND, Broken, Effect, Frames, Out, Presenter,
+    paint::Slot,
+    placement::{Occupied, finished},
+    scene::Scene,
+};
 
 pub(super) struct FrozenPicture {
     pub(super) id: SceneId,
     pub(super) slot: Slot,
-    _geometry: (LayoutState, SceneView),
+    geometry: (LayoutState, SceneView),
     usage: Usage,
     bytes: usize,
     work: PaintWork,
@@ -26,7 +35,13 @@ pub(super) struct Retirement {
     pub(super) epoch: Option<u64>,
     pub(super) pictures: [Option<FrozenPicture>; MAX_VISIBLE_SCENES],
     /// The scenes whose pictures were frozen; it outlives the handoff that drops the pictures.
-    kept: [Option<SceneId>; MAX_VISIBLE_SCENES],
+    kept: [Option<Kept>; MAX_VISIBLE_SCENES],
+}
+
+#[derive(Clone, Copy)]
+struct Kept {
+    id: SceneId,
+    surface: kumochi_scene::record::Surface,
 }
 
 /// A replacement waiting for its successor's first paint: the pictures it replaced stay on
@@ -44,6 +59,16 @@ pub struct Replacement {
 impl std::fmt::Debug for FrozenPicture {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("FrozenPicture { .. }")
+    }
+}
+
+impl FrozenPicture {
+    pub(super) fn card(&self) -> Option<CardRect> {
+        self.geometry.1.card()
+    }
+
+    pub(super) fn occupied(&self) -> Option<Occupied> {
+        finished(&self.geometry.1)
     }
 }
 
@@ -73,6 +98,10 @@ impl Frames {
         self.retirement.as_ref().map(|r| r.successor)
     }
 
+    pub(super) fn handing_off(&self) -> Option<&Retirement> {
+        self.retirement.as_ref().filter(|r| r.epoch.is_none())
+    }
+
     /// The replacement waiting for its successor's first paint, from the replacement until the
     /// retirement ends: the successor's first paint, its expiry or a discard. None when it froze
     /// no picture, or every one it froze has failed.
@@ -85,7 +114,7 @@ impl Frames {
             .any(Option::is_some)
             .then_some(Replacement {
                 successor: retirement.successor,
-                replaced: retirement.kept,
+                replaced: retirement.kept.map(|kept| kept.map(|picture| picture.id)),
                 until: retirement.expires,
             })
     }
@@ -163,24 +192,52 @@ impl Frames {
         self.invalidated = true;
     }
 
+    /// The stage may retain the old pictures after handoff, until the successor actually paints.
+    pub(super) fn retains_overlay(&self) -> bool {
+        self.shown
+            && self.retirement.as_ref().is_some_and(|retirement| {
+                (retirement.epoch.is_none() || self.painted(retirement.successor).is_none())
+                    && retirement
+                        .kept
+                        .iter()
+                        .flatten()
+                        .any(|kept| kept.surface == kumochi_scene::record::Surface::Overlay)
+            })
+    }
+
     pub(super) fn retire_failed_pictures(&mut self) {
-        if let Some(retirement) = &mut self.retirement {
-            for picture in &mut retirement.pictures {
-                if picture.as_ref().is_some_and(|p| p.slot.failed.get()) {
-                    let picture = picture.take().expect("the failed picture was just read");
-                    for kept in &mut retirement.kept {
-                        kept.take_if(|kept| *kept == picture.id);
-                    }
+        self.retire_pictures(|_, picture| picture.is_some_and(|p| p.slot.failed.get()));
+    }
+
+    fn retire_pictures(&mut self, remove: impl Fn(Kept, Option<&FrozenPicture>) -> bool) -> bool {
+        let Some(retirement) = &mut self.retirement else {
+            return false;
+        };
+        let mut removed = false;
+        for (kept, picture) in retirement.kept.iter_mut().zip(&mut retirement.pictures) {
+            if kept.is_some_and(|entry| remove(entry, picture.as_ref())) {
+                *kept = None;
+                if let Some(picture) = picture.take() {
                     let bytes = picture.bytes;
                     drop(Deferred::new(picture, bytes));
-                    self.invalidated = true;
                 }
+                removed = true;
             }
         }
+        self.invalidated |= removed;
+        removed
     }
 }
 
 impl Presenter {
+    pub(super) fn clear_frozen_overlays(&mut self) {
+        // The successor's record stays even with no picture left: it can arrive after the
+        // marker, and its first-paint guard, deadline and Stop/Clear membership are still owed.
+        self.frames
+            .borrow_mut()
+            .retire_pictures(|kept, _| kept.surface == kumochi_scene::record::Surface::Overlay);
+    }
+
     pub(super) fn replaced(
         &mut self,
         scenes: &[SceneId],
@@ -199,6 +256,10 @@ impl Presenter {
         {
             return Err(Broken::Scenes);
         }
+        if self.cleared.contains(&successor) {
+            // A selective clear can overtake a marker held behind its victim's admission.
+            return self.removed(scenes, now, out);
+        }
         self.frames.borrow_mut().discard_retirement();
         let effect = self.assembler.remove(scenes);
         let mut retirement = Retirement {
@@ -213,7 +274,7 @@ impl Presenter {
         if self.watch.replaced(scenes, successor) {
             super::screen::left();
         }
-        for (place, id) in retirement.pictures.iter_mut().zip(scenes) {
+        for (index, (place, id)) in retirement.pictures.iter_mut().zip(scenes).enumerate() {
             self.remember(*id);
             let Some(mut scene) = self.scenes.remove(id) else {
                 continue;
@@ -224,6 +285,7 @@ impl Presenter {
             usage.scenes = 0;
             let work = scene.paint;
             let screen = scene.screen;
+            let surface = scene.state.view().header().surface;
             let Scene {
                 state, rest, view, ..
             } = scene;
@@ -237,7 +299,7 @@ impl Presenter {
                 *place = Some(FrozenPicture {
                     id: *id,
                     slot: slot.expect("the sampled slot was just read"),
-                    _geometry: (rest, view),
+                    geometry: (rest, view),
                     usage,
                     bytes,
                     work,
@@ -245,11 +307,10 @@ impl Presenter {
             } else {
                 drop(Deferred::new((rest, view, slot), bytes));
             }
+            if place.is_some() {
+                retirement.kept[index] = Some(Kept { id: *id, surface });
+            }
         }
-        retirement.kept = retirement
-            .pictures
-            .each_ref()
-            .map(|picture| picture.as_ref().map(|picture| picture.id));
         self.frames.borrow_mut().retirement = Some(retirement);
         self.make_room(self.residency(), self.paint_work());
         out.credit(effect.credit);

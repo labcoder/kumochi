@@ -54,11 +54,11 @@ impl Presenter {
         self.sources.is_some()
     }
 
-    /// Whether nothing may have changed the screen since the last release: its bit unread and
-    /// the watch still listening. Reads only, so the presenter's own read still finds the bit,
-    /// and a change it has already read still counts.
+    /// Whether the last release still has an unchanged screen for capture. A click invalidates
+    /// capture even when committed marks keep the watch listening. Reads without consuming any
+    /// pending events.
     pub fn screen_unchanged(&self) -> bool {
-        !self.changed.is_set() && self.watch.listening()
+        !self.changed.is_set() && self.watch.capture_unchanged()
     }
 
     /// The keys of a hold came up at `now`, and its `ScreenRelease` is about to be written;
@@ -90,7 +90,7 @@ impl Presenter {
             if listening {
                 sources.stop();
             }
-            sources.start(changed, held)
+            sources.start(changed, held).is_ok()
         });
         if !self.listening {
             self.watch.changed();
@@ -113,10 +113,13 @@ impl Presenter {
 
     /// A run ended: its terminal `RunState` and its `RunEnd` are both in. A watch still
     /// expecting that run's scene ends, and a shown scene of that run goes 60 seconds from
-    /// `now`.
-    pub fn run_ended(&mut self, run: RunId, now: Instant) {
+    /// `now`. True if the owner should settle now rather than waiting for that limit.
+    pub fn run_ended(&mut self, run: RunId, now: Instant) -> bool {
         self.watch.ended(run, now);
         self.hush();
+        self.watch.shown_run() == Some(run)
+            && self.watch.deadline().is_some()
+            && self.dismissed_screen().is_some()
     }
 
     /// A source woke the UI after setting the bit. The wake itself says nothing: it only has
@@ -159,7 +162,12 @@ impl Presenter {
             let mut frames = self.frames.borrow_mut();
             for (id, scene) in self.scenes.iter_mut().filter(|(_, scene)| scene.screen) {
                 placed &= scene.view.set_screen(scene.state.view().header(), display);
-                frames.reposition(*id, &scene.view);
+                frames.reposition(
+                    *id,
+                    &scene.view,
+                    &scene.theme,
+                    self.watch.dismissed_marks(*id),
+                );
             }
         }
         if !placed {
@@ -202,17 +210,81 @@ impl Presenter {
         if self.listening {
             self.heed(now, out)?;
             self.expire_marks(now, out)?;
+            self.retire_exhausted_marks(now, out)?;
         }
         Ok(())
     }
 
-    /// Applies the bit, if it is set.
-    pub(super) fn heed(&mut self, now: Instant, out: &mut Out) -> Result<(), Broken> {
-        if self.changed.take() {
-            if self.watch.changed() {
-                self.clear_screens("changed", now, out)?;
-            }
+    pub(super) fn retire_exhausted_marks(
+        &mut self,
+        now: Instant,
+        out: &mut Out,
+    ) -> Result<(), Broken> {
+        let Some(id) = self.watch.deadline().and_then(|_| self.dismissed_screen()) else {
+            return Ok(());
+        };
+        if self.held.is_empty()
+            && self.lane.as_ref().is_none_or(|lane| lane.scene != id)
+            && self.scenes.get(&id).is_some_and(|scene| {
+                scene.cut == super::Cut::Open
+                    && !scene.skipping
+                    && scene.running.is_none()
+                    && scene.queue.is_empty()
+                    && scene.ready.is_empty()
+                    && scene.pending_consumption.is_none()
+                    && scene.activation.acknowledged()
+            })
+            && self
+                .frames
+                .borrow()
+                .slots
+                .iter()
+                .flatten()
+                .any(|(scene, slot)| *scene == id && slot.frame.items().is_empty())
+        {
+            self.clear_scenes(vec![id], now, out)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn dismissed_screen(&self) -> Option<SceneId> {
+        let id = self.watch.shown()?;
+        let dismissed = self.watch.dismissed_marks(id)?;
+        self.scenes
+            .get(&id)?
+            .view
+            .paint_sources()
+            .all(|(handle, primitives)| {
+                primitives.is_empty() || dismissed.binary_search(&handle).is_ok()
+            })
+            .then_some(id)
+    }
+
+    /// Consumes the `NativeShell` click bit into `self.watch` and hushes stopped sources.
+    /// True when a shown screen scene must be cleared.
+    pub(super) fn take_watch_click(&mut self) -> bool {
+        if self.changed.take_click() {
+            let clear = self.watch.clicked();
             self.hush();
+            clear
+        } else {
+            false
+        }
+    }
+
+    /// Applies the change, foreground and click bits, if any is set. Another app coming to the
+    /// front changes the screen as any change does; only the clear's word says which it was.
+    pub(super) fn heed(&mut self, now: Instant, out: &mut Out) -> Result<(), Broken> {
+        let mut clear = false;
+        let foreground = self.changed.take_foreground();
+        if self.changed.take() || foreground {
+            clear |= self.watch.changed();
+            self.hush();
+        }
+        clear |= self.take_watch_click();
+        if clear {
+            let reason = if foreground { "foreground" } else { "changed" };
+            self.clear_screens(reason, now, out)?;
         }
         Ok(())
     }
@@ -257,9 +329,8 @@ impl Presenter {
         run: RunId,
         scene: SceneId,
         disposition: RunDisposition,
-        now: Instant,
         out: &mut Out,
-    ) -> Result<(), Broken> {
+    ) {
         // The scene's header, if it is a screen scene: mirrored, or begun by a frame still held.
         let begin = match self.scenes.get(&scene) {
             Some(mirrored) => mirrored.screen.then(|| mirrored.state.view().header()),
@@ -272,7 +343,7 @@ impl Presenter {
             }),
         };
         let Some(begin) = begin else {
-            return Ok(());
+            return;
         };
         let placed = placeable(begin, self.display);
         let cut = self.scenes.get(&scene).map_or(Cut::Open, |state| state.cut);
@@ -281,15 +352,21 @@ impl Presenter {
             || cut == Cut::Outstanding
             || self.stopped_begins.contains(&Some(scene))
         {
-            return Ok(());
+            return;
         }
         if disposition == RunDisposition::Stopped || self.fenced.is_some_and(|fence| run <= fence) {
             if cut == Cut::Open {
                 self.retire(scene, out);
                 self.forget_skipped(scene, out);
             }
-            return Ok(());
+            return;
         }
+        // Consume any NativeShell click that arrived after the turn's precheck before first-mark
+        // acceptance can transition `Expecting` to `Showing`. Ordinary `CHANGED_BIT` stays on the
+        // existing wake/precheck path so wheel and GPUI semantics are unchanged. Do not clear
+        // screens before `scene` settles so an unaccepted `scene` emits `SceneSkipped` rather than
+        // `ClearScene`, and `drain()` is not re-entered.
+        let invalidated = self.listening && self.take_watch_click();
         // A scene that can't be placed counts as a changed screen. The marks that were up go
         // only once its own skip is settled: cleared first, it would be remembered as cleared
         // and the brain would hear no `SceneSkipped` for it.
@@ -299,7 +376,7 @@ impl Presenter {
             if displaced {
                 left();
             }
-            for other in self.screens(|state| matches!(state, Held::Judged(_))) {
+            for other in self.scenes_on(Surface::Screen, |state| matches!(state, Held::Judged(_))) {
                 if other != scene {
                     self.retire(other, out);
                     self.forget(other, out);
@@ -314,35 +391,117 @@ impl Presenter {
             self.retire(scene, out);
             self.forget_skipped(scene, out);
         }
-        if unplaced {
-            self.clear_screens("display", now, out)?;
+        if invalidated || unplaced {
+            let reason = if invalidated { "changed" } else { "display" };
+            let screens = self.scenes_on(Surface::Screen, |_| true);
+            if !screens.is_empty() {
+                tracing::info!(reason, "screen marks cleared");
+                self.forget_scenes(screens, out);
+            }
+            self.hush();
         }
-        Ok(())
+    }
+
+    /// Another app was seen in front at `at`: the overlays on screen by then go, never the run,
+    /// screen marks or an overlay still to show, which shows over the new app. One whose receipt
+    /// comes later goes with [`Presenter::clear_left_over`].
+    /// # Errors
+    /// [`Broken`] when a frame held behind a cleared scene's admission can't be mirrored.
+    pub fn app_switched(&mut self, at: Instant, now: Instant) -> Result<Vec<Effect>, Broken> {
+        self.switched = Some(at);
+        if self.overlays() {
+            self.clear_frozen_overlays();
+        }
+        self.clear_left_over(now)
+    }
+
+    /// Clears the live overlays that were on screen when the last switch was seen.
+    /// # Errors
+    /// [`Broken`] when a frame held behind a cleared scene's admission can't be mirrored.
+    pub fn clear_left_over(&mut self, now: Instant) -> Result<Vec<Effect>, Broken> {
+        let mut out = Out::default();
+        let left = self
+            .live_overlays()
+            .filter(|&id| self.left_over(id))
+            .collect();
+        self.clear_scenes(left, now, &mut out)?;
+        Ok(out.finish())
+    }
+
+    /// Whether a live overlay that was on screen at the last switch still stands.
+    pub fn leaves_over(&self) -> bool {
+        self.live_overlays().any(|id| self.left_over(id))
+    }
+
+    pub(super) fn left_over(&self, scene: SceneId) -> bool {
+        self.frames
+            .borrow()
+            .first_seen(scene)
+            .zip(self.switched)
+            .is_some_and(|(seen, switched)| seen <= switched)
+    }
+
+    /// Only a shown overlay or one still retained by the stage wants the hook.
+    pub fn overlays(&self) -> bool {
+        let frames = self.frames.borrow();
+        frames.retains_overlay()
+            || frames.shown
+                && self
+                    .live_overlays()
+                    .any(|id| frames.first_seen(id).is_some())
+    }
+
+    /// Whether the stage still retains a replaced overlay.
+    pub(super) fn retains_overlay(&self) -> bool {
+        self.frames.borrow().retains_overlay()
+    }
+
+    fn live_overlays(&self) -> impl Iterator<Item = SceneId> {
+        self.scenes
+            .iter()
+            .filter(|(_, scene)| scene.state.view().header().surface == Surface::Overlay)
+            .map(|(id, _)| *id)
     }
 
     /// Clears every screen scene as the shell's own clear, and lets the frames held behind one
     /// go on.
-    fn clear_screens(
+    pub(super) fn clear_screens(
         &mut self,
         reason: &'static str,
         now: Instant,
         out: &mut Out,
     ) -> Result<(), Broken> {
-        let screens = self.screens(|_| true);
-        if screens.is_empty() {
+        let screens = self.scenes_on(Surface::Screen, |_| true);
+        if !screens.is_empty() {
+            tracing::info!(reason, "screen marks cleared");
+        }
+        self.clear_scenes(screens, now, out)
+    }
+
+    /// Clears `scenes` as the shell's own clear, and lets the frames held behind one go on.
+    fn clear_scenes(
+        &mut self,
+        scenes: Vec<SceneId>,
+        now: Instant,
+        out: &mut Out,
+    ) -> Result<(), Broken> {
+        if scenes.is_empty() {
             return Ok(());
         }
-        tracing::info!(reason, "screen marks cleared");
-        for scene in screens {
-            // It goes under `reason`, not as a scene that left by another road.
+        self.forget_scenes(scenes, out);
+        self.drain(now, out)
+    }
+
+    fn forget_scenes(&mut self, scenes: Vec<SceneId>, out: &mut Out) {
+        for scene in scenes {
+            // A scene goes under its caller's reason, not as one that left by another road.
             self.watch.gone(scene);
             self.retire(scene, out);
             self.forget(scene, out);
         }
-        self.drain(now, out)
     }
 
-    /// Drops a whole screen scene, its own admission with it: the admission is cancelled, its
+    /// Drops a whole scene, its own admission with it: the admission is cancelled, its
     /// credit goes back once, and its late answer finds no lane and drops.
     fn retire(&mut self, scene: SceneId, out: &mut Out) {
         self.cancel_admission(Some(scene), out);
@@ -359,15 +518,16 @@ impl Presenter {
         }
     }
 
-    /// Every screen scene not cleared: mirrored, or begun by a frame still held.
-    fn screens(&self, include: impl Fn(Held) -> bool) -> Vec<SceneId> {
+    /// Every uncleared scene on this surface: mirrored, or begun by a frame still held that
+    /// `include` takes.
+    fn scenes_on(&self, surface: Surface, include: impl Fn(Held) -> bool) -> Vec<SceneId> {
         let held = self
             .held
             .iter()
             .take_while(|(_, _, state)| include(*state))
             .filter_map(|(frame, _, _)| match &**frame {
                 DataToShell::SceneBegin { scene, header }
-                    if on_screen(header) && !self.cleared.contains(scene) =>
+                    if header.begin.surface == surface && !self.cleared.contains(scene) =>
                 {
                     Some(*scene)
                 }
@@ -375,7 +535,7 @@ impl Presenter {
             });
         self.scenes
             .iter()
-            .filter(|(_, scene)| scene.screen)
+            .filter(|(_, scene)| scene.state.view().header().surface == surface)
             .map(|(scene, _)| *scene)
             .chain(held)
             .collect()

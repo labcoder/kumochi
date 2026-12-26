@@ -9,7 +9,7 @@ use crate::platform::shell::chat::{Input as ChatInput, PreviewShown};
 
 impl Opened {
     /// The box's Stop as its button posts it now, through the shared handoff.
-    fn stop_press(&mut self) -> Input {
+    pub(super) fn stop_press(&mut self) -> Input {
         self.shell.chat_settle(Instant::now());
         let shown = self
             .shell
@@ -23,7 +23,7 @@ impl Opened {
     }
 }
 
-fn typed_state(run: u64, turn: u32, phase: Phase) -> LinkEvent {
+pub(super) fn typed_state(run: u64, turn: u32, phase: Phase) -> LinkEvent {
     LinkEvent::RunState {
         generation: 1,
         run: RunId(run),
@@ -39,6 +39,136 @@ fn plain_stop(run: u64) -> ControlToBrain {
         run: RunId(run),
         revealed: Vec::new(),
     }
+}
+
+#[test]
+fn stop_finishes_the_visible_answer_and_late_output_cannot_resume_it() {
+    use kumochi_shell_core::threads::chat::{Answer, Row};
+
+    let mut chat = chat_open();
+    chat.stored(PageEventKind::User);
+    let _ = chat.send("Write it out.");
+    let run = RunId(5);
+    let data = |message| LinkEvent::Data {
+        generation: 1,
+        message,
+        bytes: 8,
+    };
+    let _ = chat.shell.apply(typed_state(5, 1, Phase::Answering));
+    let _ = chat.shell.apply(data(DataToShell::AssistantText {
+        run,
+        delta: "**Drift:** Water".into(),
+    }));
+    chat.step();
+    let check = |chat: &Opened, answer| {
+        assert_eq!(chat.shell.chat.writing(), answer == Answer::Writing);
+        chat.shell.chat.read(|_, rows, shown| {
+            assert_eq!(shown.unwrap().part(0).0, "**Drift:** Water");
+            assert_eq!(
+                rows.rows().last(),
+                Some(&(RowKey::Answer(run), Row::Kumo(answer)))
+            );
+        });
+    };
+    check(&chat, Answer::Writing);
+    let stop = chat.stop_press();
+    chat.ask(stop);
+    chat.step();
+    check(&chat, Answer::Stopped);
+    for event in [
+        data(DataToShell::AssistantText {
+            run,
+            delta: " keeps going".into(),
+        }),
+        typed_state(5, 1, Phase::Interrupted),
+        data(DataToShell::RunEnd { run }),
+    ] {
+        let _ = chat.shell.apply(event);
+        chat.step();
+        check(&chat, Answer::Stopped);
+    }
+}
+
+/// Both endings of a stopped run arrive before the pump settles: its answer reads Stopped, never
+/// Done. Mutation: let a fenced run's late `RunState` write the phase.
+#[test]
+fn a_late_done_never_finishes_a_stopped_answer() {
+    use kumochi_shell_core::threads::chat::{Answer, Row};
+
+    let mut chat = chat_open();
+    chat.stored(PageEventKind::User);
+    let _ = chat.send("Write it out.");
+    let run = RunId(5);
+    let data = |message| LinkEvent::Data {
+        generation: 1,
+        message,
+        bytes: 8,
+    };
+    let _ = chat.shell.apply(typed_state(5, 1, Phase::Answering));
+    let _ = chat.shell.apply(data(DataToShell::AssistantText {
+        run,
+        delta: "First".into(),
+    }));
+    let stop = chat.stop_press();
+    chat.ask(stop);
+    let _ = chat.shell.apply(data(DataToShell::RunEnd { run }));
+    let _ = chat.shell.apply(typed_state(5, 1, Phase::Done));
+    chat.step();
+    chat.shell.chat.read(|_, rows, _| {
+        assert_eq!(
+            rows.rows().last(),
+            Some(&(RowKey::Answer(run), Row::Kumo(Answer::Stopped)))
+        );
+    });
+}
+
+#[test]
+fn stop_fences_a_late_no_drawing_notice() {
+    let mut chat = chat_open();
+    let _ = chat.send("Draw it.");
+    chat.shell.apply(typed_state(5, 1, Phase::Thinking));
+    let stop = chat.stop_press();
+    chat.ask(stop);
+    chat.step();
+    assert_eq!(controls_of(&chat.controls), [plain_stop(5)]);
+    chat.shell.apply(LinkEvent::DrawingNotice {
+        generation: 1,
+        key: ErrorKey::DrawingNotReturned,
+        thread: ThreadId(1),
+        run: RunId(5),
+    });
+    assert_eq!(chat.step().0, None);
+    assert_eq!(chat.shell.peek_drawing_notice(), None);
+}
+
+#[test]
+fn a_task_stays_stopped_when_both_endings_arrive_before_the_next_pump_settle() {
+    let mut chat = chat_open();
+    let task = ThreadId(9);
+    assert!(chat.shell.chat.runs_mut().select_thread(Some(task)));
+    chat.shell.chat.fixture_task(task, Vec::new());
+    let run = RunId(5);
+    let _ = chat.shell.apply(run_state(task.0, run.0, Phase::Answering));
+    chat.shell.chat_data(
+        1,
+        DataToShell::AssistantText {
+            run,
+            delta: "First".into(),
+        },
+        8,
+    );
+    let stop = chat.stop_press();
+    assert!(chat.shell.chat.writing());
+    chat.ask(stop);
+    chat.shell.chat_data(1, DataToShell::RunEnd { run }, 8);
+    let _ = chat.shell.apply(run_state(task.0, run.0, Phase::Done));
+    chat.step();
+    assert!(!chat.shell.chat.writing());
+    chat.shell.chat.read(|_, _, shown| {
+        let shown = shown.unwrap();
+        assert_eq!(shown.part(0).0, "First");
+        assert!(!shown.done);
+    });
 }
 
 /// H2: Stop pressed on turn 1 before any run answers it; R5 is named for turn 1 before delivery,
@@ -367,4 +497,79 @@ fn an_esc_preview_cancel_yields_the_last_control_slot_to_stop() {
         [ControlToBrain::CancelLinkPreview { request }],
         "the cancel goes at the settle after the Stop"
     );
+}
+
+impl Opened {
+    /// A loading preview on `key`, and the request the click sent for it.
+    fn loading_preview(&mut self) -> u32 {
+        let _ = self.send("first");
+        let _ = self.shell.apply(typed_state(5, 1, Phase::Thinking));
+        let key = RowKey::Answer(RunId(5));
+        let url = "https://example.com/page";
+        let _ = self.shell.native(
+            NativeEvent::Chat(
+                self.visit.clone(),
+                ChatInput::LoadPreview {
+                    key,
+                    url: url.to_owned(),
+                },
+            ),
+            Instant::now(),
+        );
+        assert_eq!(
+            self.shell.chat.previews(key),
+            vec![(url.to_owned(), PreviewShown::Loading)],
+            "the clicked link shows its card while the brain fetches it"
+        );
+        controls_of(&self.controls)
+            .into_iter()
+            .find_map(|control| match control {
+                ControlToBrain::LinkPreview { request, .. } => Some(request),
+                _ => None,
+            })
+            .expect("the click asks the brain for the preview")
+    }
+
+    /// The card on `key` is gone and its one fetch is cancelled.
+    fn assert_preview_retired(&mut self, key: RowKey, request: u32) {
+        assert_eq!(self.shell.chat.previews(key), [], "the card is gone");
+        let cancels: Vec<_> = controls_of(&self.controls)
+            .into_iter()
+            .filter(|control| matches!(control, ControlToBrain::CancelLinkPreview { .. }))
+            .collect();
+        assert_eq!(cancels, [ControlToBrain::CancelLinkPreview { request }]);
+    }
+}
+
+/// A host lost under the open visit retires its previews: the card goes and the fetch in flight
+/// is cancelled. Mutation: drop the host check from `chat_settle`.
+#[test]
+fn a_lost_host_retires_the_open_visits_previews() {
+    let mut chat = chat_open();
+    let request = chat.loading_preview();
+    let key = RowKey::Answer(RunId(5));
+    for event in [
+        TypingEvent::Deactivated(1, Front::Other),
+        TypingEvent::Hidden(1),
+    ] {
+        chat.shell
+            .native(NativeEvent::Typing(event), Instant::now());
+    }
+    assert!(chat.shell.panel().is_none(), "the host is lost");
+    chat.shell.chat_settle(Instant::now());
+    chat.assert_preview_retired(key, request);
+}
+
+/// Esc retires the open visit's previews: the card goes and the fetch in flight is cancelled.
+/// Mutation: drop the retirement from Esc's stop.
+#[test]
+fn an_esc_retires_the_open_visits_previews() {
+    use kumochi_shell_core::escape::SpeechEscapeOwner;
+
+    let mut chat = chat_open();
+    let request = chat.loading_preview();
+    let key = RowKey::Answer(RunId(5));
+    super::super::escape::press(&mut chat.shell, SpeechEscapeOwner::Outside);
+    chat.shell.chat_settle(Instant::now());
+    chat.assert_preview_retired(key, request);
 }

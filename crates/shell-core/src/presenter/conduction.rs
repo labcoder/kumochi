@@ -174,6 +174,9 @@ impl Presenter {
 
     fn visual_guard(&self, key: DrawKey, scene: &Scene, now: Instant) -> bool {
         !self.frames.borrow().guards_successor(key.scene)
+            && self
+                .waits_for_older(key.scene)
+                .is_none_or(|until| now >= until)
             && scene
                 .activation
                 .due(scene.state.view(), key.index)

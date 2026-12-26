@@ -8,7 +8,7 @@ use super::{
     UserName,
 };
 
-fn view(assistant: &str, user: Option<&str>) -> SettingsView {
+pub(super) fn view(assistant: &str, user: Option<&str>) -> SettingsView {
     SettingsView {
         assistant_name: AssistantName::new(assistant).expect("valid assistant name"),
         user_name: user.map(|name| UserName::new(name).expect("valid user name")),
@@ -29,6 +29,7 @@ fn view(assistant: &str, user: Option<&str>) -> SettingsView {
         microphone: None,
         warn_on_working_quit: true,
         help_instructions: None,
+        spoken_language: kumochi_protocol::message::SpokenLanguage::English,
     }
 }
 
@@ -278,6 +279,26 @@ fn an_appearance_send_refusal_is_visible_and_keeps_the_confirmed_value() {
         },
         "only the rate's own choice says it wasn't saved"
     );
+    let width = AppearanceChange::DockWidth(kumochi_protocol::message::DockWidth::Large);
+    let mut sent = Vec::new();
+    assert!(state.send_appearance(width, |op| {
+        sent.push(op);
+        true
+    }));
+    assert_eq!(
+        sent,
+        [SettingsOp::SetDockWidth(
+            kumochi_protocol::message::DockWidth::Large
+        )]
+    );
+    assert_eq!(
+        state.appearance_saving(),
+        super::AppearanceFields {
+            look: true,
+            dock_width: true,
+            ..Default::default()
+        }
+    );
 }
 
 #[test]
@@ -310,7 +331,9 @@ fn controller_saves_keep_their_wire_operations_and_only_the_dock_move_replays_af
         7,
         kumochi_protocol::message::VoiceView {
             speech_input: PartState::Unloaded,
-            spoken_replies: PartState::Ready
+            spoken_replies: PartState::Ready,
+            multilingual: None,
+            gpu: None,
         }
     ));
     let reload = state
@@ -864,6 +887,32 @@ fn reconnect_drops_old_fifo_and_preserves_errors() {
     );
 }
 
+/// Only an edit of the field that the brain saved counts. Mutations: count a refused save; count an
+/// inline rename.
+#[test]
+fn a_field_counts_only_its_own_saved_edits() {
+    let mut settings = connected();
+    let saves = |settings: &Settings| settings.field(Field::Assistant).saves;
+    let cloud = || AssistantName::new("Cloud").expect("valid");
+
+    settings.change(Field::Assistant, "Cloud");
+    assert!(settings.save(Field::Assistant, |_| true));
+    settings.error(ErrorKey::SettingsRefused.into());
+    settings.set_view(view("Cloud", Some("Oscar")), Update::Answer);
+    assert_eq!(saves(&settings), 0, "refused, though the text was kept");
+
+    settings.change(Field::Assistant, "  Kumo  ");
+    assert!(settings.save(Field::Assistant, |_| true));
+    assert_eq!(saves(&settings), 0, "not answered yet");
+    settings.set_view(view("Kumo", Some("Oscar")), Update::Answer);
+    assert_eq!(saves(&settings), 1, "saved");
+
+    assert!(settings.send_assistant(cloud(), |_| true));
+    settings.set_view(view("Cloud", Some("Oscar")), Update::Answer);
+    settings.set_view(view("Kumo", Some("Oscar")), Update::Unsolicited);
+    assert_eq!(saves(&settings), 1, "renamed elsewhere");
+}
+
 #[test]
 fn successful_retry_clears_only_its_brain_error() {
     let mut settings = connected();
@@ -1049,6 +1098,32 @@ fn a_frame_rate_answer_completes_no_field() {
 }
 
 #[test]
+fn a_refused_frame_rate_cap_is_told_until_one_is_kept() {
+    use kumochi_protocol::message::UserError;
+
+    let mut settings = connected();
+    let rate = MaxFrameRate::cap(60).expect("a cap");
+    assert!(!settings.frame_rate_saving());
+    assert!(settings.send_max_frame_rate(rate, |_| true));
+    assert!(settings.frame_rate_saving());
+    let refused = UserError::from(ErrorKey::SettingsRefused);
+    assert_eq!(settings.error(refused.clone()), None);
+    assert_eq!(settings.frame_rate_error(), Some(&refused));
+    let answer = view("Kumo", Some("Oscar"));
+    assert_eq!(settings.set_view(answer.clone(), Update::Answer), None);
+    assert!(!settings.frame_rate_saving());
+    assert_eq!(settings.frame_rate_error(), Some(&refused), "still unsaved");
+    assert!(settings.send_max_frame_rate(rate, |_| true));
+    let mut kept = answer;
+    kept.max_frame_rate = rate;
+    assert_eq!(settings.set_view(kept, Update::Answer), None);
+    assert_eq!(settings.frame_rate_error(), None);
+
+    assert!(!settings.send_max_frame_rate(MaxFrameRate::AUTOMATIC, |_| false));
+    assert_eq!(settings.frame_rate_error(), Some(&refused), "never sent");
+}
+
+#[test]
 fn a_second_frame_rate_choice_before_the_answer_is_sent() {
     let mut settings = connected();
     let rate = MaxFrameRate::cap(144).expect("a cap");
@@ -1166,6 +1241,34 @@ fn a_name_refusal_ahead_of_a_frame_rate_stays_on_the_name() {
 }
 
 #[test]
+fn a_late_renewal_cannot_take_a_refused_settings_save_off_its_row() {
+    use super::{AppearanceChange, Source};
+    use kumochi_protocol::message::{Action, Look, UserError};
+
+    let mut settings = connected();
+    let mut saved = settings.view().unwrap().clone();
+    let choice = AppearanceChange::Look(Look::Day);
+    assert!(settings.send_appearance(choice, |_| true));
+    settings.link_error(&ErrorKey::SettingsRefused.into(), Source::Account);
+    settings.set_view(saved.clone(), Update::Answer);
+    assert!(settings.appearance_not_saved().look);
+
+    let renewal =
+        UserError::new(ErrorKey::RenewalUnconfirmed, vec![], vec![Action::SignIn]).unwrap();
+    settings.link_error(&renewal, Source::Account);
+    assert_eq!(settings.accounts.error.as_ref(), Some(&renewal));
+    assert!(settings.appearance_not_saved().look);
+    assert_eq!(settings.dock_notice(), Some(Text::DockError));
+    assert!(!settings.clear_renewal_notice());
+
+    assert!(settings.send_appearance(choice, |_| true));
+    saved.appearance.look = Look::Day;
+    settings.set_view(saved, Update::Answer);
+    assert!(!settings.appearance_not_saved().look);
+    assert_eq!(settings.dock_notice(), None);
+}
+
+#[test]
 fn only_an_unconfirmed_renewal_notice_goes_when_the_account_recovers() {
     let mut settings = Settings::default();
     settings.error(ErrorKey::AccountRefused.into());
@@ -1180,4 +1283,48 @@ fn only_an_unconfirmed_renewal_notice_goes_when_the_account_recovers() {
     assert!(settings.clear_renewal_notice());
     assert_eq!(settings.notice(), None);
     assert!(!settings.clear_renewal_notice(), "already gone");
+}
+
+/// The microphone and Kumo's frame rate each keep why their own save was refused, whatever another
+/// setting's save does, until one of their own is kept.
+#[test]
+fn a_refused_microphone_or_frame_rate_keeps_its_own_reason_until_it_saves() {
+    use super::AppearanceChange;
+    use kumochi_protocol::message::{KumoRate, Look, MicrophoneId, UserError};
+
+    let mut settings = connected();
+    let mut saved = settings.view().unwrap().clone();
+    let id = MicrophoneId::new("usb").unwrap();
+    let rate = AppearanceChange::KumoRate(KumoRate::Uncapped);
+    let unreadable = UserError::from(ErrorKey::ConfigUnreadable);
+    let refused = UserError::from(ErrorKey::SettingsRefused);
+    let answers = |settings: &mut Settings, error: &UserError| {
+        settings.error(error.clone());
+        let kept = settings.view().unwrap().clone();
+        settings.set_view(kept, Update::Answer);
+    };
+    assert!(settings.send_microphone(Some(id.clone()), |_| true));
+    answers(&mut settings, &unreadable);
+    assert!(settings.send_appearance(rate, |_| true));
+    answers(&mut settings, &unreadable);
+    assert!(settings.send_appearance(AppearanceChange::Look(Look::Day), |_| true));
+    answers(&mut settings, &refused);
+    let reasons = |settings: &Settings| {
+        [settings.microphone_error(), settings.kumo_rate_error()]
+            .map(|error| error.map(UserError::key))
+    };
+    let kept = Some(ErrorKey::ConfigUnreadable);
+    assert_eq!(reasons(&settings), [kept, kept]);
+
+    assert!(settings.send_microphone(Some(id.clone()), |_| true));
+    saved.microphone = Some(id);
+    settings.set_view(saved.clone(), Update::Answer);
+    assert_eq!(reasons(&settings), [None, kept]);
+    assert!(settings.send_appearance(rate, |_| true));
+    answers(&mut settings, &refused);
+    assert_eq!(reasons(&settings), [None, Some(ErrorKey::SettingsRefused)]);
+    assert!(settings.send_appearance(rate, |_| true));
+    saved.appearance.kumo_rate = KumoRate::Uncapped;
+    settings.set_view(saved, Update::Answer);
+    assert_eq!(reasons(&settings), [None, None]);
 }

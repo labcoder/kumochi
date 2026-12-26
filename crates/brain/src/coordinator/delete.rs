@@ -7,10 +7,11 @@ use std::collections::BTreeSet;
 
 use kumochi_protocol::message::{
     CaptureFailure, CaptureFor, ClearChatOutcome, Content, ControlToShell, DataToShell, Deleted,
-    EventId, MAX_PENDING_DELETES, RepeatHow, RunId, RunOrigin, SceneId, ThreadId, WorkingTask,
+    EventId, MAX_PENDING_DELETES, RepeatHow, RunId, RunOrigin, SceneId, ScreenRecipient, ThreadId,
+    WorkingTask,
 };
 
-use super::{Coordinator, Effect, Ending, Input, MainChatStored, Notify, Stale, StoreOp};
+use super::{Audience, Coordinator, Effect, Ending, Input, MainChatStored, Notify, Stale, StoreOp};
 use crate::store::{Failure, Interruption, RunEnd};
 
 /// Deletes in flight before another is refused: those that outlived earlier connections, whose
@@ -129,20 +130,21 @@ impl Coordinator {
 
     /// A typed turn, counted before it's classified: one naming a thread being deleted, or one
     /// the shell sent before deleting it, a blank one, or one with the wrong replacement
-    /// authority is refused before it gets a run.
+    /// authority is refused before it gets a run. The text comes with who may answer it.
     pub(super) fn typed(
         &mut self,
         turn: u32,
         thread: Option<ThreadId>,
         working: Option<WorkingTask>,
-        text: Content,
+        (text, audience): (Content, Audience),
         effects: &mut Vec<Effect>,
     ) {
         if !self.count(effects) {
             return;
         }
         if self.admits_typed(turn, thread, working) && !text.trim().is_empty() {
-            self.turn(turn, thread, text, effects);
+            let words = super::Words::Typed(text);
+            self.turn(turn, thread, (words, audience), effects);
         } else {
             let refused = ControlToShell::TurnRefused {
                 turn,
@@ -153,14 +155,15 @@ impl Coordinator {
         }
     }
 
-    /// A typed turn that asked for the screen, counted, then refused, with `owed`, the answer its
-    /// capture still owes: none once the worker's held frame answered it, so the shell's exclusion
-    /// lease ends once.
+    /// A typed turn that asked for the screen or carried an image, counted, then refused for
+    /// `reason`, with `owed`, the answer its capture still owes: none once the worker's held frame
+    /// answered it, so the shell's exclusion lease ends once.
     pub(super) fn screen_turn(
         &mut self,
         turn: u32,
         thread: Option<ThreadId>,
         owed: Option<CaptureFailure>,
+        reason: Option<kumochi_protocol::message::ErrorKey>,
         effects: &mut Vec<Effect>,
     ) {
         if !self.count(effects) {
@@ -171,7 +174,7 @@ impl Coordinator {
         effects.push(Effect::Control(ControlToShell::TurnRefused {
             turn,
             thread,
-            reason: None,
+            reason: reason.map(Into::into),
         }));
         if let Some(reason) = owed {
             effects.push(Effect::Control(ControlToShell::CaptureFailed {
@@ -195,6 +198,8 @@ impl Coordinator {
             text,
             screen,
             recipient,
+            picked,
+            sent_on,
         } = picture;
         let (turn, thread) = (snapshot.key.turn, snapshot.thread);
         if !self.count(effects) {
@@ -203,20 +208,31 @@ impl Coordinator {
         if !self.admits_typed(turn, thread, None)
             || text.trim().is_empty()
             || thread.is_some() != snapshot.generation.is_some()
-            || !self.answers_on(snapshot.arrived, &snapshot.defaults)
+            || !self.answers_on(&snapshot.arrived, &snapshot.defaults)
         {
+            let reason = (picked == super::Picked::File)
+                .then(|| kumochi_protocol::message::ErrorKey::ImageUnavailable.into());
             effects.push(Effect::Control(ControlToShell::TurnRefused {
                 turn,
                 thread,
-                reason: None,
+                reason,
             }));
             return;
         }
-        let screen = super::hold::RunScreen::typed(snapshot.key, screen, recipient);
+        // Words sent with a picture for the model on this computer are its own too.
+        let audience =
+            if recipient.route.kind == kumochi_protocol::message::ConnectionKind::LocalChat {
+                Audience::Local
+            } else {
+                sent_on.map_or(Audience::Any, Audience::SentOn)
+            };
+        let screen = super::hold::RunScreen::picked(snapshot.key, picked, screen, recipient);
         let start = super::Start {
             hold: None,
             screen: Some(screen),
             typed: Some((snapshot.arrived, snapshot.generation)),
+            choice: snapshot.defaults.choice,
+            audience,
         };
         self.start_turn(
             RunOrigin::Typed { turn },
@@ -237,6 +253,7 @@ impl Coordinator {
         thread: ThreadId,
         repeats: (EventId, RepeatHow),
         working: Option<WorkingTask>,
+        sent_on: Option<ScreenRecipient>,
         effects: &mut Vec<Effect>,
     ) {
         if !self.count(effects) {
@@ -257,7 +274,7 @@ impl Coordinator {
             return;
         }
         if self.current.occupied() {
-            self.admit_repeat(turn, thread, repeats, effects);
+            self.admit_repeat(turn, thread, repeats, sent_on, effects);
             return;
         }
         let (event, how) = repeats;
@@ -265,7 +282,10 @@ impl Coordinator {
             RunOrigin::Typed { turn },
             Some(thread),
             super::Words::Repeat(event, how),
-            super::Start::default(),
+            super::Start {
+                audience: sent_on.map_or(Audience::Any, Audience::SentOn),
+                ..super::Start::default()
+            },
             effects,
         );
     }
@@ -277,21 +297,23 @@ impl Coordinator {
         turn: u32,
         thread: ThreadId,
         repeats: (EventId, RepeatHow),
+        sent_on: Option<ScreenRecipient>,
         effects: &mut Vec<Effect>,
     ) {
         self.last_run = RunId(self.last_run.0 + 1);
         let run = self.last_run;
         let arrived = self.arrived_now();
-        let local = arrived.get(kumochi_protocol::message::ConnectionKind::LocalChat);
         let begin = StoreOp::BeginRepeat {
             thread,
             run,
             repeats,
-            local_default: self.local_default,
-            local: local.map(|tag| tag.0),
+            local_default: crate::config::DefaultIntent::Unknown,
+            audience: sent_on.clone().map_or(Audience::Any, Audience::SentOn),
+            local: self.local_for(&arrived),
             replaced: None,
         };
         let live = self.current.take_live();
+        let stopped = live.as_ref().map(|run| (run.thread, run.id));
         self.current.set(super::owner::Current::Admitting(Box::new(
             super::owner::Admitting {
                 live,
@@ -300,9 +322,13 @@ impl Coordinator {
                     thread,
                     run,
                     begin: Some(begin),
-                    local,
+                    default: None,
+                    sent_on,
+                    local: arrived.local(),
+                    local_ready: arrived.get(kumochi_protocol::message::ConnectionKind::LocalChat),
                     stored: false,
                     doomed: false,
+                    stopped,
                 },
             },
         )));
@@ -405,7 +431,7 @@ impl Coordinator {
         }
         self.expose(thread, &mut effects);
         self.fence_mcp(&mut effects);
-        self.provider_sources_changed(&mut effects);
+        self.drawing_sources_changed(&mut effects);
         effects.push(Effect::RetirePreviews {
             thread: Some(thread),
         });
@@ -643,6 +669,10 @@ impl Coordinator {
             thread,
             outcome,
             last_run,
+        }));
+        // Kumo's chat now says a task was deleted.
+        effects.push(Effect::Data(DataToShell::EventsChanged {
+            thread: self.main_thread,
         }));
         Self::revoke_thread_scenes(removed, effects);
         self.ending.retain(|run| {

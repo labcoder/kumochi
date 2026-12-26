@@ -1,5 +1,11 @@
 //! macOS candidates for shell-owned platform resources.
 
+pub(super) mod above;
+#[expect(
+    unsafe_code,
+    reason = "asks whether a folder's volume is on this device"
+)]
+pub(super) mod clip;
 #[cfg_attr(
     not(feature = "key-paste-acceptance"),
     expect(
@@ -22,6 +28,21 @@ pub mod desktop;
     reason = "holds plain Esc as a Carbon hot key and hears its presses"
 )]
 pub mod escape;
+#[expect(
+    unsafe_code,
+    reason = "reads AppKit's frontmost-application notice and constant"
+)]
+pub mod foreground;
+#[expect(
+    unsafe_code,
+    reason = "makes the invisible window that tells an ordinary Space from a full-screen one"
+)]
+pub mod full_screen;
+#[expect(
+    unsafe_code,
+    reason = "reads Quartz's window list and polls it on a run-loop timer"
+)]
+pub(super) mod host;
 #[cfg_attr(
     not(any(test, feature = "key-paste-acceptance")),
     expect(
@@ -50,6 +71,11 @@ pub mod permission;
 pub mod privacy;
 #[expect(
     unsafe_code,
+    reason = "hears other apps' mouse presses through AppKit's global monitor"
+)]
+pub(super) mod screen_watch;
+#[expect(
+    unsafe_code,
     reason = "reads the window list and the workspace's exported names"
 )]
 pub mod settings_window;
@@ -59,6 +85,7 @@ pub mod settings_window;
 )]
 pub mod voice_over;
 
+pub use host::front_window;
 pub(crate) use keys::{keyboard_ticks, layout_current};
 pub use kumochi_storage::application_support_dir as support_dir;
 pub use logging::Admitted;
@@ -96,6 +123,13 @@ fn channel_of(
 /// # Errors
 /// `NotFound` when `exe` isn't an absolute path inside that layout.
 pub(crate) fn brain_helper(exe: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
+    bundle_contents(exe)
+        .map(|contents| contents.join(kumochi_protocol::constants::BRAIN_HELPER))
+        .ok_or_else(|| std::io::ErrorKind::NotFound.into())
+}
+
+/// The `Contents` directory of an absolute `<name>.app/Contents/MacOS/<executable>` path.
+pub fn bundle_contents(exe: &std::path::Path) -> Option<&std::path::Path> {
     use std::ffi::OsStr;
     use std::path::Path;
     let macos = exe.parent().filter(|_| exe.is_absolute());
@@ -103,10 +137,7 @@ pub(crate) fn brain_helper(exe: &std::path::Path) -> std::io::Result<std::path::
         .filter(|dir| dir.file_name() == Some(OsStr::new("MacOS")))
         .and_then(Path::parent)
         .filter(|dir| dir.file_name() == Some(OsStr::new("Contents")));
-    contents
-        .filter(|dir| dir.parent().and_then(Path::extension) == Some(OsStr::new("app")))
-        .map(|contents| contents.join(kumochi_protocol::constants::BRAIN_HELPER))
-        .ok_or_else(|| std::io::ErrorKind::NotFound.into())
+    contents.filter(|dir| dir.parent().and_then(Path::extension) == Some(OsStr::new("app")))
 }
 
 #[cfg(test)]

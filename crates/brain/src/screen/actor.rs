@@ -5,7 +5,7 @@ use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::time::Instant;
 
 use kumochi_protocol::frame;
-use kumochi_protocol::geometry::{PhysicalPoint, PointerPath};
+use kumochi_protocol::geometry::{DisplayId, PhysicalPoint, PointerPath, VisibleTrail};
 use serde::{Deserialize, Serialize};
 
 use super::capture::{Capturer, Deadline, Failure, Screen};
@@ -13,6 +13,7 @@ use super::client::Holds as Kind;
 use super::context::ScreenContext;
 use super::elements::{ElementTree, OpenElements, Wake};
 use super::encode::JPEG_CAP;
+use super::ink::ReleaseInk;
 use super::native::{CaptureThread, Job};
 use super::reader::{CONNECTION_TIMEOUT, TRANSACTION_TIMEOUT};
 #[cfg(debug_assertions)]
@@ -117,12 +118,14 @@ pub(crate) enum Request {
         key: Key,
         target: ElementTarget,
     },
-    /// One frame of the display nearest `point`, the pointer where the hold was let go, drawn
-    /// after `excluded`, the shell's exclusion stamp, with `ink` to paint when it's sealed.
+    /// One frame of the display that holds `point`, the pointer where the hold was let go, which
+    /// the shell named `display`, drawn after `excluded`, the shell's exclusion stamp, with `ink`
+    /// to paint when it's sealed.
     Display {
         key: Key,
         ticket: TicketWire,
         point: PhysicalPoint,
+        display: Option<DisplayId>,
         excluded: u64,
         ink: PointerPath,
     },
@@ -130,6 +133,14 @@ pub(crate) enum Request {
     Seal(Key),
     Drop(Key),
     Retire(Owner),
+    DisplayVisible {
+        key: Key,
+        ticket: TicketWire,
+        point: PhysicalPoint,
+        display: Option<DisplayId>,
+        excluded: u64,
+        ink: VisibleTrail,
+    },
     /// Trigger one failure without modifying the parent's environment.
     #[cfg(debug_assertions)]
     Fault(WorkerFault),
@@ -180,7 +191,7 @@ struct Capture {
     key: Key,
     ticket: TicketWire,
     received: Instant,
-    ink: Vec<PhysicalPoint>,
+    ink: ReleaseInk,
     expired: bool,
 }
 
@@ -190,6 +201,20 @@ struct Capture {
 /// # Errors
 /// Returns an unsupported-runtime, framing or transport failure, never request contents.
 pub fn serve() -> Result<(), frame::FrameError> {
+    serve_with(open)
+}
+
+/// [`serve`] for the screen marks replay: the worker makes each hold's picture and never
+/// captures.
+///
+/// # Errors
+/// As [`serve`].
+#[cfg(draw_replay)]
+pub fn serve_marks() -> Result<(), frame::FrameError> {
+    serve_with(crate::platform::marks_capturer)
+}
+
+fn serve_with(open: fn() -> Result<Box<dyn Capturer>, Failure>) -> Result<(), frame::FrameError> {
     crate::platform::require_mode(crate::platform::Mode::Detached)?;
     serve_on(
         std::io::stdin(),
@@ -304,13 +329,33 @@ fn run(
                         send(id, Reply::Pong)?;
                         None
                     }
-                    Request::Display {
-                        key,
-                        ticket,
-                        point,
-                        excluded,
-                        ink,
-                    } => {
+                    request @ (Request::Display { .. } | Request::DisplayVisible { .. }) => {
+                        let (key, ticket, point, display, excluded, ink) = match request {
+                            Request::Display {
+                                key,
+                                ticket,
+                                point,
+                                display,
+                                excluded,
+                                ink,
+                            } => (key, ticket, point, display, excluded, ink.into()),
+                            Request::DisplayVisible {
+                                key,
+                                ticket,
+                                point,
+                                display,
+                                excluded,
+                                ink,
+                            } => (
+                                key,
+                                ticket,
+                                point,
+                                display,
+                                excluded,
+                                ReleaseInk::Visible(ink),
+                            ),
+                            _ => unreachable!(),
+                        };
                         if current.is_some_and(|held: Key| held.owner != key.owner) {
                             screen.clear();
                         }
@@ -324,7 +369,7 @@ fn run(
                         let result =
                             if retired || key.capture != ticket.capture() || capturing.is_some() {
                                 Err(Failure::Refused(Refusal::Stale))
-                            } else if ink.check().is_err() {
+                            } else if !ink.valid_for(point) {
                                 Err(Failure::Refused(Refusal::Invalid))
                             } else {
                                 admitted
@@ -338,6 +383,7 @@ fn run(
                                     key,
                                     frame: std::mem::take(&mut screen.frame),
                                     point,
+                                    display,
                                     shell: ticket.shell_pid(),
                                     excluded,
                                     deadline,
@@ -350,7 +396,7 @@ fn run(
                                             key,
                                             ticket,
                                             received,
-                                            ink: ink.0,
+                                            ink,
                                             expired: false,
                                         });
                                     }

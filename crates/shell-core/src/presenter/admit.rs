@@ -96,7 +96,7 @@ impl Presenter {
             return Ok(Held::Unjudged(disposition));
         }
         if let DataToShell::SceneStepCommit { run, scene, .. } = *frame {
-            self.judge(run, scene, disposition, now, out)?;
+            self.judge(run, scene, disposition, out);
             if !self.held.is_empty() {
                 self.drain(now, out)?;
             }
@@ -257,7 +257,7 @@ impl Presenter {
                 Held::Unjudged(disposition) => {
                     if let DataToShell::SceneStepCommit { run, scene, .. } = **frame {
                         self.held[0].2 = Held::Judged(disposition);
-                        self.judge(run, scene, disposition, now, out)?;
+                        self.judge(run, scene, disposition, out);
                         continue;
                     }
                     disposition
@@ -273,6 +273,7 @@ impl Presenter {
                 .expect("the front frame was just read");
             self.held_bytes -= bytes;
             self.live(frame, bytes, disposition, now, out)?;
+            self.dismiss_again(out);
         }
         Ok(())
     }

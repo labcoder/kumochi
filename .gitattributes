@@ -1,11 +1,18 @@
 # Setup installs these as they're checked out, so their size is the same on every checkout.
 /LICENSE text eol=lf
 /assets/licenses/third-party.txt text eol=lf
+/assets/licenses/CC-BY-4.0.txt text eol=lf
+/assets/licenses/Apache-2.0.txt text eol=lf
+/assets/licenses/BigScience-Open-RAIL-M.txt text eol=lf
+/assets/licenses/LFM-Open-License-1.0.txt text eol=lf
+# Sent to the model as they're checked out, so a model reads the same bytes on every checkout.
+/crates/brain/prompts/** text eol=lf
 /crates/brain/fixtures/responses/** -text
 /crates/brain/fixtures/claude-code/** -text
 /crates/brain/fixtures/anthropic/** -text
 /crates/brain/fixtures/local/** -text
 # Kept byte for byte as published, so its recorded diff applies on every checkout.
+/vendor/markdown/** -text
 /vendor/wgpu-core/** -text
 /vendor/nsh-core/** -text
 /vendor/nsh-engine/** -text

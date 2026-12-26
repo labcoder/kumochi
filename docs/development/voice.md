@@ -6,13 +6,17 @@ Voice is optional. A user installs each part separately, and each runs locally i
 |---|---|---|---|
 | Speech input | Parakeet TDT 0.6B v3, int8, run through sherpa-onnx | 670 MB | CC-BY-4.0 |
 | Spoken replies | Phonon 31M (Q8) with the Juniper voice, run through `ptts` | 65 MB | Apache-2.0 |
-| Spoken replies on the GPU (dormant) | LFM3-Audio 2B (`Q4_K_M`) and its `Q8_0` audio projector, through llama.cpp's Vulkan build | 1,403 MB, plus 75 MB of libraries | LFM Open License v1.0 |
+| Spoken replies on the GPU | LFM3-Audio 2B (`Q4_K_M`) and its `Q8_0` audio projector, through llama.cpp's Vulkan build | 1,403 MB, plus 75 MB of libraries | LFM Open License v1.0 |
+| Spoken replies in Spanish, French and Brazilian Portuguese | Supertonic 3, int8, run through sherpa-onnx | 145 MB | BigScience Open RAIL-M |
 
 Sizes are decimal megabytes of the exact bytes installed.
 
 The NativeShell **Play** command requires the installed Talking back model to be Ready and an idle
-queued output. The Brain supplies one localized sentence to the existing TTS worker. The
-transient reply uses ordinary queued audio and never creates a conversation turn, contacts a
+queued output. The Brain supplies one localized sentence to the existing TTS worker. If an
+installed GPU voice is already loading, Play gives that load up to 400 ms to finish. It uses
+the GPU if ready in time, otherwise the selected language's CPU voice. A failed load ends the
+wait immediately and Stop discards the pending sample. Switching languages does not itself
+reload the GPU. The transient reply uses ordinary queued audio and never creates a conversation turn, contacts a
 provider, downloads a model, or stores text or audio. A matching Stop, playback stall,
 15-second deadline or lost connection ends the audition using the existing revoke and
 retirement rules. Without an explicit Stop, discarded or virtually retired samples do not
@@ -94,8 +98,8 @@ Installed files live in `<local root>\<DATA_DIR>\models\<part>\<file>`. The loca
 `LOCALAPPDATA` in an ordinary release build, a legacy route until cut 8 moves it to the Known
 Folder and not a way to isolate a run, and the override pair's local half or the Known Folder in
 Gate and debug builds (see [architecture](architecture.md)). The part folders
-are `speech-input`, `spoken-replies` and `spoken-replies-gpu`. Speech input's native libraries
-ship beside `kumochid.exe`, and nothing downloads them. The GPU part's libraries sit in its own
+are `speech-input`, `spoken-replies`, `spoken-replies-gpu` and `spoken-replies-multilingual`.
+Speech input's native libraries ship beside `kumochid.exe`, and nothing downloads them. The GPU part's libraries sit in its own
 folder beside its weights, and start-up counts them as part of its files.
 
 ## Download path
@@ -257,6 +261,35 @@ flowchart LR
 - **Logs:** the `ptts`, `xn`, `xn_gemm` and `tokenizers` targets are off at every level, since
   their messages can carry paths or text. Errors map to content-free `TtsError` values.
 
+### Spanish, French and Brazilian Portuguese
+
+Phonon speaks only English. `VoicePart::speaking` is the one place that says which part's CPU voice
+speaks a language, and a run speaks only while that part is ready. The person chooses the language in
+[Settings](settings.md), and a change applies from the next answer: the coordinator gives a run its
+language with its right to speak, before its first words. For the other three it's
+Supertonic 3, which Settings offers on Windows x64.
+
+`voice::supertonic` keeps the voice in a [speech worker](#the-speech-worker) of its own, beside
+speech input's, in a one-process job. `voice::resident` owns that worker and the GPU voice's in the
+same way: one task loads the voice, shows it while it can speak, and reports it gone only once its
+job is empty and the worker was seen to exit. Windows stops counting a process in a job before it closes
+the files the process holds, so an empty job alone let a removal start too early and fail. An exit
+nobody saw, even one from a start that failed, leaves the part `Unavailable` until a restart. That
+answer always comes: ending the job waits at most 5 s, and the supervisor gets 10 s after that.
+
+- **A Speak** still goes through the `voice-tts` thread, whether or not Phonon is loaded. Its numbers
+  are spelled out in the reply's language, then it's cut into pieces of at most 160 bytes [guess], at a
+  clause where there is one. Each piece is made whole, so that's the wait for the first sound.
+- **Cancel** lets go of the piece being made at once, but the worker finishes it: the next Speak
+  waits for that, up to one piece.
+- **Which voice.** Each Speak carries the voice, taken only once its install is recorded, as the GPU
+  voice's is. A voice retired after that is sent nothing more, and the pump forwards no more of its
+  audio, even what was already made. Play speaks its sample in the saved language, with that
+  language's voice.
+- **A failure** to speak some words fails their segment. A lost worker, or one that answers without
+  a voice, retires the voice, and the installer reloads it once. No other voice takes over.
+- **Reinstalling** waits for the old worker's exit, since it holds its model files.
+
 ### Segments and the reply
 
 A spoken run has two pure parts. Neither does any I/O; the coordinator's `speech` module wires them in (see **A spoken run** below).
@@ -305,6 +338,11 @@ stateDiagram-v2
   and a bounded segment. Any other decision for an unknown run stays stale.
   Authoritative whole-scene removal cancels only its queued Speech assignments, settling their
   existing decisions and ordered finals without stopping other narration.
+- **Only English steps wait.** In a Spanish, French or Brazilian Portuguese reply, a drawing step's
+  sentence is a Plain segment (`Reply::times_steps`), so its step keeps the drawing's own timing
+  even on a `Conducted` pair, whichever engine speaks. The next sentence is made only once the
+  previous one ends, and that voice takes about two seconds to start, so waiting doubled the
+  silence between sentences. OSC-2004 makes the next sentence early and removes this.
 - **Chunks.** Audio goes out as it's made, in chunks of at most 100 ms. Every queued segment ends with one empty chunk whose `last` carries the samples sent. TTS reaching `Done`, a failure, a zero-output segment and a failed scene all end a segment that way. Final chunks go out in segment order, so a dropped segment's waits for every earlier one's.
 - **Finality.** The producer must be closed and synthesis idle. Queued output waits for worker finals, even for a scene failure that already refunded synthesis debt. After revoke it waits for confirmed `SpeechStopped`.
 - **Revoke.** A revoke stops the run's speech for good, and nothing more goes out for the run, a later scene failure included. A Stop from the shell isn't told back to it; any revoke from the brain sends `SpeechRevoked`. A new output-device generation mid-run revokes too: the text stays, and nothing is replayed at the new rate.
@@ -312,6 +350,10 @@ stateDiagram-v2
 - **The stall timer.** Every move of a draining run re-arms it, under a new epoch, and only the latest epoch counts. A repeated or backward progress report, or a scene failure that drops nothing, doesn't re-arm it.
 - **Heard point.** It's the furthest played sample, with the answer's byte offset where heard speech ends. A text segment counts as heard to its end only when TTS finished it and all of it played, including by a quiet cursor at its total; one TTS failed counts only to its start. The quiet answer is the last word: later progress and played reports don't move the point.
 - **The delivered range.** A line break ends a segment, as does a sentence boundary or the existing length cut. The coordinator counts reply bytes on their delivery path, including paragraph breaks and unspoken text written in for a drawing's say. The segment's range is mapped to those bytes when it is cut. `ReplySegment` uses the same end as a fully heard segment; a partly heard segment uses the start. The hints do not govern audio.
+- **Silent drawing text.** A successful drawing receipt that carries its line as text rather than
+  assigning it a speech segment may send `ReplyUnsegmented` immediately afterward if queued speech
+  hints are open. The hint names the delivered byte range without reserving a segment, changing
+  the heard offset, or advancing reveal. It waits behind the same writes as the text.
 - **The stored point.** When the run is released (its outcome stored and the shell quiet, or gone), the brain writes the point to the run's row: segment, sample, and the byte offset into the run's answer text. The write is an UPDATE that only moves the point forward and never touches an active or deleted run. It's best effort, and NULL means unknown:
   - a run that played nothing, or whose store write failed, keeps NULL, because its stored text may lack what was heard;
   - a withdrawn attempt that discards delivered reply text leaves NULL; the live offsets still count that prefix, but history no longer does. Discarding only text that had not reached the delivery path does not invalidate the point;
@@ -437,8 +479,8 @@ sequenceDiagram
   the dispatch even if unload already moved its TTS generation, and ends the reply's remaining
   narration with ordered empty finals. Earlier audio and the text reply continue.
   An empty final releases its own picture to authored timing without claiming it was heard.
-  This fences late output but does not interrupt a blocked native call. The Windows connected
-  launcher prepares `Conducted`, so conducted output is on.
+  This fences late output but does not interrupt a blocked native call. Both Windows shells
+  prepare `Conducted` when they draw, so conducted output is on.
 - **Draining.** When the engine finishes, the reply closes. The run ends `done` only once its
   speech is final, so it can sit finished with its speech still playing; see
   [runs.md](runs.md#draining-a-spoken-run).
@@ -479,6 +521,9 @@ stateDiagram-v2
   [*] --> NotInstalled
   Loading --> Ready: Loaded
   Loading --> Failed: Failed, Discarded or Unloaded
+  Loading --> Unloaded: NoRoom
+  Ready --> Unloaded: NoRoom
+  Unloaded --> Loading: the next reply
   Loading --> Loading: Lost, first time
   Ready --> Loading: Lost, first time
   Ready --> Failed: Lost again
@@ -490,6 +535,11 @@ new ask; a second loss is `Failed { VoiceLoad }`. The allowance is one per insta
 session for a part loaded at start. A late report for an older ask, such as a loss from a worker
 the reload replaced, is dropped. `installed` in every `Failed` comes from one place: the part is
 durably installed.
+
+`NoRoom` is the GPU voice's alone: the graphics card was too full to load it, or filled up while it
+was quiet. The part is `Unloaded`, not failed, and Settings says it's waiting for graphics memory. A
+fresh install is still recorded. The first Speak of each reply asks for it again. An automatic reload
+refused this way is given back.
 
 ### Install and cancel
 
@@ -551,11 +601,15 @@ can't put the part back in `installed`; one behind a refused intent is written a
    view, and runs still speak. A refused intent is the op's refused answer and changes nothing:
    what came for the part meanwhile (a fetch's end, a load's report or the Activate's result) is
    held, then applied in order.
-2. Once it commits, the part shows `NotInstalled` and drains: its fetch is cancelled and every
+2. Once it commits, the answer or Play sample that needs the part stops speaking, and an answer's
+   text goes on. It's the one that speaks with that voice, or in a language spoken only while that
+   voice is installed. The brain sends `SpeechRevoked`, as for an output device that goes away,
+   because the shell may already hold seconds of audio that unloading the model can't take back.
+   Then the part shows `NotInstalled` and drains: its fetch is cancelled and every
    load it started is unloaded. That includes work an earlier cancel or refused Activate already
    let go of, because a cancel changes the token, not what's running. The drain ends once the
    part's fetch has ended and each of those loads has its report that the model is gone
-   (`Unloaded`, `Discarded`, `Failed` or `Lost`). A `Loaded` doesn't count, and nothing
+   (`Unloaded`, `Discarded`, `Failed`, `NoRoom` or `Lost`). A `Loaded` doesn't count, and nothing
    reloads.
 3. The part's folder is deleted on a blocking task, with the held folders and the reparse-point
    rule start-up uses (see [settings](settings.md#config-keys)). A folder already gone counts as
@@ -585,9 +639,11 @@ stateDiagram-v2
 
 The brain sends `ControlToShell::Voice` with the CPU parts' `PartState` once per connection, after
 `Account` and before `Scenes`, and again on each change. Reports that came while no shell was
-connected are applied first, so the view is current. Settings → Voice shows both CPU parts' states
-and routes explicit Install or Retry requests to this installer. The GPU part stays behind the
-disabled `GPU_VOICE_ENABLED` switch. The view leaves it out and Settings has no row for it.
+connected are applied first, so the view is current. Settings → Voice shows each part's state
+and routes explicit Install or Retry requests to this installer. `VoiceView.gpu` carries
+the GPU part's state and two separate conditions: `setup`, Windows x64 with a card of at least 2 GiB plus 256 MiB, and `files`, whether anything of it is on disk. So a
+card since taken out, or a cancelled first install, leaves files to remove but no download the computer
+can't use. It is empty when neither holds.
 
 ### Model files on macOS
 
@@ -771,18 +827,68 @@ graph. Keep test artifacts in a separate target directory.
 ## The GPU voice worker
 
 LFM3-Audio runs only in `kumochid --voice`, a third worker kind under the shared supervisor (see
-[processes.md](processes.md)). Spoken replies still use Phonon by default. With the dormant
-switch enabled on Windows x64, the installer can load the separately installed GPU part while
-replies continue on the CPU. The speech pump chooses at a reply's first Speak: GPU only if its
-install is committed and the worker is ready; otherwise CPU. That choice lasts for the reply,
-even if the GPU becomes ready between sentences. If a chosen GPU worker is lost, the reply's
-speech fails rather than changing voices. A later reply can take the CPU route, or use a new
-GPU worker after the installer's bounded reload. A memory refusal leaves the GPU unavailable
-until a later load; ordinary replies never retry the load. Removing or repairing the part waits
-for the owning job to confirm the worker has exited. Elsewhere the worker entry refuses before
-dispatching, and on Windows for
-another processor a load gets `Unsupported`. The worker and the brain share the request, reply
-and content-free error types in `platform::voice_wire`.
+[processes.md](processes.md)). Spoken replies use Phonon until the user installs this
+part, which Settings offers on Windows x64. The installer loads it while replies continue on the CPU.
+The speech pump chooses at a reply's first Speak: GPU only if its install is committed and the
+worker is ready; otherwise CPU. Only Play waits for a load. That choice lasts for the reply,
+even if the GPU becomes ready between sentences, with one exception: if the GPU voice fails before
+any of the reply's audio was forwarded, the pump speaks that segment again on the CPU and stays
+there for the reply.
+
+**A reply opens on the GPU only if the card keeps up.** While nothing of a reply was heard, the GPU
+voice's audio is held until 0.4 s of it is made, or the sentence ends. If that takes longer than
+0.4 s, nothing it made is heard, and the CPU speaks the reply. On the RTX 3090 with the shaders
+cached, first PCM came after about 45 ms and the opening after about 0.1 s; a full card
+took 2.6 s or more and then made speech 5 to 7 times slower than it plays (openings worked out from
+first PCM, total time and an even pace). Only the opening is judged, so a card that fills up
+mid-reply can still leave gaps. In a reply already heard, a voice that sends no PCM within 3 seconds
+of a request counts as failed. This limit is a guess, below the pump's own five. A Speak with
+words that ends without a sound also counts as failed.
+
+Once any audio was forwarded, a failure, including speech cut at its length limit, ends the
+reply's speech rather than changing voices. Even a newly loaded worker has already spoken during
+warm-up. It can miss one opening: the slow Speak is cancelled and the CPU takes that reply, but
+the next reply or Play still gets its own 0.4 s try. If a Speak starts behind an unanswered Cancel
+and times out with no reply or audio of its own, the CPU speaks again without counting that same
+stall twice, even if the Cancel was answered during the try. A partial opening counts as a miss.
+A Cancel unanswered for 60 s costs the worker. Otherwise a second consecutive miss or a different
+synthesis failure retires it. A delivered opening earns the allowance back. Stop doesn't count as a miss.
+The installer automatically reloads a lost worker once per session or explicit retry. Replies
+use the CPU until the reload succeeds. The replacement can also miss once. If it retires with
+no reload left, the GPU voice waits for Retry or a restart.
+
+**The voice leaves a full card alone.** The brain reads the whole card's free memory, whichever program
+uses the rest: the card's size from DXGI less Windows' `GPU Adapter Memory`, `Dedicated Usage` counter,
+matched by the card's LUID. It reads at two moments only, never while speaking and never on a timer:
+
+- **Before a load.** With less than 2 GiB + 256 MiB free no worker starts, and the CPU speaks. The next
+  reply is also spoken by the CPU and asks again, so the voice is back for a reply after that once there's
+  room.
+- **10 seconds after a Speak ended or was stopped, if no other has started.** With less than 256 MiB
+  free the voice unloads, and the next reply asks for it the same way. The wait lets a reply finish; a
+  longer pause inside one ends its speech.
+
+The 10 seconds and the 256 MiB are guesses. On the RTX 3090 the voice stayed at 459 MiB free and gave way
+below the floor. A longer wait is right if replies with pauses keep losing the voice, a shorter one if
+another program runs short in that time, and a higher floor if one runs short while the voice stays.
+
+The read runs on a blocking thread and counts as failed after 5 seconds (a guess). Loads and quiet voices
+share one read: while one hasn't returned, another counts as failed at once. A failed read logs one
+line and changes nothing else: the load goes ahead, and a quiet voice unloads only if its last Speak ended
+at the worker's own budget, as a load failure with no reload.
+shortcut: a computer with two cards big enough for the voice counts as unreadable, because the worker
+doesn't say which one it uses; match the card once it reports its LUID.
+
+One lock admits a Speak or retires the voice, so an unload never lands on a Speak that has started. A
+reply also keeps the spoken language it started with (`[voice] spoken_language`; see
+[settings.md](settings.md)), which is separate from the voice that speaks it. Phonon speaks only
+English, so for any other language the CPU route is Supertonic. Only
+`voice::gpu` keeps the voice alive: the pump holds it weakly between Speaks, so a stopped or
+finished reply never keeps a retired voice, or its container, from being deleted. Removing or
+repairing the part waits for the owning job to confirm the worker has exited. Elsewhere the worker
+entry refuses before dispatching, and on Windows for another processor a load gets `Unsupported`.
+The worker and the brain share the request, reply and content-free error types in
+`platform::voice_wire`.
 
 ```mermaid
 flowchart LR
@@ -808,8 +914,11 @@ flowchart LR
   removed or found missing at start. Before the delete it empties the profile's folder, each
   entry through the platform's `remove_tree`, which deletes a junction or link as itself and never
   follows it. That is a second guard: on Windows 11 `DeleteAppContainerProfile` didn't follow a
-  junction the worker left there either. A folder that can't be emptied keeps the profile until the
-  next try; a folder Windows can't look up is left to the profile delete. With no capabilities
+  junction the worker left there either. A folder that can't be emptied, or a profile still in
+  use, keeps the profile, and the removal stays owed in the brain, so another Remove or the next
+  start tries again. While a removal is owed, the start-up
+  sweep for a missing part leaves the profile to it. A folder Windows can't look up is left to the
+  profile delete. With no capabilities
   Windows refuses the worker every connection: outbound, loopback and name lookups. Its token has no capability SIDs, and it
   launches with `PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES` beside the job list and the two
   inherited pipe ends, which need no access check. The container SID is granted read and execute
@@ -831,9 +940,20 @@ flowchart LR
   the system.
 - **The shader cache.** The NVIDIA driver keeps the Vulkan pipeline cache under the container's
   folder, `<AC>\NVIDIA\GLCache\`. It stays across workers in the same profile and goes when the
-  profile is deleted. On the RTX 3090, in a fresh profile, the first Speak's first PCM came after
-  8.4 s and 9.5 s in two runs; a second worker in the same profile took 146 ms and 122 ms. So the
-  first Speak after the part is installed is slow once.
+  profile is deleted. The pinned Vulkan backend chooses programs by batch width. Decoding a
+  whole prompt at once could spend seconds compiling one in the middle of a reply. Instead,
+  the worker decodes one token to learn how many remain, then steps by 35, 5 or 1 tokens,
+  always ending with a single token. With embeddings on, every step produces output for
+  every token; the voice reads the last token's embedding. The prompt stays intact:
+  no padding, new sentence boundaries or sampling changes. Different batch sizes can change
+  floating-point results and therefore the samples.
+
+  The one silent sentence at load takes 43 tokens with the pinned template and tokenizer:
+  1, 35, 5, 1 and the final 1. That covers every step, even the tail of a later sentence.
+  Recheck the count when changing the sentence, template or model. The install load and the
+  next load after a driver cache invalidation prepare the same programs before reporting ready;
+  whether the cache can be reused is up to the driver.
+  A reply that starts before the load ends uses the CPU.
 - **`Load { dir }`** takes the part folder, which holds the natives and both weight files. The
   worker can't open the folders above it from its container, so the brain checks the path first:
   `GpuVoiceHandle::load` validates it, holds every folder on it from the drive root and both weight
@@ -855,11 +975,12 @@ flowchart LR
      reads the bytes that were hashed. mtmd opens the projector by name, which the hold keeps
      pinned: writers, deleters and renames are refused while the voice is loaded.
   3. Admission: the first discrete GPU must have `GPU_VOICE_BYTES` (2 GiB) plus 256 MiB free, or
-     the reply is `NoRoom { free, total }`.
+     the reply is `NoRoom { free, total }`. ggml-vulkan's number leaves out what other programs use,
+     so the brain reads the whole card before it starts the worker.
   4. The backbone with every layer on that one GPU (`LLAMA_SPLIT_MODE_NONE`, its only device);
      the projector on the same device, which must report LFM3-Audio with one channel and a rate
      of at most 48 kHz, whose 30 s fits a stream's byte budget; a context of 1,536 tokens with
-     512-token batches and embeddings on; and a check that the projector lists the `female`
+     35-token batches and embeddings on; and a check that the projector lists the `female`
      voice, which the prompt names (LFM3-Audio ignores a speaker reference). Without
      the pin llama would split the layers across every discrete GPU and the checks would measure
      one of them.
@@ -871,7 +992,10 @@ flowchart LR
      - If the load left less than `BUDGET_FLOOR` (64 MiB, a guess) free, this process is at its
        budget, where Windows starts moving its memory to shared memory: `Failed(OverBudget)`.
 
-     Either way the voice is freed first.
+     Between the two, the worker speaks one sentence that nobody hears to warm the shader cache.
+     If that fails natively, the load is
+     `Failed(WarmUp)` and the worker is used up. The budget check therefore also covers the memory
+     speaking takes. On either check's failure the voice is freed first.
 
   Both values come from an RTX 3090 (24 GiB) with the pinned Vulkan natives: two loads in one
   worker lowered free memory by about 1,852 and 1,849 MiB, and the second load after an unload
@@ -889,9 +1013,11 @@ flowchart LR
 - **`Speak { seq, lang, text }`** streams the voice reading `text` (UTF-8, 1 to 960 bytes counting
   a byte for each `<`, which the prompt escapes) as
   `Pcm { seq, pcm }` replies, mono 16-bit little-endian at `Ready`'s rate, up to 96,000 bytes
-  each, then one `Done { seq, end }`. The worker renders the backbone's `tts` chat template in
-  Rust, fixed to English and the female voice; a test holds it to the pinned template's own
-  rendering. Every `<` in the text gets a space after it, so the text can't name any of the
+  each, then one `Done { seq, end, low_memory }`, where `low_memory` says free memory is under
+  `BUDGET_FLOOR` at the end. The worker renders the backbone's `tts` chat template in
+  Rust, with the female voice and the template's name for `lang`: American English, Spanish, French
+  or Portuguese, its only one. A test holds the English prompt to the pinned template's own
+  rendering and the others to it. Every `<` in the text gets a space after it, so the text can't name any of the
   backbone's 140 special tokens, which all start with `<`. The prompt decodes from position 0 and
   each audio frame takes one more, and a full context is a native failure, so the bound is
   provable: a token is at least a byte, and the template's 163 bytes, 960 of text and 413
@@ -913,9 +1039,10 @@ flowchart LR
   surrounding nouns. It preserves
   precision by reading fractional digits, leading zeroes and numbers too large for the
   spell-out rules one digit at a time. It handles localized decimal and grouping marks,
-  percentages and 24-hour clock notation. It leaves alphanumeric identifiers, ISO dates,
-  and dotted tokens that don't fit the selected locale's number notation unchanged.
-  The worker still only accepts English. The reply route spells once, then splits its spoken copy
+  percentages and 24-hour clock notation. It preserves a trailing ellipsis (`…`) as punctuation
+  when spelling a number. It leaves alphanumeric identifiers, ISO dates, and dotted tokens
+  that don't fit the selected locale's number notation unchanged.
+  The reply route spells once, in the reply's language, then splits its spoken copy
   at clause or word boundaries when possible, or on a character boundary for a long token.
   Each request fits the escaped byte limit. The original segment still has one sample count
   and one 30-second output cap; the resampler spans all of its chunks.
@@ -1060,8 +1187,15 @@ microphone or create a turn. Hold admission still waits for a ready model before
 the production capture and transcription flow can start. It also needs a ready connection:
 when no account is ready (signed out, still being checked or not enabled), the brain refuses the
 hold as `Failed(NoConnection)` before any microphone opens, and the shell points to Settings →
-Accounts. A hold cancelled or
-aimed at a thread being deleted during preparation stays `ChoiceChanged`.
+Accounts. In a task, or while a local model is the default, it first reads which model the hold is
+for. A hold for the model on this computer is refused before then too while its server isn't ready,
+in the words a typed message gets. While the saved server isn't answering or is still being checked,
+`Failed(LocalNotAnswering)` says to start it. For any other reason, such as a model that server
+doesn't list or one from a server no longer saved, `Failed(LocalUnavailable)` says to start that
+model or choose another. If the model is the saved server's, the brain then checks that server
+unless a check is already out, so a hold after the server has started goes on
+([engines](engines.md#the-local-servers-check)). Nothing of the refused hold is kept. A hold
+cancelled or aimed at a thread being deleted during preparation stays `ChoiceChanged`.
 
 Both owners, speech input's and spoken replies', take `load(models, ask)` and `unload(ask)`, where
 the ask is the caller's own counter, and send one `LoadReport { ask, event }` per outcome:
@@ -1157,6 +1291,9 @@ already change the brain, so it isn't defended against. `kumochi-storage`'s
   pass the same checks as it stands; it's never re-secured in place, because a new DACL doesn't
   take back rights already granted to open handles. One that fails is refused, so a tampered
   staging folder has to be removed by hand.
+- **One at a time.** Speech input's worker and Supertonic's start together, so a worker holds
+  `natives\staging.lock` open with no sharing while it stages. Another waits up to 15 s [guess], then
+  finds the copies made. Windows lets go of it if the worker dies.
 - **Files.** A staged DLL that matches its pin is kept. Otherwise it's replaced by a copy of the
   source, read through a handle that refuses writers, with its size and SHA-256 checked as it
   streams. A copy that fails or doesn't match is removed. Each staged DLL is then held against
@@ -1192,6 +1329,22 @@ The Linux test host builds the shared protocol and parent-side supervisor, but h
 speech worker, recognizer or voice runtime. Its native entry refuses before dispatching
 `--speech`.
 
+Ordinary macOS builds also refuse `--speech`. The opt-in
+[Dev fixture](mac-dev-bundle.md#dormant-speech-leaf-check) still accepts one `Unload`
+as its no-model control. Only the [signed package](voice-natives.md#signed-mac-speech-package)
+can instead start with `Load`. Both path fields must be empty on every load: the worker
+chooses its sealed libraries and derives the disposable profile from the inherited lock
+on fd 4, not the caller's paths or `HOME`. It checks all four Parakeet pins on held files
+under that profile's `models/speech-input` and rechecks the names before native use.
+
+The [model loop](mac-dev-bundle.md#signed-model-loop) runs on one resident pair.
+It shares Windows' recognizer, warm-up, two decode slots and fail-stop boundary, not its
+DLL staging, voices or fault injection. Each of two cycles sends concurrent one-second
+and half-second silent clips, unloads after both replies and requires `NotLoaded` on
+another decode. Unload joins the decodes and destroys the recognizer and model holds
+before replying. Model errors can be retried; package failure ends the worker. No microphone,
+user profile or text logging is involved.
+
 ```mermaid
 flowchart LR
   Client["SpeechHandle"] -->|"Load / Decode / Unload, absolute deadline"| Sup["supervisor task"]
@@ -1200,7 +1353,7 @@ flowchart LR
   Worker -.->|"stderr disconnected"| Null[" "]
 ```
 
-- **Requests.** `Load { natives, models }` refuses a model-directory path that isn't UTF-8 or
+- **Windows requests.** `Load { natives, models }` refuses a model-directory path that isn't UTF-8 or
   contains NUL with `Native(Input)`, before asking for the protected staging root or loading
   natives. Representable paths keep the existing staging and loader policy: stage from `natives`,
   load, create the recognizer and run one second of silence as a warm-up. A load while loaded
@@ -1209,6 +1362,17 @@ flowchart LR
   recognizer and then the natives. Without a model a decode is `NotLoaded`. Request and reply
   `Debug` show no audio, text or paths. Failed recognizer creation or warm-up frees every native
   owner before sending `Failed` or waiting for the next request.
+- **A voice instead.** `LoadVoice { natives, models }` loads Supertonic 3 in place of any
+  model, through the same staging, native pins and frees, and speaks one unheard word as its
+  warm-up. Unlike Parakeet's, its seven model files are also checked at each load, by size and
+  SHA-256 against the manifest, through the handles that then keep them from changing.
+  `Speak { text, language }` answers `Spoken { rate, pcm }`: the whole text at once, in
+  the language asked for. A worker holds one model, so a decode is then `NotLoaded`, and a
+  Speak is while Parakeet is loaded. Text is 1 to 1,024 bytes with no NUL; speech is at most 30 s,
+  at no more than 48 kHz, and every sample is finite. Speaks run one at a time and can't be
+  interrupted: a caller that gives up leaves the worker to finish the text it began. Its one
+  caller is [Supertonic's owner](#spanish-french-and-brazilian-portuguese). Only Windows has a load
+  policy, so only Windows can load it.
 - **Concurrency:** at most two scoped native decode calls borrow one recognizer. Each has its
   own waveform, stream, result and text; the owner creates/prewarms the recognizer and joins all
   calls before destroying it, then its libraries, on Load, Unload, EOF or framing error. The
@@ -1258,8 +1422,8 @@ flowchart LR
   5,760,000 bytes (60 s at 48 kHz). Both are checked, with the rate, before any duration is
   computed, in the brain before sending and again in the worker. A transcript is at most 16 KiB of
   UTF-8, and the brain checks that again.
-- **Deadlines** [guess]. Load 30 s; decode 2 s plus a quarter of the audio's length; unload 5 s.
-  Each is absolute from the call and covers queueing, a respawn, every chunk and the native work.
+- **Deadlines** [guess]. Load 30 s; decode 2 s plus a quarter of the audio's length; speak 15 s;
+  unload 5 s. Each is absolute from the call and covers queueing, a respawn, every chunk and the native work.
   Missing one loses the worker. Reply ids keep counting across respawns, so a dead worker's late
   output can't answer its successor's request.
 - **The fail-stop boundary.** Both the worker owner and every decode child have their own boundary, and
@@ -1625,8 +1789,12 @@ takes the hold over. Session loss ends it through the cancel that follows `lose`
 
 A release goes through the owner's `released` (`voice/release.rs`). A hold that still shows the
 screen comes back as a `Cover`: the shell stops the line and covers presence, and `covered` reads
-the input counter after the cover, then returns a `Watch`. The shell starts the screen watch only
-if `holds` still passes, and `watched` rechecks and sends the one `ScreenRelease`. Both rechecks
+the input counter after the cover, then returns a `Watch` with the stamped release facts, not
+an authorized message. The shell starts the screen watch only if `holds` still passes.
+`watched` reads the target again. Before sending the one `ScreenRelease` it compares the pending
+hold's original offer with the offer now published by `Gates`, including the brain's revision and
+the shell's publication epoch. A change of label alone keeps both. Losing the offer during watch
+startup is final even if the same revision returns under a new epoch. Both rechecks
 read a `Live` the shell passes by reference: the input's continuity, Esc trust and the lease.
 NativeShell reads its Esc trust once, as the keys come up, so trust lost later isn't seen by a
 release already in flight (shell-nsh.md). A `Cover` answered after its hold ended only gives its
@@ -1634,6 +1802,14 @@ lease back. A release with a `Cover` is `releasing`: its `KeyUp` and its `Stoppi
 `covered` refuses it or `watched` answers, so the brain has the `ScreenRelease` before the words.
 GPUI answers both tickets in the same update, so its order is unchanged; NativeShell answers them
 as the cover and the watch land, at most the lease's lifetime later.
+A release refused after its cover logs `held speech input failed` with the guard that refused it:
+the owner's own (`ScreenInputMoved`, `ScreenHoldEnded`, `ScreenTargetMoved`,
+`ScreenLeaseLapsed`, `ScreenOfferChanged`, `ScreenReleaseNotDue`, or `ScreenReleaseSend` for a
+control write that failed), or the one the host passes to `watched` for a watch that didn't start
+or lapsed (`ScreenWatchNotReady` for a start refused only this time, `ScreenWatchNotStarted` once
+its sources are gone, `ScreenWatchChanged`, `ScreenKeysLost`,
+`ScreenDisplayChanged`, `ScreenSessionClosed`, `ScreenQuit`, `ScreenLeaseLapsed`,
+`ScreenHoldEnded`).
 
 ```mermaid
 flowchart LR
@@ -1644,6 +1820,12 @@ flowchart LR
 ```
 
 ### Welcome's microphone check
+
+At larger text sizes, Welcome stacks the microphone controls below their labels and wraps
+long action labels so they stay inside the [scrolling body](onboarding.md#welcome-at-large-text-sizes).
+In both Welcome and Settings, the microphone picker shortens only the visible trigger text; the
+open list and the accessible value keep the full device name. At larger sizes, the voice preview
+and idle rows move their controls below their labels when there is not room beside them.
 
 Welcome's Voice step checks the microphone with shell-core's `voice::check::MicCheck`: one
 session on the link's `CollectionGate`, heard and never sent. `open` arms the gesture after the
@@ -1751,18 +1933,26 @@ sequenceDiagram
   on as before. The coordinator turns `TurnStored` for a held run into a receipt that names
   the hold's key, and the runtime sends `HoldStored` only when that key's connection epoch is
   the live one. `StoreFailed` and Thinking never send it.
-- **The shell** keeps one slot (`shell-core`'s `voice.rs`, held by `presence/voice.rs`): the session, gesture, target, whether
+- **NativeShell** keeps them in custody, by the rules of a sent message: a Stop, an Esc, a switch or a newer
+  hold doesn't drop them, and they come home once the brain won't keep them or is lost
+  (custody.md, "The spoken path"). The next two points are the GPUI shell's.
+- **The GPUI shell** keeps one slot (`shell-core`'s `voice.rs`, held by `presence/voice.rs`): the session, gesture, target, whether
   the hold asked for a picture, and the words. See [Presence](presence.md#held-words-after-a-lost-brain).
 - A hold whose input was revoked after recognition (Esc, a choice change, or a Show Screen change
   on a queued pair) never gives its words back: the link remembers whether the copy's own gesture
   was revoked, and a loss then drops the copy without a notice. Legacy and queued holds share this.
+- A [privacy clear or erase](runs.md#clearing-kumos-chat) drops the copy for what was cleared
+  before the shell can recover it, including when the brain may have committed without replying.
 - Nothing is resubmitted. The words wait in the composer. The copy's lifetime is bounded by
-  events, not time, and a failed or interrupted held run drops it.
+  events, not time; in the GPUI shell a failed or interrupted held run drops it.
 
 Two limits are known. A brain lost before `HoldWords` reaches the shell still loses the words.
 Between the store's commit and the receipt reaching the shell, the words can be both stored
 and given back with a "Not sent" notice. No hold identity goes into the store, so the shell
-can't tell those apart.
+can't tell those apart. A pair the shell ends itself (NativeShell's `Shell::pair_lost`) leaves
+the brain running, so a turn there is likelier to be stored and also given back than after a
+crash. A scene control refused on a pair the link had already closed gives the words back at once,
+so a receipt still queued behind it comes too late to stop them.
 
 The STT owner publishes serving-ready before Loaded in the same mutex-protected
 transition, after checking the current ask and shutdown. The serving loop retains

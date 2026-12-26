@@ -131,6 +131,14 @@ impl Packetizer {
         Ok(())
     }
 
+    /// Whether `samples` more and the hold's last chunk fit in the queue as it stands.
+    pub(crate) fn fits(&self, samples: usize, output: &Sender<MicPcm>) -> bool {
+        let free = output
+            .capacity()
+            .map_or(usize::MAX, |slots| slots.saturating_sub(output.len()));
+        (self.held.len() + samples).div_ceil(self.full()) <= free
+    }
+
     pub(crate) fn finish(&mut self, output: &Sender<MicPcm>) -> Result<u32, MicError> {
         if self.failed {
             return Err(MicError::Overflow);

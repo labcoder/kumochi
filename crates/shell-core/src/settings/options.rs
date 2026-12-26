@@ -94,8 +94,8 @@ impl Settings {
 }
 
 /// A key model's row always names the key, since each request is billed, and a local one this
-/// computer, since no catalog lists it; another row names its connection only when another
-/// connection offers a model of the same name.
+/// computer; another row names its connection only when another connection offers a model of the
+/// same name.
 fn label(
     connection: ConnectionKind,
     name: &str,

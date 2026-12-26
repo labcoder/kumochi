@@ -1,4 +1,4 @@
-//! Bounded PID-filtered traces: validate a completed warm capture before opening trials.
+//! One bounded trace, started before the product it records.
 
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
@@ -11,14 +11,10 @@ use kumochi_protocol::constants::{OBJECT_PREFIX, SHELL_EXE};
 
 use crate::platform::{Process, gate_capture};
 
-use super::present::{self, Dock, PresentRows};
+use super::present::{self, PresentRows};
 
-/// How the dock of the shell the gate launches presents. GPUI's presents at
-/// sync interval 0, so a lone chain at 0 is its dock; `NativeShell`'s waits and
-/// its hosted fill's visual doesn't, so with it a warm chain that never
-/// waited is refused rather than taken for the dock.
-/// shortcut: GPUI's, [`Dock::Waits`] once the gate launches `NativeShell` (OSC-874).
-const DOCK: Dock = Dock::Unwaited;
+/// When a trace ends on its own, if nothing stops it.
+const LIMIT: Duration = Duration::from_secs(15);
 
 pub(super) struct Capture {
     child: Option<Child>,
@@ -26,130 +22,33 @@ pub(super) struct Capture {
     output: PathBuf,
     name: String,
     deadline: Instant,
-    input_end: Instant,
-    pub(super) dock_swapchain: u64,
 }
 
 impl Capture {
-    pub(super) fn warm_and_start(
-        pid: u32,
-        output: &Path,
-        duration: Duration,
-        mut repaint: impl FnMut() -> Result<()>,
-        guard: impl Fn() -> Result<()>,
-    ) -> Result<Self> {
-        ensure!(
-            (10..=70).contains(&duration.as_secs()) && duration.subsec_nanos() == 0,
-            "main trace bound must be 10..70 whole seconds"
-        );
-        guard()?;
-        guarded_wait(Duration::from_secs(1), &guard)?;
-        let warm_output = output.with_file_name(format!(
-            "{}-warm.csv",
-            output
-                .file_stem()
-                .context("trace output lacks a stem")?
-                .to_string_lossy()
-        ));
-        let dock_swapchain = Self::warm_only(pid, &warm_output, &mut repaint, &guard)?;
-        guard()?;
-        let mut main = Self::start(Some(Process::open(pid)?), output, duration, &guard)?;
-        main.dock_swapchain = dock_swapchain;
-        // A new trace records nothing for its first ~200 ms, and sometimes longer, so six repaints
-        // over 600 ms keep a seed landing after a slow start; a resting dock repaints for free.
-        let seeded = (|| -> Result<()> {
-            for _ in 0..6 {
-                guarded_wait(Duration::from_millis(100), &guard)?;
-                repaint()?;
-            }
-            guarded_wait(Duration::from_millis(100), &guard)
-        })();
-        if let Err(error) = seeded {
-            let cleanup = main.finish(&guard);
-            return Err(error.context(format!("main seed cleanup: {:?}", cleanup.err())));
-        }
-        Ok(main)
-    }
-
-    pub(super) fn warm_only(
-        pid: u32,
-        output: &Path,
-        mut repaint: impl FnMut() -> Result<()>,
-        guard: &impl Fn() -> Result<()>,
-    ) -> Result<u64> {
-        let mut warm = Self::start(
-            Some(Process::open(pid)?),
-            output,
-            Duration::from_secs(8),
-            guard,
-        )?;
-        let warmup = (|| -> Result<()> {
-            for _ in 0..3 {
-                guard()?;
-                repaint()?;
-                guarded_wait(Duration::from_millis(100), &guard)?;
-            }
-            guarded_wait(Duration::from_secs(2), &guard)
-        })();
-        let warm_rows = warm.finish(guard);
-        warmup?;
-        warm_rows?.warm_swapchain(DOCK)
-    }
-
+    /// Records every process with the shell's name: the product has no PID until it is launched
+    /// and [`bind`](Self::bind) names it.
     pub(super) fn before_launch(output: &Path, guard: &impl Fn() -> Result<()>) -> Result<Self> {
-        Self::start(None, output, Duration::from_secs(15), guard)
-    }
-
-    pub(super) fn bind(&mut self, pid: u32) -> Result<()> {
-        ensure!(self.target.is_none(), "capture target was already bound");
-        self.target = Some(Process::open(pid)?);
-        Ok(())
-    }
-
-    pub(super) fn input_deadline(&self) -> Instant {
-        self.input_end
-    }
-
-    fn start(
-        target: Option<Process>,
-        output: &Path,
-        duration: Duration,
-        guard: &impl Fn() -> Result<()>,
-    ) -> Result<Self> {
-        let input_duration = duration
-            .checked_sub(Duration::from_secs(2))
-            .context("trace has no guarded input interval")?;
         ensure!(
             !output.exists(),
             "refusing to overwrite capture {}",
             output.display()
         );
-        if let Some(target) = &target {
-            ensure!(
-                target.exit_code()?.is_none(),
-                "capture target exited before launch"
-            );
-        }
         let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
         let name = format!("{OBJECT_PREFIX}-gate-{}-{nonce}", std::process::id());
         ensure!(
             gate_capture::trace_stats(&name)?.is_none(),
             "unique trace name already exists"
         );
-        let (filter, value) = target.as_ref().map_or_else(
-            || ("--process_name", SHELL_EXE.to_owned()),
-            |target| ("--process_id", target.pid.to_string()),
-        );
         let args = [
-            filter.into(),
-            value,
+            "--process_name".into(),
+            SHELL_EXE.to_owned(),
             "--session_name".into(),
             name.clone(),
             "--qpc_time".into(),
             "--v1_metrics".into(),
             "--no_track_input".into(),
             "--timed".into(),
-            duration.as_secs().to_string(),
+            LIMIT.as_secs().to_string(),
             "--terminate_after_timed".into(),
             "--no_console_stats".into(),
         ];
@@ -168,7 +67,7 @@ impl Capture {
             &mut evidence,
             format_args!(
                 "start_unix_ns={nonce}\ncommand={command:?}\nfixed_backstop_s={}\n",
-                duration.as_secs()
+                LIMIT.as_secs()
             ),
         )?;
         guard()?;
@@ -178,12 +77,10 @@ impl Capture {
             .context("starting bounded own-process PresentMon")?;
         let mut capture = Self {
             child: Some(child),
-            target,
+            target: None,
             output: output.to_owned(),
             name,
-            deadline: started + duration + Duration::from_secs(5),
-            input_end: started + input_duration,
-            dock_swapchain: 0,
+            deadline: started + LIMIT + Duration::from_secs(5),
         };
         let startup = capture.await_ready(guard);
         if let Err(error) = startup {
@@ -193,16 +90,16 @@ impl Capture {
         Ok(capture)
     }
 
+    pub(super) fn bind(&mut self, pid: u32) -> Result<()> {
+        ensure!(self.target.is_none(), "capture target was already bound");
+        self.target = Some(Process::open(pid)?);
+        Ok(())
+    }
+
     fn await_ready(&mut self, guard: &impl Fn() -> Result<()>) -> Result<()> {
         let end = Instant::now() + Duration::from_secs(3);
         loop {
             guard()?;
-            if let Some(target) = &self.target {
-                ensure!(
-                    target.exit_code()?.is_none(),
-                    "stable capture PID exited during startup"
-                );
-            }
             ensure!(
                 self.child
                     .as_mut()

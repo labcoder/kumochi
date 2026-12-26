@@ -23,7 +23,7 @@ use crate::{
     geom::{Rect, Vec2},
     theme::Theme,
 };
-pub use place::place;
+pub use place::{CARD_PAD, CardBand, CardRect, Placed, place};
 pub use prepare::{prepare, recover, recover_all};
 pub use state::LayoutState;
 pub(crate) use state::{PlacedEntry, Rest};
@@ -83,6 +83,14 @@ pub struct PrepareInput {
     theme: Arc<Theme>,
     paint_cap: Option<crate::display::PaintWork>,
     report_cuts: bool,
+}
+/// What happens to new things without a position that cover something.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unplaced {
+    /// They move off it.
+    Move,
+    /// They stay, as a drawing that only fits that way needs.
+    Leave,
 }
 impl PrepareInput {
     /// Joins commit-time sizing facts with the immediately preceding prepared state.
@@ -195,7 +203,7 @@ impl PreparedStep {
     pub fn validate(&self, scene: &SceneState, before: &LayoutState) -> Result<(), PrepareError> {
         if !scene.preparation_is_current(&self.ticket)
             || !Arc::ptr_eq(&self.base, &before.version)
-            || before.cut_revision != scene.preparation_cut()
+            || before.cut_revision != scene.cut_revision()
         {
             return Err(PrepareError::Stale);
         }
@@ -264,6 +272,19 @@ pub enum PrepareError {
     /// Semantic or measured geometry validation failed.
     #[error(transparent)]
     Layout(#[from] StepError),
+}
+impl PrepareError {
+    /// Whether moving new things can cause this, by its coordinates or the work it generates.
+    fn may_come_from_a_move(&self) -> bool {
+        match self {
+            Self::Layout(error) => matches!(
+                error.code,
+                crate::ErrorCode::OutOfRange | crate::ErrorCode::TransformOverflow
+            ),
+            Self::OverPaintWork | Self::OverResidency => true,
+            Self::Cancelled | Self::Stale | Self::TextMeasure | Self::OverLabelPage => false,
+        }
+    }
 }
 impl From<crate::ErrorCode> for PrepareError {
     fn from(code: crate::ErrorCode) -> Self {
