@@ -3340,8 +3340,15 @@ fn assert_task_shares_its_dock(
         assert_eq!(view.top(), kept, "{case}: Dismiss one… keeps its place");
     }
     if end > px(0.0) && extent.height >= px(240.0) {
-        let two_rows = scale > 1.0 && extent.height >= px(240.0 * scale);
-        let header = px(if two_rows { 104.0 } else { 60.0 });
+        // The header has a second row only where the host's icon had to take it.
+        let wrapped = items.iter().any(|item| {
+            matches!(item, MountItem::ViewProps { id, props }
+                if props.accessibility.label.as_deref() == Some("Open as window")
+                    && frame_of(&items, *id).top() >= px(60.0))
+        });
+        let may_wrap = scale > 1.0 && extent.height >= px(240.0 * scale);
+        assert!(may_wrap || !wrapped, "{case}: a short dock keeps one row");
+        let header = px(if wrapped { 104.0 } else { 60.0 });
         assert_eq!(view.top(), header, "{case}: the page follows the tabs");
     }
     if card {
