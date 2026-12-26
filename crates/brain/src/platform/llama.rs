@@ -33,7 +33,7 @@ pub(crate) use voice::Voice;
 const BATCH: u32 = 35;
 
 /// The native step consumes up to `width` tokens and returns the remaining count. Start with
-/// one to learn the length and reserve one for the final step, the only one requesting output.
+/// one to learn the length and reserve one so the final step is always a single token.
 fn decode_prompt(mut step: impl FnMut(i32) -> i32) -> Result<(), SpeakFailure> {
     let mut width = 1;
     loop {
