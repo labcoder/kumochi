@@ -2,10 +2,7 @@
 //! (docs/development/store.md, "Repeats"): which recorded failures allow it, and the turn that
 //! repeats one.
 
-use kumochi_protocol::message::{
-    DeliveryProof, EventId, HistoryFailure, HistoryFailureCause, RepeatHow, RunId, ThreadId,
-    WorkingTask,
-};
+use kumochi_protocol::message::{EventId, RepeatHow, RunId, ThreadId, WorkingTask};
 use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior, params};
 
 use super::threads::Claim;
@@ -47,22 +44,6 @@ enum Readable {
     No,
 }
 
-/// How a failed turn may be repeated, from the failure its page shows: one that never left is
-/// tried again, and one that may have been read (a partial answer, an unproven or no recorded
-/// delivery) is asked again. One the provider turned down waits for its cause's fix, and is tried
-/// again when it has none.
-pub(super) fn offered(failure: Option<HistoryFailure>) -> Option<RepeatHow> {
-    match failure.map(|failure| failure.delivery) {
-        Some(DeliveryProof::NotSent) => Some(RepeatHow::TryAgain),
-        Some(DeliveryProof::PartialAnswer | DeliveryProof::Unproven) | None => {
-            Some(RepeatHow::AskAgain)
-        }
-        Some(DeliveryProof::NotAccepted) => failure
-            .filter(|failure| failure.cause == HistoryFailureCause::Refused)
-            .map(|_| RepeatHow::TryAgain),
-    }
-}
-
 pub(super) fn column(how: RepeatHow) -> &'static str {
     match how {
         RepeatHow::TryAgain => "try_again",
@@ -79,7 +60,7 @@ pub(super) fn how(column: &str) -> Option<RepeatHow> {
 impl Store {
     /// Stores the turn that repeats `event` with `event`'s words and mark and no screen, in one
     /// transaction, for whom `claim` names. `event` must be the live thread's newest user turn and
-    /// its run failed, or ended unsent, in a way that [`offered`] `how`, and one its new
+    /// its run failed, or ended unsent, in a way that [`RepeatHow::offered`] `how`, and one its new
     /// route may read: words said to a model on this computer go nowhere else, and ones sent on to
     /// a cloud model that never got them, or that fell back to a local one, go to a cloud model only
     /// when sent on to it by name again.
@@ -175,11 +156,13 @@ fn repeatable(
                     (false, true) => Readable::IfAsked,
                     (false, false) => Readable::No,
                 };
-                Ok((failed && offered(failure) == Some(how)).then_some((
-                    row.get(0)?,
-                    row.get(7)?,
-                    readable,
-                )))
+                Ok(
+                    (failed && RepeatHow::offered(failure) == Some(how)).then_some((
+                        row.get(0)?,
+                        row.get(7)?,
+                        readable,
+                    )),
+                )
             },
         )
         .optional()?;

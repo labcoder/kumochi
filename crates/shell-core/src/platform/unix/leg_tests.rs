@@ -713,6 +713,32 @@ fn an_expired_attempt_starts_no_brain() {
     ));
 }
 
+/// This test process isn't signed for the shell's Keychain group.
+#[test]
+fn a_shell_without_the_entitlement_starts_no_brain() {
+    let result = connect_pair(
+        std::path::Path::new("/nonexistent/kumochid"),
+        std::sync::Arc::new(SpawnWord::default()),
+        Channel::Dev,
+        AudioSession::Legacy,
+        None,
+        Instant::now() + BOUND,
+        |_| panic!("no metrics for a shell that isn't admitted"),
+        None,
+        kumochi_protocol::constants::StartMode::Normal.into(),
+    );
+    assert!(
+        matches!(
+            result,
+            Err(crate::platform::Failed {
+                error: LinkError::Item(kumochi_storage::ItemError::NotAdmitted),
+                child: Some(crate::platform::Unconnected::NotSpawned),
+            })
+        ),
+        "{result:?}"
+    );
+}
+
 #[test]
 fn a_bounded_write_ends_at_its_deadline_while_the_brain_drains_slowly() {
     let (control, data, mut brain) = bound();

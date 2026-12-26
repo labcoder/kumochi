@@ -164,6 +164,11 @@ hardens the process, adopts the inherited pair and arms the parent watch. Admiss
 and serving run on one current-thread runtime through one `Root`, which owns the stages, the
 instance attempt and the process services. The parent watch drops only after that runtime has.
 
+Admission checks this process's own entitlements before it takes custody, in every start mode. A
+build that isn't signed for this edition's instance item, as an unsigned or ad hoc one, is
+`Refused` (76) without looking up, making or locking a folder, even while another brain holds
+custody. The shell checks its own the same way before it starts a brain ([ipc](ipc.md)).
+
 Custody is the profile's one writer lock for a parent-bound start. On macOS, acquiring it admits
 the Support folder, opens or privately creates the product folder, locks `session.lock` on the
 descriptor it opened, and only then makes the held lock, which carries the absolute product path
@@ -250,7 +255,7 @@ itself, so a link at the WAL name, even a dangling one, blocks the swap.
 
 ```mermaid
 flowchart TD
-  admit["admit: fence, custody, marker probe, fence, item, READY,<br/>handshake, greeting, fence, claim"]
+  admit["admit: fence, entitlement, custody, marker probe, fence, item, READY,<br/>handshake, greeting, fence, claim"]
   stage["stage: fence, ready, fence, erase gate,<br/>preflight, live check, log, fence, open, accounts, Brain, containment"]
   serve["serve: ShellTuning, then both legs"]
   settle["settle: quit or close, the helpers, the legs,<br/>the item, custody, then the log off the dispatcher"]
@@ -483,14 +488,11 @@ pair so far), with Darwin-only modules gated inside it - process custody, the li
 instance adapter stay Mac-only until their Darwin calls split - while `platform/macos/` keeps
 what only Darwin has (the event tap, CoreAudio capture, privacy links and VoiceOver).
 
-The brain reaches every shared protected operation through one facade, `platform/protected.rs`,
-with one signature per operation on every target; Windows-only operations such as `hold_file` stay
-direct calls into `kumochi-storage`. On Windows the facade forwards to `kumochi-storage`. On macOS
-`hold_chain` and `owner_only_dir` forward, `private_dir` has nothing to add to a folder that is
-already private, and the model operations forward to storage's anchored ones (OSC-1509);
-markers, plain holds and generic deletion return `Unsupported` until the erase's native adapters
-are activated, except that an absent marker reads as none, so a profile that never owed anything
-opens. Every target refuses with storage's one `Untrusted`. Its `Unsupported` variant exists
+The brain's `platform/protected.rs` forwards folder checks, plain holds, markers and deletion
+to `kumochi-storage` on Windows and macOS. Mac model operations use storage's anchored checks
+(OSC-1509). Only Windows needs `private_dir` after opening a folder; the Mac checks privacy
+in `owner_only_dir`. `platform/claude.rs` adds the Mac lane's local-chain and private-tree
+checks before a start. Every target refuses with storage's one `Untrusted`. Its `Unsupported` variant exists
 only off Windows, for an operation with no admitted adapter, and `Untrusted::is_unsupported` asks
 for it, so shared code needs no OS branch. A marker is a
 `Marker` on both systems, read with `len` and deleted with `unmark`. Deletion and marker

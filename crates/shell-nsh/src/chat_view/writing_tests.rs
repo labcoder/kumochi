@@ -3,7 +3,7 @@ use std::time::Instant;
 
 use async_channel::{Receiver, Sender};
 use kumochi_protocol::message::{DataToShell, MAX_PAGE_BYTES, Phase, RunId, ThreadId};
-use nsh_core::element::{Component, NoEvent, Root, Scope, element_ref, spawn};
+use nsh_core::element::{Component, NoEvent, Root, Scope, element_ref, spawn, view};
 use nsh_core::{
     Core, EventKind, EventPayload, MountBatch, MountItem, NodeId, PayloadValue, Points,
     Size as Bounds,

@@ -643,7 +643,10 @@ impl Question<'_> {
         report: Report,
         (key, until): (SendKey, Instant),
     ) -> Option<Finish> {
-        let provider_failed = matches!(finish, Finish::Failed(EngineFailure::Provider));
+        let provider_failed = matches!(
+            finish,
+            Finish::Failed(EngineFailure::Provider | EngineFailure::ClaudeProvider(_))
+        );
         if provider_failed && let SendKey::Build(build) = key {
             self.notes.send(Note::ProviderObserved(build)).ok();
         }

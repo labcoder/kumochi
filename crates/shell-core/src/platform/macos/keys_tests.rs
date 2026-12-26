@@ -153,6 +153,85 @@ fn keys_dropped_while_heard_end_the_gesture() {
     assert_eq!(*log.borrow(), [Ok(Event::Reset)]);
 }
 
+/// The screen watch armed on the tap's thread hears what the tap decodes: a key before the hold's
+/// delivery, never a repeat, and lost keys as a change. Mutations: tell the watch after the
+/// delivery; hand it a repeat; lose the keys without the `Reset`.
+#[test]
+fn the_screen_watch_hears_each_key_before_the_hold_and_lost_keys_as_a_change() {
+    use crate::input::TalkHeld;
+    use crate::platform::screen_watch::rule::{disarm, tests::watch};
+
+    let (bit, wakes) = watch(TalkHeld::default());
+    let seen: Rc<RefCell<Vec<bool>>> = Rc::default();
+    let (delivered, read) = (Rc::clone(&seen), bit.clone());
+    let tap = Tap::new(
+        Box::new(move |_, _| {
+            delivered.borrow_mut().push(read.is_set());
+            None
+        }),
+        Box::new(|_| {}),
+        Flags(0x9),
+        Box::new(|| true),
+    );
+    let repeat = Raw::KeyDown {
+        keycode: 0,
+        repeat: true,
+        flags: Flags(0x9),
+        posted: false,
+    };
+    tap.hear(repeat, None);
+    assert_eq!(
+        (bit.is_set(), wakes.len()),
+        (false, 0),
+        "a repeat is no press"
+    );
+    tap.hear(TYPED, None);
+    assert_eq!(*seen.borrow(), [true], "set before the key is delivered");
+    assert_eq!(wakes.len(), 1);
+
+    bit.clear();
+    tap.lose(KeysRefused::Disabled);
+    assert_eq!(
+        (bit.is_set(), wakes.len()),
+        (true, 2),
+        "lost keys are a change"
+    );
+    disarm();
+}
+
+/// Mutations: answer for a tap that lost its keys, that has no port, whose port is disabled or
+/// whose grant reads refused now; act on what is read.
+#[test]
+fn only_a_live_tap_that_can_hear_now_hears() {
+    assert!(!super::hears(), "no tap was made on this thread");
+    let hears = |tap: &Rc<Tap>| {
+        super::MADE.set(Rc::downgrade(tap));
+        super::hears()
+    };
+    assert!(!hears(&logged(&Log::default())), "a tap with no port");
+    let log = Log::default();
+    let (refused, asked) = on_port(&log, || false, true, true);
+    assert!(!hears(&refused), "a grant revoked with no notice yet");
+    let (disabled, _) = on_port(&log, || true, false, true);
+    assert!(!hears(&disabled), "a port disabled with no notice yet");
+    assert!(
+        log.borrow().is_empty() && asked.borrow().is_empty(),
+        "a read loses no keys and enables nothing"
+    );
+    let (tap, _) = on_port(&log, || true, true, true);
+    assert_eq!(
+        hears(&tap),
+        !super::secure_input(),
+        "a live tap hears unless secure input hides what is typed"
+    );
+    tap.lose(KeysRefused::NotGranted);
+    assert!(!hears(&tap), "lost keys hear nothing");
+    let (tap, _) = on_port(&log, || true, true, true);
+    super::MADE.set(Rc::downgrade(&tap));
+    drop(tap);
+    assert!(!super::hears(), "a dropped tap hears nothing");
+}
+
 /// The first delivery loses the keys, once. Mutation: no `gone` check between one event's
 /// deliveries.
 #[test]

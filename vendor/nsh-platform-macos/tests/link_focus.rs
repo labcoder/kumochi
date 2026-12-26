@@ -1,4 +1,4 @@
-// Added for Kumochi: Tab stops at the links of a text, and Return opens one
+// Added for Kumochi: link focus and selection through a text replacement
 // (docs/development/shell-nsh.md).
 //! The keyboard on a text's links, read from the window's own focus: Tab and
 //! Shift+Tab stop at each in text order, Return presses the one with the focus
@@ -48,6 +48,8 @@ mod macos {
     const DIALOG: u8 = 1;
     const HIDDEN: u8 = 2;
     const GONE: u8 = 3;
+    const SELECT: u8 = 4;
+    const REPLACE: u8 = 5;
 
     fn heard(what: &str, name: &str) {
         HEARD
@@ -74,10 +76,14 @@ mod macos {
     #[component]
     fn Page() -> impl IntoElement {
         let shown = signal(BOTH);
+        let area = element_ref();
         set_interval(Duration::from_millis(5), move || {
             let now = SHOWN.load(Ordering::SeqCst);
             if now != shown.get_untracked() {
                 shown.set(now);
+                if now == SELECT {
+                    area.select_all();
+                }
             }
         });
         view()
@@ -94,6 +100,20 @@ mod macos {
                     .child(text(".")),
             )
             .child(button("after"))
+            .child(
+                view()
+                    .element_ref(&area)
+                    .native_id(nsh_core::selection::SelectionModel::RETAIN_SELECTION)
+                    .selectable(true)
+                    .on_text_selection_change(|e: &TextSelectionEvent| heard("selection", &e.text))
+                    .child(dynamic(move || {
+                        if shown.get() == REPLACE {
+                            view().key("finished").child(text("Warm tea."))
+                        } else {
+                            view().key("writing").child(text("Warm tea"))
+                        }
+                    })),
+            )
             .child(when(
                 move || shown.get() == DIALOG,
                 || {
@@ -312,6 +332,21 @@ mod macos {
             }
         }
 
+        for step in [SELECT, REPLACE] {
+            SHOWN.store(step, Ordering::SeqCst);
+            until("the selection on the new text node", || {
+                HEARD
+                    .lock()
+                    .expect("the events")
+                    .iter()
+                    .any(|e| e.starts_with("selection "))
+            });
+            settle();
+            assert_eq!(
+                take().last().map(String::as_str),
+                Some("selection Warm tea")
+            );
+        }
         app.stop();
         window.close();
         println!("link_focus: ok");

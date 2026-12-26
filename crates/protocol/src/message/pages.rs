@@ -314,6 +314,57 @@ pub enum HistoryFailureCause {
     ChatGptUnreachable,
     /// Anthropic couldn't be reached, so nothing was sent. Appended.
     AnthropicUnreachable,
+    /// The plan can't be used right now.
+    ChatGptPlanOffline,
+    /// The app route or requested capability isn't supported.
+    ChatGptUnsupported,
+    /// The request was invalid.
+    ChatGptInvalid,
+    /// An organization or workspace reached its spending limit.
+    AnthropicSpendLimit,
+    /// The account needs billing attention.
+    AnthropicBilling,
+    /// The key lacks permission for this request.
+    AnthropicPermission,
+    /// The message exceeds the request size limit.
+    AnthropicTooLarge,
+    /// The request was invalid.
+    AnthropicInvalid,
+    /// The provider is overloaded.
+    AnthropicBusy,
+    /// Billing needs attention.
+    ClaudeCodeBilling,
+    /// The sign-in wasn't accepted; sign-out isn't confirmed.
+    ClaudeCodeAuth,
+    /// Access was denied for this account.
+    ClaudeCodeAccess,
+    /// A usage limit was reached.
+    ClaudeCodeRateLimited,
+    /// The request was invalid.
+    ClaudeCodeInvalid,
+    /// The provider is overloaded.
+    ClaudeCodeOverloaded,
+    /// The account isn't eligible to use its plan here.
+    PlanUnavailable,
+    /// The app's authorization was refused.
+    AccountMisconfigured,
+    /// The provider is limiting requests for this key.
+    AnthropicRateLimited,
+}
+
+impl HistoryFailureCause {
+    /// A temporary refusal the same request may get past later without a change.
+    #[must_use]
+    pub const fn temporary(self) -> bool {
+        matches!(
+            self,
+            Self::ChatGptPlanOffline
+                | Self::AnthropicRateLimited
+                | Self::AnthropicBusy
+                | Self::ClaudeCodeRateLimited
+                | Self::ClaudeCodeOverloaded
+        )
+    }
 }
 
 /// What is known about a saved failure's delivery.
@@ -460,16 +511,60 @@ pub enum FallbackReason {
     /// The provider wasn't available before the turn was sent, and nothing says more: it may have
     /// answered something else with a reply nobody could use. Appended.
     Unavailable,
+    /// The key lacks permission for this request.
+    AnthropicPermission,
+    /// The account needs billing attention.
+    AnthropicBilling,
+    /// An organization or workspace reached its spending limit.
+    AnthropicSpendLimit,
+    /// A newer build recorded a reason this build does not know.
+    #[serde(other)]
+    Unknown,
 }
 
 /// How a failed user turn may be sent again, from the delivery its run recorded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RepeatHow {
-    /// It never left the machine, or the provider refused it whole with no cause to fix: the same
+    /// It never left the machine, or the provider refused it with no cause to fix: the same
     /// words go again.
     TryAgain,
     /// It may have been read: the same words go as a new question.
     AskAgain,
+}
+
+impl RepeatHow {
+    /// The same decision for the newest chat row and the store that authorizes the repeat.
+    #[must_use]
+    pub fn offered(failure: Option<HistoryFailure>) -> Option<Self> {
+        use HistoryFailureCause as Cause;
+        let Some(HistoryFailure { cause, delivery }) = failure else {
+            return Some(Self::AskAgain);
+        };
+        if delivery == DeliveryProof::NotSent {
+            return Some(Self::TryAgain);
+        }
+        match cause {
+            cause if cause.temporary() || cause == Cause::Refused => {}
+            Cause::Replaced
+            | Cause::Stopped
+            | Cause::ChatGptUsageLimit
+            | Cause::LocalNotAnswering
+            | Cause::LocalModelGone
+            | Cause::LocalTooLong
+            | Cause::LocalRemote
+            | Cause::LocalOllamaOld
+            | Cause::LocalMoved
+            | Cause::LiveBudgetSpent
+            | Cause::ChatGptUnreachable
+            | Cause::AnthropicUnreachable
+                if delivery != DeliveryProof::NotAccepted => {}
+            _ => return None,
+        }
+        Some(match delivery {
+            DeliveryProof::NotSent | DeliveryProof::NotAccepted => Self::TryAgain,
+            DeliveryProof::PartialAnswer | DeliveryProof::Unproven => Self::AskAgain,
+        })
+    }
 }
 
 /// An event as the thread panel reads it.
@@ -748,6 +843,29 @@ mod tests {
     }
 
     #[test]
+    fn a_repeat_needs_both_the_right_cause_and_the_right_delivery() {
+        use DeliveryProof::{NotAccepted, NotSent, PartialAnswer, Unproven};
+        use HistoryFailureCause as Cause;
+        use RepeatHow::{AskAgain, TryAgain};
+
+        for (cause, delivery, offer) in [
+            (Cause::ChatGptSignIn, NotSent, Some(TryAgain)),
+            (Cause::ChatGptUsageLimit, NotAccepted, None),
+            (Cause::ChatGptUsageLimit, PartialAnswer, Some(AskAgain)),
+            (Cause::ChatGptUsageLimit, Unproven, Some(AskAgain)),
+            (Cause::AnthropicSpendLimit, NotAccepted, None),
+            (Cause::AnthropicSpendLimit, Unproven, None),
+            (Cause::AnthropicRateLimited, NotAccepted, Some(TryAgain)),
+            (Cause::AnthropicRateLimited, PartialAnswer, Some(AskAgain)),
+            (Cause::ClaudeCodeBilling, PartialAnswer, None),
+            (Cause::ClaudeCodeRateLimited, Unproven, Some(AskAgain)),
+        ] {
+            let failure = HistoryFailure { cause, delivery };
+            assert_eq!(RepeatHow::offered(Some(failure)), offer, "{failure:?}");
+        }
+    }
+
+    #[test]
     fn a_model_change_appends_its_tag_and_round_trips() {
         let choice = ModelChoice {
             model: ModelSlug::new("gpt-6.2-sol").expect("valid"),
@@ -901,6 +1019,9 @@ mod tests {
             FallbackReason::Outage,
             FallbackReason::NotWorking,
             FallbackReason::Unavailable,
+            FallbackReason::AnthropicPermission,
+            FallbackReason::AnthropicBilling,
+            FallbackReason::AnthropicSpendLimit,
         ]
         .into_iter()
         .enumerate()

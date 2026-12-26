@@ -1,0 +1,2 @@
+{"type":"assistant","error":"billing_error","message":{"content":[{"type":"text","text":"PRIVATE_BILLING_MARKER"}]}}
+{"type":"result","subtype":"success","is_error":true,"result":"PRIVATE_BILLING_MARKER"}

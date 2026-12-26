@@ -222,6 +222,21 @@ fn a_repeat_and_its_page_kind_and_refusal_append_their_tags() {
         (ErrorKey::LocalTooLong, 72),
         (ErrorKey::LocalRemote, 73),
         (ErrorKey::LocalOllamaOld, 74),
+        (ErrorKey::ChatGptPlanOffline, 75),
+        (ErrorKey::ChatGptUnsupported, 76),
+        (ErrorKey::ChatGptInvalid, 77),
+        (ErrorKey::AnthropicSpendLimit, 78),
+        (ErrorKey::AnthropicBilling, 79),
+        (ErrorKey::AnthropicPermission, 80),
+        (ErrorKey::AnthropicTooLarge, 81),
+        (ErrorKey::AnthropicInvalid, 82),
+        (ErrorKey::AnthropicBusy, 83),
+        (ErrorKey::ClaudeCodeBilling, 84),
+        (ErrorKey::ClaudeCodeAuth, 85),
+        (ErrorKey::ClaudeCodeAccess, 86),
+        (ErrorKey::ClaudeCodeRateLimited, 87),
+        (ErrorKey::ClaudeCodeInvalid, 88),
+        (ErrorKey::ClaudeCodeOverloaded, 89),
     ] {
         assert_eq!(postcard::to_allocvec(&key).unwrap(), [tag]);
     }

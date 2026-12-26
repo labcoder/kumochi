@@ -65,7 +65,7 @@ executable maps it to a code:
 | `Untrusted`: custody didn't admit this edition's data folder, a folder above it or its lock (not this user's, not private, a link) | 78, `BRAIN_EXIT_FOLDER_UNTRUSTED`, shared with the shell |
 | `Retired`: the store is missing or empty and an old copy may remain after a purge | 79, `BRAIN_EXIT_STORE_RETIRED` |
 | `EraseOwed`: a start that can't enter maintenance finds an owed erase through custody's held folder, or the ordinary open finds one only on its recheck. A Normal, unscoped Mac start that finds it at the initial gate enters maintenance instead. | 80, `BRAIN_EXIT_ERASE_OWED` |
-| `Refused`: the descriptors, hardening, the parent, the pair (a leg the shell closed included), the greeting, the commit claim, a root moved from custody's chain, a store that can't be held in custody's folder or whose first open went around the hold, erase markers that can't be read or admitted, a log that can't start, or serving that ended other than by a Quit | 76 |
+| `Refused`: the descriptors, hardening, the parent, a process not entitled to the instance item, the pair (a leg the shell closed included), the greeting, the commit claim, a root moved from custody's chain, a store that can't be held in custody's folder or whose first open went around the hold, erase markers that can't be read or admitted, a log that can't start, or serving that ended other than by a Quit | 76 |
 
 Detached keeps 75 for a busy profile, and exits 77, `BRAIN_EXIT_STORE_FULL`, when Credential
 Manager refuses to publish the instance capability with os error 8 (`ERROR_NOT_ENOUGH_MEMORY`,
@@ -78,8 +78,8 @@ late. While the link is failed, store-full or busy, the dock arms only Retry and
 the tray icon and the tray's Open and window items start nothing and show the failure's line again. The keys hear
 the shortcut last read from settings, so a shell that never read any hears none ([input.md](input.md)). Off macOS every ParentBound start exits 69 at the
 support check, and so does a Gate or Release Mac build. A Dev build with no pair exits 76 and touches nothing; with a pair it
-goes through the parent, custody (a normal start can reopen a private root; the drawing replay must create one), the item's
-entitlement, the handshake, the commit claim, the legacy preflight (75 when a name may be there)
+goes through the parent, the item's entitlement, custody (a normal start can reopen a private root; the drawing replay must create one),
+the handshake, the commit claim, the legacy preflight (75 when a name may be there)
 and the parent-bound prerequisites (architecture.md, "Parent-bound startup").
 
 Argument matching uses OS strings without logging them. Non-Unicode input no longer panics: a
@@ -186,12 +186,12 @@ The [optional Dev speech fixture](mac-dev-bundle.md#dormant-speech-leaf-check) w
 actual driver, takes the one commit claim and consumes it into a fresh `LeafLaunch`. It uses
 the same helpers gate and job restricted to its own image, but only takes a new lock file
 under a private, held scratch folder. It never opens the profile, inherited shell pair or
-credential store. The fixture refuses any further job launch before starting the supervisor
-loop, and pins the unload to the original generation; shipping supervisors still recover as
-before. The executable takes fd 3 only; the platform retains the seat while serving
-the single framed reply, and the inherited lock stays on fd 4. Success requires both a typed
-reply and a confirmed reap after the gate stops. Every seat retains the original audit
-token, not just a PID. After a valid `Unload` the signed package variant checks that
+credential store. The one-shot control refuses further launches. The optional model loop
+uses normal supervised replacement after confirmed exit, but only generation zero can
+complete the check. The executable takes fd 3 only; the platform retains the seat while
+serving, and the inherited lock stays on fd 4. Success requires typed replies and a
+confirmed reap after the gate stops. Every seat retains the original audit token, not
+just a PID. After a valid first `Unload` or `Load` the signed package variant checks that
 guest and itself against the sealed helper, including live, non-debugged status.
 It [checks and loads the pinned pair](voice-natives.md#signed-mac-speech-package)
 before replying. A malformed or unsupported first request triggers neither check nor

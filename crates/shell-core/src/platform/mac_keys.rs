@@ -313,6 +313,22 @@ impl Chord {
         }
     }
 
+    /// The chord key `event` is of, as [`Chord::event_time`] names the ones a release still holds.
+    pub(crate) fn physical(self, event: Event) -> Option<PhysicalKey> {
+        let (keycode, _) = match event {
+            Event::Key {
+                key: Key::ChordFirst,
+                ..
+            } => self.keys[0],
+            Event::Key {
+                key: Key::ChordSecond,
+                ..
+            } => self.keys[1],
+            _ => return None,
+        };
+        PhysicalKey::new(keycode)
+    }
+
     /// One decoded `event`'s timing, as the tap heard it at `at` with `flags` after it. A chord
     /// key's press carries `queued`, the keyboard tick its event was stamped with, and a keyboard
     /// event carries `read`, the exact chord read a re-arm runs. A chord key's release says which

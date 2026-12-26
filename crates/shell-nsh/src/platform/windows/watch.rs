@@ -1,77 +1,31 @@
-//! The UI thread owns the native sources; only a sticky change bit crosses to the pump.
-
-use std::cell::RefCell;
-use std::sync::Arc;
+//! What the dock watches on Windows. The screen watch's sources are the UI thread's
+//! (`platform/screen_watch.rs`); the host's display is told here.
 
 use async_channel::Sender;
 use kumochi_protocol::geometry::monitor::Monitor;
 use kumochi_protocol::geometry::{DisplayId, PhysicalPoint, PhysicalRect, ReleasePointer};
 use kumochi_shell_core::platform::presence;
-use kumochi_shell_core::platform::screen_watch::{Changed, MouseTriggers, ScreenSources};
 use windows::Win32::UI::WindowsAndMessaging::{WM_DISPLAYCHANGE, WM_DPICHANGED, WM_NCDESTROY};
 
 use super::binding;
-use crate::platform::screen_watch::answer;
+use crate::platform::screen_watch;
 use crate::platform::shell::{NativeEvent, WatchAsk};
 
-#[derive(Default)]
-pub(super) struct Display(RefCell<Option<Changed>>);
+pub(super) use crate::platform::screen_watch::Display;
 
 impl Display {
-    pub(super) fn ensure_placed(&self) {
-        if self.0.borrow().is_none() {
-            self.placed();
-        }
-    }
-
-    pub(super) fn placed(&self) {
-        let next = Changed::default();
-        if let Some(old) = self.0.replace(Some(next.clone())) {
-            old.set();
-        }
-        binding::tell(NativeEvent::Display(next));
+    /// The dock's display marker, told through the binding's route.
+    pub(super) const fn told() -> Self {
+        Self::new(binding::tell)
     }
 
     pub(super) fn message(&self, message: u32) {
         match message {
-            WM_DISPLAYCHANGE | WM_DPICHANGED if self.0.borrow().is_some() => self.placed(),
+            WM_DISPLAYCHANGE | WM_DPICHANGED => self.changed(),
             WM_NCDESTROY => self.end(),
             _ => {}
         }
     }
-
-    pub(super) fn end(&self) {
-        if let Some(old) = self.0.take() {
-            old.set();
-            binding::tell(NativeEvent::ScreenWoke);
-        }
-    }
-}
-
-thread_local! {
-    static SOURCES: RefCell<Option<ScreenSources>> = const { RefCell::new(None) };
-}
-
-pub(super) fn prepare(route: &Sender<NativeEvent>) {
-    SOURCES.with_borrow_mut(|sources| {
-        sources.get_or_insert_with(|| {
-            let route = route.clone();
-            ScreenSources::with_triggers(
-                Arc::new(move || {
-                    route.try_send(NativeEvent::ScreenWoke).ok();
-                }),
-                MouseTriggers::KeepShownMarksOnClick,
-            )
-        });
-    });
-}
-
-pub(super) fn run(ask: WatchAsk, route: &Sender<NativeEvent>) {
-    SOURCES.with_borrow_mut(|sources| answer(ask, sources.as_mut(), route));
-}
-
-pub(super) fn shutdown() {
-    SOURCES.with_borrow_mut(Option::take);
 }
 
 impl crate::platform::Watch for super::Windows {
@@ -79,15 +33,15 @@ impl crate::platform::Watch for super::Windows {
     type Unwatched = super::backdrop::Unwatched;
 
     fn screen_prepare(route: &Sender<NativeEvent>) {
-        prepare(route);
+        screen_watch::prepare(route);
     }
 
     fn screen_run(ask: WatchAsk, route: &Sender<NativeEvent>) {
-        run(ask, route);
+        screen_watch::run(ask, route);
     }
 
     fn screen_shutdown() {
-        shutdown();
+        screen_watch::shutdown();
     }
 
     fn fullscreen_start(_route: &Sender<NativeEvent>) {
@@ -153,10 +107,10 @@ mod tests {
 
     #[test]
     fn hover_keeps_the_same_display_but_display_changes_invalidate_it_immediately() {
-        let display = Display::default();
-        display.placed();
+        let display = Display::told();
+        display.ensure_placed();
         for message in [WM_DISPLAYCHANGE, WM_DPICHANGED, WM_NCDESTROY] {
-            let current = display.0.borrow().clone().expect("current display");
+            let current = display.current().expect("current display");
             for hover in [WM_MOUSEMOVE, WM_MOUSEHOVER, WM_MOUSELEAVE] {
                 display.message(hover);
                 assert!(!current.is_set());
@@ -164,6 +118,6 @@ mod tests {
             display.message(message);
             assert!(current.is_set());
         }
-        assert!(display.0.borrow().is_none());
+        assert!(display.current().is_none());
     }
 }

@@ -24,6 +24,9 @@ const INCOMPLETE: u8 = 70;
 /// commit claim.
 const REFUSED: u8 = 76;
 
+#[cfg(speech_leaf_fixture)]
+use kumochi_brain::platform::speech_fixture::Check as SpeechCheck;
+
 #[derive(PartialEq, Eq)]
 enum Route {
     Detached,
@@ -36,7 +39,7 @@ enum Route {
     ScreenMarks,
     Speech,
     #[cfg(speech_leaf_fixture)]
-    SpeechLeafCheck(std::path::PathBuf),
+    SpeechLeafCheck(std::path::PathBuf, SpeechCheck),
     Voice,
     Seal,
     Svg,
@@ -89,8 +92,16 @@ fn route(mut args: impl Iterator<Item = OsString>) -> Route {
         }
         #[cfg(speech_leaf_fixture)]
         Some(arg) if arg == kumochi_brain::platform::speech_fixture::CHECK_ARG => {
-            match args.next() {
-                Some(path) if args.next().is_none() => Route::SpeechLeafCheck(path.into()),
+            use kumochi_brain::platform::speech_fixture::DECODE_ARG;
+            match (args.next(), args.next(), args.next()) {
+                (Some(path), None, None) => {
+                    Route::SpeechLeafCheck(path.into(), SpeechCheck::Unload)
+                }
+                (Some(path), Some(flag), None)
+                    if cfg!(feature = "speech-leaf-libraries") && flag == DECODE_ARG =>
+                {
+                    Route::SpeechLeafCheck(path.into(), SpeechCheck::Decode)
+                }
                 _ => Route::BadArguments,
             }
         }
@@ -246,7 +257,7 @@ fn main() -> ExitCode {
         #[cfg(speech_leaf_fixture)]
         Route::Speech => ExitCode::from(platform::speech_leaf()),
         #[cfg(speech_leaf_fixture)]
-        Route::SpeechLeafCheck(path) => ExitCode::from(speech_leaf_check(&path)),
+        Route::SpeechLeafCheck(path, check) => ExitCode::from(speech_leaf_check(&path, check)),
         _ if !supports(mode) => ExitCode::from(UNAVAILABLE),
         Route::ParentBound(start) => ExitCode::from(parent_bound(start)),
         Route::Detached => run_detached(),
@@ -286,14 +297,13 @@ fn main() -> ExitCode {
 }
 
 #[cfg(speech_leaf_fixture)]
-fn speech_leaf_check(path: &std::path::Path) -> u8 {
+fn speech_leaf_check(path: &std::path::Path, check: SpeechCheck) -> u8 {
     use std::io::Write as _;
 
-    use kumochi_brain::platform::speech_fixture::RECEIPT;
-
-    match kumochi_brain::platform::speech_fixture::check(path) {
+    match kumochi_brain::platform::speech_fixture::check(path, check) {
         Ok(elapsed) => {
-            if writeln!(io::stdout().lock(), "{RECEIPT}{}", elapsed.as_micros()).is_ok() {
+            let receipt = check.receipt();
+            if writeln!(io::stdout().lock(), "{receipt}{}", elapsed.as_micros()).is_ok() {
                 0
             } else {
                 INCOMPLETE

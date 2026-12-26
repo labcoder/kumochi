@@ -30,6 +30,7 @@ use nsh_core::{LiveRegion, PointerEvents};
 
 use super::answer::{self, Note, Notes};
 use super::{Bottom, Conversation, Input, IssueRow, LIST_BOTTOM, List};
+use crate::platform::shell::chat::cause_fix;
 use crate::platform::shortcut::heard_chord;
 use crate::ui::button::{Kind, compact, compact_height, compact_link_with_confirmation};
 use crate::ui::control::focus_ring;
@@ -233,7 +234,7 @@ fn message(list: List, assistant: &str, key: RowKey, row: Row) -> View {
     });
     let words = if let Some(document) = rich {
         // Labelled but not one element, so its pictures and Copy code stay their own elements.
-        view()
+        LiveText::settled_area(c, key)
             .element_ref(&target)
             .label(name)
             .accessibility_state(move || AccessibilityState {
@@ -595,31 +596,34 @@ fn delivery_line(
 /// the live run state, and "Not sent" says the rest, as it does for a stopped or replaced one.
 fn cause(strings: &Strings, cause: HistoryFailureCause) -> Option<(String, Option<Text>)> {
     let local = |key: ErrorKey| Some((strings.error(&key.into()), None));
-    let (says, fix) = match cause {
-        HistoryFailureCause::ChatGptSignIn => (
-            Text::ChatCauseChatGptSignedOut,
-            Some(Text::AccountSignInAgain),
-        ),
-        HistoryFailureCause::ChatGptUsageLimit => (Text::PeekChatGptLimit, None),
-        HistoryFailureCause::AnthropicKeyRejected => (
-            Text::PeekAnthropicKeyRejected,
-            Some(Text::ChatOpenConnections),
-        ),
-        HistoryFailureCause::AnthropicCredit => (
-            Text::ChatCauseAnthropicCredit,
-            Some(Text::ChatOpenConnections),
-        ),
-        HistoryFailureCause::AnthropicRetention => (
-            Text::ChatCauseAnthropicRetention,
-            Some(Text::ChatPickAnotherModel),
-        ),
-        HistoryFailureCause::ClaudeCodeSignedOut => (
-            Text::ChatCauseClaudeSignedOut,
-            Some(Text::AccountSignInAgain),
-        ),
-        HistoryFailureCause::LiveBudgetSpent => (Text::ChatCauseLiveBudgetSpent, None),
-        HistoryFailureCause::ChatGptUnreachable => (Text::ChatCauseChatGptUnreachable, None),
-        HistoryFailureCause::AnthropicUnreachable => (Text::ChatCauseAnthropicUnreachable, None),
+    let says = match cause {
+        HistoryFailureCause::ChatGptSignIn => Text::ChatCauseChatGptSignedOut,
+        HistoryFailureCause::ChatGptUsageLimit => Text::PeekChatGptLimit,
+        HistoryFailureCause::AnthropicKeyRejected => Text::PeekAnthropicKeyRejected,
+        HistoryFailureCause::AnthropicCredit => Text::PeekAnthropicCredit,
+        HistoryFailureCause::ChatGptPlanOffline => Text::PeekChatGptPlanOffline,
+        HistoryFailureCause::ChatGptUnsupported => Text::PeekChatGptUnsupported,
+        HistoryFailureCause::ChatGptInvalid => Text::PeekChatGptInvalid,
+        HistoryFailureCause::AnthropicSpendLimit => Text::PeekAnthropicSpendLimit,
+        HistoryFailureCause::AnthropicBilling => Text::PeekAnthropicBilling,
+        HistoryFailureCause::AnthropicPermission => Text::PeekAnthropicPermission,
+        HistoryFailureCause::AnthropicTooLarge => Text::PeekAnthropicTooLarge,
+        HistoryFailureCause::AnthropicInvalid => Text::PeekAnthropicInvalid,
+        HistoryFailureCause::AnthropicBusy => Text::PeekAnthropicBusy,
+        HistoryFailureCause::ClaudeCodeBilling => Text::PeekClaudeCodeBilling,
+        HistoryFailureCause::ClaudeCodeAuth => Text::PeekClaudeCodeAuth,
+        HistoryFailureCause::ClaudeCodeAccess => Text::PeekClaudeCodeAccess,
+        HistoryFailureCause::ClaudeCodeRateLimited => Text::PeekClaudeCodeRateLimited,
+        HistoryFailureCause::ClaudeCodeInvalid => Text::PeekClaudeCodeInvalid,
+        HistoryFailureCause::ClaudeCodeOverloaded => Text::PeekClaudeCodeOverloaded,
+        HistoryFailureCause::PlanUnavailable => Text::PeekPlanUnavailable,
+        HistoryFailureCause::AccountMisconfigured => Text::PeekAccountMisconfigured,
+        HistoryFailureCause::AnthropicRateLimited => Text::PeekAnthropicRateLimited,
+        HistoryFailureCause::AnthropicRetention => Text::ChatCauseAnthropicRetention,
+        HistoryFailureCause::ClaudeCodeSignedOut => Text::ChatCauseClaudeSignedOut,
+        HistoryFailureCause::LiveBudgetSpent => Text::ChatCauseLiveBudgetSpent,
+        HistoryFailureCause::ChatGptUnreachable => Text::ChatCauseChatGptUnreachable,
+        HistoryFailureCause::AnthropicUnreachable => Text::ChatCauseAnthropicUnreachable,
         HistoryFailureCause::LocalNotAnswering => return local(ErrorKey::LocalNotAnswering),
         HistoryFailureCause::LocalModelGone => return local(ErrorKey::LocalModelGone),
         HistoryFailureCause::LocalTooLong => return local(ErrorKey::LocalTooLong),
@@ -630,7 +634,7 @@ fn cause(strings: &Strings, cause: HistoryFailureCause) -> Option<(String, Optio
         | HistoryFailureCause::Replaced
         | HistoryFailureCause::Stopped => return None,
     };
-    Some((strings.get(says), fix))
+    Some((strings.get(says), cause_fix(cause)))
 }
 
 /// Kumo's note that the user's turn stopped a task, and while the task still waits on that stop,
@@ -1036,6 +1040,23 @@ pub(super) fn part(key: RowKey) -> usize {
 }
 
 impl LiveText {
+    fn settled_area(c: Conversation, key: RowKey) -> View {
+        let listed = c
+            .page
+            .with_untracked(|p| p.list_keys.get(&key).copied().unwrap_or(key));
+        Self::for_row(c, listed).map_or_else(view, |live| {
+            live.area()
+                .native_id(nsh_core::selection::SelectionModel::RETAIN_SELECTION)
+        })
+    }
+
+    fn area(self) -> View {
+        let (epoch, thread) = self.life;
+        view()
+            .key(format!("{epoch}:{}:{}:{}", thread.0, self.run.0, self.part))
+            .selectable(true)
+    }
+
     fn for_row(c: Conversation, key: RowKey) -> Option<Self> {
         let life = c.life.get()?;
         let (RowKey::Answer(run) | RowKey::AnswerAfter(run, _)) = key else {

@@ -269,6 +269,7 @@ jobs:
           mkdir -p examples/gallery
           cp -R "${fonts[0]}" examples/gallery/
           cargo test -p nsh-platform-windows --locked --lib -- scroll::tests:: \
+            input::tests::removing_a_button_inside_a_selection_area_still_cancels_its_press \
             file_requests::tests \
             system::tests::the_environment_keeps_the_systems_scheme_under_the_apps_appearance \
             text_input::sensitive text_input::tests::rich_text_ \

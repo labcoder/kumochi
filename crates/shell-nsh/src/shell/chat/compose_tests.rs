@@ -1812,6 +1812,10 @@ mod picker {
 
         for (cause, opens) in [
             (HistoryFailureCause::AnthropicRetention, true),
+            (HistoryFailureCause::ChatGptUnsupported, true),
+            (HistoryFailureCause::ChatGptInvalid, true),
+            (HistoryFailureCause::AnthropicInvalid, true),
+            (HistoryFailureCause::ClaudeCodeInvalid, true),
             (HistoryFailureCause::AnthropicCredit, false),
         ] {
             let failure = HistoryFailure {

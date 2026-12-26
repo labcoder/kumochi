@@ -1,7 +1,6 @@
 //! The small Messages envelope checked before admission; A3 owns content encoding.
 
 use std::fmt;
-use std::io::{self, Write};
 
 use kumochi_protocol::{Secret, message::ModelSlug};
 use serde_json::Value;
@@ -156,7 +155,10 @@ fn check(request: &Value) -> Result<(), Failure> {
     Ok(())
 }
 
-pub(super) fn encode(value: &Value, limit: usize) -> Result<Zeroizing<Vec<u8>>, ()> {
+#[cfg(test)]
+fn encode(value: &Value, limit: usize) -> Result<Zeroizing<Vec<u8>>, ()> {
+    use std::io::{self, Write};
+
     struct Counter {
         length: usize,
         limit: usize,
