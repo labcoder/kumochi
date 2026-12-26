@@ -59,11 +59,11 @@ stateDiagram-v2
 
 One job has one outstanding decision. A `View` names the job, step and revision.
 Keep these numbers across restarts. A correction replaces the unstarted work
-and invalidates old replies and cards. A list counts as one change. Pause
-after 20 changes, before repeating an action on the same view, after three
-changes with no effect, or on the third failure of the same read. Reads get
-their own numbers but spend no change allowance and do not break a streak
-of ineffective changes. Only a change that worked breaks it. Resume starts
+and invalidates old replies and cards. Pause after 20 steps, before repeating
+an action on the same view, after three changes with no effect, or on the
+third failure of the same read. Every attempt counts toward 20, including
+reads. A list is one step. Reads neither count toward nor reset the streak
+of ineffective changes. Only a change that worked resets it. Resume starts
 a new allowance, not a new history.
 
 `Finish` requests a fresh check. The verifier, not the suggester, supplies

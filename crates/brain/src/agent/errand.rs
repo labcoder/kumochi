@@ -612,25 +612,27 @@ impl Errand {
         let recent = &self.attempts[self.since_resume..];
         let last = self.last();
         if last.read() {
-            return (recent
+            if recent
                 .iter()
                 .rev()
                 .filter(|a| a.read() && a.work == last.work)
                 .take_while(|a| a.endings == [Ending::DidNothing])
                 .count()
-                >= STALLED)
-                .then_some(Pause::FailedRead);
-        }
-        let changes = recent.iter().rev().filter(|a| !a.read());
-        if changes
-            .clone()
+                >= STALLED
+            {
+                return Some(Pause::FailedRead);
+            }
+        } else if recent
+            .iter()
+            .rev()
+            .filter(|a| !a.read())
             .take_while(|a| !a.endings.contains(&Ending::Worked))
             .count()
             >= STALLED
         {
             return Some(Pause::NoChange);
         }
-        (changes.count() >= STEPS).then_some(Pause::StepLimit)
+        (recent.len() >= STEPS).then_some(Pause::StepLimit)
     }
 
     fn verify<'a>(&mut self, proofs: &[(Part, View)]) -> Vec<Action<'a>> {

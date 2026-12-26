@@ -763,8 +763,6 @@ fn the_four_stopping_rules_are_independent() {
     for i in 0..20 {
         assert_eq!(job.state(), State::Working);
         complete(&mut job, DRAW, i, Ending::Worked);
-        assert_eq!(job.state(), State::Working, "a look costs no change");
-        complete(&mut job, DRAFT, i, Ending::Worked);
     }
     for reason in [
         Pause::StepLimit,
