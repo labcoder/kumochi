@@ -3,7 +3,7 @@
 
 use super::*;
 use nsh_core::{
-    sensitive::{Editors, Refused, SensitiveState, SensitiveText, Ticket, next_epoch},
+    sensitive::{Editors, Refused, SensitiveState, SensitiveText, Ticket, Took, next_epoch},
     text_edit::{byte_to_utf16, next_cluster, prev_cluster, utf16_to_byte, word_left, word_right},
 };
 use objc2_core_graphics::CGContext;
@@ -33,8 +33,9 @@ impl Draft {
         }
     }
 
-    fn state(&self) -> SensitiveState {
+    fn state(&self, visit: u64) -> SensitiveState {
         SensitiveState {
+            visit,
             filled: !self.text.as_str().is_empty(),
             shown: self.shown,
             epoch: self.epoch,
@@ -52,6 +53,24 @@ impl Draft {
 
     fn take(&mut self) -> SensitiveText {
         std::mem::replace(self, Self::new()).text
+    }
+
+    fn take_into(&mut self, into: &mut [u8], live: &dyn Fn() -> bool) -> Result<Took, Refused> {
+        let bytes = self.text.as_str().as_bytes();
+        let len = bytes.len();
+        let took = if let Some(target) = into.get_mut(..len) {
+            target.copy_from_slice(bytes);
+            Took::Draft { len }
+        } else {
+            into.fill(0);
+            Took::TooLong
+        };
+        if !live() {
+            into.fill(0);
+            return Err(Refused::Stale);
+        }
+        self.clear();
+        Ok(took)
     }
 
     fn clear(&mut self) {
@@ -287,7 +306,7 @@ fn show(ticket: Ticket, shown: bool, live: Permit<'_>) -> Result<SensitiveState,
         if shown { Access::Pair } else { Access::Host },
         live,
     )?;
-    if shown && (field.paste_pending() || !field.ivars().draft.borrow().state().filled) {
+    if shown && (field.paste_pending() || !field.state().filled) {
         return Err(Refused::Stale);
     }
     Ok(field.update(|draft| draft.show(shown)).1)
@@ -308,6 +327,20 @@ impl Editors for MacEditors {
             return Err(Refused::Stale);
         }
         Ok(field.update(Draft::take))
+    }
+
+    fn take_into_if(
+        &self,
+        ticket: Ticket,
+        into: &mut [u8],
+        live: &dyn Fn() -> bool,
+    ) -> Result<(Took, SensitiveState), Refused> {
+        let field = checked(ticket, Access::Host, Some(live))?;
+        if field.paste_pending() {
+            return Err(Refused::Stale);
+        }
+        let (took, state) = field.update(|draft| draft.take_into(into, live));
+        Ok((took?, state))
     }
 
     fn fill(&self, ticket: Ticket, text: &SensitiveText) -> Result<SensitiveState, Refused> {
@@ -376,7 +409,7 @@ pub(super) fn configure(
         input.pad.setWantsLayer(true);
         let field = Field::create(surface.mtm, input.cx.clone());
         *input.editor.borrow_mut() = Editor::Sensitive(field.clone());
-        let initial = field.ivars().draft.borrow().state();
+        let initial = field.state();
         field.report(initial);
         place(view, input);
         if focused {
@@ -400,6 +433,7 @@ pub(super) struct FieldState {
     cx: Ctx,
     group: OnceCell<group::Group>,
     draft: RefCell<Draft>,
+    visit: Cell<u64>,
     admission: Cell<u64>,
     offset: Cell<f64>,
 }
@@ -504,6 +538,16 @@ define_class!(
 
         #[unsafe(method_id(accessibilityValue))]
         fn accessibility_value(&self) -> Retained<NSString> { NSString::new() }
+
+        #[unsafe(method_id(accessibilityPlaceholderValue))]
+        fn accessibility_placeholder(&self) -> Option<Retained<NSString>> {
+            self.ivars().cx.input.upgrade().and_then(|input| {
+                let config = input.config.try_borrow().ok()?;
+                let draft = self.ivars().draft.try_borrow().ok()?;
+                (draft.text.as_str().is_empty() && !config.placeholder.is_empty())
+                    .then(|| NSString::from_str(&config.placeholder))
+            })
+        }
 
         #[unsafe(method_id(accessibilityLabel))]
         fn accessibility_label(&self) -> Option<Retained<NSString>> {
@@ -643,11 +687,16 @@ define_class!(
 );
 
 impl Field {
+    fn state(&self) -> SensitiveState {
+        self.ivars().draft.borrow().state(self.ivars().visit.get())
+    }
+
     fn create(mtm: MainThreadMarker, cx: Ctx) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(FieldState {
             cx,
             group: OnceCell::new(),
             draft: RefCell::new(Draft::new()),
+            visit: Cell::new(next_epoch()),
             admission: Cell::new(next_epoch()),
             offset: Cell::new(0.0),
         });
@@ -728,7 +777,7 @@ impl Field {
         let mut draft = self.ivars().draft.borrow_mut();
         let before = draft.epoch;
         let result = f(&mut draft);
-        let state = draft.state();
+        let state = draft.state(self.ivars().visit.get());
         drop(draft);
         if state.epoch != before {
             self.report(state);
@@ -754,7 +803,8 @@ impl Field {
         self.cancel_read();
         self.ivars().admission.set(next_epoch());
         self.ivars().draft.borrow_mut().clear();
-        self.setNeedsDisplay(true);
+        self.ivars().visit.set(next_epoch());
+        self.report(self.state());
     }
 
     pub(super) fn request_paste(&self) {

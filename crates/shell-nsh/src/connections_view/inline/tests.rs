@@ -7,6 +7,7 @@ use nsh_core::{Core, EventKind, EventPayload, MountItem, Points, Size};
 use super::*;
 
 const SHOWN: SensitiveState = SensitiveState {
+    visit: 1,
     epoch: 11,
     filled: true,
     shown: true,

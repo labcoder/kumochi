@@ -701,6 +701,7 @@ fn restoring_welcome_connect_remounts_only_a_fresh_empty_editor() {
     minimized.minimized = true;
     for hidden in [minimized, WindowState::default(), minimized] {
         let state = SensitiveState {
+            visit: nsh_core::sensitive::next_epoch(),
             filled: true,
             shown: true,
             epoch: nsh_core::sensitive::next_epoch(),

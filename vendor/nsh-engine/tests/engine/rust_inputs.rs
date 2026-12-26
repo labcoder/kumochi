@@ -361,15 +361,17 @@ fn a_sensitive_inputs_text_never_reaches_its_listeners() {
         },
     );
     let state = |fields: &[(&'static str, PayloadValue)]| EventPayload::Map(fields.to_vec());
-    let (filled, shown, epoch) = (
+    let (filled, shown, epoch, visit) = (
         ("filled", PayloadValue::Bool(true)),
         ("shown", PayloadValue::Bool(false)),
         ("epoch", PayloadValue::Number(7.0)),
+        ("visit", PayloadValue::Number(3.0)),
     );
     // A state without `shown` is no state, never a hidden one.
     for fields in [
-        vec![filled.clone(), epoch.clone()],
-        vec![filled, shown, epoch],
+        vec![filled.clone(), epoch.clone(), visit.clone()],
+        vec![filled.clone(), shown.clone(), epoch.clone()],
+        vec![filled, shown, epoch, visit],
     ] {
         control.dispatch_event(input, EventKind::SensitiveChange, state(&fields));
     }

@@ -8,10 +8,15 @@ use std::{
 
 use nsh_core::{
     EventKind,
-    sensitive::{self, Editors, Refused, SensitiveState, SensitiveText, Ticket, wipe, wipe_units},
+    sensitive::{
+        self, Editors, Refused, SensitiveState, SensitiveText, Ticket, Took, wipe, wipe_units,
+    },
 };
 use windows::Win32::UI::{
-    Controls::RichEdit::{EM_SETEDITSTYLE, EM_SETUNDOLIMIT, SES_USECTF},
+    Controls::{
+        EM_EMPTYUNDOBUFFER,
+        RichEdit::{EM_SETEDITSTYLE, EM_SETUNDOLIMIT, SES_USECTF},
+    },
     Input::Ime::CPS_CANCEL,
 };
 
@@ -81,7 +86,11 @@ impl InputState {
             return;
         }
         let composing = self.is_composing();
-        self.sensitive.set(Some(SensitiveState::default()));
+        self.sensitive.set(Some(SensitiveState {
+            visit: sensitive::next_epoch(),
+            epoch: sensitive::next_epoch(),
+            ..Default::default()
+        }));
         if composing {
             notify_composition(surface, CPS_CANCEL);
         }
@@ -131,6 +140,7 @@ impl InputState {
     fn publish(&self, filled: bool, shown: Option<bool>) -> SensitiveState {
         let old = self.sensitive.get().unwrap_or_default();
         let state = SensitiveState {
+            visit: old.visit,
             filled,
             shown: filled && shown.unwrap_or(old.shown),
             epoch: sensitive::next_epoch(),
@@ -162,16 +172,33 @@ impl InputState {
         let emptied = self
             .with_editor(|e| {
                 let emptied = e.try_set_text("") && e.text_len() == Some(0);
+                e.send(EM_EMPTYUNDOBUFFER, 0, 0);
                 e.take_notes();
                 emptied
             })
             .unwrap_or(false);
         self.drawn.borrow_mut().take();
         if !emptied {
-            self.editor.replace(None);
-            self.admission.take();
+            self.discard_editor();
         }
         emptied
+    }
+
+    fn discard_editor(&self) {
+        if self.editor.take().is_none() {
+            return;
+        }
+        self.renew_visit();
+        self.announce(Some(false));
+        self.admission.take();
+        self.end_binding();
+    }
+
+    fn renew_visit(&self) {
+        if let Some(mut state) = self.sensitive.get() {
+            state.visit = sensitive::next_epoch();
+            self.sensitive.set(Some(state));
+        }
     }
 
     fn admitted(&self, surface: &Surface, view: &NshView) -> Option<u64> {
@@ -193,8 +220,10 @@ impl InputState {
             super::drop_quietly(surface, view);
             crate::input::set_state(surface, view, super::state::FOCUSED, false);
         }
-        self.empty();
-        self.moved(Some(false));
+        if self.empty() {
+            self.renew_visit();
+            self.moved(Some(false));
+        }
         view.changed();
     }
 }
@@ -443,9 +472,7 @@ impl InputState {
             .flatten()
             .ok_or(Refused::Stale)?;
         if lost {
-            self.end_binding();
-            self.editor.replace(None);
-            self.admission.take();
+            self.discard_editor();
             self.drawn.borrow_mut().take();
             view.changed();
         }
@@ -647,28 +674,22 @@ pub(super) struct WindowsEditors;
 type Permit<'a> = Option<&'a dyn Fn() -> bool>;
 
 impl WindowsEditors {
-    fn take_draft(
+    fn take_draft<T>(
         ticket: Ticket,
         permit: Permit<'_>,
-    ) -> Result<(SensitiveText, SensitiveState), Refused> {
+        read: impl FnOnce(&Editor) -> Option<T>,
+    ) -> Result<(T, SensitiveState), Refused> {
         let (view, input) = find(ticket)?;
         input.check(ticket, Access::Host, permit)?;
-        if input.paste_pending() {
+        if input.paste_pending() || input.is_composing() {
             return Err(Refused::Stale);
         }
-        let text = input
-            .with_editor(Editor::sensitive_text)
-            .flatten()
-            .ok_or(Refused::Stale)?;
+        let text = input.with_editor(read).flatten().ok_or(Refused::Stale)?;
+        if input.paste_pending() || input.is_composing() {
+            return Err(Refused::Stale);
+        }
         input.check(ticket, Access::Host, permit)?;
-        if input.paste_pending() {
-            return Err(Refused::Stale);
-        }
-        let state = consume(&view, &input)?;
-        if !input.binding_live() || permit.is_some_and(|live| !live()) {
-            return Err(Refused::Stale);
-        }
-        Ok((text, state))
+        Ok((text, consume(&view, &input)?))
     }
 
     fn fill_draft(
@@ -725,14 +746,31 @@ impl WindowsEditors {
 
 impl Editors for WindowsEditors {
     fn take(&self, ticket: Ticket) -> Result<(SensitiveText, SensitiveState), Refused> {
-        Self::take_draft(ticket, None)
+        Self::take_draft(ticket, None, Editor::sensitive_text)
     }
     fn take_if(
         &self,
         ticket: Ticket,
         live: &dyn Fn() -> bool,
     ) -> Result<(SensitiveText, SensitiveState), Refused> {
-        Self::take_draft(ticket, Some(live))
+        Self::take_draft(ticket, Some(live), Editor::sensitive_text)
+    }
+    fn take_into_if(
+        &self,
+        ticket: Ticket,
+        into: &mut [u8],
+        live: &dyn Fn() -> bool,
+    ) -> Result<(Took, SensitiveState), Refused> {
+        let mut written = false;
+        let result = Self::take_draft(ticket, Some(live), |e| {
+            let took = e.with_text_wiped(|units| write_draft(units, into))?.ok()?;
+            written = true;
+            Some(took)
+        });
+        if written && result.is_err() {
+            into.fill(0);
+        }
+        result
     }
     fn fill(&self, ticket: Ticket, text: &SensitiveText) -> Result<SensitiveState, Refused> {
         Self::fill_draft(ticket, text, None)
@@ -763,6 +801,23 @@ impl Editors for WindowsEditors {
     }
 }
 
+fn write_draft(units: &[u16], into: &mut [u8]) -> Result<Took, Refused> {
+    let scalars = || char::decode_utf16(units.iter().copied());
+    let len = scalars().try_fold(0, |n, c| {
+        c.map(|c| n + c.len_utf8()).map_err(|_| Refused::Stale)
+    })?;
+    if len > into.len() {
+        into.fill(0);
+        return Ok(Took::TooLong);
+    }
+    let mut at = 0;
+    for c in scalars().flatten() {
+        let c = if c == '\r' { '\n' } else { c };
+        at += c.encode_utf8(&mut into[at..]).len();
+    }
+    Ok(Took::Draft { len })
+}
+
 /// `text` as the field's UTF-16, a line feed as RichEdit's carriage return, in one allocation
 /// made before any unit is written, so no grown-out copy of a key is left unwiped.
 fn draft_units(text: &str) -> Vec<u16> {
@@ -776,10 +831,13 @@ fn draft_units(text: &str) -> Vec<u16> {
 /// removed or held before cannot type into the next draft.
 fn consume(view: &NshView, input: &InputState) -> Result<SensitiveState, Refused> {
     turn::cancel();
-    let emptied = input.empty();
+    if !input.empty() {
+        view.changed();
+        return Err(Refused::Stale);
+    }
     let state = input.moved(Some(false));
     view.changed();
-    emptied.then_some(state).ok_or(Refused::Stale)
+    Ok(state)
 }
 
 #[cfg(test)]

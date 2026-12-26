@@ -279,6 +279,7 @@ fn native_observations_update_the_eye_without_replacing_the_field_or_rolling_bac
     }
     for (epoch, shown) in [(2, true), (1, false), (3, false)] {
         let state = SensitiveState {
+            visit: 1,
             epoch,
             shown,
             filled: true,

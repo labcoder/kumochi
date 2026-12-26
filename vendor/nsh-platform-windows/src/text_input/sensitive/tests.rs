@@ -1448,6 +1448,7 @@ fn a_sensitive_input_retires_when_it_or_a_view_around_it_leaves() {
     );
     let attached = heard(&surface, &mut log, 61);
     assert_ne!(attached.epoch, before.epoch);
+    assert_ne!(attached.visit, before.visit);
     assert_eq!((attached.filled, attached.shown), (false, false));
     assert_eq!(editors.show(ticket(61, before), true), Err(Refused::Stale));
     assert_eq!(
@@ -1941,6 +1942,34 @@ fn typeahead_never_reads_an_editors_queued_character() {
         )),
         KeyMatch::None
     );
+}
+
+#[test]
+fn promotion_erases_ordinary_undo_and_keeps_the_placeholder_out_of_the_value() {
+    let s = Surface::new(Default::default());
+    s.record_events();
+    let (field, input) = mount_input(&s, 114, ROOT_ID, InputConfig::default());
+    focus(&field);
+    char_input(&s, "z");
+    assert_ne!(input.send(EM_CANUNDO, 0, 0).0.0, 0);
+    let mut sensitive = sensitive_config(None);
+    sensitive.placeholder = "••••••••".into();
+    config(&s, &field, &sensitive);
+    sync(&s);
+    let state = heard(&s, &mut Log::new(), 114);
+    assert!(!state.filled && !state.shown);
+    assert_eq!(input.send(EM_CANUNDO, 0, 0).0.0, 0);
+    assert!(input.placeholder_layout().is_some());
+    input.composing.set(Some((0, 1)));
+    assert!(input.placeholder_layout().is_none());
+    input.composing.set(None);
+    assert!(
+        super::super::accessible_value(&field)
+            .unwrap()
+            .text
+            .is_empty()
+    );
+    blur_all(&s);
 }
 
 #[test]

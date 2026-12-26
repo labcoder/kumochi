@@ -4,36 +4,36 @@ use super::*;
 #[test]
 fn sensitive_show_fill_and_take_each_retire_the_previous_ticket() {
     let mut draft = Draft::new();
-    let initial = draft.state();
+    let initial = draft.state(1);
     assert!(!initial.shown && !initial.filled);
     draft.replace(0..0, "a🐙z", Some(4)).unwrap();
     assert_eq!(draft.display().to_string(), "••••");
     assert!(!draft.matches(initial.epoch));
-    let typed = draft.state();
+    let typed = draft.state(1);
     draft.show(true);
     assert!(!draft.matches(typed.epoch));
     assert_eq!(draft.display().to_string(), "a🐙z");
-    let shown = draft.state();
+    let shown = draft.state(1);
     draft.select(1, 3);
     assert!(!draft.matches(shown.epoch));
-    let selected = draft.state();
+    let selected = draft.state(1);
     assert_eq!(draft.fill("🐙xy", Some(4)), Err(Refused::TooLong));
-    assert_eq!(draft.state(), selected);
+    assert_eq!(draft.state(1), selected);
     assert_eq!(draft.selection(), (1, 3));
     assert_eq!(draft.display().to_string(), "a🐙z");
     draft.fill("🐙X", Some(4)).unwrap();
     assert!(!draft.matches(selected.epoch));
-    let pasted = draft.state();
+    let pasted = draft.state(1);
     assert!(pasted.filled && !pasted.shown);
     assert_eq!(draft.selection(), (4, 4));
     assert_eq!(draft.display().to_string(), "•••••");
     draft.show(true);
     assert!(!draft.matches(pasted.epoch));
-    let before_take = draft.state();
+    let before_take = draft.state(1);
     let taken = draft.take();
     assert_eq!(taken.as_str(), "a🐙Xz");
     assert!(!draft.matches(before_take.epoch));
-    assert!(!draft.state().filled && !draft.state().shown);
+    assert!(!draft.state(1).filled && !draft.state(1).shown);
     assert_eq!(draft.selection(), (0, 0));
     assert_eq!(draft.take().as_str(), "");
 }
@@ -44,7 +44,7 @@ fn sensitive_deleting_the_last_character_masks_the_next_draft() {
     draft.type_text(&NSString::from_str("x"), None);
     draft.show(true);
     draft.move_by("Backspace", NSEventModifierFlags::empty());
-    assert!(!draft.state().filled && !draft.state().shown);
+    assert!(!draft.state(1).filled && !draft.state(1).shown);
     draft.type_text(&NSString::from_str("y"), None);
     assert_eq!(draft.display().to_string(), "•");
 }
@@ -54,24 +54,24 @@ fn sensitive_edit_caret_blur_and_clear_invalidate_pending_actions() {
     let mut draft = Draft::new();
     draft.fill("A👩‍💻", None).unwrap();
     draft.show(true);
-    let revealed = draft.state();
+    let revealed = draft.state(1);
     draft.move_by("ArrowLeft", NSEventModifierFlags::empty());
     assert_eq!(draft.selection(), (1, 1));
     assert!(!draft.matches(revealed.epoch));
-    let caret = draft.state();
+    let caret = draft.state(1);
     draft.move_by("Delete", NSEventModifierFlags::empty());
     assert!(!draft.matches(caret.epoch));
     assert_eq!(draft.display().to_string(), "A");
-    let edited = draft.state();
+    let edited = draft.state(1);
     draft.show(false);
     assert!(!draft.matches(edited.epoch));
     assert_eq!(draft.display().to_string(), "•");
-    let blurred = draft.state();
+    let blurred = draft.state(1);
     draft.clear();
     assert!(!draft.matches(blurred.epoch));
     assert_eq!(draft.display().length(), 0);
-    assert!(!draft.state().shown && !draft.state().filled);
-    assert!(!Draft::new().matches(draft.state().epoch));
+    assert!(!draft.state(1).shown && !draft.state(1).filled);
+    assert!(!Draft::new().matches(draft.state(1).epoch));
 }
 
 #[test]
@@ -100,7 +100,7 @@ fn sensitive_keys_never_return_typed_characters_or_native_edit_actions() {
     );
     let mut draft = Draft::new();
     draft.type_text(&NSString::from_str("A🐙"), Some(1));
-    assert!(!draft.state().filled);
+    assert!(!draft.state(1).filled);
     draft.type_text(&NSString::from_str("🐙"), Some(1));
     assert_eq!(draft.take().as_str(), "🐙");
     draft.type_text(&NSString::from_str("A🐙"), Some(2));
@@ -117,19 +117,63 @@ fn sensitive_replacement_keeps_unicode_and_metadata_is_all_that_leaves() {
     assert_eq!(draft.selection(), (3, 4));
     draft.type_text(&NSString::from_str("🦀"), Some(5));
     assert_eq!(draft.selection(), (5, 5));
-    let epoch = draft.state().epoch;
+    let epoch = draft.state(1).epoch;
     assert_eq!(
-        draft.state().to_payload(),
+        draft.state(1).to_payload(),
         EventPayload::Map(vec![
             ("filled", PayloadValue::Bool(true)),
             ("shown", PayloadValue::Bool(false)),
             ("epoch", PayloadValue::Number(epoch as f64)),
+            ("visit", PayloadValue::Number(1.0)),
         ])
     );
     assert_eq!(draft.take().as_str(), "a🐙🦀");
     draft.fill("", Some(0)).unwrap();
     assert_eq!(draft.fill("x", Some(0)), Err(Refused::TooLong));
     assert_eq!(draft.take().as_str(), "");
+}
+
+#[test]
+fn sensitive_take_writes_once_without_trimming_and_masks_even_on_overflow() {
+    let _guard = crate::text::detached_views_lock();
+    let (_surface, _owner, field) = mounted_field();
+    let initial = field.state();
+    assert_ne!(initial.visit, 0);
+    let marker = " é ";
+    for size in [5, 4, 3] {
+        field.update(|d| d.fill(marker, None)).0.unwrap();
+        field.update(|d| d.show(true));
+        field.end_admission();
+        let before = field.state();
+        assert_eq!(before.visit, initial.visit);
+        let mut bytes = vec![7; size];
+        let (result, state) = field.update(|d| d.take_into(&mut bytes, &|| true));
+        if size < marker.len() {
+            assert_eq!(result, Ok(Took::TooLong));
+            assert_eq!(bytes, [0; 3]);
+        } else {
+            assert_eq!(result, Ok(Took::Draft { len: 4 }));
+            assert_eq!(&bytes[..4], marker.as_bytes());
+            assert!(bytes[4..].iter().all(|b| *b == 7));
+        }
+        assert!(!state.shown && !state.filled);
+        assert_ne!(state.epoch, before.epoch);
+        field.clear();
+        assert_eq!(field.state().visit, initial.visit);
+        assert!(!field.state().filled);
+    }
+}
+
+#[test]
+fn sensitive_revocation_after_the_copy_wipes_the_output_and_keeps_the_draft() {
+    let mut draft = Draft::new();
+    draft.fill("x", None).unwrap();
+    let epoch = draft.epoch;
+    let mut bytes = [7; 3];
+    assert_eq!(draft.take_into(&mut bytes, &|| false), Err(Refused::Stale));
+    assert_eq!(bytes, [0; 3]);
+    assert!(draft.matches(epoch));
+    assert_eq!(draft.take().as_str(), "x");
 }
 
 #[test]
@@ -264,15 +308,22 @@ fn sensitive_disabled_field_keeps_one_empty_epoch_until_binding() {
         .set(EventKind::SensitiveChange, true);
     config.editable = false;
     super::super::config(&surface, &owner, &config);
-    let initial = field.ivars().draft.borrow().state();
+    let initial = field.state();
     assert!(!initial.filled && !initial.shown);
     config.placeholder = "••••••••".to_owned();
     super::super::config(&surface, &owner, &config);
+    // SAFETY: Field implements these two NSString accessibility getters.
+    let placeholder: Option<Retained<NSString>> =
+        unsafe { msg_send![&field, accessibilityPlaceholderValue] };
+    // SAFETY: Field returns a non-null NSString for this selector.
+    let value: Retained<NSString> = unsafe { msg_send![&field, accessibilityValue] };
+    assert_eq!(placeholder.unwrap().to_string(), "••••••••");
+    assert_eq!(value.length(), 0);
     assert_eq!(
         surface.detached_events.take(),
         [(NODE, EventKind::SensitiveChange, initial.to_payload())]
     );
-    assert_eq!(field.ivars().draft.borrow().state(), initial);
+    assert_eq!(field.state(), initial);
 }
 
 #[test]
@@ -323,9 +374,9 @@ fn sensitive_eye_departure_masks_and_invalidates_even_without_a_blur_listener() 
     field.update(|draft| draft.fill("abc", None)).0.unwrap();
     let (_, shown) = field.update(|draft| draft.show(true));
     crate::input::set_state(&surface, &other, FOCUSED, false);
-    assert_eq!(field.ivars().draft.borrow().state(), shown);
+    assert_eq!(field.state(), shown);
     crate::input::set_state(&surface, &button, FOCUSED, false);
-    let hidden = field.ivars().draft.borrow().state();
+    let hidden = field.state();
     assert!(hidden.filled && !hidden.shown);
     assert_ne!(hidden.epoch, shown.epoch);
     assert!(surface.detached_events.take().is_empty());
@@ -416,7 +467,7 @@ fn sensitive_hidden_window_retires_only_the_editor_awaiting_remount() {
         let report = |state| crate::window::report_state(&surface, ROOT_ID, state);
         field.end_admission();
         report(shown);
-        let masked = field.ivars().draft.borrow().state();
+        let masked = field.state();
         assert!(masked.filled && !masked.shown && field.editable().is_some());
         assert!(!field.capture_paste(masked.epoch));
         assert_eq!(calls.get(), 1);
@@ -430,7 +481,7 @@ fn sensitive_hidden_window_retires_only_the_editor_awaiting_remount() {
         assert_eq!(field.binding_live(), !remount);
         shown.focused = true;
         report(shown);
-        let empty = field.ivars().draft.borrow().state();
+        let empty = field.state();
         assert_ne!(empty.epoch, masked.epoch);
         assert!(!empty.filled && !empty.shown);
         assert!(!field.capture_paste(empty.epoch));
@@ -480,7 +531,7 @@ fn sensitive_revoked_mount_wipes_before_transition_and_cannot_reappear() {
     surface.detached_batch();
     assert!(input.pad.isHidden());
     super::super::sync(&surface);
-    let state = field.ivars().draft.borrow().state();
+    let state = field.state();
     assert!(!state.shown && !state.filled);
     super::super::set_hidden(&input, false);
     assert!(input.pad.isHidden());
@@ -539,7 +590,7 @@ fn sensitive_submit_never_rearms_a_blocked_down_or_resamples_a_successor() {
     assert_eq!(group.activation(&field, &button, None), expected);
     assert!(!crate::input::accessibility_press(&surface, &button));
     crate::text_input::eye_resigned(&surface, button.id());
-    assert_eq!(field.ivars().draft.borrow().state(), b);
+    assert_eq!(field.state(), b);
 }
 
 #[test]
@@ -591,7 +642,7 @@ fn sensitive_submit_publishes_the_mask_ticket_before_a_late_hide_or_edit() {
     );
     assert!(group.publish_submit(&field, original));
     let (ticket, before_wake) = published.take().unwrap();
-    let masked = field.ivars().draft.borrow().state();
+    let masked = field.state();
     assert!(masked.filled && !masked.shown && masked.epoch > shown.epoch);
     assert_eq!(
         ticket,
@@ -602,7 +653,7 @@ fn sensitive_submit_publishes_the_mask_ticket_before_a_late_hide_or_edit() {
     );
     assert_eq!(before_wake, 1);
     assert!(crate::input::accessibility_press(&surface, &eye));
-    assert_eq!(field.ivars().draft.borrow().state(), masked);
+    assert_eq!(field.state(), masked);
     assert_eq!(
         surface.detached_events.take(),
         [(NODE, EventKind::SensitiveChange, masked.to_payload())]
@@ -615,7 +666,7 @@ fn sensitive_submit_publishes_the_mask_ticket_before_a_late_hide_or_edit() {
     let (_, b) = field.update(|d| d.show(true));
     assert!(!group.publish_submit(&field, ticket));
     assert!(mounted(&owner, ticket.epoch).is_none());
-    assert_eq!(field.ivars().draft.borrow().state(), b);
+    assert_eq!(field.state(), b);
     field.clear();
     assert!(!group.publish_submit(
         &field,
@@ -663,18 +714,18 @@ fn sensitive_hide_survives_selection_without_an_ack_or_an_accepted_callback() {
     assert!(field.ivars().draft.borrow().shown);
     down();
     field.select(0, 0);
-    let changed = field.ivars().draft.borrow().state();
+    let changed = field.state();
     assert!(changed.shown && changed.epoch > shown.epoch);
     assert!(field.capture_paste(changed.epoch));
     crate::input::up(&surface, 10., 10., 2.);
-    let hidden = field.ivars().draft.borrow().state();
+    let hidden = field.state();
     assert!(!hidden.shown && hidden.epoch > changed.epoch);
     assert!(!field.paste_pending());
     assert_eq!(
         crate::text_input::activate_control(&surface, &eye, None),
         group::Activation::Handled
     );
-    assert_eq!(field.ivars().draft.borrow().state(), hidden);
+    assert_eq!(field.state(), hidden);
     eye.state_mut().events.set(EventKind::Press, true);
     field.update(|d| d.show(true));
     field.select(1, 1);
@@ -694,7 +745,7 @@ fn sensitive_hide_survives_selection_without_an_ack_or_an_accepted_callback() {
         .set(EventKind::SensitiveChange, true);
     surface.detached_events.take();
     assert!(crate::input::accessibility_press(&surface, &eye));
-    let masked = field.ivars().draft.borrow().state();
+    let masked = field.state();
     assert!(!masked.shown);
     assert_eq!(
         surface.detached_events.take(),
@@ -704,7 +755,7 @@ fn sensitive_hide_survives_selection_without_an_ack_or_an_accepted_callback() {
     field.update(|d| d.show(true));
     surface.detached_events.take();
     assert!(crate::input::accessibility_press(&surface, &eye));
-    let masked = field.ivars().draft.borrow().state();
+    let masked = field.state();
     assert!(!masked.shown);
     assert_eq!(
         surface.detached_events.take(),
@@ -964,7 +1015,7 @@ fn sensitive_menu_and_key_ask_once_without_a_draft_edit() {
         NSEventModifierFlags::Command,
     ));
     assert_eq!(surface.detached_events.take(), [request]);
-    assert_eq!(field.ivars().draft.borrow().state(), before);
+    assert_eq!(field.state(), before);
     assert_eq!(field.update(Draft::take).0.as_str(), "abc");
 }
 
@@ -989,7 +1040,7 @@ fn sensitive_remove_retires_the_retained_field_until_its_own_reattachment() {
         .root
         .set_raised(&input.pad, Bounds::default(), panel.ns());
     assert!(!field.isDescendantOf(panel.ns()));
-    let state = || field.ivars().draft.borrow().state();
+    let state = || field.state();
     let transition = LayoutTransition::new(LayoutCurve::Linear, 100.0);
     for (id, host) in [(PARENT, ROOT_ID), (NODE, PARENT)] {
         assert!(field.editable().is_some());
@@ -1020,6 +1071,7 @@ fn sensitive_remove_retires_the_retained_field_until_its_own_reattachment() {
         assert!(leaving.state().live.as_ref().unwrap().dying());
         let cleared = state();
         assert_ne!(cleared.epoch, live.epoch);
+        assert_ne!(cleared.visit, live.visit);
         assert!(!cleared.filled && !cleared.shown);
         assert!(mounted(&owner, live.epoch).is_none());
         assert!(mounted(&owner, cleared.epoch).is_none());
@@ -1137,7 +1189,7 @@ fn sensitive_stack_departure_retires_before_push_reorder_and_back_motion() {
         if push == Some(20) {
             crate::navigation::test_back(&surface, stack);
             top(10);
-            assert_eq!(field.ivars().draft.borrow().state(), live);
+            assert_eq!(field.state(), live);
             assert!(!input.pad.isHidden());
         }
         match push {
@@ -1149,13 +1201,13 @@ fn sensitive_stack_departure_retires_before_push_reorder_and_back_motion() {
         assert!(input.pad.isHidden());
         assert!(input.pad.layer().unwrap().isHidden());
         assert!(mounted(owner, live.epoch).is_none());
-        let retired = field.ivars().draft.borrow().state();
+        let retired = field.state();
         assert_ne!(retired.epoch, live.epoch);
         assert!(!retired.filled && !retired.shown);
         assert!(field.editable().is_none());
         field.keyDown(&key);
-        assert_eq!(field.ivars().draft.borrow().state(), retired);
-        let current = incoming.ivars().draft.borrow().state();
+        assert_eq!(field.state(), retired);
+        let current = incoming.state();
         assert!(!current.filled && !current.shown);
         assert!(mounted(next, current.epoch).is_some());
         if push != Some(20) {
@@ -1233,10 +1285,10 @@ fn sensitive_nested_return_respects_coverage_and_later_focus_intent() {
         .set(EventKind::SensitiveChange, true);
     let request = |command| apply(MountItem::Command { id: NODE, command });
     cover_screen(&outer, true);
-    let retired = field.ivars().draft.borrow().state();
+    let retired = field.state();
     cover_screen(&inner, true);
     cover_screen(&inner, false);
-    assert_eq!(field.ivars().draft.borrow().state(), retired);
+    assert_eq!(field.state(), retired);
     assert!(field.editable().is_none());
     assert!(surface.detached_events.take().is_empty());
     request(Command::Focus);
@@ -1251,7 +1303,7 @@ fn sensitive_nested_return_respects_coverage_and_later_focus_intent() {
     assert!(field.editable().is_some());
     focus_after_navigation(&surface);
     assert!(input.pending_focus.get().is_none());
-    let returned = field.ivars().draft.borrow().state();
+    let returned = field.state();
     assert_ne!(returned.epoch, retired.epoch);
     assert_eq!(
         surface.detached_events.take(),
@@ -1396,7 +1448,7 @@ fn sensitive_outer_return_publishes_only_the_final_inner_top() {
     apply(MountItem::Remove { id: 8 });
     insert(4, 5);
     crate::navigation::end_batch(&surface);
-    let returned = field.ivars().draft.borrow().state();
+    let returned = field.state();
     assert!(!returned.shown && !returned.filled);
     assert!(mounted(&x, returned.epoch).is_some());
     assert!(mounted(&y, previous.epoch).is_none());
