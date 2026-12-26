@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use cpal::traits::{DeviceTrait as _, HostTrait as _, StreamTrait as _};
 use cpal::{BufferSize, ErrorKind, StreamConfig};
 use kumochi_audio::Resampler;
+use kumochi_protocol::constants::{DRAW_NARRATED_ENV, ProductIdentity};
 use kumochi_protocol::message::{MAX_RATE, MIN_RATE};
 use thiserror::Error;
 use zeroize::{Zeroize as _, Zeroizing};
@@ -203,6 +204,13 @@ impl<S> Drop for BackendStream<S> {
     }
 }
 
+/// A Gate launch of the narrated drawing replay times its speech on the real device and lets
+/// nobody hear it.
+fn silenced() -> bool {
+    ProductIdentity::ACTIVE == ProductIdentity::GATE
+        && std::env::var_os(DRAW_NARRATED_ENV).is_some_and(|value| value == "1")
+}
+
 impl BackendStream {
     pub(crate) fn open(
         control: &Arc<Control>,
@@ -243,6 +251,7 @@ impl BackendStream {
         let permit = Permit::claim(&OCCUPIED).ok_or(ErrorKind::DeviceBusy)?;
         let cleanup = cleanup_sender().ok_or(ErrorKind::ResourceExhausted)?;
         let (submit, mut playback) = pair(rate, usize::from(channels), Arc::clone(control));
+        playback.silent = silenced();
         let cancelled = Arc::clone(&submit.shared.cancelled);
         let notices = Arc::clone(&submit.shared);
         let signal = Arc::clone(control);
@@ -367,6 +376,8 @@ struct Playback {
     last: f32,
     last_sound: Option<Duration>,
     uncertain: bool,
+    /// Every buffer reaches the device blank, with its timing and level kept: see [`silenced`].
+    silent: bool,
     control: Arc<Control>,
     shared: Arc<Shared>,
 }
@@ -412,6 +423,7 @@ fn pair(rate: u32, channels: usize, control: Arc<Control>) -> (Submit, Playback)
         last: 0.0,
         last_sound: None,
         uncertain: false,
+        silent: false,
         control,
         shared,
     };
@@ -517,6 +529,9 @@ impl Playback {
             self.control.spoken.clear();
         } else {
             self.control.spoken.play(out);
+        }
+        if self.silent {
+            out.fill(0.0);
         }
     }
 

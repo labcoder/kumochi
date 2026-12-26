@@ -364,6 +364,31 @@ fn a_brain_with_another_secret_never_binds() {
     brain.join().expect("the brain side finished");
 }
 
+/// The second half of refusing a mixed pair: with the same secret, each edition's shell still
+/// can't bind the other's brain. Mutation: the handshake leaves the channel out.
+#[test]
+fn a_brain_of_the_other_edition_never_binds() {
+    for (ours, theirs) in [
+        (Channel::Dev, Channel::Release),
+        (Channel::Release, Channel::Dev),
+    ] {
+        let (shell, mut brain_control, brain_data) = ends();
+        let brain = thread::spawn(move || {
+            let mut brain = BrainAwaitsInit::new(&SECRET, theirs).expect("brain starts");
+            let init = handshake_message(&mut brain_control, |envelope| brain.record_len(envelope));
+            assert_eq!(brain.receive(&init).err(), Some(SessionError::Handshake));
+            drop((brain_control, brain_data));
+        });
+        let refused = initiate(shell, Secret(Box::new(SECRET)), ours, by()).expect_err("no reply");
+        assert_eq!(
+            refused.kind(),
+            std::io::ErrorKind::UnexpectedEof,
+            "{ours:?}"
+        );
+        brain.join().expect("the brain side finished");
+    }
+}
+
 #[test]
 fn a_peeked_frame_is_read_again_first() {
     let (control, _data, mut brain) = bound();
@@ -711,6 +736,32 @@ fn an_expired_attempt_starts_no_brain() {
             child: Some(crate::platform::Unconnected::NotSpawned),
         })
     ));
+}
+
+/// This test process isn't signed for the shell's Keychain group.
+#[test]
+fn a_shell_without_the_entitlement_starts_no_brain() {
+    let result = connect_pair(
+        std::path::Path::new("/nonexistent/kumochid"),
+        std::sync::Arc::new(SpawnWord::default()),
+        Channel::Dev,
+        AudioSession::Legacy,
+        None,
+        Instant::now() + BOUND,
+        |_| panic!("no metrics for a shell that isn't admitted"),
+        None,
+        kumochi_protocol::constants::StartMode::Normal.into(),
+    );
+    assert!(
+        matches!(
+            result,
+            Err(crate::platform::Failed {
+                error: LinkError::Item(kumochi_storage::ItemError::NotAdmitted),
+                child: Some(crate::platform::Unconnected::NotSpawned),
+            })
+        ),
+        "{result:?}"
+    );
 }
 
 #[test]

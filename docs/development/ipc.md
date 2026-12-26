@@ -604,8 +604,8 @@ each by that deadline capped at the 5-second handshake phase. The handshake and 
 each raced against the parent's loss as one unit, `read_text_metrics` included, and fenced again when they
 finish. A loss drops the unit and refuses at once instead of at the deadline. A refusal drops
 the pair, which closes both legs. The parent-bound root's own `admit` runs before it, once per
-root. It fences and checks the clock, takes custody, where Busy
-makes no item call, and fences again; then the instance attempt, placed in
+root. It fences and checks the clock, admits this process to the item from its own entitlements,
+takes custody, where Busy makes no item call, and fences again; then the instance attempt, placed in
 the root before the first item call so settlement always finds it, then a fresh `OwnedKey`. It
 publishes the key, keys the pair, and drops the key, which wipes it before it is recorded. Then
 it reserves Welcome's session from the root's own epochs, which the Brain later continues. After
@@ -623,7 +623,9 @@ and the named-pipe connector isn't built. On macOS the
 brain is the helper nested in the shell's bundle: from an absolute
 `<name>.app/Contents/MacOS/<shell>` up to `Contents`, then down `BRAIN_HELPER`
 (`Helpers/kumochid.app/Contents/MacOS/kumochid`); any other path is `NotFound`. Windows and Linux
-keep the sibling `BRAIN_EXE`. After the spawn, `after_ready` reads exactly one byte on control by
+keep the sibling `BRAIN_EXE`. Before the spawn the shell admits itself to the instance item from
+its own entitlements, with no Keychain call; a shell that isn't entitled, as an unsigned or ad hoc
+build's, is `Item` and starts no brain. After the spawn, `after_ready` reads exactly one byte on control by
 what's left of the attempt's deadline, before the shell writes anything. A byte other than
 READY, or the stream ending, is `Rejected`, and the deadline is `ConnectExpired`; none of them
 touch the Keychain. After READY the shell turns off its core dumps (K-7, session.md); a failure
@@ -645,8 +647,7 @@ relaunch: the first failed attempt or loss offers Failed without waiting and end
 Uncapped Normal runs `NORMAL_OWNED`, which is
 `Ordinary`: it reconnects after a first loss and waits for Retry as the Windows link does,
 running first touch again at every READY. After first touch
-the shell reads the instance item, admitted as
-`Role::Shell`, into a `Secret`: a boxed buffer, allocated before first touch's closing checks, that wipes itself when
+the shell reads the instance item, by that `Role::Shell` admission, into a `Secret`: a boxed buffer, allocated before first touch's closing checks, that wipes itself when
 dropped, so a move copies only the pointer. The clock is checked before the read and again after
 it, before its answer counts, so a read that ends past the deadline is `ConnectExpired` whether it
 succeeded or not. A refused read is `Item`. Either way no byte is written. Past the item, a
@@ -962,7 +963,7 @@ goes with the old connection, its read slot is freed, and Browse reads its first
   A failed submit leaves that error intact. Local submission refusals are separate, shown only
   in the typing panel in preference to the retained brain error. Reconnecting or accepting a
   `SettingsView` clears the local refusal; a successful submit clears both. A new key goes at
-  the end of `ErrorKey` (the newest is `LocalOllamaOld`, tag 74 after `LocalRemote`'s 73; an
+  the end of `ErrorKey` (provider refusal keys occupy 75–89 after `LocalOllamaOld` at 74; an
   older `pipe-dump` prints a recorded control frame that carries it as undecodable and goes on), and
   also in its feature's group in the catalog list,
   `error_id` in `shell-core`'s `strings.rs` (or `Text::id` for shell-only text), and
@@ -1182,6 +1183,13 @@ first. The pipe tap never records pages, so no recording format changes. The sto
 `HistoryFailureCause::ChatGptUnreachable` (tag 16) and `AnthropicUnreachable` (17) are appended the
 same way, for a turn never sent because its provider couldn't be reached, and older readers fail on
 them as above. The store's `runs.reason` gains `chatgpt_unreachable` and `anthropic_unreachable`.
+
+Provider refusals append history causes 18–35 and fallback reasons 9–11. Append a new
+history cause and give it a stable name in the store codec. An unknown saved name reads as
+`Refused` with the recorded delivery. Insert a new fallback reason immediately before
+`Unknown`: this last `serde(other)` variant reads unfamiliar stored JSON names, so its wire
+number isn't reserved. Only matching builds exchange pages. Pages aren't recorded; no
+bootstrap or recording version change.
 
 ## Thread ops
 
@@ -1878,7 +1886,12 @@ later turns wait for the read and the capture. The held frame answers the lease 
 covering it, showing the screen turned off, or its recipient losing pictures (or Claude Code's
 generation moving, for a Claude Code recipient) closes the capture: its frame is retired and its
 turn refused once, with `CaptureFailed` only if no frame answered the lease. A lost connection
-retires it and owes nothing. At the seal the checks after the read run again (a stop or lapse,
+retires it and owes nothing. A capture the worker refuses because the display changed or is
+mirrored, before its frame or after it, refuses its turn with `TurnRefused { reason }`: appended
+error keys 90 `ScreenDisplayChanged` and 91 `ScreenMirrored`, whose line the shell shows beside the
+words it gives back. Every other refusal of a screen turn before its run carries no reason, and
+the shell says only that the screen couldn't be included. At the seal the checks after the read
+run again (a stop or lapse,
 the offer and gate, the recipient on its read's sign-in), and the picture is handed to the turn,
 which is admitted as a typed turn is, then refused unless its thread isn't being deleted and its
 read's sign-in still answers with the same recipient. The run starts on the sign-ins the read saw

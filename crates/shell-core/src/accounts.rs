@@ -103,87 +103,27 @@ impl Accounts {
         {
             return;
         }
-        match error.key() {
-            ErrorKey::SettingsRefused
-            | ErrorKey::ConfigUnreadable
-            | ErrorKey::UsageLimit
-            | ErrorKey::RequestRefused
-            | ErrorKey::ResponseUnreadable
-            | ErrorKey::ModelUnavailable
-            // shortcut: the Claude connections' errors have no Accounts row until C7a shows them.
-            | ErrorKey::AnthropicKeyRejected
-            | ErrorKey::AnthropicKeyFormat
-            | ErrorKey::AnthropicUnreachable
-            | ErrorKey::AnthropicRateLimited
-            | ErrorKey::AnthropicCredit
-            | ErrorKey::AnthropicAnswerLimit
-            | ErrorKey::AnthropicRetention
-            | ErrorKey::ClaudeCodeNotFound
-            | ErrorKey::ClaudeCodeUnsupported
-            | ErrorKey::ClaudeCodeSignedOut
-            | ErrorKey::ClaudeCodeFailed
-            | ErrorKey::ClaudeCodeBudget
-            | ErrorKey::ClaudeCodeCleanupPending
-            | ErrorKey::ClaudeCodeUnavailable
-            | ErrorKey::ClaudeCodeBusy
-            | ErrorKey::ClaudeCodeDrawAsText
-            | ErrorKey::NotRepeatable
-            // shortcut: voice errors have no Settings row until the voice settings show them.
-            | ErrorKey::VoiceNoSpace
-            | ErrorKey::VoiceDownload
-            | ErrorKey::VoiceCorrupt
-            | ErrorKey::VoiceStorage
-            | ErrorKey::VoiceLoad
-            | ErrorKey::VoiceUnavailable
-            | ErrorKey::VoiceModelPath
-            | ErrorKey::HoldToTalkOff
-            | ErrorKey::GitHubUnavailable
-            | ErrorKey::UnsupportedPlatform
-            | ErrorKey::DrawingReplacementFailed
-            | ErrorKey::DrawingNotReturned
-            | ErrorKey::ScreenUnavailable
-            | ErrorKey::ScreenPictureStopped
-            | ErrorKey::ScreenConnectionChanged
-            | ErrorKey::ConnectionNeeded
-            | ErrorKey::LiveBudgetSpent
-            | ErrorKey::LocalOff
-            | ErrorKey::LocalUnfinished
-            | ErrorKey::LocalRefused
-            | ErrorKey::LocalIncomplete
-            | ErrorKey::LocalUnreadable
-            | ErrorKey::LocalMoved
-            | ErrorKey::LocalNotAnswering
-            | ErrorKey::LocalModelGone
-            | ErrorKey::LocalUnsent
-            | ErrorKey::LocalTooLong
-            | ErrorKey::LocalRemote
-            | ErrorKey::LocalOllamaOld
-            | ErrorKey::ImageUnreadable
-            | ErrorKey::ImageBusy
-            | ErrorKey::ImageModelChanged
-            | ErrorKey::ImageModelCantSee
-            | ErrorKey::ImageUnavailable
-            | ErrorKey::ImageStopped
-            | ErrorKey::ImageScreenOff => {}
+        if matches!(
+            error.key(),
             ErrorKey::SignInTimedOut
-            | ErrorKey::SignInFailed
-            | ErrorKey::SignInOtherAccount
-            | ErrorKey::BrowserUnavailable
-            | ErrorKey::AccountOffline
-            | ErrorKey::CredentialsUnavailable
-            | ErrorKey::RevocationBacklog
-            | ErrorKey::TrustStoreUnavailable
-            | ErrorKey::PlanNotEnabled
-            | ErrorKey::AccountMisconfigured
-            | ErrorKey::SignOutNotDurable
-            | ErrorKey::SessionEnded
-            | ErrorKey::AccountRefused
-            | ErrorKey::SignInNeeded
-            | ErrorKey::RenewalUnconfirmed
-            | ErrorKey::PlanUnavailable => {
-                self.error = Some(error.clone());
-                self.unexplained = true;
-            }
+                | ErrorKey::SignInFailed
+                | ErrorKey::SignInOtherAccount
+                | ErrorKey::BrowserUnavailable
+                | ErrorKey::AccountOffline
+                | ErrorKey::CredentialsUnavailable
+                | ErrorKey::RevocationBacklog
+                | ErrorKey::TrustStoreUnavailable
+                | ErrorKey::PlanNotEnabled
+                | ErrorKey::AccountMisconfigured
+                | ErrorKey::SignOutNotDurable
+                | ErrorKey::SessionEnded
+                | ErrorKey::AccountRefused
+                | ErrorKey::SignInNeeded
+                | ErrorKey::RenewalUnconfirmed
+                | ErrorKey::PlanUnavailable
+        ) {
+            self.error = Some(error.clone());
+            self.unexplained = true;
         }
     }
 

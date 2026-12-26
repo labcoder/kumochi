@@ -1,7 +1,8 @@
 # macOS bundles
 
 A signed, provisioned bundle is the only way the brain gets its data protection keychain groups
-on macOS: an unsigned or ad-hoc Cargo build can't hold them, so it stays refused. `cargo xtask
+on macOS: an unsigned or ad-hoc Cargo build can't hold them, so its shell opens but starts no
+brain, and its brain refuses before it makes or locks a data folder. `cargo xtask
 mac-bundle` builds that bundle for the Dev edition by default. It's for development on a Mac
 you've provisioned. `--beta` stages the distinct Release edition with a Developer ID Application
 certificate and two Release Developer ID profiles. That is packaging only: the Release shell and
@@ -24,6 +25,34 @@ For an approved live check, `--live-budget=<count>` is accepted with `--shell ns
 `--beta`. It prints the explicit shell launch argument after staging; it doesn't embed the cap
 in the bundle or launch the shell. Pass the printed argument for the approved launch as shown
 in [Engines](engines.md).
+
+## How the editions stay apart
+
+Dev and Release are built to be installed and run side by side. Each takes every name it stores
+under from its own row in `crates/protocol/src/constants.rs`:
+
+| What | Dev | Release |
+|---|---|---|
+| Shell and brain bundle ids | `ai.kumochi.dev.shell`, `ai.kumochi.dev.brain` | `ai.kumochi.shell`, `ai.kumochi.brain` |
+| Application Support folder, with the store, credentials file, settings, logs and models | `Kumochi Dev` | `Kumochi` |
+| Host anchor folder | `Kumochi Dev Host Anchor` | `Kumochi Host Anchor` |
+| Locks beside that folder | `Kumochi Dev.instance.lock`, `Kumochi Dev.helpers.lock` | `Kumochi.instance.lock`, `Kumochi.helpers.lock` |
+| Shell's lock inside it | `kumochi-dev-shell.lock` | `kumochi-shell.lock` |
+| Keychain group the shell and brain share | `ai.kumochi.dev.instance` | `ai.kumochi.instance` |
+
+Account items stay in each brain's own Keychain group, which its bundle id names. The shell and
+brain talk over an unnamed socket pair, and sign-in listens on a loopback port the system picks,
+so neither edition has a socket name or port to share.
+
+A shell and brain from different editions never connect. Each reads or writes the pair's key only
+in its own edition's Keychain group, and the handshake also mixes in the edition, so even the same
+key is refused, before any history opens. The refusal comes late: by then the brain has made and
+locked its own edition's folder and replaced its own Keychain item. That takes a bundle assembled
+and signed by hand, since `mac-bundle` refuses a mixed one.
+
+Release still refuses to start on the Mac. Tests show the separation with both editions' names in
+one scratch folder; whether macOS keeps the two signed apps' Keychain groups apart needs a signed
+run.
 
 ## Dormant speech leaf check
 
@@ -278,6 +307,17 @@ flowchart LR
   whole group is stopped once and the task fails, so a prompt nobody answers doesn't hang it, and
   a pipe a helper outside the group keeps open fails it 2 s later. The Cargo build gets 30
   minutes the same way, so a hung build fails the task; only `date` isn't bounded.
+
+## Picture helper container
+
+The [dormant picture helper](processes.md#the-dormant-mac-picture-helper) isn't installed by
+this task. Its only entitlement is App Sandbox, never the brain's Keychain grants or sandbox
+inheritance. Its edition's `AppleIds::picture` names a separate, writable
+`~/Library/Containers/<identifier>` even if the worker writes no files itself.
+
+Removal (OSC-2037) must wait for exclusive use and remove only this edition's verified
+container, without following links, even if the person keeps chats. If macOS refuses
+access or a worker is still alive, report removal as incomplete.
 
 ## Notarization
 

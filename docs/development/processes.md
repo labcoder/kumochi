@@ -65,7 +65,7 @@ executable maps it to a code:
 | `Untrusted`: custody didn't admit this edition's data folder, a folder above it or its lock (not this user's, not private, a link) | 78, `BRAIN_EXIT_FOLDER_UNTRUSTED`, shared with the shell |
 | `Retired`: the store is missing or empty and an old copy may remain after a purge | 79, `BRAIN_EXIT_STORE_RETIRED` |
 | `EraseOwed`: a start that can't enter maintenance finds an owed erase through custody's held folder, or the ordinary open finds one only on its recheck. A Normal, unscoped Mac start that finds it at the initial gate enters maintenance instead. | 80, `BRAIN_EXIT_ERASE_OWED` |
-| `Refused`: the descriptors, hardening, the parent, the pair (a leg the shell closed included), the greeting, the commit claim, a root moved from custody's chain, a store that can't be held in custody's folder or whose first open went around the hold, erase markers that can't be read or admitted, a log that can't start, or serving that ended other than by a Quit | 76 |
+| `Refused`: the descriptors, hardening, the parent, a process not entitled to the instance item, the pair (a leg the shell closed included), the greeting, the commit claim, a root moved from custody's chain, a store that can't be held in custody's folder or whose first open went around the hold, erase markers that can't be read or admitted, a log that can't start, or serving that ended other than by a Quit | 76 |
 
 Detached keeps 75 for a busy profile, and exits 77, `BRAIN_EXIT_STORE_FULL`, when Credential
 Manager refuses to publish the instance capability with os error 8 (`ERROR_NOT_ENOUGH_MEMORY`,
@@ -78,8 +78,8 @@ late. While the link is failed, store-full or busy, the dock arms only Retry and
 the tray icon and the tray's Open and window items start nothing and show the failure's line again. The keys hear
 the shortcut last read from settings, so a shell that never read any hears none ([input.md](input.md)). Off macOS every ParentBound start exits 69 at the
 support check, and so does a Gate or Release Mac build. A Dev build with no pair exits 76 and touches nothing; with a pair it
-goes through the parent, custody (a normal start can reopen a private root; the drawing replay must create one), the item's
-entitlement, the handshake, the commit claim, the legacy preflight (75 when a name may be there)
+goes through the parent, the item's entitlement, custody (a normal start can reopen a private root; the drawing replay must create one),
+the handshake, the commit claim, the legacy preflight (75 when a name may be there)
 and the parent-bound prerequisites (architecture.md, "Parent-bound startup").
 
 Argument matching uses OS strings without logging them. Non-Unicode input no longer panics: a
@@ -493,7 +493,7 @@ ends its worker as sealing does (`shell-core::worker`), with these differences:
 - The request is the box to fit, a scale and the source, at most 256 KiB. The shell refuses a
   picture that is empty, outside the box, over 2,048 pixels a side or over 2,000,000 in all
   before it reads a pixel, then takes exactly four bytes a pixel and the end of the stream.
-- `kumochi-svg-draw`'s `draw` feature holds the renderer (resvg, on the CPU), and only `kumochid`
+- `kumochi-svg-draw`'s `draw` feature holds the renderer (resvg, on the CPU), and only the brain package
   turns it on; `cargo xtask check-core` keeps it out of `shell-core`. Both image lookups answer
   nothing. The worker loads Segoe UI and Consolas from the Windows fonts folder before it reads
   the request; any other family falls back to Segoe UI.
@@ -502,6 +502,56 @@ ends its worker as sealing does (`shell-core::worker`), with these differences:
   neither font has is one, so Japanese text keeps a drawing as code for now.
 
 A refusal, a crash and a broken reply all leave the source as code.
+
+### The dormant Mac picture helper
+
+The brain package's `picture-helper` feature builds `kumochi-picture`, not another mode of
+the Keychain-enabled brain. Neither the app nor its packager starts it. Diagrams still show
+as code and attaching is off.
+
+Before reading stdin the helper checks its live code against the edition's signing identifier
+(exit 75 on refusal), requires the App Sandbox entitlement on the running task and exactly
+`com.apple.security.app-sandbox = true` in the signature (76), then tries to bind a TCP
+listener on `127.0.0.1:0`. Only `EPERM` passes this live check (77 on any other result).
+App Sandbox alone allows children. The helper refuses a real or effective root user, sets its
+own soft and hard `RLIMIT_NPROC` to zero and reads both back (78 on any failure). macOS checks
+the user's process count against the caller's limit when it forks or spawns. This doesn't
+lower the limit for other apps.
+
+On refusal the helper exits without reading or replying. Otherwise it serves one existing
+pipe exchange: `--svg-worker` with system Helvetica and Menlo, or `--seal-worker`.
+Nothing yet stops a helper mid-decode if its parent dies.
+
+The `picture_worker` test in `macos.yml` needs a fresh GitHub-hosted Mac: launching the ad-hoc
+signed helper can create a protected container. Copies with no entitlement, an extra grant
+or a different identifier must leave both requests unread. The admitted copy must serve
+both codecs. A debug `test-support` action checks for `EPERM` on read, write and creation in
+a private folder outside the container and on a loopback connection, and `EAGAIN` on `fork`
+and `posix_spawn`. All six must succeed in the ordinary parent. The helper must also get
+`EPERM` when it tries to raise its hard process limit.
+
+**The Mac boundary is weaker than the Windows job.** Windows also blocks clipboard and
+desktop access. Mac App Sandbox lets the helper find the clipboard, Services, window server
+and settings services. Finding a service doesn't establish what it will let the caller do.
+We found no supported way to deny these lookups. Some decoder dependencies use unsafe Rust.
+
+The macOS 26.5.1 App Sandbox profile also allows the following **by inspection, not
+measurement**. Other privacy and file permissions can still deny access:
+
+- Ask macOS to open an app, file or address. An app opened this way runs outside the
+  helper's limits. No network and no new processes cover only what the helper does itself.
+- Read any file's details, such as size and dates.
+- Read most files under `~/Library/Keychains` except in UUID-named subfolders. This is
+  not permission to read Keychain items.
+- Read and write the Trash.
+
+Before enabling either feature the shell must own starts, deadlines and retirement, enforce
+the format limits and watch physical footprint about every millisecond, killing above 256 MiB
+for drawing or 512 MiB for sealing. That's a watch, not a hard cap: a process can overshoot
+between samples. Erase will need an edition lock and must stay incomplete while any worker
+holds it, even a stopped orphan. See [container removal](mac-dev-bundle.md#picture-helper-container).
+
+### Resource command receipts
 
 Resource owners can opt into a per-command dispatch receipt without changing other callers.
 The supervisor records `Dispatched(generation)` before handing the body to a writer; only

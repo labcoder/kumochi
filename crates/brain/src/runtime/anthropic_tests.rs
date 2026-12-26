@@ -747,9 +747,8 @@ async fn a_title_takes_the_last_attempt_and_its_compaction_is_refused_unsent() {
 
 /// A 401 on a Messages post fails its run with the rejected-key notice and leaves the key
 /// Unconfirmed, so Check again comes back and the next ask is refused here as unavailable instead
-/// of sending another refused request. A 403 only fails its run, with the same notice: it can
-/// concern one model, so the key stays Ready and the next ask sends. It names no cause, so its message
-/// is saved as refused and not accepted.
+/// of sending another refused request. A 403 names the permission problem in the notice and
+/// history. It can concern one model, so the key stays Ready and the next ask sends.
 #[tokio::test]
 #[expect(
     clippy::too_many_lines,
@@ -775,27 +774,45 @@ async fn a_refused_post_leaves_the_key_unconfirmed_and_the_next_ask_unsent() {
             r#"{"type":"error","error":{"type":"permission_error","message":"synthetic"}}"#,
             KeyView::Ready,
             3,
-            ErrorKey::AnthropicKeyRejected,
-            ErrorKey::AnthropicKeyRejected,
-            HistoryFailureCause::Refused,
+            ErrorKey::AnthropicPermission,
+            ErrorKey::AnthropicPermission,
+            HistoryFailureCause::AnthropicPermission,
+        ),
+        (
+            429,
+            include_str!("../../fixtures/anthropic/spend-limit.json"),
+            KeyView::Ready,
+            3,
+            ErrorKey::AnthropicSpendLimit,
+            ErrorKey::AnthropicSpendLimit,
+            HistoryFailureCause::AnthropicSpendLimit,
+        ),
+        (
+            400,
+            r#"{"type":"error","error":{"type":"invalid_request_error","message":"You have reached your specified API usage limits. PRIVATE_SPEND_MARKER"}}"#,
+            KeyView::Ready,
+            3,
+            ErrorKey::AnthropicSpendLimit,
+            ErrorKey::AnthropicSpendLimit,
+            HistoryFailureCause::AnthropicSpendLimit,
         ),
         (
             402,
             include_str!("../../fixtures/anthropic/billing-error.json"),
             KeyView::Ready,
             3,
-            ErrorKey::AnthropicCredit,
-            ErrorKey::AnthropicCredit,
-            HistoryFailureCause::AnthropicCredit,
+            ErrorKey::AnthropicBilling,
+            ErrorKey::AnthropicBilling,
+            HistoryFailureCause::AnthropicBilling,
         ),
         (
             503,
             include_str!("../../fixtures/anthropic/billing-error.json"),
             KeyView::Ready,
             3,
-            ErrorKey::AnthropicCredit,
-            ErrorKey::AnthropicCredit,
-            HistoryFailureCause::AnthropicCredit,
+            ErrorKey::AnthropicBilling,
+            ErrorKey::AnthropicBilling,
+            HistoryFailureCause::AnthropicBilling,
         ),
         (
             400,
@@ -883,9 +900,10 @@ async fn a_refused_post_leaves_the_key_unconfirmed_and_the_next_ask_unsent() {
         .await
         .expect("routed runtime finishes");
         assert_eq!(ended, Ended::Lost);
-        let open = match first {
-            ErrorKey::AnthropicRetention => Vec::new(),
-            _ => vec![Action::OpenSettings],
+        let open = if status == 401 {
+            vec![Action::OpenSettings]
+        } else {
+            Vec::new()
         };
         assert_eq!(
             outcomes,

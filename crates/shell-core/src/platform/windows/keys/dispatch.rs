@@ -47,7 +47,7 @@ use super::physical::Physical;
 use super::raw::normalize_keyboard;
 use super::raw::{RawKey, exact_chord, foreground_layout, key_event, read_key};
 use crate::input::hold::{InputReason, InputStage};
-use crate::input::{Edge, Event, Key, PhysicalKey};
+use crate::input::{Edge, Event, Key, PhysicalKey, TalkHeld};
 use crate::platform::delivery::{Deliver, EventTime, KeyLayout, Refusal};
 use crate::platform::screen_watch;
 
@@ -500,6 +500,26 @@ impl Keys {
     #[cfg(any(test, feature = "test-support"))]
     pub fn held_plain_escape(&self) -> Option<i32> {
         Some(self.escapes.plain.get()).filter(|&id| id != 0)
+    }
+
+    /// Which of `held`, a release's talk keys, are still down by the messages read so far.
+    pub fn still_down(&self, held: TalkHeld) -> TalkHeld {
+        self.physical.borrow().still_down(held)
+    }
+
+    /// Records the key at `slot` of one keyboard going down.
+    ///
+    /// # Panics
+    /// When `slot` is past the keyboard's 512.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn press_for_tests(&self, slot: u16) {
+        let key = Key::Other(PhysicalKey::new(slot).expect("a slot"));
+        let edge = Edge::Down;
+        let keyboard = HANDLE(std::ptr::without_provenance_mut(1));
+        let event = Event::Key { key, edge };
+        let recorded = (self.physical.borrow_mut()).key(keyboard, slot, event, None, None);
+        let kept = matches!(recorded, Some((Event::Key { .. }, ..)));
+        assert!(kept, "a keyboard of its own keeps the press");
     }
 
     /// False once an Esc hotkey couldn't be given back: no Esc lease is trusted after that.

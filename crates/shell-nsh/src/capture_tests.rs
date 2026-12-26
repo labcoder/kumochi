@@ -323,7 +323,7 @@ fn a_new_display_cancels_written_capture_without_uncovering_its_windows() {
         shell.owed.first(),
         Some(Owed::Next(Next::Watch(WatchAsk::Stop)))
     ));
-    assert_eq!(shell.capture.stand(), Stand::Granted);
+    assert_eq!(shell.capture.stand(), Stand::Restoring);
     assert_eq!(asks(&mut shell), []);
     assert_eq!(sent(&heard), [ControlToBrain::ExclusionLapsed { lease }]);
     shell.apply(done(1, HOLD));
@@ -1133,7 +1133,7 @@ fn reconnect_waits_for_the_old_captures_deadline_without_restoring_early() {
             .is_none()
     );
     shell.apply(done(2, HOLD));
-    assert_eq!(shell.capture.stand(), Stand::Granted);
+    assert_eq!(shell.capture.stand(), Stand::Restoring);
     assert_eq!(asks(&mut shell), []);
     let until = now + LIFETIME;
     let before = until
@@ -1415,6 +1415,73 @@ fn a_lease_over_an_open_host_is_granted_only_once_the_stage_confirms_its_cover()
     }
 }
 
+/// Opens the host under lease 1 as a sample coming due does; the pump's turn is left to end.
+fn opened_under_the_lease(shell: &mut Shell, stage: &fixture::Stage) -> HostId {
+    drawings(shell).open();
+    let asked = stage.controls();
+    let [
+        Asked::Open {
+            host,
+            lease: Some(LeaseGeneration(1)),
+            ..
+        },
+    ] = asked[..]
+    else {
+        panic!("one open, covered under the lease: {asked:?}");
+    };
+    host
+}
+
+/// The stage's last cover ask puts `host` back under lease 1.
+fn put_back(stage: &fixture::Stage, host: HostId) -> Asked {
+    let asked = covers(stage);
+    let Some(&restore) = asked.last().filter(|last| {
+        matches!(
+            last,
+            Asked::Restore { host: covered, lease: LeaseGeneration(1), .. } if *covered == host
+        )
+    }) else {
+        panic!("the open's cover is put back last: {asked:?}");
+    };
+    restore
+}
+
+/// A host that opens while the lease's first snapshots are still out is covered by its open. A
+/// lease that fails before they are all in still puts that cover back: a host left holding it
+/// refuses every later lease's cover until it retires. Mutation: free every receipt of a lease
+/// revoked before its excludes begin.
+#[test]
+fn a_host_opened_while_snapshots_are_out_is_put_back_when_the_lease_fails() {
+    let now = Instant::now();
+    let (mut shell, stage, _heard) = drawing(now);
+    assert_eq!(shell.request_capture(HOLD, ADMITTED, now), Ok(()));
+    let mut snapshots = asks(&mut shell);
+    let host = opened_under_the_lease(&mut shell, &stage);
+    shell.exclusion_turn(now);
+    let pending = snapshots.pop().expect("a window's snapshot");
+    reply(&mut shell, pending, Reply::Failed, now);
+    shell.exclusion_turn(now);
+    let restore = put_back(&stage, host);
+    report(&mut shell, restored(&stage, restore), now);
+    assert_eq!(shell.capture.stand(), Stand::Idle, "the next lease is free");
+}
+
+/// A lease that is revoked and gone in the pump turn its host opened in leaves no slot to hold
+/// the host, so the turn's end puts the open's cover back itself. Mutation: drop a bind whose
+/// lease is over.
+#[test]
+fn a_host_whose_lease_ended_in_the_turn_it_opened_in_is_put_back() {
+    let now = Instant::now();
+    let (mut shell, stage, _heard) = drawing(now);
+    assert_eq!(shell.request_capture(HOLD, ADMITTED, now), Ok(()));
+    drop(asks(&mut shell));
+    let host = opened_under_the_lease(&mut shell, &stage);
+    shell.capture.revoke();
+    assert_eq!(shell.capture.stand(), Stand::Idle, "nothing was held");
+    shell.exclusion_turn(now);
+    put_back(&stage, host);
+}
+
 #[test]
 fn a_host_opened_under_an_acquiring_lease_holds_the_grant_until_its_own_cover_lands() {
     let now = Instant::now();
@@ -1559,6 +1626,68 @@ fn a_cover_the_stage_won_t_take_fails_its_lease_in_the_same_turn() {
         "{asked:?}"
     );
     assert_eq!(sent(&heard).len(), 0);
+}
+
+/// A published capture may still be taking its frame, so a lease the machine itself revokes puts
+/// nothing back before the capture's finish or the lease's deadline: here a drawing opened under
+/// it ends before its own cover lands. The brain has heard the lapse, once, and a drawing that
+/// opens meanwhile is still covered. Mutations: let a failed cover's revoke ask its restores at
+/// once; open a host under no lease while the restores wait.
+#[test]
+fn a_cover_that_fails_under_a_published_lease_puts_nothing_back_until_its_capture_ends() {
+    for finished in [true, false] {
+        let now = Instant::now();
+        let (mut shell, stage, heard) = drawing(now);
+        granted(&mut shell, 0, now);
+        shell.capture.publish(LeaseGeneration(1), 1, HOLD);
+        drawings(&mut shell).open();
+        let asked = stage.controls();
+        let [Asked::Open { host, request, .. }] = asked[..] else {
+            panic!("one open: {asked:?}");
+        };
+        shell.excluding(now);
+        let [exclude] = covers(&stage)[..] else {
+            panic!("the host's own cover is out");
+        };
+        let ended = StageReport::Ended {
+            host,
+            why: HostEnd::Window,
+        };
+        for event in [
+            stage.opened(host, request),
+            stage.report(ended),
+            excluded(&stage, exclude, false),
+        ] {
+            shell.stage(event);
+            shell.excluding(now);
+        }
+        assert_eq!(shell.capture.stand(), Stand::Restoring);
+        assert_eq!(asks(&mut shell), [], "no window is put back");
+        assert_eq!(covers(&stage), [], "nor the drawing");
+        let lapsed = ControlToBrain::ExclusionLapsed {
+            lease: LeaseGeneration(1),
+        };
+        assert_eq!(sent(&heard), [lapsed], "the brain heard, once");
+        assert_eq!(
+            shell.capture.lease(now).map(|lease| lease.generation),
+            Some(LeaseGeneration(1)),
+            "a host that opens now is covered under it"
+        );
+        if finished {
+            shell.apply(done(1, HOLD));
+        } else {
+            tick(&mut shell, now + LIFETIME);
+        }
+        assert_eq!(
+            ops(&asks(&mut shell)),
+            each(Op::Restore, &COVERED),
+            "finished: {finished}"
+        );
+        assert!(
+            matches!(covers(&stage)[..], [Asked::Restore { host: put_back, .. }] if put_back == host),
+            "finished: {finished}"
+        );
+    }
 }
 
 #[test]

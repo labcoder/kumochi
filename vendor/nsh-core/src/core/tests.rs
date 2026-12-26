@@ -78744,6 +78744,7 @@ fn a_sensitive_input_is_sealed_and_an_ordinary_one_is_not() {
         ("filled", PayloadValue::Bool(true)),
         ("shown", PayloadValue::Bool(false)),
         ("epoch", PayloadValue::Number(4.0)),
+        ("visit", PayloadValue::Number(2.0)),
         ("text", PayloadValue::Str("sk-secret".into())),
     ]);
     assert_eq!(

@@ -398,7 +398,19 @@ fn every_prompt_uses_only_decodes_exercised_by_the_silent_sentence() {
         seen
     }
 
-    let warmed = batches(43);
+    let tokens = 43;
+    #[cfg(windows)]
+    {
+        let recorded = "<|startoftext|><|im_start|>system\nPerform TTS in American English using a \
+                        female voice.<|im_end|>\n<|im_start|>user\nGood morning, I hope you slept \
+                        well, and your notes for today are ready.<|im_end|>\n<|im_start|>assistant\n\
+                        <|audio_start|>";
+        assert!(
+            crate::platform::voice_worker::warm_up_prompt() == recorded,
+            "the recorded {tokens}-token prompt changed; remeasure it with the pinned voice"
+        );
+    }
+    let warmed = batches(tokens);
     for length in 1..=1_123 {
         for batch in batches(length) {
             assert!(warmed.contains(&batch), "{length} tokens: cold {batch:?}");

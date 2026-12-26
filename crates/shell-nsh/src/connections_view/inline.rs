@@ -7,7 +7,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
+use kumochi_protocol::key_submission::{FRAME_LEN, draft_region};
+use kumochi_protocol::message::{KeyCheckFailure, KeyCheckOutcome, KeyRejection, KeyView};
 use kumochi_shell_core::connections::{Action, ActionKind, Provider, Row, Status};
+use kumochi_shell_core::key_paste::{PasteFailure, Removal, rejection_reason};
 use kumochi_shell_core::platform::clipboard::{
     KeyClipboardRead, MAX_KEY_CLIPBOARD_BYTES, key_paste_admitted,
 };
@@ -18,12 +21,14 @@ use nsh_core::element::{
     Stored, Styled, blocking, cleanup, computed, dynamic, effect, element_ref, px,
     run_on_main_thread, signal, spawn, stored, timer, timer_until, view, when,
 };
-use nsh_core::sensitive::{self, SensitiveState, SensitiveText, Ticket};
+use nsh_core::sensitive::{self, SensitiveState, SensitiveText, Ticket, Took};
 use nsh_core::{LiveRegion, PasteBehavior, SubmitBehavior};
 
 use super::{Mode, actions};
 use crate::platform::shell::before;
-use crate::platform::shell::connections::{Admission, Input, KeyBinding, Projection, Visit};
+use crate::platform::shell::connections::{
+    Admission, Inline, Input, KeyBinding, Projection, Visit,
+};
 use crate::platform::{Os, Panels};
 use crate::ui::button::{Kind, action};
 use crate::ui::control::focus_ring;
@@ -33,6 +38,26 @@ use crate::ui::theme::{Size, length, text_input};
 use crate::words::catalog;
 
 const TIMEOUT: Duration = Duration::from_secs(30);
+
+struct Draft(Vec<u8>);
+
+impl AsMut<[u8]> for Draft {
+    fn as_mut(&mut self) -> &mut [u8] {
+        draft_region(self.0.as_mut_slice().try_into().expect("fixed frame"))
+    }
+}
+
+impl Drop for Draft {
+    fn drop(&mut self) {
+        sensitive::wipe(&mut self.0);
+    }
+}
+
+impl std::fmt::Debug for Draft {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Draft(***)")
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Editor {
@@ -49,7 +74,38 @@ struct Editor {
     ready: Signal<bool>,
     reading: Signal<bool>,
     busy: Memo<bool>,
-    error: Signal<Option<u64>>,
+    checking: Stored<Option<u64>>,
+    feedback: Feedback,
+}
+
+#[derive(Clone, Copy)]
+struct Feedback {
+    owner: Owner,
+    retry: Signal<u64>,
+    error: Signal<Option<(u64, Text)>>,
+}
+
+impl Feedback {
+    fn new() -> Self {
+        Self {
+            owner: Owner::current(),
+            retry: signal(0),
+            error: signal(None),
+        }
+    }
+
+    fn flash(self, reason: Text) {
+        let error = Some((sensitive::next_epoch(), reason));
+        self.error.set(error);
+        self.owner.run(|| {
+            drop(spawn(async move {
+                timer(Duration::from_secs(10)).await;
+                if self.error.get_untracked() == error {
+                    self.error.set(None);
+                }
+            }));
+        });
+    }
 }
 
 struct Paste<T> {
@@ -231,7 +287,7 @@ impl Request {
 }
 
 impl Editor {
-    fn new(busy: Memo<bool>) -> Self {
+    fn new(busy: Memo<bool>, feedback: Feedback) -> Self {
         Self {
             field: element_ref(),
             eye: element_ref(),
@@ -246,7 +302,8 @@ impl Editor {
             ready: signal(false),
             reading: signal(false),
             busy,
-            error: signal(None),
+            checking: stored(None),
+            feedback,
         }
     }
 
@@ -354,20 +411,28 @@ impl Editor {
     }
 
     fn observe(self, state: SensitiveState) {
-        if state.epoch == 0
-            || self
-                .observed
-                .get_untracked()
-                .is_some_and(|s| s.epoch >= state.epoch)
-        {
+        let old = self.observed.get_untracked();
+        if state.epoch == 0 || old.is_some_and(|s| s.epoch >= state.epoch) {
             return;
         }
-        if self.reading.get_untracked() || state.filled {
+        let replaced = old.is_some_and(|s| s.visit != state.visit);
+        if self.reading.get_untracked() || state.filled || replaced {
             self.reading.set(false);
             self.pending.replace(None);
         }
-        if state.filled {
-            self.error.set(None);
+        if state.filled || replaced {
+            self.checking.replace(None);
+            self.feedback.error.set(None);
+        }
+        if replaced && !state.filled {
+            self.ready.set(false);
+            if self.binding.get().is_none_or(|b| b.live()) {
+                if old.is_some_and(|s| s.filled) {
+                    self.feedback.flash(Text::AnthropicTryAgain);
+                }
+                self.feedback.retry.set(state.visit);
+            }
+            return;
         }
         self.observed.set(Some(state));
         let presented = self.presented.get();
@@ -473,7 +538,7 @@ impl Editor {
         }));
     }
 
-    fn refused(self, request: &Request, state: Option<SensitiveState>) -> bool {
+    fn refused(self, request: &Request, state: Option<SensitiveState>, reason: Text) -> bool {
         let observed = self.observed.get_untracked();
         let original = observed.is_some_and(|s| s.epoch == request.ticket.epoch);
         let current = state.map_or(original, |empty| {
@@ -486,10 +551,41 @@ impl Editor {
             return false;
         }
         if state.is_none() {
-            drop(sensitive::clear(request.ticket));
+            let clear = sensitive::clear(request.ticket);
+            drop(spawn(async move {
+                if let Some(Ok(Ok(empty))) = before(pin!(clear), timer(TIMEOUT)).await {
+                    self.observe(empty);
+                }
+            }));
         }
-        self.error.set(Some(request.ticket.epoch));
+        self.feedback.flash(reason);
         true
+    }
+
+    fn outcome(self, attempt: Option<(u64, KeyCheckOutcome)>) {
+        use KeyCheckOutcome::{Checked, Failed, ReadyToSubmit, Rejected, Unverified};
+        match attempt {
+            Some((id, ReadyToSubmit | Checked)) => {
+                self.feedback.error.set(None);
+                self.checking.replace(Some(id));
+            }
+            Some((id, outcome)) if self.checking.get() == Some(id) => {
+                self.checking.replace(None);
+                match outcome {
+                    Rejected(KeyRejection::Credit | KeyRejection::RateLimited)
+                    | Unverified
+                    | Failed(KeyCheckFailure::Changed | KeyCheckFailure::Unavailable) => {
+                        self.feedback.flash(Text::AnthropicTryAgain);
+                    }
+                    Rejected(reason) => self.feedback.flash(rejection_reason(reason)),
+                    _ => {}
+                }
+            }
+            None => {
+                self.checking.replace(None);
+            }
+            _ => {}
+        }
     }
 
     fn accept_submit(self) -> Option<Request> {
@@ -507,17 +603,16 @@ impl Editor {
             return;
         };
         drop(spawn(async move {
-            let state = request
-                .reply(request.guarded().take())
+            let take = request.guarded().take_into(Draft(vec![0; FRAME_LEN]));
+            let result = before(pin!(take), timer_until(request.deadline))
                 .await
-                .map(|(_, state)| state);
-            if !self.refused(&request, state) {
-                return;
-            }
-            timer(Duration::from_secs(3)).await;
-            if self.error.get_untracked() == Some(request.ticket.epoch) {
-                self.error.set(None);
-            }
+                .and_then(Result::ok)
+                .and_then(|(_, result)| result.ok());
+            let reason = match result {
+                Some((Took::TooLong, _)) => rejection_reason(KeyRejection::Format),
+                _ => Text::AnthropicTryAgain,
+            };
+            self.refused(&request, result.map(|(_, state)| state), reason);
         }));
     }
 }
@@ -558,7 +653,6 @@ pub(super) fn row(
     let strings = catalog();
     let (owner, exposed) = mount;
     let admission = computed(move || projection.with(|p| p.admission.clone()));
-    let notice = computed(move || row.with(|row| row.notice));
     let offered = move || {
         let (mut offered, recovery) =
             row.with(|row| (row.actions.clone(), row.status == Status::Failed));
@@ -580,7 +674,6 @@ pub(super) fn row(
                 Text::AnthropicInlineIntro,
                 Text::AnthropicBilling,
                 Text::AnthropicVerifyFirst,
-                Text::AnthropicSavedKeyDisclosure,
             ]
             .map(|t| muted(strings.get(t))),
         )
@@ -590,46 +683,104 @@ pub(super) fn row(
                 let visit = visit.clone();
                 let send = send.clone();
                 dynamic(move || {
-                    entry(
-                        projection,
-                        visit.clone(),
-                        admission.get(),
-                        owner,
-                        send.clone(),
-                    )
+                    let feedback = Feedback::new();
+                    let session = admission.get();
+                    let visit = visit.clone();
+                    let send = send.clone();
+                    dynamic(move || {
+                        feedback.retry.get();
+                        entry(
+                            projection,
+                            feedback,
+                            visit.clone(),
+                            session.clone(),
+                            owner,
+                            send.clone(),
+                        )
+                    })
                 })
             },
         ))
-        .child(
-            view()
-                .child(dynamic(move || {
-                    view().children(notice.get().map(|n| muted(catalog().get(n))))
-                }))
-                .child(actions(Provider::ClaudeKey, offered, press)),
-        )
+        .child(when(
+            move || {
+                mode == Mode::Welcome
+                    && projection
+                        .with(|p| p.inline.is_some_and(|key| key.removal == Removal::Retry))
+            },
+            || muted(catalog().get(Text::AccountRetryInSettings)),
+        ))
+        .child(actions(Provider::ClaudeKey, offered, press))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Indication {
+    dots: bool,
+    verified: bool,
+    note: Option<Text>,
+    disabled: bool,
+}
+
+fn indication(key: Inline) -> Indication {
+    use KeyCheckOutcome::{Checked, Committed, Failed, PairUnsupported, ReadyToSubmit};
+    let outcome = key.attempt.map(|(_, outcome)| outcome);
+    let pending = match key.removal {
+        Removal::Waiting => Some(Text::AnthropicRemoving),
+        Removal::Retry => Some(Text::AnthropicRemovePending),
+        Removal::None => match outcome {
+            Some(ReadyToSubmit | Checked) => Some(Text::AnthropicChecking),
+            Some(Failed(KeyCheckFailure::Unknown)) => Some(Text::AnthropicCheckingSaved),
+            Some(Committed(revision)) if key.revision != Some(revision) => {
+                Some(Text::AnthropicCheckingSaved)
+            }
+            _ => None,
+        },
+    };
+    let unavailable = outcome == Some(PairUnsupported) || key.view == KeyView::UnsupportedPlatform;
+    let dots =
+        pending.is_none() && matches!(key.revision, Some(1..)) && key.view != KeyView::Missing;
+    let note = match key.failure {
+        Some(PasteFailure::RemovalChanged) => Some(Text::AnthropicRemoveChanged),
+        Some(PasteFailure::Offline) => Some(Text::AccountSendFailed),
+        _ => match key.view {
+            _ if unavailable => Some(Text::AnthropicEntryUnavailable),
+            KeyView::Checking => Some(Text::AnthropicChecking),
+            KeyView::Unconfirmed => Some(Text::AnthropicUnconfirmed),
+            KeyView::Rejected(reason) => Some(rejection_reason(reason)),
+            _ => None,
+        },
+    };
+    Indication {
+        dots,
+        verified: dots && key.view == KeyView::Ready && !unavailable,
+        note: pending.or(note),
+        disabled: pending.is_some() || unavailable || key.view == KeyView::Checking,
+    }
 }
 
 fn entry(
     projection: Signal<Projection>,
+    feedback: Feedback,
     visit: Visit,
     admission: Option<Admission>,
     owner: Stored<Option<Arc<()>>>,
     send: impl Fn(Input) + 'static,
 ) -> impl IntoElement {
-    let editor = Editor::new(computed(move || {
-        projection.with(|p| p.inline.is_none_or(|k| k.busy))
-    }));
+    let inline = computed(move || projection.with(|p| p.inline));
+    let status = computed(move || inline.get().map(indication));
+    let editor = Editor::new(
+        computed(move || status.get().is_none_or(|s| s.disabled)),
+        feedback,
+    );
+    let attempt = computed(move || inline.get().and_then(|k| k.attempt));
+    effect(move || editor.outcome(attempt.get()));
     if let Some(admission) = admission {
         editor.bind(visit, admission, owner, send);
     }
     let filled = move || editor.observed.get().is_some_and(|s| s.filled);
-    let verified = computed(move || {
-        !filled()
-            && editor.error.get().is_none()
-            && !editor.busy.get()
-            && projection.with(|p| p.inline.is_some_and(|k| k.verified))
-    });
-    let controls = controls(editor, verified, filled);
+    let standing = move || !filled() && feedback.error.get().is_none();
+    let dots = computed(move || standing() && status.get().is_some_and(|s| s.dots));
+    let verified = computed(move || standing() && status.get().is_some_and(|s| s.verified));
+    let controls = controls(editor, dots, verified, filled);
     view()
         .key(sensitive::next_epoch().to_string())
         .gap(|| px(length(Size::GapCard, 6.0)))
@@ -637,13 +788,25 @@ fn entry(
         .child(
             view()
                 .accessibility_live_region(|| LiveRegion::Polite)
-                .child(when(
-                    move || editor.error.get().is_some(),
-                    || {
-                        muted(catalog().get(Text::AnthropicTryAgain))
+                .child(dynamic(move || {
+                    if let Some((_, reason)) = feedback.error.get() {
+                        return muted(catalog().get(reason))
                             .text_color(|| theme().destructive)
-                    },
-                )),
+                            .into_element();
+                    }
+                    let note = status.get().and_then(|s| s.note);
+                    let checking = matches!(
+                        note,
+                        Some(Text::AnthropicChecking | Text::AnthropicCheckingSaved)
+                    );
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
+                        .children(checking.then(crate::ui::glyph::spinner))
+                        .children(note.map(|n| muted(catalog().get(n)).flex_shrink(1.0)))
+                        .into_element()
+                })),
         )
 }
 
@@ -653,11 +816,18 @@ mod tests;
 
 fn controls(
     editor: Editor,
+    dots: Memo<bool>,
     verified: Memo<bool>,
     filled: impl Fn() -> bool + Copy + 'static,
 ) -> impl IntoElement {
     let strings = catalog();
-    let placeholder = strings.get(Text::AnthropicPlaceholder);
+    let placeholder = computed(move || {
+        if dots.get() {
+            "••••••••".to_owned()
+        } else {
+            catalog().get(Text::AnthropicPlaceholder)
+        }
+    });
     let disabled = move || !editor.ready.get() || editor.busy.get();
     let field = text_input()
         .sensitive()
@@ -667,13 +837,8 @@ fn controls(
         .max_length(u32::try_from(MAX_KEY_CLIPBOARD_BYTES).expect("key bound fits u32"))
         .paste_behavior(PasteBehavior::Request)
         .submit_behavior(SubmitBehavior::Submit)
-        .placeholder(move || {
-            if verified.get() {
-                "••••••••".to_owned()
-            } else {
-                placeholder.clone()
-            }
-        })
+        .placeholder(move || placeholder.get())
+        .optional_hint(move || (!filled()).then(|| placeholder.get().into()))
         .on_sensitive_change(move |state: &SensitiveState| editor.observe(*state))
         .on_paste_request(move || editor.paste())
         .on_submit(move |_: &str| editor.submit())
@@ -685,7 +850,7 @@ fn controls(
         .rounded_md()
         .border_1()
         .border_color(move || {
-            if editor.error.get().is_some() {
+            if editor.feedback.error.get().is_some() {
                 theme().destructive
             } else {
                 theme().input

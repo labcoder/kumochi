@@ -4458,7 +4458,11 @@ fn a_standalone_key_inline_rewrite_succeeds_and_keeps_continuation_guard() {
             .expect("inline rewrite started");
         assert_eq!(
             core.key_motion(&inline_req),
-            Some((snapshot.connection, Motion::Standalone))
+            Some((
+                snapshot.connection,
+                Motion::Standalone,
+                Some(kumochi_protocol::message::Effort::Low)
+            ))
         );
         let inline_grant = core
             .handle(Input::SendReady {
@@ -4529,7 +4533,11 @@ fn a_standalone_key_inline_rewrite_succeeds_and_keeps_continuation_guard() {
             .expect("continuation started");
         assert_eq!(
             core.key_motion(&cont_req),
-            Some((snapshot.connection, Motion::Continue))
+            Some((
+                snapshot.connection,
+                Motion::Continue,
+                Some(kumochi_protocol::message::Effort::Low)
+            ))
         );
         let ready = core
             .handle(Input::SendReady {

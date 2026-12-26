@@ -643,8 +643,22 @@ async fn a_provider_failed_question_checks_status_once_and_only_confirmed_sign_o
             TurnEvent::Finished(Finish::Failed(EngineFailure::Provider)),
             ClaudeCodeView::Ready { version: V },
         ),
+        (
+            "billing",
+            None,
+            TurnEvent::Finished(Finish::Failed(EngineFailure::ClaudeProvider(
+                ErrorKey::ClaudeCodeBilling,
+            ))),
+            ClaudeCodeView::Ready { version: V },
+        ),
     ] {
-        let mut rig = Rig::new(&format!("question-provider-{case}"), &provider_failure()).await;
+        let mut script = provider_failure();
+        if case == "billing" {
+            script
+                .user
+                .insert(1, json!({"type":"assistant","error":"billing_error"}));
+        }
+        let mut rig = Rig::new(&format!("question-provider-{case}"), &script).await;
         if matches!(view, ClaudeCodeView::SignedOut { .. }) {
             rig.claude.cancelled = Some(rig.claude.generation);
         }

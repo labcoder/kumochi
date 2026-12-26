@@ -9,6 +9,7 @@ use kumochi_protocol::message::{
     AppName, ControlToBrain, DataToShell, ErrorKey, GestureId, Phase, RunId, RunOrigin, UserError,
     WorkingTask,
 };
+use kumochi_protocol::voice::VoicePart;
 use kumochi_shell_core::attach;
 use kumochi_shell_core::escape::{self, MovingStop};
 use kumochi_shell_core::link::{InputFence, LinkEvent, Session};
@@ -447,7 +448,8 @@ impl Shell {
 
     /// Asks the draw-timing fixture's question once the pair admits turns, the brain has answered
     /// the replay's model, and a drawing stage has made its device, as a typed send would, with no
-    /// box to answer.
+    /// box to answer. A narrated one also waits for the brain's voice, or its steps would fall back
+    /// to silence.
     pub(in crate::platform::shell) fn ask_fixture(&mut self) {
         let Some(ask) = self.fixture else {
             return;
@@ -465,6 +467,13 @@ impl Shell {
         let Some(session) = self.open_session() else {
             return;
         };
+        if matches!(&self.scenes, Scenes::Drawn(drawings) if drawings.times_speech())
+            && !self
+                .prefs
+                .voice_ready(session.generation(), VoicePart::SpokenReplies)
+        {
+            return;
+        }
         let admission = typing::admit(&self.link, Some(&session));
         let mut m = self.chat.0.borrow_mut();
         if !matches!(typing::decide(&m.runs, admission, ask), Decision::Now) {

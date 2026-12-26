@@ -339,19 +339,28 @@ impl Shell {
     /// lapsed, once.
     pub(super) fn exclusion_turn(&mut self, now: Instant) -> Option<(u64, LeaseGeneration)> {
         if let Scenes::Drawn(drawings) = &mut self.scenes {
+            let mut unheld = None;
             for bound in drawings.take_bound() {
                 match bound {
-                    Bound::Bind(lease) => self.capture.bound(lease),
+                    Bound::Bind(host, lease) => {
+                        if !self.capture.bound(host, lease) {
+                            unheld = Some((host, lease));
+                        }
+                    }
                     Bound::Revoke(lease) => self.capture.revoked(lease),
                     Bound::Gone(host) => self.capture.host_gone(host, now),
                     Bound::Answered(ask, reply) => self.capture.drawing_answered(ask, reply, now),
                 }
             }
+            // Its lease ended between its open and this turn's end, so no slot is left to hold it.
+            if let Some((host, lease)) = unheld {
+                drawings.uncover(host, lease);
+            }
         }
         self.advance_watch(now);
         self.route_asks(now);
         if let Scenes::Drawn(drawings) = &mut self.scenes {
-            drawings.set_lease(self.capture.lease(), now);
+            drawings.set_lease(self.capture.lease(now), now);
         }
         let lapse = self.capture.lapsed(now);
         if let Some(at) = self.capture.wake() {
@@ -386,7 +395,7 @@ impl Shell {
     /// Hands the root the window asks and answers the drawing slot's in place, until none is left:
     /// an answer here can ask again, as a refused cover's revoke asks its restores.
     fn route_asks(&mut self, now: Instant) {
-        while let Some(route) = self.capture.next() {
+        while let Some(route) = self.capture.next(now) {
             let (ask, host, lease) = match route {
                 Toward::Window(ask, held) => {
                     self.owed.push(Owed::Next(Next::Exclusion(ask, held)));

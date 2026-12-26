@@ -499,7 +499,7 @@ impl InputState {
 
     /// The text, its line breaks `\n`, in UTF-16 units.
     fn units(&self) -> Vec<u16> {
-        // A sensitive input's text leaves RichEdit only through `sensitive::WindowsEditors::take`.
+        // A sensitive input's text leaves RichEdit only through the guarded take.
         if self.is_sensitive() {
             return Vec::new();
         }
@@ -780,6 +780,9 @@ impl InputState {
     /// The placeholder, laid out (trimmed with an ellipsis on one line),
     /// paired with its measured height (points).
     fn placeholder_layout(&self) -> Option<(IDWriteTextLayout, f32)> {
+        if self.is_sensitive() && self.is_composing() {
+            return None;
+        }
         if let Some((l, h)) = &*self.placeholder.borrow() {
             return Some((l.clone(), *h));
         }
