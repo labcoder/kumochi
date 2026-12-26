@@ -675,6 +675,7 @@ impl<const WINDOW: bool> nsh_core::element::Component for Worded<WINDOW> {
             targets: None,
         };
         let end = HeaderEnd::mounted();
+        let end = if WINDOW { end.in_words() } else { end };
         typing_view::header(
             header.navigation,
             header.admitted,
@@ -1006,6 +1007,7 @@ impl<const WINDOW: bool> nsh_core::element::Component for Counted<WINDOW> {
             targets: None,
         };
         let end = HeaderEnd::mounted();
+        let end = if WINDOW { end.in_words() } else { end };
         view().size_full().flex_col().child(typing_view::header(
             header.navigation,
             header.admitted,
@@ -1304,6 +1306,20 @@ fn a_narrow_dock_keeps_one_row_at_default_text() {
     for (rows, height, _) in docked_rows(476.0, 1.0, &[0, 1, 0]) {
         assert_eq!(rows, 1);
         assert!((height - 60.0).abs() < 0.5, "{height}");
+    }
+}
+
+/// A tall dock too narrow for the icon beside the tabs gives it the second row at default text,
+/// whole, whether or not a task waits. Mutation: keep one row at default text.
+#[test]
+fn a_tall_dock_too_narrow_for_the_icon_gives_it_the_second_row() {
+    for (rows, height, (left, right)) in docked_rows(336.0, 1.0, &[0, 1, 100, 0]) {
+        assert_eq!(rows, 2, "{height}");
+        assert!(height <= 120.0, "{height}");
+        assert!(
+            left >= 20.0 - 0.5 && right <= 316.0 + 0.5 && (right - left - 28.0).abs() < 0.5,
+            "{left}..{right}"
+        );
     }
 }
 

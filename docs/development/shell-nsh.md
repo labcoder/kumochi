@@ -1932,12 +1932,15 @@ A 60-point header sits over the glass: Kumo's place (the overlay draws him there
 Tasks and Settings tabs as one nsh-base `Tabs` switch, and Kumo's state word, which says nothing
 while he is ready. Short of room, the state word gives way first: it is cut to one line with an
 ellipsis, down to nothing if need be, while the host's button keeps its width. The panel's is an
-icon at every height (`AS_WINDOW`, a window with an arrow out of it, through `compact_icon`): a
-screen reader and its tooltip say Open as window. The pop-out's Back to the dock keeps its words.
-Above default text, a button that no longer fits takes the word with it to
-a second row, and the header grows to hold it; Kumo's place and the tabs stay in the first. At
-default text, or in a dock under 240 points tall times the text size (`TALL`), the header keeps one
-row; the pop-out's wraps at any height, since its button keeps its words. Above default text the
+icon wherever it shows (`AS_WINDOW`, a window with an arrow out of it, through `compact_icon`),
+with the quiet look of Dismiss one…'s icon beside it: a screen reader and its tooltip say Open as
+window. The pop-out's Back to the dock keeps its words.
+A button that no longer fits beside the tabs takes the word with it to
+a second row, and the header grows to hold it; Kumo's place and the tabs stay in the first. The
+pop-out's words do so only above default text, so a first waiting task never adds a row there. The
+panel's icon does so at any text size, which at default text takes a panel under about 377 points
+wide; up to about 400, a first waiting task moves it down. A dock under 240 points tall times the
+text size (`TALL`) keeps one row. Above default text the
 Tasks count keeps its place while it is nothing, so a count never moves the button between rows,
 and a count past 99 reads 99+.
 `presence::navigation::Navigation` holds the tab and Settings section;

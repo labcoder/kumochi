@@ -627,6 +627,14 @@ fn nothing_gives_way_at_default_text_from_1366_by_768() {
         let mut dock = Dock::open(display, 1, 1.0, None);
         dock.step(Redock::ShowRecovery);
         dock.step(Redock::NotSent);
+        let host = labelled(&dock.items, "Open as window");
+        assert!(
+            dock.items
+                .iter()
+                .any(|item| matches!(item, MountItem::ViewProps { id, props }
+                if *id == host && props.accessibility.role == AccessibilityRole::Button)),
+            "{case}: the panel's own button is there"
+        );
         dock.type_in(FIVE);
         let parts = dock.parts();
         assert!(dock.card_shows(&case), "{case}: the card stays by a draft");

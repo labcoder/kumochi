@@ -3292,13 +3292,35 @@ fn an_open_task_keeps_its_conversation_and_box_at_every_dock_height() {
     }
 }
 
-/// Whether the host's icon had to take a second row of the header.
-fn header_wrapped(items: &[MountItem]) -> bool {
-    items.iter().any(|item| {
-        matches!(item, MountItem::ViewProps { id, props }
-            if props.accessibility.label.as_deref() == Some("Open as window")
-                && frame_of(items, *id).top() >= px(60.0))
-    })
+/// The header's rows, stated by its rule and checked against where the host's icon stands: two
+/// only in a dock tall enough for them, where the tabs leave the icon no room beside them. The
+/// switch's edge is 3, the gaps before the word and the icon 12 each, the icon 28, the side 20.
+fn header_rows(items: &[MountItem], extent: Size<Points>, scale: f32) -> usize {
+    let at = format!("{extent:?}, text x{scale}");
+    let tall = extent.height >= px(240.0 * scale);
+    // A short dock with no room for the icon mounts none.
+    let icon = items.iter().rev().find_map(|item| match item {
+        MountItem::ViewProps { id, props }
+            if props.accessibility.label.as_deref() == Some("Open as window") =>
+        {
+            Some(frame_of(items, *id))
+        }
+        _ => None,
+    });
+    assert!(icon.is_some() || !tall, "{at}: a tall dock has its icon");
+    let laid = 1 + usize::from(icon.is_some_and(|icon| icon.top() >= px(60.0)));
+    let tabs = frame_of(items, tab_node(items, "Settings")).right();
+    let over = tabs.0 + 3.0 + 12.0 + 12.0 + 28.0 + 20.0 - extent.width.0;
+    // Within a point of the edge the text engines round apart.
+    if !tall || over.abs() >= 1.0 {
+        let rows = 1 + usize::from(tall && over > 0.0);
+        assert_eq!(laid, rows, "{at}: the tabs end {over} past the icon's room");
+    }
+    // With the Mac's text a 520-point dock keeps one row up to 200% and takes two at 225%.
+    if cfg!(target_os = "macos") && tall && extent.width == px(520.0) {
+        assert_eq!(laid, 1 + usize::from(scale > 2.0), "{at}");
+    }
+    laid
 }
 
 fn assert_task_shares_its_dock(
@@ -3348,12 +3370,12 @@ fn assert_task_shares_its_dock(
         let kept = px(60.0 + 28.0);
         assert_eq!(view.top(), kept, "{case}: Dismiss one… keeps its place");
     }
-    if end > px(0.0) && extent.height >= px(240.0) {
-        let wrapped = header_wrapped(&items);
-        let may_wrap = scale > 1.0 && extent.height >= px(240.0 * scale);
-        assert!(may_wrap || !wrapped, "{case}: a short dock keeps one row");
-        let header = px(if wrapped { 104.0 } else { 60.0 });
-        assert_eq!(view.top(), header, "{case}: the page follows the tabs");
+    if extent.height >= px(240.0) {
+        let two_rows = header_rows(&items, extent, scale) == 2;
+        if end > px(0.0) {
+            let header = px(if two_rows { 104.0 } else { 60.0 });
+            assert_eq!(view.top(), header, "{case}: the page follows the tabs");
+        }
     }
     if card {
         let title = items_text(&items, "I need a model to think with");

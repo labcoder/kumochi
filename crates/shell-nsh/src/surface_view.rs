@@ -747,7 +747,7 @@ fn host_controls(
             view()
                 .style_when(shows(EndShows::BothIcons), |s| s.ms(px(ICON_GAP)))
                 .child(
-                    compact_icon(name.clone(), AS_WINDOW, Kind::Secondary, off)
+                    compact_icon(name.clone(), AS_WINDOW, Kind::Quiet, off)
                         .on_press(move || pressed()),
                 )
         },
