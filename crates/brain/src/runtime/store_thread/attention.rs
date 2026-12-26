@@ -7,11 +7,9 @@ use std::time::{Duration, Instant};
 use kumochi_protocol::message::{RunId, TaskCounts, ThreadId, ThreadRow};
 use tokio::sync::mpsc::UnboundedSender;
 
-use super::{Purger, answer, serve_op};
+use super::{Purger, READ_RETRY, answer, serve_op};
 use crate::coordinator::{Input, StoreOp};
 use crate::store::{RunEnd, Store, StoreError, UnsentScreen, now_ms};
-
-const READ_RETRY: Duration = Duration::from_secs(1);
 
 enum Published {
     Unsent,

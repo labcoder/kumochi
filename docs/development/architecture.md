@@ -220,8 +220,10 @@ One resolver serves two funnels:
   sync after a create or delete gets a duplicate of the held folder.
 - **The store's own file operations**, the `platform` functions the store calls for presence,
   length, removal (the background leftover sweep included), adoption's exclusive create,
-  publish, flush and confirm, and the purge's link, flush, removal and WAL check. The purge's
-  move is a held rename in tests; outside them macOS has none, so no purge swaps there yet.
+  publish, flush and confirm, and the purge's link, flush, rename, removal and WAL check.
+  The [purge](store.md) also measures space through the held folder. The store thread checks
+  custody before swapping so a changed folder defers replacement. A move racing that check
+  can never redirect file operations into another profile.
 
 Both resolve a path only if its folder is exactly the product path custody walked and its last
 name is one the store or the authority uses (`store::held_names`, built from the purge's own
@@ -335,8 +337,8 @@ On the Mac:
   loan, the same held read and the same answer as `clear`. This recheck comes after the log
   started, so an erase confirmed only here (a marker made since `clear`) ends 80 with the start
   line written. On a normal start the store, authority and settings open
-  what an earlier run left. Authority admission precedes `Store::recover`. Recovery can mark a purge
-  pending; the Mac has no native free-space or store-swap support to finish one.
+  what an earlier run left. Authority admission precedes `Store::recover`. The store thread
+  resumes any [history cleanup](store.md) left pending after recovery.
   Before SQLite's first call it holds the store in custody's folder (below); a store that can't be
   held, or whose first open didn't go through the hold, refuses as 76. A possible pending erase (`EraseOwed`) or a missing or zero-byte store whose old copy may remain
   (`Retired`) stops the start before SQLite, so neither leaves a store to confirm at settlement.

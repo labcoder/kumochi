@@ -2,6 +2,8 @@
 
 use std::fs::File;
 use std::io;
+#[cfg(target_os = "macos")]
+use std::os::fd::AsFd;
 use std::path::Path;
 #[cfg(not(target_os = "macos"))]
 use std::path::PathBuf;
@@ -10,6 +12,9 @@ use std::path::PathBuf;
 use std::fs;
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 use std::io::Write as _;
+
+#[cfg(target_os = "macos")]
+use crate::platform::macos::held_store;
 
 /// No per-user runtime data root is configured on this platform.
 #[cfg(not(target_os = "macos"))]
@@ -155,20 +160,24 @@ pub(crate) fn confirm_file(path: &Path) -> io::Result<()> {
     File::open(folder)?.sync_all()
 }
 
-/// Replaces a file at an explicit sibling path in an isolated Unix scratch test.
+/// Replaces the closed store with its flushed sibling in custody's folder. Only isolated
+/// tests can replace by pathname; an uncertain scratch publication stops the test.
 ///
 /// # Errors
-/// Fails for non-sibling paths, or when opening, syncing the source or renaming fails.
-///
-/// If publication is uncertain, exit status 78 tells the scratch runner to retain the root.
-#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+/// Refuses an unbound path, a non-file, a failed barrier or a failed rename.
+#[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
 pub fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
-    // A held store's file moves within the held folder; settings aren't a store file.
-    #[cfg(target_os = "macos")]
-    if crate::platform::macos::held_store::resolve_path(to).is_ok() {
-        return crate::platform::macos::held_store::replace_file(from, to);
+    #[cfg(test)]
+    {
+        // Scratch settings aren't a store file, even in a test that bound a store.
+        #[cfg(target_os = "macos")]
+        if held_store::resolve_path(to).is_ok() {
+            return held_store::replace_file(from, to);
+        }
+        replace_with(from, to, |from, to| fs::rename(from, to), sync_publication)
     }
-    replace_with(from, to, |from, to| fs::rename(from, to), sync_publication)
+    #[cfg(not(test))]
+    held_store::replace_file(from, to)
 }
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
@@ -214,32 +223,35 @@ fn sync_publication(directory: &File, staged: &File) -> io::Result<()> {
 ///
 /// # Errors
 /// Returns `Unsupported` without accessing either path.
-#[cfg(not(all(test, any(target_os = "linux", target_os = "macos"))))]
+#[cfg(not(any(target_os = "macos", all(test, target_os = "linux"))))]
 pub fn replace_file(_: &Path, _: &Path) -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
 /// Whether this host can replace the store's file, which a purge's swap needs.
+pub const STORE_SWAP: bool = cfg!(any(target_os = "macos", all(test, target_os = "linux")));
+
+/// Bytes available on the held store's volume. Only isolated tests have unbound stores.
 ///
-/// True only where [`replace_file`] is implemented. The macOS release build waits for the
-/// Mac store swap, so its purge can't run whatever the free-space check says.
-pub const STORE_SWAP: bool = cfg!(all(test, any(target_os = "linux", target_os = "macos")));
+/// # Errors
+/// Fails for an unbound folder or if the capacity can't be measured.
+#[cfg(target_os = "macos")]
+pub fn free_space(dir: &Path) -> io::Result<u64> {
+    #[cfg(test)]
+    if !held_store::bound() {
+        return volume_space(File::open(dir)?);
+    }
+    volume_space(held_store::folder(dir)?)
+}
 
 /// The bytes available to the caller on the filesystem containing a Unix test path.
 ///
 /// # Errors
 /// Fails when the path's filesystem can't be queried or the byte count overflows.
-#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(test, target_os = "linux"))]
 pub fn free_space(dir: &Path) -> io::Result<u64> {
-    #[cfg(target_os = "linux")]
     let stat = rustix::fs::statvfs(dir)?;
-    #[cfg(target_os = "linux")]
-    let block_size = stat.f_frsize;
-    #[cfg(target_os = "macos")]
-    let stat = rustix::fs::statfs(dir)?;
-    #[cfg(target_os = "macos")]
-    let block_size = u64::from(stat.f_bsize);
-    available_bytes(stat.f_bavail, block_size)
+    available_bytes(stat.f_bavail, stat.f_frsize)
 }
 
 #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
@@ -253,7 +265,7 @@ fn available_bytes(blocks: u64, block_size: u64) -> io::Result<u64> {
 ///
 /// # Errors
 /// Returns `Unsupported`; the caller must not assume there is room.
-#[cfg(not(all(test, any(target_os = "linux", target_os = "macos"))))]
+#[cfg(not(any(target_os = "macos", all(test, target_os = "linux"))))]
 pub fn free_space(_: &Path) -> io::Result<u64> {
     Err(io::ErrorKind::Unsupported.into())
 }
@@ -267,6 +279,11 @@ pub fn free_space(_: &Path) -> io::Result<u64> {
 // the important-usage capacity if users hit NoSpace.
 #[cfg(target_os = "macos")]
 pub fn model_free_space(_: &Path, held: &File) -> io::Result<u64> {
+    volume_space(held)
+}
+
+#[cfg(target_os = "macos")]
+fn volume_space(held: impl AsFd) -> io::Result<u64> {
     let stat = rustix::fs::fstatfs(held)?;
     available_bytes(stat.f_bavail, u64::from(stat.f_bsize))
 }
@@ -283,7 +300,7 @@ pub fn model_free_space(dir: &Path, _: &File) -> io::Result<u64> {
 /// Only an explicit unsupported-operation error permits replacing without a hard link.
 #[must_use]
 pub fn links_unsupported(error: &io::Error) -> bool {
-    #[cfg(all(test, target_os = "macos"))]
+    #[cfg(target_os = "macos")]
     if let Some(code) = error.raw_os_error() {
         use rustix::io::Errno;
         return code == Errno::NOTSUP.raw_os_error() || code == Errno::OPNOTSUPP.raw_os_error();

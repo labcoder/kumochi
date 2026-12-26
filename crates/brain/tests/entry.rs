@@ -22,6 +22,30 @@ use kumochi_protocol::constants::{
 const DIRECT_LOGGING_CHILD: &str = "KUMOCHI_TEST_DIRECT_LOGGING_CHILD";
 const DIRECT_LOGGING_CHECKS_RAN: i32 = 77;
 
+#[cfg(target_os = "macos")]
+#[test]
+fn the_shipping_purge_requires_a_held_store_not_a_scratch_path() {
+    use kumochi_brain::platform::{STORE_SWAP, free_space, replace_file};
+    use std::io::ErrorKind;
+
+    let root = scratch::dir("unbound-purge");
+    let db = root.join("history.db");
+    let clean = root.join("history.db.purge-clean");
+    std::fs::write(&db, b"original").unwrap();
+    std::fs::write(&clean, b"candidate").unwrap();
+    let space = free_space(&root).unwrap_err().kind();
+    let publication = replace_file(&clean, &db).unwrap_err().kind();
+    assert_eq!(
+        (STORE_SWAP, space, publication),
+        (
+            true,
+            ErrorKind::PermissionDenied,
+            ErrorKind::PermissionDenied
+        )
+    );
+    assert_eq!(std::fs::read(db).unwrap(), b"original");
+}
+
 #[test]
 #[ignore = "subprocess fixture with a private HOME"]
 fn direct_logging_child_fixture() {
