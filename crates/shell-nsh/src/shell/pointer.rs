@@ -442,7 +442,7 @@ mod tests {
             NativeEvent::Pointer(PeekEvent::BarTapped) => Told::Tapped,
             NativeEvent::PeekClicked => Told::Clicked,
             NativeEvent::Picked(Pick::Retry(id)) => Told::Retry(id),
-            NativeEvent::Picked(Pick::Escape(_)) => Told::Escape,
+            NativeEvent::Picked(Pick::Escape(..)) => Told::Escape,
             _ => panic!("only hover and clicks are told"),
         })
     }

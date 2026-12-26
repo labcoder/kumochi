@@ -4136,7 +4136,7 @@ fn the_peek_withholds_stop_while_the_box_asks() {
     );
 
     chat.shell
-        .native(NativeEvent::Picked(Pick::Escape(Escape::Stop)), now);
+        .native(NativeEvent::Picked(Pick::Escape(Escape::Stop, 1)), now);
     assert!(
         chat.shell.asking(),
         "an old Stop pick leaves the question open"

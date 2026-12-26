@@ -532,9 +532,13 @@ impl Shell {
         let EscapeTaker::Panel(_) = self.escape_taker(Panel::Closed, EscapeFrom::Host) else {
             return None;
         };
-        let pair = self.session.as_ref().map_or(0, Session::generation);
-        Some((self.escape_decision(Panel::Closed, now), pair))
+        Some((self.escape_decision(Panel::Closed, now), self.pair()))
             .filter(|(decision, _)| matches!(decision, Escape::Stop | Escape::Clear))
+    }
+
+    /// The connection an Esc control shown now is for, 0 with none.
+    pub(super) fn pair(&self) -> u64 {
+        self.session.as_ref().map_or(0, Session::generation)
     }
 
     /// What a press from `panel` does at `now`. Speech counts unless a focused panel other than

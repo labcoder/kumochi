@@ -88,8 +88,9 @@ pub(crate) enum Pick {
     Open,
     Position(DockPosition),
     Retry(u64),
-    /// The peek's Esc control as it was shown, while Windows refuses plain Esc with a drawing shown.
-    Escape(Escape),
+    /// The peek's Esc control as it was shown, while Windows refuses plain Esc with a drawing shown,
+    /// and the connection it was shown for.
+    Escape(Escape, u64),
     Window(Tab),
     /// The tray's Settings item, at the destination it names.
     Settings(SettingsTarget),
@@ -111,7 +112,7 @@ impl Pick {
         if let (Escape::Stop, Some(fence)) = (shown, STOPS.get()) {
             fence.stop_holds(pair);
         }
-        Self::Escape(shown)
+        Self::Escape(shown, pair)
     }
 }
 

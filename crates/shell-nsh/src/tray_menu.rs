@@ -115,7 +115,7 @@ mod tests {
         assert_eq!(labels.menu(0, None, None).escape, None);
         assert!(matches!(
             picked(TrayPick::Escape, None, Some((Escape::Clear, 1))),
-            Some(Pick::Escape(Escape::Clear))
+            Some(Pick::Escape(Escape::Clear, 1))
         ));
         assert!(picked(TrayPick::Escape, Some(7), None).is_none());
     }
@@ -132,6 +132,7 @@ mod tests {
         use crate::platform::shell::pointer::PeekPointer;
 
         let (link, _data) = LinkHandle::recording();
+        // The fence is the test binary's, so no other test may press a Stop for connection 1.
         crate::platform::shell::fence_stops(link.input_fence());
         let peek = |shown, pair| {
             let press = Press {

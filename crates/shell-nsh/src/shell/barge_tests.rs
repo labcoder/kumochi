@@ -11,7 +11,8 @@ use kumochi_protocol::message::{
 use kumochi_shell_core::escape::Escape;
 use kumochi_shell_core::input::{Edge, Event, TalkHeld};
 use kumochi_shell_core::link::output::{ActiveRun, PairForTests, TurnBlock};
-use kumochi_shell_core::link::{LinkEvent, LinkHandle, Session};
+use kumochi_shell_core::link::{LinkEvent, LinkHandle, LinkState, Session};
+use kumochi_shell_core::presence::tray::TrayPick;
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::voice::Stamp;
 use kumochi_shell_core::voice::barge::{RECHECK, WAIT};
@@ -24,7 +25,9 @@ use crate::platform::shell::capture_tests::connected_on;
 use crate::platform::shell::chat::compose::{self, StopFor};
 use crate::platform::shell::chat::{self, Host, Visit};
 use crate::platform::shell::tests::{active, open, settings_at};
+use crate::platform::shell::tray::{Ask, Reply};
 use crate::platform::shell::{HoldKey, NativeEvent, Next, Owed, Pick, Shell};
+use crate::platform::tray_menu::picked;
 
 const R7: RunId = RunId(7);
 const G1: GestureId = GestureId(1);
@@ -624,7 +627,7 @@ fn a_peek_or_tray_stop_ends_the_hold_that_just_cut_the_speech() {
         if heard_first {
             speaking.pump(due);
         }
-        let pick = NativeEvent::Picked(Pick::Escape(Escape::Stop));
+        let pick = NativeEvent::Picked(Pick::Escape(Escape::Stop, pair));
         speaking.shell.native(pick, due);
         speaking.pump(due);
         (speaking.shell.link.output()).speech_for_tests(|speech| speech.lease = None);
@@ -633,6 +636,56 @@ fn a_peek_or_tray_stop_ends_the_hold_that_just_cut_the_speech() {
         assert_eq!(speaking.key_downs(), goes_on, "{case}");
         assert_eq!(speaking.shell.hold.state.owns(G1), pair != 1, "{case}");
     }
+}
+
+/// A tray menu left open over a reconnect still shows the old connection's Stop. Choosing it leaves
+/// the new connection's speech going, though its own menu offers the same word, which ends it.
+/// Mutation: compare only the word.
+#[test]
+fn an_old_connections_tray_stop_leaves_the_new_ones_speech_going() {
+    let mut speaking = Speaking::new();
+    let now = speaking.t0;
+    speaking.shell.plain_escape.refused = true;
+    let menu = |speaking: &mut Speaking, pair| {
+        let speaks = Some((pair, R7, now + Duration::from_secs(60)));
+        (speaking.shell.link.output()).speech_for_tests(|speech| speech.lease = speaks);
+        speaking.tick(now);
+        speaking.shell.owed.clear();
+        let at = crate::platform::test_tray_anchor([0, 0]);
+        speaking.shell.native(NativeEvent::TrayMenu(at), now);
+        let asked = (speaking.shell.owed.drain(..)).find_map(|owed| match owed {
+            Owed::Next(Next::Tray(Ask::Menu(ticket, _, escape))) => Some((ticket, escape)),
+            _ => None,
+        });
+        let (ticket, escape) = asked.expect("the menu opens");
+        assert_eq!(escape, Some((Escape::Stop, pair)));
+        NativeEvent::Tray(Reply::MenuClosed(
+            ticket,
+            picked(TrayPick::Escape, None, escape),
+        ))
+    };
+    let reconnect = |shell: &mut Shell, pair| {
+        shell.apply(LinkEvent::State(LinkState::Reconnecting));
+        shell.link.set_recorded_generation(pair);
+        shell.link.output().begin_quiet(pair);
+        let session = Session::detached(pair, Incarnation(pair));
+        shell.apply(LinkEvent::Connected(session));
+    };
+    reconnect(&mut speaking.shell, 2);
+    let old = menu(&mut speaking, 2);
+    reconnect(&mut speaking.shell, 3);
+    let shell = &speaking.shell;
+    let speaks = Some((3, R7, now + Duration::from_secs(60)));
+    (shell.link.output()).speech_for_tests(|speech| speech.lease = speaks);
+    speaking.tick(now);
+    let offered = Some((Escape::Stop, 3));
+    assert_eq!(speaking.shell.escape_control(now), offered);
+    speaking.shell.native(old, now);
+    assert_eq!(speaking.stops(), [], "the old Stop leaves it speaking");
+    assert_eq!(speaking.shell.escape_control(now), offered);
+    let new = menu(&mut speaking, 3);
+    speaking.shell.native(new, now);
+    assert_eq!(speaking.stops(), [(R7, true)], "its own Stop ends it");
 }
 
 /// Chat's Stop, taken as the box would post it while a hold waits on the drain of the speech it

@@ -1824,7 +1824,8 @@ unless the pump offered it for a permanent link failure. An available Retry is t
 first item and has the same offer ID as the link on the card; an old press or menu can never
 retry a newer failure. While the peek shows its Esc control, the menu leads with the same Stop or
 Clear: the pump words it as it admits the menu, and the pick comes back as `Pick::Escape` with that
-word. Once the peek no longer shows it, it only ends the holds a Stop marked. A pick goes to the pump: a
+word and its connection. Once the peek no longer shows it, it only ends the holds a Stop marked, and
+a Stop from before a reconnect does nothing. A pick goes to the pump: a
 position is saved through `Settings` and wanted, so it moves the dock and the brain keeps it; Quit
 goes through the working-task question below. The proxy's callback reads only the tray's own state,
 never the dock, since the
@@ -2987,13 +2988,15 @@ answer), or with `TYPED_SCREEN` off.
   unwired, or `KeysLost` where plain Esc is the keys' own), the peek's second line becomes a Stop
   or Clear button, worded by the same decision a press takes with the panel closed; it takes a
   Retry link's place, since Retry stays in the tray.
-  Its press is `Pick::Escape` with the word it showed, which runs `Shell::escape(Panel::Closed)` as
+  Its press is `Pick::Escape` with the word and connection it showed, which runs `Shell::escape(Panel::Closed)` as
   the key would, only while the control still shows that word; once nothing is left to stop or
   clear, the button goes. It also goes while a pending hold, an open question or a playing voice
   sample would take the press first. The control carries the connection it is for, so a Stop marks
   the holds recognized by its press as the box's Stop does (`Pick::escape`, through the link's
   `InputFence::stop_holds`), and its delivery ends those holds first, then whatever the control still
-  offers. A Clear, or a Stop shown for an older connection, ends no hold. The tray menu
+  offers. A Stop shown for another connection, as in a tray menu left open over a reconnect, does
+  nothing at all. A Clear ends no hold and still clears, since a drawing outlives its connection.
+  The tray menu
   mirrors it for keyboard and screen-reader users, and the peek's hint points there
   ([the tray](#the-tray)).
 - **Projection.** The pump tells the box `Composer { online, working, stops, asking, chip, slot, held }`

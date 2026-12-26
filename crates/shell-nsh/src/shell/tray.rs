@@ -420,7 +420,9 @@ impl Shell {
                 ]);
                 None
             }
-            Pick::Escape(shown) => {
+            // What an earlier connection's Stop was for went with it. A drawing to Clear didn't.
+            Pick::Escape(Escape::Stop, pair) if pair != self.pair() => None,
+            Pick::Escape(shown, _) => {
                 // A hold the press ended goes first, since it would take the Esc.
                 if shown == Escape::Stop {
                     self.drain_hold_gave_way(now);
