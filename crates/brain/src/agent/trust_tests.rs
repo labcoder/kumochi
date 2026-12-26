@@ -617,6 +617,29 @@ fn his_own_untouched_file_is_still_his_work() {
 }
 
 #[test]
+fn a_file_that_took_the_place_of_the_persons_is_not_his() {
+    let place = Place::In(DOCS, 5);
+    let edited = item(1, Place::New(1), place);
+    let edit = [item(5, place, Place::Out(5)), edited];
+    let moved = [item(5, place, Place::In(DOCS, 6))];
+    for lists in [vec![&edit[..]], vec![&moved[..], &edit[1..]]] {
+        let mut desk = Desk::new(&[(DOCS, Add)]);
+        for list in lists {
+            desk.run(list);
+        }
+        let who = desk.who.clone();
+        for next in [
+            vec![item(1, place, Place::In(DOCS, 9))],
+            vec![item(1, place, Place::Out(1)), item(2, Place::New(2), place)],
+        ] {
+            assert_eq!(verdict(&desk.suggest(&who, &next)), Asks, "{next:?}");
+            let view = desk.job.view();
+            desk.send(Event::Correct(view, vec![Part(1)]));
+        }
+    }
+}
+
+#[test]
 fn a_file_put_back_by_undo_never_becomes_his() {
     let old = item(5, Place::In(DOCS, 5), Place::Out(5));
     let edit = [old, item(1, Place::New(1), old.from)];

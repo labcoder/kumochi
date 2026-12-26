@@ -12,7 +12,7 @@ pub(crate) struct Reader {
 }
 
 /// An identity resolved by the host, never an unchecked path.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Folder(pub(crate) u64);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

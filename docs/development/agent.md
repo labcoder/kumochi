@@ -68,7 +68,7 @@ the new one in. To copy a folder, list a new folder and a copy of each file.
   yes isn't remembered. This is one match arm in `check`. Looking isn't affected.
 - **His own work.** A file this job made may be renamed, moved or rewritten as an
   addition while its identity, version and place still match the record. Sending
-  it to the bin asks.
+  it to the bin asks. A file that took the place of the person's is not his.
 
 The host must:
 

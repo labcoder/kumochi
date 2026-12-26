@@ -71,7 +71,7 @@ pub(crate) struct File {
 }
 
 /// A location the host resolved, never a path from a suggestion.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Place {
     /// Among the person's files, directly in this folder.
     In(Folder, u64),

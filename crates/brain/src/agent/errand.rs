@@ -174,16 +174,12 @@ impl Attempt {
         Some(Work::Files(items.collect()))
     }
 
-    /// Files that came out of the work area, at the version he left them.
-    fn made(&self) -> impl Iterator<Item = File> {
+    fn items(&self) -> impl Iterator<Item = (&Move, Ending)> {
         let list = match &self.work {
             Work::Files(list) => &list[..],
             _ => &[],
         };
-        list.iter()
-            .zip(&self.endings)
-            .filter(|(item, end)| **end == Ending::Worked && item.from.is_new())
-            .map(|(item, _)| item.file)
+        list.iter().zip(self.endings.iter().copied())
     }
 
     fn effects(&self) -> impl Iterator<Item = (u64, Option<Place>)> {
@@ -504,12 +500,26 @@ impl Errand {
 
     fn reach<'w>(&self, work: &'w Work) -> Reach<'w> {
         match work {
-            Work::Files(list) => Reach::of(
-                list,
-                &self.attempts.iter().flat_map(Attempt::made).collect(),
-            ),
+            Work::Files(list) => Reach::of(list, &self.made()),
             _ => Reach::default(),
         }
+    }
+
+    /// Files he made in this job, at the version he left them. One that took the place of
+    /// the person's file isn't his.
+    fn made(&self) -> BTreeSet<File> {
+        let mut made = BTreeSet::new();
+        let mut theirs = BTreeSet::new();
+        for (item, end) in self.attempts.iter().flat_map(Attempt::items) {
+            if !item.from.is_new() {
+                if !made.contains(&item.file) {
+                    theirs.insert(item.from);
+                }
+            } else if end == Ending::Worked && !theirs.contains(&item.to) {
+                made.insert(item.file);
+            }
+        }
+        made
     }
 
     fn allowed(&self, step: &Step<'_>, work: &Work) -> bool {
