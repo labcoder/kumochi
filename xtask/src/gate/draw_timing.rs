@@ -53,7 +53,7 @@ pub(super) fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
     } else {
         None
     };
-    let gpui = narration.is_some() || args.next_if(|arg| arg == "--gpui").is_some();
+    let gpui = args.next_if(|arg| arg == "--gpui").is_some();
     let release_mode = args.next_if(|arg| arg == "--prebuilt").is_some();
     let pins = Prebuilt::parse(&mut args)?;
     ensure!(
@@ -78,6 +78,7 @@ pub(super) fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
         |output, run| {
             let folders = run.folders("app")?;
             let narration = narration.as_ref();
+            let max_frame_rate = narration.map(|n| n.max_frame_rate);
             let (shell, stamps) = if release_mode {
                 prepare(&folders, narration, |bin| pins.stage_into(&images, bin))?
             } else {
@@ -100,15 +101,9 @@ pub(super) fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                 ),
             )?;
             if !gpui {
-                return nsh_trial(output, &shell, &stamps, &folders);
+                return nsh_trial(output, &shell, &stamps, &folders, max_frame_rate);
             }
-            trial(
-                output,
-                &shell,
-                &stamps,
-                &folders,
-                narration.map(|n| n.max_frame_rate),
-            )
+            trial(output, &shell, &stamps, &folders, max_frame_rate)
         },
     )
 }
@@ -220,17 +215,7 @@ fn trial(
     let result = match painted {
         Ok(brain) => stopped.and_then(|()| {
             let observed = observation::read(&trace_path, pid)?;
-            let display = max_frame_rate
-                .map(|max_frame_rate| -> Result<_> {
-                    Ok(skew::Display {
-                        refresh_hz: skew::refresh_hz(
-                            &fs::read_to_string(&before)?,
-                            &fs::read_to_string(&after)?,
-                        )?,
-                        max_frame_rate,
-                    })
-                })
-                .transpose()?;
+            let display = display(&before, &after, max_frame_rate)?;
             evidence::report(output, stamps, brain, Shell::Observed(&observed), display)
         }),
         Err(error) => session::combine([Err(error), stopped]),
@@ -238,9 +223,33 @@ fn trial(
     session::combine([result, environment])
 }
 
+/// The narrated trial's display, whose refresh is the same `before` and `after` it.
+fn display(
+    before: &Path,
+    after: &Path,
+    max_frame_rate: Option<u16>,
+) -> Result<Option<skew::Display>> {
+    let Some(max_frame_rate) = max_frame_rate else {
+        return Ok(None);
+    };
+    let refresh_hz = skew::refresh_hz(&fs::read_to_string(before)?, &fs::read_to_string(after)?)?;
+    Ok(Some(skew::Display {
+        refresh_hz,
+        max_frame_rate,
+    }))
+}
+
 /// A `NativeShell` trial. The shell has no observer: it asks once, stamps each step's accepted
-/// paint beside the brain's receipt and quits on its own after [`NSH_QUIT_MS`].
-fn nsh_trial(output: &Path, shell: &Path, stamps: &Path, folders: &Folders) -> Result<()> {
+/// paint beside the brain's receipt, with its speech's onset when `max_frame_rate` makes the trial
+/// narrated, and quits on its own: after [`NSH_QUIT_MS`], or [`SHELL_LIMIT_MS`] when the voice has
+/// to load and speak first.
+fn nsh_trial(
+    output: &Path,
+    shell: &Path,
+    stamps: &Path,
+    folders: &Folders,
+    max_frame_rate: Option<u16>,
+) -> Result<()> {
     let before = output.join("environment-before.txt");
     let after = output.join("environment-after.txt");
     fs::write(&before, gate_capture::desktop_metadata()?)?;
@@ -249,10 +258,10 @@ fn nsh_trial(output: &Path, shell: &Path, stamps: &Path, folders: &Folders) -> R
         platform::processes()?.is_empty(),
         "unexpected product before draw launch"
     );
-    let mut child =
-        platform::launch_with(shell, folders, NSH_QUIT_MS, ["--draw-timing"], |command| {
-            configure(command, None);
-        })?;
+    let quit_ms = max_frame_rate.map_or(NSH_QUIT_MS, |_| SHELL_LIMIT_MS);
+    let mut child = platform::launch_with(shell, folders, quit_ms, ["--draw-timing"], |command| {
+        configure(command, max_frame_rate);
+    })?;
     let pid = child.id();
     let mut helpers = Vec::new();
     let found = (|| {
@@ -273,7 +282,8 @@ fn nsh_trial(output: &Path, shell: &Path, stamps: &Path, folders: &Folders) -> R
                 pid,
                 frequency,
             };
-            evidence::report(output, stamps, brain, shell, None)
+            let display = display(&before, &after, max_frame_rate)?;
+            evidence::report(output, stamps, brain, shell, display)
         }),
         Err(error) => session::combine([Err(error), stopped]),
     };

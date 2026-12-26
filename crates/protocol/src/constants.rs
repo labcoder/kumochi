@@ -725,7 +725,11 @@ pub const LIVE_CHATGPT_TEXT_STAMPS_FILE: &str = "chatgpt-text.stamps";
 pub const DRAW_PAINT_STAMPS_FILE: &str = "draw-paint.stamps";
 /// Gate drawing replay only: `NativeShell`'s content-free rest timing, beside its paint stamps.
 pub const DRAW_REST_STAMPS_FILE: &str = "draw-rest.stamps";
-/// Gate drawing replay only: `1` makes the replay's three timing steps start with their speech.
+/// Gate narrated drawing replay only: when `NativeShell` predicted each step's speech would start,
+/// beside its paint stamps.
+pub const DRAW_ONSET_STAMPS_FILE: &str = "draw-onset.stamps";
+/// Gate drawing replay only: `1` makes the replay's three timing steps start with their speech,
+/// which the shell plays as silence.
 pub const DRAW_NARRATED_ENV: &str = "KUMOCHI_DRAW_NARRATED";
 /// Builds with the drawing replay only: a Windows debug build, a `gate-draw-replay` Gate release or
 /// the macOS first-light debug build. `1` selects the screen marks replay, and `overlap` the same
