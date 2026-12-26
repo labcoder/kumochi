@@ -850,6 +850,7 @@ fn watch_platform(
         // The mouse worker makes its window on its own thread, and a start before that refuses.
         Os::screen_prepare(&route);
         if let Some(link) = link {
+            shell::fence_stops(link.input_fence());
             <Os as Keys>::watch(link, route, cuts);
         }
         backdrop

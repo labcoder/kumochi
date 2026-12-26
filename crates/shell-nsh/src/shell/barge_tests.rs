@@ -8,6 +8,7 @@ use async_channel::Receiver;
 use kumochi_protocol::message::{
     ControlToBrain, DataToBrain, DockPosition, GestureId, Incarnation, Phase, RunId, ThreadId,
 };
+use kumochi_shell_core::escape::Escape;
 use kumochi_shell_core::input::{Edge, Event, TalkHeld};
 use kumochi_shell_core::link::output::{ActiveRun, PairForTests, TurnBlock};
 use kumochi_shell_core::link::{LinkEvent, LinkHandle, Session};
@@ -23,7 +24,7 @@ use crate::platform::shell::capture_tests::connected_on;
 use crate::platform::shell::chat::compose::{self, StopFor};
 use crate::platform::shell::chat::{self, Host, Visit};
 use crate::platform::shell::tests::{active, open, settings_at};
-use crate::platform::shell::{HoldKey, NativeEvent, Next, Owed, Shell};
+use crate::platform::shell::{HoldKey, NativeEvent, Next, Owed, Pick, Shell};
 
 const R7: RunId = RunId(7);
 const G1: GestureId = GestureId(1);
@@ -598,6 +599,39 @@ fn a_stop_ends_the_hold_that_just_cut_the_answer_whatever_the_box_had_shown() {
         assert_eq!(speaking.key_downs(), [], "{case}: it never goes on");
         assert_eq!(speaking.shell.hold.barge.gesture(), None, "{case}");
         assert!(!speaking.shell.hold.state.owns(G1), "{case}");
+    }
+}
+
+/// With plain Esc refused, a Stop shown on the peek or in the tray ends the hold that has just cut
+/// Kumo off, whether the pump hears of the hold before the pick or after it. One shown for another
+/// connection ends nothing, and the hold goes on. Mutations: drop the pick while a hold takes Esc;
+/// end the hold whichever connection the Stop was for.
+#[test]
+fn a_peek_or_tray_stop_ends_the_hold_that_just_cut_the_speech() {
+    for (pair, heard_first) in [(1, true), (1, false), (2, true)] {
+        let case = format!("pair {pair} heard first {heard_first}");
+        let mut speaking = Speaking::new();
+        let speaks = Some((1, R7, speaking.t0 + Duration::from_secs(60)));
+        (speaking.shell.link.output()).speech_for_tests(|speech| speech.lease = speaks);
+        speaking.tick(speaking.t0);
+        speaking.shell.plain_escape.refused = true;
+        let shown = speaking.shell.escape_control(speaking.t0);
+        assert_eq!(shown, Some((Escape::Stop, 1)), "{case}");
+
+        let due = chord(&speaking.keys, &KEYS, Edge::Down, speaking.t0).expect("a deadline");
+        deliver(&speaking.keys, &KEYS, Event::Deadline, due);
+        speaking.shell.link.input_fence().stop_holds(pair);
+        if heard_first {
+            speaking.pump(due);
+        }
+        let pick = NativeEvent::Picked(Pick::Escape(Escape::Stop));
+        speaking.shell.native(pick, due);
+        speaking.pump(due);
+        (speaking.shell.link.output()).speech_for_tests(|speech| speech.lease = None);
+        speaking.quiet(due + RECHECK);
+        let goes_on = if pair == 1 { vec![] } else { vec![(G1, STAMP)] };
+        assert_eq!(speaking.key_downs(), goes_on, "{case}");
+        assert_eq!(speaking.shell.hold.state.owns(G1), pair != 1, "{case}");
     }
 }
 

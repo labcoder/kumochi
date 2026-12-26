@@ -434,7 +434,7 @@ pub(crate) trait Dock {
     fn tray_menu(
         ticket: Ticket,
         at: Self::TrayAnchor,
-        escape: Option<kumochi_shell_core::escape::Escape>,
+        escape: Option<(kumochi_shell_core::escape::Escape, u64)>,
         root: Owner,
         natives: &Sender<NativeEvent>,
     );

@@ -4259,7 +4259,7 @@ fn failed_keys_and_a_refused_plain_escape_put_the_shortcut_first_and_stop_below(
         (
             "Kumochi can’t hear your shortcut.",
             "Stop",
-            Some(Action::Escape(Escape::Stop)),
+            Some(Action::Escape(Escape::Stop, 1)),
             true
         )
     );
@@ -4281,7 +4281,7 @@ fn a_lost_chord_and_newer_keys_leave_the_own_plain_escape_lease_working() {
     );
     assert_eq!(
         peek_button(&mut shell),
-        Some(("Stop".into(), Some(Action::Escape(Escape::Stop)))),
+        Some(("Stop".into(), Some(Action::Escape(Escape::Stop, 1)))),
         "the refusal puts Esc's Stop on the peek"
     );
     let newer = KeyEffect::Ended(kumochi_protocol::message::GestureId(9));
@@ -4295,7 +4295,7 @@ fn a_lost_chord_and_newer_keys_leave_the_own_plain_escape_lease_working() {
     shell.native(NativeEvent::KeysLost(KeysLoss::Failed), Instant::now());
     assert_eq!(
         shell.escape_control(Instant::now()),
-        Some(Escape::Stop),
+        Some((Escape::Stop, 1)),
         "the lease's refusal stays shown"
     );
     assert_eq!(escape_asks(&mut shell), [], "the hold stays asked");
@@ -4407,7 +4407,7 @@ fn a_refused_plain_escape_puts_esc_on_the_peek_until_its_presses_end_the_drawing
     let [stop, clear] = [Escape::Stop, Escape::Clear];
     assert_eq!(
         refused(&mut shell, KeyEffect::EscapeRefused(true)),
-        Some(("Stop".to_owned(), Some(Action::Escape(stop)))),
+        Some(("Stop".to_owned(), Some(Action::Escape(stop, 1)))),
         "Windows refused the drawing's Esc, so the peek offers its stop"
     );
     let now = Instant::now();
@@ -4419,7 +4419,7 @@ fn a_refused_plain_escape_puts_esc_on_the_peek_until_its_presses_end_the_drawing
     assert_eq!(controls(&heard), [stopped(A, 1)], "the press stops it");
     assert_eq!(
         peek_button(&mut shell),
-        Some(("Clear".to_owned(), Some(Action::Escape(clear))))
+        Some(("Clear".to_owned(), Some(Action::Escape(clear, 1))))
     );
     press(&mut shell, stop);
     assert_eq!(
@@ -4449,7 +4449,7 @@ fn peek_stop_does_not_stop_a_run_for_stale_speech() {
     speaking_run(&mut shell);
     assert_eq!(
         refused(&mut shell, KeyEffect::EscapeRefused(true)),
-        Some(("Stop".to_owned(), Some(Action::Escape(Escape::Stop))))
+        Some(("Stop".to_owned(), Some(Action::Escape(Escape::Stop, 1))))
     );
     shell.session.as_ref().expect("the speech pair").close();
 
@@ -4504,7 +4504,9 @@ fn tray_menu(shell: &mut Shell) -> (tray::Ticket, Option<Escape>) {
         .owed
         .drain(..)
         .filter_map(|owed| match owed {
-            Owed::Next(Next::Tray(tray::Ask::Menu(ticket, _, escape))) => Some((ticket, escape)),
+            Owed::Next(Next::Tray(tray::Ask::Menu(ticket, _, escape))) => {
+                Some((ticket, escape.map(|(shown, _)| shown)))
+            }
             _ => None,
         })
         .collect();
@@ -4558,7 +4560,7 @@ fn refused_with_voice(jobs: &Jobs) -> (Shell, Receiver<ControlToBrain>) {
     let (mut shell, heard, _stage) = presented(jobs);
     assert_eq!(
         refused(&mut shell, KeyEffect::EscapeRefused(true)).map(|button| button.1),
-        Some(Some(Action::Escape(Escape::Stop))),
+        Some(Some(Action::Escape(Escape::Stop, 1))),
         "the peek offers the drawing's stop"
     );
     shell.link.output().begin_quiet(1);
@@ -4616,13 +4618,68 @@ fn a_pending_hold_takes_esc_before_the_peeks_control() {
         "Esc cancels the hold"
     );
     drop(controls(&heard));
-    let stop = Some(Action::Escape(Escape::Stop));
+    let stop = Some(Action::Escape(Escape::Stop, 1));
     assert_eq!(offered(&mut shell, now), (stop, Some(Escape::Stop)));
     assert_eq!(
         controls(&heard),
         [stopped(A, 1)],
         "and its pick stops the drawing"
     );
+}
+
+/// A Stop pressed on the peek after a hold was recognized, but before the peek could show it, ends
+/// that hold and then stops the drawing it was pressed for: a hold that listens, and one that waits
+/// for the speech it cut, whose fully written answer goes on drawing. Mutation: leave the hold in the
+/// way of the pick.
+#[test]
+fn a_peek_stop_ends_the_hold_it_marked_and_the_drawing() {
+    use kumochi_protocol::message::GestureId;
+    use kumochi_shell_core::link::output::{ActiveRun, PairForTests, TurnBlock};
+
+    use super::hold::tests::{key, recognize, warm};
+    let hold = GestureId(1);
+    for waits in [false, true] {
+        let jobs = Jobs::default();
+        let (mut shell, heard) = refused_with_voice(&jobs);
+        let now = Instant::now();
+        if waits {
+            shell.apply(LinkEvent::Data {
+                generation: 1,
+                message: DataToShell::ReplyWritten { run: RUN },
+                bytes: 2,
+            });
+            let pair = PairForTests {
+                session: 1,
+                block: TurnBlock::Speech,
+                active: Some(ActiveRun::Live(RUN)),
+                ready: false,
+                turns: false,
+            };
+            (shell.link.output()).speech_for_tests(|speech| speech.pair = Some(pair));
+            let recognized = HoldKey::Recognized {
+                gesture: hold,
+                generation: shell.link.microphone_gate().arm(hold),
+                qpc: 2,
+                checked: None,
+                cut: Some((RUN, true, None)),
+                pointer: None,
+            };
+            key(&mut shell, recognized, now);
+            assert_eq!(shell.hold_waiting(1), Some(hold));
+        } else {
+            warm(&mut shell, hold, now);
+            recognize(&mut shell, hold, None, now);
+            assert_eq!(shell.hold.state.escape_owner(), Some(hold));
+        }
+        drop(controls(&heard));
+
+        shell.link.set_recorded_generation(1);
+        shell.link.input_fence().stop_holds(1);
+        shell.native(NativeEvent::Picked(Pick::Escape(Escape::Stop)), now);
+        assert!(!shell.hold_takes_escape(), "waits {waits}: the hold ended");
+        let told = controls(&heard);
+        assert!(told.contains(&stopped(A, 1)), "waits {waits}: {told:?}");
+    }
 }
 
 #[test]
@@ -4640,7 +4697,7 @@ fn keys_that_cannot_hold_escape_put_esc_on_the_peek_too() {
     );
     assert_eq!(
         copy.action,
-        Some(Action::Escape(Escape::Stop)),
+        Some(Action::Escape(Escape::Stop, 1)),
         "nothing holds the drawing's Esc, so the peek offers its stop"
     );
     assert_eq!(escape_asks(&mut shell), [EscapeAsk::Release]);
@@ -4661,7 +4718,7 @@ fn an_unwired_escape_role_puts_esc_on_the_peek_and_never_asks_a_hold() {
     );
     shell.native(NativeEvent::Tick, Instant::now());
     let (_, action) = peek_button(&mut shell).expect("the drawing's copy");
-    assert_eq!(action, Some(Action::Escape(Escape::Stop)));
+    assert_eq!(action, Some(Action::Escape(Escape::Stop, 1)));
     let press = NativeEvent::Picked(Pick::Escape(Escape::Stop));
     assert!(shell.native(press, Instant::now()).is_none());
     assert_eq!(controls(&heard), [stopped(A, 1)], "the press stops it");
@@ -4692,7 +4749,7 @@ fn a_held_escape_newer_keys_or_a_playing_sample_take_the_control_away() {
     let jobs = Jobs::default();
     let (mut shell, _heard, _stage) = presented(&jobs);
     let button = |shell: &mut Shell, effect| refused(shell, effect).and_then(|(_, action)| action);
-    let shown = Some(Action::Escape(Escape::Stop));
+    let shown = Some(Action::Escape(Escape::Stop, 1));
     assert_eq!(button(&mut shell, KeyEffect::EscapeRefused(true)), shown);
     assert_eq!(
         button(&mut shell, KeyEffect::EscapeRefused(false)),

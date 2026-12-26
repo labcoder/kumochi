@@ -51,7 +51,7 @@ pub(crate) enum Reply {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Ask {
     /// The menu at the clicked anchor, mirroring the peek's Esc control while it shows.
-    Menu(Ticket, TrayAnchor, Option<Escape>),
+    Menu(Ticket, TrayAnchor, Option<(Escape, u64)>),
     Question(Ticket),
     Saving(Ticket),
     SaveFailed(Ticket),
@@ -420,11 +420,21 @@ impl Shell {
                 ]);
                 None
             }
-            Pick::Escape(shown) if self.escape_control(now) == Some(shown) => {
-                self.escape(Panel::Closed, now);
+            Pick::Escape(shown) => {
+                // A hold the press ended goes first, since it would take the Esc.
+                if shown == Escape::Stop {
+                    self.drain_hold_gave_way(now);
+                    let held = self.hold.state.escape_owner();
+                    if let Some(held) = held.filter(|held| self.link.hold_stopped(*held)) {
+                        self.retire_selected_hold(held);
+                    }
+                }
+                if (self.escape_control(now)).is_some_and(|(control, _)| control == shown) {
+                    self.escape(Panel::Closed, now);
+                }
                 None
             }
-            Pick::Retry(_) | Pick::Escape(_) => None,
+            Pick::Retry(_) => None,
             Pick::Quit => {
                 self.ask_tray_quit();
                 None

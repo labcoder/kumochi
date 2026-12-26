@@ -2,7 +2,7 @@
 //! back.
 
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use async_channel::Sender;
@@ -13,7 +13,7 @@ use kumochi_scene::theme::Theme;
 use kumochi_shell_core::escape::{Escape, EscapeAsk, SpeechEscapeOwner};
 use kumochi_shell_core::input::TalkHeld;
 use kumochi_shell_core::key_paste::{Attempt, KeyWriteResult};
-use kumochi_shell_core::link::{LinkHandle, Session};
+use kumochi_shell_core::link::{InputFence, LinkHandle, Session};
 use kumochi_shell_core::onboarding::Welcome;
 use kumochi_shell_core::platform::clipboard::KeyClipboardResult;
 use kumochi_shell_core::platform::screen_watch::{Changed, Unstarted};
@@ -94,6 +94,25 @@ pub(crate) enum Pick {
     /// The tray's Settings item, at the destination it names.
     Settings(SettingsTarget),
     Quit,
+}
+
+/// The link's fence, for a Stop on the peek or in the tray, whose press no view hears.
+static STOPS: OnceLock<InputFence> = OnceLock::new();
+
+/// Keeps the process's one `fence`, before the first peek or menu.
+pub(crate) fn fence_stops(fence: InputFence) {
+    STOPS.get_or_init(|| fence);
+}
+
+impl Pick {
+    /// A press of the peek's Esc control `shown` for connection `pair`, there or in the tray. Stop
+    /// ends the holds recognized by now before the pump hears it, as the box's does.
+    pub(crate) fn escape(shown: Escape, pair: u64) -> Self {
+        if let (Escape::Stop, Some(fence)) = (shown, STOPS.get()) {
+            fence.stop_holds(pair);
+        }
+        Self::Escape(shown)
+    }
 }
 
 /// What reaches the pump beside the link: the UI thread's answers, their deadlines, the bound

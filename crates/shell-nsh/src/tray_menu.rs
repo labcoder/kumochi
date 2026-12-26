@@ -44,7 +44,7 @@ impl Labels {
         &self,
         position: usize,
         retry: Option<u64>,
-        escape: Option<Escape>,
+        escape: Option<(Escape, u64)>,
     ) -> TrayMenu<'_> {
         TrayMenu {
             open: Some(&self.open),
@@ -52,7 +52,7 @@ impl Labels {
             settings: Some(&self.settings),
             position_menu: &self.position_menu,
             positions: &self.positions,
-            escape: escape.and_then(|escape| match escape {
+            escape: escape.and_then(|(escape, _)| match escape {
                 Escape::Stop => Some(self.stop.as_str()),
                 Escape::Clear => Some(self.clear.as_str()),
                 _ => None,
@@ -67,13 +67,17 @@ impl Labels {
 
 /// The pump's pick for the tray's `pick`, while Retry offers `offer` and the menu showed
 /// `escape`; the pump drops an Esc pick the peek no longer shows.
-pub(crate) fn picked(pick: TrayPick, offer: Option<u64>, escape: Option<Escape>) -> Option<Pick> {
+pub(crate) fn picked(
+    pick: TrayPick,
+    offer: Option<u64>,
+    escape: Option<(Escape, u64)>,
+) -> Option<Pick> {
     Some(match pick {
         TrayPick::Open => Pick::Open,
         TrayPick::OpenWindow => Pick::Window(Tab::Chat),
         TrayPick::Settings => Pick::Settings(SettingsTarget::Row(Row::ShowScreen)),
         TrayPick::Position(index) => Pick::Position(*DockPosition::ALL.get(index)?),
-        TrayPick::Escape => Pick::Escape(escape?),
+        TrayPick::Escape => escape.map(|(shown, pair)| Pick::escape(shown, pair))?,
         TrayPick::Retry => Pick::Retry(offer?),
         TrayPick::Quit => Pick::Quit,
     })
@@ -106,14 +110,52 @@ mod tests {
     fn the_peeks_esc_control_is_mirrored_with_its_word() {
         let labels = Labels::english();
         let words = [Escape::Stop, Escape::Clear, Escape::Dismiss]
-            .map(|escape| labels.menu(0, None, Some(escape)).escape);
+            .map(|escape| labels.menu(0, None, Some((escape, 1))).escape);
         assert_eq!(words, [Some("Stop"), Some("Clear"), None]);
         assert_eq!(labels.menu(0, None, None).escape, None);
         assert!(matches!(
-            picked(TrayPick::Escape, None, Some(Escape::Clear)),
+            picked(TrayPick::Escape, None, Some((Escape::Clear, 1))),
             Some(Pick::Escape(Escape::Clear))
         ));
         assert!(picked(TrayPick::Escape, Some(7), None).is_none());
+    }
+
+    /// Stop on the peek or in the tray ends the holds recognized by its press, before the pump hears
+    /// it, on the connection it was shown for alone; Clear ends none. Mutations: leave the holds to
+    /// the pump; ask no connection; let Clear end them.
+    #[test]
+    fn a_stop_on_the_peek_or_in_the_tray_ends_the_holds_recognized_by_its_press() {
+        use kumochi_protocol::message::GestureId;
+        use kumochi_shell_core::link::LinkHandle;
+        use kumochi_shell_core::presence::geometry::peek::{Action, Hit, Press};
+
+        use crate::platform::shell::pointer::PeekPointer;
+
+        let (link, _data) = LinkHandle::recording();
+        crate::platform::shell::fence_stops(link.input_fence());
+        let peek = |shown, pair| {
+            let press = Press {
+                hit: Hit::Action(Action::Escape(shown, pair)),
+                touch_or_pen: false,
+            };
+            let pointer = PeekPointer::default();
+            pointer.press(Some(press), None);
+            assert!(pointer.release(Some(press)).is_some());
+        };
+        let tray = |shown, pair| {
+            assert!(picked(TrayPick::Escape, None, Some((shown, pair))).is_some());
+        };
+        let presses: [&dyn Fn(Escape, u64); 2] = [&peek, &tray];
+        for (press, hold) in presses.into_iter().zip([1, 2].map(GestureId)) {
+            let armed = link.microphone_gate().arm(hold);
+            assert!(armed.is_ok(), "{hold:?} is recognized");
+            link.track_input(hold);
+            press(Escape::Clear, 1);
+            press(Escape::Stop, 0);
+            assert!(link.input_is(hold) && !link.hold_stopped(hold), "{hold:?}");
+            press(Escape::Stop, 1);
+            assert!(!link.input_is(hold) && link.hold_stopped(hold), "{hold:?}");
+        }
     }
 
     #[test]
