@@ -1,6 +1,6 @@
 //! Strict `PresentMon` 2.6 v1/raw-QPC rows, and the first present on the dock's chain.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 use std::time::Duration;
@@ -42,6 +42,27 @@ pub(super) struct Seed {
     source: SeedSource,
 }
 
+/// The windows one launch showed while it was traced.
+#[derive(Debug, Default)]
+pub(super) struct Shown {
+    /// The dock's hit proxy, which shows only with its dock and never presents.
+    proxy: bool,
+    others: BTreeSet<usize>,
+}
+
+impl Shown {
+    /// Adds what one look saw: each visible window, and whether it is the proxy.
+    pub(super) fn note(&mut self, windows: &[(usize, bool)]) {
+        for &(window, proxy) in windows {
+            if proxy {
+                self.proxy = true;
+            } else {
+                self.others.insert(window);
+            }
+        }
+    }
+}
+
 /// Why a chain has no [`Seed`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Unmeasured {
@@ -68,9 +89,8 @@ fn parse(text: &str, expected_pid: u32) -> Result<PresentRows> {
     );
     let mut rows = Vec::new();
     let mut first_rows = Vec::new();
-    let mut swapchains = HashSet::new();
+    let mut latest = HashMap::new();
     let mut waiting = HashSet::new();
-    let mut identities = HashSet::new();
     for (index, line) in lines.enumerate() {
         let (source, interval) = parse_row(line, expected_pid, index + 2)
             .with_context(|| format!("invalid PresentMon row {}", index + 2))?;
@@ -78,12 +98,12 @@ fn parse(text: &str, expected_pid: u32) -> Result<PresentRows> {
             waiting.insert(source.present.swapchain);
         }
         let row = source.present;
-        ensure!(
-            identities.insert((row.swapchain, row.qpc)),
-            "duplicate PresentMon present"
-        );
-        if swapchains.insert(row.swapchain) {
-            first_rows.push(source);
+        match latest.insert(row.swapchain, row.qpc) {
+            None => first_rows.push(source),
+            Some(before) => ensure!(
+                before < row.qpc,
+                "a chain's PresentMon rows are repeated or out of time order"
+            ),
         }
         rows.push(row);
     }
@@ -236,9 +256,16 @@ fn csv_fields(line: &str) -> Result<Vec<String>> {
 }
 
 impl PresentRows {
-    /// The dock's chain: the one that waited for the display and showed a present. A hosted fill
-    /// shader's own visual never waits, so it is not taken for the dock even when it is alone.
-    pub(super) fn dock(&self) -> Result<u64> {
+    /// The dock's chain: the one that waited for the display and showed a present, in a launch
+    /// that `shown` no window but the dock. The windows are what tie it to the dock: `PresentMon`
+    /// omits a chain that presents once, so a dock that did would leave another window's chain
+    /// alone here, and only a visible window's present is shown. A hosted fill shader's own visual
+    /// never waits, so it is not taken for the dock even when it is alone.
+    pub(super) fn dock(&self, shown: &Shown) -> Result<u64> {
+        ensure!(
+            shown.proxy && shown.others.len() == 1,
+            "the dock wasn't the only window the launch showed: {shown:?}"
+        );
         let mut waiting = self.waiting.iter().copied();
         let dock = waiting
             .next()
@@ -420,9 +447,55 @@ mod tests {
         assert_eq!(shown(dropped), None, "a dropped row proves no display");
     }
 
+    fn shown(windows: &[(usize, bool)]) -> Shown {
+        let mut shown = Shown::default();
+        shown.note(windows);
+        shown
+    }
+
+    /// `PresentMon` writes no row for a chain that presented once. So when the dock did, and
+    /// another window presented twice, the other window's chain is the only one in the trace.
+    #[test]
+    fn a_lone_chain_is_the_docks_only_when_no_other_window_showed() {
+        let rows = parse(&csv(&waiting(&row(101, 20, Presented, "1"))), 35620).unwrap();
+        assert_eq!(rows.dock(&shown(&[(1, false), (9, true)])).unwrap(), 20);
+        for (windows, why) in [
+            (
+                shown(&[(1, false), (2, false), (9, true)]),
+                "a second window showed",
+            ),
+            (shown(&[(2, false)]), "a window that isn't the dock"),
+            (shown(&[(9, true)]), "no dock was seen"),
+        ] {
+            assert!(rows.dock(&windows).is_err(), "{why}");
+        }
+    }
+
+    #[test]
+    fn a_chains_rows_must_be_in_time_order() {
+        let rows = |first, second| {
+            parse(
+                &csv(&[
+                    seed_row(first, 10, "20", "20"),
+                    seed_row(150, 20, "20", "20"),
+                    seed_row(second, 10, "20", "20"),
+                ]
+                .concat()),
+                35620,
+            )
+        };
+        assert!(rows(122, 222).is_ok(), "chains may interleave");
+        assert!(rows(222, 122).is_err(), "a later present came first");
+        assert!(rows(122, 122).is_err(), "one present twice");
+    }
+
     #[test]
     fn the_dock_is_the_one_chain_that_waited_and_showed_a_present() {
-        let dock = |rows: &[String]| parse(&csv(&rows.concat()), 35620).unwrap().dock();
+        let dock = |rows: &[String]| {
+            parse(&csv(&rows.concat()), 35620)
+                .unwrap()
+                .dock(&shown(&[(1, false), (9, true)]))
+        };
         let hosted = row(100, 30, Presented, "1");
         assert_eq!(
             dock(&[hosted.clone(), waiting(&row(101, 10, Presented, "1"))]).unwrap(),

@@ -42,8 +42,8 @@ fn class_name(window: HWND) -> String {
     String::from_utf16_lossy(name.get(..length).unwrap_or_default())
 }
 
-/// Finds the child's one presence proxy, the old shell's window.
-pub(crate) fn owned_proxy(child: &mut Child) -> Result<Window> {
+/// The visible top-level windows of process `owner`.
+fn visible_windows(owner: u32) -> Result<Vec<HWND>> {
     struct Search {
         pid: u32,
         found: Vec<HWND>,
@@ -54,17 +54,13 @@ pub(crate) fn owned_proxy(child: &mut Child) -> Result<Window> {
         let search = unsafe { &mut *search };
         // SAFETY: EnumWindows supplies the window handle for this callback.
         let visible = unsafe { IsWindowVisible(window) }.as_bool();
-        if visible && pid(window) == search.pid && class_name(window).ends_with("-presence") {
+        if visible && pid(window) == search.pid {
             search.found.push(window);
         }
         BOOL::from(true)
     }
-    ensure!(
-        child.try_wait()?.is_none(),
-        "owned child exited before window discovery"
-    );
     let mut search = Search {
-        pid: child.id(),
+        pid: owner,
         found: Vec::new(),
     };
     // SAFETY: collect receives a live exclusive search pointer for this synchronous enumeration.
@@ -74,13 +70,38 @@ pub(crate) fn owned_proxy(child: &mut Child) -> Result<Window> {
             LPARAM((&raw mut search).expose_provenance().cast_signed()),
         )
     }?;
+    Ok(search.found)
+}
+
+/// Whether `window` is a dock's hit proxy.
+fn is_proxy(window: HWND) -> bool {
+    class_name(window).ends_with("-presence")
+}
+
+/// Each visible top-level window of process `owner`, by its handle's number, and whether it is the
+/// dock's hit proxy.
+pub(crate) fn shown(owner: u32) -> Result<Vec<(usize, bool)>> {
+    Ok(visible_windows(owner)?
+        .into_iter()
+        .map(|window| (window.0.addr(), is_proxy(window)))
+        .collect())
+}
+
+/// Finds the child's one presence proxy, the old shell's window.
+pub(crate) fn owned_proxy(child: &mut Child) -> Result<Window> {
     ensure!(
-        search.found.len() == 1,
+        child.try_wait()?.is_none(),
+        "owned child exited before window discovery"
+    );
+    let mut found = visible_windows(child.id())?;
+    found.retain(|&window| is_proxy(window));
+    ensure!(
+        found.len() == 1,
         "expected exactly one owned session window, found {}",
-        search.found.len()
+        found.len()
     );
     Ok(Window {
-        hwnd: search.found[0],
+        hwnd: found[0],
         pid: child.id(),
     })
 }

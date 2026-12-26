@@ -101,7 +101,7 @@ tasks:
                     CPU is percent of one core, not the whole machine;
                     three 2s saturated-thread trials calibrate the highest cycle rate
                     before launch; cycles CPU is the gate, GetProcessTimes stays beside it
-                    baseline builds that checkout's images and closes its own shell window
+                    baseline builds and measures that checkout's images
                     prebuilt verifies sibling release Gate images and never starts Cargo
   bench render      the renderer's hand-over measurement in release on the default adapter:
                     direct present, thread-less turn and stage thread, paced at the refresh

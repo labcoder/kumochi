@@ -4387,7 +4387,8 @@ impl Component for Shower {
 }
 
 /// Windows can refuse the app window outright, or fail to make one it had accepted and say nothing.
-/// Mutations: keep a window that never showed, or don't report it, so the next press opens nothing;
+/// Mutations: leave a window that never showed open until the next press, or don't report it, so the
+/// next press opens nothing;
 /// ask again under an id that was given up; give up one that did show.
 #[test]
 fn an_app_window_that_never_shows_is_given_up_and_the_next_press_opens_one() {
@@ -4452,15 +4453,25 @@ fn an_app_window_that_never_shows_is_given_up_and_the_next_press_opens_one() {
             )
         };
 
+        let closes = |core: &mut Core<crate::platform::TextEngine>, window| {
+            core.commit()
+                .into_iter()
+                .flat_map(|batch| batch.items)
+                .any(|item| matches!(item, MountItem::Delete { id } if id == window))
+        };
+
         let started = clock.now();
-        assert_eq!(press(&mut core, 1).is_none(), refused);
-        if !refused {
+        let first = press(&mut core, 1);
+        assert_eq!(first.is_none(), refused);
+        if let Some(first) = first {
             let before = APP_SHOWN_BY.saturating_sub(Duration::from_millis(1));
             clock.advance_to(started + before);
             core.run_component_tasks();
             assert!(reports.is_empty(), "it has its five seconds");
+            assert!(!closes(&mut core, first), "nor is it closed before");
             clock.advance_to(started + APP_SHOWN_BY);
             core.run_component_tasks();
+            assert!(closes(&mut core, first), "closed at the limit");
         }
         assert!(given_up(), "refused: {refused}");
         core.set_access(access(app_capabilities()));
@@ -4477,5 +4488,6 @@ fn an_app_window_that_never_shows_is_given_up_and_the_next_press_opens_one() {
         clock.advance_to(clock.now() + APP_SHOWN_BY);
         core.run_component_tasks();
         assert!(reports.is_empty(), "a window that showed stays");
+        assert!(!closes(&mut core, window), "and stays open");
     }
 }

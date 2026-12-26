@@ -807,9 +807,15 @@ Each launch works like this:
   chain that never waits is a fill shader's own visual, which NativeShell hosts once it has
   settled ([shell-nsh.md](shell-nsh.md)). No waiting chain, or several, leaves the launch
   unmeasured rather than guessed.
+- The trace doesn't name windows, so the run also looks at the launch's visible windows every
+  10 ms until the trace stops. If it saw any but the dock and the dock's hit proxy, the launch is
+  unmeasured: a dock that presented once has no row, and another window's chain could stand in for
+  it. `windows.txt` keeps what it saw. A window that shows and hides between two looks isn't seen.
 - PresentMon 2.6 leaves out each chain's first present. From that chain's first CSV row the run
   derives it: present = `QPCTime − msBetweenPresents`, displayed = the row's display time
-  `− msBetweenDisplayChange`, in checked QPC arithmetic. The present needs only its own positive
+  `− msBetweenDisplayChange`, in checked QPC arithmetic. If a lost graphics device made the dock a
+  new chain after a single present, that first present is missed and the time reads late, never
+  early. A chain's rows must be in time order. The present needs only its own positive
   interval. When the row is dropped, or its display interval is zero, `NA` or would put the
   display before the present, the display is unmeasured (`NA` in `cold.tsv`), never inferred.
   `seed.txt` keeps the raw row.

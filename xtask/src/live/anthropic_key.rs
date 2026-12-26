@@ -385,18 +385,12 @@ fn supervise(
     let image = std::fs::canonicalize(brain.get_program()).context("the gate brain's image")?;
     let mut brain = brain.spawn().context("starting the gate brain")?;
     let pipe = Pipe::Control.name(platform::gate_pipe::session_id()?);
-    let listen = Instant::now() + LISTEN;
-    while !platform::gate_pipe::listening(&pipe) {
-        ensure!(
-            brain.try_wait()?.is_none(),
-            "the gate brain exited before it listened"
-        );
-        ensure!(
-            Instant::now() < listen,
-            "the gate brain didn't listen in {LISTEN:?}"
-        );
-        thread::sleep(POLL);
-    }
+    await_limited(
+        || Ok(brain.try_wait()?.is_none()),
+        || platform::gate_pipe::listening(&pipe),
+        tap,
+        LISTEN,
+    )?;
     let mut child = shell.spawn().context("starting the gate shell")?;
     let ours = [brain.id(), child.id()];
     let mut cursor = 0;
@@ -427,14 +421,17 @@ fn supervise(
             Ok(false) => anyhow!(
                 "another product process started while the launch quit; the shell and brain were ended"
             ),
-            Ok(true) if Instant::now() >= deadline => anyhow!(
-                "the launch didn't exit in {STEP:?} after its last step; the shell and brain were \
-                 ended"
-            ),
-            Ok(true) => {
-                thread::sleep(POLL);
-                continue;
-            }
+            Ok(true) => match quiet_after(tap, cursor) {
+                Err(error) => error,
+                Ok(()) if Instant::now() >= deadline => anyhow!(
+                    "the launch didn't exit in {STEP:?} after its last step; the shell and brain \
+                     were ended"
+                ),
+                Ok(()) => {
+                    thread::sleep(POLL);
+                    continue;
+                }
+            },
         };
         return crate::session::combine([
             Err(error),
@@ -442,6 +439,41 @@ fn supervise(
             crate::live::end(&mut brain),
         ]);
     }
+    quiet_after(tap, cursor)
+}
+
+/// Waits until the brain listens and has started its tap, so the shell never starts, and no key is
+/// asked for, beside a brain that ignores its slice. One build setting, debug assertions, turns on
+/// both the brain's request limits and its tap, in the same crate; without it the brain listens all
+/// the same, records nothing and has no limit.
+fn await_limited(
+    mut running: impl FnMut() -> Result<bool>,
+    listening: impl Fn() -> bool,
+    tap: &Path,
+    limit: Duration,
+) -> Result<()> {
+    let deadline = Instant::now() + limit;
+    loop {
+        let listens = listening();
+        if listens && File::open(tap).is_ok_and(|mut file| tap::read_header(&mut file).is_ok()) {
+            return Ok(());
+        }
+        ensure!(running()?, "the gate brain exited before it listened");
+        ensure!(
+            Instant::now() < deadline,
+            if listens {
+                "the gate brain listens but didn't start its tap, so its request limits aren't \
+                 proven; build it with debug assertions"
+            } else {
+                "the gate brain didn't listen in time"
+            }
+        );
+        thread::sleep(POLL.min(limit));
+    }
+}
+
+/// Fails if the brain reported anything after the last step but a key that is ready or gone.
+fn quiet_after(tap: &Path, cursor: usize) -> Result<()> {
     let after = &read(tap)?[cursor..];
     ensure!(
         after
@@ -913,6 +945,51 @@ mod tests {
             !quits(&[(1, 0, false), (30, 10, true)]),
             "a shell the brain relaunched"
         );
+    }
+
+    /// A brain built without debug assertions listens, but has no request limit and starts no tap.
+    #[test]
+    fn a_brain_that_listens_without_its_tap_is_refused() {
+        let dir = scratch::dir("anthropic-key-limited");
+        let path = dir.join("tap.bin");
+        let ready = |running: bool, listening: bool| {
+            await_limited(
+                || Ok(running),
+                || listening,
+                &path,
+                Duration::from_millis(1),
+            )
+        };
+        assert!(ready(true, true).is_err(), "no tap");
+        fs::write(&path, "not a tap").expect("tap");
+        assert!(ready(true, true).is_err(), "not a tap's header");
+        let mut header = Vec::new();
+        tap::write_header(&mut header).expect("header");
+        fs::write(&path, header).expect("tap");
+        assert!(ready(true, false).is_err(), "it doesn't listen yet");
+        assert!(ready(false, false).is_err(), "it exited");
+        ready(true, true).expect("a limited brain that listens");
+    }
+
+    #[test]
+    fn a_record_after_the_last_step_stops_the_quit() {
+        let dir = scratch::dir("anthropic-key-quitting");
+        let path = dir.join("tap.bin");
+        let mut bytes = Vec::new();
+        tap::write_header(&mut bytes).expect("header");
+        fs::write(&path, &bytes).expect("tap");
+        quiet_after(&path, 0).expect("nothing more");
+        let error = Record {
+            pipe: Pipe::Control,
+            direction: Direction::ToShell,
+            op: "Error".to_owned(),
+            len: 0,
+            payload: None,
+        };
+        tap::write(&mut bytes, &error).expect("written");
+        fs::write(&path, &bytes).expect("tap");
+        assert!(quiet_after(&path, 0).is_err());
+        quiet_after(&path, 1).expect("a step already took it");
     }
 
     #[test]

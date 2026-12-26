@@ -3,6 +3,8 @@
 use std::fs::{self, File};
 use std::io::Write as _;
 use std::path::Path;
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail, ensure};
@@ -10,10 +12,10 @@ use anyhow::{Context as _, Result, bail, ensure};
 use super::{
     Images,
     capture::{Capture, guarded_wait},
-    present::Seed,
+    present::{Seed, Shown},
 };
 use crate::hermetic::{Prebuilt, Run};
-use crate::platform::{self, Process, gate_capture};
+use crate::platform::{self, Process, gate_capture, input_session};
 use crate::session;
 
 /// How long each trace records after the launch: far past the budget, so a slow dock is measured
@@ -21,6 +23,8 @@ use crate::session;
 const RECORD: Duration = Duration::from_secs(3);
 /// When the shell quits on its own, after the trace has stopped and its rows are read.
 const QUIT_MS: u64 = 8_000;
+/// How often the launch's windows are looked at.
+const LOOK: Duration = Duration::from_millis(10);
 
 pub(in crate::gate) fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
     let transcript = args
@@ -137,6 +141,7 @@ fn launch(images: &Images, output: &Path, guard: &impl Fn() -> Result<()>) -> Re
     };
     let deadline = Instant::now() + Duration::from_secs(25);
     let pid = child.id();
+    let windows = Windows::watch(pid);
     let mut helpers = Vec::new();
     let prepared: Result<_> = (|| {
         trace.bind(pid)?;
@@ -147,10 +152,12 @@ fn launch(images: &Images, output: &Path, guard: &impl Fn() -> Result<()>) -> Re
         Ok(clock)
     })();
     let rows = trace.finish(guard);
+    let shown = windows.finish();
     let stopped = session::stop_product(Some(&mut child), None, helpers, deadline);
     let failures = [
         prepared.as_ref().err(),
         rows.as_ref().err(),
+        shown.as_ref().err(),
         stopped.as_ref().err(),
     ]
     .into_iter()
@@ -159,19 +166,51 @@ fn launch(images: &Images, output: &Path, guard: &impl Fn() -> Result<()>) -> Re
     .collect::<Vec<_>>();
     ensure!(failures.is_empty(), "{}", failures.join("; "));
     let clock = prepared?;
-    let rows = rows?;
+    let (rows, shown) = (rows?, shown?);
+    fs::write(output.join("windows.txt"), format!("{shown:?}\n"))?;
     let seed = rows
-        .seed(rows.dock()?, clock.frequency)
+        .seed(rows.dock(&shown)?, clock.frequency)
         .map_err(|status| anyhow::anyhow!("first dock seed unmeasured: {status:?}"))?;
     fs::write(output.join("seed.txt"), format!("{seed:?}\n"))?;
     let sample = measure(&seed, &clock)?;
     fs::write(
         output.join("result.txt"),
         format!(
-            "{sample:?}\nmethod=creation to the first present on the dock's chain, the one chain that waited for the display. PresentMon omits a chain's first present, so its time comes from the first dock CSV row and that row's interval; seed.txt keeps both. A trace with no waiting chain, or several, is unmeasured. Display latency is reported separately, not gated. Prelaunch name filtering remains; suspended launch was not adopted. Latencies use OS-reported creation UTC mapped to QPC, with the full clock bracket retained. anchor_estimate_ms is not a physical lower bound: OS creation-timestamp granularity is outside the anchor bracket; only present conservative upper_ms gates.\n"
+            "{sample:?}\nmethod=creation to the first present on the dock's chain, the one chain that waited for the display, in a launch that showed no window but the dock (windows.txt). PresentMon omits a chain's first present, so its time comes from the first dock CSV row and that row's interval; seed.txt keeps both. A trace with no waiting chain, or several, or a launch that showed another window, is unmeasured. Display latency is reported separately, not gated. Prelaunch name filtering remains; suspended launch was not adopted. Latencies use OS-reported creation UTC mapped to QPC, with the full clock bracket retained. anchor_estimate_ms is not a physical lower bound: OS creation-timestamp granularity is outside the anchor bracket; only present conservative upper_ms gates.\n"
         ),
     )?;
     Ok(sample)
+}
+
+/// Looks at the windows a launch shows until its trace has stopped, on a thread of its own because
+/// the launch waits for other things meanwhile.
+struct Windows {
+    stop: mpsc::Sender<()>,
+    seen: JoinHandle<Result<Shown>>,
+}
+
+impl Windows {
+    fn watch(pid: u32) -> Self {
+        let (stop, stopped) = mpsc::channel();
+        let seen = thread::spawn(move || {
+            let mut shown = Shown::default();
+            loop {
+                let last = stopped.recv_timeout(LOOK) != Err(RecvTimeoutError::Timeout);
+                shown.note(&input_session::shown(pid)?);
+                if last {
+                    return Ok(shown);
+                }
+            }
+        });
+        Self { stop, seen }
+    }
+
+    fn finish(self) -> Result<Shown> {
+        drop(self.stop);
+        self.seen
+            .join()
+            .map_err(|_| anyhow::anyhow!("the window watch panicked"))?
+    }
 }
 
 #[derive(Debug)]

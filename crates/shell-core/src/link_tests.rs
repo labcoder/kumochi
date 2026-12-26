@@ -6945,7 +6945,8 @@ fn a_stop_quiets_a_reply_while_the_brains_data_waits_for_credit() {
         .expect("the reply opens the fake route");
     let run = RunId(1);
     let mut interrupted = false;
-    let mut until = |label: &str, done: &mut dyn FnMut(bool, bool) -> bool| {
+    // One short block, under the first progress report, so the cut segment has a single receipt.
+    let mut until = |label: &str, done: &mut dyn FnMut(u64, bool) -> bool| {
         let limit = Instant::now() + PATIENCE;
         loop {
             for event in events.try_iter() {
@@ -6959,19 +6960,23 @@ fn a_stop_quiets_a_reply_while_the_brains_data_waits_for_credit() {
                     _ => {}
                 }
             }
-            let mut samples = [0.0; 48];
-            playback.render(&mut samples);
-            let sounds = samples.iter().any(|sample| *sample != 0.0);
-            if done(sounds, interrupted) {
+            let block: &mut [f32] = if playback.handed() < 48 {
+                &mut [0.0; 48]
+            } else {
+                &mut []
+            };
+            playback.render(block);
+            if done(playback.presented_prefix(), interrupted) {
                 return;
             }
             assert!(Instant::now() < limit && session.open(), "{label}");
             thread::sleep(Duration::from_millis(2));
         }
     };
-    until("speech plays with more of it waiting", &mut |sounds, _| {
-        sounds && probe.data_blocked() && probe.data_credits().0 > 0
-    });
+    until(
+        "speech was heard with more of it waiting",
+        &mut |heard, _| heard > 0 && probe.data_blocked() && probe.data_credits().0 > 0,
+    );
     assert_eq!(probe.stop(), RunId(0));
 
     assert!(pipe.handle.send_control(
@@ -6989,7 +6994,9 @@ fn a_stop_quiets_a_reply_while_the_brains_data_waits_for_credit() {
                 .accepted_quiet()
                 .is_some_and(|(quiet, _)| quiet == run)
     });
-    until("the speaker is silent", &mut |sounds, _| !sounds);
+    let mut samples = [1.0; 48];
+    playback.render(&mut samples);
+    assert!(samples.iter().all(|sample| *sample == 0.0), "silent");
     assert_eq!(probe.data_credits().1, 0, "none of it waited for credit");
     let [receipt] = probe.retired(run)[..] else {
         panic!("one retirement for the cut segment");
