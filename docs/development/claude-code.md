@@ -186,11 +186,12 @@ run: there's no list of versions.
   Claude Code's opener runs as a child of the launch, so it inherits this environment and the
   brain's jobs. On Windows no browser came up, either with its own `rundll32 url,OpenURL` or with
   `BROWSER` set to explorer.exe. The cause is unconfirmed (OSC-244).
-- **Ownership.** The lane's `Run` owns the job and the root process for both calls and questions.
-  It borrows the policy's `LaunchData` into `platform::Launch` with the executable, working folder,
-  stdio and jobs. The listener shares the job for the peer check, not the process handle.
-  `Run` still requires a Windows-style job. The Mac stand-in exercises the guard in tests,
-  not a production job or a bridge.
+- **Ownership.** Calls and questions borrow `LaunchData` into `platform::Launch` and use
+  `platform::claude::Run` to start, wait and end under the account lock. Windows nests the
+  run job in the brain job and keeps the process handle private. The listener shares only
+  the job for its peer check. The Mac test adapter owns a guard instead of a job. A guard
+  that couldn't start the program reports that nothing ran, so the lane can retry.
+  The Mac host and bridge remain unavailable outside tests.
 
 ## Discovery and the lane
 

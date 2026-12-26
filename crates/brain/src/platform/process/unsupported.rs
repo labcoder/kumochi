@@ -6,6 +6,7 @@ use std::ffi::OsString;
 use std::io;
 use std::path::Path;
 use std::process::Child;
+#[cfg(any(test, not(target_os = "macos")))]
 use std::time::Duration;
 
 #[cfg(not(target_os = "macos"))]
@@ -168,6 +169,7 @@ pub fn spawn(_: &Launch<'_>) -> io::Result<Spawned> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
+#[cfg(test)]
 pub(crate) fn spawn_if(
     launch: &Launch<'_>,
     _: &dyn Fn() -> Option<Duration>,

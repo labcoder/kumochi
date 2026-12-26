@@ -1,24 +1,32 @@
 use std::fs::File;
-use std::io;
+use std::io::{self, PipeReader, PipeWriter};
 use std::path::Path;
 
 use super::Untrusted;
 
-#[cfg(not(all(test, target_os = "macos")))]
-pub(crate) use super::Helper as Child;
-#[cfg(all(test, target_os = "macos"))]
-pub(crate) use super::macos::claude_group::{Guard as Child, tests::spawn};
+#[cfg(windows)]
+mod job;
+#[cfg(windows)]
+pub(crate) use super::Job as Membership;
+#[cfg(not(windows))]
+pub(crate) struct Membership;
 
-#[cfg(not(all(test, target_os = "macos")))]
-pub(crate) fn spawn(
-    slot: &mut Option<Child>,
-    launch: &super::Launch<'_>,
-    _: &Lock,
-    remaining: &dyn Fn() -> Option<std::time::Duration>,
-) -> io::Result<crate::engines::claude_code::lane::StandardPipes> {
-    let child = super::spawn_if(launch, remaining)?;
-    *slot = Some(child.process);
-    Ok((child.stdin, child.stdout, child.stderr))
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) use super::macos::claude_group::{Run, tests::wait_for};
+#[cfg(windows)]
+pub(crate) use job::Run;
+#[cfg(all(windows, test))]
+pub(crate) use job::end_call;
+#[cfg(not(any(windows, all(test, target_os = "macos"))))]
+mod unsupported;
+#[cfg(not(any(windows, all(test, target_os = "macos"))))]
+pub(crate) use unsupported::Run;
+
+pub(crate) type StandardPipes = (Option<PipeWriter>, Option<PipeReader>, Option<PipeReader>);
+
+#[derive(Debug)]
+pub(crate) struct StartFailed {
+    pub(crate) needs_end: bool,
 }
 
 #[cfg(not(target_os = "macos"))]

@@ -11,13 +11,13 @@ use std::time::{Duration, Instant};
 
 use rustix::process::{Pid, Signal, getpgrp, getpid, getsid, kill_process};
 
+use super::recovery::{Recovery, Token};
 use super::{Guard, Image, POLL, supervise};
-use crate::engines::claude_code::lane::StandardPipes;
 use crate::platform::{self, Launch, Stdio, claude};
 use crate::test_support::Scratch;
 
 const LIMIT: Duration = Duration::from_secs(8);
-const GUARD: [&str; 4] = [
+pub(super) const GUARD: [&str; 4] = [
     "--exact",
     "platform::macos::claude_group::tests::guard_entry",
     "--ignored",
@@ -63,7 +63,11 @@ fn guard_entry() {
         return;
     }
     let control = UnixStream::from(io::stdin().as_fd().try_clone_to_owned().unwrap());
-    let exe = std::env::current_exe().unwrap();
+    let exe = if Path::new("missing-cli").exists() {
+        std::env::current_dir().unwrap().join("no-such-program")
+    } else {
+        std::env::current_exe().unwrap()
+    };
     let args = ROOT.map(OsString::from);
     let cwd = std::env::current_dir().unwrap();
     let env = [("FIXTURE".into(), "one=two".into())];
@@ -162,7 +166,7 @@ fn child_entry() {
     std::thread::sleep(LIMIT * 2);
 }
 
-fn wait_for(mut ready: impl FnMut() -> bool) {
+pub(crate) fn wait_for(mut ready: impl FnMut() -> bool) {
     let by = Instant::now() + LIMIT;
     while !ready() {
         assert!(Instant::now() < by);
@@ -188,38 +192,6 @@ fn guard<'a>(exe: &'a Path, args: &'a [OsString], cwd: &'a Path) -> Launch<'a> {
     }
 }
 
-pub(crate) fn spawn(
-    slot: &mut Option<Guard>,
-    launch: &Launch<'_>,
-    lock: &File,
-    remaining: &dyn Fn() -> Option<Duration>,
-) -> io::Result<StandardPipes> {
-    let exe = std::env::current_exe()?;
-    if launch.exe != exe
-        || !launch.args.is_empty()
-        || !launch.env.is_empty()
-        || launch.stdio != Stdio::Piped
-    {
-        return Err(io::ErrorKind::Unsupported.into());
-    }
-    let image = Image::verify(&exe, "always").ok_or(io::ErrorKind::PermissionDenied)?;
-    let args = GUARD.map(OsString::from);
-    let start = guard(&exe, &args, launch.cwd);
-    let (input, stdin) = io::pipe()?;
-    let (stdout, output) = io::pipe()?;
-    let (stderr, error) = io::pipe()?;
-    let files = [
-        OwnedFd::from(input),
-        OwnedFd::from(output),
-        OwnedFd::from(error),
-    ]
-    .map(File::from);
-    let run = slot.insert(Guard::prepare(&start, lock, files.each_ref(), remaining)?);
-    let root = run.suspended(remaining)?;
-    run.resume(root, &image, remaining)?;
-    Ok((Some(stdin), Some(stdout), Some(stderr)))
-}
-
 #[test]
 fn a_guard_finishes_the_group_even_when_the_root_exits_first() {
     let dir = Scratch::trusted("claude-group");
@@ -239,7 +211,7 @@ fn a_guard_finishes_the_group_even_when_the_root_exits_first() {
     let root = run.suspended(&left).unwrap();
     run.resume(root, &image, &left).unwrap();
     drop(lock);
-    assert_eq!(run.wait(by).unwrap().code(), Some(17));
+    assert_eq!(run.wait(by).unwrap().unwrap().code(), Some(17));
     assert!(dir.dir().join("descendant-started").exists());
     wait_for(|| claude::lock(&path).is_some());
 }
@@ -296,12 +268,31 @@ fn started(cwd: &Path, budget: Duration) -> Guard {
 }
 
 #[test]
+fn a_program_that_could_not_start_needs_no_retirement() {
+    let dir = fixture();
+    fs::write(dir.dir().join("missing-cli"), []).unwrap();
+    let guard = prepared(dir.dir());
+    let by = Instant::now() + LIMIT;
+    assert!(
+        guard
+            .suspended(&|| by.checked_duration_since(Instant::now()))
+            .is_err()
+    );
+    assert!(guard.end().expect("no program to retire").is_none());
+    assert!(guard.exit_code().is_err());
+    wait_for(|| claude::lock(&dir.dir().join("lock")).is_some());
+}
+
+#[test]
 fn a_root_that_exits_alone_reports_its_own_status() {
     let dir = fixture();
     let guard = started(dir.dir(), LIMIT);
     fs::write(dir.dir().join("release"), []).unwrap();
-    assert_eq!(guard.wait(Instant::now() + LIMIT).unwrap().code(), Some(0));
-    assert!(claude::lock(&dir.dir().join("lock")).is_some());
+    assert_eq!(
+        guard.wait(Instant::now() + LIMIT).unwrap().unwrap().code(),
+        Some(0)
+    );
+    wait_for(|| claude::lock(&dir.dir().join("lock")).is_some());
 }
 
 #[test]
@@ -313,7 +304,7 @@ fn a_non_reaping_notification_handler_does_not_abandon_a_live_group() {
     let ended = guard.end();
     fs::write(dir.dir().join("release"), []).unwrap();
     wait_for(|| claude::lock(&dir.dir().join("lock")).is_some());
-    assert_eq!(ended.unwrap().signal(), Some(libc::SIGKILL));
+    assert_eq!(ended.unwrap().unwrap().signal(), Some(libc::SIGKILL));
 }
 
 #[test]
@@ -347,8 +338,8 @@ fn stop_after_grant_confirms_retirement_even_without_reading_the_ack() {
     let (mut guard, _) = pending(dir.dir());
     let deadline = super::qpc_at(LIMIT).unwrap();
     guard.control.write_all(&deadline.to_ne_bytes()).unwrap();
-    assert_eq!(guard.end().unwrap().signal(), Some(libc::SIGKILL));
-    assert!(claude::lock(&dir.dir().join("lock")).is_some());
+    assert_eq!(guard.end().unwrap().unwrap().signal(), Some(libc::SIGKILL));
+    wait_for(|| claude::lock(&dir.dir().join("lock")).is_some());
 }
 
 #[test]
@@ -358,7 +349,7 @@ fn a_late_grant_is_refused_without_losing_custody() {
     let image = Image::verify(&std::env::current_exe().unwrap(), "always").unwrap();
     wait_for(|| super::exited(guard.pid).unwrap());
     assert!(guard.resume(pid, &image, &|| Some(LIMIT)).is_err());
-    assert_eq!(guard.end().unwrap().signal(), Some(libc::SIGKILL));
+    assert_eq!(guard.end().unwrap().unwrap().signal(), Some(libc::SIGKILL));
     assert!(!dir.dir().join("entered").exists());
 }
 
@@ -368,11 +359,13 @@ fn an_expired_grant_gets_no_resume_ack() {
     let (mut guard, _) = pending(dir.dir());
     guard.control.write_all(&1_u64.to_ne_bytes()).unwrap();
     let by = Instant::now() + LIMIT;
-    let answer = super::receive::<1>(&guard.control, &|| {
-        by.checked_duration_since(Instant::now())
-    });
-    assert_eq!(answer.unwrap(), [0]);
-    assert_eq!(guard.end().unwrap().signal(), Some(libc::SIGKILL));
+    guard
+        .read_through(super::OFFER + 1, &|| {
+            by.checked_duration_since(Instant::now())
+        })
+        .unwrap();
+    assert_eq!(guard.reply.borrow()[super::OFFER], 0);
+    assert_eq!(guard.end().unwrap().unwrap().signal(), Some(libc::SIGKILL));
     assert!(!dir.dir().join("entered").exists());
 }
 
@@ -382,7 +375,7 @@ fn a_job_control_stop_is_not_an_exit() {
     fs::write(dir.dir().join("pause"), []).unwrap();
     let guard = started(dir.dir(), LIMIT);
     assert!(!guard.exits_within(Duration::from_millis(300)).unwrap());
-    assert_eq!(guard.end().unwrap().signal(), Some(libc::SIGKILL));
+    assert_eq!(guard.end().unwrap().unwrap().signal(), Some(libc::SIGKILL));
 }
 
 #[test]
@@ -461,8 +454,84 @@ fn the_guard_enforces_the_grant_deadline_without_a_stop() {
     let dir = fixture();
     let guard = started(dir.dir(), Duration::from_secs(2));
     assert!(guard.exits_within(LIMIT).unwrap());
-    assert!(guard.wait(Instant::now()).unwrap().code().is_none());
-    assert!(claude::lock(&dir.dir().join("lock")).is_some());
+    assert!(
+        guard
+            .wait(Instant::now())
+            .unwrap()
+            .unwrap()
+            .code()
+            .is_none()
+    );
+    wait_for(|| claude::lock(&dir.dir().join("lock")).is_some());
+}
+
+#[test]
+fn only_the_suspended_execution_can_be_signalled_on_guard_loss() {
+    let dir = fixture();
+    let (guard, root) = pending(dir.dir());
+    let mut token = Token::suspended(root).unwrap();
+    assert_eq!(
+        token.recover(None).unwrap_err().kind(),
+        io::ErrorKind::Unsupported
+    );
+    let recovery = Recovery::lookup();
+    assert_eq!(recovery.is_some(), objc2::available!(macos = 14.2));
+    let Some(recovery) = recovery else {
+        guard.end().unwrap();
+        return;
+    };
+    let mut stale = Token(token.0);
+    stale.0[28] ^= 1;
+    assert!(stale.recover(Some(&recovery)).is_err());
+    token.recover(Some(&recovery)).unwrap();
+    assert_eq!(
+        guard
+            .wait(Instant::now() + LIMIT)
+            .unwrap()
+            .unwrap()
+            .signal(),
+        Some(libc::SIGKILL)
+    );
+    assert!(!dir.dir().join("entered").exists());
+}
+
+#[test]
+fn losing_the_guard_before_resume_releases_the_suspended_childs_lock() {
+    let Some(recovery) = Recovery::lookup() else {
+        return;
+    };
+    let dir = fixture();
+    let lock = dir.dir().join("lock");
+    let (guard, root) = pending(dir.dir());
+    let mut cleanup = Token::suspended(root).unwrap();
+    assert!(!super::exited(guard.pid).unwrap());
+    kill_process(guard.pid, Signal::KILL).unwrap();
+    let result = guard.wait(Instant::now() + LIMIT);
+    let released = claude::lane_lock(&lock, &|| true).is_some();
+    if !released {
+        cleanup.recover(Some(&recovery)).unwrap();
+        wait_for(|| claude::lock(&lock).is_some());
+    }
+    assert!(released);
+    assert!(result.is_err());
+    assert!(!dir.dir().join("entered").exists());
+}
+
+#[test]
+fn an_unread_resume_ack_also_disarms_recovery_when_the_guard_dies() {
+    let dir = fixture();
+    let lock = dir.dir().join("lock");
+    let (mut guard, _) = pending(dir.dir());
+    let deadline = super::qpc_at(LIMIT * 2).unwrap();
+    guard.control.write_all(&deadline.to_ne_bytes()).unwrap();
+    wait_for(|| dir.dir().join("entered").exists());
+    wait_for(|| rustix::io::ioctl_fionread(&guard.control).unwrap() == 1);
+    assert!(!super::exited(guard.pid).unwrap());
+    kill_process(guard.pid, Signal::KILL).unwrap();
+    assert!(guard.end().is_err());
+    assert!(claude::lane_lock(&lock, &|| true).is_none());
+    fs::write(dir.dir().join("release"), []).unwrap();
+    wait_for(|| claude::lock(&lock).is_some());
 }
 
 #[test]

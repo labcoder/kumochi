@@ -29,7 +29,8 @@ use crate::context::ToolSchema;
 use crate::coordinator::BuildKey;
 use crate::engines::ToolName;
 use crate::engines::claude_code::audit::AuditGate;
-use crate::platform::{self, ClientRefused, Instance, Job, PipeServer};
+use crate::platform::claude::Membership;
+use crate::platform::{self, ClientRefused, Instance, PipeServer};
 
 /// The MCP versions this server speaks; a client asking for another gets the first.
 const PROTOCOL_VERSIONS: [&str; 4] = ["2025-06-18", "2025-11-25", "2025-03-26", "2024-11-05"];
@@ -73,7 +74,7 @@ impl Listener {
     /// The listener is used up: there's never a second accept, refusals included.
     pub(crate) async fn serve(
         mut self,
-        job: &Job,
+        membership: &Membership,
         brain_exe: &Path,
         launch: LaunchContext<'_>,
     ) -> SessionEnd {
@@ -83,7 +84,7 @@ impl Listener {
         ) {
             return SessionEnd::NoClient;
         }
-        let end = match platform::bridge_peer(&self.server, job, brain_exe) {
+        let end = match platform::bridge_peer(&self.server, membership, brain_exe) {
             Ok(_client) => session(&mut self.server, self.launch, &launch).await,
             Err(refused) => SessionEnd::Refused(refused),
         };
