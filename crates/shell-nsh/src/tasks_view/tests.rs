@@ -538,6 +538,7 @@ fn the_search_field_says_search_and_is_named_for_tasks() {
     let (mut core, items) = mounted(ready(Vec::new(), 0));
     let (field, placeholder) = items
         .iter()
+        .rev()
         .find_map(|item| match item {
             MountItem::Input { id, config } => Some((*id, config.placeholder.clone())),
             _ => None,

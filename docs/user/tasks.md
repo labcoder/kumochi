@@ -17,6 +17,8 @@ task** under the field, or pressing any other task, opens it in the panel: what 
 goes to it until you choose **All tasks** or another tab. **Next** goes to the following task
 that needs you. **New task** starts a separate conversation, saved and named from its first
 message. Each one keeps its own unsent words, so words you typed to Kumo stay with Kumo.
+On a small display, or with large text, a task shows one line of its title and at most two of its last
+message until you press it. On the smallest, search and **New task** scroll away with the list.
 
 In a window at least 720 points wide, Tasks shows Needs you, Working and Done side by side, with
 Earlier under Done and each column's count on top; **Show sleeping** adds Sleeping as a fourth

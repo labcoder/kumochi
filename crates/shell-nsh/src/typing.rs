@@ -246,7 +246,7 @@ fn count_slot(count: impl Fn() -> u32 + Copy + 'static) -> impl IntoElement {
         .child(when(move || count() > 0, move || count_chip(count)))
 }
 
-/// The height from which a host has room for a second row under its header's first.
+/// The height from which a host has room for a second row under its header's first, at default text.
 const TALL: f32 = 240.0;
 const HEADER_GAP: f32 = 12.0;
 pub(crate) const ICON_GAP: f32 = 8.0;
@@ -261,6 +261,12 @@ pub(crate) enum EndShows {
     DismissIcon,
     WindowIcon,
     Nothing,
+}
+
+/// How tall the window that is rendering is, once it says.
+pub(crate) fn host_height() -> Memo<Option<Points>> {
+    let window = current_window();
+    computed(move || window.state().map(|state| state.content_bounds.size.height))
 }
 
 /// The end of the header, by the size of the window it is in. The app's `window()` is another
@@ -278,7 +284,11 @@ impl HeaderEnd {
     pub(crate) fn mounted() -> Self {
         let window = current_window();
         let content = computed(move || window.state().map(|state| state.content_bounds.size));
-        let tall = computed(move || content.get().is_none_or(|size| size.height >= px(TALL)));
+        let tall = computed(move || {
+            content
+                .get()
+                .is_none_or(|size| size.height >= px(TALL * font_scale()))
+        });
         let lead = signal(f32::INFINITY);
         let shows = computed(move || {
             let Some(size) = content.get().filter(|_| !tall.get()) else {
@@ -309,9 +319,10 @@ impl HeaderEnd {
         }
     }
 
-    /// For a host whose button keeps its words at any height.
+    /// For a host whose button keeps its words at any height, on a second row where they need one.
     pub(crate) fn in_words(self) -> Self {
         Self {
+            tall: computed(|| true),
             shows: computed(|| EndShows::Words),
             ..self
         }
@@ -374,7 +385,7 @@ pub(crate) fn header(
         );
     view()
         .flex_row()
-        // shortcut: default text, and a host under 240 points tall, keep one row, so a first
+        // shortcut: default text, and a host too short for two (`TALL`), keep one row, so a first
         // waiting task never adds one; a dock too narrow for it clips the host's button.
         .style_with(move |s| {
             if font_scale() > 1.0 && end.tall.get() {
@@ -628,10 +639,26 @@ const ACTION_GAP_MIN: f32 = 2.0;
 /// What the talk keys leave the model chip at 100% text; past it their names are cut.
 const CHIP_MIN: f32 = 64.0;
 
+/// The dock's height at default text where the display has room for it.
+const FULL_HOST: f32 = 600.0;
+
+/// Whether the window that is rendering is shorter than the dock is for its text size where the
+/// display has the room. There the draft comes before a task's heading and the recovery card, and a
+/// closed task card is cut.
+pub(crate) fn short_for_text() -> Memo<bool> {
+    let height = host_height();
+    computed(move || {
+        // Half a point under, since the dock's height is rounded to whole pixels.
+        (height.get()).is_some_and(|height| height < px(FULL_HOST * font_scale() - 0.5))
+    })
+}
+
 /// How a page with the message box under it shares a height too short for all of it. The place kept
 /// for Dismiss one… closes first. Then the box and its rows come first, then three lines of the
-/// conversation, then the whole recovery card, which scrolls with the box where it doesn't fit. The
-/// heading takes what they leave, with its name on one line, and scrolls away for the rest.
+/// conversation, then the draft in a short dock (`FULL_HOST`), then the whole recovery card, which
+/// scrolls with the box where it doesn't fit, and once the draft took its room until that draft is
+/// sent or cleared. The heading takes what they leave, with its name on one line, and scrolls away
+/// for the rest.
 #[derive(Clone, Copy)]
 pub(crate) struct Room {
     height: Signal<Option<Points>>,
@@ -653,6 +680,11 @@ pub(crate) struct Room {
     short_name: Signal<bool>,
     /// A recovery card is mounted.
     carded: Signal<bool>,
+    /// The card's buttons, and whether one has the focus.
+    pub(crate) moves: ElementRef,
+    acting: Signal<bool>,
+    /// A short dock's box holds a draft.
+    drafting: Memo<bool>,
     shares_footer: Memo<bool>,
     /// The heading's name is being edited, so its new height scrolls nothing.
     naming: Memo<bool>,
@@ -682,6 +714,15 @@ impl Room {
                 own_slot_min()
             }
         });
+        let short = short_for_text();
+        let drafting =
+            computed(move || short.get() && state.editor.draft.with(|draft| !draft.is_empty()));
+        let (moves, acting) = (element_ref(), signal(false));
+        moves.on_focus_in(move || acting.set(true));
+        moves.on_focus_out(move || acting.set(false));
+        // The draft took the card's room. It holds while the draft shrinks, so the card doesn't
+        // come and go as someone types.
+        let displaced = signal(false);
         let room = Self {
             height,
             spare,
@@ -695,14 +736,25 @@ impl Room {
             tight: signal(false),
             short_name: signal(false),
             carded,
+            moves,
+            acting,
+            drafting,
             shares_footer: computed(move || {
-                spare
-                    .get()
-                    .is_some_and(|spare| spare < reading_min() + under.get())
+                displaced.get()
+                    || (spare.get()).is_some_and(|spare| spare < reading_min() + under.get())
             }),
             naming: computed(naming),
             page: element_ref(),
         };
+        effect(move || {
+            if !carded.get() || !drafting.get() {
+                displaced.set(false);
+            } else if let Some(spare) = spare.get()
+                && spare - (room.plate.get() - state.composer_min()) < reading_min() + under.get()
+            {
+                displaced.set(true);
+            }
+        });
         effect(move || {
             let (Some(all), Some(left)) = (room.spare.get(), room.beside_card()) else {
                 return;
@@ -797,6 +849,15 @@ impl Room {
         measured(self.card).child(card)
     }
 
+    /// What the footer holds over the question and the notices.
+    fn over_rows(self) -> Points {
+        if self.carded.get() {
+            self.card.get()
+        } else {
+            px(0.0)
+        }
+    }
+
     /// Latest's slot, which the card holds while it shows.
     fn latest(self) -> Points {
         if self.carded.get() || self.shares_footer() {
@@ -811,20 +872,31 @@ impl Room {
         left.min(self.heading.get() + self.list_min() + self.latest())
     }
 
-    /// The most a draft adds to the box while a card without room for all of it waits out of view.
+    /// The most a draft adds to the box in a short dock, or while a card without room for all of it
+    /// waits out of view.
     fn draft_max(self) -> Option<Points> {
         let left = self.spare.get()?;
-        (self.carded.get() && self.shares_footer()).then(|| left - self.page_floor(left))
+        if self.drafting.get() {
+            Some(left - left.min(self.list_min() + self.latest()))
+        } else {
+            (self.carded.get() && self.shares_footer()).then(|| left - self.page_floor(left))
+        }
     }
 
     /// The page's least height. Over a waiting card it takes all the draft leaves, so none of the
     /// card shows.
     fn page_min(self, composer_min: Points) -> Points {
-        self.beside_card()
-            .map_or(px(0.0), |left| match self.draft_max() {
-                Some(draft) => left - (self.plate.get() - composer_min).max(px(0.0)).min(draft),
-                None => self.page_floor(left),
-            })
+        let Some(left) = self.beside_card() else {
+            return px(0.0);
+        };
+        let beside_draft = self.draft_max().map(|most| {
+            (left - (self.plate.get() - composer_min).max(px(0.0)).min(most)).max(px(0.0))
+        });
+        match beside_draft {
+            Some(page) if self.shares_footer() => page,
+            Some(page) => page.min(self.page_floor(left)),
+            None => self.page_floor(left),
+        }
     }
 
     /// The heading over the conversation, in one viewport that rests at the conversation.
@@ -834,7 +906,12 @@ impl Room {
         heading: impl IntoElements,
         conversation: impl IntoElements,
     ) -> impl IntoElement {
-        rest_at_end(self.page, seat, move || self.naming.get_untracked());
+        rest_at_end(
+            self.page,
+            seat,
+            || None,
+            move || self.naming.get_untracked(),
+        );
         scroll()
             .element_ref(&self.page)
             .keep_content_mounted()
@@ -856,10 +933,16 @@ fn measured(height: Signal<Points>) -> View {
         .on_layout(move |frame: &nsh_core::Bounds<Points>| height.set(frame.size.height))
 }
 
-/// Keeps a viewport at its end, where the box or the newest words are, until the reader moves it.
-/// A move to another address starts there again.
-fn rest_at_end(element: ElementRef, seat: Memo<u64>, held: impl Fn() -> bool + 'static) {
+/// Keeps a viewport at its end, where the box or the newest words are, or no further than `notice`,
+/// until the reader moves it. A move to another address starts there again.
+fn rest_at_end(
+    element: ElementRef,
+    seat: Memo<u64>,
+    notice: impl Fn() -> Option<Points> + 'static,
+    held: impl Fn() -> bool + Copy + 'static,
+) {
     let (rested, last) = (stored(true), stored((px(0.0), px(0.0))));
+    let notice = computed(notice);
     watch_scroll(
         move || element.node(),
         move |sample| {
@@ -869,17 +952,26 @@ fn rest_at_end(element: ElementRef, seat: Memo<u64>, held: impl Fn() -> bool + '
                 return;
             }
             let end = (sample.content_size.height - sample.size.height).max(px(0.0));
+            let rest = notice.get_untracked().map_or(end, |start| start.min(end));
             let (was, at) = last.replace((end, sample.offset.y));
             if was == end || end <= px(0.0) {
                 // A layout can come before the platform says it did the last scroll.
                 if sample.offset.y != at || end <= px(0.0) {
-                    rested.with(|rested| *rested = sample.offset.y >= end - px(0.5));
+                    rested.with(|rested| *rested = sample.offset.y >= rest - px(0.5));
                 }
             } else if rested.get() && !held() {
-                element.scroll_to_end(false);
+                element.scroll_to_offset(rest, false);
             }
         },
     );
+    // The card over a notice can be measured after the notice is laid out.
+    effect(move || {
+        let start = notice.get();
+        let (end, _) = last.get();
+        if end > px(0.0) && rested.get() && !held() {
+            element.scroll_to_offset(start.map_or(end, |start| start.min(end)), false);
+        }
+    });
     effect(move || {
         seat.get();
         if !rested.replace(true) {
@@ -895,26 +987,63 @@ struct FooterScroll {
     following: Memo<bool>,
     reminder: Memo<Option<String>>,
     reading: Memo<bool>,
+    /// Where a question or notice over the box starts, until someone types on past it.
+    notice: Memo<Option<Points>>,
+    typed: Signal<bool>,
     position: Stored<(Points, Points)>,
 }
 
 impl FooterScroll {
-    fn new(field: ElementRef, state: &BoxState, shared: Memo<bool>) -> Self {
+    fn new(field: ElementRef, state: &BoxState, shared: Memo<bool>, room: Room) -> Self {
         let BoxState {
-            editor, admitted, ..
+            editor,
+            admitted,
+            composer,
+            ..
         } = *state;
         let focused = signal(false);
         field.on_focus_in(move || focused.set(true));
         field.on_focus_out(move || focused.set(false));
         let reminder = computed(move || editor.reminded());
+        let said = computed(move || {
+            let (held, asking) = composer.with(|c| (c.held.is_some(), c.asking.is_some()));
+            [held, asking, room.refused.get()]
+        });
+        let (typed, before) = (signal(false), stored([false; 3]));
+        effect(move || {
+            let now = said.get();
+            // One that goes, as a refusal does with the first edit, isn't read again.
+            if now
+                .into_iter()
+                .zip(before.replace(now))
+                .any(|(now, was)| now && !was)
+            {
+                typed.set(false);
+            }
+        });
         let scroll = Self {
             element: element_ref(),
             focused,
             following: computed(move || admitted.get() && focused.get()),
             reminder,
             reading: computed(move || shared.get() && reminder.with(Option::is_some)),
+            notice: computed(move || {
+                (!typed.get() && said.get().contains(&true)).then(|| room.over_rows())
+            }),
+            typed,
             position: stored((px(0.0), px(0.0))),
         };
+        // The platform shows a button as it takes the focus, not as the footer changes around it.
+        let laid = stored((px(0.0), px(0.0)));
+        watch_scroll(
+            move || scroll.element.node(),
+            move |sample| {
+                let now = (sample.size.height, sample.content_size.height);
+                if laid.replace(now) != now && room.acting.get() {
+                    room.moves.reveal(RevealOptions::default().animated(false));
+                }
+            },
+        );
         watch_scroll(
             move || {
                 (scroll.following.get() || scroll.reading.get())
@@ -945,7 +1074,13 @@ impl FooterScroll {
     }
 
     fn reveal(self) {
-        self.element.scroll_to_end(false);
+        let Some(start) = self.notice.get_untracked() else {
+            return self.element.scroll_to_end(false);
+        };
+        let (offset, end) = self.position.get();
+        if offset < start.min(end) {
+            self.element.scroll_to_offset(start.min(end), false);
+        }
     }
 
     fn reveal_if_away(self) {
@@ -995,16 +1130,20 @@ pub(crate) fn field(
     let boxed = *state;
     let composer_min = computed(move || boxed.composer_min());
     let shares_footer = computed(move || room.shares_footer());
-    let footer = FooterScroll::new(field, state, shares_footer);
-    // A reminder or a question over the box is read from its start.
-    rest_at_end(footer.element, address, move || {
-        footer.reminder.with_untracked(Option::is_some)
-            || composer.with_untracked(|c| c.asking.is_some())
-    });
+    let footer = FooterScroll::new(field, state, shares_footer, room);
+    // What is said over the box is read from its start. A reminder reveals itself, and so does a
+    // focused button of the card.
+    rest_at_end(
+        footer.element,
+        address,
+        move || footer.notice.get(),
+        move || footer.reminder.with_untracked(Option::is_some) || room.acting.get_untracked(),
+    );
     let (offline, refusal) = notice_rows(state, inset, footer, room);
     let changed = closing_on_edit(composer, compose.clone(), changed);
     let events = BoxEvents {
         changed: move |words: &str| {
+            footer.typed.set(true);
             footer.reveal_if_away();
             changed(words);
         },

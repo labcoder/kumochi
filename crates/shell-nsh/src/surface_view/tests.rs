@@ -708,6 +708,7 @@ impl<const WINDOW: bool, const RTL: bool> nsh_core::element::Component for Sized
             targets: None,
         };
         let end = HeaderEnd::mounted();
+        let end = if WINDOW { end.in_words() } else { end };
         view()
             .size_full()
             .flex_col()
@@ -845,6 +846,20 @@ fn header_frames(
     );
     core.set_tokens(tokens);
     at_text_size(&mut core, width, scale);
+    if window {
+        // The pop-out at its smallest, which keeps its button's words.
+        let extent = Extent::new(Points(width), Points(480.0));
+        let bounds = nsh_core::Bounds::new(nsh_core::Point::default(), extent);
+        core.set_environment(nsh_core::element::Environment {
+            window: extent,
+            font_scale: scale,
+            window_state: Some(nsh_core::desktop::WindowState::new(
+                bounds,
+                nsh_core::desktop::WindowPlacement::default(),
+            )),
+            ..Default::default()
+        });
+    }
     core.mount_root(&match (window, rtl) {
         (false, false) => nsh_core::element::Root::new::<Sized<false, false>>(|| ()),
         (false, true) => nsh_core::element::Root::new::<Sized<false, true>>(|| ()),

@@ -1913,7 +1913,8 @@ while he is ready. Short of room, the state word gives way first: it is cut to o
 ellipsis, down to nothing if need be, while the host's button, Open as window or Back to the
 dock, keeps its width. Above default text, a button that no longer fits takes the word with it to
 a second row, and the header grows to hold it; Kumo's place and the tabs stay in the first. At
-default text, or in a host under 240 points tall, the header keeps one row. Above default text the
+default text, or in a dock under 240 points tall times the text size (`TALL`), the header keeps one
+row; the pop-out's wraps at any height, since its button keeps its words. Above default text the
 Tasks count keeps its place while it is nothing, so a count never moves the button between rows,
 and a count past 99 reads 99+.
 `presence::navigation::Navigation` holds the tab and Settings section;
@@ -2233,23 +2234,30 @@ the message box takes the focus if the link held it.
 Each move is admitted on the list's visit and spends nothing. The card is a polite live region.
 `typing::Room` shares a height too short for everything, in this order: the message box at its
 smallest with its question and notices, three lines of the conversation with the space Copy keeps
-under the newest message, the whole card, then a task's heading. So as the room
-below the header shrinks, the empty place kept for Dismiss one… closes, a task's name drops to one
+under the newest message, the draft in a short dock, the whole card, then a task's heading. So as the
+room below the header shrinks, the empty place kept for Dismiss one… closes, a task's name drops to one
 line (its tooltip has the whole name), the heading scrolls away above the conversation, and last the
 card leaves the view. It is never cut to part of itself, which hid its button (`Room::under` counts
 its measured height): it scrolls with the same mounted editor in one viewport, which rests with none
 of the card in view; the wheel and Tab bring all of its button. While it waits there, a draft still
 grows the box, out of the room past those three lines and the heading (`Room::draft_max`), so the
-page gives up what the draft takes (`Room::page_min`) and none of it shows the card. Only a mounted
-card counts (`Room::follow_card`): New task's page has none. The message under a failed Manage usage
+page gives up what the draft takes (`Room::page_min`) and none of it shows the card. A host under 600
+points tall times the text size (`short_for_text`), the dock's height where its display has the room, is
+short, with half a point to spare since the dock's height is rounded to whole pixels: there a draft
+takes the heading's room, then the card's. The card then leaves whole and stays out until the draft is
+sent or cleared, or the host is tall again, so it doesn't come and go as someone types; the wheel and
+Shift+Tab still bring it. While one of its buttons has the focus, that button stays in view as the
+room changes, and the card may leave once the focus moves on. A taller host keeps both beside a draft. Only a mounted card counts (`Room::follow_card`): New task's page has none. The message under a failed Manage usage
 is revealed, since it makes the card taller and can leave it no room.
 The heading and the conversation share the page's viewport, and the box and its rows the footer's, so
 scrolling one never moves the other. Both rest at their end, where the newest words and the box
-are, until the reader scrolls, and a move to another address starts there again. Pressing the
-Tasks tab with a task open brings its heading back. A dock under about 400 points tall can't
+are, until the reader scrolls. A question or notice over the box is never shortened: where it and the
+smallest box don't fit together, the footer rests at its start instead, and typing brings the box
+back until something new is said (`FooterScroll::notice`). A notice taller than the footer scrolls. A move to another address
+starts at the end again. Pressing the Tasks tab with a task open brings its heading back. A dock under about 400 points tall can't
 always give three lines: the box stays whole and the conversation takes what it leaves. The room
-below the header, not the length of the draft, decides which viewport can scroll. Focusing the editor
-returns the footer to the box. The footer also reveals an already focused editor when the dock
+below the header decides which viewport can scroll, and in a short dock the draft does too. Focusing the
+editor returns the footer to the box, or to the notice that rests over it. The footer also reveals an already focused editor when the dock
 admits it or the shared scroll range changes, including when the recovery card returns after the
 editor took focus. Scrolling away to read does not move focus or snap back; editing again reveals
 the same box. The header and virtual history stay outside the footer, and the editor's top
@@ -3306,6 +3314,14 @@ stateDiagram-v2
 - **Away.** A task deleted while the tab is away won't open on return.
 - **Empty.** With no task to list and no search, the tab shows "No tasks yet", its line and New
   task, centred, with Search hidden; a search that finds nothing keeps Search and its no-match line.
+- **Short dock.** Under 360 points tall (`SHORT_HOST`), Search and New task scroll with the cards.
+  Crossing that height makes a new Search field: its words stay, but its focus, selection, undo and
+  unfinished IME text don't, and the focus goes to the Tasks tab. In a host short for its text size
+  (`short_for_text`), a closed card shows one line of its title and at most two of its last message,
+  fewer where the list couldn't hold them (`closed_lines`); its accessible name keeps them whole, and
+  opening it shows them. Tab depends on this: only cards near the view are mounted, and a focused
+  card taller than the view doesn't scroll. A dock of 144 points (720p at 300%) is still too short for
+  Tab to reach the first card from New task; the wheel does.
 
 shortcut: the new task's line leaves out the model it starts on until the model picker (N-5). A new
 task a hold started isn't owed to `apply`, so leaving it before it is named returns to an empty New.
@@ -3910,7 +3926,8 @@ under it, the empty place closes (`Room::tight`), and the content moves down whe
 comes. The header stays where the overlay
 draws Kumo; Settings and the task list keep their whole height.
 
-A panel under 240 points tall, by its own window's height, uses header icons instead (`HeaderEnd`):
+A panel under 240 points tall times the text size, by its own window's height, uses header icons
+instead (`HeaderEnd`):
 **Dismiss one…**, then **Open as window**. Each keeps its whole name for a screen reader and in its
 tooltip. Where only one fits it is **Dismiss one…** if available, otherwise **Open as window**.
 Under about 335 points wide, or 410 at 150% text, neither fits. Point at the drawing or mark without

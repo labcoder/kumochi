@@ -1209,7 +1209,7 @@ pub(crate) fn content(
                     move || !shares_footer(),
                     move || latest(list, 0.0, || px(0.0)),
                 ))
-                .child(room.card(card::card(list, shown, shares_footer)))
+                .child(room.card(card::card(list, shown, room)))
         })
     });
     (history, footer)

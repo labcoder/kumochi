@@ -12,8 +12,8 @@ use nsh_base::{button, theme};
 use nsh_core::element::{
     Accessible, AdaptiveColor, Element, ElementRef, FontWeight, Interactive, IntoElement,
     IntoReactive, ParentElement, ReadSignal, SharedString, Signal, StyleRefinement, Styled,
-    cleanup, computed, each, effect, element_ref, provide_context, px, request_animation_frame,
-    scroll, signal, stored, text, untracked, use_context, view, when,
+    cleanup, computed, each, effect, element_ref, font_scale, provide_context, px,
+    request_animation_frame, scroll, signal, stored, text, untracked, use_context, view, when,
 };
 use nsh_core::{EllipsizeMode, LiveRegion, StampedEdit, SubmitBehavior};
 
@@ -23,13 +23,18 @@ use crate::platform::shell::chat::attach::Seen;
 use crate::platform::shell::chat::boxed::BoxTold;
 use crate::platform::shell::chat::compose::{self, kept_line};
 use crate::platform::shell::chat::tasks::{Card, CardLine, Cards, Opened};
-use crate::platform::typing_view::replace_question;
+use crate::platform::typing_view::{header_height, host_height, replace_question, short_for_text};
 use crate::ui::button::{Kind, action, action_button, compact, cut_to_fit, growing};
 use crate::ui::control::{Pressable, clear, focus_ring, inked};
 use crate::ui::focus::{self, keep_focus};
 use crate::ui::text::{body, heading, muted, muted_on_card};
 use crate::ui::theme::{Size, Tone, length, text_input};
 use crate::words::catalog;
+
+/// Under this height, in points, Search and New task scroll with the cards.
+const SHORT_HOST: f32 = 360.0;
+/// Between a card's title and its last message.
+const LINE_GAP: f32 = 4.0;
 
 /// The one open reply field's part, which the overview watches for the focus.
 #[derive(Clone, Copy)]
@@ -189,6 +194,11 @@ pub(crate) fn content(
     let boarding = move || wide() && cards.with(|c| !c.groups.is_empty());
     keep_focus(listed, move || !wide(), home.clone());
     keep_focus(on_board, boarding, home.clone());
+    // Search and New task scroll with the cards where they would leave the list too little room.
+    let short = short_host();
+    let (fixed, scrolled) = (element_ref(), element_ref());
+    keep_focus(fixed, move || !short(), home.clone());
+    keep_focus(scrolled, short, home.clone());
     // The open reply, wherever its card is: a page that drops the card drops the reply with it,
     // and the focus it held moves to the tab from here, since the card's own watch goes too.
     let reply = element_ref();
@@ -207,7 +217,8 @@ pub(crate) fn content(
                 && (wide() || !c.groups.iter().any(|(group, _)| *group == Group::Sleeping))
         })
     };
-    let (named, footed, boarded) = (
+    let (named_search, named, footed, boarded) = (
+        Rc::clone(&strings),
         Rc::clone(&strings),
         Rc::clone(&strings),
         Rc::clone(&strings),
@@ -223,46 +234,50 @@ pub(crate) fn content(
             })
         }
     };
+    let search_row = move || {
+        let (titled, searched, start) = (titled.clone(), searched.clone(), start.clone());
+        view()
+            .flex_row()
+            .items_center()
+            .gap(px(8.0))
+            .style_with(hidden_when_empty)
+            .child(when(wide, move || {
+                view()
+                    .flex_1()
+                    .child(heading(titled.clone(), Size::TextTitle, Size::LeadingTitle))
+            }))
+            .child(
+                text_input()
+                    .flex_1()
+                    .style_with(move |s| if wide() { s.max_w(px(240.0)) } else { s })
+                    .label(named_search.get(Text::SearchThreads))
+                    .placeholder(named_search.get(Text::TasksSearch))
+                    .value(search)
+                    .on_change(move |words: &str| {
+                        search.set(words.to_owned());
+                        searched(TasksInput::Search(words.to_owned()));
+                    })
+                    .h(px(36.0))
+                    .px(px(12.0))
+                    .rounded(px(10.0))
+                    .bg(|| theme().secondary)
+                    .focus_visible(focus_ring)
+                    .text_size(|| px(length(Size::TextBody, 14.0)))
+                    .line_height(|| px(length(Size::LeadingBody, 20.0))),
+            )
+            .child(new_task(start))
+    };
+    let over_list = search_row.clone();
     view()
         .size_full()
         .flex_col()
         .gap(px(16.0))
         .px(inset(28.0))
         .py(inset(20.0))
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap(px(8.0))
-                .style_with(hidden_when_empty)
-                .child(when(wide, move || {
-                    view().flex_1().child(heading(
-                        titled.clone(),
-                        Size::TextTitle,
-                        Size::LeadingTitle,
-                    ))
-                }))
-                .child(
-                    text_input()
-                        .flex_1()
-                        .style_with(move |s| if wide() { s.max_w(px(240.0)) } else { s })
-                        .label(strings.get(Text::SearchThreads))
-                        .placeholder(strings.get(Text::TasksSearch))
-                        .value(search)
-                        .on_change(move |words: &str| {
-                            search.set(words.to_owned());
-                            searched(TasksInput::Search(words.to_owned()));
-                        })
-                        .h(px(36.0))
-                        .px(px(12.0))
-                        .rounded(px(10.0))
-                        .bg(|| theme().secondary)
-                        .focus_visible(focus_ring)
-                        .text_size(|| px(length(Size::TextBody, 14.0)))
-                        .line_height(|| px(length(Size::LeadingBody, 20.0))),
-                )
-                .child(new_task(start)),
-        )
+        .child(when(
+            move || !short(),
+            move || over_list().element_ref(&fixed),
+        ))
         .child(when(empty, move || none_view(begin.clone())))
         .child(
             seam.bind(
@@ -284,6 +299,7 @@ pub(crate) fn content(
                     .flex_col()
                     .gap(px(20.0))
                     .pb(px(12.0))
+                    .child(when(short, move || search_row().element_ref(&scrolled)))
                     .child(first)
                     .child(second)
                     .child(
@@ -616,6 +632,33 @@ enum Face {
     Column,
 }
 
+/// Whether the window that is rendering is too short for Search to stay over the list.
+fn short_host() -> impl Fn() -> bool + Copy + 'static {
+    let height = host_height();
+    let short = computed(move || height.get().is_some_and(|height| height < px(SHORT_HOST)));
+    move || short.get()
+}
+
+/// The lines a closed card gives its last message in a host short for its text, beside one for its
+/// title: two, or what the list's view holds. A focused card taller than the view doesn't scroll, so
+/// the next one may never be mounted for Tab.
+fn closed_lines() -> impl Fn() -> Option<u32> + Copy + 'static {
+    let (height, short) = (host_height(), short_for_text());
+    let lines = computed(move || {
+        let height = height.get().filter(|_| short.get())?;
+        // While Search stays over the list, its host is tall enough for both lines.
+        let view = height - header_height() - px(2.0 * length(Size::PadPanel, 16.0));
+        let line = length(Size::LeadingBody, 20.0) * font_scale();
+        let left = view.0 - line - LINE_GAP;
+        Some(if left >= 2.0 * line {
+            2
+        } else {
+            u32::from(left >= line)
+        })
+    });
+    move || lines.get()
+}
+
 /// A group's header and its cards, in `face`.
 fn group_view<S: Fn(TasksInput) + Clone + 'static>(
     item: ReadSignal<(Group, Vec<Card>)>,
@@ -694,8 +737,11 @@ fn card_view(
     (state, send): (TasksState, impl Fn(TasksInput) + Clone + 'static),
 ) -> impl IntoElement {
     let id = card.with_untracked(|card| card.id);
+    let closed_lines = closed_lines();
     let pending = move || card.with(|card| card.pending);
     let open = move || group == Group::NeedsYou && state.answering.get() == Some(id);
+    // An open card shows its every word.
+    let cut = move || closed_lines().filter(|_| !open());
     // The overview hands the focus a closing reply held to the tab.
     let part = use_context::<Reply>().map_or_else(element_ref, |Reply(part)| part);
     let (replied, named) = (Rc::clone(&strings), Rc::clone(&strings));
@@ -723,7 +769,7 @@ fn card_view(
     let said = Rc::clone(&aside);
     let lines = view()
         .flex_col()
-        .gap(px(4.0))
+        .gap(px(LINE_GAP))
         .child(
             view()
                 .flex_row()
@@ -733,18 +779,19 @@ fn card_view(
                 .child(
                     body(move || card.with(|card| card.title.clone()))
                         .flex_1()
+                        .number_of_lines(move || u32::from(cut().is_some()))
                         .font_weight(FontWeight::SEMIBOLD),
                 )
                 .child(caption(move || aside()).text_color(muted_on_card)),
         )
         .child(when(
-            move || under && !last_line().is_empty(),
+            move || under && !last_line().is_empty() && cut() != Some(0),
             move || {
                 let line = body(last_line).text_color(muted_on_card).pl(px(24.0));
                 if group == Group::Done {
                     line.truncate()
                 } else {
-                    line
+                    line.number_of_lines(move || cut().unwrap_or(0))
                 }
             },
         ));
