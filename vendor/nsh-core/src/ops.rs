@@ -285,7 +285,7 @@ events! {
     BackProgress = "onBackProgress" as "": "A step of the system's back gesture that no modal takes, while the app listens (root only; Android 14 and later; payload: [`BackProgressEvent::payload`], `phase`, `progress` and `edge`).",
     FloatingCursor = "onFloatingCursor" as "": "The keyboard's trackpad (UIKit's floating cursor: the space bar held, two fingers on an iPad's keyboard) started, moved or ended on an input that listens, and leaves the input's own caret where it is: a Rust component that draws the caret itself, such as `RichEditor`, moves it (iOS 17 and later; payload: `phase`, `\"start\"`, `\"move\"` or `\"end\"`; `position`, but at the end, the trackpad's point in the input, which moves as the finger does).",
     Ready = "onReady": "A shader fill or effect drew its first frame for the current source (no payload; reported by the backend, once per source).",
-    SensitiveChange = "onSensitiveChange" as "": "A sensitive input's state changed (payload: `filled`, `shown`, `epoch`; never its text).",
+    SensitiveChange = "onSensitiveChange" as "": "A sensitive input's state changed (payload: `filled`, `shown`, `epoch`, `visit`; never its text).",
     PasteRequest = "onPasteRequest" as "": "The user pasted into an input whose `pasteBehavior` is `Request` (no payload; nothing was read).",
     InputWrite = "onInputWrite" as "": "A staged input write finished (payload: `stamp`, `shown`).",
 }

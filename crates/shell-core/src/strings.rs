@@ -1100,6 +1100,8 @@ texts! {
     AnthropicProvider => "anthropic-provider",
     AnthropicInlineIntro => "anthropic-inline-intro",
     AnthropicVerifyFirst => "anthropic-verify-first",
+    AnthropicCheckingSaved => "anthropic-checking-saved",
+    AnthropicEntryUnavailable => "anthropic-entry-unavailable",
     AnthropicPlaceholder => "anthropic-placeholder",
     AnthropicSubmit => "anthropic-submit",
     AnthropicVerified => "anthropic-verified",

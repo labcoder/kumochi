@@ -389,6 +389,32 @@ fn a_sensitive_input_reports_its_state_and_never_its_text() {
 }
 
 #[test]
+fn deleting_the_last_character_masks_the_next_draft() {
+    let s = Surface::new(Default::default());
+    s.record_events();
+    let (view, input) = sensitive_input(&s, 41, None);
+    focus(&view);
+    draft(&s, "x");
+    let mut log = Log::new();
+    let first = ticket(41, heard(&s, &mut log, 41));
+    assert!(WindowsEditors.show(first, true).unwrap().shown);
+    send_key(&input, VK_BACK.0, Modifiers::default());
+    process(&s, &view, &input);
+    let empty = heard(&s, &mut log, 41);
+    assert!(!empty.filled && !empty.shown);
+    draft(&s, "y");
+    assert_ne!(input.bits() & TXTBIT_USEPASSWORD, 0);
+    blur_all(&s);
+}
+
+fn seed(t: Ticket) -> Ticket {
+    let state = WindowsEditors
+        .fill(t, &SensitiveText::new("x".into()))
+        .unwrap();
+    ticket(t.node, state)
+}
+
+#[test]
 fn an_untouched_field_takes_a_reveal_and_a_fill_with_the_ticket_it_reported() {
     let surface = Surface::new(Default::default());
     surface.record_events();
@@ -402,7 +428,8 @@ fn an_untouched_field_takes_a_reveal_and_a_fill_with_the_ticket_it_reported() {
         log.last().map(|(_, kind, _)| *kind),
         Some(EventKind::PasteRequest)
     );
-    let shown = editors.show(ticket(41, first), true).expect("reveal");
+    assert_eq!(editors.show(ticket(41, first), true), Err(Refused::Stale));
+    let shown = editors.show(seed(ticket(41, first)), true).expect("reveal");
     assert!(shown.shown);
     let password = || {
         input
@@ -419,7 +446,7 @@ fn an_untouched_field_takes_a_reveal_and_a_fill_with_the_ticket_it_reported() {
         editors.show(ticket(41, first), true).map(|_| ()),
         Err(Refused::Stale)
     );
-    assert_eq!(text(editors.take(ticket(41, filled))), Ok("sk-1".into()));
+    assert_eq!(text(editors.take(ticket(41, filled))), Ok("xsk-1".into()));
 }
 
 #[test]
@@ -583,11 +610,11 @@ fn losing_the_focus_or_the_active_window_hides_and_stales_only_that_windows_fiel
     let (_other_view, _other) = sensitive_input(&b, 52, None);
     // Revealed from the eye, never focused; another field's reveal still queued.
     let revealed = editors
-        .show(ticket(50, heard(&a, &mut la, 50)), true)
+        .show(seed(ticket(50, heard(&a, &mut la, 50))), true)
         .expect("reveal");
-    let queued = ticket(51, heard(&a, &mut la, 51));
+    let queued = seed(ticket(51, heard(&a, &mut la, 51)));
     let elsewhere = editors
-        .show(ticket(52, heard(&b, &mut lb, 52)), true)
+        .show(seed(ticket(52, heard(&b, &mut lb, 52))), true)
         .expect("reveal");
     window_focus(&a, false);
     let after = heard(&a, &mut la, 50);
@@ -606,6 +633,7 @@ fn losing_the_focus_or_the_active_window_hides_and_stales_only_that_windows_fiel
     );
     // A revealed field that loses the focus hides, and the submit of Return comes after.
     window_focus(&a, true);
+    editors.clear(ticket(51, heard(&a, &mut la, 51))).unwrap();
     focus(&masked_view);
     draft(&a, "k1");
     let shown = editors
@@ -1357,7 +1385,7 @@ fn a_retained_window_loses_only_its_own_tickets_then_empties_on_hide() {
     let (_, _other) = sensitive_input(&surface, 82, None);
     let mut log = Log::new();
     let other = WindowsEditors
-        .show(ticket(82, heard(&surface, &mut log, 82)), true)
+        .show(seed(ticket(82, heard(&surface, &mut log, 82))), true)
         .unwrap();
     let _window = enter(&surface, 80).unwrap();
     focus(&field);
@@ -1420,17 +1448,18 @@ fn a_sensitive_input_retires_when_it_or_a_view_around_it_leaves() {
     );
     let attached = heard(&surface, &mut log, 61);
     assert_ne!(attached.epoch, before.epoch);
+    assert_ne!(attached.visit, before.visit);
     assert_eq!((attached.filled, attached.shown), (false, false));
     assert_eq!(editors.show(ticket(61, before), true), Err(Refused::Stale));
     assert_eq!(
-        editors
-            .show(ticket(61, attached), true)
-            .map(|state| state.shown),
-        Ok(true)
+        editors.show(ticket(61, attached), true),
+        Err(Refused::Stale)
     );
     focus(&view);
     draft(&surface, MARKER);
-    let shown = heard(&surface, &mut log, 61);
+    let shown = editors
+        .show(ticket(61, heard(&surface, &mut log, 61)), true)
+        .unwrap();
     assert!(shown.shown && shown.filled);
     mount(
         &surface,
@@ -1913,6 +1942,34 @@ fn typeahead_never_reads_an_editors_queued_character() {
         )),
         KeyMatch::None
     );
+}
+
+#[test]
+fn promotion_erases_ordinary_undo_and_keeps_the_placeholder_out_of_the_value() {
+    let s = Surface::new(Default::default());
+    s.record_events();
+    let (field, input) = mount_input(&s, 114, ROOT_ID, InputConfig::default());
+    focus(&field);
+    char_input(&s, "z");
+    assert_ne!(input.send(EM_CANUNDO, 0, 0).0.0, 0);
+    let mut sensitive = sensitive_config(None);
+    sensitive.placeholder = "••••••••".into();
+    config(&s, &field, &sensitive);
+    sync(&s);
+    let state = heard(&s, &mut Log::new(), 114);
+    assert!(!state.filled && !state.shown);
+    assert_eq!(input.send(EM_CANUNDO, 0, 0).0.0, 0);
+    assert!(input.placeholder_layout().is_some());
+    input.composing.set(Some((0, 1)));
+    assert!(input.placeholder_layout().is_none());
+    input.composing.set(None);
+    assert!(
+        super::super::accessible_value(&field)
+            .unwrap()
+            .text
+            .is_empty()
+    );
+    blur_all(&s);
 }
 
 #[test]

@@ -3550,8 +3550,10 @@ open. The panel revokes at the end of its opening, before the physical window fa
 **Dormant inline API key.** `Projection::read` leaves `inline` absent. The current shipped
 Paste flow and its disclosures are unchanged. The replacement row is shared by Welcome Connect
 and both Settings hosts. Only the editor and eye retire when removal consent opens; an ordinary
-status update does not rebuild the editor. A verified indication is eight placeholder dots and a
-label, never the stored key or its length. A new draft hides that indication. The eye is a named
+status update does not rebuild the editor. Eight placeholder dots mean a saved revision is known.
+They're never derived from the key. Only an authoritative Ready can add **Verified**. A recheck
+can show dots with a check in progress, an unconfirmed check or a refusal reason instead. A new
+draft, pending replacement, uncertain save, removal or temporary error hides the dots. The eye is a named
 toggle only for a draft, with no animation of the text. Its wrapper preserves pointer focus; a
 completed press spends the original intent only if its observation is still current.
 
@@ -3581,8 +3583,10 @@ Show permits before either queue runs again. Only a revoked Show can yield its p
 its late reply cannot release the replacement. Hide does not depend on a Show permit.
 A refusal or timeout can clear and report only
 on the original epoch. A returned take can also report on its own empty epoch, never on an
-unrelated empty observation such as Escape. Until the verify-before-save path
-is integrated, even a taken draft is discarded with temporary failure, never sent to the current
+unrelated empty observation such as Escape. A different editor visit revokes the request.
+A refusal is announced politely for ten seconds or until the next edit. The field remains
+editable. Until the verify-before-save path is integrated, even a taken draft is wiped
+and reported as a temporary failure, never sent to the current
 save-first path. Enabling the row needs both native adapters and the verified-commit owner;
 the latter must supply the submit origin, attempt, expiry, saved-key state and reconciliation.
 
@@ -5343,8 +5347,9 @@ compositions, pastes and drops. A submit keeps only its count, a key event keeps
 or the letter of a Ctrl or Cmd shortcut's fresh press (never with Alt or AltGr, never a release or
 a repeat, whose modifiers can come after the letter) and no code, and any other event
 passes only if it holds no string. On every node `SensitiveChange` carries exactly `filled`,
-`shown` and a whole `epoch`, and `PasteRequest` carries nothing. The text moves only through
-`take`, `fill`, `show` and `clear`. Each runs in order on the main thread after the turn that asked
+`shown`, a whole `epoch` and a whole `visit`. The visit identifies the editor across edits,
+focus changes, takes and clears. `PasteRequest` carries nothing. The operations are
+`take`, guarded `take_into`, `fill`, `show` and `clear`. Each runs in order on the main thread after the turn that asked
 (`run_on_main_thread`). A fill that runs at or past its deadline, on that thread's clock, is refused as `Stale` before the
 input changes. For a revocable operation, `sensitive::guarded(ticket, live)` checks the caller's
 permit on that thread and passes it to the backend to check again at mutation, including the
@@ -5353,6 +5358,14 @@ back to an ordinary edit. Losing the permit must not prevent native masking or c
 A backend refuses any operation as `Stale` when the input's epoch moved on
 since the app's `Ticket`. Epochs come from one process-wide counter, so a ticket can't match
 another input or incarnation. With no editors installed, every operation answers `Unsupported`.
+`take_into` writes untrimmed UTF-8 directly into the caller's storage. On Windows the
+existing wiped UTF-16 read rejects unmatched surrogates; an open composition refuses the take.
+On Mac the draft is UTF-8 and this responder doesn't support composition. Both recheck the
+permit before emptying. Overflow consumes the draft with zero output. Failure before writing
+leaves the destination alone; any failure after writing zeroes it. The caller wipes the
+whole allocation on drop, including abandoned requests and late replies. Deleting the last
+character remasks the next draft. An empty field refuses Show, including over saved dots.
+The placeholder is accessibility help on Windows and a placeholder on Mac, never a value.
 `SensitiveText` wipes its whole buffer on drop and prints `***`. The wipe (`sensitive::wipe`) is
 hand-rolled with volatile writes and a fence, as `zeroize` does it, because a vendored manifest
 can't add a dependency the vendored CI step would build. `pasteBehavior: request` asks a backend
@@ -5390,7 +5403,11 @@ minimize or close retire the field synchronously, before any exit animation. A f
 retained for a stack transition reports one blur after retirement; node removal stays quiet.
 Navigation skips transition images of sensitive subtrees. A ticket requires a live editor and
 no outstanding change or selection notification.
-If clearing fails the editor and its cached drawing are discarded; no draft is handed out twice.
+Promotion and clearing empty the undo buffer. If clearing fails, the editor and its cached
+drawing are discarded, reporting an empty new visit to the admitted listener before losing
+admission. The native buffer is then freed without a successful wipe. No draft is handed out
+twice. Wiping app storage cannot erase OS input events, clipboard history, native glyphs,
+revealed pixels, swap or process dumps.
 
 Typing belongs to the backend alone. The contract is C1–C6 in `nsh_core::sensitive`, and
 `sensitive::key_action` says what a key can be on each OS. On Windows, a key's removal decides

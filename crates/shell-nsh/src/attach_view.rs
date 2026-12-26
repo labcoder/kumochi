@@ -3,7 +3,6 @@
 //! pump's `ImageShown` and reports presses, each with the conversation and the image it was drawn
 //! for. Nothing here shows while images can't be attached.
 
-use std::f32::consts::{PI, TAU};
 use std::rc::Rc;
 
 use kumochi_shell_core::attach::{AttachId, NoPick, Press};
@@ -245,7 +244,9 @@ fn image_chip(attaching: &Attaching, chip: Memo<Option<(AttachId, Chip)>>) -> Vi
         ))
         .child(layer(
             preparing,
-            view().size(px(GLYPH)).child(when(preparing, spinner)),
+            view()
+                .size(px(GLYPH))
+                .child(when(preparing, glyph::spinner)),
         ));
     let remove_name = move || {
         if preparing() {
@@ -324,27 +325,6 @@ fn layer(shown: impl Fn() -> bool + 'static, content: impl IntoElement) -> View 
             s.opacity(if shown() { 1.0 } else { 0.0 })
         })
         .child(content)
-}
-
-/// Turns only while an image is prepared, and stands still with Reduce motion.
-fn spinner() -> impl IntoElement {
-    let arc = canvas(|| {
-        glyph::pen(theme().secondary_foreground)
-            .begin_path()
-            .arc(7.0, 7.0, 5.0, 0.0, TAU - PI / 2.0)
-            .stroke()
-    })
-    .size(px(GLYPH));
-    view()
-        .size(px(GLYPH))
-        .child(when(reduce_motion, {
-            let still = arc.clone();
-            move || still.clone()
-        }))
-        .child(when(
-            || !reduce_motion(),
-            move || view().size(px(GLYPH)).animate_spin().child(arc.clone()),
-        ))
 }
 
 fn blocked_line(attaching: &Attaching, chip: Memo<Option<(AttachId, Chip)>>) -> View {

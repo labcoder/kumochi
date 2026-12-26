@@ -166,8 +166,9 @@ fn settings() -> Settings {
             KeyView::Missing
         }),
         inline: other.then_some(Inline {
-            verified: false,
-            busy: false,
+            view: KeyView::Missing,
+            revision: None,
+            attempt: None,
         }),
         ..Projection::default()
     });
