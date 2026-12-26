@@ -212,7 +212,7 @@ mod tests {
         ]);
     }
 
-    /// `xtask gate draw-timing --nsh --prebuilt` runs a release Gate shell, which has no
+    /// `xtask draw-timing --prebuilt` runs a release Gate shell, which has no
     /// `gate-draw-replay` feature: it takes `--draw-timing` and draws, flag or not.
     #[test]
     fn a_release_gate_shell_on_windows_keeps_drawing() {

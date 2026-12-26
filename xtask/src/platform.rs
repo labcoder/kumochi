@@ -16,8 +16,8 @@ use anyhow::{Context as _, Result, bail};
 use kumochi_protocol::constants::{BRAIN_EXE, SHELL_EXE};
 use windows::Wdk::System::Threading::{NtQueryInformationProcess, ProcessCommandLineInformation};
 use windows::Win32::Foundation::{
-    ERROR_INVALID_PARAMETER, ERROR_NO_MORE_FILES, FILETIME, HANDLE, HLOCAL, HWND, LPARAM,
-    LocalFree, UNICODE_STRING, WAIT_OBJECT_0, WAIT_TIMEOUT, WPARAM,
+    ERROR_INVALID_PARAMETER, ERROR_NO_MORE_FILES, FILETIME, HANDLE, HLOCAL, LocalFree,
+    UNICODE_STRING, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Diagnostics::ToolHelp::{
@@ -33,10 +33,7 @@ use windows::Win32::System::WindowsProgramming::{QueryProcessCycleTime, QueryThr
 use windows::Win32::UI::Shell::{
     CommandLineToArgvW, FOLDERID_LocalAppData, KF_FLAG_DEFAULT, SHGetKnownFolderPath,
 };
-use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, WM_CLOSE,
-};
-use windows::core::{BOOL, PCWSTR, PWSTR};
+use windows::core::{PCWSTR, PWSTR};
 
 use crate::hermetic::Folders;
 
@@ -48,55 +45,6 @@ pub(crate) mod input_session;
 mod job;
 
 pub(crate) use job::{Held, Job};
-
-pub(crate) fn close_shell_window(child: &mut Child) -> Result<()> {
-    unsafe extern "system" fn collect(window: HWND, param: LPARAM) -> BOOL {
-        let state =
-            std::ptr::with_exposed_provenance_mut::<(u32, Vec<HWND>)>(param.0.cast_unsigned());
-        // SAFETY: EnumWindows synchronously passes the exclusive state pointer supplied below.
-        let (shell_pid, windows) = unsafe { &mut *state };
-        let mut pid = 0;
-        // SAFETY: window is supplied by EnumWindows and pid is writable.
-        unsafe { GetWindowThreadProcessId(window, Some(&raw mut pid)) };
-        if pid == *shell_pid {
-            // SAFETY: checking a window's visibility requires no caller-owned pointers.
-            if unsafe { IsWindowVisible(window) }.as_bool() {
-                windows.push(window);
-            }
-        }
-        BOOL::from(true)
-    }
-    if child.try_wait()?.is_some() {
-        return Ok(());
-    }
-    if let Ok(proxy) = input_session::owned_window(child, input_session::WindowKind::ProductProxy) {
-        return proxy.close();
-    }
-    let mut state = (child.id(), Vec::<HWND>::new());
-    // SAFETY: collect receives the live exclusive state pointer for this synchronous enumeration.
-    unsafe {
-        EnumWindows(
-            Some(collect),
-            LPARAM((&raw mut state).expose_provenance().cast_signed()),
-        )
-    }?;
-    anyhow::ensure!(
-        state.1.len() == 1,
-        "expected one visible baseline shell window; found {}",
-        state.1.len()
-    );
-    let window = state.1[0];
-    let mut pid = 0;
-    // SAFETY: window came from EnumWindows and pid is writable.
-    unsafe { GetWindowThreadProcessId(window, Some(&raw mut pid)) };
-    anyhow::ensure!(
-        pid == child.id(),
-        "baseline window ownership changed before close"
-    );
-    // SAFETY: the window belongs to the spawned shell; WM_CLOSE has no pointer parameters.
-    unsafe { PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0)) }?;
-    Ok(())
-}
 
 #[derive(Debug)]
 pub(crate) struct Entry {
@@ -289,13 +237,8 @@ fn command_role(line: &[u16]) -> Result<&'static str> {
 }
 
 /// Starts `exe` with `folders` as its data and settings folders.
-pub(crate) fn launch(
-    exe: &Path,
-    folders: &Folders,
-    quit_after_ms: u64,
-    extra: impl IntoIterator<Item = impl AsRef<OsStr>>,
-) -> Result<Child> {
-    launch_with(exe, folders, quit_after_ms, extra, |_| {})
+pub(crate) fn launch(exe: &Path, folders: &Folders, quit_after_ms: u64) -> Result<Child> {
+    launch_with(exe, folders, quit_after_ms, [""; 0], |_| {})
 }
 
 pub(crate) fn launch_with(
@@ -405,28 +348,6 @@ pub(crate) fn kill_tree(pid: u32) -> Result<Command> {
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     Ok(command)
-}
-
-pub(crate) fn capture_dwm(samples: u64, path: &Path) -> Result<Child> {
-    let system_root = std::env::var_os("SystemRoot").context("SystemRoot is unavailable")?;
-    Ok(
-        Command::new(Path::new(&system_root).join("System32/typeperf.exe"))
-            .args([
-                r"\Process(dwm)\% Processor Time",
-                r"\Process(dwm)\ID Process",
-                "-si",
-                "1",
-                "-sc",
-            ])
-            .arg(samples.to_string())
-            .arg("-o")
-            .arg(path)
-            .creation_flags(CREATE_NO_WINDOW.0 | NORMAL_PRIORITY_CLASS.0)
-            .stdin(Stdio::null())
-            .stdout(std::fs::File::create(path.with_extension("stdout.txt"))?)
-            .stderr(std::fs::File::create(path.with_extension("stderr.txt"))?)
-            .spawn()?,
-    )
 }
 
 pub(crate) fn thread_cycles() -> Result<u64> {

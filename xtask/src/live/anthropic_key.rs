@@ -31,6 +31,7 @@ use kumochi_protocol::tap::{self, Direction, Record};
 
 use crate::hermetic::{self, Folders, Profile, Run};
 use crate::platform;
+use crate::stage_nsh;
 
 /// The cheapest current model the key route serves with tools.
 const MODEL: &str = "claude-haiku-5-5";
@@ -45,8 +46,9 @@ const LEDGER: &str = "anthropic-key.ledger";
 const STEP: Duration = Duration::from_mins(10);
 /// How long the final launch must stay without a key, a check or a run.
 const QUIET: Duration = Duration::from_secs(30);
-/// How long the shell gets to exit after its window is closed.
-const QUIT: Duration = Duration::from_secs(60);
+/// When the launch that only stays quiet quits on its own: well past [`QUIET`], so a slow start
+/// still leaves it whole.
+const QUIET_QUIT_MS: u64 = 60_000;
 /// How long the brain gets to open its pipe before the shell starts.
 const LISTEN: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_millis(250);
@@ -104,7 +106,7 @@ const PLAN: [Launch; 3] = [
             messages: 0,
         },
         steps: &[step(
-            "Paste key A into Settings > Accounts > Anthropic API key.",
+            "Paste key A into Settings > Connections > Anthropic API key.",
             None,
             Expect::Pasted,
         )],
@@ -198,8 +200,11 @@ pub(super) fn quiet() -> Result<()> {
 fn run_plan(plan: &[Launch]) -> Result<()> {
     let run = Run::begin("anthropic-key")?;
     let checked = (|| {
-        let (debug, took) =
-            hermetic::build(&["kumochi-shell", "kumochi-brain"], Profile::Debug, None)?;
+        let (debug, took) = hermetic::build(
+            &["kumochi-shell-nsh", "kumochi-brain"],
+            Profile::Debug,
+            None,
+        )?;
         println!("build_seconds={:.1}", took.as_secs_f64());
         let folders = run.folders("key")?;
         folders.choose_model("AnthropicKey", MODEL)?;
@@ -208,6 +213,8 @@ fn run_plan(plan: &[Launch]) -> Result<()> {
             .parent()
             .context("a launch folder has a parent")?
             .to_owned();
+        let bin = taps.join("bin");
+        stage_nsh::stage(&debug, &bin)?;
         // A run that spends nothing neither needs nor touches the ledger.
         let mut ledger = spends(plan)
             .then(|| ledger_path().and_then(|path| Ledger::create(&path)))
@@ -223,8 +230,8 @@ fn run_plan(plan: &[Launch]) -> Result<()> {
             );
             let tap = taps.join(format!("tap-{number}.bin"));
             supervise(
-                brain_command(&debug.join(BRAIN_EXE), &folders, &tap, launch.slice),
-                shell_command(&debug.join(SHELL_EXE), &folders),
+                brain_command(&bin.join(BRAIN_EXE), &folders, &tap, launch.slice),
+                shell_command(&bin.join(SHELL_EXE), &folders, launch.steps),
                 &tap,
                 launch.steps,
                 run.job(),
@@ -256,12 +263,20 @@ fn brain_command(brain: &Path, folders: &Folders, tap: &Path, slice: Slice) -> C
 
 /// The gate shell, with both key budgets at zero: a brain it starts, such as one replacing a
 /// brain that died, inherits them and can't open a single key connection.
-fn shell_command(shell: &Path, folders: &Folders) -> Command {
+fn shell_command(shell: &Path, folders: &Folders, steps: &[Step]) -> Command {
     let mut command = clean(shell, folders);
     command
         .env(LIVE_KEY_CATALOG_BUDGET_ENV, "0")
         .env(LIVE_KEY_MESSAGES_BUDGET_ENV, "0");
+    if quits_alone(steps) {
+        command.arg(format!("--quit-after-ms={QUIET_QUIT_MS}"));
+    }
     command
+}
+
+/// Whether the launch needs nobody at the desk, so its shell quits by itself.
+fn quits_alone(steps: &[Step]) -> bool {
+    steps.iter().all(|step| step.expect == Expect::Quiet)
 }
 
 fn clean(exe: &Path, folders: &Folders) -> Command {
@@ -358,8 +373,8 @@ impl Ledger {
 }
 
 /// Starts the launch's brain, then its shell once the brain listens, so the shell connects to that
-/// brain instead of starting one; runs the steps, then closes the shell and waits for every product
-/// process to exit.
+/// brain instead of starting one; runs the steps, then waits for the shell to quit, by the owner's
+/// hand unless it [quits alone](quits_alone), and for every product process to exit.
 fn supervise(
     mut brain: Command,
     mut shell: Command,
@@ -396,9 +411,11 @@ fn supervise(
             crate::live::end(&mut brain),
         ]);
     }
-    platform::close_shell_window(&mut child).context("closing the gate shell")?;
+    if !quits_alone(steps) {
+        println!("Quit Kumochi from its tray menu.");
+    }
     let me = std::process::id();
-    let deadline = Instant::now() + QUIT;
+    let deadline = Instant::now() + STEP;
     loop {
         let running = platform::processes()?;
         if running.iter().all(|entry| entry.pid == me) {
@@ -411,8 +428,8 @@ fn supervise(
                 "another product process started while the launch quit; the shell and brain were ended"
             ),
             Ok(true) if Instant::now() >= deadline => anyhow!(
-                "the launch didn't exit in {QUIT:?} after the shell's window closed; the shell and \
-                 brain were ended"
+                "the launch didn't exit in {STEP:?} after its last step; the shell and brain were \
+                 ended"
             ),
             Ok(true) => {
                 thread::sleep(POLL);
@@ -733,7 +750,7 @@ mod tests {
     fn the_shell_and_any_brain_it_starts_get_no_key_budget_or_tap() {
         let dir = scratch::dir("anthropic-key-shell");
         let folders = Folders::create(&dir).expect("folders");
-        let command = shell_command(Path::new("kumochi.exe"), &folders);
+        let command = shell_command(Path::new("kumochi.exe"), &folders, PLAN[0].steps);
         let set = |name: &str| {
             command
                 .get_envs()
@@ -752,6 +769,28 @@ mod tests {
         );
         assert_eq!(set("LOCALAPPDATA"), None);
         assert_eq!(set("APPDATA"), None);
+    }
+
+    #[test]
+    fn only_the_launch_with_nothing_to_do_quits_by_itself() {
+        let dir = scratch::dir("anthropic-key-quit");
+        let folders = Folders::create(&dir).expect("folders");
+        let args = PLAN.each_ref().map(|launch| {
+            shell_command(Path::new("kumochi.exe"), &folders, launch.steps)
+                .get_args()
+                .map(OsStr::to_os_string)
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(
+            args,
+            [
+                vec![],
+                vec![],
+                vec![std::ffi::OsString::from("--quit-after-ms=60000")]
+            ],
+            "a launch with the owner at the desk is theirs to quit"
+        );
+        assert!(QUIET < Duration::from_millis(QUIET_QUIT_MS));
     }
 
     /// Product processes as (pid, parent, shell).

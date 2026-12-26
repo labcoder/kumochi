@@ -19,7 +19,7 @@ use kumochi_protocol::message::MaxFrameRate;
 
 use super::{observation, retained_run};
 use crate::hermetic::{self, Folders, Prebuilt, Run};
-use crate::platform::{self, gate_capture, input_session::WindowKind};
+use crate::platform::{self, gate_capture};
 use crate::session;
 use evidence::Shell;
 
@@ -53,7 +53,7 @@ pub(super) fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
     } else {
         None
     };
-    let nsh = narration.is_none() && args.next_if(|arg| arg == "--nsh").is_some();
+    let gpui = narration.is_some() || args.next_if(|arg| arg == "--gpui").is_some();
     let release_mode = args.next_if(|arg| arg == "--prebuilt").is_some();
     let pins = Prebuilt::parse(&mut args)?;
     ensure!(
@@ -92,14 +92,14 @@ pub(super) fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                     kumochi_protocol::BUILD_ID,
                     ProductIdentity::ACTIVE.data_dir,
                     if release_mode { "release" } else { "debug" },
-                    if nsh { "nsh" } else { "gpui" },
+                    if gpui { "gpui" } else { "nsh" },
                     narration.map_or_else(|| "none".to_owned(), |n| n.max_frame_rate.to_string()),
                     gate_capture::file_sha256(&exe)?,
                     pins.shell_sha256,
                     pins.brain_sha256,
                 ),
             )?;
-            if nsh {
+            if !gpui {
                 return nsh_trial(output, &shell, &stamps, &folders);
             }
             trial(
@@ -194,7 +194,7 @@ fn trial(
     let mut window = None;
     let mut helpers = Vec::new();
     let painted = (|| {
-        window = Some(session::discover(&mut child, WindowKind::ProductProxy)?);
+        window = Some(session::discover(&mut child)?);
         helpers = session::owned_helpers(pid)?;
         let brain = helpers
             .iter()

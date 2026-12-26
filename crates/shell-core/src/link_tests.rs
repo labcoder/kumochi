@@ -6851,6 +6851,165 @@ fn queued_pair_closed(link: thread::JoinHandle<bool>, control: &PipeClient, data
     );
 }
 
+/// A turn is reserved before the writer takes it, and a talk-back change replaces the pair.
+/// Mutation: count the turn as work only once it is written.
+#[cfg(debug_assertions)]
+#[test]
+fn a_talk_back_change_waits_for_a_typed_turn_that_is_not_written_yet() {
+    use super::output::Denied;
+
+    let (id, hello, probe, brain) =
+        kumochi_brain::ipc::offline_text_peer("0 text A written reply.".into());
+    probe.release_ack();
+    probe.release_run();
+    probe.allow_data_credit();
+    let pipe = authenticated_primed(id, hello);
+    let events = patient(pipe.events.clone());
+    let session = connected(next(&events));
+    let wait = |label: &str, done: &mut dyn FnMut() -> bool| {
+        let limit = Instant::now() + PATIENCE;
+        while !done() {
+            assert!(Instant::now() < limit, "{label}");
+            thread::sleep(Duration::from_millis(2));
+        }
+    };
+    wait("the pair admits a turn", &mut || {
+        pipe.handle.admits_text(Some(&session))
+    });
+    pipe.hold_text();
+    assert!(
+        pipe.handle
+            .send_data(&session, queued_text(1, "keep this turn"))
+            .is_ok()
+    );
+    wait("the writer holds the turn", &mut || pipe.text_held());
+    assert_eq!(
+        pipe.handle.send_talk_back(&session, true),
+        Err(Denied::Busy)
+    );
+    assert!(session.open(), "the turn keeps its pair");
+    pipe.release_text();
+
+    let (mut done, mut ended, mut reply) = (false, false, String::new());
+    while !(done && ended) {
+        match next(&events) {
+            LinkEvent::RunState { phase, .. } => done |= phase == Phase::Done,
+            LinkEvent::Data { message, bytes, .. } => {
+                match message {
+                    DataToShell::AssistantText { delta, .. } => reply.push_str(delta.as_str()),
+                    DataToShell::RunEnd { .. } => ended = true,
+                    _ => {}
+                }
+                session.grant(bytes);
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(reply, "A written reply.");
+    wait("an idle pair takes the change", &mut || {
+        pipe.handle.send_talk_back(&session, true).is_ok()
+    });
+    pipe.handle.end(&session);
+    pipe.link.join().unwrap();
+    assert!(brain.join().unwrap());
+}
+
+/// Mutation: send Stop, or the quiet receipt, on the data pipe, behind the speech that waits there.
+#[cfg(debug_assertions)]
+#[test]
+fn a_stop_quiets_a_reply_while_the_brains_data_waits_for_credit() {
+    let _device = serialize_playback();
+    let script = "0 text Distinct sound. More\n5000 text Never.";
+    let (id, hello, probe, brain) = kumochi_brain::ipc::offline_plain_peer(script.into(), 2_200);
+    probe.release_ack();
+    probe.release_run();
+    let pipe = authenticated_primed(id, hello);
+    let events = patient(pipe.events);
+    let session = connected(next(&events));
+    let limit = Instant::now() + PATIENCE;
+    while !pipe.handle.admits_text(Some(&session)) {
+        assert!(
+            Instant::now() < limit && session.open(),
+            "a turn is admitted"
+        );
+        thread::sleep(Duration::from_millis(2));
+    }
+    assert!(
+        pipe.handle
+            .send_data(&session, queued_text(1, "speak"))
+            .is_ok()
+    );
+    let mut playback = pipe
+        .playback
+        .recv_timeout(PATIENCE)
+        .expect("the reply opens the fake route");
+    let run = RunId(1);
+    let mut interrupted = false;
+    let mut until = |label: &str, done: &mut dyn FnMut(bool, bool) -> bool| {
+        let limit = Instant::now() + PATIENCE;
+        loop {
+            for event in events.try_iter() {
+                match event {
+                    LinkEvent::Data { bytes, .. } => session.grant(bytes),
+                    LinkEvent::RunState {
+                        run: ended,
+                        phase: Phase::Interrupted,
+                        ..
+                    } => interrupted |= ended == run,
+                    _ => {}
+                }
+            }
+            let mut samples = [0.0; 48];
+            playback.render(&mut samples);
+            let sounds = samples.iter().any(|sample| *sample != 0.0);
+            if done(sounds, interrupted) {
+                return;
+            }
+            assert!(Instant::now() < limit && session.open(), "{label}");
+            thread::sleep(Duration::from_millis(2));
+        }
+    };
+    until("speech plays with more of it waiting", &mut |sounds, _| {
+        sounds && probe.data_blocked() && probe.data_credits().0 > 0
+    });
+    assert_eq!(probe.stop(), RunId(0));
+
+    assert!(pipe.handle.send_control(
+        &session,
+        ControlToBrain::Stop {
+            run,
+            revealed: Vec::new(),
+        },
+    ));
+    session.stop_playback(run);
+    until("the brain takes the stop and its quiet", &mut |_, ended| {
+        ended
+            && probe.stop() == run
+            && probe
+                .accepted_quiet()
+                .is_some_and(|(quiet, _)| quiet == run)
+    });
+    until("the speaker is silent", &mut |sounds, _| !sounds);
+    assert_eq!(probe.data_credits().1, 0, "none of it waited for credit");
+    let [receipt] = probe.retired(run)[..] else {
+        panic!("one retirement for the cut segment");
+    };
+    assert!(receipt.heard > 0 && !receipt.final_segment);
+    assert_eq!(
+        probe.accepted_quiet(),
+        Some((
+            run,
+            Some(kumochi_protocol::message::Cursor {
+                segment: receipt.segment,
+                sample: receipt.heard,
+            })
+        ))
+    );
+    pipe.handle.end(&session);
+    assert!(pipe.link.join().unwrap());
+    assert!(brain.join().unwrap());
+}
+
 #[cfg(debug_assertions)]
 #[test]
 fn a_lost_route_that_never_calls_back_goes_quiet_and_admits_the_next_turn() {

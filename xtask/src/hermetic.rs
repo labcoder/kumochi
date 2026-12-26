@@ -49,8 +49,6 @@ const END_LIMIT: Duration = Duration::from_secs(10);
 /// What the shell and the brain each log at start, so an image names its role.
 pub(crate) const SHELL_ROLE: &str = "shell started";
 pub(crate) const BRAIN_ROLE: &str = "brain started";
-/// What only a brain built with `kumochi-brain/gate-fixture` logs at start.
-pub(crate) const GATE_FIXTURE: &str = "gate fixture engine active";
 
 /// Refuses the image `exe` unless it carries the Gate edition, which only a Gate-identity build
 /// logs, `role` and both folder override names, and not the release identity. An image from before the override would follow
@@ -301,19 +299,6 @@ impl Folders {
         self.local
             .join(GATE.data_dir)
             .join(kumochi_protocol::voice::MODELS_DIR)
-    }
-
-    /// Lists speech input as installed with Hold to talk on, so the brain loads the model the run
-    /// placed in [`Self::models`] at start.
-    pub(crate) fn install_speech_input(&self) -> Result<()> {
-        fs::write(
-            self.roaming.join(GATE.data_dir).join(CONFIG_FILE),
-            format!(
-                "{SETTINGS}\n[voice]\ninstalled = [\"{}\"]\nhold_to_talk = true\n",
-                kumochi_protocol::voice::VoicePart::SpeechInput.dir()
-            ),
-        )
-        .context("writing the gate settings")
     }
 
     /// Makes the drawing replay the default, caps frames at `max_frame_rate` and lists spoken
@@ -1135,12 +1120,6 @@ mod tests {
             fs::read_to_string(dir.join("roaming/Kumochi Gate/config.toml")).expect("settings"),
             "default_model = { connection = \"AnthropicKey\", model = \"claude-haiku-5-5\", \
              effort = \"Low\" }\nonboarded = true\n\n[claude_code]\nenabled = false\n"
-        );
-        folders.install_speech_input().expect("speech input listed");
-        assert_eq!(
-            fs::read_to_string(dir.join("roaming/Kumochi Gate/config.toml")).expect("settings"),
-            "onboarded = true\n\n[claude_code]\nenabled = false\n\n[voice]\n\
-             installed = [\"speech-input\"]\nhold_to_talk = true\n"
         );
         folders
             .narrate_drawing(60)
