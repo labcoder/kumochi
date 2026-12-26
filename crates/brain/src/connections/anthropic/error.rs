@@ -236,9 +236,6 @@ impl Failure {
         {
             return Self::Protocol;
         }
-        if super::request::encode(event, MAX_BODY_BYTES).is_err() {
-            return Self::Protocol;
-        }
         Self::Provider(ProviderFailure {
             status: 200,
             kind: classify(200, Some(event)),

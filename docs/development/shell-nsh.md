@@ -2148,9 +2148,10 @@ copy when it didn't. The caption doesn't replace the focus or press target. The 
 name says whose message it copies ("Copy your message", "Copy Kumo’s message"), so Tab doesn't
 read a long answer again. A failed message's fill dims to half, and its words keep their contrast. Its
 recorded `HistoryFailureCause` adds Kumo's sentence under the delivery line, with one move where
-one mends it here: Sign in again (ChatGPT, Claude Code), Open Connections (an Anthropic key
-refused) or Pick another model (a model that needs data retention the key has
-off). The first two open Settings › Connections through the header's navigation; the last opens the
+one mends it here: Sign in again (ChatGPT, Claude Code), Open Connections (a refused Anthropic
+key or a Claude Code sign-in problem) or Pick another model (an unsupported or invalid request,
+or a model that needs data retention the key has off).
+The first two open Settings › Connections through the header's navigation; the last opens the
 box's own picker, as the plan card's does, in Kumo's chat and in a task. What's wrong with the model
 on this computer is said in its error's own words with no move, such as "The model server on this
 computer isn't answering. Start it, then try again.", since Try again is on the line above.
@@ -2223,7 +2224,7 @@ Under the list, right above the box, a card says why Kumo can't answer now
 
 Open Connections opens Settings › Connections through the same callback as a cause's move. Pick
 another model sends `chat::Input::PickModel`, which opens the box's own picker as its chip does,
-only while the card, or a message on the page that data retention failed, still offers it. The
+only while the card or a failed message on the page still offers it. The
 press hands the focus to the message box, as a repeat does, so it never stays on a card that's going; the picker's
 search field takes it as the picker opens. The picker writes the default, whose model
 change the brain notes only in Kumo's conversation, so only Kumo's card offers it

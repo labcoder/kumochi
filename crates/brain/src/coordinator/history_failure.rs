@@ -83,11 +83,10 @@ fn named_refusal(
     {
         return None;
     }
-    Some(match cause {
-        HistoryFailureCause::ChatGptPlanOffline
-        | HistoryFailureCause::AnthropicRateLimited
-        | HistoryFailureCause::AnthropicBusy => DeliveryProof::Unproven,
-        _ => DeliveryProof::NotAccepted,
+    Some(if cause.temporary() {
+        DeliveryProof::Unproven
+    } else {
+        DeliveryProof::NotAccepted
     })
 }
 

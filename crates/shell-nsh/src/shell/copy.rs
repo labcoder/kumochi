@@ -1067,7 +1067,7 @@ mod tests {
         shell.apply(fail(1, 7, ErrorKey::AnthropicCredit));
         assert_lines(
             &mut shell,
-            "You’re out of API credit. Check Billing in the Claude Console.",
+            "You're out of API credit. Check Billing in the Claude Console.",
             "",
             None,
             true,

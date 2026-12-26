@@ -244,6 +244,9 @@ impl ErrorKey {
         SignInNeeded,
         ModelUnavailable,
         RenewalUnconfirmed,
+        ChatGptPlanOffline,
+        ChatGptUnsupported,
+        ChatGptInvalid,
 
         // Anthropic
         AnthropicKeyRejected,
@@ -252,6 +255,13 @@ impl ErrorKey {
         AnthropicRateLimited,
         AnthropicCredit,
         AnthropicAnswerLimit,
+        AnthropicRetention,
+        AnthropicSpendLimit,
+        AnthropicBilling,
+        AnthropicPermission,
+        AnthropicTooLarge,
+        AnthropicInvalid,
+        AnthropicBusy,
 
         // Claude Code
         ClaudeCodeNotFound,
@@ -263,6 +273,12 @@ impl ErrorKey {
         ClaudeCodeUnavailable,
         ClaudeCodeBusy,
         ClaudeCodeDrawAsText,
+        ClaudeCodeBilling,
+        ClaudeCodeAuth,
+        ClaudeCodeAccess,
+        ClaudeCodeRateLimited,
+        ClaudeCodeInvalid,
+        ClaudeCodeOverloaded,
 
         // Voice
         VoiceNoSpace,
@@ -308,26 +324,10 @@ impl ErrorKey {
         // This computer's newest
         LocalNotAnswering,
         LocalModelGone,
-        AnthropicRetention,
         LocalUnsent,
         LocalTooLong,
         LocalRemote,
         LocalOllamaOld,
-        ChatGptPlanOffline,
-        ChatGptUnsupported,
-        ChatGptInvalid,
-        AnthropicSpendLimit,
-        AnthropicBilling,
-        AnthropicPermission,
-        AnthropicTooLarge,
-        AnthropicInvalid,
-        AnthropicBusy,
-        ClaudeCodeBilling,
-        ClaudeCodeAuth,
-        ClaudeCodeAccess,
-        ClaudeCodeRateLimited,
-        ClaudeCodeInvalid,
-        ClaudeCodeOverloaded,
     }
 }
 

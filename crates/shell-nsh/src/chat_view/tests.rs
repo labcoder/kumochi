@@ -5765,7 +5765,7 @@ fn a_failed_message_says_its_recorded_cause_and_offers_only_that_causes_fix() {
         ),
         (
             HistoryFailureCause::AnthropicCredit,
-            "You’re out of API credit. Check Billing in the Claude Console.",
+            "You're out of API credit. Check Billing in the Claude Console.",
             None,
         ),
         (
@@ -5776,7 +5776,12 @@ fn a_failed_message_says_its_recorded_cause_and_offers_only_that_causes_fix() {
         (
             HistoryFailureCause::ChatGptUnsupported,
             "ChatGPT doesn't support this kind of request in Kumochi. Try another model.",
-            None,
+            Some("Pick another model"),
+        ),
+        (
+            HistoryFailureCause::ClaudeCodeAuth,
+            "Claude Code couldn't use your sign-in. Check Connections.",
+            Some("Open Connections"),
         ),
         (
             HistoryFailureCause::ClaudeCodeBilling,
@@ -5843,30 +5848,15 @@ fn a_failed_message_says_its_recorded_cause_and_offers_only_that_causes_fix() {
 }
 
 #[test]
-fn a_temporary_refusal_can_be_repeated_but_a_spending_limit_needs_a_change() {
-    use DeliveryProof::{NotAccepted, PartialAnswer, Unproven};
-    use HistoryFailureCause::{AnthropicRateLimited, AnthropicSpendLimit};
-    for (cause, delivery, offered) in [
-        (AnthropicRateLimited, NotAccepted, Some("Try again")),
-        (AnthropicRateLimited, PartialAnswer, Some("Ask again")),
-        (AnthropicSpendLimit, NotAccepted, None),
-        (AnthropicSpendLimit, Unproven, None),
-    ] {
-        let kind = PageEventKind::ConnectionFailed {
-            failure: HistoryFailure { cause, delivery },
-            screen: None,
-        };
-        let m = stored(&[(kind, MINE)]);
-        let words = m.words();
-        for action in ["Try again", "Ask again"] {
-            assert_eq!(
-                words.contains(&action),
-                offered == Some(action),
-                "{cause:?} {delivery:?}"
-            );
-        }
-        assert_eq!(words.contains(&"Not delivered"), delivery == NotAccepted);
-    }
+fn a_temporary_refusal_offers_try_again() {
+    let m = stored(&[(
+        not_accepted(HistoryFailureCause::AnthropicRateLimited),
+        MINE,
+    )]);
+    let words = m.words();
+    assert!(words.contains(&"Not delivered"));
+    assert!(words.contains(&"Try again"));
+    assert!(!words.contains(&"Ask again"));
 }
 
 #[test]

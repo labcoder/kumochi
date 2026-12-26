@@ -350,9 +350,21 @@ pub enum HistoryFailureCause {
     AccountMisconfigured,
     /// The provider is limiting requests for this key.
     AnthropicRateLimited,
-    /// A newer reader may know this refusal; keep its delivery as for `Refused`.
-    #[serde(other)]
-    Unknown,
+}
+
+impl HistoryFailureCause {
+    /// A temporary refusal the same request may get past later without a change.
+    #[must_use]
+    pub const fn temporary(self) -> bool {
+        matches!(
+            self,
+            Self::ChatGptPlanOffline
+                | Self::AnthropicRateLimited
+                | Self::AnthropicBusy
+                | Self::ClaudeCodeRateLimited
+                | Self::ClaudeCodeOverloaded
+        )
+    }
 }
 
 /// What is known about a saved failure's delivery.
@@ -507,7 +519,7 @@ pub enum FallbackReason {
     AnthropicSpendLimit,
     /// A newer build recorded a reason this build does not know.
     #[serde(other)]
-    Refused,
+    Unknown,
 }
 
 /// How a failed user turn may be sent again, from the delivery its run recorded.
@@ -532,13 +544,7 @@ impl RepeatHow {
             return Some(Self::TryAgain);
         }
         match cause {
-            Cause::Refused
-            | Cause::Unknown
-            | Cause::ChatGptPlanOffline
-            | Cause::AnthropicRateLimited
-            | Cause::AnthropicBusy
-            | Cause::ClaudeCodeRateLimited
-            | Cause::ClaudeCodeOverloaded => {}
+            cause if cause.temporary() || cause == Cause::Refused => {}
             Cause::Replaced
             | Cause::Stopped
             | Cause::ChatGptUsageLimit
@@ -837,14 +843,25 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_refusal_still_uses_the_original_delivery() {
-        for (delivery, offer) in [
-            (1, RepeatHow::TryAgain),
-            (2, RepeatHow::AskAgain),
-            (3, RepeatHow::AskAgain),
+    fn a_repeat_needs_both_the_right_cause_and_the_right_delivery() {
+        use DeliveryProof::{NotAccepted, NotSent, PartialAnswer, Unproven};
+        use HistoryFailureCause as Cause;
+        use RepeatHow::{AskAgain, TryAgain};
+
+        for (cause, delivery, offer) in [
+            (Cause::ChatGptSignIn, NotSent, Some(TryAgain)),
+            (Cause::ChatGptUsageLimit, NotAccepted, None),
+            (Cause::ChatGptUsageLimit, PartialAnswer, Some(AskAgain)),
+            (Cause::ChatGptUsageLimit, Unproven, Some(AskAgain)),
+            (Cause::AnthropicSpendLimit, NotAccepted, None),
+            (Cause::AnthropicSpendLimit, Unproven, None),
+            (Cause::AnthropicRateLimited, NotAccepted, Some(TryAgain)),
+            (Cause::AnthropicRateLimited, PartialAnswer, Some(AskAgain)),
+            (Cause::ClaudeCodeBilling, PartialAnswer, None),
+            (Cause::ClaudeCodeRateLimited, Unproven, Some(AskAgain)),
         ] {
-            let failure: HistoryFailure = postcard::from_bytes(&[120, delivery]).unwrap();
-            assert_eq!(RepeatHow::offered(Some(failure)), Some(offer));
+            let failure = HistoryFailure { cause, delivery };
+            assert_eq!(RepeatHow::offered(Some(failure)), offer, "{failure:?}");
         }
     }
 
@@ -1005,7 +1022,6 @@ mod tests {
             FallbackReason::AnthropicPermission,
             FallbackReason::AnthropicBilling,
             FallbackReason::AnthropicSpendLimit,
-            FallbackReason::Refused,
         ]
         .into_iter()
         .enumerate()

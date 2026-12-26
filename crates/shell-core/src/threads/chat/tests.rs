@@ -2646,7 +2646,7 @@ fn a_fell_back_line_says_why_and_which_model_answered() {
         (
             OutOfCredit,
             AnthropicKey,
-            "You’re out of API credit. Check Billing in the Claude Console.",
+            "You're out of API credit. Check Billing in the Claude Console.",
         ),
         (
             FallbackReason::AnthropicSpendLimit,
@@ -2664,7 +2664,7 @@ fn a_fell_back_line_says_why_and_which_model_answered() {
             "This Anthropic key can't do that. Check its workspace in the Claude Console.",
         ),
         (
-            FallbackReason::Refused,
+            FallbackReason::Unknown,
             AnthropicKey,
             "Anthropic wasn't available.",
         ),

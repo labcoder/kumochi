@@ -106,8 +106,7 @@ pub(crate) enum Input {
     Nearing(Mapping, Reading, Edges),
     Latest,
     Retry,
-    /// Pick another model, on the card or on a message its model's data retention failed: open the
-    /// box's picker.
+    /// Pick another model, on the card or a failed message: open the box's picker.
     PickModel,
     /// A message's Try again or Ask again, as its row offered it, under the line that asked
     /// whether its words may go to this cloud model, if it showed one.
@@ -215,6 +214,20 @@ impl fmt::Debug for TasksInput {
                 .field("pane", pane)
                 .finish_non_exhaustive(),
         }
+    }
+}
+
+pub(crate) fn cause_fix(cause: HistoryFailureCause) -> Option<Text> {
+    use HistoryFailureCause as Cause;
+    match cause {
+        Cause::ChatGptSignIn | Cause::ClaudeCodeSignedOut => Some(Text::AccountSignInAgain),
+        Cause::AnthropicKeyRejected | Cause::ClaudeCodeAuth => Some(Text::ChatOpenConnections),
+        Cause::AnthropicRetention
+        | Cause::ChatGptUnsupported
+        | Cause::ChatGptInvalid
+        | Cause::AnthropicInvalid
+        | Cause::ClaudeCodeInvalid => Some(Text::ChatPickAnotherModel),
+        _ => None,
     }
 }
 
@@ -686,15 +699,13 @@ impl Chat {
         )
     }
 
-    /// Whether the shown conversation's page holds a message its model's data retention failed,
-    /// whose row offers Pick another model.
-    fn retention_failed(&self) -> bool {
+    fn offers_model_picker(&self) -> bool {
         self.0.borrow().member().0.events.iter().any(|event| {
             matches!(
                 event.kind,
                 PageEventKind::ConnectionFailed { failure, .. }
                     | PageEventKind::Repeated { failure: Some(failure), .. }
-                    if failure.cause == HistoryFailureCause::AnthropicRetention
+                    if cause_fix(failure.cause) == Some(Text::ChatPickAnotherModel)
             )
         })
     }
@@ -1256,7 +1267,7 @@ impl Shell {
             self.hide_drawing(Some((&visit, ask)));
         } else if let Input::PickModel = input {
             if self.chat.card() == Some(Card::PlanUsedUp { pick: true })
-                || self.chat.retention_failed()
+                || self.chat.offers_model_picker()
             {
                 let pick = compose::Input::Pick(pick::PickInput::Open);
                 self.compose(&visit, pick, Instant::now());

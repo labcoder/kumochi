@@ -1183,10 +1183,12 @@ first. The pipe tap never records pages, so no recording format changes. The sto
 same way, for a turn never sent because its provider couldn't be reached, and older readers fail on
 them as above. The store's `runs.reason` gains `chatgpt_unreachable` and `anthropic_unreachable`.
 
-Provider refusals append history causes 18–35 and fallback reasons 9–11. Unknown unit tags in
-these two enums now read as unnamed refusals, preserving the separate delivery field. Older
-readers still require a matching build. Pages are not recorded, and existing control error
-tags and payloads have not changed. No bootstrap or recording version change.
+Provider refusals append history causes 18–35 and fallback reasons 9–11. Append a new
+history cause and give it a stable name in the store codec. An unknown saved name reads as
+`Refused` with the recorded delivery. Insert a new fallback reason immediately before
+`Unknown`: this last `serde(other)` variant reads unfamiliar stored JSON names, so its wire
+number isn't reserved. Only matching builds exchange pages. Pages aren't recorded; no
+bootstrap or recording version change.
 
 ## Thread ops
 

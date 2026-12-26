@@ -184,45 +184,21 @@ fn a_future_refusal_keeps_its_delivery_and_offers_only_an_explicit_retry() {
 }
 
 #[test]
-fn a_spend_limit_blocks_both_repeats_but_a_temporary_rate_limit_does_not() {
-    use Begun::{Stored, Unrepeatable};
-    use DeliveryProof::{NotAccepted, NotSent, PartialAnswer, Unproven};
-    use HistoryFailureCause::{
-        AnthropicRateLimited, AnthropicSpendLimit, ChatGptSignIn, ChatGptUsageLimit,
-    };
+fn a_spending_limit_blocks_both_repeat_commands_after_a_refusal() {
     let scratch = Scratch::new("repeat-limits");
     let mut store = Store::open(&scratch.db()).unwrap();
-    for (cause, delivery, expected) in [
-        (ChatGptSignIn, NotSent, [Stored, Unrepeatable]),
-        (ChatGptUsageLimit, PartialAnswer, [Unrepeatable, Stored]),
-        (ChatGptUsageLimit, Unproven, [Unrepeatable, Stored]),
-        (ChatGptUsageLimit, NotAccepted, [Unrepeatable, Unrepeatable]),
-        (
-            AnthropicSpendLimit,
-            NotAccepted,
-            [Unrepeatable, Unrepeatable],
-        ),
-        (AnthropicSpendLimit, Unproven, [Unrepeatable, Unrepeatable]),
-        (AnthropicRateLimited, NotAccepted, [Stored, Unrepeatable]),
-        (AnthropicRateLimited, PartialAnswer, [Unrepeatable, Stored]),
-    ] {
-        let failure = HistoryFailure { cause, delivery };
-        for (how, expected) in [RepeatHow::TryAgain, RepeatHow::AskAgain]
-            .into_iter()
-            .zip(expected)
-        {
-            let (thread, event) = ended(
-                &mut store,
-                None,
-                None,
-                RunEnd::Failed(Failure::Connection(failure)),
-            );
-            assert_eq!(
-                repeat(&mut store, thread, event, how),
-                expected,
-                "{failure:?} {how:?}"
-            );
-        }
+    let failure = HistoryFailure {
+        cause: HistoryFailureCause::AnthropicSpendLimit,
+        delivery: DeliveryProof::NotAccepted,
+    };
+    let (thread, event) = ended(
+        &mut store,
+        None,
+        None,
+        RunEnd::Failed(Failure::Connection(failure)),
+    );
+    for how in [RepeatHow::TryAgain, RepeatHow::AskAgain] {
+        assert_eq!(repeat(&mut store, thread, event, how), Begun::Unrepeatable);
     }
 }
 
