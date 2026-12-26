@@ -4404,10 +4404,10 @@ index c6bf889..e7ab1b8 100644
      };
 diff --git a/src/text_input/sensitive.rs b/src/text_input/sensitive.rs
 new file mode 100644
-index 0000000..01e6046
+index 0000000..f454c60
 --- /dev/null
 +++ b/src/text_input/sensitive.rs
-@@ -0,0 +1,883 @@
+@@ -0,0 +1,884 @@
 +// Added for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
 +//! A single-line responder without a field editor, undo storage or a text input client.
 +
@@ -4524,6 +4524,7 @@ index 0000000..01e6046
 +        // The splice can join the replacement and its right neighbor into one cluster.
 +        self.caret = cluster_edge(&next, at, true);
 +        self.anchor = self.caret;
++        self.shown &= !next.is_empty();
 +        self.text = SensitiveText::new(next);
 +        self.epoch = next_epoch();
 +        Ok(())
@@ -5293,10 +5294,10 @@ index 0000000..01e6046
 +mod tests;
 diff --git a/src/text_input/sensitive/tests.rs b/src/text_input/sensitive/tests.rs
 new file mode 100644
-index 0000000..dd9a4ae
+index 0000000..69dc10d
 --- /dev/null
 +++ b/src/text_input/sensitive/tests.rs
-@@ -0,0 +1,1446 @@
+@@ -0,0 +1,1457 @@
 +// Added for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
 +use super::*;
 +
@@ -5335,6 +5336,17 @@ index 0000000..dd9a4ae
 +    assert!(!draft.state().filled && !draft.state().shown);
 +    assert_eq!(draft.selection(), (0, 0));
 +    assert_eq!(draft.take().as_str(), "");
++}
++
++#[test]
++fn sensitive_deleting_the_last_character_masks_the_next_draft() {
++    let mut draft = Draft::new();
++    draft.type_text(&NSString::from_str("x"), None);
++    draft.show(true);
++    draft.move_by("Backspace", NSEventModifierFlags::empty());
++    assert!(!draft.state().filled && !draft.state().shown);
++    draft.type_text(&NSString::from_str("y"), None);
++    assert_eq!(draft.display().to_string(), "•");
 +}
 +
 +#[test]

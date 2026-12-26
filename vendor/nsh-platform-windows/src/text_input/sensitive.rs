@@ -132,7 +132,7 @@ impl InputState {
         let old = self.sensitive.get().unwrap_or_default();
         let state = SensitiveState {
             filled,
-            shown: shown.unwrap_or(old.shown),
+            shown: filled && shown.unwrap_or(old.shown),
             epoch: sensitive::next_epoch(),
         };
         self.invalidate_selection(old.shown && state.shown && filled);
@@ -713,7 +713,7 @@ impl WindowsEditors {
         let access = if shown { Access::Pair } else { Access::Host };
         input.check(ticket, access, permit)?;
         let filled = !input.with_editor(Editor::is_empty).ok_or(Refused::Stale)?;
-        if permit.is_some() && shown && (!filled || input.paste_pending()) {
+        if shown && (!filled || input.paste_pending()) {
             return Err(Refused::Stale);
         }
         input.check(ticket, access, permit)?;

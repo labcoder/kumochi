@@ -39,6 +39,17 @@ fn sensitive_show_fill_and_take_each_retire_the_previous_ticket() {
 }
 
 #[test]
+fn sensitive_deleting_the_last_character_masks_the_next_draft() {
+    let mut draft = Draft::new();
+    draft.type_text(&NSString::from_str("x"), None);
+    draft.show(true);
+    draft.move_by("Backspace", NSEventModifierFlags::empty());
+    assert!(!draft.state().filled && !draft.state().shown);
+    draft.type_text(&NSString::from_str("y"), None);
+    assert_eq!(draft.display().to_string(), "•");
+}
+
+#[test]
 fn sensitive_edit_caret_blur_and_clear_invalidate_pending_actions() {
     let mut draft = Draft::new();
     draft.fill("A👩‍💻", None).unwrap();

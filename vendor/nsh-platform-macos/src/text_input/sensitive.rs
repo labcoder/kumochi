@@ -114,6 +114,7 @@ impl Draft {
         // The splice can join the replacement and its right neighbor into one cluster.
         self.caret = cluster_edge(&next, at, true);
         self.anchor = self.caret;
+        self.shown &= !next.is_empty();
         self.text = SensitiveText::new(next);
         self.epoch = next_epoch();
         Ok(())
