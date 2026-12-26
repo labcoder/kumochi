@@ -146,6 +146,26 @@ fn rate_read() -> FrameRateDisplay {
     }
 }
 
+/// Input Monitoring's row, read off with only System Settings left.
+fn keys_off() -> GrantRow {
+    GrantRow {
+        grant: Grant::Keys,
+        state: RowState {
+            seen: Seen {
+                access: Access::Off,
+                offer: Offer::Settings,
+            },
+            failed: false,
+            witness: Witness::None,
+            revision: 1,
+            prompt: false,
+            open: None,
+            busy: false,
+        },
+        reopen: false,
+    }
+}
+
 fn settings() -> Settings {
     const BYTES: [u64; 2] = [670_478_772, 65_051_089];
     let (_, other) = SHOWN.get();
@@ -219,22 +239,7 @@ fn settings() -> Settings {
             failed: false,
         },
         grants: Arc::new(GrantsDisplay {
-            rows: vec![GrantRow {
-                grant: Grant::Keys,
-                state: RowState {
-                    seen: Seen {
-                        access: Access::Off,
-                        offer: Offer::Settings,
-                    },
-                    failed: false,
-                    witness: Witness::None,
-                    revision: 1,
-                    prompt: false,
-                    open: None,
-                    busy: false,
-                },
-                reopen: false,
-            }],
+            rows: vec![keys_off()],
             ..GrantsDisplay::default()
         }),
         ..Screen::default()
