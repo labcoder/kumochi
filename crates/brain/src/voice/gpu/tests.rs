@@ -788,11 +788,16 @@ async fn a_gpu_failure_before_any_sound_moves_the_whole_reply_to_the_cpu() {
                 "{case}"
             );
         }
-        assert!(!ready.usable(), "{case}");
-        assert!(matches!(
-            events.try_recv(),
-            Ok(Command::Stop(11, LoadEvent::Lost))
-        ));
+        if case == "no answer" {
+            assert!(ready.usable(), "{case}");
+            assert!(events.is_empty(), "{case}");
+        } else {
+            assert!(!ready.usable(), "{case}");
+            assert!(matches!(
+                events.try_recv(),
+                Ok(Command::Stop(11, LoadEvent::Lost))
+            ));
+        }
         rig.actor.abort();
     }
 }
