@@ -725,6 +725,18 @@ impl List {
         });
     }
 
+    /// A late picture changes the depth of the passage below it within the same row.
+    /// Remember that new depth for the next change of rows, not just this layout.
+    pub(super) fn replacing(self, place: Place, card: ElementRef) {
+        if self.active.get_untracked()
+            && !self.following_newest()
+            && !matches!(self.serial.get().2, Some(Press::Waits((at, _))) if at == place)
+        {
+            self.element.keep_below(card);
+            self.remeasure();
+        }
+    }
+
     /// Notes a press that changes the height of the `card` at `place`, in the row `key`.
     /// One that shrinks to more than a list's height above the list is taken off screen before it
     /// has a layout. Its row is then scrolled to, and [`Self::keep_in_view`] does the rest.

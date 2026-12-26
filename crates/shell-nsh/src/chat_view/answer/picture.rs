@@ -146,18 +146,7 @@ pub(super) fn card(
         let name = shown.title.clone().unwrap_or_else(|| plain.clone());
         Some((shown, name))
     });
-    effect(move || {
-        let Some((_, name)) = face.get() else {
-            return;
-        };
-        row.names.update(|names| drop(names.insert(place, name)));
-        cleanup(move || {
-            if let Some(mut names) = untracked(|| row.names.try_get()) {
-                names.remove(&place);
-                row.names.set(names);
-            }
-        });
-    });
+    name_picture(row.names, place, face);
     let words = Rc::clone(strings);
     let (list, height, under) = (use_context::<List>(), stored(Points(0.0)), element_ref());
     let expand = move |opener| {
@@ -186,6 +175,11 @@ pub(super) fn card(
             }
         })
         .child(dynamic(move || {
+            if height.get().0 > 0.0
+                && let Some((list, at)) = list.zip(at.get_untracked())
+            {
+                list.replacing(at, frame);
+            }
             face.get().map_or_else(
                 || view().element_ref(&block).child(code()).into_element(),
                 |(shown, name)| plate(shown, name, press.clone()).into_element(),
@@ -207,6 +201,21 @@ pub(super) fn card(
                 view().element_ref(&under).child(buttons)
             },
         ))
+}
+
+fn name_picture(names: Names, place: usize, face: Memo<Option<(Shown, String)>>) {
+    effect(move || {
+        let Some((_, name)) = face.get() else {
+            return;
+        };
+        names.update(|names| drop(names.insert(place, name)));
+        cleanup(move || {
+            if let Some(mut current) = untracked(|| names.try_get()) {
+                current.remove(&place);
+                names.set(current);
+            }
+        });
+    });
 }
 
 /// Show code, and Expand while it `can_expand`.

@@ -2622,6 +2622,13 @@ flowchart LR
   picture is an Image named by the SVG's title, or Diagram, which a chart always is. The message's
   own name says that in place of the code, which it reads only while the card shows it.
 - **The focus** inside the code, on Copy code, holds the picture back until it leaves.
+- **A late picture** keeps the passage showing below it still. The list already compensates for
+  whole rows above the viewport. Within the first visible row, the card asks the local NativeShell
+  core (`ElementRef::keep_below`) to include its measured height change in the same `ScrollBy`
+  if it was wholly above the viewport or shrinks past the top while the passage shows.
+  A card that still spans the top keeps its own top edge in place.
+  The adjustment carries a gesture along, and Chat remembers the new depth in the answer.
+  Following Latest and showing a pressed button keep their own rules.
 - **Show code** is an ordinary button Tab reaches. It turns the card back to its code block, with
   its Copy code, and becomes Show picture. The choice is that one diagram's and lasts as long as the
   conversation.
