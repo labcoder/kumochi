@@ -1282,10 +1282,41 @@ fn menu_area(view: &NshView) -> Option<NshView> {
 /// listens excepted: [`menu_area`]). True when a view
 /// heard it.
 pub(crate) fn show_context_menu(surface: &Rc<Surface>, view: &NshView) -> bool {
+    show_context_menu_for(surface, view, None)
+}
+
+pub(crate) fn show_context_menu_for(
+    surface: &Surface,
+    view: &NshView,
+    link: Option<nsh_core::TextLink>,
+) -> bool {
     surface.chrome.context_area.take();
     let menu_area = menu_area(view);
     let app_menu = menu_area.is_some();
     let rtl = surface.mounter.try_borrow().is_ok_and(|m| m.rtl);
+    let send = |v: &NshView, id, position: nsh_core::Point<Points>| {
+        surface.chrome.context_area.replace(menu_area);
+        let (page_x, page_y) = v
+            .to_root()
+            .and_then(|m| m.map(position.x.0, position.y.0))
+            .unwrap_or((position.x.0, position.y.0));
+        let event = nsh_core::ContextMenuEvent::new(
+            position,
+            point(Points(page_x), Points(page_y)),
+            Default::default(),
+            None,
+        );
+        surface.event(id, EventKind::ContextMenu, EventPayload::ContextMenu(event));
+        true
+    };
+    if let Some(link) = link {
+        let bounds = crate::text::range_bounds(&view.state(), link.start, link.end);
+        let position = match bounds {
+            Some(r) => r.origin + input::context_menu_anchor(r.size, rtl),
+            None => input::context_menu_anchor(view.state().frame.size, rtl),
+        };
+        return send(view, link.node, position);
+    }
     let mut at = Some(view.clone());
     while let Some(v) = at {
         let (id, listens, field, selectable, size) = {
@@ -1300,20 +1331,7 @@ pub(crate) fn show_context_menu(surface: &Rc<Surface>, view: &NshView) -> bool {
         };
         let stop = field || (selectable && !app_menu);
         if listens {
-            surface.chrome.context_area.replace(menu_area);
-            let position = nsh_core::input::context_menu_anchor(size, rtl);
-            let (page_x, page_y) = v
-                .to_root()
-                .and_then(|m| m.map(position.x.0, position.y.0))
-                .unwrap_or((position.x.0, position.y.0));
-            let event = nsh_core::ContextMenuEvent::new(
-                position,
-                point(Points(page_x), Points(page_y)),
-                Default::default(),
-                None,
-            );
-            surface.event(id, EventKind::ContextMenu, EventPayload::ContextMenu(event));
-            return true;
+            return send(&v, id, input::context_menu_anchor(size, rtl));
         }
         if stop {
             return false;
@@ -1323,8 +1341,9 @@ pub(crate) fn show_context_menu(surface: &Rc<Surface>, view: &NshView) -> bool {
     false
 }
 
-/// A secondary click at `(x, y)` (root coordinates): the nearest view
-/// around the one under it that listens to `onContextMenu` hears it,
+/// A secondary click at `(x, y)` (root coordinates) goes first to a listening
+/// inline link unless it only dismisses an overlay. Otherwise the
+/// nearest view around the one under it that listens to `onContextMenu` hears it,
 /// unless a text field or selectable text is nearer: that shows its edit
 /// menu, but where its selectable view, or a view between them, listens
 /// ([`nsh_core::input::context_menu_target`], as on Linux and macOS; the

@@ -50,6 +50,7 @@ mod macos {
     const GONE: u8 = 3;
     const SELECT: u8 = 4;
     const REPLACE: u8 = 5;
+    const SETTINGS: u8 = 6;
 
     fn heard(what: &str, name: &str) {
         HEARD
@@ -102,18 +103,33 @@ mod macos {
             .child(button("after"))
             .child(
                 view()
-                    .element_ref(&area)
-                    .native_id(nsh_core::selection::SelectionModel::RETAIN_SELECTION)
-                    .selectable(true)
-                    .on_text_selection_change(|e: &TextSelectionEvent| heard("selection", &e.text))
-                    .child(dynamic(move || {
-                        if shown.get() == REPLACE {
-                            view().key("finished").child(text("Warm tea."))
+                    .label("Chat")
+                    .style_with(move |s| {
+                        if shown.get() == SETTINGS {
+                            s.hidden()
                         } else {
-                            view().key("writing").child(text("Warm tea"))
+                            s
                         }
-                    })),
+                    })
+                    .accessibility_elements_hidden(move || shown.get() == SETTINGS)
+                    .child(
+                        view()
+                            .element_ref(&area)
+                            .native_id(nsh_core::selection::SelectionModel::RETAIN_SELECTION)
+                            .selectable(true)
+                            .on_text_selection_change(|e: &TextSelectionEvent| {
+                                heard("selection", &e.text)
+                            })
+                            .child(dynamic(move || {
+                                if shown.get() >= REPLACE {
+                                    view().key("finished").child(text("Warm tea."))
+                                } else {
+                                    view().key("writing").child(text("Warm tea"))
+                                }
+                            })),
+                    ),
             )
+            .child(when(move || shown.get() == SETTINGS, || button("Settings")))
             .child(when(
                 move || shown.get() == DIALOG,
                 || {
@@ -347,6 +363,29 @@ mod macos {
                 Some("selection Warm tea")
             );
         }
+        let right = || key(&window, 124, "\u{f703}", NSEventModifierFlags::Shift);
+        SHOWN.store(SETTINGS, Ordering::SeqCst);
+        until("Settings to take the focus", || {
+            tab();
+            focused(&window) == "Settings"
+        });
+        settle();
+        take();
+        right();
+        settle();
+        let events = take();
+        assert!(
+            !events.iter().any(|e| e.starts_with("selection ")),
+            "Chat is hidden: {events:?}"
+        );
+        SHOWN.store(REPLACE, Ordering::SeqCst);
+        settle();
+        take();
+        right();
+        until("Shift+Right to extend the visible answer", || {
+            HEARD.lock().expect("the events").last().map(String::as_str)
+                == Some("selection Warm tea.")
+        });
         app.stop();
         window.close();
         println!("link_focus: ok");
