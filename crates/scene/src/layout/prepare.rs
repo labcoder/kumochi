@@ -406,8 +406,8 @@ fn prepare_once(
         let mut routes = edges::route(&mut after, &build)?;
         update_group_bounds(&mut after);
         let ink = edge_labels::separate(&mut after, before, &mut routes.labels, &build)?;
-        let undetoured = edges::clearance::route(&mut after, &build, &routes)?;
-        edge_labels::follow_detours(&mut after, &routes.labels, &ink, &undetoured, &build)?;
+        let mut undetoured = edges::clearance::route(&mut after, &build, &routes)?;
+        edge_labels::follow_detours(&mut after, &routes.labels, &ink, &mut undetoured, &build)?;
         undetoured
     };
     for ((id, property), motion) in motions {

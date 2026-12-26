@@ -111,7 +111,7 @@ pub(super) fn follow_detours(
     state: &mut LayoutState,
     labels: &[Label],
     ink: &[Rect],
-    original: &[(WireId, Item)],
+    original: &mut Vec<(WireId, Item)>,
     build: &Build<'_>,
 ) -> Result<(), PrepareError> {
     if labels.is_empty() || !original.iter().any(|(_, item)| label_rect(item).is_some()) {
@@ -119,26 +119,34 @@ pub(super) fn follow_detours(
     }
     let art = art(state)?;
     let strokes = strokes(state)?;
+    let mut labels: Vec<_> = labels
+        .iter()
+        .map(|label| {
+            let detoured = original.binary_search_by(|(id, _)| id.cmp(&label.id));
+            (label, detoured.is_ok())
+        })
+        .collect();
+    // Within a step, the labels whose lines didn't change keep their places.
+    labels.sort_by_key(|(label, detoured)| (step(state, &label.id), *detoured));
     let mut chips = Vec::new();
-    let mut moved = Vec::new();
-    for label in labels {
-        let object = &state.objects[&label.id];
-        let Some(chip) = label_rect(&object.item) else {
-            continue;
-        };
-        let world = state.resting_transform(object.item.handle)?;
-        if original
-            .binary_search_by(|(id, _)| id.cmp(&label.id))
-            .is_ok()
-        {
-            moved.push((label, world, chip));
-        } else {
-            chips.push(world.bounds(chip));
-        }
-    }
-    for (Label { id, opposite }, world, old) in moved {
+    let mut moved = Vec::<Rect>::new();
+    for (Label { id, opposite }, detoured) in labels {
         build.check_cancel()?;
         let item = &state.objects[id].item;
+        let Some(old) = label_rect(item) else {
+            continue;
+        };
+        let world = state.resting_transform(item.handle)?;
+        let bounds = world.bounds(old);
+        if !detoured {
+            let near = grow(bounds, CLEARANCE);
+            if !moved.iter().any(|other| near.intersects(*other)) {
+                chips.push(bounds);
+                continue;
+            }
+            // An earlier label took this place when its line went around a box.
+            original.push((id.clone(), item.clone()));
+        }
         let space = Space {
             world,
             ink,
@@ -153,6 +161,7 @@ pub(super) fn follow_detours(
             chip = space.beside(item, chip, &strokes, &art)?;
         }
         chips.push(world.bounds(chip));
+        moved.push(world.bounds(chip));
         place_chip(state, id, old, chip)?;
     }
     Ok(())
@@ -524,11 +533,18 @@ pub(super) fn label_rect(item: &Item) -> Option<Rect> {
 
 fn priority(state: &LayoutState, a: &WireId, b: &WireId) -> Ordering {
     let area = |id| label_rect(&state.objects[id].item).map_or(0.0, |r| r.size.x * r.size.y);
-    let step = |id| state.objects[id].item.handle.revision();
-    step(a)
-        .cmp(&step(b))
+    step(state, a)
+        .cmp(&step(state, b))
         .then_with(|| area(b).total_cmp(&area(a)))
         .then_with(|| a.cmp(b))
+}
+
+/// The step whose labels go first. A drawing left as it was orders them all as one step.
+fn step(state: &LayoutState, id: &WireId) -> u32 {
+    match state.unplaced {
+        Unplaced::Move => state.objects[id].item.handle.revision(),
+        Unplaced::Leave => 0,
+    }
 }
 
 /// Real and clearance-grown overlap of `bounds` with `chips`, each summed over all chips.
@@ -553,7 +569,7 @@ fn obstacles(state: &LayoutState) -> Result<Vec<Rect>, PrepareError> {
         let world = state.resting_transform(object.item.handle)?;
         let ink = if matches!(&*object.source, Op::Node(_)) {
             Some(object.item.bounds)
-        } else if matches!(&*object.source, Op::Callout(_)) {
+        } else if matches!(&*object.source, Op::Callout(_)) && state.unplaced == Unplaced::Move {
             label_rect(&object.item)
         } else {
             object.title.and_then(|size| {

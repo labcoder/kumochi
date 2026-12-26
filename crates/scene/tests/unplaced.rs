@@ -689,3 +689,58 @@ fn callouts_take_a_free_side_and_stay_when_another_comes() {
         assert_eq!(words(&drawn[0], "one"), words(&drawn[1], "one"), "{case}");
     }
 }
+
+#[test]
+fn a_callout_that_only_fits_on_its_named_side_is_still_drawn() {
+    let put = vec![
+        json!({"callout":{"id":"c","target":[40,60],"side":"left","text":"X"}}),
+        json!({"anim":{"target":"c","track":"x","ease":"linear","keys":[[0,0],[100,19920],[200,0]]}}),
+    ];
+    let left = words(&draw(OVERLAY, &[put])[0], "c");
+    assert_eq!(left.origin.x, 0.0, "pushed inside the canvas");
+}
+
+#[test]
+fn an_arrow_added_later_never_moves_the_label_of_one_that_goes_around_a_box() {
+    let places = [
+        ("a", "A", [-152, 144]),
+        ("b", "B", [152, 74]),
+        ("m", "123456789012345", [0, 4]),
+        ("c", "C", [-280, -117]),
+        ("d", "D", [280, -187]),
+    ];
+    let mut boxes = Vec::new();
+    for (name, label, _) in places {
+        boxes.push(json!({"node":{"id":name,"label":label}}));
+    }
+    for (name, _, by) in places {
+        boxes.push(json!({"anim":{"target":name,"track":"pos","keys":[[0,by]]}}));
+    }
+    let steps = [
+        boxes,
+        vec![arrow("a", "b", "x")],
+        vec![arrow("c", "d", "y")],
+    ];
+    let drawn = draw(OVERLAY, &steps);
+    assert_eq!(words(&drawn[1], "ab"), words(&drawn[2], "ab"));
+    assert_apart(
+        &drawn[2],
+        &["ab", "cd"],
+        &["a", "b", "m", "c", "d"],
+        "later",
+    );
+}
+
+#[test]
+fn a_callout_in_a_group_keeps_off_a_shape_of_its_step_in_either_order() {
+    let group = json!({"diagram":{"id":"g","title":"Group"}});
+    let note = json!({"callout":{"id":"c","in":"g","target":[100,100],"text":"X"}});
+    let shape = json!({"shape":{"id":"s","in":"g","kind":"rect","box":[130,50,65,50]}});
+    for put in [
+        vec![group.clone(), note.clone(), shape.clone()],
+        vec![group, shape, note],
+    ] {
+        let after = &draw(OVERLAY, &[put])[0];
+        assert!(!words(after, "c").intersects(item(after, "s").bounds));
+    }
+}

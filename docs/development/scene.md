@@ -1897,8 +1897,9 @@ each new thing without a position off everything else at rest:
 
 A callout without an `at` tries its named side first, or the right, then the other sides and
 corners. It takes the first inside the canvas and off everything above, arrow labels and other
-callouts whose leader crosses nothing and whose box hides no line; failing that, the first that
-is only free. A thing its target lies in, such as a backdrop or a titled group, is not in the way.
+callouts whose leader crosses none of them and whose box hides no diagram arrow or callout leader;
+failing that, the first that is only free. Hand-drawn `line` and `arrow` objects don't count. A
+thing its target lies in, such as a backdrop or a titled group, is not in the way.
 With no free side it takes the usual one, pushed inside the canvas. `screen::first_clear` is the
 rule it shares with screen labels. A placed callout stays, so a box added later can still cover it.
 
@@ -1914,8 +1915,9 @@ widens a titled group. A place is free only within
 10,000 units of the origin, counting the thing's own animations. That is half the coordinate limit,
 which leaves the step's arrows, marks and entrances the rest.
 
-A step that fails with its things moved is prepared again with them unmoved, and with labels on
-their lines and callouts on their usual side. Replay and a reopened
+A step that fails with its things moved is prepared again with them unmoved, labels on their lines
+and callouts by the older rule: the named side, or the first of right, top, left and bottom inside
+the canvas, pushed inside it. Replay and a reopened
 drawing follow the same rules, even if a later removal hides the original overlap. When a saved
 drawing doesn't replay, all of it is replayed unmoved, so one saved before this rule still opens.
 `LayoutState::unplaced` remembers that, so the drawing's later steps leave their new things too.
@@ -2081,15 +2083,19 @@ text.
 A chip placed that way stays if it covers no box or label and leaves at least half of its own
 line in view, or three quarters if it had to slide more than 60 pixels from the middle.
 Otherwise `Space::beside` looks for the nearest free place above, right of, below or left of the
-line: off boxes, titles, frames, callouts, other chips and hand-placed things, and off its own line. A place counts as farther when another line, a box or a frame border comes between
-the chip and its line, or when the chip would hide another line; a chip that only hides its own
-line never takes one behind or over another line. A place is at most 120 pixels from the middle of
-the line, or 60 for a chip that only hides its own. With no such place the chip stays where it was.
-Lines from later steps don't count, so an arrow added later never moves an earlier label.
+line: off boxes, titles, frames, callouts, other chips and hand-placed things, and off its own line.
+A place counts as farther when another line, a box or a frame border comes between the chip and its line, or when the chip would hide another line; a chip that only hides its own
+line never takes one behind or over another line. The lines are diagram arrows, not hand-drawn ones.
+The search goes 120 pixels at most, or 60 for a chip that only hides its own line: the distance from
+the middle of the line to the point it starts at, plus its steps away from there. The chip's own half
+size and gap come on top. With no such place the chip stays where it was. Lines from later steps
+don't count, so an arrow added later moves earlier labels only when it changes an earlier arrow's
+line or runs back between the same two boxes.
 
 **Known limit:** the middle one of three or more long labels in a rightward fan still hides most of
 its arrow, since nothing beside it is free. Labels on arrows that cross between two groups can
-still cover each other. Continuous
+still cover each other. A step that is prepared again unmoved can put earlier labels back on their
+lines until the next step: keeping them beside could make that step fail again. Continuous
 placement and making extra routing room are deferred until after D1. Collision
 avoidance is for resting geometry, not crossings introduced by later animation.
 The pass revisits every label, so its cost grows quadratically with label count; add a spatial index when any legal scene's measured preparation exceeds 50 ms or preparation appears on the critical path in the M2 or B9 gates.
@@ -2113,8 +2119,9 @@ shift. Unaligned and cross-group links get three minimum rank gaps in world
 space. A skipped-rank sibling bow that still intersects a node is
 retried from the ordinary stroke, so either side can use the full gap. Only commit
 a route with clear heads and valid bounds; late paths don't change the already
-ranked group frames. Place chips on changed strokes using the same samples and
-spacing, with chips on untouched strokes already reserved. If the bounded search
+ranked group frames. Place chips on changed strokes by the same rules, earlier steps
+first and, within a step, with chips on untouched strokes already reserved. A later
+step's chip gives way if one lands on it. If the bounded search
 finds no clear separate lane, it retries with only node obstacles: a clear route
 can share a lane rather than run through a node. If the final motion
 envelope rejects late offsets, strokes and their original chip placements roll

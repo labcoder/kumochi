@@ -56,12 +56,15 @@ pub(super) fn build(
         let at_side = |side| Rect::centered(side_center(target_rect, size, side), size);
         let named = callout.side.filter(|side| *side != Side::Center);
         let usual = named.unwrap_or(Side::Right);
-        let sides = std::iter::once(usual).chain(SIDES.into_iter().filter(|side| *side != usual));
-        let (taken, strokes) = if state.unplaced == Unplaced::Move {
-            occupied(state, parent, target_rect)?
-        } else {
-            Default::default()
+        // Left in place, a callout keeps its named side, or takes the first of four on the canvas.
+        let (tries, (taken, strokes)) = match (state.unplaced, named) {
+            (Unplaced::Move, _) => (SIDES.len(), occupied(state, parent, target_rect)?),
+            (Unplaced::Leave, None) => (4, Default::default()),
+            (Unplaced::Leave, Some(_)) => (1, Default::default()),
         };
+        let sides = std::iter::once(usual)
+            .chain(SIDES.into_iter().filter(|side| *side != usual))
+            .take(tries);
         let fits = |rect: &Rect| {
             surrounds(build.viewport, *rect) && !taken.iter().any(|other| rect.intersects(*other))
         };

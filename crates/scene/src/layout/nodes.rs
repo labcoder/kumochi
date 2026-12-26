@@ -513,6 +513,8 @@ pub(super) fn place(
                     })
                 })
                 .collect();
+            // Callouts go last here too, so each one sees the rest of its step in this cluster.
+            waiting.sort_by_key(|(id, _)| matches!(&*sources[*id].1, Op::Callout(_)));
             while let Some(index) = waiting.iter().position(|(_, references)| {
                 references
                     .iter()
