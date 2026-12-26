@@ -963,7 +963,7 @@ goes with the old connection, its read slot is freed, and Browse reads its first
   A failed submit leaves that error intact. Local submission refusals are separate, shown only
   in the typing panel in preference to the retained brain error. Reconnecting or accepting a
   `SettingsView` clears the local refusal; a successful submit clears both. A new key goes at
-  the end of `ErrorKey` (the newest is `LocalOllamaOld`, tag 74 after `LocalRemote`'s 73; an
+  the end of `ErrorKey` (provider refusal keys occupy 75–89 after `LocalOllamaOld` at 74; an
   older `pipe-dump` prints a recorded control frame that carries it as undecodable and goes on), and
   also in its feature's group in the catalog list,
   `error_id` in `shell-core`'s `strings.rs` (or `Text::id` for shell-only text), and
@@ -1183,6 +1183,13 @@ first. The pipe tap never records pages, so no recording format changes. The sto
 `HistoryFailureCause::ChatGptUnreachable` (tag 16) and `AnthropicUnreachable` (17) are appended the
 same way, for a turn never sent because its provider couldn't be reached, and older readers fail on
 them as above. The store's `runs.reason` gains `chatgpt_unreachable` and `anthropic_unreachable`.
+
+Provider refusals append history causes 18–35 and fallback reasons 9–11. Append a new
+history cause and give it a stable name in the store codec. An unknown saved name reads as
+`Refused` with the recorded delivery. Insert a new fallback reason immediately before
+`Unknown`: this last `serde(other)` variant reads unfamiliar stored JSON names, so its wire
+number isn't reserved. Only matching builds exchange pages. Pages aren't recorded; no
+bootstrap or recording version change.
 
 ## Thread ops
 
