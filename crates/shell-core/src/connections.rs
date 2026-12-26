@@ -735,6 +735,9 @@ impl Connections {
             (ActionKind::Check | ActionKind::Disconnect, Intent::ChatGpt(AccountOp::Retry)) => {
                 Text::Retry
             }
+            (ActionKind::Disconnect, Intent::ChatGpt(AccountOp::ForgetSavedSignIn(_))) => {
+                Text::AccountForget
+            }
             (ActionKind::Disconnect, _) => Text::ConnectionDisconnect,
             (ActionKind::CancelSignIn, _) => Text::AccountCancel,
             (ActionKind::SignIn, Intent::ReviewClaude) => Text::ClaudeReview,
@@ -789,16 +792,17 @@ impl Connections {
             {
                 Intent::Claude(ConnectionOp::FindClaudeCode)
             }
-            (Provider::ChatGptPlan, ActionKind::Check) => {
-                // An unfinished sign-out's Retry finishes it, so Disconnect asks first.
-                let leaving = matches!(self.chatgpt.view, Some(AccountView::SigningOut { .. }));
+            // An unfinished sign-out's Retry finishes it, so Disconnect asks first.
+            (Provider::ChatGptPlan, ActionKind::Check)
+                if !matches!(self.chatgpt.view, Some(AccountView::SigningOut { .. })) =>
+            {
                 [
                     AccountOp::CheckSavedSignIn,
                     AccountOp::LoadModels,
                     AccountOp::Retry,
                 ]
                 .into_iter()
-                .find(|op| self.chatgpt.allows(*op) && !(leaving && *op == AccountOp::Retry))
+                .find(|op| self.chatgpt.allows(*op))
                 .map(Intent::ChatGpt)?
             }
             (Provider::ChatGptPlan, ActionKind::Disconnect) => {

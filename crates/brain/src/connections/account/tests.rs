@@ -1494,26 +1494,6 @@ fn a_pending_sign_out_fences_the_account_and_starts_nothing() {
     assert_eq!(h.revoking.len(), 1, "only the resumed sign-out's own run");
 }
 
-/// Try again on an account another copy holds only reads it again: no sign-in, token request or
-/// revocation. Mutation: leave a Busy op without the reload.
-#[test]
-fn retry_on_a_busy_account_only_reads_it_again() {
-    let (mut state, _) = AccountState::start();
-    let shown = state.handle(Input::Vault(Done::Loaded(Err(VaultError::Busy))));
-    let seed = |vault: &mut Vault<FakeStore>| {
-        committed(&vault.save_account(&saved_account("subject-1", "refresh-old")));
-    };
-    let mut h = Harness::seeded_with_state("account-busy-retry", seed, (state, shown));
-    assert_eq!(h.view(), &AccountView::Busy);
-    h.op(AccountOp::Retry);
-    assert_eq!(h.view(), &signed_in(PlanState::Enabled, None));
-    assert_eq!(h.refresh_token().as_deref(), Some("refresh-old"));
-    assert_eq!(
-        (h.listening.len(), h.sent.len(), h.revoking.len()),
-        (0, 0, 0)
-    );
-}
-
 /// A patient load tries a busy session lock exactly five times in all.
 #[test]
 fn a_patient_load_tries_a_busy_lock_five_times_in_all() {

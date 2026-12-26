@@ -491,7 +491,7 @@ fn claude_key_rechecks_only_its_saved_key() {
 }
 
 #[test]
-fn checks_never_retry_credential_mutations_hidden_behind_failed_views() {
+fn a_check_never_finishes_a_sign_out_or_changes_a_saved_key() {
     let now = Instant::now();
     let mut model = opened();
     model.receive(
@@ -648,6 +648,41 @@ fn chatgpt_offers_the_recovery_its_sentence_names_and_sends_only_that() {
         assert!(!model.check(&check, unexpected), "one press, one request");
         assert_eq!(sent, [ControlToBrain::AccountOp(op)], "{view:?}");
         assert_row(&model, now, provider, Status::Checking, &[]);
+    }
+}
+
+/// The control that asks first is named for what confirming it sends. Mutation: label it Disconnect
+/// whatever its request is.
+#[test]
+fn chatgpts_confirmed_control_is_named_for_the_request_it_sends() {
+    let now = Instant::now();
+    let missing = AccountView::SavedSignInUnavailable {
+        reason: SavedSignInFailure::Missing,
+        checkable: true,
+        forget: Some(4),
+        checking: false,
+        revocation_unconfirmed: false,
+    };
+    let leaving = AccountView::SigningOut {
+        cleanup: Cleanup::NotDurable,
+        revocation_unconfirmed: false,
+    };
+    for (view, label, op) in [
+        (CHAT_READY, Text::ConnectionDisconnect, AccountOp::SignOut),
+        (
+            missing,
+            Text::AccountForget,
+            AccountOp::ForgetSavedSignIn(4),
+        ),
+        (leaving, Text::Retry, AccountOp::Retry),
+    ] {
+        let mut model = opened();
+        model.receive(&account(CURRENT, view), now, unexpected);
+        let control = action(&model, now, Provider::ChatGptPlan, ActionKind::Disconnect);
+        assert_eq!(control.label(), label);
+        let mut sent = Vec::new();
+        assert!(model.disconnect_confirmed(&control, recorded(&mut sent)));
+        assert_eq!(sent, [ControlToBrain::AccountOp(op)]);
     }
 }
 
