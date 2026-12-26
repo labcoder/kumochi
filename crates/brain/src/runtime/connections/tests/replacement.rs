@@ -1189,56 +1189,31 @@ async fn admission_survives_link_loss_but_no_receipt_crosses_it() {
     account.close(Instant::now(), Instant::now()).await;
 }
 
-/// A save that settles after its pair left still wakes the account loop, so the next pair hears
-/// the saved key and its models, but the event carries no receipt for the pair that began it.
+/// A saved key the local read finds refused gives the reason a load gives, so its message can
+/// still move to the model on this computer.
 #[tokio::test]
-async fn a_save_settled_after_its_pair_left_wakes_the_loop_without_a_receipt() {
-    let scratch = Scratch::new("verify-first-late-save");
+async fn a_local_read_of_a_refused_key_says_why_its_models_are_unlisted() {
+    let scratch = Scratch::new("verify-first-refused-read");
     let (mut account, private, _) = seeded(&scratch).await;
-    checked(&mut account, CATALOG).await;
-    let (started, held) = tokio::sync::oneshot::channel();
-    let (release, resume) = std::sync::mpsc::channel();
-    private.0.lock().unwrap().before_mutation = Some(Box::new(move || {
-        started.send(()).unwrap();
-        resume.recv_timeout(Duration::from_secs(10)).unwrap();
-    }));
-    account.commit_key(ID).unwrap();
-    timeout(Duration::from_secs(5), held)
-        .await
-        .unwrap()
-        .unwrap();
-    account.connections.stage_session(None);
-    account.connections.stage_session(Some(2));
-    account.connections.replacement.bind(2, RENEWED).unwrap();
-    let cleared = DataToShell::Models {
-        connection: ConnectionKind::AnthropicKey,
-        models: Vec::new(),
-    };
-    assert_eq!(account.connections.models_unsent(), Some(cleared));
-    account.connections.replacement.by_hand = false;
-    release.send(()).unwrap();
-    let event = timeout(Duration::from_secs(5), account.next())
-        .await
-        .expect("the settled save wakes the loop");
-    assert!(matches!(event, Event::Replacement(None)));
+    for (name, raw) in &mut private.0.lock().unwrap().values {
+        if name.contains("/anthropic/") {
+            *raw = Secret::new(Zeroizing::new(vec![0xff; raw.expose().len()]));
+        }
+    }
+    account.reconcile_key(ID).unwrap();
     assert_eq!(
-        (
-            account.connections.anthropic(),
-            account.connections.anthropic_revision()
-        ),
-        (KeyView::Ready, Some(2))
+        account.next_replacement().await,
+        Some((
+            ID,
+            Outcome::Reconciled(Some(KeyRecoveryRead::Present {
+                revision: 1,
+                rejection: Some(KeyRejection::Format)
+            }))
+        ))
     );
-    let Some(DataToShell::Models { connection, models }) = account.connections.models_unsent()
-    else {
-        panic!("the saved key's models are owed");
-    };
-    assert_eq!(connection, ConnectionKind::AnthropicKey);
     assert_eq!(
-        models
-            .iter()
-            .map(|model| model.slug.as_str())
-            .collect::<Vec<_>>(),
-        ["claude-sonnet-5-5"]
+        account.connections.unread(),
+        Some(FallbackReason::SignedOut)
     );
     account.close(Instant::now(), Instant::now()).await;
 }

@@ -1,6 +1,6 @@
 use super::{
-    Accounts, AnthropicKey, Arc, CatalogModel, CheckError, Connections, Fence, KeyOp,
-    KeyRecoveryRead, KeyView, Verified, Work, fmt,
+    Accounts, AnthropicKey, Arc, CatalogModel, CheckError, Connections, FallbackReason, Fence,
+    KeyOp, KeyRecoveryRead, KeyView, Verified, Work, fmt,
 };
 use crate::connections::account::Worker;
 use crate::connections::issuing::Permit;
@@ -756,5 +756,6 @@ impl Connections {
         self.advance();
         self.view.anthropic_revision = revision;
         self.view.anthropic = view;
+        self.unlisted = matches!(view, KeyView::Rejected(_)).then_some(FallbackReason::SignedOut);
     }
 }
