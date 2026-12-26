@@ -1,3 +1,4 @@
+// Modified for Kumochi: reconcile a selection before releasing its highlights (docs/development/shell-nsh.md).
 //! Selectable views (`ViewProps::selectable_view`, `View`'s
 //! `selectable`): one selection across the texts of a view's subtree, from a
 //! point in one text to a point in another, as a browser selects across a
@@ -763,7 +764,20 @@ pub(crate) fn end_batch(surface: &Surface) {
         return;
     }
     let texts = collect(&area);
-    active.model.texts_changed(&texts);
+    active.model.reconcile(
+        area.state().props().native_id.as_deref(),
+        &texts,
+        active.shown.iter().map(|old| {
+            let view = NshView::from_ns(&old.load()?)?;
+            let text = view.state().text.as_ref()?.text.clone();
+            Some((u64::from(view.id()), text))
+        }),
+    );
+    if active.dragging.get() && active.model.focus().is_none() {
+        drop(slot);
+        surface.selection.area.clear(surface);
+        return;
+    }
     active.show(surface, &texts);
     drop(slot);
     report(surface);

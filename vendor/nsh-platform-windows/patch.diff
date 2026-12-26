@@ -23231,3 +23231,32 @@ index 8a0b1e1..5830699 100644
      #[test]
      fn bounds_change_by_the_fields_given() {
          let start = Bounds::new(point(px(10.0), px(20.0)), size(px(300.0), px(200.0)));
+diff --git a/src/selectable_view.rs b/src/selectable_view.rs
+index 6c2eeccc..b7fbe21c 100644
+--- a/src/selectable_view.rs
++++ b/src/selectable_view.rs
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: reconcile a selection before releasing its highlights (docs/development/shell-nsh.md).
+ //! Selectable views (`View`'s `selectable`, a view whose
+ //! `ViewProps::selectable_view` is set): one selection across the texts of
+ //! the area's subtree, from text to text in document order, as a browser
+@@ -556,7 +557,18 @@ pub(crate) fn end_batch(surface: &Rc<Surface>) {
+         return;
+     }
+     let texts = Texts::of(&current.area);
+-    current.model.texts_changed(&texts);
++    current.model.reconcile(
++        current.area.state().props.native_id.as_deref(),
++        &texts,
++        current.highlighted.iter().map(|view| {
++            let text = view.state().text.as_ref()?.text.clone();
++            Some((u64::from(view.id()), text))
++        }),
++    );
++    if current.dragging && current.model.focus().is_none() {
++        end(current);
++        return;
++    }
+     current.apply(&texts);
+     put(current);
+ }
