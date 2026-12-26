@@ -5,10 +5,10 @@ use kumochi_protocol::voice::{MODELS_DIR, VoicePart};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
-use super::{Brain, Folder, Full, Inspection, Link, Speech, Started, sweep, whole};
+use super::{Brain, Folder, Full, Inspection, Link, Speech, absent, sweep, whole};
 use crate::config::Config;
 use crate::platform::SessionLock;
-use crate::voice::Reports;
+use crate::voice::download::Online;
 
 #[derive(Default)]
 pub(in crate::runtime) enum Late {
@@ -88,15 +88,14 @@ impl Late {
         };
         let result = task.await;
         *self = Self::Closed;
-        result.unwrap_or_else(|_| {
-            tracing::warn!("speech preparation stopped");
+        if matches!(result, Ok(None)) {
+            tracing::warn!("the held profile folder failed its check; speech stays unavailable");
+        }
+        result.unwrap_or_else(|error| {
+            tracing::warn!(panicked = error.is_panic(), "speech preparation stopped");
             None
         })
     }
-}
-
-fn absent<T>() -> Started<T> {
-    (None, Reports::new().1)
 }
 
 impl Brain {
@@ -111,38 +110,24 @@ impl Brain {
 
     pub(in crate::runtime) fn accept_speech(
         &mut self,
-        ready: Option<Box<Prepared>>,
-        link: Option<&mut Link<'_, '_>>,
+        ready: Prepared,
+        link: &mut Link<'_, '_>,
     ) -> Result<(), Full> {
-        let Some(ready) = ready else {
-            return Ok(());
-        };
         let Prepared {
-            speech: (input, fetch),
+            speech,
             models,
             removed,
             whole,
-        } = *ready;
-        if self.voice.is_some()
-            || self.erase_fenced()
-            || !removed
-                .iter()
-                .map(|&(part, _)| part)
-                .eq(self.config.removing())
-        {
-            return Ok(());
-        }
+        } = ready;
         let stuck = self.record_removals(removed);
+        let fetch = Arc::new(Online(models.clone()));
         self.attach_inspected(
             models,
             &stuck,
-            (input, absent(), absent(), absent()),
+            (speech, absent(), absent(), absent()),
             fetch,
             whole,
         );
-        if let Some(link) = link {
-            return self.voice_opened(link);
-        }
-        self.pump_settings(None)
+        self.voice_opened(link)
     }
 }

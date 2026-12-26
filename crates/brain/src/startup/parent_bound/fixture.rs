@@ -117,7 +117,7 @@ pub(super) struct Scripted<'a> {
     settings: bool,
     helpers: Option<HelpersGate>,
     #[cfg(test)]
-    speech: Option<(crate::StartMode, super::gate::SpeechStart)>,
+    speech: Option<super::gate::SpeechStart>,
 }
 
 impl<'a> Scripted<'a> {
@@ -263,7 +263,7 @@ impl Prerequisites for Scripted<'_> {
     }
 
     #[cfg(test)]
-    fn speech_start(&mut self) -> Option<(crate::StartMode, super::gate::SpeechStart)> {
+    fn speech_start(&mut self) -> Option<super::gate::SpeechStart> {
         self.speech.take()
     }
 }
@@ -308,7 +308,7 @@ pub(crate) struct Script {
     /// The helpers' gate the containment stage hands the root, a platform test's real one.
     pub(crate) helpers: Option<HelpersGate>,
     #[cfg(test)]
-    pub(crate) speech: Option<(crate::StartMode, super::gate::SpeechStart)>,
+    pub(crate) speech: Option<super::gate::SpeechStart>,
     #[cfg(test)]
     pub(crate) erase: Option<super::EraseProfile>,
 }

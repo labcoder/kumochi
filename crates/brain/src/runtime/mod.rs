@@ -886,7 +886,6 @@ impl Brain {
         self.pump_settings_offline();
         loop {
             let send_due = self.next_send_deadline();
-            let take_speech = self.late_speech.active() && !self.erase_fenced();
             let input = tokio::select! {
                 event = self.filing.next() => {
                     let effects = self.issue_event(event);
@@ -916,10 +915,6 @@ impl Brain {
                 Some(ask) = self.access.recv() => {
                     let answered = self.access_asked(ask, None);
                     debug_assert!(answered.is_ok(), "answering without a shell can't fail");
-                    continue;
-                }
-                ready = self.late_speech.next(&self.config, &self.profile), if take_speech => {
-                    self.accept_speech(ready, None).expect("offline speech has no shell queue");
                     continue;
                 }
                 event = voice::next(&mut self.voice) => {
@@ -1680,7 +1675,7 @@ impl Brain {
                 () = sleep_until(local_slow_at) => Input::LocalSlow,
                 (run, event) = next_tts(&mut self.pump), if take_engine => tts_input(run, event),
                 ready = self.late_speech.next(&self.config, &self.profile), if take_speech => {
-                    if self.accept_speech(ready, Some(&mut link)).is_err() {
+                    if let Some(ready) = ready && self.accept_speech(*ready, &mut link).is_err() {
                         return Ended::Lost;
                     }
                     continue;
