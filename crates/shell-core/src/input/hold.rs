@@ -143,7 +143,11 @@ impl Fence {
         let now = state.recover(event, queued, read).unwrap_or(at.instant);
         let down = state.down;
         let active = state.live.pressed();
-        let reduced = state.read(event, now, queued, at.default_down);
+        let reduced = if at.repeated_modifier && state.live.checking() {
+            shortcut::Reduction::default()
+        } else {
+            state.read(event, now, queued, at.default_down)
+        };
         let reason = if active && event.breaks_continuity() {
             Some(InputReason::Reset)
         } else if active && reduced.cancelled {

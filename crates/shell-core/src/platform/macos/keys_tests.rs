@@ -118,6 +118,59 @@ fn logged(log: &Log) -> Rc<Tap> {
 }
 
 #[test]
+fn a_lost_release_does_not_swallow_the_next_pair_of_flag_changes() {
+    let gate = CollectionGate::default();
+    let fence = RefCell::new(Fence::new(gate.clone()));
+    let state = RefCell::new(NativeKeys::default());
+    let sampled = Rc::new(Cell::new(None));
+    let read = Rc::clone(&sampled);
+    let tap = Tap::new(
+        Box::new(move |event, at| {
+            read.set(at.default_down);
+            let mut keys = state.borrow_mut();
+            let at = at.with_keyboard_read(Ok);
+            let result = fence
+                .borrow_mut()
+                .reduce_native(&mut keys, event, at, || Some(1));
+            for intent in result.intents.into_iter().flatten() {
+                if let Intent::Recognized { generation, .. } = intent {
+                    generation.unwrap().discard_unstarted().unwrap();
+                }
+            }
+            keys.deadline()
+        }),
+        Box::new(|_| unreachable!()),
+        Flags(0),
+        Box::new(|| true),
+        || true,
+    );
+    let press = |now| {
+        for (keycode, flags) in [(59, 1), (55, 9)] {
+            let raw = Raw::FlagsChanged {
+                keycode,
+                flags: Flags(flags),
+                posted: false,
+            };
+            tap.dispatch(raw, Some(2), now, || false, || unreachable!());
+        }
+        tap.deadline
+            .get()
+            .expect("the second edge starts the chord")
+    };
+    let tick = |at, flags| {
+        tap.dispatch(Raw::Deadline, None, at, || false, || Flags(flags));
+        tap.deadline.get()
+    };
+    let check = tick(press(Instant::now()), 9).unwrap();
+    assert_eq!(gate.latest(), 1);
+    let last = tick(check, 1).unwrap();
+    assert_eq!(sampled.get(), Some([true, false]));
+    assert_eq!(tick(last, 0), None);
+    tick(press(last), 9);
+    assert_eq!(gate.latest(), 2);
+}
+
+#[test]
 fn secure_input_hides_a_hold_sample_but_still_resets_a_start_deadline() {
     for checking in [false, true] {
         let events = Rc::new(RefCell::new(Vec::new()));
@@ -132,7 +185,13 @@ fn secure_input_hides_a_hold_sample_but_still_resets_a_start_deadline() {
             Box::new(|| true),
             if checking { || true } else { || false },
         );
-        tap.dispatch(Raw::Deadline, None, Instant::now(), || true);
+        tap.dispatch(
+            Raw::Deadline,
+            None,
+            Instant::now(),
+            || true,
+            || unreachable!(),
+        );
         let expected = if checking {
             Event::Deadline
         } else {

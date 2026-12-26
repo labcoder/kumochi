@@ -310,12 +310,29 @@ impl MacKeys {
         })
     }
 
-    /// Keys with no tap, timer or observer: only `reset` and dropping them deliver anything.
+    /// Keys with no tap, timer or observer.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn portless(deliver: Deliver, lost: Box<dyn Fn(KeysRefused)>) -> Self {
+    pub fn portless(
+        deliver: Deliver,
+        lost: Box<dyn Fn(KeysRefused)>,
+        checking_hold: fn() -> bool,
+    ) -> Self {
         Self {
-            tap: Tap::new(deliver, lost, Flags::default(), Box::new(|| true), || false),
+            tap: Tap::new(
+                deliver,
+                lost,
+                Flags::default(),
+                Box::new(|| true),
+                checking_hold,
+            ),
         }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn secure_deadline_for_test(&self, at: Instant) -> Option<Instant> {
+        self.tap
+            .dispatch(Raw::Deadline, None, at, || true, || unreachable!());
+        self.tap.deadline.get()
     }
 
     fn make(
@@ -593,13 +610,22 @@ impl Tap {
         }
         let at = Instant::now();
         self.scoped(|scope| scope.read(raw, stamp, at));
-        self.dispatch(raw, stamp, at, secure_input);
+        self.dispatch(raw, stamp, at, secure_input, || {
+            Flags(CGEventSource::flags_state(CGEventSourceStateID::HIDSystemState).0)
+        });
     }
 
-    fn dispatch(&self, raw: Raw, stamp: Option<u64>, at: Instant, secure: fn() -> bool) {
+    fn dispatch(
+        &self,
+        raw: Raw,
+        stamp: Option<u64>,
+        at: Instant,
+        secure: fn() -> bool,
+        sample: impl Fn() -> Flags,
+    ) {
         let secure = secure();
-        let hidden = secure && raw == Raw::Deadline && (self.checking_hold)();
-        let (events, flags) = mac_keys::TALK.decode(self.prev.get(), raw, secure && !hidden);
+        let checking = raw == Raw::Deadline && (self.checking_hold)();
+        let (events, flags) = mac_keys::TALK.decode(self.prev.get(), raw, secure && !checking);
         self.prev.set(flags);
         let queued = stamp;
         let read: fn(Instant) -> Result<Instant, Refusal> = read_chord;
@@ -612,11 +638,15 @@ impl Tap {
             // the event that started it.
             screen_watch::heard(event, mac_keys::TALK.physical(event));
             let mut time = mac_keys::TALK.event_time(event, at, flags, queued, read);
-            if event == Event::Deadline && !secure {
-                let state = CGEventSource::flags_state(CGEventSourceStateID::HIDSystemState);
-                time.default_down = Some(mac_keys::TALK.down(Flags(state.0)));
-            }
+            let sampled = (event == Event::Deadline && !secure).then(&sample);
+            time.default_down = sampled.map(|state| mac_keys::TALK.down(state));
             self.deadline.set((self.deliver)(event, time));
+            if checking
+                && self.deadline.get().is_none()
+                && let Some(state) = sampled
+            {
+                self.prev.set(state);
+            }
         }
         // After the deliveries, so a `Reset` among them can't end what the proof just armed.
         self.scoped(|scope| scope.rearm(Instant::now()));

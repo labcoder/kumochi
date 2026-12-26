@@ -1152,6 +1152,43 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_repeat_during_the_release_grace_neither_cancels_nor_renews_it() {
+        for release in [true, false] {
+            let (hold, heard) = wired(ready());
+            let keys = Fake { refuse: false };
+            let due = chord(&hold, &keys, Edge::Down, Instant::now()).unwrap();
+            let sample = |due, down| {
+                let mut at = EventTime::new(due);
+                at.default_down = Some(down);
+                hold.deliver(1, &keys, Event::Deadline, at, || None)
+                    .deadline
+            };
+            let check = sample(due, [true; 2]).unwrap();
+            let next = sample(check, [false, true]).unwrap();
+            outcome(&heard);
+            for key in [Key::ChordSecond, Key::ChordFirst] {
+                let mut at = EventTime::new(check + Duration::from_millis(10));
+                at.repeated_modifier = true;
+                let repeat = Event::Key {
+                    key,
+                    edge: Edge::Down,
+                };
+                assert_eq!(
+                    hold.deliver(1, &keys, repeat, at, || None).deadline,
+                    Some(next)
+                );
+            }
+            assert_eq!(outcome(&heard), (vec![], vec![]));
+            if release {
+                chord(&hold, &keys, Edge::Up, check + Duration::from_millis(20));
+            } else {
+                assert_eq!(sample(next, [false, true]), None);
+            }
+            assert_eq!(outcome(&heard).1, [!release]);
+        }
+    }
+
+    #[test]
     fn a_default_hold_whose_release_is_lost_is_cancelled() {
         let link = ready();
         let (hold, heard) = wired(link.clone());

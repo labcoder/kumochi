@@ -49,7 +49,8 @@ pub struct EventTime {
     pub instant: Instant,
     /// The talk chord's keys still held, as the release of one of them saw them.
     pub held: TalkHeld,
-    /// The default chord's sided keys at a timer tick. None when the keyboard is hidden.
+    /// The default chord's sided keys at a native deadline. None on other events, when
+    /// secure input hides the keys, or when the caller supplies no sample.
     pub default_down: Option<[bool; 2]>,
     /// Whether the event repeats a modifier that was already down.
     pub repeated_modifier: bool,

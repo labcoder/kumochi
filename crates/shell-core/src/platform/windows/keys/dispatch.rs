@@ -152,6 +152,11 @@ impl Keys {
         }
     }
 
+    /// Forget only the default keys seen up by the check that cancelled their hold.
+    pub fn lost_release(&self, down: [bool; 2]) {
+        self.physical.borrow_mut().lost_release(down);
+    }
+
     /// Shares the existing Esc lease with a focused drawing picker, ahead of other owners.
     #[must_use]
     pub fn with_dismiss_escape(mut self, owner: fn() -> Option<u64>) -> Self {

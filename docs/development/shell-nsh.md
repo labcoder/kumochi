@@ -4158,7 +4158,7 @@ thread:
   process's, so one armed dispatcher per process is this shell's own invariant: one dock per UI
   thread, armed only after the last one dropped. An arm that still fails tells the pump
   `KeysLost` and loses the hold (below), so no later dock arms either.
-- The hold the keys feed (core's `Fence`, `Gesture` and `HoldPresses`, and the talk Esc's
+- The hold the keys feed (core's `Fence`, `NativeKeys` with its `Live`, `HoldPresses` and
   `TalkEscape`) lives on the UI thread for the process's life, so a rebuilt dock's gestures stay
   newer than any the link's collection gate has seen. It is shared code, `Hold<K: ChordKeys>` in
   `src/keys.rs`: a system's keys lend it the talk Esc, whether the last Esc give-back is trusted,

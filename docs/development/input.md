@@ -70,15 +70,17 @@ the chord by itself. Windows never sends the event, so its section is unchanged.
 
 `shell-core::input::shortcut::Live` recognizes every live `ShortcutChord`, including `DEFAULT`.
 The default's `NativeKeys` translates the two sided slots, tracks other keys until neutral
-and runs the exact re-arm read after a reset. It doesn't decide taps or holds. The native
-release still carries the physical keys, not the slots, to the screen watch.
-Sided modifiers can arrive in either order;
-an optional function key must make last. The first verified break of a participant ends the
+and runs the exact re-arm read after a reset or a lost release. It doesn't decide taps or
+holds. The native release still carries the physical keys, not the slots, to the screen watch.
+The default can start a hold at its deadline from the raw edges alone.
+Sided modifiers can arrive in either order; an optional function key must make last.
+The first verified break of a participant ends the
 gesture normally. A repeat is exempt from invalidating a screen watch only when it is the
 same still-held physical key, on the same device; this applies to function keys too.
 
-The reducer starts disarmed at the current input generation, so queued input from before a
-rebind cannot arm it. That generation begins at a positively established neutral boundary.
+For saved custom chords and the shortcut editors, the reducer starts disarmed at the current
+input generation, so queued input from before a rebind cannot arm it. That generation
+begins at a positively established neutral boundary.
 An adapter must certify desktop, layout, right-Alt-up and the complete
 participant set at each eligible edge and deadline. A raw match or a timer alone cannot
 authorize an effect. Missing or conflicting evidence cancels, not releases, and old callbacks
@@ -217,11 +219,16 @@ A remapping tool can also make the state disagree with the raw keys. If no read 
 the chord, its ordinary release, reset and speech limit still apply. This hasn't been tried
 with a real administrator window or remapping tool.
 
-Once confirmed, a missing key gets until the next check for its release to arrive. A new press,
+An administrator window that comes to the front during a confirmed hold and blocks the key
+read ends the hold, since its release can't be heard reliably either.
+
+Once confirmed, a missing key gets until the next check for its release to arrive. A repeat
+of a held modifier doesn't cancel the hold or extend that grace. A new press,
 a different key's release or the next sample cancels the hold even if the key is down again:
-none can undo a lost release. A cancelled hold sends nothing. On the Mac, a default recheck
-during secure input skips the sample. Secure input still resets a default chord edge or start
-deadline and cancels a saved chord as before.
+none can undo a lost release. A cancelled hold sends nothing. On cancellation the default
+adapter uses that same sample to forget keys seen up, so the next press is fresh.
+On the Mac, a default recheck during secure input skips the sample. Secure input still resets
+a default chord edge or start deadline and cancels a saved chord as before.
 
 The boundary a key must come after is the time `Neutral` itself was proved, never the stamp of the
 event that asked for the proof. Keys still queued from before a new route or a reset can't count.
