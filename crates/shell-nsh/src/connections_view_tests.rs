@@ -552,6 +552,150 @@ fn a_rows_buttons_stay_while_the_row_says_something_else() {
     }
 }
 
+thread_local! {
+    static ASKED: Cell<Option<(Mode, AccountView)>> = const { Cell::new(None) };
+}
+
+/// Connections with its question, for an account in the view `ASKED` holds. An answer joins
+/// `PRESSED`.
+struct Asking;
+
+impl Component for Asking {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        let (mode, account) = ASKED.take().expect("one account");
+        let now = Instant::now();
+        let mut model = Connections::default();
+        model.set_session(Some(1));
+        model.open(Surface::Settings, |_| false);
+        let event = LinkEvent::Account {
+            generation: 1,
+            view: account,
+        };
+        model.receive(&event, now, |_| false);
+        let settings = Settings::new(crate::platform::shortcut_section);
+        settings.connections.set(Projection {
+            rows: model.rows(now),
+            ..Projection::default()
+        });
+        let send = |input| {
+            if let Input::ConfirmDisconnect(_, action) = input {
+                PRESSED.with_borrow_mut(|pressed| pressed.push(action));
+            }
+        };
+        let mount = Mount::new(|| true, |_| {});
+        view()
+            .child(mount.section(settings, || true, send, mode))
+            .child(mount.confirmation(settings.connections, || true, send))
+    }
+}
+
+fn asking(mode: Mode, account: AccountView) -> (Core<TextEngine>, Vec<MountItem>) {
+    let mut core = Core::new(TextEngine::default(), Size::new(Points(332.), Points(900.)));
+    core.set_tokens(crate::ui::theme::tokens().expect("product theme"));
+    ASKED.set(Some((mode, account)));
+    core.mount_root(&Root::new::<Asking>(|| ()));
+    let items = core.commit().expect("mounted connections").items;
+    (core, items)
+}
+
+fn says(items: &[MountItem], words: &str) -> bool {
+    (items.iter()).any(|item| matches!(item, MountItem::Text { text, .. } if text.text == words))
+}
+
+/// The question says what its answer does, Cancel sends nothing, and the answer sends the row's own
+/// action. Mutations: ask every one as Disconnect; send on Cancel.
+#[test]
+fn each_chatgpt_question_says_what_its_answer_does() {
+    use kumochi_protocol::message::{Cleanup, PlanState, SavedSignInFailure};
+    let leaving = AccountView::SigningOut {
+        cleanup: Cleanup::Refused,
+        revocation_unconfirmed: false,
+    };
+    let missing = AccountView::SavedSignInUnavailable {
+        reason: SavedSignInFailure::Missing,
+        checkable: true,
+        forget: Some(4),
+        checking: false,
+        revocation_unconfirmed: false,
+    };
+    let ready = AccountView::SignedIn {
+        plan: PlanState::Enabled,
+        email: None,
+        recovery: None,
+    };
+    for (account, control, title, answer) in [
+        (leaving, "Retry", "Retry the ChatGPT sign-out?", "Retry"),
+        (
+            missing,
+            "Forget saved sign-in",
+            "Forget the saved ChatGPT sign-in?",
+            "Forget",
+        ),
+        (
+            ready,
+            "Disconnect",
+            "Disconnect this connection?",
+            "Disconnect",
+        ),
+    ] {
+        let (mut core, mut items) = asking(Mode::Settings, account);
+        let mut press = |label: &str| {
+            let named = items.iter().rev().find_map(|item| match item {
+                MountItem::ViewProps { id, props }
+                    if props.accessibility.label.as_deref() == Some(label) =>
+                {
+                    Some(*id)
+                }
+                _ => None,
+            });
+            let named = named.unwrap_or_else(|| panic!("no {label}"));
+            let press = nsh_core::EventPayload::Press(nsh_core::PressEvent::default());
+            assert!(
+                core.component_event(named, EventKind::Press, &press),
+                "{label}"
+            );
+            let shown = core.commit().map_or_default(|batch| batch.items);
+            items.extend(shown.iter().cloned());
+            shown
+        };
+        let row = format!("ChatGPT plan, {control}");
+        assert!(says(&press(&row), title), "{title}");
+        press("Cancel");
+        assert_eq!(PRESSED.take(), [], "{title}: Cancel sends nothing");
+        assert!(says(&press(&row), title), "{title}");
+        press(answer);
+        let sent = PRESSED.take();
+        let sent: Vec<_> = sent.iter().map(|it| catalog().get(it.label())).collect();
+        assert_eq!(sent, [control]);
+    }
+}
+
+/// Welcome can't end a sign-out, so its row says where the Retry it names is. Mutation: say it in
+/// Settings too, or nowhere.
+#[test]
+fn welcome_says_where_an_unfinished_sign_outs_retry_is() {
+    use kumochi_protocol::message::Cleanup;
+    for (mode, offered) in [(Mode::Settings, true), (Mode::Welcome, false)] {
+        let leaving = AccountView::SigningOut {
+            cleanup: Cleanup::Refused,
+            revocation_unconfirmed: false,
+        };
+        let (_core, items) = asking(mode, leaving);
+        let button = items.iter().any(|item| {
+            matches!(item, MountItem::ViewProps { props, .. }
+                if props.accessibility.label.as_deref() == Some("ChatGPT plan, Retry"))
+        });
+        assert_eq!(button, offered);
+        assert_eq!(
+            says(&items, "Retry is in Settings → Connections."),
+            !offered
+        );
+    }
+}
+
 type CheckedRow = (
     Provider,
     Option<crate::platform::shell::connections::Inline>,
@@ -561,9 +705,9 @@ type CheckedRow = (
 
 /// Each kind of row that offers Check, takes it away while it checks, then offers it again: what it
 /// hears for each, and the button's name before and after.
-fn checked_rows() -> [CheckedRow; 3] {
+fn checked_rows() -> [CheckedRow; 4] {
     use crate::platform::shell::connections::Inline;
-    use kumochi_protocol::message::{GitHubLogin, GitHubView};
+    use kumochi_protocol::message::{AccountRecovery, Cleanup, GitHubLogin, GitHubView, PlanState};
     let key = |anthropic| LinkEvent::Connections {
         generation: 1,
         view: ConnectionsView {
@@ -584,7 +728,28 @@ fn checked_rows() -> [CheckedRow; 3] {
         busy: false,
     };
     let key_name = "Anthropic API key, Check connection";
+    let account = |view| LinkEvent::Account {
+        generation: 1,
+        view,
+    };
     [
+        (
+            Provider::ChatGptPlan,
+            None,
+            [
+                account(AccountView::Busy),
+                account(AccountView::SigningOut {
+                    cleanup: Cleanup::Running,
+                    revocation_unconfirmed: false,
+                }),
+                account(AccountView::SignedIn {
+                    plan: PlanState::Enabled,
+                    email: None,
+                    recovery: Some(AccountRecovery::Retry),
+                }),
+            ],
+            ["ChatGPT plan, Try again", "ChatGPT plan, Retry"],
+        ),
         (
             Provider::ClaudeKey,
             None,

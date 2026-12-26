@@ -1151,7 +1151,7 @@ accounts-saved-sign-in-missing = Part of the saved sign-in wasn't found
 accounts-saved-sign-in-missing-help =
     { accounts-saved-sign-in-check-help }
     { -accounts-missing-next-step }
-    If Kumochi's files were copied from another computer, choose { accounts-forget } in { settings-title } → { settings-accounts }, then sign in again.
+    If Kumochi's files were copied from another computer, choose { accounts-forget } in { settings-title } → { settings-connections }, then sign in again.
 accounts-saved-sign-in-missing-restart-help =
     { accounts-saved-sign-in-changed-help }
     { -accounts-missing-next-step }
@@ -1191,6 +1191,9 @@ accounts-send-failed = Couldn't send that account action. Try again.
 accounts-local = On this computer
 accounts-remote = At OpenAI
 accounts-sign-out-needs-retry = Sign-out needs attention
+accounts-sign-out-retry-title = Retry the ChatGPT sign-out?
+accounts-sign-out-retry-body = Kumochi checks your saved sign-in and finishes signing out if that was still pending. Otherwise your connection stays.
+accounts-retry-in-settings = { action-retry } is in { settings-title } → { settings-connections }.
 accounts-cleanup-refused-help = The app stopped using this account, but { $store } refused part of the sign-out. Retry tries again now; the app also retries at each start.
 accounts-not-durable-help = The app stopped using this account for now, but couldn't record the sign-out. Choose Retry to finish.
 accounts-backlog-lead = Still ending earlier ChatGPT sessions. A new sign-in can't start yet.
