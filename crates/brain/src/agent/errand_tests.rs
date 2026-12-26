@@ -763,6 +763,8 @@ fn the_four_stopping_rules_are_independent() {
     for i in 0..20 {
         assert_eq!(job.state(), State::Working);
         complete(&mut job, DRAW, i, Ending::Worked);
+        assert_eq!(job.state(), State::Working, "a look costs no change");
+        complete(&mut job, DRAFT, i, Ending::Worked);
     }
     for reason in [
         Pause::StepLimit,
@@ -804,6 +806,18 @@ fn the_four_stopping_rules_are_independent() {
         assert_eq!(job.state(), State::Working);
         assert_ne!(job.view(), old);
     }
+}
+
+#[test]
+fn only_a_change_that_worked_resets_a_stall() {
+    let mut job = job();
+    for key in 1..=6 {
+        complete(&mut job, DRAW, key, Worked);
+        assert_eq!(job.state(), State::Working);
+        let result = if key == 3 { Worked } else { Ending::DidNothing };
+        complete(&mut job, DRAFT, key, result);
+    }
+    assert_eq!(job.state(), State::Paused(Pause::NoChange));
 }
 
 #[test]
@@ -874,6 +888,144 @@ fn set(job: &mut Errand, seconds: u64) -> View {
         "save deadline"
     );
     view
+}
+
+#[test]
+fn losing_a_connection_never_stops_a_countdown() {
+    for saving in [false, true] {
+        let mut job = job();
+        let eight = set(&mut job, 480);
+        if !saving {
+            apply(&mut job, Event::Saved(eight));
+        }
+        assert!(apply(&mut job, Event::Offline).is_empty(), "local only");
+        if saving {
+            apply(&mut job, Event::Saved(eight));
+        }
+        assert_eq!(job.state(), State::Working);
+        let due = At { ticks: 580, ..NOW };
+        let alert = apply(&mut job, Event::Tick(eight, due));
+        assert!(
+            matches!(&alert[..], [Action::Ring(v, 0)] if *v == eight),
+            "eight minutes"
+        );
+    }
+}
+
+#[test]
+fn a_failed_replacement_keeps_the_last_saved_timer_live_and_after_restart() {
+    for restart in [false, true] {
+        let mut job = job();
+        let six = set(&mut job, 360);
+        apply(&mut job, Event::Saved(six));
+        let eight = set(&mut job, 480);
+        assert!(
+            apply(&mut job, Event::Offline).is_empty(),
+            "local replacement"
+        );
+        let failure = apply(&mut job, Event::NotSaved(eight));
+        assert_eq!(job.state(), State::Working, "six still running");
+        assert_eq!(job.attempts()[1].endings, [NotSent]);
+        assert!(
+            matches!(&failure[..], [Action::Record(id), Action::TimerNotSaved(failed)]
+            if *id == eight && *failed == eight),
+            "report eight without closing six"
+        );
+        assert_eq!(
+            job.countdown(),
+            Some((
+                six,
+                At {
+                    wall: 1360,
+                    ticks: 460,
+                    ..NOW
+                }
+            ))
+        );
+        assert!(apply(&mut job, Event::Saved(eight)).is_empty(), "late save");
+        let due = At { ticks: 460, ..NOW };
+        let event = if restart {
+            Event::Recover(due)
+        } else {
+            Event::Tick(six, due)
+        };
+        let actions = apply(&mut job, event);
+        assert!(
+            matches!(&actions[..], [Action::Ring(v, 0)] if *v == six),
+            "original deadline"
+        );
+        assert!(
+            apply(&mut job, Event::Tick(eight, At { ticks: 580, ..NOW })).is_empty(),
+            "not eight"
+        );
+    }
+}
+
+#[test]
+fn stop_or_a_successful_correction_retires_the_last_saved_timer() {
+    let late = At { ticks: 700, ..NOW };
+    for stop in [false, true] {
+        let mut job = job();
+        let six = set(&mut job, 360);
+        apply(&mut job, Event::Saved(six));
+        let eight = set(&mut job, 480);
+        let nine = set(&mut job, 540);
+        assert!(
+            apply(&mut job, Event::Saved(eight)).is_empty(),
+            "superseded"
+        );
+        if stop {
+            apply(&mut job, Event::Stop);
+            assert!(apply(&mut job, Event::NotSaved(nine)).is_empty(), "stopped");
+            assert!(job.countdown().is_none(), "neither timer remains");
+            assert!(
+                apply(&mut job, Event::Recover(late)).is_empty(),
+                "no restart"
+            );
+        } else {
+            apply(&mut job, Event::Saved(nine));
+            assert!(
+                apply(&mut job, Event::NotSaved(nine)).is_empty(),
+                "committed"
+            );
+            let actions = apply(&mut job, Event::Recover(late));
+            assert!(
+                matches!(&actions[..], [Action::Ring(v, 60)] if *v == nine),
+                "nine once"
+            );
+        }
+        assert!(
+            apply(&mut job, Event::Tick(six, late)).is_empty(),
+            "not six"
+        );
+    }
+}
+
+#[test]
+fn a_recovered_timer_before_its_deadline_waits_for_the_rescheduled_tick() {
+    let mut job = job();
+    let six = set(&mut job, 360);
+    apply(&mut job, Event::Saved(six));
+    assert!(
+        apply(&mut job, Event::Recover(At { ticks: 459, ..NOW })).is_empty(),
+        "not due"
+    );
+    assert_eq!(
+        job.countdown(),
+        Some((
+            six,
+            At {
+                wall: 1360,
+                ticks: 460,
+                ..NOW
+            }
+        ))
+    );
+    let actions = apply(&mut job, Event::Tick(six, At { ticks: 460, ..NOW }));
+    assert!(
+        matches!(&actions[..], [Action::Ring(v, 0)] if *v == six),
+        "on time"
+    );
 }
 
 #[test]

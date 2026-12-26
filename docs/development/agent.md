@@ -59,10 +59,12 @@ stateDiagram-v2
 
 One job has one outstanding decision. A `View` names the job, step and revision.
 Keep these numbers across restarts. A correction replaces the unstarted work
-and invalidates old replies and cards. A list counts as one decision. Pause
-after 20, before repeating an action on the same view, after three changes
-with no effect, or on the third failure of the same read. Resume starts a new
-allowance, not a new history.
+and invalidates old replies and cards. A list counts as one change. Pause
+after 20 changes, before repeating an action on the same view, after three
+changes with no effect, or on the third failure of the same read. Reads get
+their own numbers but spend no change allowance and do not break a streak
+of ineffective changes. Only a change that worked breaks it. Resume starts
+a new allowance, not a new history.
 
 `Finish` requests a fresh check. The verifier, not the suggester, supplies
 the parts it saw proved and the steps that prove them. Use stable part IDs
@@ -96,12 +98,18 @@ list cannot establish success. `Unable` and `Dismissed` are not success.
 
 ### Countdown
 
-An exact, single-part timer takes seconds. Save one deadline per job; a
-correction replaces it, even before acknowledgement. Supply `At` in seconds:
-wall time and a sleep-inclusive monotonic counter with its boot identity.
-Compare ticks on the same boot, wall time after reboot. Check again after
-save, wake and recovery. Stop cancels the countdown. A committed countdown
-can expire during recovery without replaying its creation.
+An exact, single-part timer takes seconds. Save one deadline per job. A new
+request supersedes a pending one, but replaces the running deadline only on
+`Saved`. If a replacement fails, `TimerNotSaved` names the failed request
+for the window. The job stays Working on the last saved deadline. Going
+offline affects neither a pending save nor a countdown. Stop cancels both.
+
+Supply `At` in seconds: wall time and a sleep-inclusive monotonic counter
+with its boot identity. Compare ticks on the same boot, wall time after
+reboot. A running timer due at `Recover` rings then; one not yet due returns
+no action. **The host must schedule its wake again** using `countdown()`,
+not the latest attempt. Check the time again after save, wake, recovery or
+`TimerNotSaved`: a tick might have arrived while a replacement was pending.
 
 `Ring` is one logical transition with the timer's ID and lateness. Commit the
 consumed state before publishing it. The rules do not guarantee audible

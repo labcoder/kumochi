@@ -266,6 +266,7 @@ pub(crate) enum Action<'a> {
     Record(View),
     Verify(View),
     Missing(Vec<Part>),
+    TimerNotSaved(View),
     Ring(View, u64),
 }
 
@@ -277,7 +278,6 @@ enum Phase {
     Sent,
     Inspecting(Scan),
     Verifying,
-    RunningTimer,
 }
 
 pub(crate) struct Errand {
@@ -287,6 +287,7 @@ pub(crate) struct Errand {
     parts: Vec<Part>,
     attempts: Vec<Attempt>,
     since_resume: usize,
+    countdown: Option<(View, At)>,
 }
 
 impl Errand {
@@ -302,6 +303,7 @@ impl Errand {
             parts,
             attempts: Vec::new(),
             since_resume: 0,
+            countdown: None,
         })
     }
 
@@ -321,6 +323,10 @@ impl Errand {
         &self.parts
     }
 
+    pub(crate) fn countdown(&self) -> Option<(View, At)> {
+        self.countdown
+    }
+
     pub(crate) fn apply<'a>(
         &mut self,
         event: Event<'a>,
@@ -328,7 +334,8 @@ impl Errand {
         grants: &[Grant],
     ) -> Vec<Action<'a>> {
         let working = self.state == State::Working;
-        let idle = working && self.phase == Phase::Idle;
+        let idle = working && self.phase == Phase::Idle && self.countdown.is_none();
+        let local_timer = self.countdown.is_some() || self.saving_timer();
         let waiting = matches!(self.state, State::NeedsYou(_));
         let paused = matches!(self.state, State::Paused(_)) && self.phase == Phase::Idle;
         let saving = |id| self.phase == Phase::Saving && self.last().id == id;
@@ -376,10 +383,7 @@ impl Errand {
                     self.prepare()
                 }
             }
-            Event::NotSaved(id) if saving(id) => {
-                self.state = State::Paused(Pause::NotSaved);
-                self.unsent()
-            }
+            Event::NotSaved(id) if saving(id) => self.not_saved(id),
             Event::Ready(at, file)
                 if self.phase == Phase::Preparing && self.last().visit() == at =>
             {
@@ -398,7 +402,9 @@ impl Errand {
             Event::Timer(id, now, seconds) if id == self.view && working => {
                 self.timer(now, seconds, rights)
             }
-            Event::Tick(id, now) if self.phase == Phase::RunningTimer && id == self.last().id => {
+            Event::Tick(id, now)
+                if self.phase == Phase::Idle && self.countdown.is_some_and(|(v, _)| v == id) =>
+            {
                 self.tick(now)
             }
             Event::Correct(id, parts) if id == self.view && !parts.is_empty() => {
@@ -408,15 +414,11 @@ impl Errand {
                 }
                 self.interrupt()
             }
-            Event::Changed(id)
-                if id == self.view && working && self.phase != Phase::RunningTimer =>
-            {
-                self.interrupt()
-            }
+            Event::Changed(id) if id == self.view && working && !local_timer => self.interrupt(),
             Event::Changed(id) if id == self.view && waiting => self.withdraw(),
             Event::Stop if waiting => self.dismiss(),
             Event::Stop if working => self.pause(Pause::Stopped),
-            Event::Offline if working => self.pause(Pause::Offline),
+            Event::Offline if working && !local_timer => self.pause(Pause::Offline),
             Event::Recover(now) => self.recover(now),
             Event::Resume(id) if id == self.view && paused => {
                 self.since_resume = self.attempts.len();
@@ -595,10 +597,10 @@ impl Errand {
         if self.state == State::Working {
             if self.last().endings.contains(&Ending::Unknown) {
                 self.state = State::Paused(Pause::Uncertain);
-            } else if matches!(self.last().work, Work::Timer(_))
+            } else if let Work::Timer(due) = self.last().work
                 && self.last().endings == [Ending::Worked]
             {
-                self.phase = Phase::RunningTimer;
+                self.countdown = Some((self.last().id, due));
             } else if let Some(reason) = self.limit() {
                 self.state = State::Paused(reason);
             }
@@ -610,26 +612,25 @@ impl Errand {
         let recent = &self.attempts[self.since_resume..];
         let last = self.last();
         if last.read() {
-            if recent
+            return (recent
                 .iter()
                 .rev()
                 .filter(|a| a.read() && a.work == last.work)
                 .take_while(|a| a.endings == [Ending::DidNothing])
                 .count()
-                >= STALLED
-            {
-                return Some(Pause::FailedRead);
-            }
-        } else if recent
-            .iter()
-            .rev()
-            .take_while(|a| !a.read() && !a.endings.contains(&Ending::Worked))
+                >= STALLED)
+                .then_some(Pause::FailedRead);
+        }
+        let changes = recent.iter().rev().filter(|a| !a.read());
+        if changes
+            .clone()
+            .take_while(|a| !a.endings.contains(&Ending::Worked))
             .count()
             >= STALLED
         {
             return Some(Pause::NoChange);
         }
-        (recent.len() >= STEPS).then_some(Pause::StepLimit)
+        (changes.count() >= STEPS).then_some(Pause::StepLimit)
     }
 
     fn verify<'a>(&mut self, proofs: &[(Part, View)]) -> Vec<Action<'a>> {
@@ -661,6 +662,16 @@ impl Errand {
         self.interrupt()
     }
 
+    fn not_saved<'a>(&mut self, id: View) -> Vec<Action<'a>> {
+        if self.countdown.is_some() {
+            self.current().endings.push(Ending::NotSent);
+            self.phase = Phase::Idle;
+            return vec![Action::Record(id), Action::TimerNotSaved(id)];
+        }
+        self.state = State::Paused(Pause::NotSaved);
+        self.unsent()
+    }
+
     fn unsent<'a>(&mut self) -> Vec<Action<'a>> {
         let attempt = self.current();
         attempt
@@ -673,8 +684,9 @@ impl Errand {
 
     fn interrupt<'a>(&mut self) -> Vec<Action<'a>> {
         self.view.revision += 1;
+        self.countdown = None;
         match self.phase {
-            Phase::Saving if matches!(self.last().work, Work::Timer(_)) => self.unsent(),
+            Phase::Saving if self.saving_timer() => self.unsent(),
             Phase::Sent if self.last().read() => {
                 let mut actions = vec![Action::Close];
                 actions.extend(self.end(Ending::DidNothing));
@@ -685,7 +697,7 @@ impl Errand {
                 self.inspect(sent)
             }
             Phase::Inspecting(_) => vec![],
-            Phase::Idle | Phase::Verifying | Phase::RunningTimer => {
+            Phase::Idle | Phase::Verifying => {
                 self.phase = Phase::Idle;
                 vec![Action::Close]
             }
@@ -703,13 +715,13 @@ impl Errand {
     }
 
     fn recover<'a>(&mut self, now: At) -> Vec<Action<'a>> {
-        if self.phase == Phase::RunningTimer {
-            return self.tick(now);
-        }
-        if self.phase == Phase::Saving && matches!(self.last().work, Work::Timer(_)) {
+        if self.saving_timer() {
             let mut actions = self.end(Ending::Worked);
             actions.extend(self.tick(now));
             return actions;
+        }
+        if self.countdown.is_some() {
+            return self.tick(now);
         }
         if let Phase::Inspecting(scan) = self.phase {
             self.view.revision += 1;
@@ -755,11 +767,13 @@ impl Errand {
         self.record()
     }
 
+    fn saving_timer(&self) -> bool {
+        self.phase == Phase::Saving && matches!(self.last().work, Work::Timer(_))
+    }
+
     fn timer<'a>(&mut self, now: At, seconds: u64, rights: &Rights<'_>) -> Vec<Action<'a>> {
-        let replacing = self.phase == Phase::Saving && matches!(self.last().work, Work::Timer(_));
-        if self.parts.len() != 1
-            || !(replacing || matches!(self.phase, Phase::Idle | Phase::RunningTimer))
-        {
+        let replacing = self.saving_timer();
+        if self.parts.len() != 1 || !(replacing || self.phase == Phase::Idle) {
             return vec![];
         }
         let Some(due) = now.after(seconds) else {
@@ -787,14 +801,14 @@ impl Errand {
     }
 
     fn tick<'a>(&mut self, now: At) -> Vec<Action<'a>> {
-        let Work::Timer(due) = self.last().work else {
+        let Some((id, due)) = self.countdown else {
             return vec![];
         };
         let Some(late) = now.late(due) else {
             return vec![];
         };
-        self.phase = Phase::Idle;
+        self.countdown = None;
         self.state = State::Done(Finish::Verified);
-        vec![Action::Ring(self.last().id, late)]
+        vec![Action::Ring(id, late)]
     }
 }
