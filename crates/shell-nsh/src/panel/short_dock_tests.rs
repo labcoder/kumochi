@@ -615,8 +615,9 @@ fn a_waiting_card_shows_two_lines_in_a_short_dock_until_it_is_pressed() {
     assert_eq!(line_limit(&dock), Some(0), "open");
 }
 
-/// Default text at 1366 by 768 or more shares its room as before short docks had rules. Mutation: raise the height under
-/// which the header folds, a card is cut, Search scrolls or a draft comes first past that dock's.
+/// A dock with room for default text keeps the layout it had before short docks had rules. Mutation:
+/// raise the height under which the header folds, a card is cut, Search scrolls or a draft comes
+/// first past that dock's.
 #[test]
 fn nothing_gives_way_at_default_text_from_1366_by_768() {
     for display in [[1366, 768], [1920, 1080], [2560, 1440]] {
@@ -629,7 +630,7 @@ fn nothing_gives_way_at_default_text_from_1366_by_768() {
         let parts = dock.parts();
         assert!(dock.card_shows(&case), "{case}: the card stays by a draft");
         assert!(dock.whole(parts.composer, parts.footer), "{case}");
-        // The card and the notice are taller in Windows' font, so the draft always scrolled there.
+        // What is over the box is taller in Windows' font, so the draft always scrolled there.
         let draft = if cfg!(windows) { 109.0 } else { 124.0 };
         assert_eq!(
             dock.frame(dock.field()).size.height,
