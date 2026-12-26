@@ -842,15 +842,16 @@ cached, first PCM came after about 45 ms and the opening after about 0.1 s; a fu
 took 2.6 s or more and then made speech 5 to 7 times slower than it plays (openings worked out from
 first PCM, total time and an even pace). Only the opening is judged, so a card that fills up
 mid-reply can still leave gaps. In a reply already heard, a voice that sends no PCM within 3 seconds
-of a request counts as failed. This limit is a guess, below the pump's own five. A later sentence
-of a length the warm-up missed can take longer than 3 seconds, ending the reply's speech and
-retiring the worker. A Speak with words that ends without a sound also counts as failed.
+of a request counts as failed. This limit is a guess, below the pump's own five. A Speak with
+words that ends without a sound also counts as failed.
 
 Once any audio was forwarded, a failure, including speech cut at its length limit, ends the
 reply's speech rather than changing voices. Even a newly loaded worker has already spoken during
 warm-up. It can miss one opening: the slow Speak is cancelled and the CPU takes that reply, but
-the worker stays ready for the next one. A delivered opening earns the allowance back. A second
-consecutive miss or a different synthesis failure retires the worker. Stop doesn't count as a miss.
+the next reply or Play still gets its own 0.4 s try. If it gets no reply while an earlier Cancel
+is outstanding, the CPU speaks again without counting that same stall twice. A Cancel unanswered
+for 60 s costs the worker. Otherwise a second consecutive miss or a different synthesis failure
+retires it. A delivered opening earns the allowance back. Stop doesn't count as a miss.
 The installer automatically reloads a lost worker once per session or explicit retry. Replies
 use the CPU until the reload succeeds. The replacement can also miss once. If it retires with
 no reload left, the GPU voice waits for Retry or a restart.
@@ -938,12 +939,18 @@ flowchart LR
   the system.
 - **The shader cache.** The NVIDIA driver keeps the Vulkan pipeline cache under the container's
   folder, `<AC>\NVIDIA\GLCache\`. It stays across workers in the same profile and goes when the
-  profile is deleted. The silent warm-up covers only some prompt lengths. The pinned Vulkan
-  backend chooses matrix tiles by batch width. With a fresh profile on an RTX 3090, even after
-  the 43-token warm-up, the first 32- and 72-token prompts (template included) took 3.9 s and
-  5.4 s to first PCM. Almost all of that was prompt decoding, before generating any audio.
-  A second worker in the same profile made the openings in about 0.1 s. Adding 29- and 74-token
-  prompts to warm-up cost about 7 s on a cold load and still missed the 32-token case.
+  profile is deleted. The pinned Vulkan backend chooses programs by batch width. Decoding a
+  whole prompt at once could spend seconds compiling one in the middle of a reply. Instead,
+  the worker decodes one token to learn how many remain, then steps by 35, 5 or 1 tokens,
+  reserving the last token for the only step that asks for output. The prompt stays intact:
+  no padding, new sentence boundaries or sampling changes. Different batch sizes can change
+  floating-point results and therefore the samples.
+
+  The one silent sentence at load takes 43 tokens with the pinned template and tokenizer:
+  1, 35, 5, 1 and the final 1. That covers every step, even the tail of a later sentence.
+  Recheck the count when changing the sentence, template or model. The install load and the
+  next load after a driver cache invalidation prepare the same programs before reporting ready;
+  whether the cache can be reused is up to the driver.
   A reply that starts before the load ends uses the CPU.
 - **`Load { dir }`** takes the part folder, which holds the natives and both weight files. The
   worker can't open the folders above it from its container, so the brain checks the path first:
