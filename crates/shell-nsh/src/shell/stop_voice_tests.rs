@@ -650,6 +650,68 @@ fn a_stop_ends_a_hold_recognized_before_the_box_could_show_it() {
     }
 }
 
+/// Kumo reconnects while the box still shows the old connection's Stop: a press on it ends no hold
+/// of the new connection, whether the pump had heard of that hold by the press or hears of it after.
+/// Mutation: end holds without asking which connection the Stop was shown for.
+#[test]
+fn a_stop_still_shown_from_an_old_pair_ends_no_hold_of_the_new_one() {
+    for branch in BRANCHES {
+        for heard in [false, true] {
+            let now = Instant::now();
+            let mut voice = VoiceBox::open(branch, now);
+            state(&mut voice.shell, 1, RUN, Phase::Answering, None);
+            voice.shell.chat_settle(now);
+            let shown = voice.shell.composer_for_tests().and_then(|c| c.stop);
+            let shown = shown.expect("the answer offers Stop");
+            voice.shell.apply(LinkEvent::State(LinkState::Reconnecting));
+            voice.shell.link.set_recorded_generation(2);
+            voice.shell.link.output().begin_quiet(2);
+            let pair = Session::detached(2, Incarnation(2));
+            voice.shell.apply(LinkEvent::Connected(pair));
+            voice.shell.apply(LinkEvent::Voice {
+                generation: 2,
+                view: VoiceView {
+                    speech_input: PartState::Ready,
+                    spoken_replies: PartState::Ready,
+                    multilingual: None,
+                    gpu: None,
+                },
+            });
+            voice.shell.apply(settings_at(2, DockPosition::Center));
+
+            let keys = Stamp {
+                session: 2,
+                ..stamp(&voice.shell.link)
+            };
+            let warm = HoldKey::Warm {
+                gesture: G2,
+                qpc: 1,
+                offer: voice.shell.hold.gates.offer_now(),
+            };
+            let recognized = HoldKey::Recognized {
+                gesture: G2,
+                generation: voice.shell.link.microphone_gate().arm(G2),
+                qpc: 2,
+                checked: None,
+                cut: None,
+                pointer: None,
+            };
+            let early = (!heard).then(|| voice.pressed(shown));
+            for key in [warm, recognized] {
+                (voice.shell).native(NativeEvent::Hold { stamp: keys, key }, now);
+            }
+            let stop = early.unwrap_or_else(|| voice.pressed(shown));
+            assert!(
+                voice.shell.link.input_is(G2),
+                "{branch:?} {heard}: at the press"
+            );
+            voice.deliver(stop, now);
+            assert!(voice.shell.link.input_is(G2), "{branch:?} {heard}");
+            assert!(voice.shell.hold.state.owns(G2), "{branch:?} {heard}");
+        }
+    }
+}
+
 /// H2: a Stop pressed for G1's run, delivered after G1 answered and ended and later work began,
 /// stops none of it: a typed R6 on the same Visit and pair, the same on a new pair, and a typed
 /// R5 → R6 on the same Visit.
@@ -1803,8 +1865,8 @@ fn a_stop_names_both_a_released_hold_and_the_hold_waiting_on_its_speech() {
                 let NativeEvent::Compose(_, compose::Input::Stop(snapshot)) = &stop else {
                     unreachable!("a Stop");
                 };
-                let holds = (snapshot.hold, snapshot.newest_hold);
-                assert_eq!(holds, (Some(G1), u64::from(G2.0)));
+                assert_eq!(snapshot.hold, Some(G1), "{case}");
+                assert!(voice.shell.link.hold_stopped(G2), "{case}");
                 let replay =
                     NativeEvent::Compose(voice.visit.clone(), compose::Input::Stop(*snapshot));
                 if visit_lost {

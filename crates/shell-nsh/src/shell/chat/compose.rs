@@ -69,14 +69,13 @@ pub(crate) enum Told {
     Box(BoxTold),
 }
 
-/// The work shown at the press, and the holds recognized by then. A released hold can still own its
-/// run while another gesture waits for that run's speech to drain.
+/// The work shown at the press. The holds it ends are the link's to say
+/// ([`InputFence::stop_holds`]): a released hold can still own its run while another gesture waits
+/// for that run's speech to drain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct StopFor {
     pub(crate) pair: u64,
     pub(crate) hold: Option<GestureId>,
-    /// The newest hold recognized by the press, which the box may not have shown yet.
-    pub(crate) newest_hold: u64,
     pub(crate) run: Option<RunId>,
     pub(crate) newest: u32,
     pub(crate) waiting: Option<u64>,
@@ -93,7 +92,6 @@ impl StopFor {
             hold: (custody.holding())
                 .filter(|(_, held)| *held == pair)
                 .map(|(gesture, _)| gesture),
-            newest_hold: shell.link.microphone_gate().latest(),
             run: m.runs.stoppable(),
             newest: m.runs.newest_submission(),
             waiting: custody.waiting(),
@@ -106,12 +104,12 @@ impl StopFor {
     }
 }
 
-/// The box's Stop on its way to the pump, with a visit to go with: the hold that has the input
-/// stops taking it now, before the pump hears the press, and the press is posted for every hold
-/// recognized by now, not just those the box had shown.
-pub(crate) fn press_stop(mut stop: StopFor, fence: Option<&InputFence>, post: impl FnOnce(Input)) {
+/// The box's Stop on its way to the pump, with a visit to go with: every hold recognized by now on
+/// the connection it was shown for ends before the pump hears the press, not just those the box had
+/// shown.
+pub(crate) fn press_stop(stop: StopFor, fence: Option<&InputFence>, post: impl FnOnce(Input)) {
     if let Some(fence) = fence {
-        stop.newest_hold = fence.revoke();
+        fence.stop_holds(stop.pair);
     }
     post(Input::Stop(stop));
 }
@@ -549,14 +547,11 @@ impl Shell {
     /// [`Self::stop_for`]'s stops, before the preview cancels they yield to.
     fn stop_for_pair(&mut self, stop: StopFor, visit: Option<&Visit>) {
         let now = Instant::now();
-        self.hold.stopped = self.hold.stopped.max(stop.newest_hold);
-        self.drain_hold_gave_way(stop.pair, stop.newest_hold, now);
+        self.drain_hold_gave_way(now);
         let hold = self
             .chat
             .custody(|custody| custody.holding())
-            .filter(|(gesture, pair)| {
-                *pair == stop.pair && u64::from(gesture.0) <= stop.newest_hold
-            })
+            .filter(|(gesture, pair)| *pair == stop.pair && self.link.hold_stopped(*gesture))
             .map(|(gesture, _)| gesture);
         let end_hold = |chat: &Chat| {
             if let Some(gesture) = hold {
@@ -958,6 +953,11 @@ impl Shell {
             .open_session()
             .map_or(0, |session| session.generation());
         let m = self.chat.0.borrow();
-        Input::Stop(StopFor::shown(pair, self, &m))
+        let mut pressed = None;
+        let fence = self.link.input_fence();
+        press_stop(StopFor::shown(pair, self, &m), Some(&fence), |input| {
+            pressed = Some(input);
+        });
+        pressed.expect("a Stop is posted")
     }
 }

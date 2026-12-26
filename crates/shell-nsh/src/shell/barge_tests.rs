@@ -543,9 +543,10 @@ fn stop_stays_in_the_box_while_a_hold_waits_on_the_answer_it_cut() {
 
 /// A Stop ends the hold that has just cut Kumo's answer, so it sends no `KeyDown`: pressed on the
 /// box as it shows the waiting hold, or as it was before, once the pump heard of the hold or while
-/// the keys' news of it is still on its way, ahead of the press or behind it. Mutations: end only
-/// the holds the box had shown; end only the hold whose input the pump tracked at the press; forget
-/// the press once it is delivered.
+/// the keys' news of it is still on its way, ahead of the press or behind it, and whether Kumo goes
+/// quiet before the press is delivered or after. Mutations: end only the holds the box had shown;
+/// end only the hold whose input the pump tracked at the press; mark the holds the press ends only
+/// once it is delivered.
 #[test]
 fn a_stop_ends_the_hold_that_just_cut_the_answer_whatever_the_box_had_shown() {
     #[derive(Clone, Copy, Debug, PartialEq)]
@@ -555,12 +556,16 @@ fn a_stop_ends_the_hold_that_just_cut_the_answer_whatever_the_box_had_shown() {
         Ahead,
         Behind,
     }
-    for case in [
+    let cases = [
         Pressed::Shown,
         Pressed::Heard,
         Pressed::Ahead,
         Pressed::Behind,
-    ] {
+    ];
+    for (case, quiet_first) in cases
+        .into_iter()
+        .flat_map(|case| [(case, false), (case, true)])
+    {
         let (mut speaking, visit) = Speaking::answering();
         let mut stop = speaking.shown();
         let due = chord(&speaking.keys, &KEYS, Edge::Down, speaking.t0).expect("a deadline");
@@ -575,16 +580,24 @@ fn a_stop_ends_the_hold_that_just_cut_the_answer_whatever_the_box_had_shown() {
         let (fence, mut posted) = (speaking.shell.link.input_fence(), None);
         let stop = stop.expect("the box offers Stop");
         compose::press_stop(stop, Some(&fence), |input| posted = Some(input));
+        if quiet_first {
+            speaking.present(None);
+            speaking.pair(TurnBlock::Open);
+        }
         if case == Pressed::Ahead {
             speaking.pump(due);
+        }
+        if quiet_first {
+            speaking.tick(due);
         }
         let posted = NativeEvent::Compose(visit, posted.expect("a Stop is posted"));
         speaking.shell.native(posted, due);
         speaking.pump(due);
         speaking.quiet(due + RECHECK);
-        assert_eq!(speaking.key_downs(), [], "{case:?}: it never goes on");
-        assert_eq!(speaking.shell.hold.barge.gesture(), None, "{case:?}");
-        assert!(!speaking.shell.hold.state.owns(G1), "{case:?}");
+        let case = format!("{case:?} quiet first {quiet_first}");
+        assert_eq!(speaking.key_downs(), [], "{case}: it never goes on");
+        assert_eq!(speaking.shell.hold.barge.gesture(), None, "{case}");
+        assert!(!speaking.shell.hold.state.owns(G1), "{case}");
     }
 }
 

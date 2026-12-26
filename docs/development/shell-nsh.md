@@ -2858,16 +2858,18 @@ answer), or with `TYPED_SCREEN` off.
 - **Stop.** The box's Stop stops only the work it was pressed for. The press carries a `StopFor`
   from the last composer shown: the pair, run, newest turn sent, waiting intent, drain and cover
   permits, and the hold that may own the run. The mounted route (`ChatMount::composing`) checks the
-  visit first: with none it does nothing. Otherwise `compose::press_stop` revokes the held input
-  through the view's `InputFence` before posting, so no captured audio can cross while the press
-  waits for the pump, and stamps the press with the newest hold recognized by then.
+  visit first: with none it does nothing. Otherwise `compose::press_stop` ends every hold recognized
+  by then through the view's `InputFence::stop_holds` before posting: it marks the newest one in the
+  state the link shares and revokes the held input. So no captured audio can cross while the press
+  waits for the pump, and no marked hold starts, even if Kumo goes quiet meanwhile. A Stop still
+  shown from an older connection marks and revokes nothing.
 
   That hold can be one the box hasn't shown: a hold that cuts Kumo off can be recognized just as the
   person clicks. Stop ends it too, since losing a recording is better than sending words after Stop.
   A hold recognized after the press is new work and goes on, even if its keys were already down.
 
-  Delivery drops a hold waiting on the drain, or the one custody holds, if it was recognized by the
-  press, and refuses one the keys recognized by then whose news comes later (`HoldOwner::stopped`). A
+  The pump refuses a marked hold whose news comes after the press (`LinkHandle::hold_stopped`), and
+  delivery drops one that waits on the drain or that custody holds. A
   lost visit ends only those holds. A press for a pictured cover cancels only that permit
   and ends the holds; a duplicate never falls through to the run. Otherwise, on the same pair,
   `Runs::stoppable_for` requires the shown run, a turn sent by then or a named gesture's run.

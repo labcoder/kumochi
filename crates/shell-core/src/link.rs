@@ -821,6 +821,8 @@ struct Shared {
     input: AtomicU64,
     // Only the UI thread reads or writes this stamp, so Relaxed is enough.
     input_generation: AtomicU64,
+    /// The newest hold a Stop has ended. Hold numbers never restart, so later holds are above it.
+    stopped: AtomicU64,
     /// The gesture whose held words the UI keeps, with `REVOKED` once its input was revoked.
     recovery: AtomicU64,
     recovery_generation: AtomicU64,
@@ -1341,17 +1343,21 @@ fn presented(speaking: &output::Speaking) -> Option<RunId> {
         .map(|(run, _)| *run)
 }
 
-/// Revokes the held input from the view, before the pump hears the press that asked it. It sends
-/// nothing: the hold's cancel stays its owner's.
+/// Ends holds from the view, before the pump hears the Stop that asked it. It sends nothing: a
+/// hold's cancel stays its owner's.
 #[derive(Clone, Debug)]
 pub struct InputFence(Arc<Shared>);
 
 impl InputFence {
-    /// Revokes the tracked hold's input and returns the newest hold recognized so far, whose
-    /// recognition the pump may not have heard yet.
-    pub fn revoke(&self) -> u64 {
-        self.0.revoke_input();
-        self.0.microphone.latest()
+    /// A Stop shown for connection `pair` ends every hold recognized by now, even one the pump
+    /// hasn't heard of. On a newer connection it ends none. The newest hold is read first, so one
+    /// recognized on a newer connection means the check sees that connection.
+    pub fn stop_holds(&self, pair: u64) {
+        let newest = self.0.microphone.latest();
+        if self.0.generations.load(Ordering::Acquire) == pair {
+            self.0.stopped.fetch_max(newest, Ordering::AcqRel);
+            self.0.revoke_input_if(|input| input <= newest);
+        }
     }
 }
 
@@ -1627,6 +1633,10 @@ impl LinkHandle {
     pub fn was_revoked(&self, gesture: GestureId) -> bool {
         self.shared.recovery.load(Ordering::Acquire) & !(DEFERRED_CANCEL | MUTATION_CANCEL_SENT)
             == u64::from(gesture.0) | REVOKED
+    }
+    /// Whether a Stop ended `gesture`, so it must not start or go on.
+    pub fn hold_stopped(&self, gesture: GestureId) -> bool {
+        u64::from(gesture.0) <= self.shared.stopped.load(Ordering::Acquire)
     }
     /// The view's fence on held input.
     pub fn input_fence(&self) -> InputFence {

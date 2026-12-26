@@ -139,16 +139,11 @@ impl Shell {
         }
     }
 
-    /// The box's Stop ends a hold recognized by its press, through `newest`, while it waits on the
-    /// drain, so stopping the speech never lets it go on.
-    pub(in crate::platform::shell) fn drain_hold_gave_way(
-        &mut self,
-        pair: u64,
-        newest: u64,
-        now: Instant,
-    ) {
-        let held = self.hold_waiting(pair);
-        if let Some(gesture) = held.filter(|held| u64::from(held.0) <= newest) {
+    /// A Stop ends a hold recognized by its press while it waits on the drain, so stopping the
+    /// speech never lets it go on.
+    pub(in crate::platform::shell) fn drain_hold_gave_way(&mut self, now: Instant) {
+        let held = self.hold.barge.gesture();
+        if let Some(gesture) = held.filter(|held| self.link.hold_stopped(*held)) {
             let steps = self.hold.barge.drop_hold(&self.hold.gates, Some(gesture));
             self.apply_barge(steps, now);
         }
