@@ -384,7 +384,12 @@ pub(super) fn content(
                                 },
                                 (clear, delete),
                                 when(visible, move || {
-                                    grants_view::rows(screen, ask.clone(), announced)
+                                    grants_view::rows(
+                                        screen,
+                                        ask.clone(),
+                                        announced,
+                                        grants_view::Place::Settings,
+                                    )
                                 }),
                                 rows.show_screen,
                             )

@@ -1081,7 +1081,7 @@ impl Component for WelcomeArtPage {
         use crate::platform::shortcut::Section;
         use crate::platform::welcome_view::Detail;
         use kumochi_protocol::message::ShortcutView;
-        use kumochi_shell_core::grants::{Access, Grant, Offer, RowState, Seen};
+        use kumochi_shell_core::grants::{Access, Grant, Offer, RowState, Seen, Witness};
         use kumochi_shell_core::input::shortcut::binding::Binding;
         use kumochi_shell_core::onboarding::WelcomePages;
 
@@ -1104,6 +1104,7 @@ impl Component for WelcomeArtPage {
                             offer: Offer::Settings,
                         },
                         failed: false,
+                        witness: Witness::None,
                         prompt: false,
                         open: None,
                         revision: 1,
@@ -3055,7 +3056,7 @@ impl Component for MountedScrollForm {
         use crate::platform::grants_view::{GrantRow, GrantsDisplay};
         use crate::platform::settings_view::{self, GeneralDisplay, VoiceDisplay};
         use kumochi_protocol::message::{Category, Remaining};
-        use kumochi_shell_core::grants::{Access, Grant, Offer, RowState, Seen};
+        use kumochi_shell_core::grants::{Access, Grant, Offer, RowState, Seen, Witness};
         use kumochi_shell_core::link::LinkState;
         use kumochi_shell_core::runs::{EraseStatus, Maintenance, Refusal};
         use nsh_core::element::Styled;
@@ -3083,6 +3084,7 @@ impl Component for MountedScrollForm {
                         offer: Offer::Settings,
                     },
                     failed: false,
+                    witness: Witness::None,
                     revision: 1,
                     prompt: false,
                     open: None,

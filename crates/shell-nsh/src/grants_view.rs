@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use kumochi_shell_core::grants::{Access, Grant, How, Open, RowState};
+use kumochi_shell_core::grants::{Access, ControlPane, Grant, How, Open, RowState, Witness};
 use kumochi_shell_core::strings::{Strings, Text};
 use nsh_core::element::desktop::current_window;
 use nsh_core::element::{
@@ -31,6 +31,20 @@ pub(crate) struct GrantsDisplay {
     pub(crate) rows: Vec<GrantRow>,
     /// How many attempts ended allowed, and the last one's grant: a row shown then says so.
     pub(crate) allowed: (u64, Option<Grant>),
+    /// What this system calls the other apps' pane, for that row's path.
+    pub(crate) pane: ControlPane,
+}
+
+/// Which page draws the rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Place {
+    Settings,
+    Welcome,
+}
+
+/// Whether Welcome draws `grant`'s row: never the other apps', which nothing uses yet.
+pub(crate) fn in_welcome(grant: Grant) -> bool {
+    grant != Grant::Control
 }
 
 /// One row, with the feature's own fact its words need.
@@ -38,7 +52,9 @@ pub(crate) struct GrantsDisplay {
 pub(crate) struct GrantRow {
     pub(crate) grant: Grant,
     pub(crate) state: RowState,
-    /// The read says on, but the feature lost its hold for want of the grant: a reopen is needed.
+    /// The feature lost its hold for want of the grant and gets it back only when Kumochi
+    /// reopens: a read that says on needs the reopen line, and one that says off may be out of
+    /// date.
     pub(crate) reopen: bool,
 }
 
@@ -100,10 +116,23 @@ fn face(row: &GrantRow) -> Face {
         ),
         None => match state.seen.access {
             Access::Unknown => face(None, false, &[]),
-            Access::Off if state.prompt => {
-                face(Some(Text::GrantOff), false, &[(Button::Allow, false)])
+            Access::Off => {
+                let line = match state.witness {
+                    Witness::Lost => Text::GrantLost,
+                    Witness::Asked if !row.reopen => Text::GrantAsked,
+                    Witness::Asked | Witness::None => Text::GrantOff,
+                };
+                if line == Text::GrantOff && state.prompt {
+                    face(Some(line), false, &[(Button::Allow, false)])
+                } else {
+                    face(Some(line), true, &[(Button::OpenSettings, false)])
+                }
             }
-            Access::Off => face(Some(Text::GrantOff), true, &[(Button::OpenSettings, false)]),
+            Access::Limited => face(
+                Some(Text::GrantLimited),
+                true,
+                &[(Button::OpenSettings, false)],
+            ),
             Access::On if row.reopen => face(Some(Text::GrantReopen), false, &[]),
             Access::On => face(Some(Text::GrantAllowed), false, &[]),
         },
@@ -120,9 +149,9 @@ struct Words {
     allowed: Text,
 }
 
-/// shortcut: only Input Monitoring has a row yet; the microphone's and Screen Recording's words come
-/// with their rows (OSC-1773 cuts 9 and 10).
-fn words(grant: Grant) -> Option<Words> {
+/// shortcut: the microphone and Screen Recording have no row yet; their words come with their rows
+/// (OSC-1773 cuts 9 and 10).
+fn words(grant: Grant, pane: ControlPane) -> Option<Words> {
     match grant {
         Grant::Keys => Some(Words {
             name: Text::GrantKeys,
@@ -130,8 +159,34 @@ fn words(grant: Grant) -> Option<Words> {
             path: Text::GrantKeysPath,
             allowed: Text::GrantKeysAllowed,
         }),
+        Grant::Control => Some(Words {
+            name: Text::GrantControl,
+            purpose: Text::GrantControlPurpose,
+            path: match pane {
+                ControlPane::Accessibility => Text::GrantControlPathAccessibility,
+                ControlPane::DeviceControl => Text::GrantControlPathDevice,
+                ControlPane::Override => Text::GrantControlPathOverride,
+            },
+            allowed: Text::GrantControlAllowed,
+        }),
         Grant::Microphone | Grant::Screen => None,
     }
+}
+
+/// What a screen reader hears when `grant`'s attempt ends allowed: the row's limited line when
+/// that is what it now reads.
+fn said(display: &GrantsDisplay, grant: Grant) -> Option<Text> {
+    let limited = display
+        .rows
+        .iter()
+        .any(|row| row.grant == grant && row.state.seen.access == Access::Limited);
+    words(grant, display.pane).map(|words| {
+        if limited {
+            Text::GrantLimited
+        } else {
+            words.allowed
+        }
+    })
 }
 
 impl Button {
@@ -200,13 +255,14 @@ pub(crate) fn visit(opening: u64, ask: Rc<dyn Fn(GrantPress)>) -> (Visit, Rc<dyn
     (visit, focused)
 }
 
-/// Every row the screen shows, read again when they show. Their buttons send through `ask`, and
+/// Every row the screen shows that `place` draws, read again when they show. Their buttons send through `ask`, and
 /// are disabled while there's none. An attempt that ends allowed while they show is announced
 /// once, by whichever view sharing `announced` sees it first from a window that's shown.
 pub(crate) fn rows(
     screen: Signal<Screen>,
     ask: Option<Rc<dyn Fn(GrantPress)>>,
     announced: Stored<u64>,
+    place: Place,
 ) -> impl IntoElement {
     let strings = catalog();
     let shown = computed(move || screen.with(|screen| Arc::clone(&screen.grants)));
@@ -214,9 +270,10 @@ pub(crate) fn rows(
     let (visit, ask) = visit(opening(), ask.unwrap_or_else(|| Rc::new(|_| {})));
     let window = current_window();
     let heard = Rc::new(Cell::new(untracked(|| shown.get().allowed.0)));
-    let said = Rc::clone(&strings);
+    let spoken = Rc::clone(&strings);
     effect(move || {
-        let (count, grant) = shown.get().allowed;
+        let display = shown.get();
+        let (count, grant) = display.allowed;
         // A count seen while hidden is spent here too, so showing the window again replays nothing.
         if count == heard.replace(count)
             || !untracked(|| window.state()).is_some_and(|state| state.visible && !state.minimized)
@@ -228,8 +285,8 @@ pub(crate) fn rows(
             *last = (*last).max(count);
             first
         });
-        if first && let Some(words) = grant.and_then(words) {
-            announce_for_accessibility(said.get(words.allowed));
+        if first && let Some(line) = grant.and_then(|grant| said(&display, grant)) {
+            announce_for_accessibility(spoken.get(line));
         }
     });
     dynamic(move || {
@@ -238,11 +295,12 @@ pub(crate) fn rows(
             display
                 .rows
                 .iter()
+                .filter(|row| place == Place::Settings || in_welcome(row.grant))
                 .filter_map(|row| {
                     Some(row_view(
                         &strings,
                         *row,
-                        words(row.grant)?,
+                        words(row.grant, display.pane)?,
                         (&visit, &ask, live),
                     ))
                 })

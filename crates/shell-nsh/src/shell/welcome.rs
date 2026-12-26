@@ -29,7 +29,7 @@ pub(super) enum FinishOffer {
 
 impl Shell {
     fn welcome_pages(&self) -> WelcomePages {
-        if self.grants.has_rows() {
+        if self.grants_for_welcome() {
             WelcomePages::WithPermissions
         } else {
             WelcomePages::WithoutPermissions
