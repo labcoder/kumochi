@@ -62,7 +62,7 @@ installer check needs it.
 Tests show the separation with both editions' names in one scratch folder. No signed Release build
 has run yet, so whether macOS keeps the two signed apps' Keychain groups apart, and how both apps
 behave side by side, is unproved. Both start with the same default shortcut, so one press should
-reach both until one of them is changed.
+reach both until one of them is changed. The menu bar item's tooltip names its edition.
 
 ## Dormant speech leaf check
 

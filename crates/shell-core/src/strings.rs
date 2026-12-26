@@ -1252,9 +1252,13 @@ impl Strings {
         self.format("voice-model-line", Some(&args))
     }
 
+    /// The tray or menu bar item's tooltip, which names the edition since two can run at once.
     pub fn dock_tooltip(&self, state: Text) -> String {
         let mut args = FluentArgs::new();
-        args.set("app", kumochi_protocol::constants::DISPLAY_NAME);
+        args.set(
+            "app",
+            kumochi_protocol::constants::ProductIdentity::ACTIVE.display_name,
+        );
         args.set("state", self.get(state));
         self.format(Text::DockTooltip.id(), Some(&args))
     }
