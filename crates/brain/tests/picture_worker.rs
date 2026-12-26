@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Read as _, Write as _};
 use std::net::{Ipv4Addr, TcpListener};
-use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -50,39 +50,53 @@ fn only_the_restricted_picture_helper_can_read_a_request() {
         "need a fresh container"
     );
     let staging = scratch::dir("picture-helper");
-    let bare = sign(&staging.join("bare"), None);
+    let bare = sign(&staging.join("bare"), ID, None);
     let entitlement =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("src/picture/picture.entitlements");
-    let helper = sign(&staging.join("restricted"), Some(&entitlement));
+    let helper = sign(&staging.join("restricted"), ID, Some(&entitlement));
+    let other = sign(
+        &staging.join("other"),
+        &format!("{ID}.other"),
+        Some(&entitlement),
+    );
+    let extra = staging.join("extra.entitlements");
+    fs::write(
+        &extra,
+        r#"<plist version="1.0"><dict>
+        <key>com.apple.security.app-sandbox</key><true/>
+        <key>com.apple.security.files.user-selected.read-only</key><true/>
+    </dict></plist>"#,
+    )
+    .unwrap();
+    let extra = sign(&staging.join("extra"), ID, Some(&extra));
     let fit = Fit::new([48, 20], 1.0).unwrap();
     let mut svg = Vec::new();
     exchange::write_request(&mut svg, r#"<svg xmlns="http://www.w3.org/2000/svg" width="48" height="20"><rect width="10" height="10"/><text x="16" y="16" font-size="12">Hi</text></svg>"#, fit).unwrap();
     let image = png_request();
-    for (role, request) in [(SVG_WORKER_ARG, &svg), (SEAL_WORKER_ARG, &image)] {
-        refuses_unread(&bare, role, request);
+    let requests = [(SVG_WORKER_ARG, &svg), (SEAL_WORKER_ARG, &image)];
+    for (role, request) in requests {
+        refuses_unread(&bare, role, request, 76);
     }
     assert!(!container.try_exists().expect("unentitled helper"));
-    for start in 1..=2 {
-        let (reply, elapsed) = serve(&helper, SVG_WORKER_ARG, &svg);
-        println!(
-            "picture start {start}: {} us from spawn to ready",
-            elapsed.as_micros()
-        );
-        let picture = exchange::read_reply(&mut &reply[..], fit).unwrap().unwrap();
-        assert_eq!(picture.size(), [48, 20]);
-        assert_eq!(picture.rgba()[3], 255);
-        assert!(
-            picture
-                .rgba()
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .enumerate()
-                .any(|(i, p)| i % 48 >= 16 && p[3] != 0),
-            "missing text"
-        );
+    for (role, request) in requests {
+        refuses_unread(&other, role, request, 75);
+        refuses_unread(&extra, role, request, 76);
     }
-    let (reply, _) = serve(&helper, SEAL_WORKER_ARG, &image);
+    let reply = serve(&helper, SVG_WORKER_ARG, &svg);
+    let picture = exchange::read_reply(&mut &reply[..], fit).unwrap().unwrap();
+    assert_eq!(picture.size(), [48, 20]);
+    assert_eq!(picture.rgba()[3], 255);
+    assert!(
+        picture
+            .rgba()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .enumerate()
+            .any(|(i, p)| i % 48 >= 16 && p[3] != 0),
+        "missing text"
+    );
+    let reply = serve(&helper, SEAL_WORKER_ARG, &image);
     let sealed = seal::read_reply(&mut &reply[..], seal::Fit::Default)
         .unwrap()
         .unwrap();
@@ -91,47 +105,54 @@ fn only_the_restricted_picture_helper_can_read_a_request() {
         image::guess_format(sealed.jpeg()).unwrap(),
         image::ImageFormat::Jpeg
     );
-    let outside = scratch::Scratch::under(&home, "picture-private");
-    fs::set_permissions(outside.path(), fs::Permissions::from_mode(0o700)).unwrap();
-    fs::write(outside.join("private"), b"private").unwrap();
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let control = platform::access(&outside, port).unwrap();
-    println!("outside sandbox: {control:?}");
-    listener.set_nonblocking(true).unwrap();
+    check_restrictions(&helper, &home);
+    println!("picture containment verified");
+}
+
+fn check_restrictions(helper: &Path, home: &Path) {
+    let outside = scratch::Scratch::under(home, "picture-private");
+    fs::set_permissions(outside.path(), fs::Permissions::from_mode(0o700))
+        .expect("private test folder");
+    fs::write(outside.join("private"), b"private").expect("private test file");
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("ordinary bind");
+    let port = listener.local_addr().expect("loopback address").port();
+    let control = platform::access(&outside, port).expect("ordinary controls");
+    listener.set_nonblocking(true).expect("nonblocking accept");
     drop(listener.accept().expect("control connection"));
     fs::remove_file(outside.join("new")).expect("control created outside file");
-    let mut command = worker(&helper, platform::CHECK);
+    let mut command = worker(helper, platform::CHECK);
     command
         .arg(outside.path())
         .arg(port.to_string())
         .stdin(Stdio::null());
-    let (mut group, out, _) = Group::spawn(&mut command).unwrap();
-    let checked = response(&mut group, out.unwrap(), Instant::now() + DEADLINE);
-    let restricted: BTreeMap<String, i32> = serde_json::from_slice(&checked).unwrap();
-    println!("inside sandbox: {restricted:?}");
-    let mut inventory = Inventory::default();
-    inventory
-        .visit(&container, &container)
-        .expect("inspect the new container without following links");
-    println!("picture container: {inventory:?}");
+    let (mut group, out, _) = Group::spawn(&mut command).expect("launch restricted helper");
+    let checked = response(&mut group, out.expect("stdout"), Instant::now() + DEADLINE);
+    let mut restricted: BTreeMap<String, i32> =
+        serde_json::from_slice(&checked).expect("restriction results");
+    assert_eq!(
+        restricted.remove("raise"),
+        Some(libc::EPERM),
+        "raising RLIMIT_NPROC"
+    );
     let reported = restricted.keys().map(String::as_str);
     assert!(control.keys().copied().eq(reported), "missing operation");
     for name in ["read", "write", "create", "connect", "fork", "spawn"] {
         assert_eq!(control[name], 0, "{name}: outside control failed");
-        let code = restricted[name];
-        assert!(
-            matches!(code, libc::EPERM | libc::EACCES)
-                || (matches!(name, "fork" | "spawn") && code == libc::EAGAIN),
-            "{name}: expected denial, got {code}"
-        );
+        let expected = match name {
+            "fork" | "spawn" => libc::EAGAIN,
+            _ => libc::EPERM,
+        };
+        assert_eq!(restricted[name], expected, "{name}: wrong denial");
     }
-    assert!(!outside.join("new").try_exists().unwrap());
-    assert_eq!(
-        listener.accept().unwrap_err().kind(),
-        io::ErrorKind::WouldBlock
+    assert!(
+        !outside.join("new").try_exists().expect("check creation"),
+        "helper created a file"
     );
-    println!("picture containment verified");
+    assert_eq!(
+        listener.accept().expect_err("helper connected").kind(),
+        io::ErrorKind::WouldBlock,
+        "listener must still be usable"
+    );
 }
 
 fn png_request() -> Vec<u8> {
@@ -144,7 +165,7 @@ fn png_request() -> Vec<u8> {
     request
 }
 
-fn sign(root: &Path, entitlements: Option<&Path>) -> PathBuf {
+fn sign(root: &Path, id: &str, entitlements: Option<&Path>) -> PathBuf {
     let app = root.join(format!("{PICTURE_EXE}.app"));
     let contents = app.join("Contents");
     let executable = contents.join("MacOS").join(PICTURE_EXE);
@@ -156,7 +177,7 @@ fn sign(root: &Path, entitlements: Option<&Path>) -> PathBuf {
         contents.join("Info.plist"),
         format!(
             r#"<plist version="1.0"><dict>
-        <key>CFBundleIdentifier</key><string>{ID}</string>
+        <key>CFBundleIdentifier</key><string>{id}</string>
         <key>CFBundleExecutable</key><string>{PICTURE_EXE}</string>
         <key>CFBundlePackageType</key><string>APPL</string>
         <key>LSBackgroundOnly</key><true/>
@@ -171,13 +192,14 @@ fn sign(root: &Path, entitlements: Option<&Path>) -> PathBuf {
         "--sign",
         "-",
         "--identifier",
-        ID,
+        id,
     ]);
     if let Some(path) = entitlements {
         command.arg("--entitlements").arg(path);
     }
     let (mut group, _, _) =
-        Group::spawn(command.arg(&app).stdin(Stdio::null())).expect("start codesign");
+        Group::spawn(command.arg(&app).stdin(Stdio::null()).stderr(Stdio::null()))
+            .expect("start codesign");
     group
         .finish(Instant::now() + DEADLINE, || Ok(()))
         .expect("ad-hoc signature");
@@ -195,21 +217,25 @@ fn worker(exe: &Path, role: &str) -> Command {
     command
 }
 
-fn refuses_unread(exe: &Path, role: &str, request: &[u8]) {
-    let (mut reader, mut writer) = io::pipe().expect("input pipe");
+fn queued(request: &[u8]) -> io::PipeReader {
+    let (reader, mut writer) = io::pipe().expect("input pipe");
     writer
         .write_all(request)
         .expect("queue a whole valid request");
-    drop(writer);
+    reader
+}
+
+fn refuses_unread(exe: &Path, role: &str, request: &[u8], expected: i32) {
+    let mut reader = queued(request);
     let (group, out, _) =
         Group::spawn(worker(exe, role).stdin(reader.try_clone().expect("keep a reader")))
-            .expect("launch unentitled copy");
+            .expect("launch copy that must refuse");
     let status = group
         .observe_exit(Instant::now() + DEADLINE)
         .expect("timely exit");
     assert_eq!(
         status.exit_status(),
-        Some(76),
+        Some(expected),
         "helper did not explicitly refuse"
     );
     let id = group.id();
@@ -237,37 +263,11 @@ fn refuses_unread(exe: &Path, role: &str, request: &[u8]) {
     );
 }
 
-fn serve(exe: &Path, role: &str, request: &[u8]) -> (Vec<u8>, Duration) {
-    let (reader, mut writer) = io::pipe().expect("input pipe");
-    let mut command = worker(exe, role);
-    command.stdin(reader);
-    let start = Instant::now();
-    let (mut group, out, _) = Group::spawn(&mut command).expect("launch sandboxed copy");
-    let mut out = out.expect("stdout");
-    fcntl_setfl(
-        &out,
-        fcntl_getfl(&out).expect("pipe flags") | OFlags::NONBLOCK,
-    )
-    .expect("bound readiness wait");
-    let by = start + DEADLINE;
-    let mut ready = [1];
-    loop {
-        assert!(Instant::now() < by, "helper missed its readiness deadline");
-        match out.read(&mut ready) {
-            Ok(1) if ready == [0] => break,
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                std::thread::sleep(Duration::from_micros(100));
-            }
-            _ => panic!(
-                "signed helper did not announce readiness: {:?}",
-                group.observe_exit(by)
-            ),
-        }
-    }
-    let elapsed = start.elapsed();
-    writer.write_all(request).expect("send after readiness");
-    drop(writer);
-    (response(&mut group, out, by), elapsed)
+fn serve(exe: &Path, role: &str, request: &[u8]) -> Vec<u8> {
+    let by = Instant::now() + DEADLINE;
+    let (mut group, out, _) =
+        Group::spawn(worker(exe, role).stdin(queued(request))).expect("launch sandboxed copy");
+    response(&mut group, out.expect("stdout"), by)
 }
 
 fn response(group: &mut Group, out: ChildStdout, by: Instant) -> Vec<u8> {
@@ -285,35 +285,4 @@ fn bytes(out: ChildStdout) -> io::Result<Vec<u8>> {
         return Err(io::ErrorKind::InvalidData.into());
     }
     Ok(reply)
-}
-
-#[derive(Debug, Default)]
-struct Inventory {
-    directories: u64,
-    links: u64,
-    files: BTreeMap<PathBuf, u64>,
-    allocated_bytes: u64,
-}
-
-impl Inventory {
-    fn visit(&mut self, root: &Path, path: &Path) -> io::Result<()> {
-        let metadata = fs::symlink_metadata(path)?;
-        self.allocated_bytes += metadata.blocks() * 512;
-        if metadata.is_symlink() {
-            self.links += 1;
-        } else if metadata.is_dir() {
-            self.directories += 1;
-            for entry in fs::read_dir(path)? {
-                self.visit(root, &entry?.path())?;
-            }
-        } else {
-            self.files.insert(
-                path.strip_prefix(root)
-                    .expect("container-relative entry")
-                    .to_owned(),
-                metadata.len(),
-            );
-        }
-        Ok(())
-    }
 }

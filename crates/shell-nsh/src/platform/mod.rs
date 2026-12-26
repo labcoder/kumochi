@@ -361,6 +361,9 @@ pub(crate) trait Dock {
     /// Shows the dock as the pump wants it.
     fn present(want: Presentation);
 
+    /// The placed pill's style is visible. Only the Windows start-up gate times this.
+    fn pill_visible() {}
+
     /// Fits the placed dock to what it is sized for, once that changed, or as soon as the pointer
     /// lets go of it. No display change is told. On the UI thread.
     fn place_again() {}

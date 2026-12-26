@@ -122,10 +122,11 @@ as `Busy` until that restore is confirmed, however late, or its surface is prove
 forgives it.
 
 When the answers come later, the acquire's own snapshots and excludes have 250 ms from its
-start. One still out at the bound ends the acquire: in the snapshot phase nothing has changed,
-and after it a restore is asked for every receipt held, because an unanswered exclude may have
-been applied. An answer or a proof of destruction that comes at or after the bound grants
-nothing, whether or not the timer has fired yet. A surface opened under a granted lease is
+start. One still out at the bound ends the acquire: in the snapshot phase the receipts that
+were only read are let go, and a drawing host its open covered is restored; after it a restore
+is asked for every receipt held, because an unanswered exclude may have been applied. An answer
+or a proof of destruction that comes at or after the bound grants nothing, whether or not the
+timer has fired yet. A surface opened under a granted lease is
 snapshotted and excluded on its own, with no bound but the lease's lifetime, and the lease isn't
 live until that surface is covered or proved gone. The drawing host's open under a lease covers
 it before it shows, so it joins with its receipt and no snapshot, and a revoke puts it back even

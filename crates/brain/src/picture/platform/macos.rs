@@ -1,5 +1,5 @@
-use std::io::{self, Write as _};
-use std::path::Path;
+use std::io;
+use std::net::{Ipv4Addr, TcpListener};
 use std::process::ExitCode;
 
 use core_foundation::base::{CFType, CFTypeRef, TCFType as _};
@@ -18,7 +18,7 @@ mod hosted;
 
 const WRONG_SIGNATURE: u8 = 75;
 const WRONG_GRANTS: u8 = 76;
-const WRONG_CONTAINER: u8 = 77;
+const NOT_CONFINED: u8 = 77;
 const WRONG_PROCESS_LIMIT: u8 = 78;
 const SANDBOX: &str = "com.apple.security.app-sandbox";
 
@@ -30,12 +30,6 @@ unsafe extern "C" {
         flags: u32,
         info: *mut CFDictionaryRef,
     ) -> i32;
-}
-
-#[link(name = "Foundation", kind = "framework")]
-// SAFETY: the returned NSString is toll-free bridged to CFString.
-unsafe extern "C" {
-    fn NSHomeDirectory() -> CFStringRef;
 }
 
 fn signed(id: &str) -> Option<SecCode> {
@@ -72,18 +66,9 @@ fn restricted(own: &SecCode) -> Option<()> {
     sandbox_only(&grants).then_some(())
 }
 
-fn container_home(id: &str) -> bool {
-    // SAFETY: Foundation returns this process's home, with no arguments.
-    let home = unsafe { NSHomeDirectory() };
-    if home.is_null() {
-        return false;
-    }
-    // SAFETY: retain the borrowed, non-null string before using it.
-    let home = unsafe { CFString::wrap_under_get_rule(home) };
-    let container = Path::new("Library/Containers").join(id).join("Data");
-    let home = home.to_string();
-    let home = Path::new(&home);
-    home.is_absolute() && home.ends_with(container)
+fn confined() -> bool {
+    TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .is_err_and(|error| error.raw_os_error() == Some(libc::EPERM))
 }
 
 fn sandbox_only(grants: &CFDictionary) -> bool {
@@ -124,8 +109,8 @@ pub(crate) fn run() -> ExitCode {
     if restricted(&own).is_none() {
         return ExitCode::from(WRONG_GRANTS);
     }
-    if !container_home(id) {
-        return ExitCode::from(WRONG_CONTAINER);
+    if !confined() {
+        return ExitCode::from(NOT_CONFINED);
     }
     if !prevent_children() {
         return ExitCode::from(WRONG_PROCESS_LIMIT);
@@ -151,7 +136,16 @@ fn serve() -> io::Result<()> {
             .next()
             .and_then(|p| p.to_str()?.parse().ok())
             .ok_or(io::ErrorKind::InvalidInput)?;
-        let results = hosted::access(Path::new(&folder), port)?;
+        let mut results = hosted::access(std::path::Path::new(&folder), port)?;
+        let one = Rlimit {
+            current: Some(1),
+            maximum: Some(1),
+        };
+        let raise = setrlimit(Resource::Nproc, one);
+        results.insert(
+            "raise",
+            raise.err().map_or(0, rustix::io::Errno::raw_os_error),
+        );
         serde_json::to_writer(io::stdout().lock(), &results)?;
         return Ok(());
     }
@@ -170,8 +164,6 @@ fn serve() -> io::Result<()> {
         return Err(io::ErrorKind::InvalidInput.into());
     };
     let mut out = io::stdout().lock();
-    out.write_all(&[0])?;
-    out.flush()?;
     let mut input = io::stdin().lock();
     match request {
         Request::Draw(fonts) => kumochi_svg_draw::exchange::serve(&mut input, &mut out, &fonts),
@@ -182,6 +174,11 @@ fn serve() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_ordinary_process_is_not_confined() {
+        assert!(!confined());
+    }
 
     #[test]
     fn only_an_explicit_sandbox_without_inheritance_or_other_grants_is_admitted() {

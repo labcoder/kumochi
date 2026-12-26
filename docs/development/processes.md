@@ -127,6 +127,44 @@ refusal or lost custody cannot become a clean exit. That is not proof the group 
 does not promise cleanup of descendants after the leader exits or after the owner crashes, and
 cannot contain descendants that leave the group. Other modes without an adapter remain unsupported.
 
+The Mac Claude Code adapter runs only with stand-ins in tests. The shell can't reserve a
+separate CLI group's number after the brain dies. Putting the CLI in the brain's group
+would make Stop kill the brain, so a one-shot guard owns the CLI instead.
+
+The guard starts in its own session with a control socket on 0, the account lock on 3
+and the CLI streams on 4–6. It checks its parent's code and watches that parent for exit
+or exec. With umask 077 it starts the CLI suspended in another new session, passing
+only the three standard streams on 0–2 and the lock on 3.
+
+```mermaid
+sequenceDiagram
+    participant B as Brain
+    participant G as Guard
+    participant C as CLI stand-in
+    G->>C: Start suspended
+    G->>B: Leader PID
+    B->>B: Check code hash and file identity
+    B->>G: Grant until continuous-clock deadline, or close
+    alt Same parent, live control and time left
+        G->>C: Resume
+        G->>B: Started
+    else Refused
+        G->>B: Not started
+    end
+    G->>C: Signal the group before reaping its leader
+    G->>B: Raw leader status
+```
+
+The install check requires the Apple Developer ID chain, Anthropic team and CLI identifier.
+Tests use the test image instead. A changed install needs discovery again, not a version list.
+
+Stop closes the brain's write side. On close, deadline, parent loss or root exit, the guard
+repeats the group kill to catch a member that was forking. On macOS a group containing
+only the dead leader can return `EPERM`. The guard checks for an exit, not a stop, and
+reaps the leader within the same five-second limit. Only the guard owns the group number;
+a restart never signals a saved PID. The lock is one open file description: close each
+copy, never explicitly unlock it. A held lock still blocks a new lane and erase.
+
 The macOS `Job` keeps custody of leaf workers, the speech workers, which start no
 descendants. It isn't a kernel tier. Outside test builds the only job is the helpers' job, made
 under the edition's helpers lock (below), and it starts only the brain's own image with one
@@ -507,41 +545,49 @@ A refusal, a crash and a broken reply all leave the source as code.
 
 The brain package's `picture-helper` feature builds `kumochi-picture`, not another mode of
 the Keychain-enabled brain. Neither the app nor its packager starts it. Diagrams still show
-as code and attaching is off. There is no unrestricted path.
+as code and attaching is off.
 
 Before reading stdin the helper checks its live code against the edition's signing identifier
 (exit 75 on refusal), requires the App Sandbox entitlement on the running task and exactly
-`com.apple.security.app-sandbox = true` in the signature (76), and checks that Foundation
-reports the corresponding container home (77). App Sandbox alone allows children. The helper
-refuses a real or effective root user, sets its own soft and hard `RLIMIT_NPROC` to zero and
-reads both back (78 on any failure). macOS checks the user's process count against the
-caller's limit when it forks or spawns. This doesn't lower the limit for other apps.
+`com.apple.security.app-sandbox = true` in the signature (76), then tries to bind a TCP
+listener on `127.0.0.1:0`. Only `EPERM` passes this live check (77 on any other result).
+App Sandbox alone allows children. The helper refuses a real or effective root user, sets its
+own soft and hard `RLIMIT_NPROC` to zero and reads both back (78 on any failure). macOS checks
+the user's process count against the caller's limit when it forks or spawns. This doesn't
+lower the limit for other apps.
 
-No refusal sends ready. For `--svg-worker` the helper loads system Helvetica and Menlo.
-Either that role or `--seal-worker` writes one zero byte to signal readiness, then serves
-exactly one existing pipe exchange. This changes no shell–brain frame.
+On refusal the helper exits without reading or replying. Otherwise it serves one existing
+pipe exchange: `--svg-worker` with system Helvetica and Menlo, or `--seal-worker`.
+Nothing yet stops a helper mid-decode if its parent dies.
 
 The `picture_worker` test in `macos.yml` needs a fresh GitHub-hosted Mac: launching the ad-hoc
-signed helper can create a protected container. It checks the same executable with and without
-the entitlement, checks both codecs, and requires denial of read, write and creation outside
-the container in a private test folder, a loopback connection, `fork` and `posix_spawn`.
-Each must succeed in the unsandboxed parent. Only the debug `test-support` build includes
-these operations. It reports first and second spawn-to-ready times and counts container
-entries and allocated bytes without following links.
+signed helper can create a protected container. Copies with no entitlement, an extra grant
+or a different identifier must leave both requests unread. The admitted copy must serve
+both codecs. A debug `test-support` action checks for `EPERM` on read, write and creation in
+a private folder outside the container and on a loopback connection, and `EAGAIN` on `fork`
+and `posix_spawn`. All six must succeed in the ordinary parent. The helper must also get
+`EPERM` when it tries to raise its hard process limit.
 
 **The Mac boundary is weaker than the Windows job.** Windows also blocks clipboard and
 desktop access. Mac App Sandbox lets the helper find the clipboard, Services, window server
-and settings services. Apple offers no supported switch to remove them. The test prints
-all six Mach lookups inside and outside the sandbox, not as pass conditions. Finding a
-service doesn't establish what it will let the caller do. Rust's memory safety, one picture
-per start, size limits, no network grants and the memory watch below reduce the risk; they
-don't block those services. Some decoder dependencies use unsafe Rust.
+and settings services. Finding a service doesn't establish what it will let the caller do.
+We found no supported way to deny these lookups. Some decoder dependencies use unsafe Rust.
+
+The macOS 26.5.1 App Sandbox profile also allows the following **by inspection, not
+measurement**. Other privacy and file permissions can still deny access:
+
+- Ask macOS to open an app, file or address. An app opened this way runs outside the
+  helper's limits. No network and no new processes cover only what the helper does itself.
+- Read any file's details, such as size and dates.
+- Read most files under `~/Library/Keychains` except in UUID-named subfolders. This is
+  not permission to read Keychain items.
+- Read and write the Trash.
 
 Before enabling either feature the shell must own starts, deadlines and retirement, enforce
 the format limits and watch physical footprint about every millisecond, killing above 256 MiB
 for drawing or 512 MiB for sealing. That's a watch, not a hard cap: a process can overshoot
-between samples. Erase must stay incomplete while any worker holds the edition lock, including
-a stopped orphan. See [container removal](mac-dev-bundle.md#picture-helper-container).
+between samples. Erase will need an edition lock and must stay incomplete while any worker
+holds it, even a stopped orphan. See [container removal](mac-dev-bundle.md#picture-helper-container).
 
 ### Resource command receipts
 
@@ -720,7 +766,7 @@ stateDiagram-v2
 | The shell's connection ends without `Quitting` | The brain watches the shell's process, checking every 0.1 s, and keeps accepting its reconnect. A relaunch still in its backoff is skipped when a shell connected meanwhile. A shell that exits with code 0, such as a Quit from Retry, isn't relaunched. One that exits with `SHELL_EXIT_RESTART` is relaunched at once, with no crash count, backoff or drawing clear (ipc.md, "Delete everything"). Any other exit, or a process that can't be checked, is handled as dying |
 | The brain dies | Its helpers end with it. The shell restarts it once; a second loss within a minute shows Retry. On the Mac the shell owns the brain as a child: it reaps it before any replacement and runs first touch again at the new brain's READY. Uncapped Normal relaunches the same way; Draw and capped starts never relaunch |
 | No shell for 30 s, and none being relaunched or still running | The brain exits with its helpers, so a shell that gave up on a slow brain or quit before it was up leaves nothing behind. The next shell starts a new brain |
-| A Claude Code launch's process ends or the brain crashes | The launch's run job is terminated and confirmed empty, or the kill-on-close brain job ends it. The next lane call sweeps its folder under the account lock ([claude-code.md](claude-code.md), "Launches") |
+| A Claude Code launch's process ends or the brain crashes | Windows terminates the run job and confirms it empty, or the kill-on-close brain job ends it. The next lane call sweeps its folder under the account lock ([claude-code.md](claude-code.md), "Launches"). The Mac guard (test only) ends the run's group, not a descendant that leaves it. Built-in tools are off. A dead or stopped guard can leave the CLI running; a free lock proves only that no holder remains |
 | A shell is started by hand | It finds the running brain through the pipes and the capability |
 | Quit | The shell sends `Quitting`. The brain clears the visible scenes (below), cancels any pending shell relaunch, ends its jobs, deletes the instance capability and exits, then the shell exits. A shell still connecting starts no brain, and tells one it already started once it connects |
 

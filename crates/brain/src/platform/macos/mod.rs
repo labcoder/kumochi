@@ -3,6 +3,12 @@
     reason = "loads ScreenCaptureKit, reads the OS version and calls the capture APIs"
 )]
 pub(super) mod capture;
+#[cfg(test)]
+#[expect(
+    unsafe_code,
+    reason = "checks code signatures and adopts inherited descriptors"
+)]
+pub(super) mod claude_group;
 pub(super) mod claude_install;
 pub(super) mod clock;
 #[expect(

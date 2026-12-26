@@ -604,8 +604,8 @@ each by that deadline capped at the 5-second handshake phase. The handshake and 
 each raced against the parent's loss as one unit, `read_text_metrics` included, and fenced again when they
 finish. A loss drops the unit and refuses at once instead of at the deadline. A refusal drops
 the pair, which closes both legs. The parent-bound root's own `admit` runs before it, once per
-root. It fences and checks the clock, takes custody, where Busy
-makes no item call, and fences again; then the instance attempt, placed in
+root. It fences and checks the clock, admits this process to the item from its own entitlements,
+takes custody, where Busy makes no item call, and fences again; then the instance attempt, placed in
 the root before the first item call so settlement always finds it, then a fresh `OwnedKey`. It
 publishes the key, keys the pair, and drops the key, which wipes it before it is recorded. Then
 it reserves Welcome's session from the root's own epochs, which the Brain later continues. After

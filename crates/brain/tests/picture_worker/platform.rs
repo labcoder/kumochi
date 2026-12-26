@@ -1,8 +1,5 @@
 //! The same operations in the hosted test and its debug test-support helper.
-#![expect(
-    unsafe_code,
-    reason = "name-only Mach lookups and two immediately exiting child controls"
-)]
+#![expect(unsafe_code, reason = "two immediately exiting child controls")]
 
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -18,7 +15,7 @@ pub(super) const CHECK: &str = "--test-picture-restrictions";
 pub(super) fn access(folder: &Path, port: u16) -> io::Result<BTreeMap<&'static str, i32>> {
     let private = folder.join("private");
     let address = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port);
-    let mut results = BTreeMap::from([
+    Ok(BTreeMap::from([
         ("read", code(File::open(&private))?),
         ("write", code(File::options().write(true).open(&private))?),
         ("create", code(File::create_new(folder.join("new")))?),
@@ -31,18 +28,7 @@ pub(super) fn access(folder: &Path, port: u16) -> io::Result<BTreeMap<&'static s
         ),
         ("fork", fork()?),
         ("spawn", spawn()?),
-    ]);
-    for name in [
-        "com.apple.windowserver.active",
-        "com.apple.pasteboard.1",
-        "com.apple.pbs.fetch_services",
-        "com.apple.cfprefsd.agent",
-        "com.apple.cfprefsd.daemon",
-        "com.apple.SystemConfiguration.configd",
-    ] {
-        results.insert(name, lookup(name)?);
-    }
-    Ok(results)
+    ]))
 }
 
 fn code<T>(result: io::Result<T>) -> io::Result<i32> {
@@ -104,31 +90,4 @@ fn reap(pid: libc::pid_t) -> io::Result<i32> {
         }
         std::thread::sleep(Duration::from_millis(1));
     }
-}
-
-// SAFETY: declarations from servers/bootstrap.h, mach_init.h and mach_port.h.
-unsafe extern "C" {
-    static bootstrap_port: u32;
-    static mach_task_self_: u32;
-    fn bootstrap_look_up(port: u32, name: *const libc::c_char, service: *mut u32) -> i32;
-    fn mach_port_deallocate(task: u32, port: u32) -> i32;
-}
-
-fn lookup(name: &str) -> io::Result<i32> {
-    let mut key = [0_u8; 128];
-    key[..name.len()].copy_from_slice(name.as_bytes());
-    let mut service = 0;
-    // SAFETY: libSystem's initialized bootstrap send right for this process.
-    let bootstrap = unsafe { bootstrap_port };
-    // SAFETY: key is a zero-padded name_t, service a writable port. No message is sent to it.
-    let result = unsafe { bootstrap_look_up(bootstrap, key.as_ptr().cast(), &raw mut service) };
-    if result == 0 {
-        // SAFETY: this process's task port is live.
-        let task = unsafe { mach_task_self_ };
-        // SAFETY: a successful lookup transferred one send right.
-        if service == 0 || unsafe { mach_port_deallocate(task, service) } != 0 {
-            return Err(io::Error::other("invalid service right"));
-        }
-    }
-    Ok(result)
 }
