@@ -165,6 +165,8 @@ fn the_screen_worker_starts_when_the_gate_opens_and_is_reaped_with_it() {
             let role = std::fs::read_to_string(image.with_extension("role")).expect("the role");
             assert_eq!(role.trim(), "2");
         }
+        // The client's supervisor holds the job, and the job the lock.
+        drop((client, runtime));
         assert!(frees_within(&path, BOUND), "{leaf}");
     }
 }
