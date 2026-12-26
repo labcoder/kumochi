@@ -119,10 +119,9 @@ thread_local! {
 /// window fails, never `Read(None)`, which would free its slot and let the lease go on without it.
 fn covered(op: capture::Op, found: Option<bool>) -> Reply {
     match (op, found) {
-        (capture::Op::Restore, _) => Reply::Done,
         (capture::Op::Snapshot, None) => Reply::Read(None),
         (capture::Op::Snapshot, Some(true)) => Reply::Read(Some(Held { life: 0 })),
-        (capture::Op::Exclude, Some(true)) => Reply::Done,
+        (capture::Op::Restore, _) | (capture::Op::Exclude, Some(true)) => Reply::Done,
         _ => Reply::Failed,
     }
 }

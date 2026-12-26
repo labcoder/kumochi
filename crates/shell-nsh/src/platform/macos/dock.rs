@@ -1098,9 +1098,13 @@ mod tests {
     fn a_display_change_inside_a_preview_move_waits_and_ends_the_move() {
         let (placed, heard) = a_placed_dock();
         present(OPEN);
-        let first = DISPLAY.with(Display::current).expect("the placed dock's marker");
+        let first = DISPLAY
+            .with(Display::current)
+            .expect("the placed dock's marker");
         INSIDE.set(Some(|| {
-            let old = DISPLAY.with(Display::current).expect("the placed dock's marker");
+            let old = DISPLAY
+                .with(Display::current)
+                .expect("the placed dock's marker");
             displays_changed();
             assert!(old.is_set(), "set inside the move");
         }));
