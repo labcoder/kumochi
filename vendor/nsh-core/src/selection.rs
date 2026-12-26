@@ -531,19 +531,19 @@ impl SelectionModel {
     pub const RETAIN_SELECTION: &str = "nsh:retain-selection";
 
     /// A keyed area can replace its renderer while keeping the same document. Compare
-    /// the old highlighted views, in order from the anchor, before the batch releases them.
+    /// the old views between the ends, in order from the anchor, before the batch releases them.
     pub fn reconcile(
         &mut self,
         area: Option<&str>,
         texts: &impl SelectionTexts,
-        mut highlighted: impl DoubleEndedIterator<Item = Option<(u64, Arc<AttributedText>)>>
+        mut covered: impl DoubleEndedIterator<Item = Option<(u64, Arc<AttributedText>)>>
         + ExactSizeIterator,
     ) {
         let (Some(anchor), Some(focus)) = (self.anchor, self.focus) else {
             return;
         };
         let count = anchor.text.abs_diff(focus.text) + 1;
-        if area != Some(Self::RETAIN_SELECTION) || highlighted.len() != count {
+        if area != Some(Self::RETAIN_SELECTION) || covered.len() != count {
             self.texts_changed(texts);
             return;
         }
@@ -564,9 +564,9 @@ impl SelectionModel {
         let mut kept = None;
         for step in 0..count {
             let (i, old) = if backward {
-                (start.checked_sub(step), highlighted.next_back())
+                (start.checked_sub(step), covered.next_back())
             } else {
-                (start.checked_add(step), highlighted.next())
+                (start.checked_add(step), covered.next())
             };
             let Some(i) = i.filter(|&i| i < texts.len()) else {
                 break;
@@ -587,31 +587,28 @@ impl SelectionModel {
                 if surviving.is_some() {
                     break;
                 }
-                let from = if first {
-                    anchor.offset
-                } else if backward {
-                    utf16_len(&old.text)
-                } else {
-                    0
-                };
-                let lo = from.min(offset);
-                let hi = from.max(offset);
                 let new = texts.content(i);
                 let through = if backward { !first } else { !last };
-                let part = &old.text[byte_offset(&old.text, lo)..byte_offset(&old.text, hi)];
-                let same = &new[byte_offset(new, lo)..byte_offset(new, hi)];
-                if snap(new, lo) != lo
-                    || (through && utf16_len(new) != hi)
+                let hi = if backward {
+                    anchor.offset
+                } else {
+                    focus.offset
+                };
+                let prefix = if through {
+                    &old.text[..]
+                } else {
+                    &old.text[..byte_offset(&old.text, hi)]
+                };
+                let caret = old.text.strip_suffix(crate::ATTACHMENT_CHAR) == Some(new)
+                    && old
+                        .attachments
+                        .last()
+                        .is_some_and(|a| a.index == utf16_len(new));
+                if (!caret && (!new.starts_with(prefix) || (through && new != prefix)))
                     || texts.attributed(i).is_some_and(|t| {
                         t.copy_texts != old.copy_texts || t.has_hidden() || old.has_hidden()
                     })
                 {
-                    break;
-                }
-                if same != part {
-                    if !backward && !same.is_empty() && part.starts_with(same) {
-                        kept = Some(TextPosition::new(i, lo + utf16_len(same)));
-                    }
                     break;
                 }
             }
@@ -619,6 +616,10 @@ impl SelectionModel {
         }
         if let Some(end) = kept {
             if start == anchor.text && end == focus {
+                if surviving.is_none() {
+                    self.anchor = Some(clamp_position(texts, anchor));
+                    self.focus = Some(clamp_position(texts, end));
+                }
                 self.remember(texts);
             } else {
                 self.select_range(texts, TextPosition::new(start, anchor.offset), end);
@@ -659,29 +660,36 @@ impl SelectionModel {
     /// What each text has selected: its index and UTF-16 range, in order,
     /// only non-empty ranges (what the backend highlights).
     pub fn ranges(&self, texts: &impl SelectionTexts) -> Vec<(usize, Range<u32>)> {
-        let Some((start, end)) = self.bounds() else {
-            return Vec::new();
-        };
-        if texts.is_empty() || start == end {
-            return Vec::new();
-        }
-        let last = end.text.min(texts.len() - 1);
-        (start.text..=last)
-            .filter_map(|i| {
-                let len = utf16_len(texts.content(i));
-                let from = if i == start.text {
-                    start.offset.min(len)
-                } else {
-                    0
-                };
-                let to = if i == end.text {
-                    end.offset.min(len)
-                } else {
-                    len
-                };
-                (from < to).then_some((i, from..to))
-            })
+        self.parts(texts)
+            .filter(|(_, range)| !range.is_empty())
             .collect()
+    }
+
+    /// Every text between the ends, including those with no ink to highlight.
+    pub fn parts(
+        &self,
+        texts: &impl SelectionTexts,
+    ) -> impl ExactSizeIterator<Item = (usize, Range<u32>)> {
+        let (start, end) = self.bounds().unwrap_or_default();
+        let past = if start == end {
+            0
+        } else {
+            (end.text + 1).min(texts.len())
+        };
+        (start.text..past).map(move |i| {
+            let len = utf16_len(texts.content(i));
+            let from = if i == start.text {
+                start.offset.min(len)
+            } else {
+                0
+            };
+            let to = if i == end.text {
+                end.offset.min(len)
+            } else {
+                len
+            };
+            (i, from..to)
+        })
     }
 
     /// The selected text, as a copy gives it: each text's selected part
@@ -3275,6 +3283,22 @@ mod tests {
             Some((before.key(i), Arc::new(text)))
         });
         model.reconcile(Some(SelectionModel::RETAIN_SELECTION), after, highlights);
+    }
+
+    #[test]
+    fn identical_letters_at_the_same_offset_after_different_words_are_not_selected() {
+        for (from, to, start) in [
+            ("**Tea** no, no, no", "Tea no, no, no", 8),
+            ("flowchart", "Show code", 2),
+        ] {
+            let line = |s, id| Keyed(Fake::new(&[(s, (0.0, 0.0, 200.0, 20.0))]), vec![id]);
+            let before = line(from, 10);
+            let after = line(to, 20);
+            let mut model = SelectionModel::new();
+            model.select_range(&before, pos(0, start), pos(0, start + 2));
+            rebuild(&mut model, &before, &after);
+            assert!(model.text(&after).is_empty());
+        }
     }
 
     #[test]

@@ -247,7 +247,7 @@ struct Current {
     surface: u64,
     area: NshView,
     model: SelectionModel,
-    /// The texts that show a highlight.
+    /// The texts between the ends, even where the range is empty.
     highlighted: Vec<NshView>,
     /// Where the button went down (area coordinates), while it is down.
     down: Option<(f32, f32)>,
@@ -301,11 +301,14 @@ impl Current {
         if let Some(nodes) = self.kept.changed(&self.model) {
             keep_rendered(self.surface, nodes);
         }
-        let ranges = self.model.ranges(texts);
+        let ranges = self.model.parts(texts);
         let mut highlighted = Vec::with_capacity(ranges.len());
         for (i, range) in ranges {
             let view = &texts.views[i];
-            set_range(view, Some((range.start, range.end)));
+            set_range(
+                view,
+                (!range.is_empty()).then_some((range.start, range.end)),
+            );
             highlighted.push(view.clone());
         }
         for view in std::mem::replace(&mut self.highlighted, highlighted) {

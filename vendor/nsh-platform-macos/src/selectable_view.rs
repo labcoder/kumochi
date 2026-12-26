@@ -226,7 +226,7 @@ pub(crate) struct AreaSelection {
 struct Active {
     area: objc2::rc::Weak<ViewObj>,
     model: SelectionModel,
-    /// The texts that show a part of it.
+    /// The texts between the ends, even where the range is empty.
     shown: Vec<objc2::rc::Weak<ViewObj>>,
     /// The pressed button moved far enough to select.
     dragging: Cell<bool>,
@@ -267,7 +267,7 @@ impl Active {
             keep_rendered(surface, nodes);
         }
         let mut parts = vec![None; texts.len()];
-        for (i, range) in self.model.ranges(texts) {
+        for (i, range) in self.model.parts(texts) {
             parts[i] = Some((range.start, range.end));
         }
         let listed: FxHashSet<*const ViewObj> =
