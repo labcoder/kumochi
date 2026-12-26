@@ -319,7 +319,13 @@ fn cards() -> Cards {
                 Group::NeedsYou,
                 vec![
                     card(3, "Book the campsite", Some(LONG)),
-                    card(5, "Choose a cover", Some(LONG)),
+                    card(
+                        5,
+                        "Choose a cover",
+                        Some(
+                            "I made three, in blue, green and red. Which one goes on the front page?",
+                        ),
+                    ),
                 ],
             ),
             (
