@@ -24,8 +24,8 @@ crates/attach-seal/ attachment sealing: untrusted image bytes to a bounded JPEG,
 crates/svg-draw/   SVG drawing: a checked SVG to bounded pixels, and the drawing worker's exchange
 crates/shell-core/ what the shell knows and decides; no UI framework in its tree
 crates/render/     the drawing renderer: mesh, frame records, wgpu draw into an image; no UI crate
-crates/shell/      bin kumochi: the GPUI app
-crates/shell-nsh/  the NativeShell shell that will replace the GPUI one (package kumochi-shell-nsh)
+crates/shell/      the old GPUI app, no longer shipped
+crates/shell-nsh/  the app: Kumochi's shell, built on NativeShell (package kumochi-shell-nsh)
 crates/session/    the Mac shell-brain session: Noise handshake and records, no I/O
 crates/audio/      shared signal processing for speech and capture: the streaming resampler
 crates/storage/    protected filesystem operations: the application data roots, the folder check, markers, deletion and model storage

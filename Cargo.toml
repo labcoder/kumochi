@@ -1,8 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/audio", "crates/protocol", "crates/scene", "crates/brain", "crates/attach-seal", "crates/svg-draw", "crates/shell-core", "crates/render", "crates/shell", "crates/storage", "crates/session", "crates/logging", "crates/process", "crates/shell-nsh", "xtask"]
-# Builds and tests at the workspace root leave out the unshipped NativeShell shell; -p or --workspace adds it.
-default-members = ["crates/audio", "crates/protocol", "crates/scene", "crates/brain", "crates/attach-seal", "crates/svg-draw", "crates/shell-core", "crates/render", "crates/shell", "crates/storage", "crates/session", "crates/logging", "crates/process", "xtask"]
+# Builds and tests at the workspace root leave out the GPUI shell, which no longer ships; -p or --workspace adds it.
+default-members = ["crates/audio", "crates/protocol", "crates/scene", "crates/brain", "crates/attach-seal", "crates/svg-draw", "crates/shell-core", "crates/render", "crates/storage", "crates/session", "crates/logging", "crates/process", "crates/shell-nsh", "xtask"]
 # Vendored third-party crates build as dependencies, not members, so workspace lints skip them.
 exclude = ["vendor"]
 

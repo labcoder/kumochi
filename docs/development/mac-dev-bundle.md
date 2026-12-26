@@ -9,8 +9,8 @@ parent-bound brain still refuse to start, even if signed. The task does not acqu
 or profiles. The existing beta notarization path still requires its own notary credentials
 ([Notarization](#notarization)).
 Dev carries the GPUI shell unless `--shell nsh` asks for the NativeShell shell
-([shell-nsh.md](shell-nsh.md)). Release only stages NativeShell, which already refuses Release
-at startup. A NativeShell Dev bundle starts its Dev brain. With `--first-light` it also builds
+([shell-nsh.md](shell-nsh.md)). Release only stages NativeShell, which refuses Release at
+startup on the Mac. A NativeShell Dev bundle starts its Dev brain. With `--first-light` it also builds
 the brain's and the NativeShell shell's
 default-off `first-light` features, which add the offline drawing replay; that flag needs
 `--shell nsh` and is refused with `--beta`. `--key-paste`, only with `--first-light`, also

@@ -1,36 +1,23 @@
 # The NativeShell shell
 
-`crates/shell-nsh` (package `kumochi-shell-nsh`) is the shell Kumochi is moving to: the same
-job as the GPUI shell in `crates/shell`, built on NativeShell instead of GPUI. For now it starts
-the way the GPUI shell does, holds the same lock and log, links to its brain and follows the link's
-state in a NativeShell app with a hidden window, which it binds by role. It draws nothing and plays
-nothing.
+`crates/shell-nsh` (package `kumochi-shell-nsh`) is Kumochi's shell, built on NativeShell. It holds
+the lock and log, links to its brain and draws the dock, the panel, the window, Welcome and drawings.
 
-It is not the app that ships. Kumochi's shell binary stays `kumochi`, built from the GPUI
-shell. The third-party notices select `-p kumochi-shell -p kumochi-brain`, so they don't include
-this crate; the Mac Dev bundle and the Windows package include it only with `--shell nsh`. This crate builds a
-separate binary, `kumochi-nsh`, so both shells can share one target folder. It is a workspace
-member but not a default member: at the workspace root, a plain `cargo build` or `cargo test`
-leaves it out, and `-p kumochi-shell-nsh` or `--workspace` includes it.
+It is the app that ships on Windows: `cargo xtask package-windows` builds it and installs it as
+`kumochi.exe` ([release builds](release.md#windows-installer)), and the third-party notices start from
+it and the brain. This crate's own binary is `kumochi-nsh`, so it can share a target folder with the
+GPUI shell in `crates/shell`, which no longer ships and stays in the workspace until it is removed.
+This crate is a default member: at the workspace root, a plain `cargo build` or `cargo test` includes it
+and leaves the GPUI shell out.
 
 CI checks this crate in its own steps and leaves it out of the shared gates with
 `--exclude kumochi-shell-nsh`. Cargo unifies features across every package one command
-selects, so the shared gates then resolve without NativeShell's feature requests. A local
+selects, so the other crates are also checked without NativeShell's feature requests. A local
 `--workspace` command still selects both shells and unifies their features.
 
-Until it replaces the GPUI shell, it refuses the release identity: a build of `kumochi-nsh`
-with the release identity exits with code 69 (unsupported) before it does anything, so it can
-never touch an installed Kumochi's folders, pipe, lock or credentials. Builds with the Dev or
-Gate identity pass this check, including a release-profile build with
-`kumochi-protocol/gate-identity`; on Windows a build with no flags runs, since the flag is
-optional. On the Mac only a Dev build passes
-([The Mac](#the-mac)); everywhere else off Windows every build exits 69.
-
-The refusal also blocks the Windows package: it compares the active identity with the Dev and
-Gate ones, so a release image carries their names, and `cargo xtask package-windows --shell nsh`
-refuses it ([release builds](release.md#windows-installer)). Cut-over (OSC-931) deletes the
-refusal and its test outright. Rewriting it to compare with the release identity alone doesn't
-help: the compiler then reduces a release build to a bare exit 69.
+On Windows it runs with any identity. On the Mac only a Dev build starts ([The Mac](#the-mac));
+everywhere else, and for a Mac Release or Gate build, it exits with code 69 (unsupported) before it does
+anything.
 
 ## Staging it beside a brain
 
@@ -59,22 +46,21 @@ cargo run --release --package xtask --features kumochi-protocol/gate-identity --
 
 On Windows, `main` goes in this order:
 
-1. The release identity exits 69, as above.
-2. It reads the flags and keeps the result.
-3. `Os::start` calls `kumochi_shell_core::startup::start`, the GPUI shell's own
+1. It reads the flags and keeps the result.
+2. `Os::start` calls `kumochi_shell_core::startup::start`, the GPUI shell's own
    start-up. It admits the lock's folder and name, which can create the product folders; a
    refusal exits 1 without opening the daily log or taking the session lock. Then it starts the
    log (a failure exits 1), logs bad flags once as `invalid launch flags` with the parser's fixed
    text (exit 1), and takes the lock. A lock another shell holds logs `another shell is running
    in this session` and exits 0.
-4. It arms the backstop (below), before anything else can block.
-5. It logs `shell started` with the build, the identity and the edition.
-6. `app::run` builds the shared root and `Os::run` runs it; the root starts the link.
+3. It arms the backstop (below), before anything else can block.
+4. It logs `shell started` with the build, the identity and the edition.
+5. `app::run` builds the shared root and `Os::run` runs it; the root starts the link.
 
 `Os` is the system's backend, picked by the one OS `cfg` in `platform/mod.rs`; `main` reaches
 it only through `Host::start`, and the root through the traits [below](#platform-contract). On
 the Mac, `Os` is `Mac` ([The Mac](#the-mac)). On any other system it's
-`Unsupported`, whose `start` exits 69 (unsupported) at step 3, before anything is admitted,
+`Unsupported`, whose `start` exits 69 (unsupported) at step 2, before anything is admitted,
 opened or logged: there's no NativeShell backend here for other systems yet.
 
 ### The Mac
@@ -780,8 +766,8 @@ its own switch lives.
   lists no entry to turn back on; turning on writes the value, the read-back shows the Startup
   apps line, and Task Manager now lists it. A Run value opening another path reads Off, and
   turning on takes it over for this executable.
-- The installer doesn't remove the Run value yet: uninstalling leaves it pointing at a removed
-  executable, which Windows skips.
+- Uninstalling removes the Run value once this copy's files are gone, and only when it names this
+  copy's executable, letter for letter. If Windows refuses, the value stays and Windows skips it.
 
 Kumo's frame rate is
 a dropdown row under General; it saves with the appearance and shows Saving… and a refusal in its

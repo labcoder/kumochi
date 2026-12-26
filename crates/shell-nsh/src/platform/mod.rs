@@ -29,6 +29,10 @@ use calendar::local_date;
 #[path = "../clipboard.rs"]
 pub(crate) mod clipboard;
 
+/// The exit code for a build or system this shell doesn't run on, as the brain's.
+#[cfg(not(windows))]
+const UNSUPPORTED: u8 = 69;
+
 #[cfg(not(windows))]
 fn local_date(utc: time::UtcDateTime) -> Option<time::Date> {
     let offset = time::UtcOffset::local_offset_at(utc.into()).ok()?;

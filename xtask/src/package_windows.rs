@@ -13,36 +13,12 @@ use kumochi_protocol::voice::{NATIVE_FILES, VoicePart};
 const TARGET: &str = "x86_64-pc-windows-msvc";
 const NSIS_VERSION: &[u8] = b"v3.13";
 
-/// Which shell the package carries. Either is installed as `SHELL_EXE`, the name the brain admits.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Shell {
-    /// The GPUI shell, `kumochi-shell`: the default.
-    Gpui,
-    /// The `NativeShell` shell, `kumochi-shell-nsh`.
-    Nsh,
-}
-
-impl Shell {
-    /// The packages the release build selects.
-    fn packages(self) -> [&'static str; 2] {
-        match self {
-            Self::Gpui => SHIPPED_PACKAGES,
-            Self::Nsh => ["kumochi-shell-nsh", "kumochi-brain"],
-        }
-    }
-
-    /// Each image's name as built and the name it's staged under.
-    fn pair(self) -> [(&'static str, &'static str); 2] {
-        let built = match self {
-            Self::Gpui => SHELL_EXE,
-            Self::Nsh => NSH_SHELL_EXE,
-        };
-        [(built, SHELL_EXE), (BRAIN_EXE, BRAIN_EXE)]
-    }
-}
+/// Each image's name as built and the name it's staged under: the brain admits only a shell named
+/// `SHELL_EXE`.
+const IMAGES: [(&str, &str); 2] = [(NSH_SHELL_EXE, SHELL_EXE), (BRAIN_EXE, BRAIN_EXE)];
 
 pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
-    let (shell, output) = parse(args)?;
+    let output = parse(args)?;
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .context("xtask lives inside the workspace")?;
@@ -56,7 +32,7 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
     );
     fs::create_dir(&output)
         .with_context(|| format!("creating new directory {}", output.display()))?;
-    let sizes = package(root, &output, shell).with_context(|| {
+    let sizes = package(root, &output).with_context(|| {
         format!(
             "{} was left incomplete; use a new output directory to retry",
             output.display()
@@ -83,22 +59,18 @@ struct Sizes {
     voice_models: u64,
 }
 
-/// `[--shell nsh] <new-output-dir>`.
-fn parse(args: impl Iterator<Item = String>) -> Result<(Shell, PathBuf)> {
+/// `<new-output-dir>`.
+fn parse(args: impl Iterator<Item = String>) -> Result<PathBuf> {
     match args.collect::<Vec<_>>().as_slice() {
-        [output] if !output.starts_with("--") => Ok((Shell::Gpui, output.into())),
-        [flag, shell, output] if flag == "--shell" && shell == "nsh" => {
-            Ok((Shell::Nsh, output.into()))
-        }
-        _ => bail!("package-windows takes [--shell nsh] and one new output directory"),
+        [output] if !output.starts_with("--") => Ok(output.into()),
+        _ => bail!("package-windows takes one new output directory"),
     }
 }
 
-fn package(root: &Path, output: &Path, shell: Shell) -> Result<Sizes> {
+fn package(root: &Path, output: &Path) -> Result<Sizes> {
     let mut args = vec!["build", "--locked", "--release", "--target", TARGET];
     args.extend(
-        shell
-            .packages()
+        SHIPPED_PACKAGES
             .into_iter()
             .flat_map(|name| ["--package", name]),
     );
@@ -114,7 +86,7 @@ fn package(root: &Path, output: &Path, shell: Shell) -> Result<Sizes> {
         .status()
         .context("running the Windows release build")?;
     ensure!(status.success(), "Windows release build failed: {status}");
-    let staged = stage(&cache.join(TARGET).join("release"), root, output, shell)?;
+    let staged = stage(&cache.join(TARGET).join("release"), root, output)?;
 
     let installer = format!("{DISPLAY_NAME}-Setup.exe");
     let status = Command::new("makensis.exe")
@@ -138,9 +110,9 @@ fn package(root: &Path, output: &Path, shell: Shell) -> Result<Sizes> {
 }
 
 /// Stages what Setup installs into `output` and returns its bytes.
-fn stage(images: &Path, root: &Path, output: &Path, shell: Shell) -> Result<u64> {
+fn stage(images: &Path, root: &Path, output: &Path) -> Result<u64> {
     let mut installed = 0;
-    for (built, name) in shell.pair() {
+    for (built, name) in IMAGES {
         let bytes = fs::read(images.join(built)).with_context(|| format!("reading {built}"))?;
         ensure!(
             is_release(&bytes),
@@ -172,49 +144,23 @@ fn is_release(bytes: &[u8]) -> bool {
 mod tests {
     use std::path::PathBuf;
 
-    use super::{BRAIN_EXE, DOCUMENTS, NSH_SHELL_EXE, SHELL_EXE, Shell, is_release, parse, stage};
-
-    fn parsed(args: &[&str]) -> Result<(Shell, PathBuf), String> {
-        parse(args.iter().map(ToString::to_string)).map_err(|error| error.to_string())
-    }
+    use super::{BRAIN_EXE, DOCUMENTS, NSH_SHELL_EXE, SHELL_EXE, is_release, parse, stage};
 
     #[test]
-    fn the_gpui_shell_is_the_default_and_nsh_the_only_other() {
-        assert_eq!(parsed(&["out"]), Ok((Shell::Gpui, PathBuf::from("out"))));
-        assert_eq!(
-            parsed(&["--shell", "nsh", "out"]),
-            Ok((Shell::Nsh, PathBuf::from("out")))
-        );
-        let refusal = "package-windows takes [--shell nsh] and one new output directory";
+    fn packaging_takes_one_new_output_directory_and_no_shell_choice() {
+        let parsed = |args: &[&str]| {
+            parse(args.iter().map(ToString::to_string)).map_err(|error| error.to_string())
+        };
+        assert_eq!(parsed(&["out"]), Ok(PathBuf::from("out")));
+        let refusal = "package-windows takes one new output directory";
         for refused in [
             &[][..],
             &["--shell"],
-            &["--shell", "nsh"],
-            &["--shell", "gpui", "out"],
-            &["out", "--shell", "nsh"],
             &["out", "other"],
-            &["--shell", "nsh", "out", "other"],
+            &["--shell", "nsh", "out"],
         ] {
             assert_eq!(parsed(refused), Err(refusal.to_owned()), "{refused:?}");
         }
-    }
-
-    /// Both packages install the shell as `SHELL_EXE`, so Setup and the brain's admission agree.
-    #[test]
-    fn either_shell_is_staged_as_the_shell_the_brain_admits() {
-        assert_eq!(
-            Shell::Gpui.pair(),
-            [(SHELL_EXE, SHELL_EXE), (BRAIN_EXE, BRAIN_EXE)]
-        );
-        assert_eq!(
-            Shell::Nsh.pair(),
-            [(NSH_SHELL_EXE, SHELL_EXE), (BRAIN_EXE, BRAIN_EXE)]
-        );
-        assert_eq!(Shell::Gpui.packages(), ["kumochi-shell", "kumochi-brain"]);
-        assert_eq!(
-            Shell::Nsh.packages(),
-            ["kumochi-shell-nsh", "kumochi-brain"]
-        );
     }
 
     /// Setup installs and removes each document under the name it's staged and opened by.
@@ -227,7 +173,33 @@ mod tests {
         }
     }
 
-    /// Installed core counts every staged file once: both images and each document.
+    /// Uninstall removes Open when Windows starts from the key the shell writes it to, once its
+    /// files are gone, and only when the entry names this copy's shell.
+    #[test]
+    fn uninstall_removes_only_its_own_startup_entry() {
+        let script = include_str!("../windows/installer.nsi");
+        let login = include_str!("../../crates/shell-nsh/src/platform/windows/login.rs");
+        let key = r"Software\Microsoft\Windows\CurrentVersion\Run";
+        assert!(login.contains(&format!("const RUN: &str = r\"{key}\";")));
+        let define = format!("!define RUN_KEY \"{key}\"");
+        assert!(script.lines().any(|line| line == define));
+        let steps = [
+            "!insertmacro Payload RemoveFile",
+            "ReadRegStr $3 HKCU \"${RUN_KEY}\" \"${PRODUCT_NAME}\"",
+            "StrCmpS $3 '\"$INSTDIR\\${SHELL_EXE}\"' 0 kept",
+            "DeleteRegValue HKCU \"${RUN_KEY}\" \"${PRODUCT_NAME}\"",
+            "kept:",
+        ];
+        let found = steps.map(|step| {
+            let line = script.lines().position(|line| line.trim() == step);
+            line.unwrap_or_else(|| panic!("no {step}"))
+        });
+        assert!(found.is_sorted(), "{found:?}");
+        assert_eq!(script.matches("DeleteReg").count(), 1);
+    }
+
+    /// Installed core counts every staged file once: both images and each document. The shell is
+    /// staged under the name the brain admits.
     #[test]
     fn the_installed_count_is_every_staged_file() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -243,12 +215,14 @@ mod tests {
             .iter()
             .map(|(source, _)| std::fs::metadata(root.join(source)).expect(source).len())
             .sum();
-        let installed = stage(&images, root, &output, Shell::Nsh);
+        let installed = stage(&images, root, &output);
         let staged: u64 = std::fs::read_dir(&output)
             .expect("the output folder")
             .map(|entry| entry.expect("an entry").metadata().expect("its size").len())
             .sum();
+        let shell = std::fs::read(output.join(SHELL_EXE)).expect("the staged shell");
         std::fs::remove_dir_all(&scratch).expect("the scratch folder");
+        assert_eq!(shell, b"Kumochi instance\0shell");
         assert_eq!(installed.expect("staged"), 22 + 16 + documents);
         assert_eq!(staged, 22 + 16 + documents);
     }
