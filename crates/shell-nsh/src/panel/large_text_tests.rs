@@ -1483,7 +1483,7 @@ fn online(slot: SlotKey) -> Composer {
         chip: ChipShown {
             model: ModelShown::Model {
                 name: LONG_MODEL.into(),
-                effort: Some(Effort::XHigh),
+                effort: Some(Text::EffortXHigh),
             },
             ..ChipShown::default()
         },

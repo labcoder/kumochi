@@ -170,7 +170,7 @@ If that radio disappears or the link reconnects, focus returns to the Settings f
 of the row that took its place. General draws one radio per choice and asks Core to send
 `SetDefaultModel` with the newest choice's wanted effort on the same connection, else `Low`.
 NativeShell's model picker sends a whole choice, its level included, with `send_model_choice`.
-The brain resolves ChatGPT's actual request effort at admission; this layer doesn't rewrite
+The brain resolves the actual request effort at admission; this layer doesn't rewrite
 the saved choice to match the catalog.
 
 **Picker** (`shell-core/picker.rs`): the model and thinking picker, the one popover both the
@@ -183,8 +183,9 @@ the picked model's, never the highlighted one's, so they can't change under a po
 to them, and a search that hides the picked model leaves them alone. A model click picks it and
 stays open, keeping the level when the model lists it, else the nearest below (`effective_effort`;
 the catalog carries no per-model default); a level click, a double-click or Enter picks and
-closes; Esc closes, keeping what was picked. `chip` names a choice as its catalog does, with its
-level when the model lists levels, and says Pick another once catalogs are held and none offers it.
+closes; Esc closes, keeping what was picked. `chip` uses the [same rule as admission](runs.md#availability)
+to show the effective level, Provider default for an omitted key effort, or no level on a local
+model. It says Pick another when the catalog can't supply the model or a required level.
 
 Enter or blur validates with the protocol's name types and queues the change. An unchanged
 normalized name sends no operation, including inline renames. While saving, that field is readonly and says Saving…;

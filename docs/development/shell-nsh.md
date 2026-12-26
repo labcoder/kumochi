@@ -3022,9 +3022,10 @@ answer), or with `TYPED_SCREEN` off.
   it was hidden. `slot` is the input custody slot a box mounts on, with its pane, and `held` why that
   slot holds an unsent item ([custody.md](custody.md), "The pump"); no view reads them yet.
 - **The model chip** (`ui::picker`, `shell::chat::pick`, `shell::chat::model`). Row two starts
-  with the chip: the model and level the open chat runs on as the catalogs name them
-  (`picker::chip`), "Pick another" once no catalog offers it or the chat's saved choice is
-  `Unavailable`. It shows only what the brain committed: the chat's by-id answer
+  with the chip: the model and level the next request would use (`picker::chip`), "Provider
+  default" when a key omits effort, and no level on a local model. It says "Pick another"
+  for an unlisted model, an unsupported required level or a saved choice of `Unavailable`.
+  It reads the chat's by-id answer
   (`Runs::model_choice`), or the default it follows. `Shell::chip_target` says what a pick edits:
   - `Global`, in a New chat and in Kumo's while it follows the default: a pick sends
     `SetDefaultModel` through `Settings::send_model_choice`'s pending slot, and the chip shows the

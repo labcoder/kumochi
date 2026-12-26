@@ -641,6 +641,43 @@ pub(crate) fn pictured_run(
 }
 
 #[test]
+fn a_claude_code_choice_needs_its_exact_level_before_launch() {
+    let mut core = typed(vec![ready(CLAUDE, 7, &["m"])]);
+    let mut wanted = choice(CLAUDE, "m");
+    wanted.effort = Effort::High;
+    let effects = core.handle(built(Some(wanted))).unwrap();
+    assert_eq!(failure(&effects), Some(model_unavailable()));
+    assert!(!started(&effects));
+}
+
+#[test]
+fn a_first_grant_requires_the_pinned_level_on_the_exact_model() {
+    for kind in [CHATGPT, CLAUDE, KEY] {
+        let mut core = typed(vec![ready(kind, 7, &["m"])]);
+        assert!(started(
+            &core.handle(built(Some(choice(kind, "m")))).unwrap()
+        ));
+        let Input::Engines(_, Availability::Ready(mut refreshed)) = ready(kind, 7, &["m", "n"])
+        else {
+            unreachable!()
+        };
+        refreshed.models[0].supported_efforts =
+            kumochi_protocol::message::EffortSet::new([Effort::High]);
+        core.handle(Input::Engines(kind, Availability::Ready(refreshed)))
+            .unwrap();
+        let key = SendKey::Build(key());
+        let effects = core.handle(Input::SendReady { key, hold: None }).unwrap();
+        assert_eq!(failure(&effects), Some(model_unavailable()), "{kind:?}");
+        assert!(effects.contains(&Effect::Rebuild(key)));
+        assert!(
+            !effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::Grant(_)))
+        );
+    }
+}
+
+#[test]
 fn a_key_send_is_granted_with_an_effort_its_model_advertises() {
     let mut core = typed(vec![ready(KEY, 7, &["m"])]);
     let effects = core
@@ -649,10 +686,7 @@ fn a_key_send_is_granted_with_an_effort_its_model_advertises() {
     assert!(started(&effects));
     let key = SendKey::Build(key());
     let effects = core
-        .handle(Input::AnthropicSendReady {
-            key,
-            effort: Effort::Low,
-        })
+        .handle(Input::SendReady { key, hold: None })
         .expect("current send");
     assert!(
         effects
@@ -669,10 +703,7 @@ fn a_pictured_key_send_rechecks_its_effort_after_screen_authorization() {
     assert!(started(&built));
     let key = SendKey::Build(key());
     let effects = core
-        .handle(Input::AnthropicSendReady {
-            key,
-            effort: Effort::Low,
-        })
+        .handle(Input::SendReady { key, hold: None })
         .expect("current send");
     let [
         Effect::Store(StoreOp::GrantScreen { lease }),

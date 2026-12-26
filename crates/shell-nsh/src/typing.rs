@@ -2826,7 +2826,7 @@ pub(super) mod tests {
             (
                 ModelShown::Model {
                     name: "Luna".into(),
-                    effort: Some(kumochi_protocol::message::Effort::XHigh),
+                    effort: Some(Text::EffortXHigh),
                 },
                 "Luna · Extra high",
             ),

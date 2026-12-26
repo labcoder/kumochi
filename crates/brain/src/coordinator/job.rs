@@ -125,6 +125,7 @@ enum Stage {
         sources: Vec<ThreadId>,
         covers: Option<(EventId, EventId)>,
         model: Option<String>,
+        effort: Option<Effort>,
     },
     Writing,
 }
@@ -177,13 +178,17 @@ impl Coordinator {
         }
     }
 
-    pub(super) fn key_job_route(&self, key: JobKey, request: &RunRequest) -> Option<Route> {
-        self.job
-            .as_ref()
-            .filter(|job| {
-                job.is_sending(key) && job.run == request.run && key.thread == request.thread
-            })
-            .map(|job| job.route)
+    pub(super) fn key_job_route(
+        &self,
+        key: JobKey,
+        request: &RunRequest,
+    ) -> Option<(Route, Option<Effort>)> {
+        let job = self.job.as_ref()?;
+        let Stage::Sending { effort, .. } = job.stage else {
+            return None;
+        };
+        (job.key == key && job.run == request.run && key.thread == request.thread)
+            .then_some((job.route, effort))
     }
 
     /// `run` in `thread` ended `Done` on `route`: a task's title job starts, or Kumo's compaction.
@@ -326,22 +331,19 @@ impl Coordinator {
             return Ok(());
         }
         let route = job.route;
-        if route.kind == ConnectionKind::ChatGpt && !self.trusted_draw() {
-            let Some(effort) =
-                self.resolve_chatgpt_effort(route, ask.built.request.choice.as_ref())
-            else {
-                self.job_ended(effects);
-                return Ok(());
-            };
-            if let Some(choice) = &mut ask.built.request.choice {
-                choice.effort = effort;
-            }
+        let Ok(effort) = self.resolve_effort(route, ask.built.request.choice.as_ref()) else {
+            self.job_ended(effects);
+            return Ok(());
+        };
+        if let (Some(choice), Some(level)) = (&mut ask.built.request.choice, effort) {
+            choice.effort = level;
         }
         let job = self.job.as_mut().expect("the reading job was just matched");
         let (key, kind, run) = (job.key, job.kind, job.run);
         let origin = origin(key.thread, self.main_thread);
         job.stage = Stage::Sending {
             generation: ask.generation,
+            effort,
             sources: ask.built.sources,
             covers: ask.covers,
             model: ask
@@ -372,7 +374,6 @@ impl Coordinator {
         &mut self,
         key: JobKey,
         hold: Option<tokio::time::Instant>,
-        effort: Option<Effort>,
         effects: &mut Vec<Effect>,
     ) {
         let sources = self
@@ -381,10 +382,12 @@ impl Coordinator {
             .filter(|job| job.key == key)
             .filter(|job| self.refusal(job.route).is_none())
             .and_then(|job| match &job.stage {
-                Stage::Sending { sources, model, .. }
-                    if !job.voided(sources)
-                        && self.offered(job.route, model.as_deref(), effort) =>
-                {
+                Stage::Sending {
+                    sources,
+                    model,
+                    effort,
+                    ..
+                } if !job.voided(sources) && self.offered(job.route, model.as_deref(), *effort) => {
                     Some(sources.clone())
                 }
                 _ => None,

@@ -2,7 +2,7 @@
 
 use std::{fmt, sync::Arc};
 
-use kumochi_protocol::message::EffortSet;
+use kumochi_protocol::message::Effort;
 use tokio::sync::mpsc;
 
 use crate::connections::anthropic::route::{Transport, Verified};
@@ -16,7 +16,7 @@ pub(super) struct Question {
     pub(super) live: Arc<Live>,
     pub(super) tag: ConnectionTag,
     pub(super) motion: Motion,
-    pub(super) efforts: Option<EffortSet>,
+    pub(super) effort: Option<Effort>,
 }
 
 impl fmt::Debug for Question {
@@ -30,14 +30,14 @@ impl Engine for Question {
         let transport = self.transport.clone();
         let authority = Arc::clone(&self.authority);
         let live = Arc::clone(&self.live);
-        let (tag, motion, efforts) = (self.tag, self.motion, self.efforts);
+        let (tag, motion, effort) = (self.tag, self.motion, self.effort);
         Box::pin(async move {
             let sending = Sending {
                 transport: &transport,
                 authority: &authority,
                 tag,
                 motion,
-                efforts,
+                effort,
             };
             if let Some(finish) = live.round(&request, sending, &events, &gate).await {
                 events.send(TurnEvent::Finished(finish)).await.ok();

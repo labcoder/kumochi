@@ -704,6 +704,7 @@ impl Chat {
             matches!(
                 event.kind,
                 PageEventKind::ConnectionFailed { failure, .. }
+                    | PageEventKind::FailedLocal { failure: Some(failure) }
                     | PageEventKind::Repeated { failure: Some(failure), .. }
                     if cause_fix(failure.cause) == Some(Text::ChatPickAnotherModel)
             )

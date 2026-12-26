@@ -38,7 +38,7 @@ pub(crate) fn chip_text(model: &ModelShown) -> String {
         ModelShown::Model {
             name,
             effort: Some(effort),
-        } => format!("{name} · {}", strings.get(effort_name(*effort))),
+        } => format!("{name} · {}", strings.get(*effort)),
         ModelShown::PickAnother => strings.get(Text::ModelPickAnother),
     }
 }
