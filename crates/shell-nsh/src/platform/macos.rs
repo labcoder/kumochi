@@ -381,7 +381,7 @@ fn ending_line(ending: ExitCode, refusal: Option<Refusal>) -> Option<String> {
         ),
         Some(Refusal::FirstTouch(error)) => format!("first touch at the brain's READY: {error}"),
         Some(Refusal::Expired) => "the brain didn't connect before the deadline".to_owned(),
-        Some(Refusal::Connect) => "the brain exited or refused before READY".to_owned(),
+        Some(Refusal::Connect) => "no brain reached READY".to_owned(),
         Some(Refusal::Lost) => "the link to the brain was lost".to_owned(),
         None => "the app ended before the brain was ready".to_owned(),
     };
@@ -857,6 +857,11 @@ mod tests {
         assert_eq!(
             unadmitted(None),
             "Kumochi: nothing was admitted; the app ended before the brain was ready"
+        );
+        assert_eq!(
+            unadmitted(Some(Refusal::Connect)),
+            "Kumochi: nothing was admitted; no brain reached READY",
+            "true too when the shell never started one"
         );
     }
 
