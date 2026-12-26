@@ -516,11 +516,11 @@ At startup, without network access:
    to talk off leaves speech input unloaded. Missing or short files give
    `Failed { VoiceCorrupt, installed: true }`.
    shortcut: a corrupt file of the right size still loads until an install re-hashes it.
-3. A removal whose folder couldn't be deleted is `Failed { VoiceStorage, installed: false }`.
-   One whose folder is gone shows `NotInstalled` while its `RemoveDone` write is in flight, and
-   stays removing until that write commits. If the write fails, the part is
-   `Failed { VoiceStorage, installed: false }` too. Either failure is retried by the next
-   install or remove of the part, or by the next start (see [Remove](#remove)).
+3. For a part with a handle, a failed removal shows `Failed { VoiceStorage, installed: false }`.
+   Once the folder is gone, the part shows `NotInstalled` while `RemoveDone` is in flight and
+   stays removing until that write commits. A failed write also shows `VoiceStorage`. Without
+   a handle the part shows `VoiceUnavailable` instead. The next install, removal or startup
+   retries the cleanup (see [Remove](#remove)).
 
 ```mermaid
 stateDiagram-v2

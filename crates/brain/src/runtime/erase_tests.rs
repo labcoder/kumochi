@@ -537,23 +537,14 @@ async fn an_old_connections_erase_cannot_release_the_new_ones_voice_install() {
     brain.drop_unrecorded_erase();
     brain.epoch += 1;
     let current = fenced(&mut brain, 1);
-    let install = |brain: &mut Brain| {
-        brain
-            .queue_settings(SettingsOp::InstallVoice(SpeechInput), None)
-            .unwrap();
-        brain.pump_settings_offline();
-    };
-    install(&mut brain);
+    brain
+        .queue_settings(SettingsOp::InstallVoice(SpeechInput), None)
+        .unwrap();
+    brain.pump_settings_offline();
     assert!(!brain.voice_fetching());
     assert!(brain.erase_checked(old, Some(false)).is_none());
     assert!(!brain.voice_fetching());
-    brain
-        .queue_settings(SettingsOp::CancelVoiceInstall, None)
-        .unwrap();
-    brain.pump_settings_offline();
     assert!(brain.erase_checked(current, Some(false)).is_some());
-    assert!(!brain.voice_fetching());
-    install(&mut brain);
     assert!(brain.voice_fetching());
     brain.close().await;
 }
