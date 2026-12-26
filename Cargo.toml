@@ -117,8 +117,8 @@ debug-assertions = false
 [profile.release.package.lyon_tessellation]
 debug-assertions = false
 
-# Built for size, not speed: together about 8 MB of the installed app. One that turns out slow goes
-# back to speed alone.
+# Built for size, not speed, to keep the installed app small. One that turns out slow goes back to
+# speed alone, as `kumochi-scene` has: it laid diagrams out 12 to 21% slower.
 [profile.release.package.kumochi-shell-nsh]
 opt-level = "s"
 
@@ -126,9 +126,6 @@ opt-level = "s"
 opt-level = "s"
 
 [profile.release.package.kumochi-brain]
-opt-level = "s"
-
-[profile.release.package.kumochi-scene]
 opt-level = "s"
 
 [profile.release.package.kumochi-protocol]
