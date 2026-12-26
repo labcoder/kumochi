@@ -84,6 +84,8 @@ pub(super) struct HoldOwner {
     /// The drain of speech a hold cut, and the wake it last owed the pump.
     barge: Barge<DrainSend>,
     barge_woken: Option<Instant>,
+    /// The newest hold the box's Stop ends: the keys' news of it can come after the press.
+    pub(super) stopped: u64,
     /// A test's microphone, started in place of the device's.
     #[cfg(test)]
     pub(super) start: Option<Start>,
@@ -461,6 +463,7 @@ impl Shell {
                 let refused = self.inert()
                     || matches!(self.page, Page::Welcome(_))
                     || stopped
+                    || u64::from(gesture.0) <= self.hold.stopped
                     || checked.is_some_and(|lease| !self.shortcut_current(lease));
                 // A refused gate arms nothing, so the dispatcher retires it and its inhibit.
                 self.hold

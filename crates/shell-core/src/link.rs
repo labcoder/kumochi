@@ -1341,17 +1341,17 @@ fn presented(speaking: &output::Speaking) -> Option<RunId> {
         .map(|(run, _)| *run)
 }
 
-/// Revokes one hold's input from the view, before the pump hears the press that asked it. It
-/// sends nothing: the hold's cancel stays its owner's.
+/// Revokes the held input from the view, before the pump hears the press that asked it. It sends
+/// nothing: the hold's cancel stays its owner's.
 #[derive(Clone, Debug)]
 pub struct InputFence(Arc<Shared>);
 
 impl InputFence {
-    /// [`LinkHandle::revoke_input_of`].
-    pub fn revoke(&self, gesture: GestureId) -> bool {
-        self.0
-            .revoke_input_if(|input| input == u64::from(gesture.0))
-            .is_some()
+    /// Revokes the tracked hold's input and returns the newest hold recognized so far, whose
+    /// recognition the pump may not have heard yet.
+    pub fn revoke(&self) -> u64 {
+        self.0.revoke_input();
+        self.0.microphone.latest()
     }
 }
 

@@ -97,7 +97,11 @@ impl VoiceBox {
         let shown: Composer = (self.shell)
             .composer_for_tests()
             .expect("the view was told a composer");
-        let stop = shown.stop.expect("the shown composer offers Stop");
+        self.pressed(shown.stop.expect("the shown composer offers Stop"))
+    }
+
+    /// The box's Stop as its button makes it now while it still shows `stop`.
+    fn pressed(&self, stop: compose::StopFor) -> NativeEvent {
         let mut pressed = None;
         let fence = self.shell.link.input_fence();
         compose::press_stop(stop, Some(&fence), |input| {
@@ -615,6 +619,34 @@ fn a_typed_runs_stop_delivered_beside_a_new_hold_stops_the_run_and_leaves_the_ho
             "{branch:?}"
         );
         voice.shell.hold_cancel();
+    }
+}
+
+/// A Stop pressed on a silent answer once G2 was recognized over it, before the box could show G2,
+/// ends G2 with the answer, so none of its words are sent. Mutation: end only the holds the box had
+/// shown.
+#[test]
+fn a_stop_ends_a_hold_recognized_before_the_box_could_show_it() {
+    for branch in BRANCHES {
+        let now = Instant::now();
+        let mut voice = VoiceBox::open(branch, now);
+        state(&mut voice.shell, 1, RUN, Phase::Answering, None);
+        voice.shell.chat_settle(now);
+        let shown = voice.shell.composer_for_tests().and_then(|c| c.stop);
+        warm(&mut voice.shell, G2, now);
+        recognize(&mut voice.shell, G2, None, now);
+        assert!(voice.shell.hold.state.owns(G2), "{branch:?}: G2 holds");
+        drop(voice.controls());
+
+        let stop = voice.pressed(shown.expect("the answer offers Stop"));
+        assert!(!voice.shell.link.input_is(G2), "{branch:?}: at the press");
+        voice.deliver(stop, now);
+        let told = voice.controls();
+        assert_eq!(stops(&told), [&plain_stop(RUN)], "{branch:?}");
+        assert_eq!(cancellations(&told), [G2], "{branch:?}");
+        assert!(!voice.shell.hold.state.owns(G2), "{branch:?}");
+        let held = voice.shell.chat.custody(|custody| custody.holding());
+        assert_eq!(held, None, "{branch:?}");
     }
 }
 
@@ -1771,7 +1803,8 @@ fn a_stop_names_both_a_released_hold_and_the_hold_waiting_on_its_speech() {
                 let NativeEvent::Compose(_, compose::Input::Stop(snapshot)) = &stop else {
                     unreachable!("a Stop");
                 };
-                assert_eq!((snapshot.hold, snapshot.waiting_hold), (Some(G1), Some(G2)));
+                let holds = (snapshot.hold, snapshot.newest_hold);
+                assert_eq!(holds, (Some(G1), u64::from(G2.0)));
                 let replay =
                     NativeEvent::Compose(voice.visit.clone(), compose::Input::Stop(*snapshot));
                 if visit_lost {
