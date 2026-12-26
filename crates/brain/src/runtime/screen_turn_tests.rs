@@ -70,6 +70,7 @@ fn refused(turn: u32) -> Input {
     Input::ScreenTurn {
         turn,
         thread: Some(T),
+        reason: None,
     }
 }
 

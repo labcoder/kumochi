@@ -2720,7 +2720,12 @@ async fn read_data<const WATCH_FATAL: bool>(
                 ..
             })) => {
                 uploads.lock().close(turn, tokio::time::Instant::now());
-                if let Some(ended) = take(turns, &mut linked, Input::ScreenTurn { turn, thread }) {
+                let refused = Input::ScreenTurn {
+                    turn,
+                    thread,
+                    reason: None,
+                };
+                if let Some(ended) = take(turns, &mut linked, refused) {
                     return ended;
                 }
             }

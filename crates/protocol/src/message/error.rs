@@ -208,6 +208,11 @@ pub enum ErrorKey {
     ClaudeCodeInvalid,
     /// The provider is overloaded.
     ClaudeCodeOverloaded,
+    /// A typed message's screen wasn't captured because its display changed after it was sent, so
+    /// nothing was sent on. Appended.
+    ScreenDisplayChanged,
+    /// The same, because its display is mirrored. Appended.
+    ScreenMirrored,
 }
 
 macro_rules! catalog {
@@ -328,6 +333,10 @@ impl ErrorKey {
         LocalTooLong,
         LocalRemote,
         LocalOllamaOld,
+
+        // A typed message's screen
+        ScreenDisplayChanged,
+        ScreenMirrored,
     }
 }
 

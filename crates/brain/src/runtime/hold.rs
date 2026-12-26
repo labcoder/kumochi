@@ -91,9 +91,22 @@ enum NoScreen {
     Busy,
     /// A typed turn whose capture or seal didn't end in a picture in time.
     Uncaptured,
+    /// A typed turn whose display changed before the worker had its picture.
+    DisplayChanged,
+    /// A typed turn whose display is mirrored.
+    Mirrored,
 }
 
 impl NoScreen {
+    /// What the shell can say of a refused typed turn beyond that its screen wasn't included.
+    fn reason(self) -> Option<ErrorKey> {
+        match self {
+            Self::DisplayChanged => Some(ErrorKey::ScreenDisplayChanged),
+            Self::Mirrored => Some(ErrorKey::ScreenMirrored),
+            _ => None,
+        }
+    }
+
     /// What a screen hold's part closes as when its arm is refused or its release starts nothing.
     fn part(self) -> ScreenPart {
         match self {
