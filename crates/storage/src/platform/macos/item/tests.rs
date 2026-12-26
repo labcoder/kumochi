@@ -110,6 +110,44 @@ fn admission_needs_this_roles_exact_id_and_the_instance_group_under_the_same_pre
     assert_eq!(PREFIX.len() + 1 + ids.instance_group.len(), GROUP.len());
 }
 
+/// The first half of refusing a mixed pair: neither edition's shell or brain is admitted to the
+/// other's instance group, whichever of its claims is the other's. Mutation: the app id or the
+/// group stops being compared with the edition's own.
+#[test]
+fn neither_editions_claims_admit_the_other() {
+    for (ours, theirs) in [
+        (AppleIds::DEV, AppleIds::RELEASE),
+        (AppleIds::RELEASE, AppleIds::DEV),
+    ] {
+        for (role, own, other) in [
+            (Role::Brain, ours.brain, theirs.brain),
+            (Role::Shell, ours.shell, theirs.shell),
+        ] {
+            let admit = |id: &str, group: &str| {
+                let app_id = CFString::from_str(&format!("{PREFIX}.{id}"));
+                let group = CFString::from_str(&format!("{PREFIX}.{group}"));
+                let groups = CFArray::<CFType>::from_objects(&[&group]);
+                admitted_group(ours, role, Some(&app_id), Some(&groups))
+            };
+            assert_eq!(
+                admit(own, ours.instance_group),
+                Ok(format!("{PREFIX}.{}", ours.instance_group))
+            );
+            for (id, group) in [
+                (own, theirs.instance_group),
+                (other, ours.instance_group),
+                (other, theirs.instance_group),
+            ] {
+                assert_eq!(
+                    admit(id, group),
+                    Err(ItemError::NotAdmitted),
+                    "{id} {group}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn only_dev_has_an_item() {
     assert_eq!(instance_edition(ProductIdentity::DEV), Ok(AppleIds::DEV));

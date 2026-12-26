@@ -58,6 +58,7 @@ pub(crate) fn connect_pair(
     check_attempt(Some(deadline)).map_err(not_spawned)?;
     let item =
         InstanceItem::admit(Role::Shell).map_err(|error| not_spawned(LinkError::Item(error)))?;
+    check_attempt(Some(deadline)).map_err(not_spawned)?;
     connect_pair_with(
         |by| crate::platform::unix::child::start_brain(brain, word, start, by),
         crate::platform::unix::core_dumps::limit_core_dumps,

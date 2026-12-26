@@ -2,7 +2,10 @@ use super::*;
 use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
 use std::path::PathBuf;
 
+use kumochi_protocol::constants::DATA_DIR;
+
 use crate::startup::custody::SessionCustody;
+use crate::test_support::Scratch;
 
 #[test]
 fn another_edition_refuses_before_any_folder_lookup() {
@@ -10,6 +13,45 @@ fn another_edition_refuses_before_any_folder_lookup() {
         let refused =
             custody_in(identity, StartMode::Normal, || panic!("no folder lookup")).map(drop);
         assert_eq!(refused, Err(CustodyError::NotAdmitted), "{identity:?}");
+    }
+}
+
+/// Dev and Release hold custody together under one Support folder, each still Busy to a second
+/// brain of its own edition, and make nothing in common: not a folder, a lock or `logs`. The
+/// store and the settings live in the product folder custody names. Mutation: any of those names
+/// comes from the active edition.
+#[test]
+fn dev_and_release_hold_custody_together_and_share_no_file() {
+    let scratch = Scratch::trusted("editions-apart");
+    let support = scratch.dir();
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(support)
+        .expect("a private Support fixture");
+    let editions = [ProductIdentity::DEV, ProductIdentity::RELEASE];
+    let lock = |identity| lock_in(support, identity, StartMode::Normal);
+    let held = editions.map(|identity| lock(identity).expect("each edition's custody"));
+    for custody in &held {
+        custody.helpers_lock().expect("the helpers lock");
+        custody.open_logs().expect("the logs folder");
+    }
+    for identity in editions {
+        assert_eq!(lock(identity).map(drop), Err(CustodyError::Busy));
+    }
+    assert_eq!(
+        entries(support),
+        [
+            "Kumochi",
+            "Kumochi Dev",
+            "Kumochi Dev.helpers.lock",
+            "Kumochi Dev.instance.lock",
+            "Kumochi.helpers.lock",
+            "Kumochi.instance.lock",
+        ]
+    );
+    for (custody, name) in held.iter().zip(["Kumochi Dev", "Kumochi"]) {
+        assert_eq!(custody.product(), support.join(name));
+        assert_eq!(entries(custody.product()), ["logs", SESSION_LOCK]);
     }
 }
 
@@ -126,9 +168,12 @@ fn native_custody_makes_only_the_private_product_folder_and_is_busy_until_it_dro
 fn draw_custody_refuses_even_an_empty_root_before_creating_a_lock() {
     let support = support("draw");
     let product = support.join(DATA_DIR);
-    drop(lock_in(&support, StartMode::Draw).expect("draw creates a new root"));
+    drop(
+        lock_in(&support, ProductIdentity::ACTIVE, StartMode::Draw)
+            .expect("draw creates a new root"),
+    );
     std::fs::remove_file(product.join(SESSION_LOCK)).expect("leave the root empty");
-    let refused = lock_in(&support, StartMode::Draw).map(drop);
+    let refused = lock_in(&support, ProductIdentity::ACTIVE, StartMode::Draw).map(drop);
     assert_eq!(entries(&product), Vec::<String>::new());
     clean(&support, &[]);
     assert_eq!(
