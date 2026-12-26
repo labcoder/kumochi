@@ -59,6 +59,13 @@ impl Worker for GpuVoiceHandle {
 }
 
 impl Resident {
+    pub(super) fn missed_opening(&self) {
+        let mut admission = self.admission();
+        if !std::mem::take(&mut admission.can_miss_opening) {
+            self.end(admission, LoadEvent::Lost);
+        }
+    }
+
     pub(crate) fn speak(
         self: &Arc<Self>,
         language: SpokenLanguage,

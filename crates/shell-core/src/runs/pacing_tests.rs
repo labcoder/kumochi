@@ -285,20 +285,20 @@ fn late_speech_opens_half_a_second_after_its_segment_waits_on_an_idle_voice() {
 }
 
 #[test]
-fn a_reply_waits_half_a_second_for_its_first_sound() {
+fn a_replacement_voice_can_still_pace_the_reply_up_to_the_hidden_text_limit() {
     let t0 = Instant::now();
     let mut sounded = spoken(t0);
     let mut silent = sounded.clone();
     for pacing in [&mut sounded, &mut silent] {
-        pacing.tick(ms(t0, 499));
+        pacing.tick(ms(t0, 2_999));
         assert_eq!((pacing.revealed(), pacing.paced()), (0, true));
     }
-    sounded.frontier(level(Some(0), None), ms(t0, 499));
-    sounded.tick(ms(t0, 500));
+    sounded.frontier(level(Some(0), None), ms(t0, 2_999));
+    sounded.tick(ms(t0, 3_000));
     assert_eq!((sounded.revealed(), sounded.paced()), (5, true));
-    silent.tick(ms(t0, 500));
+    silent.tick(ms(t0, 3_000));
     assert_eq!((silent.revealed(), silent.paced()), (10, false));
-    silent.frontier(level(Some(0), None), ms(t0, 501));
+    silent.frontier(level(Some(0), None), ms(t0, 3_001));
     assert_eq!(silent.revealed(), 10, "the voice catches up");
 }
 

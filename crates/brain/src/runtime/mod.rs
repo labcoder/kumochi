@@ -2471,6 +2471,13 @@ impl Brain {
                     let gpu = voice.and_then(voice::Voice::gpu_ready);
                     let supertonic = voice.and_then(voice::Voice::supertonic_ready);
                     pump.set_supertonic(supertonic.as_ref());
+                    if opens
+                        && self.coordinator.has_preview(run)
+                        && let Some(ask) = voice.and_then(voice::Voice::loading_gpu)
+                    {
+                        pump.wait_for_gpu(run, segment, rate, text, language, ask);
+                        return;
+                    }
                     pump.speak(run, segment, rate, text.into_string(), language, gpu);
                     if opens {
                         self.reload_gpu_voice();

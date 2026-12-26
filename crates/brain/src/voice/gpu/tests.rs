@@ -946,6 +946,59 @@ async fn a_reply_opens_on_the_gpu_only_with_its_first_audio_made() {
     rig.actor.abort();
 }
 
+#[tokio::test]
+async fn a_working_voice_survives_an_isolated_slow_opening_but_not_two_in_a_row() {
+    let mut rig = fixture::start::<GpuVoice>();
+    let (commands, mut events) = mpsc::unbounded_channel();
+    let ready = resident(&rig, &commands);
+    let mut pump = pump().await;
+    for (seq, slow) in (0..).zip([false, true, false, true, true]) {
+        let run = RunId(seq + 1);
+        pump.set_opening(if slow { Duration::ZERO } else { WAIT });
+        pump.speak(
+            run,
+            SegmentId(0),
+            24_000,
+            "Hello.".into(),
+            English,
+            Some(Arc::clone(&ready)),
+        );
+        pump.credit(run, 1);
+        let (id, request) = timeout(WAIT, rig.next()).await.expect("GPU Speak");
+        assert!(matches!(request, VoiceRequest::Speak { seq: actual, .. } if actual == seq));
+        if slow {
+            let (cancel, _) = timeout(WAIT, rig.next()).await.expect("GPU Cancel");
+            rig.reply(id, &done(seq, End::Cancelled)).await;
+            rig.reply(cancel, &VoiceReply::Cancelled { found: true })
+                .await;
+        } else {
+            rig.reply(id, &sound(seq)).await;
+            rig.reply(id, &done(seq, End::Spoken)).await;
+        }
+        let sample = if slow { 0 } else { 2048 };
+        assert_eq!(
+            timeout(WAIT, pump.next()).await.unwrap(),
+            (run, audio(0, sample))
+        );
+        assert_eq!(
+            timeout(WAIT, pump.next()).await.unwrap(),
+            (
+                run,
+                TtsEvent::Done {
+                    segment: 0,
+                    total: 1
+                }
+            )
+        );
+        assert_eq!(ready.usable(), seq != 4, "opening {seq}");
+    }
+    assert!(matches!(
+        events.try_recv(),
+        Ok(Command::Stop(11, LoadEvent::Lost))
+    ));
+    rig.actor.abort();
+}
+
 /// A GPU voice that makes audio slower than it plays gives the reply to the CPU, which says the
 /// whole sentence: nothing the GPU made is heard. The voice unloads. So does one whose opening, or
 /// whole short sentence, was ready late but before anyone looked.

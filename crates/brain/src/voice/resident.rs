@@ -106,6 +106,7 @@ pub(crate) struct Resident<W> {
 #[derive(Default)]
 pub(super) struct Admission {
     pub(super) next: u64,
+    pub(super) can_miss_opening: bool,
     retired: bool,
 }
 

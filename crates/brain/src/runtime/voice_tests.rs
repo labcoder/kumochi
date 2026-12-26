@@ -1062,6 +1062,134 @@ async fn a_loaded_voice_waits_for_its_install_before_a_reply_or_play_uses_it() {
     assert_eq!(play, Some((line, SpokenLanguage::Spanish)));
 }
 
+async fn installed_gpu_loading(
+    brain: &mut Brain,
+) -> (
+    crate::supervise::fixture::Rig<crate::voice_gpu::supervisor::GpuVoice>,
+    u64,
+) {
+    use crate::voice::gpu::Gpu;
+    use crate::voice::gpu::tests::{Command, resident};
+    use crate::voice::installer::{Durable, Installer};
+    use kumochi_protocol::message::Narration;
+    let (reports, heard) = Reports::new();
+    let tts = TtsHandle::spawn_with(tokio::runtime::Handle::current(), reports, |_: &Path| {
+        Ok(Silence)
+    })
+    .unwrap();
+    let rig = crate::supervise::fixture::start();
+    let (commands, mut asks) = mpsc::unbounded_channel();
+    let gpu = Gpu::fixture(commands.clone(), resident(&rig, &commands));
+    brain.attach_voice(
+        PathBuf::new(),
+        &[],
+        (None, Some(tts), Some(gpu), None),
+        [Reports::new().1, heard, Reports::new().1, Reports::new().1],
+        held_fetch().0,
+    );
+    let (absent, installed) = (Durable::Absent, Durable::Installed);
+    let (started, effects) = Installer::start(
+        [absent, installed, installed, absent],
+        [Ok(true); VoicePart::COUNT],
+        [false, true, true, false],
+        &[],
+        false,
+    );
+    brain
+        .voice_op(
+            |current| {
+                *current = started;
+                effects
+            },
+            None,
+        )
+        .unwrap();
+    let Ok(Command::Load(_, ask)) = asks.try_recv() else {
+        panic!("GPU load")
+    };
+    let english = tokio::time::timeout(super::PATIENCE, runtime_voice::next(&mut brain.voice))
+        .await
+        .unwrap();
+    brain.voice_event(english, None).unwrap();
+    brain
+        .coordinator
+        .register_queued_output(24_000, OutputGeneration(1), Narration::Plain)
+        .unwrap();
+    (rig, ask)
+}
+
+#[tokio::test]
+async fn play_during_an_installed_gpu_load_stops_waiting_on_ready_failure_stop_or_deadline() {
+    use crate::voice::tts::TtsEvent;
+    use kumochi_protocol::message::VoicePreviewAction;
+    use std::time::Duration;
+    use tokio::time::{advance, pause, resume, timeout};
+
+    for (report, stop) in [
+        (Some(LoadEvent::Loaded), false),
+        (Some(LoadEvent::Failed), false),
+        (Some(LoadEvent::NoRoom), false),
+        (Some(LoadEvent::Loaded), true),
+        (None, false),
+    ] {
+        let scratch = Scratch::new("voice-preview-loading");
+        let mut brain = test_support::brain(&scratch, "");
+        let (mut rig, ask) = installed_gpu_loading(&mut brain).await;
+        pause();
+        let effects = brain.coordinator.preview_request(
+            1,
+            VoicePreviewAction::Play,
+            brain.preview_sentence(),
+        );
+        brain.apply(effects, None).unwrap();
+        let pump = brain.pump.as_mut().unwrap();
+        assert!(
+            timeout(Duration::from_millis(350), pump.next())
+                .await
+                .is_err()
+        );
+        if stop {
+            let effects = brain
+                .coordinator
+                .preview_request(1, VoicePreviewAction::Stop, None);
+            brain.apply(effects, None).unwrap();
+        }
+        if let Some(event) = report {
+            brain
+                .voice_event(
+                    Event::Report(VoicePart::SpokenRepliesGpu, LoadReport { ask, event }),
+                    None,
+                )
+                .unwrap();
+        } else {
+            advance(Duration::from_millis(50)).await;
+        }
+        resume();
+        let pump = brain.pump.as_mut().unwrap();
+        if report.is_some() {
+            assert_eq!(pump.waiting_for_gpu(), None);
+        }
+        if stop {
+            rig.expect_idle(Duration::from_millis(50)).await;
+            assert!(
+                timeout(Duration::from_millis(50), pump.next())
+                    .await
+                    .is_err()
+            );
+        } else if report == Some(LoadEvent::Loaded) {
+            timeout(super::PATIENCE, rig.next())
+                .await
+                .expect("GPU Speak");
+        } else {
+            let (_, event) = timeout(super::PATIENCE, pump.next())
+                .await
+                .expect("CPU speaks");
+            assert!(matches!(event, TtsEvent::Pcm { .. }));
+        }
+        rig.actor.abort();
+    }
+}
+
 /// A reply asks once, at its first sentence, even if that load is refused before it ends.
 #[tokio::test]
 async fn each_reply_asks_again_for_a_gpu_voice_the_card_had_no_room_for() {

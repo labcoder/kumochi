@@ -52,6 +52,8 @@ pub(crate) enum TtsError {
     ModelPath,
     #[error("speech synthesis failed")]
     Synthesis,
+    #[error("the GPU voice missed its opening deadline")]
+    SlowOpening,
     #[error("speech synthesis produced an invalid sample")]
     NonFinite,
     #[error("the speech is longer than 30 seconds")]
@@ -406,8 +408,10 @@ impl Owner {
                 self.generation.clone(),
             );
             let failure = self.synthesize(speak, (voice.rate, 1.0), stream);
-            if failure.is_some() {
-                voice.lost();
+            match failure {
+                Some(TtsError::SlowOpening) => voice.missed_opening(),
+                Some(_) => voice.lost(),
+                None => {}
             }
             failure
         } else if speak.language != SpokenLanguage::English {

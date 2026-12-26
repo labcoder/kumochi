@@ -12,8 +12,11 @@ Voice is optional. A user installs each part separately, and each runs locally i
 Sizes are decimal megabytes of the exact bytes installed.
 
 The NativeShell **Play** command requires the installed Talking back model to be Ready and an idle
-queued output. The Brain supplies one localized sentence to the existing TTS worker. The
-transient reply uses ordinary queued audio and never creates a conversation turn, contacts a
+queued output. The Brain supplies one localized sentence to the existing TTS worker. If an
+installed GPU voice is already loading, Play gives that load up to 400 ms to finish. It uses
+the GPU if ready in time, otherwise the selected language's CPU voice. A failed load ends the
+wait immediately and Stop discards the pending sample. Switching languages does not itself
+reload the GPU. The transient reply uses ordinary queued audio and never creates a conversation turn, contacts a
 provider, downloads a model, or stores text or audio. A matching Stop, playback stall,
 15-second deadline or lost connection ends the audition using the existing revoke and
 retirement rules. Without an explicit Stop, discarded or virtually retired samples do not
@@ -826,7 +829,8 @@ graph. Keep test artifacts in a separate target directory.
 LFM3-Audio runs only in `kumochid --voice`, a third worker kind under the shared supervisor (see
 [processes.md](processes.md)). Spoken replies use Phonon until the user installs this
 part, which Settings offers on Windows x64. The installer loads it while replies continue on the CPU.
-The speech pump chooses at a reply's first Speak: GPU only if its install is committed and the worker is ready; otherwise CPU. That choice lasts for the reply,
+The speech pump chooses at a reply's first Speak: GPU only if its install is committed and the
+worker is ready; otherwise CPU. Only Play waits for a load. That choice lasts for the reply,
 even if the GPU becomes ready between sentences, with one exception: if the GPU voice fails before
 any of the reply's audio was forwarded, the pump speaks that segment again on the CPU and stays
 there for the reply.
@@ -842,11 +846,13 @@ of a request counts as failed. So does any Speak with words that ends without a 
 a guess, below the pump's own five. A voice that still loses speech it would have made in time means
 raising it; silences that long before a reply stops mean lowering it.
 
-Once any audio was forwarded, a failure, including speech cut at
-its length limit, ends the reply's speech rather than changing voices. Either failure retires the
-worker; a Stop doesn't. A later reply can take the CPU route, or use a new GPU worker after the
-installer's bounded reload, one a session, so two slow replies leave the GPU voice off until a restart
-or a Retry.
+Once any audio was forwarded, a failure, including speech cut at its length limit, ends the
+reply's speech rather than changing voices. A worker that has delivered a reply's first audio
+can miss one opening without being retired: the slow Speak is cancelled and the CPU takes that
+reply. Another delivered opening earns that allowance back. A second consecutive miss, a miss
+before the worker has delivered anything, or a different synthesis failure retires the worker.
+Stop doesn't count as a miss. The installer still reloads a lost worker only once per session
+or explicit retry, so a card that never keeps up doesn't try on every reply.
 
 **The voice leaves a full card alone.** The brain reads the whole card's free memory, whichever program
 uses the rest: the card's size from DXGI less Windows' `GPU Adapter Memory`, `Dedicated Usage` counter,

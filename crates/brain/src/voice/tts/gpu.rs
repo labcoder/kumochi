@@ -76,8 +76,11 @@ pub(super) fn frames<'a>(
             let next = next?;
             // `timeout_at` still takes a reply that was ready by the time it was polled, so what
             // came after the opening's deadline is refused here.
-            if opening.is_some() && Instant::now() >= due {
-                return Some(Err(TtsError::Synthesis));
+            if let Some((_, lacking)) = opening
+                && Instant::now() >= due
+            {
+                tracing::warn!(lacking, "the GPU voice missed its opening deadline");
+                return Some(Err(TtsError::SlowOpening));
             }
             match next {
                 Ok(Spoken::Pcm(pcm)) => {

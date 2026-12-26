@@ -130,6 +130,10 @@ pub(super) enum Event {
 }
 
 impl Voice {
+    pub(super) fn loading_gpu(&self) -> Option<u64> {
+        self.installer.loading_gpu()
+    }
+
     pub(super) fn gpu_ready(&self) -> Option<Arc<Resident>> {
         self.gpu
             .as_ref()
@@ -534,6 +538,12 @@ impl Brain {
         let Some(voice) = &self.voice else {
             return Ok(());
         };
+        if let Some(pump) = &mut self.pump
+            && let Some(ask) = pump.waiting_for_gpu()
+            && voice.loading_gpu() != Some(ask)
+        {
+            pump.start_preview(voice.gpu_ready());
+        }
         let view = voice.installer.view();
         match link {
             Some(link) if view != before => link.control(&ControlToShell::Voice(view)),
