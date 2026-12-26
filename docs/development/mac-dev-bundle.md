@@ -50,7 +50,10 @@ key is refused, before any history opens. The refusal comes late: by then the br
 locked its own edition's folder and replaced its own Keychain item. That takes a bundle assembled
 and signed by hand, since `mac-bundle` refuses a mixed one.
 
-Release still refuses to start on the Mac. Tests show the separation with both editions' names in
+Release still refuses to start on the Mac. `AppleIds::admitted` in `constants.rs` is the one rule
+for which editions may run there. The shell's start and its right to own a brain, the brain's
+start, the Keychain items and the Input Monitoring grant tile all ask it, and it allows Dev
+alone. Tests show the separation with both editions' names in
 one scratch folder; whether macOS keeps the two signed apps' Keychain groups apart needs a signed
 run.
 

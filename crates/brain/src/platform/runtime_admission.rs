@@ -1,6 +1,6 @@
 use std::io;
 
-use kumochi_protocol::constants::ProductIdentity;
+use kumochi_protocol::constants::{AppleIds, ProductIdentity};
 
 /// The brain's launch and lifetime contract.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,11 +21,11 @@ pub const fn supports(mode: Mode) -> bool {
     )
 }
 
-/// Whether a parent-bound start may take its descriptors as `identity`: only the Dev edition has
-/// Mac identifiers until the Release ones are provisioned.
+/// Whether a parent-bound start may take its descriptors as `identity`, an edition
+/// [`AppleIds::admitted`] allows on the Mac.
 #[must_use]
 pub fn admits_parent_bound(identity: ProductIdentity) -> bool {
-    supports(Mode::ParentBound) && identity == ProductIdentity::DEV
+    supports(Mode::ParentBound) && AppleIds::admitted(identity).is_some()
 }
 
 pub(crate) fn require_mode(mode: Mode) -> io::Result<()> {
