@@ -279,6 +279,20 @@ flowchart LR
   a pipe a helper outside the group keeps open fails it 2 s later. The Cargo build gets 30
   minutes the same way, so a hung build fails the task; only `date` isn't bounded.
 
+## Picture helper container
+
+The [dormant picture helper](processes.md#the-dormant-mac-picture-helper) isn't installed by
+this task. Its only entitlement is App Sandbox, never the brain's Keychain grants or sandbox
+inheritance. Its edition's `AppleIds::picture` names a separate, writable
+`~/Library/Containers/<identifier>` even if the worker writes no files itself.
+
+Removal (OSC-2037) must account for that container independently of whether the person keeps
+chats. Stop new starts, wait for exclusive use, then remove only the verified container for
+this edition without following links into the person's folders. If macOS needs consent,
+denies access or the worker is still alive, leave removal incomplete and tell the person
+what remains. Moving the app to the Trash does not prove the container is gone. The hosted
+test inventories it and leaves disposal to the runner, not an unsandboxed recursive delete.
+
 ## Notarization
 
 Only `--beta` notarizes, and only on a Mac whose login keychain holds notarytool's keychain

@@ -493,7 +493,7 @@ ends its worker as sealing does (`shell-core::worker`), with these differences:
 - The request is the box to fit, a scale and the source, at most 256 KiB. The shell refuses a
   picture that is empty, outside the box, over 2,048 pixels a side or over 2,000,000 in all
   before it reads a pixel, then takes exactly four bytes a pixel and the end of the stream.
-- `kumochi-svg-draw`'s `draw` feature holds the renderer (resvg, on the CPU), and only `kumochid`
+- `kumochi-svg-draw`'s `draw` feature holds the renderer (resvg, on the CPU), and only the brain package
   turns it on; `cargo xtask check-core` keeps it out of `shell-core`. Both image lookups answer
   nothing. The worker loads Segoe UI and Consolas from the Windows fonts folder before it reads
   the request; any other family falls back to Segoe UI.
@@ -502,6 +502,48 @@ ends its worker as sealing does (`shell-core::worker`), with these differences:
   neither font has is one, so Japanese text keeps a drawing as code for now.
 
 A refusal, a crash and a broken reply all leave the source as code.
+
+### The dormant Mac picture helper
+
+The brain package's `picture-helper` feature builds `kumochi-picture`, not another mode of
+the Keychain-enabled brain. Neither the app nor its packager starts it. Diagrams still show
+as code and attaching is off. There is no unrestricted path.
+
+Before reading stdin the helper checks its live code against the edition's signing identifier
+(exit 75 on refusal), requires the App Sandbox entitlement on the running task and exactly
+`com.apple.security.app-sandbox = true` in the signature (76), and checks that Foundation
+reports the corresponding container home (77). App Sandbox alone allows children. The helper
+refuses a real or effective root user, sets its own soft and hard `RLIMIT_NPROC` to zero and
+reads both back (78 on any failure). macOS checks the user's process count against the
+caller's limit when it forks or spawns. This doesn't lower the limit for other apps.
+
+No refusal sends ready. For `--svg-worker` the helper loads system Helvetica and Menlo.
+Either that role or `--seal-worker` writes one zero byte to signal readiness, then serves
+exactly one existing pipe exchange. This changes no shell–brain frame.
+
+The `picture_worker` test in `macos.yml` needs a fresh GitHub-hosted Mac: launching the ad-hoc
+signed helper can create a protected container. It checks the same executable with and without
+the entitlement, checks both codecs, and requires denial of read, write and creation outside
+the container in a private test folder, a loopback connection, `fork` and `posix_spawn`.
+Each must succeed in the unsandboxed parent. Only the debug `test-support` build includes
+these operations. It reports first and second spawn-to-ready times and counts container
+entries and allocated bytes without following links.
+
+**The Mac boundary is weaker than the Windows job.** Windows also blocks clipboard and
+desktop access. Mac App Sandbox lets the helper find the clipboard, Services, window server
+and settings services. Apple offers no supported switch to remove them. The test prints
+all six Mach lookups inside and outside the sandbox, not as pass conditions. Finding a
+service doesn't establish what it will let the caller do. Rust's memory safety, one picture
+per start, size limits, no network grants and the memory watch below reduce the risk; they
+don't block those services. Some decoder dependencies use unsafe Rust.
+
+Before enabling either feature the shell must own starts, deadlines and retirement, enforce
+the format limits and watch physical footprint about every millisecond, killing above 256 MiB
+for drawing or 512 MiB for sealing. That's a watch, not a hard cap: a process can overshoot
+between samples. Erase must stay incomplete while any worker holds the edition lock, including
+a stopped orphan. See [container removal](mac-dev-bundle.md#picture-helper-container).
+
+### Resource command receipts
 
 Resource owners can opt into a per-command dispatch receipt without changing other callers.
 The supervisor records `Dispatched(generation)` before handing the body to a writer; only
