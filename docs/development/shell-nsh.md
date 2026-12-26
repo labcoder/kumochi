@@ -3542,6 +3542,12 @@ is integrated, even a taken draft is discarded with temporary failure, never sen
 save-first path. Enabling the row needs both native adapters and the verified-commit owner;
 the latter must supply the submit origin, attempt, expiry, saved-key state and reconciliation.
 
+**ChatGPT's recovery.** The row's Check is the one recovery the account owner allows, under the name
+its sentence uses: **Check again** (`CheckSavedSignIn`), **Load models** (`LoadModels`), or `Retry`,
+which reads **Retry** after a temporary failure and **Try again** while another copy of the app holds
+the account. Retry never signs out: an unfinished sign-out's Retry finishes it, so it stays on the
+Disconnect control, named **Retry**, which asks first.
+
 **Sign-in controls.** The ChatGPT row offers **Continue with ChatGPT**, **Cancel** and **Open again**
 while signing in, **Sign in again** and **Enable**; the Claude row offers **Connect…** (the local
 notice review, nothing sent), then **Connect Claude Code**, and **Cancel** while signing in. Each

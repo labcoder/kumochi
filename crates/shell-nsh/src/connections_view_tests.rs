@@ -561,9 +561,9 @@ type CheckedRow = (
 
 /// Each kind of row that offers Check, takes it away while it checks, then offers it again: what it
 /// hears for each, and the button's name before and after.
-fn checked_rows() -> [CheckedRow; 3] {
+fn checked_rows() -> [CheckedRow; 4] {
     use crate::platform::shell::connections::Inline;
-    use kumochi_protocol::message::{GitHubLogin, GitHubView};
+    use kumochi_protocol::message::{AccountRecovery, Cleanup, GitHubLogin, GitHubView, PlanState};
     let key = |anthropic| LinkEvent::Connections {
         generation: 1,
         view: ConnectionsView {
@@ -584,7 +584,28 @@ fn checked_rows() -> [CheckedRow; 3] {
         busy: false,
     };
     let key_name = "Anthropic API key, Check connection";
+    let account = |view| LinkEvent::Account {
+        generation: 1,
+        view,
+    };
     [
+        (
+            Provider::ChatGptPlan,
+            None,
+            [
+                account(AccountView::Busy),
+                account(AccountView::SigningOut {
+                    cleanup: Cleanup::Running,
+                    revocation_unconfirmed: false,
+                }),
+                account(AccountView::SignedIn {
+                    plan: PlanState::Enabled,
+                    email: None,
+                    recovery: Some(AccountRecovery::Retry),
+                }),
+            ],
+            ["ChatGPT plan, Try again", "ChatGPT plan, Retry"],
+        ),
         (
             Provider::ClaudeKey,
             None,
