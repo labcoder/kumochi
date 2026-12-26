@@ -118,24 +118,28 @@ pub struct SensitiveState {
     pub shown: bool,
     /// Its epoch now: the next operation's [`Ticket::epoch`].
     pub epoch: u64,
+    /// The editor incarnation, stable across edits, focus changes, takes and clears.
+    pub visit: u64,
 }
 
 impl SensitiveState {
-    /// The state a `SensitiveChange` payload carries: exactly `filled`, `shown` and a whole
-    /// `epoch` the payload's number holds exactly; anything else is no state.
+    /// Only the two flags and exactly representable epoch and visit are admitted.
     pub fn from_payload(payload: &EventPayload) -> Option<Self> {
         let EventPayload::Map(entries) = payload else {
             return None;
         };
         let (mut filled, mut shown, mut epoch) = (None, None, None);
+        let mut visit = None;
+        let exact = |n: &f64| n.fract() == 0.0 && (0.0..=MAX_EXACT).contains(n);
         for (name, value) in entries {
             match (*name, value) {
                 ("filled", PayloadValue::Bool(b)) if filled.is_none() => filled = Some(*b),
                 ("shown", PayloadValue::Bool(b)) if shown.is_none() => shown = Some(*b),
-                ("epoch", PayloadValue::Number(n))
-                    if epoch.is_none() && n.fract() == 0.0 && (0.0..=MAX_EXACT).contains(n) =>
-                {
+                ("epoch", PayloadValue::Number(n)) if epoch.is_none() && exact(n) => {
                     epoch = Some(*n as u64);
+                }
+                ("visit", PayloadValue::Number(n)) if visit.is_none() && exact(n) => {
+                    visit = Some(*n as u64);
                 }
                 _ => return None,
             }
@@ -144,6 +148,7 @@ impl SensitiveState {
             filled: filled?,
             shown: shown?,
             epoch: epoch?,
+            visit: visit?,
         })
     }
 
@@ -154,6 +159,7 @@ impl SensitiveState {
             ("shown", PayloadValue::Bool(self.shown)),
             // shortcut: exact only below 2^53; a process never makes that many epochs.
             ("epoch", PayloadValue::Number(self.epoch as f64)),
+            ("visit", PayloadValue::Number(self.visit as f64)),
         ])
     }
 }
@@ -365,6 +371,18 @@ pub enum Refused {
     TooLong,
 }
 
+/// The draft was consumed and masked in both cases.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Took {
+    /// Exactly `len` UTF-8 bytes written, with the remaining bytes untouched.
+    Draft {
+        /// The raw byte count, without trimming.
+        len: usize,
+    },
+    /// The raw draft did not fit; the entire destination was zeroed.
+    TooLong,
+}
+
 /// A backend's sensitive editors, installed on its main thread ([`install`]).
 pub trait Editors {
     /// Reads the committed text once, then clears and hides the input.
@@ -382,6 +400,15 @@ pub trait Editors {
         _ticket: Ticket,
         _live: &dyn Fn() -> bool,
     ) -> Result<(SensitiveText, SensitiveState), Refused> {
+        Err(Refused::Unsupported)
+    }
+    /// Like `take_if`, writing directly to the caller's buffer. Zero it on any error after writing.
+    fn take_into_if(
+        &self,
+        _ticket: Ticket,
+        _into: &mut [u8],
+        _live: &dyn Fn() -> bool,
+    ) -> Result<(Took, SensitiveState), Refused> {
         Err(Refused::Unsupported)
     }
     /// Like `fill`, checking the host and `live` (including the deadline) just before mutation.
@@ -474,6 +501,22 @@ impl<F: Fn() -> bool + Send + 'static> Guarded<F> {
     /// Consumes and hides the current draft.
     pub fn take(self) -> OnMainThread<Result<(SensitiveText, SensitiveState), Refused>> {
         self.dispatch(|editors, ticket, live| editors.take_if(ticket, live))
+    }
+
+    /// Returns the caller's storage even on refusal. It must wipe itself on drop,
+    /// including when the main-thread task or its reply is dropped.
+    pub fn take_into<B: AsMut<[u8]> + Send + 'static>(
+        self,
+        mut into: B,
+    ) -> OnMainThread<(B, Result<(Took, SensitiveState), Refused>)> {
+        crate::element::run_on_main_thread(move || {
+            let result = if (self.live)() {
+                with_editors(|e| e.take_into_if(self.ticket, into.as_mut(), &self.live))
+            } else {
+                Err(Refused::Stale)
+            };
+            (into, result)
+        })
     }
 
     /// Replaces the selection and masks the draft, strictly before `deadline`.
@@ -727,20 +770,22 @@ mod tests {
             ("shown", PayloadValue::Bool(false)),
         );
         let epoch = |n: f64| ("epoch", PayloadValue::Number(n));
+        let visit = |n: f64| ("visit", PayloadValue::Number(n));
         let exact = SensitiveState {
             filled: true,
             shown: false,
             epoch: 9,
+            visit: 4,
         };
         assert_eq!(
-            state(vec![filled.clone(), shown.clone(), epoch(9.0)]),
+            state(vec![filled.clone(), shown.clone(), epoch(9.0), visit(4.0)]),
             Some(exact)
         );
         assert_eq!(
             SensitiveState::from_payload(&exact.to_payload()),
             Some(exact)
         );
-        for malformed in [
+        for mut malformed in [
             vec![filled.clone(), epoch(9.0)],
             vec![shown.clone(), epoch(9.0)],
             vec![filled.clone(), shown.clone()],
@@ -760,7 +805,19 @@ mod tests {
                 epoch(9.0),
             ],
         ] {
+            malformed.push(visit(4.0));
             assert_eq!(state(malformed.clone()), None, "{malformed:?}");
+        }
+        for extra in [
+            vec![],
+            vec![visit(-1.)],
+            vec![visit(1.5)],
+            vec![visit(MAX_EXACT * 2.)],
+            vec![visit(1.), visit(2.)],
+        ] {
+            let mut fields = vec![filled.clone(), shown.clone(), epoch(9.)];
+            fields.extend(extra);
+            assert_eq!(state(fields), None);
         }
         assert_eq!(SensitiveState::from_payload(&EventPayload::None), None);
     }
@@ -930,6 +987,7 @@ mod tests {
                 filled: !text.as_str().is_empty(),
                 shown: false,
                 epoch: 9,
+                visit: 4,
             })
         }
         fn show(&self, _: Ticket, _: bool) -> Result<SensitiveState, Refused> {
@@ -960,7 +1018,8 @@ mod tests {
             Ok(SensitiveState {
                 filled: true,
                 shown: false,
-                epoch: 9
+                epoch: 9,
+                visit: 4,
             })
         );
     }
@@ -991,11 +1050,15 @@ mod tests {
                         guarded(ticket, move || weak.strong_count() != 0)
                     };
                     let take = request().take();
+                    let into = request().take_into([7u8; 8]);
                     let show = request().show(true);
                     let fill =
                         guarded(ticket, || true).fill(SensitiveText::new("test".into()), deadline);
                     let current = guarded(ticket, || true).take();
+                    let (returned, result) = into.await.unwrap();
+                    assert_eq!(returned, [7; 8]);
                     sent.send([
+                        result.map(drop),
                         take.await.unwrap().map(drop),
                         show.await.unwrap().map(drop),
                         fill.await.unwrap().map(drop),
@@ -1024,6 +1087,7 @@ mod tests {
         assert_eq!(
             heard.try_recv().unwrap(),
             [
+                Err(Refused::Stale),
                 Err(Refused::Stale),
                 Err(Refused::Stale),
                 Err(Refused::Stale),
