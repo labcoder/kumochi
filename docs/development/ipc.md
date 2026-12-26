@@ -642,8 +642,8 @@ clears it. A Quit keeps only a definitive refusal (a refused first touch, 75, 78
 decided by `LinkError::definitive` before it reads as a `Refusal`, so a busy Windows pipe isn't 75)
 beside its own receipt, never its own teardown, and a loss seen before the Quit stays `Lost`.
 `prepare_owned` takes the audio session from its caller and refuses as `Unsupported`, before any
-worker and whatever the policy, outside the macOS Dev edition. Draw and capped starts never
-relaunch: the first failed attempt or loss offers Failed without waiting and ends the link thread.
+worker and whatever the policy, outside the macOS Dev and Release editions. Draw and capped starts
+never relaunch: the first failed attempt or loss offers Failed without waiting and ends the link thread.
 Uncapped Normal runs `NORMAL_OWNED`, which is
 `Ordinary`: it reconnects after a first loss and waits for Retry as the Windows link does,
 running first touch again at every READY. After first touch

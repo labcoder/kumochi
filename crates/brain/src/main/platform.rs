@@ -132,11 +132,11 @@ mod tests {
             .env(CLAIM_CHILD, "1")
             .output()
             .expect("run the fixture child");
-        // Only the macOS Dev build admits parent-bound; Gate, Release and every other build refuse
+        // Only a macOS Dev or Release build admits parent-bound; Gate and every other build refuse
         // before the claim.
         let refused = if std::env::consts::OS == "macos"
             && kumochi_protocol::constants::ProductIdentity::ACTIVE
-                == kumochi_protocol::constants::ProductIdentity::DEV
+                != kumochi_protocol::constants::ProductIdentity::GATE
         {
             76
         } else {

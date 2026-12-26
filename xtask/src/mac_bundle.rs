@@ -76,7 +76,8 @@ pub(crate) const USAGE: &str =
                     Developer ID profiles), check the signed apps carry no get-task-allow,
                     the hardened runtime and their embedded profiles' App ID prefix and
                     groups, and launch the brain once: it must exit 69, not be killed.
-                    A Release pair is staged only; normal launch remains refused.
+                    A Release pair opens the real Kumochi data of the macOS login that
+                    launches it.
                     --beta then notarizes and staples it with notarytool's kumochi-notary
                     keychain profile, or says it's dormant when this Mac has none;
                     prints no team, identity, profile or path";
@@ -86,7 +87,7 @@ pub(crate) const USAGE: &str =
 enum Mode {
     /// Apple Development, with development profiles.
     Dev,
-    /// Developer ID, with Developer ID profiles, for dormant Release artifacts.
+    /// Developer ID, with Developer ID profiles, for the Release edition.
     Beta,
 }
 

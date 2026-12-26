@@ -16,8 +16,9 @@ inherited environment is a fallback.
 
 The brain's launch mode is a lifetime contract. Windows supports **Detached**, in which the brain
 outlives its shell. **ParentBound** means the shell starts the brain with an inherited pair and
-owns its lifetime; macOS supports it only as the Dev edition. The Release identifiers are reserved
-for packaging, but Release still refuses startup. Linux supports neither mode. The executable
+owns its lifetime; macOS supports it as the Dev and Release editions
+([how they stay apart](mac-dev-bundle.md#how-the-editions-stay-apart)), never as Gate. Linux
+supports neither mode. The executable
 and the library's brain, parent-bound, bridge, screen and
 speech entries check the same platform support table before starting anything. The executable
 exits 69 for an unsupported mode without initializing logs, creating a runtime or touching app
@@ -40,9 +41,8 @@ The detached brain logs failures to start scene destruction or the async runtime
 `brain stopped`, with a fixed `kind` and a numeric `os_code` when available. It does not format
 the underlying errors.
 
-A ParentBound start checks, in order, the support table, the Dev identity (Gate and Release are
-refused with 69, since their names reach other editions' data; the feature is a build switch, not
-admission) and then descriptors 3 and 4. The executable's own platform module (`main/platform.rs`) takes them as
+A ParentBound start checks, in order, the support table, the edition (Dev or Release;
+Gate is refused with 69, since it has no Mac identifiers) and then descriptors 3 and 4. The executable's own platform module (`main/platform.rs`) takes them as
 owned handles only when both are open, before anything else in the process can open a
 descriptor, and refuses with 76 otherwise; it never closes or scans other descriptors, since the
 shell spawns with `POSIX_SPAWN_CLOEXEC_DEFAULT`. The library entry, `run_parent_bound`, takes
@@ -59,7 +59,7 @@ executable maps it to a code:
 | Result | Exit |
 |---|---|
 | A clean, confirmed quit or maintenance handover | 0 |
-| `Unsupported`: the mode, an identity other than Dev, or missing prerequisites | 69 |
+| `Unsupported`: the mode, the Gate identity, or missing prerequisites | 69 |
 | `Incomplete`: a settlement stage short of confirmed | 70 |
 | `Busy`: another session holds the instance, another connection holds the history at startup, or the Mac's legacy stop | 75, `BRAIN_EXIT_BUSY`, shared with the shell |
 | `Untrusted`: custody didn't admit this edition's data folder, a folder above it or its lock (not this user's, not private, a link) | 78, `BRAIN_EXIT_FOLDER_UNTRUSTED`, shared with the shell |
@@ -77,7 +77,7 @@ Credential Manager." once its dock is placed. A link that stops before settings 
 late. While the link is failed, store-full or busy, the dock arms only Retry and Quit: the shortcut, a hold, the peek,
 the tray icon and the tray's Open and window items start nothing and show the failure's line again. The keys hear
 the shortcut last read from settings, so a shell that never read any hears none ([input.md](input.md)). Off macOS every ParentBound start exits 69 at the
-support check, and so does a Gate or Release Mac build. A Dev build with no pair exits 76 and touches nothing; with a pair it
+support check, and so does a Gate Mac build. A Dev or Release build with no pair exits 76 and touches nothing; with a pair it
 goes through the parent, the item's entitlement, custody (a normal start can reopen a private root; the drawing replay must create one),
 the handshake, the commit claim, the legacy preflight (75 when a name may be there)
 and the parent-bound prerequisites (architecture.md, "Parent-bound startup").
@@ -101,7 +101,7 @@ back to uncontained workers.
 |---|---|
 | 0 | NativeShell's message loop ended with 0, which its one quit causes (a close press, a quit request, the deadline, or a link that failed, ended or never started) and so does its last window closing; or another shell holds this session's lock |
 | 1 | The lock's admission, the log, the flags or the lock failed; NativeShell's message loop ended with a nonzero result (its quit message's `wParam`), its main window couldn't be created (after its message box is dismissed), its UI thread couldn't start, or its UI thread started and ended without reporting a result (a panic in a build that unwinds; a release build aborts instead); or the deadline backstop couldn't start |
-| 69 | A release-identity build, before anything else; on the Mac any build but the Dev edition, and any system other than Windows and the Mac, before the lock or the log |
+| 69 | A Gate build on the Mac, and any build on a system other than Windows and the Mac, before the lock or the log |
 | 124 | The backstop ended it: 15 s past `--quit-after-ms`; with no flag, 30 s after start, or after the pump applied `Reconnecting`, with no open connection applied since; or 15 s after a quit was asked, or the flag's limit if that's sooner |
 
 ## Containment tiers
