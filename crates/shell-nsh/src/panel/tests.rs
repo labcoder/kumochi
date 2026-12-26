@@ -2748,6 +2748,10 @@ fn answer_page(
     });
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one arm for each thing a test does to the mounted dock"
+)]
 fn redock_steps(
     panel: Rc<Panel>,
     stopped: async_channel::Receiver<()>,

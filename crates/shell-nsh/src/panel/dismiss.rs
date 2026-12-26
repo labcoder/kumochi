@@ -1221,7 +1221,7 @@ mod tests {
                 assert_eq!(listed(&panel), [host.clone(), one.clone()], "words");
                 panel.resize([520, tall - 1]);
                 assert!(
-                    !listed(&panel).starts_with(&[host.clone()]),
+                    !listed(&panel).starts_with(std::slice::from_ref(&host)),
                     "icons at {scale}×"
                 );
                 for width in (260_u16..=520).step_by(13) {

@@ -23,15 +23,10 @@ struct Dock {
 }
 
 impl Dock {
-    /// Kumo's chat, or `task`'s page.
-    fn open(
-        display: [i32; 2],
-        ratio: u8,
-        text: f32,
-        task: Option<&'static str>,
-        card: bool,
-    ) -> Self {
+    /// Kumo's chat, or `task`'s page with or without the no-model card.
+    fn open(display: [i32; 2], ratio: u8, text: f32, task: Option<(&'static str, bool)>) -> Self {
         let environment = docked_on(display, ratio, text);
+        let (task, card) = task.map_or((None, true), |(title, card)| (Some(title), card));
         let (mut core, mut items) =
             mount_panel_without_model::<true, true>(&environment, (task, card));
         let steps = REDOCK.take().expect("mounted dock");
@@ -197,7 +192,7 @@ fn a_draft_takes_the_cards_room_until_it_is_sent_or_cleared() {
     for (display, ratio, text) in [([1920, 1080], 2, 1.0), ([1366, 768], 1, 2.25)] {
         for sent in [false, true] {
             let case = format!("{display:?} at {ratio}, text x{text}, sent {sent}");
-            let mut dock = Dock::open(display, ratio, text, None, true);
+            let mut dock = Dock::open(display, ratio, text, None);
             dock.step(Redock::ShowRecovery);
             assert!(dock.card_shows(&case), "{case}: the card has room at first");
             let one = dock.frame(dock.field()).size.height;
@@ -232,8 +227,7 @@ fn a_draft_takes_the_cards_room_until_it_is_sent_or_cleared() {
 fn a_tasks_heading_scrolls_away_for_a_draft_in_a_short_dock() {
     for card in [false, true] {
         let case = format!("card {card}");
-        let title = Some("Focus check task");
-        let mut dock = Dock::open([1920, 1080], 2, 1.0, title, card);
+        let mut dock = Dock::open([1920, 1080], 2, 1.0, Some(("Focus check task", card)));
         dock.type_in(FIVE);
         let parts = dock.parts();
         assert!(dock.whole(parts.composer, parts.footer), "{case}");
@@ -261,7 +255,7 @@ fn what_is_said_over_the_box_is_whole_in_a_short_dock() {
                 ] {
                     let case =
                         format!("{display:?} at {ratio}, text x{text}, card {card}, {button}");
-                    let mut dock = Dock::open(display, ratio, text, None, true);
+                    let mut dock = Dock::open(display, ratio, text, None);
                     if card {
                         dock.step(Redock::ShowRecovery);
                     }
@@ -344,7 +338,7 @@ fn cards() -> Cards {
 }
 
 fn task_list(display: [i32; 2], ratio: u8, text: f32) -> Dock {
-    let mut dock = Dock::open(display, ratio, text, None, true);
+    let mut dock = Dock::open(display, ratio, text, None);
     dock.step(Redock::List(cards));
     activate_tab(&mut dock.core, tab_node(&dock.items, "Tasks"));
     dock.settle();
@@ -415,7 +409,7 @@ fn tab_reaches_every_card_in_a_short_dock() {
 fn line_limit(dock: &Dock) -> Option<u32> {
     let line = items_text(&dock.items, LONG);
     dock.items.iter().rev().find_map(|item| match item {
-        MountItem::Text { id, text, .. } if *id == line => u32::try_from(text.max_lines).ok(),
+        MountItem::Text { id, text, .. } if *id == line => Some(text.max_lines),
         _ => None,
     })
 }
@@ -437,7 +431,7 @@ fn a_waiting_card_shows_two_lines_in_a_short_dock_until_it_is_pressed() {
 fn nothing_gives_way_at_default_text_from_1366_by_768() {
     for display in [[1366, 768], [1920, 1080], [2560, 1440]] {
         let case = format!("{display:?}");
-        let mut dock = Dock::open(display, 1, 1.0, None, true);
+        let mut dock = Dock::open(display, 1, 1.0, None);
         dock.step(Redock::ShowRecovery);
         dock.step(Redock::NotSent);
         items_text(&dock.items, "Open as window");
@@ -477,7 +471,7 @@ fn a_tasks_heading_and_card_stay_by_a_draft_in_a_dock_of_full_height() {
         ([1920, 1080], 1.07),
     ] {
         let case = format!("{display:?}, text x{text}");
-        let mut dock = Dock::open(display, 1, text, Some("Focus check task"), true);
+        let mut dock = Dock::open(display, 1, text, Some(("Focus check task", true)));
         dock.type_in(FIVE);
         assert!(dock.card_shows(&case), "{case}: the card stays");
         assert_eq!(dock.parts().page.1, px(0.0), "{case}: the heading stays");
