@@ -242,8 +242,7 @@ fn a_tasks_heading_scrolls_away_for_a_draft_in_a_short_dock() {
     }
 }
 
-/// Mutations: rest the footer at its end under a notice or a question; keep a wrapped header in a
-/// short dock.
+/// Mutation: rest the footer at its end under a notice or a question.
 #[test]
 fn what_is_said_over_the_box_is_whole_in_a_short_dock() {
     for (display, ratio) in [([1280, 720], 2), ([1920, 1080], 2), ([1366, 768], 1)] {
