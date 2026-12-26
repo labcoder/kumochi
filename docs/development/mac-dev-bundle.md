@@ -17,7 +17,7 @@ default-off `first-light` features, which add the offline drawing replay; that f
 turns on the NativeShell shell's `key-paste-acceptance`.
 
 ```text
-cargo xtask mac-bundle [--beta | --first-light [--key-paste] | --speech-leaf-fixture] [--shell nsh] [--live-budget=<count>] --identity <sha1> --shell-profile <file> --brain-profile <file> --out <new-dir>
+cargo xtask mac-bundle [--beta | --first-light [--key-paste] | --speech-leaf-fixture [--speech-libraries <dir>]] [--shell nsh] [--live-budget=<count>] --identity <sha1> --shell-profile <file> --brain-profile <file> --out <new-dir>
 ```
 
 For an approved live check, `--live-budget=<count>` is accepted with `--shell nsh` and without
@@ -31,6 +31,20 @@ in [Engines](engines.md).
 in a debug Dev bundle. It excludes `--beta`, `--first-light`, `--key-paste` and
 `--live-budget`. It does not change provisioning, bundle identity, hardened runtime or the
 bare brain's exit-69 check. It is not a distribution mode.
+
+For a **packaging check only**, add `--shell nsh --speech-libraries <dir>` to
+`--speech-leaf-fixture`. Use an arm64 Mac with the Apple tools for macOS 14 or later.
+Point `<dir>` at the local `lib` directory from the [pinned archive](voice-natives.md#offline-mac-arm64-abi-fixture).
+Use a new absolute `--out` on private local APFS, with a physical parent outside synced
+folders. No other writer may change the inputs or staging tree. The task creates the output
+at mode 0700 and rejects an ACL. Discard incomplete output on any failure.
+
+The task signs both libraries, then signs the nested brain with a
+[library constraint](https://developer.apple.com/documentation/security/defining-launch-environment-and-library-constraints),
+then signs the shell. It checks the signed constraint and both sealed file pins before the
+usual bare launch. No download, speech request or library load is part of packaging.
+Omit `--speech-libraries` for the original empty control. The test below still exercises
+only worker admission and retirement, **not** the loader.
 
 Before a separately authorized signed check:
 
