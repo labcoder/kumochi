@@ -451,6 +451,12 @@ fn copy_code_reports_what_the_clipboard_did() {
     m.press(copy, 1);
     assert_eq!(m.clipboard.text().as_deref(), Some("let x = 1;"));
     assert!(m.says("Copied"));
+    let (&id, caption) = m.text.iter().find(|(_, t)| t.text == "Copied").unwrap();
+    assert_eq!(caption.selectable, Some(false));
+    assert_eq!(
+        m.props[&m.parents[&id]].accessibility.live_region,
+        nsh_core::LiveRegion::Polite
+    );
 
     m.clipboard.set_text(Some("keep this".into()));
     let mut declared = app_capabilities();

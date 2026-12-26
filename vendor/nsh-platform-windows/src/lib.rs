@@ -96,6 +96,9 @@ pub use nsh_engine::{
 };
 pub use windows;
 
+#[cfg(feature = "test-support")]
+pub use input::SelectionTest;
+
 #[cfg(feature = "dev")]
 pub use crate::app::set_root;
 pub use crate::{

@@ -81,6 +81,9 @@ pub const BRAIN_HELPER: &str = concat!(
     brain_stem!()
 );
 
+/// The macOS picture helper's executable, distinct from the Keychain-enabled brain.
+pub const PICTURE_EXE: &str = "kumochi-picture";
+
 /// The folder in the local application data root (logs, store, models) and the roaming one
 /// (config).
 pub const DATA_DIR: &str = ProductIdentity::ACTIVE.data_dir;
@@ -211,6 +214,8 @@ pub struct AppleIds {
     pub shell: &'static str,
     /// The nested brain's bundle identifier and App ID.
     pub brain: &'static str,
+    /// The picture helper's signing identifier and App Sandbox container name.
+    pub picture: &'static str,
     /// The app group suffix reserved under the signing team. No bundle claims it yet.
     pub app_group: &'static str,
     /// The keychain group suffix the shell and brain share, under their App ID prefix.
@@ -222,6 +227,7 @@ impl AppleIds {
     pub const DEV: Self = Self {
         shell: ProductIdentity::DEV.shell_app_id,
         brain: "ai.kumochi.dev.brain",
+        picture: "ai.kumochi.dev.picture",
         app_group: "ai.kumochi.dev.shared",
         instance_group: "ai.kumochi.dev.instance",
     };
@@ -230,6 +236,7 @@ impl AppleIds {
     pub const RELEASE: Self = Self {
         shell: ProductIdentity::RELEASE.shell_app_id,
         brain: "ai.kumochi.brain",
+        picture: "ai.kumochi.picture",
         app_group: "ai.kumochi.shared",
         instance_group: "ai.kumochi.instance",
     };
@@ -718,7 +725,11 @@ pub const LIVE_CHATGPT_TEXT_STAMPS_FILE: &str = "chatgpt-text.stamps";
 pub const DRAW_PAINT_STAMPS_FILE: &str = "draw-paint.stamps";
 /// Gate drawing replay only: `NativeShell`'s content-free rest timing, beside its paint stamps.
 pub const DRAW_REST_STAMPS_FILE: &str = "draw-rest.stamps";
-/// Gate drawing replay only: `1` makes the replay's three timing steps start with their speech.
+/// Gate narrated drawing replay only: when `NativeShell` predicted each step's speech would start,
+/// beside its paint stamps.
+pub const DRAW_ONSET_STAMPS_FILE: &str = "draw-onset.stamps";
+/// Gate drawing replay only: `1` makes the replay's three timing steps start with their speech,
+/// which the shell plays as silence.
 pub const DRAW_NARRATED_ENV: &str = "KUMOCHI_DRAW_NARRATED";
 /// Builds with the drawing replay only: a Windows debug build, a `gate-draw-replay` Gate release or
 /// the macOS first-light debug build. `1` selects the screen marks replay, and `overlap` the same

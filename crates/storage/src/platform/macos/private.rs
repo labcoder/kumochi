@@ -9,7 +9,7 @@ use std::io;
 use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
 use std::path::Path;
 
-use super::protected::{ObjectKind, hold_from, inspect_private};
+use super::protected::{ObjectKind, hold_chain, hold_from, inspect_private};
 use super::shell_files::{Entries, Next, writable_volume};
 use crate::Untrusted;
 use crate::platform::unix::{
@@ -28,6 +28,24 @@ pub(super) struct Limits {
 
 // SDK sys/stat.h's SF_DATALESS; libc does not declare it.
 pub(super) const DATALESS: u32 = 0x4000_0000;
+const EF_IS_SYNC_ROOT: u64 = 0x0000_0004;
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static SYNC_ROOT: std::cell::Cell<Option<(libc::dev_t, libc::ino_t)>> = const { std::cell::Cell::new(None) };
+}
+
+/// Treats a held fixture folder as a sync root on this test thread, without a file provider.
+///
+/// # Panics
+/// If the fixture's identity cannot be read.
+#[cfg(any(test, feature = "test-support"))]
+pub fn with_sync_root(folder: &File, check: impl FnOnce()) {
+    let identity = stat(folder.as_raw_fd()).expect("fixture folder");
+    let previous = SYNC_ROOT.replace(Some((identity.st_dev, identity.st_ino)));
+    check();
+    SYNC_ROOT.set(previous);
+}
 
 pub(super) const LIMITS: Limits = Limits {
     depth: 32,
@@ -48,10 +66,74 @@ pub fn owner_only_dir(path: &Path) -> Result<File, Untrusted> {
     owner_only_at(&parent, &name, user)
 }
 
+/// Holds the chain without admitting a marked sync root or a dataless folder.
+///
+/// # Errors
+/// As [`hold_chain`], or if a folder's flags are unavailable or disallowed.
+pub fn hold_local_chain(path: &Path) -> Result<Vec<File>, Untrusted> {
+    let held = hold_chain(path)?;
+    for folder in &held {
+        local_folder(folder)?;
+    }
+    Ok(held)
+}
+
+fn local_folder(folder: &File) -> Result<(), Untrusted> {
+    #[repr(C)]
+    struct Flags {
+        length: u32,
+        common: u32,
+        extended: u64,
+    }
+    let mut attributes = libc::attrlist {
+        bitmapcount: libc::ATTR_BIT_MAP_COUNT,
+        reserved: 0,
+        commonattr: libc::ATTR_CMN_FLAGS,
+        volattr: 0,
+        dirattr: 0,
+        fileattr: 0,
+        forkattr: libc::ATTR_CMNEXT_EXT_FLAGS,
+    };
+    let mut found = Flags {
+        length: 0,
+        common: 0,
+        extended: 0,
+    };
+    // SAFETY: the held descriptor and both writable records live throughout the call.
+    let result = unsafe {
+        libc::fgetattrlist(
+            folder.as_raw_fd(),
+            (&raw mut attributes).cast(),
+            (&raw mut found).cast(),
+            size_of::<Flags>(),
+            libc::FSOPT_ATTR_CMN_EXTENDED,
+        )
+    };
+    if result != 0 || usize::try_from(found.length).ok() != Some(size_of::<Flags>()) {
+        return Err(Untrusted::Io);
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(root) = SYNC_ROOT.get() {
+        let identity = stat(folder.as_raw_fd())?;
+        if (identity.st_dev, identity.st_ino) == root {
+            found.extended |= EF_IS_SYNC_ROOT;
+        }
+    }
+    local_flags(found.common, found.extended)
+}
+
+fn local_flags(flags: u32, extended: u64) -> Result<(), Untrusted> {
+    if flags & DATALESS != 0 || extended & EF_IS_SYNC_ROOT != 0 {
+        return Err(Untrusted::Unsafe);
+    }
+    Ok(())
+}
+
 /// Checks `path` and everything in it, each entry looked at without following it: every folder
-/// must be private like [`owner_only_dir`]'s, and every file owned by this user, mode 0600, with one
-/// link and no ACL at all. A file is opened read-only for its metadata and closed; it is never
-/// read. Nothing else may be there, and nothing is re-secured. Its parent is held from `/`.
+/// must be private like [`owner_only_dir`]'s, without a sync-root flag, and every file owned by
+/// this user, mode 0600, with one link and no ACL at all. A file is opened read-only for its
+/// metadata and closed; it is never read. Nothing else may be there, and nothing is re-secured.
+/// Its parent is held from `/`.
 ///
 /// # Errors
 /// `Missing` when `path` is; otherwise refuses like [`owner_only_dir`], and on a file that isn't
@@ -190,6 +272,7 @@ fn walk(
         return Err(Untrusted::Io);
     }
     let (folder, checked) = folder_at(parent, name, &found, user)?;
+    local_folder(&folder)?;
     for child in list(&folder, limits, seen)? {
         match walk(&folder, &child, user, limits, depth + 1, seen) {
             Ok(()) | Err(Untrusted::Missing) => {}

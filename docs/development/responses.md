@@ -159,9 +159,10 @@ first, then the status:
 | Code | User sees | Action |
 | --- | --- | --- |
 | `subscription_sharing_usage_limit_exceeded` | `UsageLimit` | Manage usage |
-| `subscription_sharing_usage_unavailable`, `…_user_unavailable` | `AccountOffline` | Retry |
+| `subscription_sharing_usage_unavailable`, `…_user_unavailable` | `ChatGptPlanOffline` | Retry |
 | `subscription_sharing_user_not_eligible` | `PlanUnavailable` | none |
-| `subscription_sharing_unsupported_capability`, `…_route_not_supported` | `RequestRefused` | none |
+| `subscription_sharing_unsupported_capability`, `…_route_not_supported` | `ChatGptUnsupported` | none |
+| `invalid_request_error` on 400 or in the stream | `ChatGptInvalid` | none |
 | `subscription_sharing_invalid_user` | `AccountRefused` | Sign in |
 | `chatpass_v2_scope_not_authorized`, `chatpass_v2_invalid_authorization_context` | `AccountMisconfigured` | none |
 | no known code: 401 | `AccountRefused` | Sign in |

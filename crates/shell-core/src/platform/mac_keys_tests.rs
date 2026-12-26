@@ -640,4 +640,12 @@ fn control_and_command_are_a_chord_and_option_is_then_another_key() {
     let up = edge(Key::ChordFirst, Edge::Up);
     let held = chord.event_time(up, now, Flags(CMD), None, None).held;
     assert_eq!(held.0, [None, PhysicalKey::new(55), None, None]);
+    // The screen watch is told each chord key by the name a release holds it under.
+    assert_eq!(
+        chord.physical(edge(Key::ChordSecond, Edge::Down)),
+        held.0[1]
+    );
+    assert_eq!(chord.physical(up), PhysicalKey::new(59));
+    assert_eq!(chord.physical(edge(other(55), Edge::Down)), None);
+    assert_eq!(chord.physical(Event::Reset), None);
 }

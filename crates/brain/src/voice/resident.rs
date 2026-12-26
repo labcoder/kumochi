@@ -107,6 +107,7 @@ pub(crate) struct Resident<W> {
 pub(super) struct Admission {
     pub(super) next: u64,
     pub(super) missed_opening: bool,
+    pub(super) pending_cancels: usize,
     retired: bool,
 }
 

@@ -155,9 +155,12 @@ impl ProviderError {
     fn recovery(self) -> (ErrorKey, Option<Action>) {
         match (self.code, self.status) {
             (Some(Code::UsageLimit), _) => (ErrorKey::UsageLimit, Some(Action::ManageUsage)),
-            (Some(Code::Unavailable), _) => (ErrorKey::AccountOffline, Some(Action::Retry)),
+            (Some(Code::Unavailable), _) => (ErrorKey::ChatGptPlanOffline, Some(Action::Retry)),
             (Some(Code::NotEligible), _) => (ErrorKey::PlanUnavailable, None),
-            (Some(Code::Unsupported | Code::RouteRefused), _) => (ErrorKey::RequestRefused, None),
+            (Some(Code::Unsupported | Code::RouteRefused), _) => {
+                (ErrorKey::ChatGptUnsupported, None)
+            }
+            (Some(Code::InvalidRequest), 200 | 400) => (ErrorKey::ChatGptInvalid, None),
             (Some(Code::NotAuthorized), _) => (ErrorKey::AccountMisconfigured, None),
             // Not a confirmed revocation, so the token set stays; a new sign-in replaces it.
             (Some(Code::InvalidUser), _) | (_, 401) => {

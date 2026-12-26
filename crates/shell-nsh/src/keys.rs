@@ -169,7 +169,7 @@ impl<K: ChordKeys> Hold<K> {
         let mut gesture = self.gesture.get();
         let custom = (self.custom.get()).is_some_and(|live| matches!(live.wants(), Wants::Keys(_)));
         if gesture.engaged() || custom {
-            self.deliver(stamp, keys, Event::Escape, at);
+            self.deliver(stamp, keys, Event::Escape, at, || None);
             return;
         }
         if self.lost.get() {
@@ -185,7 +185,14 @@ impl<K: ChordKeys> Hold<K> {
         self.entered.set(None);
         let session = self.link.link_generation();
         let hold = |key| self.send_hold(session, key);
-        self.fence_input(Event::Escape, &[], hold, at.instant, K::input_stamp());
+        self.fence_input(
+            Event::Escape,
+            &[],
+            hold,
+            at.instant,
+            K::input_stamp(),
+            || {},
+        );
     }
 
     fn hold_stamp(&self, session: u64) -> Stamp {
@@ -204,8 +211,17 @@ impl<K: ChordKeys> Hold<K> {
     /// Reduces `event`, tells the pump what it means and returns the gesture's next deadline. A
     /// recognized hold tries once for the talk Esc from `keys`: a taken one, or one that armed no
     /// generation, is told; a refused one's generation is retired here. The caller has told the
-    /// screen watch of `event` first.
-    pub(crate) fn deliver(&self, stamp: u64, keys: &K, event: Event, at: EventTime) -> Delivered {
+    /// screen watch of `event` first. `press`, the plain Esc `event` is, if any, is told once the
+    /// input it cuts is revoked and before any end, so nothing more is sent for that hold and the
+    /// pump still finds it pending: once it had ended, the same press would stop a drawing too.
+    pub(crate) fn deliver(
+        &self,
+        stamp: u64,
+        keys: &K,
+        event: Event,
+        at: EventTime,
+        press: impl FnOnce() -> Option<KeyEffect>,
+    ) -> Delivered {
         if self.lost.get() {
             return Delivered::default();
         }
@@ -250,7 +266,13 @@ impl<K: ChordKeys> Hold<K> {
         self.presses.set(presses);
         self.gesture.set(state);
         let hold = |key| self.send_hold(session, key);
-        self.fence_input(event, &delivery.intents, hold, at.instant, K::input_stamp());
+        let told = || {
+            if let Some(effect) = press() {
+                self.send(NativeEvent::Keys { stamp, effect });
+            }
+        };
+        let qpc = K::input_stamp();
+        self.fence_input(event, &delivery.intents, hold, at.instant, qpc, told);
         let open_input = self.tell(
             Told {
                 stamp,
@@ -474,7 +496,7 @@ impl<K: ChordKeys> Hold<K> {
 
     /// Fences queued PCM here, not when the pump gets to it: a cancelled end revokes its own
     /// hold's input, and a reset whichever is tracked, which may be a released hold's tail while
-    /// a newer hold isn't tracked yet; the pump hears that hold ended cancelled.
+    /// a newer hold isn't tracked yet; the pump hears that hold ended cancelled, after `revoked`.
     fn fence_input(
         &self,
         event: Event,
@@ -482,6 +504,7 @@ impl<K: ChordKeys> Hold<K> {
         hold: impl Fn(HoldKey),
         at: Instant,
         qpc: u64,
+        revoked: impl FnOnce(),
     ) {
         let ends = || {
             intents.iter().flatten().filter_map(|intent| match intent {
@@ -492,8 +515,11 @@ impl<K: ChordKeys> Hold<K> {
         for (gesture, cancelled) in ends() {
             let _revoked = cancelled && self.link.revoke_input_of(gesture);
         }
-        if matches!(event, Event::Reset | Event::Escape)
-            && let Some(gesture) = self.link.revoke_tracked_input()
+        let tail = matches!(event, Event::Reset | Event::Escape)
+            .then(|| self.link.revoke_tracked_input())
+            .flatten();
+        revoked();
+        if let Some(gesture) = tail
             && !ends().any(|(ended, _)| ended == gesture)
         {
             hold(HoldKey::End {
@@ -646,7 +672,7 @@ pub(crate) mod tests {
         let at = EventTime::new(at)
             .with_queued_press(2)
             .with_keyboard_read(Ok);
-        hold.deliver(1, keys, event, at)
+        hold.deliver(1, keys, event, at, || None)
     }
 
     pub(crate) fn chord(
@@ -696,6 +722,59 @@ pub(crate) mod tests {
             assert_eq!(ends, [(GestureId(9), true)]);
         }
         SUSPENDED.set(false);
+    }
+
+    /// A plain Esc is told after the input it cuts is revoked and before the hold's cancelled end,
+    /// for a hold whose keys are down and for a released one's tail. Mutations: tell the press
+    /// before `fence_input`; tell it after.
+    #[test]
+    fn a_plain_escape_is_told_between_its_hold_s_revoke_and_its_end() {
+        use kumochi_shell_core::escape::SpeechEscapeOwner;
+
+        for released in [false, true] {
+            let link = ready();
+            let (hold, heard) = wired(link.clone());
+            let keys = Fake { refuse: false };
+            let due = chord(&hold, &keys, Edge::Down, Instant::now()).expect("a deadline");
+            deliver(&hold, &keys, Event::Deadline, due);
+            link.track_input(GestureId(1));
+            if released {
+                chord(&hold, &keys, Edge::Up, due);
+            }
+            told(&heard);
+            let press = || {
+                assert!(!link.input_is(GestureId(1)), "released {released}");
+                assert!(told(&heard).is_empty(), "released {released}");
+                Some(KeyEffect::Escape(SpeechEscapeOwner::Outside))
+            };
+            hold.deliver(1, &keys, Event::Escape, EventTime::new(due), press);
+            let after = told(&heard);
+            assert!(
+                matches!(
+                    after[..],
+                    [
+                        NativeEvent::Keys {
+                            effect: KeyEffect::Escape(_),
+                            ..
+                        },
+                        NativeEvent::Hold {
+                            key: HoldKey::End {
+                                gesture: GestureId(1),
+                                cancelled: true,
+                                ..
+                            },
+                            ..
+                        },
+                        NativeEvent::Keys {
+                            effect: KeyEffect::Ended(GestureId(1)),
+                            ..
+                        },
+                        ..
+                    ]
+                ),
+                "released {released}: {after:?}"
+            );
+        }
     }
 
     /// Esc on a pull ends a hold under way once, revokes a released one's tail once, and either way

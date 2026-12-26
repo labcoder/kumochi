@@ -1,4 +1,4 @@
-// Modified for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
+// Modified for Kumochi: sensitive inputs and selection drag ownership (docs/development/shell-nsh.md).
 //! Pointer, wheel and keyboard input of a surface: hit testing over the
 //! views, touches for the JS responder system, presses, hover / pressed
 //! states, cursors, native pan / pinch / rotation values, routing wheel,
@@ -2489,6 +2489,49 @@ fn down(
     put(surface, p);
 }
 
+/// A windowless native surface for testing selections across real mount batches.
+#[cfg(feature = "test-support")]
+pub struct SelectionTest(Rc<Surface>);
+
+#[cfg(feature = "test-support")]
+impl SelectionTest {
+    /// Create a surface sized to its core's viewport.
+    pub fn new(size: nsh_core::Size<Points>) -> Self {
+        let surface = Surface::new(Default::default());
+        surface.root.state_mut().frame.size = size;
+        Self(surface)
+    }
+
+    /// Apply one complete batch, including native input and selection reconciliation.
+    pub fn mount(&self, batch: &nsh_core::MountBatch) {
+        let mut mounter = self.0.mounter.borrow_mut();
+        for item in &batch.items {
+            mounter.apply(&self.0, item);
+        }
+        mounter.end_batch(&self.0);
+    }
+
+    /// Press the primary mouse button in root coordinates.
+    pub fn down(&self, x: f32, y: f32) {
+        down(&self.0, Key::Mouse, x, y, 0.0, 1, Modifiers::default());
+    }
+
+    /// Move a held mouse in root coordinates.
+    pub fn drag(&self, x: f32, y: f32) {
+        motion(&self.0, Key::Mouse, x, y, self.0.clock());
+    }
+
+    /// Release the mouse at its last position.
+    pub fn up(&self) {
+        up(&self.0, Key::Mouse, None, self.0.clock(), false);
+    }
+
+    /// What Copy would use, without touching a clipboard.
+    pub fn selected(&self) -> String {
+        crate::selectable_view::selected_text(self.0.key(), None).unwrap_or_default()
+    }
+}
+
 fn motion(surface: &Rc<Surface>, key: Key, x: f32, y: f32, time: f64) {
     let Some(mut p) = take(surface, key) else {
         return;
@@ -2501,8 +2544,12 @@ fn motion(surface: &Rc<Surface>, key: Key, x: f32, y: f32, time: f64) {
     p.y = y;
     p.time = time;
     p.velocity.add(time, point(Points(x), Points(y)));
-    if let Some(item) = &p.item {
-        item.send(surface, PointerKind::Move, (x, y), 1, p.modifiers);
+    if let Some(item) = &mut p.item
+        && item.send(surface, PointerKind::Move, (x, y), 1, p.modifiers)
+        && let Item::Area(area, target) = item
+        && target != area
+    {
+        *target = area.clone();
     }
     let moved = std::mem::replace(&mut p.moved, true);
     let (tx, ty) = (x - p.start.0, y - p.start.1);
@@ -4294,6 +4341,30 @@ mod tests {
         assert!(!surface.input.window_parts.borrow().is_empty());
         reset(&surface);
         assert!(surface.input.window_parts.borrow().is_empty());
+    }
+
+    #[test]
+    fn removing_a_button_inside_a_selection_area_still_cancels_its_press() {
+        let surface = Surface::new(Default::default());
+        let frame = rect(0.0, 0.0, 200.0, 100.0);
+        surface.root.state_mut().frame = frame;
+        let area = view(&surface.root, 2, ViewKind::View, frame);
+        area.state_mut().props.selectable_view = true;
+        let button = view(&area, 3, ViewKind::View, frame);
+        button.state_mut().events.set(EventKind::Press, true);
+        down(
+            &surface,
+            Key::Mouse,
+            20.0,
+            20.0,
+            0.0,
+            1,
+            Modifiers::default(),
+        );
+        motion(&surface, Key::Mouse, 21.0, 20.0, 0.01);
+        assert!(surface.input.pointers.borrow()[0].press.is_some());
+        removed(&surface, &button);
+        assert!(surface.input.pointers.borrow().is_empty());
     }
 
     #[test]

@@ -5,7 +5,7 @@ use nsh_base::theme;
 use nsh_core::element::{
     AccessibilityRole, AccessibilityState, Accessible, AnyElement, Element, ElementRef, FontWeight,
     Interactive, IntoElement, Memo, ParentElement, SharedString, Signal, Styled,
-    TextSelectionEvent, TextUpdate, append_text, computed, dynamic, px, signal, stored, view, when,
+    TextSelectionEvent, TextUpdate, append_text, computed, dynamic, px, signal, stored, when,
 };
 
 use super::answer::Step;
@@ -521,7 +521,7 @@ pub(super) fn show(
     });
     let visible = computed(move || batches.with(|ranges| !ranges.is_empty()));
     let name = computed(move || SharedString::from(name()));
-    view()
+    live.area()
         .element_ref(&target)
         .accessible(true)
         .role(AccessibilityRole::Text)
@@ -531,7 +531,6 @@ pub(super) fn show(
             selected: current.get(),
             ..Default::default()
         })
-        .selectable(true)
         .on_text_selection_change(move |selection: &TextSelectionEvent| {
             held.set(if selection.dragging || !selection.text.is_empty() {
                 Selection::Held

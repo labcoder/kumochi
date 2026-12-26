@@ -99,6 +99,7 @@ impl Notes {
         let shown = move || note.with(|(_, n)| n.is_some());
         view()
             .accessibility_live_region(|| LiveRegion::Polite)
+            .select_none()
             .overflow_hidden()
             .h(move || {
                 if shown() {
@@ -666,7 +667,7 @@ fn previews(
 ) -> impl IntoElement + use<> {
     let shown = conversation.previews(key);
     links.with(|links| {
-        let mut rows = view().flex_col().gap(px(4.0));
+        let mut rows = view().select_none().flex_col().gap(px(4.0));
         for (_, shown) in in_text(links, shown) {
             rows = rows.child(preview(shown, strings));
         }

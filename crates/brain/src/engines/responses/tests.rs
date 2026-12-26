@@ -1300,7 +1300,8 @@ fn a_call_done_item_is_refused_whole_once_it_would_pass_the_byte_budget() {
     }
 }
 
-/// Before and after, on a quiet machine: `cargo test --release -p kumochi-brain --lib --
+/// Before and after, on a quiet machine: `cargo test --release
+/// --config profile.release.debug-assertions=true -p kumochi-brain --lib --
 /// measure_anthropic_stream measure_responses_stream measure_claude_stream --ignored
 /// --nocapture`.
 #[test]

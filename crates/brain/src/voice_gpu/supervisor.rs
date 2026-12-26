@@ -401,24 +401,24 @@ impl Speech {
 
     /// Cancels a Speak that hasn't ended, so the worker stops speaking into nothing, and waits until
     /// it has. The answer doesn't matter: a lost worker is replaced anyway.
-    pub(crate) fn settle(&mut self) -> impl Future<Output = ()> + Send + use<> {
-        let running = !std::mem::replace(&mut self.done, true);
-        let cancel = running.then(|| (self.voice.clone(), self.seq));
-        async move {
-            if let Some((voice, seq)) = cancel {
-                voice.cancel(seq).await.ok();
-            }
+    pub(crate) fn settle(&mut self) -> Option<impl Future<Output = ()> + Send + use<>> {
+        if std::mem::replace(&mut self.done, true) {
+            return None;
         }
+        let (voice, seq) = (self.voice.clone(), self.seq);
+        Some(async move {
+            voice.cancel(seq).await.ok();
+        })
     }
 }
 
 impl Drop for Speech {
     /// Settles a Speak that hasn't ended. Without a runtime, nothing.
     fn drop(&mut self) {
-        if !self.done
+        if let Some(cancel) = self.settle()
             && let Ok(runtime) = tokio::runtime::Handle::try_current()
         {
-            drop(runtime.spawn(self.settle()));
+            drop(runtime.spawn(cancel));
         }
     }
 }

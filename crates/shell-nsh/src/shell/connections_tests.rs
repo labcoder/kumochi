@@ -571,8 +571,9 @@ fn inline_binding_requires_a_current_visit_and_ends_at_coverage() {
     };
     assert!(ask(&mut shell, visit.clone()).is_none());
     shell.connections.last.inline = Some(super::Inline {
-        verified: false,
-        busy: false,
+        view: KeyView::Missing,
+        revision: None,
+        attempt: None,
     });
     assert!(ask(&mut shell, Visit::default()).is_none());
     let (host, binding) = ask(&mut shell, visit.clone()).expect("current host");

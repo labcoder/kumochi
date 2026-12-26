@@ -374,7 +374,7 @@ async fn a_repeat_or_a_task_moved_to_a_cloud_model_sends_it_nothing_local() {
         assert!(matches!(moved, ChoiceRead::Found { .. }), "{moved:?}");
         local_turn(&mut store, MAIN, None, RunId(last + 1));
         let failed = RunEnd::Failed(crate::store::Failure::Connection(HistoryFailure {
-            cause: HistoryFailureCause::AnthropicCredit,
+            cause: HistoryFailureCause::LocalNotAnswering,
             delivery: DeliveryProof::NotSent,
         }));
         store

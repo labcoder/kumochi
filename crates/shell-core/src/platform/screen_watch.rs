@@ -1,24 +1,26 @@
 //! What may have changed the screen while marks point at it, as the platform reports it: one
 //! bit. What sets it on the UI thread is in `screen_watch/rule.rs`, the Windows sources live in
-//! `windows/screen_watch.rs`, and the rules that use the bit in `presenter/watch.rs`. How it
-//! fits: docs/development/scene.md, "Screen scenes in the shell".
+//! `windows/screen_watch.rs`, the Mac's in `macos/screen_watch.rs`, and the rules that use the
+//! bit in `presenter/watch.rs`. How it fits: docs/development/scene.md, "Screen scenes in the
+//! shell".
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub use rule::changed;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[cfg(any(test, feature = "test-support"))]
 pub use rule::{arm, disarm};
 
+#[cfg(target_os = "macos")]
+pub use super::macos::screen_watch::ScreenSources;
 #[cfg(windows)]
 pub use super::windows::screen_watch::{ScreenSources, activated, heard};
 use crate::input::TalkHeld;
 
-// shortcut: built only where a system has sources, which is Windows; build it for the Mac too
-// once its sources call it.
-#[cfg(windows)]
+// Built only where a system has sources to call it.
+#[cfg(any(windows, target_os = "macos"))]
 pub(in crate::platform) mod rule;
 
 const CHANGED_BIT: u8 = 1 << 0;
@@ -43,8 +45,8 @@ impl Changed {
     /// `MouseTriggers::KeepShownMarksOnClick`. Invalidates pending capture and expecting watches,
     /// without dismissing marks that are already shown.
     #[cfg_attr(
-        not(any(windows, test)),
-        expect(dead_code, reason = "called by Windows mouse source and tests")
+        not(any(windows, target_os = "macos", test)),
+        expect(dead_code, reason = "called by a system's mouse source and tests")
     )]
     pub(crate) fn set_click(&self) -> bool {
         self.set_bit(CLICKED_BIT)
@@ -53,11 +55,8 @@ impl Changed {
     /// Another app than the one the watch began over came to the front. A change like
     /// [`Changed::set`]'s, kept apart only so the clear can say why.
     #[cfg_attr(
-        not(any(windows, test)),
-        expect(
-            dead_code,
-            reason = "called by the Windows foreground source and tests"
-        )
+        not(any(windows, target_os = "macos", test)),
+        expect(dead_code, reason = "called by the shared rule and tests")
     )]
     pub(crate) fn set_foreground(&self) -> bool {
         self.set_bit(FOREGROUND_BIT)

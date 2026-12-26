@@ -181,7 +181,9 @@ impl PeekPointer {
         Some(match self.pressed.take()?.0.released_on(target)? {
             Click::OpenTyping => NativeEvent::PeekClicked,
             Click::Action(peek::Action::Retry(id)) => NativeEvent::Picked(Pick::Retry(id)),
-            Click::Action(peek::Action::Escape(shown)) => NativeEvent::Picked(Pick::Escape(shown)),
+            Click::Action(peek::Action::Escape(shown, pair)) => {
+                NativeEvent::Picked(Pick::escape(shown, pair))
+            }
             Click::BarTapped => NativeEvent::Pointer(PeekEvent::BarTapped),
         })
     }
@@ -440,7 +442,7 @@ mod tests {
             NativeEvent::Pointer(PeekEvent::BarTapped) => Told::Tapped,
             NativeEvent::PeekClicked => Told::Clicked,
             NativeEvent::Picked(Pick::Retry(id)) => Told::Retry(id),
-            NativeEvent::Picked(Pick::Escape(_)) => Told::Escape,
+            NativeEvent::Picked(Pick::Escape(..)) => Told::Escape,
             _ => panic!("only hover and clicks are told"),
         })
     }
@@ -499,6 +501,7 @@ mod tests {
         );
         let escape = Hit::Action(peek::Action::Escape(
             kumochi_shell_core::escape::Escape::Clear,
+            1,
         ));
         pointer.press(Some(on(escape)), None);
         assert_eq!(told(pointer.release(Some(on(escape)))), Some(Told::Escape));

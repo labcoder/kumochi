@@ -548,7 +548,7 @@ fn the_peeks_stop_cuts_a_spoken_reply_as_esc_does_when_plain_esc_is_refused() {
         "the peek's own Stop covers the refused Esc"
     );
     shell.native(
-        NativeEvent::Picked(Pick::Escape(Escape::Stop)),
+        NativeEvent::Picked(Pick::Escape(Escape::Stop, 1)),
         Instant::now(),
     );
     assert_eq!(
@@ -573,7 +573,7 @@ fn the_peek_accepts_speech_only_stop_before_lease_expiry() {
     speak(&shell, Some((5, until)));
     shell.speech.lease = Some((1, RunId(5), until));
 
-    shell.native(NativeEvent::Picked(Pick::Escape(Escape::Stop)), before);
+    shell.native(NativeEvent::Picked(Pick::Escape(Escape::Stop, 1)), before);
     assert_eq!(speaker_stops(&shell), [(RunId(5), true)]);
     assert_eq!(controls(&heard), []);
 }

@@ -473,6 +473,7 @@ impl Shell {
                     generation,
                     view,
                 );
+                self.ask_fixture();
                 None
             }
             // A refused capture, or an answer without the screen's picture, has nothing to mark.

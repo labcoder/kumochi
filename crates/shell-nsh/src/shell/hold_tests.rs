@@ -95,7 +95,7 @@ pub(in crate::platform::shell) fn ready_on(
     (shell, heard)
 }
 
-pub(super) fn key(shell: &mut Shell, key: HoldKey, now: Instant) {
+pub(in crate::platform::shell) fn key(shell: &mut Shell, key: HoldKey, now: Instant) {
     let stamp = stamp(&shell.link);
     shell.native(NativeEvent::Hold { stamp, key }, now);
 }

@@ -54,6 +54,8 @@ pub(crate) enum TtsError {
     Synthesis,
     #[error("the GPU voice missed its opening deadline")]
     SlowOpening,
+    #[error("the GPU voice was still cancelling an earlier request")]
+    Cancelling,
     #[error("speech synthesis produced an invalid sample")]
     NonFinite,
     #[error("the speech is longer than 30 seconds")]
@@ -410,8 +412,8 @@ impl Owner {
             let failure = self.synthesize(speak, (voice.rate, 1.0), stream);
             match failure {
                 Some(TtsError::SlowOpening) => voice.missed_opening(),
+                Some(TtsError::Cancelling) | None => {}
                 Some(_) => voice.lost(),
-                None => {}
             }
             failure
         } else if speak.language != SpokenLanguage::English {

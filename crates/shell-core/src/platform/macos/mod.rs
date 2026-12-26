@@ -71,6 +71,11 @@ pub mod permission;
 pub mod privacy;
 #[expect(
     unsafe_code,
+    reason = "hears other apps' mouse presses through AppKit's global monitor"
+)]
+pub(super) mod screen_watch;
+#[expect(
+    unsafe_code,
     reason = "reads the window list and the workspace's exported names"
 )]
 pub mod settings_window;
@@ -80,6 +85,7 @@ pub mod settings_window;
 )]
 pub mod voice_over;
 
+pub use host::front_window;
 pub(crate) use keys::{keyboard_ticks, layout_current};
 pub use kumochi_storage::application_support_dir as support_dir;
 pub use logging::Admitted;

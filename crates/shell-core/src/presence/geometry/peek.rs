@@ -88,8 +88,9 @@ pub enum Hit {
 pub enum Action {
     /// The link's recovery offer.
     Retry(u64),
-    /// Esc's `Stop` or `Clear`, as shown, while Windows refuses plain Esc with a drawing shown.
-    Escape(Escape),
+    /// Esc's `Stop` or `Clear`, as shown, while Windows refuses plain Esc with a drawing shown, and
+    /// the connection it was shown for.
+    Escape(Escape, u64),
 }
 
 /// The hit and input source at one end of a click.
@@ -1132,7 +1133,7 @@ mod tests {
                     point,
                     Visibility::Open,
                     1.0,
-                    Some(Action::Escape(Escape::Stop)),
+                    Some(Action::Escape(Escape::Stop, 1)),
                 )
                 .map(|hit| Press {
                     hit,

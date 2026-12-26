@@ -51,6 +51,19 @@ pub(crate) fn under(list: &[Listed], own: i32, point: [f64; 2]) -> Option<Listed
     })
 }
 
+/// The number of the frontmost ordinary window of another process, in a list of the windows on
+/// screen that runs front to back; 0 when there is none. Our own windows are passed over, as
+/// [`under`] passes them. None when the system `listed` no window, or one that isn't in `list`
+/// because it couldn't be read: that one may be the window in front. The optional on-screen flag
+/// isn't asked for, since the list holds no other window.
+pub(crate) fn front(list: &[Listed], listed: usize, own: i32) -> Option<u32> {
+    (listed != 0 && list.len() == listed).then(|| {
+        list.iter()
+            .find(|window| window.layer == 0 && window.owner != own)
+            .map_or(0, |window| window.number)
+    })
+}
+
 /// The nearest ordinary window of process `own` in front of window `number`, in a list that
 /// runs front to back; none when no window of ours is in front of it or it isn't listed. A
 /// window of ours placed above a host is seen here until the host comes forward over it,
@@ -477,8 +490,8 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::{
-        Follow, HOLD_LIMIT, LIVELY, Listed, Mouse, SETTLE, SPACE_GRACE, Shown, facts, must_order,
-        ours_above, out_of_place, points, shown, under,
+        Follow, HOLD_LIMIT, LIVELY, Listed, Mouse, SETTLE, SPACE_GRACE, Shown, facts, front,
+        must_order, ours_above, out_of_place, points, shown, under,
     };
     use crate::platform::host::{AboveError, Facts, HostChange, PhysicalRect};
     use crate::presence::desktop::{Desktop, Screen};
@@ -521,7 +534,8 @@ mod tests {
 
     /// Front to back: our own window, a banner on a higher layer, a window that's off screen,
     /// then two apps' windows. Mutations: stop at our own window; take the banner; take the
-    /// window that's off screen; take the one behind.
+    /// window that's off screen; take the one behind; for the window in front, answer from a
+    /// list with an entry that couldn't be read, or pass over one without the on-screen flag.
     #[test]
     fn the_frontmost_ordinary_window_of_another_app_is_under_the_point() {
         let list = [
@@ -546,6 +560,13 @@ mod tests {
             Some(1),
             "to process 9 its own windows are the ones passed over"
         );
+        // The window in front is the same wherever the pointer is, which a release reads from a
+        // list of the windows on screen: there the flag is optional, so window 3 is in front.
+        assert_eq!(front(&list, 5, 7), Some(3));
+        assert_eq!(front(&list, 5, 9), Some(1));
+        assert_eq!(front(&list[..2], 2, 7), Some(0), "no other app's window");
+        assert_eq!(front(&list, 6, 7), None, "an entry that couldn't be read");
+        assert_eq!(front(&[], 0, 7), None, "an empty list says nothing");
     }
 
     /// A 2× display with a 25-point menu bar and a 70-point Dock at the bottom. A window too

@@ -1318,6 +1318,39 @@ fn ready_for(model: &str) -> Coordinator {
 }
 
 #[test]
+fn a_held_chatgpt_turn_checks_its_catalog_only_until_the_first_grant() {
+    for granted in [false, true] {
+        let mut core = ready_for("captured");
+        core.submit_hold(prepared(&core, Some(T)), "words".into(), None)
+            .unwrap();
+        core.handle(Input::TurnStored { run: R }).unwrap();
+        let build = engine_key(&core, R);
+        core.handle(screened(build, &[T])).unwrap();
+        let ask = || Input::SendReady {
+            key: SendKey::Build(build),
+            hold: None,
+        };
+        if granted {
+            let effects = core.handle(ask()).unwrap();
+            let [Effect::Grant(lease), ..] = effects.as_slice() else {
+                panic!("the first request is granted")
+            };
+            core.handle(Input::SendSettled { lease: *lease }).unwrap();
+        }
+        core.handle(held_catalog("different", Effort::Low)).unwrap();
+        let effects = core.handle(ask()).unwrap();
+        assert_eq!(
+            super::routes::failure(&effects),
+            (!granted).then(crate::coordinator::availability::model_unavailable)
+        );
+        assert_eq!(
+            effects.iter().any(|e| matches!(e, Effect::Grant(_))),
+            granted
+        );
+    }
+}
+
+#[test]
 fn held_round_one_reentry_keeps_its_granted_effort_and_raw_fence() {
     const B: ThreadId = ThreadId(2);
     let mut core = ready_for("captured");
@@ -1338,7 +1371,13 @@ fn held_round_one_reentry_keeps_its_granted_effort_and_raw_fence() {
     };
     let started = core.handle(screened(first, &[T, B])).unwrap();
     assert_eq!(body(&started)["reasoning"]["effort"], "low");
-    core.handle(held_catalog("captured", Effort::Medium))
+    let Input::Engines(kind, Availability::Ready(mut refreshed)) =
+        held_catalog("captured", Effort::Medium)
+    else {
+        unreachable!()
+    };
+    refreshed.models[0].supported_efforts = EffortSet::new([Effort::Low, Effort::Medium]);
+    core.handle(Input::Engines(kind, Availability::Ready(refreshed)))
         .unwrap();
     core.handle(Input::Delete {
         thread: B,

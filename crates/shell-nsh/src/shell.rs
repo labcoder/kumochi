@@ -127,7 +127,7 @@ use escape::EscapeRole;
 mod events;
 pub(crate) use events::{
     Act, HoldKey, KeyEffect, NarrationRetry, NativeEvent, Next, Pick, Post, SettingsPress,
-    TypingAsk, TypingEvent, Verdict, WindowAsk, WindowEvent,
+    TypingAsk, TypingEvent, Verdict, WindowAsk, WindowEvent, fence_stops,
 };
 #[path = "shell/general.rs"]
 mod general;

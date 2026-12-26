@@ -141,10 +141,13 @@ provider keep.
 
 ## Anthropic API key
 
-Connections also has a row for an Anthropic API key. Copy a workspace-scoped API key from
-the Anthropic Console, then choose **Paste and check key**. Kumochi reads only the text on your
-clipboard and saves the key in Windows Credential Manager. It checks the key with Anthropic when
-you paste it and each time Kumochi starts. Anthropic bills your account for model usage.
+If Connections offers **Paste and check key**, copy a workspace-scoped API key from the
+Anthropic Console, then choose that button. **This replaces any saved key before Anthropic
+checks the new one.** To recheck the saved key instead, use **Check connection**.
+Kumochi reads text from your clipboard. On Windows it saves the key in Credential Manager.
+It checks the key with Anthropic when you paste it and each time Kumochi starts.
+Anthropic bills your account for model usage. Some builds don't support key paste.
+You can't type a key into the row yet.
 
 Once Anthropic accepts the key, the row says so and the key's models that Kumochi knows how to
 use appear in the model picker, under **Chat** in **Settings → Models**. A model Kumochi doesn't know yet isn't listed,
@@ -169,9 +172,8 @@ has zero data retention, those three refuse every message unless Anthropic has e
 Kumochi says why; the other models on this list don't need it. Anthropic explains this on its
 [data retention page](https://platform.claude.com/docs/en/manage-claude/api-and-data-retention).
 
-**Check connection** rechecks the saved key.
-Pasting replaces any saved key before Anthropic checks the new one. Kumochi refuses some pastes
-before saving anything, and the row says why: a Claude subscription token, an admin key or text
+Kumochi refuses some pastes before saving anything, and the row says why: a Claude subscription
+token, an admin key or text
 that isn't an Anthropic API key. If Anthropic declines a saved key when it checks it, for example
 a key that needs a workspace header, the row says that instead.
 

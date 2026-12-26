@@ -166,8 +166,9 @@ fn settings() -> Settings {
             KeyView::Missing
         }),
         inline: other.then_some(Inline {
-            verified: false,
-            busy: false,
+            view: KeyView::Missing,
+            revision: None,
+            attempt: None,
         }),
         ..Projection::default()
     });
@@ -1482,7 +1483,7 @@ fn online(slot: SlotKey) -> Composer {
         chip: ChipShown {
             model: ModelShown::Model {
                 name: LONG_MODEL.into(),
-                effort: Some(Effort::XHigh),
+                effort: Some(Text::EffortXHigh),
             },
             ..ChipShown::default()
         },

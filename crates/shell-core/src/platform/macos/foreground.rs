@@ -55,7 +55,7 @@ pub fn stop() {
 }
 
 /// The frontmost application's process, or 0 when none is known.
-fn frontmost() -> u32 {
+pub(super) fn frontmost() -> u32 {
     NSWorkspace::sharedWorkspace()
         .frontmostApplication()
         .map_or(0, |app| process(app.processIdentifier()))

@@ -10,6 +10,7 @@ use kumochi_protocol::message::{ConnectionKind, Effort, ModelChoice, SavedChoice
 use kumochi_shell_core::picker::{self, Chip, Click, DefaultEntry, Key, Picker};
 use kumochi_shell_core::runs::Choice;
 use kumochi_shell_core::settings::Settings;
+use kumochi_shell_core::strings::Text;
 
 use super::super::Shell;
 use super::super::voice_settings::Admission;
@@ -73,7 +74,7 @@ pub(crate) enum ModelShown {
     Unknown,
     Model {
         name: String,
-        effort: Option<Effort>,
+        effort: Option<Text>,
     },
     PickAnother,
     /// No committed answer for the chat yet, or a write is unanswered: drawn as `Unknown`.
