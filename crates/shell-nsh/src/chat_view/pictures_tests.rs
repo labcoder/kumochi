@@ -1130,20 +1130,28 @@ fn finish_selection(m: &mut Mounted<nsh_platform_windows::DWriteTextEngine>) {
 #[cfg(windows)]
 #[test]
 fn a_finished_answer_keeps_a_drag_touching_a_paragraph_edge_or_the_caret() {
-    for (from, x, to, y, expected) in [
-        ("First", 200.0, "Second", 200.0, "Second"),
-        ("First", 0.0, "Second", 0.0, "First"),
-        ("Third", 200.0, "Second", 0.0, "Third"),
+    for (from, start, to, end, expected, ending) in [
+        ("First", 200.0, "Second", 200.0, "Second", ""),
+        ("First", 0.0, "Second", 0.0, "First", ""),
+        ("Third", 200.0, "Second", 0.0, "Third", ""),
+        ("Second", 0.0, "Third", 200.0, "Third", "\n"),
     ] {
-        let mut m = streaming("First paragraph.\n\nSecond paragraph.\n\nThird paragraph.");
+        let mut m = streaming(&format!(
+            "First paragraph.\n\nSecond paragraph.\n\nThird paragraph.{ending}"
+        ));
         let native = m.selection.as_ref().unwrap();
-        native.down(m.left(from).0 + x, m.top(from) + 9.0);
-        native.drag(m.left(to).0 + y, m.top(to) + 9.0);
+        native.down(m.left(from).0 + start, m.top(from) + 9.0);
+        let down = if ending.is_empty() { 9.0 } else { 60.0 };
+        native.drag(m.left(to).0 + end, m.top(to) + down);
         native.up();
         let before = native.selected();
         assert!(before.contains(expected), "{from}: {before:?}");
         finish_selection(&mut m);
-        assert_eq!(m.selection.as_ref().unwrap().selected(), before, "{from}");
+        assert_eq!(
+            m.selection.as_ref().unwrap().selected(),
+            before.strip_suffix(ending).unwrap_or(&before),
+            "{from}"
+        );
     }
 }
 
