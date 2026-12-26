@@ -1282,7 +1282,8 @@ and dropped at `stop`, all or none.
   (`keys::hears`): it lives, it still has its keys, and secure input is off. A quiet keyboard
   says nothing otherwise, and one of Kumochi's panels hands the keys back to the app behind it
   with no notice. It says `NotNow` too off the main thread or when AppKit gives no monitor. It
-  never says `Gone`: the tap can be made again once Input Monitoring is granted.
+  never says `Gone`: secure input passes, and keys lost for good already fail the release in
+  the pump (`KeysLost`).
 - **One watch, one route.** `start` makes the closure its sources report to and hands them only a
   weak reference. `stop` drops the closure with the sources, so a notice or an event that
   arrives later reaches nothing, and never a newer watch's bit. The tests drive this with a

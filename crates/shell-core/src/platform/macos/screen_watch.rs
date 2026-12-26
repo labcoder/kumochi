@@ -73,7 +73,7 @@ pub trait Native {
 }
 
 /// The real thing.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Debug)]
 pub struct AppKit;
 
 /// One watch's monitor, notices and display watch, each removed as it drops.
@@ -197,7 +197,7 @@ impl<N: Native> ScreenSources<N> {
 }
 
 impl<N: Native> Sources for ScreenSources<N> {
-    /// Never `Gone`: the tap may be made again once Input Monitoring is granted.
+    /// Never `Gone`: secure input passes, and keys lost for good are the pump's to fail.
     fn start(&mut self, changed: Changed, held: TalkHeld) -> Result<(), Unstarted> {
         self.stop();
         // A quiet keyboard says nothing unless the tap hears it: a panel of ours hands the keys
