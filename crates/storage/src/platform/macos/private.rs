@@ -30,6 +30,23 @@ pub(super) struct Limits {
 pub(super) const DATALESS: u32 = 0x4000_0000;
 const EF_IS_SYNC_ROOT: u64 = 0x0000_0004;
 
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static SYNC_ROOT: std::cell::Cell<Option<(libc::dev_t, libc::ino_t)>> = const { std::cell::Cell::new(None) };
+}
+
+/// Treats a held fixture folder as a sync root on this test thread, without a file provider.
+///
+/// # Panics
+/// If the fixture's identity cannot be read.
+#[cfg(any(test, feature = "test-support"))]
+pub fn with_sync_root(folder: &File, check: impl FnOnce()) {
+    let identity = stat(folder.as_raw_fd()).expect("fixture folder");
+    let previous = SYNC_ROOT.replace(Some((identity.st_dev, identity.st_ino)));
+    check();
+    SYNC_ROOT.set(previous);
+}
+
 pub(super) const LIMITS: Limits = Limits {
     depth: 32,
     entries: 65_536,
@@ -94,6 +111,13 @@ fn local_folder(folder: &File) -> Result<(), Untrusted> {
     };
     if result != 0 || usize::try_from(found.length).ok() != Some(size_of::<Flags>()) {
         return Err(Untrusted::Io);
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(root) = SYNC_ROOT.get() {
+        let identity = stat(folder.as_raw_fd())?;
+        if (identity.st_dev, identity.st_ino) == root {
+            found.extended |= EF_IS_SYNC_ROOT;
+        }
     }
     local_flags(found.common, found.extended)
 }

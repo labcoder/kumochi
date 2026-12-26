@@ -202,6 +202,8 @@ plain-file checks and tree deletion. The Mac lane is still dormant:
 - `hold_local_chain` holds the base from `/` and refuses a dataless folder or a marked iCloud
   sync root. This is a check of the OS flags, not proof that no other software copies files.
   A descriptor holds the object, not its name. The checks assume cooperating writers.
+  Disconnect and its retry use the ordinary protected chain: a later sync-root flag must
+  stop a start, not trap the sign-in there.
 - Before each start, `private_tree` checks the whole tree. Directories must be 0700, files 0600
   with one link, all owned by the user with no ACL. The walk refuses links, marked sync roots
   and dataless entries. It opens files read-only for metadata and never reads their contents.

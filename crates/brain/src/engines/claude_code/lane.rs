@@ -474,7 +474,7 @@ impl Worker {
                 }
             }
             Work::Disconnect => {
-                let _base = claude::hold_chain(&self.host.base).map_err(|_| Failure::Cleanup)?;
+                let _base = platform::hold_chain(&self.host.base).map_err(|_| Failure::Cleanup)?;
                 self.hold()?;
                 platform::mark(&self.host.base.join(CLAUDE_CODE_DELETING))
                     .map_err(|_| Failure::Cleanup)?;
@@ -519,7 +519,7 @@ impl Worker {
     /// left one, and until both are gone nothing else starts; otherwise sweeps what launches a
     /// stopped brain left. The lock comes first, so no other brain's live launch is touched.
     fn settle(&mut self) -> Result<(), Failure> {
-        let _held = claude::hold_chain(&self.host.base).map_err(|_| Failure::Folders)?;
+        let _held = platform::hold_chain(&self.host.base).map_err(|_| Failure::Folders)?;
         self.hold()?;
         // Something at the marker's name that isn't a valid marker asks for no deletion.
         let Some(marker) = platform::marker(&self.host.base.join(CLAUDE_CODE_DELETING))

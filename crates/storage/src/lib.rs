@@ -25,8 +25,6 @@ compile_error!(
 #[cfg(any(test, feature = "test-support"))]
 pub use pause::{pause_after_check, paused};
 pub use platform::Untrusted;
-#[cfg(all(target_os = "macos", any(test, feature = "test-support")))]
-pub use platform::macos::anchor_models_at;
 #[cfg(target_os = "macos")]
 pub use platform::macos::{
     AcquisitionError, Added, AdmittedLock, AdmittedLog, ApplicationSupportError, HeldFolder,
@@ -43,6 +41,8 @@ pub use platform::macos::{
     resume_model_write, resume_private_write, seal_and_publish, unmark, validate_model_path,
     validate_private_path, wiped_view,
 };
+#[cfg(all(target_os = "macos", any(test, feature = "test-support")))]
+pub use platform::macos::{anchor_models_at, with_sync_root};
 #[cfg(windows)]
 pub use platform::windows::{
     AppDataError, GateRun, Left, Marker, PartialFile, PublishRefused, SQLITE_FILES, Today,

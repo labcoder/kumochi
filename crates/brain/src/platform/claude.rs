@@ -54,6 +54,7 @@ pub(crate) fn write_config(path: &Path, bytes: &[u8]) -> io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt as _;
 
     let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    // The tree walk checks sync flags from the work folder down, not on its ancestors.
     let _held = hold_chain(parent).map_err(|_| io::ErrorKind::PermissionDenied)?;
     let mut file = File::options()
         .write(true)
