@@ -81,6 +81,7 @@ impl Resident {
         Ok(Speaking {
             voice: self,
             speech,
+            behind_cancel: admission.pending_cancels != 0,
         })
     }
 
@@ -105,6 +106,7 @@ impl Resident {
 pub(crate) struct Speaking<'a> {
     voice: &'a Arc<Resident>,
     speech: Speech,
+    pub(super) behind_cancel: bool,
 }
 
 impl Speaking<'_> {

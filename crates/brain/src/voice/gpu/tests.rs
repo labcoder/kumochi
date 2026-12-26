@@ -1005,6 +1005,49 @@ async fn play_behind_a_pending_cancel_doesnt_cost_a_second_miss() {
 }
 
 #[tokio::test]
+async fn a_cancel_answered_during_an_opening_costs_no_second_miss_unless_the_gpu_spoke() {
+    for partial in [false, true] {
+        let mut rig = fixture::start::<GpuVoice>();
+        let (commands, _events) = mpsc::unbounded_channel();
+        let ready = resident(&rig, &commands);
+        let mut pump = pump().await;
+        let speech = ready.speak(English, "First.".into()).unwrap();
+        let (first, _) = rig.next().await;
+        drop(speech);
+        ready.missed_opening();
+        let (cancel, request) = rig.next().await;
+        assert!(matches!(request, VoiceRequest::Cancel { seq: 0 }));
+
+        let run = RunId(2);
+        pump.speak(
+            run,
+            SegmentId(0),
+            24_000,
+            "Second.".into(),
+            English,
+            Some(Arc::clone(&ready)),
+        );
+        pump.credit(run, 1);
+        let (second, _) = rig.next().await;
+        tokio::time::pause();
+        tokio::time::advance(WAIT.checked_sub(OPENING).unwrap()).await;
+        tokio::time::resume();
+        rig.reply(first, &done(0, End::Cancelled)).await;
+        rig.reply(cancel, &VoiceReply::Cancelled { found: true })
+            .await;
+        if partial {
+            rig.reply(second, &sound(1)).await;
+        }
+        assert_eq!(
+            timeout(WAIT, pump.next()).await.expect("CPU fallback"),
+            (run, audio(0, 0))
+        );
+        assert_eq!(ready.usable(), !partial, "partial opening: {partial}");
+        rig.actor.abort();
+    }
+}
+
+#[tokio::test]
 async fn a_working_voice_survives_an_isolated_slow_opening_but_not_two_in_a_row() {
     let mut rig = fixture::start::<GpuVoice>();
     let (commands, mut events) = mpsc::unbounded_channel();
