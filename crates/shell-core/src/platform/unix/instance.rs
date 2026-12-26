@@ -3,7 +3,7 @@
 use std::fs::TryLockError;
 use std::path::{Path, PathBuf};
 
-use kumochi_protocol::constants;
+use kumochi_protocol::constants::{self, ProductIdentity};
 use kumochi_storage::{AdmittedLock, ProductFolder, ShellStorage};
 
 use crate::instance::{FirstTouchError, SessionLockError};
@@ -39,14 +39,21 @@ pub(crate) fn try_acquire_instance_lock()
 pub(crate) fn try_acquire_existing_lock(
     support: &Path,
 ) -> Result<(AdmittedLock, Option<ShellStorage>), FirstTouchError> {
+    existing_lock_in(support, ProductIdentity::ACTIVE)
+}
+
+fn existing_lock_in(
+    support: &Path,
+    identity: ProductIdentity,
+) -> Result<(AdmittedLock, Option<ShellStorage>), FirstTouchError> {
     let anchor = kumochi_storage::admit_support(support).map_err(|_| FirstTouchError::Refused)?;
     match anchor
-        .product_folder(constants::DATA_DIR)
+        .product_folder(identity.data_dir)
         .map_err(|_| FirstTouchError::Refused)?
     {
         ProductFolder::Missing(_) => Err(FirstTouchError::Missing),
         ProductFolder::Held(product) => product
-            .try_lock_storage(&format!("{}.lock", constants::SHELL_LOCK))
+            .try_lock_storage(&format!("{}.lock", identity.shell_lock))
             .map_err(|_| FirstTouchError::Refused)?
             .ok_or(FirstTouchError::Busy),
     }
@@ -196,6 +203,50 @@ mod tests {
             Ok(()),
             "the same folder, named where it was, passes again"
         );
+    }
+
+    /// Dev's and Release's shells hold their locks together under one Support folder, each still
+    /// Busy to a second shell of its own edition, with the lock and `logs` in its own product
+    /// folder. Mutation: the folder comes from the active edition.
+    #[test]
+    fn dev_and_release_shells_hold_their_locks_together() {
+        let scratch = crate::scratch::dir("editions-apart");
+        let support = scratch
+            .canonicalize()
+            .expect("a resolved root")
+            .join("support");
+        let private = |path: &Path| {
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .create(path)
+                .expect("a private fixture folder");
+        };
+        private(&support);
+        let editions = [
+            (
+                ProductIdentity::DEV,
+                "Kumochi Dev",
+                "kumochi-dev-shell.lock",
+            ),
+            (ProductIdentity::RELEASE, "Kumochi", "kumochi-shell.lock"),
+        ];
+        let held = editions.map(|(identity, folder, _)| {
+            private(&support.join(folder));
+            existing_lock_in(&support, identity).expect("each edition's lock")
+        });
+        for (identity, folder, lock) in editions {
+            assert_eq!(
+                existing_lock_in(&support, identity).map(drop),
+                Err(FirstTouchError::Busy)
+            );
+            let mut made: Vec<_> = std::fs::read_dir(support.join(folder))
+                .expect("list the product folder")
+                .map(|entry| entry.expect("entry").file_name())
+                .collect();
+            made.sort();
+            assert_eq!(made, [lock, constants::LOGS_DIR]);
+        }
+        drop(held);
     }
 
     #[test]
