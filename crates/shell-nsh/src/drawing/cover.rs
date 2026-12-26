@@ -22,8 +22,8 @@ pub(super) struct Covers {
 /// What the host did that its drawing slot under the capture lease must hear.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Bound {
-    /// The host was opened under the lease.
-    Bind(LeaseGeneration),
+    /// The host was opened under the lease, which its open covered it under.
+    Bind(HostId, LeaseGeneration),
     /// The host's open under the lease failed.
     Revoke(LeaseGeneration),
     /// The host is proved gone.
@@ -65,6 +65,15 @@ impl Drawings {
             Op::Snapshot => return false,
         };
         sent.map(|request| *out = Some((request, ask))).is_some()
+    }
+
+    /// Puts back the cover `host`'s open took under `lease`, when no lease is left to ask for it.
+    // shortcut: its receipt isn't awaited, so a restore that can't go or doesn't read back leaves
+    // the cover until the host retires; hold it as the lease's debt if holds lose pictures to it.
+    pub(crate) fn uncover(&mut self, host: HostId, lease: LeaseGeneration) {
+        if self.painter.restore(host, lease).is_none() {
+            tracing::warn!("a drawing's cover under an ended lease wasn't put back");
+        }
     }
 }
 
@@ -109,8 +118,8 @@ impl HostPort for HostDriver<'_> {
         self.0.hidden(host);
     }
 
-    fn bind(&mut self, _host: HostId, lease: LeaseGeneration) {
-        self.1.push(Bound::Bind(lease));
+    fn bind(&mut self, host: HostId, lease: LeaseGeneration) {
+        self.1.push(Bound::Bind(host, lease));
     }
 
     fn revoke(&mut self, lease: LeaseGeneration) {

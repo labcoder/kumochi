@@ -129,6 +129,101 @@ fn row(s: &Rc<Surface>, hidden: bool) -> (NshView, NshView, Rc<Owner>) {
 }
 
 #[test]
+fn take_into_keeps_the_visit_but_spends_the_ticket_even_on_overflow() {
+    let s = Surface::new(Default::default());
+    let (field, _, _owner) = bound(&s);
+    let input = input_of(&field).unwrap();
+    let initial = input.sensitive.get().unwrap();
+    assert_ne!(initial.visit, 0);
+    for size in [5, 4, 3] {
+        draft(&s, " é ");
+        let edited = heard(&s, &mut Log::new(), 161);
+        assert_eq!(edited.visit, initial.visit);
+        let ticket = ticket(161, edited);
+        let mut bytes = vec![7; size];
+        let (took, empty) = WindowsEditors
+            .take_into_if(ticket, &mut bytes, &|| true)
+            .unwrap();
+        assert_eq!(initial.visit, empty.visit);
+        assert!(!empty.filled && !empty.shown);
+        assert_eq!(input.send(EM_CANUNDO, 0, 0).0.0, 0);
+        if size < 4 {
+            assert_eq!(took, Took::TooLong);
+            assert_eq!(bytes, [0; 3]);
+        } else {
+            assert_eq!(took, Took::Draft { len: 4 });
+            assert_eq!(&bytes[..4], " é ".as_bytes());
+            assert!(bytes[4..].iter().all(|b| *b == 7));
+        }
+        assert_eq!(
+            WindowsEditors.take_into_if(ticket, &mut bytes, &|| true),
+            Err(Refused::Stale)
+        );
+    }
+    blur_all(&s);
+}
+
+#[test]
+fn take_into_refuses_composition_and_wipes_on_revocation_or_failed_clear() {
+    let s = Surface::new(Default::default());
+    let (field, _, _owner) = bound(&s);
+    let input = input_of(&field).unwrap();
+    draft(&s, MARKER);
+    let edited = heard(&s, &mut Log::new(), 161);
+    let t = ticket(161, edited);
+    let mut bytes = [7; 9];
+    input.composing.set(Some((0, 1)));
+    assert_eq!(
+        WindowsEditors.take_into_if(t, &mut bytes, &|| true),
+        Err(Refused::Stale)
+    );
+    input.composing.set(None);
+    assert_eq!(
+        WindowsEditors.take_into_if(t, &mut bytes, &|| false),
+        Err(Refused::Stale)
+    );
+    assert_eq!(bytes, [7; 9]);
+    let once = Cell::new(true);
+    assert_eq!(
+        WindowsEditors.take_into_if(t, &mut bytes, &|| once.replace(false)),
+        Err(Refused::Stale)
+    );
+    assert_eq!(bytes, [0; 9]);
+    assert_eq!(input.sensitive.get(), Some(edited));
+    crate::richedit::fail_next_set_text();
+    bytes.fill(7);
+    assert_eq!(
+        WindowsEditors.take_into_if(t, &mut bytes, &|| true),
+        Err(Refused::Stale)
+    );
+    assert_eq!(bytes, [0; 9]);
+    let events = s.take_events();
+    let [(161, EventKind::SensitiveChange, report)] = events.as_slice() else {
+        panic!("one editor retirement");
+    };
+    let lost = SensitiveState::from_payload(report).unwrap();
+    assert!(!lost.filled && !lost.shown);
+    assert_ne!(lost.visit, edited.visit);
+    assert_ne!(lost.epoch, edited.epoch);
+    assert_eq!(input.sensitive.get(), Some(lost));
+    assert!(input.admission.borrow().is_none());
+    assert!(input.editor.borrow().is_none());
+    blur_all(&s);
+}
+
+#[test]
+fn invalid_units_never_write_a_prefix_or_a_replacement_character() {
+    let mut bytes = [7; 8];
+    assert_eq!(write_draft(&[65, 0xd800], &mut bytes), Err(Refused::Stale));
+    assert_eq!(bytes, [7; 8]);
+    assert_eq!(
+        write_draft(&[13, 0xd83d, 0xde03], &mut bytes),
+        Ok(Took::Draft { len: 5 })
+    );
+    assert_eq!(&bytes[..5], "\n😃".as_bytes());
+}
+
+#[test]
 fn a_retired_mount_cannot_follow_a_new_editor_in_the_same_window() {
     let s = Surface::new(Default::default());
     let (field, eye, old) = bound(&s);

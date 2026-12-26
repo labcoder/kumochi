@@ -243,6 +243,8 @@ pub enum Input {
         turn: u32,
         /// The thread to continue, or `None` for a new one.
         thread: Option<ThreadId>,
+        /// Why, when the shell can say more than that the screen wasn't included.
+        reason: Option<kumochi_protocol::message::ErrorKey>,
     },
     /// A typed screen turn refused after the worker's held frame answered its capture.
     TypedRefused {
@@ -250,7 +252,7 @@ pub enum Input {
         turn: u32,
         /// The thread to continue, or `None` for a new one.
         thread: Option<ThreadId>,
-        /// Why, for an attached turn the shell can say something about.
+        /// Why, when the shell can say something about it.
         reason: Option<kumochi_protocol::message::ErrorKey>,
     },
     /// A typed screen turn with its sealed picture, for the recipient its read pinned.
@@ -340,13 +342,6 @@ pub enum Input {
         /// How long its lease may go unsettled, for a send that can go out again until a process
         /// tree ends; capped at `MAX_HOLD`. `None` is `SEND_DEADLINE`.
         hold: Option<Duration>,
-    },
-    /// An Anthropic API-key send whose body sets an explicit effort.
-    AnthropicSendReady {
-        /// The build or job.
-        key: SendKey,
-        /// The effort already encoded in the body.
-        effort: Effort,
     },
     /// The ordered store writer answered a picture authorization.
     ScreenGrantStored {
@@ -1006,7 +1001,7 @@ struct Run {
     /// What the run read when its first build began, reused by every later build.
     snapshot: Option<crate::context::RunSnapshot>,
     /// Resolved once before the first send; the raw snapshot still fences held input.
-    effective_effort: Option<kumochi_protocol::message::Effort>,
+    effective_effort: Option<Effort>,
     hold: Option<HoldSnapshot>,
     /// The run's picture, or why it has none, which every request of the run carries.
     screen: Option<hold::RunScreen>,
@@ -1032,6 +1027,8 @@ struct Run {
     /// The sources of the builds admitted since its first round's, which a key round carries on.
     sent: Vec<ThreadId>,
     key_granted: bool,
+    /// Includes inline compaction, which pins `ChatGPT` but proves nothing about delivery.
+    chatgpt_granted: bool,
     /// The recipient of the protected material, a picture or a protected digest, an admitted
     /// request of this run carried: everything the run authors is that recipient's.
     picture_recipient: Option<crate::context::PictureRecipient>,
@@ -1588,9 +1585,13 @@ impl Coordinator {
             Input::Turn { turn, thread, text } => {
                 self.typed(turn, thread, None, (text, Audience::Any), &mut effects);
             }
-            Input::ScreenTurn { turn, thread } => {
+            Input::ScreenTurn {
+                turn,
+                thread,
+                reason,
+            } => {
                 let owed = Some(kumochi_protocol::message::CaptureFailure::Cancelled);
-                self.screen_turn(turn, thread, owed, None, &mut effects);
+                self.screen_turn(turn, thread, owed, reason, &mut effects);
             }
             Input::TypedRefused {
                 turn,
@@ -1666,10 +1667,7 @@ impl Coordinator {
             Input::ContextBuilt(built) => self.context_built(built, &mut effects)?,
             Input::LocalSized { key, served } => self.local_sized(key, served, &mut effects)?,
             Input::SendReady { key, hold } => {
-                self.request_send(key, hold, None, &mut effects);
-            }
-            Input::AnthropicSendReady { key, effort } => {
-                self.request_send(key, None, Some(effort), &mut effects);
+                self.request_send(key, hold, &mut effects);
             }
             Input::ScreenGrantStored { lease, result } => {
                 self.screen_grant_stored(lease, result, &mut effects)?;
@@ -2394,6 +2392,7 @@ impl Coordinator {
             sent_on,
             sent: Vec::new(),
             key_granted: false,
+            chatgpt_granted: false,
             picture_recipient: None,
             key_digest: None,
             finding,

@@ -1269,6 +1269,50 @@ fn a_drawing_shell_asks_the_draw_fixture_only_once_its_stage_is_warmed_or_stoppe
     }
 }
 
+#[test]
+fn a_narrated_draw_fixture_waits_for_this_pairs_spoken_replies() {
+    use kumochi_protocol::message::{PartState, VoiceView};
+
+    let (link, sent) = LinkHandle::recording();
+    let (painter, stage) = stage::painter();
+    let now = Instant::now();
+    let dir = crate::scratch::dir("draw-voice-wait");
+    let onsets = dir.join("onsets");
+    let drawings = Drawings::new(staged(), painter, Box::new(|_| {}), system_dark)
+        .narrated(std::fs::File::create_new(onsets).unwrap());
+    let mut shell = Shell::drawing(link, drawings);
+    let bind = shell.start(WIRED, now).expect("wired");
+    assert!(shell.native(answered(&bind), now).is_none(), "bound");
+    let place = shell.settings(Position::Center, now).expect("asked");
+    assert!(shell.native(answered(&place), now).is_none(), "placed");
+    shell.fixture = Some("Draw the timing fixture.");
+    let asked = |sent: &Receiver<DataToBrain>| {
+        std::iter::from_fn(|| sent.try_recv().ok())
+            .filter(|frame| matches!(frame, DataToBrain::TextSubmit { .. }))
+            .count()
+    };
+    let voice = |generation, spoken_replies| LinkEvent::Voice {
+        generation,
+        view: VoiceView {
+            speech_input: PartState::Ready,
+            spoken_replies,
+            multilingual: None,
+            gpu: None,
+        },
+    };
+    let _ = shell.apply(LinkEvent::Connected(session(1)));
+    let _ = shell.apply(settings_at(1, DockPosition::Center));
+    let _ = shell.apply(LinkEvent::TextReady { generation: 1 });
+    shell.stage(stage.report(StageReport::Warmed));
+    assert_eq!(asked(&sent), 0, "warm, but no word of the voice yet");
+    let _ = shell.apply(voice(1, PartState::NotInstalled));
+    assert_eq!(asked(&sent), 0, "its first sentence would go unspoken");
+    let _ = shell.apply(voice(2, PartState::Ready));
+    assert_eq!(asked(&sent), 0, "another pair's voice isn't this one's");
+    let _ = shell.apply(voice(1, PartState::Ready));
+    assert_eq!(asked(&sent), 1);
+}
+
 fn asks_the_draw_fixture_after(report: StageReport, why: &str) {
     let (link, sent) = LinkHandle::recording();
     let (painter, stage) = stage::painter();
@@ -1642,6 +1686,20 @@ mod picker {
     }
 
     #[test]
+    fn a_key_without_the_wanted_level_shows_provider_default_without_a_write() {
+        let mut opened = offered(choice("sonnet", High, AnthropicKey));
+        let _ = opened
+            .shell
+            .apply(catalog(AnthropicKey, &[("sonnet", "Sonnet", &[Low])]));
+        let shown = opened.step().0.unwrap().chip.model;
+        assert_eq!(
+            crate::ui::picker::chip_text(&shown),
+            "Sonnet · Provider default"
+        );
+        assert_eq!(controls_of(&opened.controls), []);
+    }
+
+    #[test]
     fn the_chip_opens_the_picker_and_each_pick_writes_kumos_default() {
         let mut opened = offered(choice("gpt-a", High, ChatGpt));
         let composer = opened.step().0.expect("the catalogs name the chip");
@@ -1649,7 +1707,7 @@ mod picker {
             composer.chip.model,
             ModelShown::Model {
                 name: "Luna".into(),
-                effort: Some(High)
+                effort: Some(Text::EffortHigh)
             }
         );
         assert_eq!(composer.chip.picker, None);
@@ -1679,7 +1737,7 @@ mod picker {
             composer.chip.model,
             ModelShown::Model {
                 name: "Opus".into(),
-                effort: Some(High)
+                effort: Some(Text::EffortHigh)
             }
         );
         assert_eq!(
@@ -1699,7 +1757,7 @@ mod picker {
             composer.chip.model,
             ModelShown::Model {
                 name: "Opus".into(),
-                effort: Some(Medium)
+                effort: Some(Text::EffortMedium)
             }
         );
     }
@@ -1768,6 +1826,10 @@ mod picker {
 
         for (cause, opens) in [
             (HistoryFailureCause::AnthropicRetention, true),
+            (HistoryFailureCause::ChatGptUnsupported, true),
+            (HistoryFailureCause::ChatGptInvalid, true),
+            (HistoryFailureCause::AnthropicInvalid, true),
+            (HistoryFailureCause::ClaudeCodeInvalid, true),
             (HistoryFailureCause::AnthropicCredit, false),
         ] {
             let failure = HistoryFailure {
@@ -1778,6 +1840,9 @@ mod picker {
                 PageEventKind::ConnectionFailed {
                     failure,
                     screen: None,
+                },
+                PageEventKind::FailedLocal {
+                    failure: Some(failure),
                 },
                 PageEventKind::Repeated {
                     how: RepeatHow::AskAgain,
@@ -1896,7 +1961,7 @@ mod picker {
             opened.step().0.map(|c| c.chip.model),
             Some(ModelShown::Model {
                 name: "Luna".into(),
-                effort: Some(High)
+                effort: Some(Text::EffortHigh)
             })
         );
     }
@@ -1934,7 +1999,7 @@ mod picker {
     fn model(name: &str, effort: Effort) -> ModelShown {
         ModelShown::Model {
             name: name.into(),
-            effort: Some(effort),
+            effort: Some(kumochi_shell_core::picker::effort_name(effort)),
         }
     }
 

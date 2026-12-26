@@ -797,7 +797,7 @@ async fn only_a_whole_error_object_proves_the_message_was_refused() {
             Whole,
         ),
         (401, b"{", Kind::Authentication, AfterUpload),
-        (402, b"", Kind::Credit, AfterUpload),
+        (402, b"", Kind::Billing, AfterUpload),
         (503, b"{", Kind::Api, AfterUpload),
         (503, b"", Kind::Api, AfterUpload),
         (503, b"{}", Kind::Api, AfterUpload),

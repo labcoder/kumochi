@@ -9,6 +9,7 @@ use kumochi_protocol::BUILD_ID;
 use kumochi_protocol::constants::ParentBoundStart;
 use kumochi_protocol::frame::FrameError;
 use kumochi_protocol::message::{AudioSession, ControlToShell, Hello, IssueSession};
+use kumochi_storage::{InstanceItem, Role};
 
 use super::{
     Connection, Failed, HANDSHAKE_TIMEOUT, LinkError, check_attempt, handshake_pair, not_spawned,
@@ -30,14 +31,15 @@ impl LinkError {
     }
 }
 
-/// Starts a parent-bound brain as the shell's child and connects over its pair,
-/// all by `deadline`: READY, then `at_ready` when there is one, then the instance item from the
-/// Keychain, then the initiator. Returns the connection and the child's owner, which retires the
-/// child when dropped.
+/// Admits this process to the instance item as the shell, then starts a parent-bound brain as its
+/// child and connects over its pair, all by `deadline`: READY, then `at_ready` when there is one,
+/// then the item from the Keychain, then the initiator. Returns the connection and the child's
+/// owner, which retires the child when dropped.
 ///
 /// # Errors
-/// `Quitting` when Quit came first, `Launch` when no child started, `Busy` when the child
-/// exited as another session's brain holds this user's instance, or why the pair failed.
+/// `Item`, with no child started, when this shell isn't entitled to the item, `Quitting` when Quit
+/// came first, `Launch` when no child started, `Busy` when the child exited as another session's
+/// brain holds this user's instance, or why the pair failed.
 #[expect(
     clippy::too_many_arguments,
     reason = "the pair attempt's brain, identity, deadline, metrics, first touch and replay"
@@ -54,11 +56,13 @@ pub(crate) fn connect_pair(
     start: ParentBoundStart,
 ) -> Result<(Connection, crate::platform::child::ChildOwner), Failed> {
     check_attempt(Some(deadline)).map_err(not_spawned)?;
+    let item =
+        InstanceItem::admit(Role::Shell).map_err(|error| not_spawned(LinkError::Item(error)))?;
     connect_pair_with(
         |by| crate::platform::unix::child::start_brain(brain, word, start, by),
         crate::platform::unix::core_dumps::limit_core_dumps,
         || at_ready.map_or(Ok(ReadyAccess::Ordinary), AtReady::run),
-        crate::platform::unix::instance::read_instance,
+        |into| item.read(into),
         channel,
         audio,
         repair_of,

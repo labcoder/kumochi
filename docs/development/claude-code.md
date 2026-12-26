@@ -568,9 +568,10 @@ What the sweep leaves, and why it stays small (seen on the reference machine by 
 
 `engines/claude_code/launch.rs` runs one question on one launch. `runtime/claude.rs` owns the
 attempts. A run's round, or a title or summary job, whose choice names Claude Code asks one: the
-runtime's `Brain::owned_engine` calls `Claude::question` for both. It uses one of `MODELS`'
-aliases for `--model` and maps the chosen effort to its CLI word (`low`, `medium`, `high`, `xhigh`,
-`max`) only if that alias lists it. It fixes the snapshot's tool offer and takes a fresh attempt. A
+runtime's `Brain::owned_engine` calls `Claude::question` for both. Admission requires an exact
+model and level from the catalog. The launcher checks the same pair against `MODELS` before
+passing the alias as `--model` and mapping the level to its CLI word (`low`, `medium`, `high`,
+`xhigh`, `max`). It fixes the snapshot's tool offer and takes a fresh attempt. A
 refusal becomes a round that fails at once through `Unserved`: with Claude Code's own reason while
 no launch would be admitted, and otherwise with the refusal's: `ModelUnavailable` with Open
 Settings for an unlisted alias or effort, `ClaudeCodeBusy` with Retry while the lane's queue is
@@ -656,8 +657,11 @@ hears the current list if it isn't empty, and nothing before Claude Code's first
   two reach the core doesn't matter. A failed start check fails only its question: the view stays
   `Ready`, so the next question launches again. A report from an attempt that was replaced
   changes nothing, and a find leaves launches alone, so an attempt can outlive its generation.
-- **Provider failure is not a sign-out verdict.** If a seeded question returns
-  `Failed(Provider)`, record the failure before waiting for usage delivery, then
+- **Provider failure is not a sign-out verdict.** A failed result can carry forward the last
+  top-level `assistant.error` code for authentication, account access, billing, throttling,
+  overload or invalid input. A new message replaces it; a successful result ignores it.
+  Neither assistant text, result prose nor a rate-limit event is a diagnosis. For both named
+  and unnamed provider failures, record the failure before waiting for usage delivery, then
   retire its launch and ask the same lane for one `auth status --json`. The lane
   uses the earlier of the question and its owning build or job's deadline, and
   stops on cancellation or Quit. The same deadline bounds the Windows process-start

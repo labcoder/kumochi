@@ -491,9 +491,9 @@ fn chatgpt_inline_and_its_rebuild_use_the_same_granted_effort() {
         assert_eq!(body["model"], "sparse");
         assert_eq!(body["reasoning"]["effort"], "high");
     };
-    core.handle(catalog(Effort::Medium)).unwrap();
     assert_body(&core.handle(Input::CompactBuilt(done)).unwrap(), 2);
     assert_eq!(core.handle(ready(2)), Ok(granted(2)));
+    core.handle(catalog(Effort::Medium)).unwrap();
     core.handle(Input::SendSettled {
         lease: LeaseId {
             key: SendKey::Build(key(2)),
@@ -571,7 +571,7 @@ fn compacting_on(kind: kumochi_protocol::message::ConnectionKind) -> Coordinator
             models: vec![ModelInfo {
                 slug: ModelSlug::new("haiku").expect("slug"),
                 display_name: ModelName::new("Haiku").expect("name"),
-                supported_efforts: None,
+                supported_efforts: kumochi_protocol::message::EffortSet::new([Effort::Low]),
             }],
             trusted_draw: false,
             images: Some(Vec::new()),
@@ -644,6 +644,41 @@ const REFUSED_UNSENT: Failure = Failure::Connection(kumochi_protocol::message::H
     cause: kumochi_protocol::message::HistoryFailureCause::Refused,
     delivery: kumochi_protocol::message::DeliveryProof::NotSent,
 });
+
+#[test]
+fn a_refused_rewrite_does_not_blame_the_message_but_keeps_account_causes() {
+    use crate::engines::EngineFailure;
+    use kumochi_protocol::message::{
+        ConnectionKind, DeliveryProof, ErrorKey, HistoryFailure, HistoryFailureCause,
+    };
+
+    for (key, shown, cause) in [
+        (
+            ErrorKey::ClaudeCodeInvalid,
+            ErrorKey::RequestRefused,
+            HistoryFailureCause::Refused,
+        ),
+        (
+            ErrorKey::ClaudeCodeBilling,
+            ErrorKey::ClaudeCodeBilling,
+            HistoryFailureCause::ClaudeCodeBilling,
+        ),
+    ] {
+        let mut core = compacting_on(ConnectionKind::ClaudeCode);
+        let finish = Finish::Failed(EngineFailure::ClaudeProvider(key));
+        let failure = Failure::Connection(HistoryFailure {
+            cause,
+            delivery: DeliveryProof::NotSent,
+        });
+        assert_eq!(
+            core.handle(engine(
+                super::engine_key(&core, R),
+                TurnEvent::Finished(finish)
+            )),
+            Ok(failed_with(failure, shown.into()))
+        );
+    }
+}
 
 /// A compaction question Claude Code refuses fails the run, and writes no summary.
 #[test]

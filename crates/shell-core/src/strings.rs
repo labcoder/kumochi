@@ -220,7 +220,24 @@ texts! {
     ChatCauseChatGptSignedOut => "chat-cause-chatgpt-signed-out",
     ChatCauseChatGptUnreachable => "chat-cause-chatgpt-unreachable",
     ChatCauseAnthropicUnreachable => "chat-cause-anthropic-unreachable",
-    ChatCauseAnthropicCredit => "chat-cause-anthropic-credit",
+    PeekChatGptPlanOffline => "error-chatgpt-plan-offline",
+    PeekChatGptUnsupported => "error-chatgpt-unsupported",
+    PeekChatGptInvalid => "error-chatgpt-invalid",
+    PeekAnthropicSpendLimit => "error-anthropic-spend-limit",
+    PeekAnthropicBilling => "error-anthropic-billing",
+    PeekAnthropicPermission => "error-anthropic-permission",
+    PeekAnthropicTooLarge => "error-anthropic-too-large",
+    PeekAnthropicInvalid => "error-anthropic-invalid",
+    PeekAnthropicBusy => "error-anthropic-busy",
+    PeekClaudeCodeBilling => "error-claude-billing",
+    PeekClaudeCodeAuth => "error-claude-auth",
+    PeekClaudeCodeAccess => "error-claude-access",
+    PeekClaudeCodeRateLimited => "error-claude-rate-limited",
+    PeekClaudeCodeInvalid => "error-claude-invalid",
+    PeekClaudeCodeOverloaded => "error-claude-overloaded",
+    PeekPlanUnavailable => "error-plan-unavailable",
+    PeekAccountMisconfigured => "error-account-misconfigured",
+    PeekAnthropicRateLimited => "error-anthropic-rate-limited",
     ChatCauseAnthropicRetention => "error-anthropic-retention",
     ChatCauseClaudeSignedOut => "chat-cause-claude-signed-out",
     ChatCauseLiveBudgetSpent => "chat-cause-live-budget-spent",
@@ -611,6 +628,7 @@ texts! {
     EffortHigh => "effort-high",
     EffortXHigh => "effort-xhigh",
     EffortMax => "effort-max",
+    EffortProviderDefault => "effort-provider-default",
     PrivacyTracking => "privacy-tracking",
     PrivacyTrackingHelp => "privacy-tracking-help",
     PrivacyFiles => "privacy-files",
@@ -1093,6 +1111,8 @@ texts! {
     AnthropicProvider => "anthropic-provider",
     AnthropicInlineIntro => "anthropic-inline-intro",
     AnthropicVerifyFirst => "anthropic-verify-first",
+    AnthropicCheckingSaved => "anthropic-checking-saved",
+    AnthropicEntryUnavailable => "anthropic-entry-unavailable",
     AnthropicPlaceholder => "anthropic-placeholder",
     AnthropicSubmit => "anthropic-submit",
     AnthropicVerified => "anthropic-verified",
@@ -1741,6 +1761,9 @@ const fn error_id(key: ErrorKey) -> &'static str {
         ErrorKey::UsageLimit => "error-usage-limit",
         ErrorKey::AccountRefused => "error-account-refused",
         ErrorKey::RequestRefused => "error-request-refused",
+        ErrorKey::ChatGptPlanOffline => Text::PeekChatGptPlanOffline.id(),
+        ErrorKey::ChatGptUnsupported => Text::PeekChatGptUnsupported.id(),
+        ErrorKey::ChatGptInvalid => Text::PeekChatGptInvalid.id(),
         ErrorKey::ResponseUnreadable => "error-response-unreadable",
         ErrorKey::SignInNeeded => "error-sign-in-needed",
         ErrorKey::ModelUnavailable => "error-model-unavailable",
@@ -1774,6 +1797,12 @@ const fn error_id(key: ErrorKey) -> &'static str {
         ErrorKey::AnthropicCredit => "error-anthropic-credit",
         ErrorKey::AnthropicAnswerLimit => "error-anthropic-answer-limit",
         ErrorKey::AnthropicRetention => "error-anthropic-retention",
+        ErrorKey::AnthropicSpendLimit => Text::PeekAnthropicSpendLimit.id(),
+        ErrorKey::AnthropicBilling => Text::PeekAnthropicBilling.id(),
+        ErrorKey::AnthropicPermission => Text::PeekAnthropicPermission.id(),
+        ErrorKey::AnthropicTooLarge => Text::PeekAnthropicTooLarge.id(),
+        ErrorKey::AnthropicInvalid => Text::PeekAnthropicInvalid.id(),
+        ErrorKey::AnthropicBusy => Text::PeekAnthropicBusy.id(),
 
         // Claude Code
         ErrorKey::ClaudeCodeNotFound => "error-claude-code-not-found",
@@ -1785,6 +1814,12 @@ const fn error_id(key: ErrorKey) -> &'static str {
         ErrorKey::ClaudeCodeUnavailable => "error-claude-code-unavailable",
         ErrorKey::ClaudeCodeBusy => "error-claude-code-busy",
         ErrorKey::ClaudeCodeDrawAsText => "error-claude-code-draw-as-text",
+        ErrorKey::ClaudeCodeBilling => Text::PeekClaudeCodeBilling.id(),
+        ErrorKey::ClaudeCodeAuth => Text::PeekClaudeCodeAuth.id(),
+        ErrorKey::ClaudeCodeAccess => Text::PeekClaudeCodeAccess.id(),
+        ErrorKey::ClaudeCodeRateLimited => Text::PeekClaudeCodeRateLimited.id(),
+        ErrorKey::ClaudeCodeInvalid => Text::PeekClaudeCodeInvalid.id(),
+        ErrorKey::ClaudeCodeOverloaded => Text::PeekClaudeCodeOverloaded.id(),
 
         // Voice
         ErrorKey::VoiceNoSpace => "error-voice-no-space",
@@ -1801,6 +1836,8 @@ const fn error_id(key: ErrorKey) -> &'static str {
         ErrorKey::ScreenUnavailable => "error-screen-unavailable",
         ErrorKey::ScreenPictureStopped => "error-screen-picture-stopped",
         ErrorKey::ScreenConnectionChanged => "error-screen-connection-changed",
+        ErrorKey::ScreenDisplayChanged => "error-screen-display-changed",
+        ErrorKey::ScreenMirrored => "error-screen-mirrored",
         ErrorKey::ConnectionNeeded => "error-connection-needed",
         ErrorKey::LiveBudgetSpent => "error-live-budget-spent",
     }
@@ -2268,6 +2305,14 @@ mod tests {
         assert_eq!(
             text(ErrorKey::ScreenConnectionChanged),
             "Claude Code's connection changed during this answer, so it was stopped. The screenshot may already have reached the model."
+        );
+        assert_eq!(
+            text(ErrorKey::ScreenDisplayChanged),
+            "Your screen couldn't be included: the display changed. Nothing was sent."
+        );
+        assert_eq!(
+            text(ErrorKey::ScreenMirrored),
+            "Your screen couldn't be included: screenshots don't work on a mirrored display yet. Nothing was sent."
         );
     }
 

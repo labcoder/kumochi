@@ -562,7 +562,7 @@ fn a_narrow_box_with_large_text_keeps_every_control_whole() {
             chip: ChipShown {
                 model: ModelShown::Model {
                     name: model.into(),
-                    effort: Some(kumochi_protocol::message::Effort::XHigh),
+                    effort: Some(kumochi_shell_core::strings::Text::EffortXHigh),
                 },
                 ..ChipShown::default()
             },

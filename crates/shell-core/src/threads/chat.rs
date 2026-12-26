@@ -778,15 +778,7 @@ fn repeat(kind: &PageEventKind) -> Option<RepeatHow> {
         PageEventKind::FailedUser | PageEventKind::FailedHeldTurn { .. } => None,
         _ => return None,
     };
-    match failure.map(|failure| failure.delivery) {
-        Some(DeliveryProof::NotSent) => Some(RepeatHow::TryAgain),
-        Some(DeliveryProof::PartialAnswer | DeliveryProof::Unproven) | None => {
-            Some(RepeatHow::AskAgain)
-        }
-        Some(DeliveryProof::NotAccepted) => failure
-            .filter(|failure| failure.cause == HistoryFailureCause::Refused)
-            .map(|_| RepeatHow::TryAgain),
-    }
+    RepeatHow::offered(failure)
 }
 
 fn project_event(

@@ -22,11 +22,20 @@ sealed `AnthropicConnect` marker; the Responses connector does not. The Messages
 that marker rather than accepting an arbitrary connector or URL. Tests inspect an in-memory
 ClientHello; they make no provider call.
 
-`ProviderFailure` keeps a bounded private error body and exposes only closed categories,
-recovery advice and localized error keys/actions. Authentication and permission failures ask
-the user to check settings; rate limits and transient failures advise retry later. Billing
-errors map to credit exhaustion, including only the exact documented legacy HTTP 400
-`invalid_request_error` message. A 400 `invalid_request_error` with the one sentence Anthropic
+`ProviderFailure` classifies a bounded body once, then drops it. It keeps the status, closed
+category and whether the object was a whole refusal, separately from proof of delivery.
+Only authentication rejects the key. Permission, size and billing failures have separate
+messages. Only the exact legacy 400 credit error says the account ran out of credit.
+
+Two [spending limits](https://platform.claude.com/docs/en/api/rate-limits#spend-limits) look
+like other failures. On a 400 `invalid_request_error` only the documented organization or
+workspace sentence start, at a word boundary, names a customer-set limit. On a 429
+`rate_limit_error` only `error.details.error_code` of `enforced_spend_limit_reached` or
+`contract_spend_limit_reached` names a tier or contract cap. Neither offers a retry of
+a rejected message. Both permit local fallback under the same delivery checks.
+Other rate limits and overload advise retry later.
+
+A 400 `invalid_request_error` with the one sentence Anthropic
 [documents](https://platform.claude.com/docs/en/api/errors) for a model that needs data retention, in
 any letter case, is `AnthropicRetention`. It carries no action, since none opens the model picker;
 the saved message's row in Chat does. Unknown text stays a generic request refusal. Context
@@ -183,12 +192,12 @@ block carries the only `cache_control` breakpoint, so the tools and the instruct
 cached prefix and stay identical across turns. The body has no `thinking` field, so the listed
 models use adaptive thinking. A reply can carry signed thinking blocks before its calls.
 
-The key's checked catalog must still offer the selected model. Its exact advertised effort set
-controls whether the selected level goes on the wire; otherwise the field is omitted and the
-provider chooses its default without rewriting the saved choice. A tool continuation keeps the
-sent prefix, including its effort or absence. The send lease checks the body's explicit effort
-against the current catalog for that exact model, also after picture authorization. A refresh
-that withdraws the effort before the grant drops the body unsent.
+The coordinator admits the selected model and pins the requested effort only if advertised.
+Otherwise it omits the field for the provider default, even if the catalog later adds the
+level. The encoder takes that decision unchanged. A tool continuation keeps the sent prefix,
+including its effort or absence. Withdrawal of the model or explicit level in a ready catalog
+fails with `ModelUnavailable` both before a continuation is built and at the send grant,
+including after picture authorization. The body stays unsent.
 
 The cap is sized from recorded replies, not derived from a bound. At 2,048, Haiku 5.5 spent up to
 1,966 tokens thinking and was cut off before or while writing its `draw` call; the largest drawing

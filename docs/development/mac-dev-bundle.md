@@ -1,7 +1,8 @@
 # macOS bundles
 
 A signed, provisioned bundle is the only way the brain gets its data protection keychain groups
-on macOS: an unsigned or ad-hoc Cargo build can't hold them, so it stays refused. `cargo xtask
+on macOS: an unsigned or ad-hoc Cargo build can't hold them, so its shell opens but starts no
+brain, and its brain refuses before it makes or locks a data folder. `cargo xtask
 mac-bundle` builds that bundle for the Dev edition by default. It's for development on a Mac
 you've provisioned. `--beta` stages the distinct Release edition with a Developer ID Application
 certificate and two Release Developer ID profiles. That is packaging only: the Release shell and
@@ -277,6 +278,20 @@ flowchart LR
   whole group is stopped once and the task fails, so a prompt nobody answers doesn't hang it, and
   a pipe a helper outside the group keeps open fails it 2 s later. The Cargo build gets 30
   minutes the same way, so a hung build fails the task; only `date` isn't bounded.
+
+## Picture helper container
+
+The [dormant picture helper](processes.md#the-dormant-mac-picture-helper) isn't installed by
+this task. Its only entitlement is App Sandbox, never the brain's Keychain grants or sandbox
+inheritance. Its edition's `AppleIds::picture` names a separate, writable
+`~/Library/Containers/<identifier>` even if the worker writes no files itself.
+
+Removal (OSC-2037) must account for that container independently of whether the person keeps
+chats. Stop new starts, wait for exclusive use, then remove only the verified container for
+this edition without following links into the person's folders. If macOS needs consent,
+denies access or the worker is still alive, leave removal incomplete and tell the person
+what remains. Moving the app to the Trash does not prove the container is gone. The hosted
+test inventories it and leaves disposal to the runner, not an unsandboxed recursive delete.
 
 ## Notarization
 

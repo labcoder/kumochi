@@ -127,7 +127,9 @@ and after it a restore is asked for every receipt held, because an unanswered ex
 been applied. An answer or a proof of destruction that comes at or after the bound grants
 nothing, whether or not the timer has fired yet. A surface opened under a granted lease is
 snapshotted and excluded on its own, with no bound but the lease's lifetime, and the lease isn't
-live until that surface is covered or proved gone. The lifetime ends when its owner's timer
+live until that surface is covered or proved gone. The drawing host's open under a lease covers
+it before it shows, so it joins with its receipt and no snapshot, and a revoke puts it back even
+in the snapshot phase. The lifetime ends when its owner's timer
 fires, as before. A driver applies each surface's asks in the order it took them, reads a slot's
 receipt when it takes the ask, and drives a lease one way only: by the four calls or by asks and
 answers.
@@ -175,6 +177,16 @@ requests fence new captures and revoke the current lease before asking the UI to
 surface. If a release was published, the pump waits for the matching capture to finish or
 its lease deadline rather than treating the lapse notification as proof of retirement. The
 menu's return or the question's native hide or destruction receipt then clears the fence.
+
+On the Mac the lease changes no window and restores none. Kumochi relies on no per-window switch
+there: the worker leaves the shell's whole application out through its content filter, or refuses
+`Excluded` ([Capture under a ticket](#capture-under-a-ticket)). A slot's answer says only that its
+marker found its window in the shell's process, and the drawing host's cover that main made its
+panel there ([shell-nsh.md](shell-nsh.md#capture-exclusion),
+[render.md](render.md#the-macs-host-panels-owned-on-main)). So on the Mac "covered" means that
+every surface the shell shows belongs to the process the worker leaves out. The tray menu and the
+quit question keep their fences. No real frame has shown this yet, and nothing asks for a lease on
+the Mac until its capture is switched on.
 
 Known limits. Restoration isn't tied to native source drain or worker exit: the timer restores
 at three seconds whatever the worker is doing, and only the lapse keeps a later frame out of a
