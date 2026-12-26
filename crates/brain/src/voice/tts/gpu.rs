@@ -71,20 +71,30 @@ pub(super) fn frames<'a>(
                     biased;
                     _ = generation.wait_for(|g| *g != speak.generation) => return None,
                     () = speak.out.closed() => return None,
-                    next = tokio::time::timeout_at(due, speech.next()) => next.ok().flatten().unwrap_or(Err(crate::voice_gpu::GpuVoiceError::WorkerLost)),
+                    next = tokio::time::timeout_at(due, speech.next()) => next,
                 })
             });
-            let next = next?;
             // `timeout_at` still takes a reply that was ready by the time it was polled, so what
             // came after the opening's deadline is refused here.
+            let next = match next? {
+                Ok(Some(Ok(spoken))) => Some(spoken),
+                Err(_) => None,
+                _ => return Some(Err(TtsError::Synthesis)),
+            };
             if let Some((_, lacking)) = opening
                 && Instant::now() >= due
             {
+                if next.is_none() && held.is_empty() && voice.admission().pending_cancels != 0 {
+                    return Some(Err(TtsError::Cancelling));
+                }
                 tracing::warn!(lacking, "the GPU voice missed its opening deadline");
                 return Some(Err(TtsError::SlowOpening));
             }
+            let Some(next) = next else {
+                return Some(Err(TtsError::Synthesis));
+            };
             match next {
-                Ok(Spoken::Pcm(pcm)) => {
+                Spoken::Pcm(pcm) => {
                     silent = false;
                     if let Some((_, lacking)) = &mut opening {
                         *lacking = lacking.saturating_sub(pcm.len());
@@ -101,14 +111,13 @@ pub(super) fn frames<'a>(
                             .collect(),
                     );
                 }
-                Ok(Spoken::Done(end)) => match end {
+                Spoken::Done(end) => match end {
                     End::Spoken if !silent => active = None,
                     End::Capped => return Some(Err(TtsError::TooLong)),
                     End::Spoken | End::Cancelled | End::Superseded => {
                         return Some(Err(TtsError::Synthesis));
                     }
                 },
-                Err(_) => return Some(Err(TtsError::Synthesis)),
             }
         }
     })

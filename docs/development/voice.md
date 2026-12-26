@@ -849,8 +849,10 @@ retiring the worker. A Speak with words that ends without a sound also counts as
 Once any audio was forwarded, a failure, including speech cut at its length limit, ends the
 reply's speech rather than changing voices. Even a newly loaded worker has already spoken during
 warm-up. It can miss one opening: the slow Speak is cancelled and the CPU takes that reply, but
-the worker stays ready for the next one. A delivered opening earns the allowance back. A second
-consecutive miss or a different synthesis failure retires the worker. Stop doesn't count as a miss.
+the next reply or Play still gets its own 0.4 s try. If it gets no reply while an earlier Cancel
+is outstanding, the CPU speaks again without counting that same stall twice. A Cancel unanswered
+for 60 s costs the worker. Otherwise a second consecutive miss or a different synthesis failure
+retires it. A delivered opening earns the allowance back. Stop doesn't count as a miss.
 The installer automatically reloads a lost worker once per session or explicit retry. Replies
 use the CPU until the reload succeeds. The replacement can also miss once. If it retires with
 no reload left, the GPU voice waits for Retry or a restart.
