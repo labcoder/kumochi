@@ -30,7 +30,7 @@ use crate::coordinator::{
     Audience, ClearMainKey, Input, LocalArrival, MainChatStored, ScreenGrantRefusal, StoreOp,
 };
 use crate::dispatch::Committed;
-use crate::platform::SessionLock;
+use crate::platform::{InstanceLock, SessionLock};
 use crate::store::{
     Begun, Cancel, Claim, Copied, Deletion, EventKind, LocalBind, LocalClaim, NewEvent, Side,
     Store, StoreError, Swap, UnsentScreen, cleared_body,
@@ -40,6 +40,7 @@ use page_reader::{Barrier, Checkpoints, Exit, Read};
 
 /// How often the thread looks at a running helper.
 const POLL: Duration = Duration::from_millis(50);
+const READ_RETRY: Duration = Duration::from_secs(1);
 /// Free space a copy leaves for foreground writes [guess]. shortcut: the snapshot's FTS rebuild
 /// may grow it by about the index's size before old segments are freed, which this doesn't
 /// count; add `events_fts_idx`'s size once indexes near 256 MiB.
@@ -184,6 +185,7 @@ impl Job {
 /// The purge's side of the thread: what's running and when to try next.
 struct Purger {
     schedule: Schedule,
+    custody: Option<Arc<InstanceLock>>,
     next: Option<Instant>,
     retry: Duration,
     job: Option<Job>,
@@ -200,13 +202,14 @@ struct Purger {
 
 impl Purger {
     /// Due at once when a purge is owed or its files are left from an earlier session.
-    fn new(schedule: Schedule, store: &Store) -> Self {
+    fn holding(schedule: Schedule, store: &Store, custody: Option<Arc<InstanceLock>>) -> Self {
         let due = store.purge_pending() || store.leftovers().exist();
         let store_swap = schedule.store_swap;
         Self {
             retry: schedule.first_retry,
             next: due.then(Instant::now),
             schedule,
+            custody,
             job: None,
             swap: None,
             side: store.side(),
@@ -254,7 +257,7 @@ impl Purger {
         if self.swap.take().is_some() {
             self.remove(store, Some(Attempt::Stale));
         }
-        if self.job.is_none() && store.purge_pending() {
+        if self.job.is_none() && store.serving() && store.purge_pending() {
             if self.unsupported {
                 self.answer_unsupported_clear();
             } else {
@@ -311,6 +314,11 @@ impl Purger {
     /// Swaps the copy in. While a side connection is in use it waits, polled, up to `SWAP_WAIT`
     /// since `since`, and none starts new work meanwhile.
     fn try_swap(&mut self, store: &mut Store, copied: Copied, since: Instant) {
+        if self.custody.as_ref().is_some_and(|lock| !lock.intact()) {
+            tracing::warn!("the history folder changed; cleanup will retry later");
+            self.side.end_swap();
+            return self.settle(Attempt::Failed, store);
+        }
         let attempt = match store.swap(&copied) {
             Ok(Swap::Blocked) if since.elapsed() < SWAP_WAIT => {
                 #[cfg(test)]
@@ -326,6 +334,9 @@ impl Purger {
             Err(error) => failed(&error),
         };
         self.side.end_swap();
+        if !store.serving() {
+            return self.settle(attempt, store);
+        }
         // The old store, or the copy the swap didn't use, is left to remove.
         self.remove(store, Some(attempt));
     }
@@ -333,8 +344,9 @@ impl Purger {
     /// Removes what an earlier attempt left, or else copies the store if a purge is owed, no
     /// run is active and the volume has room.
     fn start(&mut self, store: &mut Store) {
-        if let Err(error) = store.reconnect() {
-            return self.settle(failed(&error), store);
+        if store.reconnect().is_err() {
+            // The swap logged the failure; don't repeat it every second while reads are down.
+            return self.settle(Attempt::Failed, store);
         }
         if store.leftovers().exist() {
             return self.remove(store, None);
@@ -353,7 +365,10 @@ impl Purger {
         };
         match (self.schedule.free_space)(owed.folder()) {
             Ok(free) if free >= owed.needs().saturating_add(RESERVE) => {}
-            Ok(_) => return self.settle(Attempt::NoRoom, store),
+            Ok(_) => {
+                tracing::warn!("not enough space for history cleanup; it will retry later");
+                return self.settle(Attempt::NoRoom, store);
+            }
             Err(error) => return self.settle(failed(&StoreError::Purge(error)), store),
         }
         #[cfg(test)]
@@ -388,14 +403,20 @@ impl Purger {
         }
     }
 
-    fn settle(&mut self, attempt: Attempt, store: &Store) {
+    fn settle(&mut self, mut attempt: Attempt, store: &Store) {
         let now = Instant::now();
-        let clean =
-            attempt == Attempt::Done && !store.purge_pending() && !store.leftovers().exist();
+        let mut clean = false;
+        if attempt == Attempt::Done {
+            match store.purge_finished() {
+                Ok(finished) => clean = finished,
+                Err(error) => attempt = failed(&error),
+            }
+        }
         self.next = match attempt {
             // A deletion while the files were removed owes another purge.
             Attempt::Done => (!clean).then(|| now + self.schedule.quiet),
             Attempt::Busy | Attempt::Unsupported => None,
+            Attempt::Failed if !store.serving() => Some(now + READ_RETRY),
             Attempt::Stale | Attempt::Blocked | Attempt::NoRoom | Attempt::Failed => {
                 let at = now + self.retry;
                 self.retry = (self.retry * 2).min(self.schedule.last_retry);
@@ -507,7 +528,7 @@ impl StoreThread {
         )?;
         #[cfg(test)]
         let after_close = schedule.after_close.take();
-        let mut purger = Purger::new(schedule, &store);
+        let mut purger = Purger::holding(schedule, &store, custody.shared_custody().cloned());
         let history_cleanup = purger.history_cleanup.subscribe();
         thread::Builder::new()
             .name("store".to_owned())

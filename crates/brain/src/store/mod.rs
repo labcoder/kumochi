@@ -475,6 +475,9 @@ impl Store {
         if retired(path) {
             return Err(StoreError::Retired);
         }
+        if !purge::missing(&purge::old(path)) {
+            crate::platform::confirm_purge(path).map_err(StoreError::Purge)?;
+        }
         // At startup a busy file, at any step, means another connection holds it.
         let (conn, purge_pending) = admit(path, create).map_err(|error| match error {
             StoreError::Sql(sql)
@@ -514,6 +517,7 @@ impl Store {
 
     /// Opens the file again, reading its owed purge, while the side connections are held.
     fn reopen(&mut self) -> Result<(), StoreError> {
+        crate::platform::confirm_purge(&self.path).map_err(StoreError::Purge)?;
         let conn = connect(&self.path, OpenFlags::empty())?;
         schema::require_current(&conn)?;
         self.purge_pending = owes(&conn)?;
@@ -530,6 +534,11 @@ impl Store {
     /// Whether a deletion's purge is still owed.
     pub fn purge_pending(&self) -> bool {
         self.purge_pending
+    }
+
+    /// Whether the live file is confirmed and open after a swap.
+    pub(crate) fn serving(&self) -> bool {
+        self.serving
     }
 
     /// The recovery scan (architecture v1 §2.3): runs left active become `failed(crash)`,

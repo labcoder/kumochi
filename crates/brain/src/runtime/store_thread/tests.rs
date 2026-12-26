@@ -20,6 +20,12 @@ use crate::platform::{SessionLock, SessionLockError};
 use crate::store::{Cancel, Pause, Pauses, Point, RunEnd, SceneTarget, Store, Swap, UnsentScreen};
 use crate::test_support::Scratch;
 
+impl Purger {
+    pub(super) fn new(schedule: Schedule, store: &Store) -> Self {
+        Self::holding(schedule, store, None)
+    }
+}
+
 /// A store owing the purge of its deleted thread 1.
 pub(super) fn owing(scratch: &Scratch) -> Store {
     let mut store = Store::open(&scratch.db()).expect("store");
@@ -1175,6 +1181,37 @@ async fn an_op_fails_while_the_store_cant_reopen_and_the_next_is_stored_once_it_
 }
 
 #[test]
+fn automatic_reopen_retries_every_second_without_repeating_the_swap_error() {
+    let scratch = Scratch::new("retry-closed");
+    let mut store = owing(&scratch);
+    let copy = store
+        .owed()
+        .unwrap()
+        .unwrap()
+        .copy(&Arc::new(Cancel::default()))
+        .unwrap()
+        .unwrap();
+    let wal = store.swap_failing_reopen(&copy);
+    let schedule = Schedule {
+        quiet: Duration::from_secs(30),
+        ..Schedule::default()
+    };
+    let mut purger = Purger::new(schedule, &store);
+    let captured = crate::test_support::Captured::default();
+    let _logs = captured.install();
+    for _ in 0..2 {
+        let before = Instant::now();
+        purger.start(&mut store);
+        purger.op_arrived(&store);
+        let wait = Duration::from_secs(1);
+        let retry = purger.timeout().unwrap();
+        assert!((wait.saturating_sub(before.elapsed())..=wait).contains(&retry));
+    }
+    assert!(!captured.text().contains("the purge failed"));
+    std::fs::remove_dir(wal).unwrap();
+}
+
+#[test]
 fn a_crash_right_after_the_link_keeps_the_store_and_the_purge_finishes() {
     let scratch = Scratch::new("crash-linked");
     let store = owing(&scratch);
@@ -1317,8 +1354,11 @@ fn main_clear_reports_its_commit_before_a_blocked_purge_and_completion_after_ret
         }
     );
     assert!(*cleanup.borrow_and_update());
+    let captured = crate::test_support::Captured::default();
+    let _logs = captured.install();
     purger.start(&mut store);
     assert_eq!(next(&attempts), Attempt::NoRoom);
+    assert!(captured.text().contains("not enough space"));
     assert_eq!(replies.try_recv(), Err(mpsc::error::TryRecvError::Empty));
     assert!(*cleanup.borrow_and_update());
     assert!(!cleanup.has_changed().unwrap());
