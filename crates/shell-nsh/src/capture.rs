@@ -96,7 +96,8 @@ pub(crate) struct Capture {
     exclusion: Exclusion<Receipt>,
     /// The lease begun last, whose lifetime the pump's tick ends.
     key: Option<Key>,
-    /// The lease a written `ScreenRelease` named, until the brain can no longer use it.
+    /// The lease a written `ScreenRelease` or pictured typed turn named, until the brain can no
+    /// longer use it.
     published: Option<Published>,
     /// The instant the pump was last asked to tick at.
     woken: Option<Instant>,
@@ -341,8 +342,9 @@ impl Capture {
             .is_some_and(|capture| capture.until.is_none_or(|until| now < until))
     }
 
-    /// Notes a written `ScreenRelease`. The release stamp precedes lease acquisition; the
-    /// brain's latest start plus its capture deadline cannot extend past this lease's end.
+    /// Notes a written `ScreenRelease` or pictured typed turn. Its stamp precedes lease
+    /// acquisition; the brain's latest start plus its capture deadline cannot extend past this
+    /// lease's end.
     pub(crate) fn publish(&mut self, lease: LeaseGeneration, session: u64, input: CaptureFor) {
         self.published = Some(Published {
             session,
