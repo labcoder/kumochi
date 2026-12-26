@@ -28,6 +28,7 @@ use objc2_core_graphics::{
 use objc2_foundation::NSNotificationCenter;
 
 use super::desktop::Observer;
+use super::screen_watch;
 use kumochi_protocol::message::ShortcutChord;
 
 use crate::input::shortcut::{self, Wants};
@@ -83,6 +84,23 @@ fn unanswered(access: u32) -> bool {
 /// reads the grant.
 pub fn request_listen() {
     CGRequestListenEventAccess();
+}
+
+thread_local! {
+    /// The tap made on this thread, while it lives.
+    static MADE: RefCell<Weak<Tap>> = const { RefCell::new(Weak::new()) };
+}
+
+/// Whether the tap made on this thread hears what is typed now, as the screen watch needs before
+/// it takes a quiet keyboard for an unchanged screen: the tap lives and still has its keys, its
+/// port is enabled, Input Monitoring reads granted now, and secure input, which hides what is
+/// typed from it, is off. Only a read: a revoke or a disabled port may come before its notice,
+/// and the tap's own check acts on it.
+pub(super) fn hears() -> bool {
+    let hears = |tap: Rc<Tap>| {
+        !tap.gone.get() && (tap.granted)() && tap.port.get().is_some_and(|port| port.enabled())
+    };
+    MADE.with_borrow(|tap| tap.upgrade().is_some_and(hears)) && !secure_input()
 }
 
 /// The tap's event mask: key down, key up and flags changed.
@@ -347,6 +365,7 @@ impl MacKeys {
         main.add_source(Some(source), modes);
         main.add_timer(Some(timer), modes);
         keys.tap.observe(mtm);
+        MADE.set(Rc::downgrade(&keys.tap));
         Ok(keys)
     }
 
@@ -571,6 +590,9 @@ impl Tap {
             if self.gone.get() {
                 return;
             }
+            // Before the hold's delivery, as on Windows: a watch that delivery starts never hears
+            // the event that started it.
+            screen_watch::heard(event, mac_keys::TALK.physical(event));
             let time = mac_keys::TALK.event_time(event, at, flags, queued, read);
             self.deadline.set((self.deliver)(event, time));
         }

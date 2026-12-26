@@ -411,6 +411,9 @@ through each system's decoder and expects the same decisions.
   Kumochi is reopened: `KeysLost` stays final for the process.
 - **Common modes.** The tap's source and its one timer run in `kCFRunLoopCommonModes`, so a menu
   being tracked doesn't stall a chord edge or a deadline.
+- **The screen watch hears it too.** Each decoded event goes to the screen watch's rule before
+  the hold's delivery, as Windows' dispatcher does, and `keys::hears` tells the watch whether
+  the tap can hear what is typed now ([presence.md](presence.md#the-macs-sources)).
 - **The flags start as the keyboard's.** `prev` is seeded from `CGEventSourceFlagsState` at arm,
   so a chord already down when the tap starts makes no press, as Windows refuses a stale make.
 - **Each event's timing.** A chord key's press carries its event's `CGEventTimestamp`, unscaled:

@@ -562,8 +562,8 @@ appearance leaves alone, and `Unsupported` says dark, the palette's default.
 
 `dormant.rs` answers `Watch`, `Login` and `Aids` for a backend marked `DormantWatch`, `DormantLogin` and
 `DormantAids`, which only `Unsupported` carries now, though its `start` refuses before the root runs.
-The Mac answers each in its own file under `platform/macos/`; its screen watch still answers as the
-dormant one does, its `fullscreen_start` reports the app in front and full screen on the primary display
+The Mac answers each in its own file under `platform/macos/`; its screen watch starts shell-core's
+Mac sources through the shared `platform/screen_watch.rs`, its `fullscreen_start` reports the app in front and full screen on the primary display
 ([Fullscreen](#fullscreen-on-the-primary-display)), and its microphone list has its own read (`macos/aids.rs`). `Surfaces`, `Dock` and `Panels` have their own markers, `DormantSurfaces`, `DormantDock` and
 `DormantPanels`, which only `Unsupported` carries, since the Mac binds the dock's window, shows the
 menu bar item and serves the typing panel. `Keys` answers for a backend marked `DormantKeys`:
@@ -1004,8 +1004,8 @@ Accessibility → Display) is read on the main thread right after subscribing to
 `NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification` and again at each, which asks for no
 permission, so Glass falls back to Solid live. Its `cursor` and `primary_display` are read on
 shell-core's `desktop`, and its input counter is shell-core's
-`keys::input_stamp` (`CLOCK_MONOTONIC_RAW`, the brain's Mac clock); the screen watch stays
-dormant. The diagram below is the Windows path.
+`keys::input_stamp` (`CLOCK_MONOTONIC_RAW`, the brain's Mac clock); no release asks for the
+screen watch yet, since the Mac has no release counter. The diagram below is the Windows path.
 
 ```mermaid
 flowchart LR
@@ -3870,14 +3870,17 @@ only when they read it in the layout still in front with the talk Esc trusted on
 `NshLive` checks that mark with the keys' stamp, and never reads the Esc trust again: trust lost
 later isn't seen by a release already in flight, since only rebuilt keys move the stamp.
 
-The UI thread prepares core's mouse worker when the app starts, beside its other watches, without
-registering for input. Only after exclusion is granted does the UI thread synchronously start
-`ScreenSources`: the mouse Raw Input registration and foreground hook supplement the proxy's
-keyboard and lifecycle notifications. A start refused for good (`Unstarted::Gone`: the worker
+The UI thread makes core's `ScreenSources` when the app starts, beside its other watches, without
+registering for input (`platform/screen_watch.rs`, one owner for every system; on Windows that
+spawns the mouse worker). Only after exclusion is granted does the UI thread synchronously start
+them. On Windows the mouse Raw Input registration and foreground hook supplement the proxy's
+keyboard and lifecycle notifications; on the Mac a global mouse monitor and the workspace's
+notices supplement the hold's event tap ([presence.md](presence.md#the-macs-sources)). A start refused for good (`Unstarted::Gone`: the worker
 ended, or the platform has no sources) disables screen release for the run, not the dock. One
 refused only for now (`Unstarted::NotNow`: the worker's window isn't published yet, another
 component holds the mouse, a stop left something behind, or the change came first) ends only that
-hold voice only, and the next release starts the sources again.
+hold voice only, and the next release starts the sources again. The Mac's only refusal is
+`NotNow`: its tap doesn't hear what is typed, or a source couldn't attach.
 No mouse move or hover invalidates the watch.
 
 The acknowledgement names the lease it started, and is made by `platform/screen_watch.rs`'s
@@ -3925,7 +3928,10 @@ and the UI thread's `ScreenSources` answer it as before. `Watched` is the run or
 gesture or a typed send's turn, whose release the watch was told of. The pump tells the presenter:
 
 - `marks_display`, then `marks_released`, as the covered release starts its watch, with the
-  primary display as it reads then and the newest run named so far;
+  primary display as it reads then and the newest run named so far. Where the system has
+  `Watch::FRONT_WINDOW` (the Mac), the release also reads the window in front, and it is read
+  again as the watched run is named and before each of its steps until its marks show
+  (`marks_step`); another window there, or none readable, is `marks_changed`;
 - `marks_run` on every applied `RunState`: the watched hold's first state names its run, and one
   that Esc or a delete fenced off drops the watch;
 - `marks_changed` on the hold owner's `MarksChanged`, at the next hold's recognition, and first on
