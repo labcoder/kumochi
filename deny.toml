@@ -71,8 +71,8 @@ crate = "nsh-engine"
 deny = ["net", "updater", "js-core"]
 [[bans.features]]
 crate = "nsh-base"
-deny = ["math", "emoji-picker"]
-reason = "each embeds third-party fonts or data the notices don't cover; review the license first"
+deny = ["math", "emoji-picker", "highlight"]
+reason = "each embeds third-party fonts, emoji data or syntax sets the notices don't cover; review the license first"
 [[bans.features]]
 crate = "nsh-core"
 deny = ["svg"]

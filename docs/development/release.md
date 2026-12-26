@@ -142,7 +142,7 @@ not a generic-license fallback. The generator never fetches them automatically a
 cannot silently reuse one version's text for a new version.
 
 `assets/licenses/inventory.json` separately pins model files and native libraries. It records sources, licenses and required notice texts.
-Every current voice-manifest file must be covered exactly once with its hash and source. New embedded fonts or a new asset license require review; `deny.toml` bans the `nsh-base` features that would embed fonts or emoji data.
+Every current voice-manifest file must be covered exactly once with its hash and source. New embedded fonts or a new asset license require review; `deny.toml` bans the `nsh-base` features that would embed fonts, emoji data or syntax sets.
 
 Parakeet's CC-BY-4.0 model attribution includes its ONNX/int8 conversion.
 Phonon and Juniper notices use the retained Gradium Phonon Apache-2.0 grant. The native
