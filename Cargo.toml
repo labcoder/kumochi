@@ -117,6 +117,23 @@ debug-assertions = false
 [profile.release.package.lyon_tessellation]
 debug-assertions = false
 
+# Built for size, not speed: together about 8 MB of the installed app. One that turns out slow goes
+# back to speed alone.
+[profile.release.package.kumochi-shell-nsh]
+opt-level = "s"
+
+[profile.release.package.kumochi-shell-core]
+opt-level = "s"
+
+[profile.release.package.kumochi-brain]
+opt-level = "s"
+
+[profile.release.package.kumochi-scene]
+opt-level = "s"
+
+[profile.release.package.kumochi-protocol]
+opt-level = "s"
+
 # Every version of these crates in the graph builds at opt-level 2 in dev and test; the brain's
 # tests spend their CPU in them. Not `"*"`: that made a cold build 3.5 times slower and every CI
 # run rebuilds the vendored crates.
