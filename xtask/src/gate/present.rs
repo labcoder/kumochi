@@ -48,11 +48,14 @@ pub(super) struct Shown {
     /// The dock's hit proxy, which shows only with its dock and never presents.
     proxy: bool,
     others: BTreeSet<usize>,
+    /// When each look began and ended, in QPC ticks.
+    looks: Vec<(i64, i64)>,
 }
 
 impl Shown {
     /// Adds what one look saw: each visible window, and whether it is the proxy.
-    pub(super) fn note(&mut self, windows: &[(usize, bool)]) {
+    pub(super) fn note(&mut self, look: (i64, i64), windows: &[(usize, bool)]) {
+        self.looks.push(look);
         for &(window, proxy) in windows {
             if proxy {
                 self.proxy = true;
@@ -61,6 +64,37 @@ impl Shown {
             }
         }
     }
+
+    /// The longest a window could have shown unseen from `created` until `until`. `None` when no
+    /// look began after that.
+    fn longest_gap(&self, created: i64, until: i64) -> Option<i64> {
+        let mut since = created;
+        let mut longest = 0;
+        for &(began, ended) in &self.looks {
+            longest = longest.max(ended - since);
+            if began >= until {
+                return Some(longest);
+            }
+            since = began;
+        }
+        None
+    }
+}
+
+/// The clock and display one launch is judged by.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Pace {
+    /// The process's creation, in QPC ticks.
+    pub(super) created: i64,
+    pub(super) frequency: i64,
+    pub(super) refresh_hz: u32,
+}
+
+/// The dock's chain, and the longest the launch's windows went unseen before it showed a frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Dock {
+    pub(super) chain: u64,
+    pub(super) longest_gap_ms: f64,
 }
 
 /// Why a chain has no [`Seed`].
@@ -259,28 +293,46 @@ impl PresentRows {
     /// The dock's chain: the one that waited for the display and showed a present, in a launch
     /// that `shown` no window but the dock. The windows are what tie it to the dock: `PresentMon`
     /// omits a chain that presents once, so a dock that did would leave another window's chain
-    /// alone here, and only a visible window's present is shown. A hosted fill shader's own visual
-    /// never waits, so it is not taken for the dock even when it is alone.
-    pub(super) fn dock(&self, shown: &Shown) -> Result<u64> {
+    /// alone here, and only a visible window's present is shown. So the looks may leave no gap that
+    /// could hold two frames of the display, the fewest that give a chain a row. A hosted fill
+    /// shader's own visual never waits, so it is not taken for the dock even when it is alone.
+    #[expect(
+        clippy::as_conversions,
+        clippy::cast_precision_loss,
+        reason = "a gap within one trace is converted to milliseconds, never an absolute QPC"
+    )]
+    pub(super) fn dock(&self, shown: &Shown, pace: Pace) -> Result<Dock> {
         ensure!(
             shown.proxy && shown.others.len() == 1,
             "the dock wasn't the only window the launch showed: {shown:?}"
         );
         let mut waiting = self.waiting.iter().copied();
-        let dock = waiting
+        let chain = waiting
             .next()
             .context("no chain in the trace waited for the display")?;
         ensure!(
             waiting.next().is_none(),
             "several chains in the trace waited for the display"
         );
+        let displayed = self
+            .rows
+            .iter()
+            .filter(|row| row.swapchain == chain && !row.dropped)
+            .find_map(|row| display_qpc(row.qpc, row.display_after_ms?, pace.frequency))
+            .context("the dock's chain showed no present")?;
+        let gap = shown
+            .longest_gap(pace.created, displayed)
+            .context("no look at the windows came after the dock's first shown frame")?;
+        let longest_gap_ms = gap as f64 * 1000.0 / pace.frequency as f64;
         ensure!(
-            self.rows
-                .iter()
-                .any(|row| row.swapchain == dock && !row.dropped && row.display_after_ms.is_some()),
-            "the dock's chain showed no present"
+            gap * i64::from(pace.refresh_hz) < 2 * pace.frequency,
+            "the launch's windows went unseen for {longest_gap_ms:.3} ms, which could hold two frames of another window at {} Hz",
+            pace.refresh_hz
         );
-        Ok(dock)
+        Ok(Dock {
+            chain,
+            longest_gap_ms,
+        })
     }
 
     pub(super) fn seed(
@@ -447,10 +499,27 @@ mod tests {
         assert_eq!(shown(dropped), None, "a dropped row proves no display");
     }
 
-    fn shown(windows: &[(usize, bool)]) -> Shown {
+    /// A millisecond clock that starts with the process, on a 144 Hz display.
+    const PACE: Pace = Pace {
+        created: 0,
+        frequency: 1000,
+        refresh_hz: 144,
+    };
+
+    /// Looks every 4 ms, except from `gap.0` to `gap.1`, that all saw `windows`.
+    fn looked(windows: &[(usize, bool)], gap: (i64, i64)) -> Shown {
         let mut shown = Shown::default();
-        shown.note(windows);
+        for at in (4..500)
+            .step_by(4)
+            .filter(|at| *at <= gap.0 || *at >= gap.1)
+        {
+            shown.note((at, at), windows);
+        }
         shown
+    }
+
+    fn shown(windows: &[(usize, bool)]) -> Shown {
+        looked(windows, (0, 0))
     }
 
     /// `PresentMon` writes no row for a chain that presented once. So when the dock did, and
@@ -458,7 +527,8 @@ mod tests {
     #[test]
     fn a_lone_chain_is_the_docks_only_when_no_other_window_showed() {
         let rows = parse(&csv(&waiting(&row(101, 20, Presented, "1"))), 35620).unwrap();
-        assert_eq!(rows.dock(&shown(&[(1, false), (9, true)])).unwrap(), 20);
+        let dock = rows.dock(&shown(&[(1, false), (9, true)]), PACE).unwrap();
+        assert_eq!(dock.chain, 20);
         for (windows, why) in [
             (
                 shown(&[(1, false), (2, false), (9, true)]),
@@ -467,8 +537,40 @@ mod tests {
             (shown(&[(2, false)]), "a window that isn't the dock"),
             (shown(&[(9, true)]), "no dock was seen"),
         ] {
-            assert!(rows.dock(&windows).is_err(), "{why}");
+            assert!(rows.dock(&windows, PACE).is_err(), "{why}");
         }
+    }
+
+    /// Another window presents at 350 and 357 and closes before the next look; the dock presents
+    /// once at 470, so it has no row. Both launches saw only the dock and its proxy.
+    #[test]
+    fn a_window_that_came_and_went_between_looks_leaves_the_launch_unmeasured() {
+        let rows = parse(&csv(&waiting(&seed_row(357, 20, "7", "7"))), 35620).unwrap();
+        let docks = [(1, false), (9, true)];
+        let missed = rows.dock(&looked(&docks, (340, 372)), PACE);
+        assert!(missed.unwrap_err().to_string().contains("32.000 ms"));
+        assert!(
+            rows.dock(&looked(&docks, (4, 20)), PACE).is_err(),
+            "an earlier gap"
+        );
+        assert!(
+            rows.dock(&looked(&docks, (0, 16)), PACE).is_err(),
+            "a late first look"
+        );
+        assert!(
+            rows.dock(&looked(&docks, (368, 500)), PACE).is_err(),
+            "no look after it showed"
+        );
+        let after = rows.dock(&looked(&docks, (380, 440)), PACE).unwrap();
+        assert_eq!((after.chain, after.longest_gap_ms), (20, 4.0));
+        let slower = Pace {
+            refresh_hz: 60,
+            ..PACE
+        };
+        assert!(
+            rows.dock(&looked(&docks, (340, 372)), slower).is_ok(),
+            "32 ms is under two 60 Hz frames"
+        );
     }
 
     #[test]
@@ -494,11 +596,13 @@ mod tests {
         let dock = |rows: &[String]| {
             parse(&csv(&rows.concat()), 35620)
                 .unwrap()
-                .dock(&shown(&[(1, false), (9, true)]))
+                .dock(&shown(&[(1, false), (9, true)]), PACE)
         };
         let hosted = row(100, 30, Presented, "1");
         assert_eq!(
-            dock(&[hosted.clone(), waiting(&row(101, 10, Presented, "1"))]).unwrap(),
+            dock(&[hosted.clone(), waiting(&row(101, 10, Presented, "1"))])
+                .unwrap()
+                .chain,
             10,
             "the dock, not the hosted fill that presented first"
         );
