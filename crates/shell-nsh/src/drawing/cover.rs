@@ -22,8 +22,8 @@ pub(super) struct Covers {
 /// What the host did that its drawing slot under the capture lease must hear.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Bound {
-    /// The host was opened under the lease.
-    Bind(LeaseGeneration),
+    /// The host was opened under the lease, which its open covered it under.
+    Bind(HostId, LeaseGeneration),
     /// The host's open under the lease failed.
     Revoke(LeaseGeneration),
     /// The host is proved gone.
@@ -109,8 +109,8 @@ impl HostPort for HostDriver<'_> {
         self.0.hidden(host);
     }
 
-    fn bind(&mut self, _host: HostId, lease: LeaseGeneration) {
-        self.1.push(Bound::Bind(lease));
+    fn bind(&mut self, host: HostId, lease: LeaseGeneration) {
+        self.1.push(Bound::Bind(host, lease));
     }
 
     fn revoke(&mut self, lease: LeaseGeneration) {

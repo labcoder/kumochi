@@ -171,18 +171,18 @@ impl<R> ExclusionLease<R> {
         matches!(self.stage, Stage::Granted) && self.covered()
     }
 
-    /// Once the excludes have begun, every receipt held is restored, asked or not, as cleanup
-    /// always has; a restore already out keeps waiting. Before then nothing has changed.
+    /// Every receipt whose surface may be covered is restored, asked or not, as cleanup always
+    /// has; a restore already out keeps waiting. A receipt only read changed nothing and is let
+    /// go: before the excludes begin that is every one but a surface's whose open covered it.
     fn revoke(&mut self) {
-        let excluding = !matches!(self.stage, Stage::Snapshots(_));
         self.stage = Stage::Revoked;
         for bound in &mut self.slots {
             *bound = match std::mem::replace(bound, Bound::Free) {
                 Bound::Held(receipt, Step::Restore(Some(serial))) => {
                     Bound::Held(receipt, Step::Restore(Some(serial)))
                 }
-                Bound::Held(receipt, _) if excluding => Bound::Held(receipt, Step::Restore(None)),
-                Bound::Free | Bound::Snapshot { .. } | Bound::Held(..) => Bound::Free,
+                Bound::Free | Bound::Snapshot { .. } | Bound::Held(_, Step::Read) => Bound::Free,
+                Bound::Held(receipt, _) => Bound::Held(receipt, Step::Restore(None)),
             };
         }
     }
@@ -235,6 +235,17 @@ impl<R> Exclusion<R> {
     /// excluded on its own, and until that's confirmed the lease isn't live. A slot already bound
     /// revokes the lease; a revoked lease refuses as `Busy`.
     pub fn opened(&mut self, slot: Slot) -> Result<(), Error> {
+        self.attached(slot, None)
+    }
+
+    /// A surface in `slot` whose open under the lease covered it, with the `receipt` that puts
+    /// it back. It is excluded on its own as [`Self::opened`]'s is, with no snapshot, and a revoke
+    /// restores it even while the acquire's snapshots are still out.
+    pub fn opened_covered(&mut self, slot: Slot, receipt: R) -> Result<(), Error> {
+        self.attached(slot, Some(receipt))
+    }
+
+    fn attached(&mut self, slot: Slot, receipt: Option<R>) -> Result<(), Error> {
         let Some(lease) = &mut self.lease else {
             return Ok(());
         };
@@ -243,9 +254,12 @@ impl<R> Exclusion<R> {
         }
         let bound = &mut lease.slots[slot as usize];
         if matches!(bound, Bound::Free) {
-            *bound = Bound::Snapshot {
-                asked: None,
-                attached: true,
+            *bound = match receipt {
+                Some(receipt) => Bound::Held(receipt, Step::Exclude(None)),
+                None => Bound::Snapshot {
+                    asked: None,
+                    attached: true,
+                },
             };
             return Ok(());
         }
@@ -376,7 +390,7 @@ impl<R> Exclusion<R> {
     }
 
     /// Starts the restores, or asks again for those that failed. Before any exclude, it ends the
-    /// acquire with nothing changed.
+    /// acquire with nothing changed but a surface its own open covered, which is restored.
     pub fn revoke(&mut self) {
         if let Some(lease) = &mut self.lease {
             lease.revoke();

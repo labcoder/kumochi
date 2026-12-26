@@ -1415,6 +1415,51 @@ fn a_lease_over_an_open_host_is_granted_only_once_the_stage_confirms_its_cover()
     }
 }
 
+/// Opens the host under lease 1 as a sample coming due does, then ends the pump's turn.
+fn opened_under_the_lease(shell: &mut Shell, stage: &fixture::Stage, now: Instant) -> HostId {
+    drawings(shell).open();
+    let asked = stage.controls();
+    let [
+        Asked::Open {
+            host,
+            lease: Some(LeaseGeneration(1)),
+            ..
+        },
+    ] = asked[..]
+    else {
+        panic!("one open, covered under the lease: {asked:?}");
+    };
+    shell.exclusion_turn(now);
+    host
+}
+
+/// A host that opens while the lease's first snapshots are still out is covered by its open. A
+/// lease that fails before they are all in still puts that cover back: a host left holding it
+/// refuses every later lease's cover until it retires. Mutation: free every receipt of a lease
+/// revoked before its excludes begin.
+#[test]
+fn a_host_opened_while_snapshots_are_out_is_put_back_when_the_lease_fails() {
+    let now = Instant::now();
+    let (mut shell, stage, _heard) = drawing(now);
+    assert_eq!(shell.request_capture(HOLD, ADMITTED, now), Ok(()));
+    let mut snapshots = asks(&mut shell);
+    let host = opened_under_the_lease(&mut shell, &stage, now);
+    let pending = snapshots.pop().expect("a window's snapshot");
+    reply(&mut shell, pending, Reply::Failed, now);
+    shell.exclusion_turn(now);
+    let asked = covers(&stage);
+    let Some(&restore) = asked.last().filter(|last| {
+        matches!(
+            last,
+            Asked::Restore { host: covered, lease: LeaseGeneration(1), .. } if *covered == host
+        )
+    }) else {
+        panic!("the open's cover is put back last: {asked:?}");
+    };
+    report(&mut shell, restored(&stage, restore), now);
+    assert_eq!(shell.capture.stand(), Stand::Idle, "the next lease is free");
+}
+
 #[test]
 fn a_host_opened_under_an_acquiring_lease_holds_the_grant_until_its_own_cover_lands() {
     let now = Instant::now();

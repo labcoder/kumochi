@@ -341,7 +341,7 @@ impl Shell {
         if let Scenes::Drawn(drawings) = &mut self.scenes {
             for bound in drawings.take_bound() {
                 match bound {
-                    Bound::Bind(lease) => self.capture.bound(lease),
+                    Bound::Bind(host, lease) => self.capture.bound(host, lease),
                     Bound::Revoke(lease) => self.capture.revoked(lease),
                     Bound::Gone(host) => self.capture.host_gone(host, now),
                     Bound::Answered(ask, reply) => self.capture.drawing_answered(ask, reply, now),

@@ -188,12 +188,15 @@ impl Capture {
         Lease::of(self.stand(), self.key?.generation())
     }
 
-    /// The drawing host was opened under `lease`: while that lease stands, its slot is
-    /// snapshotted and excluded before the lease is live again.
-    pub(crate) fn bound(&mut self, lease: LeaseGeneration) {
+    /// The drawing host `host` was opened under `lease`, which covered it: while that lease
+    /// stands, its slot holds it, to be excluded before the lease is live again and put back
+    /// when the lease ends, even one revoked before its first snapshots are all in.
+    pub(crate) fn bound(&mut self, host: HostId, lease: LeaseGeneration) {
         if self.exclusion.owns(lease) {
             // A refusal is the lease's own: a bound slot revoked it, and a revoked one is restoring.
-            self.exclusion.opened(Slot::Drawing).ok();
+            (self.exclusion)
+                .opened_covered(Slot::Drawing, Receipt::Host(host))
+                .ok();
         }
     }
 

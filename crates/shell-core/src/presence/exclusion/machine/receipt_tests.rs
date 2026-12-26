@@ -326,6 +326,28 @@ fn a_slot_opened_while_acquiring_granted_or_restoring() {
     assert_eq!(ops(&drain(&mut owner)), each(Op::Restore, &SLOTS));
 }
 
+/// A surface its open covered is put back by a revoke that comes while the acquire's snapshots
+/// are still out, when every receipt only read is let go. Mutation: let it go with them.
+#[test]
+fn a_revoke_before_the_excludes_restores_only_a_slot_its_open_covered() {
+    let mut owner = Exclusion::default();
+    let now = Instant::now();
+    owner.begin(9, TURN, now).unwrap();
+    let snapshots = drain(&mut owner);
+    for ask in &snapshots[1..] {
+        let read = (ask.slot != Slot::Drawing).then_some(ask.slot);
+        owner.snapshot(ask.id, Ok(read), now);
+    }
+    assert_eq!(owner.opened_covered(Slot::Drawing, Slot::Drawing), Ok(()));
+    assert_eq!(ops(&drain(&mut owner)), [(Op::Exclude, Slot::Drawing)]);
+    owner.snapshot(snapshots[0].id, Err(Error::Surface), now);
+    let restores = drain(&mut owner);
+    assert_eq!(ops(&restores), [(Op::Restore, Slot::Drawing)]);
+    assert_eq!(owner.stand(), Stand::Restoring);
+    owner.restored(restores[0].id, Ok(()));
+    assert_eq!(owner.stand(), Stand::Idle);
+}
+
 #[test]
 fn a_revoke_while_an_opened_slots_exclude_is_out_restores_it() {
     let mut owner = Exclusion::default();
