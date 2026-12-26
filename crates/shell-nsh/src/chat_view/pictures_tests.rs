@@ -454,6 +454,11 @@ impl<T: nsh_core::TextEngine + 'static> Mounted<T> {
 
     /// Answers `asked`, once the shell has taken it in.
     fn answer(&mut self, asked: Asked, drawn: Drawn) {
+        self.deliver(asked, drawn);
+        self.settle();
+    }
+
+    fn deliver(&mut self, asked: Asked, drawn: Drawn) {
         asked.answer.send(drawn).expect("the drawing waits");
         drop(asked);
         let started = Instant::now();
@@ -461,7 +466,6 @@ impl<T: nsh_core::TextEngine + 'static> Mounted<T> {
             assert!(started.elapsed() < Duration::from_secs(10), "it lands");
             thread::sleep(Duration::from_millis(1));
         }
-        self.settle();
     }
 
     pub(in super::super) fn tell(
@@ -1623,6 +1627,109 @@ pub(in super::super) fn bring(m: &mut Mounted, at: f32, words: &str, down: f32) 
     let at = at + m.top(words) - list - down;
     m.scroll_to(at);
     at
+}
+
+#[test]
+fn scrolling_up_to_a_shorter_picture_keeps_the_passage_below_it() {
+    let source = format!("flowchart LR\n{}", "A --> B\n".repeat(10));
+    let answer = [
+        "Making tea:",
+        &charted(source.trim()),
+        "And a small lab:",
+        &lines(0, 30),
+    ]
+    .join("\n\n");
+    let mut m = Mounted::new(&[&answer]);
+    m.scroll_to(0.0);
+    let at = bring(&mut m, 0.0, "And a small lab:", -15.0);
+    let before = m.top("And a small lab:");
+    m.notch(-1.0);
+    m.scroll_to(at - 96.0);
+    let request = m.next();
+    assert_eq!(m.top("And a small lab:"), before + 96.0);
+    m.deliver(request, picture([410, 69], None));
+    let settled = (0..60).any(|_| {
+        let idle = m.turn();
+        assert_eq!(m.top("And a small lab:"), before + 96.0);
+        idle
+    });
+    assert!(settled);
+    assert_eq!(m.images.len(), 1);
+}
+
+#[test]
+fn a_new_answer_and_a_late_picture_keep_the_place_reached_by_paging() {
+    let source = format!("flowchart LR\n{}", "A --> B\n".repeat(10));
+    let answer = [lines(0, 20), charted(source.trim()), lines(20, 30)].join("\n\n");
+    let publish = |m: &mut Mounted| {
+        a_row_comes(m);
+        m.tell(|conversation, _| conversation.changed());
+    };
+    for height in [69, 410] {
+        for order in ["row first", "picture first", "together"] {
+            let mut m = Mounted::new(&[&answer]);
+            m.scroll_to(0.0);
+            bring(&mut m, 0.0, "Line 20 ", 280.0);
+            let drawing = m.next();
+            m.key("PageDown");
+            let before = m.top("Line 20 ");
+            if order == "row first" {
+                publish(&mut m);
+            }
+            m.deliver(drawing, picture([410, height], None));
+            if order != "together" {
+                m.settle();
+            }
+            if order != "row first" {
+                publish(&mut m);
+            }
+            assert_eq!(m.images.len(), 1);
+            assert_eq!(m.top("Line 20 "), before, "{order}");
+            let Reading::At(anchor) = m.ask(|c| c.reading.get_untracked()) else {
+                panic!("the list remembers the passage");
+            };
+            assert_eq!(
+                anchor.offset,
+                m.core.list_scroll_position(m.list()).unwrap().offset.0
+            );
+        }
+    }
+}
+
+#[test]
+fn a_late_taller_picture_keeps_where_the_reader_went_while_it_was_drawing() {
+    for line in ["Line 5 ", "Line 19 ", "Line 25 "] {
+        let answer = [lines(0, 20), fenced(SVG), lines(20, 30)].join("\n\n");
+        let mut m = Mounted::new(&[&answer]);
+        m.scroll_to(0.0);
+        let at = bring(&mut m, 0.0, "Line 20 ", 110.0);
+        let request = m.next();
+        bring(&mut m, at, line, 15.0);
+        let before = m.top(line);
+        m.answer(request, picture([410, 410], None));
+        assert_eq!(m.images.len(), 1);
+        assert_eq!(m.top(line), before, "{line}");
+    }
+}
+
+#[test]
+fn two_cards_replaced_together_keep_the_words_between_or_after_them() {
+    let first = fenced(SVG);
+    let rest = [lines(0, 20), fenced(SVG), lines(20, 30)].join("\n\n");
+    for (line, split) in [("Line 10 ", false), ("Line 25 ", false), ("Line 25 ", true)] {
+        let mut m = if split {
+            Mounted::new(&[&first, &rest])
+        } else {
+            Mounted::new(&[&format!("{first}\n\n{rest}")])
+        };
+        m.scroll_to(0.0);
+        let request = m.next();
+        bring(&mut m, 0.0, line, 15.0);
+        let before = m.top(line);
+        m.answer(request, picture([410, 170], None));
+        assert_eq!(m.images.len(), 2);
+        assert_eq!(m.top(line), before, "{line}");
+    }
 }
 
 #[test]
