@@ -858,6 +858,10 @@ both use `foreground` at 75% opacity at rest and in full under the pointer or wi
 A press says Copied or Couldn't copy in the answer's note. On the pinned text view the button
 itself can't say it, and it has no focus ring of its own (OSC-1477).
 
+On both desktops, a secondary click on an inline link goes to the innermost span that listens
+for a context menu (`nsh_core::input::context_link`), not to its paragraph. Clicking outside an
+open menu still just dismisses it. Ordinary prose keeps the text view's menu.
+
 A link's context menu also offers Load preview: only that click starts a request for that link,
 and nothing is fetched before it. The brain loads it and the answer's preview area, a dynamic
 child of the row, shows the host the page was finally read from (after redirects) with its title

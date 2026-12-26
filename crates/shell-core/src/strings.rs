@@ -1826,6 +1826,8 @@ const fn error_id(key: ErrorKey) -> &'static str {
         ErrorKey::ScreenUnavailable => "error-screen-unavailable",
         ErrorKey::ScreenPictureStopped => "error-screen-picture-stopped",
         ErrorKey::ScreenConnectionChanged => "error-screen-connection-changed",
+        ErrorKey::ScreenDisplayChanged => "error-screen-display-changed",
+        ErrorKey::ScreenMirrored => "error-screen-mirrored",
         ErrorKey::ConnectionNeeded => "error-connection-needed",
         ErrorKey::LiveBudgetSpent => "error-live-budget-spent",
     }
@@ -2293,6 +2295,14 @@ mod tests {
         assert_eq!(
             text(ErrorKey::ScreenConnectionChanged),
             "Claude Code's connection changed during this answer, so it was stopped. The screenshot may already have reached the model."
+        );
+        assert_eq!(
+            text(ErrorKey::ScreenDisplayChanged),
+            "Your screen couldn't be included: the display changed. Nothing was sent."
+        );
+        assert_eq!(
+            text(ErrorKey::ScreenMirrored),
+            "Your screen couldn't be included: screenshots don't work on a mirrored display yet. Nothing was sent."
         );
     }
 

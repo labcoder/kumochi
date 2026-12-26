@@ -1,3 +1,4 @@
+// Modified for Kumochi: inline context menus (docs/development/shell-nsh.md).
 //! The decisions of pointer input the desktop backends share, over plain
 //! data: what a pointer going down may start along the views under it
 //! ([`Grab`]: touch listeners, pans, scroll drags, a pinch, `PRESSED`
@@ -1274,6 +1275,18 @@ pub enum ContextMenuTarget {
     /// out ([`crate::Core::context_menu_presses_outside`]) in place of
     /// `onContextMenu`.
     Dismiss(usize),
+}
+
+/// The innermost span hearing a context menu at this UTF-16 character.
+/// Hover-only inner spans leave the surrounding span's action reachable.
+pub fn context_link(links: &[crate::TextLink], at: u32) -> Option<crate::TextLink> {
+    links
+        .iter()
+        .filter(|link| {
+            link.start <= at && at < link.end && link.events.contains(EventKind::ContextMenu)
+        })
+        .min_by_key(|link| link.end - link.start)
+        .copied()
 }
 
 /// Who answers a secondary click on the first of `hops` (innermost first:

@@ -848,10 +848,11 @@ words that ends without a sound also counts as failed.
 Once any audio was forwarded, a failure, including speech cut at its length limit, ends the
 reply's speech rather than changing voices. Even a newly loaded worker has already spoken during
 warm-up. It can miss one opening: the slow Speak is cancelled and the CPU takes that reply, but
-the next reply or Play still gets its own 0.4 s try. If it gets no reply while an earlier Cancel
-is outstanding, the CPU speaks again without counting that same stall twice. A Cancel unanswered
-for 60 s costs the worker. Otherwise a second consecutive miss or a different synthesis failure
-retires it. A delivered opening earns the allowance back. Stop doesn't count as a miss.
+the next reply or Play still gets its own 0.4 s try. If a Speak starts behind an unanswered Cancel
+and times out with no reply or audio of its own, the CPU speaks again without counting that same
+stall twice, even if the Cancel was answered during the try. A partial opening counts as a miss.
+A Cancel unanswered for 60 s costs the worker. Otherwise a second consecutive miss or a different
+synthesis failure retires it. A delivered opening earns the allowance back. Stop doesn't count as a miss.
 The installer automatically reloads a lost worker once per session or explicit retry. Replies
 use the CPU until the reload succeeds. The replacement can also miss once. If it retires with
 no reload left, the GPU voice waits for Retry or a restart.
@@ -942,7 +943,8 @@ flowchart LR
   profile is deleted. The pinned Vulkan backend chooses programs by batch width. Decoding a
   whole prompt at once could spend seconds compiling one in the middle of a reply. Instead,
   the worker decodes one token to learn how many remain, then steps by 35, 5 or 1 tokens,
-  reserving the last token for the only step that asks for output. The prompt stays intact:
+  always ending with a single token. With embeddings on, every step produces output for
+  every token; the voice reads the last token's embedding. The prompt stays intact:
   no padding, new sentence boundaries or sampling changes. Different batch sizes can change
   floating-point results and therefore the samples.
 
@@ -978,7 +980,7 @@ flowchart LR
   4. The backbone with every layer on that one GPU (`LLAMA_SPLIT_MODE_NONE`, its only device);
      the projector on the same device, which must report LFM3-Audio with one channel and a rate
      of at most 48 kHz, whose 30 s fits a stream's byte budget; a context of 1,536 tokens with
-     512-token batches and embeddings on; and a check that the projector lists the `female`
+     35-token batches and embeddings on; and a check that the projector lists the `female`
      voice, which the prompt names (LFM3-Audio ignores a speaker reference). Without
      the pin llama would split the layers across every discrete GPU and the checks would measure
      one of them.

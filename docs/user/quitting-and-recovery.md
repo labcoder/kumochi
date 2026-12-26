@@ -5,6 +5,7 @@ Kumochi runs as two processes: the window you see and a background process that 
 - **Quit Kumochi**, in the tray menu or **Settings → General**, closes both. Closing the panel or the
   window leaves Kumochi running.
 - If the window crashes, the background process reopens it, waiting a little longer each time. After four crashes within a minute it stops trying; start Kumochi again yourself.
+- **Unsent drafts.** If the window crashes, you lose any unsent drafts and any words waiting for you to press **Restore**.
 - If the background process stops, the window restarts it once. If it stops again within a minute, Kumo's card opens at the dock with **Retry**. Press it to start the background process again, or choose **Retry** or **Quit Kumochi** in the tray menu.
 - **Credential Manager is full.** Windows keeps a limited number of saved credentials for each
   user. When it's full, Kumochi can't start its background process, and Kumo's card opens at the dock with

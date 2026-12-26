@@ -839,6 +839,7 @@ fn a_screen_turn_is_counted_and_answered_once_with_its_capture() {
         core.handle(Input::ScreenTurn {
             turn: 2,
             thread: Some(U),
+            reason: None,
         }),
         Ok(vec![
             Effect::Control(ControlToShell::TurnRefused {
@@ -858,6 +859,7 @@ fn a_screen_turn_is_counted_and_answered_once_with_its_capture() {
         core.handle(Input::ScreenTurn {
             turn: 3,
             thread: None,
+            reason: None,
         }),
         Ok(vec![Effect::Broken("more turns than a connection counts")])
     );
@@ -876,6 +878,7 @@ fn screen_turns_retire_the_delete_fences_they_pass() {
     core.handle(Input::ScreenTurn {
         turn: 1,
         thread: None,
+        reason: None,
     })
     .expect("refused");
     core.handle(delete(ThreadId(6), 2)).expect("accepted");

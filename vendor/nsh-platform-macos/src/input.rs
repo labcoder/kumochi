@@ -1,4 +1,4 @@
-// Modified for Kumochi: end sensitive edits on removal; the links of a text are Tab stops (docs/development/shell-nsh.md).
+// Modified for Kumochi: end sensitive edits on removal; inline link Tab stops and shared context menus (docs/development/shell-nsh.md).
 //! Pointer and keyboard input of a surface: hit testing, touches for the
 //! JS responder system, presses, hover / pressed states, cursors, native
 //! pan / pinch / rotation values, and routing mouse wheel, trackpad and
@@ -67,8 +67,8 @@ use nsh_core::{
     geometry::{Points, point},
     input::{
         self, Candidate, ContextMenuTarget, Gate, HitArea, PAN_SLOP, PRESS_SLOP, TOUCHPAD_IDLE,
-        VelocityTracker, WheelLatch, WheelStep, ZOOM_IDLE, has_press, laid_out, latch_holds,
-        transforms,
+        VelocityTracker, WheelLatch, WheelStep, ZOOM_IDLE, context_link, has_press, laid_out,
+        latch_holds, transforms,
     },
     platform::InputModality,
     tailwind::state::{FOCUSED, HOVERED, PRESSED},
@@ -1348,18 +1348,6 @@ pub(crate) fn event(surface: &Rc<Surface>, event: &NSEvent) {
         NSEventType::Rotate => rotate(surface, event, x, y),
         _ => {}
     }
-}
-
-/// The innermost span hearing a context menu at this UTF-16 character.
-/// Hover-only inner spans leave the surrounding span's action reachable.
-fn context_link(links: &[nsh_core::TextLink], at: u32) -> Option<nsh_core::TextLink> {
-    links
-        .iter()
-        .filter(|link| {
-            link.start <= at && at < link.end && link.events.contains(EventKind::ContextMenu)
-        })
-        .min_by_key(|link| link.end - link.start)
-        .copied()
 }
 
 /// A secondary click at `(x, y)` (root coordinates): the nearest view
