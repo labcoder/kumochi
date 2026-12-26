@@ -3786,6 +3786,16 @@ Each is read at every ask with its destruction witness, so an exclude or restore
 receipt its slot holds now, and a destroyed window answers `Gone`, which settles only that
 receipt. The drawing slot is the pump's (below), and every other slot answers that it has no window.
 
+The Mac answers in `platform/macos/binding.rs`, and its cover changes no window: the worker leaves
+the whole shell process out of a capture ([screen.md](screen.md#local-shell-exclusion)). Four slots
+have windows there: the dock, the typing panel, the pop-out and Kumo's own window. Each is read at
+every ask through its marker. A slot with no marker has no window. A marker that sits in no window
+of its own fails the ask rather than freeing its slot, so the lease never goes on without a surface
+that is arriving. A snapshot's receipt is a serial alone; an exclude answers for the receipt its
+slot holds now while the marker still finds its window, and a restore lets the receipt go with
+nothing to put back. So the Mac leaves no restoration debt and never answers `Gone`. An ask off the
+UI thread fails.
+
 - A typing open that is only `Asked`, or a close awaiting its hidden receipt, refuses a capture;
   a shown panel is covered with the rest,
   and a shown panel the UI thread can't find fails the lease. The quit refuses every capture.
