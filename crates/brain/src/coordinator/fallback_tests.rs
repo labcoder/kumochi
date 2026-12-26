@@ -1353,8 +1353,11 @@ fn a_message_waiting_on_a_summary_the_cloud_cant_write_still_moves() {
         ),
     ] {
         let mut core = core();
-        core.handle(ready(kind, 5, info("sonnet", "Sonnet")))
-            .unwrap();
+        let mut model = info("sonnet", "Sonnet");
+        if kind == ConnectionKind::ClaudeCode {
+            model.supported_efforts = kumochi_protocol::message::EffortSet::new([Effort::Low]);
+        }
+        core.handle(ready(kind, 5, model)).unwrap();
         typed(&mut core, Some(MAIN));
         core.handle(Input::ContextBuilt(ContextBuilt {
             key: engine_key(&core, R),
