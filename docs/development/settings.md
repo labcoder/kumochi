@@ -754,14 +754,11 @@ stateDiagram-v2
   neither does one while a server is being saved, whose list it would replace.
 - **One read of an address at a time.** A list read has its own place in the queue of settings
   answers, so a refused read ends the wait and never marks a setting as not saved.
-- **Pictures are asked for only where they can go.** While `LOCAL_PICTURES` is off, as in every
-  build now, the brain sends the server none, and the section has no switch for them
-  (`LocalSection::pictures`).
+- **Ask only where a screenshot can go.** `LocalSection::pictures` shows the switch for a
+  confirmed model on a display-capture host, or for any saved yes so it can be turned off.
 - **Pictures belong to one model.** `Pick` always saves `pictures: false`, and `Pictures` names the
-  server and model the user saw, so it's dropped once another is saved. The yes is refused while the
-  list says the model reads text alone. `LocalServerState::Ready` says so only once a yes is saved,
-  so with no list a yes can still be given; the brain then sends no pictures. A saved yes can always
-  be taken back.
+  server and model the user saw, so it's dropped once another is saved. A new yes checks
+  the same capability as the switch, including any text-only or remote list entry.
 - **The saved model always has a row,** even when its server is away or no longer lists it.
 - **The models that fit this computer come first** (`LocalSection::suggested`), strongest first, and
   the strongest is marked as recommended. The shell calls `fitting` ([the local

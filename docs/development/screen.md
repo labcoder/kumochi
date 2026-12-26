@@ -746,8 +746,8 @@ offer, capture and send: the exact model slug must be listed, take images and ha
 picture switch on. No choice, unready route or empty listing means `NotReady`. Effort does not
 identify a recipient. ChatGPT and the direct Anthropic key report their current catalog facts;
 Claude Code reports every listed model as image-capable. The Windows Gate marks replay reports
-its synthetic model the same way, and the local route uses its checked server's report without
-turning on local pictures. A positive answer is not a grant: the existing notice, gesture and
+its synthetic model the same way. A local model needs both a saved yes for its address and id
+and fresh evidence of image support. A positive answer is not a grant: the existing notice, gesture and
 recipient fences still apply.
 Before a picture may have been written,
 losing that model's picture support drops the picture at the build or grant and lets the

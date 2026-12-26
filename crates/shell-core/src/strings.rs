@@ -530,6 +530,7 @@ texts! {
     LocalPictures => "settings-local-pictures",
     LocalPicturesHelp => "settings-local-pictures-help",
     LocalPicturesTextOnly => "settings-local-pictures-text-only",
+    LocalPicturesUnknown => "settings-local-pictures-unknown",
     LocalTrust => "settings-local-trust",
     ConnectionChatGptPlan => "connection-chatgpt-plan",
     ConnectionClaudePlan => "connection-claude-plan",
@@ -1636,6 +1637,15 @@ impl Strings {
         let mut args = FluentArgs::new();
         args.set("model", model);
         self.format(text.id(), Some(&args))
+    }
+
+    /// Where a screenshot shared with the saved model goes, without a path from its id.
+    pub fn local_screenshots(&self, server: &kumochi_protocol::message::LocalServer) -> String {
+        let mut args = FluentArgs::new();
+        let model = server.model.shown();
+        args.set("model", model.as_str());
+        args.set("address", server.address.to_string());
+        self.format("privacy-local-screenshots", Some(&args))
     }
 
     /// What the chip of the attached image `file` says: which model takes it, once that's known.

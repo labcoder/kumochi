@@ -272,9 +272,6 @@ async fn a_local_model_takes_pictures_only_as_its_saver_and_its_list_allow() {
 async fn a_local_models_image_answer_is_unknown_until_its_check_answers() {
     let scratch = Scratch::new("local-check-image-answer");
     let mut brain = test_support::brain(&scratch, "");
-    brain
-        .coordinator
-        .set_pictures(crate::coordinator::PictureRoutes::SHIPPED.local(true));
     let endpoint = refusing().await;
     let Availability::Ready(Ready { models, .. }) = ready(endpoint) else {
         unreachable!("ready")
@@ -373,10 +370,6 @@ async fn a_saved_server_is_checked_as_it_was_saved() {
     assert_eq!(offer(&brain), ScreenHolds::Off(ScreenOff::NotReady));
     settle(&mut brain).await;
     assert_eq!(now(&brain), seeing(endpoint));
-    assert_eq!(offer(&brain), ScreenHolds::Off(ScreenOff::ModelCantSee));
-    brain
-        .coordinator
-        .set_pictures(crate::coordinator::PictureRoutes::SHIPPED.local(true));
     assert_eq!(
         offer(&brain),
         ScreenHolds::On {
@@ -387,6 +380,55 @@ async fn a_saved_server_is_checked_as_it_was_saved() {
         }
     );
     brain.close().await;
+}
+
+#[tokio::test]
+async fn settings_can_offer_screenshots_before_consent_without_authorizing_a_send() {
+    use kumochi_protocol::message::LocalServerState;
+
+    let scratch = Scratch::new("local-can-see");
+    let (listener, endpoint) = bound().await;
+    serve_list(listener, LLAMA_VISION, 1);
+    std::fs::create_dir_all(scratch.dir()).expect("folder");
+    std::fs::write(
+        scratch.dir().join(kumochi_protocol::constants::CONFIG_FILE),
+        format!("[local_server]\nendpoint = \"{endpoint}\"\nmodel = \"local-model\"\n"),
+    )
+    .expect("settings");
+    let mut brain = test_support::brain(&scratch, "");
+    settle(&mut brain).await;
+    let view = brain.local_view().expect("saved");
+    assert_eq!(view.state, LocalServerState::Ready { pictures: true });
+    assert!(!view.server.pictures);
+    assert_eq!(now(&brain), ready(endpoint));
+    brain.close().await;
+}
+
+#[tokio::test]
+async fn queuing_a_local_change_withdraws_the_grant_even_if_a_check_finishes_first() {
+    use kumochi_protocol::message::SettingsOp;
+
+    for action in ["off", "remove", "replace"] {
+        let scratch = Scratch::new("local-change");
+        let (listener, endpoint) = bound().await;
+        serve_list(listener, LLAMA_VISION, 2);
+        let mut brain = with_saved(&scratch, endpoint);
+        settle(&mut brain).await;
+        assert_eq!(now(&brain), seeing(endpoint));
+        brain.check_saved_server(None).expect("recheck");
+        let checked = brain.local.generation;
+        let mut change = brain.config.local_server().expect("saved");
+        if action == "replace" {
+            change.model = id("different");
+        }
+        change.pictures = false;
+        let op = SettingsOp::SetLocalServer((action != "remove").then_some(change));
+        brain.queue_settings(op, None).expect("queued");
+        assert_eq!(now(&brain), ready(endpoint), "{action}");
+        answer(&mut brain, checked, Ok(Listed::Yes));
+        assert_eq!(now(&brain), ready(endpoint), "{action}: stale check");
+        brain.close().await;
+    }
 }
 
 /// The size a server's list gives is kept from the moment the server is Ready, and a later check of
@@ -1099,9 +1141,11 @@ async fn the_shell_is_sent_the_saved_servers_model_and_whether_it_takes_pictures
         let (listener, endpoint) = bound().await;
         let mut brain = with_saved(&scratch, endpoint);
         switch_off(&mut brain);
-        brain
-            .coordinator
-            .set_pictures(crate::coordinator::PictureRoutes::SHIPPED.local(switch));
+        if !switch {
+            brain
+                .coordinator
+                .set_pictures(crate::coordinator::PictureRoutes::new(true, true));
+        }
         let (out, _frames) = mpsc::channel(64);
         let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
         let ready = Notify::new();

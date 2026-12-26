@@ -2315,6 +2315,10 @@ impl Brain {
                     let cancel = engines::start(engine, request, self.engine_tx.clone(), gate);
                     self.round = Some((run, cancel));
                 }
+                Effect::LocalVisionLost => {
+                    full |= self.withdraw_local_pictures(link.as_deref_mut()).is_err();
+                    full |= self.tell_local(link.as_deref_mut()).is_err();
+                }
                 Effect::SizeLocal { key, local } => {
                     let sized = self.size_local(key, local, link.as_deref_mut());
                     if let Ok(asking) = sized {

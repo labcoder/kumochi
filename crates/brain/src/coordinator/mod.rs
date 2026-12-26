@@ -761,6 +761,8 @@ pub enum Effect {
         /// A bounded result, checked again before queueing.
         reply: Result<Vec<CardRead>, ()>,
     },
+    /// Stop offering screenshots until the saved server confirms support again.
+    LocalVisionLost,
     /// Ask a local server whether its model runs on this computer and how large its context is; it
     /// reports `LocalSized`. `CancelEngine` ends it.
     SizeLocal {

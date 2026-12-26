@@ -45,9 +45,14 @@ server's other models under **Other models**.
 
 ## What a local model can do
 
-- **It gets text only.** Kumochi doesn't send it screenshots or pictures. A hold to talk sends your
-  words alone and says the screen wasn't included, and on Windows the screen button is off: pointing
-  at it says **Your screen can't go to this model right now.**
+- **Screenshots are off until you allow them.** On Windows, choose **Settings → Models → Let this
+  model see screenshots**. The switch appears only when the server confirms that model can read
+  screenshots. Change the address or model and you'll need to allow them again. You can always
+  turn a saved choice off. Mac can't take screenshots yet.
+- With permission, you can [include your screen](chat.md#include-your-screen) or attach one image,
+  not both. [Holding to talk](voice.md#showing-your-screen) also needs screen sharing on in Privacy.
+  Without permission a hold sends only your words. If the server can't confirm support again before
+  a screenshot goes, Kumochi sends your words alone and says the screen wasn't included.
 - **Only one listed as exactly `gemma4:12b` draws.** Any other is told to say it can't draw here.
   Drawings already in a chat stay.
 - **A model on this computer is best at diagrams and simple shapes.** A picture made of parts that
@@ -56,14 +61,16 @@ server's other models under **Other models**.
 - **It can step in.** When your cloud model can't take a message, for example because it can't be
   reached or your plan has run out, this model can answer instead if your server is ready, even if
   you haven't chosen it next to **Chat**. A line in the chat says so. A message with a picture you
-  added yourself doesn't move.
+  added yourself doesn't move. If the cloud model refuses a hold before answering, only the words
+  can move, even when the local model has permission to see screenshots.
 
 ## What stays on this computer
 
 - Kumochi sends your words to the address you typed, which is always on this computer. A cloud
   model isn't sent what you said to a local model, or what it answered or drew.
-- If a message you sent to the local model fails, only that model can try it again. To ask a cloud
-  model, write it as a new message.
+- If a message you sent to the local model fails, only that model can try it again. A failed or
+  refused message with a screenshot never goes again automatically. Trying or asking again sends
+  just the words. To ask a cloud model, write it as a new message.
 - Words for the local model that came back to the message box, and a failed message that the local
   model had stepped in for, can go on to a cloud model with two presses. The first press sends
   nothing and names the cloud model. Press again to send it.
@@ -72,8 +79,8 @@ server's other models under **Other models**.
 - A task name you type yourself can still reach a cloud model.
 - The local model can read what you and cloud models said earlier in a chat.
 - A model that Ollama runs on its own servers, such as one ending in `-cloud`, is refused.
-- Kumochi can't check which program answers at that address, or whether it passes your words on.
-  Use a server you trust.
+- **Settings → Privacy** names the model and address you allowed. Kumochi can't check which program
+  answers there, or whether it keeps your words and screenshots or passes them on. Use a server you trust.
 
 ## Long messages
 

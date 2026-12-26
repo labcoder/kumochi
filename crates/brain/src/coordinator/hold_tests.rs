@@ -1052,7 +1052,7 @@ fn local_ready(kind: ConnectionKind, tag: u64, images: &[&str]) -> Input {
             models: vec![ModelInfo {
                 slug: ModelSlug::new("captured").unwrap(),
                 display_name: ModelName::new("captured model").unwrap(),
-                supported_efforts: EffortSet::new([Effort::High]),
+                supported_efforts: None,
             }],
             trusted_draw: false,
             images: Some(
@@ -1068,7 +1068,7 @@ fn local_ready(kind: ConnectionKind, tag: u64, images: &[&str]) -> Input {
 fn local_choice() -> ModelChoice {
     ModelChoice {
         connection: ConnectionKind::LocalChat,
-        ..choice("captured", Effort::High)
+        ..choice("captured", Effort::Low)
     }
 }
 
@@ -1160,7 +1160,11 @@ fn a_held_screen_goes_to_a_local_server_only_while_it_takes_pictures() {
         (true, false, not_included),
     ] {
         let pictured = matches!(screen, Screen::Picture(..));
-        let routes = crate::coordinator::PictureRoutes::SHIPPED.local(switch);
+        let routes = if switch {
+            crate::coordinator::PictureRoutes::SHIPPED
+        } else {
+            crate::coordinator::PictureRoutes::new(true, true)
+        };
         let images: &[&str] = if listed { &["captured"] } else { &[] };
         let (mut core, submitted) = local_hold(routes, images, screen);
         let taken = switch && listed;
@@ -1224,7 +1228,6 @@ fn a_local_task_keeps_only_a_picture_frozen_for_its_own_server() {
         (ConnectionKind::AnthropicKey, 0, false),
     ] {
         let mut core = fresh();
-        core.set_pictures(crate::coordinator::PictureRoutes::new(true, true).local(true));
         for ready in [ConnectionKind::LocalChat, ConnectionKind::AnthropicKey] {
             core.handle(local_ready(ready, 0, &["captured"])).unwrap();
         }
@@ -1258,7 +1261,7 @@ fn a_pictured_local_hold_loses_its_picture_when_its_server_changes_before_the_se
     let image = Jpeg::new(vec![0xFF, 0xD8, 0xFF, 0xD9]).unwrap();
     for replaced in [false, true] {
         let picture = Screen::Picture(image.clone(), None, crate::context::Geometry::FIXTURE);
-        let pictures = crate::coordinator::PictureRoutes::SHIPPED.local(true);
+        let pictures = crate::coordinator::PictureRoutes::SHIPPED;
         let (mut core, _) = local_hold(pictures, &["captured"], picture);
         core.handle(Input::TurnStored { run: R }).unwrap();
         let first = engine_key(&core, R);
@@ -1291,6 +1294,89 @@ fn a_pictured_local_hold_loses_its_picture_when_its_server_changes_before_the_se
         assert!(effects.contains(&Effect::Rebuild(SendKey::Build(first))));
         let again = started(&core.handle(local_build(&core)).unwrap());
         assert_eq!(again, [not_included_lines()]);
+    }
+}
+
+#[test]
+fn a_local_screenshot_stopped_mid_write_reports_the_revoked_grant() {
+    use crate::connections::local::Failure;
+    use crate::engines::{EngineFailure, Finish, TurnEvent};
+    let routes = crate::coordinator::PictureRoutes::SHIPPED;
+    let (mut core, _) = local_hold(routes, &["captured"], image());
+    core.handle(Input::TurnStored { run: R }).unwrap();
+    core.handle(local_build(&core)).unwrap();
+    let lease = sending(&mut core)
+        .into_iter()
+        .find_map(|effect| match effect {
+            Effect::Grant(lease) => Some(lease),
+            _ => None,
+        })
+        .expect("granted");
+    let grant = core.picture_grant(lease).expect("pictured");
+    let write = grant.reserve_write().expect("admitted");
+    core.handle(local_ready(ConnectionKind::LocalChat, 0, &[]))
+        .unwrap();
+    assert!(grant.reserve_write().is_none());
+    drop(write);
+    let end = TurnEvent::Finished(Finish::Failed(EngineFailure::Local(Failure::Withheld)));
+    let effects = core.handle(engine(engine_key(&core, R), end)).unwrap();
+    assert_eq!(
+        super::routes::failure(&effects),
+        Some(kumochi_protocol::message::ErrorKey::ScreenPictureStopped.into())
+    );
+}
+
+#[test]
+fn local_vision_loss_omits_a_typed_screenshot_but_never_drops_a_chosen_file() {
+    use crate::context::{PictureRecipient, Route};
+    for (picture, attached) in [(image(), false), (attached_image(), true)] {
+        let mut core = fresh();
+        let kind = ConnectionKind::LocalChat;
+        core.handle(local_ready(kind, 0, &["captured"])).unwrap();
+        local_arrived(&mut core, 0);
+        let mut local = core.local_arrival().unwrap().clone();
+        local.served = None;
+        core.set_local_arrival(Some(local));
+        let recipient = PictureRecipient {
+            route: Route {
+                kind,
+                tag: ConnectionTag(0),
+            },
+            model: local_choice().model,
+        };
+        core.submit_typed_picture(3, Some(T), picture, recipient);
+        core.handle(Input::TurnStored { run: R }).unwrap();
+        let key = engine_key(&core, R);
+        let asked = core
+            .handle(Input::ContextBuilt(ContextBuilt {
+                key,
+                snapshot: Some(RunSnapshot {
+                    choice: Some(local_choice()),
+                    ..defaults()
+                }),
+                result: Err(crate::coordinator::Unbuilt::Unsized),
+            }))
+            .unwrap();
+        assert!(
+            asked
+                .iter()
+                .any(|it| matches!(it, Effect::SizeLocal { local, .. } if local.screen))
+        );
+        let mut served = crate::coordinator::Served::plain("captured");
+        served.vision = false;
+        let effects = core
+            .handle(Input::LocalSized {
+                key,
+                served: Ok(served),
+            })
+            .unwrap();
+        if attached {
+            assert!(image_unavailable(&effects));
+            assert!(started(&effects).is_empty());
+        } else {
+            let send = core.handle(local_build(&core)).unwrap();
+            assert_eq!(started(&send), [not_included_lines()]);
+        }
     }
 }
 

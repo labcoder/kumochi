@@ -207,8 +207,8 @@ during the hold. Turning the setting off while a screenshot is waiting to be sen
 
 In chat history, a small screen icon under your message means a screenshot may have gone with it.
 Point at the icon to read that. When no screenshot was included, a line under the message says
-why instead. The screenshot goes to the model service you connected, for the model you chose,
-and nowhere else. With Claude Code it goes through Claude Code's own process first, which may keep
+why instead. Kumochi sends the screenshot only to the model you chose. [Your own server](local-chat.md#what-a-local-model-can-do)
+needs separate permission and can keep or forward it. With Claude Code it goes through Claude Code's own process first, which may keep
 a copy for a while ([Pictures with Claude Code](accounts.md#pictures-with-claude-code)). Kumochi keeps no copy: it holds the screenshot in memory until the reply ends
 and never saves it to a file. The screenshot stays with the whole reply: if Kumo uses tools, the
 follow-up requests for that reply can send it again, and Claude Code keeps it in the session it runs

@@ -526,7 +526,10 @@ impl Coordinator {
     /// busy with another answer.
     fn ask_size(&mut self, key: BuildKey, effects: &mut Vec<Effect>) -> Result<(), Stale> {
         let current = self.current(key.run)?;
-        let local = current.arrived.local().ok_or(Stale)?;
+        let mut local = current.arrived.local().ok_or(Stale)?;
+        local.screen = current
+            .screen()
+            .is_some_and(crate::context::Screen::is_picture);
         if !self.local_saved(&local) {
             let moved = super::availability::local_moved();
             return self.fail_with(key.run, Failure::Engine, moved, effects);
@@ -550,6 +553,29 @@ impl Coordinator {
         }
         match served {
             Ok(served) => {
+                if !served.vision
+                    && current
+                        .screen()
+                        .is_some_and(crate::context::Screen::is_picture)
+                {
+                    let local = current.arrived.local().ok_or(Stale)?;
+                    if !self.local_saved(&local) {
+                        return self.fail_with(
+                            key.run,
+                            Failure::Engine,
+                            super::availability::local_moved(),
+                            effects,
+                        );
+                    }
+                    effects.push(Effect::LocalVisionLost);
+                    let current = self.current(key.run)?;
+                    if current.attached() {
+                        let reason = current.picture_unavailable();
+                        return self.fail_with(key.run, Failure::Engine, reason, effects);
+                    }
+                    current.picture_lost(effects);
+                }
+                let current = self.current(key.run)?;
                 current.arrived.serve(served);
                 self.build(key.run, key.round, effects);
                 Ok(())

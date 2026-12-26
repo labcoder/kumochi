@@ -304,6 +304,14 @@ impl Brain {
         });
     }
 
+    pub(super) fn changing_local_server(&self) -> bool {
+        self.local.saving
+            || self
+                .settings_ops
+                .iter()
+                .any(|queued| matches!(queued.change, Change::User(SettingsOp::SetLocalServer(_))))
+    }
+
     /// Stops superseded installs and manual loads at receipt, without reordering their replies.
     pub(super) fn queue_settings(
         &mut self,
@@ -311,6 +319,7 @@ impl Brain {
         link: Option<&mut Link<'_, '_>>,
     ) -> Result<(), super::Ended> {
         let off = op == SettingsOp::SetShowScreen(false);
+        let local = matches!(op, SettingsOp::SetLocalServer(_));
         let change = if matches!(op, SettingsOp::CancelVoiceInstall)
             && let Some(before) = self.fence_voice_installs()
         {
@@ -334,6 +343,9 @@ impl Brain {
         // going; the commit's withdrawal then finds nothing left to close.
         if off {
             self.show_screen_off(link)?;
+        } else if local {
+            self.withdraw_local_pictures(link)
+                .map_err(|_| super::Ended::Lost)?;
         }
         Ok(())
     }

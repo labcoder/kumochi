@@ -2736,6 +2736,25 @@ fn a_focused_local_model_stays_in_view_as_the_list_arrives() {
     }
 }
 
+#[test]
+fn privacy_names_the_saved_screenshot_recipient_only_while_allowed() {
+    let mut page = Saving::open(Section::Privacy, 520.0, 1.0);
+    for allowed in [false, true, false] {
+        page.show(move |s| {
+            let mut local = local_server(None);
+            let saved = local.saved.as_mut().expect("saved");
+            saved.pictures = allowed;
+            saved.model = LocalModelId::new("C:\\private\\mine.gguf").expect("id");
+            s.local = Some(Arc::new(local));
+        });
+        let shown = page.words().join("\n");
+        assert_eq!(shown.contains("mine.gguf"), allowed);
+        assert_eq!(shown.contains("127.0.0.1:11434"), allowed);
+        assert_eq!(shown.contains("keep them or pass them on"), allowed);
+        assert!(!shown.contains("private") && !shown.contains("nowhere else"));
+    }
+}
+
 /// The buttons of Privacy stay mounted, and so keep the focus, while the words of their rows change
 /// and while anything else in the shell does. Mutation: read the screen where a button is made.
 #[test]
@@ -2875,7 +2894,7 @@ fn a_screenshots_switch_answers_only_for_its_own_model() {
             page.show(move |s| {
                 s.local = Some(Arc::new(LocalSection {
                     saved: Some(shown),
-                    text_only,
+                    picture_note: text_only.then_some(Text::LocalPicturesTextOnly),
                     ..local_server(None)
                 }));
             });
@@ -2906,6 +2925,17 @@ fn a_screenshots_switch_answers_only_for_its_own_model() {
     let words = page.words();
     assert!(words.contains(&catalog().get(Text::LocalSwitching)));
     assert!(!words.iter().any(|said| said.contains("creenshots")));
+    for note in [Text::LocalPicturesTextOnly, Text::LocalPicturesUnknown] {
+        page.show(move |s| {
+            s.local = Some(Arc::new(LocalSection {
+                pictures: false,
+                picture_note: Some(note),
+                ..local_server(None)
+            }));
+        });
+        let words = page.words();
+        assert!(words.contains(&catalog().get(note)) && !words.contains(&name));
+    }
 }
 
 /// Someone who looks for a server stays where they pressed: Enter keeps the focus in the address, and

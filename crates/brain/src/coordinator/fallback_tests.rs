@@ -921,7 +921,16 @@ fn a_spoken_message_leaves_its_screenshot_behind() {
         Picture::Refused,
     ] {
         let mut core = core();
-        core.set_pictures(crate::coordinator::PictureRoutes::new(true, false));
+        if sent == Picture::Refused {
+            let Availability::Ready(mut local) = core.availability_of(LOCAL).clone() else {
+                unreachable!()
+            };
+            let slug = local.models[0].slug.clone();
+            local.images = Some(vec![slug.clone()]);
+            core.handle(Input::Engines(LOCAL, Availability::Ready(local)))
+                .unwrap();
+            assert!(core.takes_pictures(LOCAL, &slug));
+        }
         core.handle(Input::Engines(
             KEY,
             Availability::Ready(Ready {

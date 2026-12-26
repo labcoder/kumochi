@@ -1891,8 +1891,6 @@ async fn the_shell_hears_once_that_a_local_turn_still_has_no_word() {
     assert_eq!(due(&started(ConnectionKind::ChatGpt)), None, "a cloud turn");
 }
 
-/// A local route takes no picture with every switch on, even ready with an image model, while
-/// the same model on `ChatGPT` does.
 #[test]
 fn a_local_round_that_ends_untold_is_unfinished_never_retried() {
     let core = Coordinator::new(ThreadId(1), ThreadId(3), RunId(9), Vec::new());
@@ -1959,11 +1957,9 @@ fn a_claude_code_round_that_fails_untold_is_claude_code_failed() {
     );
 }
 
-/// What every build ships: each route's switch is its facts row, and the local server's is off, so
-/// a coordinator left as built sends a local server no picture whatever it lists. Mutation: ship
-/// the local row on.
+/// The shipped route follows its facts row, but only an authorized model can receive a picture.
 #[test]
-fn a_shipped_local_route_takes_no_picture_even_when_ready_with_an_image_model() {
+fn a_shipped_local_route_requires_an_authorized_image_model() {
     use crate::connections::facts::{self, KINDS};
     use crate::coordinator::PictureRoutes;
     for kind in KINDS {
@@ -1973,7 +1969,7 @@ fn a_shipped_local_route_takes_no_picture_even_when_ready_with_an_image_model() 
             "{kind:?}"
         );
     }
-    assert!(!PictureRoutes::SHIPPED.allows(ConnectionKind::LocalChat));
+    assert!(PictureRoutes::SHIPPED.allows(ConnectionKind::LocalChat));
     let haiku = ModelSlug::new("haiku").expect("valid");
     let mut core = Coordinator::new(ThreadId(1), ThreadId(3), RunId(9), Vec::new());
     for kind in [ConnectionKind::ChatGpt, ConnectionKind::LocalChat] {
@@ -1990,6 +1986,9 @@ fn a_shipped_local_route_takes_no_picture_even_when_ready_with_an_image_model() 
     }
     assert!(core.takes_pictures(ConnectionKind::ChatGpt, &haiku));
     assert!(core.pictured(on(ConnectionKind::ChatGpt, 5), Some(&haiku)));
+    assert!(core.takes_pictures(ConnectionKind::LocalChat, &haiku));
+    assert!(core.pictured(on(ConnectionKind::LocalChat, 5), Some(&haiku)));
+    core.set_pictures(PictureRoutes::new(true, true));
     assert!(!core.takes_pictures(ConnectionKind::LocalChat, &haiku));
     assert!(!core.pictured(on(ConnectionKind::LocalChat, 5), Some(&haiku)));
 }

@@ -679,7 +679,7 @@ pub const LOCAL_CHAT: bool = true;
 
 /// Whether that server may be sent pictures. Off: no request to it carries one, and Settings doesn't
 /// ask the user to allow it.
-pub const LOCAL_PICTURES: bool = false;
+pub const LOCAL_PICTURES: bool = true;
 
 /// The oldest Ollama that can answer: the first that takes a name it runs only on this computer
 /// (docs/development/engines.md, "Before each run"). `docs/user/tuning.md` names it too.

@@ -1035,11 +1035,9 @@ hold's or typed turn's picture is frozen with one recipient, the run's own route
 tag) and model, and admission adds it only while that route takes pictures for that model
 (`Coordinator::pictured`). The local route takes them only while both are true:
 
-- its row in `PictureRoutes` is on. Every build ships it off (`LOCAL_PICTURES`),
-  and only tests turn it on, so no setting, message or flag reaches a server yet;
-- the server is Ready with its model in `Ready.images`, which it is only while its saver said the
-  model takes pictures and its model list didn't say it reads text alone (see the
-  [check](#the-local-servers-check)).
+- its row in `PictureRoutes` is on (`LOCAL_PICTURES`);
+- the server's `Ready.images` includes that model: consent for this address and id, and
+  [confirmed support](#the-local-servers-check). Neither alone admits a screenshot.
 
 The hold gate offers a local hold the screen on the same two facts, and the store keeps a local
 task's turn with its screen only when the coordinator says the screen was taken for the server
@@ -1144,8 +1142,7 @@ a server that wasn't running. So does a turn to one that isn't Ready, and so doe
 The shell follows it in `ControlToShell::LocalServer`: the saved address, model id and pictures
 answer, and `Checking`, `Ready { pictures }` or `Unavailable` with the reason. It's sent on connect
 when a server is saved and whenever a check starts or ends, and is `None` once the server is removed.
-`Ready`'s `pictures` is what the server will be sent, so it can be off when the user said yes and the
-server's list says the model reads text alone.
+`Ready.pictures` tells Settings what the server confirmed, independent of the saved yes.
 
 After it goes the saved model as the local route's [`Models`](ipc.md#account) list, when that list
 changed: its slug and shown name whether or not the server answers, so the chip keeps its name
@@ -1206,11 +1203,12 @@ sequenceDiagram
   smallest counts when several are given. A missing `data`, a missing or non-string id, nesting
   deeper than 128 levels or malformed JSON is `Protocol`. The model counts as listed only by its
   exact id, so Ollama's `local-model:latest` doesn't list `local-model`.
-  The task returns only what the list says of the model (`Listed::No`, `TextOnly` or `Yes`). Server ids
+  The task returns `Listed::No`, `TextOnly`, `Unknown` or `Yes`. Server ids
   reach an event only in the list Settings asks for (below), and never a log or an error.
   `llama-server` lists `["text","image","video"]` with the model's projector loaded, which reads as `Yes`, and `["text"]` without it, which
-  reads as text alone. Ollama's list says nothing either way, so on Ollama only the saver's word
-  decides.
+  reads as text alone. Ollama's list says nothing either way. For the saved model only, check
+  `/api/tags` for an exact local name, then require `vision` in `/api/show`'s `capabilities`
+  for `<id>:local`. A missing or failed confirmation leaves text available, not pictures.
 - **An Ollama too old to answer.** Every request to Ollama uses a name that Ollama before v0.18.0 refuses
   (below), so an older one would list its model and then fail each turn. The check therefore reads
   `GET /api/version` in what's left of its 5 s, and a version under `OLDEST_OLLAMA`
@@ -1268,6 +1266,11 @@ sequenceDiagram
     (March 2026). Older versions refuse any such name as invalid with a 400 before they look a model up,
     so local chat needs v0.18.0 or later. `Served::name` carries the name through the run. Any other
     server is asked by the model's own id.
+  - **Before a pictured run**, check support again, under the same fence and within 5 s of the
+    remaining deadline. Reuse Ollama's `/api/show` below; on other servers reread `/v1/models`
+    once. If it fails or no longer confirms, `local_sized` drops the screenshot before building
+    the request, tells the hold and history `ModelCantSee` and sends the words. Stop offering
+    screenshots until another check confirms support. A chosen file isn't silently dropped.
   - **A model that can answer without thinking first is told to.** Ollama lets a model think unless
     told not to, and a round's thinking counts against its answer. On `llama-server` with a 4,096-token
     context, Gemma 4 12B ended 14 of 50 made-up drawing requests with its 1,024 tokens spent and
@@ -1321,11 +1324,10 @@ sequenceDiagram
 - **The answer.** It's taken once, and only for the check still out. A stale or repeated answer,
   success or failure, changes nothing.
   - A listed model makes the server Ready under its tag, with the check's fence as its own. It
-    takes pictures only when its saver said so and the list didn't say it reads text alone; the
-    list can narrow what the saver said, never widen it. An unchanged server keeps its fence, and
+    takes pictures only with both the saved yes and confirmation. An unchanged server keeps its fence, and
     reports again only when whether it takes pictures changed.
   - Whether a model takes pictures isn't part of the server's identity, so it doesn't retire the
-    server. Turned off for an unchanged server, it's withdrawn at once, before the check answers;
+    server. Queuing a withdrawal, replacement or removal closes grants before the save;
     turned on, it waits for the answer. Either way only the picture fact changes, so no run or
     hold fails for it; a picture already admitted for a run is withdrawn as any route's is.
   - An unlisted model (`LocalModelGone`) or a failed probe (its `Failure`'s
@@ -1349,8 +1351,7 @@ recorded answer, head and body. A check, failure or removal never rewrites whose
 model proves what the server answers, not which process listens or what it forwards. So a server
 the user typed in is trusted on three terms: a numeric loopback address only, a note in Settings
 that Kumochi can't see what the server does with what it receives, and a separate yes before it
-gets a picture. That one question asks both things plainly: that this model can read pictures, and
-that screenshots may be sent to this server. A valid loopback address the user writes into
+gets a picture. A valid loopback address the user writes into
 `config.toml` by hand counts as typed in, but the yes covers only the endpoint and model it was
 given for.
 
@@ -1360,9 +1361,7 @@ the saved yes count again. The store can't stand in for that: it refuses a tag u
 or model only once a chat has stored a turn under that tag. A build that doesn't know the table
 ignores it and keeps it.
 
-**Before pictures can be switched on.** `LOCAL_PICTURES` turns them on, apart from `LOCAL_CHAT`:
-the brain's route and the question in Settings follow it together. Until then local chat is text
-alone and Settings doesn't ask. They need:
+**Running a local server.**
 
 - **The waits, from the recordings.** On the reference machine, a warm 2 MiB pictured round
   got its head in 0.25 s (`llama-server`) and 1.8 s (Ollama), its first token in 1.4 to 1.8 s,
@@ -1371,10 +1370,3 @@ alone and Settings doesn't ask. They need:
 - **Ollama's cloud lookup.** Ollama 0.40.x's `serve` fetches model recommendations from
   ollama.com at startup, even on an isolated loopback instance, unless `OLLAMA_NO_CLOUD=1` is
   set. A server Kumochi launches itself must set it.
-- **One flip:** `LOCAL_PICTURES`, and deleting the test-only `PictureRoutes::local`. The test that
-  `PictureRoutes::SHIPPED` agrees with every facts row keeps them in step.
-- **The separate yes for pictures**, asked on its own and saved as `pictures`.
-- **The user-facing side:** the screen-sharing notice and Settings copy for a local recipient
-  (the Privacy help's "It sends it nowhere else" doesn't hold for a server the user configured),
-  and withdrawal on the real send path: a server that stops taking pictures, or is replaced,
-  between a hold and its send gets no picture, as the coordinator's tests show.
