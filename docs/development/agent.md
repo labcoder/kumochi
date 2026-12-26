@@ -37,6 +37,39 @@ There is no input for who suggested it or how confident they were.
 The host owns approval UI, storage, path checks and execution. None is wired to
 these rules yet.
 
+## Finding and reading documents
+
+`crates/brain/src/documents/` is beside the rules because it does blocking I/O. It has
+no chat, model or job caller. The host must check permission, provide the
+selected **absolute long path** and all private roots (including profiles,
+databases, logs and crash reports), and run it on a blocking worker. Keep the
+returned `Folder`, not its spelling. Check permission again before reuse.
+
+`platform/documents/` lists through directory handles and opens one component
+relative to its parent. It checks the opened identity before reading. Links,
+reparse points, offline placeholders, special files, private roots, hidden
+trees and known application or sign-in stores are refused. This is a location
+policy, not detection of secrets copied into ordinary documents.
+
+`find` scores filenames, filters modification times in `[since, before)` and
+searches extracted text for a case-insensitive literal with ripgrep's matcher.
+It streams one hit per file, with the first matching byte range. Keep the
+highest scores, not the first arrivals. There is no index. Only
+`Summary::not_found()` means absence: skipped files, inaccessible subtrees
+and cancellation are counted by reason. Stop is cooperative, not an interrupt
+of a blocked OS call.
+
+`read` names the file and source byte count. Use `page(0)` then `page(next)`
+on **that same snapshot** for up to 16 KiB of UTF-8 at a time. Input is at
+most 8 MiB: UTF-8 text, local HTML text (1 MiB), Word main-body text or
+Excel worksheet cells (one-based row and column, not formatted display).
+Office XML parts are capped at 2 MiB each and Excel at 12 MiB expanded.
+No macros, formulas, external resources or embedded objects run. Revisions,
+formulas, unsafe numeric conversions and ambiguous serial dates make the
+file unread, not a partial answer. The two examples under
+`crates/brain/fixtures/documents/` are exports of invented text and a CSV from
+LibreOffice Writer and Calc 24.2.7. Run `cargo test -p kumochi-brain --lib documents::`.
+
 ## One job
 
 `errand.rs` takes one event at a time. The host supplies current rights, exact

@@ -284,7 +284,7 @@ impl TextRecognizer {
                 .expect("clipped region")
         });
         let row_bytes = usize::try_from(region.rect.size[0]).expect("bounded row width") * 4;
-        for (y, row) in bgra.as_mut().chunks_exact_mut(row_bytes).enumerate() {
+        for (y, row) in bgra.chunks_exact_mut(row_bytes).enumerate() {
             check(end, stop)?;
             let offset = ((usize::try_from(top).expect("clipped top") + y)
                 * usize::try_from(meta.display.size[0]).expect("bounded display width")

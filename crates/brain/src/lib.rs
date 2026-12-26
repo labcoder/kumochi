@@ -12,6 +12,11 @@ mod context;
 pub mod coordinator;
 pub mod credential;
 pub mod dispatch;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "not yet offered to chat or jobs")
+)]
+mod documents;
 pub mod drawing;
 pub mod engines;
 mod erase;

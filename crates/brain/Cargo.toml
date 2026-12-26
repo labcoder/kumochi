@@ -17,6 +17,7 @@ path = "src/agent/tests.rs"
 
 [dependencies]
 base64 = "0.22"
+calamine = { version = "0.41", default-features = false }
 fend-core = "1.5.9"
 fluent-bundle.workspace = true
 kumochi-attach-seal.workspace = true
@@ -27,6 +28,8 @@ kumochi-scene.workspace = true
 kumochi-storage = { path = "../storage" }
 kumochi-svg-draw = { workspace = true, features = ["draw"] }
 getrandom.workspace = true
+grep-matcher = "0.1"
+grep-regex = "0.1"
 # A real tokenizer for a page's metadata: total and linear over a bounded prefix.
 html5ever = "0.27"
 httparse = "1.10"
@@ -38,6 +41,7 @@ postcard = { version = "1", default-features = false, features = ["use-std"] }
 # Spoken replies. Pinned exactly: the voice owner relies on xn 0.2.13's own pool API.
 ptts = { version = "=0.6.0", default-features = false, features = ["hf"] }
 ring = "0.17"
+roxmltree = "0.21"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-manual-roots"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 # hooks: the progress handler that stops a purge's copy.
@@ -59,6 +63,7 @@ tracing-appender.workspace = true
 tracing-subscriber.workspace = true
 zeroize = { workspace = true, features = ["serde"] }
 unic-langid.workspace = true
+unicode-normalization = "0.1"
 url = "2"
 webbrowser = "1"
 xn = { version = "=0.2.13", default-features = false }
@@ -136,6 +141,8 @@ windows = { version = "0.62", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 windows-sys = { version = "0.61", features = [
+    "Wdk_Foundation",
+    "Wdk_Storage_FileSystem",
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Authorization",

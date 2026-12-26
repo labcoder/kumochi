@@ -1,6 +1,11 @@
 //! Small, safe operating-system adapters. The native runtime is still Windows only.
 
 pub mod credential;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "used only by the unwired document reader")
+)]
+pub(crate) mod documents;
 pub(crate) mod host_machine;
 #[cfg(speech_leaf_fixture)]
 pub use macos::speech_fixture;
