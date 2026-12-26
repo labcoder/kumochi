@@ -1081,19 +1081,16 @@ mod tests {
             lines(&mut shell).map(|copy| copy.first),
             Some("This model needs 30-day data retention on.".into())
         );
-        for (id, key) in [
-            (9, ErrorKey::AnthropicSpendLimit),
-            (10, ErrorKey::AnthropicSpendCap),
-        ] {
-            shell.apply(fail(1, id, key));
-            assert_lines(
-                &mut shell,
-                "You've reached your Anthropic spending limit. Check Spend limits in the Claude Console.",
-                "",
-                None,
-                true,
-            );
-        }
+        shell.apply(fail(1, 9, ErrorKey::AnthropicSpendLimit));
+        assert_lines(
+            &mut shell,
+            "You've reached your Anthropic spending limit. Check Spend limits in the Claude Console.",
+            "",
+            None,
+            true,
+        );
+        shell.apply(fail(1, 10, ErrorKey::AnthropicSpendCap));
+        assert_eq!(lines(&mut shell), None, "the same words stay on screen");
     }
 
     #[test]
