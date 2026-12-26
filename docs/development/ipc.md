@@ -1886,7 +1886,12 @@ later turns wait for the read and the capture. The held frame answers the lease 
 covering it, showing the screen turned off, or its recipient losing pictures (or Claude Code's
 generation moving, for a Claude Code recipient) closes the capture: its frame is retired and its
 turn refused once, with `CaptureFailed` only if no frame answered the lease. A lost connection
-retires it and owes nothing. At the seal the checks after the read run again (a stop or lapse,
+retires it and owes nothing. A capture the worker refuses because the display changed or is
+mirrored, before its frame or after it, refuses its turn with `TurnRefused { reason }`: appended
+error keys 90 `ScreenDisplayChanged` and 91 `ScreenMirrored`, whose line the shell shows beside the
+words it gives back. Every other refusal of a screen turn before its run carries no reason, and
+the shell says only that the screen couldn't be included. At the seal the checks after the read
+run again (a stop or lapse,
 the offer and gate, the recipient on its read's sign-in), and the picture is handed to the turn,
 which is admitted as a typed turn is, then refused unless its thread isn't being deleted and its
 read's sign-in still answers with the same recipient. The run starts on the sign-ins the read saw

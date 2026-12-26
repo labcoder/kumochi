@@ -361,6 +361,8 @@ impl Brain {
                 }
                 NoScreen::Uncaptured
             }
+            Outcome::Closed(Closed::Refused(Refusal::DisplayChanged)) => NoScreen::DisplayChanged,
+            Outcome::Closed(Closed::Refused(Refusal::Mirrored)) => NoScreen::Mirrored,
             Outcome::Closed(_) | Outcome::Unsupported => NoScreen::Uncaptured,
         };
         let capture = self.holds.typed.capture.take().expect("the live capture");
@@ -374,7 +376,7 @@ impl Brain {
             Input::TypedRefused {
                 turn: capture.typed.turn,
                 thread: capture.typed.thread,
-                reason: None,
+                reason: why.reason(),
             }
         } else {
             refused
@@ -490,6 +492,7 @@ impl Brain {
         verdict: Result<PictureRecipient, NoScreen>,
     ) -> Input {
         tracing::info!(refused = ?verdict.as_ref().err(), "typed screen turn");
+        let reason = verdict.as_ref().err().and_then(|why| why.reason());
         #[cfg(test)]
         {
             self.holds.typed.last = Some(verdict);
@@ -499,6 +502,7 @@ impl Brain {
         Input::ScreenTurn {
             turn: typed.turn,
             thread: typed.thread,
+            reason,
         }
     }
 }

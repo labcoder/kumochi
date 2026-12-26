@@ -243,6 +243,8 @@ pub enum Input {
         turn: u32,
         /// The thread to continue, or `None` for a new one.
         thread: Option<ThreadId>,
+        /// Why, when the shell can say more than that the screen wasn't included.
+        reason: Option<kumochi_protocol::message::ErrorKey>,
     },
     /// A typed screen turn refused after the worker's held frame answered its capture.
     TypedRefused {
@@ -250,7 +252,7 @@ pub enum Input {
         turn: u32,
         /// The thread to continue, or `None` for a new one.
         thread: Option<ThreadId>,
-        /// Why, for an attached turn the shell can say something about.
+        /// Why, when the shell can say something about it.
         reason: Option<kumochi_protocol::message::ErrorKey>,
     },
     /// A typed screen turn with its sealed picture, for the recipient its read pinned.
@@ -1588,9 +1590,13 @@ impl Coordinator {
             Input::Turn { turn, thread, text } => {
                 self.typed(turn, thread, None, (text, Audience::Any), &mut effects);
             }
-            Input::ScreenTurn { turn, thread } => {
+            Input::ScreenTurn {
+                turn,
+                thread,
+                reason,
+            } => {
                 let owed = Some(kumochi_protocol::message::CaptureFailure::Cancelled);
-                self.screen_turn(turn, thread, owed, None, &mut effects);
+                self.screen_turn(turn, thread, owed, reason, &mut effects);
             }
             Input::TypedRefused {
                 turn,

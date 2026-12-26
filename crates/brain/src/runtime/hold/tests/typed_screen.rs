@@ -239,7 +239,11 @@ fn sealed() -> Outcome {
 }
 
 fn refused(turn: u32) -> Input {
-    Input::ScreenTurn { turn, thread: None }
+    Input::ScreenTurn {
+        turn,
+        thread: None,
+        reason: None,
+    }
 }
 
 /// The default model, which the offer names.
@@ -1043,6 +1047,54 @@ async fn a_typed_capture_the_worker_refuses_is_refused_once() {
     assert_eq!(desk.answer(1, None, closed), Some(refused(1)));
     assert_eq!(desk.last(), Some(Err(NoScreen::Uncaptured)));
     assert_eq!(desk.refused_once(refused(1)), (1, true));
+    desk.brain.close().await;
+}
+
+/// A capture the worker refuses because its display changed or is mirrored tells the shell which,
+/// before its frame or after it, with the lease still answered once; any other refusal names
+/// nothing. Mutations: close both as `Uncaptured`; name nothing once the frame answered the lease.
+#[tokio::test]
+async fn a_typed_capture_refused_for_its_display_says_which() {
+    use crate::coordinator::Effect;
+    use crate::screen::{Closed, Refusal};
+    use kumochi_protocol::message::{CaptureFailure, CaptureFor, ErrorKey};
+
+    let scratch = Scratch::new("typed-screen-display-reason");
+    let mut desk = Desk::new(&scratch);
+    let changed = (NoScreen::DisplayChanged, ErrorKey::ScreenDisplayChanged);
+    for (turn, held, refusal, why, key) in [
+        (1, false, Refusal::DisplayChanged, changed.0, Some(changed.1)),
+        (
+            2,
+            false,
+            Refusal::Mirrored,
+            NoScreen::Mirrored,
+            Some(ErrorKey::ScreenMirrored),
+        ),
+        (3, true, Refusal::DisplayChanged, changed.0, Some(changed.1)),
+        (4, false, Refusal::WindowChanged, NoScreen::Uncaptured, None),
+    ] {
+        desk.capturing(turn);
+        let generation = held.then(|| {
+            assert_eq!(desk.answer(turn, HELD, Outcome::Held), None);
+            HELD.expect("a frame")
+        });
+        let closed = Outcome::Closed(Closed::Refused(refusal));
+        let refused = desk.answer(turn, generation, closed).expect("refused");
+        assert_eq!(desk.last(), Some(Err(why)), "turn {turn}");
+        let mut told = vec![Effect::Control(ControlToShell::TurnRefused {
+            turn,
+            thread: None,
+            reason: key.map(Into::into),
+        })];
+        if !held {
+            told.push(Effect::Control(ControlToShell::CaptureFailed {
+                capture_for: CaptureFor::Turn(turn),
+                reason: CaptureFailure::Cancelled,
+            }));
+        }
+        assert_eq!(desk.brain.handle(refused), Some(told), "turn {turn}");
+    }
     desk.brain.close().await;
 }
 
