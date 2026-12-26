@@ -1,7 +1,7 @@
 # The gate identity
 
-The gate tools (`cold-start`, `gate-session`, `hover-gate`, `measure-gate`, `hold-gate`,
-`draw-timing`, `bench idle`, `slice2-gate` and `live anthropic-key`) start real
+The gate tools (`cold-start`, `draw-timing`, `bench idle`, `slice2-gate` and
+`live anthropic-key`) start real
 Kumochi processes on the developer's machine. Separate folders isolate files only: anything named
 by the product identity (the pipes, the instance capability and Credential Manager names) follows
 the build, not the environment. A harness run additionally qualifies its instance account with
@@ -39,7 +39,7 @@ overrides and is never removed by gate cleanup.
   `--all-features` turns it on.
 - A gate build is never shipped. There's no packaging task yet; the one that comes must refuse the
   gate identity. The brain and the shell log their identity (the data folder's name) at start, and
-  `cold-start` and `gate-session` write it into `identity.txt`.
+  `cold-start` and `draw-timing` write it into `identity.txt`.
 
 ## One disposable Windows pair
 
@@ -116,7 +116,7 @@ one folder per checkout (a 16-digit hash of its canonical path) so a target dire
 between checkouts can't reuse another checkout's artifacts. `bench idle --baseline <checkout>`
 builds older Gate source in that checkout's own folder. These folders are only a cache: delete
 one when you finish with its checkout.
-`bench idle` builds and measures NativeShell.
+`cold-start` and `bench idle` build and measure NativeShell.
 Every image a gate tool launches, built or prebuilt, must carry its startup marker, the Gate
 edition and both override names, `KUMOCHI_GATE_LOCALAPPDATA` and `KUMOCHI_GATE_APPDATA`. The
 edition, `kumochi-edition-gate`, is a field of the line the shell and the brain log at start, and
@@ -130,14 +130,16 @@ These forms can start Cargo even on a warm cache; don't use them in a no-build t
 
 ### Prebuilt idle and cold-start
 
-Build the driver and both images with the Gate features together, from the final checkout.
-The shell's `gate-recorder` feature keeps `--input-diagnostics` and `--gate-observer` in it.
-Do this outside the timing hold, in the admitted owned target directory. Record the source
-and SHA-256s of those three files; do not use or hash-pin installed or Dev binaries here.
+Build the driver and both images with the Gate identity together, from the final checkout,
+outside the timing hold and in a target directory of your own. Copy the driver, the brain and
+`kumochi-nsh.exe`, renamed to `kumochi.exe`, into one new folder: those are the names the shell and
+the brain admit each other by. Record the source and the three copies' SHA-256s; do not use or
+hash-pin installed or Dev binaries here.
 
 ```bash
-cargo build --release --locked --offline --target-dir "$target"   --package xtask --package kumochi-shell --package kumochi-brain   --features kumochi-protocol/gate-identity,kumochi-shell/gate-recorder
-sha256sum "$target/release/xtask.exe" "$target/release/kumochi.exe" "$target/release/kumochid.exe"
+cargo build --release --locked --offline --target-dir "$target" --package xtask --package kumochi-shell-nsh --package kumochi-brain --features kumochi-protocol/gate-identity
+mkdir "$pair" && cp "$target/release/xtask.exe" "$target/release/kumochid.exe" "$pair/" && cp "$target/release/kumochi-nsh.exe" "$pair/kumochi.exe"
+sha256sum "$pair/xtask.exe" "$pair/kumochi.exe" "$pair/kumochid.exe"
 ```
 
 After verifying the driver hash, run it directly in the assigned quiet window. For cold-start,
@@ -145,27 +147,9 @@ retain stdout and stderr in a new absolute `*-session.txt` as usual. Use the rec
 brain pins in that order, not hashes taken from a different build for this invocation.
 
 ```bash
-"$target/release/xtask.exe" bench idle --prebuilt "$shell_sha" "$brain_sha"
-"$target/release/xtask.exe" cold-start "$transcript" --prebuilt "$shell_sha" "$brain_sha"
-"$target/release/xtask.exe" hold-gate "$transcript" --prebuilt "$shell_sha" "$brain_sha" [--speech ...]
+"$pair/xtask.exe" bench idle --prebuilt "$shell_sha" "$brain_sha"
+"$pair/xtask.exe" cold-start "$transcript" --prebuilt "$shell_sha" "$brain_sha"
 ```
-
-For NativeShell's idle, build `--package kumochi-shell-nsh` in place of the GPUI shell, without
-the recorder, and copy `kumochi-nsh.exe` as `kumochi.exe` into a new folder beside that build's
-`kumochid.exe` and `xtask.exe`, the names the shell and the brain admit each other by. Run
-`bench idle --prebuilt <shell-sha> <brain-sha> --nsh` from that folder: `--nsh` says the pinned
-pair is NativeShell's, which takes only the quit deadline, so `--panel` and `--paint-check`
-refuse instead of passing flags it rejects. `hold-gate <transcript> --nsh --prebuilt
-<shell-sha> <brain-sha>` is refused too: its Layouts and Listening trials need GPUI's observer
-and input diagnostics, so those modes are GPUI-only and GPUI is frozen. A drawing-replay build
-(`gate-draw-replay`) can't stand in: its brain refuses any start but the replay's.
-
-For `hold-gate --speech`, add `kumochi-brain/gate-fixture` to the build's features. It reads
-`ChatGPT` ready with no account, so a hold is admitted and its microphone opens, and it fails
-every run at once without sending anything ([runs](runs.md#the-fixture-engine)). The brain doesn't
-compile it without the gate identity, so no Dev or release build can carry it, and `hold-gate
---speech` refuses a prebuilt brain that doesn't log `gate fixture engine active`. Build it into a
-separate target from the images other gate tools measure. The fixture itself sends nothing, but it replaces only `ChatGPT`'s engine: the rest of the brain is as online as any Gate build's, so a Gate profile with a saved key or sign-in still reaches those accounts. The Listening row is offline only because its run has a fresh profile with no account.
 
 The release Gate driver verifies both sibling executables before admitting the run. It then
 copies them into the run's own folder, verifies the copies, and launches only those copies
@@ -181,17 +165,25 @@ cold-start result a cold executable-cache measurement.
 ### Prebuilt offline drawing
 
 Build the replay fixture outside the assigned quiet hold. Enable Gate identity only on
-the command line; the two replay features have no default and don't enable Gate identity.
-The shell's replay feature turns on its `gate-recorder` feature too.
+the command line; the replay feature has no default and doesn't enable Gate identity. Then copy
+and pin the three files as above, the driver included.
 
 ```bash
-cargo build --release --locked --offline -p xtask -p kumochi-shell -p kumochi-brain   --features kumochi-protocol/gate-identity,kumochi-shell/gate-draw-replay,kumochi-brain/gate-draw-replay
-"$target/release/xtask.exe" draw-timing "$transcript" --prebuilt "$shell_sha" "$brain_sha"
+cargo build --release --locked --offline -p xtask -p kumochi-shell-nsh -p kumochi-brain --features kumochi-protocol/gate-identity,kumochi-brain/gate-draw-replay
+"$pair/xtask.exe" draw-timing "$transcript" --prebuilt "$shell_sha" "$brain_sha"
 ```
 
-For a narrated trial, add `--narrated <fps> <models-dir>` before `--prebuilt`, where
-`<models-dir>` holds an installed `spoken-replies` folder. Run it at 144 and at 60, then
-summarize each cap's trials on their own, as
+The result ends at the [brain's `StepShown` stamp](input.md#offline-drawing-timing); the replay
+uses no provider and this command doesn't match presents.
+
+For the old shell, build `kumochi-shell` in place of `kumochi-shell-nsh` and add
+`kumochi-shell/gate-draw-replay`, which turns on its `gate-recorder` feature too. It is already
+named `kumochi.exe`, so the build folder serves as the pair. Pass `--gpui` before `--prebuilt`; its
+report has the accepted overlay paint beside the stamp.
+
+Only the old shell narrates. For a narrated trial, pass `--narrated <fps> <models-dir>` in place of
+`--gpui`, where `<models-dir>` holds an installed `spoken-replies` folder. Run it at 144 and at 60,
+then summarize each cap's trials on their own, as
 [narrated drawing timing](input.md#narrated-drawing-timing) describes. The 60 cap leaves a
 144 Hz display at 144 Hz and draws at 48 fps:
 
@@ -200,16 +192,6 @@ summarize each cap's trials on their own, as
 "$target/release/xtask.exe" draw-timing summarize "$run144a/skew.txt" "$run144b/skew.txt"
 "$target/release/xtask.exe" draw-timing summarize "$run60a/skew.txt" "$run60b/skew.txt"
 ```
-
-Record and verify the three same-build image hashes as above, including the driver.
-The result ends at the [brain's `StepShown` stamp](input.md#offline-drawing-timing), with
-accepted overlay paint beside it for the GPUI shell; the replay uses no provider and this
-command doesn't match presents.
-
-For NativeShell's shell, build `kumochi-shell-nsh` in place of `kumochi-shell` with the
-same Gate identity and brain feature, then copy the driver, the brain and `kumochi-nsh.exe`
-renamed to `kumochi.exe` into one folder, pin that copy, and run the copied driver with
-`--nsh` before `--prebuilt`.
 
 Gate commands that build their own images strip `CARGO_MANIFEST_*`
 and `CARGO_PKG_*` so the parent's `cargo run` environment doesn't invalidate ring's cache.
@@ -283,7 +265,7 @@ and admits `kumochi-gate-runs` under them: it is created owner-only when missing
 one that is a link or that someone else may change is refused, never followed. The root itself is
 created owner-only and exclusively, so a folder already there is refused. The run keeps these
 handles until it ends, and its per-run files are under that root. A run that keeps a
-transcript (`cold-start`, `gate-session`, `hover-gate`, `measure-gate`, `hold-gate`, `draw-timing`) keeps its evidence in the
+transcript (`cold-start`, `draw-timing`) keeps its evidence in the
 transcript's own new folder, and only the launches' data under the root. The run writes a new
 random run id into the root's `gate-run` file, then names the id and folder in the lock file, as
 one line ending in a newline, until it has cleaned up. If a run is interrupted (Ctrl-C, a killed

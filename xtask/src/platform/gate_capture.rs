@@ -189,23 +189,30 @@ pub(crate) fn presentmon_command() -> Result<Command> {
     Ok(command)
 }
 
-pub(crate) fn desktop_metadata() -> Result<String> {
+/// The primary display's refresh rate.
+pub(crate) fn refresh_hz() -> Result<u32> {
     let mut mode = DEVMODEW {
         dmSize: u16::try_from(size_of::<DEVMODEW>())?,
         ..Default::default()
     };
     // SAFETY: mode has its documented writable size; a null device queries the current primary display.
     unsafe { EnumDisplaySettingsW(None, ENUM_CURRENT_SETTINGS, &raw mut mode) }.ok()?;
+    ensure!(
+        mode.dmDisplayFrequency > 1,
+        "invalid current display metadata"
+    );
+    Ok(mode.dmDisplayFrequency)
+}
+
+pub(crate) fn desktop_metadata() -> Result<String> {
+    let refresh_hz = refresh_hz()?;
     // SAFETY: these read-only numeric system metrics require no pointers or handles.
     let width = unsafe { GetSystemMetrics(SM_CXSCREEN) };
     // SAFETY: this reads one numeric system metric without pointers or handles.
     let height = unsafe { GetSystemMetrics(SM_CYSCREEN) };
     // SAFETY: this reads one numeric system metric without pointers or handles.
     let monitors = unsafe { GetSystemMetrics(SM_CMONITORS) };
-    ensure!(
-        width > 0 && height > 0 && mode.dmDisplayFrequency > 1,
-        "invalid current display metadata"
-    );
+    ensure!(width > 0 && height > 0, "invalid current display metadata");
     let output = Command::new("tasklist.exe")
         .args(["/FO", "CSV"])
         .creation_flags(CREATE_NO_WINDOW.0)
@@ -217,8 +224,7 @@ pub(crate) fn desktop_metadata() -> Result<String> {
         output.status
     );
     Ok(format!(
-        "primary_width_px={width} primary_height_px={height} monitors={monitors} refresh_hz={}\nprocess_snapshot_exit={}\n{}",
-        mode.dmDisplayFrequency,
+        "primary_width_px={width} primary_height_px={height} monitors={monitors} refresh_hz={refresh_hz}\nprocess_snapshot_exit={}\n{}",
         output.status,
         String::from_utf8_lossy(&output.stdout)
     ))

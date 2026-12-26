@@ -166,29 +166,6 @@ fn link(
     Ok(plan.into_iter().map(|placement| placement.dest).collect())
 }
 
-/// Copies speech input's model files from an installed models folder, laid out as
-/// `<models>/speech-input/<file>`, into `models_root`, and the native runtime from `natives` into
-/// `bin`. Every source is verified against the manifest first, as in [`link`].
-pub(crate) fn place_speech_input(
-    models: &Path,
-    natives: &Path,
-    models_root: &Path,
-    bin: &Path,
-) -> Result<()> {
-    let mut plan = part_plan(VoicePart::SpeechInput, models, models_root)?;
-    for file in NATIVE_FILES {
-        let source = natives.join(file.name);
-        verify(&source, file.bytes, file.sha256)?;
-        plan.push(Placement {
-            source,
-            dest: bin.join(file.name),
-            bytes: file.bytes,
-            sha256: file.sha256,
-        });
-    }
-    install(&plan)
-}
-
 /// Copies spoken replies' model files the same way, from `<models>/spoken-replies/<file>`. Phonon
 /// runs in the brain itself, so there's no native runtime to place.
 pub(crate) fn place_spoken_replies(models: &Path, models_root: &Path) -> Result<()> {

@@ -923,7 +923,7 @@ terminal with `KUMOCHI_FIXTURE` unset, and quit any running fixture instance fir
 brain doesn't change engines. Without the fixture, the Responses engine answers once the account
 is ready (engines.md, "The Responses engine"). A Gate build with `kumochi-brain/gate-fixture`
 replaces `ChatGPT`'s engine with one fixed `0 fail` script that fails every run without sending
-anything, ready with no account, so `hold-gate`'s Listening row can admit holds; the brain logs
+anything, ready with no account, so a hold is admitted with no sign-in. No task builds it now; the brain logs
 `gate fixture engine active`, and `lib.rs` refuses to compile the feature without
 `kumochi-protocol/gate-identity`. It doesn't take the rest of the brain offline: a Gate profile with
 a saved key or sign-in still reaches those accounts, so only a fresh, accountless profile is offline. A script plays

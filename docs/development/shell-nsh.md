@@ -432,7 +432,7 @@ Protocol's `draw_admission` decides who takes it: one plain function of the side
 the identity and the build's switches, whose table states the brain's rows and the shell's
 (`launch::draw_admission` passes the shell's). The shell asks it only for the flag: without one,
 `app::start_mode` answers `Normal` and nothing replays. On Windows the shell's answer is the Gate
-identity alone, in every profile, so a release Gate shell (`xtask gate draw-timing --nsh --prebuilt`)
+identity alone, in every profile, so a release Gate shell (`xtask draw-timing --prebuilt`)
 takes the flag. On the Mac only a `first-light` Dev debug build takes it,
 and `Mac::link` then starts its brain with `--parent-bound --draw-replay`. The brain requires
 a new product folder for the replay so it cannot replace a saved model. With no settings yet
@@ -5524,7 +5524,8 @@ host. A file request whose worker thread can't start is answered failed at once
 (`file_requests::answer_unstarted`); upstream only logs it, so Open folder's caller waited for
 good and never showed its failure line. Of the vendored tests, CI runs only this backend's reader
 rows (`scroll::tests::reader`, below), its file requests, the focus a closing dialog gives back
-(`a_dialog_the_app_closes`, `keyboard::tests::a_modal_`), its backdrop placement reuse
+(`a_dialog_the_app_closes`, `keyboard::tests::a_modal_`), the release of a closed window's text field
+(`a_closed_windows_`), its backdrop placement reuse
 (`render::tests::backdrop_placements_reuse`, which skips without Windows 11 and Direct3D), and when
 a fill counts as settled (`shader::host::tests`). The rest run with
 `cargo test -p nsh-platform-windows --lib`, with NativeShell's `examples/gallery` fonts and animations copied to `examples/gallery` at the

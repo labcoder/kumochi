@@ -742,6 +742,48 @@ fn a_busy_claim_wakes_the_pump_to_check_again() {
     assert_eq!(shell.hold.state.status, Some(Text::HoldListening));
 }
 
+/// A microphone that opens or stops too slowly ends its hold with a notice, and keeps its
+/// generation, so nothing else opens the device, until its late receipt, whose own ending the
+/// notice then shows. Mutations: drop
+/// `MicEvent::Unavailable`; retire the generation, or forget the hold, as the notice shows.
+#[test]
+fn a_stalled_microphone_says_so_and_keeps_its_device_until_its_receipt() {
+    for opening in [true, false] {
+        let now = Instant::now();
+        let (mut shell, _heard) = placed_ready(now);
+        let mut joining = None;
+        if opening {
+            let _running = admitted(&mut shell, G1, None, now);
+        } else {
+            joining = Some(listening(&mut shell, G1, now));
+        }
+        let token = (shell.hold.state.pending.as_ref())
+            .expect("the hold is pending")
+            .token()
+            .clone();
+        shell.native(NativeEvent::Mic(MicEvent::Unavailable(token.clone())), now);
+        assert_eq!(shell.hold.state.status, Some(Text::HoldUnavailable));
+        assert!(shell.hold.state.pending.is_some(), "its receipt is owed");
+        assert!(!token.retired());
+        assert!(shell.link.microphone_gate().arm(G2).is_err());
+
+        if let Some(Join { mut mic, token, .. }) = joining {
+            let receipt = joined(&mut mic).map(|receipt| receipt.finalization);
+            shell.native(NativeEvent::Mic(MicEvent::Received(token)), now);
+            let receipt = MicEvent::Receipt {
+                gesture: G1,
+                receipt,
+                count: 0,
+                stopped: None,
+            };
+            shell.native(NativeEvent::Mic(receipt), now);
+            assert!(shell.hold.state.pending.is_none());
+            assert_eq!(shell.hold.state.status, Some(Text::HoldCancelled));
+            assert!(shell.link.microphone_gate().arm(G2).is_ok());
+        }
+    }
+}
+
 /// The run the brain answers G1 with.
 pub(in crate::platform::shell) const ANSWER: RunId = RunId(2);
 

@@ -1,5 +1,5 @@
 //! The Gate draw-timing fixture's content-free paint and rest stamps, written beside the brain's
-//! receipt for `xtask gate draw-timing --nsh`.
+//! receipt for `xtask draw-timing`.
 
 use std::cell::Cell;
 use std::fs::File;

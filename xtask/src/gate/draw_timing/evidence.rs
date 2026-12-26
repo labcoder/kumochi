@@ -13,11 +13,15 @@ use kumochi_protocol::constants::{
 };
 
 use super::skew::{self, Display, SPOKEN_STEPS, Spoken};
-use crate::gate::observation::{
-    Active, DRAW_STEPS, DrawKey, DrawStep, Observation, milliseconds, number,
-};
+use crate::gate::observation::{Active, DRAW_STEPS, DrawKey, DrawStep, Observation, number};
 
 const RECEIPT_CAP: u64 = 2048;
+
+fn milliseconds(ticks: i64, frequency: i64) -> Result<String> {
+    ensure!(ticks >= 0 && frequency > 0, "invalid latency clock");
+    let nanos = (u128::try_from(ticks)? * 1_000_000_000) / u128::try_from(frequency)?;
+    Ok(format!("{}.{:06}", nanos / 1_000_000, nanos % 1_000_000))
+}
 
 #[derive(Debug, PartialEq, Eq)]
 struct BrainStep {

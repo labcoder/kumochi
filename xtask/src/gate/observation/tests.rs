@@ -3,6 +3,26 @@ use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
 
+impl Geometry {
+    fn contains_drawn(&self, [x, y]: [i32; 2]) -> bool {
+        self.row(y).is_some_and(|row| {
+            row.drawn
+                .iter()
+                .flatten()
+                .any(|[left, right]| (*left..*right).contains(&x))
+        })
+    }
+
+    fn contains_owned(&self, [x, y]: [i32; 2]) -> bool {
+        self.row(y).is_some_and(|row| {
+            row.owned
+                .iter()
+                .flatten()
+                .any(|[left, right]| (*left..*right).contains(&x))
+        })
+    }
+}
+
 pub(super) const STARTUP: &str = "startup version=2 pid=42 dock_hwnd=0x1 panel_hwnd=0x2 proxy_hwnd=0x3 scale=1 position=TopCenter work_area=-20,-10,100,100 dock=0,0,4,2 overlay=-5,-5,14,12 panel=0,2,10,10 qpc_frequency=1000 row_cap=512 queue=256 repaint_message=0x8010 marker=0x43505331\n";
 pub(super) const GEOMETRY: &str =
     "geometry id=1 origin_y=-1 rows=2 trimmed=true spans=0:4,-,0:4,-,-,-;-,-,0:4,-,-,-\n";

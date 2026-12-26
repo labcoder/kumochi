@@ -324,17 +324,8 @@ set or peak memory. `--duration 1..60` shortens a harness smoke check, not an ac
 open; a gate launch is otherwise onboarded.
 The task checks that the same shell, brain and both workers survive the sample and waits for all
 four to exit. Run only in an agreed quiet window; the benchmark sends no input.
-`--baseline <checkout>` builds and samples older Gate source with the same counters; the checkout
-must have NativeShell, and both quit through `--quit-after-ms`. `--panel` and `--paint-check` pass a GPUI shell's flags, so they
-take only `--prebuilt` GPUI images.
-`--panel` opens the shell's panel programmatically before settling, so the sample
-includes the panel's steady-state resources rather than only the dock before any panel opens.
-Current and baseline measurements both omit input diagnostics and use the same thirty-second
-settle. For a separate dock-paint check on the current shell, add `--paint-check` (also works
-with `--prebuilt`, not `--baseline`). That run passes `--input-diagnostics` and
-`--settle-after-ms=30000`, checks that the shell started the interval, and fails unless
-`dock paints settled=N` at Quit reports zero. Don't compare its instrumented CPU or memory
-rows against an ordinary baseline.
+`--baseline <checkout>` builds and samples older Gate source with the same counters and settle; the
+checkout must have NativeShell, and both quit through `--quit-after-ms`.
 
 Geometry tests cover all anchors, negative work-area origins, edge containment, the
 hidden-panel boundary and the overlay. Transparency, cross-process click-through, native

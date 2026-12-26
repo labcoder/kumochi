@@ -4349,3 +4349,145 @@ fn ready_kumo_leaves_toward_the_dock_fades_when_reduced_and_waits_out_a_hidden_w
         assert_eq!(ready_departure(&mut animator), gone, "toward {toward:?}");
     }
 }
+
+struct Shower;
+
+thread_local! {
+    static SHOWER: RefCell<Option<(async_channel::Receiver<Screen>, Sender<NativeEvent>)>> = const { RefCell::new(None) };
+}
+
+impl Component for Shower {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        let (screens, natives) = SHOWER.take().expect("one root");
+        let root = Owner::current();
+        let settings = Settings::new(shortcut_section);
+        let popout = popout::Popout::new(
+            root,
+            natives.clone(),
+            surface_view::ViewState::new(),
+            signal(Mood::Ready),
+            settings,
+            HeaderKumo {
+                facts: computed(|| shell::Told::UNLINKED),
+                spoken: kumochi_shell_core::voice::level::VoiceLevel::default(),
+            },
+            Rc::default(),
+        );
+        let show = app_shower(root, natives, settings, popout);
+        spawn(async move {
+            while let Ok(screen) = screens.recv().await {
+                show(screen);
+            }
+        });
+        view()
+    }
+}
+
+/// Windows can refuse the app window outright, or fail to make one it had accepted and say nothing.
+/// Mutations: leave a window that never showed open until the next press, or don't report it, so the
+/// next press opens nothing;
+/// ask again under an id that was given up; give up one that did show.
+#[test]
+fn an_app_window_that_never_shows_is_given_up_and_the_next_press_opens_one() {
+    use nsh_core::desktop::{DesktopCommand, WindowEvent};
+    use nsh_core::time::Clock;
+    use nsh_core::{Command, EventKind, EventPayload};
+
+    let access = |declared| {
+        Arc::new(Access {
+            declared,
+            granted: None,
+        })
+    };
+    for refused in [true, false] {
+        let clock = Clock::manual(std::time::SystemTime::UNIX_EPOCH);
+        let _time = clock.enter();
+        let (ask, screens) = async_channel::unbounded();
+        let (natives, reports) = async_channel::unbounded();
+        SHOWER.replace(Some((screens, natives)));
+        let mut core = Core::new(
+            crate::platform::TextEngine::default(),
+            Size::new(Points(440.0), Points(620.0)),
+        );
+        core.set_environment(nsh_core::element::Environment {
+            os: nsh_core::platform::Os::Windows,
+            ..Default::default()
+        });
+        core.set_tokens(theme::tokens().expect("the product theme"));
+        core.set_access(access(if refused {
+            Capabilities::default()
+        } else {
+            app_capabilities()
+        }));
+        core.mount_root(&Root::new::<Shower>(|| ()));
+        core.run_component_tasks();
+        let _ = core.commit();
+        let press = |core: &mut Core<crate::platform::TextEngine>, window| {
+            ask.try_send(Screen {
+                page: Page::Welcome(Welcome::Greeting),
+                window,
+                ..Screen::default()
+            })
+            .expect("the root listens");
+            core.run_component_tasks();
+            core.commit()
+                .into_iter()
+                .flat_map(|batch| batch.items)
+                .find_map(|item| match item {
+                    MountItem::Command {
+                        id,
+                        command: Command::Desktop(command),
+                    } if matches!(&*command, DesktopCommand::OpenWindow(open) if open.options.id == "welcome") => {
+                        Some(id)
+                    }
+                    _ => None,
+                })
+        };
+        let given_up = || {
+            matches!(
+                reports.try_recv(),
+                Ok(NativeEvent::Erase(Press::Unshown { window: 1 }))
+            )
+        };
+
+        let closes = |core: &mut Core<crate::platform::TextEngine>, window| {
+            core.commit()
+                .into_iter()
+                .flat_map(|batch| batch.items)
+                .any(|item| matches!(item, MountItem::Delete { id } if id == window))
+        };
+
+        let started = clock.now();
+        let first = press(&mut core, 1);
+        assert_eq!(first.is_none(), refused);
+        if let Some(first) = first {
+            let before = APP_SHOWN_BY.saturating_sub(Duration::from_millis(1));
+            clock.advance_to(started + before);
+            core.run_component_tasks();
+            assert!(reports.is_empty(), "it has its five seconds");
+            assert!(!closes(&mut core, first), "nor is it closed before");
+            clock.advance_to(started + APP_SHOWN_BY);
+            core.run_component_tasks();
+            assert!(closes(&mut core, first), "closed at the limit");
+        }
+        assert!(given_up(), "refused: {refused}");
+        core.set_access(access(app_capabilities()));
+        assert_eq!(press(&mut core, 1), None, "given up for good");
+
+        let window = press(&mut core, 2).expect("the next press opens one");
+        let mut shown = WindowState::default();
+        shown.visible = true;
+        core.component_event(
+            window,
+            EventKind::Window,
+            &EventPayload::Window(Box::new(WindowEvent::State(Box::new(shown)))),
+        );
+        clock.advance_to(clock.now() + APP_SHOWN_BY);
+        core.run_component_tasks();
+        assert!(reports.is_empty(), "a window that showed stays");
+        assert!(!closes(&mut core, window), "and stays open");
+    }
+}
