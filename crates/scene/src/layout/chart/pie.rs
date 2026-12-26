@@ -21,9 +21,9 @@ const GAP: f32 = 8.0;
 /// What one pie paints.
 pub(super) struct Pie {
     pub(super) radius: f32,
-    /// Each series' slices, then the labels inside them.
+    /// Each series' slices, then the labels inside them and the lines to those beside the pie.
     pub(super) series: Vec<Vec<Prim>>,
-    /// The labels beside the pie, each after the line to its slice.
+    /// The labels beside the pie.
     pub(super) beside: Vec<Prim>,
     labels: usize,
 }
@@ -32,6 +32,8 @@ struct Slice {
     start: f64,
     end: f64,
     color: Paint,
+    /// How opaque its series and chart leave it.
+    opacity: f32,
     /// Its label, with the width of the widest word.
     label: Option<(Text, f32)>,
 }
@@ -137,6 +139,7 @@ fn slices(
                 } else {
                     build.theme.series(basis.palette + i).into()
                 },
+                opacity: basis.opacity * series.opacity.map_or(1.0, crate::Finite::get),
                 label,
             });
         }
@@ -145,8 +148,8 @@ fn slices(
     Ok(slices)
 }
 
-/// Draws the series of one pie, shrunk by up to two fifths where that gives every label room. A
-/// series cut from its chart keeps the radius it had.
+/// Draws the series of one pie at the size that gives the most labels room, the largest such down to
+/// three fifths. A series cut from its chart keeps the radius it had.
 // shortcut: a detached series places its labels without its siblings', until detached charts refit.
 pub(super) fn draw(
     parts: &[(&Series, &Basis)],
@@ -166,16 +169,19 @@ pub(super) fn draw(
     let wanted = slices.iter().flatten().filter(|s| s.label.is_some());
     let wanted = wanted.count();
     let full = frame.size.x.min(frame.size.y) * 0.46;
-    let full = place(&slices, frame, basis.radius.unwrap_or(full), build)?;
-    if basis.radius.is_none() && full.labels < wanted {
+    let mut best = place(&slices, frame, basis.radius.unwrap_or(full), build)?;
+    if basis.radius.is_none() {
         for part in [0.9, 0.8, 0.7, 0.6] {
-            let pie = place(&slices, frame, full.radius * part, build)?;
-            if pie.labels == wanted {
-                return Ok(Some(pie));
+            if best.labels == wanted {
+                break;
+            }
+            let pie = place(&slices, frame, full * part, build)?;
+            if pie.labels > best.labels {
+                best = pie;
             }
         }
     }
-    Ok(Some(full))
+    Ok(Some(best))
 }
 
 /// `text` in `ink`, where its whole box lies in the slice `contour`; none where it can't.
@@ -203,7 +209,10 @@ fn inside(
                 origin: text_origin(ink, Some(width), Align::Center),
                 text: text.clone(),
                 style,
-                color: build.theme.ink_on(slice.color, build.theme.fg).into(),
+                color: build
+                    .theme
+                    .ink_on(slice.color.faded(slice.opacity), build.theme.fg)
+                    .into(),
                 max_width: Some(width),
                 align: Align::Center,
             }));
@@ -278,7 +287,8 @@ fn place(
             *room = low;
             let outward = |x: f32| if left { -x } else { x };
             let at = center + Vec2::new(outward(x), if above { -y } else { y });
-            pie.beside.push(Prim::Line {
+            // The chart's item would give the line its frame's color under a color track.
+            pie.series[series].push(Prim::Line {
                 points: Arc::from([center + middle * radius, at - Vec2::new(outward(2.0), 0.0)]),
                 closed: false,
                 color: build.theme.line.into(),

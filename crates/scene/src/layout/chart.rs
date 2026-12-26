@@ -71,6 +71,8 @@ pub(super) struct Basis {
     pie: Option<[f64; 2]>,
     /// The radius a pie's labels left it, which a detached series keeps.
     radius: Option<f32>,
+    /// The chart's opacity, which its series fade by.
+    opacity: f32,
 }
 impl Basis {
     pub(super) fn is_pie(&self) -> bool {
@@ -458,6 +460,7 @@ fn allot(chart: &Chart, series: &[&Series], plot: &Arc<Plot>) -> Vec<Basis> {
             pie: (chart.kind == ChartKind::Pie && series.data.iter().any(|p| point(p, 0).1 > 0.0))
                 .then_some([angle, span]),
             radius: None,
+            opacity: chart.opacity.map_or(1.0, crate::Finite::get),
         });
         palette += if chart.kind == ChartKind::Pie {
             series.data.len()
@@ -629,6 +632,7 @@ mod tests {
             baselines: Box::new([]),
             pie: Some([-std::f64::consts::FRAC_PI_2, std::f64::consts::PI]),
             radius: None,
+            opacity: 1.0,
         }
     }
     #[test]

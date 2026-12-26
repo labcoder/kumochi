@@ -2409,12 +2409,14 @@ circle's 120 pieces, at least one, so a pie with 40 slices stays within the pain
 still reserves 120 for each slice.
 A pie's series are laid out together (`layout::chart::pie`). A slice of at least 4.5% gets a
 label: inside the slice when the whole measured box fits there, so no other slice can cover it,
-otherwise beside the pie with a line to its slice. Labels beside the pie fill each quarter of
-the frame from the top or bottom toward the middle, so none meets another. When some label has
-no room, the pie shrinks by up to two fifths if that gives every label room. If it doesn't, the
-pie keeps its size, and a label with no room is cut to its percentage inside the slice, or left
-out when that doesn't fit either. Labels beside the pie belong to the chart's item, whose frame
-is the fill behind them, so a colour track on the chart keeps them readable.
+otherwise beside the pie with a line to its slice. Its ink is picked for the slice as its series'
+and chart's own opacity fade it over the surface. Labels beside the pie fill each quarter of
+the frame from the top or bottom toward the middle, so none meets another. The pie
+takes the size, down to three fifths, that gives the most labels room, the largest on a tie. A
+label with no room is cut to its percentage inside the slice, or left out when that doesn't fit
+either. Labels beside the pie belong to the chart's item, whose frame
+is the fill behind them, so a colour track on the chart keeps them readable. Their lines belong to
+the series, which that track doesn't paint.
 Empty/zero-range/zero-total
 data is valid; admission rejects nonpositive log values and negative pie values.
 Series and pie slices take theme colors in order and repeat after eight; an explicit

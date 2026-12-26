@@ -2789,6 +2789,78 @@ fn detached_series_updates_keep_the_frozen_scale_and_absorbed_transform() {
     );
 }
 
+/// Mutations: ink picked for the slice at full opacity, or without its chart's, where both fade.
+#[test]
+fn a_faded_pie_slice_gets_the_ink_that_reads_on_its_faded_color() {
+    let theme = Theme::default();
+    let ink = |layout: &LayoutState| {
+        let series = item(layout, "s");
+        let Prim::Text { color, .. } = text(&series, "100%") else {
+            unreachable!()
+        };
+        color.rgb
+    };
+    for (chart, series, expected) in [
+        (1.0, 1.0, theme.surface),
+        (1.0, 0.5, theme.fg),
+        (0.5, 1.0, theme.fg),
+        (0.7, 0.7, theme.fg),
+    ] {
+        let mut scene = SceneState::begin(header()).expect("scene");
+        let mut budget = GlobalBudget::default();
+        let before = LayoutState::new(&scene);
+        let first = committed(
+            &mut scene,
+            &mut budget,
+            json!({"id":"first","put":[
+                {"chart":{"id":"c","kind":"pie","box":[0,0,300,300],"opacity":chart}},
+                {"series":{"id":"s","in":"c","data":[1],"opacity":series}}
+            ]}),
+        );
+        let first = picture(&scene, first, &before, &mut Measure::default()).expect("pie");
+        assert_eq!(
+            ink(&first.after),
+            expected,
+            "chart {chart}, series {series}"
+        );
+        cut(&mut scene, &mut budget, 1, &["s"], &first.after);
+        let detached = first.after.cut(&scene).expect("detached series");
+        let next = committed(
+            &mut scene,
+            &mut budget,
+            json!({"id":"data","set":[{"target":"s","data":[2]}]}),
+        );
+        let next = picture(&scene, next, &detached, &mut Measure::default()).expect("update");
+        assert_eq!(ink(&next.after), expected, "detached: {chart}, {series}");
+    }
+}
+
+/// Mutation: a pie that shrinks only when that gives every label room.
+#[test]
+fn a_pie_label_that_never_fits_leaves_the_others_the_room_they_need() {
+    let after = chart_picture(&json!([
+        {"chart":{"id":"c","kind":"pie","box":[0,0,300,220],
+            "categories":["Products","Infrastructure","Support","Travel","Other"]}},
+        {"series":{"id":"s","in":"c","data":[60,5,15,8,12]}}
+    ]))
+    .after;
+    let mut labels: Vec<_> = after
+        .items()
+        .iter()
+        .flat_map(|item| item.primitives.to_vec())
+        .filter_map(|primitive| match primitive {
+            Prim::Text { text, .. } => Some(text.as_str().to_owned()),
+            _ => None,
+        })
+        .collect();
+    labels.sort_unstable();
+    labels.retain(|label| label.contains(' '));
+    assert_eq!(
+        labels,
+        ["Other 12%", "Products 60%", "Support 15%", "Travel 8%"]
+    );
+}
+
 /// Mutation: a label dropped whole when only its name has no room.
 #[test]
 fn a_pie_label_without_room_for_its_name_keeps_its_percentage() {
@@ -3115,8 +3187,17 @@ fn pie_series_continue_the_slice_palette() {
     }
 }
 
+/// Whether `line` runs from the rim of `slice` to a side of the label at `bounds`.
+fn joins(line: &[Vec2], slice: &[Vec2], bounds: Rect) -> bool {
+    let near = |a: Vec2, b: Vec2| (a.x - b.x).hypot(a.y - b.y) < 3.0;
+    let side = Rect::centered(bounds.center(), Vec2::new(bounds.size.x, 0.0));
+    slice[1..].iter().any(|at| near(*at, line[0]))
+        && (near(side.origin, line[1]) || near(side.max(), line[1]))
+}
+
 /// Mutations: a label kept in a slice too thin for it, where a neighbour or a later series covers
-/// it; labels beside the pie on each other; ink that ignores the slice.
+/// it; labels beside the pie on each other; ink that ignores the slice; a line to another slice, or
+/// in the chart's item, where a color track on the frame hides it.
 #[test]
 fn a_pie_label_lies_in_its_own_slice_or_clear_of_the_pie_and_every_other_label() {
     let theme = Theme::default();
@@ -3149,15 +3230,20 @@ fn a_pie_label_lies_in_its_own_slice_or_clear_of_the_pie_and_every_other_label()
         let chart = item(&after, "c");
         let frame = filled_regions(&chart, None)[0];
         let mut slices = Vec::new();
+        let mut lines = Vec::new();
         let mut labels = Vec::new();
         for item in after.items() {
             for primitive in item.primitives.iter() {
                 match primitive {
                     Prim::Fill { points, color } => slices.push((Arc::clone(points), color.rgb)),
+                    Prim::Line { points, .. } => {
+                        assert_ne!(item.handle, chart.handle, "a color track hides this line");
+                        lines.push(Arc::clone(points));
+                    }
                     Prim::Text { text, color, .. } => {
                         labels.push((item.handle, text.clone(), color.rgb, ink(primitive)));
                     }
-                    _ => {}
+                    Prim::Rect { .. } => {}
                 }
             }
         }
@@ -3168,8 +3254,12 @@ fn a_pie_label_lies_in_its_own_slice_or_clear_of_the_pie_and_every_other_label()
             let text = format!("{name} {share}%");
             let at = labels
                 .iter()
-                .position(|(_, label, ..)| label.as_str() == text)
-                .unwrap_or_else(|| panic!("{series:?}: no {text}"));
+                .position(|(_, label, _, bounds)| {
+                    label.as_str() == text
+                        && (polygon_covers(slice, bounds.center())
+                            || lines.iter().any(|line| joins(line, slice, *bounds)))
+                })
+                .unwrap_or_else(|| panic!("{series:?}: no {text} in its slice or joined to it"));
             let (owner, _, color, bounds) = labels.swap_remove(at);
             let samples: Vec<_> = (0..=8_u8)
                 .flat_map(|x| (0..=4_u8).map(move |y| [f32::from(x) / 8.0, f32::from(y) / 4.0]))
@@ -3209,6 +3299,11 @@ fn a_pie_label_lies_in_its_own_slice_or_clear_of_the_pie_and_every_other_label()
             }
         }
         assert_eq!(beside > 0, some_beside, "{series:?}");
+        assert_eq!(
+            lines.len(),
+            beside,
+            "{series:?}: a line a label beside the pie"
+        );
     }
 }
 
