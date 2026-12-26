@@ -14,7 +14,7 @@ separate program, a model server, runs the model. These steps use
    ollama pull gemma4:12b
    ```
 
-3. In NativeShell, open **Settings… → Models** and find **On this computer**. Type Ollama's usual
+3. Open **Settings → Models** and find **On this computer**. Type Ollama's usual
    address, `127.0.0.1:11434`, under **Server address** and press **Find models**.
 4. Pick your model. **Ready** shows once Kumochi has checked the server.
 5. To answer with it, choose the same model next to **Chat** at the top of **Models**. Kumo uses

@@ -126,18 +126,6 @@
     ]
   },
   {
-    "name": "lucide",
-    "license": "ISC AND MIT",
-    "source": "https://github.com/longbridge/gpui-kit/tree/99576db58ec8103417c41a092e891b4022d24e7e/crates/assets",
-    "revision": "99576db58ec8103417c41a092e891b4022d24e7e",
-    "files": [
-      "icons:gpui-kit-assets"
-    ],
-    "notices": [
-      "LICENSE-LUCIDE.txt"
-    ]
-  },
-  {
     "name": "nsis",
     "license": "Zlib AND bzip2-1.0.6",
     "source": "https://sourceforge.net/projects/nsis/files/NSIS%203/3.13/nsis-3.13.zip/download",

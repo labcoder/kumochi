@@ -2861,7 +2861,8 @@ to desktop annotations, never ordinary contained drawings.
 - **The watch** (`presenter/watch.rs`) is plain state with no clock and no system call. The
   presenter owns it, feeds it events and does the clearing it answers.
 - **The sources** (`platform/screen_watch.rs`) are the platform's; the Windows ones are in
-  [presence.md](presence.md#the-screen-watchs-sources-evidence-builds-only). `Sources::start` receives
+  [presence.md](presence.md#the-screen-watchs-sources-evidence-builds-only). Which bit an event
+  sets is shared (`platform/screen_watch/rule.rs`). `Sources::start` receives
   `Changed`, and between `start` and `stop` a source sets it: for a key going down in another
   process's window, the wheel turning, a mouse button going down, another app coming to the
   front, a lock, a desktop switch, a suspend, or a display change. Never for a pointer move.

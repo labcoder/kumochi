@@ -29,6 +29,10 @@ use calendar::local_date;
 #[path = "../clipboard.rs"]
 pub(crate) mod clipboard;
 
+/// The exit code for a build or system this shell doesn't run on, as the brain's.
+#[cfg(not(windows))]
+const UNSUPPORTED: u8 = 69;
+
 #[cfg(not(windows))]
 fn local_date(utc: time::UtcDateTime) -> Option<time::Date> {
     let offset = time::UtcOffset::local_offset_at(utc.into()).ok()?;
@@ -102,6 +106,10 @@ pub(crate) mod popout;
 pub(crate) mod quit_question;
 #[path = "../screen_view.rs"]
 pub(crate) mod screen_view;
+// shortcut: built for Windows and for tests, since only Windows has sources to answer for;
+// build it for the Mac too once its sources call it.
+#[cfg(any(windows, test))]
+mod screen_watch;
 #[path = "../settings_view.rs"]
 pub(crate) mod settings_view;
 #[cfg_attr(
@@ -472,7 +480,8 @@ pub(crate) trait Watch {
     /// Tells `route` the richest backdrop the system can draw, now and at each change.
     fn backdrop_start(route: Sender<NativeEvent>) -> Result<(), Self::Unwatched>;
 
-    /// Ends the backdrop's subscription.
+    /// Ends the backdrop's subscription. Quit always reaches this one, so the Mac also ends the app
+    /// in front's and full screen's here.
     fn backdrop_stop();
 
     /// The input counter on the brain's clock, including for drawing paint stamps. Any thread.

@@ -3,9 +3,9 @@
 //! them in its slot until the one quit's last step. It binds, places and presents the dock's window,
 //! takes the dock's hover and clicks, shows the menu bar item and serves the typing panel, and
 //! hears the dock's keys through an event tap once Input Monitoring is granted. It reads the pointer,
-//! the primary display, the input counter and Reduce Transparency, and announces the peek's status;
-//! its sign-in entry stays off until a desk check, the screen and fullscreen watches answer
-//! dormant until their own steps, and its microphone list reads Core Audio.
+//! the primary display, whether an app is full screen on it, the input counter and Reduce
+//! Transparency, and announces the peek's status; its sign-in entry stays off until a desk check,
+//! the screen watch answers dormant until its own step, and its microphone list reads Core Audio.
 
 use std::io::Write as _;
 use std::process::ExitCode;
@@ -406,7 +406,7 @@ fn admit(
     launch: Result<Launch, LaunchError>,
 ) -> Result<Launch, ExitCode> {
     if identity != ProductIdentity::DEV {
-        return Err(ExitCode::from(crate::UNSUPPORTED));
+        return Err(ExitCode::from(super::UNSUPPORTED));
     }
     launch.map_err(|_| ExitCode::FAILURE)
 }

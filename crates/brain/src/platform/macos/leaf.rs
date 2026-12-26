@@ -20,8 +20,6 @@ use crate::shell_process::{Unconfirmed, Verdict};
 
 pub(in crate::platform) mod channel;
 mod parent_code;
-#[cfg(speech_leaf_fixture)]
-mod speech_fixture;
 
 use channel::{ADMISSION_FD, ADMIT_WAIT, Channel, LOCK_FD, Nonce};
 use parent_code::{AuditToken, code_matches, peer};
@@ -33,6 +31,15 @@ pub(in crate::platform) struct Seat {
     parent: AuditToken,
     role: LeafRole,
     launch: u64,
+}
+
+#[cfg(speech_leaf_fixture)]
+impl Seat {
+    pub(super) fn parent_code(
+        &self,
+    ) -> Option<security_framework::os::macos::code_signing::SecCode> {
+        parent_code::guest(&self.parent)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -1,6 +1,6 @@
 //! Parakeet and Supertonic through sherpa-onnx's C API, loaded at run time under a fixed policy (see
-//! `docs/development/voice.md`, "Speech input"). The ABI here is shared; only Windows has a load
-//! policy yet (`staging.rs`), so elsewhere nothing constructs [`Sherpa`].
+//! `docs/development/voice.md`, "Speech input"). Windows stages the DLLs; the Mac fixture checks
+//! this ABI on its resident signed pair without creating a recognizer.
 //!
 //! Nothing here is `Send`: the libraries, the recognizer, its streams and their results all live
 //! on the thread that loaded them, and each guard borrows from the one that made it, so the borrow
@@ -195,11 +195,35 @@ impl Fns {
         let version = unsafe { CStr::from_ptr(version) };
         // SAFETY: non-null, NUL-terminated and static, per c-api.h.
         let git_sha1 = unsafe { CStr::from_ptr(git_sha1) };
-        if version.to_bytes() != VERSION || git_sha1.to_bytes() != GIT_SHA1 {
-            return Err(NativeError::Abi);
-        }
-        Ok(())
+        release(version, git_sha1)
     }
+}
+
+fn release(version: &CStr, git_sha1: &CStr) -> Result<(), NativeError> {
+    if version.to_bytes() != VERSION || git_sha1.to_bytes() != GIT_SHA1 {
+        return Err(NativeError::Abi);
+    }
+    Ok(())
+}
+
+#[cfg(speech_leaf_fixture)]
+pub(in crate::platform) fn check_resident(
+    ort: Library,
+    sherpa: impl FnOnce() -> Result<Library, NativeError>,
+) -> Result<(), NativeError> {
+    let sherpa = resident_pair(ort, telemetry::disable, sherpa)?;
+    Fns::resolve(&sherpa)?.check_release()
+}
+
+#[cfg(speech_leaf_fixture)]
+fn resident_pair<L, Off>(
+    ort: L,
+    disable: impl FnOnce(&L) -> Result<Off, NativeError>,
+    sherpa: impl FnOnce() -> Result<L, NativeError>,
+) -> Result<mem::ManuallyDrop<L>, NativeError> {
+    let ort = mem::ManuallyDrop::new(ort);
+    disable(&ort)?;
+    sherpa().map(mem::ManuallyDrop::new)
 }
 
 /// sherpa-onnx and the ONNX Runtime it imports, loaded and checked.
@@ -424,4 +448,32 @@ fn untrusted(error: Untrusted) -> NativeError {
 fn a_library_without_the_c_api_lacks_its_exports() {
     let library = Library::load(&super::library::tests::system_library()).expect("it loads");
     assert_eq!(Fns::resolve(&library).map(drop), Err(NativeError::Symbol));
+}
+
+#[test]
+fn both_sherpa_release_identifiers_are_required() {
+    assert_eq!(release(c"2.0.1", c"af2d8d81"), Ok(()));
+    assert_eq!(release(c"2.0.0", c"af2d8d81"), Err(NativeError::Abi));
+    assert_eq!(release(c"2.0.1", c"af2d8d80"), Err(NativeError::Abi));
+}
+
+#[cfg(speech_leaf_fixture)]
+#[test]
+fn failed_telemetry_or_a_failed_second_open_never_unloads_the_first_image() {
+    struct Image;
+    impl Drop for Image {
+        fn drop(&mut self) {
+            panic!("only process exit may release a speech image");
+        }
+    }
+    let stopped = resident_pair(
+        Image,
+        |_| Err::<(), _>(NativeError::Telemetry),
+        || panic!("sherpa opened before telemetry was disabled"),
+    );
+    assert!(matches!(stopped, Err(NativeError::Telemetry)));
+    let partial = resident_pair(Image, |_| Ok(()), || Err(NativeError::Load));
+    assert!(matches!(partial, Err(NativeError::Load)));
+    let both = resident_pair(Image, |_| Ok(()), || Ok(Image));
+    assert!(both.is_ok());
 }

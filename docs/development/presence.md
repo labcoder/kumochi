@@ -1177,6 +1177,11 @@ it implements, so any shell can start it. The GPUI shell makes it with a wake (`
 `Arc<dyn Fn()>`) that queues a `PresenceEvent::ScreenWoke`, and `Presenter::watch_sources`
 installs it once when a Windows presence is created. The shell's keyboard arm, proxy and overlay
 call its `heard` and `changed`.
+Which bit an event sets is one rule for every system, `platform/screen_watch/rule.rs`: a
+held talk key's repeats, the app the watch began over, and a click or a foreground notice that
+only refuses a pending capture. The Windows module reads what Windows knows (the window in front,
+its process) and hands it to that rule. The rule is built only for Windows until another system
+has sources.
 The Windows platform guard stays: other platforms install no source, so the watch refuses
 and a screen scene is skipped. There is no evidence-only feature or launch switch. The
 former check-shipped task was removed with its now-empty evidence-feature list; clean builds

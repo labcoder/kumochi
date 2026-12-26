@@ -1,6 +1,6 @@
 # Kumochi
 
-A local-first desktop AI presence: a GPUI shell (`kumochi.exe`) and a headless brain (`kumochid.exe`). Windows first. How it works inside: `docs/development/architecture.md`.
+A local-first desktop AI presence: a NativeShell shell (`kumochi.exe`) and a headless brain (`kumochid.exe`). Windows first. How it works inside: `docs/development/architecture.md`.
 
 ## Commands
 - Build: `cargo build --workspace` (the toolchain is pinned in `rust-toolchain.toml`)

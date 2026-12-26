@@ -9,7 +9,7 @@ use core_foundation::{
     string::{CFString, CFStringRef},
     url::CFURL,
 };
-use kumochi_protocol::constants::AppleIds;
+use kumochi_protocol::constants::{AppleIds, ProductIdentity};
 use security_framework::os::macos::code_signing::{Flags, SecCode, SecRequirement, SecStaticCode};
 
 use super::hex;
@@ -38,10 +38,11 @@ unsafe extern "C" {
 }
 
 pub(super) fn validate(parent: &SecCode, app: &Path) -> Option<()> {
-    let id = AppleIds::DEV.brain;
-    let dev = format!(r#"{DEVELOPMENT} and identifier "{id}""#);
-    let helper = sealed(app, &dev.parse().ok()?)?;
-    let team = helper_team(&helper)?;
+    let ids = kumochi_storage::instance_edition(ProductIdentity::ACTIVE).ok()?;
+    let id = ids.brain;
+    let requirement = format!(r#"{DEVELOPMENT} and identifier "{id}""#);
+    let helper = sealed(app, &requirement.parse().ok()?)?;
+    let team = helper_team(&helper, ids)?;
     let signer = format!(r#"{DEVELOPMENT} and certificate leaf[subject.OU] = "{team}""#);
     // SAFETY: Security's constant key is valid for the life of the process.
     let key = unsafe { kSecCodeInfoUnique };
@@ -99,12 +100,12 @@ fn live(status: i64) -> bool {
     status & (VALID | DEBUGGED) == VALID
 }
 
-fn helper_team(info: &Info) -> Option<String> {
+fn helper_team(info: &Info, ids: AppleIds) -> Option<String> {
     // SAFETY: Security's constant key is valid for the life of the process.
     let key = unsafe { kSecCodeInfoEntitlementsDict };
     let dict = info.find(key.cast())?.downcast::<CFDictionary>()?;
     let team = claim(&dict, "com.apple.developer.team-identifier")?;
-    approved(&team, &dict).then_some(team)
+    approved(&team, &dict, ids).then_some(team)
 }
 
 fn claim(dict: &CFDictionary, name: &str) -> Option<String> {
@@ -114,7 +115,7 @@ fn claim(dict: &CFDictionary, name: &str) -> Option<String> {
     Some(value.downcast::<CFString>()?.to_string())
 }
 
-fn approved(team: &str, dict: &CFDictionary) -> bool {
+fn approved(team: &str, dict: &CFDictionary, ids: AppleIds) -> bool {
     let app = "com.apple.application-identifier";
     let Some(text) = claim(dict, app) else {
         return false;
@@ -131,8 +132,8 @@ fn approved(team: &str, dict: &CFDictionary) -> bool {
         return false;
     }
     let qualified = |id| CFString::new(&format!("{prefix}.{id}"));
-    let brain = qualified(AppleIds::DEV.brain);
-    let groups = CFArray::from_CFTypes(&[brain.clone(), qualified(AppleIds::DEV.instance_group)]);
+    let brain = qualified(ids.brain);
+    let groups = CFArray::from_CFTypes(&[brain.clone(), qualified(ids.instance_group)]);
     let expected = CFDictionary::from_CFType_pairs(&[
         (CFString::new(app), brain.as_CFType()),
         (
@@ -180,7 +181,11 @@ mod tests {
             (CFString::new("keychain-access-groups"), groups.as_CFType()),
         ];
         let valid = |team, pairs: &[_]| {
-            approved(team, &CFDictionary::from_CFType_pairs(pairs).into_untyped())
+            approved(
+                team,
+                &CFDictionary::from_CFType_pairs(pairs).into_untyped(),
+                AppleIds::DEV,
+            )
         };
         assert!(valid(team, &claims));
         assert!(!valid("OTHERTEAM1", &claims));

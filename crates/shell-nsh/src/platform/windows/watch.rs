@@ -7,12 +7,11 @@ use async_channel::Sender;
 use kumochi_protocol::geometry::monitor::Monitor;
 use kumochi_protocol::geometry::{DisplayId, PhysicalPoint, PhysicalRect, ReleasePointer};
 use kumochi_shell_core::platform::presence;
-use kumochi_shell_core::platform::screen_watch::{
-    Changed, MouseTriggers, ScreenSources, Sources, Unstarted,
-};
+use kumochi_shell_core::platform::screen_watch::{Changed, MouseTriggers, ScreenSources};
 use windows::Win32::UI::WindowsAndMessaging::{WM_DISPLAYCHANGE, WM_DPICHANGED, WM_NCDESTROY};
 
 use super::binding;
+use crate::platform::screen_watch::answer;
 use crate::platform::shell::{NativeEvent, WatchAsk};
 
 #[derive(Default)]
@@ -69,31 +68,6 @@ pub(super) fn prepare(route: &Sender<NativeEvent>) {
 
 pub(super) fn run(ask: WatchAsk, route: &Sender<NativeEvent>) {
     SOURCES.with_borrow_mut(|sources| answer(ask, sources.as_mut(), route));
-}
-
-fn answer(ask: WatchAsk, mut sources: Option<&mut impl Sources>, route: &Sender<NativeEvent>) {
-    let reply = match ask {
-        WatchAsk::Start {
-            lease,
-            held,
-            changed,
-        } => {
-            let started = if changed.is_set() {
-                Err(Unstarted::NotNow)
-            } else {
-                sources
-                    .as_deref_mut()
-                    .map_or(Err(Unstarted::NotNow), |s| s.start(changed, held))
-            };
-            Some(NativeEvent::WatchStarted { lease, started })
-        }
-        WatchAsk::Stop => None,
-    };
-    if reply.is_none_or(|event| route.try_send(event).is_err())
-        && let Some(sources) = sources
-    {
-        sources.stop();
-    }
 }
 
 pub(super) fn shutdown() {
@@ -164,8 +138,6 @@ impl crate::platform::Watch for super::Windows {
 
 #[cfg(test)]
 mod tests {
-    use kumochi_protocol::message::LeaseGeneration;
-    use kumochi_shell_core::input::TalkHeld;
     use windows::Win32::UI::Controls::{WM_MOUSEHOVER, WM_MOUSELEAVE};
     use windows::Win32::UI::WindowsAndMessaging::WM_MOUSEMOVE;
 
@@ -177,84 +149,6 @@ mod tests {
     fn a_typed_press_names_the_monitor_under_the_pointer() {
         let pointed = <crate::platform::windows::Windows as crate::platform::Watch>::pointed();
         assert!(matches!(pointed, Some((_, Some(_)))), "{pointed:?}");
-    }
-
-    #[test]
-    fn the_ui_acknowledges_the_synchronous_source_result_and_stops_if_the_pump_is_gone() {
-        struct Source {
-            grant: Result<(), Unstarted>,
-            listening: bool,
-        }
-        impl Sources for Source {
-            fn start(&mut self, _: Changed, _: TalkHeld) -> Result<(), Unstarted> {
-                self.listening = self.grant.is_ok();
-                self.grant
-            }
-            fn stop(&mut self) {
-                self.listening = false;
-            }
-        }
-        let (route, events) = async_channel::unbounded();
-        let lease = LeaseGeneration(7);
-        for (grant, cancelled, expected) in [
-            (Err(Unstarted::NotNow), false, Err(Unstarted::NotNow)),
-            (Err(Unstarted::Gone), false, Err(Unstarted::Gone)),
-            (Ok(()), false, Ok(())),
-            (Ok(()), true, Err(Unstarted::NotNow)),
-        ] {
-            let mut source = Source {
-                grant,
-                listening: false,
-            };
-            let changed = Changed::default();
-            if cancelled {
-                changed.set();
-            }
-            let start = WatchAsk::Start {
-                lease,
-                changed,
-                held: TalkHeld::default(),
-            };
-            answer(start, Some(&mut source), &route);
-            let NativeEvent::WatchStarted {
-                lease: ack,
-                started,
-            } = events.try_recv().expect("ack")
-            else {
-                panic!("expected the start result")
-            };
-            assert_eq!(
-                (ack, started, source.listening),
-                (lease, expected, expected.is_ok())
-            );
-            answer(WatchAsk::Stop, Some(&mut source), &route);
-            assert!(!source.listening);
-        }
-        let unprepared = WatchAsk::Start {
-            lease,
-            changed: Changed::default(),
-            held: TalkHeld::default(),
-        };
-        answer(unprepared, None::<&mut Source>, &route);
-        assert!(matches!(
-            events.try_recv(),
-            Ok(NativeEvent::WatchStarted {
-                started: Err(Unstarted::NotNow),
-                ..
-            })
-        ));
-        drop(events);
-        let mut source = Source {
-            grant: Ok(()),
-            listening: false,
-        };
-        let start = WatchAsk::Start {
-            lease,
-            changed: Changed::default(),
-            held: TalkHeld::default(),
-        };
-        answer(start, Some(&mut source), &route);
-        assert!(!source.listening);
     }
 
     #[test]

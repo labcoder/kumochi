@@ -3,6 +3,7 @@
 
 use std::rc::Rc;
 
+use kumochi_protocol::message::ModelName;
 use kumochi_shell_core::link::LinkState;
 use kumochi_shell_core::runs::Runs;
 use kumochi_shell_core::settings::{Settings as Prefs, VoicePreference};
@@ -28,6 +29,7 @@ use crate::words::catalog;
 pub(crate) struct PrivacyDisplay {
     pub(crate) show_screen: Preference<bool>,
     pub(crate) screen_hold_wired: bool,
+    pub(crate) screen_recipient: Option<ModelName>,
     /// A Clear of Kumo's chat waits for the brain's answer.
     pub(crate) clearing: bool,
     /// What the last Clear came to, until the next Settings visit.
@@ -49,6 +51,7 @@ impl PrivacyDisplay {
             }
             .into(),
             screen_hold_wired: false,
+            screen_recipient: None,
             folder_failed: false,
             clearing: runs.unconfirmed_main_chat_clear().is_some(),
             clear_said,
@@ -57,11 +60,16 @@ impl PrivacyDisplay {
     }
 
     pub(crate) fn screen_help(&self, strings: &Strings) -> String {
-        strings.get(if self.screen_hold_wired {
-            Text::NshShowScreenHelp
-        } else {
-            Text::ShowScreenSaveOnly
-        })
+        if !self.screen_hold_wired {
+            return strings.get(Text::ShowScreenSaveOnly);
+        }
+        let help = strings.get(Text::NshShowScreenHelp);
+        let notice = match &self.screen_recipient {
+            Some(model) => strings.with_model(Text::ScreenNoteCan, model.as_str()),
+            None if self.show_screen.choice == Some(true) => strings.get(Text::ScreenNoteCant),
+            None => return help,
+        };
+        format!("{notice}\n{help}")
     }
 }
 

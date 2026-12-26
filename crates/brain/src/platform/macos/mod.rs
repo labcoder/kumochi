@@ -39,6 +39,12 @@ pub(super) mod parent;
 pub(super) mod settings;
 #[cfg(speech_leaf_fixture)]
 pub mod speech_fixture;
+#[cfg(speech_leaf_fixture)]
+#[expect(
+    unsafe_code,
+    reason = "Security validates signed speech code and its live status"
+)]
+mod speech_package;
 
 /// Parent-bound is the one launch with an adapter here: a private process group and the
 /// original-parent watch, on every build.
