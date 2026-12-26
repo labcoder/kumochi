@@ -2,8 +2,9 @@
 // (docs/development/shell-nsh.md).
 //! The keyboard on a text's links, read from the window's own focus: Tab and
 //! Shift+Tab stop at each in text order, Return presses the one with the focus
-//! and Space doesn't, an accessibility client is told which it is, and a link that
-//! goes gives the focus up. AppKit views live on the main thread, so this test
+//! and Space doesn't, an accessibility client is told which it is and can move it,
+//! a dialog keeps Tab to its own links and gives the focus back, and a link that
+//! hides or goes gives the focus up. AppKit views live on the main thread, so this test
 //! runs without libtest's harness, on the process's own. Its window is never shown.
 
 #[cfg(target_os = "macos")]
@@ -19,12 +20,15 @@ mod macos {
     use std::{
         sync::{
             Mutex,
-            atomic::{AtomicBool, Ordering},
+            atomic::{AtomicU8, Ordering},
         },
         time::{Duration, Instant},
     };
 
-    use nsh_core::{element::Root, prelude::*};
+    use nsh_core::{
+        element::{Root, modal},
+        prelude::*,
+    };
     use nsh_platform_macos::{
         AppOptions, AppView,
         objc2::{MainThreadMarker, MainThreadOnly, msg_send, rc::Retained, runtime::AnyObject},
@@ -32,13 +36,18 @@ mod macos {
             NSApplication, NSBackingStoreType, NSEvent, NSEventModifierFlags, NSEventType,
             NSWindow, NSWindowStyleMask,
         },
-        objc2_foundation::{NSDate, NSPoint, NSRect, NSRunLoop, NSSize, NSString},
+        objc2_foundation::{NSArray, NSDate, NSPoint, NSRect, NSRunLoop, NSSize, NSString},
     };
 
     /// What the page heard since the last look, in order.
     static HEARD: Mutex<Vec<String>> = Mutex::new(Vec::new());
-    /// Whether the second link is still there.
-    static SECOND: AtomicBool = AtomicBool::new(true);
+    /// What the page shows now: [`BOTH`] links, a dialog over them, the
+    /// second link hidden, or the first gone too.
+    static SHOWN: AtomicU8 = AtomicU8::new(BOTH);
+    const BOTH: u8 = 0;
+    const DIALOG: u8 = 1;
+    const HIDDEN: u8 = 2;
+    const GONE: u8 = 3;
 
     fn heard(what: &str, name: &str) {
         HEARD
@@ -55,32 +64,48 @@ mod macos {
             .on_press(move |_: &PressEvent| heard("press", name))
     }
 
+    fn link(name: &'static str) -> Text {
+        text(name)
+            .on_press(move |_: &PressEvent| heard("press", name))
+            .on_focus(move || heard("focus", name))
+            .on_blur(move || heard("blur", name))
+    }
+
     #[component]
     fn Page() -> impl IntoElement {
-        let second = signal(true);
+        let shown = signal(BOTH);
         set_interval(Duration::from_millis(5), move || {
-            let now = SECOND.load(Ordering::SeqCst);
-            if now != second.get_untracked() {
-                second.set(now);
+            let now = SHOWN.load(Ordering::SeqCst);
+            if now != shown.get_untracked() {
+                shown.set(now);
             }
         });
-        let link = |name: &'static str| {
-            text(name)
-                .on_press(move |_: &PressEvent| heard("press", name))
-                .on_focus(move || heard("focus", name))
-                .on_blur(move || heard("blur", name))
-        };
         view()
             .size_full()
             .child(button("before"))
             .child(
                 text("From the ")
-                    .child(link("hills"))
+                    .child(when(move || shown.get() != GONE, || link("hills")))
                     .child(text(" to the "))
-                    .child(when(move || second.get(), move || link("sea")))
+                    .child(
+                        link("sea")
+                            .app_class(move || (shown.get() >= HIDDEN).then(|| "invisible".into())),
+                    )
                     .child(text(".")),
             )
             .child(button("after"))
+            .child(when(
+                move || shown.get() == DIALOG,
+                || {
+                    heard("show", "dialog");
+                    modal().auto_focus(false).child(
+                        text("")
+                            .child(link("stay"))
+                            .child(text(" or "))
+                            .child(link("go")),
+                    )
+                },
+            ))
     }
 
     fn until(what: &str, mut done: impl FnMut() -> bool) {
@@ -90,6 +115,35 @@ mod macos {
             let soon = NSDate::dateWithTimeIntervalSinceNow(0.01);
             NSRunLoop::currentRunLoop().runUntilDate(&soon);
         }
+    }
+
+    /// Lets what was sent before arrive.
+    fn settle() {
+        let soon = NSDate::dateWithTimeIntervalSinceNow(0.2);
+        NSRunLoop::currentRunLoop().runUntilDate(&soon);
+    }
+
+    /// The link `name` of the text that has the focus, as a client finds it.
+    fn element(window: &NSWindow, name: &str) -> Retained<AnyObject> {
+        let text = window.firstResponder().expect("a text has the focus");
+        // SAFETY: NSAccessibility getters of a live view and its elements.
+        let children: Option<Retained<NSArray>> =
+            unsafe { msg_send![&*text, accessibilityChildren] };
+        children
+            .expect("its links")
+            .iter()
+            .find(|child| {
+                // SAFETY: as above.
+                let label: Option<Retained<NSString>> =
+                    unsafe { msg_send![&**child, accessibilityLabel] };
+                label.is_some_and(|label| label.to_string() == name)
+            })
+            .expect("the link's element")
+    }
+
+    fn says_focused(element: &AnyObject) -> bool {
+        // SAFETY: an NSAccessibility getter of a live element.
+        unsafe { msg_send![element, isAccessibilityFocused] }
     }
 
     /// A key, sent to the window as AppKit sends it.
@@ -201,20 +255,62 @@ mod macos {
         assert_eq!(take(), ["press hills"], "Return alone, once");
         assert_eq!(focused(&window), "hills", "the focus stays on the link");
 
-        tab();
-        SECOND.store(false, Ordering::SeqCst);
-        until("the focus to leave a link that goes", || {
-            focused(&window) != "sea"
+        assert!(says_focused(&element(&window, "hills")));
+        let sea = element(&window, "sea");
+        assert!(!says_focused(&sea), "one link has the focus");
+        // SAFETY: NSAccessibility's setter, on a live element.
+        let _: () = unsafe { msg_send![&*sea, setAccessibilityFocused: true] };
+        assert_eq!(focused(&window), "sea", "a client moves the focus");
+        assert!(says_focused(&sea));
+        until("the move", || HEARD.lock().expect("the events").len() >= 2);
+        assert_eq!(take(), ["blur hills", "focus sea"]);
+        back();
+
+        SHOWN.store(DIALOG, Ordering::SeqCst);
+        until("the dialog", || {
+            HEARD.lock().expect("the events").last().map(String::as_str) == Some("show dialog")
         });
+        settle();
+        assert_eq!(focused(&window), "hills", "the dialog took no focus");
+        tab();
+        assert_eq!(focused(&window), "stay", "Tab goes into the dialog");
+        tab();
+        assert_eq!(focused(&window), "go");
+        tab();
+        assert_eq!(focused(&window), "stay", "and around its only text");
+        back();
+        assert_eq!(focused(&window), "go", "both ways");
+        SHOWN.store(BOTH, Ordering::SeqCst);
+        until("the dialog to give the focus back", || {
+            focused(&window) == "hills"
+        });
+
+        tab();
+        settle();
         take();
-        key(&window, 36, "\r", NSEventModifierFlags::empty());
-        tab();
-        assert_eq!(focused(&window), "before", "Tab starts again at the top");
-        key(&window, 36, "\r", NSEventModifierFlags::empty());
-        until("the press", || {
-            !HEARD.lock().expect("the events").is_empty()
-        });
-        assert_eq!(take(), ["press before"], "Return pressed nothing between");
+        // A hidden link hears its one blur; one that is gone hears nothing.
+        let hidden: &[&str] = &["blur sea", "press before"];
+        for (step, hears) in [(HIDDEN, hidden), (GONE, &["press before"])] {
+            let held = window.firstResponder();
+            SHOWN.store(step, Ordering::SeqCst);
+            until("the focus to leave a link that goes", || {
+                window.firstResponder() != held
+            });
+            tab();
+            assert_eq!(focused(&window), "before", "Tab starts again at the top");
+            key(&window, 36, "\r", NSEventModifierFlags::empty());
+            until("the press", || {
+                HEARD.lock().expect("the events").last().map(String::as_str) == Some("press before")
+            });
+            settle();
+            assert_eq!(take(), hears, "and Return pressed nothing between");
+            if step == HIDDEN {
+                tab();
+                assert_eq!(focused(&window), "hills");
+                settle();
+                take();
+            }
+        }
 
         app.stop();
         window.close();

@@ -1347,7 +1347,8 @@ pub(crate) fn tab(surface: &Surface, from: &NSView, backward: bool) -> bool {
         None => Retained::from(from),
     };
     // The stops inside the view it is on come first: the links of its text.
-    let here = NshView::from_ns(from);
+    // Not for a view a modal covers.
+    let here = NshView::from_ns(from).filter(|view| view.ns().isDescendantOf(&scope));
     if let Some(view) = &here
         && let Some(stop) =
             crate::input::next_stop(view, Some(crate::input::focused_link(view)), backward)
@@ -1369,7 +1370,11 @@ pub(crate) fn tab(surface: &Surface, from: &NSView, backward: bool) -> bool {
             return false;
         };
         if next == start || &*next == from {
-            return false;
+            // Nothing else takes the focus: around to its own other end.
+            return here.is_some_and(|view| {
+                crate::input::next_stop(&view, None, backward)
+                    .is_some_and(|stop| crate::input::focus_stop(&window, &view, stop))
+            });
         }
         if raised_input(&next).is_some() {
             at = next;

@@ -3317,7 +3317,7 @@ index c6ec59a..7cb1546 100644
  }
  
 diff --git a/src/text_input.rs b/src/text_input.rs
-index c6bf889..3939a7c 100644
+index c6bf889..e7ab1b8 100644
 --- a/src/text_input.rs
 +++ b/src/text_input.rs
 @@ -1,3 +1,4 @@
@@ -3768,12 +3768,13 @@ index c6bf889..3939a7c 100644
              if let Some(surface) = self.surface.upgrade() {
                  tab(&surface, &from, backward);
              }
-@@ -1226,6 +1346,14 @@ pub(crate) fn tab(surface: &Surface, from: &NSView, backward: bool) -> bool {
+@@ -1226,6 +1346,15 @@ pub(crate) fn tab(surface: &Surface, from: &NSView, backward: bool) -> bool {
          Some(input) => Retained::from(input.ns()),
          None => Retained::from(from),
      };
 +    // The stops inside the view it is on come first: the links of its text.
-+    let here = NshView::from_ns(from);
++    // Not for a view a modal covers.
++    let here = NshView::from_ns(from).filter(|view| view.ns().isDescendantOf(&scope));
 +    if let Some(view) = &here
 +        && let Some(stop) =
 +            crate::input::next_stop(view, Some(crate::input::focused_link(view)), backward)
@@ -3783,7 +3784,18 @@ index c6bf889..3939a7c 100644
      let mut at = start.clone();
      // Bounded: a loop always comes back, but a broken one must not hang.
      for _ in 0..1 << 16 {
-@@ -1247,22 +1375,24 @@ pub(crate) fn tab(surface: &Surface, from: &NSView, backward: bool) -> bool {
+@@ -1241,28 +1370,34 @@ pub(crate) fn tab(surface: &Surface, from: &NSView, backward: bool) -> bool {
+             return false;
+         };
+         if next == start || &*next == from {
+-            return false;
++            // Nothing else takes the focus: around to its own other end.
++            return here.is_some_and(|view| {
++                crate::input::next_stop(&view, None, backward)
++                    .is_some_and(|stop| crate::input::focus_stop(&window, &view, stop))
++            });
+         }
+         if raised_input(&next).is_some() {
              at = next;
              continue;
          }
@@ -3812,7 +3824,7 @@ index c6bf889..3939a7c 100644
          // A text view's clip view comes right before it in the loop and
          // gives the focus back to it: skip the views around `from`.
          if stop
-@@ -1270,7 +1400,10 @@ pub(crate) fn tab(surface: &Surface, from: &NSView, backward: bool) -> bool {
+@@ -1270,7 +1405,10 @@ pub(crate) fn tab(surface: &Surface, from: &NSView, backward: bool) -> bool {
              && !from.isDescendantOf(&next)
              && !start.isDescendantOf(&next)
          {
@@ -3824,7 +3836,7 @@ index c6bf889..3939a7c 100644
          }
          at = next;
      }
-@@ -2681,6 +2814,9 @@ fn undo_replayed() {
+@@ -2681,6 +2819,9 @@ fn undo_replayed() {
          let Some(input) = cx.user_edit() else {
              continue;
          };
@@ -3834,7 +3846,7 @@ index c6bf889..3939a7c 100644
          let text = input.editor.borrow().text();
          if text != *input.known.borrow() {
              cx.changed();
-@@ -3051,6 +3187,10 @@ define_class!(
+@@ -3051,6 +3192,10 @@ define_class!(
  );
  
  impl InputState {
@@ -3845,7 +3857,7 @@ index c6bf889..3939a7c 100644
      fn clear_undo(&self, editor: &Editor) {
          let fallback = self.undo_manager.borrow().clone();
          if let Some(manager) = editor.clear_undo(fallback.as_ref()) {
-@@ -3104,6 +3244,24 @@ impl InputState {
+@@ -3104,6 +3249,24 @@ impl InputState {
          self.restyling.set(false);
      }
  
@@ -3870,7 +3882,7 @@ index c6bf889..3939a7c 100644
      /// Sets the text without reporting it, keeping the caret where it was
      /// (at the end if it was there).
      fn replace_text(&self, text: &str) {
-@@ -3131,18 +3289,31 @@ impl InputState {
+@@ -3131,18 +3294,31 @@ impl InputState {
              editor.select(caret, caret);
          }
          self.applying.set(false);
@@ -3907,7 +3919,7 @@ index c6bf889..3939a7c 100644
      }
  
      /// The text color: an animated one over the config's.
-@@ -3310,10 +3481,12 @@ pub(crate) fn create(surface: &Rc<Surface>, view: &NshView) {
+@@ -3310,10 +3486,12 @@ pub(crate) fn create(surface: &Rc<Surface>, view: &NshView) {
              placeholder,
              config: RefCell::new(InputConfig::default()),
              configured: Cell::new(false),
@@ -3920,7 +3932,7 @@ index c6bf889..3939a7c 100644
              applying: Cell::new(false),
              clipping: Cell::new(false),
              marking: Cell::new(false),
-@@ -3325,8 +3498,10 @@ pub(crate) fn create(surface: &Rc<Surface>, view: &NshView) {
+@@ -3325,8 +3503,10 @@ pub(crate) fn create(surface: &Rc<Surface>, view: &NshView) {
              pressing: Cell::new(false),
              focus_click: Cell::new(false),
              known: RefCell::new(String::new()),
@@ -3931,7 +3943,7 @@ index c6bf889..3939a7c 100644
              pending_locale: Cell::new(false),
              pending_placeholder: Cell::new(false),
              editing: Cell::new(false),
-@@ -3606,6 +3781,9 @@ fn new_editor(
+@@ -3606,6 +3786,9 @@ fn new_editor(
  
  impl Drop for InputState {
      fn drop(&mut self) {
@@ -3941,7 +3953,7 @@ index c6bf889..3939a7c 100644
          let fallback = self.undo_manager.get_mut().clone();
          self.editor.get_mut().clear_undo(fallback.as_ref());
          // A pad hosted above the transforms around its input would outlive
-@@ -3683,7 +3861,12 @@ pub(crate) fn config(surface: &Rc<Surface>, view: &NshView, config: &InputConfig
+@@ -3683,7 +3866,12 @@ pub(crate) fn config(surface: &Rc<Surface>, view: &NshView, config: &InputConfig
      let Some(input) = view.state().input.clone() else {
          return;
      };
@@ -3954,7 +3966,7 @@ index c6bf889..3939a7c 100644
          Editor::Line { secure, .. } => config.multiline || *secure != config.secure,
          Editor::Area { .. } => !config.multiline,
      };
-@@ -3725,6 +3908,7 @@ pub(crate) fn config(surface: &Rc<Surface>, view: &NshView, config: &InputConfig
+@@ -3725,6 +3913,7 @@ pub(crate) fn config(surface: &Rc<Surface>, view: &NshView, config: &InputConfig
          NSWritingDirection::Natural
      };
      match &editor {
@@ -3962,7 +3974,7 @@ index c6bf889..3939a7c 100644
          Editor::Line { field, .. } => {
              let editing = field.currentEditor().is_some();
              let composing = editor.marked_text().is_some();
-@@ -3859,6 +4043,9 @@ pub(crate) fn deleted(view: &NshView) {
+@@ -3859,6 +4048,9 @@ pub(crate) fn deleted(view: &NshView) {
          return;
      };
      let editor = input.editor.borrow().clone();
@@ -3972,7 +3984,7 @@ index c6bf889..3939a7c 100644
      input.clear_undo(&editor);
  }
  
-@@ -4357,9 +4544,84 @@ fn placeholder(
+@@ -4357,9 +4549,84 @@ fn placeholder(
      }
  }
  
@@ -4057,7 +4069,7 @@ index c6bf889..3939a7c 100644
      let weak = Rc::downgrade(input);
      let mut frames = 0;
      surface.add_draw_callback(move |_, _| {
-@@ -4368,11 +4630,21 @@ fn auto_focus(surface: &Rc<Surface>, input: &Rc<InputState>) {
+@@ -4368,11 +4635,21 @@ fn auto_focus(surface: &Rc<Surface>, input: &Rc<InputState>) {
              return false;
          };
          let editor = input.editor.borrow().clone();
@@ -4081,7 +4093,7 @@ index c6bf889..3939a7c 100644
          false
      });
  }
-@@ -4489,7 +4761,103 @@ fn surroundings(view: &NshView, bounds: Bounds<Points>, content: Bounds<Points>)
+@@ -4489,7 +4766,103 @@ fn surroundings(view: &NshView, bounds: Bounds<Points>, content: Bounds<Points>)
  
  fn set_hidden(input: &InputState, hidden: bool) {
      if input.pad.isHidden() != hidden {
@@ -4185,7 +4197,7 @@ index c6bf889..3939a7c 100644
      }
  }
  
-@@ -4550,6 +4918,7 @@ fn place(view: &NshView, input: &InputState) {
+@@ -4550,6 +4923,7 @@ fn place(view: &NshView, input: &InputState) {
      }
      let editor = input.editor.borrow();
      match &*editor {
@@ -4193,7 +4205,7 @@ index c6bf889..3939a7c 100644
          Editor::Line { field, .. } => {
              // One line, centered in the box as UIKit centers it; a box
              // shorter than the line grows around its center. The cell
-@@ -5056,21 +5425,94 @@ pub(crate) fn current_text(view: &NshView) -> Option<String> {
+@@ -5056,21 +5430,94 @@ pub(crate) fn current_text(view: &NshView) -> Option<String> {
  /// `InputValue`: JS's text, unless the user typed since JS saw `count`;
  /// during a composition it waits for the composition to end. True when it
  /// is dropped as stale now: a selection JS set with it is stale too.
@@ -4291,7 +4303,7 @@ index c6bf889..3939a7c 100644
  /// The view's animated values changed (a frame of a native animation):
  /// applies an animated text color to the editor.
  pub(crate) fn animated(view: &NshView) {
-@@ -5084,6 +5526,7 @@ pub(crate) fn animated(view: &NshView) {
+@@ -5084,6 +5531,7 @@ pub(crate) fn animated(view: &NshView) {
      }
      let color = input.text_color();
      match &*input.editor.borrow() {
@@ -4299,7 +4311,7 @@ index c6bf889..3939a7c 100644
          Editor::Line { field, .. } => {
              field.setTextColor(Some(&color));
              match field.currentEditor() {
-@@ -5125,18 +5568,39 @@ pub(crate) fn accessibility_element(view: &NshView) -> Retained<NSView> {
+@@ -5125,18 +5573,39 @@ pub(crate) fn accessibility_element(view: &NshView) -> Retained<NSView> {
          .input
          .as_ref()
          .map(|i| i.editor.borrow().clone());
@@ -4344,7 +4356,7 @@ index c6bf889..3939a7c 100644
      }
  }
  
-@@ -5144,6 +5608,7 @@ pub(crate) fn focus(view: &NshView) {
+@@ -5144,6 +5613,7 @@ pub(crate) fn focus(view: &NshView) {
  pub(crate) fn blur(view: &NshView) {
      let input = view.state().input.clone();
      if let Some(input) = input {
@@ -4352,7 +4364,7 @@ index c6bf889..3939a7c 100644
          input.cx.unfocus();
      }
  }
-@@ -5151,6 +5616,11 @@ pub(crate) fn blur(view: &NshView) {
+@@ -5151,6 +5621,11 @@ pub(crate) fn blur(view: &NshView) {
  /// Unfocuses whatever input of the surface has focus, in any of its
  /// windows (the main one and the app's own).
  pub(crate) fn blur_all(surface: &Rc<Surface>) {
@@ -4364,7 +4376,7 @@ index c6bf889..3939a7c 100644
      let roots = std::iter::once(surface.root.clone()).chain(crate::window::roots(surface));
      for root in roots {
          if let Some(window) = root.ns().window()
-@@ -5245,9 +5715,11 @@ pub(crate) fn editing_in(root: &NshView) -> bool {
+@@ -5245,9 +5720,11 @@ pub(crate) fn editing_in(root: &NshView) -> bool {
      else {
          return false;
      };
@@ -4379,7 +4391,7 @@ index c6bf889..3939a7c 100644
  }
  
  /// Clips a replacement to the characters left by the selected range.
-@@ -5308,6 +5780,10 @@ pub(crate) fn paste(view: &NshView) {
+@@ -5308,6 +5785,10 @@ pub(crate) fn paste(view: &NshView) {
      let Some(input) = view.state().input.clone() else {
          return;
      };
@@ -10364,16 +10376,17 @@ index 0000000..d8df0d5
 +}
 diff --git a/tests/link_focus.rs b/tests/link_focus.rs
 new file mode 100644
-index 0000000..8151079
+index 0000000..14b65d5
 --- /dev/null
 +++ b/tests/link_focus.rs
-@@ -0,0 +1,223 @@
+@@ -0,0 +1,319 @@
 +// Added for Kumochi: Tab stops at the links of a text, and Return opens one
 +// (docs/development/shell-nsh.md).
 +//! The keyboard on a text's links, read from the window's own focus: Tab and
 +//! Shift+Tab stop at each in text order, Return presses the one with the focus
-+//! and Space doesn't, an accessibility client is told which it is, and a link that
-+//! goes gives the focus up. AppKit views live on the main thread, so this test
++//! and Space doesn't, an accessibility client is told which it is and can move it,
++//! a dialog keeps Tab to its own links and gives the focus back, and a link that
++//! hides or goes gives the focus up. AppKit views live on the main thread, so this test
 +//! runs without libtest's harness, on the process's own. Its window is never shown.
 +
 +#[cfg(target_os = "macos")]
@@ -10389,12 +10402,15 @@ index 0000000..8151079
 +    use std::{
 +        sync::{
 +            Mutex,
-+            atomic::{AtomicBool, Ordering},
++            atomic::{AtomicU8, Ordering},
 +        },
 +        time::{Duration, Instant},
 +    };
 +
-+    use nsh_core::{element::Root, prelude::*};
++    use nsh_core::{
++        element::{Root, modal},
++        prelude::*,
++    };
 +    use nsh_platform_macos::{
 +        AppOptions, AppView,
 +        objc2::{MainThreadMarker, MainThreadOnly, msg_send, rc::Retained, runtime::AnyObject},
@@ -10402,13 +10418,18 @@ index 0000000..8151079
 +            NSApplication, NSBackingStoreType, NSEvent, NSEventModifierFlags, NSEventType,
 +            NSWindow, NSWindowStyleMask,
 +        },
-+        objc2_foundation::{NSDate, NSPoint, NSRect, NSRunLoop, NSSize, NSString},
++        objc2_foundation::{NSArray, NSDate, NSPoint, NSRect, NSRunLoop, NSSize, NSString},
 +    };
 +
 +    /// What the page heard since the last look, in order.
 +    static HEARD: Mutex<Vec<String>> = Mutex::new(Vec::new());
-+    /// Whether the second link is still there.
-+    static SECOND: AtomicBool = AtomicBool::new(true);
++    /// What the page shows now: [`BOTH`] links, a dialog over them, the
++    /// second link hidden, or the first gone too.
++    static SHOWN: AtomicU8 = AtomicU8::new(BOTH);
++    const BOTH: u8 = 0;
++    const DIALOG: u8 = 1;
++    const HIDDEN: u8 = 2;
++    const GONE: u8 = 3;
 +
 +    fn heard(what: &str, name: &str) {
 +        HEARD
@@ -10425,32 +10446,48 @@ index 0000000..8151079
 +            .on_press(move |_: &PressEvent| heard("press", name))
 +    }
 +
++    fn link(name: &'static str) -> Text {
++        text(name)
++            .on_press(move |_: &PressEvent| heard("press", name))
++            .on_focus(move || heard("focus", name))
++            .on_blur(move || heard("blur", name))
++    }
++
 +    #[component]
 +    fn Page() -> impl IntoElement {
-+        let second = signal(true);
++        let shown = signal(BOTH);
 +        set_interval(Duration::from_millis(5), move || {
-+            let now = SECOND.load(Ordering::SeqCst);
-+            if now != second.get_untracked() {
-+                second.set(now);
++            let now = SHOWN.load(Ordering::SeqCst);
++            if now != shown.get_untracked() {
++                shown.set(now);
 +            }
 +        });
-+        let link = |name: &'static str| {
-+            text(name)
-+                .on_press(move |_: &PressEvent| heard("press", name))
-+                .on_focus(move || heard("focus", name))
-+                .on_blur(move || heard("blur", name))
-+        };
 +        view()
 +            .size_full()
 +            .child(button("before"))
 +            .child(
 +                text("From the ")
-+                    .child(link("hills"))
++                    .child(when(move || shown.get() != GONE, || link("hills")))
 +                    .child(text(" to the "))
-+                    .child(when(move || second.get(), move || link("sea")))
++                    .child(
++                        link("sea")
++                            .app_class(move || (shown.get() >= HIDDEN).then(|| "invisible".into())),
++                    )
 +                    .child(text(".")),
 +            )
 +            .child(button("after"))
++            .child(when(
++                move || shown.get() == DIALOG,
++                || {
++                    heard("show", "dialog");
++                    modal().auto_focus(false).child(
++                        text("")
++                            .child(link("stay"))
++                            .child(text(" or "))
++                            .child(link("go")),
++                    )
++                },
++            ))
 +    }
 +
 +    fn until(what: &str, mut done: impl FnMut() -> bool) {
@@ -10460,6 +10497,35 @@ index 0000000..8151079
 +            let soon = NSDate::dateWithTimeIntervalSinceNow(0.01);
 +            NSRunLoop::currentRunLoop().runUntilDate(&soon);
 +        }
++    }
++
++    /// Lets what was sent before arrive.
++    fn settle() {
++        let soon = NSDate::dateWithTimeIntervalSinceNow(0.2);
++        NSRunLoop::currentRunLoop().runUntilDate(&soon);
++    }
++
++    /// The link `name` of the text that has the focus, as a client finds it.
++    fn element(window: &NSWindow, name: &str) -> Retained<AnyObject> {
++        let text = window.firstResponder().expect("a text has the focus");
++        // SAFETY: NSAccessibility getters of a live view and its elements.
++        let children: Option<Retained<NSArray>> =
++            unsafe { msg_send![&*text, accessibilityChildren] };
++        children
++            .expect("its links")
++            .iter()
++            .find(|child| {
++                // SAFETY: as above.
++                let label: Option<Retained<NSString>> =
++                    unsafe { msg_send![&**child, accessibilityLabel] };
++                label.is_some_and(|label| label.to_string() == name)
++            })
++            .expect("the link's element")
++    }
++
++    fn says_focused(element: &AnyObject) -> bool {
++        // SAFETY: an NSAccessibility getter of a live element.
++        unsafe { msg_send![element, isAccessibilityFocused] }
 +    }
 +
 +    /// A key, sent to the window as AppKit sends it.
@@ -10571,20 +10637,62 @@ index 0000000..8151079
 +        assert_eq!(take(), ["press hills"], "Return alone, once");
 +        assert_eq!(focused(&window), "hills", "the focus stays on the link");
 +
-+        tab();
-+        SECOND.store(false, Ordering::SeqCst);
-+        until("the focus to leave a link that goes", || {
-+            focused(&window) != "sea"
++        assert!(says_focused(&element(&window, "hills")));
++        let sea = element(&window, "sea");
++        assert!(!says_focused(&sea), "one link has the focus");
++        // SAFETY: NSAccessibility's setter, on a live element.
++        let _: () = unsafe { msg_send![&*sea, setAccessibilityFocused: true] };
++        assert_eq!(focused(&window), "sea", "a client moves the focus");
++        assert!(says_focused(&sea));
++        until("the move", || HEARD.lock().expect("the events").len() >= 2);
++        assert_eq!(take(), ["blur hills", "focus sea"]);
++        back();
++
++        SHOWN.store(DIALOG, Ordering::SeqCst);
++        until("the dialog", || {
++            HEARD.lock().expect("the events").last().map(String::as_str) == Some("show dialog")
 +        });
++        settle();
++        assert_eq!(focused(&window), "hills", "the dialog took no focus");
++        tab();
++        assert_eq!(focused(&window), "stay", "Tab goes into the dialog");
++        tab();
++        assert_eq!(focused(&window), "go");
++        tab();
++        assert_eq!(focused(&window), "stay", "and around its only text");
++        back();
++        assert_eq!(focused(&window), "go", "both ways");
++        SHOWN.store(BOTH, Ordering::SeqCst);
++        until("the dialog to give the focus back", || {
++            focused(&window) == "hills"
++        });
++
++        tab();
++        settle();
 +        take();
-+        key(&window, 36, "\r", NSEventModifierFlags::empty());
-+        tab();
-+        assert_eq!(focused(&window), "before", "Tab starts again at the top");
-+        key(&window, 36, "\r", NSEventModifierFlags::empty());
-+        until("the press", || {
-+            !HEARD.lock().expect("the events").is_empty()
-+        });
-+        assert_eq!(take(), ["press before"], "Return pressed nothing between");
++        // A hidden link hears its one blur; one that is gone hears nothing.
++        let hidden: &[&str] = &["blur sea", "press before"];
++        for (step, hears) in [(HIDDEN, hidden), (GONE, &["press before"])] {
++            let held = window.firstResponder();
++            SHOWN.store(step, Ordering::SeqCst);
++            until("the focus to leave a link that goes", || {
++                window.firstResponder() != held
++            });
++            tab();
++            assert_eq!(focused(&window), "before", "Tab starts again at the top");
++            key(&window, 36, "\r", NSEventModifierFlags::empty());
++            until("the press", || {
++                HEARD.lock().expect("the events").last().map(String::as_str) == Some("press before")
++            });
++            settle();
++            assert_eq!(take(), hears, "and Return pressed nothing between");
++            if step == HIDDEN {
++                tab();
++                assert_eq!(focused(&window), "hills");
++                settle();
++                take();
++            }
++        }
 +
 +        app.stop();
 +        window.close();
