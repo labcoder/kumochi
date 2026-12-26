@@ -1,14 +1,9 @@
-use std::ffi::c_void;
 use std::fmt::Write as _;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::ptr;
 
-use core_foundation::base::{CFType, TCFType as _};
-use core_foundation::data::CFData;
-use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
-use core_foundation::string::CFStringRef;
 use core_foundation::url::CFURL;
+use kumochi_process::SigningInfo;
 use rustix::fs::{Mode, OFlags, fstat, open};
 use rustix::process::Pid;
 use security_framework::os::macos::code_signing::{
@@ -19,16 +14,6 @@ pub(super) const VENDOR: &str = r#"anchor apple generic and identifier "com.anth
     and certificate 1[field.1.2.840.113635.100.6.2.6] exists
     and certificate leaf[field.1.2.840.113635.100.6.1.13] exists
     and certificate leaf[subject.OU] = "Q6L2SF6YDW""#;
-
-// SAFETY: SecCode.h declares a borrowed CFString key and a retained dictionary result.
-unsafe extern "C" {
-    static kSecCodeInfoUnique: CFStringRef;
-    fn SecCodeCopySigningInformation(
-        code: *const c_void,
-        flags: u32,
-        result: *mut CFDictionaryRef,
-    ) -> i32;
-}
 
 pub(super) struct Image {
     path: PathBuf,
@@ -53,18 +38,7 @@ impl Image {
         let code = SecStaticCode::from_path(&url, Flags::NONE).ok()?;
         code.check_validity(Flags::NO_NETWORK_ACCESS, &requirement.parse().ok()?)
             .ok()?;
-        let mut dict = ptr::null();
-        // SAFETY: code has passed validity and dict holds one returned CFDictionaryRef.
-        if unsafe { SecCodeCopySigningInformation(code.as_CFTypeRef(), 0, &raw mut dict) } != 0
-            || dict.is_null()
-        {
-            return None;
-        }
-        // SAFETY: Copy transferred this dictionary of CF objects.
-        let info = unsafe { CFDictionary::<CFType, CFType>::wrap_under_create_rule(dict) };
-        // SAFETY: Security owns the immutable key for the lifetime of this process.
-        let key = unsafe { kSecCodeInfoUnique };
-        let digest = info.find(key.cast())?.downcast::<CFData>()?;
+        let digest = SigningInfo::sealed(&code)?.unique()?;
         let mut clause = String::from("cdhash H\"");
         for byte in digest.bytes() {
             write!(clause, "{byte:02x}").ok()?;

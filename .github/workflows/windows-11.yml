@@ -10,8 +10,6 @@ on:
       - crates/shell-core/src/platform/windows/contained.rs
       - crates/brain/src/platform/windows/container.rs
       - crates/brain/src/platform/windows/container/**
-      - crates/brain/src/seal_worker.rs
-      - crates/brain/src/svg_worker.rs
 
 permissions:
   contents: read

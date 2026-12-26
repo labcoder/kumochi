@@ -156,6 +156,7 @@ sequenceDiagram
 ```
 
 The install check requires the Apple Developer ID chain, Anthropic team and CLI identifier.
+It uses `kumochi-process` to read the verified image's code hash for the suspended CLI check.
 Tests use the test image instead. A changed install needs discovery again, not a version list.
 
 Stop closes the brain's write side. On close, deadline, parent loss or root exit, the guard
