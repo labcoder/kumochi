@@ -24,6 +24,7 @@ start to take shape right away. Each list item formats as the next begins. You s
 marks like `**` until the paragraph or step ends. Selecting text holds the formatting in
 place while new words arrive. When the answer is complete, wide code blocks and tables
 scroll sideways.
+Shift+arrows adjust the selection from the end you dragged. Shift+Home/End selects to the line edge on Windows or the text edge on Mac; on Windows, use Ctrl+Shift+Home/End for the text edge.
 **Copy** above the first line of a code block copies the code
 and tells you if the clipboard refused it. Only web and email links open, in your browser or
 mail app; Kumochi never opens a file, a folder or another app from an answer, and says so.
