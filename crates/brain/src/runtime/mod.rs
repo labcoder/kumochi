@@ -322,9 +322,8 @@ pub(crate) struct Brain {
     settings_ops: VecDeque<settings::Queued>,
     /// The settings write in flight, off the core loop: a durable replace can take any time.
     config_write: Option<settings::Write>,
-    /// The account system; its credential work runs on its own thread. Boxed, so a future that
-    /// owns the brain stays under clippy's `large_futures` limit.
-    account: Box<Accounts>,
+    /// The account system; its credential work runs on its own thread.
+    account: Accounts,
     issue_epochs: IssueEpochs,
     /// The next pair's key opener, minted at its admission and taken when it starts.
     key_opener: Option<key_intercept::KeyOpener>,
@@ -563,7 +562,7 @@ impl Brain {
             settings_owed: None,
             settings_ops: VecDeque::new(),
             config_write: None,
-            account: Box::new(account),
+            account,
             issue_epochs,
             key_opener: None,
             filing: issues::Filing::new(),

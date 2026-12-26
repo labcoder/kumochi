@@ -229,7 +229,7 @@ async fn a_typed_key_sent_after_ready_is_checked_saved_and_published() {
     // The kept key's list from the pair start, the cleared one at Commit, then the checked key's.
     let (start, [cleared, _]) = lists.split_last_chunk().expect("two lists after Commit");
     assert!(!start.is_empty() && start.iter().all(|list| list == &["claude-haiku-5-5"]));
-    assert!(cleared.is_empty());
+    assert_eq!(cleared.as_slice(), <[String; 0]>::default());
     assert!(
         private
             .snapshot()
