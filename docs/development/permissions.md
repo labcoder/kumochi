@@ -6,8 +6,9 @@ page list, including Back, Continue and the progress dots. A build without a Per
 resumes a saved `permissions` at Voice. A save at Voice or later never moves backward.
 
 Some features need the system's permission first: Input Monitoring for the talk shortcut on the
-Mac, and later the microphone and Screen Recording. The Mac's permission to read and use other
-apps has a row too, though nothing uses it yet ("Other apps" below). One machine in shell-core,
+Mac, Screen Recording for the screenshot a hold or a typed message can include ("Screen
+Recording" below, built but not shown yet), and later the microphone. The Mac's permission to
+read and use other apps has a row too, though nothing uses it yet ("Other apps" below). One machine in shell-core,
 `grants.rs`, owns every ask. It is plain state with no I/O, no text and no timers. The pump owns
 the one instance and carries out its effects, and a platform backend, `platform::Grants`, does
 the reads and asks.
@@ -123,8 +124,8 @@ no rows and never calls it. Each call returns at once:
 - `show` opens the attempt's fixed link again, and `retire` marks the attempt dead and ends its
   follow. Neither tells anything.
 
-The Mac gates Input Monitoring and the permission to use other apps. Their reads and asks run on
-one worker thread, so a hung system call holds that thread and never multiplies them; each job drains its own Objective-C temporaries.
+The Mac gates Input Monitoring, Screen Recording and the permission to use other apps. Their
+reads and asks run on one worker thread, so a hung system call holds that thread and never multiplies them; each job drains its own Objective-C temporaries.
 Each grant has one pending read slot on the worker: a newer read replaces the job in that slot
 without adding another queue entry. If the receiver shuts down before taking the read, dropping
 the queued wake reports failure for the latest read in that slot, not for any replaced read. If
@@ -147,8 +148,33 @@ can still show its alert. A press asks:
 
 The links are constants in shell-core's `platform/macos/privacy.rs`; Chat's link allowlist isn't
 widened. A link that opened means a handler took it, not that the pane showed. The microphone's
-and Screen Recording's arms come with their consumers. Show System Settings only opens the list
+arm comes with its consumer. Show System Settings only opens the list
 of the row that was pressed again: it asks nothing and reports nothing.
+
+### Screen Recording
+
+The shell reads Screen Recording for its own process with `CGPreflightScreenCaptureAccess`,
+which never prompts (`platform/macos/screen_access.rs` in shell-core). No read says whether
+macOS can still show its alert, so every read offers the prompt and the machine's budget keeps
+it to one a launch. A press works as Input Monitoring's does:
+
+| Pressed | Condition | It does | It reports |
+| --- | --- | --- | --- |
+| Allow | Running in Kumochi's Dev app bundle | Screen Recording's link | `Settings(Tile)`, or `Refused(Unopened)` |
+| Allow without a tile, or Ask macOS instead | Not asked this launch | `CGRequestScreenCaptureAccess` | `Handed` |
+| Open Settings, or Allow once this launch has asked | Any | Screen Recording's link | `Settings(Tile)` for the bundle, `Settings(List)` without it, or `Refused(Unopened)` |
+
+macOS tells nothing back from its alert, and its answer to the request isn't kept: false can
+come before the person decides, so it's no refusal. After the one request the row says it was
+requested and is still off, with the path and **Open Settings**. How a press is admitted, and
+what a grant does and doesn't mean for capture, is in [screen.md](screen.md), "macOS Screen
+Recording consent".
+
+The row exists only while the build captures displays (`CAPTURES_DISPLAYS` in shell-core), which
+the Mac's doesn't yet, so nothing reads or asks for Screen Recording today. **None of this has
+been run on a Mac**: that the alert shows from the signed bundle, whether a running Kumochi sees
+a grant without a reopen, and whether macOS charges the brain's worker to Kumochi, so that the
+row speaks for the process that captures, are steps of the signed check before the switch.
 
 ### Other apps
 
@@ -218,8 +244,8 @@ drop on the main thread, the drop queued by `retire`.
 ## The pump
 
 `shell/grants.rs` keeps the machine for the rows `Os::GATED` names whose feature is wired: Input
-Monitoring's only while the build has keys, and the other apps' row always, since the row is all
-there is of it. It owes each `Read`, `Ask`, `Show` and `Release` to the
+Monitoring's only while the build has keys, Screen Recording's only while the build captures
+displays, and the other apps' row always, since the row is all there is of it. It owes each `Read`, `Ask`, `Show` and `Release` to the
 root, which hands it to the backend, and the backend's `GrantReport` comes back as a native
 event. A press comes from a section that draws rows, the shortcut editor, Privacy or Welcome's
 Permissions page, as
@@ -278,6 +304,7 @@ Settings › Privacy and `WELCOME` in Welcome › Permissions.
 `WELCOME` leaves out the other apps' row, which nothing uses yet, and the pump enables the Welcome
 page when the backend exposes at least one wired grant row that Welcome draws, not when a
 particular grant is off. Today the Mac shows Input Monitoring, and Other apps in Settings only;
+Screen Recording's row joins both pages when the Mac's build captures displays;
 Windows gates neither, has no separate Permissions page and keeps microphone privacy in Voice. A read never asks and no grant blocks
 Continue.
 

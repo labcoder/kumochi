@@ -125,7 +125,8 @@ impl Shell {
                 Grant::Keys => keys_wired_for(report),
                 // Nothing uses it yet: the row is the feature.
                 Grant::Control => true,
-                Grant::Microphone | Grant::Screen => false,
+                Grant::Screen => kumochi_shell_core::platform::CAPTURES_DISPLAYS,
+                Grant::Microphone => false,
             })
             .collect();
         Grants::new(&usable)
@@ -550,13 +551,15 @@ mod tests {
             let grants = Shell::usable_grants(gated_by_platform, report);
             gated.map(|grant| grants.row(grant).is_some())
         };
+        // Screen Recording's row rides the switch that says this build captures displays.
+        let screen = kumochi_shell_core::platform::CAPTURES_DISPLAYS;
         assert_eq!(
             rows(&gated, Report::wired(&[Role::Keys])),
-            [false, true, false, true]
+            [false, true, screen, true]
         );
         assert_eq!(
             rows(&gated, Report::wired(&[])),
-            [false, false, false, true],
+            [false, false, screen, true],
             "the other apps' row waits on no feature"
         );
         assert_eq!(rows(&[], Report::wired(&[Role::Keys])), [false; 4]);

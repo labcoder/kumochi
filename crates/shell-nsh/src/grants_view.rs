@@ -148,8 +148,7 @@ struct Words {
     allowed: Text,
 }
 
-/// shortcut: the microphone and Screen Recording have no row yet; their words come with their rows
-/// (OSC-1773 cuts 9 and 10).
+/// shortcut: the microphone has no row yet; its words come with its row (OSC-1773 cut 9).
 fn words(grant: Grant, pane: ControlPane) -> Option<Words> {
     match grant {
         Grant::Keys => Some(Words {
@@ -168,7 +167,13 @@ fn words(grant: Grant, pane: ControlPane) -> Option<Words> {
             },
             allowed: Text::GrantControlAllowed,
         }),
-        Grant::Microphone | Grant::Screen => None,
+        Grant::Screen => Some(Words {
+            name: Text::GrantScreen,
+            purpose: Text::GrantScreenPurpose,
+            path: Text::GrantScreenPath,
+            allowed: Text::GrantScreenAllowed,
+        }),
+        Grant::Microphone => None,
     }
 }
 

@@ -1,7 +1,7 @@
-//! The Mac's permissions: Input Monitoring and the one to use other apps, read and asked for on
-//! one worker thread, so a hung system call holds that thread and never multiplies them. The fixed
-//! links are opened here; Chat's link allowlist isn't widened. How it fits:
-//! docs/development/permissions.md.
+//! The Mac's permissions: Input Monitoring, Screen Recording and the one to use other apps, read
+//! and asked for on one worker thread, so a hung system call holds that thread and never
+//! multiplies them. The fixed links are opened here; Chat's link allowlist isn't widened. How it
+//! fits: docs/development/permissions.md.
 
 use std::cell::RefCell;
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -15,6 +15,7 @@ use kumochi_shell_core::grants::{
 use kumochi_shell_core::platform::macos::control::{self, ControlAccess};
 use kumochi_shell_core::platform::macos::keys::{self, ListenAccess};
 use kumochi_shell_core::platform::macos::privacy::{self, Pane};
+use kumochi_shell_core::platform::macos::screen_access;
 use kumochi_shell_core::platform::macos::settings_window::{self, Notice};
 use nsh_core::element::run_on_main_thread;
 use nsh_platform_macos::objc2::MainThreadMarker;
@@ -84,7 +85,7 @@ enum Wake {
 }
 
 impl Grants for Mac {
-    const GATED: &'static [Grant] = &[Grant::Keys, Grant::Control];
+    const GATED: &'static [Grant] = &[Grant::Keys, Grant::Screen, Grant::Control];
 
     fn control_pane() -> ControlPane {
         control::pane()
@@ -124,7 +125,19 @@ impl Grants for Mac {
                     || control_guide(control::pane(), grant_tile::prepare),
                     |guide, live| control_route(how, guide, control::request, live, open),
                 ),
-                Grant::Microphone | Grant::Screen => {
+                Grant::Screen => carry_out(
+                    &ATTEMPTS,
+                    id,
+                    || {
+                        if grant_tile::prepare() {
+                            Guide::Tile
+                        } else {
+                            Guide::List
+                        }
+                    },
+                    |guide, live| control_route(how, guide, screen_access::request, live, open),
+                ),
+                Grant::Microphone => {
                     carry_out(&ATTEMPTS, id, || (), |(), _| Err(Refused::Unopened))
                 }
             };
@@ -639,7 +652,8 @@ fn read_now(grant: Grant) -> Option<Seen> {
     match grant {
         Grant::Keys => Some(seen(keys::listen_access())),
         Grant::Control => control_seen(control::access()),
-        Grant::Microphone | Grant::Screen => None,
+        Grant::Screen => Some(screen_seen(screen_access::granted())),
+        Grant::Microphone => None,
     }
 }
 
@@ -649,7 +663,17 @@ fn pane(grant: Grant) -> Option<Pane> {
     match grant {
         Grant::Keys => Some(Pane::InputMonitoring),
         Grant::Control => Some(Pane::Control),
-        Grant::Microphone | Grant::Screen => None,
+        Grant::Screen => Some(Pane::ScreenRecording),
+        Grant::Microphone => None,
+    }
+}
+
+/// What the row reads for Screen Recording. No read says whether macOS can still show its alert,
+/// so every read offers it and the machine's budget keeps it to one a launch.
+fn screen_seen(granted: bool) -> Seen {
+    Seen {
+        access: if granted { Access::On } else { Access::Off },
+        offer: Offer::Prompt,
     }
 }
 
@@ -756,8 +780,9 @@ fn control_guide(pane: ControlPane, tile: impl FnOnce() -> bool) -> Guide {
     }
 }
 
-/// A press on the other apps' row. Before macOS 27.3 it works as Input Monitoring's does: the list
-/// first with a tile, else macOS's alert, which the machine offers once a launch. From 27.3
+/// A press on the other apps' row, or on Screen Recording's, which never has `Guide::Choose`.
+/// Before macOS 27.3 it works as Input Monitoring's does: the list first with a tile, else
+/// macOS's alert, which the machine offers once a launch. From 27.3
 /// (`Guide::Choose`) macOS shows no alert and has the person pick the app from those that asked,
 /// so every press sends the request, and opens the pane while the attempt is still `live`. A
 /// request that went out was asked, whether or not the pane then opened.
@@ -1035,8 +1060,66 @@ mod tests {
     fn show_system_settings_opens_the_pressed_row_s_own_list() {
         assert_eq!(pane(Grant::Keys), Some(Pane::InputMonitoring));
         assert_eq!(pane(Grant::Control), Some(Pane::Control));
+        assert_eq!(pane(Grant::Screen), Some(Pane::ScreenRecording));
         assert_eq!(pane(Grant::Microphone), None);
-        assert_eq!(pane(Grant::Screen), None);
+    }
+
+    /// macOS shows Screen Recording's alert once a launch and no read says whether it still can,
+    /// so every read offers it and the machine keeps the count: the first Allow without a tile
+    /// asks macOS, and every press after it only opens the list. Mutations: read off as only
+    /// Settings; ask macOS again on a later press; ask macOS for Open Settings.
+    #[test]
+    fn screen_recording_asks_macos_once_a_launch_and_then_opens_its_list() {
+        use kumochi_shell_core::grants::{Effect, Grants, Page, Witness};
+        let off = Seen {
+            access: Access::Off,
+            offer: Offer::Prompt,
+        };
+        assert_eq!(screen_seen(false), off);
+        assert_eq!(screen_seen(true).access, Access::On);
+
+        let mut machine = Grants::new(&[Grant::Screen]);
+        let row = |machine: &Grants| machine.row(Grant::Screen).expect("the row");
+        let read = |machine: &mut Grants, effects: Vec<Effect>| {
+            let [Effect::Read(Grant::Screen, read)] = effects[..] else {
+                panic!("one read, got {effects:?}");
+            };
+            machine.read(Grant::Screen, read, Some(screen_seen(false)), Page::Current)
+        };
+        // A press as the worker carries it out, here without a tile to drag.
+        let press = |machine: &mut Grants, pressed: How| {
+            let effects = machine.press(Grant::Screen, row(machine).revision, pressed);
+            let [Effect::Ask(id, Grant::Screen, how)] = read(machine, effects)[..] else {
+                panic!("the ask");
+            };
+            let (led, calls) = control(how, Guide::List, || true);
+            machine.asked(id, led);
+            (led, calls)
+        };
+        let effects = machine.refresh(&[Grant::Screen]);
+        read(&mut machine, effects);
+        assert!(row(&machine).prompt);
+        assert_eq!(
+            press(&mut machine, How::Main),
+            (Ok(Route::Handed), vec!["request"])
+        );
+        assert_eq!(
+            (row(&machine).prompt, row(&machine).witness),
+            (false, Witness::Asked)
+        );
+        assert_eq!(
+            press(&mut machine, How::Main),
+            (Ok(Route::Settings(Guide::List)), vec!["open"])
+        );
+
+        let mut machine = Grants::new(&[Grant::Screen]);
+        let effects = machine.refresh(&[Grant::Screen]);
+        read(&mut machine, effects);
+        assert_eq!(
+            press(&mut machine, How::Settings),
+            (Ok(Route::Settings(Guide::List)), vec!["open"])
+        );
+        assert!(row(&machine).prompt, "opening the list asks nothing");
     }
 
     /// Two attempt ids from the machine, the second newer.

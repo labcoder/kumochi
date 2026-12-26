@@ -314,6 +314,39 @@ fn texts(items: &[MountItem]) -> Vec<String> {
         .collect()
 }
 
+/// Screen Recording's row shows in Settings and in Welcome with its own words, and a screen reader
+/// hears its own line once it's allowed. Mutations: leave the row without words; draw it only in
+/// Settings; say another row's line.
+#[test]
+fn the_screen_recording_row_shows_its_words_in_settings_and_welcome() {
+    let States { spent, .. } = states();
+    let screen = GrantRow {
+        grant: Grant::Screen,
+        state: spent,
+        reopen: false,
+    };
+    let app = kumochi_protocol::constants::DISPLAY_NAME;
+    for drawn in [SETTINGS, WELCOME] {
+        DRAWN.set(drawn);
+        let (_core, items, _post) = mount(shown(&[screen], (0, None)));
+        DRAWN.set(SETTINGS);
+        let texts = texts(&items);
+        for line in [
+            "Screen Recording".to_owned(),
+            format!("Lets {app} take a screenshot when you send one with a hold or a message."),
+            "It's in System Settings › Privacy & Security › Screen & System Audio Recording."
+                .to_owned(),
+        ] {
+            assert!(texts.contains(&line), "{line}: {texts:?}");
+        }
+    }
+    let display = shown(&[screen], (0, None)).grants;
+    assert_eq!(
+        said(&display, Grant::Screen).map(|line| catalog().get(line)),
+        Some("Screen Recording allowed".to_owned())
+    );
+}
+
 /// The other apps' row shows in Settings, with the pane named as this macOS names it, and never in
 /// Welcome, where the keys' row still shows. Mutations: draw it in Welcome; name one pane for
 /// every macOS.
