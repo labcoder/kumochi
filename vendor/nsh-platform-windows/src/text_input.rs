@@ -2620,7 +2620,10 @@ fn process(surface: &Surface, view: &NshView, input: &InputState) -> bool {
         input.follow_limit();
     }
     input.keep_left();
-    if (notes.changed || notes.selection) && input.multiline() && !input.is_composing() {
+    if (notes.changed || notes.selection || notes.composition_end)
+        && input.multiline()
+        && !input.is_composing()
+    {
         // Modified for Kumochi: RichEdit follows the caret by whole lines, which passes the last
         // one's place at the bottom of a box that holds part of a line.
         input.with_editor(|e| input.settle_scroll(e, None));
@@ -4275,6 +4278,31 @@ mod tests {
             }
         }
         assert_eq!(input.text(), "a\nb\nc\nd\ne");
+        destroyed(&surface);
+    }
+
+    /// Its end can come alone, after its last edit was reported. Mutation: fill the box only as the
+    /// text or the selection changes.
+    #[test]
+    fn a_draft_fills_its_box_when_a_composition_ends_alone() {
+        let surface = Surface::new(Default::default());
+        let (view, input) = typed_draft(&surface, "");
+        text_size(&surface, &view, 2.25, 120.0);
+        for (line, word) in ["a", "b", "c"].into_iter().enumerate() {
+            if line > 0 {
+                replace_selection(&input, "\r");
+                process(&surface, &view, &input);
+            }
+            char_input(&surface, word);
+        }
+        input.with_editor(Editor::start_composition);
+        replace_selection(&input, "\r");
+        process(&surface, &view, &input);
+        assert!(blank_below(&input, 2.25) > 0, "left alone while composing");
+        input.with_editor(Editor::end_composition);
+        process(&surface, &view, &input);
+        assert_eq!(blank_below(&input, 2.25), 0);
+        assert_eq!(input.text(), "a\nb\nc\n");
         destroyed(&surface);
     }
 
