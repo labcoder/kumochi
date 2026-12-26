@@ -36,6 +36,8 @@ use crate::voice::{LoadEvent, LoadReport, Reports};
 
 #[path = "voice_input_off_tests.rs"]
 mod input_off;
+#[path = "voice_late_tests.rs"]
+mod late;
 #[path = "voice_queued_default_tests.rs"]
 mod queued_default;
 #[cfg(any(windows, target_os = "macos"))]
@@ -44,6 +46,12 @@ mod start;
 
 pub(super) fn absent<T>() -> runtime_voice::Started<T> {
     (None, Reports::new().1)
+}
+
+pub(crate) fn test_speech(held: std_mpsc::Receiver<()>) -> runtime_voice::Speech {
+    let (reports, heard) = Reports::new();
+    let (stt, _) = crate::voice::stt::held_for_runtime(reports, held);
+    ((Some(stt), heard), held_fetch().0)
 }
 
 /// Returns the owner's idle terminal report without applying it to the installer.

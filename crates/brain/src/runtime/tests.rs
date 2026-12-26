@@ -76,7 +76,7 @@ mod stop_scenes;
 #[path = "thread_op_tests.rs"]
 mod thread_ops;
 #[path = "voice_tests.rs"]
-mod voice;
+pub(super) mod voice;
 
 #[test]
 fn staged_hold_controls_do_not_admit_or_change_a_run() {
