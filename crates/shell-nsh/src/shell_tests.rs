@@ -638,6 +638,120 @@ fn a_dock_dropped_after_the_quit_is_accepted_is_not_asked_back() {
 }
 
 #[test]
+fn late_graphics_needs_a_fresh_place_after_the_hide_and_cannot_show_a_retired_dock() {
+    for retire in [false, true] {
+        let now = Instant::now();
+        let mut shell = Shell::new(LinkHandle::detached());
+        let bind = shell.start(WIRED, now).expect("wired");
+        assert!(shell.native(answered(&bind), now).is_none());
+        let asked = shell.settings(Position::TopCenter, now).expect("asked");
+        let ready = || NativeEvent::PlaceReady(asked.request);
+        if retire {
+            assert!(pick(&mut shell, Pick::Quit, now).is_none());
+            assert!(
+                shell.native(ready(), now).is_none(),
+                "quit already accepted"
+            );
+            let (told, _settled) = async_channel::bounded(1);
+            let retiring = shell
+                .native(NativeEvent::Quitting(told), now)
+                .expect("retire");
+            assert_eq!(retiring.request.op, Op::Retire);
+            assert!(shell.native(ready(), now).is_none());
+        } else {
+            let late = now + Duration::from_millis(1200);
+            let hide = shell.native(ready(), late).expect("already due");
+            assert_eq!(hide.request.op, Op::Hide);
+            assert!(shell.native(ready(), late).is_none());
+            let again = shell
+                .native(answered(&hide), late)
+                .expect("fresh placement");
+            assert_eq!(shell.placing.shown(), Shown::Hidden);
+            assert_ne!(again.request.id, asked.request.id);
+            assert_eq!(again.request.op, Op::Place(Position::TopCenter));
+            assert!(shell.native(answered(&again), late).is_none());
+            assert_eq!(shell.placing.shown(), Shown::At(Position::TopCenter));
+            assert!(shell.native(ready(), late).is_none());
+        }
+    }
+}
+
+#[test]
+fn graphics_cannot_rescue_a_retry_whose_placement_already_failed() {
+    for timed_out in [false, true] {
+        let (mut shell, waiting) = cold_stopped(LinkState::StoreFull, Instant::now());
+        let due = waiting.due.expect("a deadline");
+        if timed_out {
+            let hide = shell.native(NativeEvent::Due, due).expect("undo");
+            assert_eq!(hide.request.op, Op::Hide);
+            assert!(shell.native(answered(&hide), due).is_none());
+        } else {
+            let failed = waiting.request.answer(Outcome::Failed(Failure::Os));
+            let before = due - Duration::from_millis(1);
+            assert!(shell.native(NativeEvent::Receipt(failed), before).is_none());
+        }
+        assert_eq!(owed(&mut shell), ["quit"]);
+        assert!(
+            shell
+                .native(NativeEvent::PlaceReady(waiting.request), due)
+                .is_none()
+        );
+        assert!(owed(&mut shell).is_empty());
+    }
+}
+
+#[test]
+fn quitting_while_an_undo_is_out_cancels_the_graphics_retry_behind_it() {
+    let now = Instant::now();
+    let mut shell = Shell::new(LinkHandle::detached());
+    let bind = shell.start(WIRED, now).expect("wired");
+    assert!(shell.native(answered(&bind), now).is_none());
+    let first = shell.settings(Position::Center, now).expect("asked");
+    let late = now + ANSWER;
+    let hide = shell
+        .native(NativeEvent::PlaceReady(first.request), late)
+        .expect("due");
+    assert_eq!(hide.request.op, Op::Hide);
+    assert!(pick(&mut shell, Pick::Quit, late).is_none());
+    assert!(shell.native(answered(&hide), late).is_none());
+}
+
+#[test]
+fn the_timer_can_beat_the_graphics_worker_and_a_new_setting_replaces_the_expired_one() {
+    for newer in [false, true] {
+        let now = Instant::now();
+        let mut shell = Shell::new(LinkHandle::detached());
+        let bind = shell.start(WIRED, now).expect("wired");
+        assert!(shell.settings(Position::Center, now).is_none());
+        let asked = shell.native(answered(&bind), now).expect("asked");
+        let late = now + ANSWER;
+        let hide = shell.native(NativeEvent::Due, late).expect("due");
+        assert_eq!(hide.request.op, Op::Hide);
+        assert!(shell.native(answered(&hide), late).is_none());
+        let fresh = if newer {
+            shell.settings(Position::TopLeft, late)
+        } else {
+            shell.native(NativeEvent::PlaceReady(asked.request), late)
+        }
+        .expect("the latest position");
+        assert_eq!(
+            fresh.request.op,
+            Op::Place(if newer {
+                Position::TopLeft
+            } else {
+                Position::Center
+            })
+        );
+        assert!(
+            shell
+                .native(NativeEvent::PlaceReady(asked.request), late)
+                .is_none()
+        );
+        assert!(shell.native(answered(&fresh), late).is_none());
+    }
+}
+
+#[test]
 fn a_due_place_fails_through_the_pump_and_a_hide_goes_behind_it() {
     let now = Instant::now();
     let mut shell = Shell::new(LinkHandle::detached());

@@ -27,6 +27,8 @@ pub struct Dock {
     want: Option<Op>,
     /// The one request out, and when it's due: a `Hide`, an undo, is never due.
     out: Option<(Request, Option<Instant>)>,
+    /// A timed-out placement still wanted if its deferred start becomes ready.
+    expired: Option<Request>,
     shown: Shown,
     /// The person's newest pick, until a move to it is answered.
     picked: Option<Position>,
@@ -44,6 +46,7 @@ impl Dock {
             answer,
             want: None,
             out: None,
+            expired: None,
             shown: Shown::Hidden,
             picked: None,
             failed: false,
@@ -83,8 +86,36 @@ impl Dock {
         binding: &mut Binding,
         now: Instant,
     ) -> Option<Request> {
+        self.expired = None;
         self.want = Some(Op::Place(position));
         self.send(binding, now)
+    }
+
+    /// The adapter deferred `request` before moving anything. Keep its deadline unless it
+    /// has already failed. Then only a fresh placement, behind the undo, may show the dock.
+    pub fn resume(
+        &mut self,
+        request: Request,
+        binding: &mut Binding,
+        now: Instant,
+    ) -> Option<Request> {
+        let mut next = None;
+        if let Some((out, Some(due))) = self.out
+            && out == request
+        {
+            if now < due {
+                self.out = None;
+                self.want.get_or_insert(out.op);
+                return self.send_by(binding, Some(due));
+            }
+            next = self.overdue(binding, now);
+        }
+        if self.expired == Some(request) {
+            self.expired = None;
+            self.want = Some(request.op);
+            return next.or_else(|| self.send(binding, now));
+        }
+        next
     }
 
     /// Takes `receipt` at `now`, after failing a `Place` due by then. Only the answer to the
@@ -136,7 +167,7 @@ impl Dock {
             return None;
         }
         if let Some((
-            Request {
+            request @ Request {
                 op: Op::Place(position),
                 ..
             },
@@ -144,6 +175,7 @@ impl Dock {
         )) = self.out.take()
         {
             self.missed(position);
+            self.expired = self.want.is_none().then_some(request);
         }
         self.shown = Shown::Uncertain;
         self.want.get_or_insert(Op::Hide);
@@ -156,6 +188,7 @@ impl Dock {
         self.stopped = true;
         self.want = None;
         self.out = None;
+        self.expired = None;
     }
 
     /// When the `Place` out is due.
@@ -212,6 +245,10 @@ impl Dock {
     /// The newest want, unless a request is out or the dock is already there; one the binding
     /// can't ask yet waits for the bind's answer.
     fn send(&mut self, binding: &mut Binding, now: Instant) -> Option<Request> {
+        self.send_by(binding, now.checked_add(self.answer))
+    }
+
+    fn send_by(&mut self, binding: &mut Binding, deadline: Option<Instant>) -> Option<Request> {
         if self.stopped || self.held || self.out.is_some() {
             return None;
         }
@@ -230,7 +267,7 @@ impl Dock {
         }
         let due = match op {
             Op::Hide => None,
-            _ => Some(now.checked_add(self.answer)?),
+            _ => Some(deadline?),
         };
         let request = binding.ask(op)?;
         self.out = Some((request, due));

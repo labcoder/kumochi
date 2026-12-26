@@ -172,6 +172,8 @@ pub(crate) enum NativeEvent {
     Front(u32, Instant),
     /// The UI thread answered a request.
     Receipt(Receipt),
+    /// A deferred placement may now start; it hasn't moved the dock yet.
+    PlaceReady(Request),
     /// A request's answer was due: whatever is still out by now has failed.
     Due,
     /// The UI thread saw the bound marker's window or the dock's proxy destroyed: that surface is
@@ -310,6 +312,7 @@ impl fmt::Debug for NativeEvent {
             Self::Fullscreen(_) => "Fullscreen",
             Self::Front(..) => "Front",
             Self::Receipt(_) => "Receipt",
+            Self::PlaceReady(_) => "PlaceReady",
             Self::Due => "Due",
             Self::Destroyed(_) => "Destroyed",
             Self::QuitBegun(_) => "QuitBegun",

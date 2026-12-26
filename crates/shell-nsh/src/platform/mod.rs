@@ -167,7 +167,7 @@ use kumochi_shell_core::link::{LinkEvent, LinkHandle, LinkStart};
 use kumochi_shell_core::presence::exclusion::machine::Slot;
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::role::Report;
-use kumochi_shell_core::presence::surface::{Receipt, Request};
+use kumochi_shell_core::presence::surface::{Outcome, Receipt, Request, SurfaceId};
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::voice::gates::CutView;
 use nsh_core::NodeId;
@@ -329,6 +329,14 @@ impl Log for () {
 pub(crate) trait Surfaces {
     /// Keeps where the bound marker's end is told; queued before the first bind.
     fn watch(route: Sender<NativeEvent>);
+
+    /// `Pending` keeps the dock hidden and calls `ready` once the adapter can answer.
+    fn prepare_place(
+        _surface: SurfaceId,
+        _ready: impl FnOnce(bool) + 'static,
+    ) -> std::task::Poll<Outcome> {
+        std::task::Poll::Ready(Outcome::Done)
+    }
 
     /// Carries out the pump's `request` against the window that the root's marker `node` sits in;
     /// `None` to ask again after a dock turn.

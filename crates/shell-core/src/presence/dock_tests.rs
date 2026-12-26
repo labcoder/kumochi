@@ -26,6 +26,60 @@ fn just_before(at: Instant) -> Instant {
 }
 
 #[test]
+fn a_deferred_place_uses_the_latest_position_once_and_keeps_its_original_deadline() {
+    let now = Instant::now();
+    let (mut binding, mut dock) = bound(now);
+    let waiting = dock.want(A, &mut binding, now).expect("asked");
+    assert_eq!(dock.pick(B, &mut binding, now), None);
+    let ready = just_before(now + ANSWER);
+    let place = dock.resume(waiting, &mut binding, ready).expect("ready");
+    assert_eq!(place.op, Op::Place(B));
+    assert_eq!(dock.due(), Some(now + ANSWER));
+    assert_eq!(dock.resume(waiting, &mut binding, ready), None);
+    assert_eq!(dock.receipt(place.answer(DONE), &mut binding, ready), None);
+    assert_eq!(dock.shown(), Shown::At(B));
+}
+
+#[test]
+fn late_readiness_retries_once_after_the_undo_but_never_over_a_newer_want() {
+    for newer in [false, true] {
+        let now = Instant::now();
+        let (mut binding, mut dock) = bound(now);
+        let waiting = dock.pick(A, &mut binding, now).expect("asked");
+        let late = now + ANSWER;
+        let hide = dock.overdue(&mut binding, late).expect("undo");
+        assert!(dock.failed());
+        assert_eq!(dock.receipt(waiting.answer(DONE), &mut binding, late), None);
+        if newer {
+            assert_eq!(dock.want(B, &mut binding, late), None);
+        }
+        assert_eq!(dock.resume(waiting, &mut binding, late), None);
+        let next = dock
+            .receipt(hide.answer(DONE), &mut binding, late)
+            .expect("fresh placement");
+        assert_ne!(next.id, waiting.id);
+        assert_eq!(next.op, Op::Place(if newer { B } else { A }));
+        assert_eq!(dock.receipt(next.answer(DONE), &mut binding, late), None);
+        assert!(!dock.failed());
+        assert_eq!(dock.resume(waiting, &mut binding, late), None);
+    }
+}
+
+#[test]
+fn resuming_a_deferred_place_never_releases_a_pull_or_shows_after_retirement() {
+    let now = Instant::now();
+    let (mut binding, mut dock) = bound(now);
+    let waiting = dock.want(A, &mut binding, now).expect("asked");
+    dock.hold();
+    assert_eq!(dock.resume(waiting, &mut binding, now), None);
+    assert_eq!(dock.want(B, &mut binding, now), None);
+    let next = dock.release_hold(&mut binding, now).expect("let go");
+    assert_eq!(next.op, Op::Place(B));
+    dock.stop();
+    assert_eq!(dock.resume(next, &mut binding, now), None);
+}
+
+#[test]
 fn a_display_refresh_cannot_replace_the_answer_to_a_newer_move() {
     let now = Instant::now();
     let (mut binding, mut dock) = bound(now);

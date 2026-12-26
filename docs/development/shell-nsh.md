@@ -1654,8 +1654,17 @@ The window is shown by core's `SetWindowPos`, not by the framework's own first s
 framework draws after it receives the confirmed geometry. The proxy can own the settled shapes
 before the engine paints them; window bounds do not confirm a rendered frame.
 
+On Windows the link and the first Direct3D device start independently. A `Place` that finds the
+device pending still makes the hidden proxy, tray and keys. It sets no position, so even a
+display change cannot show the dock. Once the UI thread adopts the device, `PlaceReady` lets
+the pump ask for the newest wanted position. Neither readiness nor a settings change by itself
+shows a window. The only default position is still the cold link failure's Retry route.
+
 A placement that misses its deadline has failed, and a `Hide` goes out behind it unless a newer
-position is wanted. A `Hide` is an undo, so it has no deadline: it stays out until it is answered
+position is wanted. The one second includes waiting for graphics. A device that arrives later
+can start one fresh placement behind that undo, never answer the expired request. A failed
+graphics start answers `Os` and leaves the tray available. A `Hide` is an undo, so it has
+no deadline: it stays out until it is answered
 or the surface is gone, its answer counts whenever it comes, and a newer position waits behind it.
 A `Hide` that Windows reads back as still shown answers `Os`, and the dock stays `Uncertain`.
 The quit stops the placing, so a placement out ends and nothing more is asked, and retires the
@@ -5050,6 +5059,15 @@ same git revision. The root patches the existing `longbridge/nsh` source rather 
 a fork. `cargo xtask check-vendor` checks the resolved paths and patch records. On an
 upgrade, re-vendor the packages and their Apache licence, then reapply or retire the patches.
 
+The Windows shell opts into `AppOptions::prepare_graphics`. After single-instance admission,
+one worker tries Direct3D 11 hardware, then WARP, each with video support and then without.
+The device is thread-safe; no immediate context crosses threads. The worker sends the device
+to a channel owned by the UI thread and posts a wake. Only that thread creates Direct2D and
+window resources. It never waits for or races the worker with another creation. An early quit
+drops the receiver, a stale generation or removed device is rejected, and loss after adoption
+uses the usual cache invalidation. A paint missed while waiting is requested again for visible
+windows; startup doesn't force a dock frame.
+
 Both native Tab walkers use mounted views. A bounded scrolling form must keep its offscreen
 controls mounted so Tab or Shift+Tab can reach them before native focus scrolls them into view.
 Welcome, both Settings columns, confirmation and erase recovery, and the drawing dismissal choices
@@ -5655,7 +5673,8 @@ greyscale-antialiased on every target since 0.9 (ClearType level 0), so the patc
 motion-cache text tests assert no colour fringes; upstream's versions skip that check on every
 host. A file request whose worker thread can't start is answered failed at once
 (`file_requests::answer_unstarted`); upstream only logs it, so Open folder's caller waited for
-good and never showed its failure line. Of the vendored tests, CI runs only this backend's reader
+good and never showed its failure line. Of the vendored tests, CI runs this backend's graphics
+startup (`gfx::startup_tests`, including software device handoff), reader
 rows (`scroll::tests::reader`, below), its file requests, the focus a closing dialog gives back
 (`a_dialog_the_app_closes`, `keyboard::tests::a_modal_`), the release of a closed window's text field
 (`a_closed_windows_`), its backdrop placement reuse
