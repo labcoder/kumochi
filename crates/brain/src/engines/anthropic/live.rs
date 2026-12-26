@@ -6,7 +6,7 @@ use std::fmt;
 use std::ops::ControlFlow;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use kumochi_protocol::message::{EffortSet, RunId};
+use kumochi_protocol::message::{Effort, RunId};
 use tokio::sync::mpsc;
 
 use super::encode::{self, Conversation, ToolUse};
@@ -31,7 +31,7 @@ pub(crate) struct Sending<'a> {
     pub(crate) authority: &'a Verified,
     pub(crate) tag: ConnectionTag,
     pub(crate) motion: Motion,
-    pub(crate) efforts: Option<EffortSet>,
+    pub(crate) effort: Option<Effort>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -147,7 +147,7 @@ impl Live {
     ) -> Option<Finish> {
         let failed = |failure| Some(Finish::Failed(EngineFailure::Anthropic(failure)));
         let Ok((body, conversation)) =
-            self.body(request, sending.tag, sending.motion, sending.efforts)
+            self.body(request, sending.tag, sending.motion, sending.effort)
         else {
             return failed(Failure::Request);
         };
@@ -158,7 +158,7 @@ impl Live {
         };
         let capture = state.mapper.capture();
         let ask = async {
-            match gate.ask_anthropic(conversation.effort).await {
+            match gate.ask().await {
                 Answer::Grant(lease) => Some(lease),
                 Answer::Rebuild => None,
             }
@@ -252,19 +252,12 @@ impl Live {
         request: &RunRequest,
         tag: ConnectionTag,
         motion: Motion,
-        efforts: Option<EffortSet>,
+        effort: Option<Effort>,
     ) -> Result<(MessagesBody, Conversation), ()> {
-        let allowed_effort = request
-            .request
-            .choice
-            .as_ref()
-            .map(|choice| choice.effort)
-            .filter(|effort| efforts.is_some_and(|set| set.contains(*effort)));
         let routes = PictureRoutes::SHIPPED;
         #[cfg(test)]
         let routes = self.test_pictures.unwrap_or(routes);
-        let fresh =
-            || encode::admitted_body(&request.request, tag, routes, allowed_effort).map_err(drop);
+        let fresh = || encode::admitted_body(&request.request, tag, routes, effort).map_err(drop);
         if motion == Motion::Standalone {
             return fresh();
         }
@@ -279,10 +272,7 @@ impl Live {
             .filter(|held| {
                 held.run == request.run
                     && held.round + 1 == key.round
-                    && held
-                        .conversation
-                        .effort
-                        .is_none_or(|level| efforts.is_some_and(|set| set.contains(level)))
+                    && held.conversation.effort == effort
             })
             .ok_or(())?;
         let model = &request.request.choice.as_ref().ok_or(())?.model;

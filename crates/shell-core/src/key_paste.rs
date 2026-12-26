@@ -799,6 +799,11 @@ impl KeyPaste {
     }
 }
 
+/// The reason without instructions to use the legacy Paste button.
+pub fn rejection_reason(reason: KeyRejection) -> Text {
+    rejection(reason, PasteAdmission::Unavailable)
+}
+
 fn rejection(reason: KeyRejection, paste: PasteAdmission) -> Text {
     use PasteAdmission::{Admitted, Unavailable};
 

@@ -1328,12 +1328,20 @@ speech worker, recognizer or voice runtime. Its native entry refuses before disp
 `--speech`.
 
 Ordinary macOS builds also refuse `--speech`. The opt-in
-[Dev admission fixture](mac-dev-bundle.md#dormant-speech-leaf-check) uses the same supervisor,
-wire and empty `Unloaded` reply after its leaf earns a seat. It accepts exactly one `Unload`.
-The packaged variant must authenticate both signed libraries, load them and check their
-ABI before replying. Process exit releases the libraries. Neither variant loads models,
-decodes, injects debug faults or opens capture. A successful
-check does not establish release of a loaded model, busy-lock recovery or dictation.
+[Dev fixture](mac-dev-bundle.md#dormant-speech-leaf-check) still accepts one `Unload`
+as its no-model control. Only the [signed package](voice-natives.md#signed-mac-speech-package)
+can instead start with `Load`. Both path fields must be empty on every load: the worker
+chooses its sealed libraries and derives the disposable profile from the inherited lock
+on fd 4, not the caller's paths or `HOME`. It checks all four Parakeet pins on held files
+under that profile's `models/speech-input` and rechecks the names before native use.
+
+The [model loop](mac-dev-bundle.md#signed-model-loop) runs on one resident pair.
+It shares Windows' recognizer, warm-up, two decode slots and fail-stop boundary, not its
+DLL staging, voices or fault injection. Each of two cycles sends concurrent one-second
+and half-second silent clips, unloads after both replies and requires `NotLoaded` on
+another decode. Unload joins the decodes and destroys the recognizer and model holds
+before replying. Model errors can be retried; package failure ends the worker. No microphone,
+user profile or text logging is involved.
 
 ```mermaid
 flowchart LR
@@ -1343,7 +1351,7 @@ flowchart LR
   Worker -.->|"stderr disconnected"| Null[" "]
 ```
 
-- **Requests.** `Load { natives, models }` refuses a model-directory path that isn't UTF-8 or
+- **Windows requests.** `Load { natives, models }` refuses a model-directory path that isn't UTF-8 or
   contains NUL with `Native(Input)`, before asking for the protected staging root or loading
   natives. Representable paths keep the existing staging and loader policy: stage from `natives`,
   load, create the recognizer and run one second of silence as a warm-up. A load while loaded

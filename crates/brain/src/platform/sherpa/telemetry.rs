@@ -1,6 +1,5 @@
-//! Turns off ONNX Runtime's Windows telemetry events through its C API, before sherpa-onnx can
-//! create an `OrtEnv`. The pinned build's event provider joins no ETW group, so this is defence in
-//! depth; see `docs/development/voice-natives.md`, "Telemetry".
+//! Turns off ONNX Runtime's telemetry events through its C API on both platforms before
+//! sherpa-onnx can create an `OrtEnv`. See `docs/development/voice-natives.md`, "Telemetry".
 
 use std::ffi::c_void;
 use std::mem;
@@ -9,7 +8,7 @@ use std::ptr;
 use super::super::library::{Library, RawExport};
 use super::NativeError;
 
-/// The C API version the pinned `onnxruntime.dll` serves (`ORT_API_VERSION` at v1.28.2).
+/// The C API version both pinned ONNX Runtime builds serve (`ORT_API_VERSION` at v1.28.2).
 const API_VERSION: u32 = 28;
 
 type Slot = Option<unsafe extern "system" fn()>;
@@ -57,7 +56,7 @@ pub(super) fn disable(ort: &Library) -> Result<TelemetryOff, NativeError> {
     disable_through(unsafe { mem::transmute::<RawExport, GetApiBase>(raw) })
 }
 
-/// [`disable`] from `OrtGetApiBase` on: the pinned DLL's export, or a test's.
+/// [`disable`] from `OrtGetApiBase` on: the pinned library's export, or a test's.
 fn disable_through(get_api_base: GetApiBase) -> Result<TelemetryOff, NativeError> {
     // SAFETY: takes nothing and returns a static table.
     let base = unsafe { get_api_base() };

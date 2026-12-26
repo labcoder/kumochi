@@ -341,13 +341,6 @@ pub enum Input {
         /// tree ends; capped at `MAX_HOLD`. `None` is `SEND_DEADLINE`.
         hold: Option<Duration>,
     },
-    /// An Anthropic API-key send whose body sets an explicit effort.
-    AnthropicSendReady {
-        /// The build or job.
-        key: SendKey,
-        /// The effort already encoded in the body.
-        effort: Effort,
-    },
     /// The ordered store writer answered a picture authorization.
     ScreenGrantStored {
         /// The exact authorization the build is waiting on.
@@ -1006,7 +999,7 @@ struct Run {
     /// What the run read when its first build began, reused by every later build.
     snapshot: Option<crate::context::RunSnapshot>,
     /// Resolved once before the first send; the raw snapshot still fences held input.
-    effective_effort: Option<kumochi_protocol::message::Effort>,
+    effective_effort: Option<Effort>,
     hold: Option<HoldSnapshot>,
     /// The run's picture, or why it has none, which every request of the run carries.
     screen: Option<hold::RunScreen>,
@@ -1032,6 +1025,8 @@ struct Run {
     /// The sources of the builds admitted since its first round's, which a key round carries on.
     sent: Vec<ThreadId>,
     key_granted: bool,
+    /// Includes inline compaction, which pins `ChatGPT` but proves nothing about delivery.
+    chatgpt_granted: bool,
     /// The recipient of the protected material, a picture or a protected digest, an admitted
     /// request of this run carried: everything the run authors is that recipient's.
     picture_recipient: Option<crate::context::PictureRecipient>,
@@ -1666,10 +1661,7 @@ impl Coordinator {
             Input::ContextBuilt(built) => self.context_built(built, &mut effects)?,
             Input::LocalSized { key, served } => self.local_sized(key, served, &mut effects)?,
             Input::SendReady { key, hold } => {
-                self.request_send(key, hold, None, &mut effects);
-            }
-            Input::AnthropicSendReady { key, effort } => {
-                self.request_send(key, None, Some(effort), &mut effects);
+                self.request_send(key, hold, &mut effects);
             }
             Input::ScreenGrantStored { lease, result } => {
                 self.screen_grant_stored(lease, result, &mut effects)?;
@@ -2394,6 +2386,7 @@ impl Coordinator {
             sent_on,
             sent: Vec::new(),
             key_granted: false,
+            chatgpt_granted: false,
             picture_recipient: None,
             key_digest: None,
             finding,

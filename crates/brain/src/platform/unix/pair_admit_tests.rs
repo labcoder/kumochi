@@ -2,7 +2,7 @@
 //! and the root's custody, item and claim.
 
 use std::io;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::AtomicU8;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -562,7 +562,7 @@ async fn a_loss_between_the_last_fence_and_the_claim_refuses() {
 
 #[tokio::test]
 async fn busy_custody_refuses_before_any_item_call_or_ready() {
-    let called = AtomicBool::new(false);
+    let item = Item::default();
     let (pair, [control, _data]) = inherited();
     let mut root = Root::<Item>::new();
     let admitted = Box::pin(root.admit(
@@ -570,14 +570,11 @@ async fn busy_custody_refuses_before_any_item_call_or_ready() {
         &fixture(),
         by(),
         || Err(CustodyError::Busy),
-        || {
-            called.store(true, Ordering::SeqCst);
-            Ok(Item::default())
-        },
+        || Ok(item.clone()),
     ))
     .await;
     assert!(matches!(admitted, Err(ParentBoundError::Busy)));
-    assert!(!called.load(Ordering::SeqCst), "no item was made");
+    assert!(item.get().is_none(), "no item was made");
     assert!(!ready_seen(&control));
     assert_eq!(Box::pin(root.settle(None, ())).await.item, Stage::Confirmed);
 }
@@ -586,7 +583,7 @@ async fn busy_custody_refuses_before_any_item_call_or_ready() {
 /// `main` can exit with its own code. Mutation: `admit` folds `Untrusted` into `Refused`.
 #[tokio::test]
 async fn an_untrusted_data_folder_refuses_as_its_own_kind() {
-    let called = AtomicBool::new(false);
+    let item = Item::default();
     let (pair, [control, _data]) = inherited();
     let mut root = Root::<Item>::new();
     let admitted = Box::pin(root.admit(
@@ -594,14 +591,11 @@ async fn an_untrusted_data_folder_refuses_as_its_own_kind() {
         &fixture(),
         by(),
         || Err(CustodyError::Untrusted),
-        || {
-            called.store(true, Ordering::SeqCst);
-            Ok(Item::default())
-        },
+        || Ok(item.clone()),
     ))
     .await;
     assert!(matches!(admitted, Err(ParentBoundError::Untrusted)));
-    assert!(!called.load(Ordering::SeqCst), "no item was made");
+    assert!(item.get().is_none(), "no item was made");
     assert!(!ready_seen(&control));
     assert_eq!(Box::pin(root.settle(None, ())).await.item, Stage::Confirmed);
 }

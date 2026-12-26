@@ -40,6 +40,19 @@ impl Seat {
     ) -> Option<security_framework::os::macos::code_signing::SecCode> {
         parent_code::guest(&self.parent)
     }
+
+    pub(super) fn speech_lock_path(&self) -> io::Result<std::path::PathBuf> {
+        use std::os::fd::BorrowedFd;
+        use std::os::unix::ffi::OsStrExt as _;
+
+        if self.role != LeafRole::Speech {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        // SAFETY: admission checked the inherited regular file, held until process exit.
+        let lock = unsafe { BorrowedFd::borrow_raw(LOCK_FD) };
+        let name = rustix::fs::getpath(lock)?;
+        Ok(std::ffi::OsStr::from_bytes(name.to_bytes()).into())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -1426,6 +1426,25 @@ fn claude_codes_lock_file_stays_released_and_unreported() {
 }
 
 #[test]
+#[cfg(target_os = "macos")]
+fn erase_waits_until_the_last_copy_of_the_lane_lock_is_closed() {
+    let fixture = one_folder("erase-claude-inherited");
+    let path = fixture.local.join(CLAUDE_CODE_LOCK);
+    let lane = platform::claude::lock(&path).unwrap();
+    let inherited = lane.try_clone().unwrap();
+    drop(lane);
+    mark(&fixture.local, Models::Remove).unwrap();
+
+    assert!(platform::claude::lock(&path).is_none());
+    assert_eq!(erase(&fixture), only(&[Category::ClaudeSignIn]));
+    assert!(fixture.local.join(CLAUDE_CODE_DIR).exists());
+
+    drop(inherited);
+    assert_eq!(erase(&fixture), Remaining::default());
+    assert!(!fixture.local.join(CLAUDE_CODE_DIR).exists());
+}
+
+#[test]
 fn claude_codes_lock_is_released_while_a_duplicate_handle_lives() {
     let fixture = profile_in_use("erase-claude-lock-dup");
     let files = EraseFiles(&fixture.lock);

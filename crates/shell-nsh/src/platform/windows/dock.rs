@@ -110,7 +110,7 @@ impl DockUi {
         let destroyed = Rc::new(Cell::new(false));
         let tray = Rc::new(TrayState::new());
         let keys = KeysUi::new().map(Rc::new);
-        let display = Rc::new(Display::default());
+        let display = Rc::new(Display::told());
         let pointer = Rc::new(Pointer::new(surface, keys.clone()));
         let messages: presence::Messages = {
             let pointer = Rc::clone(&pointer);

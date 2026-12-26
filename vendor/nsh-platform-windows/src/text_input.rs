@@ -780,6 +780,9 @@ impl InputState {
     /// The placeholder, laid out (trimmed with an ellipsis on one line),
     /// paired with its measured height (points).
     fn placeholder_layout(&self) -> Option<(IDWriteTextLayout, f32)> {
+        if self.is_sensitive() && self.is_composing() {
+            return None;
+        }
         if let Some((l, h)) = &*self.placeholder.borrow() {
             return Some((l.clone(), *h));
         }

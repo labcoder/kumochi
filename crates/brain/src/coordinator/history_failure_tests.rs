@@ -39,6 +39,56 @@ fn saved(cause: HistoryFailureCause, delivery: DeliveryProof) -> RunEnd {
 }
 
 #[test]
+fn a_chatgpt_capability_refusal_is_not_an_unnamed_retry() {
+    let body =
+        include_bytes!("../../fixtures/responses/subscription_sharing_unsupported_capability.json");
+    for (status, origin, proof) in [
+        (400, RejectionOrigin::Whole, DeliveryProof::NotAccepted),
+        (200, RejectionOrigin::Unproven, DeliveryProof::Unproven),
+    ] {
+        let mut core = started();
+        grant(&mut core);
+        let refusal = ProviderError {
+            origin,
+            ..ProviderError::answered(status, body)
+        };
+        let effects = finish(
+            &mut core,
+            EngineFailure::Stream(Responses::Provider(refusal)),
+        );
+        let end = saved(HistoryFailureCause::ChatGptUnsupported, proof);
+        assert!(effects.contains(&end_run(None, None, end)), "{status}");
+    }
+}
+
+#[test]
+fn a_temporary_refusal_needs_a_whole_first_response_to_offer_try_again() {
+    let body =
+        include_bytes!("../../fixtures/responses/subscription_sharing_usage_unavailable.json");
+    let mut core = started();
+    grant(&mut core);
+    let first = engine_key(&core, R);
+    let run = core.current.live().unwrap();
+    for (round, origin, proof) in [
+        (1, RejectionOrigin::Whole, DeliveryProof::NotAccepted),
+        (1, RejectionOrigin::AfterUpload, DeliveryProof::Unproven),
+        (2, RejectionOrigin::Whole, DeliveryProof::Unproven),
+    ] {
+        let refusal = ProviderError {
+            origin,
+            ..ProviderError::answered(429, body)
+        };
+        let finish = Finish::Failed(EngineFailure::Stream(Responses::Provider(refusal)));
+        let failure = from_finish(BuildKey { round, ..first }, run, &finish);
+        assert_eq!(
+            RunEnd::Failed(failure),
+            saved(HistoryFailureCause::ChatGptPlanOffline, proof),
+            "round {round} {origin:?}"
+        );
+    }
+}
+
+#[test]
 fn first_responses_http_rejections_keep_the_wire_cause_and_are_not_not_sent() {
     for (status, body, cause) in [
         (401, INVALID_USER, HistoryFailureCause::ChatGptSignIn),
@@ -83,6 +133,28 @@ fn a_usage_limit_with_no_delivery_proof_keeps_its_cause_as_unproven() {
             "{status}"
         );
     }
+}
+
+#[test]
+fn a_spend_cap_before_the_upload_finishes_proves_no_delivery_or_fallback() {
+    use crate::connections::anthropic::error::{Failure as Anthropic, ProviderFailure};
+    use kumochi_protocol::Secret;
+    use zeroize::Zeroizing;
+
+    let body = include_bytes!("../../fixtures/anthropic/spend-limit.json");
+    let cap = ProviderFailure::answered(429, Secret::new(Zeroizing::new(body.to_vec()))).unwrap();
+    let mut core = started();
+    grant(&mut core);
+    let failure = EngineFailure::Anthropic(Anthropic::Provider(cap));
+    assert_eq!(
+        delivery(engine_key(&core, R), core.current.live().unwrap(), &failure),
+        None
+    );
+    let end = saved(
+        HistoryFailureCause::AnthropicSpendLimit,
+        DeliveryProof::Unproven,
+    );
+    assert!(finish(&mut core, failure).contains(&end_run(None, None, end)));
 }
 
 #[test]
@@ -260,7 +332,7 @@ fn a_4xx_keeps_its_cause_without_a_whole_body_and_a_5xx_needs_one() {
 
     const BILLING: &[u8] = include_bytes!("../../fixtures/anthropic/billing-error.json");
     let kept = saved(
-        HistoryFailureCause::AnthropicCredit,
+        HistoryFailureCause::AnthropicBilling,
         DeliveryProof::NotAccepted,
     );
     let generic = RunEnd::Failed(Failure::Engine);
@@ -486,9 +558,6 @@ fn ambiguous_delivery_after_a_grant_never_becomes_not_sent() {
             401,
             INVALID_USER,
         ))),
-        EngineFailure::ClaudeSignedOut {
-            notice: ErrorKey::ClaudeCodeSignedOut.into(),
-        },
         session_ended.clone(),
     ] {
         let mut core = started();
@@ -497,6 +566,23 @@ fn ambiguous_delivery_after_a_grant_never_becomes_not_sent() {
         assert!(effects.contains(&end_run(None, None, RunEnd::Failed(Failure::Engine))));
     }
 
+    for (refusal, cause) in [
+        (
+            EngineFailure::ClaudeSignedOut {
+                notice: ErrorKey::ClaudeCodeSignedOut.into(),
+            },
+            HistoryFailureCause::ClaudeCodeSignedOut,
+        ),
+        (
+            EngineFailure::ClaudeProvider(ErrorKey::ClaudeCodeBilling),
+            HistoryFailureCause::ClaudeCodeBilling,
+        ),
+    ] {
+        let mut core = started();
+        grant(&mut core);
+        let effects = finish(&mut core, refusal);
+        assert!(effects.contains(&end_run(None, None, saved(cause, DeliveryProof::Unproven))));
+    }
     let mut core = started();
     let effects = finish(&mut core, session_ended);
     assert!(effects.contains(&end_run(

@@ -5835,8 +5835,28 @@ fn a_failed_message_says_its_recorded_cause_and_offers_only_that_causes_fix() {
         ),
         (
             HistoryFailureCause::AnthropicCredit,
-            "My Anthropic account is out of credit.",
+            "You're out of API credit. Check Billing in the Claude Console.",
+            None,
+        ),
+        (
+            HistoryFailureCause::AnthropicSpendLimit,
+            "You've reached your Anthropic spending limit. Check Spend limits in the Claude Console.",
+            None,
+        ),
+        (
+            HistoryFailureCause::ChatGptUnsupported,
+            "ChatGPT doesn't support this kind of request in Kumochi. Try another model.",
+            Some("Pick another model"),
+        ),
+        (
+            HistoryFailureCause::ClaudeCodeAuth,
+            "Claude Code couldn't use your sign-in. Check Connections.",
             Some("Open Connections"),
+        ),
+        (
+            HistoryFailureCause::ClaudeCodeBilling,
+            "Claude Code couldn't bill your account. Check your billing in Claude.",
+            None,
         ),
         (
             HistoryFailureCause::AnthropicRetention,
@@ -5895,6 +5915,18 @@ fn a_failed_message_says_its_recorded_cause_and_offers_only_that_causes_fix() {
         ],
         "no cause recorded: the delivery line has no move but the repeat"
     );
+}
+
+#[test]
+fn a_temporary_refusal_offers_try_again() {
+    let m = stored(&[(
+        not_accepted(HistoryFailureCause::AnthropicRateLimited),
+        MINE,
+    )]);
+    let words = m.words();
+    assert!(words.contains(&"Not delivered"));
+    assert!(words.contains(&"Try again"));
+    assert!(!words.contains(&"Ask again"));
 }
 
 #[test]
