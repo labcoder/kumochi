@@ -1147,7 +1147,7 @@ accounts-checking-saved-sign-in = Checking the saved sign-in on this computer
 accounts-saved-sign-in-missing = Part of the saved sign-in wasn't found
 -accounts-missing-next-step =
     You can't reconnect ChatGPT by signing in while this part is missing.
-    If another account you've already connected has an available model, choose it in { settings-title } → { settings-general } to keep working.
+    If another account you've already connected has an available model, choose it in { settings-title } → { settings-models } to keep working.
 accounts-saved-sign-in-missing-help =
     { accounts-saved-sign-in-check-help }
     { -accounts-missing-next-step }

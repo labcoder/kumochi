@@ -519,9 +519,9 @@ impl Shell {
 
     /// The peek's Esc control while the plain Esc speech or a drawing wants isn't held, because
     /// plain Esc failed or the system refused it: what a press of it does, `Stop` or `Clear`, as
-    /// [`Self::escape`] decides it for the key.
+    /// [`Self::escape`] decides it for the key, and the connection it is for.
     /// None while the press would go to something else first.
-    pub(super) fn escape_control(&self, now: Instant) -> Option<Escape> {
+    pub(super) fn escape_control(&self, now: Instant) -> Option<(Escape, u64)> {
         // A stored drawing takes the press, and its row offers Cancel or Hide instead.
         if !(self.plain_escape.refused || self.plain_escape.failed)
             || !self.escape_wanted(now)
@@ -532,8 +532,13 @@ impl Shell {
         let EscapeTaker::Panel(_) = self.escape_taker(Panel::Closed, EscapeFrom::Host) else {
             return None;
         };
-        Some(self.escape_decision(Panel::Closed, now))
-            .filter(|decision| matches!(decision, Escape::Stop | Escape::Clear))
+        Some((self.escape_decision(Panel::Closed, now), self.pair()))
+            .filter(|(decision, _)| matches!(decision, Escape::Stop | Escape::Clear))
+    }
+
+    /// The connection an Esc control shown now is for, 0 with none.
+    pub(super) fn pair(&self) -> u64 {
+        self.session.as_ref().map_or(0, Session::generation)
     }
 
     /// What a press from `panel` does at `now`. Speech counts unless a focused panel other than

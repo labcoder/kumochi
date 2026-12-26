@@ -64,7 +64,7 @@ impl Host for Unsupported {
     type Held = InstanceLock;
 
     fn start(_launch: Result<Launch, LaunchError>) -> Result<(Launch, InstanceLock), ExitCode> {
-        Err(ExitCode::from(crate::UNSUPPORTED))
+        Err(ExitCode::from(super::UNSUPPORTED))
     }
 
     /// Never reached, since `start` refuses first.
@@ -84,7 +84,7 @@ impl Host for Unsupported {
 
     /// Never reached, since `start` refuses first; it answers unsupported too.
     fn run(_root: Root) -> ExitCode {
-        ExitCode::from(crate::UNSUPPORTED)
+        ExitCode::from(super::UNSUPPORTED)
     }
 }
 

@@ -8,11 +8,11 @@ Kumochi is built in slices. Slice 0 is the skeleton: the two processes, their pi
 
 ## The two processes
 
-Kumochi is a GPUI **shell** and a headless **brain**. The shell owns everything you touch, see and hear. The brain owns history, models and authority. The brain keeps its helpers in a Windows Job Object, so a brain crash never leaves them running.
+Kumochi is a **shell** built on NativeShell and a headless **brain**. The shell owns everything you touch, see and hear. The brain owns history, models and authority. The brain keeps its helpers in a Windows Job Object, so a brain crash never leaves them running.
 
 ```mermaid
 flowchart LR
-  subgraph Shell["kumochi.exe (GPUI)"]
+  subgraph Shell["kumochi.exe (NativeShell)"]
     In["Shortcut and Esc<br/>Raw Input"]
     Au["Mic and speakers<br/>played-sample clock"]
     Co["Conductor"]
@@ -376,13 +376,15 @@ flowchart TD
   scene["scene<br/>drawing format, validator,<br/>layout, 3D geometry"]
   brain["brain<br/>bin kumochid"]
   core["shell-core<br/>what the shell knows<br/>and decides"]
-  shell["shell<br/>bin kumochi"]
+  shell["shell-nsh<br/>bin kumochi-nsh"]
+  render["render<br/>drawing renderer"]
   xtask["xtask<br/>bench, eval, fixtures"]
   brain --> protocol
   brain --> scene
   shell --> protocol
   shell --> scene
   shell --> core
+  shell --> render
   core --> protocol
   xtask --> protocol
   xtask --> scene
@@ -391,12 +393,12 @@ flowchart TD
 
 `scene` has no GPUI and no tokio. The shell gives it text measurement through a small trait.
 
-`shell-nsh` (bin `kumochi-nsh`) is the NativeShell shell that will replace `shell`. It doesn't
-ship yet, so the diagram leaves it out: [shell-nsh.md](shell-nsh.md).
+`shell-nsh` (bin `kumochi-nsh`) is the app, installed as `kumochi.exe`: [shell-nsh.md](shell-nsh.md).
+`shell` is the old GPUI app. It no longer ships, so the diagram leaves it out.
 
-`render` (`kumochi-render`) is the drawing renderer that shell will host: it builds a view's
+`render` (`kumochi-render`) is the drawing renderer the shell hosts: it builds a view's
 mesh once, writes each frame as records and draws them with wgpu on Direct3D 12 into an image.
-Nothing ships it yet either: [render.md](render.md). `cargo xtask check-core` lists its
+Its page: [render.md](render.md). `cargo xtask check-core` lists its
 dependencies and keeps UI frameworks out of its tree, the way it holds `shell-core`; it bans a
 list of other GPU crate names, checks the wgpu features it lists on Windows and Linux, and keeps
 `wgpu` spelled only on the stage side; `shell-core`'s tree has none. It also lints the

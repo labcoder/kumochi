@@ -43,6 +43,7 @@ objc2 = "=0.6.5"
 objc2-app-kit = { version = "=0.3.2", default-features = false, features = [
     "std",
     "NSAccessibility",
+    "NSAccessibilityProtocols",
     "NSApplication",
     "NSEvent",
     "NSGraphics",
@@ -53,6 +54,7 @@ objc2-app-kit = { version = "=0.3.2", default-features = false, features = [
     "NSWorkspace",
     "block2",
     "libc",
+    "objc2-core-foundation",
 ] }
 objc2-core-foundation = { version = "=0.3.2", default-features = false, features = [
     "std",
@@ -68,6 +70,7 @@ objc2-foundation = { version = "=0.3.2", default-features = false, features = [
     "std",
     "NSDate",
     "NSDictionary",
+    "NSEnumerator",
     "NSKeyValueObserving",
     "NSNotification",
     "NSOperation",
@@ -177,6 +180,11 @@ test-support = []
 first-light = []
 # The Mac key row's Paste, for the owner's acceptance run with `first-light`. Debug builds only.
 key-paste-acceptance = []
+
+[[test]]
+name = "mac_full_screen"
+path = "src/platform/macos/full_screen_check.rs"
+harness = false
 
 # The audio side's voice level per chunk, which `cargo xtask bench voice` runs.
 [[bench]]

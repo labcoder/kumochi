@@ -5,9 +5,8 @@ of your screen with a model that can see pictures, Claude Code included, it can 
 in that picture.
 
 Those marks go as soon as your screen may have changed: a key in another app, the wheel,
-switching windows, locking, a display change, your next hold or Esc (and in the legacy GPUI
-shell, a click; NativeShell keeps shown marks up on clicks unless the click switches windows,
-though a click before marks arrive still skips them). Otherwise they stay for a
+switching windows, locking, a display change, your next hold or Esc. A click leaves shown marks up
+unless it switches windows, though a click before they arrive skips them. Otherwise they stay for a
 minute after the answer ends. If your screen changed before they arrived, the peek says **Marks
 skipped: your screen changed**. Turning off **Kumo can see what you see** in Settings → Privacy
 clears them once Kumochi confirms the change.
@@ -16,7 +15,7 @@ Conversation history marks stored steps with **I made a drawing here**, and a st
 is on screen right now with **Drawing shown on screen**. History keeps surrounding text and
 never changes a drawing still on screen.
 
-In NativeShell, a row of stored steps also offers **Show drawing** for each drawing it made,
+A row of stored steps also offers **Show drawing** for each drawing it made,
 numbered when there are several. Pressing it reads **Getting the drawing…** with a **Cancel**,
 then shows the finished picture where drawings appear, until **Hide drawing**, Esc, leaving
 that conversation, or Kumochi starting to draw again. It shows only while nothing else is being
@@ -41,7 +40,7 @@ narration goes to Chat if it isn't queued for speech. On Windows, a step timed t
 aims to appear when its sentence is predicted to start playing. If its sound can't play, it
 appears on the drawing's own timing instead.
 
-In NativeShell, drawings and screen marks follow your system's setting for less motion: **Animation
+Drawings and screen marks follow your system's setting for less motion: **Animation
 effects** turned off on Windows, **Reduce motion** on a Mac. Each step then appears whole, already
 finished, with nothing drawing in, fading, moving or spinning. Steps still come in the same order and
 at the same times, in step with Kumo's voice too. If you change the setting while a drawing is up,
@@ -53,7 +52,7 @@ recap afterwards. A step counts once Kumochi has prepared it, which isn't always
 paints. If a step fails or is refused while the answer is still going, the model gets another
 turn to fix it or explain.
 
-In NativeShell, drawings follow **Appearance** in Settings: Day draws in a light palette and
+Drawings follow **Appearance** in Settings: Day draws in a light palette and
 Dusk in a dark one, and Match system follows Windows. A drawing already on screen keeps its
 colors; the next drawing takes the new look.
 
@@ -102,7 +101,7 @@ upward, rather than a hand-drawn path. Curves draw in along those samples; funct
 as 1/x use separate branches across a discontinuity. The model still supplies the values
 and ranges: Kumochi does not calculate the function or guarantee its mathematics.
 
-To take down one drawing or screen mark and keep the rest, open the typing panel on Chat and choose
+To take down one drawing or screen mark and keep the rest, open the panel on Chat and choose
 **Dismiss one…**. The button only appears when there is a drawing or mark to choose. Point at it
 without clicking and press Enter, or Tab to the list and choose it
 there. The list names a drawing by its title, or by a number without one, then says where it is.

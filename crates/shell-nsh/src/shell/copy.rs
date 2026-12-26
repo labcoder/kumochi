@@ -333,7 +333,7 @@ impl<'a> Key<'a> {
         clippy::fn_params_excessive_bools,
         reason = "whether plain Esc is held, which the pump reads from its Esc role"
     )]
-    pub(super) fn escape(self, control: Option<Escape>, held: bool) -> Self {
+    pub(super) fn escape(self, control: Option<(Escape, u64)>, held: bool) -> Self {
         if held && self.first == Text::KumoSpeaking {
             return Self {
                 first: Text::PeekSpeakingEscape,
@@ -341,15 +341,15 @@ impl<'a> Key<'a> {
             };
         }
         let word = match control {
-            Some(Escape::Stop) => Text::Stop,
-            Some(Escape::Clear) => Text::Clear,
+            Some((Escape::Stop, _)) => Text::Stop,
+            Some((Escape::Clear, _)) => Text::Clear,
             _ => return self,
         };
         Self {
             hint: None,
             second: Some(word),
             model: Cow::Borrowed(""),
-            action: control.map(Action::Escape),
+            action: control.map(|(shown, pair)| Action::Escape(shown, pair)),
             ..self
         }
     }
@@ -623,7 +623,9 @@ mod tests {
 
         #[cfg(windows)]
         pub(crate) fn escape_for_tests(control: Escape) -> Self {
-            Key::mood(Mood::Ready).escape(Some(control), false).render()
+            Key::mood(Mood::Ready)
+                .escape(Some((control, 1)), false)
+                .render()
         }
     }
 
@@ -633,7 +635,7 @@ mod tests {
     fn a_warned_hold_names_the_task_it_stops_in_place_of_the_control() {
         let key = |task| {
             Key::mood(Mood::Listening)
-                .escape(Some(Escape::Stop), false)
+                .escape(Some((Escape::Stop, 1)), false)
                 .stops(task)
                 .render()
         };
@@ -649,7 +651,7 @@ mod tests {
         let plain = key(None);
         assert_eq!(
             (plain.second.as_str(), plain.action),
-            ("Stop", Some(Action::Escape(Escape::Stop)))
+            ("Stop", Some(Action::Escape(Escape::Stop, 1)))
         );
     }
 

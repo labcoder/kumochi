@@ -1,36 +1,23 @@
 # The NativeShell shell
 
-`crates/shell-nsh` (package `kumochi-shell-nsh`) is the shell Kumochi is moving to: the same
-job as the GPUI shell in `crates/shell`, built on NativeShell instead of GPUI. For now it starts
-the way the GPUI shell does, holds the same lock and log, links to its brain and follows the link's
-state in a NativeShell app with a hidden window, which it binds by role. It draws nothing and plays
-nothing.
+`crates/shell-nsh` (package `kumochi-shell-nsh`) is Kumochi's shell, built on NativeShell. It holds
+the lock and log, links to its brain and draws the dock, the panel, the window, Welcome and drawings.
 
-It is not the app that ships. Kumochi's shell binary stays `kumochi`, built from the GPUI
-shell. The third-party notices select `-p kumochi-shell -p kumochi-brain`, so they don't include
-this crate; the Mac Dev bundle and the Windows package include it only with `--shell nsh`. This crate builds a
-separate binary, `kumochi-nsh`, so both shells can share one target folder. It is a workspace
-member but not a default member: at the workspace root, a plain `cargo build` or `cargo test`
-leaves it out, and `-p kumochi-shell-nsh` or `--workspace` includes it.
+It is the app that ships on Windows: `cargo xtask package-windows` builds it and installs it as
+`kumochi.exe` ([release builds](release.md#windows-installer)), and the third-party notices start from
+it and the brain. This crate's own binary is `kumochi-nsh`, so it can share a target folder with the
+GPUI shell in `crates/shell`, which no longer ships and stays in the workspace until it is removed.
+This crate is a default member: at the workspace root, a plain `cargo build` or `cargo test` includes it
+and leaves the GPUI shell out.
 
 CI checks this crate in its own steps and leaves it out of the shared gates with
 `--exclude kumochi-shell-nsh`. Cargo unifies features across every package one command
-selects, so the shared gates then resolve without NativeShell's feature requests. A local
+selects, so the other crates are also checked without NativeShell's feature requests. A local
 `--workspace` command still selects both shells and unifies their features.
 
-Until it replaces the GPUI shell, it refuses the release identity: a build of `kumochi-nsh`
-with the release identity exits with code 69 (unsupported) before it does anything, so it can
-never touch an installed Kumochi's folders, pipe, lock or credentials. Builds with the Dev or
-Gate identity pass this check, including a release-profile build with
-`kumochi-protocol/gate-identity`; on Windows a build with no flags runs, since the flag is
-optional. On the Mac only a Dev build passes
-([The Mac](#the-mac)); everywhere else off Windows every build exits 69.
-
-The refusal also blocks the Windows package: it compares the active identity with the Dev and
-Gate ones, so a release image carries their names, and `cargo xtask package-windows --shell nsh`
-refuses it ([release builds](release.md#windows-installer)). Cut-over (OSC-931) deletes the
-refusal and its test outright. Rewriting it to compare with the release identity alone doesn't
-help: the compiler then reduces a release build to a bare exit 69.
+On Windows it runs with any identity. On the Mac only a Dev build starts ([The Mac](#the-mac));
+everywhere else, and for a Mac Release or Gate build, it exits with code 69 (unsupported) before it does
+anything.
 
 ## Staging it beside a brain
 
@@ -59,22 +46,21 @@ cargo run --release --package xtask --features kumochi-protocol/gate-identity --
 
 On Windows, `main` goes in this order:
 
-1. The release identity exits 69, as above.
-2. It reads the flags and keeps the result.
-3. `Os::start` calls `kumochi_shell_core::startup::start`, the GPUI shell's own
+1. It reads the flags and keeps the result.
+2. `Os::start` calls `kumochi_shell_core::startup::start`, the GPUI shell's own
    start-up. It admits the lock's folder and name, which can create the product folders; a
    refusal exits 1 without opening the daily log or taking the session lock. Then it starts the
    log (a failure exits 1), logs bad flags once as `invalid launch flags` with the parser's fixed
    text (exit 1), and takes the lock. A lock another shell holds logs `another shell is running
    in this session` and exits 0.
-4. It arms the backstop (below), before anything else can block.
-5. It logs `shell started` with the build, the identity and the edition.
-6. `app::run` builds the shared root and `Os::run` runs it; the root starts the link.
+3. It arms the backstop (below), before anything else can block.
+4. It logs `shell started` with the build, the identity and the edition.
+5. `app::run` builds the shared root and `Os::run` runs it; the root starts the link.
 
 `Os` is the system's backend, picked by the one OS `cfg` in `platform/mod.rs`; `main` reaches
 it only through `Host::start`, and the root through the traits [below](#platform-contract). On
 the Mac, `Os` is `Mac` ([The Mac](#the-mac)). On any other system it's
-`Unsupported`, whose `start` exits 69 (unsupported) at step 3, before anything is admitted,
+`Unsupported`, whose `start` exits 69 (unsupported) at step 2, before anything is admitted,
 opened or logged: there's no NativeShell backend here for other systems yet.
 
 ### The Mac
@@ -335,7 +321,8 @@ light.
 
 NativeShell sets a window's frame only when it opens the window and on an explicit window request,
 so this placement holds. The dock's window shows on every workspace (`workspaces: All`), so it
-follows a Space switch and sits over a full-screen app. A display change (plugged in, unplugged,
+follows a Space switch and stays over a full-screen app, where it draws nothing on the primary
+display ([Fullscreen](#fullscreen-on-the-primary-display)). A display change (plugged in, unplugged,
 arranged again, a new resolution or primary display) places the dock again where the pump last
 asked, as Windows does: `DisplayWatch` in shell-core's `platform::macos::desktop` observes
 `NSApplicationDidChangeScreenParametersNotification` on the main queue, and `dock::displays_changed`
@@ -576,7 +563,8 @@ appearance leaves alone, and `Unsupported` says dark, the palette's default.
 `dormant.rs` answers `Watch`, `Login` and `Aids` for a backend marked `DormantWatch`, `DormantLogin` and
 `DormantAids`, which only `Unsupported` carries now, though its `start` refuses before the root runs.
 The Mac answers each in its own file under `platform/macos/`; its screen watch still answers as the
-dormant one does, its `fullscreen_start` reports only the app in front, and its microphone list has its own read (`macos/aids.rs`). `Surfaces`, `Dock` and `Panels` have their own markers, `DormantSurfaces`, `DormantDock` and
+dormant one does, its `fullscreen_start` reports the app in front and full screen on the primary display
+([Fullscreen](#fullscreen-on-the-primary-display)), and its microphone list has its own read (`macos/aids.rs`). `Surfaces`, `Dock` and `Panels` have their own markers, `DormantSurfaces`, `DormantDock` and
 `DormantPanels`, which only `Unsupported` carries, since the Mac binds the dock's window, shows the
 menu bar item and serves the typing panel. `Keys` answers for a backend marked `DormantKeys`:
 `Unsupported`, whose `escape` would be its own plain Esc lease if it had one. A dormant `REPORT` wires none of those roles, so the pump fails the
@@ -778,8 +766,8 @@ its own switch lives.
   lists no entry to turn back on; turning on writes the value, the read-back shows the Startup
   apps line, and Task Manager now lists it. A Run value opening another path reads Off, and
   turning on takes it over for this executable.
-- The installer doesn't remove the Run value yet: uninstalling leaves it pointing at a removed
-  executable, which Windows skips.
+- Uninstalling removes the Run value once this copy's files are gone, and only when it names this
+  copy's executable, letter for letter. If Windows refuses, the value stays and Windows skips it.
 
 Kumo's frame rate is
 a dropdown row under General; it saves with the appearance and shows Saving… and a refusal in its
@@ -1017,7 +1005,7 @@ Accessibility → Display) is read on the main thread right after subscribing to
 permission, so Glass falls back to Solid live. Its `cursor` and `primary_display` are read on
 shell-core's `desktop`, and its input counter is shell-core's
 `keys::input_stamp` (`CLOCK_MONOTONIC_RAW`, the brain's Mac clock); the screen watch stays
-dormant, and nothing there observes fullscreen. The diagram below is the Windows path.
+dormant. The diagram below is the Windows path.
 
 ```mermaid
 flowchart LR
@@ -1822,7 +1810,8 @@ unless the pump offered it for a permanent link failure. An available Retry is t
 first item and has the same offer ID as the link on the card; an old press or menu can never
 retry a newer failure. While the peek shows its Esc control, the menu leads with the same Stop or
 Clear: the pump words it as it admits the menu, and the pick comes back as `Pick::Escape` with that
-word, which does nothing once the peek no longer shows it. A pick goes to the pump: a
+word and its connection. Once the peek no longer shows it, it only ends the holds a Stop marked, and
+a Stop from before a reconnect does nothing. A pick goes to the pump: a
 position is saved through `Settings` and wanted, so it moves the dock and the brain keeps it; Quit
 goes through the working-task question below. The proxy's callback reads only the tray's own state,
 never the dock, since the
@@ -1869,6 +1858,26 @@ events remain global. The same sample tells plain Esc whether a Kumochi window i
 pump the process in front when another app takes it (`NativeEvent::Front`), which takes down the
 drawings shown over the last one
 ([Clearing drawings on an app switch](presence.md#clearing-drawings-on-an-app-switch)).
+
+On the Mac, a full-screen app has a Space of its own. Shell-core's `platform::macos::full_screen`
+keeps an invisible one-point window at the primary display's corner that joins every ordinary Space
+and no full-screen one, and reads its `isOnActiveSpace` at the start, at each
+`NSWorkspaceActiveSpaceDidChangeNotification` and when another display becomes the primary one. The
+displays' other notices are passed over: one comes in the middle of a switch of Space. `CanJoinAllSpaces` alone
+would put it on full-screen Spaces too; `FullScreenNone` keeps it off them. That is measured on
+macOS 26.5, not documented. It reads once more half a second after the start, since a window made
+under a full-screen app first reads as on its Space; the bar may show until then. A changed primary
+display is read once, as it changes. AppKit posts the notice as a switch ends, so the bar goes once
+the app's Space has slid in. It asks for no permission and polls nothing. A zoomed window stays on
+its ordinary Space, so it hides nothing, and a full-screen app counts while its Space is shown, even
+with another app in front. Kumochi's own full-screen window counts as clear, as on Windows, so
+**Back to the dock** and double tap work from it. An app that covers the display and hides the menu
+bar without a Space of its own reads as clear. A full-screen app on a second display hasn't been
+tried.
+
+`cargo test -p kumochi-shell-core --test mac_full_screen -- --appkit` checks it against a second
+process's window, zoomed and full screen, and then against its own, so it needs the screen. Run it
+on a change to `full_screen.rs` and on each new major macOS.
 
 The pump passes the fullscreen observation to `Surfaces`, which treats an unavailable reading as clear.
 Fullscreen hides the bar and peek, dismisses docked typing without restoring focus, and ignores
@@ -2965,10 +2974,15 @@ answer), or with `TYPED_SCREEN` off.
   unwired, or `KeysLost` where plain Esc is the keys' own), the peek's second line becomes a Stop
   or Clear button, worded by the same decision a press takes with the panel closed; it takes a
   Retry link's place, since Retry stays in the tray.
-  Its press is `Pick::Escape` with the word it showed, which runs `Shell::escape(Panel::Closed)` as
+  Its press is `Pick::Escape` with the word and connection it showed, which runs `Shell::escape(Panel::Closed)` as
   the key would, only while the control still shows that word; once nothing is left to stop or
   clear, the button goes. It also goes while a pending hold, an open question or a playing voice
-  sample would take the press first, so a pick never cancels a hold in its place. The tray menu
+  sample would take the press first. The control carries the connection it is for, so a Stop marks
+  the holds recognized by its press as the box's Stop does (`Pick::escape`, through the link's
+  `InputFence::stop_holds`), and its delivery ends those holds first, then whatever the control still
+  offers. A Stop shown for another connection, as in a tray menu left open over a reconnect, does
+  nothing at all. A Clear ends no hold and still clears, since a drawing outlives its connection.
+  The tray menu
   mirrors it for keyboard and screen-reader users, and the peek's hint points there
   ([the tray](#the-tray)).
 - **Projection.** The pump tells the box `Composer { online, working, stops, asking, chip, slot, held }`
@@ -3646,7 +3660,9 @@ sequenceDiagram
 ```
 
 Each press belongs to its window and section visit and carries the displayed row's action.
-Disconnect requires a Cancel-first confirmation, asked through `ui::question`. Leaving the view, replacing the row action or
+Disconnect requires a Cancel-first confirmation, asked through `ui::question`. ChatGPT explains
+session cleanup and possible app registration removal. The key and Claude Code explain what stays
+at Anthropic; GitHub keeps the general question. Leaving the view, replacing the row action or
 retiring the link invalidates the confirmation instead of applying it to a newer account state.
 Copy resolves the current GitHub code at press time, checks its observed deadline, and only then
 asks the Windows clipboard to write the code. The shell starts that deadline when the link receives
@@ -3864,7 +3880,9 @@ component holds the mouse, a stop left something behind, or the change came firs
 hold voice only, and the next release starts the sources again.
 No mouse move or hover invalidates the watch.
 
-The acknowledgement names the lease it started. Release readiness also requires an open
+The acknowledgement names the lease it started, and is made by `platform/screen_watch.rs`'s
+`answer`, which every system's adapter shares: it starts nothing when the bit is already set or
+no sources are ready, and stops them again when the pump is gone. Release readiness also requires an open
 matching session and input, unexpired cover, and unchanged watch and display generations.
 The proxy invalidates its old display bit on a display or DPI change or destruction, before
 notifying the pump. Without the drawing owner reading these bits never clears them, so a queued wake or
@@ -4379,7 +4397,10 @@ not merely a wired keyboard, paint clock or live screen offer. Windows uses its 
 Mac retains its paint clock but has no release counter until its screen watch is implemented.
 Without both, no shortcut screenshot can be taken or sent in
 this session; the saved choice may apply after a restart. With both, the copy describes what an
-eligible default hold may send and notes that the local Claude Code process may keep a copy.
+eligible hold may send and notes that the local Claude Code process may keep a copy.
+While sharing is on, it names the recipient only under `Shell::current_offer`, from the brain's
+offer for the current conversation, not the saved default. Without that offer it says a hold
+can't include a screenshot right now.
 This does not grant capture: the hold still needs its setting, recipient, cover and watch checks.
 "Your data" holds Clear Kumo's chat, then Delete everything. Under them it says when the brain
 still owes physical cleanup, so old copies of deleted history are known to stay on disk until it

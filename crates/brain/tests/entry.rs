@@ -295,7 +295,7 @@ fn speech_fixture_accepts_a_timely_zero_only_with_its_receipt() {
     use std::time::{Duration, Instant};
 
     let empty = "printf 'Unloaded; reaped; start-to-admitted-us=42\\n'";
-    let sealed = "printf 'Authenticated; Unloaded; reaped; start-to-admitted-us=42\\n'";
+    let sealed = "printf 'Loaded; Unloaded; reaped; start-to-admitted-us=42\\n'";
     let (right, wrong) = if cfg!(feature = "speech-leaf-libraries") {
         (sealed, empty)
     } else {
@@ -304,6 +304,10 @@ fn speech_fixture_accepts_a_timely_zero_only_with_its_receipt() {
     for (script, expected) in [
         (right, Ok(42)),
         (wrong, Err(std::io::ErrorKind::InvalidData)),
+        (
+            "printf 'Authenticated; Unloaded; reaped; start-to-admitted-us=42\\n'",
+            Err(std::io::ErrorKind::InvalidData),
+        ),
         ("exit 0", Err(std::io::ErrorKind::InvalidData)),
     ] {
         let mut command = Command::new("/bin/sh");

@@ -1,73 +1,73 @@
-# ChatGPT accounts
+# Accounts
 
-Open the dock's **Settings…**, then **Accounts**. Choose **Continue with ChatGPT** to sign
-in using your browser. Finish there, then return to the app. **Cancel** stops waiting for the
-browser; once you've finished there, the sign-in completes even if you press Cancel.
-**Open again** replaces the waiting sign-in attempt.
+Open **Settings → Connections** to connect ChatGPT, Claude Code or an Anthropic API key. Welcome's
+**Connect** step has the same controls, except **Disconnect**. GitHub is connected from Settings
+only; see [GitHub connection](github.md).
 
-Closing Settings cancels a ChatGPT or Claude Code sign-in you started there that hasn't
-finished, however Settings closes: for example the close button, Esc, closing its window with
-Alt+F4, a double-tap of the shortcut, opening Tasks, moving the dock, starting to hold the
-shortcut to talk, pressing **Settings…** again, or onboarding opening.
-Switching to your browser or to Claude Code's window doesn't close Settings. A sign-in you
-started from chat isn't cancelled. Onboarding's account step offers the same sign-in buttons, and
-closing that window cancels a sign-in it started the same way.
+## ChatGPT
+
+Choose **Continue with ChatGPT** to sign in using your browser. Finish there, then return to the app.
+While it waits, **Cancel** stops the attempt and **Open again** replaces it. Once you've finished in
+the browser, the sign-in completes even if you press Cancel.
+
+The panel hides when your browser or Claude Code's window comes to the front. Hiding it, pressing Esc
+in it or closing the window from **Open as window** doesn't cancel a sign-in you started there: it
+ends when you finish it, press **Cancel**, it fails, or it times out. Open Connections again to see it.
+In Welcome, **Finish later**, Esc or closing the window cancels a sign-in you started on its Connect
+step, and continuing past Connect keeps it running.
 
 The connected account shows its email, when provided, and **Using ChatGPT plan** when plan
 use is enabled. If plan use is off, **Enable** asks for permission in your browser. If the
-account or workspace can't use its plan here, the panel says so. **Manage usage** opens
-ChatGPT's public usage page in your browser.
+account or workspace can't use its plan here, the row says so.
 
-**Retry** tries a temporary failure again. **Sign in again** means your session ended and
-needs a new browser sign-in. If another Windows session owns the account, close its copy of
-the app, then use **Try again**. If the background process disconnects, account controls
-wait until it reconnects and reports the current state.
+**Retry** tries the account again after a temporary failure. It never starts a sign-in or signs you out,
+and it doesn't send a message again. **Sign in again** means your session ended and needs a new browser
+sign-in. If another copy of the app has the account in use, close that copy, then choose **Try again**.
+If the background process disconnects, the controls wait until it reconnects and reports the current
+state.
 
-If earlier sessions still need to end, new sign-in stays unavailable. Choose **Retry**;
-the panel separates the immediate recovery from the expiry and ChatGPT settings help.
+If earlier sessions still need to end, new sign-in stays unavailable. Choose **Retry** to end them now.
+Kumochi also tries each time it starts, and the row explains when they expire and how ChatGPT's own
+settings can help.
 
-## Check a saved sign-in
+### Check a saved sign-in
 
-If the app can't read your saved ChatGPT sign-in, Settings → Accounts and the onboarding
-account step say why: part of it wasn't found, its format wasn't recognized, it couldn't be
-read, or it changed. The app doesn't use the account while the saved sign-in is unavailable.
-This doesn't mean it was permanently lost.
+If the app can't read your saved ChatGPT sign-in, Connections and Welcome's Connect step say why: part
+of it wasn't found, its format wasn't recognized, it couldn't be read, or it changed. The app doesn't
+use the account while the saved sign-in is unavailable. This doesn't mean it was permanently lost.
 
-Choose **Check again** to reread the saved sign-in on this computer. The panel shows when
-the check is running and reports the result. This check doesn't open a browser, contact
-OpenAI, or delete or replace the saved sign-in. It's separate from **Retry** and **Sign out…**.
-After a successful local check, choose **Load models** if shown to contact ChatGPT and resume
-using your plan. If the app couldn't verify which saved sign-in to check or it changed, the
-panel doesn't offer **Check again**. Restarting checks the current sign-in as part of normal
-startup, which may also run account maintenance.
+Choose **Check again** to reread the saved sign-in on this computer. This check doesn't open a
+browser, contact OpenAI, or delete or replace the saved sign-in. After it succeeds, choose **Load
+models** if it's shown: that contacts ChatGPT for the models your plan can use. If the
+app couldn't verify which saved sign-in to check or it changed, the row doesn't offer the check.
+Restarting checks the current sign-in as part of normal startup, which may also run account
+maintenance.
 
 While part of the saved sign-in is missing, signing in again won't reconnect ChatGPT, even
-if **Check again** isn't available. This happens when Kumochi's files are copied from another
-computer. Choose **Forget saved sign-in** and confirm to remove what's left of it here. Then
-choose **Sign in** to connect again. Your tasks and conversations stay, and the account that
-signs in next can use them and the permissions you gave before. If another account you've already connected has an
-available model, choose it in **Settings → General** to keep working.
+if the check isn't available. This happens when Kumochi's files are copied from another
+computer. In Settings, choose **Forget saved sign-in** and confirm to remove what's left of it here, then
+**Continue with ChatGPT** to connect again. Your tasks and conversations stay, and the account that
+signs in next can use them and the permissions you gave before. If another account you've already
+connected has an available model, choose it in **Settings → Models** to keep working.
 
-## Sign out
+### Disconnect ChatGPT
 
-**Sign out…** asks first. **Cancel** or Escape leaves the account alone. Confirming stops
+**Disconnect** asks first, with **Cancel** selected. Confirming stops
 account use and removes the saved sign-in from this profile. Kumochi only tries to end the
 OpenAI session and delete credentials it can prove belong to the profile. An older profile
 may leave credentials in Windows Credential Manager and the OpenAI session open.
-Tasks aren't deleted. If plan use wasn't available, sign-out also removes the app registration;
+Tasks aren't deleted. If plan use wasn't available, disconnecting also removes the app registration;
 signing in again registers the app anew. Switching to a different ChatGPT account isn't
-supported yet: an ordinary sign-out keeps the registration.
+supported yet: an ordinary disconnect keeps the registration.
 
-If Credential Manager refuses part of sign-out, the account stays unused and a warning
-remains. **Retry** tries now; the app also tries at each start. If the sign-out couldn't be
-recorded at all, the warning explains that restarting before Retry works signs the account
-in again. Don't treat that warning as a completed sign-out.
+If Credential Manager refuses part of it, the account stays unused and the row says **Sign-out needs
+attention**. Choose **Retry** in Settings and confirm to try now; the app also tries at each start. If the
+sign-out couldn't be recorded at all, the row explains that restarting before a retry works signs the
+account in again. Don't treat that warning as a completed sign-out.
 
-Local cleanup and OpenAI's confirmation are separate. If OpenAI hasn't confirmed yet, the
-panel says so. After local sign-out finishes, it may still say OpenAI didn't confirm that
-the session ended. You can also disconnect the app in ChatGPT settings.
-The panel labels the local risk **On this computer** and an unconfirmed remote outcome
-**At OpenAI**. A cleanup waiting for Retry says **Sign-out needs attention**.
+Local cleanup and OpenAI's confirmation are separate. The row labels what's left here **On this
+computer**, and a session OpenAI hasn't confirmed as ended **At OpenAI**. You can also disconnect the
+app in ChatGPT settings.
 
 Your sign-in is held in the system credential store, never in the settings file. Development
 builds use their own account storage, separate from an installed copy.
@@ -85,28 +85,10 @@ enabled = false
 Turning it off doesn't start a sign-out or deletion. If a previous Disconnect is still waiting
 to delete Kumochi's Claude Code folder, Kumochi still tries to finish that cleanup at startup.
 
-## NativeShell
-
-In NativeShell, Settings' **Connections** section and Welcome's **Connect** step share the same
-controls, except that Welcome has no **Disconnect**. **Continue with ChatGPT** signs in with your
-browser; while it waits, **Cancel** stops it
-and **Open again** replaces the attempt. **Sign in again** and **Enable** appear when the account
-needs them. For Claude Code, **Connect…** shows the notice below, **Connect Claude Code** opens
-its window, **Cancel** stops a sign-in, and **Look again** retries discovery. Claude Code sign-in
-isn't available on macOS.
-
-The Settings panel hides when your browser or Claude Code's window comes to the front, so hiding
-it, pressing Esc in it or closing the pop-out window doesn't cancel a sign-in you started there.
-The sign-in ends when you finish it, press **Cancel**, it fails, or it times out (Claude Code
-after five minutes); open Connections again to see it. Welcome's **Finish later**, Esc or closing
-its window cancels a sign-in you started on its Connect step. Continuing past Connect keeps it
-running. GitHub is connected from Settings only; see [GitHub connection](github.md).
-
 ## Claude Code
 
-Settings → Accounts shows Claude Code beside ChatGPT. Looking for Claude Code means discovery
-is still running; **Connect…** becomes available only after an installation is found and signed
-out. **Look again** retries discovery. An installation Kumochi can't use is shown with its
+Connections shows Claude Code as **Claude plan**. It isn't available on macOS. **Connect…** becomes
+available only after an installation is found and signed out. **Look again** retries discovery. An installation Kumochi can't use is shown with its
 reason. If Claude Code doesn't start correctly, the question says so; update Claude Code or try
 again.
 
@@ -133,16 +115,15 @@ which Disconnect doesn't remove. Disconnect never signs out with Anthropic, and 
 Code created stays valid in the Console until you delete it there.
 
 Sign-in stops after five minutes. **Cancel** stops it sooner; if a sign-in was already saved,
-Cancel does not sign it out. **Disconnect Claude Code** asks for confirmation and removes
+Cancel does not sign it out. **Disconnect** asks for confirmation and removes
 Kumochi's Claude Code folder, with the sign-in kept there. Your other apps' sign-ins are not
 changed.
 
-**Cleanup pending** means removing the folder has not finished. Choose **Look again** to retry
-that cleanup without another confirmation; Kumochi also retries at startup.
+If removing the folder doesn't finish, choose **Disconnect** again to retry it; Kumochi also retries
+at startup.
 
-**In use** can mean another Kumochi session is using Claude Code. Close that session, then choose
-**Look again**. **Unavailable** means Kumochi cannot start Claude Code work; restart Kumochi
-before trying again.
+If another Kumochi session is using Claude Code, close that session, then choose **Look again**. If
+the row says Claude Code is unavailable, restart Kumochi before trying again.
 
 ## Pictures with Claude Code
 
@@ -160,18 +141,17 @@ provider keep.
 
 ## Anthropic API key
 
-Settings → Accounts also has an **Anthropic API key** row. Copy a workspace-scoped API key from
+Connections also has a row for an Anthropic API key. Copy a workspace-scoped API key from
 the Anthropic Console, then choose **Paste and check key**. Kumochi reads only the text on your
 clipboard and saves the key in Windows Credential Manager. It checks the key with Anthropic when
 you paste it and each time Kumochi starts. Anthropic bills your account for model usage.
 
 Once Anthropic accepts the key, the row says so and the key's models that Kumochi knows how to
-use appear under **Model** in Settings → General. A model Kumochi doesn't know yet isn't listed,
-so if Anthropic offers none Kumochi knows, the row still says Anthropic accepted the key and
-**Model** offers no Anthropic model to choose. A new model is added in a Kumochi update; this
+use appear in the model picker, under **Chat** in **Settings → Models**. A model Kumochi doesn't know yet isn't listed,
+so if Anthropic offers none Kumochi knows, the key still shows as connected and
+the picker offers no Anthropic model to choose. A new model is added in a Kumochi update; this
 version knows Fable 5.2, Opus 5.6, Sonnet 5.6, Fable 5.1, Opus 5.5, Sonnet 5.5 and Haiku 5.5. A
-saved default the key doesn't offer stays selected by its id, as in Settings → General, and replies
-that would use it are refused.
+saved default the key doesn't offer stays your default, and replies that would use it are refused.
 Choosing a listed model makes it the default for Kumo and every task without a model of its own,
 and their messages go to Anthropic with that key. Screen sharing is on by default. When you
 release a screen hold, Kumochi sends a picture of the display under your pointer with your words
@@ -189,7 +169,7 @@ has zero data retention, those three refuse every message unless Anthropic has e
 Kumochi says why; the other models on this list don't need it. Anthropic explains this on its
 [data retention page](https://platform.claude.com/docs/en/manage-claude/api-and-data-retention).
 
-**Check again** rechecks the saved key. **Retry** checks again when the saved state is unknown.
+**Check connection** rechecks the saved key.
 Pasting replaces any saved key before Anthropic checks the new one. Kumochi refuses some pastes
 before saving anything, and the row says why: a Claude subscription token, an admin key or text
 that isn't an Anthropic API key. If Anthropic declines a saved key when it checks it, for example
@@ -202,7 +182,7 @@ limit, such as naming the task or shortening its history, is skipped. Nothing re
 reply can run it if that reply leaves room, so until then a task can keep the title taken from
 its first words and its history can stay unshortened.
 
-**Remove key…** asks first. Confirming removes the key from Kumochi; it doesn't revoke the key at
+**Disconnect** asks first. Confirming removes the key from Kumochi; it doesn't revoke the key at
 Anthropic. Removing the key or replacing it stops a reply that is still using it. Tasks and
 their history stay.
 
@@ -252,8 +232,8 @@ sign-ins from another copy's. It deletes nothing and says the profile is too old
 
 To start over, start a fresh profile:
 
-1. If Claude Code is connected, choose **Disconnect Claude Code** and wait until it shows as
-   disconnected. This removes a sign-in kept in the profile's Claude Code folder first; one
+1. If Claude Code is connected, choose its **Disconnect** and wait until it shows as
+   not connected. This removes a sign-in kept in the profile's Claude Code folder first; one
    Claude Code kept in Credential Manager stays, and a new profile in the same place may find it.
 2. Quit Kumochi.
 3. Rename the `Kumochi` folders in `%APPDATA%` and `%LOCALAPPDATA%` where they are, for example

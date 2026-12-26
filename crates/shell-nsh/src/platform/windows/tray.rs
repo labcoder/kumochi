@@ -31,12 +31,12 @@ const ON_DARK: u16 = 2;
 const ON_LIGHT: u16 = 3;
 
 /// A queued menu: its ticket, its point and the peek's Esc control to mirror.
-type Queued = (Ticket, [i32; 2], Option<Escape>);
+type Queued = (Ticket, [i32; 2], Option<(Escape, u64)>);
 
 pub(super) fn ask_menu(
     ticket: Ticket,
     at: [i32; 2],
-    escape: Option<Escape>,
+    escape: Option<(Escape, u64)>,
     root: Owner,
     natives: &Sender<NativeEvent>,
 ) {
@@ -171,7 +171,7 @@ impl TrayState {
         proxy: HWND,
         ticket: Ticket,
         at: [i32; 2],
-        escape: Option<Escape>,
+        escape: Option<(Escape, u64)>,
     ) -> bool {
         if self.tray.get().is_none() || self.lost.get() || self.pending.get().is_some() {
             return false;
@@ -234,7 +234,7 @@ impl TrayState {
     fn show_menu(
         &self,
         at: [i32; 2],
-        escape: Option<Escape>,
+        escape: Option<(Escape, u64)>,
         destroyed: &Cell<bool>,
     ) -> Option<Pick> {
         let tray = self.tray.get()?;
@@ -247,7 +247,7 @@ impl TrayState {
         }
     }
 
-    fn menu(&self, escape: Option<Escape>) -> TrayMenu<'_> {
+    fn menu(&self, escape: Option<(Escape, u64)>) -> TrayMenu<'_> {
         self.labels
             .menu(self.position.get(), self.retry.get(), escape)
     }
