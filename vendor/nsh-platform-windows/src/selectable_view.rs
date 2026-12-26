@@ -819,7 +819,7 @@ fn copy(surface: u64, area: Option<&NshView>) {
 }
 
 /// The selected text of `area`, if it is current and has a selection.
-fn selected_text(surface: u64, area: Option<&NshView>) -> Option<String> {
+pub(crate) fn selected_text(surface: u64, area: Option<&NshView>) -> Option<String> {
     let current = take(surface, area)?;
     let text = (!current.model.is_empty()).then(|| {
         let texts = Texts::of(&current.area);
