@@ -719,6 +719,10 @@ impl crate::platform::Dock for super::Windows {
         present(want);
     }
 
+    fn pill_visible() {
+        super::PILL_STYLE.get_or_init(presence::performance_counter);
+    }
+
     fn place_again() {
         place_again();
     }

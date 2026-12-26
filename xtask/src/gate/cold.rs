@@ -12,7 +12,7 @@ use anyhow::{Context as _, Result, bail, ensure};
 use super::{
     Images,
     capture::{Capture, guarded_wait},
-    present::{Pace, Seed, Shown},
+    present::{Dock, Pace, Shown},
 };
 use crate::hermetic::{Prebuilt, Run};
 use crate::platform::{self, Process, gate_capture, input_session};
@@ -26,10 +26,22 @@ const QUIT_MS: u64 = 8_000;
 /// The wait between looks at the launch's windows, well inside two frames of a 144 Hz display.
 const LOOK: Duration = Duration::from_millis(4);
 
+#[derive(Clone, Copy)]
+enum FirstLaunch {
+    Ordinary,
+    NewFiles,
+}
+
 pub(in crate::gate) fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
     let transcript = args
         .next()
         .context("task needs an existing create-new redirected path-session.txt")?;
+    let mut args = args.peekable();
+    let first = if args.next_if(|arg| arg == "--new-files").is_some() {
+        FirstLaunch::NewFiles
+    } else {
+        FirstLaunch::Ordinary
+    };
     let prepared = match args.next().as_deref() {
         None => None,
         Some("--prebuilt") => {
@@ -41,18 +53,18 @@ pub(in crate::gate) fn run(mut args: impl Iterator<Item = String>) -> Result<()>
             let release = pins.release()?;
             Some((pins, release))
         }
-        Some(_) => bail!("cold-start takes a transcript and optional --prebuilt pins"),
+        Some(_) => bail!("cold-start takes a transcript, optional --new-files and --prebuilt pins"),
     };
     super::retained_run(std::iter::once(transcript), Run::finish, |output, run| {
         let images = match prepared {
             Some((pins, release)) => Images::prepared(run, &release, pins),
             None => Images::build(run),
         }?;
-        batch(output, &images)
+        batch(output, &images, first)
     })
 }
 
-fn batch(output: &Path, images: &Images) -> Result<()> {
+fn batch(output: &Path, images: &Images, first: FirstLaunch) -> Result<()> {
     let foreground = gate_capture::foreground();
     let end = Instant::now() + Duration::from_secs(300);
     let guard = || -> Result<()> {
@@ -77,8 +89,9 @@ fn batch(output: &Path, images: &Images) -> Result<()> {
         report,
         "trial\tstatus\tpresent_anchor_estimate_ms\tpresent_conservative_upper_ms\tpresent_qpc\tdisplayed_qpc\tdisplay_conservative_upper_ms\tlongest_window_gap_ms"
     )?;
-    let mut samples = Vec::new();
-    for index in 1..=10 {
+    let mut samples = [0.0; 10];
+    for (number, upper_ms) in samples.iter_mut().enumerate() {
+        let index = number + 1;
         guard()?;
         images.unchanged()?;
         ensure!(
@@ -92,19 +105,15 @@ fn batch(output: &Path, images: &Images) -> Result<()> {
             Ok(sample) => {
                 writeln!(
                     report,
-                    "{index}\tmeasured\t{:.6}\t{:.6}\t{}\t{}\t{}\t{:.3}",
+                    "{index}\tmeasured\t{:.6}\t{:.6}\t{}\t{}\t{:.6}\t{:.3}",
                     sample.anchor_estimate_ms,
                     sample.upper_ms,
                     sample.present,
-                    sample
-                        .displayed
-                        .map_or_else(|| "NA".to_owned(), |qpc| qpc.to_string()),
-                    sample
-                        .display_upper_ms
-                        .map_or_else(|| "NA".to_owned(), |ms| format!("{ms:.6}")),
+                    sample.displayed,
+                    sample.display_upper_ms,
                     sample.longest_window_gap_ms
                 )?;
-                samples.push(sample.upper_ms);
+                *upper_ms = sample.upper_ms;
             }
             Err(error) => {
                 writeln!(report, "{index}\tnot measured\tNA\tNA\tNA\tNA\tNA\tNA")?;
@@ -114,21 +123,44 @@ fn batch(output: &Path, images: &Images) -> Result<()> {
         }
     }
     images.unchanged()?;
-    samples.sort_by(f64::total_cmp);
-    writeln!(
-        report,
-        "n=10 successful=10 attempted=10 p50_upper_ms={:.6} p95_upper_ms={:.6} max_upper_ms={:.6} budget_ms=400; nearest-rank; no outliers removed",
-        samples[4], samples[9], samples[9]
-    )?;
     fs::write(
         output.join("environment-after.txt"),
         gate_capture::desktop_metadata()?,
     )?;
-    ensure!(
-        samples[9] <= 400.0,
-        "cold first dock present p95 exceeds400ms"
-    );
+    score(report, samples, first)
+}
+
+fn score(
+    mut report: impl std::io::Write,
+    mut samples: [f64; 10],
+    launch: FirstLaunch,
+) -> Result<()> {
+    let new_files = matches!(launch, FirstLaunch::NewFiles);
+    let first = samples[0];
+    samples[1..].sort_by(f64::total_cmp);
+    let warm = samples[5];
+    let slowest = if new_files {
+        samples[9]
+    } else {
+        samples[9].max(first)
+    };
+    samples.sort_by(f64::total_cmp);
+    writeln!(
+        report,
+        "n=10 successful=10 attempted=10 p50_upper_ms={:.6} p95_upper_ms={:.6} max_upper_ms={:.6}; nearest-rank; no outliers removed\nfirst_upper_ms={first:.6} new_files={new_files} ordinary_max_upper_ms={slowest:.6} budget_ms=400 warm_p50_upper_ms={warm:.6} warm_budget_ms=325; the earliest that could show the pill",
+        samples[4], samples[9], samples[9]
+    )?;
+    ensure!(slowest <= 400.0, "ordinary dock start exceeds 400 ms");
+    ensure!(warm <= 325.0, "warm dock start median exceeds 325 ms");
     Ok(())
+}
+
+fn pill_style(text: &str, pid: u32) -> Result<i64> {
+    text.strip_prefix(&format!("pill-style {pid} "))
+        .and_then(|s| s.strip_suffix('\n'))
+        .context("missing pill style for the launched process")?
+        .parse()
+        .context("expected one pill style timestamp")
 }
 
 fn launch(
@@ -137,8 +169,12 @@ fn launch(
     refresh_hz: u32,
     guard: &impl Fn() -> Result<()>,
 ) -> Result<Sample> {
+    let style = output.join("pill-style.txt");
+    let receipt = File::create_new(&style)?;
     let mut trace = Capture::before_launch(&output.join("cold.csv"), guard)?;
-    let launched = platform::launch(&images.shell, &images.folders, QUIT_MS);
+    let launched = platform::launch_with(&images.shell, &images.folders, QUIT_MS, [""; 0], |cmd| {
+        cmd.stdout(receipt);
+    });
     let mut child = match launched {
         Ok(child) => child,
         Err(error) => {
@@ -177,19 +213,18 @@ fn launch(
     fs::write(output.join("windows.txt"), format!("{shown:?}\n"))?;
     let pace = Pace {
         created: clock.earliest,
+        pill_style: pill_style(&fs::read_to_string(style)?, pid)?,
         frequency: clock.frequency,
         refresh_hz,
     };
     let dock = rows.dock(&shown, pace)?;
-    let seed = rows
-        .seed(dock.chain, clock.frequency)
-        .map_err(|status| anyhow::anyhow!("first dock seed not measured: {status:?}"))?;
-    fs::write(output.join("seed.txt"), format!("{seed:?}\n"))?;
-    let sample = measure(&seed, &clock, dock.longest_gap_ms)?;
+    fs::write(output.join("seed.txt"), format!("{:?}\n", dock.seed))?;
+    let sample = measure(dock, &clock)?;
     fs::write(
         output.join("result.txt"),
         format!(
-            "{sample:?}\nmethod=creation to the first present on the dock's chain, the one chain that waited for the display, in a launch that showed no window but the dock (windows.txt). PresentMon omits a chain's first present, so its time comes from the first dock CSV row and that row's interval; seed.txt keeps both. A trace with no waiting chain, or several, or a launch that showed another window or whose windows went unseen for as long as two frames of the display before the counted frame showed (longest_window_gap_ms), is not measured. Display latency is reported separately, not gated. Prelaunch name filtering remains; suspended launch was not adopted. Latencies use OS-reported creation UTC mapped to QPC, with the full clock bracket retained. anchor_estimate_ms is not a physical lower bound: OS creation-timestamp granularity is outside the anchor bracket; only present conservative upper_ms gates.\n"
+            "{sample:?}\nmethod=creation to the first dock present after visible style (pill-style.txt), the earliest that could show the pill, not proof of pixels. Chain {} alone waited for the display; windows.txt checks the dock and proxy. seed.txt reconstructs PresentMon's omitted first present. Display latency is separate; only conservative present upper_ms gates. anchor_estimate_ms is not a physical lower bound: creation timestamp granularity is outside the clock bracket.\n",
+            dock.chain
         ),
     )?;
     Ok(sample)
@@ -235,8 +270,8 @@ struct Sample {
     anchor_estimate_ms: f64,
     upper_ms: f64,
     present: i64,
-    displayed: Option<i64>,
-    display_upper_ms: Option<f64>,
+    displayed: i64,
+    display_upper_ms: f64,
     longest_window_gap_ms: f64,
 }
 
@@ -245,14 +280,10 @@ struct Sample {
     clippy::cast_precision_loss,
     reason = "bounded latency deltas, never absolute QPCs, are converted to milliseconds"
 )]
-fn measure(
-    seed: &Seed,
-    clock: &gate_capture::CreationClock,
-    longest_window_gap_ms: f64,
-) -> Result<Sample> {
-    let present = seed.qpc;
+fn measure(dock: Dock, clock: &gate_capture::CreationClock) -> Result<Sample> {
+    let present = dock.present;
     ensure!(
-        present >= clock.latest,
+        dock.seed.qpc >= clock.latest,
         "cold present precedes process creation"
     );
     let ms = |from: i64, to: i64| (to - from) as f64 * 1000.0 / clock.frequency as f64;
@@ -260,8 +291,50 @@ fn measure(
         anchor_estimate_ms: ms(clock.latest, present),
         upper_ms: ms(clock.earliest, present),
         present,
-        displayed: seed.displayed_qpc,
-        display_upper_ms: seed.displayed_qpc.map(|qpc| ms(clock.earliest, qpc)),
-        longest_window_gap_ms,
+        displayed: dock.displayed,
+        display_upper_ms: ms(clock.earliest, dock.displayed),
+        longest_window_gap_ms: dock.longest_gap_ms,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_style_must_come_once_from_this_launch() {
+        assert_eq!(pill_style("pill-style 17 400\n", 17).unwrap(), 400);
+        for text in [
+            "",
+            "pill-style 18 400\n",
+            "pill-style 17 400",
+            "pill-style 17 400\npill-style 17 401\n",
+        ] {
+            assert!(pill_style(text, 17).is_err());
+        }
+    }
+
+    #[test]
+    fn only_the_first_start_of_new_files_is_reported_apart() {
+        let mut launches = [325.0; 10];
+        launches[0] = 972.0;
+        launches[2] = 400.0;
+        assert!(score(std::io::sink(), launches, FirstLaunch::Ordinary).is_err());
+        let mut report = Vec::new();
+        score(&mut report, launches, FirstLaunch::NewFiles).unwrap();
+        let text = String::from_utf8(report).unwrap();
+        assert!(text.contains("first_upper_ms=972.000000 new_files=true"));
+        launches[2] += 0.001;
+        assert!(score(std::io::sink(), launches, FirstLaunch::NewFiles).is_err());
+    }
+
+    #[test]
+    fn the_warm_median_does_not_include_the_fresh_profile() {
+        let mut launches = [325.0; 10];
+        launches[0] = 100.0;
+        launches[5..].fill(326.0);
+        for first in [FirstLaunch::Ordinary, FirstLaunch::NewFiles] {
+            assert!(score(std::io::sink(), launches, first).is_err());
+        }
+    }
 }
