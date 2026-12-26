@@ -13,6 +13,7 @@ use nsh_core::{LiveRegion, RevealOptions};
 
 use super::List;
 use super::row::caption;
+use crate::platform::typing_view::Room;
 use crate::ui::button::{Kind, compact, compact_height, wrap_label};
 use crate::ui::text::{body, muted};
 
@@ -24,11 +25,8 @@ fn action_style(style: StyleRefinement) -> StyleRefinement {
 
 /// Open Connections goes to Settings; Pick another model opens the box's own picker, whose pick
 /// lands as this chat's model change; Manage usage opens one browser tab until it answers.
-pub(super) fn card(
-    list: List,
-    card: Card,
-    shares_footer: impl Fn() -> bool + Copy + 'static,
-) -> View {
+pub(super) fn card(list: List, card: Card, room: Room) -> View {
+    let shares_footer = move || room.shares_footer();
     let strings = list
         .conversation
         .strings
@@ -103,7 +101,14 @@ pub(super) fn card(
         .accessibility_live_region(|| LiveRegion::Polite)
         .child(body(strings.get(title)).font_weight(FontWeight::SEMIBOLD))
         .child(muted(strings.get(about)))
-        .child(view().flex_row().flex_wrap().gap(px(8.0)).children(moves))
+        .child(
+            view()
+                .element_ref(&room.moves)
+                .flex_row()
+                .flex_wrap()
+                .gap(px(8.0))
+                .children(moves),
+        )
         .child(when(
             move || failed.get(),
             move || caption(open_failed.clone()).element_ref(&said),

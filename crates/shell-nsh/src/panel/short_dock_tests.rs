@@ -20,6 +20,9 @@ struct Dock {
     reports: async_channel::Receiver<NativeEvent>,
     typed: u32,
     title: &'static str,
+    /// The mounted items whose scrolls were followed.
+    followed: usize,
+    offsets: std::collections::BTreeMap<NodeId, Points>,
 }
 
 impl Dock {
@@ -56,6 +59,8 @@ impl Dock {
             reports,
             typed: 0,
             title: task.unwrap_or("Kumo"),
+            followed: 0,
+            offsets: std::collections::BTreeMap::new(),
         };
         dock.type_in("");
         dock
@@ -66,7 +71,93 @@ impl Dock {
             self.items.extend(settle_recovery_panel(&mut self.core));
             self.items.extend(next_frame(&mut self.core));
         }
-        follow_scrolls(&mut self.core, &mut self.items, 0);
+        self.follow();
+    }
+
+    /// Scrolls as the platform would for each command since the last time, in their order.
+    fn follow(&mut self) {
+        while self.followed < self.items.len() {
+            let asked: Vec<_> = self.items[self.followed..]
+                .iter()
+                .filter_map(|item| match item {
+                    MountItem::Command { id, command } => Some((*id, command.clone())),
+                    _ => None,
+                })
+                .collect();
+            self.followed = self.items.len();
+            for (id, command) in asked {
+                match command {
+                    Command::ScrollTo { y, .. } => {
+                        let end = recovery_scroll_chain(&self.items, &[id]);
+                        let y = end.first().map_or(y, |&(_, end)| y.min(end));
+                        self.scroll_to(id, y);
+                    }
+                    Command::Reveal(_) => self.bring(id, nsh_core::scroll::reveal_delta),
+                    _ => {}
+                }
+            }
+            // A view whose content now ends sooner goes back to that end.
+            for (id, y) in self.offsets.clone() {
+                let end = recovery_scroll_chain(&self.items, &[id]);
+                if let Some(&(_, end)) = end.first()
+                    && y > end
+                {
+                    self.scroll_to(id, end);
+                }
+            }
+            self.items.extend(settle_recovery_panel(&mut self.core));
+        }
+    }
+
+    fn scroll_to(&mut self, view: NodeId, y: Points) {
+        // Reported as applied, as a window does, or the core still counts the scroll as on its way.
+        self.core
+            .set_scroll_offset(view, point(px(0.0), y), u32::MAX);
+        self.offsets.insert(view, y);
+    }
+
+    /// Moves the scroll view around `node` by what `delta` says of its start, end and viewport.
+    fn bring(&mut self, node: NodeId, delta: fn(Points, Points, Points) -> Points) {
+        let path = path_from_root(&self.items, node);
+        let Some(&(view, end)) = recovery_scroll_chain(&self.items, &path)
+            .iter()
+            .find(|(view, _)| *view != node)
+        else {
+            return;
+        };
+        let inside = path.iter().position(|&id| id == view).expect("around it") + 1;
+        let (shown, clip) = (self.frame(node), self.frame(view));
+        let at = clip.top() - self.frame(path[inside]).top();
+        let by = delta(
+            shown.top() - clip.top(),
+            shown.bottom() - clip.top(),
+            clip.size.height,
+        );
+        self.scroll_to(view, (at + by).clamp(px(0.0), end));
+    }
+
+    /// The keyboard focus moves to `node` from `held`, and the platform shows it.
+    fn focus(&mut self, held: Option<NodeId>, node: NodeId) {
+        use nsh_core::tailwind::state::FOCUSED;
+        if let Some(held) = held {
+            self.core.set_states(held, 0);
+            self.core
+                .component_event(held, EventKind::Blur, &EventPayload::None);
+        }
+        self.core.set_states(node, FOCUSED);
+        self.core
+            .component_event(node, EventKind::Focus, &EventPayload::None);
+        self.bring(node, nsh_core::scroll::reveal_focus_delta);
+        self.settle();
+    }
+
+    fn resize(&mut self, width: f32, height: f32) {
+        self.environment = Environment {
+            font_scale: self.environment.font_scale,
+            ..shown_at(Os::Windows, size(px(width), px(height)), 1.0)
+        };
+        resize_recovery_panel(&mut self.core, &self.environment);
+        self.settle();
     }
 
     fn step(&mut self, step: Redock) {
@@ -336,7 +427,30 @@ fn cards() -> Cards {
     }
 }
 
-fn task_list(display: [i32; 2], ratio: u8, text: f32) -> Dock {
+/// Titles as long as one may be, over messages as long as the overview gets.
+fn long_cards() -> Cards {
+    let mut cards = cards();
+    for card in cards.groups.iter_mut().flat_map(|(_, cards)| cards) {
+        card.title = format!("{}{}", card.id.0, "界".repeat(79));
+        if card.line.is_some() {
+            card.line = Some(CardLine::Said("word ".repeat(40)));
+        }
+    }
+    cards
+}
+
+/// The same messages under short titles.
+fn long_messages() -> Cards {
+    let mut cards = cards();
+    for card in cards.groups.iter_mut().flat_map(|(_, cards)| cards) {
+        if card.line.is_some() {
+            card.line = Some(CardLine::Said("word ".repeat(40)));
+        }
+    }
+    cards
+}
+
+fn task_list(display: [i32; 2], ratio: u8, text: f32, cards: fn() -> Cards) -> Dock {
     let mut dock = Dock::open(display, ratio, text, None);
     dock.step(Redock::List(cards));
     activate_tab(&mut dock.core, tab_node(&dock.items, "Tasks"));
@@ -356,52 +470,129 @@ fn card_button(dock: &Dock, title: &str) -> Option<NodeId> {
 }
 
 /// The list scrolls as the platform shows each stop, and only the cards near it are mounted.
-/// Mutations: keep Search over a short dock's list; keep a wrapped header there.
+/// Mutations: keep Search over a short dock's list; keep a wrapped header there; let a closed
+/// card's title or message take every line it asks for.
 #[test]
-fn tab_reaches_every_card_in_a_short_dock() {
-    for (display, ratio) in [([1280, 720], 2), ([1920, 1080], 2)] {
+fn tab_reaches_every_card_either_way_in_a_short_dock() {
+    let mut wrong = Vec::new();
+    for (display, ratio) in [([1280, 720], 2), ([1920, 1080], 2), ([1366, 768], 1)] {
         for text in TEXTS {
-            let case = format!("{display:?} at {ratio}, text x{text}");
-            let mut dock = task_list(display, ratio, text);
-            let mut held = labelled(&dock.items, "Search tasks");
-            for title in [
-                "Book the campsite",
-                "Choose a cover",
-                "Clouds deck",
-                "Garden notes",
-                "Reading list",
+            for (what, cards) in [
+                ("short", cards as fn() -> Cards),
+                ("long messages", long_messages),
+                ("long", long_cards),
             ] {
-                let button = card_button(&dock, title)
-                    .unwrap_or_else(|| panic!("{case}: Tab finds no {title} after {held}"));
-                let order = dock.items.iter().rev().find_map(|item| match item {
-                    MountItem::TreeOrder(order) => Some(order),
-                    _ => None,
-                });
-                let at = |id| order.and_then(|order| order.iter().position(|&of| of == id));
-                assert!(
-                    at(button) > at(held),
-                    "{case}: {title} follows in Tab order"
-                );
-                dock.core.set_states(held, 0);
-                dock.core
-                    .set_states(button, nsh_core::tailwind::state::FOCUSED);
-                held = button;
-                let path = path_from_root(&dock.items, button);
-                let (list, end) = recovery_scroll_chain(&dock.items, &path)[0];
-                let (shown, clip) = (dock.frame(button), dock.frame(list));
-                let content = dock.frame(path[path.iter().position(|&id| id == list).unwrap() + 1]);
-                let delta = nsh_core::scroll::reveal_focus_delta(
-                    shown.top() - clip.top(),
-                    shown.bottom() - clip.top(),
-                    clip.size.height,
-                );
-                let offset = (clip.top() - content.top() + delta).clamp(px(0.0), end);
-                dock.core
-                    .set_scroll_offset(list, point(px(0.0), offset), u32::MAX);
-                dock.settle();
+                let case = format!("{display:?} at {ratio}, text x{text}, {what}");
+                let mut dock = task_list(display, ratio, text, cards);
+                let titles: Vec<_> = (cards().groups.into_iter())
+                    .flat_map(|(_, cards)| cards.into_iter().map(|card| card.title))
+                    .collect();
+                let mut held = pressable(&dock.items, "New task");
+                let there = titles.iter().map(|title| (title, false));
+                let back = titles.iter().rev().skip(1).map(|title| (title, true));
+                for (title, back) in there.chain(back) {
+                    let Some(button) = card_button(&dock, title) else {
+                        wrong.push(format!("{case}, back {back}: Tab finds no {title}"));
+                        break;
+                    };
+                    let order = dock.items.iter().rev().find_map(|item| match item {
+                        MountItem::TreeOrder(order) => Some(order),
+                        _ => None,
+                    });
+                    let at = |id| order.and_then(|order| order.iter().position(|&of| of == id));
+                    assert_eq!(
+                        at(button) < at(held),
+                        back,
+                        "{case}: {title} follows in Tab order"
+                    );
+                    dock.focus(Some(held), button);
+                    held = button;
+                }
             }
         }
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A cut card says every word to a screen reader. Mutations: give a closed card two lines at every
+/// height; name a card by what it shows.
+#[test]
+fn a_closed_card_fits_its_list_and_keeps_its_whole_name() {
+    let mut dock = task_list([1280, 720], 2, 2.25, long_cards);
+    let title = format!("3{}", "界".repeat(79));
+    for (height, message) in [(264.0, true), (216.0, true), (184.0, false)] {
+        dock.resize(520.0, height);
+        let button = card_button(&dock, &title).expect("the first card");
+        let (list, _) = recovery_scroll_chain(&dock.items, &path_from_root(&dock.items, button))[0];
+        let (card, view) = (dock.frame(button).size.height, dock.frame(list).size.height);
+        assert!(card <= view, "at {height}: {card:?} in {view:?}");
+        assert_eq!(card > px(2.0 * 45.0), message, "at {height}: {card:?}");
+        let named = dock.items.iter().rev().find_map(|item| match item {
+            MountItem::ViewProps { id, props } if *id == button => {
+                props.accessibility.label.clone()
+            }
+            _ => None,
+        });
+        let named = named.expect("the card has a name");
+        assert!(named.contains(&title), "at {height}: {named}");
+        assert!(named.contains(&"word ".repeat(40)), "at {height}: {named}");
+    }
+}
+
+/// Mutation: let the footer scroll to the box under a focused card.
+#[test]
+fn a_focused_card_button_stays_in_view_as_its_host_gets_shorter() {
+    for draft in ["", "one\ntwo\nthree\nfour\nfive\nsix"] {
+        for height in [480.0, 360.0, 264.0] {
+            let case = format!("{} lines, to {height}", draft.lines().count());
+            let mut dock = Dock::open([1366, 768], 1, 1.0, None);
+            dock.step(Redock::ShowRecovery);
+            dock.resize(520.0, 700.0);
+            dock.type_in(draft);
+            let (button, ..) = recovery_action(&dock.items);
+            dock.focus(None, button);
+            assert!(dock.card_shows(&case), "{case}: it has room at first");
+            dock.resize(520.0, height);
+            let footer = dock.parts().footer;
+            assert!(
+                dock.whole(button, footer),
+                "{case}: {:?} is out of {:?}",
+                dock.frame(button),
+                dock.frame(footer)
+            );
+            let field = dock.field();
+            dock.focus(Some(button), field);
+            let parts = dock.parts();
+            assert!(
+                dock.whole(parts.composer, parts.footer),
+                "{case}: the box comes back with the focus"
+            );
+        }
+    }
+}
+
+/// An edit takes the refusal away while the older notice stays. Mutation: read a notice that goes
+/// as a new one.
+#[test]
+fn typing_after_a_second_refusal_shows_the_box() {
+    let mut dock = Dock::open([1280, 720], 2, 2.25, None);
+    let field = dock.field();
+    dock.focus(None, field);
+    dock.step(Redock::NotSent);
+    dock.step(Redock::RefuseSend);
+    dock.type_in("one");
+    let parts = dock.parts();
+    let (shown, clip) = (dock.frame(parts.composer), dock.frame(parts.footer));
+    assert!(
+        shown.bottom() <= clip.bottom() + px(0.5),
+        "the box {shown:?} is past {clip:?}"
+    );
+    dock.type_in("one two");
+    let (shown, clip) = (dock.frame(parts.composer), dock.frame(parts.footer));
+    assert!(
+        shown.bottom() <= clip.bottom() + px(0.5),
+        "then the box {shown:?} is past {clip:?}"
+    );
 }
 
 /// How many lines the first card's last message may take, 0 for all of them.
@@ -416,7 +607,7 @@ fn line_limit(dock: &Dock) -> Option<u32> {
 /// Mutations: show a closed card's every line in a short dock; keep an open one cut.
 #[test]
 fn a_waiting_card_shows_two_lines_in_a_short_dock_until_it_is_pressed() {
-    let mut dock = task_list([1280, 720], 2, 1.5);
+    let mut dock = task_list([1280, 720], 2, 1.5, cards);
     assert_eq!(line_limit(&dock), Some(2), "closed");
     let card = card_button(&dock, "Book the campsite").expect("the first card");
     activate_tab(&mut dock.core, card);
@@ -444,7 +635,7 @@ fn nothing_gives_way_at_default_text_from_1366_by_768() {
             "{case}: the whole draft shows"
         );
 
-        let dock = task_list(display, 1, 1.0);
+        let dock = task_list(display, 1, 1.0, cards);
         let card = items_text(&dock.items, "Book the campsite");
         let (list, _) = recovery_scroll_chain(&dock.items, &path_from_root(&dock.items, card))[0];
         let search = labelled(&dock.items, "Search tasks");

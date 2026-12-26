@@ -639,9 +639,19 @@ const ACTION_GAP_MIN: f32 = 2.0;
 /// What the talk keys leave the model chip at 100% text; past it their names are cut.
 const CHIP_MIN: f32 = 64.0;
 
-/// The dock's height at default text where the display has room for it. In a shorter one, for its
-/// text size, the draft comes before a task's heading and the recovery card.
+/// The dock's height at default text where the display has room for it.
 const FULL_HOST: f32 = 600.0;
+
+/// Whether the window that is rendering is shorter than the dock is for its text size where the
+/// display has the room. There the draft comes before a task's heading and the recovery card, and a
+/// closed task card is cut.
+pub(crate) fn short_for_text() -> Memo<bool> {
+    let height = host_height();
+    computed(move || {
+        // Half a point under, since the dock's height is rounded to whole pixels.
+        (height.get()).is_some_and(|height| height < px(FULL_HOST * font_scale() - 0.5))
+    })
+}
 
 /// How a page with the message box under it shares a height too short for all of it. The place kept
 /// for Dismiss one… closes first. Then the box and its rows come first, then three lines of the
@@ -670,6 +680,9 @@ pub(crate) struct Room {
     short_name: Signal<bool>,
     /// A recovery card is mounted.
     carded: Signal<bool>,
+    /// The card's buttons, and whether one has the focus.
+    pub(crate) moves: ElementRef,
+    acting: Signal<bool>,
     /// A short dock's box holds a draft.
     drafting: Memo<bool>,
     shares_footer: Memo<bool>,
@@ -701,12 +714,12 @@ impl Room {
                 own_slot_min()
             }
         });
-        let host = host_height();
-        let drafting = computed(move || {
-            // Half a point under, since the dock's height is rounded to whole pixels.
-            (host.get()).is_some_and(|height| height < px(FULL_HOST * font_scale() - 0.5))
-                && state.editor.draft.with(|draft| !draft.is_empty())
-        });
+        let short = short_for_text();
+        let drafting =
+            computed(move || short.get() && state.editor.draft.with(|draft| !draft.is_empty()));
+        let (moves, acting) = (element_ref(), signal(false));
+        moves.on_focus_in(move || acting.set(true));
+        moves.on_focus_out(move || acting.set(false));
         // The draft took the card's room. It holds while the draft shrinks, so the card doesn't
         // come and go as someone types.
         let displaced = signal(false);
@@ -723,6 +736,8 @@ impl Room {
             tight: signal(false),
             short_name: signal(false),
             carded,
+            moves,
+            acting,
             drafting,
             shares_footer: computed(move || {
                 displaced.get()
@@ -994,10 +1009,17 @@ impl FooterScroll {
             let (held, asking) = composer.with(|c| (c.held.is_some(), c.asking.is_some()));
             [held, asking, room.refused.get()]
         });
-        let typed = signal(false);
+        let (typed, before) = (signal(false), stored([false; 3]));
         effect(move || {
-            said.get();
-            typed.set(false);
+            let now = said.get();
+            // One that goes, as a refusal does with the first edit, isn't read again.
+            if now
+                .into_iter()
+                .zip(before.replace(now))
+                .any(|(now, was)| now && !was)
+            {
+                typed.set(false);
+            }
         });
         let scroll = Self {
             element: element_ref(),
@@ -1011,6 +1033,17 @@ impl FooterScroll {
             typed,
             position: stored((px(0.0), px(0.0))),
         };
+        // The platform shows a button as it takes the focus, not as the footer changes around it.
+        let laid = stored((px(0.0), px(0.0)));
+        watch_scroll(
+            move || scroll.element.node(),
+            move |sample| {
+                let now = (sample.size.height, sample.content_size.height);
+                if laid.replace(now) != now && room.acting.get() {
+                    room.moves.reveal(RevealOptions::default().animated(false));
+                }
+            },
+        );
         watch_scroll(
             move || {
                 (scroll.following.get() || scroll.reading.get())
@@ -1098,12 +1131,13 @@ pub(crate) fn field(
     let composer_min = computed(move || boxed.composer_min());
     let shares_footer = computed(move || room.shares_footer());
     let footer = FooterScroll::new(field, state, shares_footer, room);
-    // What is said over the box is read from its start. A reminder reveals itself.
+    // What is said over the box is read from its start. A reminder reveals itself, and so does a
+    // focused button of the card.
     rest_at_end(
         footer.element,
         address,
         move || footer.notice.get(),
-        move || footer.reminder.with_untracked(Option::is_some),
+        move || footer.reminder.with_untracked(Option::is_some) || room.acting.get_untracked(),
     );
     let (offline, refusal) = notice_rows(state, inset, footer, room);
     let changed = closing_on_edit(composer, compose.clone(), changed);

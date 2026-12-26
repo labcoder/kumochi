@@ -12,8 +12,8 @@ use nsh_base::{button, theme};
 use nsh_core::element::{
     Accessible, AdaptiveColor, Element, ElementRef, FontWeight, Interactive, IntoElement,
     IntoReactive, ParentElement, ReadSignal, SharedString, Signal, StyleRefinement, Styled,
-    cleanup, computed, each, effect, element_ref, provide_context, px, request_animation_frame,
-    scroll, signal, stored, text, untracked, use_context, view, when,
+    cleanup, computed, each, effect, element_ref, font_scale, provide_context, px,
+    request_animation_frame, scroll, signal, stored, text, untracked, use_context, view, when,
 };
 use nsh_core::{EllipsizeMode, LiveRegion, StampedEdit, SubmitBehavior};
 
@@ -23,7 +23,7 @@ use crate::platform::shell::chat::attach::Seen;
 use crate::platform::shell::chat::boxed::BoxTold;
 use crate::platform::shell::chat::compose::{self, kept_line};
 use crate::platform::shell::chat::tasks::{Card, CardLine, Cards, Opened};
-use crate::platform::typing_view::{host_height, replace_question};
+use crate::platform::typing_view::{header_height, host_height, replace_question, short_for_text};
 use crate::ui::button::{Kind, action, action_button, compact, cut_to_fit, growing};
 use crate::ui::control::{Pressable, clear, focus_ring, inked};
 use crate::ui::focus::{self, keep_focus};
@@ -33,6 +33,8 @@ use crate::words::catalog;
 
 /// Under this height, in points, Search and New task scroll with the cards.
 const SHORT_HOST: f32 = 360.0;
+/// Between a card's title and its last message.
+const LINE_GAP: f32 = 4.0;
 
 /// The one open reply field's part, which the overview watches for the focus.
 #[derive(Clone, Copy)]
@@ -637,6 +639,26 @@ fn short_host() -> impl Fn() -> bool + Copy + 'static {
     move || short.get()
 }
 
+/// The lines a closed card gives its last message in a host short for its text, beside one for its
+/// title: two, or what the list's view holds. A focused card taller than the view doesn't scroll, so
+/// the next one may never be mounted for Tab.
+fn closed_lines() -> impl Fn() -> Option<u32> + Copy + 'static {
+    let (height, short) = (host_height(), short_for_text());
+    let lines = computed(move || {
+        let height = height.get().filter(|_| short.get())?;
+        // While Search stays over the list, its host is tall enough for both lines.
+        let view = height - header_height() - px(2.0 * length(Size::PadPanel, 16.0));
+        let line = length(Size::LeadingBody, 20.0) * font_scale();
+        let left = view.0 - line - LINE_GAP;
+        Some(if left >= 2.0 * line {
+            2
+        } else {
+            u32::from(left >= line)
+        })
+    });
+    move || lines.get()
+}
+
 /// A group's header and its cards, in `face`.
 fn group_view<S: Fn(TasksInput) + Clone + 'static>(
     item: ReadSignal<(Group, Vec<Card>)>,
@@ -715,9 +737,11 @@ fn card_view(
     (state, send): (TasksState, impl Fn(TasksInput) + Clone + 'static),
 ) -> impl IntoElement {
     let id = card.with_untracked(|card| card.id);
-    let short = short_host();
+    let closed_lines = closed_lines();
     let pending = move || card.with(|card| card.pending);
     let open = move || group == Group::NeedsYou && state.answering.get() == Some(id);
+    // An open card shows its every word.
+    let cut = move || closed_lines().filter(|_| !open());
     // The overview hands the focus a closing reply held to the tab.
     let part = use_context::<Reply>().map_or_else(element_ref, |Reply(part)| part);
     let (replied, named) = (Rc::clone(&strings), Rc::clone(&strings));
@@ -745,7 +769,7 @@ fn card_view(
     let said = Rc::clone(&aside);
     let lines = view()
         .flex_col()
-        .gap(px(4.0))
+        .gap(px(LINE_GAP))
         .child(
             view()
                 .flex_row()
@@ -755,18 +779,20 @@ fn card_view(
                 .child(
                     body(move || card.with(|card| card.title.clone()))
                         .flex_1()
+                        .number_of_lines(move || u32::from(cut().is_some()))
+                        .text_overflow(EllipsizeMode::Tail)
                         .font_weight(FontWeight::SEMIBOLD),
                 )
                 .child(caption(move || aside()).text_color(muted_on_card)),
         )
         .child(when(
-            move || under && !last_line().is_empty(),
+            move || under && !last_line().is_empty() && cut() != Some(0),
             move || {
                 let line = body(last_line).text_color(muted_on_card).pl(px(24.0));
                 if group == Group::Done {
                     line.truncate()
                 } else {
-                    line.number_of_lines(move || if short() && !open() { 2_u32 } else { 0 })
+                    line.number_of_lines(move || cut().unwrap_or(0))
                         .text_overflow(EllipsizeMode::Tail)
                 }
             },
