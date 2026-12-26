@@ -387,7 +387,9 @@ fn prepare_once(
     }
     let mut pending = pending(&prebuilt);
     // Callouts go last, so each one sees everything else in its step.
-    pending.sort_by_key(|id| matches!(&*sources[id].1, Op::Callout(_)));
+    if build.screen.is_some() || after.unplaced == Unplaced::Move {
+        pending.sort_by_key(|id| matches!(&*sources[id].1, Op::Callout(_)));
+    }
     build_pending(pending, &sources, &rests, &mut after, &mut build, surface)?;
     for change in ticket.run.set.iter() {
         if let Some(anchor) = &change.behind {

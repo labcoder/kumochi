@@ -186,19 +186,19 @@ pub(super) fn place(
                         *widest = Vec2::new(widest.x.max(size.x), widest.y.max(size.y));
                     })
                     .or_insert(size);
-                for (key, far) in [((from, true), to), ((to, false), from)] {
-                    let label = fans.entry(key).or_default().entry(far).or_default();
-                    *label = Vec2::new(label.x.max(size.x), label.y.max(size.y));
+                if state.unplaced == Unplaced::Move {
+                    for (key, far) in [((from, true), to), ((to, false), from)] {
+                        let label = fans.entry(key).or_default().entry(far).or_default();
+                        *label = Vec2::new(label.x.max(size.x), label.y.max(size.y));
+                    }
                 }
             }
         }
     }
     let mut across = BTreeMap::<Handle, Vec2>::new();
-    if state.unplaced == Unplaced::Move {
-        for (member, label) in fans.into_values().filter(|fan| fan.len() > 1).flatten() {
-            let widest = across.entry(member).or_default();
-            *widest = Vec2::new(widest.x.max(label.x), widest.y.max(label.y));
-        }
+    for (member, label) in fans.into_values().filter(|fan| fan.len() > 1).flatten() {
+        let widest = across.entry(member).or_default();
+        *widest = Vec2::new(widest.x.max(label.x), widest.y.max(label.y));
     }
     let mut owned_by = BTreeMap::<Handle, Vec<&crate::WireId>>::new();
     for id in order {
@@ -514,7 +514,9 @@ pub(super) fn place(
                 })
                 .collect();
             // Callouts go last here too, so each one sees the rest of its step in this cluster.
-            waiting.sort_by_key(|(id, _)| matches!(&*sources[*id].1, Op::Callout(_)));
+            if state.unplaced == Unplaced::Move {
+                waiting.sort_by_key(|(id, _)| matches!(&*sources[*id].1, Op::Callout(_)));
+            }
             while let Some(index) = waiting.iter().position(|(_, references)| {
                 references
                     .iter()

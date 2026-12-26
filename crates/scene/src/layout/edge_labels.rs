@@ -50,8 +50,7 @@ pub(super) fn separate(
     // so it claims its place before smaller ones can crowd it out.
     labels.sort_by(|a, b| priority(state, &a.id, &b.id));
     let ink = obstacles(state)?;
-    let art = art(state)?;
-    let mut strokes = strokes(state)?;
+    let mut around = around(state)?;
     let mut chips = Vec::<Rect>::new();
     // shortcut: revisiting every label makes placement quadratic in label count; add a spatial index if any legal scene's measured preparation exceeds 50 ms or preparation is on the M2 or B9 critical path.
     let mut labels = labels.iter().peekable();
@@ -89,15 +88,15 @@ pub(super) fn separate(
         } else {
             placement.chip
         };
-        // Choosing ports may have redrawn both lines of a pair, which share a space.
-        for handle in opposite.iter().chain([&state.objects[id].item.handle]) {
-            strokes.insert(
-                *handle,
-                stroke(&state.objects[&state.handles[handle]], world)?,
-            );
-        }
-        let chip = if state.unplaced == Unplaced::Move {
-            space.beside(&state.objects[id].item, chip, &strokes, &art)?
+        let chip = if let Some((strokes, art)) = &mut around {
+            // Choosing ports may have redrawn both lines of a pair, which share a space.
+            for handle in opposite.iter().chain([&state.objects[id].item.handle]) {
+                strokes.insert(
+                    *handle,
+                    stroke(&state.objects[&state.handles[handle]], world)?,
+                );
+            }
+            space.beside(&state.objects[id].item, chip, strokes, art)?
         } else {
             chip
         };
@@ -117,8 +116,7 @@ pub(super) fn follow_detours(
     if labels.is_empty() || !original.iter().any(|(_, item)| label_rect(item).is_some()) {
         return Ok(());
     }
-    let art = art(state)?;
-    let strokes = strokes(state)?;
+    let around = around(state)?;
     let mut labels: Vec<_> = labels
         .iter()
         .map(|label| {
@@ -157,8 +155,8 @@ pub(super) fn follow_detours(
             Some(other) => &[item, &state.objects[&state.handles[other]].item],
         };
         let mut chip = space.choose(item, old.size, protected)?.chip;
-        if state.unplaced == Unplaced::Move {
-            chip = space.beside(item, chip, &strokes, &art)?;
+        if let Some((strokes, art)) = &around {
+            chip = space.beside(item, chip, strokes, art)?;
         }
         chips.push(world.bounds(chip));
         moved.push(world.bounds(chip));
@@ -271,7 +269,7 @@ impl Space<'_> {
         &self,
         edge: &Item,
         chip: Rect,
-        strokes: &BTreeMap<Handle, Stroke>,
+        strokes: &Strokes,
         art: &[Rect],
     ) -> Result<Rect, PrepareError> {
         let own = &strokes[&edge.handle];
@@ -432,6 +430,8 @@ impl Space<'_> {
     }
 }
 
+type Strokes = BTreeMap<Handle, Stroke>;
+
 /// An edge's line at rest in the scene.
 struct Stroke {
     points: Vec<Vec2>,
@@ -469,7 +469,16 @@ fn stroke(object: &Placed, world: Affine) -> Result<Stroke, PrepareError> {
     Ok(Stroke { points, bounds })
 }
 
-fn strokes(state: &LayoutState) -> Result<BTreeMap<Handle, Stroke>, PrepareError> {
+/// What [`Space::beside`] looks at: every arrow's line, and the art. A drawing left as it was has
+/// none: only a new place needs them, and a line that isn't settled yet may still be off limits.
+fn around(state: &LayoutState) -> Result<Option<(Strokes, Vec<Rect>)>, PrepareError> {
+    match state.unplaced {
+        Unplaced::Move => Ok(Some((strokes(state)?, art(state)?))),
+        Unplaced::Leave => Ok(None),
+    }
+}
+
+fn strokes(state: &LayoutState) -> Result<Strokes, PrepareError> {
     let mut bases = BTreeMap::new();
     state
         .objects

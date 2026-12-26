@@ -1917,7 +1917,8 @@ which leaves the step's arrows, marks and entrances the rest.
 
 A step that fails with its things moved is prepared again with them unmoved, labels on their lines
 and callouts by the older rule: the named side, or the first of right, top, left and bottom inside
-the canvas, pushed inside it. Replay and a reopened
+the canvas, pushed inside it, built in the order they came. Nothing that only serves the new places
+runs then, since a check it makes could refuse a drawing that fits. Replay and a reopened
 drawing follow the same rules, even if a later removal hides the original overlap. When a saved
 drawing doesn't replay, all of it is replayed unmoved, so one saved before this rule still opens.
 `LayoutState::unplaced` remembers that, so the drawing's later steps leave their new things too.

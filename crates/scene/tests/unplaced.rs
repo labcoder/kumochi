@@ -65,14 +65,24 @@ fn reopen(scene: &SceneState, surface: SurfaceGeometry) -> LayoutState {
     .1
 }
 
-/// Draws the steps in turn, and checks the drawing reopened after each one is the same.
 fn draw(surface: SurfaceGeometry, steps: &[Vec<Value>]) -> Vec<LayoutState> {
+    let steps = steps.iter().enumerate();
+    draw_steps(
+        surface,
+        steps.map(|(index, put)| json!({"id":format!("s{index}"),"put":put})),
+    )
+}
+
+/// Draws the steps in turn, and checks the drawing reopened after each one is the same.
+fn draw_steps(
+    surface: SurfaceGeometry,
+    steps: impl IntoIterator<Item = Value>,
+) -> Vec<LayoutState> {
     let mut scene = scene(surface);
     let mut budget = GlobalBudget::default();
     let mut before = LayoutState::new(&scene);
     let mut drawn = Vec::new();
-    for (index, put) in steps.iter().enumerate() {
-        let value = json!({"id":format!("s{index}"),"put":put});
+    for (index, value) in steps.into_iter().enumerate() {
         before = prepared_on(&mut scene, &mut budget, &before, value, surface).after;
         let reopened = reopen(&scene, surface);
         assert_eq!(reopened.items(), before.items(), "reopened after {index}");
@@ -743,4 +753,43 @@ fn a_callout_in_a_group_keeps_off_a_shape_of_its_step_in_either_order() {
         let after = &draw(OVERLAY, &[put])[0];
         assert!(!words(after, "c").intersects(item(after, "s").bounds));
     }
+}
+
+#[test]
+fn a_step_that_only_fits_with_its_callout_beside_the_old_target_is_still_drawn() {
+    let steps = [
+        json!({"id":"one","put":[{"text":{"id":"t","at":[20,80],"align":"left","text":"X"}}]}),
+        json!({
+            "id":"two",
+            "put":[
+                {"callout":{"id":"c","target":{"ref":"t"},"side":"right","text":"X"}},
+                {"anim":{"target":"c","track":"x","ease":"linear","keys":[[0,0],[100,19800],[200,0]]}},
+            ],
+            "set":[{"target":"t","text":"abcdefghijklmnopqrstuvwxy"}],
+        }),
+    ];
+    let drawn = draw_steps(OVERLAY, steps);
+    assert_eq!(words(&drawn[1], "c").max().x, 100.0);
+}
+
+#[test]
+fn a_step_whose_arrow_only_fits_once_it_goes_around_a_box_is_still_drawn() {
+    let at =
+        |name: &str, by: [i32; 2]| json!({"anim":{"target":name,"track":"pos","keys":[[0,by]]}});
+    let steps = [
+        vec![
+            node("a", None),
+            node("b", None),
+            at("a", [-400, 364]),
+            at("b", [-192, 294]),
+            json!({"diagram":{"id":"g","box":[84,19942,200,58]}}),
+            node("m", Some("g")),
+        ],
+        vec![
+            arrow("a", "b", "x"),
+            json!({"edge":{"id":"zz","from":"a","to":"b"}}),
+            json!({"anim":{"target":"zz","track":"y","keys":[[0,19580]]}}),
+        ],
+    ];
+    draw(OVERLAY, &steps);
 }

@@ -53,7 +53,7 @@ pub(super) fn build(
     } else if let Some(at) = &callout.at {
         anchor(state, at, parent)?.0
     } else {
-        let at_side = |side| Rect::centered(side_center(target_rect, size, side), size);
+        let at_side = |side| side_center(target_rect, size, side);
         let named = callout.side.filter(|side| *side != Side::Center);
         let usual = named.unwrap_or(Side::Right);
         // Left in place, a callout keeps its named side, or takes the first of four on the canvas.
@@ -68,16 +68,15 @@ pub(super) fn build(
         let fits = |rect: &Rect| {
             surrounds(build.viewport, *rect) && !taken.iter().any(|other| rect.intersects(*other))
         };
-        let route = |rect: Rect, ()| {
+        let route = |rect: Rect, center| {
             let tip = target_rect.edge_toward(rect.center());
             let from = rect.edge_toward(tip);
             let clear = !taken.iter().any(|other| meets(from, tip, *other))
                 && !strokes.iter().any(|&(a, b)| meets(a, b, rect));
-            ((), clear)
+            (center, clear)
         };
-        first_clear(sides.map(|side| (at_side(side), ())), &fits, &route)
-            .map_or_else(|| at_side(usual), |(rect, ())| rect)
-            .center()
+        let places = sides.map(at_side).map(|at| (Rect::centered(at, size), at));
+        first_clear(places, &fits, &route).map_or_else(|| at_side(usual), |(_, center)| center)
     };
     let half = size * 0.5;
     center.x = center
