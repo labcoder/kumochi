@@ -227,10 +227,17 @@ new permission or a timer. These cases are left, and none of them sends a pictur
 checks above refused:
 
 - **A window of the app in front that comes forward by itself**, with no key or press. The pump
-  reads the frontmost window at the release and again before the first mark. One that arrives
-  between the release and the frame is in the picture, as a notification is on either system.
+  reads the frontmost window at the release, as the run is named and before the first mark's
+  step. One that arrives between the release and the frame is in the picture, as a notification
+  is on either system. A step can then wait a few seconds for its picture or its voice, and
+  nothing reads again in that wait: one that arrives in it is under the marks when they show.
   One that arrives while marks are up leaves them until the next key, press, scroll or switch,
-  or their time limit. If the window in front can't be read, no picture goes.
+  or their time limit.
+- **A window in front that can't be read.** At the release, no picture goes. At a later read
+  no marks show, and the picture may already have gone.
+- **A pinch, and Mission Control or Show Desktop opened by a swipe or a hot corner.** Neither
+  is a key, a press, a scroll or an app coming to the front, and a global monitor is documented
+  to hear no gesture. Marks stay as above, over a zoomed page or over Mission Control.
 - **Keys typed under secure input.** No watch starts while secure input is on. If a password
   field turns it on later, the keys typed there aren't heard, and marks stay as above.
 - **A lock or screen saver with no sleep.** Only sleep, the screens sleeping and the session
@@ -239,7 +246,8 @@ checks above refused:
   clears the marks either way.
 
 Unknown until a signed sitting on the Mac: whether trackpad momentum reaches the global monitor
-(the first scroll already counts), and whether a system panel that takes the keys while one of
+(the first scroll already counts), whether a magnify mask on that monitor hears a pinch, and
+whether a system panel that takes the keys while one of
 Kumochi's windows stays key (Spotlight) is heard after its opening key.
 
 ## Capture under a ticket
@@ -367,7 +375,6 @@ sequenceDiagram
   W->>W: expiry and size checks, then hold the frame
   W-->>B: Acquired(FrameMeta), then Complete, or a refusal
 ```
-
 
 ## macOS Screen Recording consent
 

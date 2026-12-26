@@ -5,7 +5,8 @@
 //! hears the dock's keys through an event tap once Input Monitoring is granted. It reads the pointer,
 //! the primary display, whether an app is full screen on it, the input counter and Reduce
 //! Transparency, and announces the peek's status; its sign-in entry stays off until a desk check,
-//! the screen watch answers dormant until its own step, and its microphone list reads Core Audio.
+//! its screen watch hears what macOS tells for one lease (`platform/screen_watch.rs`), and its
+//! microphone list reads Core Audio.
 
 use std::io::Write as _;
 use std::process::ExitCode;
@@ -135,7 +136,8 @@ impl Host for Mac {
 
     /// The dock's window, plain Esc, drawings and the dock's keys, which only the Dev build
     /// reaches: `start` refuses any other. Keys whose tap is refused, as without Input Monitoring,
-    /// tell the pump `KeysLost`. The pump fails the screen watch.
+    /// tell the pump `KeysLost`. The pump fails the screen watch until the Pointer role is wired,
+    /// with the capture's switches.
     const REPORT: Report =
         Report::wired(&[Role::Surfaces, Role::Escape, Role::Drawing, Role::Keys]);
 

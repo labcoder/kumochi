@@ -199,20 +199,34 @@ fn the_screen_watch_hears_each_key_before_the_hold_and_lost_keys_as_a_change() {
     disarm();
 }
 
-/// Mutation: answer for a tap that lost its keys.
+/// Mutations: answer for a tap that lost its keys, that has no port, whose port is disabled or
+/// whose grant reads refused now; act on what is read.
 #[test]
-fn only_a_live_tap_that_still_has_its_keys_hears() {
+fn only_a_live_tap_that_can_hear_now_hears() {
     assert!(!super::hears(), "no tap was made on this thread");
-    let tap = logged(&Log::default());
-    super::MADE.set(Rc::downgrade(&tap));
+    let hears = |tap: &Rc<Tap>| {
+        super::MADE.set(Rc::downgrade(tap));
+        super::hears()
+    };
+    assert!(!hears(&logged(&Log::default())), "a tap with no port");
+    let log = Log::default();
+    let (refused, asked) = on_port(&log, || false, true, true);
+    assert!(!hears(&refused), "a grant revoked with no notice yet");
+    let (disabled, _) = on_port(&log, || true, false, true);
+    assert!(!hears(&disabled), "a port disabled with no notice yet");
+    assert!(
+        log.borrow().is_empty() && asked.borrow().is_empty(),
+        "a read loses no keys and enables nothing"
+    );
+    let (tap, _) = on_port(&log, || true, true, true);
     assert_eq!(
-        super::hears(),
+        hears(&tap),
         !super::secure_input(),
         "a live tap hears unless secure input hides what is typed"
     );
     tap.lose(KeysRefused::NotGranted);
-    assert!(!super::hears(), "lost keys hear nothing");
-    let tap = logged(&Log::default());
+    assert!(!hears(&tap), "lost keys hear nothing");
+    let (tap, _) = on_port(&log, || true, true, true);
     super::MADE.set(Rc::downgrade(&tap));
     drop(tap);
     assert!(!super::hears(), "a dropped tap hears nothing");

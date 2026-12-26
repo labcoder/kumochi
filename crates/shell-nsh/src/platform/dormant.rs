@@ -381,6 +381,8 @@ mod tests {
 
     impl DormantAids for Idle {}
 
+    impl DormantWatch for Idle {}
+
     /// The Mac's keys are its own, and `macos.rs` checks its whole report.
     #[test]
     fn no_dormant_role_is_wired() {
@@ -435,18 +437,19 @@ mod tests {
             held: TalkHeld::default(),
             changed: Changed::default(),
         };
-        Os::screen_run(start, &route);
-        Os::screen_run(WatchAsk::Stop, &route);
+        Idle::screen_run(start, &route);
+        Idle::screen_run(WatchAsk::Stop, &route);
+        // `Gone`, which turns screen release off for the run: a dormant backend never has sources.
         assert!(matches!(
             heard.try_recv(),
             Ok(NativeEvent::WatchStarted {
                 lease: LeaseGeneration(7),
-                started: Err(_)
+                started: Err(Unstarted::Gone)
             })
         ));
         assert!(heard.is_empty(), "a stop is answered by nobody");
-        assert_eq!(Os::fullscreen_stop(), None);
-        assert!(matches!(Os::backdrop_start(route), Err(Unwatched)));
+        assert_eq!(Idle::fullscreen_stop(), None);
+        assert!(matches!(Idle::backdrop_start(route), Err(Unwatched)));
     }
 
     #[test]

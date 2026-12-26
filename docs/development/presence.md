@@ -1261,6 +1261,14 @@ between two activations, and the next notice names the app.
   `stop` between the publication's clearing and that destruction reads the registration as
   another component's and forgets it, and the destruction then removes it. The thread is
   not started again: no marks show until Kumochi restarts.
+- **Quit** sets a flag and then posts the window a close. A thread that hasn't published its
+  window yet sees the flag, destroys the window and ends. The UI never joins it.
+
+Run natively so far: the two ignored tests in `sources_tests.rs`, once each on Windows build
+10.0.26200. One registers the mouse to the thread's own window, removes it and leaves
+nothing; the other sees the registration go with the window. An isolated native shell test
+also exercised watch start and stop and mark expiry. These tests did not use real input or
+run a normal product session.
 
 ### The Mac's sources
 
@@ -1272,18 +1280,24 @@ and dropped at `stop`, all or none.
 | Source | Heard by | Registered | Counts when |
 |---|---|---|---|
 | Keys | The hold's own event tap (`macos/keys.rs`), which hands each event it decodes to the rule before the hold's delivery. There is no second tap | While the tap lives; inert unless a watch is armed | A key goes down while none of Kumochi's windows is key (`NSApplication.keyWindow`). The tap decodes no repeat, so a held talk key adds nothing |
-| Sleep, session, lost keys | The tap's `Reset`: will-sleep, the session resigning, a disabled tap, a revoked grant, the tap's drop | While the tap lives | Always |
+| Sleep, session, lost keys | The tap's `Reset`: will-sleep, the session resigning, a disabled tap, a revoked grant, the tap's drop. The watch adds no notice of its own for the first two | While the tap lives | Always |
 | Mouse | One global monitor (`NSEvent.addGlobalMonitorForEvents`) of button-down and scroll. AppKit sends it only other apps' events | `start` to `stop` | A scroll is a change. A press sets the click bit under `KeepShownMarksOnClick`, the change bit otherwise. A move, a drag and a button coming up aren't in the mask |
 | App in front | `NSWorkspaceDidActivateApplicationNotification`; `start` also reads the frontmost app once, which is no notice | `start` to `stop` | As on Windows, under `app_switch::Over`. The frontmost app is read when the notice is delivered |
-| Space, sleep, session | `NSWorkspaceActiveSpaceDidChangeNotification`, will-sleep, screens-did-sleep, session-did-resign | `start` to `stop` | Always, as a change: the app in front can be the same on the next Space, over another desktop |
+| Space, screens asleep | `NSWorkspaceActiveSpaceDidChangeNotification`, screens-did-sleep | `start` to `stop` | Always, as a change: the app in front can be the same on the next Space, over another desktop |
 | Display | `DisplayWatch` (`NSApplicationDidChangeScreenParametersNotification`) | `start` to `stop` | Always |
 
 - **`start`** says `NotNow`, and attaches nothing, unless the tap hears what is typed
-  (`keys::hears`): it lives, it still has its keys, and secure input is off. A quiet keyboard
+  (`keys::hears`): it lives, it still has its keys, its port is enabled, Input Monitoring reads
+  granted now, and secure input is off. The grant and the port are read without asking and
+  without acting: a revoke or a disabled port can come before its notice does. A quiet keyboard
   says nothing otherwise, and one of Kumochi's panels hands the keys back to the app behind it
   with no notice. It says `NotNow` too off the main thread or when AppKit gives no monitor. It
   never says `Gone`: secure input passes, and keys lost for good already fail the release in
   the pump (`KeysLost`).
+- **No held key is exempt.** Windows arms the rule with the talk keys the release still had
+  down, whose repeats are the hold's. The Mac's tap decodes no repeat, and a key that came up
+  between the release and the start was heard by no watch, so the Mac arms with none: the next
+  press of any key is a fresh one.
 - **One watch, one route.** `start` makes the closure its sources report to and hands them only a
   weak reference. `stop` drops the closure with the sources, so a notice or an event that
   arrives later reaches nothing, and never a newer watch's bit. The tests drive this with a
@@ -1294,17 +1308,12 @@ and dropped at `stop`, all or none.
   So NativeShell's pump reads the frontmost ordinary window of another app at the release and
   again before that release's first mark (`Watch::FRONT_WINDOW`, shell-core's
   `macos::front_window`: the window list's number, owner and layer, never a title), and reports
-  a difference with `Presenter::screen_changed`. A window it can't read counts as changed, so
-  no picture goes. What this leaves over is in
+  a difference with `Presenter::screen_changed`. Once the marks show, the window is forgotten
+  and nothing is read again. The read gives none when the list is empty or
+  one of its entries can't be read, since that entry may be the window in front; the list holds
+  only windows on screen, so the optional on-screen flag isn't asked for. A window it can't
+  read counts as changed. What this leaves over is in
   [screen.md](screen.md#what-the-macs-screen-watch-leaves-over).
-- **Quit** sets a flag and then posts the window a close. A thread that hasn't published its
-  window yet sees the flag, destroys the window and ends. The UI never joins it.
-
-Run natively so far: the two ignored tests in `sources_tests.rs`, once each on Windows build
-10.0.26200. One registers the mouse to the thread's own window, removes it and leaves
-nothing; the other sees the registration go with the window. An isolated native shell test
-also exercised watch start and stop and mark expiry. These tests did not use real input or
-run a normal product session.
 
 ## Held words after a lost brain
 

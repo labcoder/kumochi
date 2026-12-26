@@ -2586,7 +2586,8 @@ fn front_released(now: Instant) -> (Shell, Receiver<ControlToBrain>) {
 /// Another window in front since the release, or none that can be read, skips the hold's first
 /// mark: it is read again before the step that would show it, and as the run is named, when a
 /// step that came first is judged. The same window changes nothing. Mutations: don't read again
-/// at the step; don't read again at the name; take an unreadable window for the same one.
+/// at the step; don't read again at the name, or only after the waiting step was judged; take an
+/// unreadable window for the same one.
 #[test]
 fn another_window_in_front_before_the_first_mark_skips_it() {
     let hold = Some(RunOrigin::Hold { gesture: G1 });
@@ -2604,10 +2605,15 @@ fn another_window_in_front_before_the_first_mark_skips_it() {
         let told = if same { vec![] } else { vec![SceneId(10)] };
         assert_eq!(skipped(&heard), told, "{at_mark:?}");
 
-        let (mut shell, _heard) = front_released(now);
+        // A step that came before its run's name waits for it, and is judged as it is named.
+        let (mut shell, heard) = front_released(now);
+        shell.drive(|driver| driver.described(1, &Bounded::default()));
+        mark(&mut shell, 10, 2, PRIMARY);
         FRONT.set(at_mark);
         run_state(&mut shell, 2, hold);
-        assert_eq!(presenter(&shell).screen_unchanged(), same, "{at_mark:?}");
+        let shown = presenter(&shell).marks_shown();
+        assert_eq!(shown, same.then_some(RunId(2)), "named: {at_mark:?}");
+        assert_eq!(skipped(&heard), told, "named: {at_mark:?}");
     }
     FRONT.set(Some(7));
 }

@@ -58,13 +58,18 @@ pub(crate) fn host_at(point: [i32; 2]) -> Option<HostFacts> {
 
 /// The frontmost ordinary window of another app, by its number alone, which a release reads
 /// twice: macOS tells nobody when another window of the app in front comes forward by itself. 0
-/// while no other app has one on screen. None when the list can't be read: the menu bar and the
-/// Dock are always in it, so an empty one says nothing. Quartz, any thread.
+/// while no other app has one on screen. None when the list can't be read whole: the menu bar and
+/// the Dock are always in it, so an empty one says nothing, and an entry that can't be read may
+/// be the window in front. Quartz, any thread.
 #[must_use]
 pub fn front_window() -> Option<u32> {
     let own = i32::try_from(std::process::id()).ok()?;
-    let list = on_screen();
-    (!list.is_empty()).then(|| front(&list, own))
+    let list = CGWindowListCopyWindowInfo(
+        CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements,
+        0,
+    )?;
+    let count = list.len();
+    front(&listed(list), count, own)
 }
 
 /// Window `id` read again, while it's listed and still its process's. It's `Covered` while

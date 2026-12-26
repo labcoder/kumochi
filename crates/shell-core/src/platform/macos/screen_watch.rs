@@ -6,9 +6,10 @@
 //! there is no second tap, and no watch starts unless that one can hear what is typed. The rest
 //! is attached at `start` and dropped at `stop`: one global monitor of other apps' mouse presses
 //! and scrolls, never a move; the workspace's notices of an app coming to the front, the Space
-//! changing, the Mac or its screens going to sleep and the session resigning; and the displays
-//! changing. None asks for a permission, and nothing runs on a timer. All of it is heard on the
-//! main thread. A notice or an event that comes after its watch stopped does nothing.
+//! changing and the screens going to sleep; and the displays changing. The Mac going to sleep and
+//! the session resigning reach the rule through the tap, which resets on both. None asks for a
+//! permission, and nothing runs on a timer. All of it is heard on the main thread. A notice or
+//! an event that comes after its watch stopped does nothing.
 
 use std::ptr::NonNull;
 use std::rc::{Rc, Weak};
@@ -21,8 +22,7 @@ use objc2::runtime::AnyObject;
 use objc2_app_kit::{
     NSApplication, NSEvent, NSEventMask, NSEventType, NSWorkspace,
     NSWorkspaceActiveSpaceDidChangeNotification, NSWorkspaceDidActivateApplicationNotification,
-    NSWorkspaceScreensDidSleepNotification, NSWorkspaceSessionDidResignActiveNotification,
-    NSWorkspaceWillSleepNotification,
+    NSWorkspaceScreensDidSleepNotification,
 };
 
 use super::desktop::{DisplayWatch, Observer};
@@ -46,8 +46,8 @@ const PRESSES: NSEventMask = NSEventMask(
 pub enum Heard {
     /// A mouse button went down in another app's window.
     Press,
-    /// The wheel turned over another app's window, the Space changed, the Mac or its screens went
-    /// to sleep, the session resigned, or the displays changed.
+    /// The wheel turned over another app's window, the Space changed, the screens went to sleep
+    /// or the displays changed.
     Changed,
     /// An app came to the front: its process, or 0 when none can be named.
     Front(u32),
@@ -79,7 +79,7 @@ pub struct AppKit;
 /// One watch's monitor, notices and display watch, each removed as it drops.
 pub struct Attached {
     _monitor: Monitor,
-    _notices: [Observer; 5],
+    _notices: [Observer; 3],
     _displays: DisplayWatch,
 }
 
@@ -116,13 +116,11 @@ impl Native for AppKit {
         let monitor = NSEvent::addGlobalMonitorForEventsMatchingMask_handler(PRESSES, &press)?;
         let center = NSWorkspace::sharedWorkspace().notificationCenter();
         // SAFETY: constants AppKit exports.
-        let [front, space, sleep, screens, session] = unsafe {
+        let [front, space, screens] = unsafe {
             [
                 NSWorkspaceDidActivateApplicationNotification,
                 NSWorkspaceActiveSpaceDidChangeNotification,
-                NSWorkspaceWillSleepNotification,
                 NSWorkspaceScreensDidSleepNotification,
-                NSWorkspaceSessionDidResignActiveNotification,
             ]
         };
         let fronted = Weak::clone(&route);
@@ -137,13 +135,8 @@ impl Native for AppKit {
             let route = Weak::clone(&route);
             Observer::new(&center, name, move |_| tell(&route, Heard::Changed), mtm)
         };
-        let notices = [
-            front,
-            changed(space),
-            changed(sleep),
-            changed(screens),
-            changed(session),
-        ];
+        // Will-sleep and the session resigning are the tap's, which resets the rule on both.
+        let notices = [front, changed(space), changed(screens)];
         let displays = DisplayWatch::new(move || tell(&route, Heard::Changed), mtm);
         Some(Attached {
             _monitor: Monitor(monitor),
@@ -197,8 +190,10 @@ impl<N: Native> ScreenSources<N> {
 }
 
 impl<N: Native> Sources for ScreenSources<N> {
-    /// Never `Gone`: secure input passes, and keys lost for good are the pump's to fail.
-    fn start(&mut self, changed: Changed, held: TalkHeld) -> Result<(), Unstarted> {
+    /// Never `Gone`: secure input passes, and keys lost for good are the pump's to fail. The
+    /// release's held keys are left out: the tap decodes no repeat, so none needs an exemption,
+    /// and a key that came up since the release was heard by no watch.
+    fn start(&mut self, changed: Changed, _held: TalkHeld) -> Result<(), Unstarted> {
         self.stop();
         // A quiet keyboard says nothing unless the tap hears it: a panel of ours hands the keys
         // back to the app behind it with no notice.
@@ -221,7 +216,7 @@ impl<N: Native> Sources for ScreenSources<N> {
             .attach(Rc::downgrade(&route))
             .ok_or(Unstarted::NotNow)?;
         self.watch = Some((route, attached));
-        arm(changed, Arc::clone(&self.wake), held);
+        arm(changed, Arc::clone(&self.wake), TalkHeld::default());
         front(self.native.front(), Read::Seed);
         Ok(())
     }
@@ -367,6 +362,23 @@ mod tests {
         assert_eq!((bit.take(), bit.is_set(), wakes.len()), (true, false, 1));
     }
 
+    /// A talk key the release still had down may come up before the watch starts, where nothing
+    /// hears it, so its next press is a fresh one. Mutation: arm the rule with the release's keys.
+    #[test]
+    fn a_key_the_release_still_held_is_a_fresh_press_once_the_watch_starts() {
+        let mac = Fake::default();
+        let (mut sources, wakes) = sources(&mac, MouseTriggers::KeepShownMarksOnClick);
+        let bit = Changed::default();
+        let f6 = PhysicalKey::new(0x40);
+        let held = TalkHeld([f6, None, None, None]);
+        assert_eq!(sources.start(bit.clone(), held), Ok(()));
+        heard_for_test(Event::Key {
+            key: Key::Other(f6.expect("a key")),
+            edge: Edge::Down,
+        });
+        assert_eq!((bit.take(), wakes.len()), (true, 1));
+    }
+
     /// Mutation: arm the rule before the tap is asked, or before every source is attached.
     #[test]
     fn a_watch_with_a_deaf_tap_or_a_source_that_cannot_attach_does_not_start() {
@@ -441,7 +453,13 @@ mod tests {
             | NSEventMask::LeftMouseUp.0
             | NSEventMask::KeyDown.0;
         assert_eq!(PRESSES.0 & moves, 0);
-        assert_ne!(PRESSES.0 & NSEventMask::ScrollWheel.0, 0);
-        assert_ne!(PRESSES.0 & NSEventMask::LeftMouseDown.0, 0);
+        for heard in [
+            NSEventMask::ScrollWheel,
+            NSEventMask::LeftMouseDown,
+            NSEventMask::RightMouseDown,
+            NSEventMask::OtherMouseDown,
+        ] {
+            assert_ne!(PRESSES.0 & heard.0, 0);
+        }
     }
 }

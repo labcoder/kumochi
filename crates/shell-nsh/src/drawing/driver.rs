@@ -84,6 +84,7 @@ impl Driver<'_> {
             applied,
         ) {
             owner::scene_effects(self, effects);
+            self.marks_judged();
         }
     }
 
@@ -125,6 +126,7 @@ impl Driver<'_> {
             Instant::now(),
         );
         owner::scene_effects(self, effects);
+        self.marks_judged();
     }
 
     /// Any other data frame: its bytes, on its own connection only.

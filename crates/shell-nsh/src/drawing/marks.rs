@@ -94,6 +94,14 @@ impl Driver<'_> {
         }
     }
 
+    /// A step was judged: once the marks show, the window the release read is forgotten, so a
+    /// scene that takes their place later reads nothing.
+    pub(super) fn marks_judged(&mut self) {
+        if self.drawings.presenter.marks_shown().is_some() {
+            self.drawings.front = None;
+        }
+    }
+
     /// Before the watched release's first mark can show, the window it read in front is read
     /// again: another one there, or none that can be read, is a changed screen. Nothing is read
     /// once the marks show or the screen has changed.

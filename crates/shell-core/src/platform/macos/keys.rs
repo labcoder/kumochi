@@ -92,10 +92,15 @@ thread_local! {
 }
 
 /// Whether the tap made on this thread hears what is typed now, as the screen watch needs before
-/// it takes a quiet keyboard for an unchanged screen: the tap lives and still has its keys, and
-/// secure input, which hides what is typed from it, is off.
+/// it takes a quiet keyboard for an unchanged screen: the tap lives and still has its keys, its
+/// port is enabled, Input Monitoring reads granted now, and secure input, which hides what is
+/// typed from it, is off. Only a read: a revoke or a disabled port may come before its notice,
+/// and the tap's own check acts on it.
 pub(super) fn hears() -> bool {
-    MADE.with_borrow(|tap| tap.upgrade().is_some_and(|tap| !tap.gone.get())) && !secure_input()
+    let hears = |tap: Rc<Tap>| {
+        !tap.gone.get() && (tap.granted)() && tap.port.get().is_some_and(|port| port.enabled())
+    };
+    MADE.with_borrow(|tap| tap.upgrade().is_some_and(hears)) && !secure_input()
 }
 
 /// The tap's event mask: key down, key up and flags changed.
