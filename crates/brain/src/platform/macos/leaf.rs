@@ -20,14 +20,17 @@ use crate::shell_process::{Unconfirmed, Verdict};
 
 pub(in crate::platform) mod channel;
 mod parent_code;
+#[cfg(speech_leaf_fixture)]
+mod speech_fixture;
 
 use channel::{ADMISSION_FD, ADMIT_WAIT, Channel, LOCK_FD, Nonce};
 use parent_code::{AuditToken, code_matches, peer};
 
 /// Only the authenticated bootstrap can make a seat. No production route claims one yet.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug))]
 pub(in crate::platform) struct Seat {
-    parent: u32,
+    parent: AuditToken,
     role: LeafRole,
     launch: u64,
 }
@@ -135,7 +138,7 @@ fn exchange(
     }
     channel.acknowledge().map_err(|_| Refusal::Unverified)?;
     Ok(Seat {
-        parent,
+        parent: seen,
         role,
         launch,
     })

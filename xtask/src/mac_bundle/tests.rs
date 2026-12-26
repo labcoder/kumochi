@@ -992,7 +992,7 @@ fn signed_speech_inputs_are_opt_in_only_on_the_native_dev_fixture() {
     let selected = [fixture.as_slice(), libraries.as_slice()].concat();
     assert_eq!(
         parse(&selected).unwrap().features(),
-        Some(SPEECH_LEAF_FIXTURE)
+        Some("kumochi-brain/speech-leaf-libraries")
     );
     assert!(parse(&libraries).is_err());
     assert!(parse(&[&fixture[..1], &libraries].concat()).is_err());

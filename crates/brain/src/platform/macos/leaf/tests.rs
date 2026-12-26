@@ -195,7 +195,7 @@ fn a_healthy_exchange_returns_the_launch_and_acknowledges_the_brain() {
             || Ok(false)
         ),
         Ok(Seat {
-            parent: PARENT,
+            parent: token(PARENT, 1),
             role: ROLE,
             launch: LAUNCH
         })
