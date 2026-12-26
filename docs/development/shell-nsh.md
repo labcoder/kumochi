@@ -328,7 +328,7 @@ asked, as Windows does: `DisplayWatch` in shell-core's `platform::macos::desktop
 `NSApplicationDidChangeScreenParametersNotification` on the main queue, and `dock::displays_changed`
 cancels any bar drag and runs that Place again, reading the new work area and scale. A Hide forgets
 the position, so a hidden dock stays hidden, and a Place that failed is retried on the new desktop.
-The pump hears the result as `DockPlaced`. Capture exclusion still answers `Failed`.
+The pump hears the result as `DockPlaced`.
 The dock and the typing panel share the status level, so their order is the dock's to keep: a
 Place orders the dock directly behind the panel while the panel shows, and in front otherwise.
 A Reduce Transparency toggle posts the screen-parameters notification too (measured on macOS
@@ -3798,18 +3798,31 @@ Core's lease (`presence::exclusion::machine`) runs on the engine thread, in `cap
 UI thread answers its asks one window at a time (`platform/windows/capture.rs`). The asks go down
 the same first-in, first-out route as every other request, so one window's asks arrive in the order
 the lease took them. The engine holds a receipt only as a serial (`Held`); the window's affinity,
-which isn't `Send`, stays on the UI thread under it. Four slots have windows here: the dock (the
+which isn't `Send`, stays on the UI thread under it. Five slots have windows here: the dock (the
 main window the binding adopted, which its placements show), its hit proxy, the typing panel,
-and the pop-out (the normal conversation window, in `Slot::Threads`).
+the pop-out (the normal conversation window, in `Slot::Threads`), and Kumo's own window while he
+sits in one.
 Each is read at every ask with its destruction witness, so an exclude or restore acts only for the
 receipt its slot holds now, and a destroyed window answers `Gone`, which settles only that
 receipt. The drawing slot is the pump's (below), and every other slot answers that it has no window.
 
+The Mac answers in `platform/macos/binding.rs`, and its cover changes no window: the worker leaves
+the whole shell process out of a capture ([screen.md](screen.md#local-shell-exclusion)). Four slots
+have windows there: the dock, the typing panel, the pop-out and Kumo's own window. Each is read at
+every ask through its marker. A slot with no marker has no window. A marker that sits in no window
+of its own fails the ask rather than freeing its slot, so the lease never goes on without a surface
+that is arriving. Nothing is kept between asks: a snapshot's receipt carries nothing, an exclude
+answers done only while the marker still finds its window, and a restore has nothing to put back
+and answers done. The lease itself drops an answer that comes late. So the Mac leaves no
+restoration debt and never answers `Gone`. An ask off the UI thread fails. One limit: a window
+that closes between its snapshot and its exclude fails the lease, where Windows answers `Gone`
+and goes on, so that one picture doesn't go; the words still do.
+
 - A typing open that is only `Asked`, or a close awaiting its hidden receipt, refuses a capture;
   a shown panel is covered with the rest,
   and a shown panel the UI thread can't find fails the lease. The quit refuses every capture.
-- Kumo's own window and [his puffs' sheet](kumo.md#the-puff-trail) have no slot, so a capture and
-  [his pull](kumo.md#the-pull) refuse each other.
+- Kumo's own window is covered while he sits in it. [His puffs' sheet](kumo.md#the-puff-trail)
+  has no slot, so a capture and [his pull](kumo.md#the-pull) refuse each other.
 - Typing and host handoffs do not open a new surface while a published capture can still take a
   frame. Invalidating its display, watch or link cancels the capture without restoring affinity
   early. A matching capture end or the original lease deadline releases that protection; a queued
@@ -3906,8 +3919,13 @@ The acknowledgement names the lease it started, and is made by `platform/screen_
 `answer`, which every system's adapter shares: it starts nothing when the bit is already set or
 no sources are ready, and stops them again when the pump is gone. Release readiness also requires an open
 matching session and input, unexpired cover, and unchanged watch and display generations.
-The proxy invalidates its old display bit on a display or DPI change or destruction, before
-notifying the pump. Without the drawing owner reading these bits never clears them, so a queued wake or
+The display's bit is a marker that each system's dock keeps in `platform/screen_watch.rs`'s
+`Display`. The pump is told of one when the dock is first placed, and refuses a capture until
+then or once it is set. A Place sets the old marker, and the dock it leaves placed gets the
+next; a dock that hides has none. On Windows the proxy also sets and replaces it on a display or
+DPI change, and sets it at its destruction, before notifying the pump. On the Mac a display
+change replaces a placed dock's marker first too, then places the dock again; inside a bar
+preview's move that Place waits for the move's end. Without the drawing owner reading these bits never clears them, so a queued wake or
 late acknowledgement can't hide a change, and revocation stops the sources and restores the
 covered windows. With the drawing owner the release watch reads the presenter's watch instead, and
 revocation restores the windows and leaves the sources to it ([Screen marks](#screen-marks)). A

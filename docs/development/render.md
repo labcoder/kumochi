@@ -1208,9 +1208,10 @@ holds the object. No test makes a window or a panel.
   read, and once after the open for a change before the panel observed them, so the read after each
   wait allocates nothing. `blank` and `attach` answer true with no hop: the layer joined its root on
   main, and the hide that follows a blank orders the panel out. `visible` reads the lane's occlusion
-  for the current generation. `exclude` answers refused and `restore` true: the Mac's capture leaves
-  the shell process out through its content filter, and until that capture is active nothing proves
-  the cover.
+  for the current generation. `exclude` answers covered and `restore` true, and neither changes
+  the panel: the Mac's capture leaves the whole shell process out through its content filter
+  ([screen.md](screen.md#local-shell-exclusion)), and main made the panel in that process. So a host
+  opens under a lease on the Mac as it does on Windows.
 - **Occlusion notes.** The panel observes `NSWindowDidChangeOcclusionStateNotification` with no
   queue, so AppKit runs the block on main as it posts. The block keeps the panel's
   `occlusionState` for its generation, then signals the stage's wait once the wait has handed

@@ -19,7 +19,7 @@ mod calendar;
     all(not(windows), not(test)),
     expect(
         dead_code,
-        reason = "only Windows' backend sees an excluded window destroyed until the Mac's (C7)"
+        reason = "only Windows' backend sees an excluded window destroyed: the Mac's cover changes none"
     )
 )]
 #[path = "../capture.rs"]
