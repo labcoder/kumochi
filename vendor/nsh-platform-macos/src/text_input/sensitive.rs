@@ -46,9 +46,13 @@ impl Draft {
         epoch == self.epoch
     }
 
-    fn show(&mut self, shown: bool) {
+    fn show(&mut self, shown: bool) -> bool {
+        if shown && self.text.as_str().is_empty() {
+            return false;
+        }
         self.shown = shown;
         self.epoch = next_epoch();
+        true
     }
 
     fn take(&mut self) -> SensitiveText {
@@ -306,29 +310,14 @@ fn show(ticket: Ticket, shown: bool, live: Permit<'_>) -> Result<SensitiveState,
         if shown { Access::Pair } else { Access::Host },
         live,
     )?;
-    if shown && (field.paste_pending() || !field.state().filled) {
+    if shown && field.paste_pending() {
         return Err(Refused::Stale);
     }
-    Ok(field.update(|draft| draft.show(shown)).1)
+    let (accepted, state) = field.update(|draft| draft.show(shown));
+    accepted.then_some(state).ok_or(Refused::Stale)
 }
 
 impl Editors for MacEditors {
-    fn take(&self, ticket: Ticket) -> Result<(SensitiveText, SensitiveState), Refused> {
-        Ok(checked(ticket, Access::Host, None)?.update(Draft::take))
-    }
-
-    fn take_if(
-        &self,
-        ticket: Ticket,
-        live: &dyn Fn() -> bool,
-    ) -> Result<(SensitiveText, SensitiveState), Refused> {
-        let field = checked(ticket, Access::Host, Some(live))?;
-        if field.paste_pending() {
-            return Err(Refused::Stale);
-        }
-        Ok(field.update(Draft::take))
-    }
-
     fn take_into_if(
         &self,
         ticket: Ticket,

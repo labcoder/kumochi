@@ -180,10 +180,6 @@ fn mounted(f: fn(Editor)) -> (Core<crate::platform::TextEngine>, [nsh_core::Node
 struct EditorCalls(RefCell<Vec<(&'static str, Ticket)>>);
 
 impl sensitive::Editors for EditorCalls {
-    fn take(&self, _: Ticket) -> Result<(SensitiveText, SensitiveState), Refused> {
-        Err(Refused::Unsupported)
-    }
-
     fn fill(&self, _: Ticket, _: &SensitiveText) -> Result<SensitiveState, Refused> {
         Err(Refused::Unsupported)
     }

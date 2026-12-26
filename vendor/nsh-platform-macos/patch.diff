@@ -4404,10 +4404,10 @@ index c6bf889..e7ab1b8 100644
      };
 diff --git a/src/text_input/sensitive.rs b/src/text_input/sensitive.rs
 new file mode 100644
-index 0000000..e8309a8
+index 0000000..6a64793
 --- /dev/null
 +++ b/src/text_input/sensitive.rs
-@@ -0,0 +1,934 @@
+@@ -0,0 +1,923 @@
 +// Added for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
 +//! A single-line responder without a field editor, undo storage or a text input client.
 +
@@ -4456,9 +4456,13 @@ index 0000000..e8309a8
 +        epoch == self.epoch
 +    }
 +
-+    fn show(&mut self, shown: bool) {
++    fn show(&mut self, shown: bool) -> bool {
++        if shown && self.text.as_str().is_empty() {
++            return false;
++        }
 +        self.shown = shown;
 +        self.epoch = next_epoch();
++        true
 +    }
 +
 +    fn take(&mut self) -> SensitiveText {
@@ -4716,29 +4720,14 @@ index 0000000..e8309a8
 +        if shown { Access::Pair } else { Access::Host },
 +        live,
 +    )?;
-+    if shown && (field.paste_pending() || !field.state().filled) {
++    if shown && field.paste_pending() {
 +        return Err(Refused::Stale);
 +    }
-+    Ok(field.update(|draft| draft.show(shown)).1)
++    let (accepted, state) = field.update(|draft| draft.show(shown));
++    accepted.then_some(state).ok_or(Refused::Stale)
 +}
 +
 +impl Editors for MacEditors {
-+    fn take(&self, ticket: Ticket) -> Result<(SensitiveText, SensitiveState), Refused> {
-+        Ok(checked(ticket, Access::Host, None)?.update(Draft::take))
-+    }
-+
-+    fn take_if(
-+        &self,
-+        ticket: Ticket,
-+        live: &dyn Fn() -> bool,
-+    ) -> Result<(SensitiveText, SensitiveState), Refused> {
-+        let field = checked(ticket, Access::Host, Some(live))?;
-+        if field.paste_pending() {
-+            return Err(Refused::Stale);
-+        }
-+        Ok(field.update(Draft::take))
-+    }
-+
 +    fn take_into_if(
 +        &self,
 +        ticket: Ticket,
@@ -5344,10 +5333,10 @@ index 0000000..e8309a8
 +mod tests;
 diff --git a/src/text_input/sensitive/tests.rs b/src/text_input/sensitive/tests.rs
 new file mode 100644
-index 0000000..d34cf43
+index 0000000..394453f
 --- /dev/null
 +++ b/src/text_input/sensitive/tests.rs
-@@ -0,0 +1,1509 @@
+@@ -0,0 +1,1517 @@
 +// Added for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
 +use super::*;
 +
@@ -5386,6 +5375,14 @@ index 0000000..d34cf43
 +    assert!(!draft.state(1).filled && !draft.state(1).shown);
 +    assert_eq!(draft.selection(), (0, 0));
 +    assert_eq!(draft.take().as_str(), "");
++}
++
++#[test]
++fn sensitive_show_refuses_an_empty_draft_without_moving_its_ticket() {
++    let mut draft = Draft::new();
++    let before = draft.state(1);
++    assert!(!draft.show(true));
++    assert_eq!(draft.state(1), before);
 +}
 +
 +#[test]

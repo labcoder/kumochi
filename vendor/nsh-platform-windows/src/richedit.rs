@@ -1078,23 +1078,6 @@ impl Editor {
         done
     }
 
-    /// The text of a sensitive input, lines broken by `\n`
-    /// ([`Editor::with_text_wiped`]).
-    pub(crate) fn sensitive_text(&self) -> Option<nsh_core::sensitive::SensitiveText> {
-        self.with_text_wiped(|units| {
-            // A unit is at most three bytes of UTF-8: the text never reallocates.
-            let mut text = String::with_capacity(units.len() * 3);
-            for c in char::decode_utf16(units.iter().copied()) {
-                text.push(match c {
-                    Ok('\r') => '\n',
-                    Ok(c) => c,
-                    Err(_) => char::REPLACEMENT_CHARACTER,
-                });
-            }
-            nsh_core::sensitive::SensitiveText::new(text)
-        })
-    }
-
     /// The vertical scroll: minimum, maximum, position and page (pixels).
     pub(crate) fn vscroll(&self) -> (i32, i32, i32, i32) {
         let (mut min, mut max, mut pos, mut page) = (0, 0, 0, 0);

@@ -39,6 +39,14 @@ fn sensitive_show_fill_and_take_each_retire_the_previous_ticket() {
 }
 
 #[test]
+fn sensitive_show_refuses_an_empty_draft_without_moving_its_ticket() {
+    let mut draft = Draft::new();
+    let before = draft.state(1);
+    assert!(!draft.show(true));
+    assert_eq!(draft.state(1), before);
+}
+
+#[test]
 fn sensitive_deleting_the_last_character_masks_the_next_draft() {
     let mut draft = Draft::new();
     draft.type_text(&NSString::from_str("x"), None);

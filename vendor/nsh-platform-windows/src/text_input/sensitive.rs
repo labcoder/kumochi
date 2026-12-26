@@ -674,22 +674,30 @@ pub(super) struct WindowsEditors;
 type Permit<'a> = Option<&'a dyn Fn() -> bool>;
 
 impl WindowsEditors {
-    fn take_draft<T>(
+    fn take_draft(
         ticket: Ticket,
         permit: Permit<'_>,
-        read: impl FnOnce(&Editor) -> Option<T>,
-    ) -> Result<(T, SensitiveState), Refused> {
+        into: &mut [u8],
+    ) -> Result<(Took, SensitiveState), Refused> {
         let (view, input) = find(ticket)?;
         input.check(ticket, Access::Host, permit)?;
         if input.paste_pending() || input.is_composing() {
             return Err(Refused::Stale);
         }
-        let text = input.with_editor(read).flatten().ok_or(Refused::Stale)?;
-        if input.paste_pending() || input.is_composing() {
-            return Err(Refused::Stale);
-        }
-        input.check(ticket, Access::Host, permit)?;
-        Ok((text, consume(&view, &input)?))
+        let took = input
+            .with_editor(|e| e.with_text_wiped(|units| write_draft(units, into)))
+            .flatten()
+            .ok_or(Refused::Stale)??;
+        let clear = || {
+            if input.paste_pending() || input.is_composing() {
+                return Err(Refused::Stale);
+            }
+            input.check(ticket, Access::Host, permit)?;
+            consume(&view, &input)
+        };
+        clear()
+            .map(|state| (took, state))
+            .inspect_err(|_| into.fill(0))
     }
 
     fn fill_draft(
@@ -745,32 +753,13 @@ impl WindowsEditors {
 }
 
 impl Editors for WindowsEditors {
-    fn take(&self, ticket: Ticket) -> Result<(SensitiveText, SensitiveState), Refused> {
-        Self::take_draft(ticket, None, Editor::sensitive_text)
-    }
-    fn take_if(
-        &self,
-        ticket: Ticket,
-        live: &dyn Fn() -> bool,
-    ) -> Result<(SensitiveText, SensitiveState), Refused> {
-        Self::take_draft(ticket, Some(live), Editor::sensitive_text)
-    }
     fn take_into_if(
         &self,
         ticket: Ticket,
         into: &mut [u8],
         live: &dyn Fn() -> bool,
     ) -> Result<(Took, SensitiveState), Refused> {
-        let mut written = false;
-        let result = Self::take_draft(ticket, Some(live), |e| {
-            let took = e.with_text_wiped(|units| write_draft(units, into))?.ok()?;
-            written = true;
-            Some(took)
-        });
-        if written && result.is_err() {
-            into.fill(0);
-        }
-        result
+        Self::take_draft(ticket, Some(live), into)
     }
     fn fill(&self, ticket: Ticket, text: &SensitiveText) -> Result<SensitiveState, Refused> {
         Self::fill_draft(ticket, text, None)

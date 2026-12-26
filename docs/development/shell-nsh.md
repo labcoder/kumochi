@@ -5349,7 +5349,7 @@ a repeat, whose modifiers can come after the letter) and no code, and any other 
 passes only if it holds no string. On every node `SensitiveChange` carries exactly `filled`,
 `shown`, a whole `epoch` and a whole `visit`. The visit identifies the editor across edits,
 focus changes, takes and clears. `PasteRequest` carries nothing. The operations are
-`take`, guarded `take_into`, `fill`, `show` and `clear`. Each runs in order on the main thread after the turn that asked
+guarded `take_into`, `fill`, `show` and `clear`. Each runs in order on the main thread after the turn that asked
 (`run_on_main_thread`). A fill that runs at or past its deadline, on that thread's clock, is refused as `Stale` before the
 input changes. For a revocable operation, `sensitive::guarded(ticket, live)` checks the caller's
 permit on that thread and passes it to the backend to check again at mutation, including the
@@ -5473,8 +5473,8 @@ The dormant Windows binding associates one empty read-only editor with distinct 
 and Submit buttons in the same root. Either wrapper can initially be hidden; activation still
 requires a visible, enabled control. Submit is not a member of the reveal focus pair.
 The shell supplies the host check and a separate mount, visit and session lifetime. The panel
-also needs its confirmed opening. A bound draft refuses unguarded take, fill and show.
-Guarded take allows a submit button to own focus, fill requires the original focused selection,
+also needs its confirmed opening. A bound draft refuses unguarded fill and show.
+`take_into` allows a submit button to own focus, fill requires the original focused selection,
 and reveal requires focus in the pair. Each rechecks the caller's permit just before mutation.
 Revocation retires the editor before the next batch or main-thread request; redraw also checks
 the lifetime. The motion cache excludes subtrees containing a drawable sensitive editor so an

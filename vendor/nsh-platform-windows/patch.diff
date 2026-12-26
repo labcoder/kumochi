@@ -5636,7 +5636,7 @@ index 81580bb..5a4b9a2 100644
          crate::text_input::window_focus(&surface, true);
  
 diff --git a/src/richedit.rs b/src/richedit.rs
-index 1edd4d9..6067076 100644
+index 1edd4d9..ec24329 100644
 --- a/src/richedit.rs
 +++ b/src/richedit.rs
 @@ -1,3 +1,4 @@
@@ -5905,7 +5905,7 @@ index 1edd4d9..6067076 100644
          }
          ok
      }
-@@ -921,13 +1034,67 @@ impl Editor {
+@@ -921,13 +1034,50 @@ impl Editor {
      /// takes in, is left out.
      pub(crate) fn selection(&self) -> (u32, u32) {
          let len = if self.host().props.borrow().bits & TXTBIT_RICHTEXT != 0 {
@@ -5954,27 +5954,10 @@ index 1edd4d9..6067076 100644
 +        done
 +    }
 +
-+    /// The text of a sensitive input, lines broken by `\n`
-+    /// ([`Editor::with_text_wiped`]).
-+    pub(crate) fn sensitive_text(&self) -> Option<nsh_core::sensitive::SensitiveText> {
-+        self.with_text_wiped(|units| {
-+            // A unit is at most three bytes of UTF-8: the text never reallocates.
-+            let mut text = String::with_capacity(units.len() * 3);
-+            for c in char::decode_utf16(units.iter().copied()) {
-+                text.push(match c {
-+                    Ok('\r') => '\n',
-+                    Ok(c) => c,
-+                    Err(_) => char::REPLACEMENT_CHARACTER,
-+                });
-+            }
-+            nsh_core::sensitive::SensitiveText::new(text)
-+        })
-+    }
-+
      /// The vertical scroll: minimum, maximum, position and page (pixels).
      pub(crate) fn vscroll(&self) -> (i32, i32, i32, i32) {
          let (mut min, mut max, mut pos, mut page) = (0, 0, 0, 0);
-@@ -966,9 +1133,10 @@ impl Editor {
+@@ -966,9 +1116,10 @@ impl Editor {
      }
  
      /// The farthest the text scrolls down (pixels): the last line at the
@@ -5988,7 +5971,7 @@ index 1edd4d9..6067076 100644
      pub(crate) fn scroll_limit(&self) -> i32 {
          let (min, max, _, page) = self.vscroll();
          let page = if page > 0 {
-@@ -1707,7 +1875,9 @@ unsafe extern "system" fn tx_get_para_format(this: This, out: *mut *const PARAFO
+@@ -1707,7 +1858,9 @@ unsafe extern "system" fn tx_get_para_format(this: This, out: *mut *const PARAFO
  unsafe extern "system" fn tx_get_sys_color(this: This, index: i32) -> COLORREF {
      // COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT.
      // SAFETY: a live host.
@@ -5999,7 +5982,7 @@ index 1edd4d9..6067076 100644
          match index {
              13 => return back,
              14 => return text,
-@@ -1793,6 +1963,10 @@ unsafe extern "system" fn tx_notify(this: This, code: u32, _: *mut c_void) -> HR
+@@ -1793,6 +1946,10 @@ unsafe extern "system" fn tx_notify(this: This, code: u32, _: *mut c_void) -> HR
      match code {
          EN_CHANGE => {
              notes.changed = true;
@@ -6010,7 +5993,7 @@ index 1edd4d9..6067076 100644
              host.visual_dirty.set(true);
              host.text_empty.set(None);
          }
-@@ -1863,6 +2037,8 @@ unsafe extern "system" fn tx_notify(this: This, code: u32, _: *mut c_void) -> HR
+@@ -1863,6 +2020,8 @@ unsafe extern "system" fn tx_notify(this: This, code: u32, _: *mut c_void) -> HR
              } else {
                  notes.composition_ended_unseen = true;
              }
@@ -6019,7 +6002,7 @@ index 1edd4d9..6067076 100644
          }
          _ => return S_OK,
      }
-@@ -2035,6 +2211,46 @@ mod tests {
+@@ -2035,6 +2194,46 @@ mod tests {
          e.send(EM_REPLACESEL, 1, wide.as_ptr() as isize);
      }
  
@@ -11285,7 +11268,7 @@ index 0000000..52fdf7b
 +    }
 +}
 diff --git a/src/text_input.rs b/src/text_input.rs
-index d0da5e7..3423be1 100644
+index d0da5e7..28e69f8 100644
 --- a/src/text_input.rs
 +++ b/src/text_input.rs
 @@ -1,3 +1,4 @@
@@ -11453,7 +11436,7 @@ index d0da5e7..3423be1 100644
  
      /// The text, its line breaks `\n`, in UTF-16 units.
      fn units(&self) -> Vec<u16> {
-+        // A sensitive input's text leaves RichEdit only through `sensitive::WindowsEditors::take`.
++        // A sensitive input's text leaves RichEdit only through the guarded take.
 +        if self.is_sensitive() {
 +            return Vec::new();
 +        }
@@ -15253,10 +15236,10 @@ index d546ac2..164d140 100644
  
 diff --git a/src/text_input/sensitive.rs b/src/text_input/sensitive.rs
 new file mode 100644
-index 0000000..76b4470
+index 0000000..7d89aed
 --- /dev/null
 +++ b/src/text_input/sensitive.rs
-@@ -0,0 +1,844 @@
+@@ -0,0 +1,833 @@
 +// Added for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
 +//! Windows' [`Editors`]. RichEdit owns the draft; the app receives state, never text events.
 +
@@ -15933,22 +15916,30 @@ index 0000000..76b4470
 +type Permit<'a> = Option<&'a dyn Fn() -> bool>;
 +
 +impl WindowsEditors {
-+    fn take_draft<T>(
++    fn take_draft(
 +        ticket: Ticket,
 +        permit: Permit<'_>,
-+        read: impl FnOnce(&Editor) -> Option<T>,
-+    ) -> Result<(T, SensitiveState), Refused> {
++        into: &mut [u8],
++    ) -> Result<(Took, SensitiveState), Refused> {
 +        let (view, input) = find(ticket)?;
 +        input.check(ticket, Access::Host, permit)?;
 +        if input.paste_pending() || input.is_composing() {
 +            return Err(Refused::Stale);
 +        }
-+        let text = input.with_editor(read).flatten().ok_or(Refused::Stale)?;
-+        if input.paste_pending() || input.is_composing() {
-+            return Err(Refused::Stale);
-+        }
-+        input.check(ticket, Access::Host, permit)?;
-+        Ok((text, consume(&view, &input)?))
++        let took = input
++            .with_editor(|e| e.with_text_wiped(|units| write_draft(units, into)))
++            .flatten()
++            .ok_or(Refused::Stale)??;
++        let clear = || {
++            if input.paste_pending() || input.is_composing() {
++                return Err(Refused::Stale);
++            }
++            input.check(ticket, Access::Host, permit)?;
++            consume(&view, &input)
++        };
++        clear()
++            .map(|state| (took, state))
++            .inspect_err(|_| into.fill(0))
 +    }
 +
 +    fn fill_draft(
@@ -16004,32 +15995,13 @@ index 0000000..76b4470
 +}
 +
 +impl Editors for WindowsEditors {
-+    fn take(&self, ticket: Ticket) -> Result<(SensitiveText, SensitiveState), Refused> {
-+        Self::take_draft(ticket, None, Editor::sensitive_text)
-+    }
-+    fn take_if(
-+        &self,
-+        ticket: Ticket,
-+        live: &dyn Fn() -> bool,
-+    ) -> Result<(SensitiveText, SensitiveState), Refused> {
-+        Self::take_draft(ticket, Some(live), Editor::sensitive_text)
-+    }
 +    fn take_into_if(
 +        &self,
 +        ticket: Ticket,
 +        into: &mut [u8],
 +        live: &dyn Fn() -> bool,
 +    ) -> Result<(Took, SensitiveState), Refused> {
-+        let mut written = false;
-+        let result = Self::take_draft(ticket, Some(live), |e| {
-+            let took = e.with_text_wiped(|units| write_draft(units, into))?.ok()?;
-+            written = true;
-+            Some(took)
-+        });
-+        if written && result.is_err() {
-+            into.fill(0);
-+        }
-+        result
++        Self::take_draft(ticket, Some(live), into)
 +    }
 +    fn fill(&self, ticket: Ticket, text: &SensitiveText) -> Result<SensitiveState, Refused> {
 +        Self::fill_draft(ticket, text, None)
@@ -16643,10 +16615,10 @@ index 0000000..64ecfb9
 +}
 diff --git a/src/text_input/sensitive/tests.rs b/src/text_input/sensitive/tests.rs
 new file mode 100644
-index 0000000..39275aa
+index 0000000..360e035
 --- /dev/null
 +++ b/src/text_input/sensitive/tests.rs
-@@ -0,0 +1,2666 @@
+@@ -0,0 +1,2689 @@
 +// Added for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
 +use nsh_core::{
 +    Command, EventMask, EventPayload, InputConfig, MountItem, NodeId, PasteBehavior, ROOT_ID,
@@ -16675,6 +16647,29 @@ index 0000000..39275aa
 +pub(crate) mod pump;
 +mod typing;
 +
++impl WindowsEditors {
++    fn take(&self, ticket: Ticket) -> Result<(SensitiveText, SensitiveState), Refused> {
++        self.read_fixture(ticket, None)
++    }
++
++    fn read_fixture(
++        &self,
++        ticket: Ticket,
++        permit: Permit<'_>,
++    ) -> Result<(SensitiveText, SensitiveState), Refused> {
++        let mut bytes = vec![0; 2048];
++        let (took, state) = match permit {
++            Some(live) => self.take_into_if(ticket, &mut bytes, live),
++            None => Self::take_draft(ticket, None, &mut bytes),
++        }?;
++        let Took::Draft { len } = took else {
++            return Err(Refused::TooLong);
++        };
++        bytes.truncate(len);
++        Ok((SensitiveText::new(String::from_utf8(bytes).unwrap()), state))
++    }
++}
++
 +#[test]
 +fn guarded_operations_require_a_bound_native_owner() {
 +    let s = Surface::new(Default::default());
@@ -16691,7 +16686,7 @@ index 0000000..39275aa
 +        Err(Refused::Stale)
 +    );
 +    assert!(matches!(
-+        WindowsEditors.take_if(t, &|| true),
++        WindowsEditors.take_into_if(t, &mut [0; 8], &|| true),
 +        Err(Refused::Stale)
 +    ));
 +    assert_eq!(text(WindowsEditors.take(t)), Ok(String::new()));
@@ -16737,7 +16732,7 @@ index 0000000..39275aa
 +                        sensitive::fill(current, SensitiveText::new("late".into()), deadline);
 +                    advance.await.unwrap();
 +                    let late = late.await.unwrap();
-+                    let original = sensitive::take(current).await.unwrap();
++                    let original = run_on_main_thread(move || WindowsEditors.take(current)).await.unwrap();
 +                    *DONE.lock().unwrap() = Some(
 +                        late == Err(Refused::Stale)
 +                            && original.is_ok_and(|(draft, _)| draft.as_str() == MARKER),
@@ -19315,10 +19310,10 @@ index 0000000..39275aa
 +}
 diff --git a/src/text_input/sensitive/tests/binding.rs b/src/text_input/sensitive/tests/binding.rs
 new file mode 100644
-index 0000000..c6ebea3
+index 0000000..3c9eb5a
 --- /dev/null
 +++ b/src/text_input/sensitive/tests/binding.rs
-@@ -0,0 +1,1164 @@
+@@ -0,0 +1,1177 @@
 +use std::sync::{
 +    Arc, Weak as Lease,
 +    atomic::{AtomicU64, Ordering},
@@ -19581,7 +19576,7 @@ index 0000000..c6ebea3
 +    let empty = editor.sensitive.get().unwrap();
 +    assert!(!empty.shown && !empty.filled && empty.epoch > shown.epoch);
 +    assert!(matches!(
-+        WindowsEditors.take_if(ticket(161, shown), &|| true),
++        WindowsEditors.read_fixture(ticket(161, shown), Some(&|| true)),
 +        Err(Refused::Stale)
 +    ));
 +    assert!(!crate::access::activate(&s, &eye));
@@ -19601,7 +19596,7 @@ index 0000000..c6ebea3
 +    assert_eq!(accepted, ticket(161, filled));
 +    assert!(
 +        WindowsEditors
-+            .take_if(accepted, &|| true)
++            .read_fixture(accepted, Some(&|| true))
 +            .unwrap()
 +            .0
 +            .as_str()
@@ -19711,7 +19706,7 @@ index 0000000..c6ebea3
 +    assert_eq!(epoch, old.epoch);
 +    assert_eq!(lease.strong_count(), 1);
 +    assert!(matches!(
-+        WindowsEditors.take_if(ticket(161, old), &|| true),
++        WindowsEditors.read_fixture(ticket(161, old), Some(&|| true)),
 +        Err(Refused::Stale)
 +    ));
 +    let filled = WindowsEditors
@@ -19724,7 +19719,7 @@ index 0000000..c6ebea3
 +    assert!(s.take_events().is_empty());
 +    assert_eq!(owner.submission.get(), None);
 +    assert!(matches!(
-+        WindowsEditors.take_if(ticket(161, old), &|| true),
++        WindowsEditors.read_fixture(ticket(161, old), Some(&|| true)),
 +        Err(Refused::Stale)
 +    ));
 +    point_at(&s, 220., PointerKind::Down);
@@ -19736,7 +19731,9 @@ index 0000000..c6ebea3
 +    ));
 +    let submitted = owner.submission.take().unwrap();
 +    assert_eq!(submitted, ticket(161, filled));
-+    let (taken, empty) = WindowsEditors.take_if(submitted, &|| true).unwrap();
++    let (taken, empty) = WindowsEditors
++        .read_fixture(submitted, Some(&|| true))
++        .unwrap();
 +    assert!(taken.as_str() == "b");
 +    assert!(!empty.filled);
 +    blur_all(&s);
@@ -19793,7 +19790,9 @@ index 0000000..c6ebea3
 +    assert!(owner.receipt.borrow().is_none());
 +    assert!(s.take_events().is_empty());
 +    let submitted = owner.submission.take().unwrap();
-+    let (taken, _) = WindowsEditors.take_if(submitted, &|| true).unwrap();
++    let (taken, _) = WindowsEditors
++        .read_fixture(submitted, Some(&|| true))
++        .unwrap();
 +    assert!(taken.as_str() == MARKER);
 +    blur_all(&s);
 +}
@@ -19870,7 +19869,7 @@ index 0000000..c6ebea3
 +        let log = s.take_events();
 +        let hidden = crate::access::activate(&s, &eye);
 +        let (taken, empty) = WindowsEditors
-+            .take_if(accepted, &|| owner.submission.get() == Some(accepted))
++            .read_fixture(accepted, Some(&|| owner.submission.get() == Some(accepted)))
 +            .unwrap();
 +        assert!(taken.as_str() == MARKER);
 +        assert!(!hidden && !empty.shown && !empty.filled);
@@ -19891,7 +19890,7 @@ index 0000000..c6ebea3
 +            }
 +        );
 +        assert!(matches!(
-+            WindowsEditors.take_if(accepted, &|| true),
++            WindowsEditors.read_fixture(accepted, Some(&|| true)),
 +            Err(Refused::Stale)
 +        ));
 +        blur_all(&s);
@@ -19915,13 +19914,20 @@ index 0000000..c6ebea3
 +    let current = heard(&s, &mut Log::new(), 161);
 +    assert!(current.filled && !current.shown && current.epoch > original.epoch);
 +    assert!(matches!(
-+        WindowsEditors.take_if(original, &|| true),
++        WindowsEditors.read_fixture(original, Some(&|| true)),
 +        Err(Refused::Stale)
 +    ));
 +    assert!(crate::access::activate(&s, &s.view(166).unwrap()));
 +    let fresh = owner.submission.take().unwrap();
 +    assert_eq!(fresh, ticket(161, current));
-+    assert!(WindowsEditors.take_if(fresh, &|| true).unwrap().0.as_str() == "zq7Kxb");
++    assert!(
++        WindowsEditors
++            .read_fixture(fresh, Some(&|| true))
++            .unwrap()
++            .0
++            .as_str()
++            == "zq7Kxb"
++    );
 +    blur_all(&s);
 +}
 +
@@ -20243,13 +20249,13 @@ index 0000000..c6ebea3
 +    assert_eq!(WindowsEditors.fill(t, &extra), Err(Refused::Stale));
 +    owner.host.set(false);
 +    assert!(matches!(
-+        WindowsEditors.take_if(t, &|| true),
++        WindowsEditors.read_fixture(t, Some(&|| true)),
 +        Err(Refused::Stale)
 +    ));
 +    owner.host.set(true);
 +    let once = Cell::new(true);
 +    assert!(matches!(
-+        WindowsEditors.take_if(t, &|| once.replace(false)),
++        WindowsEditors.read_fixture(t, Some(&|| once.replace(false))),
 +        Err(Refused::Stale)
 +    ));
 +    paste(&s, &field, &input_of(&field).unwrap());
@@ -20279,11 +20285,13 @@ index 0000000..c6ebea3
 +        WindowsEditors.fill_if(blurred, &extra, &|| true),
 +        Err(Refused::Stale)
 +    );
-+    let (taken, empty) = WindowsEditors.take_if(blurred, &|| true).unwrap();
++    let (taken, empty) = WindowsEditors
++        .read_fixture(blurred, Some(&|| true))
++        .unwrap();
 +    assert!(taken.as_str() == MARKER);
 +    assert!(!empty.filled && !empty.shown);
 +    assert!(matches!(
-+        WindowsEditors.take_if(blurred, &|| true),
++        WindowsEditors.read_fixture(blurred, Some(&|| true)),
 +        Err(Refused::Stale)
 +    ));
 +    assert!(
@@ -20476,7 +20484,7 @@ index 0000000..c6ebea3
 +    assert!(!input.sensitive.get().unwrap().shown);
 +    assert!(input.drawn.borrow().is_none());
 +    assert!(matches!(
-+        WindowsEditors.take_if(ticket(161, revealed), &|| true),
++        WindowsEditors.read_fixture(ticket(161, revealed), Some(&|| true)),
 +        Err(Refused::Stale)
 +    ));
 +    sync(&s);
