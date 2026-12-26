@@ -339,6 +339,27 @@ async fn a_busy_profile_refuses_before_any_stage_with_nothing_made() {
     assert!(!scratch.dir().exists(), "nothing made");
 }
 
+/// This test process isn't signed for the brain's Keychain group, so the platform's own admission
+/// refuses it before custody looks up, makes or locks any folder.
+#[tokio::test]
+async fn a_process_without_the_entitlement_refuses_before_custody() {
+    let scratch = Scratch::new("root-unentitled");
+    let (mut pre, _holding) = Scripted::new(&scratch, Start::Held);
+    let pair = FakePair::default();
+    let ran = Box::pin(run(
+        pair.clone(),
+        &live(),
+        later(),
+        &mut pre,
+        || panic!("no folder lookup"),
+        crate::platform::InstanceItem::admit,
+    ))
+    .await;
+    assert_eq!(ran, Err(ParentBoundError::Refused));
+    assert!(pre.calls.is_empty(), "{:?}", pre.calls);
+    assert_eq!(pair.reached(), 0, "no READY");
+}
+
 /// A started logger's stand-in: when it's dropped, reports whether that was on the test's own
 /// thread and whether custody was still held.
 struct Witness {
@@ -741,6 +762,7 @@ async fn admission_fences_again_after_custody_before_the_item() {
     let token = Arc::new(());
     let custody = Arc::downgrade(&token);
     let pair = FakePair::default();
+    let item = Slot::default();
     let mut root = Root::<Slot>::new();
     let admitted = Box::pin(root.admit(
         pair.clone(),
@@ -750,10 +772,11 @@ async fn admission_fences_again_after_custody_before_the_item() {
             assert!(shell.publish(1), "the loss lands while custody is taken");
             Ok(SessionCustody::fixture(token))
         },
-        || panic!("no item is made after a loss"),
+        || Ok(item.clone()),
     ))
     .await;
     assert!(matches!(admitted, Err(ParentBoundError::Refused)));
+    assert!(!item.present(), "no item is made after a loss");
     assert_eq!(pair.reached(), 0, "no READY");
     assert!(custody.upgrade().is_none(), "the unused custody is let go");
     assert_eq!(Box::pin(root.settle(None, ())).await.item, Stage::Confirmed);

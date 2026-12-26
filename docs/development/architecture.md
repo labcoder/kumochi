@@ -164,6 +164,11 @@ hardens the process, adopts the inherited pair and arms the parent watch. Admiss
 and serving run on one current-thread runtime through one `Root`, which owns the stages, the
 instance attempt and the process services. The parent watch drops only after that runtime has.
 
+Admission checks this process's own entitlements before it takes custody, in every start mode. A
+build that isn't signed for this edition's instance item, as an unsigned or ad hoc one, is
+`Refused` (76) without looking up, making or locking a folder, even while another brain holds
+custody. The shell checks its own the same way before it starts a brain ([ipc](ipc.md)).
+
 Custody is the profile's one writer lock for a parent-bound start. On macOS, acquiring it admits
 the Support folder, opens or privately creates the product folder, locks `session.lock` on the
 descriptor it opened, and only then makes the held lock, which carries the absolute product path
@@ -250,7 +255,7 @@ itself, so a link at the WAL name, even a dangling one, blocks the swap.
 
 ```mermaid
 flowchart TD
-  admit["admit: fence, custody, marker probe, fence, item, READY,<br/>handshake, greeting, fence, claim"]
+  admit["admit: fence, entitlement, custody, marker probe, fence, item, READY,<br/>handshake, greeting, fence, claim"]
   stage["stage: fence, ready, fence, erase gate,<br/>preflight, live check, log, fence, open, accounts, Brain, containment"]
   serve["serve: ShellTuning, then both legs"]
   settle["settle: quit or close, the helpers, the legs,<br/>the item, custody, then the log off the dispatcher"]
