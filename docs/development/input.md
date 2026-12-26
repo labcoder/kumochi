@@ -873,6 +873,8 @@ clock) when the presenter accepts the step as shown, and `lag_us` is how long be
 answered the presented frame that counted its paint. The report takes the lag off to get
 `accepted_paint_qpc` and gives `first_step_byte_to_accepted_paint_ms`, the endpoint the GPUI
 observer gives. It is stamped after the present returns; GPUI's observer stamps its paint before presenting.
+The shell reads its clock on both sides of the counter and dates the counter by the middle. If the
+two are more than 100 µs apart it writes no row, and the trial fails.
 Each row must name the brain's exact step and fall between its pipe queue and `StepShown`
 stamps. Before publishing a NativeShell trial, the report also requires a `draw-rest.stamps`
 row for each counted paint, in paint order, matching the shell PID, run, scene and index.
@@ -931,7 +933,12 @@ onset <pid> <run> <scene> <index> <qpc> <ago_us> <conducted>
 conductor predicted its speech would start, so the report takes one off the other to get the
 onset. `conducted=0` means the step activated on its authored clock, a silent fallback, with
 `ago_us` zero. Each row must name one of the brain's steps and fall between that step's pipe queue
-and accepted paint. NativeShell stamps neither the handoff to the speaker nor the Allow.
+and accepted paint. The counter is dated as a paint's is; a wider pair of reads leaves the onset
+missing. NativeShell stamps neither the handoff to the speaker nor the Allow.
+
+When the speaker reports the last step's speech over, heard or not, the shell adds
+`ended <pid> <run> <scene> <index>`. Without that row the last step's onset counts as missing, so a
+trial whose shell quit during the last sentence can't pass.
 
 The rest of this section is the old shell's, up to the Brain's receipt, which both share.
 
@@ -1017,11 +1024,9 @@ mode. The product pacer divides the refresh by the smallest whole number that br
 cap or under, so 60 on a 144 Hz display draws at 48 fps. The run needs an output device and makes
 no sound.
 
-NativeShell quits on its own after 65 seconds, under the trial's 90-second deadline, so its last
-sentence has long ended when the Brain writes its receipt. The old shell's
+NativeShell quits on its own after 65 seconds, under the trial's 90-second deadline. The old shell's
 trial stops the app only after all four paints and the last step's speech outcome: its
-`draw_spoken` row, or an onset with `conducted=0`. So each sentence's final audio is in before
-the Brain writes its receipt, all under the trial's 90-second deadline. The report prints
+`draw_spoken` row, or an onset with `conducted=0`. The report prints
 `speech_rows` and `speech_lost`, and leaves out the Plain recipe's step 3 after-delay, which
 the narrated recipe doesn't have.
 
@@ -1031,7 +1036,7 @@ and the frame cap, the narrate → Allow and Allow → onset splits, which are `
 and `derived_gap_us`. That gap
 is derived, not observed: the step's onset minus the previous step's onset and the previous
 segment's synthesized length. `state` is `measured`, `silent` or `missing` (no onset row,
-or an unmapped one). `refresh_hz` is the display mode from `environment-before.txt` and
+an unmapped one, or a last sentence that hadn't ended). `refresh_hz` is the display mode from `environment-before.txt` and
 `environment-after.txt`. The trial fails if the two differ. A summary line follows with
 p50, p95 and max of signed and absolute skew, nearest rank, over the measured steps. `met` is
 `1` or `0` for whether p95 absolute skew is at most 50 ms, but only when every speech step

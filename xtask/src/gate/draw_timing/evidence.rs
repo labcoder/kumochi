@@ -221,7 +221,8 @@ fn paints(text: &str, pid: u32, steps: &[BrainStep], frequency: i64) -> Result<V
 
 /// `NativeShell`'s steps for the skew rows: each accepted paint in `joined` beside the predicted
 /// onset stamped for that step, the counter at activation less how long before it the speech was
-/// due. A step the shell stamped no onset for has none.
+/// due. A step the shell stamped no onset for has none, nor does the last one if its speech was still
+/// to end when the shell quit.
 fn onsets(
     text: &str,
     pid: u32,
@@ -241,7 +242,23 @@ fn onsets(
     for (slot, (step, &(paint, _))) in all.iter_mut().zip(steps.iter().zip(joined)) {
         (slot.key, slot.paint) = (Some(step.key), Some(paint));
     }
+    let mut ended = false;
     for line in text.lines() {
+        if line.starts_with("ended ") {
+            let [owner, run, scene, index] = fields(Some(line), "ended")?;
+            let key = DrawKey {
+                run: run.parse()?,
+                scene: scene.parse()?,
+                index: index.parse()?,
+            };
+            ensure!(
+                owner.parse() == Ok(pid) && key == steps[DRAW_STEPS - 1].key,
+                "shell speech end names another shell or step"
+            );
+            ensure!(!ended, "duplicate shell speech end");
+            ended = true;
+            continue;
+        }
         let [owner, run, scene, index, qpc, ago, conducted] = fields(Some(line), "onset")?;
         let key = DrawKey {
             run: run.parse()?,
@@ -268,6 +285,10 @@ fn onsets(
                 _ => bail!("invalid shell onset stamp"),
             },
         });
+    }
+    let last = &mut all[DRAW_STEPS - 1];
+    if !ended && last.onset.is_some_and(|onset| onset.conducted) {
+        last.onset = None;
     }
     Ok(all)
 }

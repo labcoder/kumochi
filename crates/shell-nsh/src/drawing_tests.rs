@@ -537,6 +537,28 @@ fn the_draw_timing_fixture_stamps_a_step_once_on_the_counted_paint_that_showed_i
 use crate::scratch;
 
 #[test]
+fn an_interrupted_clock_read_refuses_the_paint_stamp() {
+    let dir = scratch::dir("draw-paint-interrupted");
+    let path = dir.join("paint");
+    let mut rig = Rig::drawing(still("a"));
+    let presented = paint_stamps::Presented::default();
+    paint_stamps::observe(
+        &mut rig.drawings.presenter,
+        || {
+            std::thread::sleep(Duration::from_millis(1));
+            4242
+        },
+        std::fs::File::create_new(&path).unwrap(),
+        Rc::clone(&presented),
+    );
+    rig.drawings.presented = Some(presented);
+    rig.heard();
+    assert_eq!(rig.answer(Outcome::Presented), 1);
+    assert_eq!(rig.heard(), [shown(A, 0)]);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "");
+}
+
+#[test]
 fn a_step_that_activates_on_a_narrated_pair_leaves_its_onset_stamp() {
     let dir = scratch::dir("draw-narrated-pair");
     let path = dir.join("onsets");

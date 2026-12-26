@@ -6,13 +6,18 @@ use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use kumochi_protocol::constants::{
     DRAW_NARRATED_ENV, DRAW_ONSET_STAMPS_FILE, DRAW_PAINT_STAMPS_FILE, DRAW_REST_STAMPS_FILE,
     LIVE_RUN_BIN_DIR, LIVE_RUNS_DIR,
 };
 use kumochi_shell_core::presenter::{DrawKey, DrawTiming, Presenter};
+
+/// The widest pair of clock reads around the counter that still dates it.
+const BRACKET: Duration = Duration::from_micros(100);
+/// The replay's last step.
+const LAST_STEP: u32 = 3;
 
 /// The drawing driver and timing observer share the current paint answer and activation route.
 pub(super) type Presented = Rc<Stamps>;
@@ -108,6 +113,19 @@ pub(super) fn open() -> Option<(File, Presented)> {
     Some((paints, Rc::new(stamps)))
 }
 
+/// The counter and the moment it was read, or none when an interruption leaves that in doubt.
+fn read(counter: fn() -> i64) -> Option<(Instant, i64)> {
+    let before = Instant::now();
+    let qpc = counter();
+    Some((midpoint(before, Instant::now())?, qpc))
+}
+
+/// The middle of two clock reads no further apart than [`BRACKET`].
+fn midpoint(before: Instant, after: Instant) -> Option<Instant> {
+    let width = after.saturating_duration_since(before);
+    (width <= BRACKET).then(|| before + width / 2)
+}
+
 /// For each counted paint, stamps acceptance and the age of the stage answer, and retains the
 /// matching step's readiness and activation. The fourth counted paint flushes the rest rows.
 pub(super) fn observe(
@@ -139,13 +157,15 @@ pub(super) fn observe(
                         .map(|(_, ready)| (key, ready, at, qpc, answered.via.get(), watchdog));
                 }
             }
-            DrawTiming::Onset { key, at } => onset(&answered, pid, key, at, counter),
-            _ => {}
+            _ => speech(&answered, pid, event, counter),
         }
         let (DrawTiming::Shown { key, .. }, Some(at)) = (event, answered.get()) else {
             return;
         };
-        let (now, qpc) = (Instant::now(), counter());
+        let Some((now, qpc)) = read(counter) else {
+            tracing::warn!("an interrupted clock read; no paint stamp");
+            return;
+        };
         let lag = now.saturating_duration_since(at).as_micros();
         // shortcut: one unbuffered write per step on the UI thread, Gate fixture only.
         if let Err(error) = writeln!(
@@ -159,7 +179,7 @@ pub(super) fn observe(
         if let Some(row) = rows.get_mut(index) {
             *row = pending[index].take().filter(|(id, ..)| *id == key);
         }
-        if key.index == 3
+        if key.index == LAST_STEP
             && let Some(mut rest) = answered.rest.as_ref()
         {
             for (step, ready, active, qpc, via, watchdog) in rows.into_iter().flatten() {
@@ -184,24 +204,39 @@ pub(super) fn observe(
     });
 }
 
-/// Stamps when `key`'s speech was predicted to start: the counter now, how long ago that was in
-/// microseconds, and whether it had speech to follow at all.
-fn onset(stamps: &Stamps, pid: u32, key: DrawKey, at: Option<Instant>, counter: fn() -> i64) {
+/// Stamps when a step's speech was predicted to start: the counter now, how long ago that was in
+/// microseconds, and whether it had speech to follow at all. Then stamps that the last step's speech
+/// is over.
+fn speech(stamps: &Stamps, pid: u32, event: DrawTiming, counter: fn() -> i64) {
     let Some(mut out) = stamps.onsets.as_ref() else {
         return;
     };
-    let (now, qpc) = (Instant::now(), counter());
-    let ago = at.map_or(0, |at| now.saturating_duration_since(at).as_micros());
     // shortcut: one unbuffered write per step on the UI thread, Gate fixture only.
-    if let Err(error) = writeln!(
-        out,
-        "onset {pid} {} {} {} {qpc} {ago} {}",
-        key.run.0,
-        key.scene.0,
-        key.index,
-        u8::from(at.is_some())
-    ) {
-        tracing::warn!(kind = ?error.kind(), "an onset stamp wasn't written");
+    let written = match event {
+        DrawTiming::Onset { key, at } => {
+            let Some((now, qpc)) = read(counter) else {
+                tracing::warn!("an interrupted clock read; no onset stamp");
+                return;
+            };
+            let ago = at.map_or(0, |at| now.saturating_duration_since(at).as_micros());
+            writeln!(
+                out,
+                "onset {pid} {} {} {} {qpc} {ago} {}",
+                key.run.0,
+                key.scene.0,
+                key.index,
+                u8::from(at.is_some())
+            )
+        }
+        DrawTiming::SpeechEnded { key, .. } if key.index == LAST_STEP => writeln!(
+            out,
+            "ended {pid} {} {} {}",
+            key.run.0, key.scene.0, key.index
+        ),
+        _ => return,
+    };
+    if let Err(error) = written {
+        tracing::warn!(kind = ?error.kind(), "a speech stamp wasn't written");
     }
 }
 
@@ -212,7 +247,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_onset_stamp_dates_the_speech_by_its_age_and_says_when_a_step_had_none() {
+    fn speech_stamps_date_each_start_and_mark_only_the_last_steps_end() {
         let dir = crate::scratch::dir("draw-onset");
         let path = dir.join("onsets");
         let stamps = Stamps::narrated(File::create_new(&path).unwrap());
@@ -221,9 +256,19 @@ mod tests {
             scene: SceneId(1),
             index,
         };
-        let due = Instant::now().checked_sub(std::time::Duration::from_millis(30));
-        onset(&stamps, 42, key(1), due, || 4242);
-        onset(&stamps, 42, key(2), None, || 4343);
+        let at = Instant::now().checked_sub(Duration::from_millis(30));
+        let onset = |index, at| DrawTiming::Onset {
+            key: key(index),
+            at,
+        };
+        let ended = |index| DrawTiming::SpeechEnded {
+            key: key(index),
+            played: false,
+        };
+        speech(&stamps, 42, onset(1, at), || 4242);
+        speech(&stamps, 42, ended(1), || 4242);
+        speech(&stamps, 42, onset(2, None), || 4343);
+        speech(&stamps, 42, ended(3), || 4444);
         let text = std::fs::read_to_string(&path).unwrap();
         let rows: Vec<_> = text.lines().collect();
         let ago = rows[0]
@@ -234,7 +279,40 @@ mod tests {
             ago.is_some_and(|us| (30_000..60_000_000).contains(&us)),
             "{text:?}"
         );
-        assert_eq!(rows[1..], ["onset 42 5 1 2 4343 0 0"]);
+        assert_eq!(rows[1..], ["onset 42 5 1 2 4343 0 0", "ended 42 5 1 3"]);
+    }
+
+    /// A counter that is interrupted before it reads.
+    fn interrupted() -> i64 {
+        std::thread::sleep(Duration::from_millis(1));
+        4242
+    }
+
+    #[test]
+    fn an_interrupted_clock_read_leaves_the_onset_missing() {
+        let dir = crate::scratch::dir("draw-onset-interrupted");
+        let path = dir.join("onsets");
+        let stamps = Stamps::narrated(File::create_new(&path).unwrap());
+        let key = DrawKey {
+            run: RunId(5),
+            scene: SceneId(1),
+            index: 1,
+        };
+        let at = Some(Instant::now());
+        speech(&stamps, 42, DrawTiming::Onset { key, at }, interrupted);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "");
+    }
+
+    #[test]
+    fn a_read_is_dated_by_its_middle_up_to_the_widest_bracket() {
+        let before = Instant::now();
+        let after = |us| before + Duration::from_micros(us);
+        assert_eq!(midpoint(before, before), Some(before));
+        assert_eq!(midpoint(before, after(100)), Some(after(50)));
+        assert_eq!(
+            midpoint(before, after(100) + Duration::from_nanos(100)),
+            None
+        );
     }
 
     #[test]

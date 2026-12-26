@@ -6,7 +6,7 @@ use kumochi_protocol::constants::{
     LIVE_CHATGPT_TEXT_STAMPS_FILE,
 };
 
-use super::{BrainStep, DrawKey, Shell, Spoken, paints, parse, report};
+use super::{BrainStep, DrawKey, Shell, Spoken, onsets, paints, parse, report};
 use crate::gate::draw_timing::skew::{Display, FILE};
 use crate::gate::observation;
 use crate::scratch;
@@ -678,6 +678,7 @@ fn a_narrated_nativeshell_trial_measures_each_paint_from_its_stamped_onset() {
     let outside = "shell onset stamp outside its step's pipe queue and paint";
     for (invalid, expected) in [
         (ONSETS.replace("42 9 11 1", "43 9 11 1"), other),
+        (ONSETS.replace("42 9 11 1", "42 8 11 1"), other),
         (ONSETS.replace("9 11 1", "9 12 1"), other),
         (ONSETS.replace("9 11 1", "9 11 4"), other),
         (
@@ -725,6 +726,31 @@ fn a_narrated_nativeshell_trial_measures_each_paint_from_its_stamped_onset() {
         fs::read_to_string(dir.join(DRAW_ONSET_STAMPS_FILE)).unwrap(),
         ONSETS
     );
+}
+
+#[test]
+fn a_last_onset_counts_only_once_its_sentence_ended() {
+    const LAST: &str = "onset 42 9 11 3 181 0 1\n";
+    const ENDED: &str = "ended 42 9 11 3\n";
+    let (steps, ..) = parse(RECEIPT, 17).unwrap();
+    let joined = paints(PAINTS, 42, &steps, 1000).unwrap();
+    let read = |text: &str| onsets(text, 42, &steps, &joined, 1000);
+    let last = |text: &str| read(text).unwrap()[3].onset.map(|onset| onset.qpc);
+    assert_eq!(last(LAST), None, "the quit came before its speech ended");
+    assert_eq!(last(&format!("{LAST}{ENDED}")), Some(181));
+    assert_eq!(last(&format!("{ENDED}{LAST}")), Some(181));
+    let silent = read(&LAST.replace("0 1", "0 0")).unwrap()[3].onset;
+    assert!(silent.is_some_and(|onset| !onset.conducted));
+    let other = "shell speech end names another shell or step";
+    for (invalid, expected) in [
+        (ENDED.replace("42 9", "43 9"), other),
+        (ENDED.replace("42 9", "42 8"), other),
+        (ENDED.replace("11 3", "12 3"), other),
+        (ENDED.replace("11 3", "11 2"), other),
+        (ENDED.repeat(2), "duplicate shell speech end"),
+    ] {
+        assert_eq!(read(&invalid).unwrap_err().to_string(), expected);
+    }
 }
 
 #[test]
