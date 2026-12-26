@@ -38,6 +38,13 @@ use crate::voice::{LoadEvent, LoadReport, Reports};
 mod input_off;
 #[path = "voice_queued_default_tests.rs"]
 mod queued_default;
+#[cfg(any(windows, target_os = "macos"))]
+#[path = "voice_start_tests.rs"]
+mod start;
+
+pub(super) fn absent<T>() -> runtime_voice::Started<T> {
+    (None, Reports::new().1)
+}
 
 /// Returns the owner's idle terminal report without applying it to the installer.
 pub(super) async fn released_input(
@@ -55,13 +62,11 @@ pub(super) async fn released_input(
     let (release, held) = std_mpsc::channel();
     let (reports, heard) = Reports::new();
     let (stt, _policy) = crate::voice::stt::held_for_runtime(reports, held);
-    let (_, tts) = Reports::new();
     let (fetch, _results) = held_fetch();
     brain.attach_voice(
         scratch.dir().join("models"),
         &[],
-        (Some(stt), None, None, None),
-        [heard, tts, Reports::new().1, Reports::new().1],
+        ((Some(stt), heard), absent(), absent(), absent()),
         Arc::<HeldFetch>::clone(&fetch),
     );
     let (installed, effects) = Installer::start(
@@ -448,13 +453,11 @@ async fn idle_policy_reaches_the_owner_only_after_settings_commit_and_installer_
     let (load, held_load) = std_mpsc::channel();
     let (reports, heard) = Reports::new();
     let (stt, policy) = crate::voice::stt::held_for_runtime(reports, held_load);
-    let (_, tts) = Reports::new();
     let (fetch, _results) = held_fetch();
     brain.attach_voice(
         scratch.dir().join("models"),
         &[],
-        (Some(stt), None, None, None),
-        [heard, tts, Reports::new().1, Reports::new().1],
+        ((Some(stt), heard), absent(), absent(), absent()),
         Arc::<HeldFetch>::clone(&fetch),
     );
     let (installed, effects) = Installer::start(
@@ -635,8 +638,7 @@ pub(super) fn attach_policy_voice(
     brain.attach_voice(
         PathBuf::new(),
         &[],
-        (stt, tts, None, None),
-        [stt_reports, tts_reports, Reports::new().1, Reports::new().1],
+        ((stt, stt_reports), (tts, tts_reports), absent(), absent()),
         fetcher,
     );
     brain
@@ -754,12 +756,15 @@ pub(super) fn attach_tts(
         },
     )
     .expect("the owner thread starts");
-    let (_, stt_heard) = Reports::new();
     if let Some(models) = models {
-        let reports = [stt_heard, tts_heard, Reports::new().1, Reports::new().1];
-        brain.attach_voice(models, &[], (None, Some(tts), None, None), reports, fetcher);
+        brain.attach_voice(
+            models,
+            &[],
+            (absent(), (Some(tts), tts_heard), absent(), absent()),
+            fetcher,
+        );
     } else {
-        let reports = [stt_heard, tts_heard];
+        let reports = [Reports::new().1, tts_heard];
         attach_policy_voice(brain, [false, true], (None, Some(tts)), reports, fetcher);
     }
     brain.offline(Input::AudioOutput {
@@ -1013,12 +1018,11 @@ async fn a_loaded_voice_waits_for_its_install_before_a_reply_or_play_uses_it() {
         PathBuf::new(),
         &[],
         (
-            None,
-            Some(tts),
-            None,
-            Some(Supertonic::fixture(commands, voice)),
+            absent(),
+            (Some(tts), heard),
+            absent(),
+            (Some(Supertonic::fixture(commands, voice)), Reports::new().1),
         ),
-        [Reports::new().1, heard, Reports::new().1, Reports::new().1],
         held_fetch().0,
     );
     let installed = Durable::Installed;
@@ -1083,8 +1087,12 @@ async fn installed_gpu_loading(
     brain.attach_voice(
         PathBuf::new(),
         &[],
-        (None, Some(tts), Some(gpu), None),
-        [Reports::new().1, heard, Reports::new().1, Reports::new().1],
+        (
+            absent(),
+            (Some(tts), heard),
+            (Some(gpu), Reports::new().1),
+            absent(),
+        ),
         held_fetch().0,
     );
     let (absent, installed) = (Durable::Absent, Durable::Installed);
@@ -1220,8 +1228,12 @@ async fn each_reply_asks_again_for_a_gpu_voice_the_card_had_no_room_for() {
     brain.attach_voice(
         PathBuf::new(),
         &[],
-        (None, Some(tts), Some(Gpu::fixture(commands, voice)), None),
-        std::array::from_fn(|_| Reports::new().1),
+        (
+            absent(),
+            (Some(tts), Reports::new().1),
+            (Some(Gpu::fixture(commands, voice)), Reports::new().1),
+            absent(),
+        ),
         held_fetch().0,
     );
     let (absent, installed) = (Durable::Absent, Durable::Installed);
@@ -1688,14 +1700,11 @@ async fn a_refused_removal_clear_keeps_the_unavailable_owner_and_fetches_nothing
     let stuck = brain.finish_removals(&models);
     assert_eq!(stuck, [], "a missing folder counts as deleted");
     let (fetcher, _fetched) = held_fetch();
-    let (_, stt_heard) = Reports::new();
-    let (_, tts_heard) = Reports::new();
     let shared: Arc<dyn Fetch> = Arc::<HeldFetch>::clone(&fetcher);
     brain.attach_voice(
         models,
         &stuck,
-        (None, None, None, None),
-        [stt_heard, tts_heard, Reports::new().1, Reports::new().1],
+        (absent(), absent(), absent(), absent()),
         shared,
     );
     let ((control, data), mut shell) = duplex();
@@ -1894,11 +1903,12 @@ async fn finishing_onboarding_without_voice_consent_does_not_fetch_even_after_re
         #[cfg(windows)]
         {
             let stuck = brain.finish_removals(&models);
+            let input = (Some(stt), stt_heard);
+            let spoken = (Some(tts), tts_heard);
             brain.attach_voice(
                 models.clone(),
                 &stuck,
-                (Some(stt), Some(tts), None, None),
-                [stt_heard, tts_heard, Reports::new().1, Reports::new().1],
+                (input, spoken, absent(), absent()),
                 Arc::<HeldFetch>::clone(&fetch),
             );
         }
@@ -2427,8 +2437,7 @@ async fn files_of_the_graphics_cards_voice_are_found_where_nothing_runs_it() {
         brain.attach_voice(
             models.clone(),
             &[],
-            (None, None, None, None),
-            std::array::from_fn(|_| Reports::new().1),
+            (absent(), absent(), absent(), absent()),
             fetcher,
         );
         brain.find_card_voice();
@@ -2837,13 +2846,10 @@ async fn unsupported_removal_preserves_the_pending_intent_and_refuses_new_work()
     );
     assert!(brain.settings_ops.is_empty() && brain.config_write.is_none());
     let (fetch, _) = held_fetch();
-    let (_, stt) = Reports::new();
-    let (_, tts) = Reports::new();
     brain.attach_voice(
         models,
         &stuck,
-        (None, None, None, None),
-        [stt, tts, Reports::new().1, Reports::new().1],
+        (absent(), absent(), absent(), absent()),
         Arc::<HeldFetch>::clone(&fetch),
     );
     let ((control, data), mut shell) = duplex();
