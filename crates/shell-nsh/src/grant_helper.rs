@@ -247,6 +247,7 @@ fn content(wanted: Wanted, natives: Sender<NativeEvent>) -> impl IntoElement {
         Guide::List => strings.with_app(Text::GrantHelperList),
         Guide::Tile => strings.with_app(Text::GrantHelperTile),
         Guide::Switch => strings.with_app(Text::GrantHelperSwitch),
+        Guide::Choose => strings.with_app(Text::GrantHelperChoose),
         Guide::None => String::new(),
     };
     let dropped = natives.clone();

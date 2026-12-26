@@ -55,22 +55,23 @@ const FIRST_LIGHT: &str = "kumochi-brain/first-light,kumochi-shell-nsh/first-lig
 /// First light's features and the key row's Paste, for the owner's key paste acceptance run.
 const FIRST_LIGHT_KEY_PASTE: &str = "kumochi-brain/first-light,kumochi-shell-nsh/first-light,kumochi-shell-nsh/key-paste-acceptance";
 const SPEECH_LEAF_FIXTURE: &str = "kumochi-brain/speech-leaf-fixture";
-/// The `NativeShell` shell's binary target, which the bundle carries as `SHELL_EXE`: its Windows
+/// The shell's package.
+const SHELL_PACKAGE: &str = "kumochi-shell-nsh";
+/// The shell's binary target, which the bundle carries as `SHELL_EXE`: its Windows
 /// executable's stem.
 const NSH_BIN: &str = NSH_SHELL_EXE.split_at(NSH_SHELL_EXE.len() - ".exe".len()).0;
 
 pub(crate) const USAGE: &str =
-    "  mac-bundle [--beta | --first-light [--key-paste] | --speech-leaf-fixture [--speech-libraries <dir>]] [--shell nsh] [--live-budget=<count>] --identity <sha1> --shell-profile <file> --brain-profile <file> --out <new-dir>
-                    --speech-libraries needs --shell nsh and the Dev speech fixture.
+    "  mac-bundle [--beta | --first-light [--key-paste] | --speech-leaf-fixture [--speech-libraries <dir>]] [--live-budget=<count>] --identity <sha1> --shell-profile <file> --brain-profile <file> --out <new-dir>
+                    --speech-libraries needs the Dev speech fixture.
                     It signs the two pinned arm64 dylibs locally, without loading them.
-                    for an Anthropic API key check, use --shell nsh --first-light --key-paste
+                    for an Anthropic API key check, use --first-light --key-paste
                     and confirm 'first-light API-key paste: enabled'. Without --key-paste
                     you can't add or replace a key. --first-light adds the drawing replay;
-                    it requires --shell nsh and excludes --beta. Neither connects a Claude
-                    subscription.
-                    --live-budget with --shell nsh (not --beta) prints the argument for a
+                    it excludes --beta. Neither connects a Claude subscription.
+                    --live-budget (not with --beta) prints the argument for a
                     separately approved capped shell launch. It does not launch the shell.
-                    Build the Dev shell (--shell nsh selects NativeShell; --beta is NativeShell Release), nest the
+                    Build the Dev shell (--beta: Release), nest the
                     brain as a background helper, embed each profile, sign both
                     with that Apple Development identity (--beta: Developer ID, with
                     Developer ID profiles), check the signed apps carry no get-task-allow,
@@ -122,31 +123,10 @@ enum Timestamp {
     Omitted,
 }
 
-/// Which shell the bundle carries.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Shell {
-    /// The GPUI shell, `kumochi-shell`.
-    Gpui,
-    /// The `NativeShell` shell, `kumochi-shell-nsh`.
-    Nsh,
-}
-
-impl Shell {
-    /// Its Cargo package and binary target.
-    fn package(self) -> (&'static str, &'static str) {
-        match self {
-            Self::Gpui => ("kumochi-shell", SHELL_EXE),
-            Self::Nsh => ("kumochi-shell-nsh", NSH_BIN),
-        }
-    }
-}
-
 /// How an app shows itself, which its `Info.plist` sets before any of its code runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Ui {
-    /// A Dock icon and an app menu: the GPUI shell.
-    Regular,
-    /// Neither, as a menu bar app (`LSUIElement`): the `NativeShell` shell.
+    /// No Dock icon or app menu, as a menu bar app (`LSUIElement`): the shell.
     MenuBar,
     /// No UI at all (`LSBackgroundOnly`): the brain.
     Background,
@@ -155,7 +135,6 @@ enum Ui {
 #[derive(Debug, PartialEq, Eq)]
 struct Args {
     mode: Mode,
-    shell: Shell,
     first_light: bool,
     key_paste: bool,
     speech_leaf_fixture: bool,
@@ -211,7 +190,6 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
     };
     let [shell, brain] = roles(
         &ids,
-        args.shell,
         read(&args.shell_profile, "shell")?,
         read(&args.brain_profile, "brain")?,
     );
@@ -235,7 +213,7 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
     }
     let features = args.features();
     let version = build_version()?;
-    let built = build(args.shell, features, args.mode)?;
+    let built = build(features, args.mode)?;
     let shell_app = args.out.join(format!("{}.app", product.display_name));
     let brain_app = shell_app.join(format!("Contents/Helpers/{BRAIN_EXE}.app"));
     for (role, app) in [(&shell, &shell_app), (&brain, &brain_app)] {
@@ -301,17 +279,14 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
 }
 
 /// The shell, which will capture the microphone, and the brain nested in it as a background helper.
-fn roles(ids: &AppleIds, kind: Shell, shell: Profile, brain: Profile) -> [Role<'static>; 2] {
+fn roles(ids: &AppleIds, shell: Profile, brain: Profile) -> [Role<'static>; 2] {
     [
         Role {
             name: "shell",
             id: ids.shell,
             exe: SHELL_EXE,
             profile: shell,
-            ui: match kind {
-                Shell::Gpui => Ui::Regular,
-                Shell::Nsh => Ui::MenuBar,
-            },
+            ui: Ui::MenuBar,
             microphone: Microphone::Reads,
         },
         Role {
@@ -329,7 +304,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args> {
     let (mut identity, mut shell, mut brain, mut out) = (None, None, None, None);
     let mut mode = Mode::Dev;
     let (mut first_light, mut key_paste, mut speech_leaf_fixture) = (false, false, false);
-    let (mut live_budget, mut speech_libraries, mut shell_kind) = (None, None, None);
+    let (mut live_budget, mut speech_libraries) = (None, None);
     while let Some(flag) = args.next() {
         if let Some(value) = flag.strip_prefix(LIVE_BUDGET_ARG) {
             let count =
@@ -360,15 +335,6 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args> {
             speech_leaf_fixture = true;
             continue;
         }
-        if flag == "--shell" {
-            ensure!(shell_kind.is_none(), "--shell given twice");
-            ensure!(
-                args.next().as_deref() == Some("nsh"),
-                "--shell takes only nsh"
-            );
-            shell_kind = Some(Shell::Nsh);
-            continue;
-        }
         let (name, slot) = match flag.as_str() {
             "--identity" => ("--identity", &mut identity),
             "--shell-profile" => ("--shell-profile", &mut shell),
@@ -397,25 +363,16 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args> {
         !key_paste || first_light,
         "--key-paste needs --first-light: only the acceptance build offers the key row's Paste"
     );
-    let shell_kind = shell_kind.unwrap_or(match mode {
-        Mode::Dev => Shell::Gpui,
-        Mode::Beta => Shell::Nsh,
-    });
     ensure!(
-        live_budget.is_none() || (shell_kind == Shell::Nsh && mode == Mode::Dev),
-        "--live-budget needs --shell nsh and excludes --beta"
+        live_budget.is_none() || mode == Mode::Dev,
+        "--live-budget excludes --beta"
     );
     ensure!(
-        !first_light || shell_kind == Shell::Nsh,
-        "--first-light needs --shell nsh: only the NativeShell shell has a first-light link"
-    );
-    ensure!(
-        speech_libraries.is_none() || (speech_leaf_fixture && shell_kind == Shell::Nsh),
-        "--speech-libraries needs --speech-leaf-fixture and --shell nsh"
+        speech_libraries.is_none() || speech_leaf_fixture,
+        "--speech-libraries needs --speech-leaf-fixture"
     );
     Ok(Args {
         mode,
-        shell: shell_kind,
         first_light,
         key_paste,
         speech_leaf_fixture,
@@ -864,7 +821,6 @@ fn info(role: &Role<'_>, version: u64) -> Result<Value> {
         "CFBundleShortVersionString": env!("CARGO_PKG_VERSION"),
     });
     match role.ui {
-        Ui::Regular => {}
         Ui::MenuBar => info["LSUIElement"] = Value::Bool(true),
         Ui::Background => info["LSBackgroundOnly"] = Value::Bool(true),
     }
@@ -880,9 +836,9 @@ fn info(role: &Role<'_>, version: u64) -> Result<Value> {
     Ok(info)
 }
 
-/// The Cargo arguments of the selected edition's build of `shell` and the brain, with `features` when
-/// given.
-fn build_args(shell: Shell, features: Option<&'static str>, mode: Mode) -> Vec<&'static str> {
+/// The Cargo arguments of the selected edition's build of the shell and the brain, with `features`
+/// when given.
+fn build_args(features: Option<&'static str>, mode: Mode) -> Vec<&'static str> {
     let mut args = vec![
         "build",
         "--locked",
@@ -890,7 +846,7 @@ fn build_args(shell: Shell, features: Option<&'static str>, mode: Mode) -> Vec<&
         mode.build_profile(),
         "--message-format=json-render-diagnostics",
         "-p",
-        shell.package().0,
+        SHELL_PACKAGE,
         "-p",
         "kumochi-brain",
     ];
@@ -901,17 +857,12 @@ fn build_args(shell: Shell, features: Option<&'static str>, mode: Mode) -> Vec<&
     args
 }
 
-/// The selected shell and brain binaries Cargo builds now, by executable name.
-fn build(
-    shell: Shell,
-    features: Option<&'static str>,
-    mode: Mode,
-) -> Result<Vec<(String, PathBuf)>> {
+/// The shell and brain binaries Cargo builds now, by executable name.
+fn build(features: Option<&'static str>, mode: Mode) -> Result<Vec<(String, PathBuf)>> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .context("xtask lives inside the workspace")?;
-    let shipped =
-        crate::check_core::shipped::Shipped::check(root, build_args(shell, features, mode))?;
+    let shipped = crate::check_core::shipped::Shipped::check(root, build_args(features, mode))?;
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let mut metadata = Command::new(&cargo);
     metadata.args(["metadata", "--format-version", "1", "--no-deps", "--locked"]);
@@ -921,16 +872,15 @@ fn build(
     let mut command = Command::new(cargo);
     command.args(shipped.args());
     let shown = features.map_or_default(|list| format!(" --features {list}"));
-    let package = shell.package().0;
     let profile = mode.build_profile();
     let identity = mode.identity_feature();
     // Cargo's diagnostics name local paths, so `bounded` withholds them.
     let stdout = bounded("cargo build", &mut command, None, BUILD_WAIT).with_context(|| {
         format!(
-            "the bundle build failed; `cargo build --profile {profile} -p {package} -p kumochi-brain --features {identity}{shown}` shows why"
+            "the bundle build failed; `cargo build --profile {profile} -p {SHELL_PACKAGE} -p kumochi-brain --features {identity}{shown}` shows why"
         )
     })?;
-    artifacts(&stdout, &members(&metadata)?, shell, mode)
+    artifacts(&stdout, &members(&metadata)?, mode)
 }
 
 /// Each workspace package's opaque Cargo ID, by name.
@@ -953,18 +903,16 @@ fn members(metadata: &Value) -> Result<Vec<(String, String)>> {
         .collect())
 }
 
-/// Exactly one `compiler-artifact` of `shell`'s and the brain's binary targets, matched by each
+/// Exactly one `compiler-artifact` of the shell's and the brain's binary targets, matched by each
 /// package's exact ID, by the executable name the bundle carries it as.
 fn artifacts(
     stdout: &[u8],
     members: &[(String, String)],
-    shell: Shell,
     mode: Mode,
 ) -> Result<Vec<(String, PathBuf)>> {
     let mut built = Vec::new();
-    let (shell_package, shell_bin) = shell.package();
     for (package, exe, staged) in [
-        (shell_package, shell_bin, SHELL_EXE),
+        (SHELL_PACKAGE, NSH_BIN, SHELL_EXE),
         ("kumochi-brain", BRAIN_EXE, BRAIN_EXE),
     ] {
         let id = members

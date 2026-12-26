@@ -2439,8 +2439,9 @@ stored history. The Markdown component owns new text nodes, so the pin's usual r
 both desktops give `SelectionModel::reconcile` every text between the ends, even an empty
 cell or a paragraph touched only at its edge. It follows surviving nodes by key, comparing
 replacement text from the start of each node through the last selected UTF-16 offset.
-It allows the writing caret's attachment and final line breaks to disappear, but never
-searches for matching words.
+The model keeps each end before the writing caret's noncopying attachment, so the first
+appended character cannot enter the selection. It allows the caret and final line breaks
+to disappear, but never searches for matching words.
 If a picture replaces selected code, the range stops on the anchor side; if the anchor went away, so does the
 selection. A drag, Shift+arrows and Copy all use that same range.
 Both desktops pass selection keys to `SelectionModel::extend` and reveal the caret in its

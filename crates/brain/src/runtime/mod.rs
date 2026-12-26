@@ -149,6 +149,8 @@ fn scenes_wait() -> Duration {
 }
 
 #[cfg(test)]
+pub(crate) use tests::voice::test_speech;
+#[cfg(test)]
 use tests::{close_wait, scenes_wait};
 
 /// How a shell connection ended.
@@ -297,6 +299,7 @@ pub(crate) struct Brain {
     pump: Option<Pump>,
     /// The voice parts; none when there's no data folder for them.
     voice: Option<voice::Voice>,
+    late_speech: voice::Late,
     holds: hold::Holds,
     /// The current run's drain stall timer: its run, epoch and deadline.
     drain: Option<(RunId, u32, Instant)>,
@@ -546,6 +549,7 @@ impl Brain {
             model_reads_at: None,
             pump: None,
             voice: None,
+            late_speech: voice::Late::default(),
             holds: hold::Holds::default(),
             drain: None,
             quiet: Vec::new(),
@@ -882,6 +886,7 @@ impl Brain {
         self.pump_settings_offline();
         loop {
             let send_due = self.next_send_deadline();
+            let take_speech = self.late_speech.active() && !self.erase_fenced();
             let input = tokio::select! {
                 event = self.filing.next() => {
                     let effects = self.issue_event(event);
@@ -911,6 +916,10 @@ impl Brain {
                 Some(ask) = self.access.recv() => {
                     let answered = self.access_asked(ask, None);
                     debug_assert!(answered.is_ok(), "answering without a shell can't fail");
+                    continue;
+                }
+                ready = self.late_speech.next(&self.config, &self.profile), if take_speech => {
+                    self.accept_speech(ready, None).expect("offline speech has no shell queue");
                     continue;
                 }
                 event = voice::next(&mut self.voice) => {
@@ -1529,6 +1538,7 @@ impl Brain {
             let streams_preview = link.queue.borrow().streams_preview();
             let take_turns = self.admits_turn(&link);
             let feed = Self::feeds(&link);
+            let take_speech = self.late_speech.active() && !self.erase_fenced();
             let input = select_connection!(WATCH_FATAL, [
                 cause = poll_fn(|cx| fence.expect("active pair has a fence").poll_fatal(
                     wake.as_mut().map(Pin::as_mut).expect("enabled fatal arm has a wake"),
@@ -1669,6 +1679,12 @@ impl Brain {
                 () = sleep_until(send_due) => self.send_deadline_passed(),
                 () = sleep_until(local_slow_at) => Input::LocalSlow,
                 (run, event) = next_tts(&mut self.pump), if take_engine => tts_input(run, event),
+                ready = self.late_speech.next(&self.config, &self.profile), if take_speech => {
+                    if self.accept_speech(ready, Some(&mut link)).is_err() {
+                        return Ended::Lost;
+                    }
+                    continue;
+                }
                 event = voice::next(&mut self.voice) => {
                     if self.voice_event(event, Some(&mut link)).is_err()
                         || self.pump_settings(Some(&mut link)).is_err()

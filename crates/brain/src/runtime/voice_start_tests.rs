@@ -4,7 +4,7 @@ use crate::voice::gpu::Gpu;
 use crate::voice::supertonic::Supertonic;
 use kumochi_protocol::voice::VoicePart::SpeechInput;
 
-async fn connect(brain: &mut Brain) -> VoiceView {
+pub(super) async fn connect(brain: &mut Brain) -> VoiceView {
     let ((control, data), mut shell) = duplex();
     let mut tap = Tap::from_env();
     let (ended, view) = tokio::time::timeout(super::super::PATIENCE, async {
