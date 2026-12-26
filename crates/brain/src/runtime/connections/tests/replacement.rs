@@ -534,7 +534,7 @@ async fn superseded_reconcile_stays_unknown_even_after_an_explicit_check_succeed
     assert_eq!(progress_now(&mut account).await, None);
     assert_eq!(
         account.begin_key(request(2), Instant::now(), Target::Revision(1)),
-        Err(Outcome::Unverified)
+        Err(Outcome::Failed(Failure::Unknown))
     );
     account.reconcile_key(request(3)).unwrap();
     assert_eq!(
@@ -577,7 +577,7 @@ async fn a_remove_cannot_overwrite_the_notice_owed_before_a_local_read() {
     assert_eq!(progress_now(&mut account).await, None);
     assert_eq!(
         account.begin_key(request(3), Instant::now(), Target::Missing),
-        Err(Outcome::Unverified)
+        Err(Outcome::Failed(Failure::Unknown))
     );
     account.reconcile_key(request(4)).unwrap();
     assert_eq!(
@@ -863,7 +863,7 @@ async fn refused_erase_terminates_the_local_read_without_settling_unknown() {
     assert_eq!(progress_now(&mut account).await, None);
     assert_eq!(
         account.begin_key(request(2), Instant::now(), Target::Revision(1)),
-        Err(Outcome::Unverified)
+        Err(Outcome::Failed(Failure::Unknown))
     );
     account.reconcile_key(request(3)).unwrap();
     assert_eq!(
@@ -999,10 +999,9 @@ async fn unknown_activation_requires_a_successful_local_read_on_the_same_link() 
     account.connections.replacement.bind(2, RENEWED).unwrap();
     let new = |request| Attempt { epoch: 2, request };
     assert!(account.reconcile_key(request(4)).is_err());
-    assert!(
-        account
-            .begin_key(new(1), Instant::now(), Target::Revision(1))
-            .is_err()
+    assert_eq!(
+        account.begin_key(new(1), Instant::now(), Target::Revision(1)),
+        Err(Outcome::Failed(Failure::Unknown))
     );
     account.reconcile_key(new(2)).unwrap();
     assert_eq!(
@@ -1067,11 +1066,15 @@ async fn newer_check_or_exact_remove_wins_publication_but_not_the_receipt() {
         if remove {
             assert_eq!(account.connections.anthropic(), KeyView::Unconfirmed);
             assert!(!account.connections.granted() && account.connections.read.is_none());
-            account.reconcile_key(request(2)).unwrap();
+            assert_eq!(
+                account.begin_key(request(2), Instant::now(), Target::Revision(2)),
+                Err(Outcome::Failed(Failure::Unknown))
+            );
+            account.reconcile_key(request(3)).unwrap();
             assert_eq!(
                 account.next_replacement().await,
                 Some((
-                    request(2),
+                    request(3),
                     Outcome::Reconciled(Some(KeyRecoveryRead::Present {
                         revision: 2,
                         rejection: None
@@ -1164,11 +1167,10 @@ async fn admission_survives_link_loss_but_no_receipt_crosses_it() {
     assert_eq!(account.connections.models, []);
     assert!(account.connections.granted());
     let tag = account.connections.verified.as_ref().unwrap().tag;
-    assert!(
-        account
-            .begin_key(next(2), Instant::now(), Target::Revision(2))
-            .is_err()
-    );
+    account
+        .begin_key(next(2), Instant::now(), Target::Revision(2))
+        .unwrap();
+    account.connections.replacement.cancel(next(2));
     account.reconcile_key(next(3)).unwrap();
     assert_eq!(
         account.next_replacement().await,
