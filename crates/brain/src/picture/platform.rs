@@ -1,7 +1,7 @@
 #[cfg(target_os = "macos")]
 #[expect(
     unsafe_code,
-    reason = "reads this process's signature, App Sandbox home and process limit"
+    reason = "reads this process's signature, entitlements and process limit"
 )]
 mod macos;
 
