@@ -476,8 +476,8 @@ fn notice_is(shell: &Shell, notice: ScreenNotice<'_>) -> bool {
     runs.screen_notice(runs.screen_target(&shell.prefs)) == notice
 }
 
-/// Privacy names a model only while a hold would show it the screen. Mutations, in
-/// `current_offer`: ignore the switch; keep a withdrawn offer; keep a closed connection's.
+/// Privacy names a model only while a hold would show it the screen. Mutation: ignore the switch in
+/// `current_offer`.
 #[test]
 fn privacy_names_only_the_current_hold_recipient() {
     let now = Instant::now();
