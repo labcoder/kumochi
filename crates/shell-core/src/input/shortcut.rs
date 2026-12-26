@@ -20,6 +20,59 @@ pub const DEFAULT: ShortcutChord = crate::platform::DEFAULT_CHORD;
 /// leave it listening.
 const RECHECK: Duration = Duration::from_millis(250);
 
+#[derive(Clone, Copy)]
+pub(super) struct Recheck {
+    pub(super) due: Instant,
+    /// None until a sample has seen the whole chord, then the keys last seen up.
+    missing: Option<TalkHeld>,
+}
+
+impl Recheck {
+    pub(super) fn new(now: Instant, confirmed: bool) -> Self {
+        Self {
+            due: now + RECHECK,
+            missing: confirmed.then(TalkHeld::default),
+        }
+    }
+
+    pub(super) fn allows(self, id: PhysicalKey, edge: Edge, read: Instant) -> bool {
+        self.missing.is_none_or(|up| {
+            up == TalkHeld::default()
+                || (edge == Edge::Up && read < self.due && up.0.contains(&Some(id)))
+        })
+    }
+
+    pub(super) fn check(
+        &mut self,
+        now: Instant,
+        expected: TalkHeld,
+        sample: Option<TalkHeld>,
+    ) -> bool {
+        self.due = self.due.max(now) + RECHECK;
+        let Some(held) = sample else {
+            return true;
+        };
+        if self.missing.is_some_and(|up| up != TalkHeld::default())
+            || held
+                .0
+                .iter()
+                .flatten()
+                .any(|id| !expected.0.contains(&Some(*id)))
+        {
+            return false;
+        }
+        let up = TalkHeld(
+            expected
+                .0
+                .map(|key| key.filter(|id| !held.0.contains(&Some(*id)))),
+        );
+        if self.missing.is_some() || up == TalkHeld::default() {
+            self.missing = Some(up);
+        }
+        true
+    }
+}
+
 /// The sided modifiers in the normalized shortcut mask. Right Alt cannot participate.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Modifier {
@@ -366,7 +419,7 @@ pub struct Live {
     queued: [Option<u64>; 4],
     first_press: Option<u64>,
     /// While holding: when its keys are proved next, and those the last proof found up.
-    recheck: Option<(Instant, TalkHeld)>,
+    recheck: Option<Recheck>,
 }
 
 // Shows no key or press time, which would tell what was typed and when.
@@ -398,7 +451,7 @@ impl Live {
         if matches!(self.shortcut.timing.phase, Phase::Blocked) {
             Wants::Neutral
         } else if self.engaged() || self.shortcut.held != TalkHeld::default() {
-            let recheck = self.recheck.map(|(due, _)| due);
+            let recheck = self.recheck.map(|check| check.due);
             Wants::Keys(self.shortcut.deadline().or(recheck))
         } else {
             Wants::Chord
@@ -435,10 +488,7 @@ impl Live {
     #[must_use]
     pub fn admit(&self, event: Event, read: Instant) -> Event {
         match (event, self.recheck) {
-            (Event::Key { id, edge, .. }, Some((due, up)))
-                if up != TalkHeld::default()
-                    && (edge == Edge::Down || read >= due || !up.0.contains(&Some(id))) =>
-            {
+            (Event::Key { id, edge, .. }, Some(check)) if !check.allows(id, edge, read) => {
                 Event::Uncertain
             }
             _ => event,
@@ -455,16 +505,10 @@ impl Live {
     /// other key down cancels at once.
     pub fn observe(&mut self, mut event: Event, now: Instant, queued: Option<u64>) -> Reduction {
         if let Event::Deadline { due, held } = event
-            && let Some((next, doubt)) = self.recheck
-            && due == next
+            && let Some(check) = &mut self.recheck
+            && due == check.due
         {
-            let expected = self.shortcut.held;
-            let alone = (held.0.iter().flatten()).all(|id| expected.0.contains(&Some(*id)));
-            if doubt == TalkHeld::default() && alone {
-                let up = expected
-                    .0
-                    .map(|key| key.filter(|id| !held.0.contains(&Some(*id))));
-                self.recheck = Some((now.max(due) + RECHECK, TalkHeld(up)));
+            if check.check(now, self.shortcut.held, Some(held)) {
                 return Reduction::default();
             }
             event = Event::Uncertain;
@@ -494,8 +538,10 @@ impl Live {
             self.shortcut.timing.phase,
             Phase::Active { holding: true, .. }
         );
-        self.recheck =
-            holding.then(|| self.recheck.unwrap_or((now + RECHECK, TalkHeld::default())));
+        self.recheck = holding.then(|| {
+            self.recheck
+                .unwrap_or_else(|| Recheck::new(now, matches!(event, Event::Deadline { .. })))
+        });
         reduced
     }
 }

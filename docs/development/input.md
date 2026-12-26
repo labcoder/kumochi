@@ -206,12 +206,19 @@ chord has a function key. An edge isn't refused for waiting in the
 queue, as an editor's is after 50 ms, since a busy UI thread must not end a hold; it still counts
 from when it happened.
 
-A key-up can go untold: secure input starts, or an elevated window takes the front. So a hold's keys
-are proved again every 250 ms. A chord key found up may only be a release still to be read, so the
-hold waits for that key's release until the next proof is due. After that, or at a new press or the
-chord's other key coming up, it is cancelled even if the key is down again: neither can undo a lost
-release. Another key down, secure input or a
-changed layout cancels at once. A cancelled hold sends nothing.
+A key-up can go untold. Both the default and a saved chord check their keys every 250 ms
+while holding. The check counts only after one read has seen the whole chord down. Windows'
+[`GetAsyncKeyState`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getasynckeystate)
+can return zero for a key that's up **or** when access to the foreground thread is denied.
+A remapping tool can also make the state disagree with the raw keys. If no read ever confirms
+the chord, its ordinary release, reset and speech limit still apply. This hasn't been tried
+with a real administrator window or remapping tool.
+
+Once confirmed, a missing key gets until the next check for its release to arrive. A new press,
+a different key's release or the next sample cancels the hold even if the key is down again:
+none can undo a lost release. A cancelled hold sends nothing. On the Mac, a default recheck
+during secure input skips the sample. Secure input still resets a default chord edge or start
+deadline and cancels a saved chord as before.
 
 The boundary a key must come after is the time `Neutral` itself was proved, never the stamp of the
 event that asked for the proof. Keys still queued from before a new route or a reset can't count.

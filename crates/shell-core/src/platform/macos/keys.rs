@@ -31,6 +31,7 @@ use super::desktop::Observer;
 use super::screen_watch;
 use kumochi_protocol::message::ShortcutChord;
 
+use crate::input::Event;
 use crate::input::shortcut::{self, Wants};
 use crate::platform::delivery::{Deliver, EventTime, Refusal};
 use crate::platform::mac_focused::{self, Focused, Seen};
@@ -192,6 +193,7 @@ impl std::fmt::Debug for MacKeys {
 /// put in its `Rc` until both are invalidated.
 struct Tap {
     deliver: Deliver,
+    checking_hold: fn() -> bool,
     /// Told once when the keys can no longer be heard; nothing is delivered after it.
     lost: Box<dyn Fn(KeysRefused)>,
     /// Whether Input Monitoring is granted now.
@@ -301,9 +303,10 @@ impl MacKeys {
         mtm: MainThreadMarker,
         deliver: Deliver,
         lost: Box<dyn Fn(KeysRefused)>,
+        checking_hold: fn() -> bool,
     ) -> Result<Self, KeysRefused> {
         admit(granted, || {
-            Self::make(deliver, lost, mtm).map_err(|why| blame(why, granted))
+            Self::make(deliver, lost, mtm, checking_hold).map_err(|why| blame(why, granted))
         })
     }
 
@@ -311,7 +314,7 @@ impl MacKeys {
     #[cfg(any(test, feature = "test-support"))]
     pub fn portless(deliver: Deliver, lost: Box<dyn Fn(KeysRefused)>) -> Self {
         Self {
-            tap: Tap::new(deliver, lost, Flags::default(), Box::new(|| true)),
+            tap: Tap::new(deliver, lost, Flags::default(), Box::new(|| true), || false),
         }
     }
 
@@ -319,10 +322,17 @@ impl MacKeys {
         deliver: Deliver,
         lost: Box<dyn Fn(KeysRefused)>,
         mtm: MainThreadMarker,
+        checking_hold: fn() -> bool,
     ) -> Result<Self, KeysRefused> {
         let flags = CGEventSource::flags_state(CGEventSourceStateID::HIDSystemState);
         let keys = Self {
-            tap: Tap::new(deliver, lost, Flags(flags.0), Box::new(granted)),
+            tap: Tap::new(
+                deliver,
+                lost,
+                Flags(flags.0),
+                Box::new(granted),
+                checking_hold,
+            ),
         };
         let info = Rc::as_ptr(&keys.tap).cast_mut().cast::<c_void>();
         // SAFETY: `heard` reads `info` as the `Tap`, which outlives the port: teardown
@@ -491,9 +501,11 @@ impl Tap {
         lost: Box<dyn Fn(KeysRefused)>,
         flags: Flags,
         granted: Box<dyn Fn() -> bool>,
+        checking_hold: fn() -> bool,
     ) -> Rc<Self> {
         Rc::new(Self {
             deliver,
+            checking_hold,
             lost,
             granted,
             gone: Cell::new(false),
@@ -581,7 +593,12 @@ impl Tap {
         }
         let at = Instant::now();
         self.scoped(|scope| scope.read(raw, stamp, at));
-        let (events, flags) = mac_keys::TALK.decode(self.prev.get(), raw, secure_input());
+        self.dispatch(raw, stamp, at, secure_input());
+    }
+
+    fn dispatch(&self, raw: Raw, stamp: Option<u64>, at: Instant, secure: bool) {
+        let hidden = secure && raw == Raw::Deadline && (self.checking_hold)();
+        let (events, flags) = mac_keys::TALK.decode(self.prev.get(), raw, secure && !hidden);
         self.prev.set(flags);
         let queued = stamp;
         let read: fn(Instant) -> Result<Instant, Refusal> = read_chord;
@@ -593,7 +610,11 @@ impl Tap {
             // Before the hold's delivery, as on Windows: a watch that delivery starts never hears
             // the event that started it.
             screen_watch::heard(event, mac_keys::TALK.physical(event));
-            let time = mac_keys::TALK.event_time(event, at, flags, queued, read);
+            let mut time = mac_keys::TALK.event_time(event, at, flags, queued, read);
+            if event == Event::Deadline && !secure {
+                let state = CGEventSource::flags_state(CGEventSourceStateID::HIDSystemState);
+                time.default_down = Some(mac_keys::TALK.down(Flags(state.0)));
+            }
             self.deadline.set((self.deliver)(event, time));
         }
         // After the deliveries, so a `Reset` among them can't end what the proof just armed.

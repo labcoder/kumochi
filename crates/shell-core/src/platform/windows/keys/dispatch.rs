@@ -17,7 +17,7 @@ use windows::Win32::System::RemoteDesktop::{
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, HKL, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT,
-    MOD_WIN,
+    MOD_WIN, VK_LCONTROL, VK_LMENU,
 };
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(
@@ -237,6 +237,7 @@ impl Keys {
             WM_TIMER if wparam.0 == DEADLINE_TIMER => {
                 tracing::debug!(stage = ?InputStage::Native, reason = ?InputReason::DeadlineDelivered, "held speech input boundary");
                 self.disarm(hwnd);
+                at.default_down = Some([VK_LCONTROL.0, VK_LMENU.0].map(focused::async_down));
                 Event::Deadline
             }
             WM_TIMER if wparam.0 == focused::PRACTICE_TIMER => {

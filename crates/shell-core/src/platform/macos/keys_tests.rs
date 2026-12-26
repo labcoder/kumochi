@@ -113,7 +113,29 @@ fn logged(log: &Log) -> Rc<Tap> {
         Box::new(move |why| lost.borrow_mut().push(Err(why))),
         Flags(0),
         Box::new(|| true),
+        || false,
     )
+}
+
+#[test]
+fn secure_input_hides_a_hold_sample_but_still_resets_a_start_deadline() {
+    for checking in [false, true] {
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let heard = Rc::clone(&events);
+        let tap = Tap::new(
+            Box::new(move |event, time| {
+                heard.borrow_mut().push((event, time.default_down));
+                None
+            }),
+            Box::new(|_| {}),
+            Flags(0x9),
+            Box::new(|| true),
+            if checking { || true } else { || false },
+        );
+        tap.dispatch(Raw::Deadline, None, Instant::now(), true);
+        let expected = if checking { Event::Deadline } else { Event::Reset };
+        assert_eq!(*events.borrow(), [(expected, None)]);
+    }
 }
 
 /// A key typed with the talk chord's flags: left Control and left Command go down before it.
@@ -172,6 +194,7 @@ fn the_screen_watch_hears_each_key_before_the_hold_and_lost_keys_as_a_change() {
         Box::new(|_| {}),
         Flags(0x9),
         Box::new(|| true),
+        || false,
     );
     let repeat = Raw::KeyDown {
         keycode: 0,
@@ -251,6 +274,7 @@ fn keys_lost_by_a_delivery_deliver_nothing_more_of_that_event() {
         Box::new(|_| {}),
         Flags(0),
         Box::new(|| true),
+        || false,
     );
     slot.set(Some(Rc::downgrade(&tap)));
     tap.hear(TYPED, None);
@@ -418,6 +442,7 @@ fn on_port(
         Box::new(move |why| lost.borrow_mut().push(Err(why))),
         Flags(0),
         Box::new(granted),
+        || false,
     );
     let asked = Rc::default();
     let port = Fake {

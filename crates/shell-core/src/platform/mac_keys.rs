@@ -184,6 +184,11 @@ impl Chord {
         self.keys[0].1 | self.keys[1].1
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn down(self, flags: Flags) -> [bool; 2] {
+        self.keys.map(|(_, bit)| flags.0 & bit != 0)
+    }
+
     fn has(self, keycode: u16) -> bool {
         self.keys.iter().any(|&(code, _)| code == keycode)
     }

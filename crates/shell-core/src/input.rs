@@ -118,6 +118,7 @@ pub struct Gesture {
     down: [bool; 2],
     other: [u64; 16],
     timing: Timing,
+    recheck: Option<shortcut::Recheck>,
 }
 
 impl std::fmt::Debug for Gesture {
@@ -141,7 +142,13 @@ enum ChordEdge {
 
 impl Gesture {
     pub fn deadline(&self) -> Option<Instant> {
-        self.timing.deadline()
+        self.timing
+            .deadline()
+            .or_else(|| self.recheck.map(|check| check.due))
+    }
+
+    pub fn checking(&self) -> bool {
+        self.recheck.is_some()
     }
 
     /// A reset left the shortcut waiting for a fresh chord to re-arm it.
@@ -162,6 +169,7 @@ impl Gesture {
     /// Forgets every key held, so only a fresh chord is recognized again. Returns what it ends.
     #[must_use]
     pub fn reset(&mut self) -> [Option<Effect>; 3] {
+        self.recheck = None;
         self.down = [false; 2];
         self.other = [0; 16];
         self.timing.block()

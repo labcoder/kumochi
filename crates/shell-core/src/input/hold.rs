@@ -107,6 +107,61 @@ impl Fence {
         )
     }
 
+    pub fn reduce_native(
+        &mut self,
+        state: &mut Gesture,
+        event: Event,
+        at: EventTime,
+        session: impl Fn() -> Option<u64>,
+    ) -> Delivery {
+        let pair = |[first, second]: [bool; 2]| {
+            super::TalkHeld([
+                first.then_some(super::PhysicalKey(0)),
+                second.then_some(super::PhysicalKey(1)),
+                None,
+                None,
+            ])
+        };
+        if let Some(check) = &mut state.recheck {
+            let valid = match event {
+                Event::Deadline if at.instant >= check.due => {
+                    check.check(at.instant, pair([true; 2]), at.default_down.map(pair))
+                }
+                Event::Key {
+                    key: Key::ChordFirst,
+                    edge,
+                } => check.allows(super::PhysicalKey(0), edge, at.instant),
+                Event::Key {
+                    key: Key::ChordSecond,
+                    edge,
+                } => check.allows(super::PhysicalKey(1), edge, at.instant),
+                _ => true,
+            };
+            if !valid {
+                return self.settle(state.reset(), true, Recognition::Deadline, session);
+            }
+        }
+        let delivery = self.reduce_with_keyboard_read(
+            state,
+            event,
+            at.instant,
+            at.queued_press.filter(|_| !at.repeated_modifier),
+            session,
+            || at.recovery_time().ok(),
+        );
+        if !state.held() {
+            state.recheck = None;
+        } else if matches!(
+            state.timing.phase,
+            super::Phase::Active { holding: true, .. }
+        ) {
+            state.recheck.get_or_insert_with(|| {
+                shortcut::Recheck::new(at.instant, at.default_down == Some([true; 2]))
+            });
+        }
+        delivery
+    }
+
     pub fn reduce_with_keyboard_read(
         &mut self,
         state: &mut Gesture,

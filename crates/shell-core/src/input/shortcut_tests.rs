@@ -761,6 +761,32 @@ fn a_live_key_stamped_before_the_last_event_still_ends_the_hold() {
     assert_eq!((released.effects, released.cancelled), (ended, false));
 }
 
+#[test]
+fn a_hold_started_by_a_repeat_waits_for_a_good_read_before_counting_missing_keys() {
+    let t = Instant::now();
+    let mut live = live(t);
+    live.observe(key(CTRL, 1, Edge::Down, &[1]), t, None);
+    let press = key(F6, 2, Edge::Down, &[1, 2]);
+    live.observe(press, t, None);
+    let start = live.observe(press, at(t, 300), None);
+    assert!(start.effects.contains(&Some(Effect::HoldStarted)));
+    for (ms, keys) in [
+        (550, &[1][..]),
+        (800, &[]),
+        (1050, &[1, 2]),
+        (1300, &[]),
+        (1550, &[]),
+    ] {
+        let due = at(t, ms);
+        assert_eq!(live.wants(), Wants::Keys(Some(due)));
+        let proof = Event::Deadline {
+            due,
+            held: held(keys),
+        };
+        assert_eq!(live.observe(proof, due, None).cancelled, ms == 1550);
+    }
+}
+
 /// A live hold proves its keys every quarter second until the release. A proof that only misses
 /// keys waits for a missing key's release still to be read; the next cancels whatever is down, and
 /// so does a new press or another key's release, since none can undo a lost release. Another key

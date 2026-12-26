@@ -250,18 +250,14 @@ impl<K: ChordKeys> Hold<K> {
         let session = self.link.link_generation();
         // Warm leaves in this reduction. A cut keeps the same read in Entered until recognition.
         let warm_offer = Cell::new(None);
-        let delivery = self.fence.borrow_mut().reduce_with_keyboard_read(
-            &mut state,
-            event,
-            at.instant,
-            at.queued_press.filter(|_| !at.repeated_modifier),
-            || {
+        let delivery = self
+            .fence
+            .borrow_mut()
+            .reduce_native(&mut state, event, at, || {
                 self.enter(session, &warm_offer, || {
                     presses.ready(|press| self.link.voice_ready_before(press))
                 })
-            },
-            || at.recovery_time().ok(),
-        );
+            });
         presses.release(event);
         self.presses.set(presses);
         self.gesture.set(state);
@@ -291,6 +287,11 @@ impl<K: ChordKeys> Hold<K> {
             deadline: state.deadline(),
             open_input,
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn checking(&self) -> bool {
+        self.gesture.get().checking()
     }
 
     /// Follows `chord` as the saved custom chord, from the next neutral.
@@ -1154,6 +1155,53 @@ pub(crate) mod tests {
             ));
             CUSTOM.set(None);
         }
+    }
+
+    #[test]
+    fn a_default_hold_whose_release_is_lost_is_cancelled() {
+        let (hold, heard) = wired(ready());
+        let keys = Fake { refuse: false };
+        let mut due = chord(&hold, &keys, Edge::Down, Instant::now()).unwrap();
+        let sample = |due, down| {
+            let mut at = EventTime::new(due);
+            at.default_down = down;
+            hold.deliver(1, &keys, Event::Deadline, at, || None)
+                .deadline
+        };
+        let mut next = sample(due, Some([true; 2]));
+        assert!(hold.talk_held());
+        outcome(&heard);
+        for down in [Some([true, false]), None, Some([false; 2])] {
+            assert_eq!(outcome(&heard), (vec![], vec![]));
+            due += Duration::from_millis(250);
+            assert_eq!(next, Some(due));
+            next = sample(due, down);
+        }
+        assert_eq!(
+            outcome(&heard),
+            (vec![KeyEffect::Ended(GestureId(1))], vec![true])
+        );
+        assert_eq!(next, None);
+        assert!(!hold.talk_held());
+        assert!(!hold.current());
+    }
+
+    #[test]
+    fn a_default_hold_no_sample_can_see_ends_on_release() {
+        let (hold, heard) = wired(ready());
+        let keys = Fake { refuse: false };
+        let mut due = chord(&hold, &keys, Edge::Down, Instant::now()).unwrap();
+        for _ in 0..4 {
+            let mut at = EventTime::new(due);
+            at.default_down = Some([false, true]);
+            due = hold
+                .deliver(1, &keys, Event::Deadline, at, || None)
+                .deadline
+                .unwrap();
+        }
+        assert!(hold.talk_held());
+        chord(&hold, &keys, Edge::Up, due);
+        assert_eq!(outcome(&heard).1, [false]);
     }
 
     /// A custom hold whose release is never told ends cancelled, so nothing it heard is sent.
