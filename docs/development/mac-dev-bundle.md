@@ -9,8 +9,8 @@ parent-bound brain still refuse to start, even if signed. The task does not acqu
 or profiles. The existing beta notarization path still requires its own notary credentials
 ([Notarization](#notarization)).
 Dev carries the GPUI shell unless `--shell nsh` asks for the NativeShell shell
-([shell-nsh.md](shell-nsh.md)). Release only stages NativeShell, which already refuses Release
-at startup. A NativeShell Dev bundle starts its Dev brain. With `--first-light` it also builds
+([shell-nsh.md](shell-nsh.md)). Release only stages NativeShell, which refuses Release at
+startup on the Mac. A NativeShell Dev bundle starts its Dev brain. With `--first-light` it also builds
 the brain's and the NativeShell shell's
 default-off `first-light` features, which add the offline drawing replay; that flag needs
 `--shell nsh` and is refused with `--beta`. `--key-paste`, only with `--first-light`, also
@@ -44,7 +44,8 @@ The task signs both libraries, then signs the nested brain with a
 then signs the shell. It checks the signed constraint and both sealed file pins before the
 usual bare launch. No download, speech request or library load is part of packaging.
 This selects the brain's `speech-leaf-libraries` feature, which requires the pair. Omit
-`--speech-libraries` for the original empty control. Neither check loads a library.
+`--speech-libraries` for the original empty control. Only the separate signed package
+test loads libraries, on the worker's first valid `Unload`.
 Run the empty control when you change worker admission or shutdown; it needs no libraries.
 Run the signed package check when you change signing, packaging or the library checks.
 
@@ -80,7 +81,7 @@ cargo test --locked --offline -p kumochi-brain --features speech-leaf-libraries 
 
 The test starts the brain headless with an empty environment in a private process group. It
 requires a zero exit and `Unloaded; reaped; start-to-admitted-us=<micros>` before 15 seconds.
-The package check also requires the `Authenticated; ` prefix. Receipts cannot substitute for
+The package check also requires the `Loaded; ` prefix. Receipts cannot substitute for
 one another. A missing, replaced or damaged library must produce no successful receipt.
 On failure it stops the owned group before reaping its leader; cleanup has a further two
 seconds. The nested leaf stays in that group, so a stopped leaf is covered by that fallback
@@ -92,6 +93,26 @@ children before removing only the scratch directory created for this run. A fail
 or group signal alone is not proof of cleanup; retain scratch until custody is confirmed.
 No shell launch, profile, credentials, model, microphone or network is involved.
 Same-image exec ordering and lock recovery are separate checks.
+
+### Manual library-constraint omission check
+
+Run only in an authorized signing session. Use the paired check above first. Keep
+the omission variation outside the product: there is no option to weaken signing.
+
+1. Copy the sealed bundle to fresh private staging. Use a private diagnostic build
+   of the same helper source. Keep the signed dylibs, their recorded pins, profiles
+   and entitlements byte-identical. In the policy omit only sherpa's
+   CodeDirectory hash from the helper's library constraint, leaving the team and
+   ORT hash. Sign the helper and then the shell with the same identity and runtime.
+2. Repeat strict verification, check the embedded constraint (not just the input
+   plist) and pin the new signed executable independently. Use the same headless
+   launch, one valid `Unload`, a fresh scratch folder and the same deadline.
+3. With private test instrumentation, time authentication from parent lookup through
+   the last name check, before loading. Require both pins, the first open and API 28
+   telemetry-off to pass. Clear `errno` before sherpa's actual load, require `dlopen`
+   to return null and sample `EPERM` immediately. Record only the stage and numbers.
+   Require no successful reply, exit 70, confirmed reap and a free lock. An earlier
+   refusal, a timeout or a failed test alone does not prove enforcement.
 
 ## First-light Anthropic API key check
 

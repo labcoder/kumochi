@@ -20,12 +20,33 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use super::voice_wire::SpeakFailure;
+
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub(crate) use native::Natives;
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub(crate) use verify::{Verified, Weights, verify, verify_weights};
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub(crate) use voice::Voice;
+
+/// Largest prompt step. The 43-token warm-up fits this, a five and three singles.
+const BATCH: u32 = 35;
+
+/// The native step consumes up to `width` tokens and returns the remaining count. Start with
+/// one to learn the length and reserve one for the final step, the only one requesting output.
+fn decode_prompt(mut step: impl FnMut(i32) -> i32) -> Result<(), SpeakFailure> {
+    let mut width = 1;
+    loop {
+        width = match step(width) {
+            ..0 => return Err(SpeakFailure::Native),
+            0 => return Ok(()),
+            left => [BATCH.cast_signed(), 5]
+                .into_iter()
+                .find(|&n| n < left)
+                .unwrap_or(1),
+        };
+    }
+}
 
 /// The prefixes of the environment variables llama.cpp, ggml, OpenMP and the Vulkan loader read.
 /// `INTEL_` and `VK_` name libraries that libomp's ITT loader and vulkan-1 load. [`load`] refuses

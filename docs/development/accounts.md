@@ -85,7 +85,7 @@ In `shell-nsh` the row's Paste is the shared model's `ActionKind::PasteKey`, off
 `platform::clipboard::key_paste_admitted()` holds. That one predicate reads the build's system,
 profile, features and identity, and a table test covers it: every Windows build admits Paste,
 release included, since its bounded reader and Credential Manager stage writer are the ones the
-GPUI row already ships. On the Mac only a Dev debug build with `first-light` and
+GPUI row used. On the Mac only a Dev debug build with `first-light` and
 `key-paste-acceptance`, a feature that doesn't compile in release, admits it, until the signed
 paste checks (OSC-1131) pass; no other system does. The GPUI shell's own Paste doesn't ask. The
 Mac reader and writer also refuse at runtime unless the gate holds, but never build the GPUI

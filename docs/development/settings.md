@@ -437,7 +437,7 @@ tokens instead ([buttons.md](buttons.md)).
 Debug builds accept `--accounts-fixture=<state> --quit-after-ms=<1..120000>` and optional
 `--accounts-appearance=light|dark|large|constrained`. For example, run `target/debug/kumochi.exe
 --accounts-fixture=refused-unconfirmed --accounts-appearance=light --quit-after-ms=5000`
-after building the shell. Fixed states cover waiting/offline, signed-out/unconfirmed,
+after `cargo build -p kumochi-shell`, since only the old GPUI shell has it. Fixed states cover waiting/offline, signed-out/unconfirmed,
 signing-in/busy, enabled/no-email/declined/unavailable, retry/sign-in-again, signing-out,
 refused/refused-unconfirmed, not-durable/not-durable-unconfirmed, confirmation and backlog.
 `general-error` opens General with a locally rejected empty assistant name, for checking

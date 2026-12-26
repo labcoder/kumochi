@@ -28,14 +28,6 @@ pub(super) fn private_output(out: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn private_directories(brain: &Path) -> Result<()> {
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(brain.join("Contents/MacOS"))?;
-    Ok(())
-}
-
 pub(super) fn stage(
     source: &Path,
     brain: &Path,
@@ -44,7 +36,7 @@ pub(super) fn stage(
     team: &str,
 ) -> Result<PathBuf> {
     let folder = brain.join("Contents/Frameworks");
-    fs::DirBuilder::new().mode(0o700).create(&folder)?;
+    fs::create_dir(&folder)?;
     let ort = folder.join(ORT.name);
     let sherpa = folder.join(SHERPA.name);
     copy(source, &ort, &ORT)?;
@@ -66,9 +58,7 @@ pub(super) fn stage(
         fs::set_permissions(path, fs::Permissions::from_mode(0o500))?;
     }
     let (pins, hashes) = signed_pair(brain, identity, team)?;
-    fs::DirBuilder::new()
-        .mode(0o700)
-        .create(brain.join("Contents/Resources"))?;
+    fs::create_dir(brain.join("Contents/Resources"))?;
     let record = brain.join(RECORD);
     File::create_new(&record)?.write_all(&pins.encode())?;
     fs::set_permissions(&record, fs::Permissions::from_mode(0o400))?;

@@ -118,11 +118,22 @@ impl Drop for Speaking<'_> {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;
         };
-        let (at_budget, settled) = (self.speech.low_memory(), self.speech.settle());
-        let (next, card) = (self.voice.admission().next, self.voice.card.clone());
+        let (at_budget, cancel) = (self.speech.low_memory(), self.speech.settle());
+        let next = {
+            let mut admission = self.voice.admission();
+            admission.pending_cancels += usize::from(cancel.is_some());
+            admission.next
+        };
+        let card = self.voice.card.clone();
         let voice = Arc::downgrade(self.voice);
         drop(runtime.spawn(async move {
-            settled.await;
+            if let Some(cancel) = cancel {
+                cancel.await;
+                let Some(voice) = voice.upgrade() else {
+                    return;
+                };
+                voice.admission().pending_cancels -= 1;
+            }
             tokio::time::sleep(GIVE_WAY_AFTER).await;
             if !voice.upgrade().is_some_and(|voice| voice.quiet(next)) {
                 return;

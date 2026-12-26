@@ -58,8 +58,8 @@ RTLD_LOCAL` on unix, which refuses a relative path so nothing is searched for), 
 the size and SHA-256 check a pin passes through a held handle before it loads. sherpa-onnx's ABI,
 its recognizer and the telemetry call above sit on that and build everywhere. Where a pin may load
 from is each platform's load policy: Windows stages the pins and checks the import closure
-(`platform/sherpa/staging.rs`); the Mac has none yet, so speech input stays off there until G4
-adds one.
+(`platform/sherpa/staging.rs`); the Mac checks a signed package in a headless Dev fixture
+only (`platform/macos/speech_package.rs`). Mac speech input stays off.
 
 An absolute path to `dlopen` names only the library itself. dyld resolves its dependencies
 separately. Checking a mapped file later can't prevent an initializer running. The Mac
@@ -86,16 +86,26 @@ slots, ONNX Runtime then sherpa-onnx: final signed size and raw SHA-256, no path
 on the speech wire. The codec alone doesn't authenticate files.
 
 The [signed package check](mac-dev-bundle.md#dormant-speech-leaf-check) requires arm64
-macOS 14 or later. On the first `Unload` the seated worker holds the record and two
-single-link dylibs open. Security checks the nested helper seal strictly and offline.
+macOS 14 or later. On the first `Unload` the seated worker opens the record and two
+dylibs without following links. Each must be a regular, single-link file on the app's
+own local volume. It refuses placeholders before opening them. Security checks the
+nested helper seal strictly and offline.
 The helper must have the Dev brain identifier, Apple development signing, hardened
 runtime and exactly the three expected grants. Dynamic validity binds **both** running
 processes to the verified helper's CodeDirectory hash. The worker then checks both
-signed sizes and SHA-256 pins and rechecks all three names. It loads neither library.
+signed sizes and SHA-256 pins and rechecks all three names against the held files.
 
 The operator verifies the signed executable pin, including its library policy, before
-launch. The installation must stay under the packager's custody: open descriptors do
-not freeze names on macOS. These are not checks against a concurrent same-user writer.
+launch. No other writer may change the installation during the check. The worker does
+not infer exclusive access from folder permissions: descriptors do not freeze names.
+
+The worker checks for already loaded copies by absolute path and `@rpath` install
+name with `RTLD_NOLOAD`. It opens ORT by absolute path with `NOW | LOCAL | FIRST`.
+`FIRST` limits symbol lookup, not imports. `dladdr` checks each export's source path
+before use, not the backing file's identity. Only after API 28 disables telemetry
+does the worker open sherpa the same way, resolve the shared table and check
+`2.0.1` / `af2d8d81`. A failed step ends the worker without `Unloaded`. Even on
+failure, each successful load stays resident until process exit.
 
 ## Offline Mac arm64 ABI fixture
 

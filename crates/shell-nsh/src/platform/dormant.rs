@@ -103,7 +103,7 @@ impl<T: DormantDock> Dock for T {
     fn tray_menu(
         ticket: Ticket,
         _at: [i32; 2],
-        _escape: Option<kumochi_shell_core::escape::Escape>,
+        _escape: Option<(kumochi_shell_core::escape::Escape, u64)>,
         _root: Owner,
         natives: &Sender<NativeEvent>,
     ) {

@@ -1,17 +1,25 @@
 //! What may have changed the screen while marks point at it, as the platform reports it: one
-//! bit. The Windows sources live in `windows/screen_watch.rs`, and the rules that use the bit
-//! in `presenter/watch.rs`. How it fits: docs/development/scene.md, "Screen scenes in the
-//! shell".
+//! bit. What sets it on the UI thread is in `screen_watch/rule.rs`, the Windows sources live in
+//! `windows/screen_watch.rs`, and the rules that use the bit in `presenter/watch.rs`. How it
+//! fits: docs/development/scene.md, "Screen scenes in the shell".
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 #[cfg(windows)]
-pub use super::windows::screen_watch::{ScreenSources, activated, changed, heard};
+pub use rule::changed;
 #[cfg(windows)]
 #[cfg(any(test, feature = "test-support"))]
-pub use super::windows::screen_watch::{arm, disarm};
+pub use rule::{arm, disarm};
+
+#[cfg(windows)]
+pub use super::windows::screen_watch::{ScreenSources, activated, heard};
 use crate::input::TalkHeld;
+
+// shortcut: built only where a system has sources, which is Windows; build it for the Mac too
+// once its sources call it.
+#[cfg(windows)]
+pub(in crate::platform) mod rule;
 
 const CHANGED_BIT: u8 = 1 << 0;
 const CLICKED_BIT: u8 = 1 << 1;

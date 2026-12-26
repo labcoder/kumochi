@@ -1,6 +1,6 @@
 # GitHub connection
 
-Open **Settings → Accounts** for GitHub. Debug builds can connect to the
+Open **Settings → Connections** for GitHub. Debug builds can connect to the
 **Kumochi Dev** GitHub App. Release builds do not yet have a registered app:
 the section explains that GitHub is not configured and Connect is unavailable.
 Kumochi cannot use a browser's saved sign-in, gh, another app's credentials or a
@@ -13,19 +13,21 @@ cannot be revived. The connection shows the verified account and repositories
 available to both you and the App. If none appear, check the App's installation
 and repository access, then refresh the list.
 
-In the GPUI app, closing Settings stops a sign-in that has not finished. A sign-in that already
-completed stays connected and is shown when Settings opens again. Switching to
-your browser does not close Settings or cancel the sign-in.
+Your browser coming to the front hides the panel but doesn't cancel the sign-in; open Connections
+again to see the same code and finish. Hiding the panel, pressing Esc in it or closing the window
+doesn't stop the sign-in either. It ends when you finish it, press **Cancel**, it fails or the code
+expires. If you decline on GitHub's page, Connections reads "Couldn't complete the GitHub operation.
+Try again." Welcome's Connect step doesn't offer GitHub.
 
 A failed or over-limit refresh does not offer a partial list for choosing a
 default. Check the App's repository access and try refreshing again.
 
 If **Cancel** stops a check of an already saved account, the sign-in stays saved
 but is shown as not verified. It cannot authorize an action. **Check again**
-rechecks that account without starting another device flow; **Sign out** removes
+rechecks that account without starting another device flow; **Disconnect** removes
 the saved sign-in. A canceled check cannot later restore the connection.
 
-Choose a fetched repository as the default for future drafts. It appears as the
+Choose a fetched repository under **Default repository** for future drafts. It appears as the
 saved default only after the local settings write commits. A failed save keeps
 the previous default. Another GitHub account cannot inherit it, and changing the
 default does not retarget an issue already bound to a repository.
@@ -36,24 +38,16 @@ cannot be completed safely, or GitHub refuses the account, **Sign in again**
 starts a new device flow; an uncertain refresh is never sent twice.
 
 Kumochi checks the saved sign-in at startup and after renewal. It lists the saved
-account's repositories when you open **Settings → Accounts** if they haven't
+account's repositories when you open **Settings → Connections** if they haven't
 been checked for the current sign-in, not in those
-background checks. **Refresh** checks again without leaving the tab. A repository
+background checks. **Refresh** checks again without leaving the page. A repository
 list that hasn't been checked is different from a checked list with no available
 repositories. After a restart or renewal, check the list before asking for a
 draft you intend to file or reviewing an already bound draft.
 
-**Sign out** stops local account use before removing the saved sign-in. If
-credential cleanup fails, the section explains the problem and offers a retry.
-Closing Settings or reconnecting the background process is not sign-out.
-
-In NativeShell, GitHub is in Settings' **Connections** section. **Connect** shows the
-code with **Copy code**, **Open GitHub verification** and **Cancel**. Your browser coming to
-the front hides the panel but doesn't cancel the sign-in; open Connections again to see the
-same code and finish; hiding the panel, pressing Esc in it or closing the pop-out doesn't stop
-the sign-in, which ends when you finish it, press **Cancel**, it fails or the code expires. Choose the default under **Default repository**. If you decline on
-GitHub's page, Connections reads "Couldn't complete the GitHub operation. Try again." Welcome's
-Connect step doesn't offer GitHub.
+**Disconnect** asks first, then stops local account use before removing the saved sign-in. If
+credential cleanup fails, the section explains the problem; choose **Disconnect** again to retry.
+Closing Settings or reconnecting the background process does not disconnect GitHub.
 
 Connecting does not create or file an issue. Ask Kumochi to save a local draft;
 [saved issue cards](issues.md) offer explicit filing confirmation,

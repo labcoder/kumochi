@@ -176,7 +176,7 @@ mod tests {
     #[test]
     fn tree_selection_excludes_members_deduplicates_and_rejects_invalid_rows() {
         let metadata = json!({"workspace_members":["own"], "packages":[
-            {"id":"own","name":"kumochi-shell","version":"1.0.0"},
+            {"id":"own","name":"kumochi-shell-nsh","version":"1.0.0"},
             {"id":"normal","name":"normal","version":"1.0.0"},
             {"id":"dev","name":"dev","version":"1.0.0"},
             {"id":"build","name":"build","version":"1.0.0"},
@@ -184,7 +184,7 @@ mod tests {
         ], "resolve":{"nodes":[]}});
         let select = |tree| select(&metadata, tree, tree);
         assert_eq!(
-            select("kumochi-shell v1.0.0\nnormal v1.0.0\nnormal v1.0.0 (*)\n").unwrap(),
+            select("kumochi-shell-nsh v1.0.0\nnormal v1.0.0\nnormal v1.0.0 (*)\n").unwrap(),
             vec![json!({"id":"normal","name":"normal","version":"1.0.0"})]
         );
         assert!(select("unknown v1.0.0\n").is_err());
@@ -209,7 +209,7 @@ mod tests {
         let plain = Value::Null;
         let windows = json!("cfg(windows)");
         let metadata = json!({"workspace_members":["own"], "packages":[
-            {"id":"own","name":"kumochi-shell","version":"1.0.0"},
+            {"id":"own","name":"kumochi-shell-nsh","version":"1.0.0"},
             {"id":"normal","name":"normal","version":"1.0.0"},
             {"id":"macro","name":"macro","version":"1.0.0"},
             {"id":"host-only","name":"host-only","version":"1.0.0"},
@@ -229,8 +229,8 @@ mod tests {
             ]},
             {"id":"host-only","deps":[edge("host-leaf", plain)]}
         ]}});
-        let tree = "kumochi-shell v1.0.0\nnormal v1.0.0\nmacro v1.0.0 (proc-macro)\n";
-        let names: Vec<_> = select(&metadata, tree, "kumochi-shell v1.0.0\nnormal v1.0.0\n")
+        let tree = "kumochi-shell-nsh v1.0.0\nnormal v1.0.0\nmacro v1.0.0 (proc-macro)\n";
+        let names: Vec<_> = select(&metadata, tree, "kumochi-shell-nsh v1.0.0\nnormal v1.0.0\n")
             .unwrap()
             .iter()
             .map(|package| package["name"].as_str().unwrap().to_owned())

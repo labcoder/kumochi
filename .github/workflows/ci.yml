@@ -109,7 +109,7 @@ jobs:
         with:
           tool: cargo-deny@0.20.2
       - run: cargo fmt --all --check
-      # kumochi-shell-nsh is gated in its own steps, so NativeShell's features stay out of the shipped crates' gates.
+      # kumochi-shell-nsh is gated in its own steps, so the other crates are also checked without NativeShell's features.
       - name: Deny (shared crates)
         run: cargo deny --locked --exclude kumochi-shell-nsh check
         if: steps.select.outputs.deny == 'true'

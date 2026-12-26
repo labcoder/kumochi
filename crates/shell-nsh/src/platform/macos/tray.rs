@@ -89,7 +89,7 @@ pub(super) fn placed(position: usize) {
 pub(super) fn menu(
     ticket: Ticket,
     anchor: TrayAnchor,
-    escape: Option<Escape>,
+    escape: Option<(Escape, u64)>,
     root: Owner,
     natives: &Sender<NativeEvent>,
 ) {
@@ -281,7 +281,7 @@ impl crate::platform::Dock for super::Mac {
     fn tray_menu(
         ticket: Ticket,
         at: TrayAnchor,
-        escape: Option<Escape>,
+        escape: Option<(Escape, u64)>,
         root: Owner,
         natives: &Sender<NativeEvent>,
     ) {
