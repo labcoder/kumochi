@@ -10,11 +10,11 @@ protected-folder and peer-checked pipe adapters for each launch. Startup selects
 before it can run any of that work. Non-Windows builds still refuse native startup without
 creating a worker or transport.
 
-The dormant macOS adapter can find an install candidate in a supplied profile. A host would
-still have to admit the real home and executable, discover policy sources, hold private
-folders through launch and cleanup, and admit only the expected local bridge peer. Its containment
-also needs to make process creation and admission atomic and prove that the child and its
-descendants ended. The shared queue, deadline and refusal policy stays the same.
+The dormant macOS adapter can find an install candidate in a supplied profile. Tests run a
+stand-in with the [one-shot group guard](processes.md#recovery), not an installed CLI.
+A real host still needs to bind discovery to the actual home, signed executable and policy
+sources, keep sign-in separate and admit only the expected bridge peer. Unlike a Windows job,
+the guard cannot reach children that leave the group.
 
 ## The bridge
 
@@ -211,7 +211,8 @@ plain-file checks and tree deletion. The Mac lane is still dormant:
   descriptor can release this process's locks. Keep SQLite files outside the tree.
 - The lane takes an exclusive `flock` on the checked sibling `claude-code.lock`. Unlike a
   session lock, it closes without unlocking, so an inherited copy keeps erase and another
-  lane out until the last holder closes. Erase uses its own handle and never lends it.
+  lane out until the last holder closes. A new lane waits up to five seconds, stopping on
+  shutdown, then returns `Busy`. Erase uses its own handle and never lends it.
 - The bridge config is created exclusively at 0600. The child still needs its own umask 077.
   No Mac host starts the CLI or signs in. A real-account check of isolated sign-in and removal
   is required before enabling one.
@@ -423,6 +424,8 @@ one at a time. A run whose choice names Claude Code starts one through `Claude::
   binding and gate, and `Launch` reads them (`id()`, `deadline()`, `binding()`, `gate()`), so the
   core knows them before the lane's turn. An id that can't be drawn is `Identity`, and a full lane
   queue (`LANE_QUEUE`, 4) is `Busy`; nothing is queued then, and the core only ever `try_send`s.
+  `Run` retains the lane lock through teardown. After setup a question rechecks revocation,
+  shutdown and its remaining budget at the spawn lock. Calls check their generation there too.
 - **The lease.** The run holds a `RunLease`; revoking or dropping it ends the launch. One atomic
   word decides stdin: the pump admits each chunk by compare-exchange `Open → Writing` before its
   write, and `revoke()` swaps `Open → Revoked` (`Idle`: no write admitted after that instant,

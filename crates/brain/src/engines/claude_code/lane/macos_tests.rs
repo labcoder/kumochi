@@ -2,13 +2,65 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::time::{Duration, Instant};
 
 use kumochi_protocol::constants::{CLAUDE_CODE_DELETING, CLAUDE_CODE_DIR};
 use kumochi_storage::with_sync_root;
 
-use super::{Failure, Host, Outcome, Work, Worker, owned_folders};
+use super::{Failure, Host, LaunchData, Outcome, Run, Work, Worker, owned_folders};
 use crate::platform::{Job, Stdio, Untrusted, claude, owner_only_dir};
 use crate::test_support::Scratch;
+
+fn host(base: &Scratch, runtime: &tokio::runtime::Runtime) -> Host {
+    Host {
+        find: Box::new(|| panic!("no discovery")),
+        base: base.dir().to_owned(),
+        vault_held: Arc::new(AtomicBool::new(true)),
+        brain_job: Arc::new(Job::new().expect("fixture brain job")),
+        console: Stdio::Null,
+        terminate: Job::terminate,
+        brain_exe: std::env::current_exe().expect("fixture image"),
+        runtime: runtime.handle().clone(),
+    }
+}
+
+#[test]
+fn stop_ends_the_stand_in_and_the_run_holds_the_lock_through_retirement() {
+    let base = Scratch::trusted("claude-stop");
+    owner_only_dir(base.dir()).unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let host = host(&base, &runtime);
+    let lock = base.dir().join("lock");
+    fs::write(base.dir().join("stay"), []).unwrap();
+    let mut run = Run::new(Arc::new(claude::lock(&lock).unwrap())).unwrap();
+    let data = LaunchData {
+        args: Vec::new(),
+        env: Vec::new(),
+    };
+    let by = Instant::now() + Duration::from_secs(10);
+    let left = || by.checked_duration_since(Instant::now());
+    let _pipes = run
+        .start(
+            &host,
+            &host.brain_exe,
+            base.dir(),
+            &data,
+            Stdio::Piped,
+            &left,
+        )
+        .unwrap();
+    while !base.dir().join("entered").exists() {
+        assert!(left().is_some());
+        assert!(!run.exits_within(super::POLL).unwrap());
+    }
+    run.end(&host).unwrap();
+    assert!(run.exits_within(Duration::ZERO).unwrap());
+    assert!(claude::lock(&lock).is_none());
+    drop(run);
+    assert!(claude::lock(&lock).is_some());
+}
 
 #[test]
 fn a_sync_root_blocks_starts_but_not_disconnect_or_its_retry() {
@@ -18,16 +70,7 @@ fn a_sync_root_blocks_starts_but_not_disconnect_or_its_retry() {
         .build()
         .unwrap();
     let mut worker = Worker {
-        host: Host {
-            find: Box::new(|| panic!("no discovery")),
-            base: base.dir().to_owned(),
-            vault_held: Arc::new(AtomicBool::new(true)),
-            brain_job: Arc::new(Job::new().unwrap()),
-            console: Stdio::Null,
-            terminate: Job::terminate,
-            brain_exe: std::env::current_exe().unwrap(),
-            runtime: runtime.handle().clone(),
-        },
+        host: host(&base, &runtime),
         guard: None,
         stuck: false,
         found: None,

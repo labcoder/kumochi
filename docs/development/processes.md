@@ -127,6 +127,22 @@ refusal or lost custody cannot become a clean exit. That is not proof the group 
 does not promise cleanup of descendants after the leader exits or after the owner crashes, and
 cannot contain descendants that leave the group. Other modes without an adapter remain unsupported.
 
+The Mac Claude Code adapter runs only with stand-ins in tests. The shell can't reserve a
+separate CLI group's number after the brain dies. Putting the CLI in the brain's group
+would make Stop kill the brain, so a one-shot guard owns the CLI instead.
+
+The guard starts in its own session. It checks its parent's code and watches that parent
+for exit or exec. With umask 077 it starts the CLI suspended in another new session,
+passing only the three standard streams and the account lock. Discovery checks the
+Apple Developer ID chain, Anthropic team and CLI identifier. The brain compares the
+suspended image with the approved code hash and file identity before granting the run
+its deadline. A changed install needs discovery again. There is no version allowlist.
+
+Stop closes the control socket. On close, deadline, parent loss or root exit, the guard
+signals the group **before** reaping its leader. Only that parent owns the number; a
+restart never signals a saved PID. The lock is one open file description: close each
+copy, never explicitly unlock it. A held lock still blocks a new lane and erase.
+
 The macOS `Job` keeps custody of leaf workers, the speech workers, which start no
 descendants. It isn't a kernel tier. Outside test builds the only job is the helpers' job, made
 under the edition's helpers lock (below), and it starts only the brain's own image with one
@@ -678,7 +694,7 @@ stateDiagram-v2
 | The shell's connection ends without `Quitting` | The brain watches the shell's process, checking every 0.1 s, and keeps accepting its reconnect. A relaunch still in its backoff is skipped when a shell connected meanwhile. A shell that exits with code 0, such as a Quit from Retry, isn't relaunched. One that exits with `SHELL_EXIT_RESTART` is relaunched at once, with no crash count, backoff or drawing clear (ipc.md, "Delete everything"). Any other exit, or a process that can't be checked, is handled as dying |
 | The brain dies | Its helpers end with it. The shell restarts it once; a second loss within a minute shows Retry. On the Mac the shell owns the brain as a child: it reaps it before any replacement and runs first touch again at the new brain's READY. Uncapped Normal relaunches the same way; Draw and capped starts never relaunch |
 | No shell for 30 s, and none being relaunched or still running | The brain exits with its helpers, so a shell that gave up on a slow brain or quit before it was up leaves nothing behind. The next shell starts a new brain |
-| A Claude Code launch's process ends or the brain crashes | The launch's run job is terminated and confirmed empty, or the kill-on-close brain job ends it. The next lane call sweeps its folder under the account lock ([claude-code.md](claude-code.md), "Launches") |
+| A Claude Code launch's process ends or the brain crashes | Windows terminates the run job and confirms it empty, or the kill-on-close brain job ends it. The next lane call sweeps its folder under the account lock ([claude-code.md](claude-code.md), "Launches"). The Mac guard (test only) ends the run's group, not a descendant that leaves it. Built-in tools are off. A dead or stopped guard can leave the CLI running; a free lock proves only that no holder remains |
 | A shell is started by hand | It finds the running brain through the pipes and the capability |
 | Quit | The shell sends `Quitting`. The brain clears the visible scenes (below), cancels any pending shell relaunch, ends its jobs, deletes the instance capability and exits, then the shell exits. A shell still connecting starts no brain, and tells one it already started once it connects |
 

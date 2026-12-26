@@ -335,7 +335,7 @@ struct Worker {
     host: Host,
     /// Held from the first call until the lane ends, and never let go while a call's processes
     /// may still run.
-    guard: Option<claude::Lock>,
+    guard: Option<Arc<claude::Lock>>,
     /// A call's processes weren't confirmed ended: nothing else starts.
     stuck: bool,
     /// The last install `Version` found, for the calls after it.
@@ -350,18 +350,20 @@ pub(super) struct Folders {
     pub(super) held: Vec<File>,
 }
 
-pub(super) type StandardPipes = (Option<PipeWriter>, Option<PipeReader>, Option<PipeReader>);
+pub(crate) type StandardPipes = (Option<PipeWriter>, Option<PipeReader>, Option<PipeReader>);
 
 pub(super) struct Run {
     pub(super) job: Arc<Job>,
-    child: Option<platform::Helper>,
+    child: Option<claude::Child>,
+    lock: Arc<claude::Lock>,
 }
 
 impl Run {
-    pub(super) fn new() -> Result<Self, Failure> {
+    pub(super) fn new(lock: Arc<claude::Lock>) -> Result<Self, Failure> {
         Ok(Self {
             job: Arc::new(Job::new().map_err(|_| Failure::Spawn)?),
             child: None,
+            lock,
         })
     }
 
@@ -372,7 +374,7 @@ impl Run {
         cwd: &Path,
         data: &LaunchData,
         stdio: Stdio,
-        remaining: Option<&dyn Fn() -> Option<Duration>>,
+        remaining: &dyn Fn() -> Option<Duration>,
     ) -> Result<StandardPipes, Failure> {
         let launch = Launch {
             exe,
@@ -382,16 +384,12 @@ impl Run {
             stdio,
             jobs: &[&host.brain_job, &self.job],
         };
-        let spawned = if let Some(remaining) = remaining {
-            platform::spawn_if(&launch, remaining).map_err(|error| match error.kind() {
-                io::ErrorKind::Interrupted => Failure::Refused,
-                _ => Failure::Spawn,
-            })?
-        } else {
-            platform::spawn(&launch).map_err(|_| Failure::Spawn)?
-        };
-        self.child = Some(spawned.process);
-        Ok((spawned.stdin, spawned.stdout, spawned.stderr))
+        claude::spawn(&mut self.child, &launch, &self.lock, remaining).map_err(|error| match error
+            .kind()
+        {
+            io::ErrorKind::Interrupted => Failure::Refused,
+            _ => Failure::Spawn,
+        })
     }
 
     pub(super) fn exits_within(&self, wait: Duration) -> io::Result<bool> {
@@ -401,6 +399,10 @@ impl Run {
     }
 
     pub(super) fn end(&self, host: &Host) -> io::Result<()> {
+        #[cfg(all(test, target_os = "macos"))]
+        if let Some(guard) = &self.child {
+            return guard.end().map(drop);
+        }
         end_call(host, &self.job, |wait| self.exits_within(wait))
     }
 }
@@ -508,7 +510,12 @@ impl Worker {
         self.settle()?;
         let (program, _) = self.found()?;
         let folders = self.preflight()?;
-        Ok(Ready { program, folders })
+        let lock = self.guard.clone().ok_or(Failure::Busy)?;
+        Ok(Ready {
+            program,
+            folders,
+            lock,
+        })
     }
 
     fn found(&self) -> Result<(Program, ClaudeVersion), Failure> {
@@ -568,8 +575,9 @@ impl Worker {
             if !self.host.vault_held.load(Ordering::Acquire) {
                 return Err(Failure::Busy);
             }
-            let lock = claude::lock(&self.host.base.join(CLAUDE_CODE_LOCK)).ok_or(Failure::Busy)?;
-            self.guard = Some(lock);
+            let lock = claude::lane_lock(&self.host.base.join(CLAUDE_CODE_LOCK), &self.closing)
+                .ok_or(Failure::Busy)?;
+            self.guard = Some(Arc::new(lock));
         }
         Ok(())
     }
@@ -592,7 +600,7 @@ impl Worker {
         how: Call<'_>,
     ) -> Result<(u32, Vec<u8>), Failure> {
         let data = program.prepare(folders, entry)?;
-        let mut run = Run::new()?;
+        let mut run = Run::new(self.guard.clone().ok_or(Failure::Busy)?)?;
         let live = || {
             !self.closing.load(Ordering::Acquire)
                 && self.current.load(Ordering::Acquire) == how.generation
@@ -603,44 +611,34 @@ impl Worker {
         if let Some(recheck) = how.recheck {
             recheck.check()?;
         }
-        let remaining = || {
-            let recheck = how.recheck?;
-            (live() && recheck.check().is_ok())
-                .then(|| {
-                    recheck
-                        .control
-                        .end
-                        .saturating_duration_since(Instant::now())
-                })
-                .filter(|left| !left.is_zero())
-        };
-        let (stdin, stdout, stderr) = run.start(
-            &self.host,
-            &program.exe,
-            &folders.work,
-            &data,
-            how.stdio,
-            if how.recheck.is_some() {
-                Some(&remaining)
-            } else {
-                None
-            },
-        )?;
-        drop(stdin);
-        let stdout = stdout.map(|pipe| drain(pipe, how.cap));
-        let stderr = stderr.map(|pipe| drain(pipe, STDERR_CAP));
         let deadline = Instant::now() + how.deadline;
         let deadline = how
             .recheck
             .map_or(deadline, |r| deadline.min(r.control.end));
+        let remaining = || {
+            (live() && how.recheck.is_none_or(|r| r.check().is_ok()))
+                .then(|| deadline.saturating_duration_since(Instant::now()))
+                .filter(|left| !left.is_zero())
+        };
+        let (stdin, stdout, stderr) = run
+            .start(
+                &self.host,
+                &program.exe,
+                &folders.work,
+                &data,
+                how.stdio,
+                &remaining,
+            )
+            .inspect_err(|_| {
+                if run.child.is_some() && run.end(&self.host).is_err() {
+                    self.stuck = true;
+                }
+            })?;
+        drop(stdin);
+        let stdout = stdout.map(|pipe| drain(pipe, how.cap));
+        let stderr = stderr.map(|pipe| drain(pipe, STDERR_CAP));
         let exited = loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            if !live()
-                || left.is_zero()
-                || how.recheck.is_some_and(|recheck| recheck.check().is_err())
-            {
-                break false;
-            }
+            let Some(left) = remaining() else { break false };
             match run.exits_within(POLL.min(left)) {
                 Ok(true) => break true,
                 Ok(false) => {}
