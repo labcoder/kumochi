@@ -131,16 +131,38 @@ The Mac Claude Code adapter runs only with stand-ins in tests. The shell can't r
 separate CLI group's number after the brain dies. Putting the CLI in the brain's group
 would make Stop kill the brain, so a one-shot guard owns the CLI instead.
 
-The guard starts in its own session. It checks its parent's code and watches that parent
-for exit or exec. With umask 077 it starts the CLI suspended in another new session,
-passing only the three standard streams and the account lock. Discovery checks the
-Apple Developer ID chain, Anthropic team and CLI identifier. The brain compares the
-suspended image with the approved code hash and file identity before granting the run
-its deadline. A changed install needs discovery again. There is no version allowlist.
+The guard starts in its own session with a control socket on 0, the account lock on 3
+and the CLI streams on 4–6. It checks its parent's code and watches that parent for exit
+or exec. With umask 077 it starts the CLI suspended in another new session, passing
+only the three standard streams on 0–2 and the lock on 3.
 
-Stop closes the control socket. On close, deadline, parent loss or root exit, the guard
-signals the group **before** reaping its leader. Only that parent owns the number; a
-restart never signals a saved PID. The lock is one open file description: close each
+```mermaid
+sequenceDiagram
+    participant B as Brain
+    participant G as Guard
+    participant C as CLI stand-in
+    G->>C: Start suspended
+    G->>B: Leader PID
+    B->>B: Check code hash and file identity
+    B->>G: Grant until continuous-clock deadline, or close
+    alt Same parent, live control and time left
+        G->>C: Resume
+        G->>B: Started
+    else Refused
+        G->>B: Not started
+    end
+    G->>C: Signal the group before reaping its leader
+    G->>B: Raw leader status
+```
+
+The install check requires the Apple Developer ID chain, Anthropic team and CLI identifier.
+Tests use the test image instead. A changed install needs discovery again, not a version list.
+
+Stop closes the brain's write side. On close, deadline, parent loss or root exit, the guard
+repeats the group kill to catch a member that was forking. On macOS a group containing
+only the dead leader can return `EPERM`. The guard checks for an exit, not a stop, and
+reaps the leader within the same five-second limit. Only the guard owns the group number;
+a restart never signals a saved PID. The lock is one open file description: close each
 copy, never explicitly unlock it. A held lock still blocks a new lane and erase.
 
 The macOS `Job` keeps custody of leaf workers, the speech workers, which start no

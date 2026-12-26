@@ -1,13 +1,12 @@
 use std::ffi::OsString;
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Write as _};
 use std::os::fd::{AsFd as _, FromRawFd as _, OwnedFd};
 use std::os::unix::fs::MetadataExt as _;
 use std::os::unix::net::UnixStream;
-use std::os::unix::process::CommandExt as _;
+use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
 use std::path::Path;
 use std::process::{self, Command};
-use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use rustix::process::{Pid, Signal, getpgrp, getpid, getsid, kill_process};
@@ -73,7 +72,31 @@ fn guard_entry() {
         ..guard(&exe, &args, &cwd)
     };
     let pipes = [inherited(4), inherited(5), inherited(6)];
+    if Path::new("before-watch").exists() {
+        wait_for(|| Path::new("replaced").exists());
+    }
+    if Path::new("sigchld").exists() {
+        std::thread::spawn(|| {
+            extern "C" fn notice(_: libc::c_int) {}
+            wait_for(|| Path::new("entered").exists());
+            #[expect(
+                clippy::as_conversions,
+                reason = "libc takes the address of the C handler as usize"
+            )]
+            let handler = (notice as *const ()).expose_provenance();
+            // SAFETY: Only this disposable guard receives this no-op, non-reaping handler.
+            let previous = unsafe { libc::signal(libc::SIGCHLD, handler) };
+            assert_ne!(previous, libc::SIG_ERR);
+            fs::write("changed", []).unwrap();
+        });
+    }
     let result = supervise(control, &cli, &inherited(3), pipes);
+    if result
+        .as_ref()
+        .is_err_and(|error| error.kind() == io::ErrorKind::PermissionDenied)
+    {
+        fs::write("refused", []).unwrap();
+    }
     process::exit(if result.is_ok() { 0 } else { 125 });
 }
 
@@ -92,6 +115,9 @@ fn root_entry() {
     );
     fs::write("entered", []).unwrap();
     assert_eq!(fs::metadata("entered").unwrap().mode() & 0o777, 0o600);
+    if Path::new("pause").exists() {
+        kill_process(getpid(), Signal::STOP).unwrap();
+    }
     if Path::new("stay").exists() {
         let by = Instant::now() + LIMIT * 2;
         while Instant::now() < by && !Path::new("release").exists() {
@@ -235,7 +261,7 @@ fn our_own_binary_is_not_a_vendor_install() {
     );
 }
 
-fn pending(cwd: &Path) -> (Guard, Pid) {
+fn prepared(cwd: &Path) -> Guard {
     let exe = std::env::current_exe().unwrap();
     let args = GUARD.map(OsString::from);
     let start = guard(&exe, &args, cwd);
@@ -247,7 +273,13 @@ fn pending(cwd: &Path) -> (Guard, Pid) {
         .unwrap();
     let by = Instant::now() + LIMIT;
     let left = || by.checked_duration_since(Instant::now());
-    let guard = Guard::prepare(&start, &lock, [&null; 3], &left).unwrap();
+    Guard::prepare(&start, &lock, [&null; 3], &left).unwrap()
+}
+
+fn pending(cwd: &Path) -> (Guard, Pid) {
+    let guard = prepared(cwd);
+    let by = Instant::now() + LIMIT;
+    let left = || by.checked_duration_since(Instant::now());
     let root = guard.suspended(&left).unwrap();
     (guard, root)
 }
@@ -261,6 +293,113 @@ fn started(cwd: &Path, budget: Duration) -> Guard {
         .unwrap();
     wait_for(|| cwd.join("entered").exists());
     guard
+}
+
+#[test]
+fn a_root_that_exits_alone_reports_its_own_status() {
+    let dir = fixture();
+    let guard = started(dir.dir(), LIMIT);
+    fs::write(dir.dir().join("release"), []).unwrap();
+    assert_eq!(guard.wait(Instant::now() + LIMIT).unwrap().code(), Some(0));
+    assert!(claude::lock(&dir.dir().join("lock")).is_some());
+}
+
+#[test]
+fn a_non_reaping_notification_handler_does_not_abandon_a_live_group() {
+    let dir = fixture();
+    fs::write(dir.dir().join("sigchld"), []).unwrap();
+    let guard = started(dir.dir(), LIMIT);
+    wait_for(|| dir.dir().join("changed").exists());
+    let ended = guard.end();
+    fs::write(dir.dir().join("release"), []).unwrap();
+    wait_for(|| claude::lock(&dir.dir().join("lock")).is_some());
+    assert_eq!(ended.unwrap().signal(), Some(libc::SIGKILL));
+}
+
+#[test]
+fn a_successful_signal_pass_that_missed_a_member_is_repeated() {
+    let dir = fixture();
+    let lock = claude::lock(&dir.dir().join("lock")).unwrap();
+    let null = File::open("/dev/null").unwrap();
+    let files = [null.as_fd(), null.as_fd(), null.as_fd(), lock.as_fd()];
+    let exe = std::env::current_exe().unwrap();
+    let args = CHILD.map(OsString::from);
+    let launch = guard(&exe, &args, dir.dir());
+    let root = super::spawn(&launch, &files, super::Role::Guard, &|| Some(LIMIT)).unwrap();
+    wait_for(|| dir.dir().join("descendant-started").exists());
+    let mut first = true;
+    let result = super::retire(root, |pid, signal| {
+        if std::mem::take(&mut first) {
+            return Ok(());
+        }
+        super::kill_process_group(pid, signal)
+    });
+    if result.is_err() && matches!(super::exited(root), Ok(false)) {
+        kill_process(root, Signal::KILL).unwrap();
+        super::reap(root, Instant::now() + LIMIT).unwrap();
+    }
+    assert!(result.unwrap().signaled());
+}
+
+#[test]
+fn stop_after_grant_confirms_retirement_even_without_reading_the_ack() {
+    let dir = fixture();
+    let (mut guard, _) = pending(dir.dir());
+    let deadline = super::qpc_at(LIMIT).unwrap();
+    guard.control.write_all(&deadline.to_ne_bytes()).unwrap();
+    assert_eq!(guard.end().unwrap().signal(), Some(libc::SIGKILL));
+    assert!(claude::lock(&dir.dir().join("lock")).is_some());
+}
+
+#[test]
+fn a_late_grant_is_refused_without_losing_custody() {
+    let dir = fixture();
+    let (mut guard, pid) = pending(dir.dir());
+    let image = Image::verify(&std::env::current_exe().unwrap(), "always").unwrap();
+    wait_for(|| super::exited(guard.pid).unwrap());
+    assert!(guard.resume(pid, &image, &|| Some(LIMIT)).is_err());
+    assert_eq!(guard.end().unwrap().signal(), Some(libc::SIGKILL));
+    assert!(!dir.dir().join("entered").exists());
+}
+
+#[test]
+fn an_expired_grant_gets_no_resume_ack() {
+    let dir = fixture();
+    let (mut guard, _) = pending(dir.dir());
+    guard.control.write_all(&1_u64.to_ne_bytes()).unwrap();
+    let by = Instant::now() + LIMIT;
+    let answer = super::receive::<1>(&guard.control, &|| {
+        by.checked_duration_since(Instant::now())
+    });
+    assert_eq!(answer.unwrap(), [0]);
+    assert_eq!(guard.end().unwrap().signal(), Some(libc::SIGKILL));
+    assert!(!dir.dir().join("entered").exists());
+}
+
+#[test]
+fn a_job_control_stop_is_not_an_exit() {
+    let dir = fixture();
+    fs::write(dir.dir().join("pause"), []).unwrap();
+    let guard = started(dir.dir(), LIMIT);
+    assert!(!guard.exits_within(Duration::from_millis(300)).unwrap());
+    assert_eq!(guard.end().unwrap().signal(), Some(libc::SIGKILL));
+}
+
+#[test]
+fn dropping_a_guard_after_a_failed_stop_does_not_wait_twice() {
+    let dir = fixture();
+    let guard = started(dir.dir(), LIMIT * 2);
+    let pid = guard.pid;
+    kill_process(pid, Signal::STOP).unwrap();
+    let stop = guard.end();
+    let at = Instant::now();
+    drop(guard);
+    let elapsed = at.elapsed();
+    super::exited(pid).expect("the guard is still our unreaped child");
+    kill_process(pid, Signal::CONT).unwrap();
+    super::reap(pid, Instant::now() + LIMIT).unwrap();
+    assert_eq!(stop.unwrap_err().kind(), io::ErrorKind::TimedOut);
+    assert!(elapsed < Duration::from_secs(2), "second wait: {elapsed:?}");
 }
 
 #[test]
@@ -336,11 +475,11 @@ fn losing_the_guard_does_not_release_the_running_childs_lock() {
     assert!(guard.wait(Instant::now() + LIMIT).is_err());
     assert!(guard.end().is_err());
     assert!(claude::lock(&lock).is_none());
-    assert!(claude::lane_lock(&lock, &AtomicBool::new(true)).is_none());
-    assert!(claude::lane_lock(&lock, &AtomicBool::new(false)).is_none());
+    assert!(claude::lane_lock(&lock, &|| false).is_none());
+    assert!(claude::lane_lock(&lock, &|| true).is_none());
     assert!(claude::lock(&lock).is_none());
     fs::write(dir.dir().join("release"), []).unwrap();
-    assert!(claude::lane_lock(&lock, &AtomicBool::new(false)).is_some());
+    assert!(claude::lane_lock(&lock, &|| true).is_some());
 }
 
 #[test]
@@ -349,7 +488,20 @@ fn brain_entry() {
     if !std::env::args_os().skip(1).eq(BRAIN) {
         return;
     }
-    let guard = started(&std::env::current_dir().unwrap(), LIMIT * 2);
+    let cwd = std::env::current_dir().unwrap();
+    if Path::new("before-watch").exists() {
+        let guard = prepared(&cwd);
+        guard.control.set_nonblocking(false).unwrap();
+        let socket = OwnedFd::from(guard.control.try_clone().unwrap());
+        let _held = platform::spawn_lock();
+        let error = Command::new("/bin/sh")
+            .args(["-c", ": >replaced; read -r -t 6 line"])
+            .env_clear()
+            .stdin(socket)
+            .exec();
+        panic!("replacement failed: {error}");
+    }
+    let guard = started(&cwd, LIMIT * 2);
     fs::write("admitted", []).unwrap();
     if Path::new("exec").exists() {
         let socket = OwnedFd::from(guard.control.try_clone().unwrap());
@@ -374,6 +526,15 @@ fn replacement_entry() {
 }
 
 #[test]
+fn a_different_parent_image_before_the_watch_cannot_start_a_root() {
+    let dir = fixture();
+    fs::write(dir.dir().join("before-watch"), []).unwrap();
+    let mut brain = subprocess(BRAIN, dir.dir());
+    wait_for(|| brain.try_wait().unwrap().is_some());
+    wait_for(|| dir.dir().join("refused").exists());
+}
+
+#[test]
 fn death_and_exec_of_the_real_parent_retire_its_group() {
     for exec in [false, true] {
         let dir = fixture();
@@ -392,6 +553,6 @@ fn death_and_exec_of_the_real_parent_retire_its_group() {
         }
         brain.kill().unwrap();
         wait_for(|| brain.try_wait().unwrap().is_some());
-        assert!(claude::lane_lock(&lock, &AtomicBool::new(false)).is_some());
+        assert!(claude::lane_lock(&lock, &|| true).is_some());
     }
 }

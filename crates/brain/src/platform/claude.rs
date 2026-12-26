@@ -27,7 +27,7 @@ pub(crate) use super::{SessionLock as Lock, hold_chain};
 pub(crate) use kumochi_storage::hold_local_chain as hold_chain;
 
 #[cfg(not(target_os = "macos"))]
-pub(crate) fn lane_lock(path: &Path, _: &std::sync::atomic::AtomicBool) -> Option<Lock> {
+pub(crate) fn lane_lock(path: &Path, _: &dyn Fn() -> bool) -> Option<Lock> {
     Lock::try_acquire(path).ok()
 }
 
@@ -42,12 +42,12 @@ pub(crate) fn lock(path: &Path) -> Option<Lock> {
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) fn lane_lock(path: &Path, closing: &std::sync::atomic::AtomicBool) -> Option<Lock> {
+pub(crate) fn lane_lock(path: &Path, live: &dyn Fn() -> bool) -> Option<Lock> {
     use super::unix::process::{EMPTY_TIMEOUT, POLL};
     use std::time::Instant;
 
     let by = Instant::now() + EMPTY_TIMEOUT;
-    while !closing.load(std::sync::atomic::Ordering::Acquire) && Instant::now() < by {
+    while live() && Instant::now() < by {
         let file = super::hold_or_create_plain(path).ok()?;
         match file.try_lock() {
             Ok(()) => return Some(file),

@@ -22,7 +22,7 @@ use super::clock::{qpc_at, qpc_left};
 use super::leaf::parent_code::{code_matches, peer};
 use super::parent::DecisionWatch;
 use crate::platform::unix::process::claude::{Role, spawn};
-use crate::platform::unix::process::{EMPTY_TIMEOUT, POLL, auto_reaps};
+use crate::platform::unix::process::{EMPTY_TIMEOUT, POLL};
 use crate::platform::{Launch, claude};
 
 mod image;
@@ -57,7 +57,8 @@ fn open(mut socket: &UnixStream) -> bool {
 
 fn exited(pid: Pid) -> io::Result<bool> {
     let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
-    Ok(retry_on_intr(|| waitid(WaitId::Pid(pid), options))?.is_some())
+    Ok(retry_on_intr(|| waitid(WaitId::Pid(pid), options))?
+        .is_some_and(|s| s.exited() || s.killed() || s.dumped()))
 }
 
 fn reap(pid: Pid, by: Instant) -> io::Result<WaitStatus> {
@@ -142,9 +143,11 @@ impl Guard {
         if result.exit_status() != Some(0) {
             return Err(io::ErrorKind::BrokenPipe.into());
         }
-        let mut raw = [0; 4];
-        (&self.control).read_exact(&mut raw)?;
-        let status = ExitStatus::from_raw(i32::from_ne_bytes(raw));
+        // Stop may have left the PID or acknowledgement unread. The last word is always status.
+        let mut reply = Vec::new();
+        (&self.control).take(9).read_to_end(&mut reply)?;
+        let raw = reply.last_chunk().ok_or(io::ErrorKind::UnexpectedEof)?;
+        let status = ExitStatus::from_raw(i32::from_ne_bytes(*raw));
         self.status.set(Some(Ok(status)));
         Ok(status)
     }
@@ -169,6 +172,7 @@ impl Guard {
     pub(crate) fn end(&self) -> io::Result<ExitStatus> {
         drop(self.control.shutdown(Shutdown::Write));
         self.wait(Instant::now() + EMPTY_TIMEOUT)
+            .inspect_err(|e| self.status.set(Some(Err(e.kind()))))
     }
 }
 
@@ -208,11 +212,13 @@ fn supervise(
     ];
     let root = spawn(cli, &files, Role::SuspendedCli, &admitting)?;
     drop(pipes);
-    let run = (|| {
-        if getpgid(Some(root))? != root || getsid(Some(root))? != root {
+    let grant = (|| {
+        let private = getpgid(Some(root)) == Ok(root) && getsid(Some(root)) == Ok(root);
+        let pid = if private { root.as_raw_pid() } else { 0 };
+        control.write_all(&pid.to_ne_bytes())?;
+        if !private {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
-        control.write_all(&root.as_raw_pid().to_ne_bytes())?;
         let deadline = u64::from_ne_bytes(receive(&control, &admitting)?);
         if !peer(&control)?.same_execution(&parent)
             || !live()
@@ -222,29 +228,34 @@ fn supervise(
             return Err(io::ErrorKind::Interrupted.into());
         }
         kill_process(root, Signal::CONT)?;
-        control.write_all(&[1])?;
-        while live() && open(&control) && !exited(root)? {
+        Ok::<_, io::Error>(deadline)
+    })();
+    if control.write_all(&[u8::from(grant.is_ok())]).is_ok()
+        && let Ok(deadline) = grant
+    {
+        while live() && open(&control) && matches!(exited(root), Ok(false)) {
             let Some(left) = qpc_left(deadline) else {
                 break;
             };
-            pause(Some(left))?;
+            std::thread::sleep(POLL.min(left));
         }
-        Ok::<_, io::Error>(())
-    })();
-    if auto_reaps() {
-        return Err(io::ErrorKind::Unsupported.into());
     }
-    let dead = exited(root)?;
-    match kill_process_group(root, Signal::KILL) {
-        Ok(()) => {}
-        Err(Errno::SRCH) if dead => {}
-        Err(error) => return Err(error.into()),
-    }
-    let status = reap(root, Instant::now() + EMPTY_TIMEOUT)?;
-    if let Err(error) = run
-        && error.kind() != io::ErrorKind::UnexpectedEof
-    {
-        return Err(error);
-    }
+    let status = retire(root, kill_process_group)?;
     control.write_all(&status.as_raw().to_ne_bytes())
+}
+
+fn retire(
+    root: Pid,
+    mut signal: impl FnMut(Pid, Signal) -> rustix::io::Result<()>,
+) -> io::Result<WaitStatus> {
+    let by = Instant::now() + EMPTY_TIMEOUT;
+    exited(root)?;
+    loop {
+        match signal(root, Signal::KILL) {
+            Err(Errno::PERM | Errno::SRCH) if exited(root)? => break,
+            Ok(()) | Err(Errno::PERM) => pause(by.checked_duration_since(Instant::now()))?,
+            Err(error) => return Err(error.into()),
+        }
+    }
+    reap(root, by)
 }

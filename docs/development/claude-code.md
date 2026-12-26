@@ -11,7 +11,7 @@ before it can run any of that work. Non-Windows builds still refuse native start
 creating a worker or transport.
 
 The dormant macOS adapter can find an install candidate in a supplied profile. Tests run a
-stand-in with the [one-shot group guard](processes.md#recovery), not an installed CLI.
+stand-in with the [one-shot group guard](processes.md#containment-tiers), not an installed CLI.
 A real host still needs to bind discovery to the actual home, signed executable and policy
 sources, keep sign-in separate and admit only the expected bridge peer. Unlike a Windows job,
 the guard cannot reach children that leave the group.
@@ -189,6 +189,8 @@ run: there's no list of versions.
 - **Ownership.** The lane's `Run` owns the job and the root process for both calls and questions.
   It borrows the policy's `LaunchData` into `platform::Launch` with the executable, working folder,
   stdio and jobs. The listener shares the job for the peer check, not the process handle.
+  `Run` still requires a Windows-style job. The Mac stand-in exercises the guard in tests,
+  not a production job or a bridge.
 
 ## Discovery and the lane
 
@@ -211,8 +213,9 @@ plain-file checks and tree deletion. The Mac lane is still dormant:
   descriptor can release this process's locks. Keep SQLite files outside the tree.
 - The lane takes an exclusive `flock` on the checked sibling `claude-code.lock`. Unlike a
   session lock, it closes without unlocking, so an inherited copy keeps erase and another
-  lane out until the last holder closes. A new lane waits up to five seconds, stopping on
-  shutdown, then returns `Busy`. Erase uses its own handle and never lends it.
+  lane out until the last holder closes. A new lane waits up to five seconds before returning
+  `Busy`. Shutdown, a superseded call or a withdrawn or expired question ends the wait early.
+  Erase uses its own handle and never lends it.
 - The bridge config is created exclusively at 0600. The child still needs its own umask 077.
   No Mac host starts the CLI or signs in. A real-account check of isolated sign-in and removal
   is required before enabling one.
@@ -295,7 +298,8 @@ sequenceDiagram
   Version and 64 KiB for Status, stderr at 64 KiB (read and dropped); one byte more fails the call.
   A read that fails before a pipe's end fails the call, whatever it read first; an interrupted
   read is retried.
-- **Time.** A call gets 10 seconds [guess] to exit, then it's ended. Ending it is bounded but
+- **Time.** Version and Status each get 10 seconds [guess] to start and exit, including the
+  wait for the spawn lock. A timeout there allows Look again. Ending a call is bounded but
   separate: up to 5 seconds for its job to be confirmed empty, then about a second for each pipe
   to end. The lock stays held throughout, so a call can take up to about 17 seconds.
 - **The fence.** Each job carries the generation it was queued under, and a job from an older
@@ -341,8 +345,9 @@ stateDiagram-v2
     Ready --> Unavailable: a call's processes can't be confirmed ended
 ```
 
-- **Connect** runs `auth login` in a console the user answers, in its own job, for up to 5 minutes,
-  then a Status. Only this call gets the user's own `USERPROFILE`, `APPDATA` and `LOCALAPPDATA`,
+- **Connect** gives `auth login` up to 5 minutes, including the wait to start. It runs in its
+  own job in a console the user answers, then Status checks the result. Only this call gets
+  the user's own `USERPROFILE`, `APPDATA` and `LOCALAPPDATA`,
   from the profile, roaming and local application data Known Folders, never the brain's
   environment, so the browser it opens uses the user's real profile instead of making one in
   Kumochi's folder. `CLAUDE_CONFIG_DIR`, `ANTHROPIC_CONFIG_DIR`, the switches and the temporary
