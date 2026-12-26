@@ -325,7 +325,9 @@ fn KeyField() -> impl IntoElement {
                 .on_change(move |v: &str| heard.update(|h| h.push(format!("change {v}"))))
                 .on_key_press(move |key: &str| heard.update(|h| h.push(format!("key {key}"))))
                 .on_sensitive_change(move |s: &nsh_core::sensitive::SensitiveState| {
-                    heard.update(|h| h.push(format!("state {} {} {}", s.filled, s.shown, s.epoch)))
+                    heard.update(|h| {
+                        h.push(format!("state {} {} {} {}", s.filled, s.shown, s.epoch, s.visit))
+                    })
                 }),
         )
         .child(text(move || {
@@ -367,7 +369,7 @@ fn a_sensitive_inputs_text_never_reaches_its_listeners() {
         ("epoch", PayloadValue::Number(7.0)),
         ("visit", PayloadValue::Number(3.0)),
     );
-    // A state without `shown` is no state, never a hidden one.
+    // A state missing `shown` or `visit` is no state.
     for fields in [
         vec![filled.clone(), epoch.clone(), visit.clone()],
         vec![filled.clone(), shown.clone(), epoch.clone()],
@@ -377,7 +379,7 @@ fn a_sensitive_inputs_text_never_reaches_its_listeners() {
     }
     seen.drain(&rx);
     assert!(
-        seen.shows("heard: down Unidentified, key Enter, state true false 7"),
+        seen.shows("heard: down Unidentified, key Enter, state true false 7 3"),
         "{:?}",
         seen.texts
     );

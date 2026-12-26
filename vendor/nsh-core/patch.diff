@@ -2103,7 +2103,7 @@ index 6c63e63..6abc84c 100644
      /// ([`Core::attachment_baselines`]).
      baselines: &'a [(Key, Points)],
 diff --git a/src/core/tests.rs b/src/core/tests.rs
-index f7b1e56..4caffa4 100644
+index f7b1e56..492af79 100644
 --- a/src/core/tests.rs
 +++ b/src/core/tests.rs
 @@ -1,3 +1,4 @@
@@ -4353,7 +4353,7 @@ index f7b1e56..4caffa4 100644
  /// A bubble sized by its content in a 200pt column, holding wrapping text
  /// above a horizontal scroll (or a plain view) of `wide` points: the frames
  /// of the bubble and of the text (#4182).
-@@ -76545,3 +78624,319 @@ fn canvas_current_color_paints_with_the_text_color() {
+@@ -76545,3 +78624,320 @@ fn canvas_current_color_paints_with_the_text_color() {
          CanvasOp::FillStyle(Paint::Color(Color(0xff00_00ff)))
      );
  }
@@ -4477,6 +4477,7 @@ index f7b1e56..4caffa4 100644
 +        ("filled", PayloadValue::Bool(true)),
 +        ("shown", PayloadValue::Bool(false)),
 +        ("epoch", PayloadValue::Number(4.0)),
++        ("visit", PayloadValue::Number(2.0)),
 +        ("text", PayloadValue::Str("sk-secret".into())),
 +    ]);
 +    assert_eq!(
@@ -5976,7 +5977,7 @@ index d7eb1a0..c6c704f 100644
      /// Where the text of an input goes (inside padding and border).
      InputContent {
 diff --git a/src/ops.rs b/src/ops.rs
-index c1d8952..690c87c 100644
+index c1d8952..06abd48 100644
 --- a/src/ops.rs
 +++ b/src/ops.rs
 @@ -1,3 +1,4 @@
@@ -5988,7 +5989,7 @@ index c1d8952..690c87c 100644
      BackProgress = "onBackProgress" as "": "A step of the system's back gesture that no modal takes, while the app listens (root only; Android 14 and later; payload: [`BackProgressEvent::payload`], `phase`, `progress` and `edge`).",
      FloatingCursor = "onFloatingCursor" as "": "The keyboard's trackpad (UIKit's floating cursor: the space bar held, two fingers on an iPad's keyboard) started, moved or ended on an input that listens, and leaves the input's own caret where it is: a Rust component that draws the caret itself, such as `RichEditor`, moves it (iOS 17 and later; payload: `phase`, `\"start\"`, `\"move\"` or `\"end\"`; `position`, but at the end, the trackpad's point in the input, which moves as the finger does).",
      Ready = "onReady": "A shader fill or effect drew its first frame for the current source (no payload; reported by the backend, once per source).",
-+    SensitiveChange = "onSensitiveChange" as "": "A sensitive input's state changed (payload: `filled`, `shown`, `epoch`; never its text).",
++    SensitiveChange = "onSensitiveChange" as "": "A sensitive input's state changed (payload: `filled`, `shown`, `epoch`, `visit`; never its text).",
 +    PasteRequest = "onPasteRequest" as "": "The user pasted into an input whose `pasteBehavior` is `Request` (no payload; nothing was read).",
 +    InputWrite = "onInputWrite" as "": "A staged input write finished (payload: `stamp`, `shown`).",
  }
