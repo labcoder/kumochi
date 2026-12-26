@@ -17,6 +17,7 @@ path = "src/agent/tests.rs"
 
 [dependencies]
 base64 = "0.22"
+fend-core = "1.5.9"
 fluent-bundle.workspace = true
 kumochi-attach-seal.workspace = true
 kumochi-audio.workspace = true
@@ -25,7 +26,6 @@ kumochi-protocol.workspace = true
 kumochi-scene.workspace = true
 kumochi-storage = { path = "../storage" }
 kumochi-svg-draw = { workspace = true, features = ["draw"] }
-num-rational = "0.4"
 getrandom.workspace = true
 # A real tokenizer for a page's metadata: total and linear over a bounded prefix.
 html5ever = "0.27"

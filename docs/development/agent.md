@@ -38,14 +38,23 @@ these rules yet.
 
 ## Sums
 
-The exact-command menu takes English number words or digits, parentheses, the
-four operations, percentages (`of` and `off`), dollars and cents, £ and €.
-It requires a complete expression within 512 UTF-8 bytes and 16 nested groups
-or percentage bases. Mixed currencies, zero divisors and malformed input fail.
-A number alone is not a sum. Unspaced pairs like `9/11` and `7-11` need
-`calculate`. After plus or minus, a bare percentage adjusts the running amount.
-`BigRational` stays exact until display. Group thousands and mark rounding with
-the caller's “about” label: cents for money, normally four places otherwise.
+`sums.rs` translates a complete question into arithmetic for `fend-core`.
+Never pass the original text to fend. It gets validated numbers, operators and
+listed units only, in a fresh context without rates, randomness or saved names.
+The front accepts English number words, mixed fractions, money, percentages,
+`sqrt`, `mod`, factorials through 100, single powers through 128 and common
+conversions. It stops at 512 UTF-8 bytes, 16 nested groups or percentage bases,
+48 operations and 4,096 interrupt checks per evaluation. Failure means no answer.
+
+`1200/12` is arithmetic. Date-like pairs such as `9/11` and `7-11` need
+`calculate`. A number alone or “what’s 5 percent?” falls through. A bare
+percentage after plus or minus adjusts the running amount; two percentages
+add as points. `tip on` and `discount off` give the share; `off` gives the balance.
+
+Keep the fraction until display. Scale its magnitude before rounding to a whole
+number: fend’s `round` uses floating point and its decimal-place formatter can
+carry past a zero. Show cents for money, normally four places otherwise. Use
+the caller's “about” label for rounded values and inexact roots.
 
 `cargo test -p kumochi-brain --test agent` compiles the rules outside the brain's
 module tree and exercises them directly. `cargo test -p kumochi-brain --lib agent_parity`

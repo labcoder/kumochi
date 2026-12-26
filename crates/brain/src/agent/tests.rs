@@ -457,7 +457,7 @@ fn sum(expression: &str, reader: &Reader) -> Option<String> {
     let Decision::Go(permit) = decide(step(offer, Value::Words(expression)), &rights, &[]) else {
         return None;
     };
-    permit.sum().map(|amount| amount.render("about"))
+    permit.sum()?.render("about")
 }
 
 fn answer(input: &str, expected: &str) {
@@ -582,6 +582,156 @@ fn forty_exact_sums_without_sending_a_request() {
             );
         }
     }
+}
+
+#[test]
+fn everyday_arithmetic_and_conversions() {
+    for (input, expected) in [
+        ("what's 35 plus 10%?", "38.5"),
+        ("$65.50 minus 12%", "$57.64"),
+        ("20% + 15%", "35%"),
+        ("75% - 30%", "45%"),
+        ("18% tip on $32.50", "$5.85"),
+        ("twenty percent tip on 54", "10.8"),
+        ("12.5% off $240", "$210.00"),
+        ("one hundred and twenty divided by three", "40"),
+        ("two and a half times six", "15"),
+        ("two million plus five thousand", "2,005,000"),
+        ("one dollar and thirty cents times five", "$6.50"),
+        ("$40 / 6", "about $6.67"),
+        ("€29.95 + €5.05", "€35.00"),
+        ("2 1/3 - 1 1/6", "about 1.1667"),
+        ("1 3/4 * 8", "14"),
+        ("2400/8", "300"),
+        ("81/9", "9"),
+        ("500-125", "375"),
+        ("calculate 3/5", "0.6"),
+        ("12 / 7", "about 1.7143"),
+        ("2^10", "1,024"),
+        ("3^4 + 5", "86"),
+        ("sqrt(81) + sqrt(16)", "13"),
+        ("sqrt(2)", "about 1.4142"),
+        ("6!", "720"),
+        ("55 mod 12", "7"),
+        ("(2 + 3) * (7 - 4)", "15"),
+        ("1.25 * 0.8", "1"),
+        ("6 feet in inches", "72 inches"),
+        ("2 miles to km", "about 3.2187 km"),
+        ("250 cm in meters", "2.5 meters"),
+        ("3 kg to grams", "3,000 grams"),
+        ("32 fahrenheit in celsius", "0 celsius"),
+        ("100 celsius in fahrenheit", "212 fahrenheit"),
+        ("2 hours in minutes", "120 minutes"),
+        ("1 week in days", "7 days"),
+        ("50 mph to km/h", "80.4672 km/h"),
+        ("1 liter in ml", "1,000 ml"),
+        ("8 GB to MB", "8,000 MB"),
+        ("5 feet 6 inches in cm", "167.64 cm"),
+        ("18% of 240", "43.2"),
+        ("0.1+0.2", "0.3"),
+        ("1/3+1/3+1/3", "1"),
+        ("240 + 18%", "283.2"),
+        ("100 - 20%", "80"),
+        ("15% tip on 86.40", "12.96"),
+        ("1,234.50 * 3", "3,703.5"),
+        ("5 feet 11 inches in cm", "180.34 cm"),
+        ("72 fahrenheit to celsius", "about 22.2222 celsius"),
+        ("3 cups in ml", "about 709.7647 ml"),
+        ("2^64", "18,446,744,073,709,551,616"),
+        ("(12+8)/4", "5"),
+        ("sqrt(144)", "12"),
+        ("19.99*3", "59.97"),
+        ("1 mile in km", "about 1.6093 km"),
+        ("60 mph in km/h", "about 96.5606 km/h"),
+        ("2.5 kg in lb", "about 5.5116 lb"),
+        ("9.99+4.50+12.01", "26.5"),
+        ("1200/12", "100"),
+        ("3 1/2 + 1 1/4", "4.75"),
+        ("45 minutes + 30 minutes in hours", "1.25 hours"),
+        ("5!", "120"),
+        ("17 mod 5", "2"),
+        ("64 GB in MB", "64,000 MB"),
+        ("3 x 4", "12"),
+        ("12 × 9", "108"),
+        ("144 ÷ 12", "12"),
+        ("-5 + 3", "-2"),
+        ("eighteen percent of 240", "43.2"),
+        ("20% discount off 59.90", "11.98"),
+        ("350 grams in ounces", "about 12.3459 ounces"),
+        ("2 weeks in hours", "336 hours"),
+        ("1.1*1.1", "1.21"),
+        ("4.35*100", "435"),
+        ("1000000*1.05^10", "about 1,628,894.6268"),
+        ("180 cm in feet", "about 5.9055 feet"),
+        ("7 divided by 2", "3.5"),
+        ("12 times 12", "144"),
+        ("1.5 liters in cups", "about 6.3401 cups"),
+        ("90 km/h in mph", "about 55.9234 mph"),
+        ("10% + 5%", "15%"),
+        ("$0.905 + $0", "about $0.91"),
+        ("$0.00999 + $0", "about $0.01"),
+        ("-$0.005 + $0", "about -$0.01"),
+        ("68 Fahrenheit to Celsius", "20 celsius"),
+        (
+            "1000000000000000000000000/3",
+            "about 333,333,333,333,333,333,333,333.3333",
+        ),
+    ] {
+        answer(input, expected);
+    }
+}
+
+#[test]
+fn leave_ambiguous_unsupported_and_unbounded_questions_to_the_caller() {
+    for input in [
+        "what's 7 percent?",
+        "what is 3/14?",
+        "what's 11-22?",
+        "what is 2024-2025?",
+        "Jan 1 + 2 days",
+        "2d6 + 1",
+        "x = 5",
+        "2 * pi",
+        "10 bananas in apples",
+        "2 USD in GBP",
+        "1+1 and explain why",
+        "sin(0)",
+        "100 + random",
+        "1;2 + 3",
+        "20 meters to minutes",
+        "1/0 + 3",
+        "sqrt(-4)",
+        "9^9^9",
+        "1000000!",
+        "2**3",
+        "100 usd in eur",
+        "1/0",
+        "9^9^9^9",
+        "system(1)",
+        "what's 5 percent",
+        "ans + 1",
+        "2 + today",
+        "20% tip",
+        "20% discount",
+        "0x10+1",
+        "12/31/2025",
+        "01/01/26",
+        "2026-12-25",
+        "2026-12-25 + 1",
+        "3/2026",
+        "8 Gb in MB",
+    ] {
+        assert_eq!(sum(input, &reader(ChatGpt)), None, "{input}");
+    }
+}
+
+#[test]
+fn work_limits_are_per_question() {
+    answer(&format!("1{}", "+1".repeat(48)), "49");
+    let calc = |s: &str| sum(s, &reader(ChatGpt));
+    assert_eq!(calc(&format!("1{}", "+1".repeat(49))), None);
+    assert_eq!(calc(&format!("{}^128", "9".repeat(508))), None);
+    answer("1+1", "2");
 }
 
 #[test]

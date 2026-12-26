@@ -2122,6 +2122,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "fend-core"
+version = "1.5.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7bf10938a7681e32b5b7d82ada720a04837f120e671c1e653309053e92c9e1e2"
+
+[[package]]
 name = "fiat-crypto"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4193,6 +4199,7 @@ dependencies = [
  "base64 0.22.1",
  "block2 0.6.2",
  "core-foundation 0.10.1",
+ "fend-core",
  "fluent-bundle",
  "getrandom 0.3.4",
  "html5ever",
@@ -4212,7 +4219,6 @@ dependencies = [
  "kumochi-svg-draw",
  "libc",
  "markdown",
- "num-rational",
  "objc2 0.6.5",
  "objc2-core-foundation",
  "objc2-core-graphics",
