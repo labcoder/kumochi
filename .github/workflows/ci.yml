@@ -274,6 +274,7 @@ jobs:
             text_input::sensitive text_input::tests::rich_text_ \
             text_input::tests::a_scale_change_reaches_explicitly_formatted_text \
             text_input::tests::a_draft_ \
+            text_input::tests::a_closed_windows_ \
             text_input::tests::an_explicit_selection_color_ \
             text_input::tests::an_edit_reports_the_stamp_of_the_value_the_field_shows \
             text_input::tests::a_staged_ \

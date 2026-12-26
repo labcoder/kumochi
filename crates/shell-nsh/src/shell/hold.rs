@@ -461,6 +461,7 @@ impl Shell {
                 let refused = self.inert()
                     || matches!(self.page, Page::Welcome(_))
                     || stopped
+                    || self.link.hold_stopped(gesture)
                     || checked.is_some_and(|lease| !self.shortcut_current(lease));
                 // A refused gate arms nothing, so the dispatcher retires it and its inhibit.
                 self.hold

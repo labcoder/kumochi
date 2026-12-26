@@ -184,8 +184,9 @@ unless you say so. If Send is refused before the message leaves the box, both st
 ### Send and stop
 
 While Kumo answers you here, **Stop** replaces **Send**. Esc stops him too; a second Esc closes the
-panel. What he already wrote stays. While Kumo's question about a working task is up, Esc closes
-the question instead and stops nothing.
+panel. What he already wrote stays. If you had just started holding the shortcut to speak, **Stop**
+ends that too, and nothing you said is sent. While Kumo's question about a working task is up, Esc
+closes the question instead and stops nothing.
 
 If a task is working when you send, Kumo asks first: "Pricing notes is working. Sending this
 stops it." **Not now** keeps your words in the box; **Send and stop it** sends them and stops

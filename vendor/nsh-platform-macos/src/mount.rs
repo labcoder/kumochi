@@ -1,4 +1,4 @@
-// Modified for Kumochi: input write stamps; sensitive input reattachment; release kept text clips; scroll views told of their new size (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; sensitive input reattachment; release kept text clips; scroll views told of their new size; a text with Tab stops is a view (docs/development/shell-nsh.md).
 //! Applies mount items to the views, in order. Each kind of content has
 //! its module ([`crate::text`], [`crate::image`], [`crate::scroll`],
 //! [`crate::text_input`], [`crate::navigation`], ...); this file only
@@ -690,6 +690,8 @@ impl Mounter {
                     // A text that draws the same keeps its picture.
                     let raster = raster.filter(|_| damage != Damage::None);
                     crate::text::set(surface, view, text, layout, *content, raster);
+                    // A leaf that gets a link Tab stops at becomes a view.
+                    view.settle_leaf();
                     if let Some(old) = old {
                         crate::transition::text_changed(surface, view, &old, text);
                     }

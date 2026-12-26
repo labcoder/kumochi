@@ -106,23 +106,16 @@ pub(crate) fn is_stop(view: &NshView) -> bool {
 /// order ([`nsh_core::TextLink::focus_stop`]), while the view has an area
 /// and the pointer could reach it.
 pub(crate) fn link_stops(view: &NshView) -> Vec<TextLink> {
-    let mut links: Vec<TextLink> = {
+    let links = {
         let state = view.state();
         match &state.text {
-            Some(drawn) if !state.props.accessibility.state.disabled => drawn
-                .text
-                .links
-                .iter()
-                .filter(|link| link.focus_stop && link.start < link.end)
-                .copied()
-                .collect(),
+            Some(drawn) if !state.props.accessibility.state.disabled => drawn.text.focus_links(),
             _ => return Vec::new(),
         }
     };
     if links.is_empty() || !has_area(view) || !targetable(view) {
         return Vec::new();
     }
-    links.sort_by_key(|link| (link.start, std::cmp::Reverse(link.end)));
     links
 }
 

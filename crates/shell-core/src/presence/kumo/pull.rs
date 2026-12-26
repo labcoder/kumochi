@@ -5,8 +5,8 @@
 //! Positions are logical pixels of the pull surface, y down, and `body` is the body's centre.
 
 use super::expression::Motion;
-use super::math::{Vec2, mix, smoothstep, v2};
-use super::neck::{Neck, Rect, SNAP_LEN};
+use super::math::{Rect, Vec2, mix, smoothstep, v2};
+use super::neck::{Neck, SNAP_LEN};
 
 /// The body's width in the peek, logical pixels.
 pub(crate) const PEEK_WIDTH: f32 = 64.0;
@@ -161,8 +161,8 @@ impl Pull {
 mod tests {
     use super::{CARRY_WIDTH, MAX_STEP, Pull, SETTLED};
     use crate::presence::kumo::expression::Motion;
-    use crate::presence::kumo::math::{Vec2, v2};
-    use crate::presence::kumo::neck::{Piece, Rect, SNAP_LEN};
+    use crate::presence::kumo::math::{Rect, Vec2, v2};
+    use crate::presence::kumo::neck::{Piece, SNAP_LEN};
 
     const FRAME: f32 = 1.0 / 72.0;
     const DOCK: Vec2 = v2(400.0, 10.0);

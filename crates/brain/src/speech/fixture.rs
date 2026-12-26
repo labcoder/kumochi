@@ -7,10 +7,17 @@ use super::supervisor::Speech;
 use super::wire::SpeechRequest;
 use crate::supervise::{Kind as _, read_request};
 
-pub(crate) fn serve(input: &mut impl Read, output: &mut impl Write) -> Result<(), FrameError> {
+pub(crate) fn serve(
+    input: &mut impl Read,
+    output: &mut impl Write,
+    check: impl FnOnce() -> bool,
+) -> Result<(), FrameError> {
     let Some((id, SpeechRequest::Unload)) = read_request(input, Speech::MAX_REQUEST)? else {
         return Err(FrameError::Io(io::ErrorKind::InvalidData.into()));
     };
+    if !check() {
+        return Err(FrameError::Io(io::ErrorKind::PermissionDenied.into()));
+    }
     reply_unloaded(output, id)?;
     if input.read(&mut [0])? != 0 {
         return Err(FrameError::Io(io::ErrorKind::InvalidData.into()));
@@ -40,7 +47,7 @@ mod tests {
                 input.extend(frame(&SpeechRequest::Unload));
             }
             let mut output = Vec::new();
-            let result = serve(&mut input.as_slice(), &mut output);
+            let result = serve(&mut input.as_slice(), &mut output, || true);
             if repeated {
                 assert!(matches!(result, Err(FrameError::Io(error))
                     if error.kind() == io::ErrorKind::InvalidData));
@@ -54,6 +61,17 @@ mod tests {
             );
             assert_eq!(reply, NO_BYTES);
         }
+    }
+
+    #[test]
+    fn speech_fixture_never_acknowledges_a_failed_package_check() {
+        let input = frame(&SpeechRequest::Unload);
+        let mut output = Vec::new();
+        assert!(matches!(
+            serve(&mut input.as_slice(), &mut output, || false),
+            Err(FrameError::Io(error)) if error.kind() == io::ErrorKind::PermissionDenied
+        ));
+        assert_eq!(output, NO_BYTES);
     }
 
     #[test]
@@ -71,7 +89,7 @@ mod tests {
         ] {
             let mut output = Vec::new();
             assert!(matches!(
-                serve(&mut frame(&request).as_slice(), &mut output),
+                serve(&mut frame(&request).as_slice(), &mut output, || panic!("not an Unload")),
                 Err(FrameError::Io(error)) if error.kind() == io::ErrorKind::InvalidData
             ));
             assert_eq!(output, NO_BYTES);

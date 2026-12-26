@@ -22,6 +22,30 @@ use kumochi_protocol::constants::{
 const DIRECT_LOGGING_CHILD: &str = "KUMOCHI_TEST_DIRECT_LOGGING_CHILD";
 const DIRECT_LOGGING_CHECKS_RAN: i32 = 77;
 
+#[cfg(target_os = "macos")]
+#[test]
+fn the_shipping_purge_requires_a_held_store_not_a_scratch_path() {
+    use kumochi_brain::platform::{STORE_SWAP, free_space, replace_file};
+    use std::io::ErrorKind;
+
+    let root = scratch::dir("unbound-purge");
+    let db = root.join("history.db");
+    let clean = root.join("history.db.purge-clean");
+    std::fs::write(&db, b"original").unwrap();
+    std::fs::write(&clean, b"candidate").unwrap();
+    let space = free_space(&root).unwrap_err().kind();
+    let publication = replace_file(&clean, &db).unwrap_err().kind();
+    assert_eq!(
+        (STORE_SWAP, space, publication),
+        (
+            true,
+            ErrorKind::PermissionDenied,
+            ErrorKind::PermissionDenied
+        )
+    );
+    assert_eq!(std::fs::read(db).unwrap(), b"original");
+}
+
 #[test]
 #[ignore = "subprocess fixture with a private HOME"]
 fn direct_logging_child_fixture() {
@@ -202,13 +226,13 @@ fn speech_fixture_refuses_the_real_leaf_under_a_foreign_parent() {
 
 #[cfg(speech_leaf_fixture)]
 #[test]
-#[ignore = "requires authorization, a pinned signed nested Dev fixture (SIGNED_SPEECH_FIXTURE_BRAIN), and fresh private APFS scratch (SIGNED_SPEECH_FIXTURE_SCRATCH); run `cargo test --locked --offline -p kumochi-brain --features speech-leaf-fixture --test entry -- --ignored --exact speech_fixture_signed_nested_brain_round_trip --nocapture`"]
+#[ignore = "requires authorization, a pinned signed nested Dev helper and fresh private APFS scratch; use the matching speech-leaf-fixture or speech-leaf-libraries command with the hash check in docs/development/mac-dev-bundle.md (Dormant speech leaf check)"]
 fn speech_fixture_signed_nested_brain_round_trip() {
     use std::path::PathBuf;
     use std::process::Stdio;
     use std::time::{Duration, Instant};
 
-    use kumochi_brain::platform::speech_fixture::CHECK_ARG;
+    use kumochi_brain::platform::speech_fixture::{CHECK_ARG, RECEIPT};
     use kumochi_protocol::constants::BRAIN_HELPER;
 
     let brain =
@@ -234,7 +258,7 @@ fn speech_fixture_signed_nested_brain_round_trip() {
             signed_receipt(stdout.expect("stdout"), stderr.expect("stderr"))
         })
         .expect("timely fixture receipt and owned-group cleanup");
-    println!("Unloaded; reaped; start-to-admitted-us={micros}");
+    println!("{RECEIPT}{micros}");
 }
 
 #[cfg(speech_leaf_fixture)]
@@ -270,11 +294,16 @@ fn speech_fixture_accepts_a_timely_zero_only_with_its_receipt() {
     use std::process::Stdio;
     use std::time::{Duration, Instant};
 
+    let empty = "printf 'Unloaded; reaped; start-to-admitted-us=42\\n'";
+    let sealed = "printf 'Authenticated; Unloaded; reaped; start-to-admitted-us=42\\n'";
+    let (right, wrong) = if cfg!(feature = "speech-leaf-libraries") {
+        (sealed, empty)
+    } else {
+        (empty, sealed)
+    };
     for (script, expected) in [
-        (
-            "printf 'Unloaded; reaped; start-to-admitted-us=42\\n'",
-            Ok(42),
-        ),
+        (right, Ok(42)),
+        (wrong, Err(std::io::ErrorKind::InvalidData)),
         ("exit 0", Err(std::io::ErrorKind::InvalidData)),
     ] {
         let mut command = Command::new("/bin/sh");
@@ -302,7 +331,7 @@ fn signed_receipt(
     let output = receipt_bytes(stdout)?;
     std::str::from_utf8(&output)
         .ok()
-        .and_then(|receipt| receipt.strip_prefix("Unloaded; reaped; start-to-admitted-us="))
+        .and_then(|receipt| receipt.strip_prefix(kumochi_brain::platform::speech_fixture::RECEIPT))
         .and_then(|receipt| receipt.strip_suffix('\n'))
         .and_then(|number| number.parse().ok())
         .filter(|number| *number > 0)

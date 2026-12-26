@@ -1,3 +1,4 @@
+// Modified for Kumochi: a link says and takes the keyboard focus (docs/development/shell-nsh.md).
 //! Drawn text's inline links as native accessibility elements. Plain stretches
 //! stay between links in document order; a press targets the span's core node.
 
@@ -12,8 +13,9 @@ use objc2::{
     sel,
 };
 use objc2_app_kit::{
-    NSAccessibility, NSAccessibilityElement, NSAccessibilityLinkRole,
-    NSAccessibilityStaticTextRole, NSView,
+    NSAccessibility, NSAccessibilityElement, NSAccessibilityFocusedUIElementChangedNotification,
+    NSAccessibilityLinkRole, NSAccessibilityPostNotification, NSAccessibilityStaticTextRole,
+    NSView,
 };
 use objc2_foundation::{NSArray, NSRange, NSRect, NSString};
 
@@ -80,17 +82,24 @@ define_class!(
         fn frame(&self) -> NSRect {
             let Some((view, snapshot, index)) = self.resolve() else { return NSRect::ZERO; };
             let range = &snapshot.spans[index].0;
-            let rects = crate::text::range_rects(&view.state(), range.start, range.end);
-            let Some(first) = rects.first() else { return NSRect::ZERO; };
-            let (mut left, mut top) = (first.origin.x, first.origin.y);
-            let (mut right, mut bottom) = (left + first.size.width, top + first.size.height);
-            for rect in &rects[1..] {
-                left = left.min(rect.origin.x); top = top.min(rect.origin.y);
-                right = right.max(rect.origin.x + rect.size.width);
-                bottom = bottom.max(rect.origin.y + rect.size.height);
+            let rect = crate::text::range_box(&view.state(), range.start, range.end);
+            rect.and_then(|rect| super::frame_of(view.ns(), rect)).unwrap_or(NSRect::ZERO)
+        }
+
+        #[unsafe(method(isAccessibilityFocused))]
+        fn is_focused(&self) -> bool {
+            self.ivars().identity.0.zip(self.resolve()).is_some_and(|(node, (view, _, _))|
+                crate::input::has_key_focus(&view) && crate::input::focused_link(&view) == Some(node))
+        }
+
+        #[unsafe(method(setAccessibilityFocused:))]
+        fn set_focused(&self, focused: bool) {
+            if focused && self.takes_focus()
+                && let Some((node, (view, _, _))) = self.ivars().identity.0.zip(self.resolve())
+                && let Some(window) = view.key_window()
+            {
+                crate::input::focus_stop(&window, &view, Some(node));
             }
-            let rect = NSRect::new(objc2_foundation::NSPoint::new(left, top), objc2_foundation::NSSize::new(right-left, bottom-top));
-            super::frame_of(view.ns(), rect).unwrap_or(NSRect::ZERO)
         }
 
         #[unsafe(method(accessibilityPerformPress))]
@@ -103,6 +112,8 @@ define_class!(
         fn allowed(&self, selector: Sel) -> bool {
             if selector == sel!(accessibilityPerformPress) {
                 self.press_events().is_some()
+            } else if selector == sel!(setAccessibilityFocused:) {
+                self.takes_focus()
             } else if selection_selector(selector) {
                 self.resolve().is_some_and(|(view, _, _)| selectable(&view))
             } else {
@@ -122,6 +133,14 @@ impl TextSpan {
         let snapshot = snapshot(&view)?;
         let index = *snapshot.identities.get(&self.ivars().identity)?;
         Some((view, snapshot, index))
+    }
+
+    /// Whether Tab stops at it now, as the newest modal lets it.
+    fn takes_focus(&self) -> bool {
+        self.press_events().is_some()
+            && self.ivars().identity.0.zip(self.resolve()).is_some_and(|(node, (view, _, _))| {
+                crate::input::link_stop(&view, node).is_some()
+            })
     }
 
     fn press_events(&self) -> Option<nsh_core::EventMask> {
@@ -358,6 +377,28 @@ pub(crate) fn children(
     ordered.sort_by_key(|(at, _)| *at);
     let elements: Vec<_> = ordered.into_iter().map(|(_, element)| element).collect();
     Some(NSArray::from_retained_slice(&elements))
+}
+
+/// The element of the link of `view`'s text that has the keyboard focus.
+pub(crate) fn focused(view: &NshView) -> Option<Retained<AnyObject>> {
+    let node = crate::input::focused_link(view).filter(|_| crate::input::has_key_focus(view))?;
+    let snapshot = snapshot(view)?;
+    let index = *snapshot.identities.get(&(Some(node), 0))?;
+    Some(snapshot.elements.objectAtIndex(index))
+}
+
+/// The keyboard focus moved between the links of `view`'s text, which AppKit
+/// doesn't see.
+pub(crate) fn focus_moved(view: &NshView) {
+    if let Some(element) = focused(view) {
+        // SAFETY: a notification AppKit defines, on a live element.
+        unsafe {
+            NSAccessibilityPostNotification(
+                &element,
+                NSAccessibilityFocusedUIElementChangedNotification,
+            );
+        }
+    }
 }
 
 pub(crate) fn is_static(element: &AnyObject) -> bool {

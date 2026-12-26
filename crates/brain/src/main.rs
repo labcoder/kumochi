@@ -289,15 +289,11 @@ fn main() -> ExitCode {
 fn speech_leaf_check(path: &std::path::Path) -> u8 {
     use std::io::Write as _;
 
+    use kumochi_brain::platform::speech_fixture::RECEIPT;
+
     match kumochi_brain::platform::speech_fixture::check(path) {
         Ok(elapsed) => {
-            if writeln!(
-                io::stdout().lock(),
-                "Unloaded; reaped; start-to-admitted-us={}",
-                elapsed.as_micros()
-            )
-            .is_ok()
-            {
+            if writeln!(io::stdout().lock(), "{RECEIPT}{}", elapsed.as_micros()).is_ok() {
                 0
             } else {
                 INCOMPLETE

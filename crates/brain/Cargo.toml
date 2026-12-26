@@ -160,8 +160,9 @@ workspace = true
 # The macOS debug build's offline drawing replay (`--draw-replay`). Parent-bound needs no feature.
 first-light = []
 speech-leaf-fixture = []
+speech-leaf-libraries = ["speech-leaf-fixture"]
 gate-draw-replay = []
-# hold-gate's Listening row: ChatGPT reads ready with no account, so a hold is admitted and opens
+# An offline Listening state on a desk: ChatGPT reads ready with no account, so a hold is admitted and opens
 # the microphone, and every run fails at once without sending. Only a gate prebuild's command line
 # sets it, and the brain doesn't compile it without kumochi-protocol/gate-identity.
 gate-fixture = []

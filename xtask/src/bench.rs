@@ -1,12 +1,9 @@
-//! Bounded release idle CPU, cycles, DWM, private-memory and settled dock-paint measurements on
-//! the reference machine.
+//! Bounded release idle CPU, cycles and private-memory measurements on the reference machine.
 #![expect(
     clippy::print_stdout,
     reason = "benchmark results are command-line output"
 )]
 
-use std::ffi::OsString;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::thread::sleep;
@@ -20,136 +17,30 @@ use crate::platform::{self, Process};
 use crate::session::{self, Startup, unchanged};
 use crate::stage_nsh;
 
-#[derive(Debug)]
-pub(crate) struct GateCpu {
-    pub(crate) cycles_percent: f64,
-    pub(crate) time_percent: f64,
-    pub(crate) private_bytes: usize,
-}
-
-pub(crate) fn gate_cpu(
-    shell_pid: u32,
-    metrics: &Path,
-    cycle_rate: f64,
-    sample: Duration,
-    guard: impl Fn() -> Result<()>,
-) -> Result<GateCpu> {
-    ensure!(
-        cycle_rate.is_finite() && cycle_rate > 0.0,
-        "invalid gate cycle rate"
-    );
-    ensure!(
-        matches!(sample.as_secs(), 30 | 60) && sample.subsec_nanos() == 0,
-        "gate sample must be30s stretch or60s idle"
-    );
-    let seconds = sample.as_secs();
-    guarded_wait(Duration::from_secs(30), &guard)?;
-    let mut tracked = Vec::new();
-    track(shell_pid, &mut tracked)?;
-    let mut dwm = platform::capture_dwm(seconds + 1, &metrics.join("dwm.csv"))?;
-    let deadline = Instant::now() + Duration::from_secs(seconds + 5);
-    let measured = interval(seconds, &tracked, cycle_rate, &guard);
-    let captured = (|| -> Result<()> {
-        let mut failed_guard = None;
-        loop {
-            if let Some(status) = dwm.try_wait()? {
-                ensure!(status.success(), "DWM capture failed: {status}");
-                break;
-            }
-            if failed_guard.is_none() {
-                failed_guard = guard().err();
-            }
-            ensure!(
-                Instant::now() < deadline,
-                "DWM capture exceeded its fixed sample bound"
-            );
-            sleep(Duration::from_millis(10));
-        }
-        if let Some(error) = failed_guard {
-            return Err(error);
-        }
-        let data = fs::read(metrics.join("dwm.csv"))?;
-        let rows = data
-            .split(|byte| *byte == b'\n')
-            .filter(|line| line.starts_with(b"\""))
-            .count();
-        ensure!(
-            u64::try_from(rows)? == seconds + 2,
-            "DWM capture lacks header and raw samples: {rows}"
-        );
-        println!(
-            "DWM retains the invalid first sample; timestamps define its wider whole-desktop window, not product attribution"
-        );
-        Ok(())
-    })();
-    match (measured, captured) {
-        (Ok(cpu), Ok(())) => Ok(cpu),
-        (measured, captured) => bail!(
-            "CPU: {:?}; DWM capture: {:?}",
-            measured.err(),
-            captured.err()
-        ),
-    }
-}
-
-fn guarded_wait(duration: Duration, guard: &impl Fn() -> Result<()>) -> Result<()> {
-    let end = Instant::now() + duration;
-    loop {
-        guard()?;
-        let Some(left) = end.checked_duration_since(Instant::now()) else {
-            return Ok(());
-        };
-        sleep(left.min(Duration::from_millis(10)));
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Workload {
     Idle,
-    Panel,
     /// Idle with onboarding owed, so the onboarding window is open.
     Onboarding,
-}
-
-/// Which shell a benchmark launches: the GPUI app, or `NativeShell`, the built default.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Shell {
-    Gpui,
-    Nsh,
-}
-
-impl Shell {
-    /// Refuses `mode`, which needs the GPUI-only `flags`, on a shell that doesn't take them.
-    fn refuse_gpui_only(self, mode: &str, flags: &str) -> Result<()> {
-        ensure!(
-            self == Self::Gpui,
-            "{mode} needs GPUI's {flags}; it is GPUI-only and GPUI is frozen, and NativeShell has \
-             no equivalent (OSC-1779)"
-        );
-        Ok(())
-    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
 enum Images {
     Build(Option<PathBuf>),
-    /// Pinned images, and the shell they are: only GPUI takes its diagnostic flags.
-    Prepared(Prebuilt, Shell),
+    Prepared(Prebuilt),
 }
 
-fn options(mut args: impl Iterator<Item = String>) -> Result<(u64, Images, Workload, bool)> {
+fn options(mut args: impl Iterator<Item = String>) -> Result<(u64, Images, Workload)> {
     let mut workload = match args.next().as_deref() {
         Some("idle") => Workload::Idle,
         Some("stretch") => bail!("motion trials return with the pull (C2a)"),
         _ => bail!(
-            "use bench idle [--duration 1..60] [--baseline <checkout> | --prebuilt <shell-sha> <brain-sha> [--nsh]] [--panel | --onboarding] [--paint-check]"
+            "use bench idle [--duration 1..60] [--baseline <checkout> | --prebuilt <shell-sha> <brain-sha>] [--onboarding]"
         ),
     };
     let mut duration = None;
     let mut baseline = None;
     let mut prepared = None;
-    let mut nsh = false;
-    let mut paint_check = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--duration" if duration.is_none() => {
@@ -168,44 +59,20 @@ fn options(mut args: impl Iterator<Item = String>) -> Result<(u64, Images, Workl
                     args.next().context("--baseline needs a checkout")?,
                 ));
             }
-            "--nsh" if !nsh => nsh = true,
             "--prebuilt" if prepared.is_none() => prepared = Some(Prebuilt::parse(&mut args)?),
-            "--panel" if workload == Workload::Idle => workload = Workload::Panel,
             "--onboarding" if workload == Workload::Idle => workload = Workload::Onboarding,
-            "--paint-check" if !paint_check => paint_check = true,
             _ => bail!("unknown or duplicate benchmark option"),
         }
     }
     ensure!(
-        !nsh || prepared.is_some(),
-        "--nsh describes --prebuilt images; the built pair is NativeShell's"
-    );
-    ensure!(
         prepared.is_none() || baseline.is_none(),
         "--prebuilt cannot be combined with --baseline"
     );
-    ensure!(
-        !paint_check || baseline.is_none(),
-        "--paint-check cannot be combined with --baseline"
-    );
-    ensure!(
-        prepared.is_some() || (workload != Workload::Panel && !paint_check),
-        "--panel and --paint-check drive a GPUI shell's flags, so they need --prebuilt images"
-    );
-    let shell = if nsh { Shell::Nsh } else { Shell::Gpui };
-    if prepared.is_some() {
-        if workload == Workload::Panel {
-            shell.refuse_gpui_only("--panel", "--smoke")?;
-        }
-        if paint_check {
-            shell.refuse_gpui_only("--paint-check", "--input-diagnostics and --settle-after-ms")?;
-        }
-    }
     let images = match prepared {
-        Some(pins) => Images::Prepared(pins, shell),
+        Some(pins) => Images::Prepared(pins),
         None => Images::Build(baseline),
     };
-    Ok((duration.unwrap_or(60), images, workload, paint_check))
+    Ok((duration.unwrap_or(60), images, workload))
 }
 
 /// Measures prepared Gate images, or builds the images before sampling.
@@ -225,22 +92,21 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
         ensure!(args.next().is_none(), "use bench voice");
         return voice();
     }
-    let (seconds, images, workload, paint_check) = options(args)?;
+    let (seconds, images, workload) = options(args)?;
     let (baseline, prepared) = match images {
-        Images::Prepared(pins, shell) => {
+        Images::Prepared(pins) => {
             let release = pins.release()?;
-            (None, Some((pins, release, shell)))
+            (None, Some((pins, release)))
         }
         Images::Build(baseline) => (baseline, None),
     };
     let run = Run::begin("bench")?;
     let measured = (|| {
         let folders = run.folders("app")?;
-        let paints = paint_check.then(|| folders.local.with_file_name("dock-paints.txt"));
         if workload == Workload::Onboarding {
             folders.owe_onboarding()?;
         }
-        if let Some((pins, release, shell)) = prepared {
+        if let Some((pins, release)) = prepared {
             let release = pins.stage(&release, &folders)?;
             println!(
                 "driver_build_id={} identity={} shell_sha256={} brain_sha256={} build_seconds=0.0",
@@ -249,15 +115,7 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
                 pins.shell_sha256,
                 pins.brain_sha256
             );
-            let measured = idle(
-                &release.join(SHELL_EXE),
-                &folders,
-                seconds,
-                None,
-                workload,
-                paints.as_deref(),
-                shell,
-            );
+            let measured = idle(&release.join(SHELL_EXE), &folders, seconds, None, workload);
             return session::combine([measured, pins.verify(&release)]);
         }
         let (images, build) = hermetic::build(
@@ -278,8 +136,6 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
             seconds,
             baseline.as_deref(),
             workload,
-            paints.as_deref(),
-            Shell::Nsh,
         )
     })();
     run.finish(measured)
@@ -350,25 +206,15 @@ fn idle(
     seconds: u64,
     baseline: Option<&Path>,
     workload: Workload,
-    paints: Option<&Path>,
-    kind: Shell,
 ) -> Result<()> {
-    if let Some(path) = paints {
-        println!("dock paint diagnostics: {}", path.display());
-    }
     println!("workload: {workload:?}; baseline: {}", baseline.is_some());
     let cycle_rate = calibrate_rate()?;
     crate::live::refuse_running(&platform::processes()?, std::process::id())?;
-    let mut child = platform::launch(
-        shell,
-        folders,
-        (seconds + 40) * 1000,
-        idle_args(kind, workload, paints),
-    )
-    .context("launching release shell at normal priority")?;
+    let mut child = platform::launch(shell, folders, (seconds + 40) * 1000)
+        .context("launching release shell at normal priority")?;
     let deadline = Instant::now() + Duration::from_secs(seconds + 60);
     let mut tracked = Vec::new();
-    let measurement = measure(child.id(), seconds, &mut tracked, None, cycle_rate);
+    let measurement = measure(child.id(), seconds, &mut tracked, cycle_rate);
     let cleanup = wait_for_exit(&mut child, &tracked, deadline);
     let errors = [measurement, cleanup]
         .into_iter()
@@ -376,110 +222,21 @@ fn idle(
         .map(|error| format!("{error:#}"))
         .collect::<Vec<_>>();
     ensure!(errors.is_empty(), "{}", errors.join("; "));
-    if let Some(path) = paints {
-        let diagnostics = fs::read_to_string(path)?;
-        let settled = settled_paints(&diagnostics)?;
-        for line in diagnostics.lines().filter(|line| line.contains(" kumo ")) {
-            println!("{line}");
-        }
-        println!(
-            "dock paints after the {}s settle, until Quit: {settled}",
-            SETTLE.as_secs()
-        );
-        ensure!(settled == 0, "the dock painted {settled} frames at rest");
-    }
     Ok(())
 }
 
-fn idle_args(kind: Shell, workload: Workload, paints: Option<&Path>) -> Vec<OsString> {
-    if kind == Shell::Nsh {
-        // NativeShell takes only the deadline launch adds, its gated modes and the draw option.
-        return Vec::new();
-    }
-    let mut extra = Vec::new();
-    if workload == Workload::Panel {
-        extra.push("--smoke".into());
-    }
-    if let Some(path) = paints {
-        let mut diagnostics = OsString::from("--input-diagnostics=");
-        diagnostics.push(path);
-        extra.push(diagnostics);
-        extra.push(format!("--settle-after-ms={}", SETTLE.as_millis()).into());
-    }
-    extra
-}
-
-/// The shell's settled interval starts with the sample, after the same settle `measure` waits.
+/// How long a launch settles before it is sampled.
 const SETTLE: Duration = Duration::from_secs(30);
-
-/// The dock frames the shell counted from the settled interval's start until Quit.
-fn settled_paints(diagnostics: &str) -> Result<u64> {
-    ensure!(
-        diagnostics
-            .lines()
-            .any(|line| line.ends_with(" dock settled")),
-        "the shell never started its settled interval"
-    );
-    Ok(diagnostics
-        .lines()
-        .find_map(|line| {
-            line.split_once(" dock paints settled=")
-                .map(|(_, count)| count)
-        })
-        .context("the shell did not report its settled dock paints")?
-        .parse::<u64>()?)
-}
 
 fn measure(
     shell_pid: u32,
     seconds: u64,
     tracked: &mut Vec<(&'static str, Process)>,
-    metrics: Option<&Path>,
     cycle_rate: f64,
 ) -> Result<()> {
     sleep(SETTLE);
     track(shell_pid, tracked)?;
-    let dwm = if let Some(path) = metrics {
-        Some(
-            platform::capture_dwm(seconds + 1, &path.join("dwm.csv"))
-                .context("starting bounded whole-desktop DWM counters")?,
-        )
-    } else {
-        None
-    };
-    let measurement = interval(seconds, tracked, cycle_rate, &|| Ok(())).map(|_| ());
-    let capture = (|| -> Result<()> {
-        if let Some(mut child) = dwm {
-            let status = child
-                .wait()
-                .context("waiting for bounded DWM counter capture")?;
-            ensure!(status.success(), "DWM counter capture failed: {status}");
-            let data = fs::read(
-                metrics
-                    .context("missing DWM output directory")?
-                    .join("dwm.csv"),
-            )?;
-            let rows = data
-                .split(|byte| *byte == b'\n')
-                .filter(|line| line.starts_with(b"\""))
-                .count();
-            ensure!(
-                u64::try_from(rows)? == seconds + 2,
-                "DWM CSV lacks the expected header and samples: {rows} rows"
-            );
-            println!(
-                "DWM CSV retains all 1Hz rows and PIDs, including the first invalid warmup value; its bounded window extends beyond the CPU interval; use CSV timestamps; whole-desktop activity, not Kumochi attribution"
-            );
-        }
-        Ok(())
-    })();
-    let errors = [measurement, capture]
-        .into_iter()
-        .filter_map(Result::err)
-        .map(|error| format!("{error:#}"))
-        .collect::<Vec<_>>();
-    ensure!(errors.is_empty(), "{}", errors.join("; "));
-    Ok(())
+    interval(seconds, tracked, cycle_rate)
 }
 
 fn track(shell_pid: u32, tracked: &mut Vec<(&'static str, Process)>) -> Result<()> {
@@ -502,19 +259,13 @@ fn track(shell_pid: u32, tracked: &mut Vec<(&'static str, Process)>) -> Result<(
     Ok(())
 }
 
-fn interval(
-    seconds: u64,
-    tracked: &[(&str, Process)],
-    cycle_rate: f64,
-    guard: &impl Fn() -> Result<()>,
-) -> Result<GateCpu> {
-    guard()?;
+fn interval(seconds: u64, tracked: &[(&str, Process)], cycle_rate: f64) -> Result<()> {
     let start = Instant::now();
     let before = tracked
         .iter()
         .map(|(_, process)| process.sample())
         .collect::<Result<Vec<_>>>()?;
-    guarded_wait(Duration::from_secs(seconds), guard)?;
+    sleep(Duration::from_secs(seconds));
     let after = tracked
         .iter()
         .map(|(_, process)| process.sample())
@@ -570,11 +321,7 @@ fn interval(
         percent(total_cpu, wall),
         cycle_percent(total_cycles, cycle_rate, wall)
     );
-    Ok(GateCpu {
-        cycles_percent: cycle_percent(total_cycles, cycle_rate, wall),
-        time_percent: percent(total_cpu, wall),
-        private_bytes: total_after,
-    })
+    Ok(())
 }
 
 fn wait_for_exit(child: &mut Child, tracked: &[(&str, Process)], deadline: Instant) -> Result<()> {
@@ -633,26 +380,17 @@ fn percent(cpu: Duration, wall: Duration) -> f64 {
     cpu.as_secs_f64() / wall.as_secs_f64() * 100.0
 }
 
-fn calibrate_rate() -> Result<f64> {
-    gate_calibrate(|| Ok(()))
-}
-
 #[expect(
     clippy::as_conversions,
     clippy::cast_precision_loss,
     reason = "bounded two-second cycle deltas fit exactly in f64"
 )]
-pub(crate) fn gate_calibrate(guard: impl Fn() -> Result<()>) -> Result<f64> {
+fn calibrate_rate() -> Result<f64> {
     let mut highest = 0.0_f64;
     for trial in 1..=3 {
         let start = Instant::now();
         let before = platform::thread_cycles()?;
-        let mut next_guard = Duration::ZERO;
         while start.elapsed() < Duration::from_secs(2) {
-            if start.elapsed() >= next_guard {
-                guard()?;
-                next_guard = start.elapsed() + Duration::from_millis(10);
-            }
             std::hint::spin_loop();
         }
         let cycles = platform::thread_cycles()?
@@ -687,22 +425,19 @@ fn cycle_percent(cycles: u64, rate: f64, wall: Duration) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use std::ffi::OsString;
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
     use std::time::Duration;
 
     use kumochi_protocol::constants::{BRAIN_EXE, SHELL_EXE};
 
-    use super::{
-        Images, Shell, Workload, cycle_percent, idle_args, options, percent, settled_paints,
-    };
+    use super::{Images, Workload, cycle_percent, options, percent};
     use crate::hermetic::{Folders, Prebuilt, image};
 
     #[test]
     fn baseline_and_duration_options_combine_in_either_order() {
         assert_eq!(
             options(["idle".to_owned()].into_iter()).unwrap(),
-            (60, Images::Build(None), Workload::Idle, false),
+            (60, Images::Build(None), Workload::Idle),
             "default duration and binary location remain unchanged"
         );
         for args in [
@@ -714,8 +449,7 @@ mod tests {
                 (
                     1,
                     Images::Build(Some(PathBuf::from("release"))),
-                    Workload::Idle,
-                    false
+                    Workload::Idle
                 ),
                 "combined options"
             );
@@ -725,7 +459,9 @@ mod tests {
             vec!["idle", "--baseline"],
             vec!["idle", "--duration", "61"],
             vec!["idle", "--baseline", "a", "--baseline", "b"],
-            vec!["idle", "--baseline", "a", "--panel"],
+            vec!["idle", "--panel"],
+            vec!["idle", "--paint-check"],
+            vec!["idle", "--onboarding", "--onboarding"],
         ] {
             assert!(
                 options(args.into_iter().map(str::to_owned)).is_err(),
@@ -735,33 +471,20 @@ mod tests {
         let pin = "1".repeat(64);
         assert_eq!(
             options(
-                ["idle", "--panel", "--prebuilt", &pin, &pin]
+                ["idle", "--prebuilt", &pin, &pin]
                     .into_iter()
                     .map(str::to_owned)
             )
             .unwrap(),
             (
                 60,
-                Images::Prepared(
-                    Prebuilt {
-                        shell_sha256: pin.clone(),
-                        brain_sha256: pin.clone()
-                    },
-                    Shell::Gpui
-                ),
-                Workload::Panel,
-                false
+                Images::Prepared(Prebuilt {
+                    shell_sha256: pin.clone(),
+                    brain_sha256: pin.clone()
+                }),
+                Workload::Idle
             )
         );
-        for args in [vec!["idle", "--panel"], vec!["idle", "--paint-check"]] {
-            assert_eq!(
-                options(args.into_iter().map(str::to_owned))
-                    .unwrap_err()
-                    .to_string(),
-                "--panel and --paint-check drive a GPUI shell's flags, so they need --prebuilt images",
-                "the built NativeShell has neither flag"
-            );
-        }
         assert_eq!(
             options(
                 ["idle", "--onboarding", "--baseline", "a"]
@@ -772,106 +495,8 @@ mod tests {
             (
                 60,
                 Images::Build(Some(PathBuf::from("a"))),
-                Workload::Onboarding,
-                false
+                Workload::Onboarding
             )
-        );
-        assert!(
-            options(
-                ["idle", "--panel", "--onboarding"]
-                    .into_iter()
-                    .map(str::to_owned)
-            )
-            .is_err(),
-            "one workload at a time"
-        );
-    }
-
-    #[test]
-    fn native_shell_refuses_gpui_modes() {
-        let pin = "1".repeat(64);
-        for (mode, needed) in [
-            ("--panel", "--smoke"),
-            ("--paint-check", "--input-diagnostics and --settle-after-ms"),
-        ] {
-            let args = ["idle", "--nsh", "--prebuilt", &pin, &pin, mode];
-            assert_eq!(
-                options(args.into_iter().map(str::to_owned))
-                    .unwrap_err()
-                    .to_string(),
-                format!(
-                    "{mode} needs GPUI's {needed}; it is GPUI-only and GPUI is frozen, and \
-                     NativeShell has no equivalent (OSC-1779)"
-                )
-            );
-        }
-        assert_eq!(
-            options(["idle", "--nsh"].into_iter().map(str::to_owned))
-                .unwrap_err()
-                .to_string(),
-            "--nsh describes --prebuilt images; the built pair is NativeShell's"
-        );
-        assert_eq!(
-            options(
-                ["idle", "--nsh", "--prebuilt", &pin, &pin]
-                    .into_iter()
-                    .map(str::to_owned)
-            )
-            .unwrap()
-            .1,
-            Images::Prepared(
-                Prebuilt {
-                    shell_sha256: pin.clone(),
-                    brain_sha256: pin.clone()
-                },
-                Shell::Nsh
-            )
-        );
-    }
-
-    #[test]
-    fn current_and_baseline_idle_launch_without_paint_diagnostics() {
-        let args = |cli: &[&str]| {
-            let (_, images, workload, paint_check) =
-                options(cli.iter().map(|arg| (*arg).to_owned())).unwrap();
-            let shell = match images {
-                Images::Prepared(_, shell) => shell,
-                Images::Build(_) => Shell::Nsh,
-            };
-            idle_args(
-                shell,
-                workload,
-                paint_check.then_some(Path::new("dock paints.txt")),
-            )
-        };
-        let current = args(&["idle"]);
-        let baseline = args(&["idle", "--baseline", "old"]);
-        assert_eq!(current, baseline);
-        assert_eq!(current.len(), 0);
-        let pin = "1".repeat(64);
-        assert_eq!(
-            args(&["idle", "--paint-check", "--prebuilt", &pin, &pin]),
-            [
-                OsString::from("--input-diagnostics=dock paints.txt"),
-                OsString::from("--settle-after-ms=30000"),
-            ]
-        );
-        assert_eq!(
-            idle_args(
-                Shell::Nsh,
-                Workload::Panel,
-                Some(Path::new("dock paints.txt"))
-            ),
-            Vec::<OsString>::new(),
-            "NativeShell takes neither GPUI flag, whatever the mode asks"
-        );
-        assert!(
-            options(
-                ["idle", "--baseline", "old", "--paint-check"]
-                    .into_iter()
-                    .map(str::to_owned)
-            )
-            .is_err()
         );
     }
 
@@ -1015,25 +640,6 @@ mod tests {
             error.to_string(),
             "motion trials return with the pull (C2a)"
         );
-    }
-
-    #[test]
-    fn the_settled_count_needs_the_interval_and_the_quit_line() {
-        let log = "qpc=1 resting\nqpc=2 dock settled\nqpc=9 dock paints settled=0\n";
-        assert_eq!(settled_paints(log).unwrap(), 0);
-        assert_eq!(
-            settled_paints("qpc=2 dock settled\nqpc=9 dock paints settled=3").unwrap(),
-            3
-        );
-        for invalid in [
-            "",
-            "qpc=9 dock paints settled=0",
-            "qpc=2 dock settled",
-            "qpc=2 dock settled\nqpc=9 dock paints settled=",
-            "qpc=2 dock settled\nqpc=9 dock paints settled=-1",
-        ] {
-            assert!(settled_paints(invalid).is_err(), "{invalid:?}");
-        }
     }
 
     #[test]

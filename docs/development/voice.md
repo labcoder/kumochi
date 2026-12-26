@@ -1322,8 +1322,9 @@ speech worker, recognizer or voice runtime. Its native entry refuses before disp
 
 Ordinary macOS builds also refuse `--speech`. The opt-in
 [Dev admission fixture](mac-dev-bundle.md#dormant-speech-leaf-check) uses the same supervisor,
-wire and empty `Unloaded` reply after its leaf earns a seat. It accepts exactly one `Unload`;
-it does not load libraries or models, decode, inject debug faults or open capture. A successful
+wire and empty `Unloaded` reply after its leaf earns a seat. It accepts exactly one `Unload`.
+The packaged variant must also authenticate both signed libraries before replying. Neither
+variant loads libraries or models, decodes, injects debug faults or opens capture. A successful
 check does not establish release of a loaded model, busy-lock recovery or dictation.
 
 ```mermaid

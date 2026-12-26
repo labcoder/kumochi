@@ -723,6 +723,21 @@ impl Connections {
                     Text::GitHubRefresh
                 }
             }
+            (ActionKind::Check, Intent::ChatGpt(AccountOp::CheckSavedSignIn)) => {
+                Text::AccountCheckAgain
+            }
+            (ActionKind::Check, Intent::ChatGpt(AccountOp::LoadModels)) => Text::AccountLoadModels,
+            (ActionKind::Check, Intent::ChatGpt(AccountOp::Retry))
+                if matches!(self.chatgpt.view, Some(AccountView::Busy)) =>
+            {
+                Text::AccountTryAgain
+            }
+            (ActionKind::Check | ActionKind::Disconnect, Intent::ChatGpt(AccountOp::Retry)) => {
+                Text::Retry
+            }
+            (ActionKind::Disconnect, Intent::ChatGpt(AccountOp::ForgetSavedSignIn(_))) => {
+                Text::AccountForget
+            }
             (ActionKind::Disconnect, _) => Text::ConnectionDisconnect,
             (ActionKind::CancelSignIn, _) => Text::AccountCancel,
             (ActionKind::SignIn, Intent::ReviewClaude) => Text::ClaudeReview,
@@ -777,11 +792,18 @@ impl Connections {
             {
                 Intent::Claude(ConnectionOp::FindClaudeCode)
             }
-            (Provider::ChatGptPlan, ActionKind::Check) => {
-                [AccountOp::CheckSavedSignIn, AccountOp::LoadModels]
-                    .into_iter()
-                    .find(|op| self.chatgpt.allows(*op))
-                    .map(Intent::ChatGpt)?
+            // An unfinished sign-out's Retry finishes it, so Disconnect asks first.
+            (Provider::ChatGptPlan, ActionKind::Check)
+                if !matches!(self.chatgpt.view, Some(AccountView::SigningOut { .. })) =>
+            {
+                [
+                    AccountOp::CheckSavedSignIn,
+                    AccountOp::LoadModels,
+                    AccountOp::Retry,
+                ]
+                .into_iter()
+                .find(|op| self.chatgpt.allows(*op))
+                .map(Intent::ChatGpt)?
             }
             (Provider::ChatGptPlan, ActionKind::Disconnect) => {
                 let op = match self.chatgpt.view {

@@ -607,6 +607,7 @@ fn a_stop_with_no_visit_revokes_nothing_and_posts_nothing() {
     let (natives, reports) = async_channel::unbounded();
     let (link, _data) = LinkHandle::recording();
     let held = GestureId(1);
+    assert!(link.microphone_gate().arm(held).is_ok(), "recognized");
     link.track_input(held);
     let chat = Conversation::new(chat::Chat::default());
     let state = ViewState::with_chat(chat, Some(link.input_fence()));
@@ -630,7 +631,6 @@ fn a_stop_with_no_visit_revokes_nothing_and_posts_nothing() {
     let stop = compose::StopFor {
         pair: 1,
         hold: Some(held),
-        waiting_hold: None,
         run: None,
         newest: 0,
         waiting: None,

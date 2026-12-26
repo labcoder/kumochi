@@ -432,7 +432,7 @@ Protocol's `draw_admission` decides who takes it: one plain function of the side
 the identity and the build's switches, whose table states the brain's rows and the shell's
 (`launch::draw_admission` passes the shell's). The shell asks it only for the flag: without one,
 `app::start_mode` answers `Normal` and nothing replays. On Windows the shell's answer is the Gate
-identity alone, in every profile, so a release Gate shell (`xtask gate draw-timing --nsh --prebuilt`)
+identity alone, in every profile, so a release Gate shell (`xtask draw-timing --prebuilt`)
 takes the flag. On the Mac only a `first-light` Dev debug build takes it,
 and `Mac::link` then starts its brain with `--parent-bound --draw-replay`. The brain requires
 a new product folder for the replay so it cannot replace a saved model. With no settings yet
@@ -2513,11 +2513,16 @@ scroll. Chat and the Tasks detail share it. A tint over the rows would stack on 
 A note under the answer says Copied, Couldn't copy, Couldn't open the link or why a link stayed
 shut, for three seconds. Its text stays mounted in a polite live region and only changes, since
 the Windows backend announces a changed text, not a new one. Pictures and Copy code are their own
-elements. A link inside the text is a span. The vendored Windows backend makes each span that takes
-presses a stop for Tab, after its text and in text order. The span gets the focus (its `focus:`
-state, `Focus` and `Blur`), Return presses it through the same opener and scheme check as a click,
-and Space is left to the page. In UI Automation each link is a Hyperlink element under the text's
-element, named by its words. The answer's `TextViewClasses` link class turns a link Tab reached
+elements. A link inside the text is a span. The vendored Windows and macOS backends make each span
+that takes presses a stop for Tab, after its text and in text order
+(`AttributedText::focus_links`). The span gets the focus (its `focus:` state, `Focus` and `Blur`),
+Return presses it through the same opener and scheme check as a click, and Space is left to the
+page. In UI Automation each link is a Hyperlink element under the text's element, named by its
+words; on macOS each is a link element that reports and takes the focus. There AppKit gives the
+focus to views only, so the text's view holds it and remembers which link it is on. A text with such
+links must then be a view, not just a layer in its parent's, and its sibling texts under the same
+parent become views with it. `cargo test -p nsh-platform-macos --test link_focus` checks it in a
+window that never shows. The answer's `TextViewClasses` link class turns a link Tab reached
 into a primary chip, because a part's typed style has no focus state. A modal that closes gives
 the focus back to the link it took it from. A batch that removes the focused link, or makes it or
 a focused view no stop, clears that focus and reports its `Blur` in the same batch, before
@@ -2699,8 +2704,9 @@ sequenceDiagram
 The box sits under the conversation: the field, named and hinted "Message Kumo" (14/20, one line
 growing to six, then scrolling inside), then a row as tall as a compact button
 (`button::compact_height`), that ends in the talk keys while the
-box is empty, Send once it holds words, or Stop while this chat's own turn works (another task's
-run leaves Send, which asks first); `Composer::trailing` picks one, and the three cross-fade in
+box is empty, Send once it holds words, or Stop while this chat's own turn works or a hold waits
+on the speech it cut (another task's run leaves Send, which asks first); `Composer::trailing`
+picks one, and the three cross-fade in
 `LIGHT_MS`, the faded ones taking no press and hidden from screen readers. While the dock's keys
 aren't heard (`shortcut::heard_chord`: the `Report` has no `Keys` backend, or the keys were refused
 or lost), the empty box mounts neither keycaps nor their accessible name, and a later loss
@@ -2872,14 +2878,20 @@ answer), or with `TYPED_SCREEN` off.
   it on Esc.
 - **Stop.** The box's Stop stops only the work it was pressed for. The press carries a `StopFor`
   from the last composer shown: the pair, run, newest turn sent, waiting intent, drain and cover
-  permits, and two possible gestures. A released hold can still own its run while a second hold
-  waits for that run's speech to drain. The mounted route (`ChatMount::composing`) checks the
-  visit first: with none it does nothing. Otherwise `compose::press_stop` revokes the waiting
-  gesture's input, or the held gesture's when there's no waiter, through the view's `InputFence`
-  before posting. No captured audio can cross while the press waits for the pump.
+  permits, and the hold that may own the run. The mounted route (`ChatMount::composing`) checks the
+  visit first: with none it does nothing. Otherwise `compose::press_stop` ends every hold recognized
+  by then through the view's `InputFence::stop_holds` before posting: it marks the newest one in the
+  state the link shares and revokes the held input. So no captured audio can cross while the press
+  waits for the pump, and no marked hold starts, even if Kumo goes quiet meanwhile. A Stop still
+  shown from an older connection marks and revokes nothing.
 
-  Delivery drops the exact waiter, following it into custody if the drain already opened. A
-  lost visit ends only the named holds. A press for a pictured cover cancels only that permit
+  That hold can be one the box hasn't shown: a hold that cuts Kumo off can be recognized just as the
+  person clicks. Stop ends it too, since losing a recording is better than sending words after Stop.
+  A hold recognized after the press is new work and goes on, even if its keys were already down.
+
+  The pump refuses a marked hold whose news comes after the press (`LinkHandle::hold_stopped`), and
+  delivery drops one that waits on the drain or that custody holds. A
+  lost visit ends only those holds. A press for a pictured cover cancels only that permit
   and ends the holds; a duplicate never falls through to the run. Otherwise, on the same pair,
   `Runs::stoppable_for` requires the shown run, a turn sent by then or a named gesture's run.
   The pump fences that run and `stop_named` stops its own drawing and speaker before `Veto::StopFor`
@@ -3552,6 +3564,18 @@ unrelated empty observation such as Escape. Until the verify-before-save path
 is integrated, even a taken draft is discarded with temporary failure, never sent to the current
 save-first path. Enabling the row needs both native adapters and the verified-commit owner;
 the latter must supply the submit origin, attempt, expiry, saved-key state and reconciliation.
+
+**ChatGPT's recovery.** The row's Check is the one recovery the account owner allows, under the name
+its sentence uses: **Check again** (`CheckSavedSignIn`), **Load models** (`LoadModels`), or `Retry`,
+which reads **Retry** after a temporary failure and **Try again** while another copy of the app holds
+the account. Retry never starts a sign-in or a sign-out, but it isn't read-only: it can finish saving
+a sign-in the person already approved. It names no state on the wire, so a **Try again** that arrives
+after the account turned out to have a refused sign-out retries that sign-out.
+
+The Disconnect control is named for its request too, and the question it asks says what the answer
+does: **Disconnect** signs out, **Forget saved sign-in** (`ForgetSavedSignIn`) removes what's left of
+an incomplete one, and **Retry** finishes an unfinished sign-out. Welcome withholds this control, so
+its row says that Retry is in Settings → Connections.
 
 **Sign-in controls.** The ChatGPT row offers **Continue with ChatGPT**, **Cancel** and **Open again**
 while signing in, **Sign in again** and **Enable**; the Claude row offers **Connect…** (the local
@@ -5535,7 +5559,8 @@ host. A file request whose worker thread can't start is answered failed at once
 (`file_requests::answer_unstarted`); upstream only logs it, so Open folder's caller waited for
 good and never showed its failure line. Of the vendored tests, CI runs only this backend's reader
 rows (`scroll::tests::reader`, below), its file requests, the focus a closing dialog gives back
-(`a_dialog_the_app_closes`, `keyboard::tests::a_modal_`), its backdrop placement reuse
+(`a_dialog_the_app_closes`, `keyboard::tests::a_modal_`), the release of a closed window's text field
+(`a_closed_windows_`), its backdrop placement reuse
 (`render::tests::backdrop_placements_reuse`, which skips without Windows 11 and Direct3D), and when
 a fill counts as settled (`shader::host::tests`). The rest run with
 `cargo test -p nsh-platform-windows --lib`, with NativeShell's `examples/gallery` fonts and animations copied to `examples/gallery` at the

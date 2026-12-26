@@ -1,4 +1,4 @@
-// Modified for Kumochi: retained text preparation for appends (docs/development/shell-nsh.md).
+// Modified for Kumochi: retained text preparation for appends; a text's Tab stops (docs/development/shell-nsh.md).
 use std::{
     any::Any,
     fmt,
@@ -1205,6 +1205,19 @@ impl AttributedText {
             .iter()
             .filter(|l| index >= l.start && index < l.end)
             .min_by_key(|l| l.end - l.start)
+    }
+
+    /// The links Tab stops at ([`TextLink::focus_stop`]), in text order: a
+    /// link around another comes before it.
+    pub fn focus_links(&self) -> Vec<TextLink> {
+        let mut links: Vec<TextLink> = self
+            .links
+            .iter()
+            .filter(|link| link.focus_stop && link.start < link.end)
+            .copied()
+            .collect();
+        links.sort_by_key(|link| (link.start, std::cmp::Reverse(link.end)));
+        links
     }
 
     /// Where link `link` (its index in [`Self::links`]) goes, when its

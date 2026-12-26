@@ -326,7 +326,7 @@ mod connected_shell;
 mod counter;
 mod erase_files;
 #[cfg_attr(
-    all(not(windows), not(test)),
+    not(any(windows, test, speech_leaf_fixture)),
     expect(
         dead_code,
         reason = "the Mac speech load policy is its first caller (G4)"
@@ -445,6 +445,18 @@ pub(crate) use macos::held_store::unhook_open as unhook_store_open;
 #[cfg(not(target_os = "macos"))]
 pub(crate) const fn store_held() -> bool {
     false
+}
+
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) use macos::held_store::FAIL_PURGE_SYNC;
+
+/// Orders a held store's name changes before the next write or cleanup receipt. Windows moves
+/// write through, and an unbound Unix scratch replacement carries its own barrier.
+pub(crate) fn confirm_purge(db: &std::path::Path) -> std::io::Result<()> {
+    if store_held() {
+        confirm_file(db)?;
+    }
+    Ok(())
 }
 
 /// Whether nothing is named `path`, not following a link there; an entry that can't be checked

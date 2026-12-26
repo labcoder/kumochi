@@ -10,14 +10,15 @@ use anyhow::{Context as _, Result, bail, ensure};
 use kumochi_protocol::constants::{INPUT_SESSION_MARKER, OBSERVER_REPAINT_MESSAGE};
 
 mod draw;
-mod summary;
 #[cfg(test)]
 pub(super) use draw::Onset;
 pub(super) use draw::{Active, DRAW_STEPS, DrawKey, DrawStep};
-pub(super) use summary::milliseconds;
-pub(super) use summary::{Presented, join_listening, summarize_hover, summarize_listening};
 
 #[derive(Debug, Clone, Copy)]
+#[expect(
+    dead_code,
+    reason = "the old shell's records, checked whole and gone with its draw-timing arm"
+)]
 pub(super) struct Startup {
     pub(super) panel_hwnd: usize,
     pub(super) frequency: i64,
@@ -50,27 +51,16 @@ impl Geometry {
         self.rows
             .get(usize::try_from(i64::from(y) - i64::from(self.origin_y)).ok()?)
     }
-
-    pub(super) fn contains_drawn(&self, [x, y]: [i32; 2]) -> bool {
-        self.row(y).is_some_and(|row| {
-            row.drawn
-                .iter()
-                .flatten()
-                .any(|[left, right]| (*left..*right).contains(&x))
-        })
-    }
-
-    pub(super) fn contains_owned(&self, [x, y]: [i32; 2]) -> bool {
-        self.row(y).is_some_and(|row| {
-            row.owned
-                .iter()
-                .flatten()
-                .any(|[left, right]| (*left..*right).contains(&x))
-        })
-    }
 }
 
 #[derive(Debug, Clone, Copy)]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the old shell's records, checked whole and gone with its draw-timing arm"
+    )
+)]
 pub(super) struct Commit {
     pub(super) begin_qpc: i64,
     pub(super) qpc: i64,
@@ -86,6 +76,10 @@ pub(super) enum Kind {
 }
 
 #[derive(Debug, Clone, Copy)]
+#[expect(
+    dead_code,
+    reason = "the old shell's records, checked whole and gone with its draw-timing arm"
+)]
 pub(super) struct Frame {
     pub(super) id: u64,
     pub(super) paint_qpc: i64,
@@ -96,6 +90,10 @@ pub(super) struct Frame {
 }
 
 #[derive(Debug, Clone, Copy)]
+#[expect(
+    dead_code,
+    reason = "the old shell's records, checked whole and gone with its draw-timing arm"
+)]
 pub(super) struct Click {
     pub(super) qpc: i64,
     pub(super) point: [i32; 2],
@@ -103,6 +101,10 @@ pub(super) struct Click {
 }
 
 #[derive(Debug, Clone, Copy)]
+#[expect(
+    dead_code,
+    reason = "the old shell's records, checked whole and gone with its draw-timing arm"
+)]
 pub(super) struct Hover {
     pub(super) id: u64,
     pub(super) qpc: i64,

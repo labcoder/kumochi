@@ -196,6 +196,7 @@ impl Mount {
             let may_cancel = still_pending.clone();
             confirm(
                 pending.provider,
+                pending.action.label(),
                 move || {
                     if may_cancel() {
                         self.consent.set(None);
@@ -225,6 +226,11 @@ fn provider_row(
     let notes = computed(move || row.with(|row| row.notes));
     let said =
         computed(move || row.with(|row| (row.heading, row.lines.clone(), row.saved, row.notice)));
+    // Welcome withholds the control its text names, so it says where that is.
+    let elsewhere = computed(move || {
+        let retry = |it: &Action| (it.kind(), it.label()) == (ActionKind::Disconnect, Text::Retry);
+        mode == Mode::Welcome && row.with(|row| row.actions.iter().any(retry))
+    });
     let offered = move || {
         let mut offered = row.with(|row| row.actions.clone());
         offered.retain(|action| mode == Mode::Settings || action.kind() != ActionKind::Disconnect);
@@ -258,6 +264,11 @@ fn provider_row(
                         }))
                         .children(saved.map(|saved| muted(strings.get(saved))))
                         .children(notice.map(|notice| muted(strings.get(notice))))
+                        .children(
+                            elsewhere
+                                .get()
+                                .then(|| muted(strings.get(Text::AccountRetryInSettings))),
+                        )
                 })),
         )
         .child(actions(provider, offered, press))
@@ -418,23 +429,39 @@ fn github_details(
         }))
 }
 
+/// Asks before the row's `label` control, in the words for what its request does.
 fn confirm(
     provider: Provider,
+    label: Text,
     cancel: impl Fn() + Clone + 'static,
     disconnect: impl Fn() + 'static,
 ) -> impl IntoElement {
     let strings = catalog();
+    let (title, help, answer) = match label {
+        Text::Retry => (
+            Text::AccountSignOutRetryTitle,
+            Text::AccountSignOutRetryBody,
+            Text::Retry,
+        ),
+        Text::AccountForget => (
+            Text::AccountForgetTitle,
+            Text::AccountForgetBody,
+            Text::AccountForgetConfirm,
+        ),
+        _ => (
+            Text::ConnectionDisconnectTitle,
+            Text::ConnectionDisconnectHelp,
+            Text::ConnectionDisconnect,
+        ),
+    };
     hold_section_keys();
     question(
-        strings.get(Text::ConnectionDisconnectTitle),
+        strings.get(title),
         view()
             .gap(|| px(length(Size::GapGroupHeader, 8.0)))
             .child(body(strings.get(provider.title())))
-            .child(muted(strings.get(Text::ConnectionDisconnectHelp))),
-        (
-            strings.get(Text::AccountDialogCancel),
-            strings.get(Text::ConnectionDisconnect),
-        ),
+            .child(muted(strings.get(help))),
+        (strings.get(Text::AccountDialogCancel), strings.get(answer)),
         || false,
         cancel,
         disconnect,

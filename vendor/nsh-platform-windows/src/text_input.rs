@@ -6489,6 +6489,84 @@ mod tests {
         blur_all(&surface);
     }
 
+    /// Closing a window frees the text services of the field in it, the
+    /// focused one too, though the RichEdit library stays loaded.
+    #[test]
+    fn a_closed_windows_focused_field_is_released() {
+        use nsh_core::{
+            Command, MountItem, ViewKind,
+            desktop::{DesktopCommand, OpenWindow, WindowAttributes, WindowKind, WindowOptions},
+        };
+        let app = crate::app::AppView::new(None, Default::default()).unwrap();
+        let surface = app.surface();
+        let apply = |items: &[MountItem]| {
+            let mut m = surface.mounter.borrow_mut();
+            for item in items {
+                m.apply(surface, item);
+            }
+            m.end_batch(surface);
+        };
+        let mut open = OpenWindow::default();
+        open.options = WindowOptions::new("closing");
+        open.options.attributes = WindowAttributes::for_kind(WindowKind::Normal);
+        apply(&[
+            MountItem::Create {
+                id: 40,
+                kind: ViewKind::Modal,
+            },
+            MountItem::Insert {
+                parent: nsh_core::ROOT_ID,
+                child: 40,
+                before: None,
+            },
+            MountItem::Command {
+                id: 40,
+                command: Command::Desktop(Box::new(DesktopCommand::OpenWindow(Box::new(open)))),
+            },
+            MountItem::Create {
+                id: 41,
+                kind: ViewKind::Input,
+            },
+            MountItem::Insert {
+                parent: 40,
+                child: 41,
+                before: None,
+            },
+            MountItem::Input {
+                id: 41,
+                config: Box::default(),
+            },
+            MountItem::InputContent {
+                id: 41,
+                content: Bounds::new(Point::default(), Size::new(Points(200.0), Points(40.0))),
+            },
+        ]);
+        assert!(crate::app_window::is_window(surface, 40));
+        let released = Rc::new(Cell::new(false));
+        {
+            let view = surface.mounter.borrow().views.get(41).unwrap();
+            focus(&view);
+            let input = input_of(&view).unwrap();
+            assert!(input.focused.get());
+            input.send(WM_CHAR, 'a' as usize, 1);
+            assert_eq!(input.text(), "a");
+            editor(&input).set_drop_probe(released.clone());
+        }
+        assert!(!released.get());
+
+        apply(&[
+            MountItem::Remove { id: 40 },
+            MountItem::Delete { id: 41 },
+            MountItem::Delete { id: 40 },
+        ]);
+        let closed = !crate::app_window::is_window(surface, 40);
+        let freed = released.get();
+        // SAFETY: the test app host window.
+        let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::DestroyWindow(app.hwnd()) };
+        assert!(closed);
+        assert!(freed, "nothing keeps a closed window's field");
+    }
+
     #[test]
     fn input_clips_to_bounds_and_avoids_rerecord_on_scroll_and_blink() {
         let Ok(gfx) = crate::gfx::get() else {

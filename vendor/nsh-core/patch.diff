@@ -7788,11 +7788,11 @@ index 63aed7a..63405c5 100644
          ] {
              host.state.borrow_mut().y = Points(0.0);
 diff --git a/src/text.rs b/src/text.rs
-index f07061d..659b9e4 100644
+index f07061d..a074ad6 100644
 --- a/src/text.rs
 +++ b/src/text.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: retained text preparation for appends (docs/development/shell-nsh.md).
++// Modified for Kumochi: retained text preparation for appends; a text's Tab stops (docs/development/shell-nsh.md).
  use std::{
      any::Any,
      fmt,
@@ -7807,7 +7807,7 @@ index f07061d..659b9e4 100644
      /// compares and hashes.
 @@ -520,6 +523,48 @@ pub struct AttachmentAlignments {
  }
-
+ 
  impl AttachmentAlignments {
 +    pub(crate) fn pad(&mut self, index: u32, opening: bool) {
 +        self.spacers.push(index);
@@ -7855,7 +7855,7 @@ index f07061d..659b9e4 100644
      pub fn get(&self, index: u32) -> VerticalAlign {
          self.values
 @@ -608,7 +653,7 @@ impl AttachmentAlignments {
-
+ 
      /// The text's layout hash including attachment alignment.
      pub fn layout_hash(&self, text: &AttributedText) -> u64 {
 -        if self.is_empty() {
@@ -7863,7 +7863,27 @@ index f07061d..659b9e4 100644
              return text.layout_hash();
          }
          use std::hash::{Hash, Hasher};
-@@ -1528,6 +1573,22 @@ pub trait TextEngine {
+@@ -1162,6 +1207,19 @@ impl AttributedText {
+             .min_by_key(|l| l.end - l.start)
+     }
+ 
++    /// The links Tab stops at ([`TextLink::focus_stop`]), in text order: a
++    /// link around another comes before it.
++    pub fn focus_links(&self) -> Vec<TextLink> {
++        let mut links: Vec<TextLink> = self
++            .links
++            .iter()
++            .filter(|link| link.focus_stop && link.start < link.end)
++            .copied()
++            .collect();
++        links.sort_by_key(|link| (link.start, std::cmp::Reverse(link.end)));
++        links
++    }
++
+     /// Where link `link` (its index in [`Self::links`]) goes, when its
+     /// span has an `href` (`link_hrefs`). Hidden, as that field is.
+     #[doc(hidden)]
+@@ -1528,6 +1586,22 @@ pub trait TextEngine {
          self.prepare_aligned(text, alignments)
      }
  
@@ -7886,7 +7906,7 @@ index f07061d..659b9e4 100644
      /// Size of the prepared text with an optional maximum width.
      fn measure(&self, prepared: &Self::Prepared, max_width: Option<Points>) -> Size<Points>;
  
-@@ -1642,6 +1703,7 @@ pub trait TextEngine {
+@@ -1642,6 +1716,7 @@ pub trait TextEngine {
  
  /// A shared engine, e.g. one the core lays text out with and canvas
  /// `measureText` measures with.
@@ -7894,7 +7914,7 @@ index f07061d..659b9e4 100644
  impl<T: TextEngine> TextEngine for std::rc::Rc<T> {
      type Prepared = T::Prepared;
  
-@@ -1666,6 +1728,17 @@ impl<T: TextEngine> TextEngine for std::rc::Rc<T> {
+@@ -1666,6 +1741,17 @@ impl<T: TextEngine> TextEngine for std::rc::Rc<T> {
          (**self).prepare_with(text, alignments, options)
      }
  
@@ -7912,10 +7932,10 @@ index f07061d..659b9e4 100644
      fn breaks_lines_greedily(&self) -> bool {
          (**self).breaks_lines_greedily()
      }
-@@ -2548,6 +2621,23 @@ fn font_name(font: &skrifa::FontRef<'_>, id: skrifa::raw::types::NameId) -> Opti
+@@ -2548,6 +2634,23 @@ fn font_name(font: &skrifa::FontRef<'_>, id: skrifa::raw::types::NameId) -> Opti
  mod tests {
      use super::*;
-
+ 
 +    #[test]
 +    fn padding_keeps_only_outer_breaks_and_counts_real_objects() {
 +        let mut alignments = AttachmentAlignments::default();

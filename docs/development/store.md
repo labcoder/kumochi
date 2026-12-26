@@ -34,13 +34,9 @@ configuration file. The shared OS lookup ignores `HOME` and refuses if it can't 
 absolute path. Computing it doesn't open the database or create the folder. The native
 runtime and direct file-logging startup remain refused.
 
-Linux and macOS unit tests use the shared purge swap at an explicit scratch path. The macOS
-root must be private, sandbox-confined and single-writer. The adapter uses the same file
-publication barrier as [settings](settings.md) and the OS's caller-available blocks for the
-purger's capacity check. Darwin's `statfs` supplies wide counters; only its two explicit
-unsupported-link errors permit the direct replacement fallback. An uncertain publication stops
-the test process before reopen or alias cleanup. Windows sharing-mode tests stay Windows-only.
-No non-Windows production store startup, swap or capacity fallback is enabled.
+Only Linux and macOS **tests** may swap at an unbound scratch path. Uncertain publication there
+stops the test process before reopen or alias cleanup. A Mac brain measures space and replaces
+the store only through custody's held product folder. There's no fallback to the pathname.
 On Linux, direct file-logging startup returns `NativeRuntime` before resolving a data path.
 
 ## macOS shell-file admission
@@ -780,13 +776,13 @@ clean copy, built off the store's thread so turns and runs don't wait for it:
    started, it takes the page reader's and the helper's connections, closing them, then
    TRUNCATE-checkpoints the WAL so no committed data lives only there, closes the
    file and checks that no WAL is left that SQLite could replay onto the new file. Then it
-   hard-links `history.db` as `history.db.purge-old`, moves the copy over `history.db` with
-   `MoveFileExW(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)`, which returns only once
-   the move is on disk, and reopens. `history.db` names a whole store at every instant. The
-   link keeps the old file's data alive, so the move only drops a name: without it the move
+   hard-links `history.db` as `history.db.purge-old`, moves the copy over `history.db` and
+   reopens without create. Windows uses `MoveFileExW(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)`.
+   The Mac orders the rename and reopen as described below. `history.db` names a whole store
+   at every instant. The link keeps the old file's data alive, so the move only drops a name: without it the move
    itself freed the old file, about 0.12 ms per MiB on the reference machine (115 ms at 984 MiB). If
-   the move fails, the extra name is removed at once, which is cheap while `history.db` still holds
-   the data.
+   the move fails with the candidate still there, the extra name is removed at once, which is cheap
+   while `history.db` still holds the data.
 5. **Remove**, on a helper. `purge-old` still holds the deleted rows' bytes, so the purge isn't
    done until it's deleted, along with any copy an attempt didn't use. Deleting the old store
    takes as long as freeing its space (about 60 ms at 515 MiB, 110 ms at 984 MiB on the reference
@@ -796,8 +792,24 @@ clean copy, built off the store's thread so turns and runs don't wait for it:
    sharing can keep its name after its deletion succeeds, until that process closes it. The
    reference machine's NTFS removes the name at once.
 
-**What store work waits for.** Only the swap stops the store thread: 7–21 ms from 46 MiB to
-984 MiB in a historical release build on the reference machine, 5 purges each. During a copy ops
+**On the Mac**, `fstatfs` measures the held volume's available blocks, not a replacement
+folder's space. The store thread checks custody before swapping so it won't replace the store
+in a folder known to have moved. A moved folder or too little space leaves the warning up and
+schedules a retry. All file operations stay relative to the held folder even if it moves later.
+
+`F_FULLFSYNC` flushes the finished copy, then the folder after checkpoint, close and link.
+That orders the removal of the old WAL before `renameat` replaces the live name. The folder
+is flushed again before reopening, even if the rename reported an error, and after the sweep
+before the warning can clear. A failed publication barrier keeps the store unavailable and
+the old copy intact until reconnect. On restart, a remaining old name also requires confirmation
+before opening. Darwin's `rename(2)` guarantees a destination throughout replacement; see
+`fcntl(2)` and `fsync(2)` for the APFS drive-cache barrier. The process-stop test covers six
+distinct on-disk states from commit through removal. It restarts under fresh custody and
+checks the kept chat and the bytes of the history files. It doesn't simulate power loss.
+
+**What store work waits for.** The swap pauses the store thread, as does the final directory
+sync on the Mac. The timings here are for Windows, not the Mac. The swap took 7–21 ms from
+46 MiB to 984 MiB in a historical release build on the reference machine, 5 purges each. During a copy ops
 share the disk with it. The worst op during a copy was 6 ms at 46 MiB, 19 ms at 515 MiB and 25 ms at
 984 MiB, plus one op of 60 ms at 232 MiB whose other four purges stayed under 7 ms. With no purge
 running the worst was 1–6 ms. A deletion a reader kept in the WAL is copied into the file by the
@@ -827,22 +839,23 @@ The purge is cleanup that can be retried:
   failed try. Until the removal, the old store keeps its space.
 - **It backs off.** A copy an op made stale, a drain a reader cut short, a swap a reader
   blocked past that wait, a move that failed, too little room, a file that can't be deleted and any SQLite or
-  file error leave the purge owed. Each leaves the old file serving, except a reopen that fails
-  after the move worked, which leaves the store unavailable until it opens again (below). The
-  next try waits 1 minute [guess], doubling up to 30 minutes [guess], so short turns spaced just
-  far enough apart can't make it copy the store again and again. A finished purge resets the
+  file error leave the purge owed. The current file keeps serving unless it can't be confirmed
+  or reopened (below). The next try waits 1 minute [guess], doubling up to 30 minutes [guess],
+  so short turns spaced just far enough apart can't make it copy the store again and again.
+  A finished purge resets the
   wait. Once nothing is owed the thread sleeps until an op arrives.
 - **A host without a purge stops.** When the platform's store interface says this host can't
-  swap the store, as it does on the macOS release build until the Mac store swap, the attempt
-  settles without a retry and logs one warning for the brain's lifetime. It doesn't matter
-  whether a run is active or what a free-space check would say. The purge stays owed, so a later
+  swap the store, the attempt settles without a retry and logs one warning for the brain's
+  lifetime. It doesn't matter whether a run is active or what a free-space check would say.
+  The purge stays owed, so a later
   build still cleans it, and a main-chat clear waiting on it is answered `CleanupUnsupported`:
   the rows are gone, but the file's old copies stay on disk, and the shell says so instead of
   claiming the data was wiped.
-- **A failed reopen recovers.** If the store can't be reopened after the move, it's unavailable:
-  every op fails rather than write anywhere else. Before each op, and on each retry, the thread
-  opens the file again, never creating it, checks its version, and reads `purge_pending` only
-  from a file it opened.
+- **A failed reopen recovers.** If the store can't be confirmed or reopened after the move,
+  every op fails rather than write anywhere else. The store thread retries the open every
+  second, independently of cleanup's backoff, so page reads recover without a write. It logs
+  the first failure, not every retry. A write also tries to reopen first. The thread never
+  creates a file on reopen; it checks the version and reads `purge_pending` from disk.
 - **It's retried at start.** The row survives a crash, and so do the purge's files, which count as
   owed even when the row is gone: a crash after the move leaves the clean store and
   `purge-old`. The store thread removes them on its helper as soon as it starts, before any copy;
@@ -864,7 +877,7 @@ with its live rows kept, which a plain move of the snapshot would fail.
 
 Beyond what deleting rows can reach: SSD wear levelling, the disk clusters a removed or
 truncated file frees (`purge-old`, the snapshot, the WAL), Volume Shadow Copy restore points,
-backups and the pagefile.
+APFS and Time Machine snapshots, backups, the Windows pagefile and macOS swap files.
 
 ## Repeats
 
