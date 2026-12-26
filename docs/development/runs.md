@@ -597,14 +597,18 @@ after every op and wake; while it's being found that's `Finding`, which reads as
   was sent: under the failure's own cause, or as `Refused`. A rewrite that only ended early
   (`Finish::Truncated`) reports no failure, so its turn is still saved as the generic failure. A dropped
   connection may have carried the turn, so it's still saved as the generic failure. History
-  asks less of a 4xx: one that names a cause and answered the whole upload is saved as not
-  accepted even when its body was cut or unreadable, because its status says the message needs a
-  fix first. A 4xx that names no cause is saved as `Refused` with `NotAccepted` only when it's `Whole`.
+  asks less of a 4xx that names a cause requiring a fix: if it answered the whole upload,
+  it's saved as not accepted even when its body was cut or unreadable. A temporary refusal
+  needs `Whole` to offer Try again; without that proof its delivery is `Unproven`.
+  A 4xx that names no cause is saved as `Refused` with `NotAccepted` only when it's `Whole`.
   A 5xx that names none stays the generic failure, though a `Whole` one lets the turn
   [fall back](#falling-back). An early
   response without a completed upload, a stream error without text,
   an expired check, or a refusal belonging to a different
-  attempt makes no delivery claim. A usage limit is the account's state whatever became of the
+  attempt makes no delivery claim. A named stream failure (including a failed Claude Code
+  result) or a named whole refusal on a later round keeps its cause as `Unproven` without
+  text or `PartialAnswer` after text. Neither
+  authorizes local fallback. A usage or spending limit is the account's state whatever became of the
   request, so with no proof it's saved as `Unproven`: the cause, and no delivery claim. A generic
   `Engine` refusal (`fail_with`) before any grant that could carry this user turn, such as nothing
   connected, a model the route doesn't offer or a screen it can't take, is saved as `Refused`
@@ -682,7 +686,7 @@ falls back.
 
 | The run's error | Falls back |
 |---|---|
-| Signed out, plan used up or not usable, key refused, out of credit, rate limited, unreachable, an outage, Claude Code not able to start | when the turn was `NotSent`, or `NotAccepted` by a `Whole` refusal ([responses.md](responses.md), "What a refusal proves") |
+| Signed out, plan used up or not usable, key refused, permission denied, billing or credit failure, rate limited (including a 429 spend cap), unreachable, an outage, Claude Code not able to start | when the turn was `NotSent`, or `NotAccepted` by a `Whole` refusal ([responses.md](responses.md), "What a refusal proves") |
 | `ModelUnavailable` | only when the kind's models were never listed, for the reason they weren't (`set_unread`, which the runtime reports with each availability). A model that's gone is the person's to replace |
 | Anything else: a wrong request, a missing data-retention setting, a lost connection, a cut or partial answer | never |
 

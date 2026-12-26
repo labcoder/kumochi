@@ -26,6 +26,65 @@ fn check(error: &Failure, key: ErrorKey, actions: &[Action], recovery: Recovery)
 }
 
 #[test]
+fn spending_limits_are_not_temporary_throttles_or_ordinary_invalid_requests() {
+    let mut cap: Value =
+        serde_json::from_str(include_str!("../../../fixtures/anthropic/spend-limit.json")).unwrap();
+    for code in [
+        "enforced_spend_limit_reached",
+        "contract_spend_limit_reached",
+    ] {
+        cap["error"]["details"]["error_code"] = json!(code);
+        let refusal = answered(429, &cap);
+        assert_eq!(refusal.kind(), Kind::SpendCap);
+        assert!(!format!("{refusal:?}").contains("PRIVATE_SPEND_MARKER"));
+        check(
+            &Failure::Provider(refusal),
+            ErrorKey::AnthropicSpendCap,
+            &[],
+            Recovery::FixRequest,
+        );
+        assert_ne!(answered(400, &cap).kind(), Kind::SpendCap);
+    }
+    cap["error"]["details"]["error_code"] = json!("ramp_limit_exceeded");
+    assert_eq!(answered(429, &cap).kind(), Kind::RateLimited);
+    for message in [
+        "You have reached your specified API usage limits. PRIVATE_SPEND_MARKER",
+        "You have reached your specified workspace API usage limits: PRIVATE_SPEND_MARKER",
+    ] {
+        let event =
+            json!({"type":"error","error":{"type":"invalid_request_error","message":message}});
+        check(
+            &Failure::Provider(answered(400, &event)),
+            ErrorKey::AnthropicSpendLimit,
+            &[],
+            Recovery::FixRequest,
+        );
+        assert_eq!(answered(404, &event).kind(), Kind::InvalidRequest);
+        assert_eq!(
+            Failure::streamed(&event).user_error().key(),
+            ErrorKey::AnthropicInvalid
+        );
+        let other = json!({"type":"error","error":{"type":"other","message":message}});
+        assert_eq!(answered(400, &other).kind(), Kind::Other);
+    }
+    for message in [
+        "You reached your specified API usage limits.",
+        "You have reached your specified API usage limits_extra",
+        "You have reached your specified workspace API usage limitsX",
+        "PRIVATE: You have reached your specified workspace API usage limits",
+    ] {
+        let event =
+            json!({"type":"error","error":{"type":"invalid_request_error","message":message}});
+        check(
+            &Failure::Provider(answered(400, &event)),
+            ErrorKey::AnthropicInvalid,
+            &[],
+            Recovery::FixRequest,
+        );
+    }
+}
+
+#[test]
 fn authentication_billing_and_invalid_request_recovery() {
     check_cases(&[
         (
@@ -40,23 +99,31 @@ fn authentication_billing_and_invalid_request_recovery() {
             403,
             "permission_error",
             Kind::Permission,
-            ErrorKey::AnthropicKeyRejected,
-            Some(Action::OpenSettings),
+            ErrorKey::AnthropicPermission,
+            None,
             Recovery::FixRequest,
         ),
         (
             402,
             "billing_error",
-            Kind::Credit,
-            ErrorKey::AnthropicCredit,
-            Some(Action::OpenSettings),
+            Kind::Billing,
+            ErrorKey::AnthropicBilling,
+            None,
+            Recovery::FixRequest,
+        ),
+        (
+            413,
+            "request_too_large",
+            Kind::TooLarge,
+            ErrorKey::AnthropicTooLarge,
+            None,
             Recovery::FixRequest,
         ),
         (
             400,
             "invalid_request_error",
             Kind::InvalidRequest,
-            ErrorKey::RequestRefused,
+            ErrorKey::AnthropicInvalid,
             None,
             Recovery::FixRequest,
         ),
@@ -86,7 +153,7 @@ fn transient_http_and_stream_recovery() {
             529,
             "overloaded_error",
             Kind::Overloaded,
-            ErrorKey::AnthropicUnreachable,
+            ErrorKey::AnthropicBusy,
             Some(Action::Retry),
             Recovery::RetryLater,
         ),
@@ -121,6 +188,16 @@ fn check_cases(cases: &[Case<'_>]) {
         check(&Failure::Provider(error), key, &actions, recovery);
         check(&Failure::streamed(&event), key, &actions, recovery);
         let fallback = answered(status, &json!({}));
+        if status == 400 {
+            assert_eq!(fallback.kind(), Kind::Other);
+            check(
+                &Failure::Provider(fallback),
+                ErrorKey::RequestRefused,
+                &[],
+                Recovery::FixRequest,
+            );
+            continue;
+        }
         assert_eq!(fallback.kind(), kind);
         check(&Failure::Provider(fallback), key, &actions, recovery);
     }
@@ -142,7 +219,7 @@ fn malformed_and_unknown_errors_do_not_invent_diagnoses() {
     }
     let malformed =
         ProviderFailure::answered(400, Secret::new(Zeroizing::new(b"{".to_vec()))).unwrap();
-    assert_eq!(malformed.kind(), Kind::InvalidRequest);
+    assert_eq!(malformed.kind(), Kind::Other);
     for message in [
         "credit",
         "invalid credit field",
@@ -155,13 +232,13 @@ fn malformed_and_unknown_errors_do_not_invent_diagnoses() {
         );
         check(
             &Failure::Provider(error),
-            ErrorKey::RequestRefused,
+            ErrorKey::AnthropicInvalid,
             &[],
             Recovery::FixRequest,
         );
     }
     let unknown = json!({"type":"error","error":{"type":"model_context_window_exceeded","message":"synthetic"}});
-    assert_eq!(answered(400, &unknown).kind(), Kind::InvalidRequest);
+    assert_eq!(answered(400, &unknown).kind(), Kind::Other);
     let Failure::Provider(error) = Failure::streamed(&unknown) else {
         panic!("unknown provider category");
     };
@@ -175,7 +252,7 @@ fn legacy_credit_requires_the_exact_documented_http_error() {
     check(
         &Failure::Provider(answered(400, &event)),
         ErrorKey::AnthropicCredit,
-        &[Action::OpenSettings],
+        &[],
         Recovery::FixRequest,
     );
     for (status, kind, text) in [
@@ -192,14 +269,18 @@ fn legacy_credit_requires_the_exact_documented_http_error() {
         let near = json!({"type":"error","error":{"type":kind,"message":text}});
         check(
             &Failure::Provider(answered(status, &near)),
-            ErrorKey::RequestRefused,
+            if kind == "invalid_request_error" {
+                ErrorKey::AnthropicInvalid
+            } else {
+                ErrorKey::RequestRefused
+            },
             &[],
             Recovery::FixRequest,
         );
     }
     check(
         &Failure::streamed(&event),
-        ErrorKey::RequestRefused,
+        ErrorKey::AnthropicInvalid,
         &[],
         Recovery::FixRequest,
     );
@@ -239,7 +320,11 @@ fn a_model_that_needs_data_retention_says_so_only_for_the_documented_error() {
     ] {
         check(
             &Failure::Provider(answered(status, &error(kind, &text))),
-            ErrorKey::RequestRefused,
+            if kind == "invalid_request_error" {
+                ErrorKey::AnthropicInvalid
+            } else {
+                ErrorKey::RequestRefused
+            },
             &[],
             Recovery::FixRequest,
         );
@@ -391,6 +476,9 @@ fn every_anthropic_failure_renders_without_naming_chatgpt() {
             ErrorKey::AnthropicUnreachable => "error-anthropic-unreachable",
             ErrorKey::AnthropicRateLimited => "error-anthropic-rate-limited",
             ErrorKey::AnthropicCredit => "error-anthropic-credit",
+            ErrorKey::AnthropicBilling => "error-anthropic-billing",
+            ErrorKey::AnthropicPermission => "error-anthropic-permission",
+            ErrorKey::AnthropicBusy => "error-anthropic-busy",
             ErrorKey::AnthropicAnswerLimit => "error-anthropic-answer-limit",
             ErrorKey::AnthropicRetention => "error-anthropic-retention",
             _ => panic!("new Anthropic error key needs a rendering fixture"),

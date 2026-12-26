@@ -22,11 +22,20 @@ sealed `AnthropicConnect` marker; the Responses connector does not. The Messages
 that marker rather than accepting an arbitrary connector or URL. Tests inspect an in-memory
 ClientHello; they make no provider call.
 
-`ProviderFailure` keeps a bounded private error body and exposes only closed categories,
-recovery advice and localized error keys/actions. Authentication and permission failures ask
-the user to check settings; rate limits and transient failures advise retry later. Billing
-errors map to credit exhaustion, including only the exact documented legacy HTTP 400
-`invalid_request_error` message. A 400 `invalid_request_error` with the one sentence Anthropic
+`ProviderFailure` classifies a bounded body once, then drops it. It keeps the status, closed
+category and whether the object was a whole refusal, separately from proof of delivery.
+Only authentication rejects the key. Permission, size and billing failures have separate
+messages. Only the exact legacy 400 credit error says the account ran out of credit.
+
+Two [spending limits](https://platform.claude.com/docs/en/api/rate-limits#spend-limits) look
+like other failures. On a 400 `invalid_request_error` only the documented organization or
+workspace sentence start, at a word boundary, names a customer-set limit. On a 429
+`rate_limit_error` only `error.details.error_code` of `enforced_spend_limit_reached` or
+`contract_spend_limit_reached` names a tier or contract cap. Neither offers a retry.
+The distinction keeps the 429 eligible for local fallback and the 400 ineligible.
+Other rate limits and overload advise retry later.
+
+A 400 `invalid_request_error` with the one sentence Anthropic
 [documents](https://platform.claude.com/docs/en/api/errors) for a model that needs data retention, in
 any letter case, is `AnthropicRetention`. It carries no action, since none opens the model picker;
 the saved message's row in Chat does. Unknown text stays a generic request refusal. Context

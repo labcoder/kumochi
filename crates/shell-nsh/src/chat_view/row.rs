@@ -605,10 +605,25 @@ fn cause(strings: &Strings, cause: HistoryFailureCause) -> Option<(String, Optio
             Text::PeekAnthropicKeyRejected,
             Some(Text::ChatOpenConnections),
         ),
-        HistoryFailureCause::AnthropicCredit => (
-            Text::ChatCauseAnthropicCredit,
-            Some(Text::ChatOpenConnections),
-        ),
+        HistoryFailureCause::AnthropicCredit => (Text::PeekAnthropicCredit, None),
+        HistoryFailureCause::ChatGptPlanOffline => (Text::PeekChatGptPlanOffline, None),
+        HistoryFailureCause::ChatGptUnsupported => (Text::PeekChatGptUnsupported, None),
+        HistoryFailureCause::ChatGptInvalid => (Text::PeekChatGptInvalid, None),
+        HistoryFailureCause::AnthropicSpendLimit => (Text::PeekAnthropicSpendLimit, None),
+        HistoryFailureCause::AnthropicBilling => (Text::PeekAnthropicBilling, None),
+        HistoryFailureCause::AnthropicPermission => (Text::PeekAnthropicPermission, None),
+        HistoryFailureCause::AnthropicTooLarge => (Text::PeekAnthropicTooLarge, None),
+        HistoryFailureCause::AnthropicInvalid => (Text::PeekAnthropicInvalid, None),
+        HistoryFailureCause::AnthropicBusy => (Text::PeekAnthropicBusy, None),
+        HistoryFailureCause::ClaudeCodeBilling => (Text::PeekClaudeCodeBilling, None),
+        HistoryFailureCause::ClaudeCodeAuth => (Text::PeekClaudeCodeAuth, None),
+        HistoryFailureCause::ClaudeCodeAccess => (Text::PeekClaudeCodeAccess, None),
+        HistoryFailureCause::ClaudeCodeRateLimited => (Text::PeekClaudeCodeRateLimited, None),
+        HistoryFailureCause::ClaudeCodeInvalid => (Text::PeekClaudeCodeInvalid, None),
+        HistoryFailureCause::ClaudeCodeOverloaded => (Text::PeekClaudeCodeOverloaded, None),
+        HistoryFailureCause::PlanUnavailable => (Text::PeekPlanUnavailable, None),
+        HistoryFailureCause::AccountMisconfigured => (Text::PeekAccountMisconfigured, None),
+        HistoryFailureCause::AnthropicRateLimited => (Text::PeekAnthropicRateLimited, None),
         HistoryFailureCause::AnthropicRetention => (
             Text::ChatCauseAnthropicRetention,
             Some(Text::ChatPickAnotherModel),
@@ -627,6 +642,7 @@ fn cause(strings: &Strings, cause: HistoryFailureCause) -> Option<(String, Optio
         HistoryFailureCause::LocalOllamaOld => return local(ErrorKey::LocalOllamaOld),
         HistoryFailureCause::LocalMoved => return local(ErrorKey::LocalMoved),
         HistoryFailureCause::Refused
+        | HistoryFailureCause::Unknown
         | HistoryFailureCause::Replaced
         | HistoryFailureCause::Stopped => return None,
     };

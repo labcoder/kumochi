@@ -944,6 +944,9 @@ fn a_fell_back_line_reads_back_up_to_its_limit() {
     assert_eq!(rows[0].kind, line);
 
     let body = serde_json::to_string(&longest).expect("json");
+    let future = body.replace("PlanUnavailable", "FutureRefusal");
+    let read: super::FellBack = serde_json::from_str(&future).expect("future cause");
+    assert_eq!(read.why, FallbackReason::Refused);
     for (bytes, reads) in [(512, true), (513, false)] {
         store
             .conn_for_tests()

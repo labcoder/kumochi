@@ -775,27 +775,45 @@ async fn a_refused_post_leaves_the_key_unconfirmed_and_the_next_ask_unsent() {
             r#"{"type":"error","error":{"type":"permission_error","message":"synthetic"}}"#,
             KeyView::Ready,
             3,
-            ErrorKey::AnthropicKeyRejected,
-            ErrorKey::AnthropicKeyRejected,
-            HistoryFailureCause::Refused,
+            ErrorKey::AnthropicPermission,
+            ErrorKey::AnthropicPermission,
+            HistoryFailureCause::AnthropicPermission,
+        ),
+        (
+            429,
+            include_str!("../../fixtures/anthropic/spend-limit.json"),
+            KeyView::Ready,
+            3,
+            ErrorKey::AnthropicSpendCap,
+            ErrorKey::AnthropicSpendCap,
+            HistoryFailureCause::AnthropicSpendLimit,
+        ),
+        (
+            400,
+            r#"{"type":"error","error":{"type":"invalid_request_error","message":"You have reached your specified API usage limits. PRIVATE_SPEND_MARKER"}}"#,
+            KeyView::Ready,
+            3,
+            ErrorKey::AnthropicSpendLimit,
+            ErrorKey::AnthropicSpendLimit,
+            HistoryFailureCause::AnthropicSpendLimit,
         ),
         (
             402,
             include_str!("../../fixtures/anthropic/billing-error.json"),
             KeyView::Ready,
             3,
-            ErrorKey::AnthropicCredit,
-            ErrorKey::AnthropicCredit,
-            HistoryFailureCause::AnthropicCredit,
+            ErrorKey::AnthropicBilling,
+            ErrorKey::AnthropicBilling,
+            HistoryFailureCause::AnthropicBilling,
         ),
         (
             503,
             include_str!("../../fixtures/anthropic/billing-error.json"),
             KeyView::Ready,
             3,
-            ErrorKey::AnthropicCredit,
-            ErrorKey::AnthropicCredit,
-            HistoryFailureCause::AnthropicCredit,
+            ErrorKey::AnthropicBilling,
+            ErrorKey::AnthropicBilling,
+            HistoryFailureCause::AnthropicBilling,
         ),
         (
             400,
@@ -883,9 +901,10 @@ async fn a_refused_post_leaves_the_key_unconfirmed_and_the_next_ask_unsent() {
         .await
         .expect("routed runtime finishes");
         assert_eq!(ended, Ended::Lost);
-        let open = match first {
-            ErrorKey::AnthropicRetention => Vec::new(),
-            _ => vec![Action::OpenSettings],
+        let open = if status == 401 {
+            vec![Action::OpenSettings]
+        } else {
+            Vec::new()
         };
         assert_eq!(
             outcomes,

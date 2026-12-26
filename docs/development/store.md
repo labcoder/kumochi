@@ -548,8 +548,9 @@ loses that mark once a later turn may have carried it (below).
 The existing run-end transaction can save a closed connection cause and delivery proof
 in `runs.reason` along with the last events, as `connection/{cause}/{delivery}`. It
 distinguishes a request that never left the app, an explicit rejection before any answer or
-effect, an answer that broke off, and, for a usage limit or a spent request budget, a cause with
-no delivery proof (`unproven`). Reasons written before `unproven` read unchanged. An older build
+effect, an answer that broke off, and a known cause with no delivery proof (`unproven`).
+An unknown cause name with a recognized delivery reads as `Refused` with that delivery;
+an unknown fallback reason gives the generic unavailable line. An older build
 decodes a reason it doesn't know as no recorded cause, so it reads an `unproven` turn as a generic
 failure that offers Ask again. A turn whose run the brain refused with a generic `Engine` failure
 before any grant that could carry this user turn is saved as `connection/refused/not_sent`, so it
@@ -585,7 +586,7 @@ clear a local message's. A repeated message is left out of that context, so it k
 The stored reason never changes.
 
 History projects the typed values only onto that run's user event, keeping its held-screen
-metadata and any partial assistant reply. Older, unknown, and unproven outcomes, including
+metadata and any partial assistant reply. Outcomes with no recognized delivery, including
 crashes, stay generic; neither the generic mark nor the screen metadata proves delivery
 or a safe retry. The reason stores no provider text or payload. The run end only supplies
 these facts when the [original attempt proves them](runs.md#availability). No schema migration
@@ -872,9 +873,10 @@ backups and the pagefile.
 (`store/repeat.rs`), in one transaction. First it checks the original:
 - it's the live thread's newest user event;
 - its run failed in a way that allows that repeat, judged from the failure its page shows (a
-  NotSent contradicted by a sent picture is dropped first). `NotSent` allows `try_again`, and
-  `PartialAnswer`, `Unproven` or no recorded failure allows `ask_again`. `NotAccepted` allows
-  `try_again` under `Refused`, which has no cause to fix, and neither under any other cause. A done
+  NotSent contradicted by a sent picture is dropped first). `RepeatHow::offered` is shared with
+  chat. A provider refusal requiring a change allows neither repeat. Temporary and unnamed
+  failures allow `try_again` for `NotSent` or `NotAccepted`, `ask_again` for `PartialAnswer` or
+  `Unproven`. No recorded failure still allows `ask_again` on a failed run. A done
   run and one stopped or replaced after its grant allow neither.
 
 The repeat's own user event is newer than the original, so the newest-turn rule also makes a

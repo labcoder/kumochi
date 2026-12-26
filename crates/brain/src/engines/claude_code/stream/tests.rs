@@ -402,6 +402,76 @@ fn the_first_request_is_counted_apart_from_the_whole_question() {
 }
 
 #[test]
+fn a_failed_claude_result_keeps_its_assistant_error_without_its_text() {
+    let fixture = include_bytes!("../../../../fixtures/claude-code/synthetic-billing.jsonl");
+    let (events, _) = map(&[fixture]);
+    let events = events.unwrap();
+    assert_eq!(
+        events,
+        [Mapped::End {
+            usage: None,
+            finish: Finish::Failed(EngineFailure::ClaudeProvider(ErrorKey::ClaudeCodeBilling))
+        }]
+    );
+    assert!(!format!("{events:?}").contains("PRIVATE_BILLING_MARKER"));
+}
+
+#[test]
+fn only_the_last_assistant_code_on_a_failed_result_names_a_refusal() {
+    for (code, key) in [
+        ("authentication_failed", ErrorKey::ClaudeCodeAuth),
+        ("oauth_org_not_allowed", ErrorKey::ClaudeCodeAccess),
+        ("account_on_hold", ErrorKey::ClaudeCodeAccess),
+        ("rate_limit", ErrorKey::ClaudeCodeRateLimited),
+        ("overloaded", ErrorKey::ClaudeCodeOverloaded),
+        ("invalid_request", ErrorKey::ClaudeCodeInvalid),
+    ] {
+        let mut mapper = StreamMapper::default();
+        let line = format!(r#"{{"type":"assistant","error":"{code}"}}"#);
+        assert_eq!(mapper.line(line.as_bytes()), Ok(Mapped::Ignored));
+        assert_eq!(
+            mapper.line(br#"{"type":"result","subtype":"error_during_execution"}"#),
+            Ok(Mapped::End {
+                usage: None,
+                finish: Finish::Failed(EngineFailure::ClaudeProvider(key))
+            })
+        );
+    }
+    for (next, result, finish) in [
+        ("", false, Finish::Completed),
+        (
+            r#"{"type":"assistant","error":"unknown"}"#,
+            true,
+            Finish::Failed(EngineFailure::Provider),
+        ),
+        (
+            r#"{"type":"assistant","message":{"content":"billing_error"}}"#,
+            true,
+            Finish::Failed(EngineFailure::Provider),
+        ),
+        (
+            r#"{"type":"assistant","error":"rate_limit","parent_tool_use_id":"other"}"#,
+            true,
+            Finish::Failed(EngineFailure::Provider),
+        ),
+    ] {
+        let mut mapper = StreamMapper::default();
+        mapper
+            .line(br#"{"type":"assistant","error":"billing_error"}"#)
+            .unwrap();
+        mapper.line(next.as_bytes()).unwrap();
+        let line = format!(r#"{{"type":"result","subtype":"success","is_error":{result}}}"#);
+        assert_eq!(
+            mapper.line(line.as_bytes()),
+            Ok(Mapped::End {
+                usage: None,
+                finish
+            })
+        );
+    }
+}
+
+#[test]
 fn results_map_their_outcome_and_end_the_question() {
     for (line, finish) in [
         (
@@ -810,7 +880,7 @@ fn the_recorded_fixtures_hold_no_absolute_path_or_real_uuid() {
             );
         }
     }
-    assert_eq!(files, 7);
+    assert_eq!(files, 8);
 }
 
 /// The recorded text answer with its two text deltas repeated until the stream passes 1 MiB.

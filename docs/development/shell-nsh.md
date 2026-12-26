@@ -2149,14 +2149,15 @@ name says whose message it copies ("Copy your message", "Copy Kumo’s message")
 read a long answer again. A failed message's fill dims to half, and its words keep their contrast. Its
 recorded `HistoryFailureCause` adds Kumo's sentence under the delivery line, with one move where
 one mends it here: Sign in again (ChatGPT, Claude Code), Open Connections (an Anthropic key
-refused or out of credit) or Pick another model (a model that needs data retention the key has
+refused) or Pick another model (a model that needs data retention the key has
 off). The first two open Settings › Connections through the header's navigation; the last opens the
 box's own picker, as the plan card's does, in Kumo's chat and in a task. What's wrong with the model
 on this computer is said in its error's own words with no move, such as "The model server on this
 computer isn't answering. Start it, then try again.", since Try again is on the line above.
 A provider that couldn't be reached is named with no move either ("I couldn't reach ChatGPT."), under
 Not sent and Try again.
-A plan used up says so, and its moves are on the card below; a refusal (`Refused`), a message
+Spending, billing and permission refusals point to the Claude Console rather than a key
+replacement. A plan used up says so, and its moves are on the card below; a refusal (`Refused`), a message
 stopped (`Stopped`) or replaced by a newer one (`Replaced`) before it was sent and no recorded cause
 add nothing. A refusal's reason went out on the live `RunState`, which a view may or may not
 have shown; its delivery line says Not sent, or Not delivered when the provider refused it. Not sent and Not delivered go, with their cause, once
@@ -2181,8 +2182,9 @@ The thread's newest message, when its page says it failed in a way that allows i
 repeat on its delivery line: Try again for one that was never sent, whatever its hold held (a
 repeat carries no picture, and one whose hold reads `Unsent` is labelled Try again without
 the image), and Ask again for one that may have been read (a broken-off answer, an unproven
-delivery, or no recorded delivery), labelled Ask again without the image when it reads `Image`. Not delivered offers none when
-its cause has a move that mends it, and Try again when it has no cause to name (`Refused`), labelled Try
+delivery, or no recorded delivery), labelled Ask again without the image when it reads `Image`.
+`RepeatHow::offered` withholds both for provider failures that need a change first. Not delivered
+offers Try again for temporary refusals and ones with no cause to name (`Refused`), labelled Try
 again without the image when it reads `Image`. A message written for the model on this computer that a cloud model would now get
 (`Shell::repeat`) sends nothing on the first press: its row shows "You wrote this for the model on
 this computer. Press Try again to send it to …", read out politely, and a press under that line sends
@@ -2216,7 +2218,7 @@ Under the list, right above the box, a card says why Kumo can't answer now
   It reads only the stored cause. A usage-limit refusal that nothing ties to delivery, such as a
   429 that arrives before the turn's upload finishes, is stored as `Unproven`: the turn reads
   "Something went wrong. Kumo may already have started on this." with the plan's sentence under
-  it, offers Ask again, and shows the card, after a reload too.
+  it and the card instead of a repeat, after a reload too.
 
 Open Connections opens Settings › Connections through the same callback as a cause's move. Pick
 another model sends `chat::Input::PickModel`, which opens the box's own picker as its chip does,

@@ -72,9 +72,14 @@ pub(super) fn why(reason: ErrorKey, proof: Proof) -> Option<FallbackReason> {
         }
         ErrorKey::AnthropicKeyRejected => FallbackReason::KeyRefused,
         ErrorKey::AnthropicCredit => FallbackReason::OutOfCredit,
+        ErrorKey::AnthropicBilling => FallbackReason::AnthropicBilling,
+        ErrorKey::AnthropicPermission => FallbackReason::AnthropicPermission,
+        ErrorKey::AnthropicSpendCap => FallbackReason::AnthropicSpendLimit,
         ErrorKey::TrustStoreUnavailable => FallbackReason::Unreachable,
         // Each also names a failure before the message went, so only the proof says which it was.
         ErrorKey::AccountOffline
+        | ErrorKey::ChatGptPlanOffline
+        | ErrorKey::AnthropicBusy
         | ErrorKey::AnthropicUnreachable
         | ErrorKey::AnthropicRateLimited => match proof {
             Proof::Unsent => FallbackReason::Unavailable,

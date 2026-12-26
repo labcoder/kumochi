@@ -265,6 +265,26 @@ impl<'a> Key<'a> {
                     Some(ErrorKey::UsageLimit) => Text::PeekChatGptLimit,
                     Some(ErrorKey::AnthropicKeyRejected) => Text::PeekAnthropicKeyRejected,
                     Some(ErrorKey::AnthropicCredit) => Text::PeekAnthropicCredit,
+                    Some(ErrorKey::ChatGptPlanOffline) => Text::PeekChatGptPlanOffline,
+                    Some(ErrorKey::ChatGptUnsupported) => Text::PeekChatGptUnsupported,
+                    Some(ErrorKey::ChatGptInvalid) => Text::PeekChatGptInvalid,
+                    Some(ErrorKey::AnthropicSpendLimit | ErrorKey::AnthropicSpendCap) => {
+                        Text::PeekAnthropicSpendLimit
+                    }
+                    Some(ErrorKey::AnthropicBilling) => Text::PeekAnthropicBilling,
+                    Some(ErrorKey::AnthropicPermission) => Text::PeekAnthropicPermission,
+                    Some(ErrorKey::AnthropicTooLarge) => Text::PeekAnthropicTooLarge,
+                    Some(ErrorKey::AnthropicInvalid) => Text::PeekAnthropicInvalid,
+                    Some(ErrorKey::AnthropicBusy) => Text::PeekAnthropicBusy,
+                    Some(ErrorKey::ClaudeCodeBilling) => Text::PeekClaudeCodeBilling,
+                    Some(ErrorKey::ClaudeCodeAuth) => Text::PeekClaudeCodeAuth,
+                    Some(ErrorKey::ClaudeCodeAccess) => Text::PeekClaudeCodeAccess,
+                    Some(ErrorKey::ClaudeCodeRateLimited) => Text::PeekClaudeCodeRateLimited,
+                    Some(ErrorKey::ClaudeCodeInvalid) => Text::PeekClaudeCodeInvalid,
+                    Some(ErrorKey::ClaudeCodeOverloaded) => Text::PeekClaudeCodeOverloaded,
+                    Some(ErrorKey::PlanUnavailable) => Text::PeekPlanUnavailable,
+                    Some(ErrorKey::AccountMisconfigured) => Text::PeekAccountMisconfigured,
+                    Some(ErrorKey::AnthropicRateLimited) => Text::PeekAnthropicRateLimited,
                     Some(ErrorKey::AnthropicRetention) => Text::PeekAnthropicRetention,
                     Some(ErrorKey::ClaudeCodeSignedOut) => Text::PeekClaudeSignedOut,
                     Some(ErrorKey::ModelUnavailable) => Text::PeekModelUnavailable,
@@ -284,7 +304,6 @@ impl<'a> Key<'a> {
                 key.first,
                 Text::PeekChatGptSignedOut
                     | Text::PeekAnthropicKeyRejected
-                    | Text::PeekAnthropicCredit
                     | Text::PeekClaudeSignedOut
                     | Text::PeekConnectionNeeded
             ) {
@@ -1050,8 +1069,8 @@ mod tests {
         shell.apply(fail(1, 7, ErrorKey::AnthropicCredit));
         assert_lines(
             &mut shell,
-            "Your Anthropic account is out of credit.",
-            "Check your connections.",
+            "You’re out of API credit. Check Billing in the Claude Console.",
+            "",
             None,
             true,
         );
@@ -1062,6 +1081,19 @@ mod tests {
             lines(&mut shell).map(|copy| copy.first),
             Some("This model needs 30-day data retention on.".into())
         );
+        for (id, key) in [
+            (9, ErrorKey::AnthropicSpendLimit),
+            (10, ErrorKey::AnthropicSpendCap),
+        ] {
+            shell.apply(fail(1, id, key));
+            assert_lines(
+                &mut shell,
+                "You've reached your Anthropic spending limit. Check Spend limits in the Claude Console.",
+                "",
+                None,
+                true,
+            );
+        }
     }
 
     #[test]

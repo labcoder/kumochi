@@ -47,7 +47,7 @@ fn each_ledger_code_maps_to_its_recovery_before_its_status() {
             503,
             Code::Unavailable,
             None,
-            ErrorKey::AccountOffline,
+            ErrorKey::ChatGptPlanOffline,
             &[Retry],
         ),
         (
@@ -55,7 +55,7 @@ fn each_ledger_code_maps_to_its_recovery_before_its_status() {
             503,
             Code::Unavailable,
             None,
-            ErrorKey::AccountOffline,
+            ErrorKey::ChatGptPlanOffline,
             &[Retry],
         ),
         (
@@ -71,7 +71,7 @@ fn each_ledger_code_maps_to_its_recovery_before_its_status() {
             400,
             Code::Unsupported,
             Some(Param::Tools),
-            ErrorKey::RequestRefused,
+            ErrorKey::ChatGptUnsupported,
             &[],
         ),
         (
@@ -79,7 +79,7 @@ fn each_ledger_code_maps_to_its_recovery_before_its_status() {
             403,
             Code::RouteRefused,
             None,
-            ErrorKey::RequestRefused,
+            ErrorKey::ChatGptUnsupported,
             &[],
         ),
         (

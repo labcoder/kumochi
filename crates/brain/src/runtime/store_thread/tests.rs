@@ -345,7 +345,7 @@ async fn a_repeat_is_stored_once_and_then_refused() {
         .begin_turn(ThreadId(2), Some("t"), RunId(1), "words")
         .expect("turn");
     let failure = HistoryFailure {
-        cause: HistoryFailureCause::AnthropicCredit,
+        cause: HistoryFailureCause::AnthropicUnreachable,
         delivery: DeliveryProof::NotSent,
     };
     store
@@ -398,7 +398,7 @@ async fn a_task_set_to_a_local_default_is_told_of_once() {
     let model = LocalModelId::new("local-model").expect("id");
     let mut store = Store::open(&scratch.db()).expect("store");
     let failure = HistoryFailure {
-        cause: HistoryFailureCause::AnthropicCredit,
+        cause: HistoryFailureCause::AnthropicUnreachable,
         delivery: DeliveryProof::NotSent,
     };
     for (thread, run) in [(ThreadId(2), RunId(1)), (ThreadId(3), RunId(2))] {
@@ -487,7 +487,7 @@ async fn a_turn_or_repeat_that_replaced_a_tasks_run_notes_it_in_kumos_chat() {
             .begin_turn(main, None, RunId(1), "words")
             .expect("turn");
         let failure = HistoryFailure {
-            cause: HistoryFailureCause::AnthropicCredit,
+            cause: HistoryFailureCause::AnthropicUnreachable,
             delivery: DeliveryProof::NotSent,
         };
         store

@@ -854,7 +854,13 @@ fn delivery_cause_receipt_and_repeat_are_projected_independently_without_text() 
 fn only_the_newest_message_offers_the_repeat_its_delivery_allows() {
     let failed = |delivery, screen| PageEventKind::ConnectionFailed {
         failure: HistoryFailure {
-            cause: HistoryFailureCause::AnthropicCredit,
+            cause: match delivery {
+                DeliveryProof::NotAccepted => HistoryFailureCause::AnthropicCredit,
+                DeliveryProof::NotSent => HistoryFailureCause::Refused,
+                DeliveryProof::PartialAnswer | DeliveryProof::Unproven => {
+                    HistoryFailureCause::AnthropicBusy
+                }
+            },
             delivery,
         },
         screen,
@@ -2639,7 +2645,27 @@ fn a_fell_back_line_says_why_and_which_model_answered() {
         (
             OutOfCredit,
             AnthropicKey,
-            "Your Anthropic account is out of credit.",
+            "You’re out of API credit. Check Billing in the Claude Console.",
+        ),
+        (
+            FallbackReason::AnthropicSpendLimit,
+            AnthropicKey,
+            "You've reached your Anthropic spending limit. Check Spend limits in the Claude Console.",
+        ),
+        (
+            FallbackReason::AnthropicBilling,
+            AnthropicKey,
+            "Check your billing details in the Claude Console.",
+        ),
+        (
+            FallbackReason::AnthropicPermission,
+            AnthropicKey,
+            "This Anthropic key can't do that. Check its workspace in the Claude Console.",
+        ),
+        (
+            FallbackReason::Refused,
+            AnthropicKey,
+            "Anthropic wasn't available.",
         ),
         (Unreachable, ChatGpt, "I couldn't reach ChatGPT."),
         (Unreachable, AnthropicKey, "I couldn't reach Anthropic."),

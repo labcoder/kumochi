@@ -1200,7 +1200,7 @@ fn an_open_peek_announces_completion_and_distinct_failures_without_the_task() {
         (
             10,
             ErrorKey::AnthropicCredit,
-            "Your Anthropic account is out of credit.",
+            "You’re out of API credit. Check Billing in the Claude Console.",
         ),
     ] {
         shell.apply(run(1, id, Phase::Thinking, None));
@@ -1214,7 +1214,7 @@ fn an_open_peek_announces_completion_and_distinct_failures_without_the_task() {
     shell.apply(run(1, 11, Phase::Failed, Some(ErrorKey::AnthropicCredit)));
     assert_eq!(
         said(&mut shell).0,
-        ["Your Anthropic account is out of credit."],
+        ["You’re out of API credit. Check Billing in the Claude Console."],
         "a distinct failed run need not show Working first"
     );
 }

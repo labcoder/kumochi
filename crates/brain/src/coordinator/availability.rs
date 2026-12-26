@@ -933,6 +933,7 @@ impl Coordinator {
                 Some(error)
             }
             Finish::Failed(EngineFailure::ClaudeSignedOut { notice, .. }) => Some(notice),
+            Finish::Failed(EngineFailure::ClaudeProvider(key)) => Some(key.into()),
             Finish::Failed(EngineFailure::Access(None)) => Some(
                 route
                     .and_then(|route| self.refusal(route))

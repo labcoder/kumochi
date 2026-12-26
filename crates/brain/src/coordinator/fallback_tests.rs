@@ -55,6 +55,15 @@ fn only_a_known_outage_or_refusal_with_no_answer_falls_back() {
         (ErrorKey::AccountMisconfigured, PlanUnavailable),
         (ErrorKey::AnthropicKeyRejected, KeyRefused),
         (ErrorKey::AnthropicCredit, OutOfCredit),
+        (ErrorKey::AnthropicBilling, FallbackReason::AnthropicBilling),
+        (
+            ErrorKey::AnthropicPermission,
+            FallbackReason::AnthropicPermission,
+        ),
+        (
+            ErrorKey::AnthropicSpendCap,
+            FallbackReason::AnthropicSpendLimit,
+        ),
         (ErrorKey::TrustStoreUnavailable, Unreachable),
         (ErrorKey::ClaudeCodeCleanupPending, NotWorking),
         (ErrorKey::ClaudeCodeNotFound, NotWorking),
@@ -69,6 +78,8 @@ fn only_a_known_outage_or_refusal_with_no_answer_falls_back() {
     ];
     let by_the_proof = [
         ErrorKey::AccountOffline,
+        ErrorKey::ChatGptPlanOffline,
+        ErrorKey::AnthropicBusy,
         ErrorKey::AnthropicUnreachable,
         ErrorKey::AnthropicRateLimited,
     ];
@@ -332,12 +343,12 @@ fn end_of(effects: &[Effect]) -> Option<RunEnd> {
 /// the shell; build before the store answers; keep the cloud's route or choice.
 #[test]
 fn a_refused_or_unsent_message_goes_on_under_the_local_model() {
-    use FallbackReason::{KeyRefused, OutOfCredit, Outage, Unreachable};
+    use FallbackReason::{AnthropicBilling, KeyRefused, Outage, Unreachable};
 
     let refused = |status| refusal(status, RejectionOrigin::Whole);
     for (failure, why) in [
         (refused(401), KeyRefused),
-        (refused(402), OutOfCredit),
+        (refused(402), AnthropicBilling),
         (refused(429), Outage),
         (refused(500), Outage),
         (refused(503), Outage),
@@ -476,7 +487,7 @@ fn anything_short_of_the_whole_rule_ends_the_run_as_it_does_with_no_local_model(
     let today = finish(&mut today, overloaded());
     assert_eq!(
         error_of(&today).map(|error| error.key()),
-        Some(ErrorKey::AnthropicUnreachable)
+        Some(ErrorKey::AnthropicBusy)
     );
     let changes: [(&str, Change); 3] = [
         ("gone", stop_serving),
