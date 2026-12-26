@@ -3,6 +3,8 @@
 //! The library holds everything; `main.rs` only starts it, so integration tests can reach the
 //! platform code.
 
+#[expect(dead_code, reason = "chat still calls dispatch directly")]
+mod agent;
 pub mod bridge;
 mod config;
 pub mod connections;

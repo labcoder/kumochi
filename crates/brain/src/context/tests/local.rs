@@ -7,6 +7,9 @@ use crate::context::local::build_local;
 use crate::context::window::{Limits, Window};
 use crate::dispatch::ToolOutput;
 
+#[path = "../../agent/parity.rs"]
+mod agent_parity;
+
 fn local() -> ModelChoice {
     ModelChoice {
         model: ModelSlug::new("local-model").expect("slug"),
