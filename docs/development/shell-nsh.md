@@ -2406,6 +2406,15 @@ can span a split at a blank line, so marks inside it may format while writing. R
 links and footnotes defined in another range may stay literal. Stop and completion hand the
 original source to the usual reader with the same row key for the final interpretation.
 
+The selectable view keeps the answer part's identity across that change and its move to
+stored history. The Markdown component owns new text nodes, so the pin's usual rule
+(a selection ends with either endpoint node) would lose the highlight. For this view only,
+both desktops give `SelectionModel::reconcile` the views still highlighted at the end of
+the mount batch. It follows surviving nodes by key, comparing replacement text in place
+at the selected UTF-16 offsets. It never searches for matching words. If a picture replaces
+selected code, the range stops on the anchor side; if the anchor went away, so does the
+selection. A drag, Shift+arrows and Copy all use that same range.
+
 For a headless comparison, run `cargo test -p kumochi-shell-nsh --locked --profile bundle
 writing_frame_cost -- --ignored --nocapture --test-threads=1` on Windows. The optimized
 Dev profile keeps the assertions required by the Windows test hooks. For a closer release
