@@ -3,7 +3,8 @@
 //! repeats one.
 
 use kumochi_protocol::message::{
-    DeliveryProof, EventId, HistoryFailure, RepeatHow, RunId, ThreadId, WorkingTask,
+    DeliveryProof, EventId, HistoryFailure, HistoryFailureCause, RepeatHow, RunId, ThreadId,
+    WorkingTask,
 };
 use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior, params};
 
@@ -48,14 +49,17 @@ enum Readable {
 
 /// How a failed turn may be repeated, from the failure its page shows: one that never left is
 /// tried again, and one that may have been read (a partial answer, an unproven or no recorded
-/// delivery) is asked again. One the provider turned down waits for its cause's fix.
+/// delivery) is asked again. One the provider turned down waits for its cause's fix, and is tried
+/// again when it has none.
 pub(super) fn offered(failure: Option<HistoryFailure>) -> Option<RepeatHow> {
     match failure.map(|failure| failure.delivery) {
         Some(DeliveryProof::NotSent) => Some(RepeatHow::TryAgain),
         Some(DeliveryProof::PartialAnswer | DeliveryProof::Unproven) | None => {
             Some(RepeatHow::AskAgain)
         }
-        Some(DeliveryProof::NotAccepted) => None,
+        Some(DeliveryProof::NotAccepted) => failure
+            .filter(|failure| failure.cause == HistoryFailureCause::Refused)
+            .map(|_| RepeatHow::TryAgain),
     }
 }
 

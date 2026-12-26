@@ -9,6 +9,7 @@ use tokio::sync::mpsc;
 
 use super::*;
 use crate::config::DefaultIntent;
+use crate::connections::model::error::{Failure as Responses, ProviderError, RejectionOrigin};
 use crate::coordinator::LeaseId;
 use crate::engines::{EngineFailure, Finish};
 use crate::runtime::{Schedule, StoreThread};
@@ -34,6 +35,9 @@ enum Event {
     Refused,
     Provider,
     SignedOut,
+    NoAccess,
+    Unreachable,
+    RefusedWhole,
     Crash,
     LinkLost,
     Stalled,
@@ -146,6 +150,10 @@ impl Sweep {
         self.input(engine(key, event));
     }
 
+    fn fails(&mut self, failure: EngineFailure) {
+        self.engine(TurnEvent::Finished(Finish::Failed(failure)));
+    }
+
     fn reach(&mut self, moment: Moment) {
         if moment >= Moment::Saved {
             self.flush();
@@ -205,12 +213,22 @@ impl Sweep {
             Event::StoreFails if unsaved => self.unwritten(Input::StoreFailed { run: R }),
             Event::Refused if unsaved => self.refuse(),
             Event::Provider if live && moment >= Moment::Sent => {
-                self.engine(TurnEvent::Finished(Finish::Failed(EngineFailure::Provider)));
+                self.fails(EngineFailure::Provider);
             }
             Event::SignedOut if live && !unsaved => self.input(Input::Engines(
                 ConnectionKind::ChatGpt,
                 Availability::Unavailable(ErrorKey::SessionEnded.into()),
             )),
+            Event::NoAccess if moment == Moment::Saved => self.fails(EngineFailure::Access(None)),
+            Event::Unreachable if moment == Moment::Sent => {
+                self.fails(EngineFailure::Stream(Responses::Unreachable));
+            }
+            Event::RefusedWhole if moment == Moment::Sent => {
+                self.fails(EngineFailure::Stream(Responses::Provider(ProviderError {
+                    origin: RejectionOrigin::Whole,
+                    ..ProviderError::answered(429, b"")
+                })));
+            }
             Event::Crash => self.queued.clear(),
             Event::LinkLost => self.input(Input::ShellLost),
             Event::Stalled if live => self.input(Input::Stalled { run: R }),
@@ -258,6 +276,9 @@ fn sweep(send: fn(&mut Coordinator) -> Vec<Effect>) {
         Refused,
         Provider,
         SignedOut,
+        NoAccess,
+        Unreachable,
+        RefusedWhole,
         Crash,
         LinkLost,
         Stalled,
@@ -276,7 +297,11 @@ fn sweep(send: fn(&mut Coordinator) -> Vec<Effect>) {
             let cell = format!("{moment:?} | {event:?}");
             sweep.flush();
             for lease in std::mem::take(&mut sweep.leases) {
-                sweep.input(Input::SendSettled { lease });
+                sweep.input(if event == Unreachable {
+                    Input::SendUnsent { lease }
+                } else {
+                    Input::SendSettled { lease }
+                });
             }
             let written = moment > Unsaved
                 || !matches!(
@@ -304,6 +329,8 @@ fn sweep(send: fn(&mut Coordinator) -> Vec<Effect>) {
             }
             let proven = match event {
                 Stop | SignedOut if moment < Sent => Some(DeliveryProof::NotSent),
+                NoAccess | Unreachable => Some(DeliveryProof::NotSent),
+                RefusedWhole => Some(DeliveryProof::NotAccepted),
                 SignedOut if moment == Answering => Some(DeliveryProof::PartialAnswer),
                 _ => None,
             };

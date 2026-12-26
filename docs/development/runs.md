@@ -592,11 +592,16 @@ after every op and wake; while it's being found that's `Finding`, which reads as
   couldn't be reached is saved by name with `NotSent` (`ChatGptUnreachable`, `AnthropicUnreachable`),
   for the run's first round only, since a later round's provider had the turn. A turn whose bearer
   never came before that grant is `NotSent` too: under `ChatGptUnreachable` when the account's reason
-  is that ChatGPT couldn't be reached, and as `Refused` when it has no cause of its own. A dropped
+  is that ChatGPT couldn't be reached, and as `Refused` when it has no cause of its own. So is a turn
+  whose inline compaction the engine reported as failed before that grant, even if the rewrite itself
+  was sent: under the failure's own cause, or as `Refused`. A rewrite that only ended early
+  (`Finish::Truncated`) reports no failure, so its turn is still saved as the generic failure. A dropped
   connection may have carried the turn, so it's still saved as the generic failure. History
   asks less of a 4xx: one that names a cause and answered the whole upload is saved as not
   accepted even when its body was cut or unreadable, because its status says the message needs a
-  fix first. An early
+  fix first. A 4xx that names no cause is saved as `Refused` with `NotAccepted` only when it's `Whole`.
+  A 5xx that names none stays the generic failure, though a `Whole` one lets the turn
+  [fall back](#falling-back). An early
   response without a completed upload, a stream error without text,
   an expired check, or a refusal belonging to a different
   attempt makes no delivery claim. A usage limit is the account's state whatever became of the
