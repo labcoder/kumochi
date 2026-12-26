@@ -472,7 +472,8 @@ pub(crate) trait Watch {
     /// Tells `route` the richest backdrop the system can draw, now and at each change.
     fn backdrop_start(route: Sender<NativeEvent>) -> Result<(), Self::Unwatched>;
 
-    /// Ends the backdrop's subscription.
+    /// Ends the backdrop's subscription. Quit always reaches this one, so the Mac also ends the app
+    /// in front's and full screen's here.
     fn backdrop_stop();
 
     /// The input counter on the brain's clock, including for drawing paint stamps. Any thread.

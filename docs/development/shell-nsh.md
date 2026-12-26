@@ -335,7 +335,8 @@ light.
 
 NativeShell sets a window's frame only when it opens the window and on an explicit window request,
 so this placement holds. The dock's window shows on every workspace (`workspaces: All`), so it
-follows a Space switch and sits over a full-screen app. A display change (plugged in, unplugged,
+follows a Space switch and stays over a full-screen app, where it draws nothing on the primary
+display ([Fullscreen](#fullscreen-on-the-primary-display)). A display change (plugged in, unplugged,
 arranged again, a new resolution or primary display) places the dock again where the pump last
 asked, as Windows does: `DisplayWatch` in shell-core's `platform::macos::desktop` observes
 `NSApplicationDidChangeScreenParametersNotification` on the main queue, and `dock::displays_changed`
@@ -576,7 +577,8 @@ appearance leaves alone, and `Unsupported` says dark, the palette's default.
 `dormant.rs` answers `Watch`, `Login` and `Aids` for a backend marked `DormantWatch`, `DormantLogin` and
 `DormantAids`, which only `Unsupported` carries now, though its `start` refuses before the root runs.
 The Mac answers each in its own file under `platform/macos/`; its screen watch still answers as the
-dormant one does, its `fullscreen_start` reports only the app in front, and its microphone list has its own read (`macos/aids.rs`). `Surfaces`, `Dock` and `Panels` have their own markers, `DormantSurfaces`, `DormantDock` and
+dormant one does, its `fullscreen_start` reports the app in front and full screen on the primary display
+([Fullscreen](#fullscreen-on-the-primary-display)), and its microphone list has its own read (`macos/aids.rs`). `Surfaces`, `Dock` and `Panels` have their own markers, `DormantSurfaces`, `DormantDock` and
 `DormantPanels`, which only `Unsupported` carries, since the Mac binds the dock's window, shows the
 menu bar item and serves the typing panel. `Keys` answers for a backend marked `DormantKeys`:
 `Unsupported`, whose `escape` would be its own plain Esc lease if it had one. A dormant `REPORT` wires none of those roles, so the pump fails the
@@ -1017,7 +1019,7 @@ Accessibility → Display) is read on the main thread right after subscribing to
 permission, so Glass falls back to Solid live. Its `cursor` and `primary_display` are read on
 shell-core's `desktop`, and its input counter is shell-core's
 `keys::input_stamp` (`CLOCK_MONOTONIC_RAW`, the brain's Mac clock); the screen watch stays
-dormant, and nothing there observes fullscreen. The diagram below is the Windows path.
+dormant. The diagram below is the Windows path.
 
 ```mermaid
 flowchart LR
@@ -1869,6 +1871,26 @@ events remain global. The same sample tells plain Esc whether a Kumochi window i
 pump the process in front when another app takes it (`NativeEvent::Front`), which takes down the
 drawings shown over the last one
 ([Clearing drawings on an app switch](presence.md#clearing-drawings-on-an-app-switch)).
+
+On the Mac, a full-screen app has a Space of its own. Shell-core's `platform::macos::full_screen`
+keeps an invisible one-point window at the primary display's corner that joins every ordinary Space
+and no full-screen one, and reads its `isOnActiveSpace` at the start, at each
+`NSWorkspaceActiveSpaceDidChangeNotification` and when another display becomes the primary one. The
+displays' other notices are passed over: one comes in the middle of a switch of Space. `CanJoinAllSpaces` alone
+would put it on full-screen Spaces too; `FullScreenNone` keeps it off them. That is measured on
+macOS 26.5, not documented. It reads once more half a second after the start, since a window made
+under a full-screen app first reads as on its Space; the bar may show until then. A changed primary
+display is read once, as it changes. AppKit posts the notice as a switch ends, so the bar goes once
+the app's Space has slid in. It asks for no permission and polls nothing. A zoomed window stays on
+its ordinary Space, so it hides nothing, and a full-screen app counts while its Space is shown, even
+with another app in front. Kumochi's own full-screen window counts as clear, as on Windows, so
+**Back to the dock** and double tap work from it. An app that covers the display and hides the menu
+bar without a Space of its own reads as clear. A full-screen app on a second display hasn't been
+tried.
+
+`cargo test -p kumochi-shell-core --test mac_full_screen -- --appkit` checks it against a second
+process's window, zoomed and full screen, and then against its own, so it needs the screen. Run it
+on a change to `full_screen.rs` and on each new major macOS.
 
 The pump passes the fullscreen observation to `Surfaces`, which treats an unavailable reading as clear.
 Fullscreen hides the bar and peek, dismisses docked typing without restoring focus, and ignores
