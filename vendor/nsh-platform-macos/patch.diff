@@ -11126,7 +11126,7 @@ index 0000000..e2a9cab
 +    }
 +}
 diff --git a/src/selectable_view.rs b/src/selectable_view.rs
-index ebd9749e..7a0398e1 100644
+index ebd9749e..c71217ae 100644
 --- a/src/selectable_view.rs
 +++ b/src/selectable_view.rs
 @@ -1,3 +1,4 @@
@@ -11134,7 +11134,7 @@ index ebd9749e..7a0398e1 100644
  //! Selectable views (`ViewProps::selectable_view`, `View`'s
  //! `selectable`): one selection across the texts of a view's subtree, from a
  //! point in one text to a point in another, as a browser selects across a
-@@ -763,7 +764,20 @@ pub(crate) fn end_batch(surface: &Surface) {
+@@ -763,7 +764,21 @@ pub(crate) fn end_batch(surface: &Surface) {
          return;
      }
      let texts = collect(&area);
@@ -11143,7 +11143,8 @@ index ebd9749e..7a0398e1 100644
 +        area.state().props().native_id.as_deref(),
 +        &texts,
 +        active.shown.iter().map(|old| {
-+            let view = NshView::from_ns(&old.load()?)?;
++            let retained = old.load()?;
++            let view = NshView::from_ns(&retained)?;
 +            let text = view.state().text.as_ref()?.text.clone();
 +            Some((u64::from(view.id()), text))
 +        }),

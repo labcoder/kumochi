@@ -768,7 +768,8 @@ pub(crate) fn end_batch(surface: &Surface) {
         area.state().props().native_id.as_deref(),
         &texts,
         active.shown.iter().map(|old| {
-            let view = NshView::from_ns(&old.load()?)?;
+            let retained = old.load()?;
+            let view = NshView::from_ns(&retained)?;
             let text = view.state().text.as_ref()?.text.clone();
             Some((u64::from(view.id()), text))
         }),
