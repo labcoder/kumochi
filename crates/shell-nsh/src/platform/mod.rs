@@ -102,6 +102,10 @@ pub(crate) mod popout;
 pub(crate) mod quit_question;
 #[path = "../screen_view.rs"]
 pub(crate) mod screen_view;
+// shortcut: built for Windows and for tests, since only Windows has sources to answer for;
+// build it for the Mac too once its sources call it.
+#[cfg(any(windows, test))]
+mod screen_watch;
 #[path = "../settings_view.rs"]
 pub(crate) mod settings_view;
 #[cfg_attr(
