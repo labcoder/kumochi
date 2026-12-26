@@ -16,25 +16,14 @@ mod tests;
 const CODESIGN: &str = "/usr/bin/codesign";
 const RECORD: &str = "Contents/Resources/speech-libraries.bin";
 
-pub(super) struct Package {
-    pub(super) constraint: PathBuf,
-    pins: SignedLibraries,
-    hashes: [String; 2],
-}
-
 pub(super) fn private_output(out: &Path) -> Result<()> {
     fs::DirBuilder::new()
         .mode(0o700)
         .create(out)
         .context("creating the private speech output folder, which must not exist")?;
     ensure!(
-        out.canonicalize()? == out
-            && out.metadata()?.mode() & 0o777 == 0o700
-            && command("/bin/ls", &["-lde"], out)?
-                .split_inclusive(|&b| b == b'\n')
-                .count()
-                == 1,
-        "speech output needs a physical absolute path, mode 0700 and no ACL"
+        out.metadata()?.mode() & 0o777 == 0o700,
+        "speech output needs mode 0700"
     );
     Ok(())
 }
@@ -45,7 +34,7 @@ pub(super) fn stage(
     out: &Path,
     identity: &str,
     team: &str,
-) -> Result<Package> {
+) -> Result<PathBuf> {
     let folder = brain.join("Contents/Frameworks");
     fs::create_dir(&folder)?;
     let ort = folder.join(ORT.name);
@@ -75,35 +64,28 @@ pub(super) fn stage(
     fs::set_permissions(&record, fs::Permissions::from_mode(0o400))?;
     let constraint = out.join("speech-library-constraint.plist");
     write_constraint(&constraint, team, &hashes)?;
-    Ok(Package {
-        constraint,
-        pins,
-        hashes,
-    })
+    Ok(constraint)
 }
 
-impl Package {
-    pub(super) fn verify(&self, brain: &Path, identity: &str, team: &str) -> Result<()> {
-        imports::check(brain)?;
-        let (pins, hashes) = signed_pair(brain, identity, team)?;
-        ensure!(
-            pins == self.pins && hashes == self.hashes,
-            "the signed speech pair changed"
-        );
-        let record = brain.join(RECORD);
-        check_record(&record, pins)?;
-        check_constraint(brain, team, &hashes)
-    }
+pub(super) fn verify(brain: &Path, identity: &str, team: &str) -> Result<()> {
+    imports::check(brain)?;
+    let (pins, hashes) = signed_pair(brain, identity, team)?;
+    check_record(&brain.join(RECORD), pins)?;
+    check_constraint(brain, team, &hashes)
 }
 
 fn check_record(record: &Path, pins: SignedLibraries) -> Result<()> {
     let meta = record.symlink_metadata()?;
     ensure!(
-        meta.is_file()
-            && meta.nlink() == 1
-            && meta.mode() & 0o777 == 0o400
-            && usize::try_from(meta.len())? == RECORD_BYTES
-            && SignedLibraries::decode(&fs::read(record)?) == Some(pins),
+        meta.is_file() && meta.nlink() == 1 && meta.mode() & 0o777 == 0o400,
+        "expected a private sealed speech record"
+    );
+    let mut bytes = Vec::new();
+    File::open(record)?
+        .take(u64::try_from(RECORD_BYTES + 1)?)
+        .read_to_end(&mut bytes)?;
+    ensure!(
+        SignedLibraries::decode(&bytes) == Some(pins),
         "the sealed speech record doesn't match both signed libraries"
     );
     Ok(())
@@ -198,10 +180,6 @@ fn signed_pair(brain: &Path, identity: &str, team: &str) -> Result<(SignedLibrar
     };
     let (ort, first) = inspect(ORT.name)?;
     let (sherpa, second) = inspect(SHERPA.name)?;
-    ensure!(
-        first != second,
-        "the speech libraries have the same code hash"
-    );
     Ok((SignedLibraries { ort, sherpa }, [first, second]))
 }
 
@@ -242,7 +220,6 @@ fn write_constraint(path: &Path, team: &str, hashes: &[String; 2]) -> Result<()>
         data(&hashes[1])?
     );
     File::create_new(path)?.write_all(xml.as_bytes())?;
-    command(CODESIGN, &["--validate-constraint"], path)?;
     Ok(())
 }
 

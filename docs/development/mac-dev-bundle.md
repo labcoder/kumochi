@@ -33,11 +33,11 @@ in a debug Dev bundle. It excludes `--beta`, `--first-light`, `--key-paste` and
 bare brain's exit-69 check. It is not a distribution mode.
 
 For a **packaging check only**, add `--shell nsh --speech-libraries <dir>` to
-`--speech-leaf-fixture`. Use an arm64 Mac with the Apple tools for macOS 14 or later.
+`--speech-leaf-fixture`. The packaging check has run only on arm64 macOS 26.
 Point `<dir>` at the local `lib` directory from the [pinned archive](voice-natives.md#offline-mac-arm64-abi-fixture).
 Use a new absolute `--out` on private local APFS, with a physical parent outside synced
-folders. No other writer may change the inputs or staging tree. The task creates the output
-at mode 0700 and rejects an ACL. Discard incomplete output on any failure.
+folders and no inherited ACL. No other writer may change the inputs or staging tree. The task
+creates the output at mode 0700. Discard incomplete output on any failure.
 
 The task signs both libraries, then signs the nested brain with a
 [library constraint](https://developer.apple.com/documentation/security/defining-launch-environment-and-library-constraints),

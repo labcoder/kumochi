@@ -73,7 +73,8 @@ Before signing, `mac-bundle` checks the staged bytes against the two upstream pi
 reads the arm64 load commands with `otool`. The brain has no private startup link or run
 path. Each dylib in its `Contents/Frameworks` has its own `@rpath` install name and only
 `@loader_path` as a run path. The only private import is sherpa's `@rpath/libonnxruntime.dylib`.
-Unknown commands, environment overrides and indirect, weak or re-export links fail the check.
+The check rejects unknown commands, embedded environment overrides, weak, lazy, upward
+and re-export load commands, and any `LC_LOAD_DYLIB` with an `options` line.
 The outer signature covers the nested helper; `codesign` must read back the exact two-hash
 constraint. An unrecognized tool output fails packaging.
 

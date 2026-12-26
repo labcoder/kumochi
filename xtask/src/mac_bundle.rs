@@ -243,13 +243,15 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
     }
     // The build can be long, so a profile that expired meanwhile is refused before signing.
     checked()?;
-    let speech = args
+    let constraint = args
         .speech_libraries
         .as_deref()
         .map(|source| speech::stage(source, &brain_app, &args.out, &args.identity, team))
         .transpose()?;
-    let constraint = speech.as_ref().map(|s| s.constraint.as_path());
-    for (role, app, constraint) in [(&brain, &brain_app, constraint), (&shell, &shell_app, None)] {
+    for (role, app, constraint) in [
+        (&brain, &brain_app, constraint.as_deref()),
+        (&shell, &shell_app, None),
+    ] {
         let file = args.out.join(format!("{}.entitlements", role.exe));
         std::fs::write(
             &file,
@@ -274,8 +276,8 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
         audit(app, role.id, ids.instance_group, role.microphone)
             .with_context(|| format!("the signed {}", role.name))?;
     }
-    if let Some(package) = speech {
-        package.verify(&brain_app, &args.identity, team)?;
+    if constraint.is_some() {
+        speech::verify(&brain_app, &args.identity, team)?;
     }
     let mut brain_run = Command::new(brain_app.join(format!("Contents/MacOS/{BRAIN_EXE}")));
     launch(&mut brain_run, LAUNCH_WAIT)?;
@@ -327,9 +329,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args> {
     let (mut identity, mut shell, mut brain, mut out) = (None, None, None, None);
     let mut mode = Mode::Dev;
     let (mut first_light, mut key_paste, mut speech_leaf_fixture) = (false, false, false);
-    let mut live_budget = None;
-    let mut speech_libraries = None;
-    let mut shell_kind = None;
+    let (mut live_budget, mut speech_libraries, mut shell_kind) = (None, None, None);
     while let Some(flag) = args.next() {
         if let Some(value) = flag.strip_prefix(LIVE_BUDGET_ARG) {
             let count =
@@ -409,7 +409,11 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args> {
         !first_light || shell_kind == Shell::Nsh,
         "--first-light needs --shell nsh: only the NativeShell shell has a first-light link"
     );
-    let parsed = Args {
+    ensure!(
+        speech_libraries.is_none() || (speech_leaf_fixture && shell_kind == Shell::Nsh),
+        "--speech-libraries needs --speech-leaf-fixture and --shell nsh"
+    );
+    Ok(Args {
         mode,
         shell: shell_kind,
         first_light,
@@ -421,9 +425,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args> {
         shell_profile: shell.context("mac-bundle needs --shell-profile")?.into(),
         brain_profile: brain.context("mac-bundle needs --brain-profile")?.into(),
         out: out.context("mac-bundle needs --out")?.into(),
-    };
-    parsed.check_speech_libraries()?;
-    Ok(parsed)
+    })
 }
 
 fn signing_identity(value: Option<String>) -> Result<String> {
@@ -437,21 +439,6 @@ fn signing_identity(value: Option<String>) -> Result<String> {
 }
 
 impl Args {
-    fn check_speech_libraries(&self) -> Result<()> {
-        if let Some(dir) = &self.speech_libraries {
-            ensure!(
-                self.speech_leaf_fixture && self.shell == Shell::Nsh,
-                "--speech-libraries needs --speech-leaf-fixture and --shell nsh"
-            );
-            ensure!(
-                !dir.as_os_str().is_empty()
-                    && !dir.as_os_str().as_encoded_bytes().starts_with(b"-"),
-                "--speech-libraries needs a local directory"
-            );
-        }
-        Ok(())
-    }
-
     /// The default-off features the Dev build turns on, if any.
     fn features(&self) -> Option<&'static str> {
         if self.speech_leaf_fixture {

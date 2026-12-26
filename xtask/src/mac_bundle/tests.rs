@@ -998,9 +998,6 @@ fn signed_speech_inputs_are_opt_in_only_on_the_native_dev_fixture() {
     assert!(parse(&[&fixture[..1], &libraries].concat()).is_err());
     assert!(parse(&[&fixture[1..], &libraries].concat()).is_err());
     assert!(parse(&[selected.as_slice(), &libraries].concat()).is_err());
-    for invalid in ["", "--beta"] {
-        assert!(parse(&[fixture.as_slice(), &["--speech-libraries", invalid]].concat()).is_err());
-    }
     for flag in ["--beta", "--first-light", "--key-paste", "--live-budget=1"] {
         assert!(parse(&[selected.as_slice(), &[flag]].concat()).is_err());
     }

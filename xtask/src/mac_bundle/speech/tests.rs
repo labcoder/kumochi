@@ -67,6 +67,12 @@ fn the_sealed_record_is_checked_against_both_final_files_in_order() {
     ] {
         assert!(check_record(&path, other).is_err());
     }
+    fs::remove_file(&path).unwrap();
+    let mut longer = pins.encode().to_vec();
+    longer.push(0);
+    fs::write(&path, longer).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
+    assert!(check_record(&path, pins).is_err());
 }
 
 #[test]
@@ -115,6 +121,15 @@ Load command 1
     cmd LC_LOAD_DYLIB
     name /usr/lib/libSystem.B.dylib (offset 24)";
     imports::validate(image, None).unwrap();
+    let lazy = format!("{image}\n    options delay-init");
+    let misleading = image.replace(
+        "/usr/lib/libSystem",
+        "/usr/lib/a (offset 9)/../../../tmp/lib",
+    );
+    assert_eq!(
+        [lazy, misleading].map(|text| imports::validate(&text, None).is_err()),
+        [true, true]
+    );
     let private = image.replace(
         "/usr/lib/libSystem.B.dylib",
         &format!("@rpath/{}", ORT.name),
@@ -148,18 +163,30 @@ Load command 3
     let validate = |text: &str| imports::validate(text, Some(SHERPA.name));
     validate(&tree).unwrap();
     assert!(imports::validate(&tree, Some(ORT.name)).is_err());
+    let five = tree.replace("DYLIB 4 ", "DYLIB 5 ");
+    let extra = |cmd| {
+        format!("{five}\nLoad command 4\n    cmd {cmd}\n    name /usr/lib/libz.dylib (offset 24)")
+    };
+    validate(&extra("LC_LOAD_DYLIB")).unwrap();
+    for cmd in [
+        "LC_DYLD_ENVIRONMENT",
+        "LC_LOAD_WEAK_DYLIB",
+        "LC_REEXPORT_DYLIB",
+        "LC_LAZY_LOAD_DYLIB",
+        "LC_LOAD_UPWARD_DYLIB",
+        "LC_UNKNOWN",
+    ] {
+        assert!(validate(&extra(cmd)).unwrap_err().to_string().contains(cmd));
+    }
     for altered in [
         tree.replace("ARM64", "X86_64"),
+        tree.replace("DYLIB 4 ", "DYLIB 3 "),
+        tree.replace(" TWOLEVEL", ""),
         tree.replace("@loader_path", "@executable_path"),
         tree.replace(ORT.name, "other.dylib"),
         tree.replace("/usr/lib/", "/usr/lib/../../tmp/"),
-        tree.replace("LC_ID_DYLIB", "LC_DYLD_ENVIRONMENT"),
-        tree.replace("LC_LOAD_DYLIB", "LC_LOAD_WEAK_DYLIB"),
-        tree.replace("LC_LOAD_DYLIB", "LC_REEXPORT_DYLIB"),
-        tree.replace("LC_LOAD_DYLIB", "LC_LAZY_LOAD_DYLIB"),
-        tree.replace("LC_LOAD_DYLIB", "LC_LOAD_UPWARD_DYLIB"),
         format!("{tree}\n{tree}"),
     ] {
-        assert!(validate(&altered).is_err());
+        assert!(validate(&altered).is_err(), "{altered}");
     }
 }

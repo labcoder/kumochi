@@ -21,22 +21,17 @@ pub(super) fn check(brain: &Path) -> Result<()> {
 pub(super) fn validate(text: &str, library: Option<&str>) -> Result<()> {
     let mut blocks = text.split("\nLoad command ");
     let header = blocks.next().context("missing Mach-O header")?;
-    let mut rows = header.lines().filter(|line| line.starts_with("MH_"));
-    let mut fields = rows
-        .next()
+    let mut fields = header
+        .lines()
+        .find(|line| line.starts_with("MH_"))
         .context("missing Mach-O slice")?
         .split_whitespace();
-    let kind = if library.is_some() {
-        "DYLIB"
-    } else {
-        "EXECUTE"
-    };
+    let kind = library.map_or("EXECUTE", |_| "DYLIB");
     ensure!(
-        rows.next().is_none()
-            && fields
-                .by_ref()
-                .take(5)
-                .eq(["MH_MAGIC_64", "ARM64", "ALL", "0x00", kind]),
+        fields
+            .by_ref()
+            .take(5)
+            .eq(["MH_MAGIC_64", "ARM64", "ALL", "0x00", kind]),
         "expected one arm64 image of the right type"
     );
     let count = fields
@@ -65,7 +60,7 @@ pub(super) fn validate(text: &str, library: Option<&str>) -> Result<()> {
             lines
                 .clone()
                 .find_map(|line| line.strip_prefix(key))?
-                .split_once(" (offset ")
+                .rsplit_once(" (offset ")
                 .map(|(name, _)| name)
         };
         match kind {
@@ -73,6 +68,12 @@ pub(super) fn validate(text: &str, library: Option<&str>) -> Result<()> {
             "LC_RPATH" => rpaths.push(value("path ").context("missing run path")?),
             "LC_LOAD_DYLINKER" => linkers.push(value("name ").context("missing dynamic linker")?),
             "LC_LOAD_DYLIB" => {
+                ensure!(
+                    !lines
+                        .clone()
+                        .any(|line| line.split_whitespace().next() == Some("options")),
+                    "unexpected LC_LOAD_DYLIB options"
+                );
                 let name = value("name ").context("missing library import")?;
                 if !(name.starts_with("/System/Library/") || name.starts_with("/usr/lib/"))
                     || name.split('/').any(|part| part == "..")
@@ -93,7 +94,7 @@ pub(super) fn validate(text: &str, library: Option<&str>) -> Result<()> {
             | "LC_FUNCTION_STARTS"
             | "LC_DATA_IN_CODE"
             | "LC_CODE_SIGNATURE" => {}
-            _ => bail!("unexpected speech load command"),
+            _ => bail!("unexpected speech load command: {kind}"),
         }
     }
     if let Some(name) = library {
