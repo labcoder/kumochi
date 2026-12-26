@@ -143,14 +143,17 @@ pub(crate) enum By {
     Model,
 }
 
-/// Our own code compared two texts and found every line of this file in the new one.
+/// Our own code compared these two files and found every line of the old one in the new one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Kept(File);
+pub(crate) struct Kept {
+    old: File,
+    new: File,
+}
 
 impl Kept {
     /// Each old line must still be there, in order. It may only have gained something
     /// after a comma or a semicolon at its end.
-    pub(crate) fn compare(old: File, before: &str, after: &str) -> Option<Self> {
+    pub(crate) fn compare((old, before): (File, &str), (new, after): (File, &str)) -> Option<Self> {
         let mut lines = after.lines();
         let mut kept = |old: &str| {
             lines.any(|new| {
@@ -159,7 +162,7 @@ impl Kept {
                 })
             })
         };
-        before.lines().all(&mut kept).then_some(Self(old))
+        before.lines().all(&mut kept).then_some(Self { old, new })
     }
 }
 
@@ -226,7 +229,11 @@ impl Move {
         matches!(self.from, Place::New(_))
             && self.kind == Kind::Text
             && old.kind == Kind::Text
-            && self.kept == Some(Kept(old.file))
+            && self.kept
+                == Some(Kept {
+                    old: old.file,
+                    new: self.file,
+                })
     }
 }
 

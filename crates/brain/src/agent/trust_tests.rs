@@ -744,10 +744,14 @@ fn added() -> [Move; 2] {
         picked: By::Model,
         ..item(7, Place::In(DOCS, 7), Place::Out(7))
     };
+    let blank = item(8, Place::New(8), old.from);
     let longer = Move {
         kind: Kind::Text,
-        kept: Kept::compare(old.file, "eggs\nbread\n", "eggs\nmilk\nbread\n"),
-        ..item(8, Place::New(8), old.from)
+        kept: Kept::compare(
+            (old.file, "eggs\nbread\n"),
+            (blank.file, "eggs\nmilk\nbread\n"),
+        ),
+        ..blank
     };
     assert!(longer.kept.is_some(), "nothing lost");
     [old, longer]
@@ -757,9 +761,10 @@ fn added() -> [Move; 2] {
 fn adding_to_a_list_counts_only_when_the_old_text_makes_way_for_itself() {
     let [old, longer] = added();
     let keeps = |file| Move {
-        kept: Kept::compare(file, "eggs", "eggs\nmilk"),
+        kept: Kept::compare((file, "eggs"), (longer.file, "eggs\nmilk")),
         ..longer
     };
+    let written = |file| Move { file, ..longer };
     let newer = File {
         version: 2,
         ..old.file
@@ -801,6 +806,16 @@ fn adding_to_a_list_counts_only_when_the_old_text_makes_way_for_itself() {
             vec![old, keeps(File { id: 6, version: 1 })],
             Asks,
         ),
+        (
+            "a later version of the new one",
+            vec![old, written(File { id: 8, version: 2 })],
+            Asks,
+        ),
+        (
+            "another new one",
+            vec![old, written(File { id: 9, version: 1 })],
+            Asks,
+        ),
         ("a script", vec![other(old), other(longer)], Asks),
         ("not text any more", vec![old, other(longer)], Asks),
         ("not text before", vec![other(old), longer], Asks),
@@ -825,7 +840,7 @@ fn adding_to_a_list_counts_only_when_the_old_text_makes_way_for_itself() {
 
 #[test]
 fn every_old_line_must_still_be_there_in_order() {
-    let old = File { id: 1, version: 1 };
+    let [old, new] = [1, 2].map(|id| File { id, version: 1 });
     for (before, after, kept) in [
         ("", "milk", true),
         ("eggs\nbread", "eggs\nbread\nmilk", true),
@@ -846,7 +861,7 @@ fn every_old_line_must_still_be_there_in_order() {
         ("call Ana", "call Ana never", false),
         ("- eggs", "- ~~eggs~~", false),
     ] {
-        let shown = Kept::compare(old, before, after).is_some();
+        let shown = Kept::compare((old, before), (new, after)).is_some();
         assert_eq!(shown, kept, "{before:?} to {after:?}");
     }
 }
@@ -1073,6 +1088,13 @@ fn his_own_untouched_file_is_still_his_work() {
     }
 
     let mut desk = Desk::new(&[(DOCS, Add)]);
+    desk.run(&[made]);
+    desk.run(&[own(Place::Out(1)), again]);
+    let who = desk.who.clone();
+    let renamed = item(2, made.to, Place::In(DOCS, 9));
+    assert_eq!(verdict(&desk.suggest(&who, &[renamed])), Goes, "rewritten");
+
+    let mut desk = Desk::new(&[(DOCS, Add)]);
     let moved = rename(5, DOCS);
     desk.run(&[moved]);
     let who = desk.who.clone();
@@ -1087,13 +1109,6 @@ fn his_own_untouched_file_is_still_his_work() {
     let own = own(Place::In(DOCS, 9));
     assert_eq!(
         verdict(&desk.suggest(&who, &[own])),
-    let mut desk = Desk::new(&[(DOCS, Add)]);
-    desk.run(&[made]);
-    desk.run(&[own(Place::Out(1)), again]);
-    let who = desk.who.clone();
-    let renamed = item(2, made.to, Place::In(DOCS, 9));
-    assert_eq!(verdict(&desk.suggest(&who, &[renamed])), Goes, "rewritten");
-
         Asks,
         "never put there by him"
     );
@@ -1128,21 +1143,6 @@ fn a_file_that_took_the_place_of_the_persons_is_not_his() {
             desk.send(Event::Correct(view, vec![Part(1)]));
         }
     }
-}
-
-#[test]
-fn a_file_put_back_by_undo_never_becomes_his() {
-    let old = item(5, Place::In(DOCS, 5), Place::Out(5));
-    let edit = [old, item(1, Place::New(1), old.from)];
-    let mut desk = Desk::new(&[(DOCS, Add)]);
-    let (asked, id) = desk.run(&edit);
-    assert_eq!(asked, Asks);
-    let who = desk.who.clone();
-    let undo = Event::Undo(desk.job.view(), Desk::step(&who), id);
-    let undoing = desk.job.view();
-    let Some(Action::Ask(card)) = desk.send(undo).pop() else {
-        panic!("putting it back changes what's there")
-    };
     for (from, expected) in [(Some(1), Goes), (None, Refused)] {
         let mut desk = Desk::new(&[(DOCS, Add)]);
         desk.run(&edit[..1]);
@@ -1160,6 +1160,21 @@ fn a_file_put_back_by_undo_never_becomes_his() {
         let found = verdict(&desk.suggest(&who, &next));
         assert_eq!(found, expected, "still beside it: {from:?}");
     }
+}
+
+#[test]
+fn a_file_put_back_by_undo_never_becomes_his() {
+    let old = item(5, Place::In(DOCS, 5), Place::Out(5));
+    let edit = [old, item(1, Place::New(1), old.from)];
+    let mut desk = Desk::new(&[(DOCS, Add)]);
+    let (asked, id) = desk.run(&edit);
+    assert_eq!(asked, Asks);
+    let who = desk.who.clone();
+    let undo = Event::Undo(desk.job.view(), Desk::step(&who), id);
+    let undoing = desk.job.view();
+    let Some(Action::Ask(card)) = desk.send(undo).pop() else {
+        panic!("putting it back changes what's there")
+    };
     desk.send(Event::Yes(card, None));
     let back = [
         item(1, old.from, Place::New(1)),

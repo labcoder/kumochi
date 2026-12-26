@@ -103,7 +103,7 @@ the value in the last column, which asks or refuses.
 | `Kind::Document` | A document, sheet, slides or PDF without macros | `Other` |
 | `Move::picked` | `Person`: they named or selected this file, or a folder whose every file is meant. A choice among files is `Code` or `Model` | `Model` |
 | `Move::placed` | `Person` or `Code`: the folder and the whole name. A name with any part a model wrote is `Model` | `Model` |
-| `Move::kept` | `Kept::compare` read the old file at the version in the list | `None` |
+| `Move::kept` | `Kept::compare` read both files, each at its version in the list | `None` |
 | `Rights::outside` | `false`: this reader has seen no page, mail or document that may be someone else's, also before the job began | `true` |
 
 `Kind::Other` includes anything that can run, shortcuts, hidden files, and files
