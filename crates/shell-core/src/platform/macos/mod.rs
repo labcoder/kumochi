@@ -35,6 +35,11 @@ pub mod escape;
 pub mod foreground;
 #[expect(
     unsafe_code,
+    reason = "makes the invisible window that tells an ordinary Space from a full-screen one"
+)]
+pub mod full_screen;
+#[expect(
+    unsafe_code,
     reason = "reads Quartz's window list and polls it on a run-loop timer"
 )]
 pub(super) mod host;

@@ -47,7 +47,9 @@ The line steps aside while another app is full screen on the main display, and w
 Kumochi window is open; it comes back when that app leaves full screen, or when you minimize
 or close the window. An ordinarily maximized window doesn't hide it. On Windows, an app in front
 whose borderless window covers the whole main display counts as full screen; full screen on
-another display, and exclusive modes with no such window, aren't noticed.
+another display, and exclusive modes with no such window, aren't noticed. On a Mac, full screen
+means macOS full screen; an app that covers the screen in its own way, as some games do, isn't
+noticed.
 
 Use the tray menu to choose one of nine positions: top, middle or bottom, aligned left,
 center or right. Kumochi saves this choice and restores it when you restart. A choice made

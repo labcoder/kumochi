@@ -1,8 +1,9 @@
 //! The Mac's cursor, primary display, input counter and backdrop, read through shell-core's Quartz
 //! and `AppKit` adapter: `NativeShell`'s displays are reactive points on the UI thread, with no
 //! pointer read or Reduce Transparency, and the hold needs the screen worker's physical pixels from
-//! any thread. The app in front is reported through the workspace's own notice. Nothing else on the
-//! screen is watched yet, so the pump fails the screen watch.
+//! any thread. The app in front is reported through the workspace's own notice, and full screen on the
+//! primary display through a marker window's Space. Nothing else on the screen is watched yet, so
+//! the pump fails the screen watch.
 
 use std::cell::RefCell;
 use std::time::Instant;
@@ -11,6 +12,7 @@ use async_channel::Sender;
 use kumochi_protocol::geometry::{DisplayId, PhysicalPoint, PhysicalRect, ReleasePointer};
 use kumochi_shell_core::platform::foreground;
 use kumochi_shell_core::platform::macos::desktop::{self, TransparencyWatch};
+use kumochi_shell_core::platform::macos::full_screen::FullScreenWatch;
 use kumochi_shell_core::platform::macos::keys::input_stamp;
 use kumochi_shell_core::platform::screen_watch::Unstarted;
 use nsh_platform_macos::objc2::MainThreadMarker;
@@ -25,6 +27,8 @@ use crate::ui::theme::Backdrop;
 thread_local! {
     /// The UI thread's Reduce Transparency watch, from `backdrop_start` to `backdrop_stop`.
     static BACKDROP: RefCell<Option<TransparencyWatch>> = const { RefCell::new(None) };
+    /// The UI thread's full-screen watch, from `fullscreen_start` to `backdrop_stop`.
+    static FULL_SCREEN: RefCell<Option<FullScreenWatch>> = const { RefCell::new(None) };
 }
 
 impl Watch for Mac {
@@ -44,8 +48,19 @@ impl Watch for Mac {
 
     fn screen_shutdown() {}
 
-    /// Reports the app in front; fullscreen isn't watched here.
+    /// Reports the app in front, and whether the primary display shows one full screen.
     fn fullscreen_start(route: &Sender<NativeEvent>) {
+        if let Some(mtm) = MainThreadMarker::new() {
+            let route = route.clone();
+            let watch = FullScreenWatch::new(
+                move |primary| {
+                    // The channel is unbounded; it is closed only once the shell has gone.
+                    drop(route.try_send(NativeEvent::Fullscreen(primary)));
+                },
+                mtm,
+            );
+            FULL_SCREEN.with_borrow_mut(|full_screen| *full_screen = Some(watch));
+        }
         let route = route.clone();
         let started = foreground::start(move |process| {
             // The channel is unbounded; it is closed only once the shell has gone.
@@ -81,10 +96,11 @@ impl Watch for Mac {
         Ok(())
     }
 
-    /// Quit always runs this one, so the app in front stops being reported here too:
-    /// `fullscreen_stop` is skipped when the binding doesn't retire in time.
+    /// Quit always runs this one, so the app in front and full screen stop being reported here
+    /// too: `fullscreen_stop` is skipped when the binding doesn't retire in time.
     fn backdrop_stop() {
         BACKDROP.with_borrow_mut(Option::take);
+        FULL_SCREEN.with_borrow_mut(Option::take);
         foreground::stop();
     }
 
