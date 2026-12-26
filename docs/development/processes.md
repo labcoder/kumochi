@@ -143,7 +143,7 @@ sequenceDiagram
     participant C as CLI stand-in
     G->>C: Start suspended
     G->>B: Audit token and leader PID, or nothing started
-    B->>B: Check code hash and file identity
+    B->>B: Watch guard and leader; check code hash and file identity
     B->>G: Grant until continuous-clock deadline, or close
     alt Same parent, live control and time left
         G->>C: Resume
@@ -157,6 +157,9 @@ sequenceDiagram
 
 The install check requires the Apple Developer ID chain, Anthropic team and CLI identifier.
 Tests use the test image instead. A changed install needs discovery again, not a version list.
+Before granting resume the brain registers for exit and exec of the guard and suspended leader.
+Only a positive acknowledgement admits the [bridge](claude-code.md#macos-bridge-stand-ins-only)
+to check membership. An event or a failed check rules out the run, even if a PID still matches.
 
 Stop closes the brain's write side. On close, deadline, parent loss or root exit, the guard
 repeats the group kill to catch a member that was forking. On macOS a group containing
@@ -413,8 +416,9 @@ and are `Interrupted` after.
 - **Job membership as a check** (`Job::contains`, `IsProcessInJob`): the bridge listener
   serves only a client inside its launch's own run job, which a run's children inherit. It proves
   where a process came from, not which one of the run's processes it is (see
-  [claude-code.md](claude-code.md), "The listener"). macOS counterpart: a process-group check
-  on the peer pid, which is weaker (unverified).
+  [claude-code.md](claude-code.md), "The listener"). The Mac stand-in requires the live
+  connector to share both the CLI's session and its group. A child leaving that group is
+  beyond the guard's reach and can't serve as the bridge.
 - **The shell** isn't in any job, so a brain crash doesn't take the window with it. Each process
   starts the other detached and, where the starting job allows it, outside that job.
 

@@ -16,6 +16,8 @@ use super::{Guard, Image, POLL, supervise};
 use crate::platform::{self, Launch, Stdio, claude};
 use crate::test_support::Scratch;
 
+mod bridge;
+
 const LIMIT: Duration = Duration::from_secs(8);
 pub(super) const GUARD: [&str; 4] = [
     "--exact",
@@ -121,6 +123,11 @@ fn root_entry() {
     assert_eq!(fs::metadata("entered").unwrap().mode() & 0o777, 0o600);
     if Path::new("pause").exists() {
         kill_process(getpid(), Signal::STOP).unwrap();
+    }
+    if Path::new("bridge").exists() {
+        let mut client = subprocess(bridge::CLIENT, Path::new("."));
+        wait_for(|| client.try_wait().unwrap().is_some_and(|s| s.success()));
+        fs::write("client-ended", []).unwrap();
     }
     if Path::new("stay").exists() {
         let by = Instant::now() + LIMIT * 2;

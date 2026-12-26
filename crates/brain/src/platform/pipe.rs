@@ -16,7 +16,7 @@ pub(crate) enum BridgeConnectError {
     #[error("can't open or check the bridge pipe")]
     Io(#[from] std::io::Error),
     #[cfg_attr(
-        not(windows),
+        not(any(windows, all(test, target_os = "macos"))),
         expect(
             dead_code,
             reason = "only a native pipe can report a server image mismatch"
@@ -27,14 +27,17 @@ pub(crate) enum BridgeConnectError {
 }
 
 #[cfg_attr(
-    not(windows),
+    not(any(windows, all(test, target_os = "macos"))),
     expect(dead_code, reason = "only a native pipe can classify a peer")
 )]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ClientRefused {
     Exited,
     NotOurImage,
+    #[cfg(windows)]
     NotInJob,
+    #[cfg(all(test, target_os = "macos"))]
+    OutsideRun,
     Query,
 }
 
@@ -48,7 +51,10 @@ mod unsupported {
 
     use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
-    use super::{BridgeConnectError, ClientRefused, Instance};
+    #[cfg(not(all(test, target_os = "macos")))]
+    use super::ClientRefused;
+    use super::{BridgeConnectError, Instance};
+    #[cfg(not(all(test, target_os = "macos")))]
     use crate::platform::claude::Membership;
     use crate::shell_process::ShellProcess;
 
@@ -58,6 +64,7 @@ mod unsupported {
     pub(crate) type PipeClient = PipeServer;
 
     impl PipeServer {
+        #[cfg(not(all(test, target_os = "macos")))]
         pub(crate) fn disconnect(&self) -> io::Result<()> {
             match *self {}
         }
@@ -111,6 +118,7 @@ mod unsupported {
         Err(io::ErrorKind::Unsupported.into())
     }
 
+    #[cfg(not(all(test, target_os = "macos")))]
     pub(crate) fn bridge_peer(
         pipe: &PipeServer,
         _: &Membership,
@@ -157,9 +165,11 @@ mod unsupported {
     }
 }
 
-#[cfg(not(windows))]
-pub(crate) use unsupported::{
-    PipeClient, bridge_peer, client_image, open_bridge, shell_connection,
-};
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) use super::claude::bridge::{PipeClient, bridge_peer, open_bridge};
+#[cfg(not(any(windows, all(test, target_os = "macos"))))]
+pub(crate) use unsupported::{PipeClient, bridge_peer, open_bridge};
 #[cfg(not(windows))]
 pub use unsupported::{PipeServer, create_owner_only, session_id};
+#[cfg(not(windows))]
+pub(crate) use unsupported::{client_image, shell_connection};
