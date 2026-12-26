@@ -611,8 +611,8 @@ isn't needed:
    pump, or a round its rules broke, stops the stream and closes its connection. The round's
    end follows its last events.
 
-Saved history uses the Responses error code or HTTP 401, and the Anthropic Messages
-authentication and billing categories, instead of deriving a cause from the notice text.
+Saved history uses closed Responses codes, Messages categories and Claude Code assistant
+errors, never the notice text. A code alone proves nothing about delivery.
 The Messages 401 keeps the post's exact send key as it retires the credential. Claude Code's
 sign-out is only a confirmed Status result after the seed.
 
@@ -662,9 +662,9 @@ on:
 |---|---|
 | `stream_event` `content_block_delta` with `text_delta` | `TextDelta`; text comes only from here, so without `--include-partial-messages` an answer is empty. Text that opens a records envelope (`{"records"`, after an optional ```` ``` ```` or ```` ```json ```` fence) is never passed on: the same line yields the text before it and ends the question with `Claude(ClaudeCodeDrawAsText)` and no usage (`Last`, or `End` when nothing came before it). Only launches that offer tools check, so a tool-free job may quote records. While a delta's tail could still become an opener, at most `MAX_HELD_TEXT` (26 bytes) waits |
 | `stream_event` `content_block_stop` | after a block that passed on or held text, the held tail of a text block that never opened an envelope, then `TextClosed`, as the Anthropic key's engine sends it. The coordinator turns the close into a paragraph break and speaks a spoken run's tail |
-| `assistant`, `user`, `system:status`, `system:api_retry` | ignored; `assistant` repeats streamed text. After a pictured seed, a structured `user` image echo fails the stream without returning its payload |
+| `assistant`, `user`, `system:status`, `system:api_retry` | ignore repeated text. Keep a known top-level `assistant.error` only until the result or next message. After a pictured seed, a structured `user` image echo fails the stream without returning its payload |
 | `stream_event` `message_start` | one native request; the first one's usage is kept for the prompt-cache decision. A 9th fails the question with `TurnCap` and marks the version's turn cap broken |
-| `result` | `Usage { whole, first_request }`, then `Completed`, `Failed(TurnCap)` for `error_max_turns` (the cap working, not broken), or `Failed(Provider)`; anything after it is ignored |
+| `result` | `Usage { whole, first_request }`, then `Completed`, `Failed(TurnCap)` for `error_max_turns` (the cap working, not broken), or a provider failure with the closed assistant error if known; anything after it is ignored |
 | EOF before a result | `Truncated` |
 
 Content blocks are a series, one at a time: Anthropic's streaming docs give each block its own

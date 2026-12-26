@@ -1172,12 +1172,18 @@ of 2, 256 and 2,048 points, and a sampler's worst case of a new point on every f
 
 Screen marks stay up only while nothing may have changed the screen
 ([Screen scenes in the shell](scene.md#screen-scenes-in-the-shell)). What tells the
-watch on Windows is shell-core's `platform/windows/screen_watch.rs`, beside the `Sources` trait
-it implements, so any shell can start it. The GPUI shell makes it with a wake (`Wake`, an
+watch on Windows is shell-core's `platform/windows/screen_watch.rs`, and on the Mac
+`platform/macos/screen_watch.rs` ([The Mac's sources](#the-macs-sources)), each beside the
+`Sources` trait it implements, so any shell can start it. The GPUI shell makes it with a wake (`Wake`, an
 `Arc<dyn Fn()>`) that queues a `PresenceEvent::ScreenWoke`, and `Presenter::watch_sources`
 installs it once when a Windows presence is created. The shell's keyboard arm, proxy and overlay
 call its `heard` and `changed`.
-The Windows platform guard stays: other platforms install no source, so the watch refuses
+Which bit an event sets is one rule for every system, `platform/screen_watch/rule.rs`: a
+held talk key's repeats, the app the watch began over, and a click or a foreground notice that
+only refuses a pending capture. Each system's module reads what its system knows (the app or
+window in front, its process) and hands it to that rule. The rule is built for Windows and the Mac,
+the systems with sources.
+The GPUI shell's Windows guard stays: it installs no source elsewhere, so there the watch refuses
 and a screen scene is skipped. There is no evidence-only feature or launch switch. The
 former check-shipped task was removed with its now-empty evidence-feature list; clean builds
 still use the shell and brain packages with default features, with release validation separate
@@ -1263,6 +1269,51 @@ Run natively so far: the two ignored tests in `sources_tests.rs`, once each on W
 nothing; the other sees the registration go with the window. An isolated native shell test
 also exercised watch start and stop and mark expiry. These tests did not use real input or
 run a normal product session.
+
+### The Mac's sources
+
+`platform/macos/screen_watch.rs` holds the same contract with what macOS tells an app that has
+Input Monitoring and nothing more. Everything is heard on the main thread, nothing runs on a
+timer, and no source asks for a permission. Every source but the keys is attached at `start`
+and dropped at `stop`, all or none.
+
+| Source | Heard by | Registered | Counts when |
+|---|---|---|---|
+| Keys | The hold's own event tap (`macos/keys.rs`), which hands each event it decodes to the rule before the hold's delivery. There is no second tap | While the tap lives; inert unless a watch is armed | A key goes down while none of Kumochi's windows is key (`NSApplication.keyWindow`). The tap decodes no repeat, so a held talk key adds nothing |
+| Sleep, session, lost keys | The tap's `Reset`: will-sleep, the session resigning, a disabled tap, a revoked grant, the tap's drop. The watch adds no notice of its own for the first two | While the tap lives | Always |
+| Mouse | One global monitor (`NSEvent.addGlobalMonitorForEvents`) of button-down and scroll. AppKit sends it only other apps' events | `start` to `stop` | A scroll is a change. A press sets the click bit under `KeepShownMarksOnClick`, the change bit otherwise. A move, a drag and a button coming up aren't in the mask |
+| App in front | `NSWorkspaceDidActivateApplicationNotification`; `start` also reads the frontmost app once, which is no notice | `start` to `stop` | As on Windows, under `app_switch::Over`. The frontmost app is read when the notice is delivered |
+| Space, screens asleep | `NSWorkspaceActiveSpaceDidChangeNotification`, screens-did-sleep | `start` to `stop` | Always, as a change: the app in front can be the same on the next Space, over another desktop |
+| Display | `DisplayWatch` (`NSApplicationDidChangeScreenParametersNotification`) | `start` to `stop` | Always |
+
+- **`start`** says `NotNow`, and attaches nothing, unless the tap hears what is typed
+  (`keys::hears`): it lives, it still has its keys, its port is enabled, Input Monitoring reads
+  granted now, and secure input is off. The grant and the port are read without asking and
+  without acting: a revoke or a disabled port can come before its notice does. A quiet keyboard
+  says nothing otherwise, and one of Kumochi's panels hands the keys back to the app behind it
+  with no notice. It says `NotNow` too off the main thread or when AppKit gives no monitor. It
+  never says `Gone`: secure input passes, and keys lost for good already fail the release in
+  the pump (`KeysLost`).
+- **No held key is exempt.** Windows arms the rule with the talk keys the release still had
+  down, whose repeats are the hold's. The Mac's tap decodes no repeat, and a key that came up
+  between the release and the start was heard by no watch, so the Mac arms with none: the next
+  press of any key is a fresh one.
+- **One watch, one route.** `start` makes the closure its sources report to and hands them only a
+  weak reference. `stop` drops the closure with the sources, so a notice or an event that
+  arrives later reaches nothing, and never a newer watch's bit. The tests drive this with a
+  scripted `Native`: a whole and a partial start, a deaf tap, a stale report after a
+  replacement, and what `stop` and a drop leave attached.
+- **Another window of the app in front.** A person brings one forward with a key or a press,
+  which is heard. macOS tells nobody when one comes forward by itself, and nothing here polls.
+  So NativeShell's pump reads the frontmost ordinary window of another app at the release and
+  again before that release's first mark (`Watch::FRONT_WINDOW`, shell-core's
+  `macos::front_window`: the window list's number, owner and layer, never a title), and reports
+  a difference with `Presenter::screen_changed`. Once the marks show, the window is forgotten
+  and nothing is read again. The read gives none when the list is empty or
+  one of its entries can't be read, since that entry may be the window in front; the list holds
+  only windows on screen, so the optional on-screen flag isn't asked for. A window it can't
+  read counts as changed. What this leaves over is in
+  [screen.md](screen.md#what-the-macs-screen-watch-leaves-over).
 
 ## Held words after a lost brain
 

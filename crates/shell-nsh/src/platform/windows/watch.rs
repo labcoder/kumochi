@@ -1,103 +1,31 @@
-//! The UI thread owns the native sources; only a sticky change bit crosses to the pump.
-
-use std::cell::RefCell;
-use std::sync::Arc;
+//! What the dock watches on Windows. The screen watch's sources are the UI thread's
+//! (`platform/screen_watch.rs`); the host's display is told here.
 
 use async_channel::Sender;
 use kumochi_protocol::geometry::monitor::Monitor;
 use kumochi_protocol::geometry::{DisplayId, PhysicalPoint, PhysicalRect, ReleasePointer};
 use kumochi_shell_core::platform::presence;
-use kumochi_shell_core::platform::screen_watch::{
-    Changed, MouseTriggers, ScreenSources, Sources, Unstarted,
-};
 use windows::Win32::UI::WindowsAndMessaging::{WM_DISPLAYCHANGE, WM_DPICHANGED, WM_NCDESTROY};
 
 use super::binding;
+use crate::platform::screen_watch;
 use crate::platform::shell::{NativeEvent, WatchAsk};
 
-#[derive(Default)]
-pub(super) struct Display(RefCell<Option<Changed>>);
+pub(super) use crate::platform::screen_watch::Display;
 
 impl Display {
-    pub(super) fn ensure_placed(&self) {
-        if self.0.borrow().is_none() {
-            self.placed();
-        }
-    }
-
-    pub(super) fn placed(&self) {
-        let next = Changed::default();
-        if let Some(old) = self.0.replace(Some(next.clone())) {
-            old.set();
-        }
-        binding::tell(NativeEvent::Display(next));
+    /// The dock's display marker, told through the binding's route.
+    pub(super) const fn told() -> Self {
+        Self::new(binding::tell)
     }
 
     pub(super) fn message(&self, message: u32) {
         match message {
-            WM_DISPLAYCHANGE | WM_DPICHANGED if self.0.borrow().is_some() => self.placed(),
+            WM_DISPLAYCHANGE | WM_DPICHANGED => self.changed(),
             WM_NCDESTROY => self.end(),
             _ => {}
         }
     }
-
-    pub(super) fn end(&self) {
-        if let Some(old) = self.0.take() {
-            old.set();
-            binding::tell(NativeEvent::ScreenWoke);
-        }
-    }
-}
-
-thread_local! {
-    static SOURCES: RefCell<Option<ScreenSources>> = const { RefCell::new(None) };
-}
-
-pub(super) fn prepare(route: &Sender<NativeEvent>) {
-    SOURCES.with_borrow_mut(|sources| {
-        sources.get_or_insert_with(|| {
-            let route = route.clone();
-            ScreenSources::with_triggers(
-                Arc::new(move || {
-                    route.try_send(NativeEvent::ScreenWoke).ok();
-                }),
-                MouseTriggers::KeepShownMarksOnClick,
-            )
-        });
-    });
-}
-
-pub(super) fn run(ask: WatchAsk, route: &Sender<NativeEvent>) {
-    SOURCES.with_borrow_mut(|sources| answer(ask, sources.as_mut(), route));
-}
-
-fn answer(ask: WatchAsk, mut sources: Option<&mut impl Sources>, route: &Sender<NativeEvent>) {
-    let reply = match ask {
-        WatchAsk::Start {
-            lease,
-            held,
-            changed,
-        } => {
-            let started = if changed.is_set() {
-                Err(Unstarted::NotNow)
-            } else {
-                sources
-                    .as_deref_mut()
-                    .map_or(Err(Unstarted::NotNow), |s| s.start(changed, held))
-            };
-            Some(NativeEvent::WatchStarted { lease, started })
-        }
-        WatchAsk::Stop => None,
-    };
-    if reply.is_none_or(|event| route.try_send(event).is_err())
-        && let Some(sources) = sources
-    {
-        sources.stop();
-    }
-}
-
-pub(super) fn shutdown() {
-    SOURCES.with_borrow_mut(Option::take);
 }
 
 impl crate::platform::Watch for super::Windows {
@@ -105,15 +33,15 @@ impl crate::platform::Watch for super::Windows {
     type Unwatched = super::backdrop::Unwatched;
 
     fn screen_prepare(route: &Sender<NativeEvent>) {
-        prepare(route);
+        screen_watch::prepare(route);
     }
 
     fn screen_run(ask: WatchAsk, route: &Sender<NativeEvent>) {
-        run(ask, route);
+        screen_watch::run(ask, route);
     }
 
     fn screen_shutdown() {
-        shutdown();
+        screen_watch::shutdown();
     }
 
     fn fullscreen_start(_route: &Sender<NativeEvent>) {
@@ -164,8 +92,6 @@ impl crate::platform::Watch for super::Windows {
 
 #[cfg(test)]
 mod tests {
-    use kumochi_protocol::message::LeaseGeneration;
-    use kumochi_shell_core::input::TalkHeld;
     use windows::Win32::UI::Controls::{WM_MOUSEHOVER, WM_MOUSELEAVE};
     use windows::Win32::UI::WindowsAndMessaging::WM_MOUSEMOVE;
 
@@ -180,89 +106,11 @@ mod tests {
     }
 
     #[test]
-    fn the_ui_acknowledges_the_synchronous_source_result_and_stops_if_the_pump_is_gone() {
-        struct Source {
-            grant: Result<(), Unstarted>,
-            listening: bool,
-        }
-        impl Sources for Source {
-            fn start(&mut self, _: Changed, _: TalkHeld) -> Result<(), Unstarted> {
-                self.listening = self.grant.is_ok();
-                self.grant
-            }
-            fn stop(&mut self) {
-                self.listening = false;
-            }
-        }
-        let (route, events) = async_channel::unbounded();
-        let lease = LeaseGeneration(7);
-        for (grant, cancelled, expected) in [
-            (Err(Unstarted::NotNow), false, Err(Unstarted::NotNow)),
-            (Err(Unstarted::Gone), false, Err(Unstarted::Gone)),
-            (Ok(()), false, Ok(())),
-            (Ok(()), true, Err(Unstarted::NotNow)),
-        ] {
-            let mut source = Source {
-                grant,
-                listening: false,
-            };
-            let changed = Changed::default();
-            if cancelled {
-                changed.set();
-            }
-            let start = WatchAsk::Start {
-                lease,
-                changed,
-                held: TalkHeld::default(),
-            };
-            answer(start, Some(&mut source), &route);
-            let NativeEvent::WatchStarted {
-                lease: ack,
-                started,
-            } = events.try_recv().expect("ack")
-            else {
-                panic!("expected the start result")
-            };
-            assert_eq!(
-                (ack, started, source.listening),
-                (lease, expected, expected.is_ok())
-            );
-            answer(WatchAsk::Stop, Some(&mut source), &route);
-            assert!(!source.listening);
-        }
-        let unprepared = WatchAsk::Start {
-            lease,
-            changed: Changed::default(),
-            held: TalkHeld::default(),
-        };
-        answer(unprepared, None::<&mut Source>, &route);
-        assert!(matches!(
-            events.try_recv(),
-            Ok(NativeEvent::WatchStarted {
-                started: Err(Unstarted::NotNow),
-                ..
-            })
-        ));
-        drop(events);
-        let mut source = Source {
-            grant: Ok(()),
-            listening: false,
-        };
-        let start = WatchAsk::Start {
-            lease,
-            changed: Changed::default(),
-            held: TalkHeld::default(),
-        };
-        answer(start, Some(&mut source), &route);
-        assert!(!source.listening);
-    }
-
-    #[test]
     fn hover_keeps_the_same_display_but_display_changes_invalidate_it_immediately() {
-        let display = Display::default();
-        display.placed();
+        let display = Display::told();
+        display.ensure_placed();
         for message in [WM_DISPLAYCHANGE, WM_DPICHANGED, WM_NCDESTROY] {
-            let current = display.0.borrow().clone().expect("current display");
+            let current = display.current().expect("current display");
             for hover in [WM_MOUSEMOVE, WM_MOUSEHOVER, WM_MOUSELEAVE] {
                 display.message(hover);
                 assert!(!current.is_set());
@@ -270,6 +118,6 @@ mod tests {
             display.message(message);
             assert!(current.is_set());
         }
-        assert!(display.0.borrow().is_none());
+        assert!(display.current().is_none());
     }
 }

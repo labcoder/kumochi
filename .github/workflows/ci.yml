@@ -109,7 +109,7 @@ jobs:
         with:
           tool: cargo-deny@0.20.2
       - run: cargo fmt --all --check
-      # kumochi-shell-nsh is gated in its own steps, so NativeShell's features stay out of the shipped crates' gates.
+      # kumochi-shell-nsh is gated in its own steps, so the other crates are also checked without NativeShell's features.
       - name: Deny (shared crates)
         run: cargo deny --locked --exclude kumochi-shell-nsh check
         if: steps.select.outputs.deny == 'true'
@@ -269,6 +269,7 @@ jobs:
           mkdir -p examples/gallery
           cp -R "${fonts[0]}" examples/gallery/
           cargo test -p nsh-platform-windows --locked --lib -- scroll::tests:: \
+            input::tests::removing_a_button_inside_a_selection_area_still_cancels_its_press \
             file_requests::tests \
             system::tests::the_environment_keeps_the_systems_scheme_under_the_apps_appearance \
             text_input::sensitive text_input::tests::rich_text_ \

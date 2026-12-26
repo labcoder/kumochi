@@ -1,6 +1,6 @@
 [package]
 name = "kumochi-shell-nsh"
-description = "Kumochi's NativeShell shell, kumochi-nsh: the shell that will replace the GPUI one."
+description = "Kumochi's shell, kumochi-nsh, built on NativeShell: everything the user sees, hears and touches."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

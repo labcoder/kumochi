@@ -321,12 +321,13 @@ pub(crate) fn free_card_memory() -> Option<u64> {
 #[cfg(windows)]
 pub(crate) use windows::free_card_memory;
 
+pub(crate) mod claude;
 mod connected_shell;
 #[cfg(any(windows, target_os = "macos", test))]
 mod counter;
 mod erase_files;
 #[cfg_attr(
-    all(not(windows), not(test)),
+    not(any(windows, test, speech_leaf_fixture)),
     expect(
         dead_code,
         reason = "the Mac speech load policy is its first caller (G4)"
@@ -447,6 +448,18 @@ pub(crate) const fn store_held() -> bool {
     false
 }
 
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) use macos::held_store::FAIL_PURGE_SYNC;
+
+/// Orders a held store's name changes before the next write or cleanup receipt. Windows moves
+/// write through, and an unbound Unix scratch replacement carries its own barrier.
+pub(crate) fn confirm_purge(db: &std::path::Path) -> std::io::Result<()> {
+    if store_held() {
+        confirm_file(db)?;
+    }
+    Ok(())
+}
+
 /// Whether nothing is named `path`, not following a link there; an entry that can't be checked
 /// may be there.
 #[cfg(any(unix, windows))]
@@ -519,12 +532,14 @@ pub use process::{
     containment, launch_detached, spawn, system_env,
 };
 pub(crate) use process::{HelpersJob, LeafLaunch, admit_helpers};
+#[cfg(not(target_os = "macos"))]
+pub(crate) use protected::private_dir;
 pub(crate) use protected::{
     Left, PartialFile, Untrusted, check_model_final, create_model_dir, create_model_write,
     discard_model, discard_model_partial, hold_chain, hold_model_chain, hold_model_creation,
     hold_or_create_plain, hold_plain, keep_model_final, mark, mark_len, marker, model_file,
-    model_final, open_model_write, owner_only_dir, private_dir, publish_model, remove_model_entry,
-    remove_tree, resume_model_write, unmark, validate_model_path,
+    model_final, open_model_write, owner_only_dir, publish_model, remove_model_entry, remove_tree,
+    resume_model_write, unmark, validate_model_path,
 };
 pub use runtime_admission::{Mode, admits_parent_bound, supports};
 #[cfg(windows)]

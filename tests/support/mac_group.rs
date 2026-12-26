@@ -135,7 +135,10 @@ impl Drop for Group {
     }
 }
 
-fn before<T>(by: Instant, mut poll: impl FnMut() -> io::Result<Option<T>>) -> io::Result<T> {
+pub(crate) fn before<T>(
+    by: Instant,
+    mut poll: impl FnMut() -> io::Result<Option<T>>,
+) -> io::Result<T> {
     while Instant::now() < by {
         match poll() {
             Ok(Some(value)) if Instant::now() < by => return Ok(value),

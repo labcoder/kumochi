@@ -1803,6 +1803,26 @@ fn a_link_that_fails_otherwise_keeps_the_old_store() {
 }
 
 #[test]
+fn a_move_that_took_effect_despite_an_error_keeps_the_old_copy_until_the_sweep() {
+    let scratch = Scratch::new("move-uncertain");
+    let mut store = Store::open(&scratch.db()).expect("store");
+    owed_purge(&mut store);
+    let kept = store.pages().search_ids("kept").unwrap();
+    assert_eq!(kept.len(), 1);
+    let copy = clean_copy(&store);
+    let result = store.swap_with(&copy, |db, old| {
+        crate::platform::link_file(db, old)?;
+        crate::platform::replace_file(&beside(db, ".purge-clean"), db)
+    });
+    assert!(matches!(result, Err(StoreError::Purge(_))));
+    assert!(beside(&scratch.db(), ".purge-old").exists());
+    assert!(!store.purge_pending());
+    assert_eq!(store.pages().search_ids("kept").unwrap(), kept);
+    store.leftovers().remove().unwrap();
+    assert_eq!(purge_files(&scratch.db()), Vec::<PathBuf>::new());
+}
+
+#[test]
 #[cfg(windows)]
 fn a_move_that_fails_after_the_link_keeps_the_old_store_under_one_name() {
     use std::os::windows::fs::OpenOptionsExt as _;

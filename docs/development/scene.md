@@ -2860,8 +2860,9 @@ to desktop annotations, never ordinary contained drawings.
 
 - **The watch** (`presenter/watch.rs`) is plain state with no clock and no system call. The
   presenter owns it, feeds it events and does the clearing it answers.
-- **The sources** (`platform/screen_watch.rs`) are the platform's; the Windows ones are in
-  [presence.md](presence.md#the-screen-watchs-sources-evidence-builds-only). `Sources::start` receives
+- **The sources** (`platform/screen_watch.rs`) are the platform's; the Windows and Mac ones are in
+  [presence.md](presence.md#the-screen-watchs-sources). Which bit an event
+  sets is shared (`platform/screen_watch/rule.rs`). `Sources::start` receives
   `Changed`, and between `start` and `stop` a source sets it: for a key going down in another
   process's window, the wheel turning, a mouse button going down, another app coming to the
   front, a lock, a desktop switch, a suspend, or a display change. Never for a pointer move.
@@ -2886,7 +2887,9 @@ to desktop annotations, never ordinary contained drawings.
   limit has already taken, even when the wake or the watchdog is still queued behind it.
   With no sources listening that check is one read. A wake carries nothing and only has the
   bit read. `screen_changed` is for an event the shell itself knows of, the next hold's
-  recognition and a press of Esc, and is the only call of the presenter's that sets the bit. Sources run only
+  recognition, a press of Esc and, on the Mac, another window read in front before a release's
+  first mark ([presence.md](presence.md#the-macs-sources)), and is the only call of the
+  presenter's that sets the bit. Sources run only
   while a change still matters.
 
 ```mermaid

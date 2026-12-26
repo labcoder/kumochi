@@ -1,7 +1,8 @@
 # macOS bundles
 
 A signed, provisioned bundle is the only way the brain gets its data protection keychain groups
-on macOS: an unsigned or ad-hoc Cargo build can't hold them, so it stays refused. `cargo xtask
+on macOS: an unsigned or ad-hoc Cargo build can't hold them, so its shell opens but starts no
+brain, and its brain refuses before it makes or locks a data folder. `cargo xtask
 mac-bundle` builds that bundle for the Dev edition by default. It's for development on a Mac
 you've provisioned. `--beta` stages the distinct Release edition with a Developer ID Application
 certificate and two Release Developer ID profiles. That is packaging only: the Release shell and
@@ -9,8 +10,8 @@ parent-bound brain still refuse to start, even if signed. The task does not acqu
 or profiles. The existing beta notarization path still requires its own notary credentials
 ([Notarization](#notarization)).
 Dev carries the GPUI shell unless `--shell nsh` asks for the NativeShell shell
-([shell-nsh.md](shell-nsh.md)). Release only stages NativeShell, which already refuses Release
-at startup. A NativeShell Dev bundle starts its Dev brain. With `--first-light` it also builds
+([shell-nsh.md](shell-nsh.md)). Release only stages NativeShell, which refuses Release at
+startup on the Mac. A NativeShell Dev bundle starts its Dev brain. With `--first-light` it also builds
 the brain's and the NativeShell shell's
 default-off `first-light` features, which add the offline drawing replay; that flag needs
 `--shell nsh` and is refused with `--beta`. `--key-paste`, only with `--first-light`, also
@@ -27,13 +28,13 @@ in [Engines](engines.md).
 
 ## Dormant speech leaf check
 
-`--speech-leaf-fixture` selects only the brain's default-off `speech-leaf-fixture` feature
+`--speech-leaf-fixture` alone selects the brain's default-off `speech-leaf-fixture` feature
 in a debug Dev bundle. It excludes `--beta`, `--first-light`, `--key-paste` and
 `--live-budget`. It does not change provisioning, bundle identity, hardened runtime or the
 bare brain's exit-69 check. It is not a distribution mode.
 
-For a **packaging check only**, add `--shell nsh --speech-libraries <dir>` to
-`--speech-leaf-fixture`. The packaging check has run only on arm64 macOS 26.
+For the **signed package check**, add `--shell nsh --speech-libraries <dir>` to
+`--speech-leaf-fixture`. The signed package check has run only on arm64 macOS 26.
 Point `<dir>` at the local `lib` directory from the [pinned archive](voice-natives.md#offline-mac-arm64-abi-fixture).
 Use a new absolute `--out` on private local APFS, with a physical parent outside synced
 folders and no inherited ACL. No other writer may change the inputs or staging tree. The task
@@ -43,43 +44,97 @@ The task signs both libraries, then signs the nested brain with a
 [library constraint](https://developer.apple.com/documentation/security/defining-launch-environment-and-library-constraints),
 then signs the shell. It checks the signed constraint and both sealed file pins before the
 usual bare launch. No download, speech request or library load is part of packaging.
-Omit `--speech-libraries` for the original empty control. The test below still exercises
-only worker admission and retirement, **not** the loader.
+This selects the brain's `speech-leaf-libraries` feature, which requires the pair. Omit
+`--speech-libraries` for the original empty control. Only the explicitly run signed
+package and model tests load the libraries, on the first valid `Unload` or `Load`.
+Run the empty control when you change worker admission or shutdown; it needs no libraries.
+Run the signed package check when you change signing, packaging or the library checks.
 
 Before a separately authorized signed check:
 
-1. Pin the reviewed source head and Dev fixture bundle. Set `SIGNED_SPEECH_FIXTURE_BRAIN` to the
+1. Pin the reviewed source head and Dev fixture bundle. Export `SIGNED_SPEECH_FIXTURE_BRAIN` as the
    canonical absolute path of its nested `Contents/Helpers/<brain>.app/Contents/MacOS/<brain>`,
-   not a copy or the shell. Compare `shasum -a 256 "$SIGNED_SPEECH_FIXTURE_BRAIN"` with the
-   pinned artifact hash. Use `codesign --verify --strict --deep` on the outer bundle and
-   `codesign --verify --strict` on that nested executable. With `codesign --display --verbose=4`,
-   check that its signed identifier, team and hardened runtime match the approved Dev fixture
-   receipt. The test's path check alone does not establish any of this.
-2. Set `SIGNED_SPEECH_FIXTURE_SCRATCH` to a fresh, empty, dedicated mode-0700 folder under a
+   not a copy or the shell. Set `approved_sha256` to the reviewed artifact's lowercase
+   executable hash, not one computed from the candidate. Use `codesign --verify --strict --deep`
+   on the outer bundle and `codesign --verify --strict` on that nested executable.
+   With `codesign --display --verbose=4`, check that its signed identifier, team and
+   hardened runtime match the approved Dev fixture receipt. For the package check,
+   verify the [library constraint](voice-natives.md#loading-on-each-platform)
+   and [both sealed pins](voice-natives.md#signed-mac-speech-package) too.
+2. Export `SIGNED_SPEECH_FIXTURE_SCRATCH` as a fresh, empty, dedicated mode-0700 folder under a
    canonical user-owned APFS parent, outside Application Support and file-provider paths. A
    directory directly under root-owned `/tmp` does not qualify. The held-folder check verifies
    privacy, not that the caller chose disposable scratch. Never reuse a previous scratch folder.
 
-With those checks complete and the run authorized:
+With those checks complete and the run authorized, use the feature matching the package:
 
 ```sh
+# Empty control
+printf '%s  %s\n' "$approved_sha256" "$SIGNED_SPEECH_FIXTURE_BRAIN" | shasum -a 256 -c - &&
 cargo test --locked --offline -p kumochi-brain --features speech-leaf-fixture --test entry -- \
+  --ignored --exact speech_fixture_signed_nested_brain_round_trip --nocapture
+
+# Signed package
+printf '%s  %s\n' "$approved_sha256" "$SIGNED_SPEECH_FIXTURE_BRAIN" | shasum -a 256 -c - &&
+cargo test --locked --offline -p kumochi-brain --features speech-leaf-libraries --test entry -- \
   --ignored --exact speech_fixture_signed_nested_brain_round_trip --nocapture
 ```
 
 The test starts the brain headless with an empty environment in a private process group. It
 requires a zero exit and `Unloaded; reaped; start-to-admitted-us=<micros>` before 15 seconds.
+The package check also requires the `Loaded; ` prefix. Receipts cannot substitute for
+one another. A missing, replaced or damaged library must produce no successful receipt.
 On failure it stops the owned group before reaping its leader; cleanup has a further two
 seconds. The nested leaf stays in that group, so a stopped leaf is covered by that fallback
 even when its own parent watch cannot run.
-The interval starts just before the shared supervisor spawns and ends when it returns ready. Record
-the first run of that signed artifact before warm repeats: this bounds the signing check
-from above, but is not a measurement of `SecCodeCheckValidity` alone. Compare it with the
-existing two-second admission deadline. Account for all fixture children before removing
-only the scratch directory created for this run. A failed run or group signal alone is not
-proof of cleanup; retain that scratch until custody is confirmed. No shell launch, profile,
-credentials, model, microphone or network is involved. Same-image exec ordering and lock
-recovery are separate checks.
+The interval starts just before the shared supervisor spawns and ends when it returns ready.
+It covers admission only, not the later package check. Record the first run before warm
+repeats and compare it with the two-second admission deadline. Account for all fixture
+children before removing only the scratch directory created for this run. A failed run
+or group signal alone is not proof of cleanup; retain scratch until custody is confirmed.
+Neither check needs a shell launch, profile, credentials, model, microphone or network.
+Same-image exec ordering and lock recovery are separate checks.
+
+### Signed model loop
+
+Use the signed package checks and fresh scratch above. Before this run only, stage the four
+`VoicePart::SpeechInput` files under `$SIGNED_SPEECH_FIXTURE_SCRATCH/<Dev data folder>/models/speech-input`.
+Use `DATA_DIR` for this build, not a path under Application Support. Verify each size and SHA-256
+against `protocol::voice`. Use private 0700 folders and single-link 0400 regular files, all owned
+by this user with no ACL. No other writer may change the files or names during the run.
+
+```sh
+printf '%s  %s\n' "$approved_sha256" "$SIGNED_SPEECH_FIXTURE_BRAIN" | shasum -a 256 -c - &&
+cargo test --locked --offline -p kumochi-brain --features speech-leaf-libraries --test entry -- \
+  --ignored --exact speech_fixture_signed_model_round_trip --nocapture
+```
+
+The driver adds `--decode` after the scratch path. It requires
+`Decoded; Unloaded; reloaded; reaped; start-to-admitted-us=<micros>` and zero exit
+within 90 seconds: two 30-second loads, two parallel decode pairs, two 5-second unloads,
+two post-unload probes, admission and shutdown. This still times only admission.
+The [worker check](voice.md#the-speech-worker) uses synthetic silence and discards the
+results. It does not test recognition quality, microphone capture or product activation.
+
+### Manual library-constraint omission check
+
+Run only in an authorized signing session. Use the paired check above first. Keep
+the omission variation outside the product: there is no option to weaken signing.
+
+1. Copy the sealed bundle to fresh private staging. Use a private diagnostic build
+   of the same helper source. Keep the signed dylibs, their recorded pins, profiles
+   and entitlements byte-identical. In the policy omit only sherpa's
+   CodeDirectory hash from the helper's library constraint, leaving the team and
+   ORT hash. Sign the helper and then the shell with the same identity and runtime.
+2. Repeat strict verification, check the embedded constraint (not just the input
+   plist) and pin the new signed executable independently. Use the same headless
+   launch, one valid `Unload`, a fresh scratch folder and the same deadline.
+3. With private test instrumentation, time authentication from parent lookup through
+   the last name check, before loading. Require both pins, the first open and API 28
+   telemetry-off to pass. Clear `errno` before sherpa's actual load, require `dlopen`
+   to return null and sample `EPERM` immediately. Record only the stage and numbers.
+   Require no successful reply, exit 70, confirmed reap and a free lock. An earlier
+   refusal, a timeout or a failed test alone does not prove enforcement.
 
 ## First-light Anthropic API key check
 

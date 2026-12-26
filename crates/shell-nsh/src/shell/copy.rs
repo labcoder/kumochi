@@ -265,6 +265,24 @@ impl<'a> Key<'a> {
                     Some(ErrorKey::UsageLimit) => Text::PeekChatGptLimit,
                     Some(ErrorKey::AnthropicKeyRejected) => Text::PeekAnthropicKeyRejected,
                     Some(ErrorKey::AnthropicCredit) => Text::PeekAnthropicCredit,
+                    Some(ErrorKey::ChatGptPlanOffline) => Text::PeekChatGptPlanOffline,
+                    Some(ErrorKey::ChatGptUnsupported) => Text::PeekChatGptUnsupported,
+                    Some(ErrorKey::ChatGptInvalid) => Text::PeekChatGptInvalid,
+                    Some(ErrorKey::AnthropicSpendLimit) => Text::PeekAnthropicSpendLimit,
+                    Some(ErrorKey::AnthropicBilling) => Text::PeekAnthropicBilling,
+                    Some(ErrorKey::AnthropicPermission) => Text::PeekAnthropicPermission,
+                    Some(ErrorKey::AnthropicTooLarge) => Text::PeekAnthropicTooLarge,
+                    Some(ErrorKey::AnthropicInvalid) => Text::PeekAnthropicInvalid,
+                    Some(ErrorKey::AnthropicBusy) => Text::PeekAnthropicBusy,
+                    Some(ErrorKey::ClaudeCodeBilling) => Text::PeekClaudeCodeBilling,
+                    Some(ErrorKey::ClaudeCodeAuth) => Text::PeekClaudeCodeAuth,
+                    Some(ErrorKey::ClaudeCodeAccess) => Text::PeekClaudeCodeAccess,
+                    Some(ErrorKey::ClaudeCodeRateLimited) => Text::PeekClaudeCodeRateLimited,
+                    Some(ErrorKey::ClaudeCodeInvalid) => Text::PeekClaudeCodeInvalid,
+                    Some(ErrorKey::ClaudeCodeOverloaded) => Text::PeekClaudeCodeOverloaded,
+                    Some(ErrorKey::PlanUnavailable) => Text::PeekPlanUnavailable,
+                    Some(ErrorKey::AccountMisconfigured) => Text::PeekAccountMisconfigured,
+                    Some(ErrorKey::AnthropicRateLimited) => Text::PeekAnthropicRateLimited,
                     Some(ErrorKey::AnthropicRetention) => Text::PeekAnthropicRetention,
                     Some(ErrorKey::ClaudeCodeSignedOut) => Text::PeekClaudeSignedOut,
                     Some(ErrorKey::ModelUnavailable) => Text::PeekModelUnavailable,
@@ -284,7 +302,6 @@ impl<'a> Key<'a> {
                 key.first,
                 Text::PeekChatGptSignedOut
                     | Text::PeekAnthropicKeyRejected
-                    | Text::PeekAnthropicCredit
                     | Text::PeekClaudeSignedOut
                     | Text::PeekConnectionNeeded
             ) {
@@ -333,7 +350,7 @@ impl<'a> Key<'a> {
         clippy::fn_params_excessive_bools,
         reason = "whether plain Esc is held, which the pump reads from its Esc role"
     )]
-    pub(super) fn escape(self, control: Option<Escape>, held: bool) -> Self {
+    pub(super) fn escape(self, control: Option<(Escape, u64)>, held: bool) -> Self {
         if held && self.first == Text::KumoSpeaking {
             return Self {
                 first: Text::PeekSpeakingEscape,
@@ -341,15 +358,15 @@ impl<'a> Key<'a> {
             };
         }
         let word = match control {
-            Some(Escape::Stop) => Text::Stop,
-            Some(Escape::Clear) => Text::Clear,
+            Some((Escape::Stop, _)) => Text::Stop,
+            Some((Escape::Clear, _)) => Text::Clear,
             _ => return self,
         };
         Self {
             hint: None,
             second: Some(word),
             model: Cow::Borrowed(""),
-            action: control.map(Action::Escape),
+            action: control.map(|(shown, pair)| Action::Escape(shown, pair)),
             ..self
         }
     }
@@ -623,7 +640,9 @@ mod tests {
 
         #[cfg(windows)]
         pub(crate) fn escape_for_tests(control: Escape) -> Self {
-            Key::mood(Mood::Ready).escape(Some(control), false).render()
+            Key::mood(Mood::Ready)
+                .escape(Some((control, 1)), false)
+                .render()
         }
     }
 
@@ -633,7 +652,7 @@ mod tests {
     fn a_warned_hold_names_the_task_it_stops_in_place_of_the_control() {
         let key = |task| {
             Key::mood(Mood::Listening)
-                .escape(Some(Escape::Stop), false)
+                .escape(Some((Escape::Stop, 1)), false)
                 .stops(task)
                 .render()
         };
@@ -649,7 +668,7 @@ mod tests {
         let plain = key(None);
         assert_eq!(
             (plain.second.as_str(), plain.action),
-            ("Stop", Some(Action::Escape(Escape::Stop)))
+            ("Stop", Some(Action::Escape(Escape::Stop, 1)))
         );
     }
 
@@ -1051,8 +1070,8 @@ mod tests {
         shell.apply(fail(1, 7, ErrorKey::AnthropicCredit));
         assert_lines(
             &mut shell,
-            "Your Anthropic account is out of credit.",
-            "Check your connections.",
+            "You're out of API credit. Check Billing in the Claude Console.",
+            "",
             None,
             true,
         );
@@ -1063,6 +1082,16 @@ mod tests {
             lines(&mut shell).map(|copy| copy.first),
             Some("This model needs 30-day data retention on.".into())
         );
+        shell.apply(fail(1, 9, ErrorKey::AnthropicSpendLimit));
+        assert_lines(
+            &mut shell,
+            "You've reached your Anthropic spending limit. Check Spend limits in the Claude Console.",
+            "",
+            None,
+            true,
+        );
+        shell.apply(fail(1, 10, ErrorKey::AnthropicSpendLimit));
+        assert_eq!(lines(&mut shell), None, "the same words stay on screen");
     }
 
     #[test]

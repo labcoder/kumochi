@@ -6,7 +6,7 @@ press also stops it. A press that cancels held input belongs to that hold and do
 an unrelated ordinary drawing. Annotation expiry after 60 seconds does not apply to contained
 drawings.
 
-In NativeShell, while a drawing from history is coming or shown again (**Show drawing**), Esc
+While a drawing from history is coming or shown again (**Show drawing**), Esc
 takes it down and does nothing else: it doesn't stop an answer, clear a drawing or close the
 panel. One press is not the drawing's: an Esc from another app while a spoken reply plays stops
 that speech, as below, and the drawing stays. One that couldn't be shown takes no press, and the
@@ -25,26 +25,22 @@ Otherwise, Esc does one thing at a time, in this order:
    With no drawing left to finish, that Esc does the next thing below.
 2. Otherwise, if a drawing is on screen, it clears. The answer's text stays. That includes
    drawings still coming back after a reconnect: they don't come back.
-3. Otherwise, it cancels an active inline rename, Settings field edit or
-   [onboarding](onboarding.md) name edit, without saving. Stopping work or clearing a drawing
-   leaves the edit intact.
-4. Otherwise, it closes the focused typing box, Tasks or Settings panel, or the onboarding
-   window until you next start Kumochi. After cancelling an edit, another Esc closes the panel.
+3. Otherwise, it closes the panel, or [Welcome](onboarding.md) until you next start Kumochi.
+
+In a Settings name or **How Kumo should help** you're editing, Esc first puts the saved text back, and
+the next one follows the order above. To leave a task's **Rename**, choose **Cancel**.
 
 Esc doesn't close [an answer shown in the peek](voice.md#when-the-answer-isnt-read-aloud): it
 closes by itself, and Esc stays with your app.
 
-Switching to another window also hides the typing box and keeps your draft, without bringing
-the previous app back. Esc and the box's close request still return focus to the previous app
-only if the box still has it.
+Switching to another window also hides the panel and keeps your draft, without bringing the previous
+app back. Esc returns focus to the previous app only if the panel still has it.
 
 Kumochi takes Esc from other apps while held speech is active or while a drawing is on screen,
-including steps shown in the open typing box. It also takes Esc while a spoken reply is playing, and
+including steps shown while Chat is open. It also takes Esc while a spoken reply is playing, and
 that press stops the speech, with the rest of the answer if it's still being written, leaving
-annotations in place. Cancelling held speech consumes that press without also dismissing the
-typing box. With a few [shortcuts of your own](shortcut.md#your-own-shortcut), the app in front gets
+annotations in place. Cancelling held speech consumes that press without also closing the
+panel. With a few [shortcuts of your own](shortcut.md#your-own-shortcut), the app in front gets
 that press too.
-If Windows won't give Kumochi the Esc key when it needs it, the dock's panel opens and stays open
-with a Stop button that does the same thing. The typing panel shows Stop too while it's open. If
-no panel opens, hover over the dock: while a drawing is on screen, its card shows Stop or Clear in
-place of its second line.
+If Windows won't give Kumochi the Esc key while a drawing is on screen, hover over the dock: its card
+shows **Stop** or **Clear** in place of its second line, and so does the tray menu.

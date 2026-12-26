@@ -1,6 +1,6 @@
 //! Parakeet and Supertonic through sherpa-onnx's C API, loaded at run time under a fixed policy (see
-//! `docs/development/voice.md`, "Speech input"). The ABI here is shared; only Windows has a load
-//! policy yet (`staging.rs`), so elsewhere nothing constructs [`Sherpa`].
+//! `docs/development/voice.md`, "Speech input"). Windows stages the DLLs; the Mac fixture checks
+//! this ABI on its resident signed pair and can reuse it across recognizers.
 //!
 //! Nothing here is `Send`: the libraries, the recognizer, its streams and their results all live
 //! on the thread that loaded them, and each guard borrows from the one that made it, so the borrow
@@ -34,7 +34,11 @@ use self::abi::{
 use super::Untrusted;
 use super::library::{Library, RawExport};
 
+#[cfg(speech_leaf_fixture)]
+pub(crate) use super::speech_fixture::Models;
 pub(crate) use super::speech_wire::NativeError;
+#[cfg(not(speech_leaf_fixture))]
+pub(crate) type Models = Path;
 #[cfg(windows)]
 pub(crate) use staging::staging_root;
 #[cfg(windows)]
@@ -195,11 +199,15 @@ impl Fns {
         let version = unsafe { CStr::from_ptr(version) };
         // SAFETY: non-null, NUL-terminated and static, per c-api.h.
         let git_sha1 = unsafe { CStr::from_ptr(git_sha1) };
-        if version.to_bytes() != VERSION || git_sha1.to_bytes() != GIT_SHA1 {
-            return Err(NativeError::Abi);
-        }
-        Ok(())
+        release(version, git_sha1)
     }
+}
+
+fn release(version: &CStr, git_sha1: &CStr) -> Result<(), NativeError> {
+    if version.to_bytes() != VERSION || git_sha1.to_bytes() != GIT_SHA1 {
+        return Err(NativeError::Abi);
+    }
+    Ok(())
 }
 
 /// sherpa-onnx and the ONNX Runtime it imports, loaded and checked.
@@ -216,6 +224,15 @@ pub(crate) struct Sherpa {
 }
 
 impl Sherpa {
+    #[cfg(speech_leaf_fixture)]
+    pub(in crate::platform) fn resident(
+        ort: Library,
+        sherpa: impl FnOnce() -> Result<Library, NativeError>,
+    ) -> Result<Self, NativeError> {
+        telemetry::disable(&ort)?;
+        Self::new(sherpa()?, ort)
+    }
+
     /// Takes sherpa-onnx and the ONNX Runtime it imports, both loaded under the platform's policy,
     /// and resolves the exports Kumochi calls.
     fn new(sherpa: Library, ort: Library) -> Result<Self, NativeError> {
@@ -228,7 +245,7 @@ impl Sherpa {
                 return Err(error);
             }
         };
-        Ok(Self {
+        let loaded = Self {
             fns,
             _sherpa_dll: Some(sherpa),
             _ort_dll: Some(ort),
@@ -237,11 +254,16 @@ impl Sherpa {
             _release: None,
             #[cfg(all(test, windows))]
             fake: None,
-        })
+        };
+        loaded.fns.check_release()?;
+        Ok(loaded)
     }
 
     /// Creates Parakeet's recognizer from the model files in `models`.
-    pub(crate) fn recognizer(&self, models: &Path) -> Result<Recognizer<'_>, NativeError> {
+    pub(crate) fn recognizer(&self, models: &Models) -> Result<Recognizer<'_>, NativeError> {
+        #[cfg(speech_leaf_fixture)]
+        let (models, held) = models.open(&MODEL_FILES)?;
+        #[cfg(not(speech_leaf_fixture))]
         let held = super::ModelFiles::open(models, &MODEL_FILES).map_err(|error| match error {
             Untrusted::Reparse | Untrusted::Unsafe => NativeError::ModelPath,
             error => untrusted(error),
@@ -424,4 +446,30 @@ fn untrusted(error: Untrusted) -> NativeError {
 fn a_library_without_the_c_api_lacks_its_exports() {
     let library = Library::load(&super::library::tests::system_library()).expect("it loads");
     assert_eq!(Fns::resolve(&library).map(drop), Err(NativeError::Symbol));
+}
+
+#[test]
+fn both_sherpa_release_identifiers_are_required() {
+    assert_eq!(release(c"2.0.1", c"af2d8d81"), Ok(()));
+    assert_eq!(release(c"2.0.0", c"af2d8d81"), Err(NativeError::Abi));
+    assert_eq!(release(c"2.0.1", c"af2d8d80"), Err(NativeError::Abi));
+}
+
+#[cfg(speech_leaf_fixture)]
+#[test]
+fn failed_telemetry_or_a_failed_second_open_never_unloads_the_first_image() {
+    let scratch = crate::scratch::dir("speech-partial");
+    let ort = super::unix::library::tests::cold_image(&scratch, "telemetry");
+    let stopped = Sherpa::resident(Library::speech(&ort).unwrap(), || {
+        panic!("sherpa opened before telemetry was disabled")
+    });
+    assert_eq!(stopped.err(), Some(NativeError::Telemetry));
+    assert!(Library::preloaded(&ort).unwrap());
+    let first = super::unix::library::tests::cold_image(&scratch, "partial");
+    let partial = || {
+        let _first = Library::speech(&first)?;
+        Library::speech(&scratch.join("missing.dylib"))
+    };
+    assert!(partial().is_err());
+    assert!(Library::preloaded(&first).unwrap());
 }

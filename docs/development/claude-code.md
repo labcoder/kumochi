@@ -186,8 +186,9 @@ run: there's no list of versions.
   Claude Code's opener runs as a child of the launch, so it inherits this environment and the
   brain's jobs. On Windows no browser came up, either with its own `rundll32 url,OpenURL` or with
   `BROWSER` set to explorer.exe. The cause is unconfirmed (OSC-244).
-- **Ownership.** C3 returns owned `LaunchData`; C2 and C5a keep it alive and borrow it into
-  `platform::Launch` with the exe, the `work` folder, the stdio and the jobs. C3 starts nothing.
+- **Ownership.** The lane's `Run` owns the job and the root process for both calls and questions.
+  It borrows the policy's `LaunchData` into `platform::Launch` with the executable, working folder,
+  stdio and jobs. The listener shares the job for the peer check, not the process handle.
 
 ## Discovery and the lane
 
@@ -195,26 +196,25 @@ run: there's no list of versions.
 its own thread; `runtime/claude.rs` asks it for work and turns the results into
 `ClaudeCodeView`.
 
-Linux has no protected-path adapter, so holding, creating and removing Claude Code's private
-paths and markers all refuse there. macOS has the holding and checking half, in kumochi-storage.
-`hold_chain` holds the base from `/`. `owner_only_dir` makes or admits a folder owned by the
-user at mode 0700 with no ACL at all: the folder's filesec must show no entries, and its
-attribute query must leave the ACL out, which rules out an empty ACL too. A folder it made that a
-umask or an inherited ACL left unprivate is refused and stays. kumochi-storage's macOS
-`private_tree` walk is no longer called by the brain. `user_folders` is `Unsupported` on macOS,
-so a sign-in can't start there yet. The real Application Support base isn't admitted yet.
-kumochi-storage now has the macOS markers, plain holds and tree deletion (`mark`, `marker`,
-`unmark`, `hold_plain`, `hold_or_create_plain`, `remove_tree`), each tested in a temporary folder,
-but the brain's macOS facade still refuses them, so Disconnect can't finish there. Unlike
-Windows, a held file doesn't stop a rename or a deletion, and `hold_plain` must never be called on
-a file SQLite has open, since closing its descriptor drops the process's record locks on it. The Mac checks are stricter than the Windows ones on exact owner, mode and ACL, and macOS
-has nothing like integrity labels. Modes don't inherit the way a DACL does, so before Claude Code
-runs on macOS its launch must give the child, and only the child, umask 077, and must create
-Kumochi's own `mcp.json` exclusively at 0600. Before it's turned on, the base must also be shown
-to be outside file-provider storage, and Kumochi must take no POSIX record locks on any inode in
-the folder, whatever name it uses, since closing a checked file's fd would release them. The
-macOS brain has no Claude Code host. Claude Code stays off on the Mac until a check on a
-real account shows its sign-in stays in Kumochi's folder.
+Linux has no protected-path adapter. On macOS the brain uses kumochi-storage's markers,
+plain-file checks and tree deletion. The Mac lane is still dormant:
+
+- `hold_local_chain` holds the base from `/` and refuses a dataless folder or a marked iCloud
+  sync root. This is a check of the OS flags, not proof that no other software copies files.
+  A descriptor holds the object, not its name. The checks assume cooperating writers.
+  Disconnect and its retry use the ordinary protected chain: a later sync-root flag must
+  stop a start, not trap the sign-in there.
+- Before each start, `private_tree` checks the whole tree. Directories must be 0700, files 0600
+  with one link, all owned by the user with no ACL. The walk refuses links, marked sync roots
+  and dataless entries. It opens files read-only for metadata and never reads their contents.
+  Kumochi must take no POSIX record locks on those inodes, even by another name: closing a
+  descriptor can release this process's locks. Keep SQLite files outside the tree.
+- The lane takes an exclusive `flock` on the checked sibling `claude-code.lock`. Unlike a
+  session lock, it closes without unlocking, so an inherited copy keeps erase and another
+  lane out until the last holder closes. Erase uses its own handle and never lends it.
+- The bridge config is created exclusively at 0600. The child still needs its own umask 077.
+  No Mac host starts the CLI or signs in. A real-account check of isolated sign-in and removal
+  is required before enabling one.
 
 A scratch directory does not stand in for native ownership and handle checks, and there is no
 native Claude Code lane on the Linux test host. The lane and launch supervisor compile
@@ -251,7 +251,7 @@ sequenceDiagram
   bounded thin 64-bit Mach-O executable header for the current architecture. Universal images
   are not supported yet. This identifies a candidate, not a signature or a guarantee that the
   path still names the same image. No Mac startup path searches for or launches it.
-- **Before every start.** Kumochi's `claude-code` folder sits in the brain's local root: the
+- **Before every Windows start.** Kumochi's `claude-code` folder sits in the brain's local root: the
   Known Folder in an ordinary build, never `LOCALAPPDATA`, and the override pair's local half in
   Gate and debug builds, so a gate run's lock and Claude Code folder land in that run's own
   folder. The lane needs this brain's own lock on `claude-code.lock`, beside the
@@ -657,8 +657,11 @@ hears the current list if it isn't empty, and nothing before Claude Code's first
   two reach the core doesn't matter. A failed start check fails only its question: the view stays
   `Ready`, so the next question launches again. A report from an attempt that was replaced
   changes nothing, and a find leaves launches alone, so an attempt can outlive its generation.
-- **Provider failure is not a sign-out verdict.** If a seeded question returns
-  `Failed(Provider)`, record the failure before waiting for usage delivery, then
+- **Provider failure is not a sign-out verdict.** A failed result can carry forward the last
+  top-level `assistant.error` code for authentication, account access, billing, throttling,
+  overload or invalid input. A new message replaces it; a successful result ignores it.
+  Neither assistant text, result prose nor a rate-limit event is a diagnosis. For both named
+  and unnamed provider failures, record the failure before waiting for usage delivery, then
   retire its launch and ask the same lane for one `auth status --json`. The lane
   uses the earlier of the question and its owning build or job's deadline, and
   stops on cancellation or Quit. The same deadline bounds the Windows process-start

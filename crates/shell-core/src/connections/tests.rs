@@ -491,16 +491,15 @@ fn claude_key_rechecks_only_its_saved_key() {
 }
 
 #[test]
-fn checks_never_retry_credential_mutations_hidden_behind_failed_views() {
+fn a_check_never_finishes_a_sign_out_or_changes_a_saved_key() {
     let now = Instant::now();
     let mut model = opened();
     model.receive(
         &account(
             CURRENT,
-            AccountView::SignedIn {
-                plan: PlanState::Enabled,
-                email: None,
-                recovery: Some(AccountRecovery::Retry),
+            AccountView::SigningOut {
+                cleanup: Cleanup::Refused,
+                revocation_unconfirmed: false,
             },
         ),
         now,
@@ -513,6 +512,9 @@ fn checks_never_retry_credential_mutations_hidden_behind_failed_views() {
         Status::Failed,
         &[ActionKind::Disconnect],
     );
+    let finish = action(&model, now, Provider::ChatGptPlan, ActionKind::Disconnect);
+    assert_eq!(finish.label(), Text::Retry);
+    assert!(!model.check(&finish, unexpected));
     model.set_session(Some(CURRENT + 1));
     model.receive(
         &claude(CURRENT + 1, ClaudeCodeView::InUse, KeyView::Unconfirmed),
@@ -552,6 +554,136 @@ fn checks_never_retry_credential_mutations_hidden_behind_failed_views() {
         Status::Failed,
         &[ActionKind::Check, ActionKind::Disconnect],
     );
+}
+
+/// The row offers the one move its sentence names, and a press asks only for that. Mutations: leave
+/// Retry out of Check; send `SignOut` for it; label every Check alike.
+#[test]
+fn chatgpt_offers_the_recovery_its_sentence_names_and_sends_only_that() {
+    use ActionKind::{Check, Disconnect, SignIn};
+    let now = Instant::now();
+    let provider = Provider::ChatGptPlan;
+    let signed_in = |recovery| AccountView::SignedIn {
+        plan: PlanState::Enabled,
+        email: None,
+        recovery,
+    };
+    let unavailable = AccountView::SavedSignInUnavailable {
+        reason: SavedSignInFailure::Unavailable,
+        checkable: true,
+        forget: None,
+        checking: false,
+        revocation_unconfirmed: false,
+    };
+    let offline = |key| Some(UserError::new(key, vec![], vec![ErrorAction::Retry]).unwrap());
+    let cases = [
+        (
+            signed_in(Some(AccountRecovery::Retry)),
+            None,
+            vec![Check, Disconnect],
+            Text::Retry,
+            AccountOp::Retry,
+        ),
+        (
+            signed_in(None),
+            offline(ErrorKey::AccountOffline),
+            vec![Check, Disconnect],
+            Text::Retry,
+            AccountOp::Retry,
+        ),
+        (
+            CHAT_OUT,
+            offline(ErrorKey::AccountOffline),
+            vec![SignIn, Check],
+            Text::Retry,
+            AccountOp::Retry,
+        ),
+        (
+            CHAT_OUT,
+            offline(ErrorKey::RevocationBacklog),
+            vec![Check],
+            Text::Retry,
+            AccountOp::Retry,
+        ),
+        (
+            AccountView::Busy,
+            None,
+            vec![Check],
+            Text::AccountTryAgain,
+            AccountOp::Retry,
+        ),
+        (
+            unavailable,
+            None,
+            vec![Check],
+            Text::AccountCheckAgain,
+            AccountOp::CheckSavedSignIn,
+        ),
+        (
+            signed_in(Some(AccountRecovery::LoadModels)),
+            None,
+            vec![Check, Disconnect],
+            Text::AccountLoadModels,
+            AccountOp::LoadModels,
+        ),
+    ];
+    for (view, error, kinds, label, op) in cases {
+        let mut model = opened();
+        model.receive(&account(CURRENT, view.clone()), now, unexpected);
+        if let Some(error) = error {
+            model.receive(
+                &LinkEvent::Error {
+                    generation: CURRENT,
+                    error,
+                },
+                now,
+                unexpected,
+            );
+        }
+        assert_row(&model, now, provider, Status::Failed, &kinds);
+        let check = action(&model, now, provider, Check);
+        assert_eq!(check.label(), label, "{view:?}");
+        let mut sent = Vec::new();
+        assert!(model.check(&check, recorded(&mut sent)));
+        assert!(!model.check(&check, unexpected), "one press, one request");
+        assert_eq!(sent, [ControlToBrain::AccountOp(op)], "{view:?}");
+        assert_row(&model, now, provider, Status::Checking, &[]);
+    }
+}
+
+/// The control that asks first is named for what confirming it sends. Mutation: label it Disconnect
+/// whatever its request is.
+#[test]
+fn chatgpts_confirmed_control_is_named_for_the_request_it_sends() {
+    let now = Instant::now();
+    let missing = AccountView::SavedSignInUnavailable {
+        reason: SavedSignInFailure::Missing,
+        checkable: true,
+        forget: Some(4),
+        checking: false,
+        revocation_unconfirmed: false,
+    };
+    let leaving = AccountView::SigningOut {
+        cleanup: Cleanup::NotDurable,
+        revocation_unconfirmed: false,
+    };
+    for (view, label, op) in [
+        (CHAT_READY, Text::ConnectionDisconnect, AccountOp::SignOut),
+        (
+            missing,
+            Text::AccountForget,
+            AccountOp::ForgetSavedSignIn(4),
+        ),
+        (leaving, Text::Retry, AccountOp::Retry),
+    ] {
+        let mut model = opened();
+        model.receive(&account(CURRENT, view), now, unexpected);
+        let control = action(&model, now, Provider::ChatGptPlan, ActionKind::Disconnect);
+        assert_eq!(control.label(), label);
+        let mut sent = Vec::new();
+        assert!(model.disconnect_confirmed(&control, recorded(&mut sent)));
+        assert_eq!(sent, [ControlToBrain::AccountOp(op)]);
+    }
 }
 
 #[test]

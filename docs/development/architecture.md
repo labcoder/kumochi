@@ -8,11 +8,11 @@ Kumochi is built in slices. Slice 0 is the skeleton: the two processes, their pi
 
 ## The two processes
 
-Kumochi is a GPUI **shell** and a headless **brain**. The shell owns everything you touch, see and hear. The brain owns history, models and authority. The brain keeps its helpers in a Windows Job Object, so a brain crash never leaves them running.
+Kumochi is a **shell** built on NativeShell and a headless **brain**. The shell owns everything you touch, see and hear. The brain owns history, models and authority. The brain keeps its helpers in a Windows Job Object, so a brain crash never leaves them running.
 
 ```mermaid
 flowchart LR
-  subgraph Shell["kumochi.exe (GPUI)"]
+  subgraph Shell["kumochi.exe (NativeShell)"]
     In["Shortcut and Esc<br/>Raw Input"]
     Au["Mic and speakers<br/>played-sample clock"]
     Co["Conductor"]
@@ -164,6 +164,11 @@ hardens the process, adopts the inherited pair and arms the parent watch. Admiss
 and serving run on one current-thread runtime through one `Root`, which owns the stages, the
 instance attempt and the process services. The parent watch drops only after that runtime has.
 
+Admission checks this process's own entitlements before it takes custody, in every start mode. A
+build that isn't signed for this edition's instance item, as an unsigned or ad hoc one, is
+`Refused` (76) without looking up, making or locking a folder, even while another brain holds
+custody. The shell checks its own the same way before it starts a brain ([ipc](ipc.md)).
+
 Custody is the profile's one writer lock for a parent-bound start. On macOS, acquiring it admits
 the Support folder, opens or privately creates the product folder, locks `session.lock` on the
 descriptor it opened, and only then makes the held lock, which carries the absolute product path
@@ -220,8 +225,10 @@ One resolver serves two funnels:
   sync after a create or delete gets a duplicate of the held folder.
 - **The store's own file operations**, the `platform` functions the store calls for presence,
   length, removal (the background leftover sweep included), adoption's exclusive create,
-  publish, flush and confirm, and the purge's link, flush, removal and WAL check. The purge's
-  move is a held rename in tests; outside them macOS has none, so no purge swaps there yet.
+  publish, flush and confirm, and the purge's link, flush, rename, removal and WAL check.
+  The [purge](store.md) also measures space through the held folder. The store thread checks
+  custody before swapping so a changed folder defers replacement. A move racing that check
+  can never redirect file operations into another profile.
 
 Both resolve a path only if its folder is exactly the product path custody walked and its last
 name is one the store or the authority uses (`store::held_names`, built from the purge's own
@@ -248,7 +255,7 @@ itself, so a link at the WAL name, even a dangling one, blocks the swap.
 
 ```mermaid
 flowchart TD
-  admit["admit: fence, custody, marker probe, fence, item, READY,<br/>handshake, greeting, fence, claim"]
+  admit["admit: fence, entitlement, custody, marker probe, fence, item, READY,<br/>handshake, greeting, fence, claim"]
   stage["stage: fence, ready, fence, erase gate,<br/>preflight, live check, log, fence, open, accounts, Brain, containment"]
   serve["serve: ShellTuning, then both legs"]
   settle["settle: quit or close, the helpers, the legs,<br/>the item, custody, then the log off the dispatcher"]
@@ -335,8 +342,8 @@ On the Mac:
   loan, the same held read and the same answer as `clear`. This recheck comes after the log
   started, so an erase confirmed only here (a marker made since `clear`) ends 80 with the start
   line written. On a normal start the store, authority and settings open
-  what an earlier run left. Authority admission precedes `Store::recover`. Recovery can mark a purge
-  pending; the Mac has no native free-space or store-swap support to finish one.
+  what an earlier run left. Authority admission precedes `Store::recover`. The store thread
+  resumes any [history cleanup](store.md) left pending after recovery.
   Before SQLite's first call it holds the store in custody's folder (below); a store that can't be
   held, or whose first open didn't go through the hold, refuses as 76. A possible pending erase (`EraseOwed`) or a missing or zero-byte store whose old copy may remain
   (`Retired`) stops the start before SQLite, so neither leaves a store to confirm at settlement.
@@ -374,13 +381,15 @@ flowchart TD
   scene["scene<br/>drawing format, validator,<br/>layout, 3D geometry"]
   brain["brain<br/>bin kumochid"]
   core["shell-core<br/>what the shell knows<br/>and decides"]
-  shell["shell<br/>bin kumochi"]
+  shell["shell-nsh<br/>bin kumochi-nsh"]
+  render["render<br/>drawing renderer"]
   xtask["xtask<br/>bench, eval, fixtures"]
   brain --> protocol
   brain --> scene
   shell --> protocol
   shell --> scene
   shell --> core
+  shell --> render
   core --> protocol
   xtask --> protocol
   xtask --> scene
@@ -389,12 +398,12 @@ flowchart TD
 
 `scene` has no GPUI and no tokio. The shell gives it text measurement through a small trait.
 
-`shell-nsh` (bin `kumochi-nsh`) is the NativeShell shell that will replace `shell`. It doesn't
-ship yet, so the diagram leaves it out: [shell-nsh.md](shell-nsh.md).
+`shell-nsh` (bin `kumochi-nsh`) is the app, installed as `kumochi.exe`: [shell-nsh.md](shell-nsh.md).
+`shell` is the old GPUI app. It no longer ships, so the diagram leaves it out.
 
-`render` (`kumochi-render`) is the drawing renderer that shell will host: it builds a view's
+`render` (`kumochi-render`) is the drawing renderer the shell hosts: it builds a view's
 mesh once, writes each frame as records and draws them with wgpu on Direct3D 12 into an image.
-Nothing ships it yet either: [render.md](render.md). `cargo xtask check-core` lists its
+Its page: [render.md](render.md). `cargo xtask check-core` lists its
 dependencies and keeps UI frameworks out of its tree, the way it holds `shell-core`; it bans a
 list of other GPU crate names, checks the wgpu features it lists on Windows and Linux, and keeps
 `wgpu` spelled only on the stage side; `shell-core`'s tree has none. It also lints the
@@ -479,14 +488,11 @@ pair so far), with Darwin-only modules gated inside it - process custody, the li
 instance adapter stay Mac-only until their Darwin calls split - while `platform/macos/` keeps
 what only Darwin has (the event tap, CoreAudio capture, privacy links and VoiceOver).
 
-The brain reaches every shared protected operation through one facade, `platform/protected.rs`,
-with one signature per operation on every target; Windows-only operations such as `hold_file` stay
-direct calls into `kumochi-storage`. On Windows the facade forwards to `kumochi-storage`. On macOS
-`hold_chain` and `owner_only_dir` forward, `private_dir` has nothing to add to a folder that is
-already private, and the model operations forward to storage's anchored ones (OSC-1509);
-markers, plain holds and generic deletion return `Unsupported` until the erase's native adapters
-are activated, except that an absent marker reads as none, so a profile that never owed anything
-opens. Every target refuses with storage's one `Untrusted`. Its `Unsupported` variant exists
+The brain's `platform/protected.rs` forwards folder checks, plain holds, markers and deletion
+to `kumochi-storage` on Windows and macOS. Mac model operations use storage's anchored checks
+(OSC-1509). Only Windows needs `private_dir` after opening a folder; the Mac checks privacy
+in `owner_only_dir`. `platform/claude.rs` adds the Mac lane's local-chain and private-tree
+checks before a start. Every target refuses with storage's one `Untrusted`. Its `Unsupported` variant exists
 only off Windows, for an operation with no admitted adapter, and `Untrusted::is_unsupported` asks
 for it, so shared code needs no OS branch. A marker is a
 `Marker` on both systems, read with `len` and deleted with `unmark`. Deletion and marker

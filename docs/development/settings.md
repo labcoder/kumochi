@@ -438,7 +438,7 @@ tokens instead ([buttons.md](buttons.md)).
 Debug builds accept `--accounts-fixture=<state> --quit-after-ms=<1..120000>` and optional
 `--accounts-appearance=light|dark|large|constrained`. For example, run `target/debug/kumochi.exe
 --accounts-fixture=refused-unconfirmed --accounts-appearance=light --quit-after-ms=5000`
-after building the shell. Fixed states cover waiting/offline, signed-out/unconfirmed,
+after `cargo build -p kumochi-shell`, since only the old GPUI shell has it. Fixed states cover waiting/offline, signed-out/unconfirmed,
 signing-in/busy, enabled/no-email/declined/unavailable, retry/sign-in-again, signing-out,
 refused/refused-unconfirmed, not-durable/not-durable-unconfirmed, confirmation and backlog.
 `general-error` opens General with a locally rejected empty assistant name, for checking
@@ -906,10 +906,12 @@ leaves: while the row doesn't offer it, it looks and reads as unavailable, and a
 The shell sets the link generation before forwarding account events in link order. The model
 discards stale generations and returns typed operations through the same control dispatcher as
 the existing accounts surface; it does not discover credentials, perform network or clipboard
-I/O, or start sign-in. Check routes to ChatGPT's saved-sign-in read or explicit model-load
-recovery, Anthropic's request-bound reconciliation, or GitHub verification/listing. It never
-uses ChatGPT's generic Retry, Anthropic's legacy Check or Claude Code's Look again: those can
-commit credential changes or complete pending deletion. Claude Code currently has no separate
+I/O, or start sign-in. Check routes to ChatGPT's saved-sign-in read, explicit model-load
+recovery or Retry, Anthropic's request-bound reconciliation, or GitHub verification/listing.
+ChatGPT's Retry may finish saving a sign-in the person already approved, but never starts a
+sign-in or a sign-out; while the row shows an unfinished sign-out, Check doesn't offer it. Check
+never uses Anthropic's legacy Check or Claude Code's Look again: those can commit credential
+changes or complete pending deletion. Claude Code currently has no separate
 non-destructive Check. Cleanup retries are Disconnect actions, not Checks. The view must
 confirm a Disconnect before passing its original action back. An
 action is tied to the displayed row and is invalid after the relevant state changes, the

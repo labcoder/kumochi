@@ -176,6 +176,16 @@ surface. If a release was published, the pump waits for the matching capture to 
 its lease deadline rather than treating the lapse notification as proof of retirement. The
 menu's return or the question's native hide or destruction receipt then clears the fence.
 
+On the Mac the lease changes no window and restores none. Kumochi relies on no per-window switch
+there: the worker leaves the shell's whole application out through its content filter, or refuses
+`Excluded` ([Capture under a ticket](#capture-under-a-ticket)). A slot's answer says only that its
+marker found its window in the shell's process, and the drawing host's cover that main made its
+panel there ([shell-nsh.md](shell-nsh.md#capture-exclusion),
+[render.md](render.md#the-macs-host-panels-owned-on-main)). So on the Mac "covered" means that
+every surface the shell shows belongs to the process the worker leaves out. The tray menu and the
+quit question keep their fences. No real frame has shown this yet, and nothing asks for a lease on
+the Mac until its capture is switched on.
+
 Known limits. Restoration isn't tied to native source drain or worker exit: the timer restores
 at three seconds whatever the worker is doing, and only the lapse keeps a later frame out of a
 turn. A lapse is a queued message, so it bounds what the brain keeps, not when Windows stops
@@ -219,6 +229,36 @@ The picture is carried for the whole run, as a hold's is, on every route. ChatGP
 every build after re-checking the recipient. On the Anthropic key and Claude Code it stays in that
 conversation's later requests: a key continuation resends the first request verbatim, and Claude
 Code keeps the image in its session. Kumochi can't take it back on either.
+
+### What the Mac's screen watch leaves over
+
+The Mac's sources ([presence.md](presence.md#the-macs-sources)) hear what macOS tells without a
+new permission or a timer. These cases are left, and none of them sends a picture that the
+checks above refused:
+
+- **A window of the app in front that comes forward by itself**, with no key or press. The pump
+  reads the frontmost window at the release, as the run is named and before the first mark's
+  step. One that arrives between the release and the frame is in the picture, as a notification
+  is on either system. A step can then wait a few seconds for its picture or its voice, and
+  nothing reads again in that wait: one that arrives in it is under the marks when they show.
+  One that arrives while marks are up leaves them until the next key, press, scroll or switch,
+  or their time limit.
+- **A window in front that can't be read.** At the release, no picture goes. At a later read
+  no marks show, and the picture may already have gone.
+- **A pinch, and Mission Control or Show Desktop opened by a swipe or a hot corner.** Neither
+  is a key, a press, a scroll or an app coming to the front, and a global monitor is documented
+  to hear no gesture. Marks stay as above, over a zoomed page or over Mission Control.
+- **Keys typed under secure input.** No watch starts while secure input is on. If a password
+  field turns it on later, the keys typed there aren't heard, and marks stay as above.
+- **A lock or screen saver with no sleep.** Only sleep, the screens sleeping and the session
+  resigning are told. Whether macOS reports a lock as another app in front is unknown.
+- **Plain Esc that Kumochi holds.** Whether the tap also hears it is unknown; the pump's own Esc
+  clears the marks either way.
+
+Unknown until a signed sitting on the Mac: whether trackpad momentum reaches the global monitor
+(the first scroll already counts), whether a magnify mask on that monitor hears a pinch, and
+whether a system panel that takes the keys while one of
+Kumochi's windows stays key (Spotlight) is heard after its opening key.
 
 ## Capture under a ticket
 

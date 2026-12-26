@@ -88,6 +88,10 @@ impl SessionLock {
 
     /// Custody's held lock when this guard is custody's loan, for reads through its held chain.
     pub(crate) fn custody(&self) -> Option<&super::InstanceLock> {
+        self.shared_custody().map(Arc::as_ref)
+    }
+
+    pub(crate) fn shared_custody(&self) -> Option<&Arc<super::InstanceLock>> {
         match &self.guard {
             Guard::Lent(lock) => Some(lock),
             Guard::File(_) => None,

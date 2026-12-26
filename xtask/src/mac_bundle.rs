@@ -441,6 +441,9 @@ fn signing_identity(value: Option<String>) -> Result<String> {
 impl Args {
     /// The default-off features the Dev build turns on, if any.
     fn features(&self) -> Option<&'static str> {
+        if self.speech_libraries.is_some() {
+            return Some("kumochi-brain/speech-leaf-libraries");
+        }
         if self.speech_leaf_fixture {
             return Some(SPEECH_LEAF_FIXTURE);
         }

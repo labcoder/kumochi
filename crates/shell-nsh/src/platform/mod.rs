@@ -19,7 +19,7 @@ mod calendar;
     all(not(windows), not(test)),
     expect(
         dead_code,
-        reason = "only Windows' backend sees an excluded window destroyed until the Mac's (C7)"
+        reason = "only Windows' backend sees an excluded window destroyed: the Mac's cover changes none"
     )
 )]
 #[path = "../capture.rs"]
@@ -28,6 +28,10 @@ pub(crate) mod capture;
 use calendar::local_date;
 #[path = "../clipboard.rs"]
 pub(crate) mod clipboard;
+
+/// The exit code for a build or system this shell doesn't run on, as the brain's.
+#[cfg(not(windows))]
+const UNSUPPORTED: u8 = 69;
 
 #[cfg(not(windows))]
 fn local_date(utc: time::UtcDateTime) -> Option<time::Date> {
@@ -102,6 +106,9 @@ pub(crate) mod popout;
 pub(crate) mod quit_question;
 #[path = "../screen_view.rs"]
 pub(crate) mod screen_view;
+// Built only where a system has sources to answer for.
+#[cfg(any(windows, target_os = "macos"))]
+mod screen_watch;
 #[path = "../settings_view.rs"]
 pub(crate) mod settings_view;
 #[cfg_attr(
@@ -430,7 +437,7 @@ pub(crate) trait Dock {
     fn tray_menu(
         ticket: Ticket,
         at: Self::TrayAnchor,
-        escape: Option<kumochi_shell_core::escape::Escape>,
+        escape: Option<(kumochi_shell_core::escape::Escape, u64)>,
         root: Owner,
         natives: &Sender<NativeEvent>,
     );
@@ -472,7 +479,8 @@ pub(crate) trait Watch {
     /// Tells `route` the richest backdrop the system can draw, now and at each change.
     fn backdrop_start(route: Sender<NativeEvent>) -> Result<(), Self::Unwatched>;
 
-    /// Ends the backdrop's subscription.
+    /// Ends the backdrop's subscription. Quit always reaches this one, so the Mac also ends the app
+    /// in front's and full screen's here.
     fn backdrop_stop();
 
     /// The input counter on the brain's clock, including for drawing paint stamps. Any thread.
@@ -496,6 +504,11 @@ pub(crate) trait Watch {
     /// when they can't be read. It takes milliseconds, so it runs on the blocking pool from the
     /// hold's start. Without it, the keys name the display as they read the pointer.
     const MONITORS: Option<fn() -> Option<Vec<Monitor>>> = None;
+
+    /// Reads the frontmost ordinary window of another app, by its number, where the system tells
+    /// of no other window of the app in front coming forward by itself: a release reads it, and
+    /// again before its first mark. The read gives none when it can't tell. Any thread.
+    const FRONT_WINDOW: Option<fn() -> Option<u32>> = None;
 
     /// Where the pointer is, with the display it's on named as it's read, so that another one can't
     /// pass for it once the displays change; no name where the system has none. Any thread.

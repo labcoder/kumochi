@@ -288,10 +288,15 @@ pub(crate) struct Drawings {
     pub(crate) pointed: fn() -> Option<(ReleasePointer, Option<DisplayId>)>,
     /// Whether a hold lists the monitors as it starts, to name the one its release points at.
     pub(crate) lists_monitors: bool,
+    /// Reads the frontmost window of another app, where the system tells of no other window of
+    /// the app in front coming forward by itself.
+    pub(crate) front_window: Option<fn() -> Option<u32>>,
     /// The presenter's screen sources, as asks for the UI thread.
     relay: marks::Relay,
     /// The hold whose release the screen watch was last told of.
     watched: Option<marks::Watched>,
+    /// The window the watched release read in front, until its marks show or the screen changes.
+    front: Option<u32>,
 }
 
 /// What picks the palette of drawings begun next.
@@ -360,8 +365,11 @@ impl Drawings {
             display_at: Os::display_at,
             pointed: Os::pointed,
             lists_monitors: Os::MONITORS.is_some(),
+            // A test reads no real desktop; one that needs the read scripts it.
+            front_window: Os::FRONT_WINDOW.filter(|_| !cfg!(test)),
             relay,
             watched: None,
+            front: None,
         };
         drawings.retheme();
         drawings
@@ -580,6 +588,7 @@ impl Drawings {
         self.relay.take_asks()
     }
 
+    #[cfg(test)]
     pub(crate) fn watchdog(&self) -> Option<Watchdog> {
         self.watchdog
     }

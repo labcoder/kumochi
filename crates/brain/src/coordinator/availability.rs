@@ -621,10 +621,12 @@ impl Coordinator {
                 current.retain_failed_reply(effects);
                 let refused = (key.round == 1 && current.progress.first_grant == Some(key))
                     .then_some(DeliveryProof::NotAccepted);
+                let later = (key.round > 1 && origin == RejectionOrigin::Whole)
+                    .then_some(DeliveryProof::Unproven);
                 let failure = super::history_failure::from_evidence(
                     current,
                     HistoryFailureCause::AnthropicKeyRejected,
-                    refused,
+                    refused.or(later),
                 );
                 let whole = refused.filter(|_| origin == RejectionOrigin::Whole);
                 (failure, whole.map(|_| Proof::Refused))
@@ -791,6 +793,7 @@ impl Coordinator {
         }
     }
 
+    /// Ask `refusal` first: only a ready catalog can withdraw a model or level.
     pub(super) fn withdrawn(&self, run: &Run) -> Option<UserError> {
         let route = run.route?;
         if route.kind == ConnectionKind::ChatGpt && run.chatgpt_granted {
@@ -876,8 +879,8 @@ impl Coordinator {
             })
     }
 
-    /// S4: a run's model must be in its route's catalog, as its first build read it. The
-    /// thread's choice is never changed, and nothing goes to another model.
+    /// `answers_on` checks the catalog for a hold or typed picture. A run's first build
+    /// checks the model and level together in `resolve_effort`.
     pub(super) fn unlisted(
         &self,
         kind: ConnectionKind,
@@ -941,6 +944,7 @@ impl Coordinator {
                 Some(error)
             }
             Finish::Failed(EngineFailure::ClaudeSignedOut { notice, .. }) => Some(notice),
+            Finish::Failed(EngineFailure::ClaudeProvider(key)) => Some(key.into()),
             Finish::Failed(EngineFailure::Access(None)) => Some(
                 route
                     .and_then(|route| self.refusal(route))

@@ -6,11 +6,13 @@ use std::time::{Duration, Instant};
 
 use async_channel::Receiver;
 use kumochi_protocol::message::{
-    ControlToBrain, DataToBrain, DockPosition, GestureId, Incarnation, RunId,
+    ControlToBrain, DataToBrain, DockPosition, GestureId, Incarnation, Phase, RunId, ThreadId,
 };
+use kumochi_shell_core::escape::Escape;
 use kumochi_shell_core::input::{Edge, Event, TalkHeld};
 use kumochi_shell_core::link::output::{ActiveRun, PairForTests, TurnBlock};
-use kumochi_shell_core::link::{LinkEvent, LinkHandle, Session};
+use kumochi_shell_core::link::{LinkEvent, LinkHandle, LinkState, Session};
+use kumochi_shell_core::presence::tray::TrayPick;
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::voice::Stamp;
 use kumochi_shell_core::voice::barge::{RECHECK, WAIT};
@@ -20,8 +22,12 @@ use super::super::tests::ready_on;
 use crate::platform::keys::Hold;
 use crate::platform::keys::tests::{Fake, STAMP, chord, deliver, told};
 use crate::platform::shell::capture_tests::connected_on;
-use crate::platform::shell::tests::settings_at;
-use crate::platform::shell::{HoldKey, NativeEvent, Next, Owed, Shell};
+use crate::platform::shell::chat::compose::{self, StopFor};
+use crate::platform::shell::chat::{self, Host, Visit};
+use crate::platform::shell::tests::{active, open, settings_at};
+use crate::platform::shell::tray::{Ask, Reply};
+use crate::platform::shell::{HoldKey, NativeEvent, Next, Owed, Pick, Shell};
+use crate::platform::tray_menu::picked;
 
 const R7: RunId = RunId(7);
 const G1: GestureId = GestureId(1);
@@ -59,6 +65,44 @@ impl Speaking {
         let lease = Some((1, R7, t0));
         (speaking.shell.link.output()).speech_for_tests(|speech| speech.lease = lease);
         speaking
+    }
+
+    /// The same with Kumo's chat open and run 7 still answering, so a hold's cut fences it.
+    fn answering() -> (Self, Visit) {
+        let mut speaking = Self::new();
+        open(&mut speaking.shell);
+        active(&mut speaking.shell, 1);
+        let visit = Visit::new(Host::Panel(1));
+        let enter = NativeEvent::Chat(visit.clone(), chat::Input::Enter);
+        speaking.shell.native(enter, speaking.t0);
+        speaking.shell.apply(LinkEvent::RunState {
+            generation: 1,
+            run: R7,
+            thread: ThreadId(1),
+            phase: Phase::Answering,
+            error: None,
+            origin: None,
+        });
+        (speaking.shell.link.output()).speech_for_tests(|speech| {
+            let pair = speech.pair.as_mut().expect("speech keeps the hold out");
+            pair.active = Some(ActiveRun::Live(R7));
+        });
+        speaking.shell.chat_settle(speaking.t0);
+        speaking.shell.owed.clear();
+        (speaking, visit)
+    }
+
+    /// The Stop the box was last told to show, if any.
+    fn shown(&self) -> Option<StopFor> {
+        let composer = self.shell.composer_for_tests();
+        composer.expect("the box was told").stop
+    }
+
+    /// The run's speech is over, so the pair takes a hold.
+    fn quiet(&mut self, at: Instant) {
+        self.present(None);
+        self.pair(TurnBlock::Open);
+        self.tick(at);
     }
 
     fn present(&self, run: Option<RunId>) {
@@ -480,6 +524,168 @@ fn a_box_stop_ends_a_hold_waiting_on_the_speech_it_cut() {
             "{opens_first}"
         );
     }
+}
+
+/// A hold cuts Kumo off mid-answer: from its recognition until it listens for words, the box is
+/// never told to take Stop away, though the run it cut is fenced at once. Mutation: show Stop only
+/// while a run works.
+#[test]
+fn stop_stays_in_the_box_while_a_hold_waits_on_the_answer_it_cut() {
+    let (mut speaking, _) = Speaking::answering();
+    let (due, _) = speaking.hold();
+    speaking.shell.chat_settle(due);
+    assert!(!speaking.shell.chat.runs().working(), "the cut fenced it");
+    assert_eq!(speaking.key_downs(), [], "the hold waits");
+    speaking.quiet(due + RECHECK);
+    speaking.shell.chat_settle(due + RECHECK);
+    assert_eq!(speaking.key_downs(), [(G1, STAMP)], "the hold goes on");
+    assert!(speaking.shown().is_some());
+    let gone = (speaking.shell.owed.iter())
+        .any(|owed| matches!(owed, Owed::Next(Next::Composer(shown)) if !shown.working));
+    assert!(!gone, "Stop left the box");
+}
+
+/// A Stop ends the hold that has just cut Kumo's answer, so it sends no `KeyDown`: pressed on the
+/// box as it shows the waiting hold, or as it was before, once the pump heard of the hold or while
+/// the keys' news of it is still on its way, ahead of the press or behind it, and whether Kumo goes
+/// quiet before the press is delivered or after. Mutations: end only the holds the box had shown;
+/// end only the hold whose input the pump tracked at the press; mark the holds the press ends only
+/// once it is delivered.
+#[test]
+fn a_stop_ends_the_hold_that_just_cut_the_answer_whatever_the_box_had_shown() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Pressed {
+        Shown,
+        Heard,
+        Ahead,
+        Behind,
+    }
+    let cases = [
+        Pressed::Shown,
+        Pressed::Heard,
+        Pressed::Ahead,
+        Pressed::Behind,
+    ];
+    for (case, quiet_first) in cases
+        .into_iter()
+        .flat_map(|case| [(case, false), (case, true)])
+    {
+        let (mut speaking, visit) = Speaking::answering();
+        let mut stop = speaking.shown();
+        let due = chord(&speaking.keys, &KEYS, Edge::Down, speaking.t0).expect("a deadline");
+        deliver(&speaking.keys, &KEYS, Event::Deadline, due);
+        if matches!(case, Pressed::Shown | Pressed::Heard) {
+            speaking.pump(due);
+        }
+        if case == Pressed::Shown {
+            speaking.shell.chat_settle(due);
+            stop = speaking.shown();
+        }
+        let (fence, mut posted) = (speaking.shell.link.input_fence(), None);
+        let stop = stop.expect("the box offers Stop");
+        compose::press_stop(stop, Some(&fence), |input| posted = Some(input));
+        if quiet_first {
+            speaking.present(None);
+            speaking.pair(TurnBlock::Open);
+        }
+        if case == Pressed::Ahead {
+            speaking.pump(due);
+        }
+        if quiet_first {
+            speaking.tick(due);
+        }
+        let posted = NativeEvent::Compose(visit, posted.expect("a Stop is posted"));
+        speaking.shell.native(posted, due);
+        speaking.pump(due);
+        speaking.quiet(due + RECHECK);
+        let case = format!("{case:?} quiet first {quiet_first}");
+        assert_eq!(speaking.key_downs(), [], "{case}: it never goes on");
+        assert_eq!(speaking.shell.hold.barge.gesture(), None, "{case}");
+        assert!(!speaking.shell.hold.state.owns(G1), "{case}");
+    }
+}
+
+/// With plain Esc refused, a Stop shown on the peek or in the tray ends the hold that has just cut
+/// Kumo off, whether the pump hears of the hold before the pick or after it. One shown for another
+/// connection ends nothing, and the hold goes on. Mutations: drop the pick while a hold takes Esc;
+/// end the hold whichever connection the Stop was for.
+#[test]
+fn a_peek_or_tray_stop_ends_the_hold_that_just_cut_the_speech() {
+    for (pair, heard_first) in [(1, true), (1, false), (2, true)] {
+        let case = format!("pair {pair} heard first {heard_first}");
+        let mut speaking = Speaking::new();
+        let speaks = Some((1, R7, speaking.t0 + Duration::from_secs(60)));
+        (speaking.shell.link.output()).speech_for_tests(|speech| speech.lease = speaks);
+        speaking.tick(speaking.t0);
+        speaking.shell.plain_escape.refused = true;
+        let shown = speaking.shell.escape_control(speaking.t0);
+        assert_eq!(shown, Some((Escape::Stop, 1)), "{case}");
+
+        let due = chord(&speaking.keys, &KEYS, Edge::Down, speaking.t0).expect("a deadline");
+        deliver(&speaking.keys, &KEYS, Event::Deadline, due);
+        speaking.shell.link.input_fence().stop_holds(pair);
+        if heard_first {
+            speaking.pump(due);
+        }
+        let pick = NativeEvent::Picked(Pick::Escape(Escape::Stop, pair));
+        speaking.shell.native(pick, due);
+        speaking.pump(due);
+        (speaking.shell.link.output()).speech_for_tests(|speech| speech.lease = None);
+        speaking.quiet(due + RECHECK);
+        let goes_on = if pair == 1 { vec![] } else { vec![(G1, STAMP)] };
+        assert_eq!(speaking.key_downs(), goes_on, "{case}");
+        assert_eq!(speaking.shell.hold.state.owns(G1), pair != 1, "{case}");
+    }
+}
+
+/// A tray menu left open over a reconnect still shows the old connection's Stop. Choosing it leaves
+/// the new connection's speech going, though its own menu offers the same word, which ends it.
+/// Mutation: compare only the word.
+#[test]
+fn an_old_connections_tray_stop_leaves_the_new_ones_speech_going() {
+    let mut speaking = Speaking::new();
+    let now = speaking.t0;
+    speaking.shell.plain_escape.refused = true;
+    let menu = |speaking: &mut Speaking, pair| {
+        let speaks = Some((pair, R7, now + Duration::from_secs(60)));
+        (speaking.shell.link.output()).speech_for_tests(|speech| speech.lease = speaks);
+        speaking.tick(now);
+        speaking.shell.owed.clear();
+        let at = crate::platform::test_tray_anchor([0, 0]);
+        speaking.shell.native(NativeEvent::TrayMenu(at), now);
+        let asked = (speaking.shell.owed.drain(..)).find_map(|owed| match owed {
+            Owed::Next(Next::Tray(Ask::Menu(ticket, _, escape))) => Some((ticket, escape)),
+            _ => None,
+        });
+        let (ticket, escape) = asked.expect("the menu opens");
+        assert_eq!(escape, Some((Escape::Stop, pair)));
+        NativeEvent::Tray(Reply::MenuClosed(
+            ticket,
+            picked(TrayPick::Escape, None, escape),
+        ))
+    };
+    let reconnect = |shell: &mut Shell, pair| {
+        shell.apply(LinkEvent::State(LinkState::Reconnecting));
+        shell.link.set_recorded_generation(pair);
+        shell.link.output().begin_quiet(pair);
+        let session = Session::detached(pair, Incarnation(pair));
+        shell.apply(LinkEvent::Connected(session));
+    };
+    reconnect(&mut speaking.shell, 2);
+    let old = menu(&mut speaking, 2);
+    reconnect(&mut speaking.shell, 3);
+    let shell = &speaking.shell;
+    let speaks = Some((3, R7, now + Duration::from_secs(60)));
+    (shell.link.output()).speech_for_tests(|speech| speech.lease = speaks);
+    speaking.tick(now);
+    let offered = Some((Escape::Stop, 3));
+    assert_eq!(speaking.shell.escape_control(now), offered);
+    speaking.shell.native(old, now);
+    assert_eq!(speaking.stops(), [], "the old Stop leaves it speaking");
+    assert_eq!(speaking.shell.escape_control(now), offered);
+    let new = menu(&mut speaking, 3);
+    speaking.shell.native(new, now);
+    assert_eq!(speaking.stops(), [(R7, true)], "its own Stop ends it");
 }
 
 /// Chat's Stop, taken as the box would post it while a hold waits on the drain of the speech it

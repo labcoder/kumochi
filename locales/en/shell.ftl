@@ -175,7 +175,6 @@ chat-screen-sent = A screenshot of your screen was sent in this message. { $app 
 chat-cause-chatgpt-signed-out = I’ve been signed out of ChatGPT.
 chat-cause-chatgpt-unreachable = I couldn’t reach ChatGPT.
 chat-cause-anthropic-unreachable = I couldn’t reach Anthropic.
-chat-cause-anthropic-credit = My Anthropic account is out of credit.
 chat-cause-claude-signed-out = I’ve been signed out of Claude Code.
 chat-cause-live-budget-spent = I ran out of model requests for this run.
 chat-open-connections = Open Connections
@@ -1148,11 +1147,11 @@ accounts-checking-saved-sign-in = Checking the saved sign-in on this computer
 accounts-saved-sign-in-missing = Part of the saved sign-in wasn't found
 -accounts-missing-next-step =
     You can't reconnect ChatGPT by signing in while this part is missing.
-    If another account you've already connected has an available model, choose it in { settings-title } → { settings-general } to keep working.
+    If another account you've already connected has an available model, choose it in { settings-title } → { settings-models } to keep working.
 accounts-saved-sign-in-missing-help =
     { accounts-saved-sign-in-check-help }
     { -accounts-missing-next-step }
-    If Kumochi's files were copied from another computer, choose { accounts-forget } in { settings-title } → { settings-accounts }, then sign in again.
+    If Kumochi's files were copied from another computer, choose { accounts-forget } in { settings-title } → { settings-connections }, then sign in again.
 accounts-saved-sign-in-missing-restart-help =
     { accounts-saved-sign-in-changed-help }
     { -accounts-missing-next-step }
@@ -1192,6 +1191,9 @@ accounts-send-failed = Couldn't send that account action. Try again.
 accounts-local = On this computer
 accounts-remote = At OpenAI
 accounts-sign-out-needs-retry = Sign-out needs attention
+accounts-sign-out-retry-title = Retry the ChatGPT sign-out?
+accounts-sign-out-retry-body = Kumochi checks your saved sign-in and finishes signing out if that was still pending. Otherwise your connection stays.
+accounts-retry-in-settings = { action-retry } is in { settings-title } → { settings-connections }.
 accounts-cleanup-refused-help = The app stopped using this account, but { $store } refused part of the sign-out. Retry tries again now; the app also retries at each start.
 accounts-not-durable-help = The app stopped using this account for now, but couldn't record the sign-out. Choose Retry to finish.
 accounts-backlog-lead = Still ending earlier ChatGPT sessions. A new sign-in can't start yet.
@@ -1215,6 +1217,9 @@ error-plan-unavailable = This ChatGPT account can't use its plan in this app.
 error-usage-limit = You've reached a ChatGPT usage limit for this app. Check your usage in ChatGPT settings.
 error-account-refused = ChatGPT didn't accept this account for that request. Signing in again may help.
 error-request-refused = That request couldn't be accepted. Trying again won't help.
+error-chatgpt-plan-offline = ChatGPT can't use your plan right now. Try again later.
+error-chatgpt-unsupported = ChatGPT doesn't support this kind of request in Kumochi. Try another model.
+error-chatgpt-invalid = ChatGPT couldn't accept this request. Change the message or pick another model.
 error-live-budget-spent = The test request budget for this session is used up. Relaunch to reset it.
 error-response-unreadable = The answer couldn't be read. Try again.
 error-sign-in-needed = Sign in to ChatGPT to get an answer.
@@ -1291,7 +1296,13 @@ error-anthropic-key-admin-key = { anthropic-admin-key-reason } Paste an Anthropi
 error-anthropic-key-workspace-required = { anthropic-workspace-required-reason } Paste a key scoped to a workspace instead.
 error-anthropic-unreachable = Anthropic couldn't be reached. Check your connection and try again.
 error-anthropic-rate-limited = Anthropic is limiting requests for this key. Try again in a moment.
-error-anthropic-credit = Your Anthropic account is out of credit.
+error-anthropic-credit = You're out of API credit. Check Billing in the Claude Console.
+error-anthropic-spend-limit = You've reached your Anthropic spending limit. Check Spend limits in the Claude Console.
+error-anthropic-billing = Check your billing details in the Claude Console.
+error-anthropic-permission = This Anthropic key can't do that. Check its workspace in the Claude Console.
+error-anthropic-too-large = This message is too large for Anthropic. Send a shorter message or a smaller image.
+error-anthropic-invalid = Anthropic couldn't accept this request. Change the message or pick another model.
+error-anthropic-busy = Anthropic is busy. Try again later.
 error-anthropic-retention = Anthropic runs this model only when 30-day data retention is on, and it's off for this key. Pick another model.
 error-anthropic-answer-limit = The answer reached the limit Kumochi sets for one reply. Try asking for something shorter.
 
@@ -1301,6 +1312,12 @@ error-claude-code-not-found = Claude Code isn't installed, or isn't where Kumoch
 error-claude-code-unsupported = Kumochi can't use this Claude Code install yet.
 error-claude-code-signed-out = Claude Code isn't signed in. Connect it in Connections.
 error-claude-code-failed = Claude Code didn't start correctly. Update Claude Code or try again.
+error-claude-billing = Claude Code couldn't bill your account. Check your billing in Claude.
+error-claude-auth = Claude Code couldn't use your sign-in. Check Connections.
+error-claude-access = Your account can't use Claude Code here. Check with your organization.
+error-claude-rate-limited = You've reached a Claude Code usage limit. Try again later.
+error-claude-invalid = Claude Code couldn't accept this request. Change the message or pick another model.
+error-claude-overloaded = Claude Code is busy. Try again later.
 error-claude-code-budget = The Claude Code test request limit for this session is used up. Relaunch to reset it.
 error-claude-code-cleanup-pending = Disconnecting Claude Code isn't finished yet. Kumochi keeps retrying.
 error-claude-code-unavailable = Claude Code is unavailable. Restart Kumochi before trying again.

@@ -3,7 +3,7 @@
 //!
 //! Text comes only from `stream_event` deltas, which Claude Code sends only with
 //! `--include-partial-messages`; without that flag a question maps to an empty answer.
-//! `assistant` messages repeat the streamed text and are ignored. Text that opens a records
+//! Only the last `assistant` error code matters, and only on a failed result. Text that opens a records
 //! envelope ends the question before the envelope is passed on: a model that writes a drawing out
 //! instead of calling `draw` never shows or speaks it.
 
@@ -248,6 +248,7 @@ impl fmt::Debug for McpServer {
 #[derive(Debug, Default)]
 pub(crate) struct StreamMapper {
     native_turns: u8,
+    assistant_error: Option<ErrorKey>,
     first: Option<Tokens>,
     ended: bool,
     policy_broken: bool,
@@ -419,7 +420,24 @@ impl StreamMapper {
                 }
                 Mapped::Ignored
             }
-            "system" | "assistant" | "user" => Mapped::Ignored,
+            "assistant" => {
+                self.assistant_error = parse::<Assistant<'_>>(line)
+                    .ok()
+                    .filter(|a| a.parent_tool_use_id.is_none())
+                    .and_then(|a| match a.error? {
+                        "authentication_failed" => Some(ErrorKey::ClaudeCodeAuth),
+                        "oauth_org_not_allowed" | "account_on_hold" => {
+                            Some(ErrorKey::ClaudeCodeAccess)
+                        }
+                        "billing_error" => Some(ErrorKey::ClaudeCodeBilling),
+                        "rate_limit" => Some(ErrorKey::ClaudeCodeRateLimited),
+                        "overloaded" => Some(ErrorKey::ClaudeCodeOverloaded),
+                        "invalid_request" => Some(ErrorKey::ClaudeCodeInvalid),
+                        _ => None,
+                    });
+                Mapped::Ignored
+            }
+            "system" | "user" => Mapped::Ignored,
             _ => {
                 self.unknown = self.unknown.saturating_add(1);
                 Mapped::Ignored
@@ -446,6 +464,7 @@ impl StreamMapper {
     fn stream_event(&mut self, event: StreamEvent) -> Mapped {
         match event {
             StreamEvent::MessageStart { message } => {
+                self.assistant_error = None;
                 self.native_turns += 1;
                 if self.native_turns > MAX_NATIVE_TURNS {
                     self.policy_broken = true;
@@ -514,7 +533,10 @@ impl StreamMapper {
             "success" if !result.is_error => Finish::Completed,
             _ => {
                 tracing::warn!("claude code ended with an error result");
-                Finish::Failed(EngineFailure::Provider)
+                Finish::Failed(
+                    self.assistant_error
+                        .map_or(EngineFailure::Provider, EngineFailure::ClaudeProvider),
+                )
             }
         };
         Mapped::End {
@@ -540,6 +562,13 @@ struct Head<'a> {
     kind: &'a str,
     #[serde(default, borrow)]
     subtype: Option<&'a str>,
+}
+
+#[derive(Deserialize)]
+struct Assistant<'a> {
+    #[serde(borrow)]
+    error: Option<&'a str>,
+    parent_tool_use_id: Option<de::IgnoredAny>,
 }
 
 #[derive(Deserialize)]

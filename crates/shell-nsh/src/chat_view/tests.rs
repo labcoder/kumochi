@@ -4810,6 +4810,76 @@ fn finishing_an_answer_never_shrinks_the_list_past_the_older_passage_being_read(
 }
 
 #[test]
+fn selected_words_survive_the_end_of_an_answer_and_its_storage_handoff() {
+    use nsh_core::selection::{SelectionModel, SelectionTexts, TextPosition};
+
+    struct Prose<'a>(&'a Mounted, NodeId);
+    impl SelectionTexts for Prose<'_> {
+        fn len(&self) -> usize {
+            1
+        }
+        fn content(&self, _: usize) -> &str {
+            &self.0.text[&self.1].text
+        }
+        fn key(&self, _: usize) -> u64 {
+            u64::from(self.1)
+        }
+        fn attributed(&self, _: usize) -> Option<&AttributedText> {
+            Some(&self.0.text[&self.1])
+        }
+        fn frame(&self, _: usize) -> nsh_core::geometry::Bounds<Points> {
+            self.0.core.measure(self.1).unwrap().frame
+        }
+        fn offset_at(&self, _: usize, _: Point<Points>) -> u32 {
+            unreachable!()
+        }
+    }
+    let mut m = stored(&[(PageEventKind::User, "Earlier message")]);
+    stream(&mut m, "The kettle is warm");
+    m.change(Change::Publish);
+    let owner = |m: &Mounted| {
+        m.above(m.word("kettle"))
+            .into_iter()
+            .rfind(|id| m.props.get(id).is_some_and(|p| p.selectable_view))
+            .unwrap()
+    };
+    let area = owner(&m);
+    let mut selection = SelectionModel::new();
+    selection.select_range(
+        &Prose(&m, m.word("kettle")),
+        TextPosition::new(0, 4),
+        TextPosition::new(0, 10),
+    );
+    assert!(m.core.component_event(
+        area,
+        EventKind::SelectionChange,
+        &EventPayload::Map(vec![("text", PayloadValue::Str("kettle".into()))]),
+    ));
+    stream(&mut m, " now.");
+    m.change(Change::Publish);
+    for save in [false, true] {
+        let node = m.word("kettle");
+        let highlighted = (u64::from(node), Arc::clone(&m.text[&node]));
+        if save {
+            store_answer(&mut m, RunId(7), 2, "The kettle is warm now.");
+        } else {
+            m.chat.fixture_update(|_, runs| {
+                runs.apply_state(RunId(7), MAIN, Phase::Done, None);
+            });
+        }
+        m.change(Change::Publish);
+        assert_eq!(owner(&m), area, "selection area retired (saved: {save})");
+        let prose = Prose(&m, m.word("kettle"));
+        selection.reconcile(
+            m.props[&area].native_id.as_deref(),
+            &prose,
+            std::iter::once(Some(highlighted)),
+        );
+        assert_eq!(selection.text(&prose), "kettle");
+    }
+}
+
+#[test]
 fn the_active_message_cursor_survives_the_live_answers_storage_handoff() {
     let mut m = Mounted::new(0);
     let run = RunId(7);
@@ -5765,8 +5835,28 @@ fn a_failed_message_says_its_recorded_cause_and_offers_only_that_causes_fix() {
         ),
         (
             HistoryFailureCause::AnthropicCredit,
-            "My Anthropic account is out of credit.",
+            "You're out of API credit. Check Billing in the Claude Console.",
+            None,
+        ),
+        (
+            HistoryFailureCause::AnthropicSpendLimit,
+            "You've reached your Anthropic spending limit. Check Spend limits in the Claude Console.",
+            None,
+        ),
+        (
+            HistoryFailureCause::ChatGptUnsupported,
+            "ChatGPT doesn't support this kind of request in Kumochi. Try another model.",
+            Some("Pick another model"),
+        ),
+        (
+            HistoryFailureCause::ClaudeCodeAuth,
+            "Claude Code couldn't use your sign-in. Check Connections.",
             Some("Open Connections"),
+        ),
+        (
+            HistoryFailureCause::ClaudeCodeBilling,
+            "Claude Code couldn't bill your account. Check your billing in Claude.",
+            None,
         ),
         (
             HistoryFailureCause::AnthropicRetention,
@@ -5825,6 +5915,18 @@ fn a_failed_message_says_its_recorded_cause_and_offers_only_that_causes_fix() {
         ],
         "no cause recorded: the delivery line has no move but the repeat"
     );
+}
+
+#[test]
+fn a_temporary_refusal_offers_try_again() {
+    let m = stored(&[(
+        not_accepted(HistoryFailureCause::AnthropicRateLimited),
+        MINE,
+    )]);
+    let words = m.words();
+    assert!(words.contains(&"Not delivered"));
+    assert!(words.contains(&"Try again"));
+    assert!(!words.contains(&"Ask again"));
 }
 
 #[test]

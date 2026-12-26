@@ -645,6 +645,41 @@ const REFUSED_UNSENT: Failure = Failure::Connection(kumochi_protocol::message::H
     delivery: kumochi_protocol::message::DeliveryProof::NotSent,
 });
 
+#[test]
+fn a_refused_rewrite_does_not_blame_the_message_but_keeps_account_causes() {
+    use crate::engines::EngineFailure;
+    use kumochi_protocol::message::{
+        ConnectionKind, DeliveryProof, ErrorKey, HistoryFailure, HistoryFailureCause,
+    };
+
+    for (key, shown, cause) in [
+        (
+            ErrorKey::ClaudeCodeInvalid,
+            ErrorKey::RequestRefused,
+            HistoryFailureCause::Refused,
+        ),
+        (
+            ErrorKey::ClaudeCodeBilling,
+            ErrorKey::ClaudeCodeBilling,
+            HistoryFailureCause::ClaudeCodeBilling,
+        ),
+    ] {
+        let mut core = compacting_on(ConnectionKind::ClaudeCode);
+        let finish = Finish::Failed(EngineFailure::ClaudeProvider(key));
+        let failure = Failure::Connection(HistoryFailure {
+            cause,
+            delivery: DeliveryProof::NotSent,
+        });
+        assert_eq!(
+            core.handle(engine(
+                super::engine_key(&core, R),
+                TurnEvent::Finished(finish)
+            )),
+            Ok(failed_with(failure, shown.into()))
+        );
+    }
+}
+
 /// A compaction question Claude Code refuses fails the run, and writes no summary.
 #[test]
 fn a_refused_claude_code_compaction_fails_the_run() {

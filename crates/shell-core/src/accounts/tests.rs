@@ -199,7 +199,7 @@ fn assert_missing_guidance(copy: &str) {
     );
     assert!(
         copy.contains(
-            "If another account you've already connected has an available model, choose it in Settings → General"
+            "If another account you've already connected has an available model, choose it in Settings → Models"
         ),
         "continuing must depend on another connected account having a model available: {copy}"
     );
@@ -836,6 +836,49 @@ fn account_status_prefers_recovery_to_each_plan_state() {
                 },
             ));
             assert_eq!(state.status(None), expected, "{plan:?}, {recovery:?}");
+        }
+    }
+}
+
+/// The row leaves out an error its status already says, and shows it beside any other status.
+/// Mutation: drop a pair from `status_error`, or match it on the key alone.
+#[test]
+fn the_row_hides_only_an_error_its_status_already_says() {
+    let again = Some(AccountRecovery::SignInAgain);
+    let leaving = |cleanup| AccountView::SigningOut {
+        cleanup,
+        revocation_unconfirmed: false,
+    };
+    for (key, said, other) in [
+        (
+            ErrorKey::SessionEnded,
+            signed_in(PlanState::Unavailable, again),
+            signed_in(PlanState::Unavailable, None),
+        ),
+        (
+            ErrorKey::PlanUnavailable,
+            signed_in(PlanState::Unavailable, None),
+            signed_in(PlanState::Unavailable, again),
+        ),
+        (
+            ErrorKey::SignOutNotDurable,
+            leaving(Cleanup::NotDurable),
+            leaving(Cleanup::Refused),
+        ),
+    ] {
+        for (view, shown) in [(said, false), (other, true)] {
+            let mut accounts = Accounts::default();
+            receive(&mut accounts, view);
+            let failure = UserError::from(key);
+            accounts.error(&failure);
+            assert_eq!(accounts.error, Some(failure.clone()));
+            let lines = accounts.status(None).1;
+            assert_eq!(
+                lines.contains(&StatusLine::Error(&failure)),
+                shown,
+                "{key:?}, {:?}",
+                accounts.view
+            );
         }
     }
 }

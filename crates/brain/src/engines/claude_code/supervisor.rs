@@ -6,11 +6,9 @@
 //! macOS counterpart: unverified, behind `platform`.
 
 use std::collections::BTreeSet;
-use std::ffi::OsString;
 use std::fmt;
 use std::fs::File;
 use std::io;
-use std::io::{PipeReader, PipeWriter};
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
@@ -28,8 +26,8 @@ use zeroize::Zeroizing;
 use super::audit::AuditGate;
 use super::lane::Failure;
 use super::lane::POLL;
-use super::lane::{Folders, Host, PIPE_GRACE, Program};
-use super::policy::{self, EntryPoint, OwnedFolders};
+use super::lane::{Folders, Host, PIPE_GRACE, Program, Run, StandardPipes};
+use super::policy::{EntryPoint, OwnedFolders};
 use crate::bridge::LaunchId;
 use crate::bridge::listener::{Binding, McpCall};
 use crate::bridge::listener::{LaunchContext, Listener};
@@ -722,8 +720,7 @@ pub(super) fn run(
         held: Vec::new(),
         dir: None,
         listener: None,
-        job: None,
-        child: None,
+        run: None,
         pumps: Vec::new(),
         #[cfg(test)]
         terminate: hooks.terminate.take(),
@@ -749,11 +746,11 @@ pub(super) fn run(
         Ok(pipes) => {
             // A round that's gone revoked the launch as it went.
             started.send(Ok(pipes)).ok();
-            if let Some(child) = &running.child {
+            if let Some(run) = &running.run {
                 while !control.is_revoked()
                     && !closing.load(Ordering::Acquire)
                     && Instant::now() < deadline
-                    && matches!(child.exits_within(POLL), Ok(false))
+                    && matches!(run.exits_within(POLL), Ok(false))
                 {}
             }
         }
@@ -812,34 +809,35 @@ fn begin(
     };
     let mcp_config = work.join("mcp.json");
     let config = mcp_json(&host.brain_exe, id).ok_or(LaunchFailed::Spawn)?;
-    std::fs::write(&mcp_config, config).map_err(|_| LaunchFailed::Lane(Failure::Folders))?;
-    let job = Arc::new(Job::new().map_err(|_| LaunchFailed::Spawn)?);
-    running.job = Some(Arc::clone(&job));
+    platform::claude::write_config(&mcp_config, &config)
+        .map_err(|_| LaunchFailed::Lane(Failure::Folders))?;
+    let run = running
+        .run
+        .insert(Run::new().map_err(|_| LaunchFailed::Spawn)?);
     let allowed: BTreeSet<String> = question
         .tools
         .iter()
         .map(|tool| format!("mcp__{MCP_SERVER_NAME}__{}", tool.name))
         .collect();
     let paths = OwnedFolders {
-        work: work.clone(),
         tmp,
+        work,
         ..folders.paths
     };
-    let system = platform::system_env().map_err(|_| LaunchFailed::Spawn)?;
-    let data = policy::launch_data(
-        &paths,
-        &system,
-        &EntryPoint::Question {
-            mcp_config: &mcp_config,
-            allowed_tools: &allowed,
-            model: &question.model,
-            effort: question.effort.as_deref(),
-        },
-    );
-    let args: Vec<OsString> = program.prefix.iter().cloned().chain(data.args).collect();
+    let data = program
+        .prepare(
+            &paths,
+            &EntryPoint::Question {
+                mcp_config: &mcp_config,
+                allowed_tools: &allowed,
+                model: &question.model,
+                effort: question.effort.as_deref(),
+            },
+        )
+        .map_err(|_| LaunchFailed::Spawn)?;
     // Served before the start, so the bridge finds it.
     let context = Context {
-        job: Arc::clone(&job),
+        job: Arc::clone(&run.job),
         brain_exe: host.brain_exe.clone(),
         deadline,
         tools: question.tools,
@@ -848,19 +846,12 @@ fn begin(
         calls: question.calls,
     };
     running.listener = Some(serve(listener, context, &host.runtime));
-    let spawned = platform::spawn(&platform::Launch {
-        exe: &program.exe,
-        args: &args,
-        cwd: &work,
-        env: &data.env,
-        stdio: Stdio::Piped,
-        jobs: &[&host.brain_job, &job],
-    })
-    .map_err(|_| LaunchFailed::Spawn)?;
-    running.child = Some(spawned.process);
+    let child_pipes = run
+        .start(host, &program.exe, &paths.work, &data, Stdio::Piped, None)
+        .map_err(|_| LaunchFailed::Spawn)?;
     let stdout = pumps(
         running,
-        (spawned.stdin, spawned.stdout, spawned.stderr),
+        child_pipes,
         stdin,
         control,
         #[cfg(test)]
@@ -886,7 +877,7 @@ fn begin(
 /// stdout.
 fn pumps(
     running: &mut Running,
-    child_pipes: (Option<PipeWriter>, Option<PipeReader>, Option<PipeReader>),
+    child_pipes: StandardPipes,
     stdin: mpsc::Receiver<Input>,
     control: &Arc<Control>,
     #[cfg(test)] hooks: tests::Pumps,
@@ -1011,9 +1002,7 @@ struct Running {
     held: Vec<File>,
     dir: Option<PathBuf>,
     listener: Option<(tokio::task::AbortHandle, std_mpsc::Receiver<()>)>,
-    job: Option<Arc<Job>>,
-    /// Claude Code's process: it holds its working folder until it has finished exiting.
-    child: Option<platform::Helper>,
+    run: Option<Run>,
     pumps: Vec<std_mpsc::Receiver<()>>,
     #[cfg(test)]
     terminate: Option<tests::Pause>,
@@ -1073,13 +1062,8 @@ impl Running {
         tests::pause(self.terminate.take());
         #[cfg(test)]
         tests::pause_picture(&self.control, |hooks| hooks.terminate.take());
-        if let Some(job) = &self.job
-            && super::lane::end_call(host, job, |wait| {
-                self.child
-                    .as_ref()
-                    .map_or(Ok(true), |child| child.exits_within(wait))
-            })
-            .is_err()
+        if let Some(run) = &self.run
+            && run.end(host).is_err()
         {
             tracing::warn!("a claude launch's processes didn't end; Claude Code stays closed");
             return false;

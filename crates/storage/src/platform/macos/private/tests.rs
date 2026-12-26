@@ -8,6 +8,13 @@ use crate::platform::macos::protected::{classify_absent_acl, query_present_acl};
 
 const DENY: &CStr = c"!#acl 1\ngroup:11111111-2222-3333-4444-555555555555:::deny:write\n";
 
+#[test]
+fn a_downloaded_sync_root_and_a_dataless_folder_both_refuse() {
+    assert_eq!(local_flags(0, 0x02), Ok(()));
+    assert_eq!(local_flags(0, 0x06), Err(Untrusted::Unsafe));
+    assert_eq!(local_flags(0x4000_0000, 0), Err(Untrusted::Unsafe));
+}
+
 type Listed = Box<dyn FnMut(&mut Vec<CString>)>;
 
 thread_local! {
