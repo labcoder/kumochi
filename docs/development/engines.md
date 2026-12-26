@@ -616,7 +616,7 @@ The Messages 401 keeps the post's exact send key as it retires the credential. C
 sign-out is only a confirmed Status result after the seed.
 
 Detached Windows debug builds read `KUMOCHI_LIVE_BUDGET` (`Budget::from_env`), unchanged. For an
-approved macOS live check, stage a NativeShell Dev bundle with `mac-bundle --shell nsh
+approved macOS live check, stage a Dev bundle with `mac-bundle
 --live-budget=<count>`, then pass its printed argument to the staged app:
 
 ```sh

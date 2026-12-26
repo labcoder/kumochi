@@ -83,11 +83,10 @@ tasks:
   cold-start <path-session.txt> [--prebuilt <shell-sha256> <brain-sha256>]
                     ten input-free cold launches against the 400 ms start-up limit;
                     create-new redirect stdout and stderr to this file; needs PRESENTMON_EXE
-  draw-timing <path-session.txt> [--narrated <fps> <models-dir>] [--gpui] [--prebuilt] <shell-sha256> <brain-sha256>
+  draw-timing <path-session.txt> [--narrated <fps> <models-dir>] [--prebuilt] <shell-sha256> <brain-sha256>
                     one offline paint timing trial (90 s plus teardown); --narrated times it to a
                     silenced voice at a frame cap into skew.txt, and draw-timing summarize
                     <skew.txt>... adds trials up;
-                    --gpui: the staged shell is the old one, timed by its own observer too;
                     --prebuilt: release Gate replay builds, else Debug Gate; pinned same-build pair;
                     create-new redirection; no input, PresentMon, Cargo, sign-in, or service requests
   input-quiet <seconds>

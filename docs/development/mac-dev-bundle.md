@@ -8,20 +8,17 @@ certificate and two Release Developer ID profiles. That is packaging only: the R
 parent-bound brain still refuse to start, even if signed. The task does not acquire certificates
 or profiles. The existing beta notarization path still requires its own notary credentials
 ([Notarization](#notarization)).
-Dev carries the GPUI shell unless `--shell nsh` asks for the NativeShell shell
-([shell-nsh.md](shell-nsh.md)). Release only stages NativeShell, which refuses Release at
-startup on the Mac. A NativeShell Dev bundle starts its Dev brain. With `--first-light` it also builds
-the brain's and the NativeShell shell's
-default-off `first-light` features, which add the offline drawing replay; that flag needs
-`--shell nsh` and is refused with `--beta`. `--key-paste`, only with `--first-light`, also
-turns on the NativeShell shell's `key-paste-acceptance`.
+Both carry the [shell](shell-nsh.md), which refuses Release at startup on the Mac. A Dev bundle
+starts its Dev brain. With `--first-light` it also builds the brain's and the shell's default-off
+`first-light` features, which add the offline drawing replay; that flag is refused with
+`--beta`. `--key-paste`, only with `--first-light`, also turns on the shell's
+`key-paste-acceptance`.
 
 ```text
-cargo xtask mac-bundle [--beta | --first-light [--key-paste] | --speech-leaf-fixture [--speech-libraries <dir>]] [--shell nsh] [--live-budget=<count>] --identity <sha1> --shell-profile <file> --brain-profile <file> --out <new-dir>
+cargo xtask mac-bundle [--beta | --first-light [--key-paste] | --speech-leaf-fixture [--speech-libraries <dir>]] [--live-budget=<count>] --identity <sha1> --shell-profile <file> --brain-profile <file> --out <new-dir>
 ```
 
-For an approved live check, `--live-budget=<count>` is accepted with `--shell nsh` and without
-`--beta`. It prints the explicit shell launch argument after staging; it doesn't embed the cap
+For an approved live check, `--live-budget=<count>` is accepted without `--beta`. It prints the explicit shell launch argument after staging; it doesn't embed the cap
 in the bundle or launch the shell. Pass the printed argument for the approved launch as shown
 in [Engines](engines.md).
 
@@ -32,7 +29,7 @@ in a debug Dev bundle. It excludes `--beta`, `--first-light`, `--key-paste` and
 `--live-budget`. It does not change provisioning, bundle identity, hardened runtime or the
 bare brain's exit-69 check. It is not a distribution mode.
 
-For the **signed package check**, add `--shell nsh --speech-libraries <dir>` to
+For the **signed package check**, add `--speech-libraries <dir>` to
 `--speech-leaf-fixture`. The signed package check has run only on arm64 macOS 26.
 Point `<dir>` at the local `lib` directory from the [pinned archive](voice-natives.md#offline-mac-arm64-abi-fixture).
 Use a new absolute `--out` on private local APFS, with a physical parent outside synced
@@ -116,12 +113,12 @@ the omission variation outside the product: there is no option to weaken signing
 
 ## First-light Anthropic API key check
 
-**Use all three flags.** Without `--key-paste` you can't add or replace a key. On a fresh
+**Use both flags.** Without `--key-paste` you can't add or replace a key. On a fresh
 profile that leaves no way to connect Claude: the Mac has no [Claude Code subscription
 host](claude-code.md). The flag doesn't control other accounts or checks of an already saved key.
 
 ```sh
-cargo xtask mac-bundle --shell nsh --first-light --key-paste \
+cargo xtask mac-bundle --first-light --key-paste \
   --identity "$IDENTITY" --shell-profile "$SHELL_PROFILE" \
   --brain-profile "$BRAIN_PROFILE" --out "$NEW_DIR"
 ```
@@ -187,13 +184,13 @@ flowchart LR
   debug assertions setting for both executables.
 - **Layout.** `Kumochi Dev.app/Contents/MacOS/kumochi` for Dev, `Kumochi.app/Contents/MacOS/kumochi`
   for Release, with the brain nested at
-  `Contents/Helpers/kumochid.app` as a background-only app (`LSBackgroundOnly`). In NativeShell
-  bundles the shell's executable is `kumochi-shell-nsh`'s `kumochi-nsh`, carried under the name
-  `kumochi`, and its `Info.plist` sets `LSUIElement`. NativeShell Dev launches as a menu bar app,
+  `Contents/Helpers/kumochid.app` as a background-only app (`LSBackgroundOnly`). The
+  shell's executable is `kumochi-shell-nsh`'s `kumochi-nsh`, carried under the name
+  `kumochi`, and its `Info.plist` sets `LSUIElement`. Dev launches as a menu bar app,
   then [joins the Dock](shell-nsh.md#the-mac) only while a normal window is open. Each app embeds
   its own profile at `Contents/embedded.provisionprofile`. The shell carries the app icon at
   `Contents/Resources/AppIcon.icns`, named by `CFBundleIconFile`, next to
-  the license files in `constants::DOCUMENTS`, which NativeShell's About page opens. The
+  the license files in `constants::DOCUMENTS`, which the About page opens. The
   background-only brain carries none of these resources. The task writes the `.icns` itself
   from `assets/icon/app-{16,32,64,128,256}.png`, as PNG
   entries in the slots `iconutil` names 16, 32, 128 and 256 pt at 1x and 16, 32 and 128 pt at 2x,
@@ -234,8 +231,7 @@ flowchart LR
 - **First-light mode.** `--first-light` changes only the build: `cargo build` gets
   `--features kumochi-brain/first-light,kumochi-shell-nsh/first-light`, and the profiles,
   signing, K-8 checks and launch check are the Dev mode's. It adds the debug-only drawing replay
-  and the draw timing flag, never in a beta, and only with `--shell nsh`: the GPUI shell has no
-  owned link. `--key-paste` adds
+  and the draw timing flag, never in a beta. `--key-paste` adds
   `kumochi-shell-nsh/key-paste-acceptance` to that list and changes nothing else; it is refused
   without `--first-light` or when given twice. First-light success output says whether API-key
   Paste was enabled by the selected build features; it doesn't check Paste.

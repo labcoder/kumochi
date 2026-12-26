@@ -10,27 +10,17 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Result, ensure};
 
-use crate::platform::{
-    self,
-    input_session::{Window, owned_proxy},
-};
+use crate::platform;
 
 mod tree;
 pub(crate) use tree::{ROLES, Startup, product_tree, unchanged};
 
 pub(crate) fn stop_product(
-    shell: Option<&mut Child>,
-    shell_window: Option<Window>,
+    shell: &mut Child,
     helpers: Vec<(&str, platform::Process, u32)>,
     end: Instant,
 ) -> Result<()> {
-    let mut cleanup = Vec::new();
-    if let Some(window) = shell_window {
-        cleanup.push(window.close());
-    }
-    if let Some(child) = shell {
-        cleanup.push(wait_child(child, end));
-    }
+    let mut cleanup = vec![wait_child(shell, end)];
     for (role, process, expected) in helpers {
         cleanup.push((|| {
             loop {
@@ -72,18 +62,6 @@ pub(crate) fn owned_helpers(shell_pid: u32) -> Result<Vec<(&'static str, platfor
                 Instant::now() < until,
                 "the launch's {role} didn't start within 3s"
             ),
-        }
-        sleep(Duration::from_millis(10));
-    }
-}
-
-/// Waits up to 3 s for the old shell's presence proxy.
-pub(crate) fn discover(child: &mut Child) -> Result<Window> {
-    let end = Instant::now() + Duration::from_secs(3);
-    loop {
-        let found = owned_proxy(child);
-        if found.is_ok() || child.try_wait()?.is_some() || Instant::now() >= end {
-            return found;
         }
         sleep(Duration::from_millis(10));
     }

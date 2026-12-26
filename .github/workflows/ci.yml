@@ -48,7 +48,6 @@ jobs:
         run: |
           full=true
           deny=true
-          gpui=false
           nsh=false
           vendor=false
           if [[ "$EVENT" == pull_request || "$EVENT" == push ]]; then
@@ -73,21 +72,15 @@ jobs:
               case "$path" in
                 Cargo.lock|Cargo.toml|*/Cargo.toml|rust-toolchain.toml|deny.toml|.cargo|.cargo/*|.github/workflows|.github/workflows/*)
                   full=true; deny=true ;;
-                crates/shell/src/*|crates/shell/tests/*) gpui=true ;;
                 crates/shell-nsh/src/*|crates/shell-nsh/tests/*|crates/shell-nsh/theme.json|docs/development/shell-nsh.md) nsh=true ;;
                 *) full=true ;;
               esac
             done < "$paths"
-            if [[ "$gpui" == false && "$nsh" == false ]]; then
-              full=true
-            fi
+            [[ "$nsh" == true ]] || full=true
           fi
-          if [[ "$full" == true ]]; then
-            gpui=true
-            nsh=true
-          fi
-          printf '%s\n' "base=$BASE" "full=$full" "gpui=$gpui" "nsh=$nsh" "deny=$deny" "vendor=$vendor" >> "$GITHUB_OUTPUT"
-          echo "CI selection: full=$full, GPUI=$gpui, NativeShell=$nsh, deny=$deny, vendor=$vendor"
+          [[ "$full" == false ]] || nsh=true
+          printf '%s\n' "base=$BASE" "full=$full" "nsh=$nsh" "deny=$deny" "vendor=$vendor" >> "$GITHUB_OUTPUT"
+          echo "CI selection: full=$full, NativeShell=$nsh, deny=$deny, vendor=$vendor"
       - name: Install the pinned toolchain
         run: &install_toolchain |
           $PSNativeCommandUseErrorActionPreference = $true
@@ -130,9 +123,6 @@ jobs:
         if: steps.select.outputs.full == 'true'
       - run: cargo clippy --workspace --exclude kumochi-shell-nsh --all-targets --locked -- -D warnings
         if: steps.select.outputs.full == 'true'
-      - name: Clippy (GPUI shell only)
-        if: steps.select.outputs.full == 'false' && steps.select.outputs.gpui == 'true'
-        run: cargo clippy -p kumochi-shell --all-targets --locked -- -D warnings
       - name: Clippy (NativeShell shell)
         if: steps.select.outputs.nsh == 'true'
         run: cargo clippy -p kumochi-shell-nsh --all-targets --locked -- -D warnings
@@ -155,7 +145,7 @@ jobs:
       - *select_checks
       - name: Install the pinned toolchain
         if: &lane_has_tests >-
-          (matrix.lane != 'variants' && steps.select.outputs.gpui == 'true') ||
+          (matrix.lane != 'variants' && steps.select.outputs.full == 'true') ||
           (matrix.lane != 'workspace' && steps.select.outputs.nsh == 'true')
         run: *install_toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -222,13 +212,6 @@ jobs:
             | tee "$RUNNER_TEMP/clipboard.log"
           grep -qE 'running [1-9][0-9]* tests?' "$RUNNER_TEMP/clipboard.log"
         env:
-          TEMP: ${{ runner.temp }}
-          TMP: ${{ runner.temp }}
-      - name: Test (GPUI shell only)
-        if: matrix.lane != 'variants' && steps.select.outputs.full == 'false' && steps.select.outputs.gpui == 'true'
-        run: cargo test -p kumochi-shell --locked
-        env:
-          RUST_TEST_THREADS: 4
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
       - name: Test (NativeShell shell)
@@ -298,7 +281,7 @@ jobs:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
       - run: cargo test -p gpui-pre-windows --locked --lib vsync
-        if: matrix.lane != 'variants' && steps.select.outputs.gpui == 'true'
+        if: matrix.lane != 'variants' && steps.select.outputs.full == 'true'
         env:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}

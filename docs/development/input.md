@@ -850,31 +850,26 @@ or pointer motion. The recorded Responses plot is followed by three labeled synt
 steps in the same drawing. The run starts no build. Its trial deadline does not include
 all setup and the shared job's cleanup backstop.
 
-The timing endpoint is the same for both shells: the brain stamps each step's `StepShown` as
-the control pipe delivers it, and a shell sends that at the counted paint. First step byte to
-that stamp is the timing of record, `first_step_byte_to_shown_ms`, and the receipt is
-refused without one for every step. The GPUI shell's opt-in observer also marks readiness,
-activation and first accepted overlay paint by run, scene and index, and the report joins
-them as before. The gate has
-no independent swapchain identity for this overlay, so the report says “present not
+The brain stamps each step's `StepShown` as the control pipe delivers it, and the shell sends
+that at the counted paint. First step byte to that stamp is the timing of record,
+`first_step_byte_to_shown_ms`, and the receipt is refused without one for every step. The gate has
+no independent swapchain identity for the drawing, so the report says “present not
 matched”; it does not infer a display time from other surfaces.
 `cold_launch_ready_to_first_shown_ms` is the brain's `ready` stamp to step 0's: first ink in a
 session that has just started, which includes any wait for a drawing device. It is information
 beside the timing of record, not a bar.
 
-The run times NativeShell's shell, staged as `kumochi.exe`, unless `--gpui` says the pinned shell
-is the old one. NativeShell has no separate observer: a Gate
-build's `--draw-timing` asks the same question once its pair admits turns and the drawing
+A Gate build's `--draw-timing` asks the question once its pair admits turns and the drawing
 stage it woke, as a hold's start would, reports `Warmed`, so step 0 times a stage that is warm
 by then, through the same submission a typed send makes, and the shell quits on its own after 30 seconds.
 The shell also writes `draw-paint.stamps` beside the brain's receipt: one row per step,
 `paint <pid> <run> <scene> <index> <qpc> <lag_us>`, where `qpc` is the input counter (the brain's
 clock) when the presenter accepts the step as shown, and `lag_us` is how long before that the stage
 answered the presented frame that counted its paint. The report takes the lag off to get
-`accepted_paint_qpc` and gives `first_step_byte_to_accepted_paint_ms`, the endpoint the GPUI
-observer gives. It is stamped after the present returns; GPUI's observer stamps its paint before presenting.
+`accepted_paint_qpc` and gives `first_step_byte_to_accepted_paint_ms`. It is stamped after the
+present returns.
 Each row must name the brain's exact step and fall between its pipe queue and `StepShown`
-stamps. Before publishing a NativeShell trial, the report also requires a `draw-rest.stamps`
+stamps. Before publishing a trial, the report also requires a `draw-rest.stamps`
 row for each counted paint, in paint order, matching the shell PID, run, scene and index.
 
 ```
@@ -890,34 +885,23 @@ non-frame routes. Watchdog history on a frame route does not establish causality
 file has no header; the retained copy starts with `frequency <hz>` and then keeps the rows as
 written.
 
-The narration-time field is zero with the current presenter; authored entrances and delays
-still count.
-The report estimates narration overlap only if a narrated predecessor reserves time
-beyond its entrance.
-
-The automatic submit requires the Gate identity, the explicit draw mode (the GPUI
-shell's observer, or NativeShell's `--draw-timing`), and the release replay feature or a
-Debug Gate build. An explicit unsupported replay
+The automatic submit requires the Gate identity, the shell's `--draw-timing`, and the release
+replay feature or a Debug Gate build. An explicit unsupported replay
 refuses rather than using an account engine. The Brain requires the one-run budget,
-the fixed release replay model, and a create-new receipt. The extra rows contain
-identifiers, clocks, durations and a bit for nonblank `say`, not scene or user content.
-The bit doesn't mean the step was spoken or reserved time.
-The ordinary gate observer still writes its existing geometry and counters. Without
-drawing observation there are presenter option and fresh-paint checks, but no added
-drawing clock reads or file writes. Their cost has not been measured end to end.
+the fixed release replay model, and a create-new receipt. The stamps contain identifiers and
+clocks, not scene or user content.
 
 #### Narrated drawing hooks
 
 With `KUMOCHI_DRAW_NARRATED=1` beside the Gate draw fixture, the Brain's replay gives its three
 timing steps `start: speech`, each with its own fixed sentence for the local spoken-replies
-voice. The recorded plot stays step 0. The Brain accepts only `1`, and so does the old shell, once
-it admits the fixture.
+voice. The recorded plot stays step 0. The Brain accepts only `1`.
 
 Nobody hears the voice. A Gate shell started with the variable plays it on the real output
 device and blanks each buffer as the last thing its callback does, after taking the timing and
 the level from it. So the onsets are the device's own, and the computer's volume stays as it is.
 
-NativeShell asks the narrated question once its own session reports Spoken replies ready, on top
+The shell asks the narrated question once its own session reports Spoken replies ready, on top
 of what the Plain one waits for, and it looks again at each link event. It has no deadline of its
 own: if the voice never comes, the shell quits after 65 seconds with nothing drawn, and the trial
 fails. As each step activates on the narrated pair, it adds a row to `draw-onset.stamps`, beside
@@ -931,46 +915,7 @@ onset <pid> <run> <scene> <index> <qpc> <ago_us> <conducted>
 conductor predicted its speech would start, so the report takes one off the other to get the
 onset. `conducted=0` means the step activated on its authored clock, a silent fallback, with
 `ago_us` zero. Each row must name one of the brain's steps and fall between that step's pipe queue
-and accepted paint. NativeShell stamps neither the handoff to the speaker nor the Allow.
-
-The rest of this section is the old shell's, up to the Brain's receipt, which both share.
-
-The shell submits the narrated fixture only once its own session reports Spoken replies
-ready and the brain has acknowledged its Conducted output registration, so the first sentence
-can speak. Like the Plain fixture it first waits for the pair to admit turns. It polls every
-20 ms without waiting for a lock, and its 30-second deadline runs on its own: once it passes,
-a prompt still held is dropped and the shell quits, failing the trial, whether or not a pair
-is admitting turns.
-
-```mermaid
-sequenceDiagram
-    participant Link as Speech link (UI thread)
-    participant Speaker as Speaker worker
-    participant Presenter
-    participant Observer as Gate observer
-    Link->>Observer: draw_narrate (head handed to the speaker)
-    Link->>Speaker: Allow
-    Link->>Observer: draw_allow
-    Speaker-->>Presenter: Picture::At(onset), from the callback anchor
-    Presenter->>Observer: draw_onset (predicted onset, mapped to the counter)
-    Presenter->>Observer: draw_paint (first accepted paint)
-    Speaker-->>Link: Ended (segment over)
-    Link->>Observer: draw_spoken (played or not)
-```
-
-The extra observer rows come from UI-thread hooks on the existing opt-in drawing timing
-observer, and only a narrated fixture's observer writes them; a Plain trial's file keeps the
-rows it always had. The speaker worker and its report channel are untouched, so the first
-admitted PCM isn't observed. `draw_narrate` is the link handing the announced step to the
-speaker as its head. For later steps that waits for the earlier speech, so it isn't the
-announcement's arrival. `draw_onset` maps the conductor's predicted onset from the session
-clock onto the performance counter. It reads the counter, then `Instant::now()`, then the
-counter again, and uses the midpoint. A bracket wider than 100 µs, or a reading that can't
-map, writes a keyed `draw_unmapped` row with the activation's counter instead, so that step
-has no measured onset; the observer's queue-loss count stays for lost records alone.
-`conducted=0` means the step activated on its authored clock, a silent fallback.
-`draw_spoken` is the speaker reporting the step's allowed speech over, its final audio queued.
-Every observer hook sends with a bounded `try_send`, so none of them waits.
+and accepted paint.
 
 The Brain's receipt adds one `speech` row per segment with the samples its final chunk
 carried and the output rate. That mark never waits for the receipt's lock. A mark that finds
@@ -1007,8 +952,7 @@ variable. A contained worker must not decide this from an inherited environment.
 #### Narrated drawing timing
 
 `xtask draw-timing <transcript> --narrated <fps> <models-dir> [--prebuilt] <shell-sha256> <brain-sha256>`
-runs a trial with the [narrated hooks](#narrated-drawing-hooks) on, NativeShell's unless `--gpui`
-follows `<models-dir>`. The run copies the
+runs a trial with the [narrated hooks](#narrated-drawing-hooks) on. The run copies the
 voice from `<models-dir>/spoken-replies`, checked against the manifest, into its own models
 folder. It lists the voice as installed with talk-back on, and sets `max_frame_rate` to
 `<fps>`, which must be one of the caps a user can pick. Use 144 on a 144 Hz display and 60 for
@@ -1017,21 +961,16 @@ mode. The product pacer divides the refresh by the smallest whole number that br
 cap or under, so 60 on a 144 Hz display draws at 48 fps. The run needs an output device and makes
 no sound.
 
-NativeShell quits on its own after 65 seconds, under the trial's 90-second deadline, so its last
-sentence has long ended when the Brain writes its receipt. The old shell's
-trial stops the app only after all four paints and the last step's speech outcome: its
-`draw_spoken` row, or an onset with `conducted=0`. So each sentence's final audio is in before
-the Brain writes its receipt, all under the trial's 90-second deadline. The report prints
+The shell quits on its own after 65 seconds, under the trial's 90-second deadline, so its last
+sentence has long ended when the Brain writes its receipt. The report prints
 `speech_rows` and `speech_lost`, and leaves out the Plain recipe's step 3 after-delay, which
 the narrated recipe doesn't have.
 
 Each speech step becomes one row of `skew.txt`, with the run, scene, step index, onset and
 paint times from the drawing call, signed skew (paint minus onset), the display refresh rate
-and the frame cap, the narrate → Allow and Allow → onset splits, which are `NA` for NativeShell,
-and `derived_gap_us`. That gap
+and the frame cap, and `derived_gap_us`. That gap
 is derived, not observed: the step's onset minus the previous step's onset and the previous
-segment's synthesized length. `state` is `measured`, `silent` or `missing` (no onset row,
-or an unmapped one). `refresh_hz` is the display mode from `environment-before.txt` and
+segment's synthesized length. `state` is `measured`, `silent` or `missing` (no onset row). `refresh_hz` is the display mode from `environment-before.txt` and
 `environment-after.txt`. The trial fails if the two differ. A summary line follows with
 p50, p95 and max of signed and absolute skew, nearest rank, over the measured steps. `met` is
 `1` or `0` for whether p95 absolute skew is at most 50 ms, but only when every speech step

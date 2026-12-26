@@ -13,8 +13,9 @@ use kumochi_protocol::constants::{
     LIVE_CHATGPT_TEXT_STAMPS_FILE,
 };
 
-use super::skew::{self, Display, SPOKEN_STEPS, Spoken};
-use crate::gate::observation::{Active, DRAW_STEPS, DrawKey, DrawStep, Observation, Onset, number};
+use super::skew::{
+    self, DRAW_STEPS, Display, DrawKey, DrawStep, Onset, SPOKEN_STEPS, Spoken, number,
+};
 
 const RECEIPT_CAP: u64 = 2048;
 
@@ -188,7 +189,7 @@ fn parse(text: &str, pid: u32) -> Result<(Vec<BrainStep>, Vec<Spoken>, u32)> {
     Ok((samples, spoken, lost))
 }
 
-/// `NativeShell`'s accepted paint for each of `steps`, in order, with its present-to-accept wait in
+/// The shell's accepted paint for each of `steps`, in order, with its present-to-accept wait in
 /// microseconds: the counter at acceptance less that wait, joined to its step by the exact key,
 /// after the brain queued the step and no later than the shell's `StepShown` reached it.
 fn paints(text: &str, pid: u32, steps: &[BrainStep], frequency: i64) -> Result<Vec<(i64, u64)>> {
@@ -219,7 +220,7 @@ fn paints(text: &str, pid: u32, steps: &[BrainStep], frequency: i64) -> Result<V
     Ok(paints)
 }
 
-/// `NativeShell`'s steps for the skew rows: each accepted paint in `joined` beside the predicted
+/// The shell's steps for the skew rows: each accepted paint in `joined` beside the predicted
 /// onset stamped for that step, the counter at activation less how long before it the speech was
 /// due. A step the shell stamped no onset for has none.
 fn onsets(
@@ -233,14 +234,15 @@ fn onsets(
         text.is_empty() || text.ends_with('\n'),
         "truncated shell onset stamps"
     );
-    let mut all = [DrawStep::default(); DRAW_STEPS];
     ensure!(
         steps.len() == DRAW_STEPS && joined.len() == DRAW_STEPS,
         "unmatched shell paint stamps"
     );
-    for (slot, (step, &(paint, _))) in all.iter_mut().zip(steps.iter().zip(joined)) {
-        (slot.key, slot.paint) = (Some(step.key), Some(paint));
-    }
+    let mut all: [DrawStep; DRAW_STEPS] = std::array::from_fn(|at| DrawStep {
+        key: steps[at].key,
+        paint: joined[at].0,
+        onset: None,
+    });
     for line in text.lines() {
         let [owner, run, scene, index, qpc, ago, conducted] = fields(Some(line), "onset")?;
         let key = DrawKey {
@@ -249,7 +251,7 @@ fn onsets(
             index: index.parse()?,
         };
         let step = (all.iter_mut())
-            .find(|step| step.key == Some(key))
+            .find(|step| step.key == key)
             .filter(|_| owner.parse() == Ok(pid))
             .context("shell onset stamp names another shell or step")?;
         ensure!(step.onset.is_none(), "duplicate shell onset stamp");
@@ -257,7 +259,7 @@ fn onsets(
         let onset = i128::from(qpc) - i128::from(ago) * i128::from(frequency) / 1_000_000;
         let brain = &steps[key.index];
         ensure!(
-            brain.pipe <= qpc && step.paint.is_some_and(|paint| qpc <= paint),
+            brain.pipe <= qpc && qpc <= step.paint,
             "shell onset stamp outside its step's pipe queue and paint"
         );
         step.onset = Some(Onset {
@@ -339,18 +341,13 @@ fn validate_rest(text: &str, pid: u32, steps: &[BrainStep], joined: &[(i64, u64)
     Ok(())
 }
 
-/// What the trial saw of the shell.
+/// The shell `pid`'s stamps, the paints at `paints` and the others beside them, on a counter of
+/// this `frequency`.
 #[derive(Clone, Copy)]
-pub(super) enum Shell<'a> {
-    /// The GPUI shell's observer: its readiness, activation and paint join the brain's steps.
-    Observed(&'a Observation),
-    /// `NativeShell` with no observer: shell `pid`'s accepted-paint stamps at `paints` join the
-    /// brain's steps at this QPC `frequency`.
-    Stamped {
-        paints: &'a Path,
-        pid: u32,
-        frequency: i64,
-    },
+pub(super) struct Shell<'a> {
+    pub(super) paints: &'a Path,
+    pub(super) pid: u32,
+    pub(super) frequency: i64,
 }
 
 struct Stamps {
@@ -376,53 +373,43 @@ impl Stamps {
     }
 }
 
-/// The trial's observation, or its stamps and joins to `samples`, and its clock.
-type Clocked<'a> = (Option<&'a Observation>, Option<Stamps>, i64);
-
-impl<'a> Shell<'a> {
-    fn clock(self, samples: &[BrainStep], display: Option<Display>) -> Result<Clocked<'a>> {
-        match self {
-            Shell::Observed(observed) => {
-                let startup = observed.startup.context("missing draw observer startup")?;
-                Ok((Some(observed), None, startup.frequency))
-            }
-            Shell::Stamped {
-                paints: path,
-                pid,
-                frequency,
-            } => {
-                let text = read(File::open(path).context("missing shell paint stamps")?)?;
-                let joined = paints(&text, pid, samples, frequency)?;
-                let rest = read(
-                    File::open(path.with_file_name(DRAW_REST_STAMPS_FILE))
-                        .context("missing shell rest stamps")?,
+impl Shell<'_> {
+    /// Its stamps, joined to `samples`; `display` is set for a narrated trial.
+    fn stamps(self, samples: &[BrainStep], display: Option<Display>) -> Result<Stamps> {
+        let Self {
+            paints: path,
+            pid,
+            frequency,
+        } = self;
+        let text = read(File::open(path).context("missing shell paint stamps")?)?;
+        let joined = paints(&text, pid, samples, frequency)?;
+        let rest = read(
+            File::open(path.with_file_name(DRAW_REST_STAMPS_FILE))
+                .context("missing shell rest stamps")?,
+        )?;
+        validate_rest(&rest, pid, samples, &joined)?;
+        let speech = display
+            .map(|_| -> Result<_> {
+                let text = read(
+                    File::open(path.with_file_name(DRAW_ONSET_STAMPS_FILE))
+                        .context("missing shell onset stamps")?,
                 )?;
-                validate_rest(&rest, pid, samples, &joined)?;
-                let speech = display
-                    .map(|_| -> Result<_> {
-                        let text = read(
-                            File::open(path.with_file_name(DRAW_ONSET_STAMPS_FILE))
-                                .context("missing shell onset stamps")?,
-                        )?;
-                        let steps = onsets(&text, pid, samples, &joined, frequency)?;
-                        Ok((text, steps))
-                    })
-                    .transpose()?;
-                let stamps = Stamps {
-                    paints: text,
-                    rest,
-                    joined,
-                    speech,
-                };
-                Ok((None, Some(stamps), frequency))
-            }
-        }
+                let steps = onsets(&text, pid, samples, &joined, frequency)?;
+                Ok((text, steps))
+            })
+            .transpose()?;
+        Ok(Stamps {
+            paints: text,
+            rest,
+            joined,
+            speech,
+        })
     }
 }
 
-/// `NativeShell`'s accepted `paint` for `brain`'s step, `lag` microseconds before the presenter
+/// The shell's accepted `paint` for `brain`'s step, `lag` microseconds before the presenter
 /// accepted it.
-fn stamped_joins(
+fn paint_joins(
     report: &mut String,
     brain: &BrainStep,
     (paint, lag): (i64, u64),
@@ -454,24 +441,18 @@ pub(super) fn report(
 ) -> Result<()> {
     let text = read(File::open(stamps).context("missing brain draw receipt")?)?;
     let (samples, spoken, lost) = parse(&text, brain_pid)?;
-    let (observed, stamped, frequency) = shell.clock(&samples, display)?;
+    let frequency = shell.frequency;
+    let shell = shell.stamps(&samples, display)?;
     let ms = |ticks| milliseconds(ticks, frequency);
     let mut report = String::from(
         "Offline Responses drawing: step 0 uses the checked-in capture; steps 1–3 are synthetic in the same call and scene.\n\
-         The timing of record is first step byte to the brain's arrival stamp of the shell's StepShown, which every shell sends at its counted paint; present not matched.\n",
+         The timing of record is first step byte to the brain's arrival stamp of the shell's StepShown, which the shell sends at its counted paint; present not matched.\n\
+         Accepted paint is the stage's answer to the presented frame that counted that step's paint; present_to_accept is its wait for the presenter.\n",
     );
-    if observed.is_some() {
-        report
-            .push_str("Accepted paint is the shell observer's first paint record for that step.\n");
-    }
-    if stamped.is_some() {
-        report.push_str("Accepted paint is the stage's answer to the presented frame that counted that step's paint; present_to_accept is its wait for the presenter.\n");
-    }
     // Only the Plain recipe authors that delay; the narrated recipe's steps follow their speech.
     if display.is_none() {
         report.push_str("Step 3 has an authored after-delay of 200 ms.\n");
     }
-    report.push_str("If a narrated predecessor reserves time beyond its entrance, the report estimates overlap with that extra time. It does not establish what caused the wait.\n");
     writeln!(
         report,
         "run={} scene={} call_to_first_step_ms={}",
@@ -484,7 +465,6 @@ pub(super) fn report(
         "cold_launch_ready_to_first_shown_ms={}",
         ms(samples[0].shown - header(text.lines().next(), brain_pid)?)?
     )?;
-    let mut previous: Option<(i64, Active, i64)> = None;
     for (at, brain) in samples.iter().enumerate() {
         let source = if brain.key.index == 0 {
             "recorded"
@@ -512,127 +492,21 @@ pub(super) fn report(
                 ms(brain.shown - brain.call)?
             )?;
         }
-        if let Some(observed) = observed {
-            let joined = paint_joins(
-                &mut report,
-                brain,
-                &observed.draw_steps[at],
-                previous,
-                frequency,
-            )?;
-            previous = Some(joined);
-        }
-        if let Some(stamps) = &stamped {
-            stamped_joins(&mut report, brain, stamps.joined[at], frequency)?;
-        }
+        paint_joins(&mut report, brain, shell.joined[at], frequency)?;
         writeln!(report)?;
     }
     writeln!(report, "shown={DRAW_STEPS}/{DRAW_STEPS}")?;
-    if observed.is_some() || stamped.is_some() {
-        writeln!(report, "painted={DRAW_STEPS}/{DRAW_STEPS}")?;
-    }
+    writeln!(report, "painted={DRAW_STEPS}/{DRAW_STEPS}")?;
     if let Some(display) = display {
-        let stamped = stamped.as_ref().and_then(|stamps| stamps.speech.as_ref());
-        let steps = observed
-            .map(|observed| &observed.draw_steps)
-            .or(stamped.map(|(_, steps)| steps))
-            .context("a narrated trial needs its speech onsets")?;
+        let (_, steps) =
+            (shell.speech.as_ref()).context("a narrated trial needs its speech onsets")?;
         writeln!(report, "speech_rows={} speech_lost={lost}", spoken.len())?;
         let call = samples[0].call;
         report += &skew::trial(output, call, steps, &spoken, frequency, display)?;
     }
-    if let Some(stamps) = stamped {
-        stamps.keep(output, frequency)?;
-    }
+    shell.keep(output, frequency)?;
     fs::write(output.join(LIVE_CHATGPT_TEXT_STAMPS_FILE), text)?;
     fs::write(output.join("draw-timing.txt"), &report)?;
     print!("{report}");
     Ok(())
-}
-
-/// The shell observer's joins for `brain`'s step after the step `previous` joined: its
-/// readiness, activation and accepted paint, which it returns.
-fn paint_joins(
-    report: &mut String,
-    brain: &BrainStep,
-    shell: &DrawStep,
-    previous: Option<(i64, Active, i64)>,
-    frequency: i64,
-) -> Result<(i64, Active, i64)> {
-    let ms = |ticks| milliseconds(ticks, frequency);
-    ensure!(
-        shell.key == Some(brain.key),
-        "brain and shell draw identifiers differ or are missing"
-    );
-    let ready = shell.ready.context("missing draw ready stamp")?;
-    let active = shell.active.context("missing draw active stamp")?;
-    let paint = shell.paint.context("missing draw paint stamp")?;
-    ensure!(brain.pipe <= ready, "shell ready precedes its pipe commit");
-    write!(
-        report,
-        " segment_ms={} independent_entrance_ms={} narrated={} accepted_paint_qpc={paint}",
-        active.segment_ms,
-        active.entrance_ms,
-        u8::from(active.narrated)
-    )?;
-    for (name, ticks) in [
-        ("pipe_queue_to_ready", ready - brain.pipe),
-        ("ready_to_active", active.qpc - ready),
-        ("active_to_paint", paint - active.qpc),
-        ("first_step_byte_to_accepted_paint", paint - brain.first),
-    ] {
-        write!(report, " {name}_ms={}", ms(ticks)?)?;
-    }
-    let Some((prior_ready, prior, prior_paint)) = previous else {
-        write!(
-            report,
-            " call_to_first_paint_ms={}",
-            ms(paint - brain.call)?
-        )?;
-        return Ok((ready, active, paint));
-    };
-    ensure!(
-        prior_ready <= ready && prior.qpc <= active.qpc && prior_paint <= paint,
-        "shell draw step timestamps reordered"
-    );
-    if prior.narrated && prior.segment_ms > prior.entrance_ms {
-        let overlap = narration_overlap(
-            prior_paint,
-            prior.entrance_ms,
-            prior.segment_ms,
-            ready,
-            active.qpc,
-            frequency,
-        )?;
-        let share = narration_share(overlap, active.qpc - ready);
-        write!(
-            report,
-            " estimated_narration_overlap_ms={} estimated_narration_share_pct={share}",
-            ms(overlap)?
-        )?;
-    }
-    Ok((ready, active, paint))
-}
-
-fn narration_overlap(
-    previous_paint: i64,
-    entrance_ms: u64,
-    segment_ms: u64,
-    ready: i64,
-    active: i64,
-    frequency: i64,
-) -> Result<i64> {
-    let from_previous =
-        |ms| i128::from(previous_paint) + i128::from(ms) * i128::from(frequency) / 1000;
-    let start = i128::from(ready).max(from_previous(entrance_ms));
-    let end = i128::from(active).min(from_previous(segment_ms));
-    Ok(i64::try_from((end - start).max(0))?)
-}
-
-fn narration_share(eligible: i64, wait: i64) -> String {
-    if wait == 0 {
-        return "NA".to_owned();
-    }
-    let share = i128::from(eligible) * 10_000 / i128::from(wait);
-    format!("{}.{:02}", share / 100, share % 100)
 }

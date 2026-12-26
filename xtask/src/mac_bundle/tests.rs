@@ -64,7 +64,7 @@ fn role(id: &'static str, exe: &'static str) -> Role<'static> {
         id,
         exe,
         profile: wildcard(),
-        ui: Ui::Regular,
+        ui: Ui::MenuBar,
         microphone: Microphone::Unused,
     }
 }
@@ -86,7 +86,6 @@ fn every_input_is_named_once_and_the_identity_is_an_exact_hash() {
         args(&full).expect("complete"),
         Args {
             mode: Mode::Dev,
-            shell: Shell::Gpui,
             first_light: false,
             key_paste: false,
             speech_leaf_fixture: false,
@@ -125,7 +124,7 @@ fn every_input_is_named_once_and_the_identity_is_an_exact_hash() {
 }
 
 #[test]
-fn only_a_native_dev_bundle_stages_an_explicit_live_budget_argument() {
+fn only_a_dev_bundle_stages_an_explicit_live_budget_argument() {
     let base = [
         "--identity",
         SHA1,
@@ -138,7 +137,7 @@ fn only_a_native_dev_bundle_stages_an_explicit_live_budget_argument() {
     ];
     let parse = |flags: &[&str]| args(&[&base[..], flags].concat());
     assert_eq!(
-        parse(&["--shell", "nsh", "--live-budget=1"])
+        parse(&["--live-budget=1"])
             .expect("capped Dev bundle")
             .live_budget
             .map(live_budget_arg),
@@ -146,23 +145,19 @@ fn only_a_native_dev_bundle_stages_an_explicit_live_budget_argument() {
     );
     for (flags, why) in [
         (
-            &["--live-budget=1"][..],
-            "--live-budget needs --shell nsh and excludes --beta",
+            &["--beta", "--live-budget=1"][..],
+            "--live-budget excludes --beta",
         ),
         (
-            &["--shell", "nsh", "--beta", "--live-budget=1"],
-            "--live-budget needs --shell nsh and excludes --beta",
-        ),
-        (
-            &["--shell", "nsh", "--live-budget=4294967296"],
+            &["--live-budget=4294967296"],
             "--live-budget needs a positive u32 count",
         ),
         (
-            &["--shell", "nsh", "--live-budget=0"],
+            &["--live-budget=0"],
             "--live-budget needs a positive u32 count",
         ),
         (
-            &["--shell", "nsh", "--live-budget=1", "--live-budget=2"],
+            &["--live-budget=1", "--live-budget=2"],
             "--live-budget given twice",
         ),
     ] {
@@ -294,9 +289,10 @@ fn only_the_brain_is_a_background_app_and_both_plists_read_back() {
     let mut background = base(BRAIN, "kumochid");
     background["LSBackgroundOnly"] = json!(true);
     assert_eq!(info(&brain, BUILD).expect("info"), background);
-    let mut regular = base("ai.kumochi.dev.shell", "kumochi");
-    regular["CFBundleIconFile"] = json!("AppIcon");
-    assert_eq!(info(&shell, BUILD).expect("info"), regular);
+    let mut menu_bar = base("ai.kumochi.dev.shell", "kumochi");
+    menu_bar["LSUIElement"] = json!(true);
+    menu_bar["CFBundleIconFile"] = json!("AppIcon");
+    assert_eq!(info(&shell, BUILD).expect("info"), menu_bar);
     for value in [
         info(&brain, BUILD).expect("info"),
         info(&shell, BUILD).expect("info"),
@@ -325,55 +321,11 @@ fn here(package: &str) -> String {
 }
 
 #[test]
-fn the_nativeshell_shells_binary_is_taken_as_the_bundles_shell() {
-    let members = [
-        ("kumochi-shell".to_owned(), here("kumochi-shell")),
-        ("kumochi-shell-nsh".to_owned(), here("kumochi-shell-nsh")),
-        ("kumochi-brain".to_owned(), here("kumochi-brain")),
-    ];
-    let artifact = |package: &str, name: &str, exe: &str| {
-        json!({
-            "reason": "compiler-artifact",
-            "package_id": here(package),
-            "target": { "name": name, "kind": ["bin"] },
-            "profile": { "debug_assertions": true },
-            "executable": exe,
-        })
-        .to_string()
-    };
-    let stdout = [
-        artifact("kumochi-shell", "kumochi", "/t/gpui"),
-        artifact("kumochi-shell-nsh", "kumochi-nsh", "/t/nsh"),
-        artifact("kumochi-brain", "kumochid", "/t/kumochid"),
-    ]
-    .join("\n");
-    let staged = [
-        ("kumochi".to_owned(), PathBuf::from("/t/nsh")),
-        ("kumochid".to_owned(), PathBuf::from("/t/kumochid")),
-    ];
-    assert_eq!(
-        artifacts(stdout.as_bytes(), &members, Shell::Nsh, Mode::Dev).expect("both"),
-        staged
-    );
-    let gpui_only = [
-        artifact("kumochi-shell", "kumochi", "/t/gpui"),
-        artifact("kumochi-brain", "kumochid", "/t/kumochid"),
-    ]
-    .join("\n");
-    assert_eq!(
-        artifacts(gpui_only.as_bytes(), &members, Shell::Nsh, Mode::Dev)
-            .expect_err("no NativeShell shell")
-            .to_string(),
-        "Cargo built no kumochi-nsh"
-    );
-}
-
-#[test]
 fn the_workspace_members_are_cargos_exact_ids() {
     let metadata = json!({
-        "workspace_members": [here("kumochi-shell"), here("kumochi-brain")],
+        "workspace_members": [here("kumochi-shell-nsh"), here("kumochi-brain")],
         "packages": [
-            { "name": "kumochi-shell", "id": here("kumochi-shell") },
+            { "name": "kumochi-shell-nsh", "id": here("kumochi-shell-nsh") },
             { "name": "kumochi-brain", "id": here("kumochi-brain") },
             { "name": "kumochi-brain", "id": "registry+https://example.invalid#kumochi-brain@9.0.0" },
         ],
@@ -381,7 +333,7 @@ fn the_workspace_members_are_cargos_exact_ids() {
     assert_eq!(
         members(&metadata).expect("members"),
         [
-            ("kumochi-shell".to_owned(), here("kumochi-shell")),
+            ("kumochi-shell-nsh".to_owned(), here("kumochi-shell-nsh")),
             ("kumochi-brain".to_owned(), here("kumochi-brain")),
         ]
     );
@@ -390,7 +342,7 @@ fn the_workspace_members_are_cargos_exact_ids() {
 #[test]
 fn only_each_workspace_binary_artifact_is_taken() {
     let members = [
-        ("kumochi-shell".to_owned(), here("kumochi-shell")),
+        ("kumochi-shell-nsh".to_owned(), here("kumochi-shell-nsh")),
         ("kumochi-brain".to_owned(), here("kumochi-brain")),
     ];
     let artifact = |reason: &str, id: &str, name: &str, kind: &str, exe: &str| {
@@ -403,13 +355,13 @@ fn only_each_workspace_binary_artifact_is_taken() {
         })
         .to_string()
     };
-    let (shell_id, brain_id) = (here("kumochi-shell"), here("kumochi-brain"));
+    let (shell_id, brain_id) = (here("kumochi-shell-nsh"), here("kumochi-brain"));
     let shell = artifact(
         "compiler-artifact",
         &shell_id,
-        "kumochi",
+        "kumochi-nsh",
         "bin",
-        "/t/kumochi",
+        "/t/kumochi-nsh",
     );
     let brain = artifact(
         "compiler-artifact",
@@ -426,12 +378,11 @@ fn only_each_workspace_binary_artifact_is_taken() {
         .concat()
         .join("\n")
     };
-    let taken =
-        |extra: &[String]| artifacts(lines(extra).as_bytes(), &members, Shell::Gpui, Mode::Dev);
+    let taken = |extra: &[String]| artifacts(lines(extra).as_bytes(), &members, Mode::Dev);
     assert_eq!(
         taken(&[]).expect("both"),
         [
-            ("kumochi".to_owned(), PathBuf::from("/t/kumochi")),
+            ("kumochi".to_owned(), PathBuf::from("/t/kumochi-nsh")),
             ("kumochid".to_owned(), PathBuf::from("/t/kumochid")),
         ]
     );
@@ -471,13 +422,13 @@ fn only_each_workspace_binary_artifact_is_taken() {
         "Cargo built more than one kumochid"
     );
     assert_eq!(
-        artifacts(shell.as_bytes(), &members, Shell::Gpui, Mode::Dev)
+        artifacts(shell.as_bytes(), &members, Mode::Dev)
             .expect_err("missing")
             .to_string(),
         "Cargo built no kumochid"
     );
     assert_eq!(
-        artifacts(lines(&[]).as_bytes(), &members[..1], Shell::Gpui, Mode::Dev)
+        artifacts(lines(&[]).as_bytes(), &members[..1], Mode::Dev)
             .expect_err("not a member")
             .to_string(),
         "the workspace has no kumochi-brain"
@@ -503,12 +454,7 @@ fn the_bundle_refuses_a_helper_from_the_other_build_edition() {
         let picked = |shell, brain| {
             let shell = artifact("kumochi-shell-nsh", "kumochi-nsh", shell);
             let brain = artifact("kumochi-brain", "kumochid", brain);
-            artifacts(
-                format!("{shell}\n{brain}").as_bytes(),
-                &members,
-                Shell::Nsh,
-                mode,
-            )
+            artifacts(format!("{shell}\n{brain}").as_bytes(), &members, mode)
         };
         assert_eq!(
             picked(Some(debug), Some(debug)).expect("matching pair"),
@@ -727,12 +673,7 @@ fn staged_bundle_ids_and_signed_helper_match_the_shell_edition() {
             profile.devices = (mode == Mode::Dev).then_some(1);
             profile
         };
-        let [shell, brain] = roles(
-            &ids,
-            Shell::Nsh,
-            profile_for(ids.shell),
-            profile_for(ids.brain),
-        );
+        let [shell, brain] = roles(&ids, profile_for(ids.shell), profile_for(ids.brain));
         for role in [&shell, &brain] {
             assert_eq!(
                 info(role, BUILD).expect("bundle info")["CFBundleIdentifier"],
@@ -802,11 +743,6 @@ fn beta_is_a_flag_given_at_most_once() {
     ];
     let beta = args(&[&["--beta"][..], &full].concat()).expect("beta");
     assert_eq!(beta.mode, Mode::Beta);
-    assert_eq!(
-        beta.shell,
-        Shell::Nsh,
-        "only NativeShell refuses Release at startup"
-    );
     assert_eq!(args(&full).expect("dev").mode, Mode::Dev);
     assert_eq!(
         args(&[&full[..], &["--beta"]].concat())
@@ -823,12 +759,10 @@ fn beta_is_a_flag_given_at_most_once() {
 }
 
 #[test]
-fn first_light_is_a_dev_flag_for_the_nativeshell_shell_given_at_most_once() {
+fn first_light_is_a_dev_flag_given_at_most_once() {
     let full = [
         "--identity",
         SHA1,
-        "--shell",
-        "nsh",
         "--shell-profile",
         "s",
         "--brain-profile",
@@ -841,17 +775,9 @@ fn first_light_is_a_dev_flag_for_the_nativeshell_shell_given_at_most_once() {
         [&full[..], &["--first-light"]].concat(),
     ] {
         let parsed = args(&list).expect("first light");
-        assert_eq!(
-            (parsed.mode, parsed.shell, parsed.first_light),
-            (Mode::Dev, Shell::Nsh, true)
-        );
+        assert_eq!((parsed.mode, parsed.first_light), (Mode::Dev, true));
     }
     let refused = |list: &[&str]| args(list).expect_err("refused").to_string();
-    let gpui: Vec<&str> = [&full[..2], &full[4..]].concat();
-    assert_eq!(
-        refused(&[&["--first-light"][..], &gpui].concat()),
-        "--first-light needs --shell nsh: only the NativeShell shell has a first-light link"
-    );
     for flags in [["--first-light", "--beta"], ["--beta", "--first-light"]] {
         assert_eq!(
             refused(&[&flags[..], &full].concat()),
@@ -869,8 +795,6 @@ fn key_paste_adds_its_feature_only_to_a_first_light_build_given_at_most_once() {
     let full = [
         "--identity",
         SHA1,
-        "--shell",
-        "nsh",
         "--shell-profile",
         "s",
         "--brain-profile",
@@ -908,7 +832,7 @@ fn key_paste_adds_its_feature_only_to_a_first_light_build_given_at_most_once() {
             )
         );
         assert_eq!(
-            build_args(parsed.shell, parsed.features(), parsed.mode)[9..],
+            build_args(parsed.features(), parsed.mode)[9..],
             [
                 "--features",
                 "kumochi-brain/first-light,kumochi-shell-nsh/first-light,\
@@ -945,12 +869,12 @@ fn speech_leaf_fixture_build_selects_only_its_feature_and_excludes_other_modes()
         "--out",
         "out",
     ];
-    let selected = ["--speech-leaf-fixture", "--shell", "nsh"];
+    let selected = ["--speech-leaf-fixture"];
     let parsed = args(&[required.as_slice(), selected.as_slice()].concat()).unwrap();
     assert_eq!(parsed.mode, Mode::Dev);
     assert_eq!(parsed.features(), Some("kumochi-brain/speech-leaf-fixture"));
     assert!(
-        build_args(parsed.shell, parsed.features(), parsed.mode)
+        build_args(parsed.features(), parsed.mode)
             .windows(2)
             .any(|args| args == ["--features", "kumochi-brain/speech-leaf-fixture"])
     );
@@ -975,7 +899,7 @@ fn speech_leaf_fixture_build_selects_only_its_feature_and_excludes_other_modes()
 }
 
 #[test]
-fn signed_speech_inputs_are_opt_in_only_on_the_native_dev_fixture() {
+fn signed_speech_inputs_are_opt_in_only_on_the_dev_fixture() {
     let required = [
         "--identity",
         SHA1,
@@ -986,7 +910,7 @@ fn signed_speech_inputs_are_opt_in_only_on_the_native_dev_fixture() {
         "--out",
         "out",
     ];
-    let fixture = ["--speech-leaf-fixture", "--shell", "nsh"];
+    let fixture = ["--speech-leaf-fixture"];
     let libraries = ["--speech-libraries", "local"];
     let parse = |flags: &[&str]| args(&[required.as_slice(), flags].concat());
     let selected = [fixture.as_slice(), libraries.as_slice()].concat();
@@ -995,8 +919,6 @@ fn signed_speech_inputs_are_opt_in_only_on_the_native_dev_fixture() {
         Some("kumochi-brain/speech-leaf-libraries")
     );
     assert!(parse(&libraries).is_err());
-    assert!(parse(&[&fixture[..1], &libraries].concat()).is_err());
-    assert!(parse(&[&fixture[1..], &libraries].concat()).is_err());
     assert!(parse(&[selected.as_slice(), &libraries].concat()).is_err());
     for flag in ["--beta", "--first-light", "--key-paste", "--live-budget=1"] {
         assert!(parse(&[selected.as_slice(), &[flag]].concat()).is_err());
@@ -1004,72 +926,29 @@ fn signed_speech_inputs_are_opt_in_only_on_the_native_dev_fixture() {
 }
 
 #[test]
-fn the_shell_flag_takes_only_nsh_once_and_the_gpui_shell_is_the_default() {
-    let full = [
-        "--identity",
-        SHA1,
-        "--shell-profile",
-        "s",
-        "--brain-profile",
-        "b",
-        "--out",
-        "o",
+fn the_bundle_builds_the_shell_and_the_brain_and_first_light_adds_both_features() {
+    let dev = [
+        "build",
+        "--locked",
+        "--profile",
+        "bundle",
+        "--message-format=json-render-diagnostics",
+        "-p",
+        "kumochi-shell-nsh",
+        "-p",
+        "kumochi-brain",
+        "--features",
+        "kumochi-protocol/mac-bundle-dev",
     ];
-    assert_eq!(args(&full).expect("default").shell, Shell::Gpui);
-    let nsh = [&["--shell", "nsh"][..], &full].concat();
-    assert_eq!(
-        args(&nsh)
-            .map(|parsed| (parsed.shell, parsed.first_light))
-            .expect("nsh"),
-        (Shell::Nsh, false),
-        "the NativeShell shell builds without first light too"
-    );
-    let refused = |list: &[&str]| args(list).expect_err("refused").to_string();
-    assert_eq!(
-        refused(&[&["--shell", "nsh"][..], &nsh].concat()),
-        "--shell given twice"
-    );
-    for value in [&["--shell", "gpui"][..], &["--shell", "NSH"], &["--shell"]] {
-        assert_eq!(
-            refused(&[&full[..], value].concat()),
-            "--shell takes only nsh"
-        );
-    }
-}
-
-#[test]
-fn each_shell_builds_its_own_package_and_first_light_adds_both_features() {
-    let dev = |shell: &'static str| {
-        [
-            "build",
-            "--locked",
-            "--profile",
-            "bundle",
-            "--message-format=json-render-diagnostics",
-            "-p",
-            shell,
-            "-p",
-            "kumochi-brain",
-            "--features",
-            "kumochi-protocol/mac-bundle-dev",
-        ]
-    };
-    assert_eq!(
-        build_args(Shell::Gpui, None, Mode::Dev),
-        dev("kumochi-shell")
-    );
-    assert_eq!(
-        build_args(Shell::Nsh, None, Mode::Dev),
-        dev("kumochi-shell-nsh")
-    );
-    let mut release = dev("kumochi-shell-nsh");
+    assert_eq!(build_args(None, Mode::Dev), dev);
+    let mut release = dev;
     release[3] = "release";
     release[10] = "kumochi-protocol/mac-bundle-release";
-    assert_eq!(build_args(Shell::Nsh, None, Mode::Beta), release);
+    assert_eq!(build_args(None, Mode::Beta), release);
     assert_eq!(
-        build_args(Shell::Nsh, Some(FIRST_LIGHT), Mode::Dev),
+        build_args(Some(FIRST_LIGHT), Mode::Dev),
         [
-            &dev("kumochi-shell-nsh")[..9],
+            &dev[..9],
             &[
                 "--features",
                 "kumochi-brain/first-light,kumochi-shell-nsh/first-light",
@@ -1098,7 +977,7 @@ fn the_bundles_profile_is_the_dev_edition_optimized() {
 }
 
 #[test]
-fn the_nativeshell_shells_binary_is_the_one_its_manifest_declares() {
+fn the_shells_binary_is_the_one_its_manifest_declares() {
     let manifest: toml::Table =
         toml::from_str(include_str!("../../../crates/shell-nsh/Cargo.toml")).expect("a manifest");
     let bins = manifest["bin"].as_array().expect("its binaries");
@@ -1108,8 +987,8 @@ fn the_nativeshell_shells_binary_is_the_one_its_manifest_declares() {
 }
 
 #[test]
-fn the_nativeshell_shell_is_a_menu_bar_app_and_its_plist_reads_back() {
-    let [shell, brain] = roles(&AppleIds::DEV, Shell::Nsh, wildcard(), wildcard());
+fn the_shell_is_a_menu_bar_app_and_its_plist_reads_back() {
+    let [shell, brain] = roles(&AppleIds::DEV, wildcard(), wildcard());
     assert_eq!(
         (shell.exe, shell.ui, shell.microphone, brain.ui),
         (SHELL_EXE, Ui::MenuBar, Microphone::Reads, Ui::Background)
@@ -1708,10 +1587,10 @@ fn a_catalog_line_is_one_exact_plain_message() {
 
 #[test]
 fn the_shell_alone_reads_the_microphone_and_asks_for_it_in_its_plist() {
-    let [shell, brain] = roles(&AppleIds::DEV, Shell::Gpui, wildcard(), wildcard());
+    let [shell, brain] = roles(&AppleIds::DEV, wildcard(), wildcard());
     assert_eq!(
         (shell.exe, shell.ui, shell.microphone),
-        (SHELL_EXE, Ui::Regular, Microphone::Reads)
+        (SHELL_EXE, Ui::MenuBar, Microphone::Reads)
     );
     assert_eq!(
         (brain.exe, brain.ui, brain.microphone),
@@ -1738,7 +1617,6 @@ fn every_first_light_feature_is_one_its_package_declares() {
         let (package, name) = feature.split_once('/').expect("a package's feature");
         let manifest = match package {
             "kumochi-brain" => include_str!("../../../crates/brain/Cargo.toml"),
-            "kumochi-shell" => include_str!("../../../crates/shell/Cargo.toml"),
             "kumochi-shell-nsh" => include_str!("../../../crates/shell-nsh/Cargo.toml"),
             other => panic!("no manifest listed for {other}"),
         };
@@ -1793,7 +1671,7 @@ fn only_the_shell_is_staged_with_the_app_icon() {
         (SHELL_EXE.to_owned(), exe.clone()),
         (BRAIN_EXE.to_owned(), exe),
     ];
-    let [shell, brain] = roles(&AppleIds::DEV, Shell::Nsh, wildcard(), wildcard());
+    let [shell, brain] = roles(&AppleIds::DEV, wildcard(), wildcard());
     let shell_app = root.join("Shell.app");
     let brain_app = shell_app.join("Contents/Helpers/Brain.app");
     stage(&shell, &shell_app, &built, BUILD).expect("the shell staged");
@@ -1817,7 +1695,7 @@ fn the_shell_bundle_carries_the_existing_license_and_notices() {
     let exe = root.join("built");
     std::fs::write(&exe, b"exe").expect("a built binary");
     let built = [(SHELL_EXE.to_owned(), exe)];
-    let [shell, _] = roles(&AppleIds::DEV, Shell::Nsh, wildcard(), wildcard());
+    let [shell, _] = roles(&AppleIds::DEV, wildcard(), wildcard());
     let app = root.join("Shell.app");
     stage(&shell, &app, &built, BUILD).expect("the shell staged");
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();

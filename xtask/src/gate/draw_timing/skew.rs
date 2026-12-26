@@ -5,11 +5,11 @@ use std::fmt::{self, Write as _};
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::Path;
+use std::str::FromStr;
 
 use anyhow::{Context as _, Result, bail, ensure};
 
-use crate::gate::observation::{DRAW_STEPS, DrawKey, DrawStep, fields, number};
-
+pub(super) const DRAW_STEPS: usize = 4;
 /// The narrated replay's speech steps: every step after the recorded plot.
 pub(super) const SPOKEN_STEPS: usize = DRAW_STEPS - 1;
 /// Each trial's machine-readable rows, beside its readable report.
@@ -18,7 +18,7 @@ pub(super) const FILE: &str = "skew.txt";
 const TARGET_US: i64 = 50_000;
 /// One trial's skew file holds three rows and its summary, well under this.
 const FILE_CAP: u64 = 4096;
-const ROW: [&str; 12] = [
+const ROW: [&str; 10] = [
     "run",
     "scene",
     "index",
@@ -28,10 +28,30 @@ const ROW: [&str; 12] = [
     "onset_us",
     "paint_us",
     "skew_us",
-    "narrate_to_allow_us",
-    "allow_to_onset_us",
     "derived_gap_us",
 ];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct DrawKey {
+    pub(super) run: u64,
+    pub(super) scene: u64,
+    pub(super) index: usize,
+}
+
+/// One step as the shell stamped it.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct DrawStep {
+    pub(super) key: DrawKey,
+    pub(super) paint: i64,
+    pub(super) onset: Option<Onset>,
+}
+
+/// A conducted activation: the predicted onset, or the activation stamp when it fell back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Onset {
+    pub(super) qpc: i64,
+    pub(super) conducted: bool,
+}
 
 /// One spoken segment's end as the brain sent it: its total samples at the output rate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,7 +73,7 @@ enum State {
     Measured,
     /// The step activated on its authored clock: narration fell back to silence.
     Silent,
-    /// No mapped onset for the step: none was recorded, or the shell couldn't map it.
+    /// The shell stamped no onset for the step.
     Missing,
 }
 
@@ -75,8 +95,6 @@ struct Row {
     onset: Option<i64>,
     paint: i64,
     skew: Option<i64>,
-    narrate_to_allow: Option<i64>,
-    allow_to_onset: Option<i64>,
     derived_gap: Option<i64>,
 }
 
@@ -87,7 +105,7 @@ impl fmt::Display for Row {
         write!(
             f,
             "skew run={} scene={} index={} state={} refresh_hz={} max_frame_rate={} onset_us={} \
-             paint_us={} skew_us={} narrate_to_allow_us={} allow_to_onset_us={} derived_gap_us={}",
+             paint_us={} skew_us={} derived_gap_us={}",
             self.key.run,
             self.key.scene,
             self.key.index,
@@ -97,8 +115,6 @@ impl fmt::Display for Row {
             optional(self.onset),
             self.paint,
             optional(self.skew),
-            optional(self.narrate_to_allow),
-            optional(self.allow_to_onset),
             optional(self.derived_gap),
         )
     }
@@ -127,23 +143,11 @@ pub(super) fn trial(
     let micros = |ticks: i128| {
         i64::try_from(ticks * 1_000_000 / i128::from(frequency)).context("skew clock overflow")
     };
-    let span = |from: Option<i64>, to: Option<i64>| {
-        from.zip(to)
-            .map(|(from, to)| micros(i128::from(to) - i128::from(from)))
-            .transpose()
-    };
+    let span = |from: i64, to: i64| micros(i128::from(to) - i128::from(from));
     let mut text = String::new();
     let mut samples = Vec::with_capacity(SPOKEN_STEPS);
     let mut previous: Option<(i64, Option<Spoken>)> = None;
     for (segment, step) in steps[1..].iter().enumerate() {
-        let key = step.key.context("missing speech step key")?;
-        let paint = step.paint.context("missing draw paint stamp")?;
-        if let Some((narrated, _)) = step.narrate {
-            ensure!(
-                usize::try_from(narrated)? == segment,
-                "a narrated segment differs from its step"
-            );
-        }
         let state = match step.onset {
             None => State::Missing,
             Some(onset) if !onset.conducted => State::Silent,
@@ -153,7 +157,6 @@ pub(super) fn trial(
             .onset
             .filter(|onset| onset.conducted)
             .map(|onset| onset.qpc);
-        let narrate = step.narrate.map(|(_, at)| at);
         // Derived, not observed: the predecessor's onset plus its synthesized length.
         let derived_gap = match (previous, onset) {
             (Some((prior, Some(end))), Some(onset)) => Some(micros(
@@ -164,14 +167,12 @@ pub(super) fn trial(
             _ => None,
         };
         let row = Row {
-            key,
+            key: step.key,
             state,
             display,
-            onset: span(Some(call), onset)?,
-            paint: micros(i128::from(paint) - i128::from(call))?,
-            skew: span(onset, Some(paint))?,
-            narrate_to_allow: span(narrate, step.allow)?,
-            allow_to_onset: span(step.allow, onset)?,
+            onset: onset.map(|onset| span(call, onset)).transpose()?,
+            paint: span(call, step.paint)?,
+            skew: onset.map(|onset| span(onset, step.paint)).transpose()?,
             derived_gap,
         };
         writeln!(text, "{row}")?;
@@ -189,7 +190,6 @@ pub(super) fn trial(
 
 /// How the readable report introduces the narrated rows.
 const EXPLANATION: &str = "Narrated: steps 1–3 start with their speech. Skew is accepted paint minus the conductor's predicted onset, both on the shell's counter; onset_us and paint_us count from the drawing call.\n\
-     narrate is the speech link handing the announced step to the speaker, so narrate_to_allow excludes the announcement's own wait behind earlier speech.\n\
      derived_gap is derived, not observed: this onset minus the previous onset and the previous segment's synthesized length.\n";
 
 /// `draw-timing summarize <skew.txt>...`: one summary over every trial's rows.
@@ -246,8 +246,6 @@ fn parse(text: &str) -> Result<Vec<Sample>> {
             onset,
             paint,
             skew,
-            narrate_to_allow,
-            allow_to_onset,
             derived_gap,
         ] = fields(row, ROW)?;
         let state = match state {
@@ -271,16 +269,13 @@ fn parse(text: &str) -> Result<Vec<Sample>> {
             "a skew file holds indices 1 to 3 in order"
         );
         let paint: i64 = number(paint)?;
-        let [onset, skew, narrate_to_allow, allow_to_onset, derived_gap] =
-            [onset, skew, narrate_to_allow, allow_to_onset, derived_gap].map(optional);
-        let (onset, skew, allow_to_onset, derived_gap) =
-            (onset?, skew?, allow_to_onset?, derived_gap?);
-        narrate_to_allow?;
+        let (onset, skew, derived_gap) =
+            (optional(onset)?, optional(skew)?, optional(derived_gap)?);
         let measured = state == State::Measured;
         ensure!(
             onset.is_some() == measured
                 && skew.is_some() == measured
-                && (measured || allow_to_onset.is_none() && derived_gap.is_none()),
+                && (measured || derived_gap.is_none()),
             "invalid skew row"
         );
         // Each span truncates to whole micros on its own, so the difference may be off by one.
@@ -314,6 +309,34 @@ fn optional(text: &str) -> Result<Option<i64>> {
     } else {
         number(text).map(Some)
     }
+}
+
+fn fields<'a, const N: usize>(text: &'a str, names: [&str; N]) -> Result<[&'a str; N]> {
+    let mut values = [""; N];
+    let mut seen = [false; N];
+    for token in text.split(' ') {
+        let (key, value) = token.split_once('=').context("invalid field")?;
+        let index = names
+            .iter()
+            .position(|name| *name == key)
+            .context("unknown field")?;
+        ensure!(!seen[index], "duplicate field");
+        seen[index] = true;
+        values[index] = value;
+    }
+    ensure!(seen.into_iter().all(|value| value), "missing field");
+    Ok(values)
+}
+
+pub(super) fn number<T: FromStr>(value: &str) -> Result<T> {
+    let digits = value.strip_prefix('-').unwrap_or(value);
+    ensure!(
+        !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()),
+        "invalid integer"
+    );
+    value
+        .parse()
+        .map_err(|_| anyhow::anyhow!("integer out of range"))
 }
 
 /// The target holds only when every expected speech step of every trial was measured; the

@@ -160,7 +160,7 @@ fn launch(
     })();
     let rows = trace.finish(guard);
     let shown = windows.finish();
-    let stopped = session::stop_product(Some(&mut child), None, helpers, deadline);
+    let stopped = session::stop_product(&mut child, helpers, deadline);
     let failures = [
         prepared.as_ref().err(),
         rows.as_ref().err(),

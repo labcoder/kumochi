@@ -176,14 +176,9 @@ cargo build --release --locked --offline -p xtask -p kumochi-shell-nsh -p kumoch
 The result ends at the [brain's `StepShown` stamp](input.md#offline-drawing-timing); the replay
 uses no provider and this command doesn't match presents.
 
-For the old shell, build `kumochi-shell` in place of `kumochi-shell-nsh` and add
-`kumochi-shell/gate-draw-replay`, which turns on its `gate-recorder` feature too. It is already
-named `kumochi.exe`, so the build folder serves as the pair. Pass `--gpui` before `--prebuilt`; its
-report has the accepted overlay paint beside the stamp.
-
-For a narrated trial, which makes no sound, pass `--narrated <fps> <models-dir>` before `--gpui`, if
-that is there, and `--prebuilt`. `<models-dir>` holds an installed `spoken-replies` folder. Run it at 144 and at 60,
-then summarize each cap's trials on their own, as
+For a narrated trial, which makes no sound, pass `--narrated <fps> <models-dir>` before
+`--prebuilt`. `<models-dir>` holds an installed `spoken-replies` folder. Run it at 144 and at 60, then
+summarize each cap's trials on their own, as
 [narrated drawing timing](input.md#narrated-drawing-timing) describes. The 60 cap leaves a
 144 Hz display at 144 Hz and draws at 48 fps:
 
