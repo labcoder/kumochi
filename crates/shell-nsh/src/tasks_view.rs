@@ -780,7 +780,6 @@ fn card_view(
                     body(move || card.with(|card| card.title.clone()))
                         .flex_1()
                         .number_of_lines(move || u32::from(cut().is_some()))
-                        .text_overflow(EllipsizeMode::Tail)
                         .font_weight(FontWeight::SEMIBOLD),
                 )
                 .child(caption(move || aside()).text_color(muted_on_card)),
@@ -793,7 +792,6 @@ fn card_view(
                     line.truncate()
                 } else {
                     line.number_of_lines(move || cut().unwrap_or(0))
-                        .text_overflow(EllipsizeMode::Tail)
                 }
             },
         ));

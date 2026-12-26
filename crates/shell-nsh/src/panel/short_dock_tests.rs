@@ -475,13 +475,14 @@ fn card_button(dock: &Dock, title: &str) -> Option<NodeId> {
 #[test]
 fn tab_reaches_every_card_either_way_in_a_short_dock() {
     let mut wrong = Vec::new();
+    let lists: [(_, fn() -> Cards); 3] = [
+        ("short", cards),
+        ("long messages", long_messages),
+        ("long", long_cards),
+    ];
     for (display, ratio) in [([1280, 720], 2), ([1920, 1080], 2), ([1366, 768], 1)] {
         for text in TEXTS {
-            for (what, cards) in [
-                ("short", cards as fn() -> Cards),
-                ("long messages", long_messages),
-                ("long", long_cards),
-            ] {
+            for (what, cards) in lists {
                 let case = format!("{display:?} at {ratio}, text x{text}, {what}");
                 let mut dock = task_list(display, ratio, text, cards);
                 let titles: Vec<_> = (cards().groups.into_iter())
