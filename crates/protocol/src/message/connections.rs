@@ -59,12 +59,12 @@ pub enum ConnectionOp {
     },
     /// Recheck the saved key after a paste whose outcome is unknown.
     ReconcileAnthropicKey {
-        /// The shell's outstanding recovery check number.
+        /// Shares one strictly increasing sequence per connection with `BeginAnthropicKeyCheck`.
         request: u64,
     },
     /// Start checking a typed key before anything is saved; no key travels with it.
     BeginAnthropicKeyCheck {
-        /// The shell's attempt number, unique on this connection.
+        /// Shares one strictly increasing sequence per connection with `ReconcileAnthropicKey`.
         request: u64,
         /// The saved revision the key would replace, or `None` when no key is saved.
         target: Option<u64>,

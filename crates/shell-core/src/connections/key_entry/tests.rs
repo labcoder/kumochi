@@ -431,6 +431,33 @@ fn a_confirmed_removal_beats_a_receipt_in_either_order_but_never_retargets_conse
 }
 
 #[test]
+fn begin_and_recovery_share_one_rising_request_sequence_on_the_same_connection() {
+    let mut row = Row::new();
+    row.commit();
+    row.outcome(Outcome::Failed(KeyCheckFailure::Unknown));
+    let Op::ReconcileAnthropicKey { request: read } = row.sent() else {
+        panic!("local read");
+    };
+    row.reply(ControlToShell::AnthropicKeyReconciled {
+        request: read,
+        read: Some(KeyRecoveryRead::Missing),
+    });
+    let (ticket, draft) = row.take();
+    row.model.key_returned(&ticket, draft, row.now);
+    let Op::BeginAnthropicKeyCheck {
+        request: next,
+        target: None,
+    } = row.sent()
+    else {
+        panic!("second attempt");
+    };
+    assert!(
+        1 < read && read < next,
+        "Begin 1, Reconcile {read}, Begin {next}"
+    );
+}
+
+#[test]
 fn unknown_reads_once_then_only_on_press_or_reconnect_and_never_resubmits() {
     for reconnect in [true, false] {
         let mut row = Row::new();

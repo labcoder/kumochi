@@ -532,7 +532,8 @@ sends them yet. Each carries metadata only; the tap records just the op name, wi
 length or payload.
 
 - `BeginAnthropicKeyCheck { request, target }` starts an attempt against the saved
-  revision `target` (`None` when no key is saved).
+  revision `target` (`None` when no key is saved). It shares one strictly increasing
+  request sequence with `ReconcileAnthropicKey` on each connection.
 - `SubmitAnthropicKey { request }` is the marker for one private frame that follows it
   directly on the control pipe. The pair's reader takes that frame straight after the
   marker when the attempt armed it (accounts.md); any other marker ends the pair, because

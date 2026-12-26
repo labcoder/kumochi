@@ -349,7 +349,7 @@ impl KeyPaste {
         if !self.can_paste() {
             return None;
         }
-        let at = self.open_attempt(session, now);
+        let at = self.open_attempt(session, now)?;
         let live = Arc::new(());
         let pending = ClipboardAttempt {
             at,
@@ -359,15 +359,20 @@ impl KeyPaste {
         Some(pending)
     }
 
-    fn open_attempt(&mut self, session: u64, now: Instant) -> Attempt {
+    pub(crate) fn next_request(&mut self) -> Option<u64> {
+        self.request = self.request.checked_add(1)?;
+        Some(self.request)
+    }
+
+    fn open_attempt(&mut self, session: u64, now: Instant) -> Option<Attempt> {
+        let request = self.next_request()?;
         self.confirmation_epoch = self.confirmation_epoch.wrapping_add(1);
         self.failure = None;
-        self.request = self.request.wrapping_add(1);
-        Attempt {
+        Some(Attempt {
             session,
-            request: self.request,
+            request,
             deadline: now + PASTE_TIMEOUT,
-        }
+        })
     }
 
     pub fn clipboard_read(
@@ -408,7 +413,7 @@ impl KeyPaste {
         if text.expose().is_empty() || !self.can_paste() {
             return None;
         }
-        let at = self.open_attempt(session, now);
+        let at = self.open_attempt(session, now)?;
         self.accept(at, text, send).then_some(at)
     }
 
@@ -597,13 +602,13 @@ impl KeyPaste {
     }
 
     fn reconcile(&mut self, purpose: CheckFor, send: impl FnOnce(ConnectionOp) -> bool) -> bool {
-        self.request = self.request.wrapping_add(1);
-        if !send(ConnectionOp::ReconcileAnthropicKey {
-            request: self.request,
-        }) {
+        let Some(request) = self.next_request() else {
+            return false;
+        };
+        if !send(ConnectionOp::ReconcileAnthropicKey { request }) {
             return false;
         }
-        self.reconciliation = Some((self.request, purpose));
+        self.reconciliation = Some((request, purpose));
         true
     }
 
@@ -690,9 +695,9 @@ impl KeyPaste {
     }
 
     fn send_remove(&mut self, revision: u64, send: impl FnOnce(ConnectionOp) -> bool) {
-        self.request = self.request.wrapping_add(1);
-        let request = self.request;
-        if send(ConnectionOp::RemoveAnthropicKey { revision, request }) {
+        if let Some(request) = self.next_request()
+            && send(ConnectionOp::RemoveAnthropicKey { revision, request })
+        {
             self.failure = None;
             self.removal = Some(RemovalAttempt::Waiting { request, revision });
             if self.view != Some(KeyView::UnsupportedPlatform) {

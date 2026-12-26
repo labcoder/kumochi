@@ -133,7 +133,6 @@ impl Check {
 pub(super) struct KeyEntry {
     enabled: bool,
     admitted: Option<u64>,
-    next: u64,
     check: Option<Box<Check>>,
     outcome: Option<(u64, Outcome)>,
     reconnect: bool,
@@ -144,7 +143,6 @@ impl Default for KeyEntry {
         Self {
             enabled: VERIFIED_KEY_ENTRY,
             admitted: None,
-            next: 0,
             check: None,
             outcome: None,
             reconnect: false,
@@ -184,8 +182,8 @@ impl Connections {
             SavedKey::Missing => None,
             SavedKey::Unknown => return None,
         };
+        let request = self.key.next_request()?;
         let entry = &mut self.entry;
-        entry.next = entry.next.checked_add(1)?;
         let permit = Arc::new(());
         let ticket = Ticket {
             attempt: Arc::downgrade(&permit),
@@ -194,7 +192,7 @@ impl Connections {
         entry.outcome = None;
         entry.check = Some(Box::new(Check {
             phase: Phase::Taking,
-            request: entry.next,
+            request,
             by: now + TIMEOUT,
             target,
             session: session.clone(),
