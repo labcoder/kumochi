@@ -162,12 +162,12 @@ fn hide_with(order_out: impl FnOnce()) {
 /// The displays changed: places the dock again where the pump last asked, over the new desktop, as
 /// Windows does on its display change, and tells the pump if where it shows changed. Inside a
 /// Place's resize that Place frames again over the new desktop and answers for it, and inside a
-/// preview's move the dock is placed again once the move ends.
+/// preview's move the dock is placed again once the move ends. A placed dock's marker is replaced
+/// first, as on Windows, so no capture goes on the old one while that Place waits.
 pub(super) fn displays_changed() {
+    DISPLAY.with(Display::changed);
     if busy() {
         DISPLAYS_CHANGED.set(true);
-        // A preview's move may end without a Place, so the marker is replaced now.
-        DISPLAY.with(Display::changed);
         return;
     }
     let (Some(surface), Some(position), Some(mtm)) =
@@ -1092,13 +1092,33 @@ mod tests {
         assert_eq!(pointer::native::ESCAPES.get(), 0);
     }
 
+    /// The placed dock's marker is set inside the move, before the Place that waits for its end,
+    /// and the pump is told its replacement. Mutation: replace the marker only once the move ends.
     #[test]
     fn a_display_change_inside_a_preview_move_waits_and_ends_the_move() {
         let (placed, heard) = a_placed_dock();
         present(OPEN);
-        INSIDE.set(Some(displays_changed));
+        let first = DISPLAY.with(Display::current).expect("the placed dock's marker");
+        INSIDE.set(Some(|| {
+            let old = DISPLAY.with(Display::current).expect("the placed dock's marker");
+            displays_changed();
+            assert!(old.is_set(), "set inside the move");
+        }));
         pointer::drag(BAR, SIDE);
-        assert_eq!(heard_placements(&heard), [Some(opened(placed, 1))]);
+        let events: Vec<_> = std::iter::from_fn(|| heard.try_recv().ok()).collect();
+        let replaced = events
+            .iter()
+            .filter(|event| matches!(event, NativeEvent::Display(marker) if !marker.is_set()))
+            .count();
+        assert!(first.is_set() && replaced == 1, "one live marker is told");
+        let placements: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                NativeEvent::DockPlaced(geometry) => Some(*geometry),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(placements, [Some(opened(placed, 1))]);
         assert!(!DISPLAYS_CHANGED.get());
     }
 

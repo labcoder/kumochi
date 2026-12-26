@@ -178,7 +178,7 @@ menu's return or the question's native hide or destruction receipt then clears t
 
 On the Mac the lease changes no window and restores none. Kumochi relies on no per-window switch
 there: the worker leaves the shell's whole application out through its content filter, or refuses
-`Excluded` ([Capture under a ticket](#capture-under-a-ticket)). A slot's receipt says only that its
+`Excluded` ([Capture under a ticket](#capture-under-a-ticket)). A slot's answer says only that its
 marker found its window in the shell's process, and the drawing host's cover that main made its
 panel there ([shell-nsh.md](shell-nsh.md#capture-exclusion),
 [render.md](render.md#the-macs-host-panels-owned-on-main)). So on the Mac "covered" means that

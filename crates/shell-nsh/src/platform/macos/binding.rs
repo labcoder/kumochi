@@ -110,64 +110,20 @@ thread_local! {
     static PUFFS: RefCell<Option<NamedView>> = const { RefCell::new(None) };
     /// Where the bound marker's end is told, once the root has handed it over.
     static NOTICES: OnceCell<Sender<NativeEvent>> = const { OnceCell::new() };
-    /// The capture lease's receipts for the windows here.
-    static COVERS: RefCell<Covers> = const { RefCell::new(Covers::new()) };
 }
 
-/// The slots with windows here, in the order [`Covers`] keeps their receipts.
-const SLOTS: [Slot; 4] = [Slot::Dock, Slot::Text, Slot::Threads, Slot::Kumo];
-
-/// The capture lease's receipts on the Mac. A capture here leaves the whole process out through
-/// its content filter, not one window at a time, so a cover changes no window and puts none
-/// back: a receipt says only that its slot's marker found its window in this process.
-struct Covers {
-    /// The newest receipt's serial.
-    serial: u64,
-    held: [Option<u64>; SLOTS.len()],
-}
-
-impl Covers {
-    const fn new() -> Self {
-        Self {
-            serial: 0,
-            held: [None; SLOTS.len()],
-        }
-    }
-
-    /// Answers `op` on `slot` with the receipt it carries. `found` is none while the slot has no
-    /// marker, and else whether that marker sits in its window. A marker without its window
-    /// fails, never `Read(None)`, which would free its slot and let the lease go on without it.
-    /// An exclude or restore acts only for the receipt the slot holds now; a restore lets it go.
-    fn answer(
-        &mut self,
-        slot: Slot,
-        op: capture::Op,
-        held: Option<Held>,
-        found: Option<bool>,
-    ) -> Reply {
-        let index = SLOTS.iter().position(|&own| own == slot);
-        if op == capture::Op::Snapshot {
-            return match (index, found) {
-                (Some(index), Some(true)) => {
-                    self.serial += 1;
-                    self.held[index] = Some(self.serial);
-                    Reply::Read(Some(Held { life: self.serial }))
-                }
-                (_, Some(false)) => Reply::Failed,
-                _ => Reply::Read(None),
-            };
-        }
-        let receipt = index
-            .map(|index| &mut self.held[index])
-            .filter(|receipt| receipt.is_some() && receipt.map(|life| Held { life }) == held);
-        match (receipt, op) {
-            (Some(receipt), capture::Op::Restore) => {
-                *receipt = None;
-                Reply::Done
-            }
-            (Some(_), _) if found == Some(true) => Reply::Done,
-            _ => Reply::Failed,
-        }
+/// The capture lease's answer on the Mac. A capture here leaves the whole process out through
+/// its content filter, not one window at a time, so a cover changes no window, keeps nothing
+/// and puts nothing back: it says only what the slot's marker finds now. `found` is none while
+/// the slot has no marker, and else whether that marker sits in its window. A marker without its
+/// window fails, never `Read(None)`, which would free its slot and let the lease go on without it.
+fn covered(op: capture::Op, found: Option<bool>) -> Reply {
+    match (op, found) {
+        (capture::Op::Restore, _) => Reply::Done,
+        (capture::Op::Snapshot, None) => Reply::Read(None),
+        (capture::Op::Snapshot, Some(true)) => Reply::Read(Some(Held { life: 0 })),
+        (capture::Op::Exclude, Some(true)) => Reply::Done,
+        _ => Reply::Failed,
     }
 }
 
@@ -610,12 +566,11 @@ impl crate::platform::Surfaces for super::Mac {
     }
 
     /// Off the UI thread no marker can be read, so the ask fails.
-    fn exclude(slot: Slot, op: capture::Op, held: Option<Held>) -> Reply {
-        let Some(mtm) = MainThreadMarker::new() else {
-            return Reply::Failed;
-        };
-        let found = found(slot, mtm);
-        COVERS.with_borrow_mut(|covers| covers.answer(slot, op, held, found))
+    fn exclude(slot: Slot, op: capture::Op, _held: Option<Held>) -> Reply {
+        match MainThreadMarker::new() {
+            Some(mtm) => covered(op, found(slot, mtm)),
+            None => Reply::Failed,
+        }
     }
 }
 
@@ -626,77 +581,27 @@ mod tests {
     use crate::platform::capture::Op as Ask;
 
     /// Mutations: answer `Read(None)` for a marker without its window; cover a slot whose marker
-    /// lost its window; let another slot's or an older receipt act; restore twice.
+    /// finds no window.
     #[test]
     fn a_cover_answers_only_for_a_window_its_slots_marker_finds() {
-        let mut covers = Covers::new();
+        assert_eq!(covered(Ask::Snapshot, None), Reply::Read(None), "no marker");
         assert_eq!(
-            covers.answer(Slot::Text, Ask::Snapshot, None, None),
-            Reply::Read(None),
-            "no panel was made"
-        );
-        assert_eq!(
-            covers.answer(Slot::Text, Ask::Snapshot, None, Some(false)),
+            covered(Ask::Snapshot, Some(false)),
             Reply::Failed,
             "a marker without its window keeps its slot"
         );
-        assert_eq!(
-            covers.answer(Slot::Settings, Ask::Snapshot, None, None),
-            Reply::Read(None),
-            "no window of this shell"
-        );
-        let Reply::Read(Some(dock)) = covers.answer(Slot::Dock, Ask::Snapshot, None, Some(true))
-        else {
-            panic!("the dock's receipt");
-        };
-        let Reply::Read(Some(kumo)) = covers.answer(Slot::Kumo, Ask::Snapshot, None, Some(true))
-        else {
-            panic!("his window's receipt");
-        };
-        assert_ne!(dock, kumo);
-        assert_eq!(
-            covers.answer(Slot::Dock, Ask::Exclude, Some(kumo), Some(true)),
-            Reply::Failed,
-            "another slot's receipt"
-        );
-        assert_eq!(
-            covers.answer(Slot::Dock, Ask::Exclude, None, Some(true)),
-            Reply::Failed
-        );
-        assert_eq!(
-            covers.answer(Slot::Dock, Ask::Exclude, Some(dock), Some(true)),
-            Reply::Done
-        );
-        for lost in [Some(false), None] {
-            assert_eq!(
-                covers.answer(Slot::Kumo, Ask::Exclude, Some(kumo), lost),
-                Reply::Failed,
-                "his marker finds no window now"
-            );
+        assert!(matches!(
+            covered(Ask::Snapshot, Some(true)),
+            Reply::Read(Some(_))
+        ));
+        assert_eq!(covered(Ask::Exclude, Some(true)), Reply::Done);
+        for found in [None, Some(false), Some(true)] {
+            if found != Some(true) {
+                assert_eq!(covered(Ask::Exclude, found), Reply::Failed, "{found:?}");
+            }
+            // Nothing was changed, so a restore owes nothing, even for a window that is gone.
+            assert_eq!(covered(Ask::Restore, found), Reply::Done, "{found:?}");
         }
-        // Nothing was changed, so a restore owes nothing, even for a window that is gone.
-        assert_eq!(
-            covers.answer(Slot::Kumo, Ask::Restore, Some(kumo), None),
-            Reply::Done
-        );
-        assert_eq!(
-            covers.answer(Slot::Kumo, Ask::Restore, Some(kumo), Some(true)),
-            Reply::Failed,
-            "a receipt restores once"
-        );
-        let Reply::Read(Some(newer)) = covers.answer(Slot::Dock, Ask::Snapshot, None, Some(true))
-        else {
-            panic!("the dock's next receipt");
-        };
-        assert_eq!(
-            covers.answer(Slot::Dock, Ask::Restore, Some(dock), Some(true)),
-            Reply::Failed,
-            "an older receipt restores nothing"
-        );
-        assert_eq!(
-            covers.answer(Slot::Dock, Ask::Restore, Some(newer), Some(true)),
-            Reply::Done
-        );
     }
 
     #[test]
