@@ -679,7 +679,8 @@ fn late_graphics_needs_a_fresh_place_after_the_hide_and_cannot_show_a_retired_do
 #[test]
 fn graphics_cannot_rescue_a_retry_whose_placement_already_failed() {
     for timed_out in [false, true] {
-        let (mut shell, waiting) = cold_stopped(LinkState::StoreFull, Instant::now());
+        let now = Instant::now();
+        let (mut shell, waiting) = cold_stopped(LinkState::StoreFull, now);
         let due = waiting.due.expect("a deadline");
         if timed_out {
             let hide = shell.native(NativeEvent::Due, due).expect("undo");
@@ -687,8 +688,7 @@ fn graphics_cannot_rescue_a_retry_whose_placement_already_failed() {
             assert!(shell.native(answered(&hide), due).is_none());
         } else {
             let failed = waiting.request.answer(Outcome::Failed(Failure::Os));
-            let before = due - Duration::from_millis(1);
-            assert!(shell.native(NativeEvent::Receipt(failed), before).is_none());
+            assert!(shell.native(NativeEvent::Receipt(failed), now).is_none());
         }
         assert_eq!(owed(&mut shell), ["quit"]);
         assert!(
@@ -696,7 +696,7 @@ fn graphics_cannot_rescue_a_retry_whose_placement_already_failed() {
                 .native(NativeEvent::PlaceReady(waiting.request), due)
                 .is_none()
         );
-        assert!(owed(&mut shell).is_empty());
+        assert_eq!(owed(&mut shell), [] as [&str; 0]);
     }
 }
 
