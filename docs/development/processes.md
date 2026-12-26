@@ -192,9 +192,11 @@ before. The executable takes fd 3 only; the platform retains the seat while serv
 the single framed reply, and the inherited lock stays on fd 4. Success requires both a typed
 reply and a confirmed reap after the gate stops. Every seat retains the original audit
 token, not just a PID. After a valid `Unload` the signed package variant checks that
-guest and itself against the sealed helper, including live, non-debugged status. No
-package check runs on a malformed or unsupported first request. The real-pair test separately compares the
-greeting's reserved incarnation to the launch returned by the normal root.
+guest and itself against the sealed helper, including live, non-debugged status.
+It [checks and loads the pinned pair](voice-natives.md#signed-mac-speech-package)
+before replying. A malformed or unsupported first request triggers neither check nor
+load. The real-pair test separately compares the greeting's reserved incarnation to
+the launch returned by the normal root.
 
 ### The helpers lock
 

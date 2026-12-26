@@ -605,6 +605,56 @@ fn says(items: &[MountItem], words: &str) -> bool {
     (items.iter()).any(|item| matches!(item, MountItem::Text { text, .. } if text.text == words))
 }
 
+#[test]
+fn disconnect_explains_only_what_happens_to_this_connection() {
+    use kumochi_shell_core::strings::Text;
+
+    thread_local! {
+        static PROVIDER: Cell<Option<Provider>> = const { Cell::new(None) };
+    }
+    struct Disconnect;
+    impl Component for Disconnect {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            super::confirm(
+                PROVIDER.take().unwrap(),
+                Text::ConnectionDisconnect,
+                || {},
+                || {},
+            )
+        }
+    }
+
+    let explanations = [
+        (Provider::ChatGptPlan, Text::AccountSignOutBody),
+        (Provider::ChatGptPlan, Text::AccountSignOutRegistration),
+        (Provider::ClaudePlan, Text::ClaudeDisconnectBody),
+        (Provider::ClaudeKey, Text::AnthropicRemoveBody),
+        (Provider::GitHub, Text::ConnectionDisconnectHelp),
+    ];
+    for provider in [
+        Provider::ChatGptPlan,
+        Provider::ClaudePlan,
+        Provider::ClaudeKey,
+        Provider::GitHub,
+    ] {
+        let mut core = Core::new(TextEngine::default(), Size::new(Points(332.), Points(480.)));
+        core.set_tokens(crate::ui::theme::tokens().unwrap());
+        PROVIDER.set(Some(provider));
+        core.mount_root(&Root::new::<Disconnect>(|| ()));
+        let items = core.commit().expect("disconnect question").items;
+        for (owner, text) in explanations {
+            assert_eq!(
+                says(&items, &catalog().get(text)),
+                provider == owner,
+                "{provider:?} {text:?}"
+            );
+        }
+    }
+}
+
 /// The question says what its answer does, Cancel sends nothing, and the answer sends the row's own
 /// action. Mutations: ask every one as Disconnect; send on Cancel.
 #[test]
