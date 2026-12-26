@@ -262,6 +262,10 @@ jobs:
       # main-thread target with a small window.
       - name: NativeShell macOS backend scroll range test
         run: cargo test --locked --offline -p nsh-platform-macos --test scroll_range
+      # Tab stops at each link of a text and Return opens it. A main-thread target too, whose window
+      # never shows.
+      - name: NativeShell macOS backend link focus test
+        run: cargo test --locked --offline -p nsh-platform-macos --test link_focus
       # A changed text in a live region is announced, once, from the window on the screen (OSC-1949).
       # Also a main-thread target with small windows.
       - name: NativeShell macOS backend live region test

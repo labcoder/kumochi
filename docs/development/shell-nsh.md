@@ -2497,11 +2497,16 @@ scroll. Chat and the Tasks detail share it. A tint over the rows would stack on 
 A note under the answer says Copied, Couldn't copy, Couldn't open the link or why a link stayed
 shut, for three seconds. Its text stays mounted in a polite live region and only changes, since
 the Windows backend announces a changed text, not a new one. Pictures and Copy code are their own
-elements. A link inside the text is a span. The vendored Windows backend makes each span that takes
-presses a stop for Tab, after its text and in text order. The span gets the focus (its `focus:`
-state, `Focus` and `Blur`), Return presses it through the same opener and scheme check as a click,
-and Space is left to the page. In UI Automation each link is a Hyperlink element under the text's
-element, named by its words. The answer's `TextViewClasses` link class turns a link Tab reached
+elements. A link inside the text is a span. The vendored Windows and macOS backends make each span
+that takes presses a stop for Tab, after its text and in text order
+(`AttributedText::focus_links`). The span gets the focus (its `focus:` state, `Focus` and `Blur`),
+Return presses it through the same opener and scheme check as a click, and Space is left to the
+page. In UI Automation each link is a Hyperlink element under the text's element, named by its
+words; on macOS each is a link element that reports and takes the focus. There AppKit gives the
+focus to views only, so the text's view holds it and remembers which link it is on. A text with such
+links must then be a view, not just a layer in its parent's, and its sibling texts under the same
+parent become views with it. `cargo test -p nsh-platform-macos --test link_focus` checks it in a
+window that never shows. The answer's `TextViewClasses` link class turns a link Tab reached
 into a primary chip, because a part's typed style has no focus state. A modal that closes gives
 the focus back to the link it took it from. A batch that removes the focused link, or makes it or
 a focused view no stop, clears that focus and reports its `Blur` in the same batch, before
