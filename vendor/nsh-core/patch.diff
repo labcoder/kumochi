@@ -2170,7 +2170,7 @@ index 6c63e63..5ecfe54 100644
      /// ([`Core::attachment_baselines`]).
      baselines: &'a [(Key, Points)],
 diff --git a/src/core/tests.rs b/src/core/tests.rs
-index f7b1e56..4caffa4 100644
+index f7b1e56..492af79 100644
 --- a/src/core/tests.rs
 +++ b/src/core/tests.rs
 @@ -1,3 +1,4 @@
@@ -4420,7 +4420,7 @@ index f7b1e56..4caffa4 100644
  /// A bubble sized by its content in a 200pt column, holding wrapping text
  /// above a horizontal scroll (or a plain view) of `wide` points: the frames
  /// of the bubble and of the text (#4182).
-@@ -76545,3 +78624,319 @@ fn canvas_current_color_paints_with_the_text_color() {
+@@ -76545,3 +78624,320 @@ fn canvas_current_color_paints_with_the_text_color() {
          CanvasOp::FillStyle(Paint::Color(Color(0xff00_00ff)))
      );
  }
@@ -4544,6 +4544,7 @@ index f7b1e56..4caffa4 100644
 +        ("filled", PayloadValue::Bool(true)),
 +        ("shown", PayloadValue::Bool(false)),
 +        ("epoch", PayloadValue::Number(4.0)),
++        ("visit", PayloadValue::Number(2.0)),
 +        ("text", PayloadValue::Str("sk-secret".into())),
 +    ]);
 +    assert_eq!(
@@ -6043,7 +6044,7 @@ index d7eb1a0..c6c704f 100644
      /// Where the text of an input goes (inside padding and border).
      InputContent {
 diff --git a/src/ops.rs b/src/ops.rs
-index c1d8952..659dcb9 100644
+index c1d8952..844a941 100644
 --- a/src/ops.rs
 +++ b/src/ops.rs
 @@ -1,3 +1,4 @@
@@ -6055,7 +6056,7 @@ index c1d8952..659dcb9 100644
      BackProgress = "onBackProgress" as "": "A step of the system's back gesture that no modal takes, while the app listens (root only; Android 14 and later; payload: [`BackProgressEvent::payload`], `phase`, `progress` and `edge`).",
      FloatingCursor = "onFloatingCursor" as "": "The keyboard's trackpad (UIKit's floating cursor: the space bar held, two fingers on an iPad's keyboard) started, moved or ended on an input that listens, and leaves the input's own caret where it is: a Rust component that draws the caret itself, such as `RichEditor`, moves it (iOS 17 and later; payload: `phase`, `\"start\"`, `\"move\"` or `\"end\"`; `position`, but at the end, the trackpad's point in the input, which moves as the finger does).",
      Ready = "onReady": "A shader fill or effect drew its first frame for the current source (no payload; reported by the backend, once per source).",
-+    SensitiveChange = "onSensitiveChange" as "": "A sensitive input's state changed (payload: `filled`, `shown`, `epoch`; never its text).",
++    SensitiveChange = "onSensitiveChange" as "": "A sensitive input's state changed (payload: `filled`, `shown`, `epoch`, `visit`; never its text).",
 +    PasteRequest = "onPasteRequest" as "": "The user pasted into an input whose `pasteBehavior` is `Request` (no payload; nothing was read).",
 +    InputWrite = "onInputWrite" as "": "A staged input write finished (payload: `stamp`, `shown`).",
  }
@@ -8272,10 +8273,10 @@ index 2452ff3..46bc024 100644
  };
 diff --git a/src/sensitive.rs b/src/sensitive.rs
 new file mode 100644
-index 0000000..3112d92
+index 0000000..75a94d0
 --- /dev/null
 +++ b/src/sensitive.rs
-@@ -0,0 +1,1041 @@
+@@ -0,0 +1,1105 @@
 +// Added for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
 +//! Sensitive inputs (`Input::sensitive`: a password, an API key): their text never leaves the
 +//! native editor through events, values, commands, the core or its layout. The app reads it once,
@@ -8396,24 +8397,28 @@ index 0000000..3112d92
 +    pub shown: bool,
 +    /// Its epoch now: the next operation's [`Ticket::epoch`].
 +    pub epoch: u64,
++    /// The editor incarnation, stable across edits, focus changes, takes and clears.
++    pub visit: u64,
 +}
 +
 +impl SensitiveState {
-+    /// The state a `SensitiveChange` payload carries: exactly `filled`, `shown` and a whole
-+    /// `epoch` the payload's number holds exactly; anything else is no state.
++    /// Only the two flags and exactly representable epoch and visit are admitted.
 +    pub fn from_payload(payload: &EventPayload) -> Option<Self> {
 +        let EventPayload::Map(entries) = payload else {
 +            return None;
 +        };
 +        let (mut filled, mut shown, mut epoch) = (None, None, None);
++        let mut visit = None;
++        let exact = |n: &f64| n.fract() == 0.0 && (0.0..=MAX_EXACT).contains(n);
 +        for (name, value) in entries {
 +            match (*name, value) {
 +                ("filled", PayloadValue::Bool(b)) if filled.is_none() => filled = Some(*b),
 +                ("shown", PayloadValue::Bool(b)) if shown.is_none() => shown = Some(*b),
-+                ("epoch", PayloadValue::Number(n))
-+                    if epoch.is_none() && n.fract() == 0.0 && (0.0..=MAX_EXACT).contains(n) =>
-+                {
++                ("epoch", PayloadValue::Number(n)) if epoch.is_none() && exact(n) => {
 +                    epoch = Some(*n as u64);
++                }
++                ("visit", PayloadValue::Number(n)) if visit.is_none() && exact(n) => {
++                    visit = Some(*n as u64);
 +                }
 +                _ => return None,
 +            }
@@ -8422,6 +8427,7 @@ index 0000000..3112d92
 +            filled: filled?,
 +            shown: shown?,
 +            epoch: epoch?,
++            visit: visit?,
 +        })
 +    }
 +
@@ -8432,6 +8438,7 @@ index 0000000..3112d92
 +            ("shown", PayloadValue::Bool(self.shown)),
 +            // shortcut: exact only below 2^53; a process never makes that many epochs.
 +            ("epoch", PayloadValue::Number(self.epoch as f64)),
++            ("visit", PayloadValue::Number(self.visit as f64)),
 +        ])
 +    }
 +}
@@ -8643,6 +8650,18 @@ index 0000000..3112d92
 +    TooLong,
 +}
 +
++/// The draft was consumed and masked in both cases.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Took {
++    /// Exactly `len` UTF-8 bytes written, with the remaining bytes untouched.
++    Draft {
++        /// The raw byte count, without trimming.
++        len: usize,
++    },
++    /// The raw draft did not fit; the entire destination was zeroed.
++    TooLong,
++}
++
 +/// A backend's sensitive editors, installed on its main thread ([`install`]).
 +pub trait Editors {
 +    /// Reads the committed text once, then clears and hides the input.
@@ -8660,6 +8679,15 @@ index 0000000..3112d92
 +        _ticket: Ticket,
 +        _live: &dyn Fn() -> bool,
 +    ) -> Result<(SensitiveText, SensitiveState), Refused> {
++        Err(Refused::Unsupported)
++    }
++    /// Like `take_if`, writing directly to the caller's buffer. Zero it on any error after writing.
++    fn take_into_if(
++        &self,
++        _ticket: Ticket,
++        _into: &mut [u8],
++        _live: &dyn Fn() -> bool,
++    ) -> Result<(Took, SensitiveState), Refused> {
 +        Err(Refused::Unsupported)
 +    }
 +    /// Like `fill`, checking the host and `live` (including the deadline) just before mutation.
@@ -8752,6 +8780,22 @@ index 0000000..3112d92
 +    /// Consumes and hides the current draft.
 +    pub fn take(self) -> OnMainThread<Result<(SensitiveText, SensitiveState), Refused>> {
 +        self.dispatch(|editors, ticket, live| editors.take_if(ticket, live))
++    }
++
++    /// Returns the caller's storage even on refusal. It must wipe itself on drop,
++    /// including when the main-thread task or its reply is dropped.
++    pub fn take_into<B: AsMut<[u8]> + Send + 'static>(
++        self,
++        mut into: B,
++    ) -> OnMainThread<(B, Result<(Took, SensitiveState), Refused>)> {
++        crate::element::run_on_main_thread(move || {
++            let result = if (self.live)() {
++                with_editors(|e| e.take_into_if(self.ticket, into.as_mut(), &self.live))
++            } else {
++                Err(Refused::Stale)
++            };
++            (into, result)
++        })
 +    }
 +
 +    /// Replaces the selection and masks the draft, strictly before `deadline`.
@@ -9005,20 +9049,22 @@ index 0000000..3112d92
 +            ("shown", PayloadValue::Bool(false)),
 +        );
 +        let epoch = |n: f64| ("epoch", PayloadValue::Number(n));
++        let visit = |n: f64| ("visit", PayloadValue::Number(n));
 +        let exact = SensitiveState {
 +            filled: true,
 +            shown: false,
 +            epoch: 9,
++            visit: 4,
 +        };
 +        assert_eq!(
-+            state(vec![filled.clone(), shown.clone(), epoch(9.0)]),
++            state(vec![filled.clone(), shown.clone(), epoch(9.0), visit(4.0)]),
 +            Some(exact)
 +        );
 +        assert_eq!(
 +            SensitiveState::from_payload(&exact.to_payload()),
 +            Some(exact)
 +        );
-+        for malformed in [
++        for mut malformed in [
 +            vec![filled.clone(), epoch(9.0)],
 +            vec![shown.clone(), epoch(9.0)],
 +            vec![filled.clone(), shown.clone()],
@@ -9038,7 +9084,19 @@ index 0000000..3112d92
 +                epoch(9.0),
 +            ],
 +        ] {
++            malformed.push(visit(4.0));
 +            assert_eq!(state(malformed.clone()), None, "{malformed:?}");
++        }
++        for extra in [
++            vec![],
++            vec![visit(-1.)],
++            vec![visit(1.5)],
++            vec![visit(MAX_EXACT * 2.)],
++            vec![visit(1.), visit(2.)],
++        ] {
++            let mut fields = vec![filled.clone(), shown.clone(), epoch(9.)];
++            fields.extend(extra);
++            assert_eq!(state(fields), None);
 +        }
 +        assert_eq!(SensitiveState::from_payload(&EventPayload::None), None);
 +    }
@@ -9208,6 +9266,7 @@ index 0000000..3112d92
 +                filled: !text.as_str().is_empty(),
 +                shown: false,
 +                epoch: 9,
++                visit: 4,
 +            })
 +        }
 +        fn show(&self, _: Ticket, _: bool) -> Result<SensitiveState, Refused> {
@@ -9238,7 +9297,8 @@ index 0000000..3112d92
 +            Ok(SensitiveState {
 +                filled: true,
 +                shown: false,
-+                epoch: 9
++                epoch: 9,
++                visit: 4,
 +            })
 +        );
 +    }
@@ -9269,11 +9329,15 @@ index 0000000..3112d92
 +                        guarded(ticket, move || weak.strong_count() != 0)
 +                    };
 +                    let take = request().take();
++                    let into = request().take_into([7u8; 8]);
 +                    let show = request().show(true);
 +                    let fill =
 +                        guarded(ticket, || true).fill(SensitiveText::new("test".into()), deadline);
 +                    let current = guarded(ticket, || true).take();
++                    let (returned, result) = into.await.unwrap();
++                    assert_eq!(returned, [7; 8]);
 +                    sent.send([
++                        result.map(drop),
 +                        take.await.unwrap().map(drop),
 +                        show.await.unwrap().map(drop),
 +                        fill.await.unwrap().map(drop),
@@ -9302,6 +9366,7 @@ index 0000000..3112d92
 +        assert_eq!(
 +            heard.try_recv().unwrap(),
 +            [
++                Err(Refused::Stale),
 +                Err(Refused::Stale),
 +                Err(Refused::Stale),
 +                Err(Refused::Stale),

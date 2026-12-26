@@ -93,8 +93,9 @@ fn reconnect_remounts_an_empty_editor_on_the_same_connections_visit() {
     SESSION.set(Some(Admission(Arc::downgrade(&first))));
     GIVEN.set(Some((Mode::Settings, KeyView::Ready)));
     INLINE.set(Some(Inline {
-        verified: false,
-        busy: false,
+        view: KeyView::Missing,
+        revision: None,
+        attempt: None,
     }));
     core.mount_root(&Root::new::<ProviderRows>(|| ()));
     let initial = core.commit().unwrap().items;
@@ -143,8 +144,9 @@ fn inline_entry_replaces_only_the_key_actions_and_never_prefills_a_saved_key() {
             core.set_tokens(crate::ui::theme::tokens().expect("product theme"));
             GIVEN.set(Some((mode, KeyView::Ready)));
             INLINE.set(Some(Inline {
-                verified,
-                busy: false,
+                view: KeyView::Ready,
+                revision: verified.then_some(1),
+                attempt: None,
             }));
             core.mount_root(&Root::new::<ProviderRows>(|| ()));
             let items = core.commit().expect("inline connections").items;
@@ -208,8 +210,63 @@ fn inline_entry_replaces_only_the_key_actions_and_never_prefills_a_saved_key() {
                 })
                 .collect::<Vec<_>>();
             assert!(words.contains(&"Anthropic bills your account for model usage."));
-            assert!(words.contains(&"Only verified keys are saved."));
+            assert!(words.contains(&"Kumochi checks the key with Anthropic before saving it and each time Kumochi starts."));
+            assert!(!words.contains(&"Only verified keys are saved."));
+            assert!(!words.contains(&"Kumochi checks saved keys with Anthropic at startup."));
+            assert!(items.iter().any(|item| matches!(item, MountItem::ViewProps { id, props }
+                if id == node && props.accessibility.hint.as_deref() == Some(config.placeholder.as_str()))));
             assert_eq!(words.contains(&"Verified"), verified);
+        }
+    }
+}
+
+#[test]
+fn the_saved_indicator_requires_a_revision_even_when_rechecking() {
+    use crate::platform::shell::connections::Inline;
+    for (key, notice) in [
+        (KeyView::Checking, "Checking key"),
+        (KeyView::Unconfirmed, "Couldn't confirm the key. Try again."),
+        (
+            KeyView::Rejected(KeyRejection::Refused),
+            "Anthropic didn't accept this API key.",
+        ),
+        (
+            KeyView::UnsupportedPlatform,
+            "Kumochi can't accept a key right now.",
+        ),
+    ] {
+        for revision in [None, Some(1)] {
+            let mut core = Core::new(TextEngine::default(), Size::new(Points(304.), Points(900.)));
+            core.set_tokens(crate::ui::theme::tokens().unwrap());
+            GIVEN.set(Some((Mode::Welcome, key)));
+            INLINE.set(Some(Inline {
+                view: key,
+                revision,
+                attempt: None,
+            }));
+            core.mount_root(&Root::new::<ProviderRows>(|| ()));
+            let items = core.commit().unwrap().items;
+            let placeholder = if revision.is_some() {
+                "••••••••"
+            } else {
+                "Type or paste a key"
+            };
+            assert!(
+                items
+                    .iter()
+                    .any(|item| matches!(item, MountItem::Input {config, ..}
+                if config.sensitive && config.placeholder == placeholder))
+            );
+            let words = items
+                .iter()
+                .filter_map(|item| match item {
+                    MountItem::Text { text, .. } => Some(text.text.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert!(words.contains(&notice), "{key:?}");
+            assert!(!words.contains(&"Verified"));
+            assert!(!words.iter().any(|text| text.contains("paste it again")));
         }
     }
 }
@@ -222,8 +279,9 @@ fn native_observations_update_the_eye_without_replacing_the_field_or_rolling_bac
     core.set_tokens(crate::ui::theme::tokens().expect("product theme"));
     GIVEN.set(Some((Mode::Welcome, KeyView::Ready)));
     INLINE.set(Some(Inline {
-        verified: true,
-        busy: false,
+        view: KeyView::Ready,
+        revision: Some(1),
+        attempt: None,
     }));
     core.mount_root(&Root::new::<ProviderRows>(|| ()));
     let items = core.commit().expect("mounted connections").items;
@@ -279,6 +337,7 @@ fn native_observations_update_the_eye_without_replacing_the_field_or_rolling_bac
     }
     for (epoch, shown) in [(2, true), (1, false), (3, false)] {
         let state = SensitiveState {
+            visit: 1,
             epoch,
             shown,
             filled: true,
@@ -318,8 +377,9 @@ fn disconnect_consent_retires_the_field_but_keeps_the_originating_button() {
     core.set_tokens(crate::ui::theme::tokens().expect("product theme"));
     GIVEN.set(Some((Mode::Settings, KeyView::Ready)));
     INLINE.set(Some(Inline {
-        verified: true,
-        busy: false,
+        view: KeyView::Ready,
+        revision: Some(1),
+        attempt: None,
     }));
     core.mount_root(&Root::new::<ProviderRows>(|| ()));
     let items = core.commit().expect("mounted connections").items;
@@ -468,6 +528,77 @@ impl Component for LiveRows {
     }
 }
 
+#[test]
+fn a_failed_replacement_restores_the_saved_placeholder_ten_seconds_after_the_last_failure() {
+    use crate::platform::shell::connections::Inline;
+    use kumochi_protocol::message::KeyCheckOutcome::{ReadyToSubmit, Rejected, Unverified};
+    use std::time::{Duration, SystemTime};
+    let clock = nsh_core::time::Clock::manual(SystemTime::UNIX_EPOCH);
+    let _entered = clock.enter();
+    let mut core = Core::new(TextEngine::default(), Size::new(Points(332.), Points(900.)));
+    core.set_tokens(crate::ui::theme::tokens().unwrap());
+    core.mount_root(&Root::new::<LiveRows>(|| ()));
+    let initial = core.commit().unwrap().items;
+    let whole = initial
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Create { id, .. } if core.listens(*id, EventKind::Press) => Some(*id),
+            _ => None,
+        })
+        .unwrap();
+    let publish = |core: &mut Core<TextEngine>, attempt| {
+        NEXT.set(Some(Projection {
+            inline: Some(Inline {
+                view: KeyView::Ready,
+                revision: Some(4),
+                attempt,
+            }),
+            ..Projection::default()
+        }));
+        assert!(core.component_event(
+            whole,
+            EventKind::Press,
+            &nsh_core::EventPayload::Press(nsh_core::PressEvent::default())
+        ));
+        core.run_component_tasks();
+        core.commit().map_or_default(|batch| batch.items)
+    };
+    let dots = |items: &[MountItem]| {
+        items.iter().any(|item| {
+            matches!(item, MountItem::Input { config, .. }
+        if config.sensitive && config.placeholder == "••••••••")
+        })
+    };
+    assert!(dots(&publish(&mut core, None)));
+    for (id, outcome, reason) in [
+        (
+            1,
+            Rejected(KeyRejection::Refused),
+            "Anthropic didn't accept this API key.",
+        ),
+        (2, Unverified, "Couldn’t verify this key. Try again."),
+    ] {
+        let checking = publish(&mut core, Some((id, ReadyToSubmit)));
+        assert!(checking.iter().any(
+            |item| matches!(item, MountItem::Text { text, .. } if text.text == "Checking key")
+        ));
+        let failed = publish(&mut core, Some((id, outcome)));
+        assert!(
+            failed
+                .iter()
+                .any(|item| matches!(item, MountItem::Text { text, .. } if text.text == reason))
+        );
+        assert!(!dots(&failed));
+        core.run_component_tasks();
+        clock.advance_to(clock.now() + Duration::from_secs(9));
+        core.run_component_tasks();
+        assert!(!dots(&core.commit().map_or_default(|batch| batch.items)));
+    }
+    clock.advance_to(clock.now() + Duration::from_secs(1));
+    core.run_component_tasks();
+    assert!(dots(&core.commit().unwrap().items));
+}
+
 /// A row's buttons stay mounted, and so keep the focus, while the row's words change, and a press is
 /// for the row as it shows then. Mutation: read the whole row where the buttons are made, or press the
 /// action a button was made with.
@@ -475,8 +606,9 @@ impl Component for LiveRows {
 fn a_rows_buttons_stay_while_the_row_says_something_else() {
     use crate::platform::shell::connections::Inline;
     let typed = Inline {
-        verified: false,
-        busy: false,
+        view: KeyView::Missing,
+        revision: None,
+        attempt: None,
     };
     for inline in [None, Some(typed)] {
         let now = Instant::now();
@@ -510,7 +642,11 @@ fn a_rows_buttons_stay_while_the_row_says_something_else() {
             let row = row.expect("the key's row").clone();
             NEXT.set(Some(Projection {
                 rows,
-                inline,
+                inline: inline.map(|key| Inline {
+                    view: KeyView::Rejected(refused),
+                    revision: Some(1),
+                    ..key
+                }),
                 ..Projection::default()
             }));
             assert!(core.component_event(whole, EventKind::Press, &press));
@@ -774,8 +910,9 @@ fn checked_rows() -> [CheckedRow; 4] {
     };
     let refused = || key(KeyView::Rejected(KeyRejection::Credit));
     let typed = Inline {
-        verified: false,
-        busy: false,
+        view: KeyView::Missing,
+        revision: None,
+        attempt: None,
     };
     let key_name = "Anthropic API key, Check connection";
     let account = |view| LinkEvent::Account {
