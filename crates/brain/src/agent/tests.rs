@@ -3,9 +3,13 @@
 #[path = "mod.rs"]
 mod agent;
 mod errand_tests;
+mod trust_tests;
+
+use std::collections::BTreeSet;
 
 use agent::ability::{ABILITIES, Ability, Contract, Effect, Menu, Offer};
-use agent::check::{Decision, Folder, Grant, Reader, Rights, Slot, Step, Value, View, check};
+use agent::check::{self, Decision, Folder, Reader, Rights, Slot, Step, Suggestion, Value, View};
+use agent::trust::{File, Move, Place, Reach, Setting, Trust};
 use kumochi_protocol::message::ConnectionKind::{
     self, AnthropicKey, ChatGpt, ClaudeCode, LocalChat,
 };
@@ -40,6 +44,7 @@ fn rights(offered: &[Offer]) -> Rights<'_> {
         offered,
         folders: &[],
         reader: None,
+        outside: false,
     }
 }
 
@@ -52,7 +57,16 @@ fn step(offer: Offer, value: Value<'_>) -> Step<'_> {
     }
 }
 
-fn decide<'a>(step: Step<'a>, rights: &Rights<'_>, grants: &[Grant]) -> Decision<'a> {
+/// A step without an exact list of files.
+fn check<'a>(
+    suggestion: Suggestion<'a>,
+    rights: &Rights<'_>,
+    settings: &[Setting],
+) -> Decision<'a> {
+    check::check(suggestion, rights, settings, &Reach::default())
+}
+
+fn decide<'a>(step: Step<'a>, rights: &Rights<'_>, grants: &[Setting]) -> Decision<'a> {
     let mut slot = Slot::new(rights.current);
     check(
         slot.answer(rights.current, step).expect("first answer"),
@@ -191,7 +205,7 @@ fn folder_scope_cannot_be_omitted_or_added_by_a_caller() {
     let offers = [CHANGE, sum];
     let rights = Rights {
         reader: Some(&chosen),
-        folders: &[Folder(2)],
+        folders: &[(Folder(2), None)],
         ..rights(&offers)
     };
     let missing = Step {
@@ -280,7 +294,7 @@ fn an_approval_is_for_the_same_view_offer_folder_and_reader() {
     let local = reader(LocalChat);
     let rights = Rights {
         reader: Some(&chosen),
-        folders: &[Folder(2), Folder(3)],
+        folders: &[(Folder(2), None), (Folder(3), None)],
         ..rights(&[CHANGE])
     };
     let ask = |rights: &Rights<'_>| {
@@ -370,11 +384,11 @@ fn look_in(id: u64, recipient: &Reader) -> Step<'_> {
 }
 
 #[test]
-fn an_allowed_folder_still_requires_approval_for_each_list_of_changes() {
+fn a_yes_to_a_folder_covers_adding_there_and_each_list_of_changes_still_asks() {
     let chosen = reader(ClaudeCode);
     let mut rights = Rights {
         reader: Some(&chosen),
-        folders: &[Folder(2)],
+        folders: &[(Folder(2), None)],
         ..rights(&[LOOK, CHANGE])
     };
     let Decision::Ask(folder) = decide(look_in(2, &chosen), &rights, &[]) else {
@@ -384,30 +398,62 @@ fn an_allowed_folder_still_requires_approval_for_each_list_of_changes() {
     let Decision::Go(permit) = check(folder.confirm(), &rights, &[]) else {
         panic!("allowed to look")
     };
-    let mut grants = vec![permit.take().2.expect("folder grant")];
-    rights.current.step += 1;
-    let Decision::Ask(first) = decide(change_in(2, &chosen), &rights, &grants) else {
-        panic!("ask about the first list")
+    let grants = [permit.take().2.expect("folder grant")];
+    let [add, change] = [Place::New(1), Place::In(Folder(2), 8)].map(|from| Move {
+        file: File { id: 1, version: 1 },
+        from,
+        to: Place::In(Folder(2), 9),
+    });
+    let none = BTreeSet::new();
+    let (adds, changes) = (
+        Reach::of(std::slice::from_ref(&add), &none),
+        Reach::of(std::slice::from_ref(&change), &none),
+    );
+    for _ in 0..2 {
+        rights.current.step += 1;
+        let step = || {
+            let mut slot = Slot::new(rights.current);
+            let answer = slot.answer(rights.current, change_in(2, &chosen));
+            answer.expect("first answer")
+        };
+        let Decision::Save(permit) = check::check(step(), &rights, &grants, &adds) else {
+            panic!("adding goes ahead, saved first")
+        };
+        assert!(permit.take().2.is_none(), "nothing more to remember");
+        let Decision::Ask(card) = check::check(step(), &rights, &grants, &changes) else {
+            panic!("each list of changes asks")
+        };
+        assert!(!card.remembers(), "only this list");
+        let Decision::Save(permit) = check::check(card.confirm(), &rights, &grants, &changes)
+        else {
+            panic!("approved the list")
+        };
+        assert!(permit.take().2.is_none(), "no lasting trust from it");
+        assert!(matches!(
+            decide(look_in(2, &chosen), &rights, &grants),
+            Decision::Go(_)
+        ));
+    }
+}
+
+#[test]
+fn a_change_without_an_exact_list_asks_at_every_trust() {
+    let chosen = reader(ClaudeCode);
+    let rights = Rights {
+        reader: Some(&chosen),
+        folders: &[(Folder(2), None)],
+        ..rights(&[CHANGE])
     };
-    let Decision::Save(permit) = check(first.confirm(), &rights, &grants) else {
-        panic!("approved the first list")
-    };
-    grants.extend(permit.take().2);
-    rights.current.step += 1;
-    let second = Step {
-        value: Value::Words("second change"),
-        ..change_in(2, &chosen)
-    };
-    let Decision::Ask(next) = decide(second, &rights, &grants) else {
-        panic!("the second list must ask again in the same folder")
-    };
-    assert!(!next.remembers());
-    assert_eq!(grants.len(), 1, "only the folder was remembered");
-    rights.current.step += 1;
-    assert!(matches!(
-        decide(look_in(2, &chosen), &rights, &grants),
-        Decision::Go(_)
-    ));
+    let full = [Setting {
+        folder: Folder(2),
+        trust: Trust::Change,
+        reader: Some(chosen.clone()),
+    }];
+    for reach in [Reach::default(), Reach::of(&[], &BTreeSet::new())] {
+        let answer = Slot::new(CURRENT).answer(CURRENT, change_in(2, &chosen));
+        let decision = check::check(answer.expect("first"), &rights, &full, &reach);
+        assert!(matches!(decision, Decision::Ask(card) if !card.remembers()));
+    }
 }
 
 #[test]
@@ -419,7 +465,7 @@ fn grants_follow_only_the_approved_scope_until_revoked() {
     };
     let mut rights = Rights {
         reader: Some(&chosen),
-        folders: &[Folder(2), Folder(3)],
+        folders: &[(Folder(2), None), (Folder(3), None)],
         ..rights(&[LOOK, CHANGE])
     };
     let first = || look_in(2, &chosen);

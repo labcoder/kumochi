@@ -2,8 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::ability::{Effect, Offer, TIMER};
 use super::check::{
-    Decision, Folder, Grant, Permit, Question, Reader, Rights, Slot, Step, Value, View, check,
+    Decision, Folder, Permit, Question, Reader, Rights, Slot, Step, Value, View, check,
 };
+use super::trust::{File, Move, Place, Reach, Setting, Trust};
 
 const STEPS: usize = 20;
 const STALLED: usize = 3;
@@ -86,19 +87,6 @@ impl At {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct File {
-    pub(crate) id: u64,
-    pub(crate) version: u64,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Move {
-    pub(crate) file: File,
-    pub(crate) from: u64,
-    pub(crate) to: u64,
-}
-
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Work {
     One(u64),
@@ -123,6 +111,7 @@ pub(crate) struct Attempt {
     offer: Offer,
     folder: Option<Folder>,
     recipient: Option<Reader>,
+    floor: Trust,
 }
 
 impl Attempt {
@@ -141,9 +130,9 @@ impl Attempt {
         match (&self.work, finding) {
             (Work::Files(list), Finding::Locations { from, to }) => {
                 let id = list[index].file.id;
-                Some(match (from, to) {
-                    (None, Some(at)) if at == id => Ending::Worked,
-                    (Some(at), None) if at == id => Ending::DidNothing,
+                Some(match (from == Some(id), to == Some(id)) {
+                    (false, true) => Ending::Worked,
+                    (true, false) => Ending::DidNothing,
                     _ => Ending::Unknown,
                 })
             }
@@ -185,7 +174,19 @@ impl Attempt {
         Some(Work::Files(items.collect()))
     }
 
-    fn effects(&self) -> impl Iterator<Item = (u64, Option<u64>)> {
+    /// Files that came out of the work area, at the version he left them.
+    fn made(&self) -> impl Iterator<Item = File> {
+        let list = match &self.work {
+            Work::Files(list) => &list[..],
+            _ => &[],
+        };
+        list.iter()
+            .zip(&self.endings)
+            .filter(|(item, end)| **end == Ending::Worked && item.from.is_new())
+            .map(|(item, _)| item.file)
+    }
+
+    fn effects(&self) -> impl Iterator<Item = (u64, Option<Place>)> {
         self.endings.iter().enumerate().filter_map(|(i, end)| {
             if self.read() || matches!(end, Ending::NotSent | Ending::DidNothing) {
                 return None;
@@ -261,7 +262,7 @@ pub(crate) enum Event<'a> {
 
 pub(crate) enum Action<'a> {
     Ask(Review<'a>),
-    Remember(Grant),
+    Remember(Setting),
     Read(View, Step<'a>),
     Save(View, Step<'a>),
     Prepare(Visit),
@@ -336,7 +337,7 @@ impl Errand {
         &mut self,
         event: Event<'a>,
         rights: &Rights<'_>,
-        grants: &[Grant],
+        settings: &[Setting],
     ) -> Vec<Action<'a>> {
         let working = self.state == State::Working;
         let idle = working && self.phase == Phase::Idle && self.countdown.is_none();
@@ -346,7 +347,7 @@ impl Errand {
         let saving = |id| self.phase == Phase::Saving && self.last().id == id;
         match event {
             Event::Suggest(id, step, work) if idle => {
-                self.suggest(id, step, work, None, rights, grants)
+                self.suggest(id, step, work, None, rights, settings)
             }
             Event::Undo(id, step, of) if idle && id == self.view => {
                 let original = self.attempts.iter().position(|a| a.id == of);
@@ -355,11 +356,12 @@ impl Errand {
                 else {
                     return self.reject();
                 };
-                self.suggest(id, step, work, Some(of), rights, grants)
+                self.suggest(id, step, work, Some(of), rights, settings)
             }
             Event::Yes(card) if waiting && card.question.view() == self.view => {
                 self.state = State::Working;
-                match check(card.question.confirm(), rights, grants) {
+                let reach = self.reach(&card.work);
+                match check(card.question.confirm(), rights, settings, &reach) {
                     Decision::Go(permit) | Decision::Save(permit) => {
                         self.begin(permit, card.work, card.undo)
                     }
@@ -392,7 +394,7 @@ impl Errand {
             Event::Ready(at, file)
                 if self.phase == Phase::Preparing && self.last().visit() == at =>
             {
-                self.ready(at, file, rights)
+                self.ready(at, file, rights, settings)
             }
             Event::Observed(at, found)
                 if self.phase == Phase::Sent && self.last().visit() == at =>
@@ -469,12 +471,12 @@ impl Errand {
         work: Work,
         undo: Option<View>,
         rights: &Rights<'_>,
-        grants: &[Grant],
+        settings: &[Setting],
     ) -> Vec<Action<'a>> {
         let Some(suggestion) = Slot::new(self.view).answer(id, step) else {
             return vec![];
         };
-        match check(suggestion, rights, grants) {
+        match check(suggestion, rights, settings, &self.reach(&work)) {
             Decision::No => self.reject(),
             Decision::Ask(question) => {
                 if !self.allowed(question.step(), &work) {
@@ -497,6 +499,16 @@ impl Errand {
                 }
                 self.begin(permit, work, undo)
             }
+        }
+    }
+
+    fn reach<'w>(&self, work: &'w Work) -> Reach<'w> {
+        match work {
+            Work::Files(list) => Reach::of(
+                list,
+                &self.attempts.iter().flat_map(Attempt::made).collect(),
+            ),
+            _ => Reach::default(),
         }
     }
 
@@ -529,6 +541,7 @@ impl Errand {
     }
 
     fn begin<'a>(&mut self, permit: Permit<'a>, work: Work, undo: Option<View>) -> Vec<Action<'a>> {
+        let floor = permit.floor();
         let (id, step, grant) = permit.take();
         let read = step.offer.tool.effect == Effect::Looks;
         if !read
@@ -551,6 +564,7 @@ impl Errand {
             offer: step.offer,
             folder: step.folder,
             recipient: step.recipient.cloned(),
+            floor,
         });
         self.view.step += 1;
         if read {
@@ -568,16 +582,26 @@ impl Errand {
         vec![Action::Prepare(self.last().visit())]
     }
 
-    fn ready<'a>(&mut self, at: Visit, file: Option<File>, rights: &Rights<'_>) -> Vec<Action<'a>> {
+    fn ready<'a>(
+        &mut self,
+        at: Visit,
+        file: Option<File>,
+        rights: &Rights<'_>,
+        settings: &[Setting],
+    ) -> Vec<Action<'a>> {
         let active = self.last();
+        let reader = active.recipient.as_ref();
+        let item = match &active.work {
+            Work::Files(list) => Some(list[at.index]),
+            _ => None,
+        };
         if rights.current != self.view
-            || !rights.admits(active.offer, active.folder, active.recipient.as_ref())
+            || !rights.admits(active.offer, active.folder, reader)
+            || rights.trust(item.as_slice(), None, &settings.iter(), reader) < Some(active.floor)
         {
             return self.pause(Pause::Revoked);
         }
-        if let Work::Files(list) = &active.work
-            && Some(list[at.index].file) != file
-        {
+        if item.is_some_and(|item| Some(item.file) != file) {
             return self.end(Ending::NotSent);
         }
         self.phase = Phase::Sent;
@@ -795,7 +819,7 @@ impl Errand {
         let Some(suggestion) = Slot::new(self.view).answer(self.view, step) else {
             return vec![];
         };
-        let Decision::Save(permit) = check(suggestion, rights, &[]) else {
+        let Decision::Save(permit) = check(suggestion, rights, &[], &Reach::default()) else {
             return self.reject();
         };
         let mut actions = Vec::new();

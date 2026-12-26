@@ -1,9 +1,9 @@
 use super::agent::ability::{ABILITIES, Contract, Offer, TIMER};
 use super::agent::check::{Folder, Reader, Rights, Step, Value, View};
 use super::agent::errand::{
-    Action, At, Ending, Errand, Event, File, Finding, Finish, Move, Need, Part, Pause, Scan, State,
-    Visit, Work,
+    Action, At, Ending, Errand, Event, Finding, Finish, Need, Part, Pause, Scan, State, Visit, Work,
 };
+use super::agent::trust::{File, Move, Place};
 use super::{CHANGE, ChatGpt, LOOK, change_in, look_in, reader, rights, step};
 use Ending::{NotSent, Unknown, Worked};
 
@@ -18,8 +18,8 @@ fn moves() -> Vec<Move> {
     (1..=5)
         .map(|id| Move {
             file: File { id, version: 2 },
-            from: id,
-            to: id + 10,
+            from: Place::In(Folder(2), id),
+            to: Place::In(Folder(2), id + 10),
         })
         .collect()
 }
@@ -28,7 +28,7 @@ fn files<'a>(job: &mut Errand, who: &Reader, event: Event<'a>) -> Vec<Action<'a>
     let rights = Rights {
         current: job.view(),
         reader: Some(who),
-        folders: &[Folder(2)],
+        folders: &[(Folder(2), None)],
         ..rights(&[CHANGE])
     };
     job.apply(event, &rights, &[])
@@ -424,13 +424,13 @@ fn bebop_answers_the_view_once_and_cannot_cross_jobs() {
 }
 
 #[test]
-fn one_permission_survives_but_a_new_list_and_undo_always_ask() {
+fn one_permission_survives_but_each_list_of_changes_asks() {
     let mut job = job();
     let who = reader(ChatGpt);
     let mut rights = Rights {
         current: job.view(),
         reader: Some(&who),
-        folders: &[Folder(2)],
+        folders: &[(Folder(2), None)],
         ..rights(&[LOOK, CHANGE])
     };
     let mut grants = Vec::new();
@@ -470,7 +470,7 @@ fn one_permission_survives_but_a_new_list_and_undo_always_ask() {
     files(&mut job, &who, Event::Correct(old, vec![Part(2)]));
     rights.current = job.view();
     let mut changed = moves();
-    changed[0].to = 99;
+    changed[0].to = Place::In(Folder(2), 99);
     let next = Event::Suggest(job.view(), change_in(2, &who), Work::Files(changed.clone()));
     let Some(Action::Ask(second)) = job.apply(next, &rights, &grants).pop() else {
         panic!("another list")
@@ -490,7 +490,8 @@ fn one_permission_survives_but_a_new_list_and_undo_always_ask() {
     let id = job.attempts()[2].id;
     apply(&mut job, Event::Saved(id));
     let first = visit(id, 0);
-    let go = files(&mut job, &who, Event::Ready(first, Some(moves()[0].file)));
+    rights.current = job.view();
+    let go = job.apply(Event::Ready(first, Some(moves()[0].file)), &rights, &grants);
     assert!(matches!(&go[..], [Action::Send(_)]), "first allowed");
     files(&mut job, &who, Event::Observed(first, moved(1)));
     rights.current = job.view();
@@ -598,7 +599,7 @@ fn recover_before_replanning_and_never_retry_an_unknown_under_an_alias() {
     assert_eq!(job.state(), State::Working);
     for i in 0..4 {
         let mut item = moves()[i];
-        item.to = 499;
+        item.to = Place::In(Folder(2), 499);
         item.file.version += 1;
         let step = Step {
             value: Value::Words("another name"),
@@ -707,7 +708,13 @@ fn a_list_must_name_each_identity_once() {
     let item = moves()[0];
     for list in [
         vec![],
-        vec![item, Move { to: 100, ..item }],
+        vec![
+            item,
+            Move {
+                to: Place::In(Folder(2), 100),
+                ..item
+            },
+        ],
         vec![Move {
             to: item.from,
             ..item

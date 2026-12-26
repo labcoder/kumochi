@@ -20,22 +20,71 @@ paint acknowledgement still decide what was drawn.
 
 The brain keeps one `Slot` per errand, step and view revision. Replace it when
 the request or screen changes. The first matching answer spends it, even on
-refusal. `check` takes that suggestion, current rights and remembered grants.
-There is no input for who suggested it or how confident they were.
+refusal. `check` takes that suggestion, current rights, the person's settings and
+the exact list of files. There is no input for who suggested it or how
+confident they were.
 
-- **No:** wrong view, offer or short form, or a missing, extra or unauthorized
-  folder identity or reader. All three history tools require a named reader.
+- **No:** wrong view, offer or short form, a missing, extra or unauthorized
+  folder identity or reader, or a folder that is blocked or out of reach. All
+  three history tools require a named reader.
 - **Ask:** keep the returned question. Drop it on refusal. On approval consume
   it and check again with fresh rights, not a replacement step.
 - **Go / Save:** consume the permit once. Save means record the attempt before
   acting. Drafting an issue or creating an empty task saves without asking;
-  filing the issue still asks. Keep grants only for that tool, folder and reader.
-  Omit revoked grants on the next check. Folder access lets the tool look again.
-  Every new list of file changes still asks, even there. Lasting changes,
-  sending, paying and permanent deletion never return a reusable grant.
+  filing the issue still asks. Sending, paying, permanent deletion and a lasting
+  change without an exact list always ask, and that yes covers one step only.
 
 The host owns approval UI, storage, path checks and execution. None is wired to
 these rules yet.
+
+## Trust for files
+
+`trust.rs` sorts a list by its exact items, never by the tool's name or the
+suggestion's words. An item **adds** if it comes out of Kumo's work area (`New`
+or `CopyOf`) into one of the person's folders. Anything else **changes what's
+there**: a rename, a move, the bin, a file coming back. One such item makes the
+whole list a change. An edit or a replacement is two items, the old file out and
+the new one in. To copy a folder, list a new folder and a copy of each file.
+
+| Nearest setting | Look, or add | Change what's there |
+| --- | --- | --- |
+| `Blocked` | refused | refused |
+| `Ask` | asks every time | asks every time |
+| none | asks once, then `Add` | asks every time |
+| `Add` | goes ahead | asks every time |
+| `Change` | goes ahead | goes ahead |
+
+- **Nearest wins.** A setting covers its folder and everything inside, until a
+  nearer one. A list meets the strictest folder it touches. Moving a folder
+  touches every folder inside it.
+- **Trust names one reader:** connection, generation and model. `Blocked` and
+  `Ask` hold for all of them. Where the nearest setting trusts another reader,
+  this one asks, whatever is allowed further out.
+- **A yes is remembered** only if `Add` on the card's folder would cover the
+  whole list. Otherwise it is for that list.
+- **Taking trust back** stops the next item. A list the person approved also
+  stops if trust falls below what stood at the yes.
+- **After someone else's words** (`Rights::outside`) every list asks, and that
+  yes isn't remembered. This is one match arm in `check`. Looking isn't affected.
+- **His own work.** A file this job made may be renamed, moved or rewritten as an
+  addition while its identity, version and place still match the record. Sending
+  it to the bin asks.
+
+The host must:
+
+- List every folder a step touches, those around it and those with settings, each
+  with the one it is in. Leave private ones out, and refuse to move a folder that
+  holds one. Put all the person's own files under one outermost folder, for a
+  setting that covers everything. Startup, program and system folders stay out.
+- Use the same identity for a folder as an item and as a place. Give one the
+  list creates the place it will have. A folder's version is what it holds.
+- Make new files, folders and copies in a work area on the destination's volume
+  before suggesting the list, so each has an identity to save.
+- Choose the folder on the card from the person's words, no wider than they need.
+- Call `Rights::trust` for each folder a search enters. Skip stricter ones and
+  say so.
+- Keep `outside` set for the whole job, also when the reader saw such words
+  before it began. Save a remembered setting together with its attempt.
 
 ## Finding and reading documents
 
@@ -125,12 +174,14 @@ list cannot establish success. `Unable` and `Dismissed` are not success.
    effect must have the same key under every alias.
 2. Only the matching `Saved` can start preparation. Check scope again before
    each `Send`. For files, supply the current identity and version at the
-   expected source. The gate must match the approved list, check again at the
-   point of use, never overwrite, and admit at most one item at a time.
+   expected source, or nothing if the destination is taken. The gate must match
+   the approved list, check again at the point of use, never overwrite, and
+   admit at most one item at a time.
 3. On interruption close the gate first. After the helper exits, inspect the
    whole saved list. A known unsent suffix stays unsent, even if someone else
-   moved a file. Count a move only if the file is at the destination and
-   gone from its source. Both, neither or a different identity is uncertain.
+   moved a file. Count a move only if that file is at the destination and
+   gone from its source. In both places or neither, it is uncertain. Another
+   file in its old place or under the name it wanted doesn't change that.
    A delayed service needs a bounded lookup before reporting uncertainty.
 4. Recover **from the committed record**, not a queued save. An open list
    loses its volatile progress; inspect, never resend. Without a surviving
@@ -138,9 +189,9 @@ list cannot establish success. `Unable` and `Dismissed` are not success.
    Commit `Record` before accepting another step. Unknown effects stay blocked
    across corrections and resumes. Guard against duplicates across jobs in
    the store too.
-   Undo is a newly approved attempt naming its original. Reverse only known
-   successes, last first, so files leave a new folder before it goes. Skip files
-   changed since, including edits that kept the same ID.
+   Undo is a new attempt naming its original, checked like any list. Reverse only
+   known successes, last first, so files leave a new folder before it goes. Skip
+   files changed since, including edits that kept the same ID.
 
 ### Countdown
 
