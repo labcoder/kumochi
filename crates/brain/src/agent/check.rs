@@ -26,7 +26,6 @@ pub(crate) struct Rights<'a> {
     pub(crate) offered: &'a [Offer],
     pub(crate) folders: &'a [Folder],
     pub(crate) reader: Option<&'a Reader>,
-    pub(crate) outside_content: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -158,16 +157,16 @@ pub(crate) fn check<'a>(
 
     let always = match tool.effect {
         Effect::Looks | Effect::Small => false,
-        Effect::Lasts => rights.outside_content,
-        Effect::Send | Effect::Pay | Effect::DeletePermanently => true,
+        Effect::Lasts | Effect::Send | Effect::Pay | Effect::DeletePermanently => true,
     };
     let covers = |grant: &Grant| {
         grant.offer == step.offer
             && grant.folder == step.folder
             && grant.recipient.as_ref() == step.recipient
     };
-    let scoped = step.folder.is_some() || tool.effect == Effect::Lasts;
-    if matches!(consent, Consent::Unasked) && (always || scoped && !allowed.iter().any(covers)) {
+    if matches!(consent, Consent::Unasked)
+        && (always || step.folder.is_some() && !allowed.iter().any(covers))
+    {
         let consent = if always {
             Consent::Once
         } else {

@@ -30,8 +30,9 @@ There is no input for who suggested it or how confident they were.
 - **Go / Save:** consume the permit once. Save means record the attempt before
   acting. Drafting an issue or creating an empty task saves without asking;
   filing the issue still asks. Keep grants only for that tool, folder and reader.
-  Omit revoked grants on the next check. Sending, paying, permanent deletion
-  and lasting changes after outside reading never return a reusable grant.
+  Omit revoked grants on the next check. Folder access lets the tool look again.
+  Every new list of file changes still asks, even there. Lasting changes,
+  sending, paying and permanent deletion never return a reusable grant.
 
 The host owns approval UI, storage, path checks and execution. None is wired to
 these rules yet.

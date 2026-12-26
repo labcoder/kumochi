@@ -39,7 +39,6 @@ fn rights(offered: &[Offer]) -> Rights<'_> {
         offered,
         folders: &[],
         reader: None,
-        outside_content: false,
     }
 }
 
@@ -174,6 +173,16 @@ const CHANGE: Offer = Offer {
     contract: Contract::Standard,
 };
 
+const LOOK: Offer = Offer {
+    tool: &{
+        let mut file = FILE;
+        file.name = "look_in_folder";
+        file.effect = Effect::Looks;
+        file
+    },
+    ..CHANGE
+};
+
 #[test]
 fn folder_scope_cannot_be_omitted_or_added_by_a_caller() {
     let chosen = reader(ClaudeCode);
@@ -281,7 +290,7 @@ fn an_approval_is_for_the_same_view_offer_folder_and_reader() {
             matches!(question.step().folder, Some(Folder(2))),
             "original"
         );
-        assert!(question.remembers(), "the card must say what is remembered");
+        assert!(!question.remembers(), "only this list");
         question.confirm()
     };
     for changed in [
@@ -351,6 +360,55 @@ fn change_in(id: u64, recipient: &Reader) -> Step<'_> {
     }
 }
 
+fn look_in(id: u64, recipient: &Reader) -> Step<'_> {
+    Step {
+        offer: LOOK,
+        value: Value::Words("list files"),
+        ..change_in(id, recipient)
+    }
+}
+
+#[test]
+fn an_allowed_folder_still_requires_approval_for_each_list_of_changes() {
+    let chosen = reader(ClaudeCode);
+    let mut rights = Rights {
+        reader: Some(&chosen),
+        folders: &[Folder(2)],
+        ..rights(&[LOOK, CHANGE])
+    };
+    let Decision::Ask(folder) = decide(look_in(2, &chosen), &rights, &[]) else {
+        panic!("ask to work in this folder")
+    };
+    assert!(folder.remembers());
+    let Decision::Go(permit) = check(folder.confirm(), &rights, &[]) else {
+        panic!("allowed to look")
+    };
+    let mut grants = vec![permit.take().2.expect("folder grant")];
+    rights.current.step += 1;
+    let Decision::Ask(first) = decide(change_in(2, &chosen), &rights, &grants) else {
+        panic!("ask about the first list")
+    };
+    let Decision::Save(permit) = check(first.confirm(), &rights, &grants) else {
+        panic!("approved the first list")
+    };
+    grants.extend(permit.take().2);
+    rights.current.step += 1;
+    let second = Step {
+        value: Value::Words("second change"),
+        ..change_in(2, &chosen)
+    };
+    let Decision::Ask(next) = decide(second, &rights, &grants) else {
+        panic!("the second list must ask again in the same folder")
+    };
+    assert!(!next.remembers());
+    assert_eq!(grants.len(), 1, "only the folder was remembered");
+    rights.current.step += 1;
+    assert!(matches!(
+        decide(look_in(2, &chosen), &rights, &grants),
+        Decision::Go(_)
+    ));
+}
+
 #[test]
 fn grants_follow_only_the_approved_scope_until_revoked() {
     let chosen = reader(ClaudeCode);
@@ -361,21 +419,21 @@ fn grants_follow_only_the_approved_scope_until_revoked() {
     let mut rights = Rights {
         reader: Some(&chosen),
         folders: &[Folder(2), Folder(3)],
-        ..rights(&[CHANGE])
+        ..rights(&[LOOK, CHANGE])
     };
-    let first = || change_in(2, &chosen);
+    let first = || look_in(2, &chosen);
     let Decision::Ask(question) = decide(first(), &rights, &[]) else {
         panic!("first use")
     };
-    let Decision::Save(permit) = check(question.confirm(), &rights, &[]) else {
+    let Decision::Go(permit) = check(question.confirm(), &rights, &[]) else {
         panic!("approved")
     };
     let grants = [permit.take().2.expect("remember")];
     rights.current.step += 1;
     let again =
-        |id, recipient, rights: &Rights<'_>| decide(change_in(id, recipient), rights, &grants);
+        |id, recipient, rights: &Rights<'_>| decide(look_in(id, recipient), rights, &grants);
     assert!(
-        matches!(again(2, &chosen, &rights), Decision::Save(_)),
+        matches!(again(2, &chosen, &rights), Decision::Go(_)),
         "remembered"
     );
     assert!(
@@ -394,12 +452,10 @@ fn grants_follow_only_the_approved_scope_until_revoked() {
         matches!(again(2, &other, &rights), Decision::No),
         "wrong recipient"
     );
-    rights.outside_content = true;
-    let Decision::Ask(once) = again(2, &chosen, &rights) else {
-        panic!("outside instructions")
+    let Decision::Ask(once) = decide(change_in(2, &chosen), &rights, &grants) else {
+        panic!("folder access is not approval for changes")
     };
     assert!(!once.remembers(), "one-time card");
-    rights.outside_content = false;
     let Decision::Save(permit) = check(once.confirm(), &rights, &[]) else {
         panic!("approved list")
     };
@@ -421,7 +477,8 @@ fn irreversible_effects_always_need_a_fresh_yes() {
         ability.effect = effect;
         ability
     }
-    const ACTIONS: [Ability; 3] = [
+    const ACTIONS: [Ability; 4] = [
+        example(Effect::Lasts),
         example(Effect::Send),
         example(Effect::Pay),
         example(Effect::DeletePermanently),
