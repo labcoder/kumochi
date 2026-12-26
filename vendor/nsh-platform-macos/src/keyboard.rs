@@ -1,4 +1,4 @@
-// Modified for Kumochi: isolate sensitive keystrokes; apply waiting batches before a typed key (docs/development/shell-nsh.md).
+// Modified for Kumochi: isolate sensitive keystrokes; apply waiting batches before a typed key; a text's focused link (docs/development/shell-nsh.md).
 //! Raw hardware key transitions for focused custom views: `on_key_down` /
 //! `on_key_up`, and the capture rules mounted on them
 //! (`capture_keys`, `ViewProps::key_capture`).
@@ -522,6 +522,7 @@ fn focused(surface: &Surface, event: &NSEvent) -> Option<NshView> {
         if !state
             .props()
             .focus_stop(state.events.contains(EventKind::Press))
+            && crate::input::held_link(&view).is_none()
         {
             return None;
         }

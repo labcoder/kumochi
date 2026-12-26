@@ -1,4 +1,4 @@
-// Modified for Kumochi: sensitive screen departure; which key is a repeat (docs/development/shell-nsh.md).
+// Modified for Kumochi: sensitive screen departure; which key is a repeat; a text's focused link (docs/development/shell-nsh.md).
 //! Navigation stacks, screens, modals.
 //!
 //! A stack's screens are its child views; only the top one shows (and the
@@ -486,7 +486,7 @@ fn focused(root: &NshView) -> Option<objc2::rc::Weak<ViewObj>> {
     }
     while &*at != root {
         if let Some(view) = NshView::from_ns(&at)
-            && (view.kind() == ViewKind::Input || crate::input::is_key_stop(&view))
+            && (view.kind() == ViewKind::Input || crate::input::keeps_focus(&view))
         {
             let obj: &ViewObj = &view;
             return Some(objc2::rc::Weak::from(obj));
@@ -529,7 +529,7 @@ fn restore_focus(surface: &Surface, scope: &NSView, view: Option<objc2::rc::Weak
         {
             crate::text_input::focus(&view);
         }
-    } else if crate::input::is_key_stop(&view) {
+    } else if crate::input::keeps_focus(&view) {
         crate::popup::make_first_responder(&window, Some(view.ns()));
     }
 }

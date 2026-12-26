@@ -1,4 +1,4 @@
-// Modified for Kumochi: a changed text in a live region is announced
+// Modified for Kumochi: a changed text in a live region is announced; a text's focused link
 // (docs/development/shell-nsh.md).
 //! Accessibility: roles, labels, values and states of views for VoiceOver
 //! (`NSAccessibility`), from the views' `ViewProps` and text.
@@ -1007,7 +1007,7 @@ pub(crate) fn focus(view: &NshView) {
     } else if crate::input::is_key_stop(view)
         && let Some(window) = view.key_window()
     {
-        crate::popup::make_first_responder(&window, Some(view.ns()));
+        crate::input::focus_stop(&window, view, None);
     }
     // An input's element is its editor (`editor_field`).
     let element = crate::text_input::accessibility_element(view);
