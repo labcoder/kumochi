@@ -53,6 +53,28 @@ fn neither_a_receipt_nor_an_unsettled_save_can_claim_a_verified_key() {
     let unsupported = check(PairUnsupported);
     assert!(unsupported.dots && !unsupported.verified && unsupported.disabled);
     assert_eq!(unsupported.note, Some(Text::AnthropicEntryUnavailable));
+    for (view, note, disabled) in [
+        (KeyView::Checking, Text::AnthropicChecking, true),
+        (KeyView::Unconfirmed, Text::AnthropicUnconfirmed, false),
+        (
+            KeyView::UnsupportedPlatform,
+            Text::AnthropicEntryUnavailable,
+            true,
+        ),
+    ] {
+        let status = indication(Inline { view, ..key });
+        assert_eq!(status.note, Some(note));
+        assert_eq!(status.disabled, disabled);
+        assert!(status.dots && !status.verified);
+        assert!(
+            !indication(Inline {
+                view,
+                revision: None,
+                ..key
+            })
+            .dots
+        );
+    }
     for removal in [Removal::Waiting, Removal::Retry] {
         let status = indication(Inline { removal, ..key });
         assert!(status.disabled && !status.dots && !status.verified);

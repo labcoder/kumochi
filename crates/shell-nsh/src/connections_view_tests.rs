@@ -601,6 +601,25 @@ fn a_failed_native_clear_replaces_the_dead_input_and_explains_the_loss() {
 }
 
 #[test]
+fn welcome_points_to_settings_for_an_unconfirmed_key_removal() {
+    use crate::platform::shell::connections::Inline;
+    let mut core = Core::new(TextEngine::default(), Size::new(Points(332.), Points(900.)));
+    core.set_tokens(crate::ui::theme::tokens().unwrap());
+    GIVEN.set(Some((Mode::Welcome, KeyView::Checking)));
+    INLINE.set(Some(Inline {
+        removal: Removal::Retry,
+        failure: None,
+        view: KeyView::Checking,
+        revision: Some(4),
+        attempt: None,
+    }));
+    core.mount_root(&Root::new::<ProviderRows>(|| ()));
+    let items = core.commit().unwrap().items;
+    assert!(says(&items, "Removal not confirmed — retry"));
+    assert!(says(&items, "Retry is in Settings → Connections."));
+}
+
+#[test]
 fn removal_and_retry_override_the_saved_key_even_while_the_model_says_checking() {
     use crate::platform::shell::connections::Inline;
     use kumochi_protocol::message::{
