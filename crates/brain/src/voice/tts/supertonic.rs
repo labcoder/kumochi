@@ -21,9 +21,10 @@ pub(super) fn frames<'a>(
         .filter(|chunk| chunk.contains(char::is_alphanumeric))
         .enumerate();
     let rate = usize::try_from(voice.rate).unwrap_or(usize::MAX);
-    let mut pcm = Vec::new().into_iter().skip(0);
+    let mut pcm = Vec::new();
+    let mut at = 0;
     std::iter::from_fn(move || {
-        while pcm.len() == 0 {
+        while at == pcm.len() {
             let (index, next) = chunks.next()?;
             let spoken = runtime.block_on(async {
                 tokio::select! {
@@ -36,21 +37,22 @@ pub(super) fn frames<'a>(
             let Ok(samples) = spoken else {
                 return Some(Err(TtsError::Synthesis));
             };
-            let skip = if index == 0 {
-                samples
-                    .iter()
+            pcm = samples;
+            at = if index == 0 {
+                pcm.iter()
                     .position(|s| s.unsigned_abs() > 98)
                     .unwrap_or(0)
                     .saturating_sub(rate / 20)
             } else {
                 0
             };
-            pcm = samples.into_iter().skip(skip);
         }
-        Some(Ok(pcm
-            .by_ref()
-            .take(rate / 10)
-            .map(|sample| f32::from(sample) / -f32::from(i16::MIN))
-            .collect()))
+        let end = (at + rate / 10).min(pcm.len());
+        let frame = pcm[at..end]
+            .iter()
+            .map(|&sample| f32::from(sample) / -f32::from(i16::MIN))
+            .collect();
+        at = end;
+        Some(Ok(frame))
     })
 }
