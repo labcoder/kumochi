@@ -19,9 +19,10 @@ use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DEVICE, FILE_ATTRIBUTE_DIRECTORY,
     FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_RECALL_ON_OPEN,
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_NO_RECALL,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ, FILE_ID_BOTH_DIR_INFO, FILE_SHARE_READ,
-    FILE_SHARE_WRITE, FILE_TYPE_DISK, FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo,
-    GetFileInformationByHandle, GetFileInformationByHandleEx, GetFileType, QueryDosDeviceW,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ, FILE_ID_BOTH_DIR_INFO, FILE_SHARE_DELETE,
+    FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_DISK, FileIdBothDirectoryInfo,
+    FileIdBothDirectoryRestartInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
+    GetFileType, QueryDosDeviceW,
 };
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
@@ -49,6 +50,7 @@ pub(crate) fn anchor(path: &Path) -> Result<File, Skip> {
     }
     let file = File::options()
         .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
         .custom_flags(
             FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL,
         )
@@ -140,7 +142,7 @@ pub(crate) fn open(parent: &File, name: &str, expected: Entry) -> Result<File, S
             &raw mut status,
             ptr::null(),
             0,
-            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
             FILE_OPEN,
             options,
             ptr::null(),
@@ -211,7 +213,7 @@ pub(crate) fn list(parent: &File, visit: &mut Visitor<'_>) -> Result<(), Skip> {
                 let info = entry(row.FileId.cast_unsigned(), row.FileAttributes);
                 let listed = Listed {
                     name,
-                    regular: info.is_ok_and(|entry| !entry.directory),
+                    regular: row.FileAttributes & FILE_ATTRIBUTE_DIRECTORY == 0,
                     inspect: &|| info,
                 };
                 if let ControlFlow::Break(()) = visit(listed) {

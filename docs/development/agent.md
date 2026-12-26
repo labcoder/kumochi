@@ -46,27 +46,36 @@ databases, logs and crash reports), and run it on a blocking worker. Keep the
 returned `Folder`, not its spelling. Check permission again before reuse.
 
 `platform/documents/` lists through directory handles and opens one component
-relative to its parent. It checks the opened identity before reading. Links,
-reparse points, offline placeholders, special files, private roots, hidden
-trees and known application or sign-in stores are refused. This is a location
-policy, not detection of secrets copied into ordinary documents.
+relative to its parent. It checks the opened identity before reading. Windows
+shares delete so that a rename or a save can proceed. Links, reparse points,
+offline placeholders, special files, private roots and known sign-in stores
+are refused. This is a location policy, not detection of secrets copied into
+ordinary documents. A folder named `Library` is not itself a keychain.
 
 `find` scores filenames, filters modification times in `[since, before)` and
-searches extracted text for a case-insensitive literal with ripgrep's matcher.
+searches extracted text with ripgrep's matcher. Words are case-insensitive
+literals; whitespace between them can span line breaks.
 It streams one hit per file, with the first matching byte range. Keep the
 highest scores, not the first arrivals. There is no index. Only
-`Summary::not_found()` means absence: skipped files, inaccessible subtrees
-and cancellation are counted by reason. Stop is cooperative, not an interrupt
-of a blocked OS call.
+`Summary::not_found()` means absence. `excluded` counts deliberate exclusions
+separately from failures in `skipped`. A known nonmatching filename leaves
+no gap, but a skipped subtree, partial read or cancellation does. Stop is
+cooperative, not an interrupt of a blocked OS call.
 
 `read` names the file and source byte count. Use `page(0)` then `page(next)`
 on **that same snapshot** for up to 16 KiB of UTF-8 at a time. Input is at
-most 8 MiB: UTF-8 text, local HTML text (1 MiB), Word main-body text or
-Excel worksheet cells (one-based row and column, not formatted display).
-Office XML parts are capped at 2 MiB each and Excel at 12 MiB expanded.
-No macros, formulas, external resources or embedded objects run. Revisions,
-formulas, unsafe numeric conversions and ambiguous serial dates make the
-file unread, not a partial answer. The two examples under
+most 8 MiB: UTF-8 or BOM-marked UTF-16, local HTML text (1 MiB), Word main-body
+text or Excel cells. No legacy Windows code page is guessed. Word uses saved
+field results and one branch of alternate content. Excel shows stored values,
+not formatted display: `R2C3` is one-based; `R2C3=` marks a cached formula
+result, which may be stale. Nothing recalculates, runs a macro or loads a link.
+
+Check `unread` on the document or any page. Its length counts omissions:
+Word parts such as comments and revisions, or individual Excel sheet and
+cell locations with reasons (missing cache, unsafe number, ambiguous date).
+Excel streams up to 32 MiB per worksheet, 12 MiB of shared strings and 40 MiB
+of relevant expanded XML overall. Word body and workbook metadata parts are
+limited to 2 MiB each. The two examples under
 `crates/brain/fixtures/documents/` are exports of invented text and a CSV from
 LibreOffice Writer and Calc 24.2.7. Run `cargo test -p kumochi-brain --lib documents::`.
 

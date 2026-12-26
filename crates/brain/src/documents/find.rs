@@ -6,7 +6,7 @@ use std::sync::atomic::AtomicBool;
 use grep_matcher::Matcher as _;
 use grep_regex::{RegexMatcher, RegexMatcherBuilder};
 
-use super::{CHUNK, Folder, Hit, MAX_DEPTH, Query, Skip, Summary, access, disk, running, text};
+use super::{Folder, Hit, MAX_DEPTH, Query, Skip, Summary, access, disk, running, text};
 
 impl Folder {
     /// Stream in discovery order; the receiver can retain just the best scores.
@@ -51,6 +51,10 @@ impl Summary {
     fn skip(&mut self, reason: Skip) {
         *self.skipped.entry(reason).or_default() += 1;
     }
+
+    fn exclude(&mut self, reason: Skip) {
+        *self.excluded.entry(reason).or_default() += 1;
+    }
 }
 
 struct Scan<'a> {
@@ -74,7 +78,16 @@ impl Scan<'_> {
             }
             self.summary.examined += 1;
             let result = listed.name.and_then(|name| {
-                let lower = access::valid(name)?;
+                let lower = match access::valid(name) {
+                    Ok(lower) => lower,
+                    Err(reason) => {
+                        let gap =
+                            !listed.regular || score(&access::fold(name), &self.words).is_some();
+                        self.summary.exclude(reason);
+                        self.summary.excluded_gap |= gap;
+                        return Ok(());
+                    }
+                };
                 let rank = score(&lower, &self.words);
                 if listed.regular && rank.is_none() {
                     return Ok(());
@@ -98,7 +111,22 @@ impl Scan<'_> {
                 if reason == Skip::Cancelled {
                     return ControlFlow::Break(());
                 }
-                self.summary.skip(reason);
+                if matches!(
+                    reason,
+                    Skip::Private
+                        | Skip::Link
+                        | Skip::Offline
+                        | Skip::Special
+                        | Skip::InvalidName
+                        | Skip::Unsupported
+                        | Skip::TooLarge
+                        | Skip::TooDeep
+                ) {
+                    self.summary.exclude(reason);
+                    self.summary.excluded_gap = true;
+                } else {
+                    self.summary.skip(reason);
+                }
             }
             ControlFlow::Continue(())
         })?;
@@ -115,6 +143,7 @@ impl Scan<'_> {
     ) -> Result<(), Skip> {
         let mut source_bytes = 0;
         let mut matched = None;
+        let mut unread = 0;
         let dated = self.query.since.is_some() || self.query.before.is_some();
         if disk::NAME_NEEDS_OPEN || self.inside.is_some() || dated {
             let file = disk::open(parent, name, entry)?;
@@ -129,6 +158,10 @@ impl Scan<'_> {
             if let Some(pattern) = &self.inside {
                 let doc = text::read(&file, path, self.stop)?;
                 source_bytes = doc.source_bytes;
+                unread = doc.unread.len();
+                if unread != 0 {
+                    self.summary.skip(Skip::Partial);
+                }
                 matched = locate(pattern, doc.text.as_bytes(), self.stop)?;
                 if matched.is_none() {
                     return Ok(());
@@ -142,6 +175,7 @@ impl Scan<'_> {
             score,
             source_bytes,
             matched,
+            unread,
         });
         Ok(())
     }
@@ -151,10 +185,14 @@ fn literal(words: &str) -> Result<RegexMatcher, Skip> {
     if words.trim().is_empty() || words.len() > 1024 || words.contains('\0') {
         return Err(Skip::InvalidQuery);
     }
+    let pattern = words
+        .split_whitespace()
+        .map(regex_syntax::escape)
+        .collect::<Vec<_>>()
+        .join(r"\s+");
     RegexMatcherBuilder::new()
         .case_insensitive(true)
-        .fixed_strings(true)
-        .build(words)
+        .build(&pattern)
         .map_err(|_| Skip::InvalidQuery)
 }
 
@@ -163,18 +201,10 @@ fn locate(
     bytes: &[u8],
     stop: &AtomicBool,
 ) -> Result<Option<Range<usize>>, Skip> {
-    for start in (0..bytes.len()).step_by(CHUNK) {
-        running(stop)?;
-        // A case-folded literal can span up to four UTF-8 bytes per query byte.
-        let end = bytes.len().min(start + CHUNK + 4 * 1024);
-        if let Some(hit) = pattern
-            .find(&bytes[start..end])
-            .map_err(|_| Skip::InvalidQuery)?
-        {
-            return Ok(Some(start + hit.start()..start + hit.end()));
-        }
-    }
-    Ok(None)
+    running(stop)?;
+    let hit = pattern.find(bytes).map_err(|_| Skip::InvalidQuery)?;
+    running(stop)?;
+    Ok(hit.map(|m| m.start()..m.end()))
 }
 
 fn score(name: &str, words: &[&str]) -> Option<i64> {

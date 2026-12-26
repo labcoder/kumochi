@@ -10,6 +10,7 @@ mod text;
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
 
@@ -21,6 +22,7 @@ const MAX_DEPTH: usize = 32;
 
 pub(crate) struct Folder {
     root: File,
+    root_name: String,
     private: Vec<(PathBuf, Option<u64>)>,
 }
 
@@ -44,6 +46,7 @@ pub(crate) enum Skip {
     Formula,
     Number,
     Date,
+    Partial,
     Cancelled,
     InvalidQuery,
 }
@@ -56,7 +59,28 @@ pub(crate) struct Unread {
 pub(crate) struct Document {
     pub(crate) path: PathBuf,
     pub(crate) source_bytes: usize,
+    pub(crate) unread: Vec<Omission>,
     text: String,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Omission {
+    pub(crate) part: Part,
+    pub(crate) reason: Skip,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Part {
+    Header,
+    Footer,
+    Footnote,
+    Endnote,
+    Comment,
+    Revision,
+    Symbol,
+    Embedded,
+    Sheet(Arc<str>),
+    Cell { sheet: Arc<str>, address: String },
 }
 
 pub(crate) struct Page<'a> {
@@ -65,6 +89,7 @@ pub(crate) struct Page<'a> {
     pub(crate) offset: usize,
     pub(crate) total: usize,
     pub(crate) next: Option<usize>,
+    pub(crate) unread: &'a [Omission],
 }
 
 impl Document {
@@ -80,6 +105,7 @@ impl Document {
             offset,
             total,
             next: (end < total).then_some(end),
+            unread: &self.unread,
         })
     }
 }
@@ -97,6 +123,7 @@ pub(crate) struct Hit {
     pub(crate) score: i64,
     pub(crate) source_bytes: usize,
     pub(crate) matched: Option<std::ops::Range<usize>>,
+    pub(crate) unread: usize,
 }
 
 #[derive(Default)]
@@ -104,11 +131,13 @@ pub(crate) struct Summary {
     pub(crate) examined: u64,
     pub(crate) hits: u64,
     pub(crate) skipped: BTreeMap<Skip, u64>,
+    pub(crate) excluded: BTreeMap<Skip, u64>,
+    excluded_gap: bool,
 }
 
 impl Summary {
     pub(crate) fn not_found(&self) -> bool {
-        self.hits == 0 && self.skipped.is_empty()
+        self.hits == 0 && self.skipped.is_empty() && !self.excluded_gap
     }
 }
 

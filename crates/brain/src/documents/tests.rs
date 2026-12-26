@@ -51,6 +51,7 @@ fn rejects_absolute_relative_device_stream_and_short_names() {
         "ordinary.txt::$DATA",
         "ordinary.txt.",
         "ordinary.txt ",
+        #[cfg(windows)]
         "ORDINA~1.TXT",
         "NUL",
         "con .txt",
@@ -119,7 +120,7 @@ fn denies_private_roots_nested_files_and_renamed_identities_in_both_paths() {
         panic!("private hit")
     });
     assert!(
-        result.skipped[&Skip::Private] >= 16,
+        result.excluded[&Skip::Private] >= 16,
         "count private subtrees once"
     );
     assert!(!result.not_found(), "refusal isn't absence");
@@ -157,13 +158,13 @@ fn refuses_links_even_when_a_checked_directory_is_replaced_before_open() {
     let names = dir.find(&Query::default(), &AtomicBool::new(false), |_| {
         panic!("reported a link as a document")
     });
-    assert_eq!(names.skipped[&Skip::Link], 2);
+    assert_eq!(names.excluded[&Skip::Link], 2);
     let q = Query {
         inside: Some("canary"),
         ..Query::default()
     };
     let result = dir.find(&q, &AtomicBool::new(false), |_| panic!("escaped"));
-    assert_eq!(result.skipped[&Skip::Link], 2);
+    assert_eq!(result.excluded[&Skip::Link], 2);
     assert!(!result.not_found(), "skips must be reported");
 }
 
@@ -182,8 +183,20 @@ fn normalized_names_match_without_bypassing_exclusions() {
         assert_eq!(hit.path.extension().unwrap(), "txt");
     });
     assert_eq!(report.hits, 1);
-    assert_eq!(report.skipped[&Skip::Private], 1);
-    assert_eq!(report.skipped[&Skip::Offline], 1);
+    assert_eq!(report.excluded[&Skip::Private], 1);
+    assert_eq!(report.excluded[&Skip::Offline], 1);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_held_folder_can_be_renamed_and_keeps_its_identity() {
+    let (_guard, root) = fixture();
+    fs::write(root.join("file"), "before").unwrap();
+    let mut dir = folder(&root);
+    fs::rename(&root, root.with_file_name("original")).unwrap();
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("file"), "after").unwrap();
+    assert_eq!(read(&mut dir, "file").unwrap().text, "before");
 }
 
 #[cfg(unix)]
@@ -294,12 +307,9 @@ fn reports_every_skipped_reason_and_stops_between_results() {
     let partial = dir.find(&q, &stop, |_| panic!("no match expected"));
     assert_eq!(
         partial.skipped,
-        BTreeMap::from([
-            (Skip::Encoding, 1),
-            (Skip::Unsupported, 1),
-            (Skip::Broken, 1)
-        ])
+        BTreeMap::from([(Skip::Encoding, 1), (Skip::Broken, 1)])
     );
+    assert_eq!(partial.excluded, BTreeMap::from([(Skip::Unsupported, 1)]));
     assert!(!partial.not_found(), "not all files were searchable");
     q.inside = Some("quokka");
     let report = dir.find(&q, &stop, |hit| {
@@ -346,28 +356,243 @@ fn package(name: &str, xml: &str) -> Vec<u8> {
     zip.finish().unwrap().into_inner()
 }
 
+fn writer(body: &str) -> Vec<u8> {
+    package(
+        "word/document.xml",
+        &format!(
+            r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><w:body>{body}</w:body></w:document>"#
+        ),
+    )
+}
+
+#[test]
+fn word_preserves_special_characters_and_one_saved_field_or_textbox_result() {
+    let (_guard, root) = fixture();
+    let xml = r#"<w:p><w:t>Weeks 10</w:t><w:noBreakHyphen/><w:t>12</w:t><w:ptab/><w:t>soft</w:t><w:softHyphen/><w:t>ly</w:t></w:p>
+        <mc:AlternateContent><mc:Choice Requires="wps"><w:p><w:t>Fee 40</w:t></w:p></mc:Choice><mc:Fallback><w:p><w:t>Fee 40</w:t></w:p></mc:Fallback></mc:AlternateContent>
+        <w:p><w:fldSimple w:instr="PAGE"><w:t>3</w:t></w:fldSimple><w:instrText>HYPERLINK</w:instrText><w:t> link</w:t></w:p>"#;
+    fs::write(root.join("weeks.docx"), writer(xml)).unwrap();
+    let doc = read(&mut folder(&root), "weeks.docx").unwrap();
+    assert_eq!(doc.text, "Weeks 10‑12\tsoft\u{ad}ly\nFee 40\n3 link");
+}
+
+#[test]
+fn word_lists_omitted_parts_and_does_not_mix_deleted_text_into_the_result() {
+    let (_guard, root) = fixture();
+    let body = r#"<w:p><w:del><w:t>old</w:t></w:del><w:ins><w:t>new</w:t></w:ins><w:sym w:font="Wingdings" w:char="F0FC"/><w:footnoteReference w:id="1"/><w:commentReference w:id="1"/><w:headerReference/></w:p>"#;
+    fs::write(root.join("revised.docx"), writer(body)).unwrap();
+    let doc = read(&mut folder(&root), "revised.docx").unwrap();
+    assert_eq!(doc.text, "new\u{fffc}");
+    assert_eq!(doc.unread.len(), 5);
+    for part in [
+        Part::Footnote,
+        Part::Comment,
+        Part::Header,
+        Part::Symbol,
+        Part::Revision,
+    ] {
+        assert!(doc.unread.iter().any(|miss| miss.part == part));
+    }
+    assert_eq!(doc.unread[0].reason, Skip::Revision);
+}
+
+#[test]
+fn excel_preserves_neighbors_and_marks_cached_results_missing_values_and_lossy_digits() {
+    let (_guard, root) = fixture();
+    let mut source = zip::ZipArchive::new(Cursor::new(INVOICE)).unwrap();
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default();
+    for i in 0..source.len() {
+        let part = source.by_index(i).unwrap();
+        if part.name().unwrap() != "xl/worksheets/sheet1.xml" {
+            zip.raw_copy_file(part).unwrap();
+        }
+    }
+    zip.start_file("xl/printerSettings/printerSettings1.bin", options)
+        .unwrap();
+    zip.write_all(&[0xff, 0]).unwrap();
+    zip.start_file("xl/worksheets/sheet1.xml", options).unwrap();
+    zip.write_all(
+        br#"<worksheet><sheetData><row r="1">
+        <c r="A1"><f>NEVER_RUN()</f><v>45.299999999999997</v></c>
+        <c r="B1" t="n"><v>9007199254740993</v></c>
+        <c r="C1"><f>1+1</f></c>
+        <c r="D1" s="1"><v>45796.5</v></c>
+        <c r="E1" s="1"><v>60</v></c>
+        <c r="F1" t="n"><v>oops</v></c>
+        <c r="G1"><v>1E-3</v></c>
+        <c r="H1" t="e"><f>1/0</f><v>#DIV/0!</v></c>
+        </row></sheetData></worksheet>"#,
+    )
+    .unwrap();
+    fs::write(root.join("fees.xlsx"), zip.finish().unwrap().into_inner()).unwrap();
+    let mut dir = folder(&root);
+    let doc = read(&mut dir, "fees.xlsx").unwrap();
+    assert_eq!(
+        doc.text,
+        "[invoice]\nR1C1=\t45.3\nR1C4\t2025-05-19T12:00:00\nR1C7\t0.001\nR1C8=\t#DIV/0!\n"
+    );
+    let page = doc.page(0).unwrap();
+    assert_eq!(page.unread.len(), 4);
+    for (i, (address, reason)) in [
+        ("R1C2", Skip::Number),
+        ("R1C3", Skip::Formula),
+        ("R1C5", Skip::Date),
+        ("F1", Skip::Number),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(
+            page.unread[i],
+            Omission {
+                part: Part::Cell {
+                    sheet: "invoice".into(),
+                    address: address.into()
+                },
+                reason,
+            }
+        );
+    }
+    for inside in ["45.3", "missing"] {
+        let q = Query {
+            inside: Some(inside),
+            ..Query::default()
+        };
+        let summary = dir.find(&q, &AtomicBool::new(false), |hit| assert_eq!(hit.unread, 4));
+        assert_eq!(summary.hits, u64::from(inside == "45.3"));
+        assert_eq!(summary.skipped[&Skip::Partial], 1);
+        assert!(!summary.not_found());
+    }
+}
+
+#[test]
+fn ordinary_words_in_names_are_not_sign_in_stores() {
+    let (_guard, root) = fixture();
+    let photos = root.join("Vault/Library/CloudStorage/OneDrive/Sessions");
+    fs::create_dir_all(&photos).unwrap();
+    for name in [
+        "Secret Santa 2026.txt",
+        "Token ring.txt",
+        "Token.txt",
+        "Settings.txt",
+        #[cfg(unix)]
+        r#"What? "tea" * <red> | ~.txt"#,
+    ] {
+        fs::write(photos.join(name), "public").unwrap();
+        assert_eq!(read(&mut folder(&photos), name).unwrap().text, "public");
+    }
+    let library = root.join("Vault/Library");
+    fs::create_dir(library.join("Keychains")).unwrap();
+    fs::write(library.join("Keychains/login"), "private").unwrap();
+    assert_eq!(
+        read(&mut folder(&library), "Keychains/login").err(),
+        Some(Skip::Private)
+    );
+    assert_eq!(
+        Folder::open(&library.join("Keychains"), &[root.join("private")]).err(),
+        Some(Skip::Private)
+    );
+}
+
+#[test]
+fn rejects_a_photo_after_the_first_block_without_relying_on_its_name() {
+    use std::io::Seek as _;
+    let (_guard, root) = fixture();
+    let path = root.join("renamed.txt");
+    fs::write(&path, [0xff, 0xd8, 0xff, 0xe0, 0, 16]).unwrap();
+    File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_len(4 << 20)
+        .unwrap();
+    let mut file = File::open(&path).unwrap();
+    assert_eq!(
+        text::read(&file, &path, &AtomicBool::new(false)).err(),
+        Some(Skip::Unsupported)
+    );
+    assert_eq!(
+        file.stream_position().unwrap(),
+        u64::try_from(CHUNK).unwrap()
+    );
+}
+#[test]
+fn wraps_a_literal_phrase_across_whitespace_and_returns_original_offsets() {
+    let (_guard, root) = fixture();
+    let text = format!("A.+ security{}\n\tdeposit", " ".repeat(CHUNK));
+    fs::write(root.join("lease"), &text).unwrap();
+    let q = Query {
+        inside: Some(".+ security deposit"),
+        ..Query::default()
+    };
+    let result = folder(&root).find(&q, &AtomicBool::new(false), |hit| {
+        assert_eq!(hit.matched, Some(1..text.len()));
+    });
+    assert_eq!(result.hits, 1);
+}
+
+#[test]
+fn a_visible_nonmatching_filename_is_not_an_unsearched_subtree() {
+    let (_guard, root) = fixture();
+    fs::write(root.join(".DS_Store"), "ignored").unwrap();
+    let mut dir = folder(&root);
+    let q = Query {
+        name: "lease",
+        ..Query::default()
+    };
+    let stop = AtomicBool::new(false);
+    let complete = dir.find(&q, &stop, |_| panic!("private"));
+    assert!(complete.not_found());
+    assert_eq!(complete.excluded[&Skip::Private], 1);
+    assert!(complete.skipped.is_empty());
+    fs::create_dir(root.join(".ssh")).unwrap();
+    assert!(!dir.find(&q, &stop, |_| panic!("private")).not_found());
+}
+
+#[test]
+fn reads_both_utf16_markers_without_guessing_a_legacy_codepage() {
+    let (_guard, root) = fixture();
+    let mut dir = folder(&root);
+    for bytes in [u16::to_le_bytes, u16::to_be_bytes] {
+        let data: Vec<_> = "\u{feff}猫🦀\t42".encode_utf16().flat_map(bytes).collect();
+        fs::write(root.join("table.csv"), data).unwrap();
+        assert_eq!(read(&mut dir, "table.csv").unwrap().text, "猫🦀\t42");
+    }
+    for data in [
+        b"caf\xe9".as_slice(),
+        &[0xff, 0xfe, 0x80],
+        &[0xfe, 0xff, 0xd8, 0x00],
+    ] {
+        fs::write(root.join("old.csv"), data).unwrap();
+        assert_eq!(read(&mut dir, "old.csv").err(), Some(Skip::Encoding));
+    }
+}
+
 #[test]
 fn malformed_hostile_or_ambiguous_content_is_not_an_answer() {
     let stop = AtomicBool::new(false);
     for (xml, reason) in [
         ("<w:document>", Skip::Broken),
         ("<!DOCTYPE x [<!ENTITY a 'text'>]><x>&a;</x>", Skip::Broken),
-        (
-            r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:del/></w:body></w:document>"#,
-            Skip::Revision,
-        ),
         (&"x".repeat(2 * 1024 * 1024 + 1), Skip::TooLarge),
     ] {
         let bytes = package("word/document.xml", xml);
-        assert_eq!(office::word(&bytes, &stop).err(), Some(reason));
+        assert_eq!(
+            office::word(&bytes, &stop, &mut Vec::new()).err(),
+            Some(reason)
+        );
     }
     for (xml, reason) in [
-        ("<c><v>9007199254740993</v></c>", Skip::Number),
-        ("<c><f>1+1</f><v>2</v></c>", Skip::Formula),
+        ("<c><v>9007199254740993</v></c>", Skip::Broken),
+        ("<c><f>1+1</f><v>2</v></c>", Skip::Broken),
         (&format!("<t>{}</t>", "X".repeat(32_768)), Skip::TooLarge),
     ] {
         let bytes = package("xl/worksheets/sheet1.xml", xml);
-        assert_eq!(office::excel(&bytes, &stop).err(), Some(reason));
+        assert_eq!(
+            office::excel(&bytes, &stop, &mut Vec::new()).err(),
+            Some(reason)
+        );
     }
     let (_guard, root) = fixture();
     let mut dir = folder(&root);
