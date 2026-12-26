@@ -1,0 +1,66 @@
+use std::fs::File;
+use std::io;
+use std::path::Path;
+
+use super::Untrusted;
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) use super::{SessionLock as Lock, hold_chain};
+#[cfg(target_os = "macos")]
+pub(crate) use kumochi_storage::hold_local_chain as hold_chain;
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn lock(path: &Path) -> Option<Lock> {
+    Lock::try_acquire(path).ok()
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) type Lock = File;
+
+#[cfg(target_os = "macos")]
+pub(crate) fn lock(path: &Path) -> Option<Lock> {
+    let file = super::hold_or_create_plain(path).ok()?;
+    file.try_lock().ok()?;
+    Some(file)
+}
+
+pub(crate) fn hold_folders(
+    base: &Path,
+    root: &Path,
+    children: &[&Path],
+) -> Result<Vec<File>, Untrusted> {
+    let mut held = hold_chain(base)?;
+    #[cfg(not(target_os = "macos"))]
+    let chain = held.len();
+    held.push(super::owner_only_dir(root)?);
+    #[cfg(target_os = "macos")]
+    kumochi_storage::private_tree(root)?;
+    for dir in children {
+        held.push(super::owner_only_dir(dir)?);
+    }
+    #[cfg(not(target_os = "macos"))]
+    held[chain..].iter().try_for_each(super::private_dir)?;
+    Ok(held)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn write_config(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    std::fs::write(path, bytes)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn write_config(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    use std::io::Write as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    let _held = hold_chain(parent).map_err(|_| io::ErrorKind::PermissionDenied)?;
+    let mut file = File::options()
+        .write(true)
+        .create_new(true)
+        .custom_flags(libc::O_NOFOLLOW_ANY)
+        .mode(0o600)
+        .open(path)?;
+    kumochi_storage::private_tree(parent).map_err(|_| io::ErrorKind::PermissionDenied)?;
+    file.write_all(bytes)
+}

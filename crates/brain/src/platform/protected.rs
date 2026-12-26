@@ -21,16 +21,6 @@ pub(crate) use kumochi_storage::{
     resume_model_write, unmark, validate_model_path,
 };
 
-/// `owner_only_dir` already admits only mode 0700 with no ACL, which nothing inherits from.
-#[cfg(target_os = "macos")]
-#[expect(
-    clippy::unnecessary_wraps,
-    reason = "keeps the fallible signature the Windows arm needs"
-)]
-pub(crate) fn private_dir(_: &std::fs::File) -> Result<(), Untrusted> {
-    Ok(())
-}
-
 #[cfg(all(test, target_os = "macos"))]
 mod model_tests {
     use std::path::Path;

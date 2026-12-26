@@ -6,7 +6,7 @@
 
 use std::ffi::OsString;
 use std::fs::File;
-use std::io::{self, Read};
+use std::io::{self, PipeReader, PipeWriter, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc as std_mpsc};
@@ -24,11 +24,11 @@ use super::auth::StatusFailure;
 use super::install;
 use super::install::FindError;
 use super::launch::Clock;
-use super::policy::{self, EntryPoint, OwnedFolders};
+use super::policy::{self, EntryPoint, LaunchData, OwnedFolders};
 use super::supervisor::Start;
 use super::supervisor::{self, Ready, Teardown};
 use crate::platform;
-use crate::platform::{Job, Launch, SessionLock, Stdio};
+use crate::platform::{Job, Launch, Stdio, claude};
 use crate::recall::{Error as ControlError, control::Control};
 
 /// Jobs the lane holds before it refuses more; the core keeps one discovery out at a time.
@@ -55,6 +55,21 @@ pub(super) const PIPE_GRACE: Duration = Duration::from_secs(1);
 pub(crate) struct Program {
     pub(crate) exe: PathBuf,
     pub(crate) prefix: Vec<OsString>,
+}
+
+impl Program {
+    pub(super) fn prepare(
+        &self,
+        folders: &OwnedFolders,
+        entry: &EntryPoint<'_>,
+    ) -> Result<LaunchData, Failure> {
+        let system = platform::system_env().map_err(|_| Failure::Spawn)?;
+        let mut data = policy::launch_data(folders, &system, entry);
+        if !self.prefix.is_empty() {
+            data.args.splice(..0, self.prefix.iter().cloned());
+        }
+        Ok(data)
+    }
 }
 
 /// Everything the lane reads from outside it.
@@ -320,7 +335,7 @@ struct Worker {
     host: Host,
     /// Held from the first call until the lane ends, and never let go while a call's processes
     /// may still run.
-    guard: Option<SessionLock>,
+    guard: Option<claude::Lock>,
     /// A call's processes weren't confirmed ended: nothing else starts.
     stuck: bool,
     /// The last install `Version` found, for the calls after it.
@@ -329,10 +344,65 @@ struct Worker {
     closing: Arc<AtomicBool>,
 }
 
-/// The owned folders and the handles that keep their names from being rebound.
+/// The owned folders and their held objects. Only Windows pins the names.
 pub(super) struct Folders {
     pub(super) paths: OwnedFolders,
     pub(super) held: Vec<File>,
+}
+
+pub(super) type StandardPipes = (Option<PipeWriter>, Option<PipeReader>, Option<PipeReader>);
+
+pub(super) struct Run {
+    pub(super) job: Arc<Job>,
+    child: Option<platform::Helper>,
+}
+
+impl Run {
+    pub(super) fn new() -> Result<Self, Failure> {
+        Ok(Self {
+            job: Arc::new(Job::new().map_err(|_| Failure::Spawn)?),
+            child: None,
+        })
+    }
+
+    pub(super) fn start(
+        &mut self,
+        host: &Host,
+        exe: &Path,
+        cwd: &Path,
+        data: &LaunchData,
+        stdio: Stdio,
+        remaining: Option<&dyn Fn() -> Option<Duration>>,
+    ) -> Result<StandardPipes, Failure> {
+        let launch = Launch {
+            exe,
+            args: &data.args,
+            cwd,
+            env: &data.env,
+            stdio,
+            jobs: &[&host.brain_job, &self.job],
+        };
+        let spawned = if let Some(remaining) = remaining {
+            platform::spawn_if(&launch, remaining).map_err(|error| match error.kind() {
+                io::ErrorKind::Interrupted => Failure::Refused,
+                _ => Failure::Spawn,
+            })?
+        } else {
+            platform::spawn(&launch).map_err(|_| Failure::Spawn)?
+        };
+        self.child = Some(spawned.process);
+        Ok((spawned.stdin, spawned.stdout, spawned.stderr))
+    }
+
+    pub(super) fn exits_within(&self, wait: Duration) -> io::Result<bool> {
+        self.child
+            .as_ref()
+            .map_or(Ok(true), |child| child.exits_within(wait))
+    }
+
+    pub(super) fn end(&self, host: &Host) -> io::Result<()> {
+        end_call(host, &self.job, |wait| self.exits_within(wait))
+    }
 }
 
 impl Worker {
@@ -404,7 +474,7 @@ impl Worker {
                 }
             }
             Work::Disconnect => {
-                let _base = platform::hold_chain(&self.host.base).map_err(|_| Failure::Cleanup)?;
+                let _base = claude::hold_chain(&self.host.base).map_err(|_| Failure::Cleanup)?;
                 self.hold()?;
                 platform::mark(&self.host.base.join(CLAUDE_CODE_DELETING))
                     .map_err(|_| Failure::Cleanup)?;
@@ -449,7 +519,7 @@ impl Worker {
     /// left one, and until both are gone nothing else starts; otherwise sweeps what launches a
     /// stopped brain left. The lock comes first, so no other brain's live launch is touched.
     fn settle(&mut self) -> Result<(), Failure> {
-        let _held = platform::hold_chain(&self.host.base).map_err(|_| Failure::Folders)?;
+        let _held = claude::hold_chain(&self.host.base).map_err(|_| Failure::Folders)?;
         self.hold()?;
         // Something at the marker's name that isn't a valid marker asks for no deletion.
         let Some(marker) = platform::marker(&self.host.base.join(CLAUDE_CODE_DELETING))
@@ -474,7 +544,7 @@ impl Worker {
             root.join("config").join("sessions"),
             root.join("local").join("claude-cli-nodejs").join("Cache"),
         ] {
-            let Ok(_chain) = platform::hold_chain(&folder) else {
+            let Ok(_chain) = claude::hold_chain(&folder) else {
                 continue;
             };
             let Ok(entries) = std::fs::read_dir(&folder) else {
@@ -498,8 +568,7 @@ impl Worker {
             if !self.host.vault_held.load(Ordering::Acquire) {
                 return Err(Failure::Busy);
             }
-            let lock = SessionLock::try_acquire(&self.host.base.join(CLAUDE_CODE_LOCK))
-                .map_err(|_| Failure::Busy)?;
+            let lock = claude::lock(&self.host.base.join(CLAUDE_CODE_LOCK)).ok_or(Failure::Busy)?;
             self.guard = Some(lock);
         }
         Ok(())
@@ -522,10 +591,8 @@ impl Worker {
         entry: &EntryPoint<'_>,
         how: Call<'_>,
     ) -> Result<(u32, Vec<u8>), Failure> {
-        let system = platform::system_env().map_err(|_| Failure::Spawn)?;
-        let data = policy::launch_data(folders, &system, entry);
-        let args: Vec<OsString> = program.prefix.iter().cloned().chain(data.args).collect();
-        let job = Job::new().map_err(|_| Failure::Spawn)?;
+        let data = program.prepare(folders, entry)?;
+        let mut run = Run::new()?;
         let live = || {
             !self.closing.load(Ordering::Acquire)
                 && self.current.load(Ordering::Acquire) == how.generation
@@ -536,35 +603,32 @@ impl Worker {
         if let Some(recheck) = how.recheck {
             recheck.check()?;
         }
-        let launch = Launch {
-            exe: &program.exe,
-            args: &args,
-            cwd: &folders.work,
-            env: &data.env,
-            stdio: how.stdio,
-            jobs: &[&self.host.brain_job, &job],
+        let remaining = || {
+            let recheck = how.recheck?;
+            (live() && recheck.check().is_ok())
+                .then(|| {
+                    recheck
+                        .control
+                        .end
+                        .saturating_duration_since(Instant::now())
+                })
+                .filter(|left| !left.is_zero())
         };
-        let mut spawned = if let Some(recheck) = how.recheck {
-            platform::spawn_if(&launch, &|| {
-                (live() && recheck.check().is_ok())
-                    .then(|| {
-                        recheck
-                            .control
-                            .end
-                            .saturating_duration_since(Instant::now())
-                    })
-                    .filter(|left| !left.is_zero())
-            })
-            .map_err(|error| match error.kind() {
-                io::ErrorKind::Interrupted => Failure::Refused,
-                _ => Failure::Spawn,
-            })
-        } else {
-            platform::spawn(&launch).map_err(|_| Failure::Spawn)
-        }?;
-        drop(spawned.stdin.take());
-        let stdout = spawned.stdout.take().map(|pipe| drain(pipe, how.cap));
-        let stderr = spawned.stderr.take().map(|pipe| drain(pipe, STDERR_CAP));
+        let (stdin, stdout, stderr) = run.start(
+            &self.host,
+            &program.exe,
+            &folders.work,
+            &data,
+            how.stdio,
+            if how.recheck.is_some() {
+                Some(&remaining)
+            } else {
+                None
+            },
+        )?;
+        drop(stdin);
+        let stdout = stdout.map(|pipe| drain(pipe, how.cap));
+        let stderr = stderr.map(|pipe| drain(pipe, STDERR_CAP));
         let deadline = Instant::now() + how.deadline;
         let deadline = how
             .recheck
@@ -577,15 +641,17 @@ impl Worker {
             {
                 break false;
             }
-            match spawned.process.exits_within(POLL.min(left)) {
+            match run.exits_within(POLL.min(left)) {
                 Ok(true) => break true,
                 Ok(false) => {}
                 Err(_) => break false,
             }
         };
-        let exit = exited.then(|| spawned.process.exit_code().ok()).flatten();
+        let exit = exited
+            .then(|| run.child.as_ref()?.exit_code().ok())
+            .flatten();
         // Whatever the root left running ends here, and nothing else starts until it has.
-        if end_call(&self.host, &job, |wait| spawned.process.exits_within(wait)).is_err() {
+        if run.end(&self.host).is_err() {
             self.stuck = true;
             tracing::warn!("a claude call's processes didn't end; Claude Code stays closed");
             return Err(Failure::Refused);
@@ -638,10 +704,7 @@ struct Call<'a> {
 /// Kumochi's Claude Code folder and the folders in it, each owner-only and private, made if
 /// missing and held, under `base` held from the volume root.
 fn owned_folders(base: &Path) -> Result<Folders, platform::Untrusted> {
-    let mut held = platform::hold_chain(base)?;
-    let chain = held.len();
     let root = base.join(CLAUDE_CODE_DIR);
-    held.push(platform::owner_only_dir(&root)?);
     let paths = OwnedFolders {
         config: root.join("config"),
         profile: root.join("profile"),
@@ -650,20 +713,18 @@ fn owned_folders(base: &Path) -> Result<Folders, platform::Untrusted> {
         tmp: root.join("tmp"),
         work: root.join("work"),
     };
-    for dir in [
-        &paths.config,
-        &paths.profile,
-        &paths.appdata,
-        &paths.local_appdata,
-        &paths.tmp,
-        &paths.work,
-    ] {
-        held.push(platform::owner_only_dir(dir)?);
-    }
-    // The seven folders only; files below may be a browser's, shared with its sandbox.
-    for folder in &held[chain..] {
-        platform::private_dir(folder)?;
-    }
+    let held = claude::hold_folders(
+        base,
+        &root,
+        &[
+            &paths.config,
+            &paths.profile,
+            &paths.appdata,
+            &paths.local_appdata,
+            &paths.tmp,
+            &paths.work,
+        ],
+    )?;
     Ok(Folders { paths, held })
 }
 
@@ -738,6 +799,9 @@ pub(crate) const TEST_VERSION: ClaudeVersion = ClaudeVersion {
 
 #[cfg(test)]
 mod drain_tests;
+
+#[cfg(all(test, target_os = "macos"))]
+mod macos_tests;
 
 #[cfg(test)]
 pub(crate) mod tests;
