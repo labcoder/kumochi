@@ -28,7 +28,8 @@ jobs:
           cd "$RUNNER_TEMP"
           curl -fsSL --retry 3 -o nsis.zip 'https://sourceforge.net/projects/nsis/files/NSIS%203/3.13/nsis-3.13.zip/download'
           echo 'ba63dffc4410ee89193e1cb5a41989991bd77c61068da17e3156d136b7b0b3d8 *nsis.zip' | sha256sum -c
-          unzip -q nsis.zip
+          # Git Bash has no unzip, and its own tar can't read a ZIP. Windows' tar can.
+          "$SYSTEMROOT/System32/tar.exe" -xf nsis.zip
           cygpath -w "$PWD/nsis-3.13" >> "$GITHUB_PATH"
       - name: Build Setup
         run: cargo xtask package-windows "$env:RUNNER_TEMP\package"
