@@ -1030,7 +1030,7 @@ async fn a_cancel_answered_during_an_opening_costs_no_second_miss_unless_the_gpu
         pump.credit(run, 1);
         let (second, _) = rig.next().await;
         tokio::time::pause();
-        tokio::time::advance(WAIT - OPENING).await;
+        tokio::time::advance(WAIT.checked_sub(OPENING).unwrap()).await;
         tokio::time::resume();
         rig.reply(first, &done(0, End::Cancelled)).await;
         rig.reply(cancel, &VoiceReply::Cancelled { found: true })
