@@ -476,6 +476,30 @@ fn notice_is(shell: &Shell, notice: ScreenNotice<'_>) -> bool {
     runs.screen_notice(runs.screen_target(&shell.prefs)) == notice
 }
 
+#[test]
+fn privacy_names_only_the_current_hold_recipient() {
+    let now = Instant::now();
+    let (mut shell, _stage, _heard) = screen_ready(now);
+    let dock = DockGeometry::new(Position::Center, [0, 0, 2560, 1440], 1.0, None).unwrap();
+    shell.native(NativeEvent::DockPlaced(Some(dock)), now);
+    shell.native(NativeEvent::OpenTyping, now);
+    let strings = crate::words::catalog();
+    let help = |shell: &mut Shell| {
+        shell.erase_screen();
+        shell.screen.privacy.screen_help(&strings)
+    };
+    let can = strings.with_model(Text::ScreenNoteCan, "GPT-6 Luna");
+    assert!(help(&mut shell).contains(&can));
+    batch(&mut shell, defaulted(1, &twin()));
+    let waiting = help(&mut shell);
+    assert!(!waiting.contains("Luna"));
+    assert!(waiting.contains(&strings.get(Text::ScreenNoteCant)));
+    batch(&mut shell, defaulted(1, &luna()));
+    assert!(help(&mut shell).contains(&can));
+    shell.counter = None;
+    assert_eq!(help(&mut shell), strings.get(Text::ShowScreenSaveOnly));
+}
+
 /// Pair `generation`'s speech input ready, its default model Luna, and Luna in its catalog.
 fn ready_on(generation: u64) -> [LinkEvent; 3] {
     let voice = VoiceView {
