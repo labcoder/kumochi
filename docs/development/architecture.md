@@ -303,7 +303,7 @@ platforms have no pair to make one, and the tests drive the same root with a fak
 The production prerequisites, `Ordinary`, are ready only where the support table admits
 parent-bound: macOS. Everywhere else they refuse at `ready`, and the support table refuses before
 that anyway. The edition is a separate, earlier check: the entry admits only the Dev identity
-(`admits_parent_bound`), so a Gate or Release brain exits 69 before it takes its descriptors.
+(`admits_parent_bound`, by the one rule in `AppleIds::admitted`), so a Gate or Release brain exits 69 before it takes its descriptors.
 On the Mac:
 
 - `preflight` checks the names earlier builds wrote are absent from the Keychain, only after
