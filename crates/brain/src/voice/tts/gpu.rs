@@ -80,7 +80,7 @@ pub(super) fn frames<'a>(
                 _ => return Some(Err(TtsError::Synthesis)),
             };
             if let Some((_, lacking)) = opening
-                && let Some(error) = opening_miss(due, speech.behind_cancel, &held, next.as_ref())
+                && let Some(error) = opening_miss(due, speech, &held, next.as_ref())
             {
                 if error == TtsError::SlowOpening {
                     tracing::warn!(lacking, "the GPU voice missed its opening deadline");
@@ -122,13 +122,13 @@ pub(super) fn frames<'a>(
 
 fn opening_miss(
     due: Instant,
-    behind_cancel: bool,
+    speech: &Speaking<'_>,
     held: &VecDeque<Vec<f32>>,
     next: Option<&Spoken>,
 ) -> Option<TtsError> {
     if Instant::now() < due {
         None
-    } else if next.is_none() && held.is_empty() && behind_cancel {
+    } else if next.is_none() && held.is_empty() && speech.behind_cancel {
         Some(TtsError::Cancelling)
     } else {
         Some(TtsError::SlowOpening)
@@ -140,19 +140,31 @@ fn samples(rate: u32, length: Duration) -> usize {
     usize::try_from(samples).unwrap_or(usize::MAX)
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn a_first_sample_at_the_opening_deadline_counts_even_behind_a_cancel() {
+    use kumochi_protocol::message::SpokenLanguage::English;
+
+    let mut rig = crate::supervise::fixture::start();
+    let (commands, _events) = tokio::sync::mpsc::unbounded_channel();
+    let voice = crate::voice::gpu::tests::resident(&rig, &commands);
+    let first = voice.speak(English, "First.".into()).unwrap();
+    let _speak = rig.next().await;
+    drop(first);
+    let _cancel = rig.next().await;
+    let speech = voice.speak(English, "Next.".into()).unwrap();
+    tokio::time::pause();
     let due = Instant::now() + OPENING;
     let held = VecDeque::new();
     let first = Spoken::Pcm(vec![1]);
-    assert_eq!(opening_miss(due, true, &held, Some(&first)), None);
+    assert_eq!(opening_miss(due, &speech, &held, Some(&first)), None);
     tokio::time::advance(OPENING).await;
     assert_eq!(
-        opening_miss(due, true, &held, None),
+        opening_miss(due, &speech, &held, None),
         Some(TtsError::Cancelling)
     );
     assert_eq!(
-        opening_miss(due, true, &held, Some(&first)),
+        opening_miss(due, &speech, &held, Some(&first)),
         Some(TtsError::SlowOpening)
     );
+    rig.actor.abort();
 }
