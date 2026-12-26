@@ -2415,6 +2415,13 @@ at the selected UTF-16 offsets. It never searches for matching words. If a pictu
 selected code, the range stops on the anchor side; if the anchor went away, so does the
 selection. A drag, Shift+arrows and Copy all use that same range.
 
+The live region for Copy and link feedback is not answer text. It stays mounted and
+announces changes, but never adds a blank line or its status to a selection. On Windows,
+once a mouse move selects text, the area holds the drag instead of the text it started on.
+Removing the area still cancels the gesture. The Windows `test-support` hook lets Chat's
+picture tests apply real mount batches and mouse moves to a windowless surface: the model
+alone cannot tell whether a pointer move reaches it or which texts the platform includes.
+
 For a headless comparison, run `cargo test -p kumochi-shell-nsh --locked --profile bundle
 writing_frame_cost -- --ignored --nocapture --test-threads=1` on Windows. The optimized
 Dev profile keeps the assertions required by the Windows test hooks. For a closer release

@@ -99,6 +99,7 @@ impl Notes {
         let shown = move || note.with(|(_, n)| n.is_some());
         view()
             .accessibility_live_region(|| LiveRegion::Polite)
+            .select_none()
             .overflow_hidden()
             .h(move || {
                 if shown() {
