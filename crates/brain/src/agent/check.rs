@@ -126,7 +126,7 @@ impl<'a> Permit<'a> {
         (self.view, self.step, self.remember)
     }
 
-    pub(crate) fn sum(self) -> Option<String> {
+    pub(crate) fn sum(self) -> Option<sums::Amount> {
         match (self.step.offer.tool.name, self.step.value) {
             ("sum", Value::Words(expression)) => sums::calculate(expression),
             _ => None,
@@ -148,6 +148,8 @@ pub(crate) fn check<'a>(
     if view != rights.current
         || !rights.offered.contains(&step.offer)
         || !step.value.fits(tool.short)
+        || step.folder.is_some() != tool.needs_folder
+        || step.recipient.is_some() != tool.needs_reader
         || step.folder.is_some_and(|id| !rights.folders.contains(&id))
         || step.recipient.is_some() && step.recipient != rights.reader
     {

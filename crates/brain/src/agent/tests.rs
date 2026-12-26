@@ -135,14 +135,24 @@ fn bebop_gets_one_answer_about_the_current_view_and_only_its_menu() {
 #[test]
 fn short_forms_have_a_byte_limit_and_an_empty_form_is_not_empty_words() {
     let offers = menu(ChatGpt);
-    let rights = rights(&offers);
+    let chosen = reader(ChatGpt);
+    let rights = Rights {
+        reader: Some(&chosen),
+        ..rights(&offers)
+    };
     let draw = offers[0];
     let list = offers
         .iter()
         .find(|offer| offer.tool.name == "list_tasks")
         .expect("main only");
-    let allowed =
-        |offer, value| matches!(decide(step(offer, value), &rights, &[]), Decision::Go(_));
+    let allowed = |offer, value| {
+        let recipient = (offer == *list).then_some(&chosen);
+        let call = Step {
+            recipient,
+            ..step(offer, value)
+        };
+        matches!(decide(call, &rights, &[]), Decision::Go(_))
+    };
     let over = format!("{}a", "é".repeat(8192));
     assert!(allowed(draw, Value::Words(&over[..16 * 1024])), "16 KiB");
     assert!(!allowed(draw, Value::Words(&over)), "one byte over");
@@ -150,10 +160,104 @@ fn short_forms_have_a_byte_limit_and_an_empty_form_is_not_empty_words() {
     assert!(!allowed(*list, Value::Words("")), "no argument allowed");
 }
 
+const FILE: Ability = {
+    let mut file = ABILITIES[1];
+    file.name = "change_file";
+    file.effect = Effect::Lasts;
+    file.needs_folder = true;
+    file.needs_reader = true;
+    file
+};
+
+const CHANGE: Offer = Offer {
+    tool: &FILE,
+    contract: Contract::Standard,
+};
+
+#[test]
+fn folder_scope_cannot_be_omitted_or_added_by_a_caller() {
+    let chosen = reader(ClaudeCode);
+    let sum = Menu::Exact.offers().next().expect("sum");
+    let offers = [CHANGE, sum];
+    let rights = Rights {
+        reader: Some(&chosen),
+        folders: &[Folder(2)],
+        ..rights(&offers)
+    };
+    let missing = Step {
+        folder: None,
+        ..change_in(2, &chosen)
+    };
+    let extra = Step {
+        folder: Some(Folder(2)),
+        ..step(sum, Value::Words("1+2"))
+    };
+    let extra_reader = Step {
+        recipient: Some(&chosen),
+        ..step(sum, Value::Words("1+2"))
+    };
+    for invalid in [missing, extra, extra_reader] {
+        assert!(
+            matches!(decide(invalid, &rights, &[]), Decision::No),
+            "scope mismatch"
+        );
+    }
+}
+
+#[test]
+fn saved_text_requires_the_named_reader() {
+    let chosen = reader(ChatGpt);
+    let menu = menu(ChatGpt);
+    let rights = Rights {
+        reader: Some(&chosen),
+        ..rights(&menu)
+    };
+    for name in ["read_history", "search_history", "list_tasks"] {
+        let offer = *menu
+            .iter()
+            .find(|a| a.tool.name == name)
+            .expect("private tool");
+        let value = if name == "list_tasks" {
+            Value::Nothing
+        } else {
+            Value::Words("topic")
+        };
+        assert!(
+            matches!(decide(step(offer, value), &rights, &[]), Decision::No),
+            "missing reader: {name}"
+        );
+        let bound = Step {
+            recipient: Some(&chosen),
+            ..step(offer, value)
+        };
+        assert!(
+            matches!(decide(bound, &rights, &[]), Decision::Go(_)),
+            "bound: {name}"
+        );
+    }
+}
+
+#[test]
+fn discardable_local_writes_save_without_asking() {
+    for name in ["draft_issue", "create_task"] {
+        let tool = ABILITIES
+            .iter()
+            .find(|a| a.name == name)
+            .expect("local write");
+        let offer = Offer {
+            tool,
+            contract: Contract::Standard,
+        };
+        let action = step(offer, Value::Words("title"));
+        assert!(
+            matches!(decide(action, &rights(&[offer]), &[]), Decision::Save(_)),
+            "{name}"
+        );
+    }
+}
+
 #[test]
 fn an_approval_is_for_the_same_view_offer_folder_and_reader() {
-    let menu = menu(ClaudeCode);
-    let draft = menu[1];
     let chosen = reader(ClaudeCode);
     let other = Reader {
         generation: 8,
@@ -167,10 +271,10 @@ fn an_approval_is_for_the_same_view_offer_folder_and_reader() {
     let rights = Rights {
         reader: Some(&chosen),
         folders: &[Folder(2), Folder(3)],
-        ..rights(&menu)
+        ..rights(&[CHANGE])
     };
     let ask = |rights: &Rights<'_>| {
-        let Decision::Ask(question) = decide(draft_in(draft, 2, &chosen), rights, &[]) else {
+        let Decision::Ask(question) = decide(change_in(2, &chosen), rights, &[]) else {
             panic!("needs permission")
         };
         assert!(
@@ -204,7 +308,7 @@ fn an_approval_is_for_the_same_view_offer_folder_and_reader() {
             ..rights
         },
         Rights {
-            offered: &menu[..1],
+            offered: &[],
             ..rights
         },
         Rights {
@@ -234,22 +338,21 @@ fn an_approval_is_for_the_same_view_offer_folder_and_reader() {
     };
     let (_, approved, _) = permit.take();
     assert!(
-        matches!(approved.value, Value::Words("first draft")),
+        matches!(approved.value, Value::Words("first change")),
         "exact value"
     );
 }
 
-fn draft_in(draft: Offer, id: u64, recipient: &Reader) -> Step<'_> {
+fn change_in(id: u64, recipient: &Reader) -> Step<'_> {
     Step {
         folder: Some(Folder(id)),
         recipient: Some(recipient),
-        ..step(draft, Value::Words("first draft"))
+        ..step(CHANGE, Value::Words("first change"))
     }
 }
 
 #[test]
 fn grants_follow_only_the_approved_scope_until_revoked() {
-    let menu = menu(ClaudeCode);
     let chosen = reader(ClaudeCode);
     let other = Reader {
         generation: 8,
@@ -258,9 +361,9 @@ fn grants_follow_only_the_approved_scope_until_revoked() {
     let mut rights = Rights {
         reader: Some(&chosen),
         folders: &[Folder(2), Folder(3)],
-        ..rights(&menu)
+        ..rights(&[CHANGE])
     };
-    let first = || draft_in(menu[1], 2, &chosen);
+    let first = || change_in(2, &chosen);
     let Decision::Ask(question) = decide(first(), &rights, &[]) else {
         panic!("first use")
     };
@@ -269,9 +372,8 @@ fn grants_follow_only_the_approved_scope_until_revoked() {
     };
     let grants = [permit.take().2.expect("remember")];
     rights.current.step += 1;
-    let again = |id, recipient, rights: &Rights<'_>| {
-        decide(draft_in(menu[1], id, recipient), rights, &grants)
-    };
+    let again =
+        |id, recipient, rights: &Rights<'_>| decide(change_in(id, recipient), rights, &grants);
     assert!(
         matches!(again(2, &chosen, &rights), Decision::Save(_)),
         "remembered"
@@ -355,7 +457,71 @@ fn sum(expression: &str, reader: &Reader) -> Option<String> {
     let Decision::Go(permit) = decide(step(offer, Value::Words(expression)), &rights, &[]) else {
         return None;
     };
-    permit.sum()
+    permit.sum().map(|amount| amount.render("about"))
+}
+
+fn answer(input: &str, expected: &str) {
+    assert_eq!(
+        sum(input, &reader(ChatGpt)).as_deref(),
+        Some(expected),
+        "{input}"
+    );
+}
+
+#[test]
+fn a_bare_percentage_adjusts_the_running_amount() {
+    answer("80 plus 20%", "96");
+    answer("$80 minus 20%", "$64.00");
+    answer("100 + 10 percent - 10%", "99");
+    answer("$80 + 10% of $20", "$82.00");
+    answer("80 + 20% * 2", "80.4");
+}
+
+#[test]
+fn a_date_or_name_needs_explicit_arithmetic_intent() {
+    for input in ["What's 9/11?", "what's 24/7?", "7-11", "what is 1984-2000?"] {
+        assert_eq!(sum(input, &reader(ChatGpt)), None, "{input}");
+    }
+    answer("calculate 7-11", "-4");
+    answer("calculate 9/11", "about 0.8182");
+    answer("9 / 3", "3");
+}
+
+#[test]
+fn a_number_alone_is_not_a_sum() {
+    for input in [
+        "What is 911?",
+        "what's 1984",
+        "what's 42",
+        "(-2)",
+        "five dollars",
+    ] {
+        assert_eq!(sum(input, &reader(ChatGpt)), None, "{input}");
+    }
+    answer("twenty percent", "0.2");
+}
+
+#[test]
+fn rounding_is_labelled_and_only_happens_at_display() {
+    answer("What's 10 divided by 3", "about 3.3333");
+    answer("$10 divided by 3", "about $3.33");
+    answer("15 percent off $49.99", "about $42.49");
+    answer("7.5% of $19.99", "about $1.50");
+    answer("-$1 / 8", "about -$0.13");
+    answer("$9.999 + $0", "about $10.00");
+    answer("$1 / 8 * 8", "$1.00");
+}
+
+#[test]
+fn answers_group_thousands() {
+    answer("$999.99 + $0.01", "$1,000.00");
+    answer("-1234567 - 0.5", "-1,234,567.5");
+}
+
+#[test]
+fn spoken_millions_and_halves() {
+    answer("one million two thousand plus three", "1,002,003");
+    answer("three and a half times four", "14");
 }
 
 #[test]
@@ -366,7 +532,7 @@ fn forty_exact_sums_without_sending_a_request() {
         ("How much is 20% off $75?", "$60.00"),
         ("five percent of seventy dollars", "$3.50"),
         ("12.5% of £80", "£10.00"),
-        ("7.5% of $19.99", "$1.49925"),
+        ("7.5% of $19.99", "about $1.50"),
         ("100% of zero", "0"),
         ("50% of (2 + 6)", "4"),
         ("3 / 4 * 100", "75"),
@@ -374,10 +540,10 @@ fn forty_exact_sums_without_sending_a_request() {
         ("$0.10 + $0.20", "$0.30"),
         ("one dollar and nine cents plus eleven cents", "$1.20"),
         ("fifty cents times eight", "$4.00"),
-        ("$1,234.56 - $234.56", "$1000.00"),
+        ("$1,234.56 - $234.56", "$1,000.00"),
         ("€9.99 × 3", "€29.97"),
         ("$4 / $2", "2"),
-        ("$1 / 8", "$0.125"),
+        ("$1 / 8", "about $0.13"),
         ("$10 / 3 * 3", "$10.00"),
         ("$19.99 - $20", "-$0.01"),
         ("three times two dollars and fifty cents", "$7.50"),
@@ -385,10 +551,10 @@ fn forty_exact_sums_without_sending_a_request() {
         ("nineteen minus twenty-one", "-2"),
         ("negative four times negative six", "24"),
         ("nine divided by twelve", "0.75"),
-        ("one over three", "1/3"),
+        ("one over three", "about 0.3333"),
         ("twenty three multiplied by four", "92"),
         ("two hundred and five plus ninety-five", "300"),
-        ("one thousand two hundred forty minus forty", "1200"),
+        ("one thousand two hundred forty minus forty", "1,200"),
         ("one point zero five plus zero point nine five", "2"),
         ("Calculate 2+3*4", "14"),
         ("(2 + 3) * 4", "20"),
@@ -398,11 +564,11 @@ fn forty_exact_sums_without_sending_a_request() {
         ("1 / 3 + 1 / 6", "0.5"),
         ("0.1+0.2", "0.3"),
         (".5 * .25", "0.125"),
-        ("1/10000000000000000000", "1/10000000000000000000"),
-        ("9007199254740992+1", "9007199254740993"),
+        ("calculate 1/10000000000000000000", "0.0000000000000000001"),
+        ("9007199254740992+1", "9,007,199,254,740,993"),
         (
             "99999999999999999999 * 99999999999999999999",
-            "9999999999999999999800000000000000000001",
+            "9,999,999,999,999,999,999,800,000,000,000,000,000,001",
         ),
     ];
     assert_eq!(cases.len(), 40);
@@ -462,9 +628,10 @@ fn refuse_incomplete_ambiguous_or_hostile_expressions_in_full() {
     ] {
         assert_eq!(calc(bad), None, "{bad:?}");
     }
-    assert_eq!(calc(&"9".repeat(512)), Some("9".repeat(512)));
-    assert_eq!(calc(&"9".repeat(513)), None);
-    let nested = |n| format!("{}2{}", "(".repeat(n), ")".repeat(n));
+    let limit = format!("{}+0", "9".repeat(510));
+    assert_eq!(calc(&limit), Some(["999"; 170].join(",")));
+    assert_eq!(calc(&format!(" {limit}")), None);
+    let nested = |n| format!("{}1+1{}", "(".repeat(n), ")".repeat(n));
     assert_eq!(calc(&nested(16)).as_deref(), Some("2"));
     assert_eq!(calc(&nested(17)), None);
 }
