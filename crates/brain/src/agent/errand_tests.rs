@@ -3,8 +3,8 @@ use super::agent::check::{Folder, Reader, Rights, Step, Value, View};
 use super::agent::errand::{
     Action, At, Ending, Errand, Event, Finding, Finish, Need, Part, Pause, Scan, State, Visit, Work,
 };
-use super::agent::trust::{File, Move, Place};
-use super::{CHANGE, ChatGpt, LOOK, change_in, look_in, reader, rights, step};
+use super::agent::trust::{By, Cover, File, Kind, Move, Place};
+use super::{CHANGE, ChatGpt, LOOK, change_in, folder, look_in, reader, rights, step};
 use Ending::{NotSent, Unknown, Worked};
 
 const NOW: At = At {
@@ -20,6 +20,10 @@ fn moves() -> Vec<Move> {
             file: File { id, version: 2 },
             from: Place::In(Folder(2), id),
             to: Place::In(Folder(2), id + 10),
+            kind: Kind::Other,
+            picked: By::Model,
+            placed: By::Model,
+            kept: None,
         })
         .collect()
 }
@@ -28,7 +32,7 @@ fn files<'a>(job: &mut Errand, who: &Reader, event: Event<'a>) -> Vec<Action<'a>
     let rights = Rights {
         current: job.view(),
         reader: Some(who),
-        folders: &[(Folder(2), None)],
+        folders: &[folder(2)],
         ..rights(&[CHANGE])
     };
     job.apply(event, &rights, &[])
@@ -42,7 +46,7 @@ fn approve<'a>(job: &mut Errand, who: &Reader, event: Event<'a>) -> Vec<Action<'
     assert!(actions.is_empty(), "nothing runs on a question");
     assert!(!card.question().remembers(), "not a grant");
     assert_eq!(card.question().step().offer, CHANGE, "same tool");
-    files(job, who, Event::Yes(card))
+    files(job, who, Event::Yes(card, None))
 }
 
 fn change(who: &Reader, view: View) -> Event<'_> {
@@ -69,6 +73,7 @@ fn start(job: &mut Errand, who: &Reader, undo: Option<View>) -> View {
         expected.reverse();
         for item in &mut expected {
             std::mem::swap(&mut item.from, &mut item.to);
+            item.placed = By::Code;
         }
     }
     assert_eq!(attempt.work, Work::Files(expected), "exact list");
@@ -272,7 +277,7 @@ fn prefix(job: &mut Errand, who: &Reader, id: View, cut: usize, landed: u32) -> 
         };
         for wrong in [
             change(who, v),
-            Event::Yes(card),
+            Event::Yes(card, None),
             Event::Inspected(scan, disk.to_vec()),
             Event::Ask(v),
             Event::Unable(v),
@@ -430,7 +435,7 @@ fn one_permission_survives_but_each_list_of_changes_asks() {
     let mut rights = Rights {
         current: job.view(),
         reader: Some(&who),
-        folders: &[(Folder(2), None)],
+        folders: &[folder(2)],
         ..rights(&[LOOK, CHANGE])
     };
     let mut grants = Vec::new();
@@ -444,7 +449,9 @@ fn one_permission_survives_but_each_list_of_changes_asks() {
             let Some(Action::Ask(card)) = result.pop() else {
                 panic!("permission")
             };
-            let mut reply = job.apply(Event::Yes(card), &rights, &grants).into_iter();
+            let mut reply = job
+                .apply(Event::Yes(card, Some(Cover::ThisFolder)), &rights, &grants)
+                .into_iter();
             let Some(Action::Remember(grant)) = reply.next() else {
                 panic!("remember it")
             };
@@ -477,12 +484,13 @@ fn one_permission_survives_but_each_list_of_changes_asks() {
     };
     assert_eq!(second.work(), &Work::Files(changed));
     assert!(
-        job.apply(Event::Yes(first), &rights, &grants).is_empty(),
+        job.apply(Event::Yes(first, None), &rights, &grants)
+            .is_empty(),
         "old yes"
     );
     assert!(
         matches!(
-            &job.apply(Event::Yes(second), &rights, &grants)[..],
+            &job.apply(Event::Yes(second, None), &rights, &grants)[..],
             [Action::Save(_, _)]
         ),
         "fresh yes"
@@ -690,12 +698,15 @@ fn a_card_lost_before_save_never_grants_a_replacement() {
         let Some(Action::Ask(new)) = files(&mut job, &who, change(&who, next)).pop() else {
             panic!("fresh card")
         };
-        assert!(files(&mut job, &who, Event::Yes(old)).is_empty(), "old yes");
+        assert!(
+            files(&mut job, &who, Event::Yes(old, None)).is_empty(),
+            "old yes"
+        );
         let revoked = Rights {
             current: next,
             ..rights(&[])
         };
-        job.apply(Event::Yes(new), &revoked, &[]);
+        job.apply(Event::Yes(new, None), &revoked, &[]);
         assert_eq!(job.state(), State::Paused(Pause::Revoked));
         assert!(job.attempts().is_empty(), "no save, no effects");
     }
@@ -885,7 +896,7 @@ fn only_the_person_can_reopen_and_a_denied_card_does_not_come_back() {
     };
     apply(&mut job, Event::Dismiss(next));
     assert!(
-        files(&mut job, &who, Event::Yes(card)).is_empty(),
+        files(&mut job, &who, Event::Yes(card, None)).is_empty(),
         "dismissed"
     );
     assert_eq!(job.state(), State::Done(Finish::Dismissed));

@@ -2,7 +2,7 @@ use kumochi_protocol::message::ConnectionKind;
 
 use super::ability::{Effect, Offer, Short};
 use super::sums;
-use super::trust::{Move, Reach, Setting, Trust, nearest};
+use super::trust::{Cover, Known, Move, Reach, Setting, Trust, nearest, writing};
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Reader {
@@ -25,9 +25,11 @@ pub(crate) struct View {
 pub(crate) struct Rights<'a> {
     pub(crate) current: View,
     pub(crate) offered: &'a [Offer],
-    /// Each folder in reach, and the one it is in. Leave out a private folder:
-    /// that refuses everything inside it too, whatever the settings say.
-    pub(crate) folders: &'a [(Folder, Option<Folder>)],
+    /// Each folder in reach. Leave out a private folder: that refuses everything
+    /// inside it too, whatever the settings say.
+    pub(crate) folders: &'a [Known],
+    /// The folder that stands for all the person's own files.
+    pub(crate) all: Option<Folder>,
     pub(crate) reader: Option<&'a Reader>,
     /// The reader has seen a page, mail or document from someone else during this job.
     pub(crate) outside: bool,
@@ -43,7 +45,7 @@ impl Rights<'_> {
         self.offered.contains(&offer)
             && folder.is_some() == offer.tool.needs_folder
             && recipient.is_some() == offer.tool.needs_reader
-            && folder.is_none_or(|id| self.folders.iter().any(|(known, _)| *known == id))
+            && folder.is_none_or(|id| self.folders.iter().any(|known| known.folder == id))
             && (recipient.is_none() || recipient == self.reader)
     }
 
@@ -56,15 +58,21 @@ impl Rights<'_> {
         settings: &(impl Iterator<Item = &'a Setting> + Clone),
         reader: Option<&Reader>,
     ) -> Option<Trust> {
-        let items = list.iter().flat_map(|item| item.touches(self.folders));
-        let mut items = items.peekable();
+        let read = |folder| nearest(folder, self.folders, settings, reader);
+        let write = |folder| writing(folder, self.folders, settings, reader);
+        let mut items = list
+            .iter()
+            .flat_map(|item| {
+                let reads = item.reads().into_iter().map(read);
+                reads.chain(item.writes(self.folders).map(write))
+            })
+            .peekable();
         folder
             .filter(|_| items.peek().is_none())
             .into_iter()
+            .map(read)
             .chain(items)
-            .try_fold(Trust::Change, |least, folder| {
-                nearest(folder, self.folders, settings, reader).map(|trust| trust.min(least))
-            })
+            .try_fold(Trust::Change, |least, trust| Some(least.min(trust?)))
     }
 }
 
@@ -125,23 +133,37 @@ impl Slot {
     }
 }
 
-pub(crate) struct Question<'a>(Suggestion<'a>);
+pub(crate) struct Question<'a> {
+    suggestion: Suggestion<'a>,
+    covers: Vec<(Cover, Setting)>,
+}
 
 impl<'a> Question<'a> {
     pub(crate) fn view(&self) -> View {
-        self.0.view
+        self.suggestion.view
     }
 
     pub(crate) fn step(&self) -> &Step<'a> {
-        &self.0.step
+        &self.suggestion.step
+    }
+
+    /// What a yes may cover from now on. The card starts on the first.
+    pub(crate) fn covers(&self) -> impl Iterator<Item = Cover> {
+        self.covers.iter().map(|(cover, _)| *cover)
     }
 
     pub(crate) fn remembers(&self) -> bool {
-        matches!(self.0.consent, Consent::Remember(_))
+        !self.covers.is_empty()
     }
 
-    pub(crate) fn confirm(self) -> Suggestion<'a> {
-        self.0
+    /// Without a cover, or with one the card didn't offer, the yes is for this step only.
+    pub(crate) fn confirm(self, picked: Option<Cover>) -> Suggestion<'a> {
+        let mut covers = self.covers.into_iter();
+        let covered = covers.find(|(cover, _)| Some(*cover) == picked);
+        Suggestion {
+            consent: covered.map_or(Consent::Once, |(_, setting)| Consent::Remember(setting)),
+            ..self.suggestion
+        }
     }
 }
 
@@ -207,32 +229,42 @@ pub(crate) fn check<'a>(
     // The trust that lets this go ahead unasked. None: always ask.
     let need = match tool.effect {
         Effect::Looks | Effect::Small => Some(Trust::Add),
-        // Someone else's words may be steering him, so trust alone isn't enough after them.
-        Effect::Lasts if tool.needs_folder && !rights.outside => reach.need,
+        // Someone else's words may be steering him, so after them trust covers less.
+        Effect::Lasts if tool.needs_folder && rights.outside => reach.after,
+        Effect::Lasts if tool.needs_folder => reach.need,
         Effect::Lasts | Effect::Send | Effect::Pay | Effect::DeletePermanently => None,
     };
+    // The person's exact words are the yes, except where others would see it.
+    let said = reach.said && need.is_some() && trust > Trust::Shared;
     let mut floor = need.map_or(trust, |need| need.min(trust));
     let mut remember = None;
     match consent {
-        Consent::Unasked if need.is_none_or(|need| trust < need) => {
-            let grant = step
-                .folder
-                .filter(|_| need == Some(Trust::Add) && trust == Trust::Unset)
-                .map(|folder| Setting {
-                    folder,
+        Consent::Unasked if !said && need.is_none_or(|need| trust < need) => {
+            let once = need == Some(Trust::Add) && trust == Trust::Unset;
+            let offer = |(cover, folder): (Cover, Option<Folder>)| {
+                let setting = Setting {
+                    folder: folder.filter(|_| once)?,
                     trust: Trust::Add,
                     reader: step.recipient.cloned(),
-                })
-                .filter(|grant| {
-                    let settings = &settings.iter().chain([grant]);
-                    rights.trust(reach.list, step.folder, settings, step.recipient)
-                        >= Some(Trust::Add)
-                });
-            return Decision::Ask(Question(Suggestion {
-                view,
-                step,
-                consent: grant.map_or(Consent::Once, Consent::Remember),
-            }));
+                };
+                let trust = rights.trust(
+                    reach.list,
+                    step.folder,
+                    &settings.iter().chain([&setting]),
+                    step.recipient,
+                );
+                (trust >= Some(Trust::Add)).then_some((cover, setting))
+            };
+            let here = step.folder.filter(|_| step.folder != rights.all);
+            let covers = [(Cover::AllFiles, rights.all), (Cover::ThisFolder, here)];
+            return Decision::Ask(Question {
+                covers: covers.into_iter().filter_map(offer).collect(),
+                suggestion: Suggestion {
+                    view,
+                    step,
+                    consent: Consent::Unasked,
+                },
+            });
         }
         Consent::Remember(grant) if trust == Trust::Unset => {
             floor = grant.trust;

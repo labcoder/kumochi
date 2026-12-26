@@ -4,7 +4,7 @@ use super::ability::{Effect, Offer, TIMER};
 use super::check::{
     Decision, Folder, Permit, Question, Reader, Rights, Slot, Step, Value, View, check,
 };
-use super::trust::{File, Move, Place, Reach, Setting, Trust};
+use super::trust::{By, Cover, File, Move, Place, Reach, Setting, Trust};
 
 const STEPS: usize = 20;
 const STALLED: usize = 3;
@@ -166,9 +166,10 @@ impl Attempt {
             .rev()
             .filter_map(|(item, end)| {
                 (*end == Ending::Worked && !changed.contains(&item.file.id)).then_some(Move {
-                    file: item.file,
                     from: item.to,
                     to: item.from,
+                    placed: By::Code,
+                    ..*item
                 })
             });
         Some(Work::Files(items.collect()))
@@ -241,7 +242,8 @@ pub(crate) enum Event<'a> {
     Unable(View),
     Finish(View),
     Verified(View, Vec<(Part, View)>),
-    Yes(Review<'a>),
+    /// The yes, and what the person picked for it to cover from now on.
+    Yes(Review<'a>, Option<Cover>),
     Correct(View, Vec<Part>),
     Changed(View),
     Saved(View),
@@ -354,10 +356,10 @@ impl Errand {
                 };
                 self.suggest(id, step, work, Some(of), rights, settings)
             }
-            Event::Yes(card) if waiting && card.question.view() == self.view => {
+            Event::Yes(card, picked) if waiting && card.question.view() == self.view => {
                 self.state = State::Working;
                 let reach = self.reach(&card.work);
-                match check(card.question.confirm(), rights, settings, &reach) {
+                match check(card.question.confirm(picked), rights, settings, &reach) {
                     Decision::Go(permit) | Decision::Save(permit) => {
                         self.begin(permit, card.work, card.undo)
                     }

@@ -42,9 +42,9 @@ these rules yet.
 `trust.rs` sorts a list by its exact items, never by the tool's name or the
 suggestion's words. An item **adds** if it comes out of Kumo's work area (`New`
 or `CopyOf`) into one of the person's folders. Anything else **changes what's
-there**: a rename, a move, the bin, a file coming back. One such item makes the
-whole list a change. An edit or a replacement is two items, the old file out and
-the new one in. To copy a folder, list a new folder and a copy of each file.
+there**: a rename, a move, the bin, a file coming back. An edit or a replacement
+is two items, the old file out and then the new one in. To copy a folder, list a
+new folder and a copy of each file.
 
 | Nearest setting | Look, or add | Change what's there |
 | --- | --- | --- |
@@ -54,28 +54,68 @@ the new one in. To copy a folder, list a new folder and a copy of each file.
 | `Add` | goes ahead | asks every time |
 | `Change` | goes ahead | goes ahead |
 
+**One item that asks makes the whole list ask.** These come before the table:
+
+| The list | What happens |
+| --- | --- |
+| Puts, renames or takes away anything in a folder others can see, or might | Asks every time. No setting covers it |
+| Changes a file the person neither picked nor got from this job | Asks every time |
+| Follows someone else's words (`Rights::outside`) | Only plain additions count as adding. The rest asks every time |
+| Is one rename in the person's exact words | Those words are the yes, unless a line above asks or the folder is blocked |
+
+- **A plain addition** is a text or document that Kumo wrote himself, not a copy
+  or a folder, under a folder and name chosen by the person or our code.
+- **An exact rename** is one file, one new name and the same folder, with both
+  matched by our code to the person's words. Never a folder, a move or the bin.
+- **Adding to a list** is an edit that counts as adding. `Kept::compare` must find
+  every old line in the new text, in order. A line may gain something at its end
+  after a comma or a semicolon. Both files must be plain text, and the old one
+  must leave before the only item that takes its place. This proves that no words
+  were lost, not that they still mean the same.
+- **His own work.** A file this job made may be renamed, moved or rewritten as an
+  addition while its identity, version and place still match the record. Sending
+  it to the bin asks. A file that took the place of the person's is not his.
 - **Nearest wins.** A setting covers its folder and everything inside, until a
   nearer one. A list meets the strictest folder it touches. Moving a folder
   touches every folder inside it.
 - **Trust names one reader:** connection, generation and model. `Blocked` and
   `Ask` hold for all of them. Past a nearer setting that trusts only another
   reader, `Blocked` or `Ask` further out still decides, but trust doesn't reach.
-- **A yes is remembered** only if `Add` on the card's folder would cover the
-  whole list. Otherwise it is for that list.
-- **Taking trust back** stops the next item. A list the person approved also
-  stops if trust falls below what stood at the yes.
-- **After someone else's words** (`Rights::outside`) every list asks, and that
-  yes isn't remembered. This is one match arm in `check`. Looking isn't affected.
-- **His own work.** A file this job made may be renamed, moved or rewritten as an
-  addition while its identity, version and place still match the record. Sending
-  it to the bin asks. A file that took the place of the person's is not his.
+- **The first yes.** `Question::covers` says what the card may offer: all the
+  person's files, picked, or just this folder. Each is offered only if `Add` there
+  would cover the list. Pass what the person picked with `Yes`. Without it, or on
+  a card that offers neither, the yes is for that list only.
+- **Taking trust back,** or a folder becoming shared, stops the next item. A list
+  the person approved also stops if trust falls below what stood at the yes.
 
-The host must:
+### What the host must supply
 
-- List every folder a step touches, those around it and those with settings, each
-  with the one it is in. Leave private ones out, and refuse to move a folder that
-  holds one. Put all the person's own files under one outermost folder, for a
-  setting that covers everything. Startup, program and system folders stay out.
+Never take one of these from a model's words. If the host can't show it, it uses
+the value in the last column, which asks or refuses.
+
+| Fact | Say yes only when | Otherwise |
+| --- | --- | --- |
+| `Known` folder | It isn't private | Leave it out, which refuses it |
+| `Known::unshared` | The system or the sync service says nobody else can see it. A network folder, a guest account's folder or an unknown service can't say that | `false` |
+| `Place::New` | It isn't a copy of a file that stays where it was | `CopyOf` |
+| `Kind::Text` | Plain text by name and content | `Other` |
+| `Kind::Document` | A document, sheet, slides or PDF without macros | `Other` |
+| `Move::picked` | `Person`: they named or selected this file, or a folder whose every file is meant. A choice among files is `Code` or `Model` | `Model` |
+| `Move::placed` | `Person` or `Code`: the folder and the whole name. A name with any part a model wrote is `Model` | `Model` |
+| `Move::kept` | `Kept::compare` read the old file at the version in the list | `None` |
+| `Rights::outside` | `false`: this reader has seen no page, mail or document that may be someone else's, also before the job began | `true` |
+
+`Kind::Other` includes anything that can run, shortcuts, hidden files, and files
+other programs take orders from, such as `AGENTS.md` and `desktop.ini`. So is a
+download, an attachment or an unpacked file, since Kumo didn't write it. `Person`
+holds for the request it came with, not for later steps.
+
+The host must also:
+
+- List every folder a step touches, those around it and those with settings. For
+  a folder that moves, also list each shared folder inside it, and refuse the move
+  if one inside is private. Put the person's own files under one outermost folder
+  and name it in `Rights::all`. Startup, program and system folders stay out of it.
 - Use the same identity for a folder as an item and as a place. Give one the
   list creates the place it will have. A folder's version is what it holds.
 - Make new files, folders and copies in a work area on the destination's volume
@@ -83,8 +123,7 @@ The host must:
 - Choose the folder on the card from the person's words, no wider than they need.
 - Call `Rights::trust` for each folder a search enters. Skip stricter ones and
   say so.
-- Keep `outside` set for the whole job, also when the reader saw such words
-  before it began. Save a remembered setting together with its attempt.
+- Save a remembered setting together with its attempt.
 
 ## Finding and reading documents
 

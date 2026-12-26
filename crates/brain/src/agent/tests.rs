@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 
 use agent::ability::{ABILITIES, Ability, Contract, Effect, Menu, Offer};
 use agent::check::{self, Decision, Folder, Reader, Rights, Slot, Step, Suggestion, Value, View};
-use agent::trust::{File, Move, Place, Reach, Setting, Trust};
+use agent::trust::{By, Cover, File, Kind, Known, Move, Place, Reach, Setting, Trust};
 use kumochi_protocol::message::ConnectionKind::{
     self, AnthropicKey, ChatGpt, ClaudeCode, LocalChat,
 };
@@ -43,8 +43,17 @@ fn rights(offered: &[Offer]) -> Rights<'_> {
         current: CURRENT,
         offered,
         folders: &[],
+        all: None,
         reader: None,
         outside: false,
+    }
+}
+
+const fn folder(id: u64) -> Known {
+    Known {
+        folder: Folder(id),
+        inside: None,
+        unshared: true,
     }
 }
 
@@ -205,7 +214,7 @@ fn folder_scope_cannot_be_omitted_or_added_by_a_caller() {
     let offers = [CHANGE, sum];
     let rights = Rights {
         reader: Some(&chosen),
-        folders: &[(Folder(2), None)],
+        folders: &[folder(2)],
         ..rights(&offers)
     };
     let missing = Step {
@@ -294,7 +303,7 @@ fn an_approval_is_for_the_same_view_offer_folder_and_reader() {
     let local = reader(LocalChat);
     let rights = Rights {
         reader: Some(&chosen),
-        folders: &[(Folder(2), None), (Folder(3), None)],
+        folders: &[folder(2), folder(3)],
         ..rights(&[CHANGE])
     };
     let ask = |rights: &Rights<'_>| {
@@ -306,7 +315,7 @@ fn an_approval_is_for_the_same_view_offer_folder_and_reader() {
             "original"
         );
         assert!(!question.remembers(), "only this list");
-        question.confirm()
+        question.confirm(None)
     };
     for changed in [
         Rights {
@@ -388,14 +397,15 @@ fn a_yes_to_a_folder_covers_adding_there_and_each_list_of_changes_still_asks() {
     let chosen = reader(ClaudeCode);
     let mut rights = Rights {
         reader: Some(&chosen),
-        folders: &[(Folder(2), None)],
+        folders: &[folder(2)],
         ..rights(&[LOOK, CHANGE])
     };
     let Decision::Ask(folder) = decide(look_in(2, &chosen), &rights, &[]) else {
         panic!("ask to work in this folder")
     };
     assert!(folder.remembers());
-    let Decision::Go(permit) = check(folder.confirm(), &rights, &[]) else {
+    let picked = Some(Cover::ThisFolder);
+    let Decision::Go(permit) = check(folder.confirm(picked), &rights, &[]) else {
         panic!("allowed to look")
     };
     let grants = [permit.take().2.expect("folder grant")];
@@ -403,6 +413,10 @@ fn a_yes_to_a_folder_covers_adding_there_and_each_list_of_changes_still_asks() {
         file: File { id: 1, version: 1 },
         from,
         to: Place::In(Folder(2), 9),
+        kind: Kind::Other,
+        picked: By::Person,
+        placed: By::Model,
+        kept: None,
     });
     let none = BTreeSet::new();
     let (adds, changes) = (
@@ -424,7 +438,7 @@ fn a_yes_to_a_folder_covers_adding_there_and_each_list_of_changes_still_asks() {
             panic!("each list of changes asks")
         };
         assert!(!card.remembers(), "only this list");
-        let Decision::Save(permit) = check::check(card.confirm(), &rights, &grants, &changes)
+        let Decision::Save(permit) = check::check(card.confirm(None), &rights, &grants, &changes)
         else {
             panic!("approved the list")
         };
@@ -441,7 +455,7 @@ fn a_change_without_an_exact_list_asks_at_every_trust() {
     let chosen = reader(ClaudeCode);
     let rights = Rights {
         reader: Some(&chosen),
-        folders: &[(Folder(2), None)],
+        folders: &[folder(2)],
         ..rights(&[CHANGE])
     };
     let full = [Setting {
@@ -465,14 +479,15 @@ fn grants_follow_only_the_approved_scope_until_revoked() {
     };
     let mut rights = Rights {
         reader: Some(&chosen),
-        folders: &[(Folder(2), None), (Folder(3), None)],
+        folders: &[folder(2), folder(3)],
         ..rights(&[LOOK, CHANGE])
     };
     let first = || look_in(2, &chosen);
     let Decision::Ask(question) = decide(first(), &rights, &[]) else {
         panic!("first use")
     };
-    let Decision::Go(permit) = check(question.confirm(), &rights, &[]) else {
+    let picked = Some(Cover::ThisFolder);
+    let Decision::Go(permit) = check(question.confirm(picked), &rights, &[]) else {
         panic!("approved")
     };
     let grants = [permit.take().2.expect("remember")];
@@ -503,7 +518,7 @@ fn grants_follow_only_the_approved_scope_until_revoked() {
         panic!("folder access is not approval for changes")
     };
     assert!(!once.remembers(), "one-time card");
-    let Decision::Save(permit) = check(once.confirm(), &rights, &[]) else {
+    let Decision::Save(permit) = check(once.confirm(None), &rights, &[]) else {
         panic!("approved list")
     };
     assert!(
@@ -543,7 +558,7 @@ fn irreversible_effects_always_need_a_fresh_yes() {
             let Decision::Ask(question) = decide(action, &rights, &[]) else {
                 panic!("ask each time")
             };
-            let Decision::Save(permit) = check(question.confirm(), &rights, &[]) else {
+            let Decision::Save(permit) = check(question.confirm(None), &rights, &[]) else {
                 panic!("save first")
             };
             assert!(permit.take().2.is_none(), "no reusable grant");
