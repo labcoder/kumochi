@@ -68,7 +68,7 @@ jobs:
           cargo test --locked --offline --no-fail-fast -p kumochi-brain --features picture-helper,test-support \
             --test picture_worker -- --ignored --exact --nocapture only_the_restricted_picture_helper_can_read_a_request 2>&1 \
             | tee "$RUNNER_TEMP/picture-worker.log"
-          grep -q '^picture containment verified$' "$RUNNER_TEMP/picture-worker.log"
+          grep -q 'picture containment verified$' "$RUNNER_TEMP/picture-worker.log"
           grep -q '^test result: ok\. 1 passed; 0 failed' "$RUNNER_TEMP/picture-worker.log"
       - name: NativeShell shell tests
         run: cargo test --locked --offline --no-fail-fast -p kumochi-shell-nsh

@@ -1,16 +1,20 @@
+#[cfg(all(debug_assertions, feature = "test-support"))]
 use std::io;
 use std::net::{Ipv4Addr, TcpListener};
 use std::process::ExitCode;
 
-use core_foundation::base::{CFType, CFTypeRef, TCFType as _};
+use core_foundation::base::TCFType as _;
 use core_foundation::boolean::CFBoolean;
-use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
-use core_foundation::string::{CFString, CFStringRef};
-use kumochi_protocol::constants::{AppleIds, ProductIdentity, SEAL_WORKER_ARG, SVG_WORKER_ARG};
+use core_foundation::dictionary::CFDictionary;
+use core_foundation::string::CFString;
+use kumochi_process::SigningInfo;
+use kumochi_protocol::constants::{AppleIds, ProductIdentity};
 use kumochi_svg_draw::Fonts;
 use objc2_security::SecTask;
 use rustix::process::{Resource, Rlimit, geteuid, getuid, setrlimit};
 use security_framework::os::macos::code_signing::{Flags, SecCode};
+
+use super::entry::Picture;
 
 #[cfg(all(debug_assertions, feature = "test-support"))]
 #[path = "../../../tests/picture_worker/platform.rs"]
@@ -21,16 +25,6 @@ const WRONG_GRANTS: u8 = 76;
 const NOT_CONFINED: u8 = 77;
 const WRONG_PROCESS_LIMIT: u8 = 78;
 const SANDBOX: &str = "com.apple.security.app-sandbox";
-
-// SAFETY: SecCode.h declares a constant key and a retained dictionary output.
-unsafe extern "C" {
-    static kSecCodeInfoEntitlementsDict: CFStringRef;
-    fn SecCodeCopySigningInformation(
-        code: CFTypeRef,
-        flags: u32,
-        info: *mut CFDictionaryRef,
-    ) -> i32;
-}
 
 fn signed(id: &str) -> Option<SecCode> {
     let own = SecCode::for_self(Flags::NONE).ok()?;
@@ -52,17 +46,7 @@ fn restricted(own: &SecCode) -> Option<()> {
     {
         return None;
     }
-    let mut info = std::ptr::null();
-    // SAFETY: own holds our live code; info is a writable output pointer.
-    let rc = unsafe { SecCodeCopySigningInformation(own.as_CFTypeRef(), 0, &raw mut info) };
-    if rc != 0 || info.is_null() {
-        return None;
-    }
-    // SAFETY: Copy returned a retained dictionary of CF keys and values.
-    let info = unsafe { CFDictionary::<CFType, CFType>::wrap_under_create_rule(info) };
-    // SAFETY: Security provides this immutable key for the lifetime of the process.
-    let key = unsafe { kSecCodeInfoEntitlementsDict };
-    let grants = info.find(key.cast())?.downcast::<CFDictionary>()?;
+    let grants = SigningInfo::running(own)?.entitlements()?;
     sandbox_only(&grants).then_some(())
 }
 
@@ -97,39 +81,58 @@ fn prevent_children() -> bool {
     result == 0 && actual.rlim_cur == 0 && actual.rlim_max == 0
 }
 
-pub(crate) fn run() -> ExitCode {
+pub(crate) fn admit_picture() -> Result<(), ExitCode> {
     let id = match ProductIdentity::ACTIVE {
         ProductIdentity::DEV => AppleIds::DEV.picture,
         ProductIdentity::RELEASE => AppleIds::RELEASE.picture,
-        _ => return ExitCode::from(WRONG_SIGNATURE),
+        _ => return Err(ExitCode::from(WRONG_SIGNATURE)),
     };
     let Some(own) = signed(id) else {
-        return ExitCode::from(WRONG_SIGNATURE);
+        return Err(ExitCode::from(WRONG_SIGNATURE));
     };
     if restricted(&own).is_none() {
-        return ExitCode::from(WRONG_GRANTS);
+        return Err(ExitCode::from(WRONG_GRANTS));
     }
     if !confined() {
-        return ExitCode::from(NOT_CONFINED);
+        return Err(ExitCode::from(NOT_CONFINED));
     }
     if !prevent_children() {
-        return ExitCode::from(WRONG_PROCESS_LIMIT);
+        return Err(ExitCode::from(WRONG_PROCESS_LIMIT));
     }
-    match serve() {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(_) => ExitCode::FAILURE,
-    }
+    Ok(())
 }
 
-enum Request {
-    Draw(Fonts),
-    Seal,
+pub(crate) fn picture_fonts() -> Option<Fonts> {
+    let [text, mono] = ["Helvetica", "Menlo"]
+        .map(|name| std::fs::read(format!("/System/Library/Fonts/{name}.ttc")));
+    Fonts::new([text.ok()?, mono.ok()?], "Helvetica", "Menlo")
 }
 
-fn serve() -> io::Result<()> {
+pub(crate) fn run() -> ExitCode {
     let mut args = std::env::args_os().skip(1);
-    let arg = args.next().ok_or(io::ErrorKind::InvalidInput)?;
+    let arg = args.next();
+    if let Some(role) = arg.as_deref().and_then(Picture::named)
+        && args.next().is_none()
+    {
+        return role.run();
+    }
+    if let Err(status) = admit_picture() {
+        return status;
+    }
     #[cfg(all(debug_assertions, feature = "test-support"))]
+    if let Some(arg) = arg
+        && check(&arg, args).is_ok()
+    {
+        return ExitCode::SUCCESS;
+    }
+    ExitCode::FAILURE
+}
+
+#[cfg(all(debug_assertions, feature = "test-support"))]
+fn check(
+    arg: &std::ffi::OsStr,
+    mut args: impl Iterator<Item = std::ffi::OsString>,
+) -> io::Result<()> {
     if arg == hosted::CHECK {
         let folder = args.next().ok_or(io::ErrorKind::InvalidInput)?;
         let port = args
@@ -149,26 +152,7 @@ fn serve() -> io::Result<()> {
         serde_json::to_writer(io::stdout().lock(), &results)?;
         return Ok(());
     }
-    if args.next().is_some() {
-        return Err(io::ErrorKind::InvalidInput.into());
-    }
-    let request = if arg == SVG_WORKER_ARG {
-        let [text, mono] = ["Helvetica", "Menlo"]
-            .map(|name| std::fs::read(format!("/System/Library/Fonts/{name}.ttc")));
-        Request::Draw(
-            Fonts::new([text?, mono?], "Helvetica", "Menlo").ok_or(io::ErrorKind::InvalidData)?,
-        )
-    } else if arg == SEAL_WORKER_ARG {
-        Request::Seal
-    } else {
-        return Err(io::ErrorKind::InvalidInput.into());
-    };
-    let mut out = io::stdout().lock();
-    let mut input = io::stdin().lock();
-    match request {
-        Request::Draw(fonts) => kumochi_svg_draw::exchange::serve(&mut input, &mut out, &fonts),
-        Request::Seal => kumochi_attach_seal::worker::serve(&mut input, &mut out),
-    }
+    Err(io::ErrorKind::InvalidInput.into())
 }
 
 #[cfg(test)]
