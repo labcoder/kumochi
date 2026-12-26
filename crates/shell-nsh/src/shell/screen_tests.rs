@@ -476,6 +476,8 @@ fn notice_is(shell: &Shell, notice: ScreenNotice<'_>) -> bool {
     runs.screen_notice(runs.screen_target(&shell.prefs)) == notice
 }
 
+/// Privacy names a model only while a hold would show it the screen. Mutation: ignore the switch in
+/// `current_offer`.
 #[test]
 fn privacy_names_only_the_current_hold_recipient() {
     let now = Instant::now();
@@ -496,8 +498,29 @@ fn privacy_names_only_the_current_hold_recipient() {
     assert!(waiting.contains(&strings.get(Text::ScreenNoteCant)));
     batch(&mut shell, defaulted(1, &luna()));
     assert!(help(&mut shell).contains(&can));
+    let holds = |state| LinkEvent::ScreenHolds {
+        generation: 1,
+        state,
+    };
+    batch(&mut shell, [holds(ScreenHolds::Off(ScreenOff::TurnedOff))]);
+    assert!(!help(&mut shell).contains("Luna"), "the offer is withdrawn");
+    batch(&mut shell, [holds(on())]);
+    assert!(help(&mut shell).contains(&can));
+    let [mut off, _] = defaulted(1, &luna());
+    let LinkEvent::Settings { view, .. } = &mut off else {
+        unreachable!("a pair's settings");
+    };
+    view.show_screen = false;
+    batch(&mut shell, [off]);
+    assert!(!help(&mut shell).contains("Luna"), "the switch is off");
+    batch(&mut shell, defaulted(1, &luna()));
+    assert!(help(&mut shell).contains(&can));
     shell.counter = None;
     assert_eq!(help(&mut shell), strings.get(Text::ShowScreenSaveOnly));
+    shell.counter = Some(counter);
+    assert!(help(&mut shell).contains(&can));
+    batch(&mut shell, [LinkEvent::State(LinkState::Reconnecting)]);
+    assert!(!help(&mut shell).contains("Luna"), "the connection is lost");
 }
 
 /// Pair `generation`'s speech input ready, its default model Luna, and Luna in its catalog.
