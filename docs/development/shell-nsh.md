@@ -2409,14 +2409,16 @@ original source to the usual reader with the same row key for the final interpre
 The selectable view keeps the answer part's identity across that change and its move to
 stored history. The Markdown component owns new text nodes, so the pin's usual rule
 (a selection ends with either endpoint node) would lose the highlight. For this view only,
-both desktops give `SelectionModel::reconcile` the views still highlighted at the end of
-the mount batch. It follows surviving nodes by key, comparing replacement text in place
-at the selected UTF-16 offsets. It never searches for matching words. If a picture replaces
-selected code, the range stops on the anchor side; if the anchor went away, so does the
+both desktops give `SelectionModel::reconcile` every text between the ends, even an empty
+cell or a paragraph touched only at its edge. It follows surviving nodes by key, comparing
+replacement text from the start of each node through the last selected UTF-16 offset.
+It drops the writing caret's trailing attachment and never searches for matching words.
+If a picture replaces selected code, the range stops on the anchor side; if the anchor went away, so does the
 selection. A drag, Shift+arrows and Copy all use that same range.
 
-The live region for Copy and link feedback is not answer text. It stays mounted and
-announces changes, but never adds a blank line or its status to a selection. On Windows,
+Link preview cards and the live region for Copy and link feedback stay outside the range.
+The live region stays mounted and announces changes, but never adds a blank line or its
+status to a selection. On Windows,
 once a mouse move selects text, the area holds the drag instead of the text it started on.
 Removing the area still cancels the gesture. The Windows `test-support` hook lets Chat's
 picture tests apply real mount batches and mouse moves to a windowless surface: the model

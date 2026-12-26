@@ -667,7 +667,7 @@ fn previews(
 ) -> impl IntoElement + use<> {
     let shown = conversation.previews(key);
     links.with(|links| {
-        let mut rows = view().flex_col().gap(px(4.0));
+        let mut rows = view().select_none().flex_col().gap(px(4.0));
         for (_, shown) in in_text(links, shown) {
             rows = rows.child(preview(shown, strings));
         }
