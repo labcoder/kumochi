@@ -525,9 +525,10 @@ length or payload.
 - `BeginAnthropicKeyCheck { request, target }` starts an attempt against the saved
   revision `target` (`None` when no key is saved).
 - `SubmitAnthropicKey { request }` is the marker for one private frame that follows it
-  directly on the control pipe. Until the brain can receive one, its reader ends the
-  pair on a marker, because the frame that follows can't be skipped. The erase-maintenance
-  reader never receives one, so it ends that connection on a marker the same way.
+  directly on the control pipe. The pair's reader takes that frame straight after the
+  marker when the attempt armed it (accounts.md); any other marker ends the pair, because
+  the frame that follows can't be skipped. The erase-maintenance reader never receives
+  one, so it ends that connection on a marker.
 - `CommitAnthropicKey { request }` saves the checked key. It is the only step that
   changes the key's route, so it is the only one that ends a hold.
 - `CancelAnthropicKeyCheck { request }` gives the attempt up.
@@ -537,8 +538,8 @@ length or payload.
   `PairUnsupported` is standing: the connection can't carry a key, and retrying on it
   can't help. Each `Failed` kind can pass.
 
-Today the brain answers every Begin with `Failed(Unavailable)` and ignores Commit and
-Cancel.
+The shipped build keeps key entry `Legacy`: the brain answers every Begin with
+`Failed(Unavailable)`, and Commit and Cancel find no attempt.
 
 ## Transport
 
@@ -1621,6 +1622,11 @@ other refusals before the fence, both record and change nothing. `SettingsUnread
 is the last `EraseState` tag, appended after `TooOld` (6); Hello's exact-build check means no
 older shell ever reads either. A `Failed` lets the fence go and the shell carries on. `Restarting` follows a marker made
 and flushed, or one whose write failed but may still exist; either way the next start decides.
+
+The fence also covers messages not yet started: a hold still decoding, and a spoken or typed
+message waiting for a screenshot. None starts a run while the store checks the erase. If it
+refuses, new messages can start again and [unsent words](custody.md#a-sent-turns-outcomes)
+come back as for any other refused turn.
 
 From the fence on, the brain refuses unapplied every control that reaches a provider or makes
 credentials outside the coordinator (account, connection, GitHub and issue ops), live or drained

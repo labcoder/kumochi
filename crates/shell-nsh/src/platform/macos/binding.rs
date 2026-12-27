@@ -27,7 +27,9 @@ use super::{dock, handle};
 use crate::platform::capture::{self, Held, Reply};
 use crate::platform::popout::visibility::{SAMPLE, Sight};
 use crate::platform::shell::NativeEvent;
-use crate::platform::{DOCK_MARKER, KUMO_MARKER, PANEL_MARKER, PUFF_MARKER, WINDOW_MARKER};
+use crate::platform::{
+    DOCK_MARKER, KUMO_MARKER, PANEL_MARKER, PUFF_MARKER, QUIT_MARKER, WINDOW_MARKER,
+};
 
 /// One marker's binding: asked once, then holding the window it bound until that surface retires.
 #[derive(Debug)]
@@ -98,6 +100,29 @@ struct NamedView {
 /// Where a naming marker's view is kept, while its first owner lives.
 type Named = LocalKey<RefCell<Option<NamedView>>>;
 
+/// The quit question its marker named last: its ticket, the marker's view, and the window the
+/// view was first found in. The window outlives the marker, so neither is held.
+struct Question {
+    ticket: u64,
+    view: Weak<NSView>,
+    window: Option<Weak<NSWindow>>,
+}
+
+impl Question {
+    /// Keeps the window the marker sits in, unless that's the host's or the dock's, the first
+    /// time it is found there.
+    fn find(&mut self, mtm: MainThreadMarker) {
+        if self.window.is_none()
+            && let Some(view) = self.view.load()
+        {
+            let host = native_view(mtm, ROOT_ID).and_then(|root| root.window());
+            let dock = DOCK.with_borrow(|life| life.as_ref()?.view.window());
+            self.window = apart(view.window(), [host.as_ref(), dock.as_ref()])
+                .map(|window| Weak::from_retained(&window));
+        }
+    }
+}
+
 thread_local! {
     static DOCK: RefCell<Option<Life>> = const { RefCell::new(None) };
     /// The typing panel's marker view.
@@ -108,6 +133,7 @@ thread_local! {
     static KUMO: RefCell<Option<NamedView>> = const { RefCell::new(None) };
     /// The marker view of the puffs' sheet.
     static PUFFS: RefCell<Option<NamedView>> = const { RefCell::new(None) };
+    static QUESTION: RefCell<Option<Question>> = const { RefCell::new(None) };
     /// Where the bound marker's end is told, once the root has handed it over.
     static NOTICES: OnceCell<Sender<NativeEvent>> = const { OnceCell::new() };
 }
@@ -148,9 +174,14 @@ fn found(slot: Slot, mtm: MainThreadMarker) -> Option<bool> {
         .then_some(window.is_some())
 }
 
-/// Registers the dock's marker and the naming ones with the app's native components.
+/// Registers the dock's marker, the quit question's and the naming ones with the app's native
+/// components.
 pub(super) fn register(components: &Components, mtm: MainThreadMarker) {
     components.register(DOCK_MARKER, Rc::new(move |_| Box::new(Marker::new(mtm))));
+    components.register(
+        QUIT_MARKER,
+        Rc::new(move |_| Box::new(QuitMarker(NSView::new(mtm), mtm))),
+    );
     for (name, named) in [
         (PANEL_MARKER, &PANEL),
         (WINDOW_MARKER, &POPOUT),
@@ -168,6 +199,24 @@ pub(super) fn register(components: &Components, mtm: MainThreadMarker) {
             }),
         );
     }
+}
+
+/// Whether the quit question `ticket`'s own window is gone or hidden. No named question, another
+/// ticket's, or one whose window was never found proves nothing.
+pub(super) fn quit_hidden(ticket: u64) -> bool {
+    QUESTION.with_borrow_mut(|question| {
+        let Some(question) = question.as_mut().filter(|named| named.ticket == ticket) else {
+            return false;
+        };
+        if let Some(mtm) = MainThreadMarker::new() {
+            question.find(mtm);
+        }
+        question.window.as_ref().is_some_and(|window| {
+            window
+                .load()
+                .is_none_or(|window| hidden(window.isVisible(), window.isMiniaturized()))
+        })
+    })
 }
 
 /// The typing panel's window: the one its marker sits in, unless that's the host's or the dock's.
@@ -552,6 +601,28 @@ impl Drop for NamingMarker {
     }
 }
 
+/// The quit question's marker: an empty view that names the window it sits in as its ticket's.
+struct QuitMarker(Retained<NSView>, MainThreadMarker);
+
+impl NativeComponent for QuitMarker {
+    fn view(&self) -> Retained<NSView> {
+        self.0.clone()
+    }
+
+    /// The question sends its ticket once its window has a state.
+    fn set_prop(&mut self, _name: &str, value: Option<&JsonValue>) {
+        if let Some(ticket) = value.and_then(JsonValue::as_u64) {
+            let mut question = Question {
+                ticket,
+                view: Weak::from_retained(&self.0),
+                window: None,
+            };
+            question.find(self.1);
+            QUESTION.set(Some(question));
+        }
+    }
+}
+
 impl crate::platform::Surfaces for super::Mac {
     fn watch(route: Sender<NativeEvent>) {
         watch(route);
@@ -611,6 +682,32 @@ mod tests {
                 Reply::Failed
             );
         }
+    }
+
+    /// Mutations: answer for another ticket's window; take a window never found as gone.
+    #[test]
+    fn a_quit_question_is_hidden_only_by_its_own_tickets_window() {
+        use crate::platform::Panels as _;
+
+        let named = |window| {
+            QUESTION.set(Some(Question {
+                ticket: 7,
+                view: Weak::default(),
+                window,
+            }));
+        };
+        assert!(!super::super::Mac::quit_hidden(7), "no question was named");
+        named(None);
+        assert!(
+            !super::super::Mac::quit_hidden(7),
+            "a window never found proves nothing"
+        );
+        named(Some(Weak::default()));
+        assert!(super::super::Mac::quit_hidden(7), "its window is gone");
+        assert!(
+            !super::super::Mac::quit_hidden(8),
+            "it says nothing about a later question"
+        );
     }
 
     const ONE: SurfaceId = SurfaceId {

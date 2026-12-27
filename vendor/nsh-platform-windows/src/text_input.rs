@@ -1,4 +1,4 @@
-// Modified for Kumochi: input write stamps; what an edit replaced; sensitive inputs; a held return submits once; text size changes at fixed DPI; Tab keeps a multiline field's selection; a closed dialog's opener gets the focus as its window does (docs/development/shell-nsh.md).
+// Modified for Kumochi: input write stamps; what an edit replaced; sensitive inputs; a held return submits once; text size changes at fixed DPI; Tab keeps a multiline field's selection; only a plain Escape is reported; a closed dialog's opener gets the focus as its window does (docs/development/shell-nsh.md).
 //! Text inputs: Windows' own text box, a windowless RichEdit control
 //! ([`crate::richedit`]), hosted in the input's view at the content box the
 //! core laid out (inside padding and border) and drawn with Direct2D into
@@ -3708,7 +3708,7 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent, origin: KeyOrigin) ->
                 notify_composition(surface, CPS_CANCEL);
                 return true;
             }
-            if !m.ctrl && !m.alt && !event.repeat {
+            if m == Modifiers::default() && !event.repeat {
                 key_press(surface, &view, "Escape");
                 if input.is_sensitive() {
                     input.empty();

@@ -225,8 +225,11 @@ read ends the hold, since its release can't be heard reliably either.
 Once confirmed, a missing key gets until the next check for its release to arrive. A repeat
 of a held modifier doesn't cancel the hold or extend that grace. A new press,
 a different key's release or the next sample cancels the hold even if the key is down again:
-none can undo a lost release. A cancelled hold sends nothing. On cancellation the default
-adapter uses that same sample to forget keys seen up, so the next press is fresh.
+none can undo a lost release. A cancelled hold sends nothing. Only a lost release shows
+“Speech input cancelled.” Esc, another key and a reset still cancel quietly.
+When a check ends in cancellation, Windows uses the timer's sample or, if an edge ended
+the hold first, reads both keys then. Both the raw and gesture records forget keys
+seen up. A key that still owes a break must deliver it before a repeat can count.
 On the Mac, a default recheck during secure input skips the sample. Secure input still resets
 a default chord edge or start deadline and cancels a saved chord as before.
 

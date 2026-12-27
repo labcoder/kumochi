@@ -46,8 +46,8 @@ use crate::drawing::{Freeze, ReleaseTarget};
 use super::chat::boxed::{self, DrainSend};
 use super::reply::Answered;
 use super::{
-    Act, Admission, Capture, HoldKey, KeysRole, Next, Owed, Page, Scenes, Shell, SurfaceEvent,
-    WatchPhase,
+    Act, Admission, Capture, HoldEnd, HoldKey, KeysRole, Next, Owed, Page, Scenes, Shell,
+    SurfaceEvent, WatchPhase,
 };
 
 /// The pending hold and its gates, decided in shell-core.
@@ -63,6 +63,7 @@ pub(super) struct HoldOwner {
     wake: Option<Instant>,
     /// The hold whose keys hold the talk Esc.
     escape: Option<GestureId>,
+    cancelled_before_keys: Option<GestureId>,
     /// The last failure and when it was noticed: the peek's line one for its linger.
     pub(super) failed: Option<(Instant, Text)>,
     /// The last hold a screen reader heard why its screen was left out.
@@ -497,7 +498,7 @@ impl Shell {
             }
             HoldKey::End {
                 gesture,
-                cancelled,
+                reason,
                 released_at,
                 qpc,
                 pointer,
@@ -509,12 +510,22 @@ impl Shell {
                 if self.hold.escape == Some(gesture) {
                     self.hold.escape = None;
                 }
+                let waiting = self.hold.barge.gesture() == Some(gesture);
+                let joined = self.hold.cancelled_before_keys == Some(gesture);
+                if joined {
+                    self.hold.cancelled_before_keys = None;
+                }
+                if reason == HoldEnd::LostRelease
+                    && (waiting || joined || self.hold.state.live(gesture))
+                {
+                    self.show_hold_notice(Text::HoldCancelled, now);
+                }
                 // Keys up or Esc end a hold waiting on speech it cut, and only that one.
-                if self.hold.barge.gesture() == Some(gesture) {
+                if waiting {
                     let steps = self.hold.barge.drop_hold(&self.hold.gates, Some(gesture));
                     return self.apply_barge(steps, now);
                 }
-                if !cancelled && !self.name_hold_app(gesture) {
+                if reason == HoldEnd::Released && !self.name_hold_app(gesture) {
                     return self.end_hold(Text::HoldFailed, now);
                 }
                 let (show, offer, keys) = (
@@ -533,7 +544,7 @@ impl Shell {
                         owner.released(
                             &mut cx,
                             gesture,
-                            cancelled,
+                            reason != HoldEnd::Released,
                             stamp,
                             qpc,
                             pointer,
@@ -886,6 +897,11 @@ impl Shell {
             } => {
                 if let Some((session, sent)) = stopped {
                     self.follow_sent(session, sent);
+                }
+                if receipt == Ok(Finalization::Discarded(MicError::Cancelled))
+                    && self.hold.state.live(gesture)
+                {
+                    self.hold.cancelled_before_keys = Some(gesture);
                 }
                 let receipt = SourceEvent::Receipt {
                     gesture,
@@ -1465,9 +1481,13 @@ impl Shell {
     /// A newly noticed failure: the peek opens for its linger with `text` as line one.
     fn hold_failed(&mut self, text: Text, now: Instant) {
         if owner::ending(text) == Some(Ending::Failed) {
-            self.hold.failed = Some((now, text));
-            self.surface(SurfaceEvent::Peek(PeekEvent::Failed(now)), now);
+            self.show_hold_notice(text, now);
         }
+    }
+
+    fn show_hold_notice(&mut self, text: Text, now: Instant) {
+        self.hold.failed = Some((now, text));
+        self.surface(SurfaceEvent::Peek(PeekEvent::Failed(now)), now);
     }
 
     /// Custody admits the recognized hold, or the owner refuses it, before it begins.
@@ -1534,6 +1554,7 @@ impl Shell {
                 // A newer hold began: an older failure no longer leads the peek, nor does an
                 // older answer's speech end its turn.
                 Step::TurnBegan => {
+                    self.hold.cancelled_before_keys = None;
                     self.hold.failed = None;
                     self.hold.answered = None;
                     self.hold.covered = self.peek.as_ref().is_some_and(|peek| peek.shows().0);

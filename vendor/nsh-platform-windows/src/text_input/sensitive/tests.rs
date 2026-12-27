@@ -1,7 +1,7 @@
 // Added for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
 use nsh_core::{
-    Command, EventMask, EventPayload, InputConfig, MountItem, NodeId, PasteBehavior, ROOT_ID,
-    ViewKind,
+    Command, EventMask, EventPayload, InputConfig, MountItem, NodeId, PasteBehavior, PayloadValue,
+    ROOT_ID, ViewKind,
     geometry::{Bounds, Point, Points, Size},
 };
 use windows::Win32::UI::{
@@ -696,6 +696,41 @@ fn escape_empties_a_sensitive_field_and_leaves_it() {
         text(WindowsEditors.take(ticket(53, state))),
         Ok(String::new())
     );
+}
+
+#[test]
+fn a_field_leaves_escape_with_shift_or_the_windows_key_alone() {
+    let surface = Surface::new(Default::default());
+    surface.record_events();
+    for (id, config) in [(54, InputConfig::default()), (55, sensitive_config(None))] {
+        let (view, _input) = mount_input(&surface, id, ROOT_ID, config);
+        focus(&view);
+        let escape = |modifiers| {
+            surface.take_events();
+            let event = KeyEvent {
+                modifiers,
+                ..key(VK_ESCAPE.0, true)
+            };
+            let used = crate::input::key(&surface, event);
+            let told = surface.take_events().iter().any(|(node, kind, payload)| {
+                let escape = PayloadValue::Str("Escape".into());
+                (*node, *kind) == (id, EventKind::KeyPress)
+                    && *payload == EventPayload::Map(vec![("key", escape)])
+            });
+            (used, told, focused(&surface).is_some())
+        };
+        let none = Modifiers::default();
+        for held in [
+            Modifiers {
+                shift: true,
+                ..none
+            },
+            Modifiers { meta: true, ..none },
+        ] {
+            assert_eq!(escape(held), (false, false, true), "field {id}, {held:?}");
+        }
+        assert_eq!(escape(none), (true, true, false), "field {id}");
+    }
 }
 
 #[test]

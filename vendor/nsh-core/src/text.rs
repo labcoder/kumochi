@@ -1208,16 +1208,33 @@ impl AttributedText {
     }
 
     /// The links Tab stops at ([`TextLink::focus_stop`]), in text order: a
-    /// link around another comes before it.
+    /// link around another comes before it. A picture has its own stop;
+    /// a span containing only its placeholder has no text to focus.
     pub fn focus_links(&self) -> Vec<TextLink> {
         let mut links: Vec<TextLink> = self
             .links
             .iter()
-            .filter(|link| link.focus_stop && link.start < link.end)
+            .filter(|link| link.focus_stop && self.has_link_text(link.start..link.end))
             .copied()
             .collect();
         links.sort_by_key(|link| (link.start, std::cmp::Reverse(link.end)));
         links
+    }
+
+    fn has_link_text(&self, range: Range<u32>) -> bool {
+        if range.is_empty() {
+            return false;
+        }
+        let first = self.attachments.partition_point(|a| a.index < range.start);
+        let end = self.attachments.partition_point(|a| a.index < range.end);
+        if end - first < range.len() {
+            return true;
+        }
+        // Emoji and formula attachments can stand for text of their own.
+        let copy = self.copy_texts.partition_point(|a| a.index < range.start);
+        self.copy_texts
+            .get(copy)
+            .is_some_and(|a| a.index < range.end)
     }
 
     /// Where link `link` (its index in [`Self::links`]) goes, when its

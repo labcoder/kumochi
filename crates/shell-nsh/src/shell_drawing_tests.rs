@@ -4662,7 +4662,7 @@ fn the_esc_that_ends_a_hold_leaves_the_drawing_for_the_next_one() {
         };
         let key = HoldKey::End {
             gesture,
-            cancelled: true,
+            reason: HoldEnd::Cancelled,
             released_at: now,
             qpc: 4,
             pointer: None,

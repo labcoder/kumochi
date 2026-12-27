@@ -560,6 +560,7 @@ impl Coordinator {
 
     pub(crate) fn admits_hold(&self, snapshot: &HoldSnapshot) -> bool {
         !(snapshot.cancel.load(Ordering::SeqCst)
+            || self.erasing.is_some()
             || snapshot.thread.is_some() != snapshot.generation.is_some()
             || snapshot
                 .thread

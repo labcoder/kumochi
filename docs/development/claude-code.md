@@ -656,8 +656,8 @@ hears the current list if it isn't empty, and nothing before Claude Code's first
   `Start`, not a truncation or a stream failure. So does a send or seed refused before the seed
   once Claude Code's stdout has ended. A launch Kumochi withdrew itself reports `Launch`
   instead: the control's withdrawn flag tells it from a teardown that followed the process's
-  end. A seed Kumochi refused while the process ran, such as one whose picture grant closed,
-  stays `Launch` too. Text is forwarded, and at the end the round closes stdin, then sends
+  end. A seed refused under a closed picture grant stays `Launch` even if the refusal's teardown
+  has already closed stdout. Text is forwarded, and at the end the round closes stdin, then sends
   `Usage` and `Finished`.
 - **One report per attempt.** `take` and `warm` make each attempt's one `Report`. The start
   task reports its own failures; otherwise the `Report` moves into the round, which reports

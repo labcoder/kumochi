@@ -27,6 +27,10 @@ struct Recheck {
 }
 
 impl Recheck {
+    fn awaiting_release(self) -> bool {
+        self.missing.is_some_and(|up| up != TalkHeld::default())
+    }
+
     fn allows(self, id: PhysicalKey, edge: Edge, read: Instant) -> bool {
         self.missing.is_none_or(|up| {
             up == TalkHeld::default()
@@ -39,7 +43,7 @@ impl Recheck {
         let Some(held) = sample else {
             return true;
         };
-        if self.missing.is_some_and(|up| up != TalkHeld::default())
+        if self.awaiting_release()
             || held
                 .0
                 .iter()
@@ -500,6 +504,11 @@ impl Live {
     #[must_use]
     pub fn checking(&self) -> bool {
         self.recheck.is_some()
+    }
+
+    #[must_use]
+    pub fn awaiting_release(&self) -> bool {
+        self.recheck.is_some_and(Recheck::awaiting_release)
     }
 
     pub(super) fn read(
