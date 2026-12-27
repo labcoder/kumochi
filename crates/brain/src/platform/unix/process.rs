@@ -32,6 +32,8 @@ pub(in crate::platform) mod claude;
 pub(crate) enum LeafRole {
     /// The speech worker.
     Speech,
+    /// The screen worker.
+    Screen,
 }
 
 impl LeafRole {
@@ -40,13 +42,16 @@ impl LeafRole {
     pub(crate) const fn arg(self) -> &'static str {
         match self {
             Self::Speech => crate::SPEECH_WORKER,
+            Self::Screen => crate::SCREEN_WORKER,
         }
     }
 
     /// The role `arg` names, if any.
     #[must_use]
     pub(crate) fn named(arg: &str) -> Option<Self> {
-        [Self::Speech].into_iter().find(|role| role.arg() == arg)
+        [Self::Speech, Self::Screen]
+            .into_iter()
+            .find(|role| role.arg() == arg)
     }
 }
 
@@ -170,6 +175,12 @@ impl Job {
         launch: LeafLaunch,
     ) -> io::Result<Self> {
         Self::start(Some((lock, image, launch)), reaper_thread)
+    }
+
+    /// The image an admitted job starts its workers from; none for a test's job.
+    pub(crate) fn image(&self) -> Option<&Path> {
+        let (_, image, _) = self.shared.admitted.as_ref()?;
+        Some(image)
     }
 
     /// A job that caps how many processes run at once. Nothing here can enforce one, so a worker

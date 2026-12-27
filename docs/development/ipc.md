@@ -1507,7 +1507,7 @@ readers can skip their fields. Neither bootstrap messages nor existing recorded 
 |---|---|---|
 | `DeleteThread` | Control, shell to brain | `thread`, `after_turns` (the `TextSubmit`s this connection queued before it), `resend` |
 | `ThreadDeleted` | Control, brain to shell | `thread`, `outcome` (`NotHidden`, `Hidden` or `Removed`), `last_run` |
-| `TurnRefused` | Control, brain to shell | `turn`, the `thread` the refused submit named, and the store's `reason` when it refused the turn (absent otherwise) |
+| `TurnRefused` | Control, brain to shell | `turn`, the `thread` the refused submit named, and an optional `reason` with no content: the store's when it refused the turn, or the cause of a refusal before a run that the person can act on (absent otherwise; it never says the shell stopped the turn) |
 | `TurnKept` | Control, brain to shell | `run`, and whether the store `kept` its turn. Appended as control tag 51. |
 | `ScenesRemoved` | Data, brain to shell | the deleted thread's visible scenes |
 
@@ -1889,8 +1889,9 @@ turn refused once, with `CaptureFailed` only if no frame answered the lease. A l
 retires it and owes nothing. A capture the worker refuses because the display changed or is
 mirrored, before its frame or after it, refuses its turn with `TurnRefused { reason }`: appended
 error keys 90 `ScreenDisplayChanged` and 91 `ScreenMirrored`, whose line the shell shows beside the
-words it gives back. Every other refusal of a screen turn before its run carries no reason, and
-the shell says only that the screen couldn't be included. At the seal the checks after the read
+words it gives back, unless the person stopped that turn in the shell before the refusal arrived:
+the stop wins, so the words come back, with their check when they are the untouched draft again, and nothing is said. Every other refusal of a screen turn before its run carries no reason, and
+the shell says only that the screen couldn't be included, again unless the person stopped that turn. At the seal the checks after the read
 run again (a stop or lapse,
 the offer and gate, the recipient on its read's sign-in), and the picture is handed to the turn,
 which is admitted as a typed turn is, then refused unless its thread isn't being deleted and its

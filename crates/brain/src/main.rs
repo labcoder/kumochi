@@ -238,6 +238,8 @@ fn main() -> ExitCode {
         Route::Speech => ExitCode::from(platform::speech_leaf()),
         #[cfg(speech_leaf_fixture)]
         Route::SpeechLeafCheck(path, check) => ExitCode::from(speech_leaf_check(&path, check)),
+        // A Mac's screen worker is a leaf: it earns its seat before it serves.
+        Route::Screen if platform::SCREEN_LEAF => ExitCode::from(platform::screen_leaf()),
         _ if !supports(mode) => ExitCode::from(UNAVAILABLE),
         Route::ParentBound(start) => ExitCode::from(parent_bound(start)),
         Route::Detached => run_detached(),

@@ -3889,8 +3889,9 @@ and goes on, so that one picture doesn't go; the words still do.
   another clock carries none: capture re-arms only the deadline its own wake matches, and asks
   it again only when that delivery came before its instant.
 - `CaptureDone` or `CaptureFailed` for the lease's own connection and input releases it.
-  `ExclusionLapsed` goes to the brain once, only for a lease a `ScreenRelease` named that stopped
-  protecting capture before its capture ended.
+  `ExclusionLapsed` goes to the brain once, only for a published lease, one a hold's
+  `ScreenRelease` or a pictured typed turn named, that stopped protecting capture before its
+  capture ended.
 
 The drawing slot is the renderer's host, not a window, so the pump answers it in place: a
 snapshot reads the host the painter hasn't proved gone (`Painter::unproved`), and an exclude or
@@ -3921,7 +3922,8 @@ sequenceDiagram
     S->>C: drawing_answered: Granted
 ```
 
-Only a screen hold's release asks for a capture. `released` gives a `Cover`, and `hold_cover`
+A screen hold's release asks for a capture, as does a typed message sent with the screen
+(`Admission::Typed`, below). For a hold, `released` gives a `Cover`, and `hold_cover`
 stops the line, takes its sampler and requests the capture under the release's `Admission::Screen`;
 a refused request, or a watch that left the wait as it was asked, refuses the release at once.
 Each ticket lives in one `WatchPhase`: `Covering` holds the cover, `Starting` the watch, and
@@ -4144,7 +4146,9 @@ goes; then custody clears the field it was pressed at, and a refusal brings its 
 one notice. Esc takes it back with nothing written, gives the lease and the permit back and leaves
 the words and the check in the box. Esc after the write, which the brain answers by refusing the turn,
 ends the same way: nothing is said, and the check comes back with the words once the field answers for
-them untouched (`Model::stopped_settle`). Words that wait behind Restore, in a conversation the box
+them untouched (`Model::stopped_settle`). A refusal that carries a reason, such as a display the
+worker refused, and crossed that stop ends so too: the stop is the person's, so its reason isn't
+said. Words that wait behind Restore, in a conversation the box
 has left, or beside an image attached or being chosen since (`Compose::imaged`) come back without it,
 and its line says so there. A ticked press that would stop a working task is refused before any cover,
 so its check stays too. The lease is

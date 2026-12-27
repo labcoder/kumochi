@@ -60,9 +60,36 @@ impl LeafLaunch {
     }
 }
 
+/// The image the helpers' job admitted and the job itself, as a supervisor starts its worker.
+///
+/// # Errors
+/// `Unsupported` for a job that admitted no image, which only a test makes.
+#[cfg(target_os = "macos")]
+pub(crate) fn helpers_start(
+    job: std::sync::Arc<HelpersJob>,
+) -> std::io::Result<(std::path::PathBuf, std::sync::Arc<Job>)> {
+    let image = job
+        .image()
+        .ok_or(std::io::ErrorKind::Unsupported)?
+        .to_owned();
+    Ok((image, job))
+}
+
 /// The helpers' job, which only macOS makes.
 #[cfg(not(target_os = "macos"))]
 pub(crate) enum HelpersJob {}
+
+/// No helpers' job exists here to start a worker in.
+#[cfg(not(target_os = "macos"))]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "the macOS helpers_start's signature, which hands the job on"
+)]
+pub(crate) fn helpers_start(
+    job: std::sync::Arc<HelpersJob>,
+) -> std::io::Result<(std::path::PathBuf, std::sync::Arc<Job>)> {
+    match *job {}
+}
 
 #[cfg(not(target_os = "macos"))]
 impl HelpersJob {
