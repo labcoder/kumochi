@@ -4120,7 +4120,7 @@ index e57039c..2429a9b 100644
      fn removing_pressed_view_clears_capture_and_pressed_state() {
          let surface = Surface::new(Default::default());
 diff --git a/src/keyboard.rs b/src/keyboard.rs
-index ae0306f..225d469 100644
+index ae0306f..be9ed1b 100644
 --- a/src/keyboard.rs
 +++ b/src/keyboard.rs
 @@ -1,3 +1,4 @@
@@ -4585,7 +4585,7 @@ index ae0306f..225d469 100644
 +            rects.push(r);
 +        }
 +    });
-+    let clip = view.visible_bounds();
++    let clip = view.link_bounds();
 +    nsh_core::input::link_ready(
 +        &rects,
 +        |r| !clip.intersect(r).is_empty(),
@@ -4595,7 +4595,7 @@ index ae0306f..225d469 100644
 +
 +fn reveal_link_view(surface: &std::rc::Rc<Surface>, view: &NshView) -> bool {
 +    if view.state().props.accessibility.role != nsh_core::AccessibilityRole::Link
-+        || !view.visible_bounds().is_empty()
++        || !view.link_bounds().is_empty()
 +    {
 +        return false;
 +    }
@@ -4622,7 +4622,7 @@ index ae0306f..225d469 100644
 +    let node = match focused_control(surface) {
 +        Some(Pressed::Control(view)) => {
 +            if event.repeat
-+                || (key == Key::Enter && reveal_link_view(surface, &view))
++                || reveal_link_view(surface, &view)
 +                || activate_button(surface, &view, None) != Activation::Press
 +            {
 +                return true;
@@ -4765,7 +4765,7 @@ index ae0306f..225d469 100644
      #[test]
      fn return_and_space_press_the_focused_control() {
          let surface = surface();
-@@ -1885,4 +2155,323 @@ mod tests {
+@@ -1885,4 +2155,364 @@ mod tests {
          apply(&surface, &[MountItem::Delete { id: 4 }]);
          assert!(focused_in(&surface, ROOT_ID).is_none());
      }
@@ -4906,6 +4906,33 @@ index ae0306f..225d469 100644
 +                [(10, EventKind::ContextMenu, _)]
 +            ));
 +        }
++        scroll
++            .state_mut()
++            .scroll
++            .as_mut()
++            .unwrap()
++            .behavior
++            .scrollbar_inset
++            .bottom = nsh_core::Points(24.0);
++        text.state_mut().frame.origin.y = nsh_core::Points(38.0);
++        for (event, kind) in [
++            (key(0x0D), EventKind::Press),
++            (key(crate::input::VK_APPS), EventKind::ContextMenu),
++            (shift_f10, EventKind::ContextMenu),
++        ] {
++            let y = scroll.state().scroll.as_ref().unwrap().origin().y.0;
++            crate::scroll::scroll_by(&surface, &scroll, 0.0, -y);
++            assert!(visible() && link.top().0 >= text.visible_bounds().bottom().0 - 24.0);
++            assert!(crate::input::key(&surface, event));
++            assert!(
++                surface.take_events().is_empty(),
++                "the link is under the bar"
++            );
++            settle();
++            assert!(link.bottom().0 <= text.visible_bounds().bottom().0 - 24.0);
++            assert!(crate::input::key(&surface, event));
++            assert!(matches!(surface.take_events().as_slice(), [(10, k, _)] if *k == kind));
++        }
 +    }
 +
 +    #[test]
@@ -4928,6 +4955,20 @@ index ae0306f..225d469 100644
 +        surface.step_frame_clients_at(surface.clock() + 1.0);
 +        assert!(!picture.visible_bounds().is_empty());
 +        assert!(crate::input::key(&surface, key(0x0D)));
++        assert_eq!(
++            surface.take_events(),
++            [(2, EventKind::Press, EventPayload::None)]
++        );
++        crate::scroll::scroll_by(&surface, &scroll, 0.0, 120.0);
++        assert!(picture.visible_bounds().is_empty());
++        assert!(crate::input::key(&surface, key(0x20)));
++        assert!(
++            surface.take_events().is_empty(),
++            "Space reveals the picture"
++        );
++        surface.step_frame_clients_at(surface.clock() + 1.0);
++        assert!(!picture.visible_bounds().is_empty());
++        assert!(crate::input::key(&surface, key(0x20)));
 +        assert_eq!(
 +            surface.take_events(),
 +            [(2, EventKind::Press, EventPayload::None)]
@@ -14720,11 +14761,11 @@ index d0da5e7..2eb62ed 100644
          assert_eq!(lcid_at(&input, 0), 0x0804);
          assert_eq!(lcid_at(&input, 1), 0x0804);
 diff --git a/src/view.rs b/src/view.rs
-index 5303d08..8df53ed 100644
+index 5303d08..5b56ae3 100644
 --- a/src/view.rs
 +++ b/src/view.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: shader views on visuals and sensitive inputs (docs/development/shell-nsh.md).
++// Modified for Kumochi: shader views on visuals, sensitive inputs and visible links (docs/development/shell-nsh.md).
  //! `NshView`: the retained view of one node.
  //!
  //! The core lays everything out, so a view never measures itself: it sits
@@ -14771,6 +14812,48 @@ index 5303d08..8df53ed 100644
              natives: Vec::new(),
              overflow: None,
              live: None,
+@@ -1195,6 +1204,14 @@ impl NshView {
+     /// ([`ScrollState::thumb_within`]), so its bar stays in view. Its own
+     /// bounds when nothing clips it.
+     pub(crate) fn visible_bounds(&self) -> Bounds<Points> {
++        self.clipped_bounds(false)
++    }
++
++    pub(crate) fn link_bounds(&self) -> Bounds<Points> {
++        self.clipped_bounds(true)
++    }
++
++    fn clipped_bounds(&self, clear_bars: bool) -> Bounds<Points> {
+         let size = self.state().frame.size;
+         let full = Bounds::new(Default::default(), size);
+         let (mut left, mut top) = (0.0f32, 0.0f32);
+@@ -1210,14 +1227,21 @@ impl NshView {
+             }
+             let clip = {
+                 let p = parent.state();
+-                p.clips()
+-                    .then_some((p.frame.size.width.0, p.frame.size.height.0))
++                p.clips().then(|| match &p.scroll {
++                    Some(s) if clear_bars => {
++                        nsh_core::scroll::clear_viewport(&s.behavior, p.frame.size)
++                    }
++                    _ => Bounds::new(Default::default(), p.frame.size),
++                })
+             };
+-            if let Some((w, h)) = clip {
++            if let Some(r) = clip {
++                if clear_bars && r.is_empty() {
++                    return Bounds::default();
++                }
+                 let mut min = (f32::MAX, f32::MAX);
+                 let mut max = (f32::MIN, f32::MIN);
+-                for (cx, cy) in [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)] {
+-                    let Some((x, y)) = m.unproject(cx, cy) else {
++                for c in [r.origin, r.top_right(), r.bottom_left(), r.bottom_right()] {
++                    let Some((x, y)) = m.unproject(c.x.0, c.y.0) else {
+                         return full;
+                     };
+                     min = (min.0.min(x), min.1.min(y));
 diff --git a/src/window.rs b/src/window.rs
 index 92c5669..cf7a414 100644
 --- a/src/window.rs

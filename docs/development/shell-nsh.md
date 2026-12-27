@@ -2562,8 +2562,10 @@ order (`AttributedText::focus_links`). A linked picture has its own named stop, 
 on its placeholder. Both text engines skip spans with no laid-out characters after truncation.
 Tab scrolls a link into view and gives the span `focus:`, `Focus` and `Blur`. If scrolling then
 hides every stretch of the link, Return (or on Windows, Menu or Shift+F10) only brings it back
-(`input::link_ready`). Any part in sight is enough to act. Return uses the same opener and scheme
-check as a click. Space is left to the page. A screen reader's own press doesn't need a reveal.
+(`input::link_ready`). Any part in sight is enough to act. The visible area excludes bars like
+Latest, using the same insets as reveal (`scroll::clear_of_bars`). Return uses the same opener
+and scheme check as a click. Space scrolls the page on a text link, but works like Return on a
+linked picture. A screen reader's own press doesn't need a reveal.
 In UI Automation each link is a Hyperlink element under the text's element, named by its
 words; on macOS each is a link element that reports and takes the focus. There AppKit gives the
 focus to views only, so the text's view holds it and remembers which link it is on. A text with such
