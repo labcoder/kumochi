@@ -5,7 +5,7 @@ of your screen with a model that can see pictures, Claude Code included, it can 
 in that picture.
 
 Those marks go as soon as your screen may have changed: a key in another app, the wheel,
-switching windows, locking, a display change, your next hold or Esc. A click leaves shown marks up
+switching windows, locking (on a Mac, only once it sleeps), a display change, your next hold or Esc. A click leaves shown marks up
 unless it switches windows, though a click before they arrive skips them. Otherwise they stay for a
 minute after the answer ends. If your screen changed before they arrived, the peek says **Marks
 skipped: your screen changed**. Turning off **Kumo can see what you see** in Settings → Privacy

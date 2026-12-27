@@ -211,7 +211,7 @@ words nor a screenshot go.
 When you change your default model to one that can't take screenshots, the conversation you have
 open says so once, in a quiet line: "Hold to talk can't include a screenshot right now."
 Changing back to one that can adds "At this point, holding to talk could send a screenshot to"
-and the model's name. A model on [your own server](local-chat.md) counts as one that can't until
+and the model's name. On a Mac, that line waits until Screen Recording is allowed. A model on [your own server](local-chat.md) counts as one that can't until
 you allow it screenshots, so allowing that while it is your default adds the second line. The line
 isn't saved with the conversation, so it's gone after you restart Kumochi. It appears only in the
 conversation that is open, once its messages have loaded: a change made before you first open chat,
