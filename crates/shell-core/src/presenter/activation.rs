@@ -8,7 +8,9 @@ use kumochi_protocol::message::{
 use kumochi_scene::{SceneState, limits::MAX_STEPS, record::Start};
 
 use super::owner::WakeKind;
-use super::{Broken, Cut, DrawKey, DrawTiming, Effect, Out, Presenter, window::ConsumeError};
+use super::{
+    Broken, Cut, DrawKey, DrawTiming, Effect, Frames, Out, Presenter, window::ConsumeError,
+};
 
 pub(super) struct Activation {
     origin: Instant,
@@ -494,18 +496,23 @@ impl Presenter {
     }
 
     pub fn live_work(&self, now: Instant) -> bool {
-        self.frames.borrow().retirement.is_some() || self.runs_moving(now, false).next().is_some()
+        self.frames.borrow().retirement.is_some()
+            || self.runs_moving(now, |_, _| None).next().is_some()
     }
 
     /// The runs whose drawing moves at `now`, has a step waiting or waits for the first paint its
     /// motion starts from, in no order and with repeats.
     pub fn moving_runs(&self, now: Instant) -> impl Iterator<Item = RunId> + '_ {
-        self.runs_moving(now, true)
+        self.runs_moving(now, Frames::kept)
     }
 
-    /// [`Self::moving_runs`]; without `late_paint`, by the staged clock alone, which goes on while a
-    /// first paint is late.
-    fn runs_moving(&self, now: Instant, late_paint: bool) -> impl Iterator<Item = RunId> + '_ {
+    /// [`Self::moving_runs`], with a scene's time read from `kept` first, then from its staged clock,
+    /// which goes on while a first paint is late.
+    fn runs_moving(
+        &self,
+        now: Instant,
+        kept: fn(&Frames, SceneId) -> Option<u64>,
+    ) -> impl Iterator<Item = RunId> + '_ {
         let open_run = |run: &RunId| self.fenced.is_none_or(|f| *run > f);
         let retiring = (self.frames.borrow().retirement.as_ref()).and_then(|retired| retired.run);
         let lane = (self.lane.as_ref())
@@ -520,7 +527,7 @@ impl Presenter {
         let scenes = (self.scenes.iter())
             .filter(|(_, scene)| scene.cut == Cut::Open && !scene.skipping)
             .flat_map(move |(id, scene)| {
-                let kept = (self.frames.borrow().kept(*id)).filter(|_| late_paint);
+                let kept = kept(&self.frames.borrow(), *id);
                 let at = kept.unwrap_or_else(|| scene.activation.time(now));
                 let shown = (scene.activation.installed)
                     .filter(|installed| open_run(&installed.run) && !scene.view.at_rest(at));
