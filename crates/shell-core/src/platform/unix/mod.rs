@@ -10,6 +10,8 @@ pub(super) mod brain_group;
     reason = "Darwin process calls are isolated to this platform adapter"
 )]
 pub(super) mod child;
+#[cfg(target_os = "macos")]
+pub(crate) mod contained;
 #[cfg_attr(
     not(target_os = "macos"),
     expect(dead_code, reason = "only the Mac's pair path hardens the shell")

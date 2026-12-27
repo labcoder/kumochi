@@ -4,11 +4,7 @@ use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
 use std::process::ExitCode;
 use std::ptr;
 
-use core_foundation::base::TCFType as _;
-use core_foundation::boolean::CFBoolean;
-use core_foundation::dictionary::CFDictionary;
-use core_foundation::string::CFString;
-use kumochi_process::SigningInfo;
+use kumochi_process::{SigningInfo, sandbox_only};
 use kumochi_protocol::constants::{AppleIds, ProductIdentity};
 use kumochi_svg_draw::Fonts;
 use objc2_security::SecTask;
@@ -57,12 +53,6 @@ fn restricted(own: &SecCode) -> Option<()> {
 fn confined() -> bool {
     TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .is_err_and(|error| error.raw_os_error() == Some(libc::EPERM))
-}
-
-fn sandbox_only(grants: &CFDictionary) -> bool {
-    let expected =
-        CFDictionary::from_CFType_pairs(&[(CFString::new(SANDBOX), CFBoolean::true_value())]);
-    expected.as_CFType() == grants.as_CFType()
 }
 
 fn limit(resource: i32, value: u64) -> bool {
@@ -127,19 +117,12 @@ fn watch_parent() -> io::Result<()> {
         return Err(io::ErrorKind::NotFound.into());
     }
     std::thread::Builder::new().spawn(move || {
+        let fd = queue.as_raw_fd();
         let mut event = std::mem::MaybeUninit::uninit();
         // SAFETY: the queue stays open and event has space for the one registered exit.
-        let got = unsafe {
-            libc::kevent(
-                queue.as_raw_fd(),
-                ptr::null(),
-                0,
-                event.as_mut_ptr(),
-                1,
-                ptr::null(),
-            )
-        };
-        let status = if got == 1 {
+        let got = unsafe { libc::kevent(fd, ptr::null(), 0, event.as_mut_ptr(), 1, ptr::null()) };
+        let mut status = i32::from(NO_WATCH);
+        if got == 1 {
             // SAFETY: kevent initialized the single returned event.
             let note = unsafe { event.assume_init() };
             if note.ident == pid
@@ -147,13 +130,9 @@ fn watch_parent() -> io::Result<()> {
                 && note.flags & libc::EV_ERROR == 0
                 && note.fflags & libc::NOTE_EXIT != 0
             {
-                PARENT_EXIT
-            } else {
-                i32::from(NO_WATCH)
+                status = PARENT_EXIT;
             }
-        } else {
-            i32::from(NO_WATCH)
-        };
+        }
         // SAFETY: terminate the whole helper without waiting on locks held by the decoder.
         unsafe { libc::_exit(status) }
     })?;
@@ -251,6 +230,8 @@ fn check(
 
 #[cfg(test)]
 mod tests {
+    use core_foundation::{boolean::CFBoolean, dictionary::CFDictionary, string::CFString};
+
     use super::*;
 
     #[test]

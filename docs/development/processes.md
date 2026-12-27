@@ -551,9 +551,8 @@ The brain package's `picture-helper` feature builds `kumochi-picture`, not anoth
 the Keychain-enabled brain. Neither the app nor its packager starts it. Diagrams still show
 as code and attaching is off.
 
-Before reading stdin the helper checks its live code against the picture identifier for an
-edition allowed by `AppleIds::admitted` (currently Dev only)
-(exit 75 on refusal), requires the App Sandbox entitlement on the running task and exactly
+Before reading stdin the helper checks its live code against the edition's picture identifier
+from `AppleIds::admitted` (exit 75 on refusal). It requires App Sandbox on the task and exactly
 `com.apple.security.app-sandbox = true` in the signature (76), then tries to bind a TCP
 listener on `127.0.0.1:0`. Only `EPERM` passes this live check (77 on any other result).
 App Sandbox alone allows children. The helper refuses a real or effective root user, sets its
@@ -563,9 +562,8 @@ lower the limit for other apps. It also sets and verifies both `RLIMIT_CPU` limi
 seconds for a drawing, 15 for sealing. It requires the default, unblocked `SIGXCPU` (79 on
 failure). CPU time doesn't cover a blocked pipe.
 
-The helper registers `NOTE_EXIT` for `getppid()` and checks the parent again before reading.
-It refuses PID 1, a changed parent or a failed watch (80). The watch ends the process on
-parent exit (81), even mid-request or mid-decode. It doesn't authenticate the parent.
+It registers `NOTE_EXIT` for `getppid()` and checks again. PID 1, a changed parent or a failed
+watch means refusal (80). Parent exit ends the helper (81), even mid-decode.
 
 On refusal the helper exits without reading or replying. Otherwise it serves one existing
 pipe exchange: `--svg-worker` with system Helvetica and Menlo, or `--seal-worker`.
@@ -573,11 +571,12 @@ pipe exchange: `--svg-worker` with system Helvetica and Menlo, or `--seal-worker
 Each supplies its own checks and fonts. If fonts are missing, Windows can still draw
 shapes; the Mac helper refuses the drawing.
 
-The shell must check the running child before sending the first byte. A suspended child
-could be stranded before starting its watch if the shell died before resuming it. The
-trade-off: the program at that path has already run, without our picture data, by the
-time we can refuse it. If the installation was replaced, checking the live image can't
-prove that no earlier program passed on a copy of a pipe.
+The disabled shell adapter starts the fixed nested helper in a new session with an empty
+environment, two one-way sockets and null stderr. It checks the live edition IDs, common Apple
+Development team, hardened runtime, exact grants and footprint before handing out either socket.
+A refusal needs a confirmed reap. A suspended start risks stranding the child if the shell dies
+before resume. Instead, the program at that path has already run without picture data at refusal.
+Checking the live image can't prove no earlier program passed on a pipe if the install was replaced.
 
 The `picture_worker` test in `macos.yml` needs a fresh GitHub-hosted Mac: launching the ad-hoc
 signed helper can create a protected container. Copies with no entitlement, an extra grant
@@ -610,10 +609,10 @@ profile, not measurement**. Other privacy and file permissions can still deny ac
 The profile also permits reading any file's details, such as size and dates, and
 reading and writing the Trash.
 
-Before enabling either feature the shell must own starts, deadlines and retirement, enforce
-the format limits and watch physical footprint about every millisecond, killing above 256 MiB
-for drawing or 512 MiB for sealing. That's a watch, not a hard cap: a process can overshoot
-between samples. Erase will need an edition lock and must stay incomplete while any worker
+After format limits, one owner watches physical footprint about every millisecond, killing on a
+failed sample or above 256 MiB for drawing or 512 MiB for sealing. This is a watch, not a hard
+cap. Zero during teardown requires a reap at the next poll. Only a timely reply and clean exit
+count. Ending wakes both sockets. Erase needs an edition lock and must stay incomplete while a worker
 holds it, even a stopped orphan. See [container removal](mac-dev-bundle.md#picture-helper-container).
 
 ### Resource command receipts

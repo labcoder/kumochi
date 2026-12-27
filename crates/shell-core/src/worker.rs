@@ -7,8 +7,6 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::platform::contained;
-
 /// Ends a call to a worker early: what it waits on is cancelled, a started worker is ended, and
 /// the call returns that it was cancelled. Its clones cancel the same call.
 #[derive(Clone, Default)]
@@ -116,15 +114,12 @@ pub(crate) trait End: Sync {
     fn end(&self);
     /// Whether the worker exited within `wait`.
     fn ended_within(&self, wait: Duration) -> bool;
-}
 
-impl End for contained::Ender {
-    fn end(&self) {
-        contained::Ender::end(self);
-    }
-
-    fn ended_within(&self, wait: Duration) -> bool {
-        contained::Ender::ended_within(self, wait)
+    fn accept_seal(&self, _: &Stop, grace: Duration) -> bool {
+        if !self.ended_within(grace) {
+            self.end();
+        }
+        true
     }
 }
 

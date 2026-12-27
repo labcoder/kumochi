@@ -12,8 +12,7 @@ use super::mac_exit::ExitWitness;
 use super::mac_group::{Group, before};
 use super::{DEADLINE, bytes, disposable_host, platform::BUSY, queued, worker};
 
-#[path = "platform/footprint.rs"]
-#[expect(unsafe_code, reason = "sample the live helper's physical footprint")]
+#[path = "../../../shell-core/src/platform/unix/contained/footprint.rs"]
 mod footprint;
 
 pub(super) fn parent_loss(staging: &Path, helper: &Path, request: &[u8]) {

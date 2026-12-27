@@ -246,8 +246,15 @@ fn exchange(
         Err(Cut::Lost) => Err(SealError::Lost),
         Err(Cut::Stopped) => Err(stop.stopped()),
     };
-    if result.is_err() || !end.ended_within(REAP) {
+    if result.is_err() {
         end.end();
+    } else if !end.accept_seal(stop, REAP) {
+        end.end();
+        return Err(if stop.left().is_none() {
+            stop.stopped()
+        } else {
+            SealError::Lost
+        });
     }
     result
 }

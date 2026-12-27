@@ -1,0 +1,192 @@
+use std::ffi::OsStr;
+use std::io;
+use std::net::Shutdown;
+use std::os::fd::OwnedFd;
+use std::path::Path;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
+use std::sync::{Arc, OnceLock};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use kumochi_process::{SigningInfo, sandbox_only, spawn_lock_until};
+use kumochi_protocol::constants::{AppleIds, PICTURE_EXE, ProductIdentity};
+
+use super::child::Darwin;
+use super::pair::{self, ShellEnds};
+use crate::platform::child::{Exit, Observation, Os};
+use crate::platform::{ContainedChild, ContainedWorker, macos::bundle_contents};
+
+mod footprint;
+
+const SAMPLE: Duration = Duration::from_millis(1);
+const REAP: Duration = Duration::from_secs(2);
+const ENABLED: bool = false;
+
+#[derive(Debug)]
+pub(crate) struct Ender {
+    stop: SyncSender<()>,
+    pipes: ShellEnds,
+    reaped: Arc<OnceLock<bool>>,
+}
+
+impl Ender {
+    pub(crate) fn end(&self) {
+        let _already_ending = self.stop.try_send(());
+        for pipe in [&self.pipes.control, &self.pipes.data] {
+            if let Err(error) = pipe.shutdown(Shutdown::Both)
+                && error.kind() != io::ErrorKind::NotConnected
+            {
+                tracing::error!(kind = ?error.kind(), "picture pipe shutdown failed");
+            }
+        }
+    }
+
+    pub(crate) fn ended_within(&self, wait: Duration) -> bool {
+        let start = Instant::now();
+        while self.reaped.get().is_none() && start.elapsed() < wait {
+            thread::sleep(wait.saturating_sub(start.elapsed()).min(SAMPLE));
+        }
+        self.reaped.get().is_some()
+    }
+
+    pub(crate) fn succeeded(&self) -> bool {
+        self.reaped.get() == Some(&true)
+    }
+}
+
+pub(crate) fn start(
+    worker: &ContainedWorker<'_>,
+    remaining: &dyn Fn() -> Option<Duration>,
+) -> io::Result<ContainedChild> {
+    if !ENABLED {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    let ids = AppleIds::admitted(ProductIdentity::ACTIVE).ok_or(io::ErrorKind::Unsupported)?;
+    let exe = std::env::current_exe()?;
+    let nested = format!("Helpers/{PICTURE_EXE}.app/Contents/MacOS/{PICTURE_EXE}");
+    let path = bundle_contents(&exe)
+        .ok_or(io::ErrorKind::NotFound)?
+        .join(nested);
+    if worker.exe != path {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    let args = [OsStr::new(worker.arg)];
+    start_with(&path, &args, worker.memory, remaining, |pid| {
+        SigningInfo::development_child(pid, ids.shell, ids.picture)
+            .and_then(|info| info.entitlements())
+            .is_some_and(|grants| sandbox_only(&grants))
+    })
+}
+
+fn start_with(
+    path: &Path,
+    args: &[&OsStr],
+    memory: usize,
+    remaining: &dyn Fn() -> Option<Duration>,
+    admit: impl FnOnce(libc::pid_t) -> bool,
+) -> io::Result<ContainedChild> {
+    let spawn = spawn_lock_until(remaining)?;
+    let (pipes, ends) = pair::pairs()?;
+    pipes.control.shutdown(Shutdown::Read)?;
+    pipes.data.shutdown(Shutdown::Write)?;
+    let stdin = OwnedFd::from(pipes.control.try_clone()?).into();
+    let stdout = OwnedFd::from(pipes.data.try_clone()?).into();
+    let mut child = Darwin::new(path, args, ends)?;
+    remaining().ok_or(io::ErrorKind::Interrupted)?;
+    let pid = child.spawn_picture()?;
+    let mut owner = Owner {
+        child,
+        pid,
+        memory,
+        reaped: Arc::default(),
+        detached: false,
+    };
+    drop(spawn);
+    let live = || owner.within_budget().is_some_and(|n| n > 0);
+    let admitted = live() && admit(pid) && live();
+    let (stop, requested) = mpsc::sync_channel(1);
+    let end = Ender {
+        stop,
+        pipes,
+        reaped: Arc::clone(&owner.reaped),
+    };
+    thread::Builder::new()
+        .name("picture worker".into())
+        .spawn(move || owner.watch(&requested))?;
+    if admitted && remaining().is_some() {
+        return Ok(ContainedChild { stdin, stdout, end });
+    }
+    end.end();
+    if !end.ended_within(REAP) {
+        return Err(io::Error::other("picture worker exit unconfirmed"));
+    }
+    if admitted {
+        return Err(io::ErrorKind::Interrupted.into());
+    }
+    Err(io::ErrorKind::PermissionDenied.into())
+}
+
+struct Owner {
+    child: Darwin,
+    pid: libc::pid_t,
+    memory: usize,
+    reaped: Arc<OnceLock<bool>>,
+    detached: bool,
+}
+
+impl Owner {
+    fn within_budget(&self) -> Option<usize> {
+        footprint::read(self.pid).ok().filter(|&n| n <= self.memory)
+    }
+
+    fn watch(&mut self, requested: &Receiver<()>) {
+        self.detached = true;
+        let mut exiting = false;
+        loop {
+            match self.child.poll() {
+                Observation::Reaped(exit) => {
+                    self.reaped.set(exit == Exit::Code(0)).expect("sole reaper");
+                    return;
+                }
+                Observation::Running if !exiting => match self.within_budget() {
+                    Some(n) => exiting = n == 0,
+                    None => return,
+                },
+                _ => return,
+            }
+            if requested.recv_timeout(SAMPLE) != Err(RecvTimeoutError::Timeout) {
+                return;
+            }
+        }
+    }
+}
+
+impl Drop for Owner {
+    fn drop(&mut self) {
+        if self.reaped.get().is_some() {
+            return;
+        }
+        if !self.child.auto_reaps()
+            && let Err(error) = self.child.kill()
+        {
+            tracing::error!(kind = ?error.kind(), "picture worker retirement failed");
+        }
+        let by = Instant::now() + REAP;
+        loop {
+            match self.child.poll() {
+                Observation::Reaped(_) => {
+                    self.reaped.set(false).expect("sole reaper");
+                    return;
+                }
+                Observation::Lost => break,
+                _ if Instant::now() < by => thread::sleep(SAMPLE),
+                _ if self.detached => thread::sleep(Duration::from_millis(100)),
+                _ => break,
+            }
+        }
+        tracing::error!("picture worker exit unconfirmed");
+    }
+}
+
+#[cfg(test)]
+mod tests;
