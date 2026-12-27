@@ -33,6 +33,7 @@ impl Capturer for Fake {
         _: u32,
         _: u64,
         deadline: Deadline,
+        _: &std::sync::Arc<crate::screen::JobPhase>,
         frame: &mut RawFrame,
     ) -> Result<(Acquired, PhysicalRect), Failure> {
         let knobs = &self.0;
@@ -109,6 +110,7 @@ impl Rig {
             8,
             1,
             expires,
+            &Arc::default(),
             &mut self.screen.frame,
         )?;
         self.screen.acquired(

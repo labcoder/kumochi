@@ -382,6 +382,7 @@ fn shot_on(
         shell,
         excluded,
         deadline,
+        &Arc::default(),
         &mut frame,
     )
 }
@@ -477,6 +478,50 @@ fn a_content_callback_after_the_stop_submits_nothing() {
     let fake = Arc::new(fake);
     assert_eq!(shot(&fake, SHORT, LONG), Err(Refusal::Expired.into()));
     assert_eq!(fake.counts(), [1, 1, 0, 0]);
+}
+
+/// A job the worker drops or retires while its content query is out, or while the callback is
+/// still preparing, takes no screenshot once the callback goes on, long before its deadline.
+/// The fake's callback is held until the test has ended the job, as the actor does. Mutation:
+/// let the chain keep a phase of its own.
+#[test]
+fn a_job_ended_while_its_callback_is_out_takes_no_screenshot() {
+    for (query, prepare, counts) in [
+        (Query::AfterStop, Prepare::Ready, [1, 1, 0, 0]),
+        (Query::Answer, Prepare::AfterStop, [2, 1, 1, 0]),
+    ] {
+        let mut fake = Fake::new();
+        (fake.query, fake.prepare) = (query, prepare);
+        let fake = Arc::new(fake);
+        let phase = Arc::<JobPhase>::default();
+        let (native, job) = (Arc::clone(&fake), Arc::clone(&phase));
+        let shot = std::thread::spawn(move || {
+            let deadline = Deadline::new(Instant::now() + LONG, native.stamp, left);
+            let mut frame = RawFrame::default();
+            capturer(&native).capture_display(
+                PhysicalPoint([1, 1]),
+                NAMED,
+                9,
+                3,
+                deadline,
+                &job,
+                &mut frame,
+            )
+        });
+        let out = if prepare == Prepare::AfterStop {
+            &fake.prepares
+        } else {
+            &fake.queries
+        };
+        while out.load(Ordering::SeqCst) == 0 {
+            std::thread::yield_now();
+        }
+        phase.end();
+        fake.expired();
+        assert_eq!(shot.join().unwrap(), Err(Refusal::Expired.into()));
+        assert_eq!(fake.counts(), counts);
+        assert!(!phase.live() && !phase.commit(), "it stays ended");
+    }
 }
 
 #[test]
@@ -688,7 +733,15 @@ fn a_display_that_inherits_the_named_ones_rectangle_before_the_first_read_refuse
     let deadline = Deadline::new(Instant::now() + LONG, fake.stamp, left);
     let mut frame = RawFrame::default();
     assert_eq!(
-        capturer.capture_display(PhysicalPoint([17, 1]), NAMED, 9, 3, deadline, &mut frame),
+        capturer.capture_display(
+            PhysicalPoint([17, 1]),
+            NAMED,
+            9,
+            3,
+            deadline,
+            &Arc::default(),
+            &mut frame
+        ),
         Err(Refusal::DisplayChanged.into())
     );
     assert_eq!(fake.counts(), [0, 0, 0, 0]);
@@ -733,7 +786,15 @@ fn a_release_that_names_no_display_refuses_before_any_request() {
     let deadline = Deadline::new(Instant::now() + LONG, fake.stamp, left);
     let mut frame = RawFrame::default();
     assert_eq!(
-        capturer.capture_display(PhysicalPoint([1, 1]), None, 9, 3, deadline, &mut frame),
+        capturer.capture_display(
+            PhysicalPoint([1, 1]),
+            None,
+            9,
+            3,
+            deadline,
+            &Arc::default(),
+            &mut frame
+        ),
         Err(Refusal::DisplayChanged.into())
     );
     assert_eq!(fake.counts(), [0, 0, 0, 0]);
@@ -772,6 +833,7 @@ fn a_1x_display_beside_a_2x_one_is_captured_at_96_dpi() {
             9,
             3,
             deadline,
+            &Arc::default(),
             &mut frame,
         )
         .expect("a frame");

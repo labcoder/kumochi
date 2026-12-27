@@ -8,7 +8,7 @@ use kumochi_protocol::frame;
 use kumochi_protocol::geometry::{DisplayId, PhysicalPoint, PointerPath, VisibleTrail};
 use serde::{Deserialize, Serialize};
 
-use super::capture::{Capturer, Deadline, Failure, Screen};
+use super::capture::{Capturer, Deadline, Failure, JobPhase, Screen};
 use super::client::Holds as Kind;
 use super::context::ScreenContext;
 use super::elements::{ElementTree, OpenElements, Wake};
@@ -193,6 +193,7 @@ struct Capture {
     received: Instant,
     ink: ReleaseInk,
     expired: bool,
+    phase: std::sync::Arc<JobPhase>,
 }
 
 /// Serves a detached brain's worker on stdin/stdout, after the caller initializes content-free
@@ -389,6 +390,7 @@ fn run(
                                 if let Some(Ok(reader)) = &mut screen.reader {
                                     reader.set_shell_pid(ticket.shell_pid());
                                 }
+                                let phase = std::sync::Arc::<JobPhase>::default();
                                 let job = Job {
                                     key,
                                     frame: std::mem::take(&mut screen.frame),
@@ -397,6 +399,7 @@ fn run(
                                     shell: ticket.shell_pid(),
                                     excluded,
                                     deadline,
+                                    phase: std::sync::Arc::clone(&phase),
                                 };
                                 match native.begin(job) {
                                     None => {
@@ -408,6 +411,7 @@ fn run(
                                             received,
                                             ink,
                                             expired: false,
+                                            phase,
                                         });
                                     }
                                     Some(mut job) => {
@@ -465,6 +469,9 @@ fn run(
                                 expires = None;
                                 if let Some(pending) = &mut capturing {
                                     pending.expired = false;
+                                    // Its result is thrown away below; this keeps the platform
+                                    // from taking a screenshot for it at all.
+                                    pending.phase.end();
                                 }
                                 screen.clear();
                             }

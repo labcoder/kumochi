@@ -144,6 +144,8 @@ struct Fake {
     /// Taken by the first capture that reaches it.
     completion: Option<Failure>,
     sampled: mpsc::Sender<thread::ThreadId>,
+    /// Whether each capture's job had ended by the time its gates let it through.
+    ended: mpsc::Sender<bool>,
     _local: Rc<()>,
 }
 /// A display the shell named that the fake doesn't find under the point.
@@ -159,6 +161,7 @@ impl Capturer for Fake {
         _: u32,
         _: u64,
         _: Deadline,
+        phase: &std::sync::Arc<crate::screen::JobPhase>,
         frame: &mut RawFrame,
     ) -> Result<(Acquired, PhysicalRect), Failure> {
         if let Some(gate) = self.foreground.take() {
@@ -172,6 +175,7 @@ impl Capturer for Fake {
         if let Some(gate) = self.capture.take() {
             gate.wait();
         }
+        self.ended.send(!phase.live()).unwrap_or_default();
         if point == PhysicalPoint([-1, 1]) || display == GONE {
             return Err(Refusal::DisplayChanged.into());
         }
@@ -256,6 +260,7 @@ struct Rig {
     scrubbed: mpsc::Receiver<Vec<u8>>,
     masks: mpsc::Receiver<MaskSink>,
     sampled: mpsc::Receiver<thread::ThreadId>,
+    ended: mpsc::Receiver<bool>,
     clock: Arc<Mutex<Instant>>,
     /// Capturers the worker opened.
     opened: Arc<std::sync::atomic::AtomicUsize>,
@@ -291,6 +296,7 @@ impl Rig {
         let (audit, scrubbed) = mpsc::channel();
         let (report, masks) = mpsc::channel();
         let (sample, sampled) = mpsc::channel();
+        let (end, ended) = mpsc::channel();
         let clock = Arc::new(Mutex::new(Instant::now()));
         let time = Arc::clone(&clock);
         let opened = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -326,6 +332,7 @@ impl Rig {
                         audit: audit.clone(),
                         completion,
                         sampled: sample.clone(),
+                        ended: end.clone(),
                         _local: Rc::new(()),
                     }))
                 },
@@ -372,6 +379,7 @@ impl Rig {
             scrubbed,
             masks,
             sampled,
+            ended,
             clock,
             opened,
             done,
@@ -470,6 +478,7 @@ fn a_stamp_that_expires_inside_pong_beats_a_current_nonfatal_completion() {
                     audit: audit.clone(),
                     completion: Some(failure),
                     sampled: sampled.clone(),
+                    ended: mpsc::channel().0,
                     _local: Rc::new(()),
                 }))
             },
@@ -511,6 +520,9 @@ fn a_stamp_that_expires_inside_pong_beats_a_current_nonfatal_completion() {
     }
 }
 
+/// A drop or a retirement taken while the capture is still out also ends its job, so the
+/// platform submits no screenshot for it once its native work goes on. Mutation: clear only the
+/// actor's own state.
 #[test]
 fn drop_and_retire_are_accepted_during_foreground_or_capture_and_no_ack_precedes_scrub() {
     for phase in ["foreground", "capture"] {
@@ -546,6 +558,11 @@ fn drop_and_retire_are_accepted_during_foreground_or_capture_and_no_ack_precedes
                 "no early Ack"
             );
             release.send(()).unwrap();
+            assert_eq!(
+                rig.ended.recv_timeout(PATIENCE),
+                Ok(true),
+                "{phase}, {control}: the job ended before its native work went on"
+            );
             assert_eq!(
                 rig.reply(),
                 (1, Reply::Refused(Refusal::Stale)),
