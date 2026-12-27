@@ -454,6 +454,16 @@ It blocks, so it runs off the UI thread:
   Attributes are read before the open through a handle with no data access, so the open can't
   fetch a placeholder's content, and checked again on the handle, whose checks also refuse a
   device. The length comes from that handle.
+- The Mac reader stays off at the same gate as the worker, before any file access. Kumochi
+  doesn't download or read an online-only or network file, but macOS itself may contact a
+  server while looking up a path the person picked. The short-lived reader thread disables
+  automatic downloads and verifies the setting before looking up the path. It uses
+  the local video's no-link open and checks the handle for a local volume, a regular file,
+  one name and downloaded content. It takes the length from that handle. A Mac open can't
+  exclude writers like Windows' share mode: at EOF it checks the name without following links
+  and checks the same handle's identity, length, flags, link count and change and modification
+  times again. A mismatch or failed check discards the bytes as `Changed`. There is no second
+  data open. This detects observed changes, not a snapshot guarantee.
 - A length over 25 MiB is `InputTooLarge`, and an empty file `UnsupportedFormat`, before anything
   is read. It reads exactly that many bytes, 64 KiB at a time, into one `ExcludedBytes` buffer,
   checking the deadline between reads, then reads once more. A file that ends early, or has more
@@ -461,11 +471,11 @@ It blocks, so it runs off the UI thread:
   `InputTooLarge`.
 - The open and the reads run on their own thread, which opens nothing once the deadline has
   passed or the seal was cancelled, and the caller waits for it only until then. Then that
-  thread's blocking open or read is cancelled (`CancelSynchronousIo` on Windows), again every
+  thread's blocking open or read is cancelled on Windows (`CancelSynchronousIo`), again every
   10 ms for up to 50 ms until the thread ends, since a cancel between two calls finds nothing,
   and the caller gets `TimedOut` or `Cancelled`. A `SealCancel` from any thread wakes that wait, and the
   worker's watchdog below, at once.
-  An open or read the OS can't cancel, such as a stalled disk served by a user-mode driver, ends
+  Mac has no matching cancellation call. An open or read the OS can't cancel ends
   on its own later; what it read is zeroed then. Until it ends, another intake is `Busy`
   and starts no thread, so stalled readers don't pile up. The deadline also bounds the seal,
   the worker's start included.
@@ -648,6 +658,9 @@ After format limits, one owner watches physical footprint about every millisecon
 failed sample or above 256 MiB for drawing or 512 MiB for sealing. This is a watch, not a hard
 cap. Zero during teardown stops sampling, not polling for exit. The caller's deadline and exit
 grace still apply. Only a timely reply and clean exit count. Ending wakes both sockets.
+If the Mac shell loses custody of the child, can't start its owner thread and still can't
+confirm exit after 2 s, or can't start the slot's exit waiter, it keeps the drawing slot
+until restart. Further diagrams stay as code.
 Erase needs an edition lock and must stay incomplete while a worker
 holds it, even a stopped orphan. See [container removal](mac-dev-bundle.md#picture-helper-container).
 

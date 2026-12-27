@@ -9,12 +9,12 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use kumochi_process::{SigningInfo, sandbox_only, spawn_lock_until};
-use kumochi_protocol::constants::{AppleIds, PICTURE_EXE, ProductIdentity};
+use kumochi_protocol::constants::{AppleIds, ProductIdentity};
 
 use super::child::Darwin;
 use super::pair::{self, ShellEnds};
 use crate::platform::child::{Exit, Observation, Os};
-use crate::platform::{ContainedChild, ContainedWorker, Unreaped, macos::bundle_contents};
+use crate::platform::{ContainedChild, ContainedWorker, Unreaped, picture_path};
 
 mod footprint;
 
@@ -36,7 +36,9 @@ impl Ender {
             (&self.pipes.control, Shutdown::Write),
             (&self.pipes.data, Shutdown::Read),
         ] {
-            if let Err(error) = pipe.shutdown(open) {
+            if let Err(error) = pipe.shutdown(open)
+                && error.kind() != io::ErrorKind::NotConnected
+            {
                 tracing::error!(kind = ?error.kind(), "picture pipe shutdown failed");
             }
         }
@@ -64,10 +66,7 @@ pub(crate) fn start(
     }
     let ids = AppleIds::admitted(ProductIdentity::ACTIVE).ok_or(io::ErrorKind::Unsupported)?;
     let exe = std::env::current_exe()?;
-    let nested = format!("Helpers/{PICTURE_EXE}.app/Contents/MacOS/{PICTURE_EXE}");
-    let path = bundle_contents(&exe)
-        .ok_or(io::ErrorKind::NotFound)?
-        .join(nested);
+    let path = picture_path(&exe)?;
     if worker.exe != path {
         return Err(io::ErrorKind::PermissionDenied.into());
     }

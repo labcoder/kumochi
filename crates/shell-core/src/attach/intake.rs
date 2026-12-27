@@ -42,18 +42,23 @@ pub fn seal_file(
     deadline: Instant,
     cancel: &SealCancel,
 ) -> Result<Attachment, SealError> {
+    if !crate::platform::CAPS_WORKERS {
+        return Err(SealError::Unavailable);
+    }
     let stop = Stop {
         deadline,
         cancel: cancel.clone(),
     };
+    let input = load(path, &stop)?;
+    seal_until(worker, fit, &input, &stop)
+}
+
+pub(super) fn load(path: &Path, stop: &Stop) -> Result<ExcludedBytes, SealError> {
     let path = path.to_owned();
     let reading = stop.clone();
-    let input = until(&READING, &stop, move || {
-        let (file, len) = picked::open(&path)
-            .inspect_err(|error| tracing::warn!(?error, "a picked file wasn't opened"))?;
-        read(file, len, &reading)
-    })?;
-    seal_until(worker, fit, &input, &stop)
+    until(&READING, stop, move || {
+        crate::platform::read_picked(&path, |file, len| read(file, len, &reading))
+    })
 }
 
 /// Runs `intake` on its own thread, unless `stop` has come by the time it starts, and waits for it

@@ -2,6 +2,7 @@
 use std::io;
 
 /// No checked open of a picked file here: intake fails closed.
+#[cfg(not(target_os = "macos"))]
 pub(crate) mod picked {
     use std::fs::File;
     use std::path::Path;
