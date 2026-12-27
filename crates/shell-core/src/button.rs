@@ -1,6 +1,6 @@
-//! The button's look and motion, defined once for both shells (Buttons v2).
+//! The button's look and motion, defined once (Buttons v2).
 //!
-//! Each shell's button reads these and draws them with its own framework: five kinds, each with
+//! The shell's button reads these and draws them with its framework: five kinds, each with
 //! a face at rest, under the pointer and pressed, in Day and in Dusk, and one disabled face and
 //! focus ring per look. Motion is the timing of the changes between faces; nothing runs at rest.
 

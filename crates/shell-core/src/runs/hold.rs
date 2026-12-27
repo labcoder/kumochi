@@ -63,9 +63,8 @@ pub enum ScreenNotice<'a> {
     OwnModel,
 }
 
-/// What the current target runs on, as far as a hold's screen is concerned. The nsh shell reads it
-/// from [`Runs::screen_target`], the chat's committed answer; only the frozen GPUI shell builds
-/// it from the thread list's row, through [`ScreenTarget::from_list_row`].
+/// What the current target runs on, as far as a hold's screen is concerned. The shell reads it
+/// from [`Runs::screen_target`], the chat's committed answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScreenTarget<'a> {
     /// The recipient, and its catalog name for `ModelCantSee`. `own` means the chat's
@@ -96,18 +95,6 @@ impl<'a> ScreenTarget<'a> {
             slug: &choice.model,
             name: settings.default_model_name(),
             own: false,
-        }
-    }
-
-    /// The frozen GPUI shell's target, from the thread list's row: `row` is the row's choice,
-    /// none for a new target or a row not read on this connection, which counts as the default.
-    // shortcut: the list row isn't the committed answer, so GPUI can name the default for a
-    // target on another model; the brain refuses that capture (#484). Goes with GPUI (OSC-874).
-    pub fn from_list_row(settings: &'a Settings, row: Option<&ModelChoice>) -> Self {
-        match settings.default_model_choice() {
-            _ if settings.own_model(row) => Self::OwnModel,
-            Some(choice) => Self::default_model(settings, choice),
-            None => Self::Unsettled,
         }
     }
 }

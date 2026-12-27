@@ -348,7 +348,7 @@ impl Shell {
         }
     }
 
-    /// Reads the speech lease by GPUI's rule: a busy owner keeps only a lease still live for this
+    /// Reads the speech lease: a busy owner keeps only a lease still live for this
     /// pair, and the pump wakes again after a doubling backoff, or else at the lease's end.
     pub(super) fn read_speech(&mut self, now: Instant) {
         let session = self.session.as_ref().map(Session::generation);
@@ -572,7 +572,7 @@ impl Shell {
     }
 
     /// What a press from `panel` does at `now`. Speech counts unless a focused panel other than
-    /// the typing panel takes the press itself, as GPUI's `speaking` has it.
+    /// the typing panel takes the press itself.
     pub(in crate::platform::shell) fn escape_decision(&self, panel: Panel, now: Instant) -> Escape {
         let speaking = matches!(panel, Panel::Open | Panel::Closed) && self.speaking(now).is_some();
         let runs = self.chat.runs();

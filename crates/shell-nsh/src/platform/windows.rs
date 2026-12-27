@@ -1,4 +1,4 @@
-//! The shell on Windows: the GPUI shell's start-up, then `NativeShell`'s Windows app running the
+//! The shell on Windows: its start-up, then `NativeShell`'s Windows app running the
 //! shared root with this backend's window markers, and this backend's answers to the root's calls.
 
 #[expect(
@@ -160,7 +160,7 @@ impl super::Host for Windows {
     }
 }
 
-/// The GPUI shell's own start: the same lock and log, so the two shells exclude each other.
+/// The start: the instance lock, then the log.
 fn start(launch: Result<Launch, LaunchError>) -> Result<(Launch, InstanceLock), ExitCode> {
     if constants::SCOPED_GATE
         && (launch.is_err()

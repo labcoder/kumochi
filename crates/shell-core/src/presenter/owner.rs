@@ -1,7 +1,6 @@
 //! The drawing owner's sequencing: the order a paint is acknowledged in, the scene watchdog's
 //! arming, the dispatch of the presenter's effects, the connection's end and the frame step,
-//! behind a port the shell implements, so nothing here imports its UI framework. The GPUI shell's
-//! port is `overlay::driver::Driver` (docs/development/presence.md).
+//! behind a port the shell implements, so nothing here imports its UI framework.
 
 use std::time::{Duration, Instant};
 

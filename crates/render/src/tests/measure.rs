@@ -1,4 +1,4 @@
-//! The system's measure: the GPUI measure's bounds and refusals, its line and wrap rule on a
+//! The system's measure: its bounds and refusals, its line and wrap rule on a
 //! family the system ships (Segoe UI on Windows, Helvetica Neue on the Mac), and no label left in
 //! it or printed from it.
 

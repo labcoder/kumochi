@@ -1,4 +1,4 @@
-//! The preparation worker's text measure on DirectWrite or Core Text, with the GPUI measure's
+//! The preparation worker's text measure on DirectWrite or Core Text, with its
 //! bounds and refusals (docs/development/render.md).
 
 use std::fmt;

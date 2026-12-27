@@ -1,6 +1,6 @@
 //! The renderer's drawing host, driven by its receipts: when to open, count, hide and retire it,
-//! and what the capture lease must hear. The GPUI overlay keeps its own `Visibility`; both follow
-//! the rules in presence.md, "The drawing host".
+//! and what the capture lease must hear. The rules are
+//! in presence.md, "The drawing host".
 
 use std::{cell::RefCell, fmt, time::Instant};
 

@@ -1,5 +1,5 @@
 //! The drawing as the shell shows it: at most four scenes of steps, and the recovery that
-//! restores them on each connection. Plain state, no GPUI, so every rule is unit-tested.
+//! restores them on each connection. Plain state, so every rule is unit-tested.
 //!
 //! `Scenes` is authoritative: a shown scene it doesn't name goes. A named scene's snapshot
 //! arrives in chunks and installs whole, only on the connection that described it and only if no

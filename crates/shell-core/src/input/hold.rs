@@ -43,7 +43,6 @@ pub enum InputReason {
 #[derive(Clone, Copy, Debug)]
 enum Recognition {
     Deadline,
-    Scheduled,
     Repeat,
     Release,
 }
@@ -169,7 +168,6 @@ impl Fence {
                 edge: Edge::Down, ..
             } => Recognition::Repeat,
             Event::Key { edge: Edge::Up, .. } => Recognition::Release,
-            Event::Scheduled => Recognition::Scheduled,
             _ => Recognition::Deadline,
         };
         let mut delivery = self.settle(reduced.effects, reduced.cancelled, by, session);
@@ -673,7 +671,6 @@ mod tests {
         let mut at = Instant::now();
         for threshold in [
             Event::Deadline,
-            Event::Scheduled,
             Event::Key {
                 key: Key::ChordSecond,
                 edge: Edge::Down,

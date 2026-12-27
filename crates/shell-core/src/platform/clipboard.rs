@@ -37,7 +37,7 @@ pub type KeyClipboardResult = Result<Zeroizing<String>, ClipboardRefusal>;
 
 /// Whether the key row offers Paste: every Windows build, release included, and on the Mac only
 /// the Dev debug build made for the owner's acceptance run, until the signed paste checks admit
-/// the product. The GPUI shell's own Paste doesn't ask.
+/// the product.
 pub fn key_paste_admitted() -> bool {
     Build::this().admits()
 }
@@ -110,7 +110,7 @@ impl KeyClipboardRead {
 
     #[cfg(all(target_os = "macos", feature = "key-paste-acceptance"))]
     pub fn capture() -> Result<Self, ClipboardRefusal> {
-        // A GPUI build that unifies the feature still lacks the admitted Dev first-light build.
+        // Another build that unifies the feature still isn't the admitted Dev first-light build.
         if !key_paste_admitted() {
             return Err(ClipboardRefusal::Unsupported);
         }

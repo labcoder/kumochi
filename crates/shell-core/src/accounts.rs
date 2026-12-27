@@ -1,4 +1,4 @@
-//! Authoritative account snapshots and one-shot intents, independent of GPUI and transport.
+//! Authoritative account snapshots and one-shot intents, independent of the window and transport.
 
 use crate::link::LinkEvent;
 use kumochi_protocol::message::{
@@ -6,7 +6,7 @@ use kumochi_protocol::message::{
     SavedSignInFailure, SettingsView, UserError,
 };
 
-use crate::strings::{Strings, Text};
+use crate::strings::Text;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum StatusLine<'a> {
@@ -251,16 +251,6 @@ impl Accounts {
                 },
             },
         }
-    }
-
-    pub fn status_identity(&self, strings: &Strings) -> Option<String> {
-        let Some(AccountView::SignedIn { email, .. }) = &self.view else {
-            return None;
-        };
-        Some(email.as_ref().map_or_else(
-            || strings.get(Text::AccountIdentity),
-            |email| email.as_str().to_owned(),
-        ))
     }
 
     /// The error to show in the account row, if the status doesn't already say it.

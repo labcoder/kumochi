@@ -1,5 +1,5 @@
 //! The expression layer: a mood picks a target pose, and the animator eases toward it and
-//! yields the frame the rasteriser draws. Kumo is still unless something engages it: entering
+//! yields the frame the shell draws. Kumo is still unless something engages it: entering
 //! engagement blinks once, and only the voice moods move continuously while they last. With
 //! reduced motion nothing moves at all.
 //!

@@ -1,4 +1,4 @@
-//! One microphone generation's collection authority, independent of GPUI delivery.
+//! One microphone generation's collection authority, independent of UI delivery.
 //!
 //! Only an admitted, running generation whose UI receipt was accepted may collect.
 //! Native release/reset and link loss revoke it before deferred UI work; deadlines
@@ -322,7 +322,7 @@ pub(in crate::platform) fn copy_batch(
     }
 }
 
-/// Native input closes this atomic fence without borrowing GPUI.
+/// Native input closes this atomic fence without borrowing UI state.
 #[derive(Clone, Debug, Default)]
 pub struct CollectionGate {
     state: Arc<AtomicU64>,

@@ -1,5 +1,5 @@
-//! The app's button, Buttons v2: five kinds in two sizes, drawn from `kumochi_shell_core::button`,
-//! the tokens the GPUI shell's button reads too.
+//! The app's button, Buttons v2: five kinds in two sizes, drawn from
+//! `kumochi_shell_core::button`'s tokens.
 //!
 //! The button is a group: its face, a layer under the label, takes the group's hover and press,
 //! and the button itself sinks on a press and springs back on release; a link, text alone, takes

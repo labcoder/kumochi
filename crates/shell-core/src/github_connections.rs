@@ -1,4 +1,4 @@
-//! Session-fenced GitHub snapshots and explicit one-shot intents, without transport or GPUI.
+//! Session-fenced GitHub snapshots and explicit one-shot intents, without transport or a window.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};

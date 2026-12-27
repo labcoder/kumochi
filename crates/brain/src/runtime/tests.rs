@@ -674,7 +674,7 @@ impl<S: AsyncRead + AsyncWrite> Shell<S> {
         }
     }
 
-    /// The next data frame shown by the GPUI shell, which credits work without displaying it.
+    /// The next data frame a shell shows; one that only credits work isn't displayed.
     async fn data(&mut self) -> DataToShell {
         loop {
             let message = self.data_frame().await;

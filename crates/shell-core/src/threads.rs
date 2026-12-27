@@ -1,4 +1,4 @@
-//! The threads panel's page state, independent of GPUI and the connection transport.
+//! The threads panel's page state, independent of the window and the connection transport.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::{cell::RefCell, rc::Rc};

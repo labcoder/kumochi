@@ -1,4 +1,4 @@
-//! Session-fenced Claude Code account controls, without transport or GPUI state.
+//! Session-fenced Claude Code account controls, without transport or UI state.
 
 use kumochi_protocol::message::{ClaudeCodeView, ConnectionOp};
 

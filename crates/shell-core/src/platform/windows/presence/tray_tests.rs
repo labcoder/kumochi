@@ -241,7 +241,7 @@ fn a_kept_owner_hides_on_deactivation_and_ends_at_give_back_or_the_next_menu() {
     assert!(!alive_at_next_menu.get(), "the next menu ends it first");
 }
 
-/// Without the opt-in, as for GPUI's tray, every pick ends the menu's owner with the menu, as
+/// Without the opt-in, every pick ends the menu's owner with the menu, as
 /// before OSC-1761, and the owner never hides itself on deactivation. Mutations: hand over by
 /// default; hide every owner on deactivation.
 #[test]

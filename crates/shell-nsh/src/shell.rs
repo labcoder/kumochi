@@ -619,7 +619,7 @@ impl Shell {
     }
 
     /// One delivered frame: its credit on its own connection, then a refusal of the scene a call
-    /// draws on. A refusal the mailbox won't take seals the connection, as in the GPUI shell.
+    /// draws on. A refusal the mailbox won't take seals the connection.
     fn frame(&mut self, generation: u64, naming: Option<Naming<'_>>, bytes: u32) -> Option<Act> {
         let Scenes::Refused(refuser) = &mut self.scenes else {
             return None;
