@@ -51,7 +51,8 @@ flowchart LR
   its location in the daily log. A record that fails to format is dropped whole, never written in part.
 - **Losses are counted, not waited on.** A full queue, a contended or oversize record, a write or
   open failure each counts and drops that record. The queue bound is its capacity, not a bound on
-  total loss. The panic line can be omitted too (inside the sink, after close or a refusal).
+  total loss. The panic hook retries a contended log lock for up to 50 ms. Longer contention,
+  a panic inside the sink, close or a refusal can cost both the record and the location line.
 - **Failures.** A failed open on rollover isn't retried that day. An admission refusal from the
   folder is terminal: nothing more is written. A start that can't open the first file, spawn the
   writer or install the subscriber fails and leaves no file owner behind.

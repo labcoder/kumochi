@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use time::{Date, OffsetDateTime};
 use tracing_subscriber::field::RecordFields;
@@ -295,11 +295,18 @@ impl<L: Log> Writer<L> {
             cell.counts.add(Count::PanicOmitted, 1);
             return;
         };
-        if cell.stop.load(Ordering::Acquire) || cell.refused.load(Ordering::Acquire) {
-            cell.counts.add(Count::PanicOmitted, 1);
-            return;
+        let by = Instant::now() + Duration::from_millis(50);
+        let mut current = cell.current.try_lock();
+        while matches!(current, Err(TryLockError::WouldBlock))
+            && !cell.stop.load(Ordering::Acquire)
+            && !cell.refused.load(Ordering::Acquire)
+            && Instant::now() < by
+        {
+            let left = by.saturating_duration_since(Instant::now());
+            thread::sleep(Duration::from_millis(1).min(left));
+            current = cell.current.try_lock();
         }
-        let Ok(current) = cell.current.try_lock() else {
+        let Ok(current) = current else {
             cell.counts.add(Count::PanicOmitted, 1);
             return;
         };
