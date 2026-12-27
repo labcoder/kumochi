@@ -1,5 +1,13 @@
 //! Win32 Job Objects, `AppContainer` profiles and the starts that use them.
 
+// kumochi-protocol also builds for the host, where Cargo omits target flags under --target.
+#[cfg(all(
+    target_arch = "x86_64",
+    target_env = "msvc",
+    not(any(doc, doctest, target_feature = "crt-static"))
+))]
+compile_error!("x64 Windows builds require -C target-feature=+crt-static from .cargo/config.toml");
+
 use std::io;
 use std::os::windows::io::{FromRawHandle as _, OwnedHandle};
 

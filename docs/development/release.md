@@ -40,6 +40,8 @@ brain's dependencies resolve with NativeShell's feature requests, and the task s
 as `kumochi.exe`, the name the brain admits.
 
 The shell and brain link the C runtime statically on x64 MSVC, including Gate builds.
+Build from inside the checkout so Cargo reads `.cargo/config.toml`. If you override
+`RUSTFLAGS`, keep `-C target-feature=+crt-static` or `kumochi-process` won't build.
 Starting Kumochi needs no separate Visual C++ install. A security fix to the linked runtime
 requires rebuilding and updating Kumochi. The optional [voice DLLs](voice-natives.md)
 still need the system's Visual C++ Redistributable.

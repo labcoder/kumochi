@@ -3,6 +3,9 @@
 Kumochi runs as two processes. On Windows, the brain runs its helpers inside Job Objects so that
 nothing in those jobs can outlive it.
 
+Both programs depend on `kumochi-process`. Its Windows module refuses x64 MSVC builds
+without the [static C runtime](release.md#windows-installer), including Gate builds.
+
 Executable names come from `protocol::constants`: `kumochi.exe` and `kumochid.exe` on Windows,
 `kumochi` and `kumochid` elsewhere, matching Cargo's native output. Each process resolves the
 other beside its own executable, never through PATH. Only the executable names differ;

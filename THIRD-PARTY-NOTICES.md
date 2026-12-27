@@ -1,5 +1,12 @@
 # Third-party source notices
 
+## Microsoft C runtime (Windows)
+
+The Windows shell and brain include [Microsoft C runtime](https://learn.microsoft.com/en-us/cpp/c-runtime-library/crt-library-features)
+code linked statically from the Visual C++ build tools and Windows SDK. Microsoft's
+[toolchain terms](https://visualstudio.microsoft.com/license-terms/) apply to that code.
+Kumochi does not bundle the Visual C++ Redistributable.
+
 ## NativeShell
 
 `kumochi-shell-nsh` links [NativeShell v0.9.0](https://github.com/longbridge/nsh/tree/v0.9.0)

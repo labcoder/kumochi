@@ -1360,8 +1360,8 @@ copy of the test binary labelled low runs at low integrity and can't open the ro
 folder or the DLL for write-attributes, write-data, delete, write-DAC or write-owner.
 
 The brain [links its C runtime statically](release.md#windows-installer). The voice DLLs
-still import the system's VC++ runtime. Don't install an app-local copy: the speech worker
-refuses a runtime loaded from outside the system folder with `Conflict`.
+still need the system's VC++ runtime. A copy beside the brain doesn't help: the worker
+resolves those imports from `System32` only.
 
 ### The speech worker
 
