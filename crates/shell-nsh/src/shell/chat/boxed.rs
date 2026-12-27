@@ -110,10 +110,12 @@ pub(crate) enum BoxInput {
 }
 
 impl BoxInput {
-    /// A press as its box posts it, on the thread that heard it: with the screen ticked, the
-    /// input counter is read, then the pointer and its display, so a slow read can't make an old
-    /// aim look fresh. The pump takes the press later and reads neither: the pointer may be on
-    /// another display by then.
+    /// A press as its box posts it, on `NativeShell`'s engine thread, where the app hears the
+    /// press: with the screen ticked, the input counter is read, then the pointer and its
+    /// display, so a slow read can't make an old aim look fresh. The pump takes the press later
+    /// and reads neither: the pointer may be on another display by then. The system's own thread
+    /// heard the key or click one queue earlier, so a pointer that crosses displays before the
+    /// engine hears the press names the later one.
     pub(crate) fn aimed(
         mut self,
         counter: Option<fn() -> i64>,

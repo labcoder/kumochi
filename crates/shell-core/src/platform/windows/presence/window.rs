@@ -148,7 +148,8 @@ pub fn pointed() -> Option<([i32; 2], Option<DisplayId>)> {
 }
 
 /// Every monitor, read now; none when Windows can't list them or one leaves meanwhile. It can take
-/// milliseconds, so never on a thread that draws.
+/// milliseconds, so never on the thread that hears the keys. A typed press with the screen ticked
+/// pays it twice through [`pointed`], on `NativeShell`'s engine thread, where that is accepted.
 #[must_use]
 pub fn monitors() -> Option<Vec<Monitor>> {
     extern "system" fn list(monitor: HMONITOR, _: HDC, _: *mut RECT, listed: LPARAM) -> BOOL {

@@ -223,6 +223,14 @@ impl Shell {
 }
 
 #[cfg(test)]
+impl Seen {
+    /// The counter, pointer and display its press read as it was posted.
+    pub(crate) fn aim_for_tests(self) -> Option<(u64, ReleasePointer, Option<DisplayId>)> {
+        self.aim
+    }
+}
+
+#[cfg(test)]
 impl Shell {
     /// The box's picture as its view would show it now.
     pub(crate) fn seen_for_tests(&self) -> Seen {

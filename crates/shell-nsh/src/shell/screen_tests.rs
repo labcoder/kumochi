@@ -5448,10 +5448,10 @@ fn a_pictured_press_is_stamped_before_its_pointer_is_read() {
     assert_eq!(release.t_qpc, u64::try_from(BASE).expect("positive"));
 }
 
-/// H1: a pictured press is stamped and aimed as its box posts it, so one that waits in the
-/// pump's queue while the pointer moves to another display still names the display it was made
-/// on, at the time it was made, and the brain can refuse it for its age. Nothing it carries
-/// prints where the pointer was. Mutations: stamp it as the pump takes it; aim an unticked press.
+/// H1: a pictured press is stamped and aimed as its box posts it, on the engine's thread, so one
+/// that waits in the pump's queue while the pointer moves to another display still names the
+/// display it was posted on, at the time it was posted, and the brain can refuse it for its age.
+/// Nothing it carries prints where the pointer was. Mutations: stamp it as the pump takes it; aim an unticked press.
 #[test]
 fn a_pictured_press_names_the_display_it_was_made_on_however_long_it_queues() {
     use chat::boxed::BoxInput;
