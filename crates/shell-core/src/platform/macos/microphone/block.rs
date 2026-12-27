@@ -78,12 +78,6 @@ impl Context {
         }
     }
 
-    /// What a malformed cycle leaves, for the worker's tests.
-    #[cfg(test)]
-    pub(super) fn fault_for_tests(&self) {
-        self.fault.fetch_max(FORMAT, Ordering::AcqRel);
-    }
-
     pub(super) fn valid_cycles(&self) -> u64 {
         self.valid_cycles.load(Ordering::Acquire)
     }
@@ -204,6 +198,12 @@ mod tests {
     use super::{Context, IoBlock, on_io};
     use crate::platform::microphone::{CollectionGate, Generation, MicError};
     use crate::platform::unix::ring::Stamp;
+
+    impl Context {
+        pub(in super::super) fn fault_for_tests(&self) {
+            cycle_with(self, 0, 0, None, &both());
+        }
+    }
 
     /// 50 Hz mono, four-frame cycles: two 16-byte slots.
     fn context() -> (CollectionGate, Arc<Context>) {
