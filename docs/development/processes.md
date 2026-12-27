@@ -493,15 +493,17 @@ It blocks, so it runs off the UI thread:
 - A refused or failed open or read says why, as `Unreadable` with an `Unread` reason the composer
   can turn into advice: `Missing`, `NotHere` (a placeholder, an offline file, a share or mapped
   drive, or an unreachable server or share, Windows errors 53 and 67), `NotAFile` (a folder,
-  link or device), `InUse` (another app is writing it, or has locked a range a read met, 32 and
+  device or Windows link), `Linked` (a Mac image with a second name or a link in the path),
+  `InUse` (another app is writing it, or has locked a range a read met, 32 and
   33), `Denied`, `Changed` or `Failed`. The reason carries no path.
 - Elsewhere the open fails closed, as `Unavailable`.
 
 ### The sealing worker
 
-The shell seals a picked image in `kumochid --seal-worker`, its own child and never the brain's,
-so the image stays with the shell until Send. `shell-core::attach::seal_in_worker` blocks, so it
-runs off the UI thread:
+The shell starts its own child with `--seal-worker`: the brain executable on Windows and
+[the nested picture helper](#the-dormant-mac-picture-helper) on Mac, still off. The image
+stays with the shell until Send. `shell-core::attach::seal_in_worker` blocks, so it runs
+off the UI thread. On Windows:
 
 - It starts the worker with `Job::spawn_contained_until` in the edition's `SEAL_CONTAINER`
   profile (a test passes its own through `SealWorker::in_profile`), an AppContainer with no
@@ -559,16 +561,17 @@ runs off the UI thread:
 - The shell's own starts (the brain, Gate) take `kumochi_process::spawn_lock` too, so the brain
   can't inherit a worker's pipe ends while they're inheritable. shell-core's and shell-nsh's
   `clippy.toml` ban an unlocked `Command::spawn`, `output` or `status`, as the brain's does.
-- Elsewhere the shell has no contained worker, so sealing fails closed with `Unavailable`; there
-  is no in-process fallback.
+
+Where the contained worker isn't enabled, sealing fails closed with `Unavailable`. There
+is no in-process fallback.
 
 ### The drawing worker
 
 The shell draws an SVG that [the check](svg-check.md) passed, a model's own or one written from a
-Mermaid flowchart, in `kumochid --svg-worker`, through
+Mermaid flowchart, in the same executable as sealing with `--svg-worker`, through
 `shell-core::svg_draw::draw_in_worker`. Chat calls it only while `DIAGRAM_PICTURES` is on
 ([shell-nsh.md](shell-nsh.md)). It starts, contains and
-ends its worker as sealing does (`shell-core::worker`), with these differences:
+ends its worker as sealing does (`shell-core::worker`). On Windows:
 
 - Its profile is the edition's `SVG_CONTAINER`, and its job commits at most 256 MiB.
 - One worker runs at a time in the whole shell. Its slot is taken before the start and freed only

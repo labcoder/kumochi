@@ -277,6 +277,7 @@ texts! {
     TypedScreenNotReady => "typed-screen-not-ready",
     TypedScreenWindow => "typed-screen-window",
     TypedScreenImage => "typed-screen-image",
+    TypedScreenImages => "typed-screen-images",
     TypedScreenRecording => "typed-screen-recording",
     TypedScreenKeys => "typed-screen-keys",
     TypedScreenReopen => "typed-screen-reopen",
@@ -306,15 +307,22 @@ texts! {
     AttachRemovedChanged => "attach-removed-changed",
     AttachRemovedReconnected => "attach-removed-reconnected",
     AttachRemovedCameBack => "attach-removed-came-back",
+    AttachSeveralRemovedChanged => "attach-several-removed-changed",
+    AttachSeveralRemovedReconnected => "attach-several-removed-reconnected",
+    AttachSeveralRemovedCameBack => "attach-several-removed-came-back",
+    AttachFileWhy => "attach-file-why",
+    AttachOthersKept => "attach-others-kept",
     AttachOpen => "attach-open",
-    AttachReplace => "attach-replace",
+    AttachAnother => "attach-another",
     AttachOffOffline => "attach-off-offline",
     AttachOffModelUnknown => "attach-off-model-unknown",
     AttachOffNoModel => "attach-off-no-model",
     AttachOffTextOnly => "attach-off-text-only",
     AttachOffPreparing => "attach-off-preparing",
+    AttachOffCapturing => "attach-off-capturing",
     AttachOffPicking => "attach-off-picking",
     AttachOffScreen => "attach-off-screen",
+    AttachOffFull => "attach-off-full",
     AttachWindowTitle => "attach-window-title",
     AttachWindowTypes => "attach-window-types",
     AttachPreparing => "attach-preparing",
@@ -322,9 +330,13 @@ texts! {
     AttachStop => "attach-stop",
     AttachChooseAgain => "attach-choose-again",
     AttachContinue => "attach-continue",
+    AttachContinueSeveral => "attach-continue-several",
     AttachHint => "attach-hint",
+    AttachImages => "attach-images",
     AttachReady => "attach-ready",
     AttachReadyUnsure => "attach-ready-unsure",
+    AttachReadySeveral => "attach-ready-several",
+    AttachReadySeveralUnsure => "attach-ready-several-unsure",
     MessageSend => "message-send",
     MessageSendAsking => "message-send-asking",
     MessageSendPicking => "message-send-picking",
@@ -595,6 +607,14 @@ texts! {
     AboutVersion => "about-version",
     AboutHelp => "about-help",
     AboutSource => "about-source",
+    ReportProblem => "report-problem",
+    ReportHelp => "report-help",
+    ReportCopyAddress => "report-copy-address",
+    ReportCopyDetails => "report-copy-details",
+    ReportMailFailed => "report-mail-failed",
+    ReportAttach => "report-attach",
+    ReportSubject => "report-subject",
+    ReportDetails => "report-details",
     AboutLicenses => "about-licenses",
     AboutLicense => "about-license",
     AboutNotices => "about-notices",
@@ -1374,6 +1394,17 @@ impl Strings {
         self.format(Text::AboutVersion.id(), Some(&args))
     }
 
+    /// The complete text offered to the clipboard and the mail app.
+    pub fn report_details(&self) -> String {
+        let mut args = FluentArgs::new();
+        args.set("build", kumochi_protocol::BUILD_ID);
+        args.set("system", std::env::consts::OS);
+        args.set("version", kumochi_logging::platform::system_version());
+        args.set("architecture", std::env::consts::ARCH);
+        self.format(Text::ReportDetails.id(), Some(&args))
+            .replace('\n', "\r\n")
+    }
+
     /// A text that names the assistant as well as the product.
     pub fn with_names(&self, text: Text, assistant: &str) -> String {
         let mut args = FluentArgs::new();
@@ -1672,18 +1703,45 @@ impl Strings {
         self.format("privacy-local-screenshots", Some(&args))
     }
 
-    /// What the chip of the attached image `file` says: which model takes it, once that's known.
-    pub fn attached(&self, file: &str, model: Option<&str>) -> String {
+    /// What the chip of the attached image `file` says: which it is of several, and which model
+    /// takes it, once that's known.
+    pub fn attached(&self, file: &str, [at, count]: [usize; 2], model: Option<&str>) -> String {
         let mut args = FluentArgs::new();
         args.set("file", file);
-        let text = match model {
-            Some(model) => {
-                args.set("model", model);
-                Text::AttachReady
-            }
-            None => Text::AttachReadyUnsure,
+        args.set("at", at);
+        args.set("count", count);
+        if let Some(model) = model {
+            args.set("model", model);
+        }
+        let text = match (count > 1, model.is_some()) {
+            (false, true) => Text::AttachReady,
+            (false, false) => Text::AttachReadyUnsure,
+            (true, true) => Text::AttachReadySeveral,
+            (true, false) => Text::AttachReadySeveralUnsure,
         };
         self.format(text.id(), Some(&args))
+    }
+
+    /// A text that names an attached image's `file`.
+    pub fn with_file(&self, text: Text, file: &str) -> String {
+        let mut args = FluentArgs::new();
+        args.set("file", file);
+        self.format(text.id(), Some(&args))
+    }
+
+    /// Why `file`, one of several, couldn't be attached.
+    pub fn file_why(&self, file: &str, why: Text) -> String {
+        let mut args = FluentArgs::new();
+        args.set("file", file);
+        args.set("why", self.get(why));
+        self.format(Text::AttachFileWhy.id(), Some(&args))
+    }
+
+    /// That a message has as many images as it may.
+    pub fn images_full(&self) -> String {
+        let mut args = FluentArgs::new();
+        args.set("count", kumochi_protocol::message::MAX_IMAGES);
+        self.format(Text::AttachOffFull.id(), Some(&args))
     }
 
     /// A text that names the service behind a connection.

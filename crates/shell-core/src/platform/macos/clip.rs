@@ -9,7 +9,7 @@ use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::Path;
 
 use crate::attach::Unread;
-use crate::platform::clip::{real_folders, why};
+use crate::platform::clip::{check_folders, why};
 
 /// The SDK's `SF_DATALESS`, which libc doesn't declare: a cloud file or folder whose content isn't
 /// here, and which reading or looking into would fetch.
@@ -17,17 +17,20 @@ const DATALESS: u32 = 0x4000_0000;
 
 /// Opens `path` for reading.
 pub(crate) fn open(path: &Path) -> Result<File, Unread> {
-    open_checked(path).map(|(file, _)| file)
+    open_checked(path, Unread::NotAFile).map(|(file, _)| file)
 }
 
 /// shortcut: the folders are looked at by path, so one swapped for a link meanwhile could be looked
 /// into, though the open refuses it. Hold each open, as Windows does, if a look alone could do harm.
-pub(super) fn open_checked(path: &Path) -> Result<(File, Metadata), Unread> {
-    real_folders(path, |folder, listed| {
+pub(super) fn open_checked(path: &Path, linked: Unread) -> Result<(File, Metadata), Unread> {
+    check_folders(path, linked, |folder, listed| {
         downloaded(listed.st_flags())?;
         on_this_device(folder)
     })?;
     let listed = std::fs::symlink_metadata(path).map_err(|error| why(&error))?;
+    if listed.is_symlink() {
+        return Err(linked);
+    }
     playable(&listed)?;
     // `O_NOFOLLOW_ANY` (macOS 11) fails on a link anywhere on the path, so a folder swapped for one after the
     // check above isn't followed. `O_NONBLOCK` keeps a pipe swapped in from blocking the open.
@@ -36,7 +39,7 @@ pub(super) fn open_checked(path: &Path) -> Result<(File, Metadata), Unread> {
         .custom_flags(libc::O_NOFOLLOW_ANY | libc::O_NONBLOCK | libc::O_NOCTTY)
         .open(path)
         .map_err(|error| match error.raw_os_error() {
-            Some(libc::ELOOP) => Unread::NotAFile,
+            Some(libc::ELOOP) => linked,
             _ => why(&error),
         })?;
     let opened = file.metadata().map_err(|error| why(&error))?;

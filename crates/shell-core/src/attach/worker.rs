@@ -1,4 +1,4 @@
-//! Sealing in a worker process: the shell sends the picked bytes to `kumochid --seal-worker`,
+//! Sealing in a worker process: the shell sends the picked bytes to the picture worker,
 //! which decodes them where a codec's crash or runaway allocation can't reach the shell, and
 //! reads back a sealed JPEG or a refusal. A deadline, cancel or broken reply requests an end;
 //! on Mac the owner may still be reaping after a failure returns. Never call on the UI thread.
@@ -70,6 +70,8 @@ pub enum Unread {
     NotHere,
     /// It isn't a regular file: a folder, a link or a device.
     NotAFile,
+    /// A picked image has another hard link or a symbolic link in its path.
+    Linked,
     /// Another app has it open for writing.
     InUse,
     /// This user can't read it.
@@ -89,7 +91,7 @@ pub(super) fn excluded(len: usize) -> io::Result<ExcludedBytes> {
     ExcludedBytes::zeroed(len).map_err(|_| io::ErrorKind::OutOfMemory.into())
 }
 
-/// Where a sealing worker runs: the brain's executable, in a container profile.
+/// The sealing executable and its Windows container profile.
 #[derive(Clone, Copy, Debug)]
 pub struct SealWorker<'a> {
     exe: &'a Path,
@@ -97,7 +99,7 @@ pub struct SealWorker<'a> {
 }
 
 impl<'a> SealWorker<'a> {
-    /// The brain's `exe`, in the product's seal profile.
+    /// The brain executable on Windows, the nested picture helper on Mac.
     #[must_use]
     pub fn new(exe: &'a Path) -> Self {
         Self {

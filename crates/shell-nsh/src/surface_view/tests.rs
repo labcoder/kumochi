@@ -7,6 +7,32 @@ use super::*;
 use crate::platform::shell::chat::attach::Seen;
 
 #[test]
+fn the_file_picker_reply_needs_retirement_and_logs_a_loss_without_the_choice() {
+    use kumochi_shell_core::presenter::fixture::logged_at;
+
+    let path = PathBuf::from("private-picture.png");
+    let chosen = || Ok(Some(path.clone()));
+    assert!(matches!(file_picker_reply(true, chosen()), FilePicked::File(p) if p == path));
+    assert!(matches!(
+        file_picker_reply(true, Ok(None)),
+        FilePicked::Cancelled
+    ));
+    assert!(matches!(
+        file_picker_reply(true, Err("private".into())),
+        FilePicked::Failed
+    ));
+    let log = logged_at(tracing::Level::WARN, || {
+        assert!(matches!(
+            file_picker_reply(false, chosen()),
+            FilePicked::Lost
+        ));
+    });
+    assert_eq!(log.lines().count(), 1);
+    assert!(log.contains("screenshots disabled until restart"));
+    assert!(!log.contains("private"));
+}
+
+#[test]
 fn a_settings_section_follows_the_selected_tab_to_each_host() {
     let runtime = Runtime::default();
     let _entered = runtime.enter();

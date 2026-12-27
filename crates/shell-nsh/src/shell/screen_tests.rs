@@ -4620,7 +4620,7 @@ fn an_image_sheet_waits_for_pending_and_revoked_but_published_capture() {
     typed.shell.chat_settle(now);
     assert_eq!(
         typed.shell.composer_for_tests().unwrap().image.unwrap().off,
-        Some(kumochi_shell_core::attach::NoPick::Preparing)
+        Some(kumochi_shell_core::attach::NoPick::Capturing)
     );
     assert!(!ask_image_sheet(&mut typed, now));
     let lease = typed.covered(now);

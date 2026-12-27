@@ -13,6 +13,8 @@ use nsh_core::element::{
     canvas, computed, dynamic, element_ref, px, view, when,
 };
 
+use nsh_core::LiveRegion;
+
 use crate::platform::attach_view::{Attaching, GLYPH, chip_pill, glyph_button};
 use crate::platform::shell::chat::compose::{self, Composer};
 use crate::platform::shell::chat::pick::ModelShown;
@@ -123,7 +125,13 @@ fn screen_chip(said: impl Fn() -> String + Copy + 'static, remove: impl Fn() + '
         .size(px(GLYPH))
         .flex_shrink_0();
     let words = || catalog().get(Text::TypedScreenChip).into();
-    let pill = chip_pill(mark, words, said, || Text::TypedScreenRemove, remove);
+    let heard = (words, said, || LiveRegion::Polite);
+    let pill = chip_pill(
+        mark,
+        heard,
+        || catalog().get(Text::TypedScreenRemove),
+        remove,
+    );
     view()
         .flex_row()
         .mx(px(8.0))

@@ -126,9 +126,9 @@ chat-page-failed = Couldn't load messages.
 chat-older-failed = Couldn't load earlier messages.
 chat-newer-failed = Couldn't load newer messages.
 chat-try-again = Try again
-chat-try-again-without-image = Try again without the image
+chat-try-again-without-image = Try again without images
 chat-ask-again = Ask again
-chat-ask-again-without-image = Ask again without the image
+chat-ask-again-without-image = Ask again without images
 chat-sending = Sending…
 chat-asked-again-below = Asked again below
 chat-try-again-written-for-local = You wrote this for the model on this computer. Press Try again to send it to { $model }.
@@ -249,6 +249,7 @@ typed-screen-not-ready = Your screen isn't ready to include yet.
 typed-screen-setting = Your screen can't be included until your screen setting is saved.
 typed-screen-window = Your screen can't be included while Chat is open as a window.
 typed-screen-image = Remove the image first to include your screen.
+typed-screen-images = Remove the images first to include your screen.
 typed-screen-recording = Your screen can't be included until you allow Screen Recording in Settings.
 typed-screen-keys = Your screen can't be included until you allow Input Monitoring in Settings.
 typed-screen-reopen = Your screen can't be included until you quit and reopen { $app }.
@@ -260,13 +261,13 @@ typed-screen-chip = Your screen
 typed-screen-remove = Don't include your screen
 typed-screen-ready = When you send this message, one screenshot of your screen goes to { $model } with it.
 typed-screen-ready-unsure = When you send this message, one screenshot of your screen goes with it.
-# A press while the box holds an attached image that can't go with it.
-attach-not-ready = The image isn't ready to send yet. Nothing was sent.
+# A press while the box holds attached images that can't go with it.
+attach-not-ready = What you attached isn't ready to send yet. Nothing was sent.
 attach-picking = Finish choosing an image first. Nothing was sent.
-attach-choose = Choose an image, or continue without it. Nothing was sent.
-attach-other = The image changed as you sent. Check it, then send again. Nothing was sent.
-attach-in-task = An image is waiting in this task. Open the task to send or remove it.
-attach-working = Stop the task first to send your image.
+attach-choose = Choose an image, or continue without what's missing. Nothing was sent.
+attach-other = What you attached changed as you sent. Check it, then send again. Nothing was sent.
+attach-in-task = What you attached is waiting in this task. Open the task to send or remove it.
+attach-working = Stop the task first to send what you attached.
 # Why the box holds no image though one was attached. It stays until the user chooses.
 attach-too-large = That image is over 25 MB. Choose a smaller one.
 attach-not-an-image = That file isn't an image I can use. Choose a PNG, JPEG, GIF or WebP.
@@ -281,35 +282,47 @@ attach-failed = The image couldn't be attached. Try again, or choose another.
 attach-removed-changed = Image removed: a model or account changed. Choose it again to send it.
 attach-removed-reconnected = Image removed: the background process disconnected. Choose it again to send it.
 attach-removed-came-back = The image isn't attached any more. Choose it again to send it.
+attach-several-removed-changed = Images removed: a model or account changed. Choose them again to send them.
+attach-several-removed-reconnected = Images removed: the background process disconnected. Choose them again to send them.
+attach-several-removed-came-back = The images aren't attached any more. Choose them again to send them.
+# Which of several images couldn't be attached.
+attach-file-why = { $file }: { $why }
+attach-others-kept = The rest stayed attached.
 # The picture button, by what it does or why it's off.
 attach-open = Attach an image…
-attach-replace = Attach a different image…
+attach-another = Attach another image…
 attach-off-offline = Attach an image, unavailable while the background process isn't connected
 attach-off-model-unknown = Attach an image, unavailable until this chat's model is known
 attach-off-no-model = Attach an image, unavailable until this chat has a model
 attach-off-text-only = Attach an image, unavailable because images can't be sent to { $model }
 attach-off-preparing = Attach an image, unavailable while an image is being prepared
+attach-off-capturing = Attach an image, unavailable while a screenshot is being taken
 attach-off-picking = Attach an image, unavailable while a file window is open
 attach-off-screen = Attach an image, unavailable while this message includes your screen
+attach-off-full = Attach an image, unavailable because a message can have up to { $count } images
 # The system's file window: its title and the name of its file types.
 attach-window-title = Choose an image
 attach-window-types = Images
 attach-preparing = Preparing the image…
-attach-remove = Remove the image
-attach-stop = Stop preparing the image
+attach-remove = Remove { $file }
+attach-stop = Stop preparing { $file }
 attach-choose-again = Choose an image…
 attach-continue = Continue without it
-attach-hint = Write a message to go with the image
-# What a screen reader hears of the attached image.
+attach-continue-several = Continue without them
+attach-hint = Write a message to send
+# What a screen reader hears of the row of images, and of each one.
+attach-images = Attached images
 attach-ready = Image attached: { $file }. It goes to { $model } with your next typed message.
 attach-ready-unsure = Image attached: { $file }. It goes with your next typed message.
+attach-ready-several = Image { $at } of { $count } attached: { $file }. It goes to { $model } with your next typed message.
+attach-ready-several-unsure = Image { $at } of { $count } attached: { $file }. It goes with your next typed message.
 message-send = Send
 message-send-asking = Send, unavailable until you answer the question above
 message-send-picking = Send, unavailable while you choose an image
 message-send-preparing = Send, unavailable until the image is ready
-message-send-choose = Send, unavailable until you choose an image or continue without it
+message-send-choose = Send, unavailable until you choose an image or continue without what's missing
 message-send-model-unknown = Send, unavailable until this chat's model is known
-message-send-no-words = Send, unavailable until you write a message to go with the image
+message-send-no-words = Send, unavailable until you write a message
 message-send-offline = Send, unavailable while the background process isn't connected
 message-stop = Stop
 message-offline = Not connected to the background process. Your message stays here.
@@ -661,6 +674,24 @@ about-phonon = Phonon and Juniper voice
 about-supertonic = Supertonic voice
 about-lfm3-audio = LFM3-Audio voice
 about-open-failed = Couldn't open that. Try again.
+report-problem = Report a problem
+report-help = Opens an email draft with your { $app } version and system details. You choose whether to send it.
+report-copy-address = Copy address
+report-copy-details = Copy details
+report-mail-failed = Couldn't open your mail app. Copy the address and details instead.
+report-attach = You can attach a log or crash record yourself. Read it first.
+report-subject = { $app } problem report
+report-details =
+    What happened?
+
+    What did you expect?
+
+    { $app } { $build }
+    { $system ->
+        [windows] Windows
+        [macos] macOS
+       *[other] { $system }
+    } { $version } ({ $architecture })
 model-search = Search models
 model-choose = Choose a model
 model-pick-another = Pick another
@@ -842,7 +873,7 @@ screen-access-granted = macOS allows Screen Recording for this app.
 # task copies it as is.
 mac-microphone-usage = Kumo uses your microphone when you check it or hold to talk.
 show-screen-history = A screenshot of your screen may have been sent with this message. { $app } does not save the image in chat history.
-image-history = An image you attached may have been sent with this message. { $app } does not save the image in chat history.
+image-history = What you attached to this message may have been sent. { $app } does not save images in chat history.
 voice-restart-required = Speech input unavailable. Restart the app.
 voice-installed-failed = Installed · speech input unavailable
 voice-not-installed-failed = Not installed · speech input unavailable
@@ -1258,20 +1289,20 @@ error-local-off = No model on this computer is set up now. Add its server in Set
 error-local-not-answering = The model server on this computer isn’t answering. Start it, then try again.
 error-local-model-gone = The model chosen for this task isn't on this computer's model server now. Start that model, or choose another.
 error-local-unsent = The model changed, so this wasn't sent. You wrote it for the model on this computer.
-error-local-too-long = That message is too long for the model on this computer. Shorten it, or start the model with a larger context.
+error-local-too-long = That message is too long for the model on this computer. Shorten it, attach fewer images, or start the model with a larger context.
 error-local-remote = That model runs on Ollama's servers, not on this computer, so this wasn't sent.
 error-local-ollama-old = Kumochi needs Ollama { $ollama } or later. Update Ollama, then try again.
 error-local-unfinished = The request to the model on this computer didn’t finish.
 error-local-refused = The model on this computer didn’t accept that request.
 error-local-incomplete = The answer was cut short because it reached its length limit.
 error-local-unreadable = The answer from the model on this computer couldn’t be read.
-error-image-unreadable = I couldn't read the image as a picture this model can take. Attach it again.
-error-image-busy = Another image is still on its way. Attach this one again once it's done.
-error-image-model-changed = This chat's model changed after you attached the image, so I didn't send it. Check the model, then attach it again.
-error-image-model-cant-see = This chat's model can't take images. Choose one that can, then attach the image again.
-error-image-unavailable = The image couldn't go with your message, so I stopped it.
-error-image-screen-off = Showing the screen turned off, so I stopped this answer. The image you attached may already have reached the model.
-error-image-stopped = I could no longer confirm that this model can take your image, so I stopped this answer. The image may already have reached the model.
+error-image-unreadable = I couldn't read what you attached as pictures this model can take. Attach your images again.
+error-image-busy = Other images are still on their way. Attach yours again once they're done.
+error-image-model-changed = This chat's model changed after you attached images, so I didn't send them. Check the model, then attach them again.
+error-image-model-cant-see = This chat's model can't take images. Choose one that can, then attach your images again.
+error-image-unavailable = What you attached couldn't go with your message, so I stopped it.
+error-image-screen-off = Showing the screen turned off, so I stopped this answer. What you attached may already have reached the model.
+error-image-stopped = I could no longer confirm that this model can take images, so I stopped this answer. What you attached may already have reached the model.
 error-local-moved = This message was for a model on this computer that isn't available right now. Start that model, or choose another.
 error-not-repeatable = That message can't be sent again.
 
