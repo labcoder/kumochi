@@ -118,11 +118,7 @@ impl Check {
                 Error::Rejected(why) => Outcome::Rejected(why),
                 _ => Outcome::Unverified,
             })?;
-        let sealer = self
-            .session
-            .key_sealer
-            .as_ref()
-            .ok_or(Outcome::Unverified)?;
+        let sealer = self.session.key_sealer().ok_or(Outcome::Unverified)?;
         let body = &mut frame.0[kumochi_protocol::frame::HEADER_LEN..];
         if sealer
             .seal(body.try_into().expect("the packed body"))
@@ -167,7 +163,7 @@ impl Default for KeyEntry {
 
 impl Connections {
     pub(super) fn admit_key_entry(&mut self, session: &Session) {
-        if self.entry.enabled && session.key_sealer.is_some() && session.open() {
+        if self.entry.enabled && session.key_sealer().is_some() && session.open() {
             self.entry.admitted = Some(session.generation());
         }
     }
@@ -202,7 +198,7 @@ impl Connections {
         if !self.open
             || !self.key_entry().available
             || self.entry.check.is_some()
-            || session.key_sealer.is_none()
+            || session.key_sealer().is_none()
             || self.session != Some(session.generation())
             || !link.key_open(session)
             || !self.key.can_paste()

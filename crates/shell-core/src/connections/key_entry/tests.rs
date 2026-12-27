@@ -194,7 +194,7 @@ fn the_checked_control_server_protects_only_the_body_before_begin() {
         std::env::current_exe().unwrap()
     );
     let mut row = Row::new();
-    row.session.key_sealer = KeySealer::admitted(&client);
+    row.session = Session::detached_with_sealer(1, Incarnation(7), KeySealer::admitted(&client));
     row.begin();
     let Phase::Preparing(mut frame) = row.model.entry.check.unwrap().phase else {
         panic!("expected a protected draft");
@@ -203,7 +203,7 @@ fn the_checked_control_server_protects_only_the_body_before_begin() {
     assert_eq!(header, u32::try_from(BODY_LEN).unwrap().to_le_bytes());
     let binding = Binding::new(row.session.issue_session(), 1, Some(4)).unwrap();
     assert!(binding.check(body).is_err());
-    let Some(KeySealer::Windows(proof)) = row.session.key_sealer else {
+    let Some(KeySealer::Windows(proof)) = row.session.key_sealer() else {
         panic!("expected same-logon protection");
     };
     proof.open(body).unwrap();
@@ -214,8 +214,7 @@ fn the_checked_control_server_protects_only_the_body_before_begin() {
 fn a_pair_without_protection_never_takes_a_draft() {
     let mut row = Row::new();
     row.model.entry.admitted = None;
-    let mut unprotected = row.session.clone();
-    unprotected.key_sealer = None;
+    let unprotected = Session::detached_with_sealer(1, Incarnation(7), None);
     row.event(&LinkEvent::Connected(unprotected.clone()));
     assert!(!row.model.key_entry().available);
     assert!(row.lend().is_none());
@@ -229,7 +228,8 @@ fn a_pair_without_protection_never_takes_a_draft() {
 #[test]
 fn a_failed_seal_ends_the_pair_without_sending_begin() {
     let mut row = Row::new();
-    row.session.key_sealer = Some(KeySealer::Detached(Err(SealError)));
+    let refusal = KeySealer::Detached(Err(SealError));
+    row.session = Session::detached_with_sealer(1, Incarnation(7), Some(refusal));
     let (ticket, frame) = row.take();
     row.model.key_returned(&ticket, frame, row.now);
     assert!(!row.session.open());
