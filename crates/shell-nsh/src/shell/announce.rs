@@ -169,14 +169,15 @@ impl PeekVoice {
     }
 
     /// A screen reason speaks once per hold, an unsaved name once per opening.
-    pub(super) fn with_notice(
+    pub(super) fn announce(
         &mut self,
-        said: Option<Announcement>,
         key: &copy::Key<'_>,
+        event: Option<StatusEvent>,
         reason: Option<(GestureId, Text)>,
         heard: &mut Option<GestureId>,
-        keys_up: bool,
+        keys: super::KeysRole,
     ) -> Option<Announcement> {
+        let said = self.observe(key, event);
         let Self::Open {
             opening,
             live,
@@ -189,7 +190,7 @@ impl PeekVoice {
         let why = if let Some((hold, why)) = fresh {
             *heard = Some(hold);
             why
-        } else if keys_up && key.shows(Text::SettingsNotSaved) && !spoken.unsaved {
+        } else if keys.current.is_none() && key.shows(Text::SettingsNotSaved) && !spoken.unsaved {
             spoken.unsaved = true;
             Text::SettingsNotSaved
         } else {
