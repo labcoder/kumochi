@@ -1,4 +1,4 @@
-// Modified for Kumochi: inline context menus (docs/development/shell-nsh.md).
+// Modified for Kumochi: inline context menus and keyboard links (docs/development/shell-nsh.md).
 //! The decisions of pointer input the desktop backends share, over plain
 //! data: what a pointer going down may start along the views under it
 //! ([`Grab`]: touch listeners, pans, scroll drags, a pinch, `PRESSED`
@@ -1239,6 +1239,22 @@ pub fn presses_focused_control(
         )
 }
 
+/// A keyboard action on a link needs some of its text in sight. Otherwise
+/// this key only reveals the first stretch; it never goes to another control.
+pub fn link_ready<R: Copy>(
+    stretches: &[R],
+    visible: impl FnMut(&R) -> bool,
+    reveal: impl FnOnce(R),
+) -> bool {
+    if stretches.iter().any(visible) {
+        return true;
+    }
+    if let Some(&first) = stretches.first() {
+        reveal(first);
+    }
+    false
+}
+
 /// What a view on the way out from a secondary click is to its context
 /// menu ([`context_menu_target`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1363,6 +1379,30 @@ mod tests {
     fn menu(chain: &[&str]) -> Option<ContextMenuTarget> {
         let hops: Vec<_> = chain.iter().map(|s| hop(s)).collect();
         context_menu_target(&hops)
+    }
+
+    #[test]
+    fn inline_context_menu_ignores_hover_only_nested_spans() {
+        let link = |start, end, node, kind| {
+            let mut events = crate::EventMask::default();
+            events.set(kind, true);
+            crate::TextLink {
+                start,
+                end,
+                node,
+                events,
+                focus_stop: false,
+            }
+        };
+        let outer = link(0, 10, 2, EventKind::ContextMenu);
+        let hover = link(2, 8, 3, EventKind::MouseEnter);
+        let inner = link(3, 7, 4, EventKind::ContextMenu);
+        assert_eq!(context_link(&[outer, hover], 4).map(|l| l.node), Some(2));
+        assert_eq!(
+            context_link(&[outer, hover, inner], 4).map(|l| l.node),
+            Some(4)
+        );
+        assert!(context_link(&[outer, hover], 10).is_none());
     }
 
     #[test]

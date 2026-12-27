@@ -186,11 +186,12 @@ run: there's no list of versions.
   Claude Code's opener runs as a child of the launch, so it inherits this environment and the
   brain's jobs. On Windows no browser came up, either with its own `rundll32 url,OpenURL` or with
   `BROWSER` set to explorer.exe. The cause is unconfirmed (OSC-244).
-- **Ownership.** The lane's `Run` owns the job and the root process for both calls and questions.
-  It borrows the policy's `LaunchData` into `platform::Launch` with the executable, working folder,
-  stdio and jobs. The listener shares the job for the peer check, not the process handle.
-  `Run` still requires a Windows-style job. The Mac stand-in exercises the guard in tests,
-  not a production job or a bridge.
+- **Ownership.** Calls and questions borrow `LaunchData` into `platform::Launch` and use
+  `platform::claude::Run` to start, wait and end under the account lock. Windows nests the
+  run job in the brain job and keeps the process handle private. The listener shares only
+  the job for its peer check. The Mac test adapter owns a guard instead of a job. A guard
+  that couldn't start the program reports that nothing ran, so the lane can retry.
+  The Mac host stays off outside tests. There is no Mac bridge yet.
 
 ## Discovery and the lane
 
@@ -655,8 +656,8 @@ hears the current list if it isn't empty, and nothing before Claude Code's first
   `Start`, not a truncation or a stream failure. So does a send or seed refused before the seed
   once Claude Code's stdout has ended. A launch Kumochi withdrew itself reports `Launch`
   instead: the control's withdrawn flag tells it from a teardown that followed the process's
-  end. A seed Kumochi refused while the process ran, such as one whose picture grant closed,
-  stays `Launch` too. Text is forwarded, and at the end the round closes stdin, then sends
+  end. A seed refused under a closed picture grant stays `Launch` even if the refusal's teardown
+  has already closed stdout. Text is forwarded, and at the end the round closes stdin, then sends
   `Usage` and `Finished`.
 - **One report per attempt.** `take` and `warm` make each attempt's one `Report`. The start
   task reports its own failures; otherwise the `Report` moves into the round, which reports

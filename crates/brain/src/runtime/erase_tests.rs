@@ -186,6 +186,50 @@ fn fenced(brain: &mut Brain, request: u32) -> EraseKey {
     }
 }
 
+#[tokio::test]
+async fn a_prepared_hold_cannot_start_a_run_until_the_store_refuses_the_erase() {
+    use crate::context::Origin;
+    use crate::coordinator::HoldKey;
+    use kumochi_protocol::message::GestureId;
+
+    let scratch = Scratch::trusted("erase-prepared-hold");
+    let mut brain = erasable(&scratch);
+    let prepared = |brain: &Brain, gesture| {
+        let key = HoldKey {
+            epoch: brain.epoch,
+            gesture: GestureId(gesture),
+        };
+        let Ok(StoreOp::ReadHold(read)) = brain.coordinator.prepare_hold(
+            key,
+            None,
+            1,
+            brain.snapshot(Origin::Kumo),
+            Arc::default(),
+        ) else {
+            panic!("a prepared hold");
+        };
+        read.snapshot
+    };
+    let hold = prepared(&brain, 1);
+    let erase = fenced(&mut brain, 1);
+    assert_eq!(
+        brain.coordinator.submit_hold(hold, "before".into(), None),
+        Err(())
+    );
+    assert_eq!(brain.coordinator.current_run(), None);
+    assert_eq!(
+        brain.erase_checked(erase, Some(false)),
+        Some(vec![Effect::Control(answered(1, EraseState::Busy))])
+    );
+    let next = prepared(&brain, 2);
+    brain
+        .coordinator
+        .submit_hold(next, "after".into(), None)
+        .unwrap();
+    assert!(brain.coordinator.current_run().is_some());
+    brain.close().await;
+}
+
 /// A marker that failed answers Failed and lets the fence go only when none is read back; one
 /// written despite the failure keeps the fence and ends serving with Restarting.
 #[cfg(windows)]

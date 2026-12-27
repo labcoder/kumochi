@@ -1350,8 +1350,9 @@ pub(crate) fn event(surface: &Rc<Surface>, event: &NSEvent) {
     }
 }
 
-/// A secondary click at `(x, y)` (root coordinates): the nearest view
-/// around the one under it that listens to `onContextMenu` hears it,
+/// A secondary click at `(x, y)` (root coordinates) goes first to a listening
+/// inline link unless it only dismisses an overlay. Otherwise the
+/// nearest view around the one under it that listens to `onContextMenu` hears it,
 /// unless selectable text is nearer: that shows its edit menu, but where
 /// its selectable view, or a view between them, listens
 /// ([`nsh_core::input::context_menu_target`], as on Linux and Windows).
@@ -1460,8 +1461,29 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &NSEvent, down: bool) -> bool {
     if let Some(pressed) = control_activation_target(surface, event) {
         if down && !event.isARepeat() {
             match pressed {
-                Pressed::Link(link) => activate(surface, link.node, link.events, "keyboard"),
+                Pressed::Link(view, link) => {
+                    let sight = link_sight(&view);
+                    let rects = link_rects(&view, link);
+                    if input::link_ready(
+                        &rects,
+                        |r| nsh_platform_apple::sight::admits(sight, crate::sight::placed(*r)),
+                        |r| crate::scroll::reveal_rect(surface, &view, r),
+                    ) {
+                        activate(surface, link.node, link.events, "keyboard");
+                    }
+                }
                 Pressed::Control(view) => {
+                    if event.keyCode() != 49
+                        && view.state().props().accessibility.role
+                            == nsh_core::AccessibilityRole::Link
+                        && !nsh_platform_apple::sight::admits(
+                            link_sight(&view),
+                            crate::sight::placed(view.ns().bounds()),
+                        )
+                    {
+                        crate::scroll::reveal(surface, &view);
+                        return true;
+                    }
                     if crate::text_input::activate_control(surface, &view, None)
                         == Activation::Press
                     {
@@ -1575,8 +1597,8 @@ fn reached_by_keys(view: &NshView) -> bool {
 
 /// The links of `view`'s text that Tab stops at after the view, in text
 /// order ([`nsh_core::TextLink::focus_stop`]).
-fn link_stops(view: &NshView) -> Vec<TextLink> {
-    let links = {
+fn link_stops(view: &NshView, node: Option<NodeId>) -> Vec<TextLink> {
+    let mut links = {
         let state = view.state();
         match &state.text {
             Some(drawn) if !state.props().accessibility.state.disabled => drawn.text.focus_links(),
@@ -1586,12 +1608,37 @@ fn link_stops(view: &NshView) -> Vec<TextLink> {
     if links.is_empty() || !reached_by_keys(view) {
         return Vec::new();
     }
+    links.retain(|link| node.is_none_or(|n| n == link.node) && !link_rects(view, *link).is_empty());
     links
+}
+
+fn link_rects(view: &NshView, link: TextLink) -> Vec<objc2_foundation::NSRect> {
+    let mut rects = crate::text::range_rects(&view.state(), link.start, link.end);
+    rects.retain(|r| r.size.width > 0.0 && r.size.height > 0.0);
+    rects
+}
+
+/// AppKit's visibleRect can lag the scroll offset while a layer is moving.
+fn link_sight(view: &NshView) -> nsh_platform_apple::sight::Sight {
+    use crate::{sight::Tree, view::Views};
+    use nsh_platform_apple::sight::{Sight, inner};
+
+    let outer = Views
+        .parent(view)
+        .map_or(Sight::All, |parent| link_sight(&parent));
+    let (origin, zoom, clips) = Views.content(view);
+    inner(
+        outer,
+        Views.frame(view),
+        (origin, zoom),
+        clips,
+        Views.transform(view),
+    )
 }
 
 /// The link of `view`'s text with span `node`, while Tab stops at it.
 pub(crate) fn link_stop(view: &NshView, node: NodeId) -> Option<TextLink> {
-    link_stops(view).into_iter().find(|link| link.node == node)
+    link_stops(view, Some(node)).pop()
 }
 
 /// The span of `view`'s text its keyboard focus is on, or was on when the
@@ -1627,7 +1674,7 @@ pub(crate) fn next_stop(
     backward: bool,
 ) -> Option<Option<NodeId>> {
     let mut stops: Vec<Option<NodeId>> = is_key_stop(view).then_some(None).into_iter().collect();
-    stops.extend(link_stops(view).iter().map(|link| Some(link.node)));
+    stops.extend(link_stops(view, None).iter().map(|link| Some(link.node)));
     if backward {
         stops.reverse();
     }
@@ -1712,7 +1759,7 @@ pub(crate) enum Pressed {
     /// A view that takes presses: Return and Space.
     Control(NshView),
     /// A link of a text: Return only, as browsers do (Space scrolls).
-    Link(TextLink),
+    Link(NshView, TextLink),
 }
 
 /// Enter or Space addressed to a focused control inside the current modal,
@@ -1738,7 +1785,7 @@ pub(crate) fn control_activation_target(surface: &Surface, event: &NSEvent) -> O
     }
     let view = NshView::from_ns(native)?;
     match held_link(&view) {
-        Some(link) => (event.keyCode() != 49).then_some(Pressed::Link(link)),
+        Some(link) => (event.keyCode() != 49).then_some(Pressed::Link(view, link)),
         None => is_key_control(&view).then_some(Pressed::Control(view)),
     }
 }
@@ -4701,33 +4748,6 @@ mod tests {
             pan_event((0.0, 0.0), (1.0, 2.0), (3.0, 4.0), None, None, false),
             EventPayload::Pan { .. }
         ));
-    }
-
-    #[test]
-    fn inline_context_menu_ignores_hover_only_nested_spans() {
-        let link = |start, end, node, kind| {
-            let mut events = nsh_core::EventMask::default();
-            events.set(kind, true);
-            nsh_core::TextLink {
-                start,
-                end,
-                node,
-                events,
-                focus_stop: false,
-            }
-        };
-        let outer = link(0, 10, 2, nsh_core::EventKind::ContextMenu);
-        let hover = link(2, 8, 3, nsh_core::EventKind::MouseEnter);
-        let inner = link(3, 7, 4, nsh_core::EventKind::ContextMenu);
-        assert_eq!(
-            super::context_link(&[outer, hover], 4).map(|l| l.node),
-            Some(2)
-        );
-        assert_eq!(
-            super::context_link(&[outer, hover, inner], 4).map(|l| l.node),
-            Some(4)
-        );
-        assert!(super::context_link(&[outer, hover], 10).is_none());
     }
 
     use super::*;

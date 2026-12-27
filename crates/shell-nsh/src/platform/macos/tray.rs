@@ -102,19 +102,20 @@ pub(super) fn menu(
         return;
     }
     let chosen = Rc::new(Cell::new(None));
+    let choose = |label: &str, pick| {
+        let chosen = Rc::clone(&chosen);
+        MenuItem::new(label).on_select(move || chosen.set(picked(pick, now.retry, escape)))
+    };
     let items = rows(&Labels::english().menu(now.position, now.retry, escape))
         .into_iter()
-        .map(|row| item(row, &chosen))
+        .map(|row| item(row, choose))
         .collect();
     root.run(|| {
         let closed = popup_tray_menu(items, anchor);
         spawn(async move {
             closed.await;
-            let pick = chosen
-                .get()
-                .and_then(|pick| picked(pick, now.retry, escape));
             natives
-                .try_send(NativeEvent::Tray(Reply::MenuClosed(ticket, pick)))
+                .try_send(NativeEvent::Tray(Reply::MenuClosed(ticket, chosen.get())))
                 .ok();
         })
     });
@@ -184,11 +185,7 @@ fn rows<'a>(menu: &TrayMenu<'a>) -> Vec<Row<'a>> {
     rows
 }
 
-fn item(row: Row<'_>, chosen: &Rc<Cell<Option<TrayPick>>>) -> MenuItem {
-    let choose = |label: &str, pick| {
-        let chosen = Rc::clone(chosen);
-        MenuItem::new(label).on_select(move || chosen.set(Some(pick)))
-    };
+fn item(row: Row<'_>, choose: impl Fn(&str, TrayPick) -> MenuItem) -> MenuItem {
     match row {
         Row::Item {
             label,
@@ -302,6 +299,7 @@ impl crate::platform::Dock for super::Mac {
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
+    use std::sync::Arc;
 
     use async_channel::Receiver;
     use nsh_core::desktop::{DesktopCommand, MenuItem};
@@ -440,8 +438,8 @@ mod tests {
             let root = Owner::current();
             let told = natives.clone();
             spawn(async move {
-                while let Ok((ticket, at)) = asks.recv().await {
-                    super::menu(ticket, at, None, root, &told);
+                while let Ok((ticket, at, escape)) = asks.recv().await {
+                    super::menu(ticket, at, escape, root, &told);
                 }
             });
             effect(move || tooltip("Kumochi".to_owned(), &natives));
@@ -449,7 +447,7 @@ mod tests {
         }
     }
 
-    type Request = (Ticket, TrayAnchor);
+    type Request = (Ticket, TrayAnchor, Option<(Escape, u64)>);
 
     thread_local! {
         static NATIVES: RefCell<Option<Sender<NativeEvent>>> = const { RefCell::new(None) };
@@ -524,6 +522,19 @@ mod tests {
         }
     }
 
+    fn popup(core: &mut Core<TextEngine>, anchor: TrayAnchor) -> Arc<[MenuItem]> {
+        core.run_component_tasks();
+        let (items, at) = desktop(core.commit())
+            .into_iter()
+            .find_map(|command| match command {
+                DesktopCommand::PopupTrayMenu { items, anchor } => Some((items, anchor)),
+                _ => None,
+            })
+            .expect("the menu");
+        assert_eq!(at, anchor);
+        items
+    }
+
     #[test]
     fn the_item_asks_the_pump_and_its_menu_tells_the_pick_once_closed() {
         *shown() = Shown {
@@ -572,16 +583,8 @@ mod tests {
             }
         );
 
-        ask.try_send((Ticket::new(1), anchor)).expect("asked");
-        core.run_component_tasks();
-        let (items, at) = desktop(core.commit())
-            .into_iter()
-            .find_map(|command| match command {
-                DesktopCommand::PopupTrayMenu { items, anchor } => Some((items, anchor)),
-                _ => None,
-            })
-            .expect("the menu");
-        assert_eq!(at, anchor);
+        ask.try_send((Ticket::new(1), anchor, None)).expect("asked");
+        let items = popup(&mut core, anchor);
         let MenuItem::Action(retry) = &items[0] else {
             panic!("Retry leads: {items:?}");
         };
@@ -613,7 +616,7 @@ mod tests {
             (ticket, Some(Pick::Retry(5))) if ticket == Ticket::new(1)
         ));
 
-        ask.try_send((Ticket::new(2), anchor)).expect("asked");
+        ask.try_send((Ticket::new(2), anchor, None)).expect("asked");
         core.run_component_tasks();
         assert!(core.commit().is_some(), "the second menu opens");
         core.run_component_tasks();
@@ -622,5 +625,35 @@ mod tests {
             closed(&mut core, &heard),
             (ticket, None) if ticket == Ticket::new(2)
         ));
+
+        let ticket = Ticket::new(3);
+        let escape = Some((Escape::Stop, 1));
+        ask.try_send((ticket, anchor, escape)).expect("asked");
+        let items = popup(&mut core, anchor);
+        stop_spares_a_hold_recognized_after_selection(&mut core, &heard, ticket, &items);
+    }
+
+    fn stop_spares_a_hold_recognized_after_selection(
+        core: &mut Core<TextEngine>,
+        heard: &Receiver<NativeEvent>,
+        ticket: Ticket,
+        items: &[MenuItem],
+    ) {
+        let MenuItem::Action(stop) = &items[0] else {
+            panic!("Stop leads");
+        };
+        let link = crate::platform::tray_menu::stop_link();
+        let gate = link.microphone_gate();
+        let before = gate.arm_next().expect("before Stop").gesture();
+        let click = ("id", PayloadValue::Number(f64::from(stop.id)));
+        chosen(core, vec![click]);
+        gate.release(before);
+        let after = gate.arm_next().expect("after Stop, before close").gesture();
+        link.track_input(after);
+        let expected = Some(Pick::Escape(Escape::Stop, 1));
+        assert_eq!(closed(core, heard), (ticket, expected));
+        assert!(link.hold_stopped(before));
+        assert!(link.input_is(after) && !link.hold_stopped(after));
+        assert!(link.revoke_input_of(after));
     }
 }

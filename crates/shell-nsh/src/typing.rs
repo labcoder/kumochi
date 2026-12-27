@@ -254,7 +254,8 @@ pub(crate) const ICON_GAP: f32 = 8.0;
 /// What stands at the end of a host's header.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum EndShows {
-    /// The host's button in words. The panel's Dismiss one… has a row of its own.
+    /// A tall host: the pop-out's button in words, the panel's as its icon. The panel's Dismiss
+    /// one… has a row of its own.
     Words,
     /// Icons in a short panel: Dismiss one…, then the host's button.
     BothIcons,
@@ -276,6 +277,8 @@ pub(crate) struct HeaderEnd {
     /// How wide Kumo's place and the tabs are.
     lead: Signal<f32>,
     tall: Memo<bool>,
+    /// Whether the host's button keeps its words, as the pop-out's does.
+    worded: bool,
     pub(crate) shows: Memo<EndShows>,
 }
 
@@ -306,7 +309,12 @@ impl HeaderEnd {
                 EndShows::Nothing
             }
         });
-        Self { lead, tall, shows }
+        Self {
+            lead,
+            tall,
+            worded: false,
+            shows,
+        }
     }
 
     pub(crate) fn with_dismissal(self, available: impl Fn() -> bool + 'static) -> Self {
@@ -323,6 +331,7 @@ impl HeaderEnd {
     pub(crate) fn in_words(self) -> Self {
         Self {
             tall: computed(|| true),
+            worded: true,
             shows: computed(|| EndShows::Words),
             ..self
         }
@@ -385,10 +394,13 @@ pub(crate) fn header(
         );
     view()
         .flex_row()
-        // shortcut: default text, and a host too short for two (`TALL`), keep one row, so a first
-        // waiting task never adds one; a dock too narrow for it clips the host's button.
+        // A host too short for two rows (`TALL`) keeps one. So does a worded button at default
+        // text, so a first waiting task never adds a row; a window too narrow for it clips it.
+        // shortcut: the panel's icon wraps at default text too, where the tabs leave it no room
+        // (under about 377 points wide); up to 24 points wider, a first waiting task moves it down.
+        // Keep the count's place at default text if such docks turn up.
         .style_with(move |s| {
-            if font_scale() > 1.0 && end.tall.get() {
+            if end.tall.get() && (font_scale() > 1.0 || !end.worded) {
                 s.flex_wrap()
             } else {
                 s

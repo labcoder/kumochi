@@ -455,8 +455,9 @@ pub fn same_final_path(opened: &File, path: &Path) -> Result<bool, Untrusted> {
     ))
 }
 
-/// Whether a final path as Windows reports it (`\\?\C:\…`) names the same drive path as
-/// `lexical`, ignoring case and a trailing separator. A UNC or volume-GUID result never does.
+/// Whether a final path as Windows reports it (`\\?\C:\…`) matches a plain drive path,
+/// ignoring case and trailing separators. Only the plain path treats `/` as a separator.
+/// A UNC or volume-GUID result never matches.
 pub fn final_path_matches(resolved: &str, lexical: &str) -> bool {
     let Some(resolved) = resolved.strip_prefix(r"\\?\") else {
         return false;
@@ -464,14 +465,9 @@ pub fn final_path_matches(resolved: &str, lexical: &str) -> bool {
     if resolved.as_bytes().get(1) != Some(&b':') {
         return false;
     }
-    let tidy = |path: &str| {
-        let path = path.to_lowercase();
-        match path.trim_end_matches('\\') {
-            drive if drive.len() == 2 => format!(r"{drive}\"),
-            trimmed => trimmed.to_owned(),
-        }
-    };
-    tidy(resolved) == tidy(lexical)
+    let resolved = resolved.trim_end_matches('\\').to_lowercase();
+    let lexical = lexical.trim_end_matches(['\\', '/']).replace('/', "\\");
+    resolved == lexical.to_lowercase()
 }
 
 /// The DACL of the folder at `path` as SDDL, for tests to read back.
@@ -942,9 +938,37 @@ mod tests {
 
     use super::{
         FILE_ALL_ACCESS, Kind, Security, Trusted, Untrusted, dacl_entries, dacl_sddl,
-        existing_product_folder, hold_chain, new_owner_only_dir, owner_only_dir, product_folder,
-        set_dacl, trusted_security, user_sid,
+        existing_product_folder, final_path_matches, hold_chain, new_owner_only_dir,
+        owner_only_dir, product_folder, set_dacl, trusted_security, user_sid,
     };
+
+    #[test]
+    fn a_plain_drive_path_can_use_either_separator() {
+        let resolved = r"\\?\C:\Work\Notes";
+        assert_eq!(
+            [
+                final_path_matches(resolved, "c:/work/notes"),
+                final_path_matches(resolved, r"C:/Work\Notes/"),
+            ],
+            [true, true],
+            "forward slashes and mixed separators name the same folder"
+        );
+    }
+
+    #[test]
+    fn separator_matching_does_not_accept_other_path_spellings() {
+        for (resolved, lexical) in [
+            (r"\\?\C:\Work\Notes-old", r"C:/Work\Notes"),
+            (r"\\?\C:\Work\Notes", r"C:/Work/Staging/../Notes"),
+            (r"\\?\C:\Work\Notes", r"\\?\C:\Work/Notes"),
+            (r"\\?\C:\Work/Notes", r"C:\Work\Notes"),
+        ] {
+            assert!(
+                !final_path_matches(resolved, lexical),
+                "{lexical} is not equivalent to {resolved}"
+            );
+        }
+    }
 
     /// The non-creating lookup admits only a product folder already there, as `product_folder`
     /// would, and holds it: a missing one, or one under a missing root, is `Missing` and nothing

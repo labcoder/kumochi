@@ -14,7 +14,7 @@ use kumochi_protocol::message::{
 };
 
 use super::{OnboardingPanel, OnboardingView, Select};
-use crate::input::{Edge, Effect, Event, Gesture, Key};
+use crate::input::{Edge, Effect, Event, Key, NativeKeys};
 use crate::link::{Batch, LinkEvent, LinkState, Session};
 use crate::onboarding::{Onboarding, Step, ThisRun};
 use crate::platform::{Deliver, EventTime, PresenceEvent};
@@ -580,7 +580,7 @@ fn a_failed_open_leaves_nothing_open_and_isnt_retried_this_run(cx: &mut TestAppC
 /// A double tap's effects, from timed key events through the recogniser.
 fn double_tap() -> [Option<Effect>; 3] {
     let start = Instant::now();
-    let mut gesture = Gesture::default();
+    let mut gesture = NativeKeys::default();
     let mut effects = [None; 3];
     for (key, edge, at) in [
         (Key::ChordFirst, Edge::Down, 0),

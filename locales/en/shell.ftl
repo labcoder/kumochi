@@ -1091,6 +1091,11 @@ grant-control-path-accessibility = It's in System Settings › Privacy & Securit
 grant-control-path-device = It's in System Settings › Privacy & Security › Device Control and Data Access.
 grant-control-path-override = It's in System Settings › Privacy & Security › System & App Protection Override.
 grant-control-allowed = Access to other apps allowed
+# Screen Recording, for the one screenshot a hold or a typed message can include.
+grant-screen = Screen Recording
+grant-screen-purpose = Lets { $app } take a screenshot when you send one with a hold or a message.
+grant-screen-path = It's in System Settings › Privacy & Security › Screen & System Audio Recording.
+grant-screen-allowed = Screen Recording allowed
 grant-unchecked = { $app } couldn't check this.
 grant-off = Off
 # Off, after it was asked for since { $app } opened; off, after it was on since then; and on for

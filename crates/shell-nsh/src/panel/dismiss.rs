@@ -454,7 +454,7 @@ mod tests {
         AccessibilityRole, Command, Core, EventKind, EventPayload, MountItem, NodeId, PressEvent,
     };
 
-    use super::super::tests::{activate_tab, frame_of, path_from_root, tab_node};
+    use super::super::tests::{activate_tab, frame_of, labelled, path_from_root, tab_node};
     use super::{
         DismissChoice, DismissOffer, DismissTarget, NativeEvent, Panel, PhysicalPoint, State, Text,
         catalog,
@@ -1273,6 +1273,86 @@ mod tests {
         }
     }
 
+    /// OSC-1775: the panel's own button is the pop-out icon in a tall panel too, inside the header's
+    /// sides at every text size. Mutation: keep its words where Dismiss one… has its row.
+    #[test]
+    fn open_as_window_is_an_icon_in_a_tall_panel_too() {
+        let host = catalog().get(Text::OpenAsWindow);
+        for rtl in [false, true] {
+            for scale in [1.0, 1.5, 2.25] {
+                let panel = Opened::new([520, 600], scale, rtl);
+                let [(_, button)] = panel
+                    .buttons(&[&host])
+                    .try_into()
+                    .expect("the host's button");
+                let [left, right] = panel.sides(button);
+                let at = format!("{scale}× rtl={rtl}: {left}..{right}");
+                assert!((right - left - 28.0).abs() < 0.5, "{at}: an icon");
+                assert!(panel.draws(button), "{at}: it draws its icon");
+                assert!(left >= 20.0 - 0.5 && right <= 500.0 + 0.5, "{at}: inside");
+            }
+        }
+    }
+
+    /// A tall panel too narrow for the icon beside the tabs gives it a second row at default text,
+    /// whole, in both directions, with a drawing up or none. At its usual width it keeps one row.
+    /// Mutations: keep one row at default text; wrap at any width.
+    #[test]
+    fn a_narrow_tall_panel_keeps_its_icon_whole_at_default_text() {
+        let host = catalog().get(Text::OpenAsWindow);
+        for (width, rows) in [(520_u16, 1), (336, 2), (280, 2)] {
+            for (rtl, drawing) in [(false, false), (false, true), (true, false), (true, true)] {
+                let panel = if drawing {
+                    Opened::new([width, 600], 1.0, rtl)
+                } else {
+                    Opened::mount::<false>([width, 600], 1.0, rtl)
+                };
+                let [(_, button)] = panel
+                    .buttons(&[&host])
+                    .try_into()
+                    .expect("the host's button");
+                let icon = frame_of(&panel.items, button);
+                let at = format!("{width} wide, rtl={rtl}, drawing={drawing}: {icon:?}");
+                assert_eq!(1 + usize::from(icon.top().0 >= 60.0), rows, "{at}");
+                assert!((icon.size.width.0 - 28.0).abs() < 0.5, "{at}: whole");
+                assert!(
+                    icon.left().0 >= 20.0 - 0.5 && icon.right().0 <= f32::from(width) - 20.0 + 0.5,
+                    "{at}: inside"
+                );
+            }
+        }
+    }
+
+    /// OSC-1775: the header's two icons look alike at rest, under the pointer and pressed.
+    /// Mutation: give the host's icon the raised face its words had.
+    #[test]
+    fn the_header_s_two_icons_share_one_look() {
+        use nsh_core::tailwind::state;
+        let names = [Text::DismissOne, Text::OpenAsWindow].map(|text| catalog().get(text));
+        let mut panel = Opened::new([520, 184], 1.0, false);
+        let [(_, one), (_, host)] = panel
+            .buttons(&[&names[0], &names[1]])
+            .try_into()
+            .expect("both icons");
+        for states in [0, state::HOVERED, state::HOVERED | state::PRESSED] {
+            let [dismiss, window] = [one, host].map(|button| {
+                panel.core.set_states(button, states);
+                panel.settle();
+                // The button's face is its first child.
+                let face = panel.items.iter().find_map(|item| match item {
+                    MountItem::Insert { parent, child, .. } if *parent == button => Some(*child),
+                    _ => None,
+                });
+                panel.items.iter().rev().find_map(|item| match item {
+                    MountItem::ViewStyle { id, style } if Some(*id) == face => Some(style.clone()),
+                    _ => None,
+                })
+            });
+            assert!(dismiss.is_some(), "{states:#x}: the face has a style");
+            assert_eq!(dismiss, window, "{states:#x}");
+        }
+    }
+
     #[test]
     fn a_numbered_target_wraps_inside_the_list_at_any_text_size() {
         use super::super::tests::mount_scaled;
@@ -1314,8 +1394,8 @@ mod tests {
         for scale in [1.0, 1.5, 2.25] {
             for rtl in [false, true] {
                 let items = mount_scaled::<WholePanel>(scale, rtl).1;
-                let frame = |label| frame_of(&items, button(&items, &words.get(label)));
-                let (dismiss, window) = (frame(Text::DismissOne), frame(Text::OpenAsWindow));
+                let dismiss = frame_of(&items, button(&items, &words.get(Text::DismissOne)));
+                let window = frame_of(&items, labelled(&items, &words.get(Text::OpenAsWindow)));
                 let tab = items.iter().find_map(|item| match item {
                     MountItem::Text { id, text, .. } if text.text == words.get(Text::PanelChat) => {
                         Some(frame_of(&items, *id))

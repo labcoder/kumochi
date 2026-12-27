@@ -1630,12 +1630,13 @@ fn a_cover_the_stage_won_t_take_fails_its_lease_in_the_same_turn() {
 
 /// A published capture may still be taking its frame, so a lease the machine itself revokes puts
 /// nothing back before the capture's finish or the lease's deadline: here a drawing opened under
-/// it ends before its own cover lands. The brain has heard the lapse, once, and a drawing that
-/// opens meanwhile is still covered. Mutations: let a failed cover's revoke ask its restores at
+/// it ends before its own cover lands. The brain has heard the lapse, once. In one row that host
+/// is proved gone and another opens meanwhile: it opens covered under the same lease, and its
+/// restore waits with the windows'. Mutations: let a failed cover's revoke ask its restores at
 /// once; open a host under no lease while the restores wait.
 #[test]
 fn a_cover_that_fails_under_a_published_lease_puts_nothing_back_until_its_capture_ends() {
-    for finished in [true, false] {
+    for replaced in [true, false] {
         let now = Instant::now();
         let (mut shell, stage, heard) = drawing(now);
         granted(&mut shell, 0, now);
@@ -1663,29 +1664,53 @@ fn a_cover_that_fails_under_a_published_lease_puts_nothing_back_until_its_captur
         }
         assert_eq!(shell.capture.stand(), Stand::Restoring);
         assert_eq!(asks(&mut shell), [], "no window is put back");
-        assert_eq!(covers(&stage), [], "nor the drawing");
+        let asked = stage.controls();
+        let cover = |asked: &Asked| matches!(asked, Asked::Exclude { .. } | Asked::Restore { .. });
+        assert!(!asked.iter().any(cover), "nor the drawing: {asked:?}");
         let lapsed = ControlToBrain::ExclusionLapsed {
             lease: LeaseGeneration(1),
         };
         assert_eq!(sent(&heard), [lapsed], "the brain heard, once");
-        assert_eq!(
-            shell.capture.lease(now).map(|lease| lease.generation),
-            Some(LeaseGeneration(1)),
-            "a host that opens now is covered under it"
-        );
-        if finished {
+        let host = if replaced {
+            let request = asked
+                .into_iter()
+                .find_map(|asked| match asked {
+                    Asked::Retire {
+                        host: retired,
+                        request,
+                    } if retired == host => Some(request),
+                    _ => None,
+                })
+                .expect("the ended host is retired");
+            let gone = StageReport::Retired {
+                request,
+                host,
+                gone: true,
+            };
+            shell.stage(stage.report(gone));
+            shell.excluding(now);
+            let next = opened_under_the_lease(&mut shell, &stage);
+            shell.excluding(now);
+            assert_eq!(asks(&mut shell), [], "no window is put back yet");
+            assert_eq!(covers(&stage), [], "nor the host that opened meanwhile");
             shell.apply(done(1, HOLD));
+            next
         } else {
             tick(&mut shell, now + LIFETIME);
-        }
+            host
+        };
         assert_eq!(
             ops(&asks(&mut shell)),
             each(Op::Restore, &COVERED),
-            "finished: {finished}"
+            "replaced: {replaced}"
         );
+        let back = covers(&stage);
         assert!(
-            matches!(covers(&stage)[..], [Asked::Restore { host: put_back, .. }] if put_back == host),
-            "finished: {finished}"
+            matches!(
+                back[..],
+                [Asked::Restore { host: put_back, lease: LeaseGeneration(1), .. }] if put_back == host
+            ),
+            "replaced: {replaced}: {back:?}"
         );
     }
 }

@@ -1,6 +1,6 @@
 //! Killable screen work, isolated from the brain's async runtime.
 
-mod actor;
+pub(crate) mod actor;
 mod capture;
 mod client;
 mod context;

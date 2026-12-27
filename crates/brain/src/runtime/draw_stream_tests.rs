@@ -138,7 +138,7 @@ async fn replays_the_recorded_drawing(
     let (delivered, mut controls) = mpsc::channel(steps.len());
     let quit = Cell::new(None);
     let mut reader = pin!(super::controls::read_control::<false>(
-        &mut pipe, &delivered, &quit, None
+        &mut pipe, &delivered, &quit, None, None
     ));
     let commits = timeout(WAIT, async {
         let (mut commits, mut shown) = (Vec::new(), 0);

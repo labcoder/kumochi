@@ -204,12 +204,15 @@ fn mac_packaging_names_are_pinned_and_do_not_overlap() {
 }
 
 #[test]
-fn only_dev_is_admitted_on_the_mac() {
+fn the_mac_admits_dev_and_release_as_themselves_and_never_gate() {
     assert_eq!(
         AppleIds::admitted(ProductIdentity::DEV),
         Some(AppleIds::DEV)
     );
-    assert_eq!(AppleIds::admitted(ProductIdentity::RELEASE), None);
+    assert_eq!(
+        AppleIds::admitted(ProductIdentity::RELEASE),
+        Some(AppleIds::RELEASE)
+    );
     assert_eq!(AppleIds::admitted(ProductIdentity::GATE), None);
 }
 

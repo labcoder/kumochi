@@ -2,13 +2,12 @@ use std::path::Path;
 
 use core_foundation::{
     array::CFArray,
-    base::{CFType, CFTypeRef, TCFType as _},
-    data::CFData,
-    dictionary::{CFDictionary, CFDictionaryRef},
-    number::CFNumber,
-    string::{CFString, CFStringRef},
+    base::{CFType, TCFType as _},
+    dictionary::CFDictionary,
+    string::CFString,
     url::CFURL,
 };
+use kumochi_process::SigningInfo;
 use kumochi_protocol::constants::{AppleIds, ProductIdentity};
 use security_framework::os::macos::code_signing::{Flags, SecCode, SecRequirement, SecStaticCode};
 
@@ -17,25 +16,9 @@ use super::hex;
 const DEVELOPMENT: &str = "anchor apple generic and \
     certificate 1[field.1.2.840.113635.100.6.2.1] exists and \
     certificate leaf[field.1.2.840.113635.100.6.1.12] exists";
-const DYNAMIC: u32 = 1 << 3;
 const RUNTIME: i64 = 0x10000;
 const VALID: i64 = 1;
 const DEBUGGED: i64 = 0x1000_0000;
-
-type Info = CFDictionary<CFType, CFType>;
-
-// SAFETY: SecCode.h declares these constant CFString keys and a retained dictionary output.
-unsafe extern "C" {
-    static kSecCodeInfoEntitlementsDict: CFStringRef;
-    static kSecCodeInfoFlags: CFStringRef;
-    static kSecCodeInfoStatus: CFStringRef;
-    static kSecCodeInfoUnique: CFStringRef;
-    fn SecCodeCopySigningInformation(
-        code: CFTypeRef,
-        flags: u32,
-        info: *mut CFDictionaryRef,
-    ) -> i32;
-}
 
 pub(super) fn validate(parent: &SecCode, app: &Path) -> Option<()> {
     let ids = kumochi_storage::instance_edition(ProductIdentity::ACTIVE).ok()?;
@@ -44,9 +27,7 @@ pub(super) fn validate(parent: &SecCode, app: &Path) -> Option<()> {
     let helper = sealed(app, &requirement.parse().ok()?)?;
     let team = helper_team(&helper, ids)?;
     let signer = format!(r#"{DEVELOPMENT} and certificate leaf[subject.OU] = "{team}""#);
-    // SAFETY: Security's constant key is valid for the life of the process.
-    let key = unsafe { kSecCodeInfoUnique };
-    let digest = helper.find(key.cast())?.downcast::<CFData>()?;
+    let digest = helper.unique()?;
     let hash: &[u8; 20] = digest.bytes().try_into().ok()?;
     let exact = format!(
         r#"{signer} and identifier "{id}" and cdhash H"{}""#,
@@ -57,9 +38,7 @@ pub(super) fn validate(parent: &SecCode, app: &Path) -> Option<()> {
     let own = SecCode::for_self(Flags::NONE).ok()?;
     for code in [&own, parent] {
         code.check_validity(Flags::NO_NETWORK_ACCESS, &exact).ok()?;
-        let info = information(code.as_CFTypeRef(), DYNAMIC)?;
-        // SAFETY: Security's constant key is valid for the life of the process.
-        let status = number(&info, unsafe { kSecCodeInfoStatus })?;
+        let status = SigningInfo::status(code)?;
         if !live(status) {
             return None;
         }
@@ -67,7 +46,7 @@ pub(super) fn validate(parent: &SecCode, app: &Path) -> Option<()> {
     Some(())
 }
 
-fn sealed(app: &Path, requirement: &SecRequirement) -> Option<Info> {
+fn sealed(app: &Path, requirement: &SecRequirement) -> Option<SigningInfo> {
     let url = CFURL::from_path(app, true)?;
     let code = SecStaticCode::from_path(&url, Flags::NONE).ok()?;
     let flags = Flags::NO_NETWORK_ACCESS
@@ -75,35 +54,17 @@ fn sealed(app: &Path, requirement: &SecRequirement) -> Option<Info> {
         | Flags::CHECK_ALL_ARCHITECTURES
         | Flags::CHECK_NESTED_CODE;
     code.check_validity(flags, requirement).ok()?;
-    let info = information(code.as_CFTypeRef(), 0)?;
-    // SAFETY: Security's constant key is valid for the life of the process.
-    let flags = number(&info, unsafe { kSecCodeInfoFlags })?;
+    let info = SigningInfo::sealed(&code)?;
+    let flags = info.flags()?;
     (flags == RUNTIME).then_some(info)
-}
-
-fn information(code: CFTypeRef, fields: u32) -> Option<Info> {
-    let mut info = std::ptr::null();
-    // SAFETY: callers hold a SecCode or SecStaticCode for this call and info is writable.
-    let result = unsafe { SecCodeCopySigningInformation(code, fields, &raw mut info) };
-    if result != 0 || info.is_null() {
-        return None;
-    }
-    // SAFETY: successful Copy returned a retained dictionary of CF keys and values.
-    Some(unsafe { Info::wrap_under_create_rule(info) })
-}
-
-fn number(info: &Info, key: CFStringRef) -> Option<i64> {
-    info.find(key.cast())?.downcast::<CFNumber>()?.to_i64()
 }
 
 fn live(status: i64) -> bool {
     status & (VALID | DEBUGGED) == VALID
 }
 
-fn helper_team(info: &Info, ids: AppleIds) -> Option<String> {
-    // SAFETY: Security's constant key is valid for the life of the process.
-    let key = unsafe { kSecCodeInfoEntitlementsDict };
-    let dict = info.find(key.cast())?.downcast::<CFDictionary>()?;
+fn helper_team(info: &SigningInfo, ids: AppleIds) -> Option<String> {
+    let dict = info.entitlements()?;
     let team = claim(&dict, "com.apple.developer.team-identifier")?;
     approved(&team, &dict, ids).then_some(team)
 }

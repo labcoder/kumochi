@@ -17,6 +17,8 @@ use kumochi_shell_core::escape::{self, Front, TalkEscape};
 use kumochi_shell_core::input::{Event, TalkHeld, shortcut as custom};
 use kumochi_shell_core::link::LinkHandle;
 use kumochi_shell_core::platform::delivery::EventTime;
+#[cfg(not(test))]
+use kumochi_shell_core::platform::keys::dispatch::default_down;
 use kumochi_shell_core::platform::keys::dispatch::{self, EscapeHotkey, Keys, KeysError};
 use kumochi_shell_core::platform::presence::{focus, performance_counter};
 use kumochi_shell_core::voice::gates::CutView;
@@ -63,6 +65,13 @@ impl ChordKeys for Chord {
 
     fn legacy() -> Legacy {
         shortcut::legacy()
+    }
+
+    fn cancelled_check(&self, sample: Option<[bool; 2]>) -> Option<[bool; 2]> {
+        let keys = self.keys.upgrade()?;
+        let down = sample.unwrap_or_else(default_down);
+        keys.lost_release(down);
+        Some(down)
     }
 
     fn pointer() -> Option<ReleasePointer> {
@@ -218,6 +227,11 @@ fn pointer() -> Option<ReleasePointer> {
 )]
 fn pointer() -> Option<ReleasePointer> {
     Some(ReleasePointer(tests::POINTER))
+}
+
+#[cfg(test)]
+fn default_down() -> [bool; 2] {
+    [false; 2]
 }
 
 impl DockHold {
@@ -419,8 +433,8 @@ pub(super) mod tests {
 
     use super::super::binding::tests::{Window, panel_under};
     use super::*;
-    use crate::platform::shell::HoldKey;
     use crate::platform::shell::KeyEffect::{Ended, Escape, EscapeRefused, OpenInput, Recognized};
+    use crate::platform::shell::{HoldEnd, HoldKey};
     use crate::platform::shortcut::tests::Ratchet;
 
     /// Where the keys see the pointer in tests.
@@ -535,6 +549,65 @@ pub(super) mod tests {
     pub(in crate::platform::windows) fn release(keys: &KeysUi, at: Instant) {
         keys.deliver(key(Key::ChordFirst, Edge::Up), at);
         keys.deliver(key(Key::ChordSecond, Edge::Up), at);
+    }
+
+    #[test]
+    fn the_first_raw_pair_after_a_lost_release_starts_a_new_hold() {
+        next_raw_pair([false; 2]);
+    }
+
+    #[test]
+    fn the_other_keys_break_before_the_timer_also_forgets_the_lost_release() {
+        next_raw_pair([true, false]);
+    }
+
+    fn next_raw_pair(down: [bool; 2]) {
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::UI::Input::KeyboardAndMouse::HKL;
+        use windows::Win32::UI::Input::RAWKEYBOARD;
+        use windows::Win32::UI::WindowsAndMessaging::RI_KEY_BREAK;
+
+        let told = wired(ready());
+        let keys = KeysUi::new().unwrap();
+        let chord = keys.chord(HWND::default());
+        let send = |event, at| keys.hold.deliver(keys.stamp, &chord, event, at);
+        let raw = |now, make, flags| {
+            let mut at = EventTime::new(now)
+                .with_queued_press(2)
+                .with_keyboard_read(Ok);
+            let raw = RAWKEYBOARD {
+                MakeCode: make,
+                Flags: flags,
+                ..Default::default()
+            };
+            let (event, _) = keys
+                .keys
+                .input_for_test((HANDLE::default(), raw), &mut at, Some(HKL::default()))
+                .unwrap();
+            send(event, at)
+        };
+        let press = |now| {
+            [0x1D, 0x38].map(|make| raw(now, make, 0))[1].expect("the second make starts the chord")
+        };
+        let sample = |now, down| {
+            let mut at = EventTime::new(now);
+            at.default_down = Some(down);
+            send(Event::Deadline, at)
+        };
+        let due = press(Instant::now());
+        let check = sample(due, [true; 2]).unwrap();
+        let last = sample(check, down).unwrap();
+        if down[0] {
+            assert_eq!(raw(check, 0x1D, u16::try_from(RI_KEY_BREAK).unwrap()), None);
+        } else {
+            assert_eq!(sample(last, [false; 2]), None);
+        }
+        assert_eq!(
+            heard(&told),
+            [(1, Recognized(GestureId(1))), (1, Ended(GestureId(1)))]
+        );
+        sample(press(last + LATER), [true; 2]);
+        assert_eq!(heard(&told), [(1, Recognized(GestureId(2)))]);
     }
 
     #[test]
@@ -730,7 +803,7 @@ pub(super) mod tests {
                 key:
                     HoldKey::End {
                         gesture,
-                        cancelled: true,
+                        reason: HoldEnd::Cancelled,
                         ..
                     },
                 ..
@@ -1140,7 +1213,7 @@ pub(super) mod tests {
                     NativeEvent::Hold {
                         key: HoldKey::End {
                             gesture: GestureId(3),
-                            cancelled: true,
+                            reason: HoldEnd::Cancelled,
                             ..
                         },
                         ..
