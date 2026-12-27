@@ -344,9 +344,8 @@ fn composer(image: Option<ImageShown>) -> Composer {
     }
 }
 
-/// An image's id and the label of its file, as the pump makes them.
-fn picked(name: &str) -> (AttachId, FileLabel) {
-    let now = Context {
+fn now() -> Context {
+    Context {
         pair: Some(1),
         account: 0,
         key: SavedKey::Unknown,
@@ -355,13 +354,18 @@ fn picked(name: &str) -> (AttachId, FileLabel) {
             connection: ConnectionKind::ChatGpt,
             slug: ModelSlug::new("a").expect("a slug"),
         }),
-    };
+    }
+}
+
+/// An image's id and the label of its file, as the pump makes them.
+fn picked(name: &str) -> (AttachId, FileLabel) {
+    let now = now();
     let mut attached = Attachments::default();
     let id = attached.pick(SlotKey::Kumo, None, &now).expect("a window");
     let sealing = attached.picked(id, Picked::File(Path::new(name)), &now);
     assert!(sealing.is_some());
     attached.sealed(id, Ok(kumochi_shell_core::attach::sealed_for_tests()));
-    let Some((_, Shown::Ready(label))) = attached.shown(SlotKey::Kumo) else {
+    let [(_, Shown::Ready(label))] = attached.shown(SlotKey::Kumo)[..] else {
         panic!("a sealed image is ready");
     };
     (id, label.clone())
@@ -369,18 +373,193 @@ fn picked(name: &str) -> (AttachId, FileLabel) {
 
 fn shown(chip: Option<(AttachId, Chip)>, off: Option<NoPick>, press: Press) -> ImageShown {
     ImageShown {
-        chip,
+        stamp: chip.as_ref().map(|(id, _)| *id),
+        chips: chip.into_iter().collect(),
         picking: false,
         off,
         press,
     }
 }
 
+/// Why an only image isn't there.
+fn refused(why: Text) -> Chip {
+    Chip::Blocked {
+        why,
+        file: None,
+        several: false,
+    }
+}
+
+/// `count` ready images, each with its own id and file name.
+fn several(count: usize) -> ImageShown {
+    let now = now();
+    let mut attached = Attachments::default();
+    for at in 1..=count {
+        let id = attached.pick(SlotKey::Kumo, None, &now).expect("a window");
+        let name = format!("a-very-long-name-for-one-sales-chart-of-every-region-{at}.png");
+        let file = Picked::File(Path::new(&name));
+        assert!(attached.picked(id, file, &now).is_some());
+        attached.sealed(id, Ok(kumochi_shell_core::attach::sealed_for_tests()));
+    }
+    let chips = (attached.shown(SlotKey::Kumo).into_iter())
+        .map(|(id, shown)| match shown {
+            Shown::Ready(name) => (id, Chip::Ready(name.clone())),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    ImageShown {
+        chips,
+        stamp: attached.stamp(SlotKey::Kumo),
+        ..shown(None, attached.pickable(&now).err(), Press::Attached)
+    }
+}
+
+/// Five images take one row as tall as one image's, at any text size and in the shortest box: every
+/// chip is on it, no wider than the box, and nothing below moves. Mutations: let the row wrap; let a
+/// chip take its whole name.
+#[test]
+fn five_images_take_one_row_as_tall_as_one() {
+    for (font_scale, size) in [
+        (1.0, [360.0, 160.0]),
+        (1.5, [360.0, 200.0]),
+        (2.25, [360.0, 240.0]),
+    ] {
+        let boxed = |count| {
+            let image = several(count);
+            let names: Vec<_> = (image.chips.iter())
+                .map(|(_, chip)| match chip {
+                    Chip::Ready(name) => catalog().with_file(Text::AttachRemove, name.as_str()),
+                    chip => panic!("{chip:?}"),
+                })
+                .collect();
+            let mounted = Mounted::sized(composer(Some(image)), "look", size, font_scale);
+            let edges = |name: &String| mounted.edges(mounted.named(name).expect("its button"));
+            let crosses: Vec<_> = names.iter().map(edges).collect();
+            let send = edges(&catalog().get(Text::MessageSend));
+            let input = (mounted.items.iter()).find_map(|item| match item {
+                MountItem::Input { id, .. } => Some(mounted.edges(*id)),
+                _ => None,
+            });
+            (crosses, input.expect("the field"), send)
+        };
+        let (one, field, send) = boxed(1);
+        let (five, five_field, five_send) = boxed(5);
+        let state = format!("at {font_scale}: {one:?} {five:?} {field:?} {five_field:?}");
+        assert_eq!((five_field, five_send), (field, send), "{state}");
+        assert!(send[3] <= size[1], "{state}");
+        assert!(
+            five.iter()
+                .all(|at| (at[1], at[3]) == (one[0][1], one[0][3])),
+            "{state}"
+        );
+        assert!(five.is_sorted_by(|a, b| a[2] < b[0]), "{state}");
+        let widest = five.windows(2).map(|pair| pair[1][2] - pair[0][2]);
+        assert!(widest.fold(0.0, f32::max) <= size[0], "{state}");
+    }
+}
+
+/// Tab goes through each image's button in order and then the words, a screen reader hears the group,
+/// each one's place, file and model, and each button names its file; only the newest is told as it
+/// changes. Taking one off gives the words the focus. Mutations: name every button alike; leave out the
+/// place; draw them newest first.
+#[test]
+fn several_images_are_reached_in_order_and_each_is_named() {
+    let image = several(3);
+    let files: Vec<_> = (image.chips.iter())
+        .map(|(id, chip)| match chip {
+            Chip::Ready(name) => (*id, name.as_str().to_owned()),
+            chip => panic!("{chip:?}"),
+        })
+        .collect();
+    let mut mounted = Mounted::new(None, "look");
+    mounted.show(image);
+    let strings = catalog();
+    assert!(mounted.named(&strings.get(Text::AttachImages)).is_some());
+    assert!(!mounted.off(&strings.get(Text::AttachAnother)));
+    let mut reached = Vec::new();
+    for (at, (_, file)) in (1..).zip(&files) {
+        let said = format!(
+            "Image {at} of 3 attached: {file}. It goes to Luna with your next typed message."
+        );
+        assert!(mounted.named(&said).is_some(), "{said}");
+        reached.push(
+            mounted
+                .named(&format!("Remove {file}"))
+                .expect("its button"),
+        );
+    }
+    let input = (mounted.items.iter()).find_map(|item| match item {
+        MountItem::Input { id, .. } => Some(*id),
+        _ => None,
+    });
+    reached.extend(input);
+    assert_eq!(mounted.tab_stops()[..4], reached);
+    let before = mounted.focuses();
+    let (id, file) = &files[1];
+    let asked = mounted.press(&format!("Remove {file}"));
+    let slot = SlotKey::Kumo;
+    assert_eq!(asked, [AttachInput::Remove { slot, id: *id }]);
+    assert_eq!(mounted.focuses(), before + 1);
+}
+
+/// A message with five says so on its button. One that failed among them takes the row's place, says
+/// which and that the rest are there, and both ways on are for that one; when all went, one line says
+/// so. Mutations: leave the button on; ask about the first image; leave out the others.
+#[test]
+fn a_full_message_and_one_that_failed_say_so() {
+    let slot = SlotKey::Kumo;
+    let strings = catalog();
+    let mut mounted = Mounted::new(None, "look");
+    mounted.show(several(5));
+    let full = "Attach an image, unavailable because a message can have up to 5 images";
+    assert!(mounted.off(full));
+    assert_eq!(mounted.press(full), []);
+
+    let mut image = several(3);
+    let (id, Chip::Ready(file)) = image.chips[1].clone() else {
+        panic!("a ready image");
+    };
+    let line = format!(
+        "{}: That image is over 25 MB. Choose a smaller one. Your other images are still attached.",
+        file.as_str()
+    );
+    image.chips[1].1 = Chip::Blocked {
+        why: Text::AttachTooLarge,
+        file: Some(file),
+        several: false,
+    };
+    image.press = Press::Kept(Text::AttachChoose);
+    mounted.show(image);
+    assert!(mounted.reads(&line));
+    assert!(mounted.off(&strings.get(Text::MessageSendChoose)));
+    let over = Some(id);
+    for name in [Text::AttachChooseAgain, Text::AttachOpen] {
+        let asked = mounted.press(&strings.get(name));
+        assert_eq!(asked, [AttachInput::Choose { slot, over }], "{name:?}");
+    }
+    let asked = mounted.press(&strings.get(Text::AttachContinue));
+    assert_eq!(asked, [AttachInput::Remove { slot, id }]);
+
+    let gone = Chip::Blocked {
+        why: Text::AttachSeveralRemovedChanged,
+        file: None,
+        several: true,
+    };
+    mounted.show(shown(
+        Some((id, gone)),
+        None,
+        Press::Kept(Text::AttachChoose),
+    ));
+    assert!(mounted.reads(&strings.get(Text::AttachSeveralRemovedChanged)));
+    let asked = mounted.press(&strings.get(Text::AttachContinueSeveral));
+    assert_eq!(asked, [AttachInput::Remove { slot, id }]);
+}
+
 /// An image that can't go any more, until the user chooses.
 pub(in crate::platform) fn refused_image() -> ImageShown {
     let (id, _) = picked("a.png");
     shown(
-        Some((id, Chip::Blocked(Text::AttachRemovedCameBack))),
+        Some((id, refused(Text::AttachRemovedCameBack))),
         None,
         Press::Kept(Text::AttachChoose),
     )
@@ -392,8 +571,8 @@ pub(in crate::platform) fn refused_image() -> ImageShown {
 fn each_state_says_what_it_shows_and_why_a_button_is_off() {
     let (id, label) = picked("chart.png");
     let ready = || Some((id, Chip::Ready(label.clone())));
-    let preparing = Some((id, Chip::Preparing));
-    let blocked = Some((id, Chip::Blocked(Text::AttachTooLarge)));
+    let preparing = Some((id, Chip::Preparing(label.clone())));
+    let blocked = Some((id, refused(Text::AttachTooLarge)));
     let open = (Text::AttachOpen, false);
     let choose = Press::Kept(Text::AttachChoose);
     for (image, draft, (button, button_off), (send, send_off), line) in [
@@ -421,14 +600,14 @@ fn each_state_says_what_it_shows_and_why_a_button_is_off() {
         (
             shown(ready(), None, Press::Attached),
             "look",
-            (Text::AttachReplace, false),
+            (Text::AttachAnother, false),
             (Text::MessageSend, false),
             None,
         ),
         (
             shown(ready(), None, Press::Attached),
             "",
-            (Text::AttachReplace, false),
+            (Text::AttachAnother, false),
             (Text::MessageSendNoWords, true),
             None,
         ),
@@ -491,7 +670,7 @@ fn a_question_and_an_open_file_window_say_why_nothing_can_be_pressed() {
     let strings = catalog();
     let (id, label) = picked("chart.png");
     let ready = Some((id, Chip::Ready(label)));
-    let blocked = Some((id, Chip::Blocked(Text::AttachTooLarge)));
+    let blocked = Some((id, refused(Text::AttachTooLarge)));
     for chip in [None, ready, blocked] {
         let state = format!("{chip:?}");
         let choosing = ImageShown {
@@ -505,7 +684,7 @@ fn a_question_and_an_open_file_window_say_why_nothing_can_be_pressed() {
         );
         let why = strings.get(Text::AttachOffPicking);
         let named = mounted.all_named(&why);
-        let buttons = 1 + usize::from(matches!(chip, Some((_, Chip::Blocked(_)))));
+        let buttons = 1 + usize::from(matches!(chip, Some((_, Chip::Blocked { .. }))));
         assert_eq!(named.len(), buttons, "{state}");
         assert!(named.iter().all(|id| mounted.disabled(*id)), "{state}");
     }
@@ -525,7 +704,7 @@ fn a_question_and_an_open_file_window_say_why_nothing_can_be_pressed() {
 #[test]
 fn an_image_that_cannot_go_yet_names_no_recipient() {
     let (id, label) = picked("chart.png");
-    let said = catalog().attached(label.as_str(), None);
+    let said = catalog().attached(label.as_str(), [1, 1], None);
     let ready = Some((id, Chip::Ready(label)));
     let mounted = Mounted::new(Some(shown(ready, None, NOT_READY)), "look");
     assert!(mounted.named(&said).is_some());
@@ -544,7 +723,7 @@ fn a_narrow_box_with_large_text_keeps_every_control_whole() {
         shown(chip, None, Press::Attached)
     };
     let blocked = || {
-        let chip = Some((id, Chip::Blocked(Text::AttachRemovedReconnected)));
+        let chip = Some((id, refused(Text::AttachRemovedReconnected)));
         shown(chip, None, Press::Kept(Text::AttachChoose))
     };
     for (image, full, font_scale, [width, height]) in [
@@ -595,7 +774,7 @@ fn a_narrow_box_with_large_text_keeps_every_control_whole() {
         let card = mounted.around(input, mounted.named(&send_name).expect("Send"));
         let card = mounted.edges(card);
         let last = if sends {
-            named(strings.get(Text::AttachRemove))
+            named(strings.with_file(Text::AttachRemove, label.as_str()))
         } else {
             let on = mounted.button_reading(&strings.get(Text::AttachContinue));
             let on = mounted.edges(on.expect("Continue without it"));
@@ -630,10 +809,14 @@ fn an_image_without_words_ends_the_box_in_send_and_asks_for_them() {
     let (id, label) = picked("chart.png");
     for (chip, end, asks) in [
         (None, Trailing::Keys, false),
-        (Some((id, Chip::Preparing)), Trailing::Send, true),
+        (
+            Some((id, Chip::Preparing(label.clone()))),
+            Trailing::Send,
+            true,
+        ),
         (Some((id, Chip::Ready(label))), Trailing::Send, true),
         (
-            Some((id, Chip::Blocked(Text::AttachFailed))),
+            Some((id, refused(Text::AttachFailed))),
             Trailing::Send,
             false,
         ),
@@ -659,21 +842,25 @@ fn a_press_names_the_image_it_was_drawn_for() {
     assert_eq!(asked, [AttachInput::Choose { slot, over: None }]);
     assert!(mounted.left_window());
 
-    let ready = Some((id, Chip::Ready(label)));
+    let ready = Some((id, Chip::Ready(label.clone())));
     mounted.show(shown(ready, None, Press::Attached));
+    let asked = mounted.press(&strings.get(Text::AttachAnother));
+    assert_eq!(
+        asked,
+        [AttachInput::Choose { slot, over: None }],
+        "one more"
+    );
     let over = Some(id);
-    let asked = mounted.press(&strings.get(Text::AttachReplace));
-    assert_eq!(asked, [AttachInput::Choose { slot, over }]);
-    let asked = mounted.press(&strings.get(Text::AttachRemove));
+    let asked = mounted.press(&strings.with_file(Text::AttachRemove, label.as_str()));
     assert_eq!(asked, [AttachInput::Remove { slot, id }]);
 
-    let preparing = Some((id, Chip::Preparing));
+    let preparing = Some((id, Chip::Preparing(label.clone())));
     mounted.show(shown(preparing, Some(NoPick::Preparing), NOT_READY));
     assert_eq!(mounted.press(&strings.get(Text::AttachOffPreparing)), []);
-    let asked = mounted.press(&strings.get(Text::AttachStop));
+    let asked = mounted.press(&strings.with_file(Text::AttachStop, label.as_str()));
     assert_eq!(asked, [AttachInput::Remove { slot, id }]);
 
-    let blocked = Some((id, Chip::Blocked(Text::AttachFailed)));
+    let blocked = Some((id, refused(Text::AttachFailed)));
     mounted.show(shown(blocked, None, Press::Kept(Text::AttachChoose)));
     let asked = mounted.press(&strings.get(Text::AttachChooseAgain));
     assert_eq!(asked, [AttachInput::Choose { slot, over }]);

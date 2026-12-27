@@ -112,39 +112,44 @@ be sent, a line above the box says why and your words stay. While Kumochi isn't 
 the line above the conversation explains why you can't send. It is in the normal text colour,
 not the red of a refused send, because being offline isn't a mistake.
 
-## Attach an image
+## Attach images
 
-On Windows, the picture button beside the model's name attaches one image to your next typed
-message. A message carries one picture, so the button is off while yours includes your screen. It's
-also off until the chat has a model that can take images. Hovering over it says why.
+On Windows, the picture button beside the model's name attaches an image to your next typed
+message. Press it again to add another, up to five. A message carries either images or your screen,
+so the button is off while yours includes your screen. It's also off with five attached, and until
+the chat has a model that can take images. Hovering over it says why.
 Choose a PNG, JPEG, GIF or WebP of up to 25 MB, 16 megapixels and 8,192 pixels a side. An animated
 image sends one still: its first frame, or for a PNG the still it shows where animation isn't
 supported. Picking an image that's only in OneDrive downloads it to this computer first. Chat stays
 open meanwhile, unless you switch to another app.
 
-The image's name shows above your words, with **×** to remove it. Write a message to go with it,
-then send as usual. Closing the panel or pressing Esc keeps the image; quitting Kumochi doesn't.
+Each image's name shows above your words, in the order you added them, with **×** to remove it.
+Scroll the row sideways to see them all. Write a message to go with them, then send as usual. They
+all go together. Closing the panel or pressing Esc keeps them; quitting Kumochi doesn't.
 
-Kumochi makes a new JPEG from the image, smaller if it's large and without hidden details such as
-where a photo was taken. That copy goes with your words to the model the chat shows, through its
+If one can't be attached, the box says which and why, and the others stay. Choose another in its
+place, or press **Continue without it**.
+
+Kumochi makes a new JPEG from each image, smaller if it's large and without hidden details such as
+where a photo was taken. Those copies go with your words to the model the chat shows, through its
 service or [your own server](local-chat.md#what-stays-on-this-computer). If the reply uses tools,
-Kumochi includes the image in each follow-up round, so it can count towards your usage again. Your own file isn't
-changed. Kumochi keeps no copy in the chat, which says only that an image may have been sent, and
-trying or asking again sends the words without it.
+Kumochi includes the images in each follow-up round, so they can count towards your usage again. Your own files aren't
+changed. Kumochi keeps no copy in the chat, which says only that what you attached may have been sent, and
+trying or asking again sends the words without images.
 
-With Claude Code, Kumochi hands over the image once and Claude Code runs its own follow-up rounds.
-It may also keep a copy for a while
+With Claude Code, Kumochi hands over the images once and Claude Code runs its own follow-up rounds.
+It may also keep copies for a while
 ([Pictures with Claude Code](accounts.md#pictures-with-claude-code)).
 
 **Kumo can see what you see** is for holding to talk. You can attach an image with it off, and turning
 it off doesn't remove one you attached. It can still end a Claude Code reply that also carries
-details of a drawing on your screen; the chat then says that the image may already have reached the
-model.
+details of a drawing on your screen; the chat then says that what you attached may already have
+reached the model.
 
-If the model, account or connection changes before you send, the image is removed and the box says
-so. If your words come back after you sent the message, the image doesn't come back with them.
-Either way, choose the image again, or press **Continue without it**; your words never go alone
-unless you say so. If Send is refused before the message leaves the box, both stay there.
+If the model, account or connection changes before you send, the images are removed and the box says
+so. If your words come back after you sent the message, the images don't come back with them.
+Either way, choose them again, or press **Continue without them**; your words never go alone
+unless you say so. If Send is refused before the message leaves the box, everything stays there.
 
 ## Send and stop
 

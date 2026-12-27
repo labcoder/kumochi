@@ -2226,8 +2226,8 @@ monitor mark after its Copy, in a 24-point square that always shows and takes th
 this message. Kumochi keeps no copy.", is its accessible name and its tooltip, which shows while the
 pointer rests on it or, on Windows, the keyboard focuses it (macOS tooltips follow only the
 pointer) and is hidden from screen readers, since the name already says it; like Copy it's a Tab stop only under the message cursor. A message with an image the user attached
-(`Image`) has a picture mark there instead, built the same way, whose note is "An image you attached may
-have been sent with this message. Kumochi does not save the image in chat history." The shell never
+(`Image`) has a picture mark there instead, built the same way, whose note is "What you attached to
+this message may have been sent. Kumochi does not save images in chat history." The shell never
 decodes that image, so the row doesn't show it. A turn whose picture wasn't included or was withdrawn
 has the reason there instead, in `Text::held_screen`'s words as plain text, on every such message. One
 whose picture never went (`Unsent`) or wasn't sent yet when history was read has neither; a later
@@ -2240,12 +2240,12 @@ out too short, so the next one is drawn over them.
 The thread's newest message, when its page says it failed in a way that allows it, offers a
 repeat on its delivery line: Try again for one that was never sent, whatever its hold held (a
 repeat carries no picture, and one whose hold reads `Unsent` is labelled Try again without
-the image), and Ask again for one that may have been read (a broken-off answer, an unproven
-delivery, or no recorded delivery), labelled Ask again without the image when it reads `Image`.
+images), and Ask again for one that may have been read (a broken-off answer, an unproven
+delivery, or no recorded delivery), labelled Ask again without images when it reads `Image`.
 `RepeatHow::offered` always allows Try again for Not sent. Otherwise it withholds both for
 provider failures that need a change first. Not delivered
 offers Try again for temporary refusals and ones with no cause to name (`Refused`), labelled Try
-again without the image when it reads `Image`. A message written for the model on this computer that a cloud model would now get
+again without images when it reads `Image`. A message written for the model on this computer that a cloud model would now get
 (`Shell::repeat`) sends nothing on the first press: its row shows "You wrote this for the model on
 this computer. Press Try again to send it to …", read out politely, and a press under that line sends
 it to that model only. If the model has changed since, the line changes and nothing goes. A turn that
@@ -2841,26 +2841,33 @@ sequenceDiagram
     end
 ```
 
-#### The box's image
+#### The box's images
 
-`attach_view.rs` draws the pump's `ImageShown` ([custody.md](custody.md), "An attached image"): the
-picture button left of the model chip, and a row above the words with the image's chip, or why there's
-none and **Choose an image…** and **Continue without it**. The row is always the field's sibling, so an
-image never makes the field again. Nothing shows while the pump offers no image.
+`attach_view.rs` draws the pump's `ImageShown` ([custody.md](custody.md), "Attached images"): the
+picture button left of the model chip, which adds one, and a row above the words with a chip for each, or
+why one or all aren't there and **Choose an image…** and **Continue without it**. The row is always the
+field's sibling, so an image never makes the field again. Nothing shows while the pump offers no image.
 
 - **Off always says why.** One decision per control (`pick_off`, `send_off`) turns it off, names it and is
-  its note: an open file window or question counts as much as the image. With an image held and no
+  its note: an open file window or question counts as much as the images. With one held and no
   words, the empty box ends in Send rather than the talk keys, and its hint asks for words.
 - **The file window opens over the host that asked.** The press leaves its window in
   `Presses::over`, and `pick_image` opens over it once the pump agrees. Until it closes, the shortcut's
   double tap, the tray and the peek leave the hosts as they are (`moves_host`), and then the field takes
   the focus.
-- **The file's name** is one line that loses its middle at the width there is, so its extension shows; a
-  screen reader hears all of it. It hears who the image goes to only while it could go.
+- **One row, whatever the count.** The chips sit in a sideways scroll view as tall as one chip, so the
+  box's least heights don't depend on how many there are. Several are at most `CHIP_WIDEST` wide each, so
+  the next one shows. Tab goes through each × in order and then the words, and the platform scrolls a
+  focused one into view.
+- **A file's name** is one line that loses its middle at the width there is, so its extension shows; a
+  screen reader hears all of it, its place among several, and in each × what it removes. It hears who the
+  images go to only while they could go. Only the newest chip is announced as it changes.
+- **One failure at a time** takes the row's place. Of several, it names the file and says the others are
+  still attached.
 - **Room.** The model's name gives way to row two's right end, losing its middle, which keeps its level.
   The card's least height grows by the image's row (`BoxState::composer_min`), and so does the room a
   dock needs before the chat's recovery card scrolls apart from the box.
-- **A press carries what it was made on** ([custody.md](custody.md), "An attached image"), so Enter is
+- **A press carries what it was made on** ([custody.md](custody.md), "Attached images"), so Enter is
   refused for the reason Send shows. A held Return submits nothing: × and **Continue without it** hand the
   focus to the field, and only a fresh press sends.
 
@@ -5219,7 +5226,7 @@ This hardens diagnostics before delivery; it does not enable a picker or change 
 file types of its own. It requires
 the render-captured window and a separate, per-engine backend (`Core::set_pick_backend`, which a
 platform reaches through `EngineControl::set_pick_backend`). Windows and macOS register one as
-each engine starts. The shell asks only for an attached image ("The box's image"); attaching is
+each engine starts. The shell asks only for attached images ("The box's images"); attaching is
 still off on Mac.
 Ordinary file-dialog support does not opt in, and refusal never opens a fallback.
 Copies of `FileRequest::OwnedOpen` share one start right. Cancellation before claim rules

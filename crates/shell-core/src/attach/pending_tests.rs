@@ -39,11 +39,11 @@ fn images_are_offered_only_where_the_sealing_worker_can_be_capped() {
     );
 }
 
-/// Picks a file for `now`'s conversation, whose image is being prepared.
+/// Picks a file for `now`'s conversation, as the button would: one more, or in place of what failed
+/// or went. It is being prepared.
 fn picked(a: &mut Attachments, now: &Context) -> AttachId {
     let slot = now.shown.expect("a box");
-    let over = a.shown(slot).map(|(id, _)| id);
-    let id = a.pick(slot, over, now).expect("a file window");
+    let id = a.pick(slot, failed(a, slot), now).expect("a file window");
     let file = Picked::File(Path::new("/home/me/secret-plans/chart.png"));
     assert_eq!(
         a.picked(id, file, now).map(|ask| ask.fit),
@@ -59,9 +59,159 @@ fn ready(a: &mut Attachments, now: &Context) -> AttachId {
 }
 
 fn blocked(a: &Attachments, slot: SlotKey) -> Option<Blocked> {
-    match a.shown(slot) {
-        Some((_, Shown::Blocked(why))) => Some(why),
+    (a.shown(slot).into_iter()).find_map(|(_, shown)| match shown {
+        Shown::Blocked(why, _) => Some(why),
         _ => None,
+    })
+}
+
+/// What a press of "Choose an image…" replaces.
+fn failed(a: &Attachments, slot: SlotKey) -> Option<AttachId> {
+    (a.shown(slot).into_iter())
+        .find_map(|(id, shown)| matches!(shown, Shown::Blocked(..)).then_some(id))
+}
+
+/// The names of `slot`'s images, each with whether it's ready.
+fn names(a: &Attachments, slot: SlotKey) -> Vec<(String, bool)> {
+    (a.shown(slot).into_iter())
+        .map(|(_, shown)| match shown {
+            Shown::Ready(name) => (name.as_str().to_owned(), true),
+            Shown::Preparing(name) | Shown::Blocked(_, Some(name)) => {
+                (name.as_str().to_owned(), false)
+            }
+            Shown::Blocked(_, None) => (String::new(), false),
+        })
+        .collect()
+}
+
+/// Adds `name` to `now`'s conversation, sealed as `result`.
+fn add(a: &mut Attachments, now: &Context, name: &str, result: Result<Attachment, SealError>) {
+    let slot = now.shown.expect("a box");
+    let id = a.pick(slot, failed(a, slot), now).expect("a file window");
+    assert!(a.picked(id, Picked::File(Path::new(name)), now).is_some());
+    a.sealed(id, result);
+}
+
+const fn gone(why: Removed) -> Blocked {
+    Blocked::Removed {
+        why,
+        several: false,
+    }
+}
+
+/// Images keep the order they were added in, up to five, and go all together in it. Mutations:
+/// replace the one held; add in front; take a sixth; send the first alone.
+#[test]
+fn a_message_holds_up_to_five_images_in_order_and_sends_them_all() {
+    let mut a = Attachments::default();
+    let files = ["a.png", "b.png", "c.png", "d.png", "e.png"];
+    for (at, file) in (1_u8..).zip(files) {
+        assert_eq!(a.pickable(&now()), Ok(()));
+        add(&mut a, &now(), file, Ok(sealed_of(&[at])));
+    }
+    let shown = names(&a, SlotKey::Kumo);
+    assert!(
+        shown
+            .iter()
+            .map(|(name, ready)| (name.as_str(), *ready))
+            .eq(files.map(|f| (f, true)))
+    );
+    assert_eq!(a.pickable(&now()), Err(NoPick::Full));
+    assert_eq!(a.pick(SlotKey::Kumo, None, &now()), None);
+    assert_eq!(
+        a.pickable(&at(TASK, model("a"))),
+        Ok(()),
+        "another has none"
+    );
+    let sent = a.send(SlotKey::Kumo, &now(), |_, images| {
+        let bytes = images.iter().map(|image| image.jpeg().to_vec());
+        Ok::<_, ((), _)>(bytes.collect::<Vec<_>>())
+    });
+    assert_eq!(sent, Some(Ok((1..=5).map(|at| vec![at]).collect())));
+    assert_eq!(a.press(SlotKey::Kumo, &now()), Press::Plain);
+}
+
+/// One that fails keeps the others and holds the send until it's replaced, in its own place, or left
+/// out; at five it can still be replaced. Mutations: drop the set; send without it; add the
+/// replacement last; count a failed one as full.
+#[test]
+fn one_failed_image_keeps_the_others_and_holds_the_send() {
+    for replaced in [true, false] {
+        let mut a = Attachments::default();
+        for at in 0..MAX_IMAGES {
+            let result = if at == 1 {
+                Err(SealError::Refused(Refusal::Decode))
+            } else {
+                Ok(sealed_for_tests())
+            };
+            // Added beside the failed one, which the button would replace.
+            let id = a.pick(SlotKey::Kumo, None, &now()).expect("a window");
+            let name = format!("{at}.png");
+            assert!(
+                a.picked(id, Picked::File(Path::new(&name)), &now())
+                    .is_some()
+            );
+            a.sealed(id, result);
+        }
+        assert_eq!(a.press(SlotKey::Kumo, &now()), GONE);
+        assert!(!goes(&mut a, &now()));
+        assert_eq!(names(&a, SlotKey::Kumo).len(), MAX_IMAGES);
+        assert_eq!(a.pickable(&now()), Ok(()), "its place is free");
+        assert_eq!(a.pick(SlotKey::Kumo, None, &now()), None, "no sixth");
+        let expected = if replaced {
+            add(&mut a, &now(), "new.png", Ok(sealed_for_tests()));
+            vec!["0.png", "new.png", "2.png", "3.png", "4.png"]
+        } else {
+            let id = failed(&a, SlotKey::Kumo).expect("the failed one");
+            assert!(a.remove(SlotKey::Kumo, id));
+            vec!["0.png", "2.png", "3.png", "4.png"]
+        };
+        let shown = names(&a, SlotKey::Kumo);
+        assert!(
+            shown.iter().map(|(name, _)| name).eq(&expected),
+            "{shown:?}"
+        );
+        assert_eq!(a.press(SlotKey::Kumo, &now()), Press::Attached);
+    }
+}
+
+/// A change takes the whole set off with one line that says there were several, and so does a send
+/// whose words came back. Mutations: take off one; say one went.
+#[test]
+fn several_images_come_off_together_with_one_line() {
+    let mut a = Attachments::default();
+    let stamp = |a: &Attachments| a.stamp(SlotKey::Kumo);
+    add(&mut a, &now(), "a.png", Ok(sealed_for_tests()));
+    let one = stamp(&a);
+    add(&mut a, &now(), "b.png", Ok(sealed_for_tests()));
+    let two = stamp(&a);
+    assert_ne!(one, two, "a press on one isn't a press on both");
+    let changed = at(SlotKey::Kumo, model("b"));
+    assert_eq!(a.settle(&changed, |_| true), [SlotKey::Kumo]);
+    let several = |why| Blocked::Removed { why, several: true };
+    let line = [(
+        stamp(&a).expect("a line"),
+        Shown::Blocked(several(Removed::Changed), None),
+    )];
+    assert_eq!(a.shown(SlotKey::Kumo), line);
+    assert_eq!(
+        several(Removed::Changed).text(),
+        Text::AttachSeveralRemovedChanged
+    );
+    assert!(a.remove(SlotKey::Kumo, line[0].0), "Continue without them");
+    assert_eq!(a.press(SlotKey::Kumo, &now()), Press::Plain);
+
+    for (count, expected) in [
+        (2, several(Removed::CameBack)),
+        (1, gone(Removed::CameBack)),
+    ] {
+        let mut a = Attachments::default();
+        for _ in 0..count {
+            add(&mut a, &now(), "a.png", Ok(sealed_for_tests()));
+        }
+        assert!(goes(&mut a, &now()));
+        a.came_back(SlotKey::Kumo);
+        assert_eq!(blocked(&a, SlotKey::Kumo), Some(expected));
     }
 }
 
@@ -93,7 +243,7 @@ fn an_image_past_the_held_cap_is_refused_and_none_is_dropped() {
         let press = a.press(slot(n), &at(slot(n), model("a")));
         assert_eq!(press, Press::Attached, "{n}");
     }
-    assert!(a.remove(slot(1), a.shown(slot(1)).expect("held").0));
+    assert!(a.remove(slot(1), a.shown(slot(1))[0].0));
     hold(&mut a, 26, LARGEST);
     assert_eq!(blocked(&a, slot(26)), None, "room came back");
 }
@@ -110,10 +260,10 @@ fn only_a_ready_image_goes_and_only_no_image_goes_plain() {
     assert_eq!(a.press(SlotKey::Kumo, &now()), Press::Attached);
     assert_eq!(a.press(TASK, &now()), Press::Plain, "another conversation");
     let sent = a.send(SlotKey::Kumo, &now(), |to, image| {
-        Ok::<_, ((), _)>((Recipient::Known(to), image.jpeg().len()))
+        Ok::<_, ((), _)>((Recipient::Known(to), image[0].jpeg().len()))
     });
     assert_eq!(sent, Some(Ok((model("a"), 3))));
-    assert_eq!(a.shown(SlotKey::Kumo), None, "the shell keeps no copy");
+    assert_eq!(a.shown(SlotKey::Kumo), [], "the shell keeps no copy");
 
     let id = picked(&mut a, &now());
     a.sealed(id, Err(SealError::Lost));
@@ -131,15 +281,21 @@ fn goes(a: &mut Attachments, now: &Context) -> bool {
 fn an_image_its_write_gives_back_stays_as_it_was() {
     let mut a = Attachments::default();
     ready(&mut a, &now());
-    let id = a.shown(SlotKey::Kumo).map(|(id, _)| id);
-    let refused = a.send(SlotKey::Kumo, &now(), |_, image| {
-        Err::<(), _>(("busy", image))
+    ready(&mut a, &now());
+    let held = |a: &Attachments| {
+        let ids = a
+            .shown(SlotKey::Kumo)
+            .iter()
+            .map(|(id, _)| *id)
+            .collect::<Vec<_>>();
+        (a.stamp(SlotKey::Kumo), ids, names(a, SlotKey::Kumo))
+    };
+    let before = held(&a);
+    let refused = a.send(SlotKey::Kumo, &now(), |_, images| {
+        Err::<(), _>(("busy", images))
     });
     assert_eq!(refused, Some(Err("busy")));
-    let Some((again, Shown::Ready(name))) = a.shown(SlotKey::Kumo) else {
-        panic!("it stays ready");
-    };
-    assert_eq!((Some(again), name.as_str()), (id, "chart.png"));
+    assert_eq!(held(&a), before);
     assert!(goes(&mut a, &now()));
 }
 
@@ -168,7 +324,7 @@ fn a_new_pair_account_or_model_wipes_the_image_and_keeps_the_words_waiting() {
                 assert!(!goes(&mut a, &now_is));
             }
             assert_eq!(a.settle(&now_is, |_| true), [SlotKey::Kumo]);
-            assert_eq!(blocked(&a, SlotKey::Kumo), Some(Blocked::Removed(why)));
+            assert_eq!(blocked(&a, SlotKey::Kumo), Some(gone(why)));
             a.sealed(id, Ok(sealed_for_tests()));
             assert_eq!(a.press(SlotKey::Kumo, &now()), GONE, "it never comes back");
             assert_eq!(a.settle(&now_is, |_| true), [], "wiped once");
@@ -264,9 +420,10 @@ fn an_action_or_result_for_an_older_image_changes_nothing() {
 fn a_file_window_changes_nothing_until_it_gives_a_file() {
     let mut a = Attachments::default();
     let held = ready(&mut a, &now());
-    let id = a.pick(SlotKey::Kumo, Some(held), &now()).expect("a window");
+    assert_eq!(a.pick(SlotKey::Kumo, Some(held), &now()), None, "it stays");
+    let id = a.pick(SlotKey::Kumo, None, &now()).expect("a window");
     assert_eq!(
-        a.pick(SlotKey::Kumo, Some(held), &now()),
+        a.pick(SlotKey::Kumo, None, &now()),
         None,
         "one window at a time"
     );
@@ -279,7 +436,7 @@ fn a_file_window_changes_nothing_until_it_gives_a_file() {
     );
     assert_eq!(a.press(SlotKey::Kumo, &now()), Press::Attached);
 
-    let id = a.pick(SlotKey::Kumo, Some(held), &now()).expect("a window");
+    let id = a.pick(SlotKey::Kumo, None, &now()).expect("a window");
     assert_eq!(
         a.picked(id, Picked::Failed, &now()).map(|ask| ask.fit),
         None
@@ -312,8 +469,7 @@ fn a_file_picked_for_a_model_or_conversation_that_went_is_not_read() {
         assert_eq!(a.settle(answered, |_| true), []);
         assert!(a.picking(), "the window stays until its answer");
         assert_eq!(a.picked(id, file, answered).map(|ask| ask.fit), None);
-        let gone = Some(Blocked::Removed(Removed::Changed));
-        assert_eq!(blocked(&a, SlotKey::Kumo), gone);
+        assert_eq!(blocked(&a, SlotKey::Kumo), Some(gone(Removed::Changed)));
     }
     let mut a = Attachments::default();
     let id = a.pick(SlotKey::Kumo, None, &now()).expect("a window");
@@ -328,16 +484,13 @@ fn a_file_picked_for_a_model_or_conversation_that_went_is_not_read() {
             .map(|ask| ask.fit),
         None
     );
-    assert_eq!(
-        blocked(&a, SlotKey::Kumo),
-        Some(Blocked::Removed(Removed::Changed))
-    );
+    assert_eq!(blocked(&a, SlotKey::Kumo), Some(gone(Removed::Changed)));
 
     let mut a = Attachments::default();
     let id = a.pick(SlotKey::Kumo, None, &now()).expect("a window");
     assert_eq!(a.settle(&now(), |_| false), []);
     assert_eq!(a.picked(id, file, &now()).map(|ask| ask.fit), None);
-    assert_eq!(a.shown(SlotKey::Kumo), None);
+    assert_eq!(a.shown(SlotKey::Kumo), []);
 }
 
 /// Mutations: skip `moved`; keep an entry whose conversation is gone.
@@ -346,10 +499,10 @@ fn an_image_follows_its_draft_to_its_task_and_ends_with_it() {
     let new = Custody::default().new_draft();
     let mut a = Attachments::default();
     ready(&mut a, &at(new, model("a")));
-    let id = a.pick(new, a.shown(new).map(|(id, _)| id), &at(new, model("a")));
+    let id = a.pick(new, None, &at(new, model("a")));
     a.moved(new, TASK);
     assert_eq!(a.press(new, &at(new, model("a"))), Press::Plain);
-    assert!(matches!(a.shown(TASK), Some((_, Shown::Ready(_)))));
+    assert!(matches!(a.shown(TASK)[..], [(_, Shown::Ready(_))]));
     assert_eq!(
         a.press(TASK, &at(TASK, model("a"))),
         CHOOSING,
@@ -362,9 +515,9 @@ fn an_image_follows_its_draft_to_its_task_and_ends_with_it() {
     assert_eq!(fit, Some(Fit::Default));
     assert_eq!(a.press(TASK, &at(TASK, model("a"))), WAITS, "it moved too");
     a.moved(TASK, new);
-    assert!(a.shown(new).is_some());
+    assert_eq!(a.shown(new).len(), 2);
     assert_eq!(a.settle(&at(new, model("a")), |_| false), []);
-    assert_eq!(a.shown(new), None);
+    assert_eq!(a.shown(new), []);
 }
 
 #[test]
@@ -372,7 +525,7 @@ fn words_that_came_back_wait_for_a_choice_unless_a_newer_image_is_held() {
     let mut a = Attachments::default();
     a.came_back(SlotKey::Kumo);
     assert_eq!(a.press(SlotKey::Kumo, &now()), GONE);
-    let (id, _) = a.shown(SlotKey::Kumo).expect("a line");
+    let id = a.shown(SlotKey::Kumo)[0].0;
     assert!(a.remove(SlotKey::Kumo, id), "Continue without it");
     assert_eq!(a.press(SlotKey::Kumo, &now()), Press::Plain);
     ready(&mut a, &now());

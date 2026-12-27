@@ -430,34 +430,38 @@ A New draft can be linked to an app, by the app's name alone ([ipc](ipc.md#the-a
 - **A sent link stays in memory** until its draft sends again, an erase or quitting, also once its task is
   deleted: one app name for each linked task, never logged or stored by the shell.
 
-### An attached image
+### Attached images
 
-The image that will go with a conversation's next typed message is `attach::Attachments`
-(`shell-core/src/attach/pending.rs`), beside custody and keyed by the same `SlotKey`.
-NativeShell's message box draws it ([shell-nsh.md](shell-nsh.md), "The box's image").
+The images that will go with a conversation's next typed message, up to `MAX_IMAGES` in the order they
+were added, are `attach::Attachments` (`shell-core/src/attach/pending.rs`), beside custody and keyed by
+the same `SlotKey`. NativeShell's message box draws them ([shell-nsh.md](shell-nsh.md), "The box's
+images"). Each image goes through these states:
 
 ~~~mermaid
 stateDiagram-v2
   [*] --> Preparing: a file is picked
   Preparing --> Ready: sealed
-  Preparing --> Blocked: refused, or no longer backed
-  Ready --> Blocked: no longer backed
-  Ready --> [*]: taken by its send
-  [*] --> Blocked: an attached send's words come home
-  Blocked --> Preparing: Choose an image
-  Blocked --> [*]: Continue without it
+  Preparing --> Failed: refused
+  Failed --> Preparing: Choose an image, in its place
+  Failed --> [*]: Continue without it
+  Ready --> [*]: taken by its send, with the others
   Preparing --> [*]: removed
   Ready --> [*]: removed
 ~~~
 
-An image is bound to what it was picked for: the pair, the link's `account_revision`, the saved
-Anthropic key's revision when it goes to that key, and the model (connection and slug). Every settle,
+One that fails leaves the others, and nothing goes until it's replaced or left out. When a
+conversation's images are no longer backed, or an attached send's words come home, one line takes the
+whole set's place until the user chooses again or goes on without them.
+
+A conversation's images share one binding, so they can never go to two recipients. It is what the
+first was picked for: the pair, the link's `account_revision`, the saved
+Anthropic key's revision when they go to that key, and the model (connection and slug). Every settle,
 press and write checks it against a fresh `Context`:
 
-| Now | The image | A press |
+| Now | The images | A press |
 |---|---|---|
-| the same pair, account and model | ready | `Attached` |
-| its own file window is open | as it was | kept: finish choosing, also without an image |
+| the same pair, account and model | all ready | `Attached` |
+| its own file window is open | as they were | kept: finish choosing, also without an image |
 | the model is unanswered, a default write is out, no catalog lists it, the brain hasn't said whether it takes an image, its account is changing or its key unconfirmed, or another conversation shows | kept | kept: not ready |
 | another model, none, or one that takes no image | wiped, with a line | kept: choose |
 | another pair, or none | wiped, with a line | kept: choose |
@@ -465,10 +469,10 @@ press and write checks it against a fresh `Context`:
 | a check found another Anthropic key, or none | every one picked for the old key wiped, with a line | kept: choose |
 | its conversation was deleted or erased | wiped, no line | — |
 
-- **A press sends what its box showed.** Each box press carries `Seen`: the image the box showed and what
-  a press on it would have been. `press_kind` compares it with the image now: a refusal the box showed
-  stays refused though the image has become ready since, and a press on an image that went, came or
-  changed is refused (`AttachOther`). Neither ever goes as plain words.
+- **A press sends what its box showed.** Each box press carries `Seen`: the set the box showed, by a stamp
+  that changes as any image comes or goes, and what a press on it would have been. `press_kind` compares
+  it with the set now: a refusal the box showed stays refused though the images have become ready since,
+  and a press on a set that changed is refused (`AttachOther`). Neither ever goes as plain words.
 - **`account_revision` is not `choice_revision`.** The second also rises for an effort change, another
   chat's model and hold-to-talk off, none of which changes who gets the image. The link counts the first
   only for an erase and the account and connection operations that could (`changes_account`). A model or
@@ -484,12 +488,12 @@ press and write checks it against a fresh `Context`:
 - **Picking takes three steps, each named by the image's id** (`shell-nsh/src/shell/chat/attach.rs`). The
   picture button asks (`AttachInput::Choose`), and the pump opens at most one file window in the app
   (`Next::PickImage`), and none while an image is being prepared in any conversation. Its answer comes back
-  as `NativeEvent::ImagePicked`: a cancelled one changes nothing, and a file replaces the chip and is read
-  and sealed off the pump's thread (`Next::SealImage`, then `ImageSealed`). A file isn't read if the
+  as `NativeEvent::ImagePicked`: a cancelled one changes nothing, and a file joins the others, or takes the
+  failed one's place, and is read and sealed off the pump's thread (`Next::SealImage`, then `ImageSealed`). A file isn't read if the
   connection, account or model changed while its window was open, even if it changed back. An answer for an
   image that has gone does nothing. A replaced, removed or wiped image cancels its seal, which ends the
   reader and the worker.
-- **What the box draws is `ImageShown`** in the pump's `Composer`: the chip, whether a file window is open,
+- **What the box draws is `ImageShown`** in the pump's `Composer`: the chips, whether a file window is open,
   why the button is off (`NoPick`) and what a press of Send would be. It is none unless
   `Attachments::offered`, which needs `ATTACH_IMAGES` and a system that caps the sealing worker's memory
   (`CAPS_WORKERS`, Windows only today).
@@ -504,19 +508,19 @@ press and write checks it against a fresh `Context`:
   goes or is replaced. It closes a question and an undecided press, and recalls a permit already given
   (`Custody::recalled`), so a send waiting for speech to end or for its cover goes back unsent and its
   words stay in the field.
-- **The write takes the image last.** `Attachments::send` offers it to the write, and it leaves its
-  conversation only once the link has queued it with its words (`LinkHandle::send_attached`). A send the
+- **The write takes the images last.** `Attachments::send` offers them all to the write, and they leave their
+  conversation only once the link has queued them with its words (`LinkHandle::send_attached`). A send the
   runs or the link refuse leaves both where they were.
-- **One attached send a pair.** The brain holds one image until its run takes it and refuses a second, so
+- **One attached send a pair.** The brain holds one turn's images until its run takes them and refuses another's, so
   another attached press on that pair is `Kept(Busy)`, in any conversation, until the first is named.
 - **No replacement.** `ReplaceTask` carries no image, so an attached press that would ask is refused.
 - **Nothing old acts.** Each image has its own `AttachId`: a chip's button, a file window's answer or a
   seal that names an earlier one changes nothing, and its bytes are wiped.
-- A rekey (`Told::Moved`) moves the image with its words. A New draft that holds only an image isn't
+- A rekey (`Told::Moved`) moves the images with their words. A New draft that holds only images isn't
   empty, so a draft that comes back waits behind it.
-- `Told::Home` carries the send's `Kind`: words home from an attached send bring no image back, so their
+- `Told::Home` carries the send's `Kind`: words home from an attached send bring no images back, so their
   conversation gets a line instead and they can't be sent alone by accident.
-- The file's name is kept for the chip alone, without its folder; no `Debug` prints it.
+- A file's name is kept for its chip alone, without its folder; no `Debug` prints it.
 
 Each image is at most 2 MiB, and all of them together 48 MiB. A new one that doesn't fit is refused; none
 already held is dropped.

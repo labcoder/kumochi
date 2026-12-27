@@ -22,7 +22,7 @@ use kumochi_shell_core::strings::{Strings, Text};
 use kumochi_shell_core::custody::{self, Heard, Offer, Pane, SlotKey, Source, Veto, Why};
 
 use super::super::{Next, Owed, Scenes, Shell};
-use super::attach::{AttachInput, Chip, ImageShown, Seen};
+use super::attach::{AttachInput, ImageShown, Seen};
 use super::boxed::{BoxInput, BoxTold, Boxes};
 use super::canned::{Canned, Issuer};
 use super::model::ChipTarget;
@@ -158,7 +158,7 @@ pub(crate) struct Composer {
     /// What to say of that slot's draft while it is words that came back, untouched.
     pub(crate) given_back: Option<Said>,
     pub(crate) drawing_notice: Option<Text>,
-    /// That slot's image and the picture button; none where no image can be attached.
+    /// That slot's images and the picture button; none where no image can be attached.
     pub(crate) image: Option<ImageShown>,
     /// The app that slot's new task is linked to.
     pub(crate) app: Option<AppName>,
@@ -238,13 +238,12 @@ impl Composer {
     fn holds_image(&self) -> bool {
         self.image
             .as_ref()
-            .is_some_and(|image| image.chip.is_some())
+            .is_some_and(|image| !image.chips.is_empty())
     }
 
     /// Whether an image is there, or nearly, for words that aren't.
     pub(crate) fn awaits_words(&self) -> bool {
-        let chip = self.image.as_ref().and_then(|image| image.chip.as_ref());
-        matches!(chip, Some((_, Chip::Preparing | Chip::Ready(_))))
+        self.holds_image() && self.image.as_ref().is_some_and(|i| i.blocked().is_none())
     }
 }
 
@@ -337,7 +336,7 @@ pub(super) struct Compose {
     /// The pair, turn and control of the newest Carry on sent, whose refusal says so.
     pub(super) carrying: Option<(u64, u32, Issuer)>,
     pub(super) told: Vec<Told>,
-    /// Each conversation's attached image.
+    /// Each conversation's attached images.
     pub(super) attached: attach::Attachments,
     /// The screen check, ticked under the offer it stands for.
     pub(super) screen: Option<ScreenCheck>,
@@ -380,7 +379,7 @@ impl Compose {
     /// Whether `slot`'s message has an image, or a file window is choosing one: a message carries
     /// one picture, so not the screen too.
     pub(super) fn imaged(&self, slot: Option<SlotKey>) -> bool {
-        let shown = slot.is_some_and(|slot| self.attached.shown(slot).is_some());
+        let shown = slot.is_some_and(|slot| self.attached.stamp(slot).is_some());
         self.attached.picking() || shown
     }
 }
@@ -966,11 +965,20 @@ impl Shell {
             ..self.attach_now(&m)
         };
         let attached = &mut m.compose.attached;
-        if let Some((id, attach::Shown::Preparing)) = attached.shown(slot) {
-            attached.remove(slot, id);
+        let shown = attached.shown(slot).into_iter();
+        let shown: Vec<_> = shown
+            .map(|(id, shown)| match shown {
+                attach::Shown::Preparing(_) => (id, true, false),
+                attach::Shown::Ready(_) => (id, false, false),
+                attach::Shown::Blocked(..) => (id, false, true),
+            })
+            .collect();
+        for (id, ..) in shown.iter().filter(|(_, preparing, _)| *preparing) {
+            attached.remove(slot, *id);
         }
-        let over = attached.shown(slot).map(|(id, _)| id);
-        let id = attached.pick(slot, over, &now).expect("a file window");
+        let over = shown.iter().find(|(.., blocked)| *blocked);
+        let id = attached.pick(slot, over.map(|(id, ..)| *id), &now);
+        let id = id.expect("a file window");
         m.attach_changed(slot);
         (id, now)
     }
@@ -986,11 +994,16 @@ impl Shell {
         self.chat.0.borrow().compose.boxes.app(slot).is_some()
     }
 
-    /// Takes `slot`'s image off as its chip's button will.
+    /// Takes `slot`'s images off as their chips' buttons will.
     pub(crate) fn remove_attached_for_tests(&self, slot: SlotKey) {
         let mut m = self.chat.0.borrow_mut();
-        let (id, _) = m.compose.attached.shown(slot).expect("an image");
-        assert!(m.compose.attached.remove(slot, id));
+        let ids: Vec<_> = (m.compose.attached.shown(slot).iter())
+            .map(|(id, _)| *id)
+            .collect();
+        assert!(!ids.is_empty(), "an image");
+        for id in ids {
+            assert!(m.compose.attached.remove(slot, id));
+        }
         m.attach_changed(slot);
     }
 

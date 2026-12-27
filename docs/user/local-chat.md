@@ -49,7 +49,7 @@ server's other models under **Other models**.
   model see screenshots**. You can turn it on only when the server confirms that model can read
   screenshots. Change the address or model and you'll need to allow them again. You can always
   turn a saved choice off. Mac can't take screenshots yet.
-- With permission, you can [include your screen](chat.md#include-your-screen) or [attach one image](chat.md#attach-an-image),
+- With permission, you can [include your screen](chat.md#include-your-screen) or [attach images](chat.md#attach-images),
   not both. [Holding to talk](voice.md#showing-your-screen) also needs screen sharing on in Privacy.
   Without permission a hold sends only your words. If the server can't confirm support again before
   a screenshot goes, Kumochi sends your words alone and says the screen wasn't included.
@@ -87,8 +87,8 @@ server's other models under **Other models**.
 
 A long message may not fit a small context. When a server reports no size, Kumochi assumes 4,096
 tokens. Ollama's context length setting raises it, and uses more memory. A picture takes room too:
-Kumochi keeps 768 tokens for it, so fewer of your older messages go along. A small context may take
-fewer than five.
+Kumochi keeps 768 tokens for it, so fewer of your older messages go along. A small context may not
+have room for five pictures.
 
 ## If it doesn't answer
 

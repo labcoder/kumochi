@@ -52,7 +52,7 @@ pub fn sealed_for_tests() -> Attachment {
 
 /// `jpeg` as a worker's 1×1 reply gives it, whatever its bytes are.
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) fn sealed_of(jpeg: &[u8]) -> Attachment {
+pub fn sealed_of(jpeg: &[u8]) -> Attachment {
     let mut reply = vec![0, 1, 0, 0, 0, 1, 0, 0, 0];
     reply.extend(u32::try_from(jpeg.len()).expect("a length").to_le_bytes());
     reply.extend_from_slice(jpeg);

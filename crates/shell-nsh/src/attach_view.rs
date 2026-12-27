@@ -1,21 +1,22 @@
-//! The message box's image: the picture button in its second row, the image's own row above the
+//! The message box's images: the picture button in its second row, their own row above the
 //! words, and why Send waits for either. The rules are shell-core's (`attach`); this draws the
 //! pump's `ImageShown` and reports presses, each with the conversation and the image it was drawn
 //! for. Nothing here shows while images can't be attached.
 
 use std::rc::Rc;
 
-use kumochi_shell_core::attach::{AttachId, NoPick, Press};
+use kumochi_shell_core::attach::{AttachId, FileLabel, NoPick, Press};
 use kumochi_shell_core::strings::Text;
 use nsh_base::{button, theme};
 use nsh_core::element::desktop::{WindowRef, current_window};
 use nsh_core::element::{
     Accessible, AdaptiveColor, Element, ElementRef, Interactive, IntoElement, Memo, Painter,
-    ParentElement, SharedString, Signal, Stored, Styled, View, canvas, computed, effect,
-    element_ref, px, reduce_motion, request_animation_frame, stored, text, view, when,
+    ParentElement, ReadSignal, SharedString, Signal, Stored, Styled, View, canvas, computed, each,
+    effect, element_ref, font_scale, px, reduce_motion, request_animation_frame, scroll, signal,
+    stored, text, view, when,
 };
 use nsh_core::geometry::Bounds;
-use nsh_core::{EllipsizeMode, LiveRegion, Points};
+use nsh_core::{AccessibilityRole, EllipsizeMode, LiveRegion, Points};
 
 use crate::platform::screen_view;
 use crate::platform::shell::chat::attach::{AttachInput, Chip, ImageShown};
@@ -33,6 +34,8 @@ use crate::ui::theme::{Size, length};
 use crate::words::catalog;
 
 pub(crate) const GLYPH: f32 = 14.0;
+/// The widest one of several chips gets, in points at the usual text size.
+const CHIP_WIDEST: f32 = 200.0;
 
 /// One host's picture controls: an image's, and the screen's.
 #[derive(Clone)]
@@ -83,11 +86,11 @@ impl Attaching {
         }
     }
 
-    /// Asks for a file window over this host, for the image shown now.
+    /// Asks for a file window over this host: to add an image, or to replace what failed or went.
     fn choose(&self) {
         let asked = self.composer.with_untracked(|c| {
             let ((slot, _), image) = (c.slot?, c.image.as_ref()?);
-            let over = image.chip.as_ref().map(|(id, _)| *id);
+            let over = image.blocked().map(|(id, _)| *id);
             pick_off(c, image)
                 .is_none()
                 .then_some(AttachInput::Choose { slot, over })
@@ -174,23 +177,30 @@ pub(crate) fn glyph_button(
     )
 }
 
-/// The picture's row above the words: the image's chip, or why there's no image and the two ways on,
-/// and the screen's. It is always the field's sibling, empty without either, so the field keeps its
-/// node.
+/// The pictures' row above the words: the images' chips, or why one or all aren't there and the two
+/// ways on, and the screen's. It is always the field's sibling, empty without either, so the field
+/// keeps its node.
 pub(crate) fn image_row(attaching: &Attaching) -> View {
     let composer = attaching.composer;
-    let chip =
-        computed(move || composer.with(|c| c.image.as_ref().and_then(|image| image.chip.clone())));
-    let blocked = move || matches!(chip.get(), Some((_, Chip::Blocked(_))));
-    let held = move || chip.with(Option::is_some) && !blocked();
+    let chips = computed(move || {
+        composer.with(|c| (c.image.as_ref()).map_or_else(Vec::new, |image| image.chips.clone()))
+    });
+    let failed = computed(move || {
+        composer.with(|c| c.image.as_ref().and_then(|image| image.blocked().cloned()))
+    });
+    let blocked = move || failed.with(Option::is_some);
+    let held = move || !chips.with(Vec::is_empty) && !blocked();
     let (chip_part, blocked_part, field) = (element_ref(), element_ref(), attaching.field);
     keep_focus(chip_part, held, move || field.focus());
     keep_focus(blocked_part, blocked, move || field.focus());
     let (holds, refuses) = (attaching.clone(), attaching.clone());
-    let height = attaching.height;
+    let (height, width) = (attaching.height, signal(None));
     let (screen, screen_gone) = screen_view::screen_row(attaching);
     view()
-        .on_layout(move |bounds: &Bounds<Points>| height.set(bounds.size.height))
+        .on_layout(move |bounds: &Bounds<Points>| {
+            height.set(bounds.size.height);
+            width.set(Some(bounds.size.width));
+        })
         .flex_shrink_0()
         .flex_col()
         .style_with(move |s| {
@@ -199,39 +209,116 @@ pub(crate) fn image_row(attaching: &Attaching) -> View {
             } else {
                 s.transition_opacity().duration(LIGHT_MS).ease_out()
             };
-            let shows = chip.with(Option::is_some) || composer.with(screen_view::fills_row);
+            let shows = !chips.with(Vec::is_empty) || composer.with(screen_view::fills_row);
             s.opacity(if shows { 1.0 } else { 0.0 })
         })
         .child(when(held, move || {
-            image_chip(&holds, chip).element_ref(&chip_part)
+            image_chips(&holds, chips, width).element_ref(&chip_part)
         }))
         .child(when(blocked, move || {
-            blocked_line(&refuses, chip).element_ref(&blocked_part)
+            blocked_line(&refuses, chips, failed).element_ref(&blocked_part)
         }))
         .child(screen)
         .child(screen_gone)
 }
 
-fn image_chip(attaching: &Attaching, chip: Memo<Option<(AttachId, Chip)>>) -> View {
-    let composer = attaching.composer;
-    let preparing = move || matches!(chip.get(), Some((_, Chip::Preparing)));
-    let words = move || match chip.get() {
-        Some((_, Chip::Ready(name))) => name.as_str().to_owned().into(),
-        Some((_, Chip::Preparing)) => catalog().get(Text::AttachPreparing).into(),
-        Some((_, Chip::Blocked(_))) | None => SharedString::default(),
+/// The images' chips in one row that scrolls sideways, as tall as one chip whatever their number.
+/// A focused button brings its chip into view, as in any scroll view.
+fn image_chips(
+    attaching: &Attaching,
+    chips: Memo<Vec<(AttachId, Chip)>>,
+    width: Signal<Option<Points>>,
+) -> View {
+    let attaching = attaching.clone();
+    // The whole row for one image; less for each of several, so the next one shows.
+    let widest = move || {
+        let row = width.get().map_or(px(CHIP_WIDEST), |row| row - px(16.0));
+        if chips.with(Vec::len) > 1 {
+            row.min(px(CHIP_WIDEST) * font_scale())
+        } else {
+            row
+        }
     };
-    let said = move || match chip.get() {
-        Some((_, Chip::Ready(name))) => composer.with(|c| match &c.chip.model {
-            // Named only once the image would go: a model can show while its account is unsettled.
+    view()
+        .role(AccessibilityRole::Group)
+        .label(catalog().get(Text::AttachImages))
+        .child(
+            scroll()
+                .horizontal()
+                .scrollbar(false)
+                .keep_content_mounted()
+                .flex_shrink_0()
+                .child(
+                    view()
+                        .flex_row()
+                        .gap(px(6.0))
+                        .px(px(8.0))
+                        .pt(px(8.0))
+                        .child(each(
+                            move || chips.get(),
+                            |(id, _)| *id,
+                            move |chip, _| {
+                                view()
+                                    .max_w(widest)
+                                    .flex_row()
+                                    .flex_shrink_0()
+                                    .child(image_chip(&attaching, chip, chips))
+                            },
+                        )),
+                ),
+        )
+}
+
+fn image_chip(
+    attaching: &Attaching,
+    chip: ReadSignal<(AttachId, Chip)>,
+    chips: Memo<Vec<(AttachId, Chip)>>,
+) -> View {
+    let composer = attaching.composer;
+    let preparing = move || chip.with(|(_, chip)| matches!(chip, Chip::Preparing(_)));
+    let file = move || {
+        chip.with(|(_, chip)| match chip {
+            Chip::Ready(name) | Chip::Preparing(name) => name.as_str().to_owned(),
+            Chip::Blocked { .. } => String::new(),
+        })
+    };
+    let words = move || {
+        SharedString::from(if preparing() {
+            catalog().get(Text::AttachPreparing)
+        } else {
+            file()
+        })
+    };
+    // Its place among them, from 1, and how many there are.
+    let place = move || {
+        let id = chip.with(|(id, _)| *id);
+        chips.with(|all| {
+            let at = all.iter().position(|(other, _)| *other == id);
+            [at.map_or(1, |at| at + 1), all.len()]
+        })
+    };
+    let said = move || {
+        if preparing() {
+            return catalog().get(Text::AttachPreparing);
+        }
+        composer.with(|c| match &c.chip.model {
+            // Named only once the images would go: a model can show while its account is unsettled.
             ModelShown::Model { name: model, .. }
                 if (c.image.as_ref()).is_some_and(|image| image.press == Press::Attached) =>
             {
-                catalog().attached(name.as_str(), Some(model))
+                catalog().attached(&file(), place(), Some(model))
             }
-            _ => catalog().attached(name.as_str(), None),
-        }),
-        Some((_, Chip::Preparing)) => catalog().get(Text::AttachPreparing),
-        Some((_, Chip::Blocked(_))) | None => String::new(),
+            _ => catalog().attached(&file(), place(), None),
+        })
+    };
+    // Each one's words change as others come and go, and only the newest is news.
+    let live = move || {
+        let [at, count] = place();
+        if at == count {
+            LiveRegion::Polite
+        } else {
+            LiveRegion::None
+        }
     };
     let remove = attaching.clone();
     let mark = view()
@@ -249,27 +336,28 @@ fn image_chip(attaching: &Attaching, chip: Memo<Option<(AttachId, Chip)>>) -> Vi
                 .child(when(preparing, glyph::spinner)),
         ));
     let remove_name = move || {
-        if preparing() {
+        let text = if preparing() {
             Text::AttachStop
         } else {
             Text::AttachRemove
-        }
+        };
+        catalog().with_file(text, &file())
     };
-    let pill = chip_pill(mark, words, said, remove_name, move || {
-        if let Some((id, _)) = chip.get_untracked() {
-            remove.remove(id);
-        }
-    });
-    view().flex_row().mx(px(8.0)).mt(px(8.0)).child(pill)
+    chip_pill(mark, (words, said, live), remove_name, move || {
+        remove.remove(chip.with_untracked(|(id, _)| *id));
+    })
 }
 
-/// What the message carries: `mark`, its `words`, which a screen reader hears as `said`, and the
-/// button that takes it off.
+/// What the message carries: `mark`, its words, what a screen reader hears of them and whether it is
+/// told as that changes, and the button that takes it off.
 pub(crate) fn chip_pill(
     mark: impl IntoElement,
-    words: impl Fn() -> SharedString + 'static,
-    said: impl Fn() -> String + 'static,
-    remove_name: impl Fn() -> Text + 'static,
+    (words, said, live): (
+        impl Fn() -> SharedString + 'static,
+        impl Fn() -> String + 'static,
+        impl Fn() -> LiveRegion + 'static,
+    ),
+    remove_name: impl Fn() -> String + 'static,
     remove: impl Fn() + 'static,
 ) -> View {
     let foreground = || theme().secondary_foreground;
@@ -288,7 +376,7 @@ pub(crate) fn chip_pill(
         .child(
             text(words)
                 .label(move || SharedString::from(said()))
-                .accessibility_live_region(|| LiveRegion::Polite)
+                .accessibility_live_region(live)
                 // One line that loses its middle, so a file's extension stays.
                 .truncate()
                 .text_overflow(EllipsizeMode::Middle)
@@ -299,7 +387,7 @@ pub(crate) fn chip_pill(
         )
         .child(
             button()
-                .accessibility_label(move || Some(catalog().get(remove_name()).into()))
+                .accessibility_label(move || Some(remove_name().into()))
                 .size(px(24.0))
                 .flex_shrink_0()
                 .rounded(|| px(length(Size::RadiusSm, 6.0)))
@@ -327,7 +415,11 @@ fn layer(shown: impl Fn() -> bool + 'static, content: impl IntoElement) -> View 
         .child(content)
 }
 
-fn blocked_line(attaching: &Attaching, chip: Memo<Option<(AttachId, Chip)>>) -> View {
+fn blocked_line(
+    attaching: &Attaching,
+    chips: Memo<Vec<(AttachId, Chip)>>,
+    failed: Memo<Option<(AttachId, Chip)>>,
+) -> View {
     let (choose, leave, off) = (attaching.clone(), attaching.clone(), attaching.off());
     let composer = attaching.composer;
     let why_off = move || {
@@ -337,9 +429,31 @@ fn blocked_line(attaching: &Attaching, chip: Memo<Option<(AttachId, Chip)>>) -> 
                 .unwrap_or_default()
         })
     };
-    let why = move || match chip.get() {
-        Some((_, Chip::Blocked(why))) => SharedString::from(catalog().get(why)),
-        _ => SharedString::default(),
+    // Of several, which one, and that the ones that didn't fail are still there.
+    let why = move || {
+        let Some((_, Chip::Blocked { why, file, .. })) = failed.get() else {
+            return SharedString::default();
+        };
+        let (count, others) = chips.with(|all| {
+            let kept = |chip: &&(AttachId, Chip)| !matches!(chip.1, Chip::Blocked { .. });
+            (all.len(), all.iter().filter(kept).count())
+        });
+        let mut line = match file.as_ref().map(FileLabel::as_str) {
+            Some(file) if count > 1 && !file.is_empty() => catalog().file_why(file, why),
+            _ => catalog().get(why),
+        };
+        if others > 0 {
+            line = format!("{line} {}", catalog().get(Text::AttachOthersKept));
+        }
+        line.into()
+    };
+    let goes_on = move || {
+        let several = matches!(failed.get(), Some((_, Chip::Blocked { several: true, .. })));
+        SharedString::from(catalog().get(if several {
+            Text::AttachContinueSeveral
+        } else {
+            Text::AttachContinue
+        }))
     };
     view()
         .flex_col()
@@ -373,11 +487,8 @@ fn blocked_line(attaching: &Attaching, chip: Memo<Option<(AttachId, Chip)>>) -> 
                     ),
                 )
                 .child(
-                    compact(catalog().get(Text::AttachContinue), Kind::Secondary, || {
-                        false
-                    })
-                    .on_press(move || {
-                        if let Some((id, _)) = chip.get_untracked() {
+                    compact(goes_on, Kind::Secondary, || false).on_press(move || {
+                        if let Some((id, _)) = failed.get_untracked() {
                             leave.remove(id);
                         }
                     }),
@@ -389,9 +500,11 @@ fn blocked_line(attaching: &Attaching, chip: Memo<Option<(AttachId, Chip)>>) -> 
 fn button_name(c: &Composer) -> String {
     let image = c.image.as_ref();
     (image.and_then(|image| pick_off(c, image))).unwrap_or_else(|| {
-        catalog().get(match image.and_then(|image| image.chip.as_ref()) {
-            Some((_, Chip::Ready(_))) => Text::AttachReplace,
-            _ => Text::AttachOpen,
+        let adds = image.is_some_and(|i| !i.chips.is_empty() && i.blocked().is_none());
+        catalog().get(if adds {
+            Text::AttachAnother
+        } else {
+            Text::AttachOpen
         })
     })
 }
@@ -406,6 +519,7 @@ fn pick_off(c: &Composer, image: &ImageShown) -> Option<String> {
         Some(NoPick::ModelUnknown) => Text::AttachOffModelUnknown,
         Some(NoPick::NoModel) => Text::AttachOffNoModel,
         Some(NoPick::Screen) => Text::AttachOffScreen,
+        Some(NoPick::Full) => return Some(catalog().images_full()),
         Some(NoPick::TextOnly) => {
             let model = match &c.chip.model {
                 ModelShown::Model { name, .. } => name.clone(),
@@ -426,15 +540,22 @@ pub(crate) fn send_off(c: &Composer, draft: &str) -> Option<Text> {
         return Some(Text::MessageSendAsking);
     }
     let image = c.image.as_ref()?;
-    match (&image.chip, image.press) {
-        (_, Press::Kept(Text::AttachPicking)) => Some(Text::MessageSendPicking),
-        (Some((_, Chip::Preparing)), _) => Some(Text::MessageSendPreparing),
-        (Some((_, Chip::Blocked(_))), _) => Some(Text::MessageSendChoose),
-        (Some((_, Chip::Ready(_))), Press::Attached) => {
-            draft.trim().is_empty().then_some(Text::MessageSendNoWords)
-        }
-        (Some((_, Chip::Ready(_))), _) => Some(Text::MessageSendModelUnknown),
-        (None, _) => None,
+    if image.press == Press::Kept(Text::AttachPicking) {
+        return Some(Text::MessageSendPicking);
+    }
+    if image.blocked().is_some() {
+        return Some(Text::MessageSendChoose);
+    }
+    if image.chips.is_empty() {
+        return None;
+    }
+    if (image.chips.iter()).any(|(_, chip)| matches!(chip, Chip::Preparing(_))) {
+        return Some(Text::MessageSendPreparing);
+    }
+    if image.press == Press::Attached {
+        draft.trim().is_empty().then_some(Text::MessageSendNoWords)
+    } else {
+        Some(Text::MessageSendModelUnknown)
     }
 }
 

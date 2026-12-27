@@ -47,6 +47,8 @@ pub(crate) enum ScreenWhy {
     Window,
     /// The message has an image, or one is being chosen, and carries at most one picture.
     Image,
+    /// As `Image`, for several.
+    Images,
     /// The system's Screen Recording permission read as off.
     Recording,
     /// The keys are lost for want of Input Monitoring, and no screen watch starts without them.
@@ -63,6 +65,7 @@ impl ScreenWhy {
             Self::Setting => Text::TypedScreenSetting,
             Self::Window => Text::TypedScreenWindow,
             Self::Image => Text::TypedScreenImage,
+            Self::Images => Text::TypedScreenImages,
             Self::Recording => Text::TypedScreenRecording,
             Self::Keys => Text::TypedScreenKeys,
             Self::Reopen => Text::TypedScreenReopen,
@@ -156,7 +159,13 @@ impl Model {
         offered.map(|offer| ScreenShown {
             offer: offer.and_then(|check| {
                 if image {
-                    Err(ScreenWhy::Image)
+                    let several =
+                        slot.is_some_and(|slot| self.compose.attached.shown(slot).len() > 1);
+                    Err(if several {
+                        ScreenWhy::Images
+                    } else {
+                        ScreenWhy::Image
+                    })
                 } else {
                     Ok(check)
                 }
