@@ -60,6 +60,14 @@ impl Placement {
     }
 }
 
+/// A free drawing's fit and the exact prefix that was on screen.
+#[derive(Clone, Copy, Debug)]
+pub struct RecoveryFit {
+    room: Rect,
+    revision: u32,
+    activated: u32,
+}
+
 impl SceneView {
     /// The room `layout`, a later step of this view, holds with every step up to `last` prepared,
     /// and its place: where this view is while they all fit there at its scale, else centered on
@@ -79,7 +87,28 @@ impl SceneView {
 
     /// Keeps the place `shown` had, which this view replaces at a Stop.
     pub fn keep_place_of(&mut self, shown: &Self) {
-        self.layout.room = shown.layout.fit_room();
+        self.keep_room(shown.layout.fit_room());
+    }
+
+    /// The fit to carry across a reconnect for this drawing on the same stage.
+    pub fn recovery_fit(&self) -> Option<RecoveryFit> {
+        self.card_geometry()?;
+        Some(RecoveryFit {
+            room: self.layout.room?,
+            revision: self.layout.revision(),
+            activated: self.activated,
+        })
+    }
+
+    /// Recovery can also include steps that hadn't reached the screen yet.
+    pub fn restore_fit(&mut self, fit: RecoveryFit) {
+        if self.layout.revision() == fit.revision && self.activated == fit.activated {
+            self.keep_room(Some(fit.room));
+        }
+    }
+
+    fn keep_room(&mut self, room: Option<Rect>) {
+        self.layout.room = room;
         self.placement = self.placement.for_layout(&self.layout, self.layout.room);
     }
 

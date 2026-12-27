@@ -493,6 +493,68 @@ fn a_late_step_moves_the_drawing_only_when_it_does_not_fit_and_then_once() {
     }
 }
 
+#[test]
+fn recovery_keeps_the_place_of_a_drawing_that_grew_off_center_on_the_same_stage() {
+    use kumochi_protocol::message::{SceneDescriptorV1, SceneSnapshotChunk};
+    use kumochi_scene::{deferred::Deferred, text::Bounded};
+
+    let stage = at(32.0, 656.0, 2496.0, 704.0);
+    let narrower = at(32.0, 656.0, 2296.0, 704.0);
+    let ink = |p: &Presenter| {
+        let [left, right] = painted_pair(p);
+        left.union(right)
+    };
+    for (id, shown, recovered_stage, x) in [
+        (LIVE, 2, stage, 949.0),
+        (LIVE, 2, narrower, 545.0),
+        (LIVE, 1, stage, 645.0),
+        (SceneId(LIVE.0 + 1), 2, stage, 645.0),
+    ] {
+        let (mut presenter, now) = live();
+        presenter.set_stage(stage);
+        begin(&mut presenter, LIVE, now);
+        for (index, x, width) in [(0, 0, 331), (1, 331, 304)] {
+            let shape = format!(
+                r#"{{"shape":{{"id":"b{index}","kind":"rect","box":[{x},0,{width},108],"enter":"none"}}}}"#
+            );
+            receive_object(&mut presenter, index, &shape, now);
+            if index < shown {
+                show_box(&mut presenter, index, now);
+            }
+        }
+        end(&mut presenter, LIVE, now);
+        if shown == 2 {
+            assert_eq!(ink(&presenter), at(949.0, 900.0, 1270.0, 216.0));
+        }
+        let log = presenter.scenes[&LIVE].state.view().recovery_log().to_vec();
+        presenter.disconnected();
+        let next = GENERATION + 1;
+        presenter.connected(next);
+        let scene = SceneDescriptorV1::new(id, 2, 2, 2).expect("two steps");
+        let scenes = Bounded::new(vec![scene]).expect("one drawing");
+        presenter.described(next, &scenes, now).expect("membership");
+        let frame = DataToShell::SceneSnapshotV1 {
+            chunk: SceneSnapshotChunk {
+                scene: id,
+                revision: 2,
+                ordinal: 0,
+                header: Some(header()),
+                events: Bounded::new(log).expect("two steps"),
+                last: true,
+            },
+        };
+        let effects = presenter
+            .data(next, Deferred::new(frame, 0), super::FRAME, now)
+            .expect("snapshot");
+        presenter.set_stage(recovered_stage);
+        presenter
+            .completed(recovery(effects).run(&mut Shaper), now)
+            .expect("recovery");
+        presenter.sample(60_000);
+        assert_eq!(ink(&presenter), at(x, 900.0, 1270.0, 216.0));
+    }
+}
+
 /// A flat line has no area, so the default canvas places it, and a step inside that canvas moves
 /// nothing. With the box here first, both are placed by what is drawn, and the line's card stays
 /// inside the reserved one. A line right of the canvas keeps the card's whole width.
