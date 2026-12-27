@@ -476,7 +476,7 @@ fn an_esc_preview_cancel_yields_the_last_control_slot_to_stop() {
     // One slot free: the Stop can go, and its retryable cancel cannot.
     assert!(heard.try_recv().is_ok());
 
-    super::super::escape::press(&mut chat.shell, SpeechEscapeOwner::Outside);
+    super::super::escape::press(&mut chat.shell, SpeechEscapeOwner::Panel);
 
     let sent = controls_of(&heard);
     assert_eq!(
@@ -569,7 +569,7 @@ fn an_esc_retires_the_open_visits_previews() {
     let mut chat = chat_open();
     let request = chat.loading_preview();
     let key = RowKey::Answer(RunId(5));
-    super::super::escape::press(&mut chat.shell, SpeechEscapeOwner::Outside);
+    super::super::escape::press(&mut chat.shell, SpeechEscapeOwner::Panel);
     chat.shell.chat_settle(Instant::now());
     chat.assert_preview_retired(key, request);
 }

@@ -58,7 +58,7 @@ pub struct ChildPipes {
 #[expect(unsafe_code, reason = "reads Security's retained signing dictionary")]
 mod signing;
 #[cfg(target_os = "macos")]
-pub use signing::SigningInfo;
+pub use signing::{APP_SANDBOX, APPLE_DEVELOPMENT, SigningInfo, sandbox_only};
 
 #[cfg(windows)]
 #[expect(

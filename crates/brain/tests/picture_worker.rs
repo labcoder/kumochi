@@ -1,6 +1,11 @@
 //! The hosted Mac checks App Sandbox on a fresh account, never a developer's Library.
 #![cfg(all(target_os = "macos", debug_assertions))]
 
+#[path = "picture_worker/lifecycle.rs"]
+mod lifecycle;
+#[path = "../../../tests/support/platform/mac_exit.rs"]
+#[expect(unsafe_code, reason = "register and observe the exact helper's exit")]
+mod mac_exit;
 #[path = "../../../tests/support/mac_group.rs"]
 mod mac_group;
 #[path = "picture_worker/platform.rs"]
@@ -32,12 +37,15 @@ use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 const DEADLINE: Duration = Duration::from_secs(15);
 const ID: &str = AppleIds::DEV.picture;
 
+fn disposable_host() -> bool {
+    std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true")
+        && std::env::var("PICTURE_TEST_HOST").as_deref() == Ok("github-hosted")
+}
+
 #[test]
 #[ignore = "creates an App Sandbox container; only GitHub's disposable macOS runner may run the picture_worker command in macos.yml"]
 fn only_the_restricted_picture_helper_can_read_a_request() {
-    if std::env::var("GITHUB_ACTIONS").as_deref() != Ok("true")
-        || std::env::var("PICTURE_TEST_HOST").as_deref() != Ok("github-hosted")
-    {
+    if !disposable_host() {
         eprintln!("skipped: the picture helper needs a disposable GitHub-hosted Mac");
         return;
     }
@@ -82,6 +90,10 @@ fn only_the_restricted_picture_helper_can_read_a_request() {
         refuses_unread(&other, role, request, 75);
         refuses_unread(&extra, role, request, 76);
     }
+    lifecycle::parent_loss(&staging, &helper, &image);
+    println!("picture parent exit verified with writer open; inherited lock blocked then released");
+    lifecycle::cpu_limit(&helper, &svg, fit);
+    println!("picture busy drawing ended by SIGXCPU");
     let reply = serve(&helper, SVG_WORKER_ARG, &svg);
     let picture = exchange::read_reply(&mut &reply[..], fit).unwrap().unwrap();
     assert_eq!(picture.size(), [48, 20]);
@@ -189,6 +201,8 @@ fn sign(root: &Path, id: &str, entitlements: Option<&Path>) -> PathBuf {
     command.args([
         "--force",
         "--timestamp=none",
+        "--options",
+        "runtime",
         "--sign",
         "-",
         "--identifier",

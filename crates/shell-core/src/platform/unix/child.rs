@@ -1,4 +1,4 @@
-//! The Darwin system calls behind the shell's brain child: `posix_spawn`, an exact-pid
+//! The Darwin system calls behind the shell's children: `posix_spawn`, an exact-pid
 //! `waitpid(WNOHANG)`, a kqueue watch for its exit and a read of SIGCHLD's disposition. The custody rules are the
 //! shared owner's (`platform::child`); this file only makes the calls and classifies their results.
 
@@ -119,10 +119,8 @@ impl Darwin {
             stop_watch: Weak::new(),
         })
     }
-}
 
-impl Os for Darwin {
-    fn auto_reaps(&self) -> bool {
+    fn reaps_children() -> bool {
         let mut action = std::mem::MaybeUninit::<libc::sigaction>::zeroed();
         // SAFETY: a null new action only reads the current one into `action`, which is valid
         // for writes of one `sigaction`.
@@ -135,13 +133,21 @@ impl Os for Darwin {
         reaps_itself(action.sa_sigaction, action.sa_flags)
     }
 
-    fn spawn(&mut self) -> io::Result<()> {
+    pub(super) fn spawn_picture(&mut self) -> io::Result<libc::pid_t> {
         let ends = self.ends.take().ok_or(io::ErrorKind::InvalidInput)?;
-        let plan = pair::plan(
-            ends.control.as_raw_fd(),
-            ends.data.as_raw_fd(),
-            descriptor_limit()?,
-        )?;
+        let input = ends.control.as_raw_fd();
+        let reply = ends.data.as_raw_fd();
+        if input < 3 || reply < 3 || Self::reaps_children() {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        self.launch([
+            Action::Dup2 { from: input, to: 0 },
+            Action::Dup2 { from: reply, to: 1 },
+            Action::Null { fd: 2, write: true },
+        ])
+    }
+
+    fn launch(&mut self, plan: impl IntoIterator<Item = Action>) -> io::Result<libc::pid_t> {
         let mut actions = FileActions::new()?;
         for action in plan {
             actions.add(action)?;
@@ -167,6 +173,22 @@ impl Os for Darwin {
             return Err(io::Error::from_raw_os_error(error));
         }
         self.group = Some(OwnedGroup::from_spawn(pid)?);
+        Ok(pid)
+    }
+}
+
+impl Os for Darwin {
+    fn auto_reaps(&self) -> bool {
+        Self::reaps_children()
+    }
+
+    fn spawn(&mut self) -> io::Result<()> {
+        let ends = self.ends.take().ok_or(io::ErrorKind::InvalidInput)?;
+        self.launch(pair::plan(
+            ends.control.as_raw_fd(),
+            ends.data.as_raw_fd(),
+            descriptor_limit()?,
+        )?)?;
         Ok(())
     }
 

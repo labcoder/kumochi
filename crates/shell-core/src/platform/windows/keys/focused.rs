@@ -435,7 +435,7 @@ impl Focused {
             return;
         };
         self.disarm();
-        let event = (|| {
+        self.check(physical, now, || {
             if !self.foreground_current() {
                 return None;
             }
@@ -456,9 +456,22 @@ impl Focused {
                 expected == down || (live && expected)
             })?;
             Some(Event::Deadline { due, held })
-        })();
-        if let Some(event) = event {
+        });
+    }
+
+    fn check(&self, raw: &RefCell<Physical>, now: Instant, read: impl FnOnce() -> Option<Event>) {
+        let revision = raw.borrow().revision;
+        if let Some(event) = read() {
             self.observed(event, EventTime::new(now));
+            if self.owner.is_none()
+                && self.wants.get() == Wants::Neutral
+                && let Event::Deadline { held, .. } = event
+            {
+                raw.borrow_mut().forget_released(revision, |id, slot| {
+                    !held.0.contains(&Some(id))
+                        && virtual_key(slot, self.layout.get()).is_some_and(|vk| self.has(vk))
+                });
+            }
         } else {
             self.lost(now);
         }
@@ -622,6 +635,64 @@ fn queued_shortcut_keeps_occurrence_time_or_refuses_stale_input() {
     let made = occurrence((100, now), 150, 182).unwrap();
     let broke = occurrence((100, now), 430, 430).unwrap();
     assert_eq!(broke.duration_since(made), Duration::from_millis(280));
+}
+
+#[cfg(test)]
+#[test]
+fn a_cancelled_saved_check_forgets_only_its_own_keys_still_seen_up() {
+    let now = Instant::now();
+    let keyboard = HANDLE(std::ptr::without_provenance_mut(1));
+    let physical = RefCell::new(Physical::default());
+    let record = |slot, edge| {
+        let key = crate::input::Key::Other(PhysicalKey::new(slot).unwrap());
+        let mut raw = physical.borrow_mut();
+        raw.key(keyboard, slot, Legacy::Key { key, edge }, None, None);
+        raw.shortcut_key(keyboard, slot)
+    };
+    let [ctrl, alt, shift] = [0x11D, 0x38, 0x2A].map(|slot| record(slot, Edge::Down));
+    let mut focused = Focused {
+        owner: None,
+        chord: Some(ShortcutChord::new(0b110, None).unwrap()),
+        proxy: HWND::default(),
+        layout: Cell::default(),
+        origin: Cell::new((0, now)),
+        state: Cell::new(State::Reading),
+        wants: Cell::new(Wants::Keys(None)),
+        down: Cell::default(),
+        deadline: Cell::new(None),
+        tell: Box::new(|_, _| Wants::Keys(None)),
+    };
+    let held = || {
+        physical
+            .borrow()
+            .shortcut_held()
+            .unwrap()
+            .map(|k| k.map(|(id, _)| id))
+    };
+    let all = [shift, alt, ctrl, None];
+    let proof = || {
+        Some(Event::Deadline {
+            due: now,
+            held: TalkHeld([alt, None, None, None]),
+        })
+    };
+    focused.check(&physical, now, proof);
+    assert_eq!(held(), all, "still waiting for a queued release");
+    focused.tell = Box::new(|_, _| Wants::Neutral);
+    focused.check(&physical, now, || {
+        let event = proof();
+        record(0x11D, Edge::Down);
+        event
+    });
+    assert_eq!(held(), all, "a newer down wins");
+    focused.check(&physical, now, proof);
+    assert_eq!(held(), [shift, alt, None, None]);
+    record(0x2A, Edge::Up);
+    record(0x38, Edge::Up);
+    assert_eq!(held(), [None; 4], "ready for the very next chord");
+    record(0x11D, Edge::Down);
+    focused.check(&physical, now, || None);
+    assert_eq!(held(), [ctrl, None, None, None], "no proof");
 }
 
 /// A press of a key the last proof still found down is a repeat. One of a key it found up is told,

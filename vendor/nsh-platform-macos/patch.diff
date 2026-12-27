@@ -611,7 +611,7 @@ index 33d8e4a..c16c234 100644
      /// the default labels (#3770).
      #[test]
 diff --git a/src/input.rs b/src/input.rs
-index 192784d..9f8436f 100644
+index 192784d..2354ac0 100644
 --- a/src/input.rs
 +++ b/src/input.rs
 @@ -1,3 +1,4 @@
@@ -776,7 +776,7 @@ index 192784d..9f8436f 100644
  /// unless selectable text is nearer: that shows its edit menu, but where
  /// its selectable view, or a view between them, listens
  /// ([`nsh_core::input::context_menu_target`], as on Linux and Windows).
-@@ -1448,9 +1458,39 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &NSEvent, down: bool) -> bool {
+@@ -1448,9 +1458,37 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &NSEvent, down: bool) -> bool {
      if down {
          surface.control(|c| c.set_input_modality(InputModality::Keyboard));
      }
@@ -797,9 +797,7 @@ index 192784d..9f8436f 100644
 +                    }
 +                }
 +                Pressed::Control(view) => {
-+                    if event.keyCode() != 49
-+                        && view.state().props().accessibility.role
-+                            == nsh_core::AccessibilityRole::Link
++                    if view.state().props().accessibility.role == nsh_core::AccessibilityRole::Link
 +                        && !nsh_platform_apple::sight::admits(
 +                            link_sight(&view),
 +                            crate::sight::placed(view.ns().bounds()),
@@ -818,7 +816,7 @@ index 192784d..9f8436f 100644
          }
          return true;
      }
-@@ -1547,9 +1587,123 @@ pub(crate) fn is_key_stop(view: &NshView) -> bool {
+@@ -1547,9 +1585,137 @@ pub(crate) fn is_key_stop(view: &NshView) -> bool {
              return false;
          }
      }
@@ -862,13 +860,27 @@ index 192784d..9f8436f 100644
 +        .parent(view)
 +        .map_or(Sight::All, |parent| link_sight(&parent));
 +    let (origin, zoom, clips) = Views.content(view);
-+    inner(
++    let sight = inner(
 +        outer,
 +        Views.frame(view),
 +        (origin, zoom),
 +        clips,
 +        Views.transform(view),
-+    )
++    );
++    let state = view.state();
++    let (Sight::Within((l, t, r, b)), Some(scroll)) = (sight, &state.scroll) else {
++        return sight;
++    };
++    let clear = nsh_core::scroll::clear_viewport(&scroll.behavior, state.frame.size);
++    let left = l.max(origin.0 + clear.left().0 / zoom);
++    let top = t.max(origin.1 + clear.top().0 / zoom);
++    let right = r.min(origin.0 + clear.right().0 / zoom);
++    let bottom = b.min(origin.1 + clear.bottom().0 / zoom);
++    if right > left && bottom > top {
++        Sight::Within((left, top, right, bottom))
++    } else {
++        Sight::Hidden
++    }
 +}
 +
 +/// The link of `view`'s text with span `node`, while Tab stops at it.
@@ -942,7 +954,7 @@ index 192784d..9f8436f 100644
  /// A stop that Return and Space press ([`is_key_stop`] taking presses): a
  /// stop that takes none hears its keys through the app's keymap.
  pub(crate) fn is_key_control(view: &NshView) -> bool {
-@@ -1560,18 +1714,23 @@ pub(crate) fn is_key_control(view: &NshView) -> bool {
+@@ -1560,18 +1726,23 @@ pub(crate) fn is_key_control(view: &NshView) -> bool {
  /// it as Tab moves it there (its `becomeFirstResponder` sets `focus:` and
  /// reports `onFocus`), if it is a stop of Tab ([`is_key_stop`]).
  pub(crate) fn focus_control(surface: &Surface, view: &NshView) {
@@ -968,7 +980,7 @@ index 192784d..9f8436f 100644
  }
  
  /// `blur()` on a view that is not an input and has the keyboard focus:
-@@ -1585,7 +1744,7 @@ pub(crate) fn blur_control(surface: &Surface, view: &NshView) {
+@@ -1585,7 +1756,7 @@ pub(crate) fn blur_control(surface: &Surface, view: &NshView) {
  }
  
  /// Whether `view` itself is its window's first responder.
@@ -977,7 +989,7 @@ index 192784d..9f8436f 100644
      view.key_window()
          .and_then(|window| crate::popup::focus_window(&window).firstResponder())
          .is_some_and(|responder| {
-@@ -1595,11 +1754,20 @@ fn has_key_focus(view: &NshView) -> bool {
+@@ -1595,11 +1766,20 @@ fn has_key_focus(view: &NshView) -> bool {
          })
  }
  
@@ -1000,7 +1012,7 @@ index 192784d..9f8436f 100644
      if !matches!(event.keyCode(), 36 | 49 | 76)
          || event.modifierFlags().intersects(
              NSEventModifierFlags::Command
-@@ -1615,7 +1783,11 @@ pub(crate) fn control_activation_target(surface: &Surface, event: &NSEvent) -> O
+@@ -1615,7 +1795,11 @@ pub(crate) fn control_activation_target(surface: &Surface, event: &NSEvent) -> O
      if !crate::view::is_descendant(native, &crate::navigation::focus_scope(surface)) {
          return None;
      }
@@ -1013,7 +1025,7 @@ index 192784d..9f8436f 100644
  }
  
  /// Whether the keyboard focus is on a view of the window the newest modal
-@@ -1698,7 +1870,11 @@ pub(crate) fn accessibility_press(surface: &Surface, view: &NshView) -> bool {
+@@ -1698,7 +1882,11 @@ pub(crate) fn accessibility_press(surface: &Surface, view: &NshView) -> bool {
          crate::window::control_window(&surface, &window, control, false);
          return true;
      }
@@ -1026,7 +1038,7 @@ index 192784d..9f8436f 100644
      true
  }
  
-@@ -1802,7 +1978,7 @@ fn tab(surface: &Surface, event: &NSEvent) -> bool {
+@@ -1802,7 +1990,7 @@ fn tab(surface: &Surface, event: &NSEvent) -> bool {
      let from = responder
          .as_ref()
          .and_then(|responder| responder.downcast_ref::<objc2_app_kit::NSView>())
@@ -1035,7 +1047,7 @@ index 192784d..9f8436f 100644
          .unwrap_or(root.ns());
      crate::text_input::tab(surface, from, flags.contains(NSEventModifierFlags::Shift));
      true
-@@ -2313,7 +2489,7 @@ fn put(surface: &Surface, p: Pointer) {
+@@ -2313,7 +2501,7 @@ fn put(surface: &Surface, p: Pointer) {
      *surface.input.pointer.borrow_mut() = Some(p);
  }
  
@@ -1044,7 +1056,7 @@ index 192784d..9f8436f 100644
      surface: &Rc<Surface>,
      x: f32,
      y: f32,
-@@ -2350,10 +2526,15 @@ fn down(
+@@ -2350,10 +2538,15 @@ fn down(
      // selection keeps the field (Cmd+C copies the selection around a
      // chat's composer), and so does a press in a `focusable={false}` view
      // (a completion list, a format toolbar).
@@ -1062,7 +1074,7 @@ index 192784d..9f8436f 100644
          let target = views
              .iter()
              .take_while(|view| !view.state().events.contains(EventKind::Press))
-@@ -2370,7 +2551,7 @@ fn down(
+@@ -2370,7 +2563,7 @@ fn down(
              crate::popup::make_first_responder(&window, None);
          }
          if let Some(target) = target {
@@ -1071,7 +1083,7 @@ index 192784d..9f8436f 100644
          } else if leaves_field {
              crate::popup::make_first_responder(&window, Some(root_in(surface, &window).ns()));
          }
-@@ -2464,7 +2645,7 @@ fn down(
+@@ -2464,7 +2657,7 @@ fn down(
      // the focus AppKit gives it (a combobox opens its list), but no view
      // around it does. The input's pad holds the field, its padding too.
      let input_view = native && hit.view.kind() == ViewKind::Input;
@@ -1080,7 +1092,7 @@ index 192784d..9f8436f 100644
          None
      } else {
          let pressable = if input_view {
-@@ -2472,7 +2653,7 @@ fn down(
+@@ -2472,7 +2665,7 @@ fn down(
          } else {
              &views[..]
          };
@@ -1089,7 +1101,7 @@ index 192784d..9f8436f 100644
              .map(|p| p.clicked(modifiers(flags), clicks as u32))
      };
      match &selecting {
-@@ -2836,7 +3017,7 @@ fn resize_cursor(edge: ResizeEdge) -> Cursor {
+@@ -2836,7 +3029,7 @@ fn resize_cursor(edge: ResizeEdge) -> Cursor {
      }
  }
  
@@ -1098,7 +1110,7 @@ index 192784d..9f8436f 100644
      let Some(mut p) = take(surface) else {
          return;
      };
-@@ -3120,13 +3301,12 @@ fn release_pressed(surface: &Surface, p: &mut Pointer) {
+@@ -3120,13 +3313,12 @@ fn release_pressed(surface: &Surface, p: &mut Pointer) {
  /// presses.
  fn find_press(
      surface: &Surface,
@@ -1113,7 +1125,7 @@ index 192784d..9f8436f 100644
      {
          let (lx, ly) = local(surface, target, x, y);
          let s = target.state();
-@@ -3175,6 +3355,12 @@ fn press_out(surface: &Rc<Surface>, press: &mut Press, fire: bool, at: (f32, f32
+@@ -3175,6 +3367,12 @@ fn press_out(surface: &Rc<Surface>, press: &mut Press, fire: bool, at: (f32, f32
  
  /// Sends `kind` of `press` with the pointer at `(x, y)` (root coordinates).
  fn press_event(surface: &Surface, press: &Press, kind: EventKind, (x, y): (f32, f32)) {
@@ -1126,7 +1138,7 @@ index 192784d..9f8436f 100644
      log::debug!(target: "nsh::input", "{} on {}", kind.prop_name(), press.node);
      let (location_x, location_y) = local(surface, &press.view, x, y);
      let event = nsh_core::PressEvent {
-@@ -4564,33 +4750,6 @@ mod tests {
+@@ -4564,33 +4762,6 @@ mod tests {
          ));
      }
  
@@ -10599,10 +10611,10 @@ index 0000000..d8df0d5
 +}
 diff --git a/tests/link_focus.rs b/tests/link_focus.rs
 new file mode 100644
-index 0000000..6cc2b21
+index 0000000..a48634e
 --- /dev/null
 +++ b/tests/link_focus.rs
-@@ -0,0 +1,517 @@
+@@ -0,0 +1,564 @@
 +// Added for Kumochi: link focus, scrolling and selection through a text replacement
 +// (docs/development/shell-nsh.md).
 +//! The keyboard on a text's links, read from the window's own focus: Tab and
@@ -10754,18 +10766,25 @@ index 0000000..6cc2b21
 +    static EDGE: AtomicU8 = AtomicU8::new(TOP);
 +    const TOP: u8 = 0;
 +    const BOTTOM: u8 = 1;
++    const CLEAR: u8 = 2;
 +
 +    #[component]
 +    fn Answer() -> impl IntoElement {
 +        scroll()
 +            .size_full()
++            .scrollbar_inset(EdgeInsets {
++                bottom: px(40.0),
++                ..EdgeInsets::default()
++            })
 +            .on_scroll(|e: &ScrollEvent| {
 +                let edge = if e.offset.y.0 <= 0.5 {
 +                    TOP
 +                } else if e.offset.y.0 + e.size.height.0 >= e.content_size.height.0 - 0.5 {
 +                    BOTTOM
++                } else if e.offset.y.0 + e.size.height.0 - 40.0 > 128.0 {
++                    CLEAR
 +                } else {
-+                    2
++                    3
 +                };
 +                EDGE.store(edge, Ordering::SeqCst);
 +            })
@@ -10774,6 +10793,13 @@ index 0000000..6cc2b21
 +                    .child(link("guide"))
 +                    .child(text("\nmore".repeat(20)))
 +                    .flex_shrink_0(),
++            )
++            .child(
++                text("")
++                    .absolute()
++                    .top(px(128.0))
++                    .left(px(100.0))
++                    .child(link("covered")),
 +            )
 +            .child(
 +                text("Read these words then ")
@@ -10788,6 +10814,7 @@ index 0000000..6cc2b21
 +                    .size(px(32.0))
 +                    .on_press(|_: &PressEvent| heard("press", "picture")),
 +            )
++            .child(view().h(px(40.0)).flex_shrink_0())
 +    }
 +
 +    fn until(what: &str, mut done: impl FnMut() -> bool) {
@@ -11094,6 +11121,24 @@ index 0000000..6cc2b21
 +        });
 +        assert_eq!(take(), ["press guide"]);
 +        tab();
++        assert_eq!(focused(&window), "covered");
++        let clear = || EDGE.load(Ordering::SeqCst) == CLEAR;
++        until("Tab to bring the link above the bar", clear);
++        settle();
++        key(&window, 115, "\u{f729}", NSEventModifierFlags::empty());
++        until("Home to put the link under the bar", at_top);
++        settle();
++        take();
++        enter();
++        settle();
++        assert!(take().is_empty(), "the link is under the bar");
++        until("Return to bring the link above the bar", clear);
++        enter();
++        until("the uncovered press", || {
++            !HEARD.lock().expect("the events").is_empty()
++        });
++        assert_eq!(take(), ["press covered"]);
++        tab();
 +        assert_eq!(focused(&window), "picture", "no stop past the ellipsis");
 +        until("Tab to reveal the picture", at_bottom);
 +        key(&window, 115, "\u{f729}", NSEventModifierFlags::empty());
@@ -11109,6 +11154,20 @@ index 0000000..6cc2b21
 +            !HEARD.lock().expect("the events").is_empty()
 +        });
 +        assert_eq!(take(), ["press picture"]);
++        key(&window, 115, "\u{f729}", NSEventModifierFlags::empty());
++        until("Home to scroll the picture away again", at_top);
++        let space = || key(&window, 49, " ", NSEventModifierFlags::empty());
++        space();
++        settle();
++        assert!(take().is_empty(), "Space reveals the picture");
++        until("Space to bring the picture back", at_bottom);
++        space();
++        until("Space to press the picture", || {
++            !HEARD.lock().expect("the events").is_empty()
++        });
++        assert_eq!(take(), ["press picture"]);
++        back();
++        assert_eq!(focused(&window), "covered");
 +        back();
 +        assert_eq!(
 +            focused(&window),

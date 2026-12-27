@@ -160,6 +160,12 @@ impl HoldSnapshot {
             .as_ref()
             .map_or(ConnectionKind::ChatGpt, |choice| choice.connection)
     }
+
+    /// Whether `kind` becoming `now` puts the hold's kind on another sign-in than it began on.
+    pub(crate) fn sign_in_moves(&self, kind: ConnectionKind, now: &super::Availability) -> bool {
+        matches!(now, super::Availability::Ready(ready)
+            if kind == self.kind() && self.arrived.get(kind) != Some(ready.connection))
+    }
 }
 
 impl fmt::Debug for HoldSnapshot {
@@ -559,13 +565,29 @@ impl Coordinator {
     }
 
     pub(crate) fn admits_hold(&self, snapshot: &HoldSnapshot) -> bool {
+        self.stands(snapshot) && self.answers(snapshot)
+    }
+
+    /// Whether a pending hold may start recording: it can answer, or `ChatGPT`'s model list hasn't
+    /// said yet whether it has the hold's model.
+    pub(crate) fn keeps_hold(&self, snapshot: &HoldSnapshot) -> bool {
+        let chatgpt = ConnectionKind::ChatGpt;
+        self.stands(snapshot)
+            && (self.answers(snapshot)
+                || matches!(self.availability_of(chatgpt), super::Availability::Ready(ready)
+                    if snapshot.kind() == chatgpt
+                        && snapshot.arrived.get(chatgpt) == Some(ready.connection)
+                        && ready.unread()))
+    }
+
+    /// Whether nothing ended `snapshot`'s hold: a cancel, its thread's delete or a repeat.
+    pub(crate) fn stands(&self, snapshot: &HoldSnapshot) -> bool {
         !(snapshot.cancel.load(Ordering::SeqCst)
             || self.erasing.is_some()
             || snapshot.thread.is_some() != snapshot.generation.is_some()
             || snapshot
                 .thread
                 .is_some_and(|thread| self.deleting_thread(thread))
-            || !self.answers(snapshot)
             || self.current.repeat().is_some())
     }
 
@@ -598,14 +620,20 @@ impl Coordinator {
 
     /// Whether `kind` becoming `now` fails a pending hold: a real change to the hold's own kind, or
     /// to any kind while its read, and so its kind, is still out. A model going out doesn't when the
-    /// hold may be answered on this computer.
+    /// hold may be answered on this computer, nor does the first model list of the same sign-in.
     pub(crate) fn hold_availability_changes(
         &self,
         kind: ConnectionKind,
         now: &super::Availability,
         hold: Option<&HoldSnapshot>,
     ) -> bool {
-        now.differs_beyond_pictures(self.availability_of(kind))
+        let before = self.availability_of(kind);
+        let listed = kind == ConnectionKind::ChatGpt
+            && matches!((before, now),
+                (super::Availability::Ready(before), super::Availability::Ready(now))
+                    if before.unread() && before.connection == now.connection);
+        !listed
+            && now.differs_beyond_pictures(before)
             && hold.is_none_or(|hold| hold.kind() == kind && !self.hold_moves(hold, now))
     }
 

@@ -9,7 +9,13 @@ use kumochi_protocol::message::{
 use kumochi_shell_core::escape::{Escape, SpeechEscapeOwner};
 use kumochi_shell_core::speaker::{Command, Frontier};
 
+use super::hold_tests::{
+    ANSWER, G1, G2, answer, collected, gesture_cancels, key, keys_up, keys_up_of, leave_for_task,
+    listening, placed_ready, released_on, sent, thinking_in_chat, warm,
+};
 use super::*;
+use kumochi_protocol::message::{HoldFailure, HoldStatus};
+use kumochi_shell_core::platform::microphone::MicError;
 
 const OUTSIDE: SpeechEscapeOwner = SpeechEscapeOwner::Outside;
 const LONG: Duration = Duration::from_secs(5);
@@ -576,4 +582,249 @@ fn the_peek_accepts_speech_only_stop_before_lease_expiry() {
     shell.native(NativeEvent::Picked(Pick::Escape(Escape::Stop, 1)), before);
     assert_eq!(speaker_stops(&shell), [(RunId(5), true)]);
     assert_eq!(controls(&heard), []);
+}
+
+/// A shell ready for holds whose system gives it plain Esc.
+fn holdable(now: Instant) -> (Shell, Receiver<ControlToBrain>) {
+    let (mut shell, heard) = placed_ready(now);
+    shell.plain_escape.failed = false;
+    (shell, heard)
+}
+
+/// A named way to move a shell on.
+type Case = (&'static str, fn(&mut Shell));
+
+/// The brain says `status` of hold 1.
+fn told_of_hold(shell: &mut Shell, status: HoldStatus) {
+    shell.apply(LinkEvent::VoiceHold {
+        generation: 1,
+        gesture: G1,
+        status,
+    });
+}
+
+/// Esc belongs to other apps while the talk keys are down, to Kumochi from letting go until the
+/// question ends, and to them again at every end. The system is asked once for each change, however
+/// many events come between. Mutations: leave the waiting question out of `escape_wanted`; hold Esc
+/// from recognition; ask on every settle.
+#[test]
+fn esc_is_held_from_letting_go_until_the_question_ends_and_asked_for_once() {
+    let ends: [Case; 10] = [
+        ("answer begun", |shell| answer(shell, Phase::Answering)),
+        ("run failed", |shell| answer(shell, Phase::Failed)),
+        ("run stopped", |shell| answer(shell, Phase::Interrupted)),
+        ("refused", |shell| {
+            told_of_hold(shell, HoldStatus::Failed(HoldFailure::Busy));
+        }),
+        ("not understood", |shell| {
+            told_of_hold(shell, HoldStatus::Failed(HoldFailure::DecodeFailed));
+        }),
+        ("empty", |shell| told_of_hold(shell, HoldStatus::Empty)),
+        ("cancelled", |shell| {
+            told_of_hold(shell, HoldStatus::Cancelled);
+        }),
+        ("connection lost", |shell| {
+            shell.apply(LinkEvent::State(LinkState::Reconnecting));
+        }),
+        ("conversation left", |shell| {
+            leave_for_task(shell, Instant::now());
+        }),
+        ("quit", |shell| shell.hold_quit()),
+    ];
+    for (end, ends) in ends {
+        let now = Instant::now();
+        let (mut shell, _heard) = holdable(now);
+        let join = listening(&mut shell, G1, now);
+        assert_eq!(escape_asks(&mut shell), [], "{end}: its keys are down");
+        keys_up(&mut shell, now);
+        assert_eq!(escape_asks(&mut shell), [EscapeAsk::Hold], "{end}: let go");
+        collected(&mut shell, join, now);
+        for _ in 0..3 {
+            tick(&mut shell, now);
+            assert_eq!(escape_asks(&mut shell), [], "{end}: it still waits");
+        }
+        ends(&mut shell);
+        assert_eq!(escape_asks(&mut shell), [EscapeAsk::Release], "{end}");
+        tick(&mut shell, now);
+        assert_eq!(escape_asks(&mut shell), [], "{end}: once");
+    }
+}
+
+/// An Esc from another app ends a question let go, as its microphone closes, as it waits for a run
+/// and as that run thinks, and gives Esc back in the same turn: the brain never answers here.
+/// Mutations: give Esc back on the brain's word; leave a hold that still closes its microphone
+/// waiting.
+#[test]
+fn an_outside_esc_ends_the_waiting_question_and_gives_esc_back_without_the_brain() {
+    let stages: [Case; 3] = [
+        ("closing", |shell| {
+            let now = Instant::now();
+            drop(listening(shell, G1, now));
+            keys_up(shell, now);
+        }),
+        ("sent", sent),
+        ("thinking", thinking_in_chat),
+    ];
+    for (stage, reach) in stages {
+        let (mut shell, heard) = holdable(Instant::now());
+        shell.link.set_recorded_generation(1);
+        reach(&mut shell);
+        assert_eq!(escape_asks(&mut shell), [EscapeAsk::Hold], "{stage}");
+        drop(controls(&heard));
+        press(&mut shell, OUTSIDE);
+        assert_eq!(escape_asks(&mut shell), [EscapeAsk::Release], "{stage}");
+        assert_eq!(gesture_cancels(&heard), [G1], "{stage}");
+        assert_eq!(shell.chat.runs().stoppable(), None, "{stage}");
+        press(&mut shell, OUTSIDE);
+        assert_eq!(controls(&heard), [], "{stage}: a second press does nothing");
+    }
+}
+
+/// A question asked while an earlier one waits takes its place. Esc is given back while the newer
+/// one's keys are down, held again once they are up, and ends the newer one; then no question is
+/// open and Esc stays with other apps. Mutation: hold Esc for any hold let go since the last end.
+#[test]
+fn a_newer_question_takes_the_waiting_ones_esc() {
+    let now = Instant::now();
+    let (mut shell, heard) = holdable(now);
+    shell.link.set_recorded_generation(1);
+    sent(&mut shell);
+    assert_eq!(escape_asks(&mut shell), [EscapeAsk::Hold]);
+    let session = shell.session.clone().expect("connected");
+    let stopped = ControlToBrain::VoiceHoldStopped { gesture: G1 };
+    assert!(shell.link.send_control(&session, stopped));
+    shell.link.accept_recorded_microphone_stop(1, G1);
+    let join = listening(&mut shell, G2, now);
+    assert_eq!(gesture_cancels(&heard), [G1], "the newer one replaced it");
+    assert_eq!(escape_asks(&mut shell), [EscapeAsk::Release]);
+    keys_up_of(&mut shell, G2, now);
+    assert_eq!(escape_asks(&mut shell), [EscapeAsk::Hold]);
+    press(&mut shell, OUTSIDE);
+    assert_eq!(gesture_cancels(&heard), [G2]);
+    assert_eq!(escape_asks(&mut shell), [EscapeAsk::Release]);
+    drop(join);
+    tick(&mut shell, now);
+    assert_eq!(escape_asks(&mut shell), []);
+}
+
+/// A newer hold that is refused leaves the earlier question open, so Kumochi keeps Esc for it and
+/// asks nothing of the system. Mutation: give Esc back when any hold is refused.
+#[test]
+fn a_refused_newer_hold_leaves_esc_with_the_waiting_question() {
+    let now = Instant::now();
+    let (mut shell, heard) = holdable(now);
+    shell.link.set_recorded_generation(1);
+    sent(&mut shell);
+    assert_eq!(escape_asks(&mut shell), [EscapeAsk::Hold]);
+    let refused = HoldKey::Recognized {
+        gesture: G2,
+        generation: Err(MicError::Unavailable),
+        qpc: 4,
+        checked: None,
+        cut: None,
+        pointer: None,
+    };
+    warm(&mut shell, G2, now);
+    key(&mut shell, refused, now);
+    assert_eq!(escape_asks(&mut shell), [], "the first still waits");
+    drop(controls(&heard));
+    press(&mut shell, OUTSIDE);
+    assert_eq!(gesture_cancels(&heard), [G1]);
+    assert_eq!(escape_asks(&mut shell), [EscapeAsk::Release]);
+}
+
+/// An Esc pressed in another app as Kumo's speech ends leaves the answer it was reading to go on,
+/// whether the pump has read the end of that speech or only its time has passed. The panel's own
+/// Esc still stops it. Mutation: let another app's press through with nothing left to hold Esc for.
+#[test]
+fn an_outside_esc_as_the_speech_ends_leaves_the_answer_being_written() {
+    for heard_end in [true, false] {
+        let (mut shell, heard) = spoken();
+        let _ = shell.apply(run_state(5, Phase::Answering));
+        let until = Instant::now() + LONG;
+        speak(&shell, Some((5, until)));
+        tick(&mut shell, Instant::now());
+        if heard_end {
+            speak(&shell, None);
+            tick(&mut shell, until);
+        }
+        shell.key_escape(OUTSIDE, until);
+        assert_eq!(controls(&heard), [], "heard {heard_end}");
+        assert_eq!(speaker_stops(&shell), [], "heard {heard_end}");
+        assert_eq!(shell.chat.runs().stoppable(), Some(RunId(5)));
+        shell.key_escape(SpeechEscapeOwner::Panel, until);
+        assert!(
+            matches!(
+                controls(&heard).as_slice(),
+                [ControlToBrain::Stop { run: RunId(5), .. }]
+            ),
+            "heard {heard_end}"
+        );
+    }
+}
+
+/// The same press as a question's answer begins, before it speaks. Mutation: as above.
+#[test]
+fn an_outside_esc_as_the_answer_begins_leaves_it_being_written() {
+    let now = Instant::now();
+    let (mut shell, heard) = released_on(holdable(now), now);
+    answer(&mut shell, Phase::Thinking);
+    answer(&mut shell, Phase::Answering);
+    drop(controls(&heard));
+    press(&mut shell, OUTSIDE);
+    assert_eq!(controls(&heard), []);
+    assert_eq!(shell.chat.runs().stoppable(), Some(ANSWER));
+    press(&mut shell, SpeechEscapeOwner::Panel);
+    assert!(matches!(
+        controls(&heard).as_slice(),
+        [ControlToBrain::Stop { run: ANSWER, .. }]
+    ));
+}
+
+/// With plain Esc refused, Kumochi offers Stop for a question once its keys are up, and not while
+/// they are down, when its own talk Esc ends it. The peek shows it in place of the warning that the
+/// question stops a working task, which says Esc cancels. The pick ends the question. Mutations:
+/// offer Stop for any pending hold; let the warning cover the Stop.
+#[test]
+fn a_refused_esc_offers_stop_once_the_question_is_let_go() {
+    for warned in [false, true] {
+        let now = Instant::now();
+        let (mut shell, heard) = holdable(now);
+        shell.link.set_recorded_generation(1);
+        if warned {
+            let _ = shell.apply(LinkEvent::RunState {
+                generation: 1,
+                run: RunId(1),
+                thread: ThreadId(2),
+                phase: Phase::Thinking,
+                error: None,
+                origin: None,
+            });
+        }
+        let join = listening(&mut shell, G1, now);
+        assert_eq!(shell.chat.hold_stops().is_some(), warned);
+        press_refused(&mut shell);
+        assert_eq!(shell.escape_control(now), None, "its keys are down");
+        keys_up(&mut shell, now);
+        collected(&mut shell, join, now);
+        assert_eq!(shell.escape_control(now), Some((Escape::Stop, 1)));
+        let shown = shell
+            .owed
+            .drain(..)
+            .filter_map(|owed| match owed {
+                Owed::Next(Next::PeekCopy(copy)) => Some((copy.second, copy.action)),
+                _ => None,
+            })
+            .next_back();
+        let stop = kumochi_shell_core::presence::geometry::peek::Action::Escape(Escape::Stop, 1);
+        assert_eq!(
+            shown,
+            Some(("Stop".to_owned(), Some(stop))),
+            "warned {warned}"
+        );
+        drop(controls(&heard));
+        shell.native(NativeEvent::Picked(Pick::Escape(Escape::Stop, 1)), now);
+        assert_eq!(gesture_cancels(&heard), [G1]);
+        assert_eq!(shell.escape_control(now), None);
+    }
 }

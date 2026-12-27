@@ -401,7 +401,8 @@ impl Brain {
                 self.refused_before_write(epoch, op.as_ref(), reason, link.as_deref_mut())?;
                 continue;
             }
-            if model {
+            // A repair ends no hold: one keeps the model it began on, listed or not.
+            if model && epoch != BRAIN {
                 self.holds
                     .invalidate(kumochi_protocol::message::HoldStatus::Failed(
                         kumochi_protocol::message::HoldFailure::ChoiceChanged,

@@ -26,6 +26,140 @@ fn just_before(at: Instant) -> Instant {
 }
 
 #[test]
+fn a_deferred_place_uses_the_latest_position_once_and_keeps_its_original_deadline() {
+    let now = Instant::now();
+    let (mut binding, mut dock) = bound(now);
+    let waiting = dock.want(A, &mut binding, now).expect("asked");
+    assert_eq!(dock.pick(B, &mut binding, now), None);
+    let ready = just_before(now + ANSWER);
+    let place = dock.resume(waiting, &mut binding, ready).expect("ready");
+    assert_eq!(place.op, Op::Place(B));
+    assert_eq!(dock.due(), Some(now + ANSWER));
+    assert_eq!(dock.resume(waiting, &mut binding, ready), None);
+    assert_eq!(dock.receipt(place.answer(DONE), &mut binding, ready), None);
+    assert_eq!(dock.shown(), Shown::At(B));
+}
+
+#[test]
+fn readiness_just_before_expiry_survives_the_undo_for_one_full_attempt() {
+    let now = Instant::now();
+    let (mut binding, mut dock) = bound(now);
+    let waiting = dock.want(A, &mut binding, now).expect("asked");
+    let due = now + ANSWER;
+    assert_eq!(dock.want(B, &mut binding, now), None);
+    let resumed = dock
+        .resume(waiting, &mut binding, just_before(due))
+        .expect("ready");
+    assert_eq!(resumed.op, Op::Place(B));
+    assert_eq!(dock.due(), Some(due));
+    let hide = dock
+        .receipt(resumed.answer(DONE), &mut binding, due)
+        .expect("undo");
+    assert_eq!(hide.op, Op::Hide);
+    let after = due + ANSWER;
+    let fresh = dock
+        .receipt(hide.answer(DONE), &mut binding, after)
+        .expect("one fresh attempt");
+    assert_eq!(fresh.op, Op::Place(B));
+    assert_ne!(fresh.id, resumed.id);
+    assert_eq!(dock.due(), Some(after + ANSWER));
+    let last = dock
+        .overdue(&mut binding, after + ANSWER)
+        .expect("undo again");
+    assert_eq!(last.op, Op::Hide);
+    assert_eq!(
+        dock.receipt(last.answer(DONE), &mut binding, after + ANSWER),
+        None
+    );
+    assert_eq!(dock.resume(waiting, &mut binding, after + ANSWER), None);
+    assert_eq!(dock.shown(), Shown::Hidden);
+}
+
+#[test]
+fn a_resumed_move_cannot_retry_after_a_new_want_or_a_lost_surface() {
+    for gone in [false, true] {
+        let now = Instant::now();
+        let (mut binding, mut dock) = bound(now);
+        let waiting = dock.want(A, &mut binding, now).expect("asked");
+        let due = now + ANSWER;
+        dock.resume(waiting, &mut binding, just_before(due))
+            .expect("ready");
+        let hide = dock.overdue(&mut binding, due).expect("undo");
+        if gone {
+            let lost = hide.answer(Outcome::Failed(Failure::Gone));
+            assert_eq!(dock.receipt(lost, &mut binding, due), None);
+        } else {
+            assert_eq!(dock.want(B, &mut binding, due), None);
+            let next = dock
+                .receipt(hide.answer(DONE), &mut binding, due)
+                .expect("new want");
+            assert_eq!(next.op, Op::Place(B));
+            let undo = dock.overdue(&mut binding, due + ANSWER).expect("undo B");
+            assert_eq!(
+                dock.receipt(undo.answer(DONE), &mut binding, due + ANSWER),
+                None
+            );
+        }
+    }
+}
+
+#[test]
+fn late_readiness_waits_behind_an_undo_held_by_a_pull() {
+    let now = Instant::now();
+    let (mut binding, mut dock) = bound(now);
+    let waiting = dock.want(A, &mut binding, now).expect("asked");
+    dock.hold();
+    let due = now + ANSWER;
+    assert_eq!(dock.overdue(&mut binding, due), None);
+    assert_eq!(dock.resume(waiting, &mut binding, due), None);
+    let hide = dock.release_hold(&mut binding, due).expect("undo first");
+    assert_eq!(hide.op, Op::Hide);
+    let fresh = dock
+        .receipt(hide.answer(DONE), &mut binding, due)
+        .expect("ready");
+    assert_eq!(fresh.op, Op::Place(A));
+}
+
+#[test]
+fn late_readiness_retries_once_after_the_undo_but_never_over_a_newer_want() {
+    for newer in [false, true] {
+        let now = Instant::now();
+        let (mut binding, mut dock) = bound(now);
+        let waiting = dock.pick(A, &mut binding, now).expect("asked");
+        let late = now + ANSWER;
+        let hide = dock.overdue(&mut binding, late).expect("undo");
+        assert!(dock.failed());
+        assert_eq!(dock.receipt(waiting.answer(DONE), &mut binding, late), None);
+        if newer {
+            assert_eq!(dock.want(B, &mut binding, late), None);
+        }
+        assert_eq!(dock.resume(waiting, &mut binding, late), None);
+        let next = dock
+            .receipt(hide.answer(DONE), &mut binding, late)
+            .expect("fresh placement");
+        assert_ne!(next.id, waiting.id);
+        assert_eq!(next.op, Op::Place(if newer { B } else { A }));
+        assert_eq!(dock.receipt(next.answer(DONE), &mut binding, late), None);
+        assert!(!dock.failed());
+        assert_eq!(dock.resume(waiting, &mut binding, late), None);
+    }
+}
+
+#[test]
+fn resuming_a_deferred_place_never_releases_a_pull_or_shows_after_retirement() {
+    let now = Instant::now();
+    let (mut binding, mut dock) = bound(now);
+    let waiting = dock.want(A, &mut binding, now).expect("asked");
+    dock.hold();
+    assert_eq!(dock.resume(waiting, &mut binding, now), None);
+    assert_eq!(dock.want(B, &mut binding, now), None);
+    let next = dock.release_hold(&mut binding, now).expect("let go");
+    assert_eq!(next.op, Op::Place(B));
+    dock.stop();
+    assert_eq!(dock.resume(next, &mut binding, now), None);
+}
+
+#[test]
 fn a_display_refresh_cannot_replace_the_answer_to_a_newer_move() {
     let now = Instant::now();
     let (mut binding, mut dock) = bound(now);

@@ -1,8 +1,7 @@
 //! Sealing in a worker process: the shell sends the picked bytes to `kumochid --seal-worker`,
 //! which decodes them where a codec's crash or runaway allocation can't reach the shell, and
-//! reads back a sealed JPEG or a refusal. The worker is ended at the deadline or a cancel, or at
-//! once when its reply is broken, and reaped before the call returns. Blocking, so never on the
-//! UI thread.
+//! reads back a sealed JPEG or a refusal. A deadline, cancel or broken reply requests an end;
+//! on Mac the owner may still be reaping after a failure returns. Never call on the UI thread.
 
 use std::io::{self, Read, Write};
 use std::path::Path;
@@ -246,8 +245,15 @@ fn exchange(
         Err(Cut::Lost) => Err(SealError::Lost),
         Err(Cut::Stopped) => Err(stop.stopped()),
     };
-    if result.is_err() || !end.ended_within(REAP) {
+    if result.is_err() {
         end.end();
+    } else if !end.accept_seal(stop, REAP) {
+        end.end();
+        return Err(if stop.left().is_none() {
+            stop.stopped()
+        } else {
+            SealError::Lost
+        });
     }
     result
 }
