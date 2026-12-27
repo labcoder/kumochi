@@ -9,15 +9,6 @@ use super::{HANDSHAKE_TIMEOUT, Hello, Identity, Incarnation, Pipes, Session, Tap
 use crate::runtime::audio_fixture;
 use crate::scratch;
 
-/// Starts an offline Brain and its real authenticated named-pipe pair for a same-image test.
-/// The join reports whether the paired session ended at the Brain.
-///
-/// # Panics
-/// Panics if the private test namespace or the fixture Brain cannot start.
-pub fn offline_audio_peer(script: String) -> (u32, Hello, JoinHandle<bool>) {
-    offline_peer(script, 8, None)
-}
-
 /// Starts an authenticated offline peer with explicit test barriers on control and data credit.
 /// # Panics
 /// Panics if the private test namespace or the fixture Brain cannot start.
@@ -74,26 +65,6 @@ pub fn offline_hold_peer() -> (
     (session, hello, probe, task)
 }
 
-/// Starts the authenticated Plain peer with Talk-back on, synthesis and a synthetic recognizer.
-///
-/// # Panics
-/// Panics if the private test namespace or the fixture Brain cannot start.
-#[must_use]
-pub fn offline_speaking_hold_peer(
-    script: String,
-    tone_chunks: usize,
-) -> (
-    u32,
-    Hello,
-    std::sync::Arc<audio_fixture::AudioProbe>,
-    JoinHandle<bool>,
-) {
-    let probe = std::sync::Arc::new(audio_fixture::AudioProbe::speaking_hold());
-    let (session, hello, task) =
-        offline_peer(script, tone_chunks, Some(std::sync::Arc::clone(&probe)));
-    (session, hello, probe, task)
-}
-
 /// Starts the real paired Brain with the offline replay's narrated step.
 /// # Panics
 /// Panics if the private test namespace or the fixture Brain cannot start.
@@ -144,18 +115,6 @@ pub fn offline_narrated_stopped_replacement_peer() -> (
     JoinHandle<bool>,
 ) {
     offline_draw_peer(8, audio_fixture::AudioProbe::stopped_replacement())
-}
-
-/// Starts 257 authored-only turns followed by a narrated turn on the same pair.
-/// # Panics
-/// Panics if the private test namespace or the fixture Brain cannot start.
-pub fn offline_authored_then_narrated_peer() -> (
-    u32,
-    Hello,
-    std::sync::Arc<audio_fixture::AudioProbe>,
-    JoinHandle<bool>,
-) {
-    offline_draw_peer(8, audio_fixture::AudioProbe::authored_then_narrated())
 }
 
 fn offline_draw_peer(
