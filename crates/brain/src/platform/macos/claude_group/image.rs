@@ -40,7 +40,7 @@ impl Image {
         let code = SecStaticCode::from_path(&url, Flags::NONE).ok()?;
         code.check_validity(Flags::NO_NETWORK_ACCESS, &requirement.parse().ok()?)
             .ok()?;
-        let pin = Self::pin(SigningInfo::sealed(&code)?)?;
+        let pin = Self::pin(&SigningInfo::sealed(&code)?)?;
         (stamp(path).ok()? == file).then_some(Self {
             path: path.to_owned(),
             file,
@@ -52,7 +52,7 @@ impl Image {
         let Ok(own) = SecCode::for_self(Flags::NONE) else {
             return false;
         };
-        let Some(pin) = SigningInfo::running(&own).and_then(Self::pin) else {
+        let Some(pin) = SigningInfo::running(&own).as_ref().and_then(Self::pin) else {
             return false;
         };
         own.check_validity(Flags::NO_NETWORK_ACCESS, &pin).is_ok()
@@ -60,7 +60,7 @@ impl Image {
                 .is_some_and(|peer| peer.check_validity(Flags::NO_NETWORK_ACCESS, &pin).is_ok())
     }
 
-    fn pin(info: SigningInfo) -> Option<SecRequirement> {
+    fn pin(info: &SigningInfo) -> Option<SecRequirement> {
         let digest = info.unique()?;
         let mut clause = String::from("cdhash H\"");
         for byte in digest.bytes() {
