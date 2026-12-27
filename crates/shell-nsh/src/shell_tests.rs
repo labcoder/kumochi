@@ -1047,7 +1047,7 @@ fn every_opening_of_the_peek_announces_the_status_it_shows_once() {
 }
 
 /// The dock at rest and with its peek open, at `scale`.
-fn peek_at(scale: f32) -> (DockGeometry, DockGeometry) {
+pub(super) fn peek_at(scale: f32) -> (DockGeometry, DockGeometry) {
     let rest = DockGeometry::new(
         Position::TopCenter,
         [0, 0, 800, 600],

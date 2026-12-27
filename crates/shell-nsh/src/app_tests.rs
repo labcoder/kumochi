@@ -1166,9 +1166,14 @@ impl Component for WelcomeArtPage {
         if let Some(updates) = WELCOME_ART_PAGES.take() {
             spawn(async move {
                 while let Ok(step) = updates.recv().await {
-                    settings
-                        .screen
-                        .update(|screen| screen.page = Page::Welcome(step));
+                    settings.screen.update(|screen| {
+                        screen.page = Page::Welcome(step);
+                        screen.welcome_name = match step {
+                            Welcome::Greeting => screen.assistant.clone(),
+                            Welcome::YourName => "Zoë🌙".to_owned(),
+                            _ => String::new(),
+                        };
+                    });
                 }
             });
         }
@@ -2784,6 +2789,35 @@ impl Component for Greeting {
             },
             |_| {},
         )
+    }
+}
+
+#[test]
+fn welcome_selects_the_saved_name_when_going_back_to_either_step() {
+    let mut core = Core::new(
+        nsh_core::ApproxTextEngine,
+        Size::new(Points(440.0), Points(500.0)),
+    );
+    core.set_tokens(theme::tokens().expect("the product theme"));
+    let (pages, updates) = async_channel::bounded(1);
+    WELCOME_ART_PAGES.set(Some(updates));
+    WELCOME_ART_STEP.set(Welcome::Connect);
+    core.mount_root(&Root::new::<WelcomeArtPage>(|| ()));
+    core.commit().expect("Connect mounted");
+    for (step, units) in [(Welcome::YourName, 5), (Welcome::Greeting, 4)] {
+        pages.try_send(step).expect("back");
+        core.run_component_tasks();
+        let items = core.commit().expect("the name step mounted").items;
+        let field = items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::Input { id, config } if config.auto_focus => Some(*id),
+                _ => None,
+            })
+            .expect("the name takes focus");
+        assert!(items.iter().any(|item| matches!(item,
+            MountItem::Command { id, command: nsh_core::Command::SetSelection { start: 0, end } } if *id == field && *end == units
+        )), "{step:?}: typing should replace the whole saved name");
     }
 }
 

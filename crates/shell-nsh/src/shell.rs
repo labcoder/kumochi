@@ -566,7 +566,13 @@ impl Shell {
         };
         let spoken = self.voice.observe(&key, event);
         let reason = self.reason_to_say();
-        let spoken = (self.voice).with_reason(spoken, &key, reason, &mut self.hold.reasoned);
+        let spoken = self.voice.with_notice(
+            spoken,
+            &key,
+            reason,
+            &mut self.hold.reasoned,
+            self.keys.current.is_none(),
+        );
         let lines = key.changed(&mut self.copy).map(Next::PeekCopy);
         let spoken = spoken.map(Next::Announce);
         self.owed

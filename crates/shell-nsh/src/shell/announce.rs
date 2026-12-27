@@ -11,7 +11,7 @@ use kumochi_shell_core::strings::Text;
 use super::{DockGeometry, Shell, copy};
 use crate::words::with_catalog;
 
-/// The status, never the task or connection detail, with why a live hold's screen was left out; or
+/// The status, never the task or connection detail, with a screen or unsaved-name notice; or
 /// a hold's reply. The weak witness is revoked
 /// as soon as the pump stops serving this opening or reply, including on quit before native
 /// teardown catches up.
@@ -78,6 +78,7 @@ pub(super) struct Spoken {
     failure: Option<(u64, RunId)>,
     link_failure: Option<Text>,
     shortcut_failed: bool,
+    unsaved: bool,
 }
 
 impl Spoken {
@@ -167,23 +168,33 @@ impl PeekVoice {
         })
     }
 
-    /// Adds `reason`, why a hold's screen was left out, to what the open peek says, the first time it
-    /// shows it for that hold; `heard` is the last hold it did so for.
-    pub(super) fn with_reason(
-        &self,
+    /// A screen reason speaks once per hold, an unsaved name once per opening.
+    pub(super) fn with_notice(
+        &mut self,
         said: Option<Announcement>,
         key: &copy::Key<'_>,
         reason: Option<(GestureId, Text)>,
         heard: &mut Option<GestureId>,
+        keys_up: bool,
     ) -> Option<Announcement> {
-        let Self::Open { opening, live, .. } = self else {
+        let Self::Open {
+            opening,
+            live,
+            spoken,
+        } = self
+        else {
             return said;
         };
         let fresh = reason.filter(|&(hold, why)| key.shows(why) && *heard != Some(hold));
-        let Some((hold, why)) = fresh else {
+        let why = if let Some((hold, why)) = fresh {
+            *heard = Some(hold);
+            why
+        } else if keys_up && key.shows(Text::SettingsNotSaved) && !spoken.unsaved {
+            spoken.unsaved = true;
+            Text::SettingsNotSaved
+        } else {
             return said;
         };
-        *heard = Some(hold);
         Some(Announcement {
             text: with_catalog(|words| {
                 let why = words.get(why);

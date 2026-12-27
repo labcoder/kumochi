@@ -875,8 +875,9 @@ pub(crate) mod tests {
         }
     }
 
-    /// Every sentence the peek shows on two lines: why a hold's screen was left out, or a drawing's.
-    const NOTICES: [Text; 11] = [
+    /// Every notice the peek can show over two lines.
+    const NOTICES: [Text; 12] = [
+        Text::SettingsNotSaved,
         Text::ScreenNotIncludedModel,
         Text::ScreenNotIncludedNotReady,
         Text::ScreenNotIncludedNothingThere,

@@ -1170,6 +1170,34 @@ fn shown(shell: &Shell) -> [&str; 3] {
     [&general.assistant, &general.user, &general.help].map(|field| field.value.as_str())
 }
 
+#[test]
+fn the_peek_shows_and_says_an_unsaved_name_once_after_settings_closes() {
+    let now = Instant::now();
+    let (mut general, mut shell) = Mounted::on(Host::Dock, now);
+    general.types(&mut shell, "Kumo’s name", LONG_NAME);
+    general.leaves(&mut shell, "Kumo’s name");
+    general.esc(&mut shell);
+    assert!(general.dismissed(&shell));
+    let (_, open) = super::tests::peek_at(1.0);
+    for _ in 0..2 {
+        shell.native(NativeEvent::DockPlaced(Some(open)), now);
+    }
+    let copy = shell.owed.iter().rev().find_map(|owed| match owed {
+        Owed::Next(Next::PeekCopy(copy)) => Some(copy),
+        _ => None,
+    });
+    assert_eq!(copy.map(|c| c.second.as_str()), Some("Settings not saved"));
+    let spoken: Vec<_> = shell
+        .owed
+        .iter()
+        .filter_map(|owed| match owed {
+            Owed::Next(Next::Announce(said)) => Some(said.text()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(spoken, ["Ready · Settings not saved"]);
+}
+
 /// Text General couldn't save waits there, whatever Esc does elsewhere: on another tab or another
 /// section Esc dismisses the dock's panel, and leaves the window, as if there were no draft.
 /// Mutation: ask only whether a draft is unsaved.
