@@ -1203,7 +1203,10 @@ mod tests {
                 std::thread::spawn(move || answer(true)).join().unwrap();
             }
             let access = if granted { Access::On } else { Access::Off };
-            assert_eq!(reports.try_recv(), Ok(GrantReport::Answered(id, access)));
+            assert_eq!(
+                reports.try_recv(),
+                Ok(GrantReport::MicrophoneAnswered(id, access))
+            );
             assert!(reports.try_recv().is_err());
         }
         attempts.serve(second, Grant::Microphone);
@@ -1220,7 +1223,7 @@ mod tests {
         );
         assert_eq!(
             reports.try_recv(),
-            Ok(GrantReport::Answered(second, Access::On))
+            Ok(GrantReport::MicrophoneAnswered(second, Access::On))
         );
     }
 

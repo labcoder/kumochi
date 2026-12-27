@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 
@@ -5,6 +6,18 @@ use kumochi_protocol::constants::ProductIdentity;
 use sha2::{Digest as _, Sha256};
 
 use super::*;
+
+thread_local! {
+    static PLACEHOLDER: RefCell<PathBuf> = RefCell::default();
+}
+
+pub(super) fn lstat(path: &Path) -> Result<Stat, Errno> {
+    let mut found = rustix::fs::lstat(path)?;
+    if PLACEHOLDER.with_borrow(|marked| path == marked) {
+        found.st_flags |= SF_DATALESS;
+    }
+    Ok(found)
+}
 
 fn write(path: &Path, bytes: &[u8], mode: u32) {
     fs::write(path, bytes).unwrap();
@@ -55,20 +68,86 @@ fn check_launch_paths(root: &Path, shell: &str, image: &Path) {
     fs::rename(elsewhere, &libraries).unwrap();
 }
 
+fn package(root: &Path, shell: &str) -> PathBuf {
+    let image = root.join(shell).join("Contents").join(BRAIN_HELPER);
+    let contents = image.parent().unwrap().parent().unwrap();
+    fs::create_dir_all(image.parent().unwrap()).unwrap();
+    for dir in ["_CodeSignature", "Frameworks", "Resources"] {
+        fs::create_dir(contents.join(dir)).unwrap();
+    }
+    write(&contents.join("Info.plist"), b"plist", 0o400);
+    write(
+        &contents.join("embedded.provisionprofile"),
+        b"profile",
+        0o400,
+    );
+    write(
+        &contents.join("_CodeSignature/CodeResources"),
+        b"seal",
+        0o400,
+    );
+    write(&image, b"helper", 0o500);
+    write(&contents.join("Frameworks").join(ORT.name), b"abc", 0o500);
+    write(
+        &contents.join("Frameworks").join(SHERPA.name),
+        b"def",
+        0o500,
+    );
+    write(
+        &contents.join("Resources/speech-libraries.bin"),
+        &signed_record(),
+        0o400,
+    );
+    image
+}
+
+fn refuses_before_signing(name: &str) {
+    let scratch = crate::scratch::dir("speech-signature");
+    let image = package(&scratch.canonicalize().unwrap(), "Test.app");
+    let contents = image.parent().unwrap().parent().unwrap();
+    assert!(parent_matches(&image, || true));
+    assert!(!parent_matches(&image, || false));
+    Package::checked(&image, |_| Some(())).unwrap();
+    PLACEHOLDER.set(contents.join(name));
+    assert!(!parent_matches(&image, || panic!(
+        "checked the parent with {name} offline"
+    )));
+    assert_eq!(
+        Package::checked(&image, |_| panic!("read the signature with {name} offline")).err(),
+        Some(NativeError::Unsafe)
+    );
+}
+
+#[test]
+fn an_offline_info_plist_refuses_before_signing_reads() {
+    refuses_before_signing("Info.plist");
+}
+
+#[test]
+fn an_offline_seal_refuses_before_signing_reads() {
+    refuses_before_signing("_CodeSignature/CodeResources");
+}
+
+#[test]
+fn an_offline_profile_refuses_before_signing_reads() {
+    refuses_before_signing("embedded.provisionprofile");
+}
+
+#[test]
+fn an_offline_seal_folder_refuses_before_signing_reads() {
+    refuses_before_signing("_CodeSignature");
+}
+
 #[test]
 fn only_the_ordered_pair_in_the_still_named_sealed_package_passes() {
     let scratch = crate::scratch::dir("speech-bundle");
     let root = scratch.canonicalize().unwrap();
     let shell = format!("{}.app", ProductIdentity::ACTIVE.display_name);
-    let image = root.join(&shell).join("Contents").join(BRAIN_HELPER);
+    let image = package(&root, &shell);
     let contents = image.parent().unwrap().parent().unwrap();
     let libraries = contents.join("Frameworks");
     let resources = contents.join("Resources");
     let dirs = [&libraries, &resources, image.parent().unwrap()];
-    for dir in dirs {
-        fs::create_dir_all(dir).unwrap();
-    }
-    write(&image, b"helper", 0o500);
     write(&image.with_file_name("other"), b"other", 0o500);
     let ort = libraries.join(ORT.name);
     let sherpa = libraries.join(SHERPA.name);
@@ -79,9 +158,6 @@ fn only_the_ordered_pair_in_the_still_named_sealed_package_passes() {
         (&ort, b"abc", 0o500),
         (&sherpa, b"def", 0o500),
     ];
-    for (path, data, mode) in files {
-        write(path, data, mode);
-    }
     let valid = |app: &Path| {
         assert_eq!(app, contents.parent().unwrap());
         Some(())

@@ -159,12 +159,12 @@ impl Brain {
                 ?error,
                 "the erase may be recorded; this brain stops serving"
             );
-            self.erase.ending = Some(deadline);
-            return answer(key.request, EraseState::Restarting);
+        } else {
+            tracing::info!("the erase is recorded; this brain exits");
+            self.account.retire_after_erase();
+            self.claude.stop();
         }
-        tracing::info!("the erase is recorded; this brain exits");
-        self.account.retire_after_erase();
-        self.claude.stop();
+        self.late_speech.stop();
         self.erase.ending = Some(deadline);
         answer(key.request, EraseState::Restarting)
     }

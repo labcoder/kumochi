@@ -195,7 +195,7 @@ async fn an_erase_pauses_late_speech_until_refusal_and_closes_it_when_recorded()
         assert_eq!(brain.voice.is_some(), !admit);
         if admit {
             assert!(matches!(ended, Ended::Quit { .. }));
-            assert!(matches!(brain.late_speech, runtime_voice::Late::Waiting(_)));
+            assert!(matches!(brain.late_speech, runtime_voice::Late::Closed));
             brain.voice_quit();
             assert!(!brain.late_speech.active());
         } else {
@@ -226,13 +226,15 @@ async fn a_claimed_gate_cannot_replace_an_installer_that_already_started() {
 #[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn the_sweep_holds_the_profile_and_quit_cancels_queued_deletes() {
+    use crate::coordinator::{Effect, EraseKey};
+
     let runtime = tokio::runtime::Builder::new_current_thread()
         .max_blocking_threads(1)
         .enable_all()
         .build()
         .unwrap();
     runtime.block_on(async {
-        for stop in [true, false] {
+        for end in ["quit", "erase", "uncertain", "finish"] {
             let scratch = Scratch::trusted("late-sweep");
             let dir = scratch
                 .dir()
@@ -254,20 +256,52 @@ fn the_sweep_holds_the_profile_and_quit_cancels_queued_deletes() {
             assert!(dir.is_dir());
             assert!(brain.voice.is_none());
             assert!(Arc::strong_count(&brain.profile) > before);
-            if stop {
+            if matches!(end, "erase" | "uncertain") {
+                let key = EraseKey {
+                    epoch: brain.epoch,
+                    request: 1,
+                    models: crate::erase::Models::Keep,
+                };
+                assert!(brain.coordinator.fence_erase(key));
+                assert!(brain.account.fence_issuing());
+                let reply = if end == "erase" {
+                    brain.erase_checked(key, Some(true)).unwrap()
+                } else {
+                    brain.record_erase_by(key, |profile, models| {
+                        crate::erase::mark_profile(profile, models).unwrap();
+                        Err(crate::platform::Untrusted::Io)
+                    })
+                };
+                assert!(brain.erase_ended().is_some());
+                assert_eq!(
+                    reply,
+                    [Effect::Control(ControlToShell::ProfileErase {
+                        request: Some(key.request),
+                        state: kumochi_protocol::message::EraseState::Restarting,
+                    })]
+                );
+            } else if end == "quit" {
                 brain.voice_quit();
             }
             free.send(()).unwrap();
             blocker.await.unwrap().unwrap();
-            tokio::time::timeout(PATIENCE, async {
-                while brain.late_speech.active() || Arc::strong_count(&brain.profile) > before {
-                    connect_once(&mut brain).await;
-                }
-            })
-            .await
-            .expect("the sweep releases the profile");
-            assert_eq!(dir.is_dir(), stop);
-            assert_eq!(brain.voice.is_none(), stop);
+            tokio::time::timeout(PATIENCE, tokio::task::spawn_blocking(|| {}))
+                .await
+                .expect("the one blocking thread passed the queued sweep")
+                .unwrap();
+            if end == "finish" {
+                tokio::time::timeout(PATIENCE, async {
+                    while brain.late_speech.active() || Arc::strong_count(&brain.profile) > before {
+                        connect_once(&mut brain).await;
+                    }
+                })
+                .await
+                .expect("the sweep and removal settings write release the profile");
+            }
+            assert_eq!(dir.is_dir(), end != "finish", "{end}, before quit");
+            assert!(!brain.late_speech.active());
+            assert_eq!(Arc::strong_count(&brain.profile), before);
+            assert_eq!(brain.voice.is_none(), end != "finish");
             assert!(brain.expect_speech().is_none());
             brain.close().await;
             assert_eq!(
@@ -275,7 +309,7 @@ fn the_sweep_holds_the_profile_and_quit_cancels_queued_deletes() {
                     .as_array()
                     .unwrap()
                     .is_empty(),
-                !stop
+                end == "finish"
             );
         }
     });

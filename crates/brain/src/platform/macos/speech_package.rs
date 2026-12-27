@@ -4,8 +4,12 @@ use std::path::{Path, PathBuf};
 
 use kumochi_protocol::constants::BRAIN_HELPER;
 use kumochi_protocol::voice::mac_arm64::{ORT, RECORD_BYTES, SHERPA, SignedFile, SignedLibraries};
-use rustix::fs::{Mode, OFlags, Stat, fstat, fstatfs, lstat, open};
+#[cfg(not(test))]
+use rustix::fs::lstat;
+use rustix::fs::{Mode, OFlags, Stat, fstat, fstatfs, open};
 use rustix::io::Errno;
+#[cfg(test)]
+use tests::lstat;
 
 use super::leaf::Seat;
 use crate::platform::library::{Library, PinError, check_pin, hex};
@@ -27,36 +31,52 @@ pub(super) struct Package {
     sherpa: Held,
 }
 
+pub(super) fn parent_matches(image: &Path, check: impl FnOnce() -> bool) -> bool {
+    local_contents(image).is_ok() && check()
+}
+
+fn local_contents(image: &Path) -> Result<(PathBuf, libc::dev_t), NativeError> {
+    let image = image.canonicalize().map_err(|_| NativeError::Unsafe)?;
+    let relative = Path::new("Contents").join(BRAIN_HELPER);
+    let app = image
+        .ancestors()
+        .nth(relative.components().count())
+        .ok_or(NativeError::Unsafe)?;
+    if app.extension() != Some("app".as_ref()) || !image.ends_with(&relative) {
+        return Err(NativeError::Unsafe);
+    }
+    let volume = local_volume(app)?;
+    let mut bin = app.to_owned();
+    for component in relative.parent().ok_or(NativeError::Unsafe)? {
+        bin.push(component);
+        directory(&bin, volume)?;
+    }
+    let contents = bin.parent().ok_or(NativeError::Unsafe)?;
+    directory(&contents.join("_CodeSignature"), volume)?;
+    for name in [
+        "Info.plist",
+        "_CodeSignature/CodeResources",
+        "embedded.provisionprofile",
+    ] {
+        Held::open(contents.join(name), volume)?;
+    }
+    Ok((contents.to_owned(), volume))
+}
+
 impl Package {
     pub(super) fn authenticate(seat: &Seat) -> Result<Self, NativeError> {
         if !cfg!(target_arch = "aarch64") || !objc2::available!(macos = 14.0) {
             return Err(NativeError::Abi);
         }
-        let parent = seat.parent_code().ok_or(NativeError::Unsafe)?;
         let image = std::env::current_exe().map_err(|_| NativeError::Load)?;
-        Self::checked(&image, |app| signing::validate(&parent, app))
+        Self::checked(&image, |app| signing::validate(&seat.parent_code()?, app))
     }
 
     fn checked(
         image: &Path,
         validate: impl FnOnce(&Path) -> Option<()>,
     ) -> Result<Self, NativeError> {
-        let image = image.canonicalize().map_err(|_| NativeError::Unsafe)?;
-        let relative = Path::new("Contents").join(BRAIN_HELPER);
-        let app = image
-            .ancestors()
-            .nth(relative.components().count())
-            .ok_or(NativeError::Unsafe)?;
-        if app.extension() != Some("app".as_ref()) || !image.ends_with(&relative) {
-            return Err(NativeError::Unsafe);
-        }
-        let volume = local_volume(app)?;
-        let mut bin = app.to_owned();
-        for component in relative.parent().ok_or(NativeError::Unsafe)? {
-            bin.push(component);
-            directory(&bin, volume)?;
-        }
-        let contents = bin.parent().ok_or(NativeError::Unsafe)?;
+        let (contents, volume) = local_contents(image)?;
         let frameworks = contents.join("Frameworks");
         let resources = contents.join("Resources");
         directory(&frameworks, volume)?;
