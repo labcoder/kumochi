@@ -130,13 +130,20 @@ pub(crate) fn prepare() {
 /// request may use the normal lazy creation path.
 pub fn graphics_ready(waiter: impl FnOnce(bool) + 'static) -> Poll<bool> {
     finish();
-    START.with_borrow_mut(|start| match start {
-        Some(start) => {
-            start.waiter = Some(Box::new(waiter));
-            Poll::Pending
-        }
-        None => Poll::Ready(!FAILED.replace(false)),
+    START.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let Some(start) = slot.as_mut() else {
+            return Poll::Ready(!FAILED.replace(false));
+        };
+        let replaced = start.waiter.replace(Box::new(waiter));
+        drop(slot);
+        drop(replaced);
+        Poll::Pending
     })
+}
+
+pub(crate) fn starting() -> bool {
+    START.with_borrow(Option::is_some)
 }
 
 fn finish() {
@@ -174,12 +181,11 @@ fn finish_with(adopt: impl FnOnce(ID3D11Device) -> Result<Gfx>) {
     } else {
         FAILED.set(!ready);
     }
-    if start.missed_paint {
-        for surface in crate::surface::Surface::all() {
-            if surface.has_paintable_window() {
-                surface.invalidate();
-            }
+    for surface in crate::surface::Surface::all() {
+        if start.missed_paint && surface.has_paintable_window() {
+            surface.invalidate();
         }
+        crate::app_window::resume_first_shows(&surface);
     }
 }
 
@@ -351,7 +357,7 @@ fn create_d3d(driver: D3D_DRIVER_TYPE, flags: D3D11_CREATE_DEVICE_FLAG) -> Resul
 }
 
 #[cfg(test)]
-mod startup_tests {
+pub(crate) mod startup_tests {
     use super::*;
     use std::task::Poll;
     use windows::Win32::Graphics::Direct3D11::D3D11_CREATE_DEVICE_SINGLETHREADED;
@@ -364,6 +370,35 @@ mod startup_tests {
         })
         .join()
         .unwrap();
+    }
+
+    pub(crate) fn pending_device(success: bool) -> impl FnOnce() {
+        let worker = begin();
+        move || {
+            if success {
+                deliver(worker);
+            } else {
+                worker.send(None).unwrap();
+            }
+            finish();
+        }
+    }
+
+    #[test]
+    fn dropping_the_replaced_waiter_can_reenter_graphics() {
+        struct Reenter;
+        impl Drop for Reenter {
+            fn drop(&mut self) {
+                assert!(get().is_err());
+            }
+        }
+
+        let worker = begin();
+        let old = Reenter;
+        assert_eq!(graphics_ready(move |_| drop(old)), Poll::Pending);
+        assert_eq!(graphics_ready(|ok| assert!(!ok)), Poll::Pending);
+        drop(worker);
+        finish();
     }
 
     #[test]

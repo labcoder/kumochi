@@ -885,15 +885,30 @@ index 2008d0c..584511e 100644
      let dev_host = source.is_dev_server();
      let app = match &source {
 diff --git a/src/app_window.rs b/src/app_window.rs
-index dd30890..9390f82 100644
+index dd30890..bf8ec95 100644
 --- a/src/app_window.rs
 +++ b/src/app_window.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: Windows shader recovery, partial frames of composing windows, shader views on visuals and sensitive inputs (docs/development/shell-nsh.md).
++// Modified for Kumochi: first show after graphics startup, Windows shader recovery, partial frames of composing windows, shader views on visuals and sensitive inputs (docs/development/shell-nsh.md).
  //! The app's own windows besides its main one (`<Window>`, `window()`,
  //! `Window.open`): each shows a dialog root (a `modal` node, anywhere in
  //! the tree) of the same engine in a top-level window of its own instead of
-@@ -153,6 +154,74 @@ impl AppWindow {
+@@ -79,6 +80,8 @@ const STATE_WAIT_MS: u32 = 150;
+ enum ShowState {
+     /// Waiting for its first frame; `focus` records a deferred `Focus` request.
+     Waiting { focus: bool },
++    /// The first frame is due, but graphics startup still owns the device.
++    AwaitingGfx { focus: bool },
+     /// Inside `first_show` draining queued batches before painting; prevents
+     /// re-entry while keeping `Show` / `Focus` deferred until `paint` completes.
+     Opening { focus: bool },
+@@ -148,11 +151,80 @@ impl AppWindow {
+     fn set_deferred_focus(&self, focus: bool) {
+         let next = match self.show_state.get() {
+             ShowState::Waiting { .. } => ShowState::Waiting { focus },
++            ShowState::AwaitingGfx { .. } => ShowState::AwaitingGfx { focus },
+             ShowState::Opening { .. } => ShowState::Opening { focus },
+             ShowState::Opened => ShowState::Opened,
          };
          self.show_state.set(next);
      }
@@ -968,7 +983,7 @@ index dd30890..9390f82 100644
  }
  
  /// The window showing dialog root `id`.
-@@ -355,6 +424,37 @@ pub(crate) fn compose(
+@@ -355,6 +427,37 @@ pub(crate) fn compose(
      Ok((window.hwnd, c))
  }
  
@@ -1006,7 +1021,7 @@ index dd30890..9390f82 100644
  /// The native window of window `id` (`ROOT_ID`: the main one).
  fn window_hwnd(surface: &Surface, id: NodeId) -> Option<HWND> {
      if id == ROOT_ID {
-@@ -393,7 +493,7 @@ pub(crate) fn command(
+@@ -393,7 +496,7 @@ pub(crate) fn command(
              WindowRequest::Close => closed(surface, id, WindowCloseCause::ClosePress),
              WindowRequest::Hide => {
                  // Asked before its first show: it opens hidden.
@@ -1015,7 +1030,7 @@ index dd30890..9390f82 100644
                  window.set_deferred_focus(false);
                  release_owner(surface, &window);
                  // SAFETY: a plain call on the window, alive while listed.
-@@ -482,32 +582,13 @@ fn open(surface: &Rc<Surface>, view: &NshView, open: &OpenWindow) {
+@@ -482,32 +585,13 @@ fn open(surface: &Rc<Surface>, view: &NshView, open: &OpenWindow) {
      } else {
          None
      };
@@ -1052,7 +1067,39 @@ index dd30890..9390f82 100644
      let weak = Rc::downgrade(&window);
      view.set_invalidate(Rc::new(move |target| {
          if let Some(window) = weak.upgrade() {
-@@ -803,6 +884,15 @@ pub(crate) fn sync_visibility(surface: &Surface) {
+@@ -636,6 +720,18 @@ fn release_owner(surface: &Surface, window: &AppWindow) {
+     }
+ }
+ 
++pub(crate) fn resume_first_shows(surface: &Rc<Surface>) {
++    let windows = surface.windows.borrow().clone();
++    for window in windows {
++        if let ShowState::AwaitingGfx { focus } = window.show_state.get()
++            && get(surface, window.id).is_some_and(|current| Rc::ptr_eq(&current, &window))
++        {
++            window.show_state.set(ShowState::Waiting { focus });
++            first_show(surface, &window);
++        }
++    }
++}
++
+ /// The first frame was drawn (or did not come in time): the window shows,
+ /// in the mode it opens in.
+ fn first_show(surface: &Rc<Surface>, window: &Rc<AppWindow>) {
+@@ -671,6 +767,12 @@ fn first_show(surface: &Rc<Surface>, window: &Rc<AppWindow>) {
+         report_now(surface, window);
+         return;
+     }
++    if crate::gfx::starting()
++        && let ShowState::Opening { focus } = window.show_state.get()
++    {
++        window.show_state.set(ShowState::AwaitingGfx { focus });
++        return;
++    }
+     paint(surface, window);
+     let focus = matches!(
+         window.show_state.replace(ShowState::Opened),
+@@ -803,6 +905,15 @@ pub(crate) fn sync_visibility(surface: &Surface) {
      }
  }
  
@@ -1068,7 +1115,7 @@ index dd30890..9390f82 100644
  /// Drops `window`'s swap chain and detaches its composition surfaces while it
  /// is hidden or minimized. Defers transactionally when a frame currently owns
  /// the swap chain.
-@@ -817,6 +907,7 @@ fn release_surface(window: &AppWindow) {
+@@ -817,6 +928,7 @@ fn release_surface(window: &AppWindow) {
      };
      swap.take();
      drop(swap);
@@ -1076,7 +1123,7 @@ index dd30890..9390f82 100644
      if let Some(c) = window.composition.as_ref() {
          c.release_surfaces();
      }
-@@ -993,6 +1084,7 @@ fn paint(surface: &Rc<Surface>, window: &AppWindow) {
+@@ -993,6 +1105,7 @@ fn paint(surface: &Rc<Surface>, window: &AppWindow) {
      if window.painting.get() {
          return;
      }
@@ -1084,7 +1131,7 @@ index dd30890..9390f82 100644
      window.invalid.set(false);
      let deferred = {
          window.painting.set(true);
-@@ -1077,6 +1169,7 @@ pub(crate) fn closed(surface: &Surface, id: NodeId, cause: WindowCloseCause) {
+@@ -1077,6 +1190,7 @@ pub(crate) fn closed(surface: &Surface, id: NodeId, cause: WindowCloseCause) {
      if window.closed.replace(true) {
          return;
      }
@@ -1092,7 +1139,7 @@ index dd30890..9390f82 100644
      release_children(surface, window.hwnd, true);
      release_owner(surface, &window);
      // SAFETY: a plain call on the window, alive while listed.
-@@ -1200,6 +1293,7 @@ fn report_now(surface: &Surface, window: &AppWindow) {
+@@ -1200,6 +1314,7 @@ fn report_now(surface: &Surface, window: &AppWindow) {
          return;
      };
      if window.state.replace(Some(state)) != Some(state) {
@@ -1100,7 +1147,7 @@ index dd30890..9390f82 100644
          report(surface, window.id, WindowEvent::State(Box::new(state)));
      }
  }
-@@ -1376,7 +1470,7 @@ pub(crate) fn handle(
+@@ -1376,7 +1491,7 @@ pub(crate) fn handle(
          WM_GETOBJECT => Some(crate::access::get_object(surface, id, hwnd, wparam, lparam)),
          // A context menu this window asked for (`Menu.popup` in it).
          crate::window::WM_NSH_MENU => {
@@ -1109,7 +1156,7 @@ index dd30890..9390f82 100644
              Some(Some(LRESULT(0)))
          }
          // Its menu bar (the application menu's): drawn dark with the app,
-@@ -1408,11 +1502,25 @@ pub(crate) fn handle(
+@@ -1408,11 +1523,25 @@ pub(crate) fn handle(
  /// While the window showing dialog root `id` handles input, the surface's
  /// input picks views in its root.
  pub(crate) fn enter(surface: &Surface, id: NodeId) -> Option<InputRoot<'_>> {
@@ -1137,7 +1184,7 @@ index dd30890..9390f82 100644
  /// Restores the surface's input root when dropped ([`enter`]).
  pub(crate) struct InputRoot<'a> {
      surface: &'a Surface,
-@@ -1467,6 +1575,7 @@ pub(crate) fn close_all(surface: &Surface) {
+@@ -1467,6 +1596,7 @@ pub(crate) fn close_all(surface: &Surface) {
  
  fn destroy(surface: &Surface, window: &AppWindow) {
      window.closed.set(true);
@@ -1145,7 +1192,7 @@ index dd30890..9390f82 100644
      release_owner(surface, window);
      // SAFETY: cancelling any pending timers on the window being destroyed.
      unsafe {
-@@ -1483,6 +1592,7 @@ fn destroy(surface: &Surface, window: &AppWindow) {
+@@ -1483,6 +1613,7 @@ fn destroy(surface: &Surface, window: &AppWindow) {
      // components' windows go back to the main window, hidden.
      crate::native::window_closing(surface, window.hwnd);
      window.placed.borrow_mut().clear();
@@ -1153,7 +1200,7 @@ index dd30890..9390f82 100644
      window.composed.borrow_mut().clear();
      release_surface(window);
      crate::file_drop::window_closing(surface, window.hwnd);
-@@ -1496,6 +1606,9 @@ fn destroy(surface: &Surface, window: &AppWindow) {
+@@ -1496,6 +1627,9 @@ fn destroy(surface: &Surface, window: &AppWindow) {
      }
  }
  
@@ -1163,7 +1210,68 @@ index dd30890..9390f82 100644
  #[cfg(test)]
  mod tests {
      use nsh_core::{
-@@ -2670,7 +2783,11 @@ mod tests {
+@@ -2254,6 +2388,60 @@ mod tests {
+         hwnd_of(surface, id).unwrap()
+     }
+ 
++    #[test]
++    fn startup_waits_to_show_only_windows_that_need_a_first_frame() {
++        for success in [true, false] {
++            crate::window::run_in_background();
++            let app = crate::app::AppView::new(None, Default::default()).unwrap();
++            let surface = app.surface();
++            let finish = crate::gfx::startup_tests::pending_device(success);
++            let dock = open_test_panel(surface, 7);
++            command(
++                surface,
++                7,
++                None,
++                &DesktopCommand::Request(WindowRequest::Hide),
++            );
++            first_show(surface, &get(surface, 7).unwrap());
++            assert!(get(surface, 7).unwrap().is_opened());
++            let welcome = open_test_panel(surface, 8);
++            let window = get(surface, 8).unwrap();
++            first_show(surface, &window);
++            assert!(!window.is_opened());
++            assert!(!crate::window::is_paintable(welcome));
++            open_test_panel(surface, 9);
++            finish();
++            assert!(crate::window::is_paintable(welcome));
++            assert!(
++                window
++                    .swap
++                    .borrow()
++                    .as_ref()
++                    .is_some_and(|s| s.shows_a_frame())
++            );
++            assert!(!crate::window::is_paintable(dock));
++            assert!(!get(surface, 9).unwrap().is_opened());
++            close_all(surface);
++            // SAFETY: the test app host window.
++            unsafe { DestroyWindow(app.hwnd()) }.unwrap();
++        }
++    }
++
++    #[test]
++    fn startup_repeats_a_missed_paint_on_a_visible_surface() {
++        crate::window::run_in_background();
++        let app = crate::app::AppView::new(None, Default::default()).unwrap();
++        let finish = crate::gfx::startup_tests::pending_device(true);
++        app.show();
++        assert!(crate::window::is_paintable(app.hwnd()));
++        assert!(crate::gfx::get().is_err());
++        let before = app.surface().whole_change();
++        finish();
++        assert_ne!(app.surface().whole_change(), before);
++        // SAFETY: the test app host window.
++        unsafe { DestroyWindow(app.hwnd()) }.unwrap();
++    }
++
+     #[test]
+     fn focus_before_first_show_defers_until_first_frame() {
+         use nsh_engine::MountSink as _;
+@@ -2670,7 +2858,11 @@ mod tests {
                  translated: false,
                  time: None,
              };
@@ -1176,7 +1284,7 @@ index dd30890..9390f82 100644
          }
          assert!(
              close_posted(first),
-@@ -2756,6 +2873,210 @@ mod tests {
+@@ -2756,6 +2948,210 @@ mod tests {
          assert_eq!(parent, window, "the dialog is in the window's tree");
      }
  
@@ -1387,7 +1495,7 @@ index dd30890..9390f82 100644
      /// The keys scroll the scroll view under the pointer in a window of the
      /// app's own, whose tree a pick from the surface's root does not reach.
      #[test]
-@@ -3090,4 +3411,270 @@ mod tests {
+@@ -3090,4 +3486,270 @@ mod tests {
          // SAFETY: destroying the test app host window.
          let _ = unsafe { DestroyWindow(app.hwnd()) };
      }
@@ -3336,7 +3444,7 @@ index 0016a9c..0fdd690 100644
                      ui.invoke(move || {
                          if let Some(ui) = session(key) {
 diff --git a/src/gfx.rs b/src/gfx.rs
-index bed24bf..44f6732 100644
+index bed24bf..1836a45 100644
 --- a/src/gfx.rs
 +++ b/src/gfx.rs
 @@ -1,3 +1,4 @@
@@ -3372,7 +3480,7 @@ index bed24bf..44f6732 100644
      static GFX: RefCell<Option<std::rc::Rc<Gfx>>> = const { RefCell::new(None) };
      static GENERATION: Cell<u64> = const { Cell::new(1) };
      /// True once [`trim`] ran while no window on this thread is paintable;
-@@ -89,13 +94,114 @@ thread_local! {
+@@ -89,13 +94,120 @@ thread_local! {
      static TRIMMED: Cell<bool> = const { Cell::new(false) };
  }
  
@@ -3412,13 +3520,20 @@ index bed24bf..44f6732 100644
 +/// request may use the normal lazy creation path.
 +pub fn graphics_ready(waiter: impl FnOnce(bool) + 'static) -> Poll<bool> {
 +    finish();
-+    START.with_borrow_mut(|start| match start {
-+        Some(start) => {
-+            start.waiter = Some(Box::new(waiter));
-+            Poll::Pending
-+        }
-+        None => Poll::Ready(!FAILED.replace(false)),
++    START.with(|slot| {
++        let mut slot = slot.borrow_mut();
++        let Some(start) = slot.as_mut() else {
++            return Poll::Ready(!FAILED.replace(false));
++        };
++        let replaced = start.waiter.replace(Box::new(waiter));
++        drop(slot);
++        drop(replaced);
++        Poll::Pending
 +    })
++}
++
++pub(crate) fn starting() -> bool {
++    START.with_borrow(Option::is_some)
 +}
 +
 +fn finish() {
@@ -3456,12 +3571,11 @@ index bed24bf..44f6732 100644
 +    } else {
 +        FAILED.set(!ready);
 +    }
-+    if start.missed_paint {
-+        for surface in crate::surface::Surface::all() {
-+            if surface.has_paintable_window() {
-+                surface.invalidate();
-+            }
++    for surface in crate::surface::Surface::all() {
++        if start.missed_paint && surface.has_paintable_window() {
++            surface.invalidate();
 +        }
++        crate::app_window::resume_first_shows(&surface);
 +    }
 +}
 +
@@ -3488,7 +3602,7 @@ index bed24bf..44f6732 100644
      GFX.with(|cell| *cell.borrow_mut() = Some(g.clone()));
      Ok(g)
  }
-@@ -153,6 +259,8 @@ pub(crate) fn lost() {
+@@ -153,6 +265,8 @@ pub(crate) fn lost() {
  /// surface closes, so main-thread callers never release COM devices inside
  /// `ExitProcess` TLS destructors or after `OleUninitialize`.
  pub(crate) fn release_thread_resources() {
@@ -3497,7 +3611,7 @@ index bed24bf..44f6732 100644
      clear_device_caches();
      crate::native::clear_thread_cache();
      let _ = GFX.try_with(|g| g.borrow_mut().take());
-@@ -177,11 +285,7 @@ pub(crate) fn is_cached() -> bool {
+@@ -177,11 +291,7 @@ pub(crate) fn is_cached() -> bool {
  }
  
  impl Gfx {
@@ -3510,7 +3624,7 @@ index bed24bf..44f6732 100644
          let options = D2D1_FACTORY_OPTIONS {
              debugLevel: D2D1_DEBUG_LEVEL_NONE,
          };
-@@ -212,21 +316,25 @@ impl Gfx {
+@@ -212,21 +322,25 @@ impl Gfx {
      }
  }
  
@@ -3548,7 +3662,7 @@ index bed24bf..44f6732 100644
          D3D11CreateDevice(
              None,
              driver,
-@@ -237,28 +345,172 @@ fn create_d3d(driver: D3D_DRIVER_TYPE) -> Result<ID3D11Device> {
+@@ -237,28 +351,201 @@ fn create_d3d(driver: D3D_DRIVER_TYPE) -> Result<ID3D11Device> {
              Some(&mut device),
              None,
              None,
@@ -3576,7 +3690,7 @@ index bed24bf..44f6732 100644
  }
  
 +#[cfg(test)]
-+mod startup_tests {
++pub(crate) mod startup_tests {
 +    use super::*;
 +    use std::task::Poll;
 +    use windows::Win32::Graphics::Direct3D11::D3D11_CREATE_DEVICE_SINGLETHREADED;
@@ -3589,6 +3703,35 @@ index bed24bf..44f6732 100644
 +        })
 +        .join()
 +        .unwrap();
++    }
++
++    pub(crate) fn pending_device(success: bool) -> impl FnOnce() {
++        let worker = begin();
++        move || {
++            if success {
++                deliver(worker);
++            } else {
++                worker.send(None).unwrap();
++            }
++            finish();
++        }
++    }
++
++    #[test]
++    fn dropping_the_replaced_waiter_can_reenter_graphics() {
++        struct Reenter;
++        impl Drop for Reenter {
++            fn drop(&mut self) {
++                assert!(get().is_err());
++            }
++        }
++
++        let worker = begin();
++        let old = Reenter;
++        assert_eq!(graphics_ready(move |_| drop(old)), Poll::Pending);
++        assert_eq!(graphics_ready(|ok| assert!(!ok)), Poll::Pending);
++        drop(worker);
++        finish();
 +    }
 +
 +    #[test]
