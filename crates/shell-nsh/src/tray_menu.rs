@@ -83,6 +83,21 @@ pub(crate) fn picked(
     })
 }
 
+/// The process keeps one Stop fence. Tests pressing Stop on connection 1 share its link.
+#[cfg(test)]
+pub(super) fn stop_link() -> std::sync::MutexGuard<'static, kumochi_shell_core::link::LinkHandle> {
+    use std::sync::{LazyLock, Mutex, PoisonError};
+
+    use kumochi_shell_core::link::LinkHandle;
+
+    static LINK: LazyLock<Mutex<LinkHandle>> = LazyLock::new(|| {
+        let (link, _) = LinkHandle::recording();
+        crate::platform::shell::fence_stops(link.input_fence());
+        Mutex::new(link)
+    });
+    LINK.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -125,15 +140,11 @@ mod tests {
     /// the pump; ask no connection; let Clear end them.
     #[test]
     fn a_stop_on_the_peek_or_in_the_tray_ends_the_holds_recognized_by_its_press() {
-        use kumochi_protocol::message::GestureId;
-        use kumochi_shell_core::link::LinkHandle;
         use kumochi_shell_core::presence::geometry::peek::{Action, Hit, Press};
 
         use crate::platform::shell::pointer::PeekPointer;
 
-        let (link, _data) = LinkHandle::recording();
-        // The fence is the test binary's, so no other test may press a Stop for connection 1.
-        crate::platform::shell::fence_stops(link.input_fence());
+        let link = stop_link();
         let peek = |shown, pair| {
             let press = Press {
                 hit: Hit::Action(Action::Escape(shown, pair)),
@@ -147,9 +158,9 @@ mod tests {
             assert!(picked(TrayPick::Escape, None, Some((shown, pair))).is_some());
         };
         let presses: [&dyn Fn(Escape, u64); 2] = [&peek, &tray];
-        for (press, hold) in presses.into_iter().zip([1, 2].map(GestureId)) {
-            let armed = link.microphone_gate().arm(hold);
-            assert!(armed.is_ok(), "{hold:?} is recognized");
+        let gate = link.microphone_gate();
+        for press in presses {
+            let hold = gate.arm_next().expect("recognized").gesture();
             link.track_input(hold);
             press(Escape::Clear, 1);
             press(Escape::Stop, 0);
