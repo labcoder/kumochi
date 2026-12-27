@@ -262,6 +262,10 @@ impl Connections {
     pub fn retire_key(&mut self) {
         if let Some(c) = self.entry.check.take_if(|c| !c.saving()) {
             c.cancel();
+        }
+        if !self.entry_saving()
+            && !matches!(self.entry.outcome, Some((_, Outcome::PairUnsupported)))
+        {
             self.entry.outcome = None;
         }
     }
@@ -277,7 +281,13 @@ impl Connections {
 
     pub(super) fn entry_disconnected(&mut self) {
         self.entry.admitted = None;
-        if !self.entry_retry() {
+        if !matches!(
+            self.entry.outcome,
+            Some((
+                _,
+                Outcome::Rejected(_) | Outcome::Unverified | Outcome::Failed(_)
+            ))
+        ) {
             self.entry.outcome = None;
         }
         if let Some(c) = self.entry.check.take() {

@@ -481,6 +481,9 @@ credential worker reads the current key after already admitted adoptions. The
 brain sends the local result (no key, the stored revision, or an unreadable
 store) after the snapshot on the same link. Only a matching, successful local
 read unlocks paste or removal. The catalog reports its own outcome separately.
+At 30 seconds an outstanding local read answers as unreadable (`read: None`),
+once, on the requesting link. A retry has a new request number; the worker's late
+answer can't settle it.
 
 The runtime binds Begin replies/admission to the authenticated shell epoch,
 clears admission on disconnect and refuses staging controls in offline drain.

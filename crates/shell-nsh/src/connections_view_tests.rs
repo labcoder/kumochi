@@ -486,10 +486,29 @@ impl Component for LiveRows {
     }
 }
 
+fn saved_key_projection(
+    attempt: Option<(u64, kumochi_protocol::message::KeyCheckOutcome)>,
+) -> Projection {
+    use crate::platform::shell::connections::Inline;
+    Projection {
+        admission: SESSION.take(),
+        inline: Some(Inline {
+            removal: Removal::None,
+            failure: None,
+            view: KeyView::Ready,
+            revision: Some(4),
+            attempt,
+        }),
+        ..Projection::default()
+    }
+}
+
 #[test]
 fn a_failed_replacement_restores_the_saved_placeholder_ten_seconds_after_the_last_failure() {
-    use crate::platform::shell::connections::Inline;
-    use kumochi_protocol::message::KeyCheckOutcome::{ReadyToSubmit, Rejected, Unverified};
+    use kumochi_protocol::message::{
+        KeyCheckFailure,
+        KeyCheckOutcome::{Failed, ReadyToSubmit, Rejected, Unverified},
+    };
     use std::time::{Duration, SystemTime};
     let clock = nsh_core::time::Clock::manual(SystemTime::UNIX_EPOCH);
     let _entered = clock.enter();
@@ -505,16 +524,7 @@ fn a_failed_replacement_restores_the_saved_placeholder_ten_seconds_after_the_las
         })
         .unwrap();
     let publish = |core: &mut Core<TextEngine>, attempt| {
-        NEXT.set(Some(Projection {
-            inline: Some(Inline {
-                removal: Removal::None,
-                failure: None,
-                view: KeyView::Ready,
-                revision: Some(4),
-                attempt,
-            }),
-            ..Projection::default()
-        }));
+        NEXT.set(Some(saved_key_projection(attempt)));
         assert!(core.component_event(
             whole,
             EventKind::Press,
@@ -529,6 +539,11 @@ fn a_failed_replacement_restores_the_saved_placeholder_ten_seconds_after_the_las
         if config.sensitive && config.placeholder == "••••••••")
         })
     };
+    let says = |items: &[MountItem], expected: &str| {
+        items
+            .iter()
+            .any(|item| matches!(item, MountItem::Text { text, .. } if text.text == expected))
+    };
     assert!(dots(&publish(&mut core, None)));
     for (id, outcome, reason) in [
         (
@@ -539,15 +554,9 @@ fn a_failed_replacement_restores_the_saved_placeholder_ten_seconds_after_the_las
         (2, Unverified, "Couldn’t verify this key. Try again."),
     ] {
         let checking = publish(&mut core, Some((id, ReadyToSubmit)));
-        assert!(checking.iter().any(
-            |item| matches!(item, MountItem::Text { text, .. } if text.text == "Checking key")
-        ));
+        assert!(says(&checking, "Checking key"));
         let failed = publish(&mut core, Some((id, outcome)));
-        assert!(
-            failed
-                .iter()
-                .any(|item| matches!(item, MountItem::Text { text, .. } if text.text == reason))
-        );
+        assert!(says(&failed, reason));
         assert!(!dots(&failed));
         assert!(!dots(&publish(&mut core, None)));
         core.run_component_tasks();
@@ -558,6 +567,32 @@ fn a_failed_replacement_restores_the_saved_placeholder_ten_seconds_after_the_las
     clock.advance_to(clock.now() + Duration::from_secs(1));
     core.run_component_tasks();
     assert!(dots(&core.commit().unwrap().items));
+    let retry = "Couldn’t verify this key. Try again.";
+    for (id, outcome, expected) in [
+        (
+            3,
+            Rejected(KeyRejection::Format),
+            "That doesn't look like an Anthropic API key.",
+        ),
+        (4, Unverified, retry),
+        (5, Failed(KeyCheckFailure::Unavailable), retry),
+        (6, Unverified, retry),
+    ] {
+        if id == 6 {
+            let reading = publish(&mut core, Some((id, Failed(KeyCheckFailure::Unknown))));
+            assert!(says(&reading, "Checking saved key"));
+        }
+        let failed = publish(&mut core, Some((id, outcome)));
+        assert!(says(&failed, expected), "attempt {id}");
+        core.run_component_tasks();
+        clock.advance_to(clock.now() + Duration::from_secs(10));
+        core.run_component_tasks();
+        assert!(dots(&core.commit().unwrap().items));
+        publish(&mut core, None);
+        let admission = std::sync::Arc::new(());
+        SESSION.set(Some(Admission(std::sync::Arc::downgrade(&admission))));
+        assert!(!says(&publish(&mut core, Some((id, outcome))), expected));
+    }
 }
 
 #[test]

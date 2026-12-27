@@ -82,6 +82,8 @@ fn only_the_current_attempt_can_fail_and_edits_retire_its_error() {
         );
         editor.observe(SensitiveState { epoch: 14, ..SHOWN });
         assert_eq!(editor.feedback.error.get_untracked(), None);
+        send(2, Rejected(KeyRejection::AdminKey));
+        assert_eq!(editor.feedback.error.get_untracked(), None);
         editor.observe(SensitiveState { epoch: 15, ..empty });
         send(3, Checked);
         send(3, Failed(KeyCheckFailure::Unavailable));

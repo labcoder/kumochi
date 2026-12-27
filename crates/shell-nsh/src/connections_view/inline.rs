@@ -74,7 +74,6 @@ struct Editor {
     ready: Signal<bool>,
     reading: Signal<bool>,
     busy: Memo<bool>,
-    checking: Stored<Option<u64>>,
     feedback: Feedback,
 }
 
@@ -83,6 +82,7 @@ struct Feedback {
     owner: Owner,
     retry: Signal<u64>,
     error: Signal<Option<(u64, Text)>>,
+    attempt: Stored<(u64, bool)>,
 }
 
 impl Feedback {
@@ -91,6 +91,7 @@ impl Feedback {
             owner: Owner::current(),
             retry: signal(0),
             error: signal(None),
+            attempt: stored((0, true)),
         }
     }
 
@@ -302,7 +303,6 @@ impl Editor {
             ready: signal(false),
             reading: signal(false),
             busy,
-            checking: stored(None),
             feedback,
         }
     }
@@ -421,7 +421,7 @@ impl Editor {
             self.pending.replace(None);
         }
         if state.filled || replaced {
-            self.checking.replace(None);
+            self.feedback.attempt.with(|(_, retired)| *retired = true);
             self.feedback.error.set(None);
         }
         if replaced && !state.filled {
@@ -564,27 +564,24 @@ impl Editor {
 
     fn outcome(self, attempt: Option<(u64, KeyCheckOutcome)>) {
         use KeyCheckOutcome::{Checked, Failed, ReadyToSubmit, Rejected, Unverified};
-        match attempt {
-            Some((id, ReadyToSubmit | Checked)) => {
-                self.feedback.error.set(None);
-                self.checking.replace(Some(id));
+        let Some((id, outcome)) = attempt else { return };
+        let (last, retired) = self.feedback.attempt.get();
+        if id < last || (id == last && retired) {
+            return;
+        }
+        let pending = matches!(
+            outcome,
+            ReadyToSubmit | Checked | Failed(KeyCheckFailure::Unknown)
+        );
+        self.feedback.attempt.replace((id, !pending));
+        match outcome {
+            Rejected(KeyRejection::Credit | KeyRejection::RateLimited)
+            | Unverified
+            | Failed(KeyCheckFailure::Changed | KeyCheckFailure::Unavailable) => {
+                self.feedback.flash(Text::AnthropicTryAgain);
             }
-            Some((id, outcome)) if self.checking.get() == Some(id) => {
-                self.checking.replace(None);
-                match outcome {
-                    Rejected(KeyRejection::Credit | KeyRejection::RateLimited)
-                    | Unverified
-                    | Failed(KeyCheckFailure::Changed | KeyCheckFailure::Unavailable) => {
-                        self.feedback.flash(Text::AnthropicTryAgain);
-                    }
-                    Rejected(reason) => self.feedback.flash(rejection_reason(reason)),
-                    _ => {}
-                }
-            }
-            None => {
-                self.checking.replace(None);
-            }
-            _ => {}
+            Rejected(reason) => self.feedback.flash(rejection_reason(reason)),
+            _ => self.feedback.error.set(None),
         }
     }
 
@@ -682,8 +679,8 @@ pub(super) fn row(
             move || {
                 let visit = visit.clone();
                 let send = send.clone();
+                let feedback = Feedback::new();
                 dynamic(move || {
-                    let feedback = Feedback::new();
                     let session = admission.get();
                     let visit = visit.clone();
                     let send = send.clone();
