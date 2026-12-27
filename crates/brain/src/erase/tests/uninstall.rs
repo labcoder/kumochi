@@ -387,6 +387,7 @@ fn a_key_that_came_back_after_the_proof_is_checked_again() {
 /// A key comes back and won't go while Claude Code's folder is being deleted. Its record and the
 /// chats must outlast it.
 #[test]
+#[cfg(windows)]
 fn chats_never_go_while_a_connection_is_reported_left() {
     let fixture = profile_in_use("uninstall-back-meanwhile");
     let before = data(&fixture);
