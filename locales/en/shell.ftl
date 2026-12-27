@@ -729,7 +729,7 @@ voice-install = Install
 voice-remove = Remove
 voice-download-offline = Connect to the internet to download this model.
 voice-microphone = Microphone
-voice-microphone-help = Kumo uses your default microphone, even if you save a different one.
+voice-microphone-help = Uses the default mic
 voice-microphone-default = System default
 voice-microphone-unknown = Microphone access could not be checked.
 voice-microphone-unasked = Kumochi hasn’t asked for microphone access yet.
@@ -1084,12 +1084,11 @@ grant-keys-purpose = Lets { $app } hear the talk shortcut while you're in anothe
 grant-keys-path = It's in System Settings › Privacy & Security › Input Monitoring.
 # What a screen reader hears when the permission turns on while its row shows.
 grant-keys-allowed = Input Monitoring allowed
-# The permission to read and use other apps. Nothing uses it yet, so its row has its own name, and
-# its path names the pane as this version of macOS does.
 grant-microphone-purpose = Lets { $app } check your default microphone on this Mac. The check doesn’t save or send audio.
 grant-microphone-path = It's in System Settings › Privacy & Security › Microphone.
 grant-microphone-allowed = Microphone allowed
-
+# The permission to read and use other apps. Nothing uses it yet, so its row has its own name, and
+# its path names the pane as this version of macOS does.
 grant-control = Other apps
 grant-control-purpose = macOS asks before an app may read and use other apps. { $app } doesn't do that yet, so this can stay off.
 grant-control-path-accessibility = It's in System Settings › Privacy & Security › Accessibility.
