@@ -1,4 +1,4 @@
-// Modified for Kumochi: test hooks kept out of release builds (docs/development/shell-nsh.md).
+// Modified for Kumochi: graphics readiness and test hooks (docs/development/shell-nsh.md).
 //! Windows backend for nsh: a Win32 window per surface, the views drawn
 //! with Direct2D, text laid out with DirectWrite.
 //!
@@ -107,6 +107,7 @@ pub use crate::{
         set_ui_sets,
     },
     compose::Placement,
+    gfx::graphics_ready,
     image::AssetBase,
     native::{
         ComponentContext, ComponentFactory, Components, NativeComponent, Pointer, PointerKind,

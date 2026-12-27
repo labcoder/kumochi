@@ -54,6 +54,13 @@ impl Shell {
         {
             return None;
         }
+        if matches!(
+            event,
+            NativeEvent::PlaceReady(_) | NativeEvent::Receipt(_) | NativeEvent::Due
+        ) && self.quitting_or_restarting()
+        {
+            self.placing.stop();
+        }
         let next = match event {
             NativeEvent::Chat(visit, input) => {
                 self.chat_input(visit, input);
@@ -223,6 +230,11 @@ impl Shell {
                 }
                 let bound = self.dock.receipt(receipt, now);
                 let next = bound.or_else(|| self.placing.receipt(receipt, &mut self.dock, now));
+                self.offer_where_placed();
+                next
+            }
+            NativeEvent::PlaceReady(request) => {
+                let next = self.placing.resume(request, &mut self.dock, now);
                 self.offer_where_placed();
                 next
             }

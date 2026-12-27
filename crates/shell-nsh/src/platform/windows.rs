@@ -192,6 +192,7 @@ fn app_options(scope: Option<(std::path::PathBuf, String)>) -> AppOptions {
     AppOptions {
         app_id,
         data_dir,
+        prepare_graphics: true,
         title: constants::DISPLAY_NAME.to_owned(),
         skip_taskbar: true,
         cache: CacheOptions::off(),
@@ -245,6 +246,13 @@ mod tests {
         }
         assert!(claim_shell(|_| false, || true));
         assert!(!claim_shell(|_| false, || false));
+    }
+
+    #[test]
+    fn ordinary_and_scoped_launches_both_opt_into_early_graphics() {
+        let scope = (std::path::PathBuf::new(), String::new());
+        assert!(app_options(None).prepare_graphics);
+        assert!(app_options(Some(scope)).prepare_graphics);
     }
 
     #[test]
