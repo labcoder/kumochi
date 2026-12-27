@@ -308,7 +308,7 @@ attach-stop = Stop preparing { $file }
 attach-choose-again = Choose an image…
 attach-continue = Continue without it
 attach-continue-several = Continue without them
-attach-hint = Write a message to go with the image
+attach-hint = Write a message to send
 # What a screen reader hears of the row of images, and of each one.
 attach-images = Attached images
 attach-ready = Image attached: { $file }. It goes to { $model } with your next typed message.
