@@ -190,8 +190,8 @@ there: the worker leaves the shell's whole application out through its content f
 marker found its window in the shell's process, and the drawing host's cover that main made its
 panel there ([shell-nsh.md](shell-nsh.md#capture-exclusion),
 [render.md](render.md#the-macs-host-panels-owned-on-main)). So on the Mac "covered" means that
-every surface the shell shows belongs to the process the worker leaves out. The tray menu and the
-quit question keep their fences. No real frame has shown this yet.
+every surface the shell shows belongs to the process the worker leaves out. The tray menu, the
+quit question and an open file window keep their fences. No real frame has shown this yet.
 
 Known limits. Restoration isn't tied to native source drain or worker exit: the timer restores
 at three seconds whatever the worker is doing, and only the lapse keeps a later frame out of a
