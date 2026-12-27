@@ -13,9 +13,8 @@ use tracing_appender::rolling::{InitError, RollingFileAppender, Rotation};
 const KEEP_DAYS: usize = 7;
 
 /// Checks the current edition's existing profile on a blocking worker, never at startup.
-pub fn claim_panics() -> bool {
-    crate::platform::profile_folder()
-        .is_some_and(|folder| kumochi_logging::platform::claim_panics(folder.path()))
+pub fn claim_panics(folder: Option<crate::platform::ProfileFolder>) -> bool {
+    folder.is_some_and(|folder| kumochi_logging::platform::claim_panics(folder.path()))
 }
 
 /// Why logging couldn't start.

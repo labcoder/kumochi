@@ -121,11 +121,12 @@ impl Settings {
 }
 
 fn claim_panics(shown: Signal<bool>) {
+    use kumochi_shell_core::{logging, platform};
     use nsh_core::element::{blocking, spawn};
 
     if !cfg!(test) {
         drop(spawn(async move {
-            if let Ok(true) = blocking(kumochi_shell_core::logging::claim_panics).await {
+            if let Ok(true) = blocking(|| logging::claim_panics(platform::profile_folder())).await {
                 shown.set(true);
             }
         }));

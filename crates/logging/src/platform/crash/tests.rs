@@ -169,6 +169,31 @@ fn writer(root: &scratch::Scratch) -> impl Fn(PanicFile, &[u8]) -> Result<(), ()
 }
 
 #[test]
+fn a_panic_during_a_claim_replaces_the_record_and_stays_unmarked() {
+    let root = scratch();
+    let product = root.join("profile");
+    let save = writer(&root);
+    let shell = PanicFile::Shell;
+    let replacement = format!(
+        "panic-v1 shell unix-ms=2\nbuild=0.1.0+123456789abc {} unknown {}\nstack\n",
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    );
+    let old = replacement.replace("unix-ms=2", "unix-ms=1");
+    save(shell, old.as_bytes()).unwrap();
+    let marked = kumochi_storage::claim_panics(&product, |role, text| {
+        assert_eq!(text, old);
+        save(role, replacement.as_bytes()).unwrap();
+        record(role, text).is_some()
+    });
+    assert!(marked.unwrap());
+    let target = product.join("logs").join(shell.name());
+    assert_eq!(fs::read_to_string(target).unwrap(), replacement);
+    assert!(claim_panics(&product));
+    assert!(!claim_panics(&product));
+}
+
+#[test]
 fn one_offer_marks_both_records_but_not_a_replacement() {
     let root = scratch();
     let product = root.join("profile");

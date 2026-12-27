@@ -453,7 +453,7 @@ pub fn admit_support(support: &Path) -> Result<Support, AcquisitionError> {
 /// Refuses an unavailable or unsafe directory chain. Skips individual files it can't claim.
 pub fn claim_panics(
     product: &Path,
-    valid: fn(crate::PanicFile, &str) -> bool,
+    valid: impl Fn(crate::PanicFile, &str) -> bool,
 ) -> Result<bool, AcquisitionError> {
     use crate::PanicFile;
 

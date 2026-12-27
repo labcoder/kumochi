@@ -18,7 +18,7 @@ pub(crate) mod windows;
 #[cfg(any(windows, target_os = "macos"))]
 fn mark_panics<E>(
     open: impl Fn(crate::PanicFile) -> Result<std::fs::File, E>,
-    valid: fn(crate::PanicFile, &str) -> bool,
+    valid: impl Fn(crate::PanicFile, &str) -> bool,
 ) -> bool {
     use crate::PanicFile;
     use std::io::{Read as _, Write as _};

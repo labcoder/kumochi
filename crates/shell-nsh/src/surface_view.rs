@@ -792,7 +792,10 @@ fn crash_offer(
                     words.get(Text::DismissNotice),
                     Kind::Quiet,
                     || false,
-                    move || shown.set(false),
+                    move || {
+                        shown.set(false);
+                        field.focus();
+                    },
                 ))
         },
     )

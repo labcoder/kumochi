@@ -715,8 +715,9 @@ record, names no file and has no attachment. The mail app may sync the draft bef
 The same switch gates a single quiet row in Chat's scrolling heading, shared by the
 panel and pop-out. The first admitted Chat visit with an ordinary connected profile,
 loaded history and no recovery notice starts the [local check](logging.md) off the
-UI thread. The result belongs to that visit and connection. The row takes no focus;
-Dismiss, leaving Chat, moving hosts or disconnecting ends it. Report a problem uses
+UI thread. The result belongs to that visit and connection. The row takes no focus
+when it appears. Dismiss returns focus to the message box. Leaving Chat, moving
+hosts or disconnecting also ends the offer. Report a problem uses
 the existing Settings row navigation to reveal and focus About's button. It takes a
 separate press there to open a draft.
 
