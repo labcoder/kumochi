@@ -163,6 +163,15 @@ installed Windows build or a Mac app bundle, **Licenses and notices** opens a li
 license, the third-party notices, and the license of each voice and speech model. Each opens in
 your usual text viewer. The list is closed again the next time you open Settings.
 
+If **Report a problem** appears in About, it opens a draft in your mail app with the
+Kumochi build, system version and processor architecture. Describe what happened and what
+you expected. If you don't use a mail app, choose **Copy address** and **Copy details**
+and paste them into a new message.
+
+Kumochi sends nothing. Your mail app may save or sync the draft before you send it.
+Nothing is attached. To include a [log or crash record](quitting-and-recovery.md),
+choose **Open folder**, then `logs`. Read the file before attaching it yourself.
+
 ## If the settings file can't be read
 
 Keep it,

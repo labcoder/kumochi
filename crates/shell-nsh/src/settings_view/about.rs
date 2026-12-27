@@ -1,10 +1,11 @@
 //! Settings → About: a large Kumo, the name, version and build, where to read more, and the
-//! licenses.
+//! licenses, and a draft the person can send in their mail app.
 
+use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use kumochi_protocol::BUILD_ID;
-use kumochi_protocol::constants::{DISPLAY_NAME, DOCUMENTS, HELP_URL, SOURCE_URL};
+use kumochi_protocol::constants::{DISPLAY_NAME, DOCUMENTS, HELP_URL, SOURCE_URL, SUPPORT_ADDRESS};
 use kumochi_shell_core::button;
 use kumochi_shell_core::strings::Text;
 use nsh_base::collapsible;
@@ -15,12 +16,13 @@ use nsh_core::element::{
 use nsh_core::{LiveRegion, RevealOptions, ScrollAlignment};
 
 use super::super::erase::Screen;
+use super::{PreferencePress, PrivacyPress};
 use crate::platform::chat_view::{COPIED_FOR, Note, Notes, copy};
 use crate::platform::{Aids as _, Os};
 use crate::ui::button::{Kind, action, compact_link_with_confirmation, growing};
 use crate::ui::disclosure::trigger;
 use crate::ui::setting::large_text;
-use crate::ui::text::{caption, heading, muted};
+use crate::ui::text::{body, caption, heading, muted};
 use crate::ui::theme::{Size, length};
 use crate::words::catalog;
 
@@ -98,11 +100,11 @@ impl AboutDisplay {
     }
 }
 
-pub(super) fn content(
+pub(super) fn content<const REPORTS: bool>(
     screen: Signal<Screen>,
     visible: impl Fn() -> bool + Copy + 'static,
     kumo: impl IntoElement,
-    open: impl Fn(Document) + Clone + 'static,
+    press: impl Fn(PreferencePress) + Clone + 'static,
 ) -> impl IntoElement {
     let strings = catalog();
     let found = computed(move || {
@@ -116,17 +118,10 @@ pub(super) fn content(
             catalog().get(label),
             Kind::Link,
             || false,
-            move || {
-                link_failed.set(false);
-                let opened = open_url(url);
-                drop(spawn(async move {
-                    if !opened.await {
-                        link_failed.set(true);
-                    }
-                }));
-            },
+            move || launch(url, link_failed),
         )
     };
+    let open = press.clone();
     view()
         .items_center()
         .gap(|| px(length(Size::GapGroupHeader, 8.0)))
@@ -151,7 +146,10 @@ pub(super) fn content(
         )
         .child(when(
             move || visible() && found.get().contains(&true),
-            move || licenses(found.get(), open.clone()),
+            move || {
+                let open = open.clone();
+                licenses(found.get(), move |doc| open(PreferencePress::Open(doc)))
+            },
         ))
         .child(
             view()
@@ -161,6 +159,107 @@ pub(super) fn content(
                     move || caption(strings.get(Text::AboutOpenFailed)),
                 )),
         )
+        .child(when(
+            move || REPORTS && visible(),
+            move || {
+                let press = press.clone();
+                report(screen, move || {
+                    press(PreferencePress::Privacy(PrivacyPress::OpenFolder));
+                })
+            },
+        ))
+}
+
+fn launch(url: impl Into<String>, failed: Signal<bool>) {
+    failed.set(false);
+    let opened = open_url(url);
+    drop(spawn(async move {
+        if !opened.await {
+            failed.set(true);
+        }
+    }));
+}
+
+fn draft(details: &str) -> String {
+    let mut url = format!("mailto:{SUPPORT_ADDRESS}");
+    let subject = catalog().with_app(Text::ReportSubject);
+    for (field, text) in [("?subject=", subject.as_str()), ("&body=", details)] {
+        url.push_str(field);
+        for byte in text.bytes() {
+            if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+                url.push(char::from(byte));
+            } else {
+                write!(url, "%{byte:02X}").expect("writing to a string");
+            }
+        }
+    }
+    url
+}
+
+fn problem(shown: impl Fn() -> bool + 'static, message: Text) -> impl IntoElement {
+    view()
+        .accessibility_live_region(|| LiveRegion::Polite)
+        .child(when(shown, move || caption(catalog().get(message))))
+}
+
+fn report(screen: Signal<Screen>, open_folder: impl Fn() + 'static) -> impl IntoElement {
+    use nsh_core::element::ComponentBuilder as _;
+
+    let strings = catalog();
+    let failed = signal(false);
+    let details = strings.report_details();
+    let url = draft(&details);
+    let folder_failed = computed(move || screen.with(|s| s.privacy.folder_failed));
+    let help = strings.with_app(Text::ReportHelp);
+    let attach = strings.get(Text::ReportAttach);
+    let send = strings.get(Text::ReportProblem);
+    let folder = strings.get(Text::PrivacyOpenFolder);
+    view()
+        .w_full()
+        .items_center()
+        .text_center()
+        .gap(px(4.0))
+        .child(
+            action(
+                send.clone(),
+                Kind::Secondary,
+                || false,
+                move || launch(url.clone(), failed),
+            )
+            .accessibility_label(send)
+            .accessibility_description(help.clone()),
+        )
+        .child(muted(help))
+        .child(problem(move || failed.get(), Text::ReportMailFailed))
+        .child(body(SUPPORT_ADDRESS))
+        .child(
+            view()
+                .w_full()
+                .flex_row()
+                .flex_wrap()
+                .justify_center()
+                .gap(px(8.0))
+                .child(copy_button(
+                    Text::ReportCopyAddress,
+                    Text::ReportCopyAddress,
+                    SUPPORT_ADDRESS.to_owned(),
+                ))
+                .child(copy_button(
+                    Text::ReportCopyDetails,
+                    Text::ReportCopyDetails,
+                    details,
+                )),
+        )
+        .child(caption(attach.clone()))
+        .child(
+            action(folder.clone(), Kind::Link, || false, open_folder)
+                .accessibility_label(folder)
+                .accessibility_description(attach),
+        )
+        .child(problem(
+            move || folder_failed.get(),
+            Text::PrivacyFolderFailed,
+        ))
 }
 
 /// [`BUILD_ID`] with places a line may break, so large text wraps it whole in a narrow panel.
@@ -174,15 +273,14 @@ fn wrappable_build_id() -> String {
     )
 }
 
-/// Which build this is, both halves' own id, and a button that copies it.
-fn build() -> impl IntoElement {
+fn copy_button(label: Text, name: Text, value: String) -> impl IntoElement {
     let notes = Notes::new(COPIED_FOR);
     let copied = move || notes.note() == Some(Note::Copied);
     let word = move || {
         SharedString::from(catalog().get(match notes.note() {
             Some(Note::Copied) => Text::ChatCopied,
             Some(Note::CopyFailed) => Text::ChatCopyFailed,
-            _ => Text::ChatCopy,
+            _ => label,
         }))
     };
     let copy_button =
@@ -191,10 +289,15 @@ fn build() -> impl IntoElement {
                 Some(if notes.note().is_some() {
                     word()
                 } else {
-                    catalog().get(Text::SettingsCopyBuild).into()
+                    catalog().get(name).into()
                 })
             })
-            .on_press(move || copy(BUILD_ID.to_owned(), notes));
+            .on_press(move || copy(value.clone(), notes));
+    growing(copy_button, button::Size::Compact)
+}
+
+/// Which build this is, both halves' own id, and a button that copies it.
+fn build() -> impl IntoElement {
     // One line at the usual text size, stacked at larger text so each part wraps whole.
     view()
         .w_full()
@@ -208,7 +311,11 @@ fn build() -> impl IntoElement {
         .child(muted(catalog().get(Text::SettingsVersion)))
         // A screen reader hears the id without its break points.
         .child(muted(wrappable_build_id()).label(BUILD_ID))
-        .child(growing(copy_button, button::Size::Compact))
+        .child(copy_button(
+            Text::ChatCopy,
+            Text::SettingsCopyBuild,
+            BUILD_ID.to_owned(),
+        ))
 }
 
 /// The licenses and notices the platform `found`, closed until asked for. Each Settings visit

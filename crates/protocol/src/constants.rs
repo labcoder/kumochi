@@ -22,6 +22,12 @@ pub const SOURCE_URL: &str = "https://github.com/labcoder/kumochi";
 /// Where Kumochi's user guide is published.
 pub const HELP_URL: &str = "https://github.com/labcoder/kumochi/tree/main/docs/user";
 
+/// Keep the draft and the crash offer off until the mailbox accepts reports.
+pub const REPORTS_ENABLED: bool = false;
+
+/// The only recipient of an About problem report draft.
+pub const SUPPORT_ADDRESS: &str = "support@kumochi.ai";
+
 /// The user guide's page on starting a fresh profile when one is too old to erase.
 pub const ERASE_OLD_GUIDE_URL: &str = "https://github.com/labcoder/kumochi/blob/main/docs/user/accounts.md#if-a-profile-is-too-old-to-erase";
 

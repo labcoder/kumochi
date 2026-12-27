@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use kumochi_protocol::BUILD_ID;
+use kumochi_protocol::constants::{DISPLAY_NAME, REPORTS_ENABLED, SUPPORT_ADDRESS};
 use kumochi_shell_core::presence::geometry::peek::KUMO_UNITS;
 use kumochi_shell_core::presence::navigation::Section;
 use nsh_core::clipboard::{ClipboardBackend, MemoryClipboard};
@@ -21,7 +22,7 @@ use nsh_core::{
 use crate::platform::erase::Screen;
 use crate::ui::theme;
 
-use super::{Document, Settings, content, section_refs};
+use super::{Document, PreferencePress, PrivacyPress, Settings, about, content, section_refs};
 
 const FRAME: Duration = Duration::from_nanos(16_666_667);
 
@@ -105,6 +106,10 @@ fn system(visible: bool, minimized: bool, reduce_motion: bool) -> Environment {
 
 impl Page {
     fn open(environment: &Environment) -> (Self, Vec<MountItem>) {
+        Self::mount(environment, &Root::of::<About>())
+    }
+
+    fn mount(environment: &Environment, root: &Root) -> (Self, Vec<MountItem>) {
         let clock = Clock::manual(SystemTime::UNIX_EPOCH);
         let time = clock.enter();
         let (changes, told) = async_channel::unbounded();
@@ -112,7 +117,7 @@ impl Page {
         let mut core = Core::new(ApproxTextEngine, Size::new(Points(520.0), Points(600.0)));
         core.set_tokens(theme::tokens().expect("the theme reads"));
         core.set_environment(*environment);
-        core.mount_root(&Root::new::<About>(|| ()));
+        core.mount_root(root);
         let mut page = Self {
             core,
             changes,
@@ -179,6 +184,184 @@ impl Page {
     fn sleeps(&self) -> bool {
         !self.core.wants_frame() && self.core.next_task_timer().is_none()
     }
+}
+
+struct Reporting;
+
+impl Component for Reporting {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        let screen = signal(Screen::default());
+        let shown = signal(true);
+        let changes = CHANGES.take().expect("the test's changes");
+        spawn(async move {
+            while let Ok(Change::Shown(is)) = changes.recv().await {
+                shown.set(is);
+            }
+        });
+        about::content::<true>(
+            screen,
+            move || shown.get(),
+            nsh_core::element::view(),
+            move |press| {
+                assert!(matches!(
+                    press,
+                    PreferencePress::Privacy(PrivacyPress::OpenFolder)
+                ));
+                screen.update(|s| Arc::make_mut(&mut s.privacy).folder_failed = true);
+            },
+        )
+    }
+}
+
+fn shows(items: &[MountItem], words: &str) -> bool {
+    items
+        .iter()
+        .any(|item| matches!(item, MountItem::Text { text, .. } if text.text == words))
+}
+
+#[test]
+fn only_a_live_mailbox_offers_any_part_of_reporting() {
+    let (_, items) = Page::open(&LIVE());
+    for text in [
+        "Report a problem",
+        SUPPORT_ADDRESS,
+        "Copy address",
+        "Copy details",
+        "Open folder",
+    ] {
+        assert_eq!(shows(&items, text), REPORTS_ENABLED, "{text}");
+    }
+}
+
+#[test]
+fn the_draft_has_no_attachment_and_both_copies_work_even_if_mail_opens() {
+    let (mut page, items) = Page::mount(&LIVE(), &Root::of::<Reporting>());
+    page.core
+        .set_input_modality(nsh_core::platform::InputModality::Keyboard);
+    let [report, address, details, folder] = [
+        "Report a problem",
+        "Copy address",
+        "Copy details",
+        "Open folder",
+    ]
+    .map(|label| {
+        let id = named(&items, label).expect(label);
+        assert!(
+            items.iter().any(
+                |item| matches!(item, MountItem::ViewProps { id: node, props }
+                if *node == id && props.focus_stop(page.core.listens(id, EventKind::Press)))
+            ),
+            "{label}"
+        );
+        id
+    });
+    let clipboard = Arc::new(MemoryClipboard::new(None));
+    page.core
+        .set_clipboard(Some(Arc::<MemoryClipboard>::clone(&clipboard)));
+    let mut opens = Vec::new();
+    page.core.take_url_opens(&mut opens);
+    assert_eq!(opens.len(), 0);
+    let failure = "Couldn't open your mail app. Copy the address and details instead.";
+    for opened in [false, true] {
+        page.press(report);
+        page.core.take_url_opens(&mut opens);
+        assert_eq!(opens.len(), 1);
+        let (request, url) = opens.pop().unwrap();
+        page.core.answer_open_url(request, opened);
+        assert_eq!(shows(&page.settle(), failure), !opened);
+        for button in [address, details] {
+            let mut changed = page.press(button);
+            changed.extend(page.settle());
+            assert_eq!(named(&changed, "Copied"), Some(button));
+            if button == address {
+                assert_eq!(clipboard.text().as_deref(), Some(SUPPORT_ADDRESS));
+            }
+        }
+        let body = clipboard.text().unwrap();
+        let system = match std::env::consts::OS {
+            "macos" => "macOS",
+            "windows" => "Windows",
+            other => other,
+        };
+        let version = body
+            .lines()
+            .last()
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap();
+        assert!(version == "unknown" || version.bytes().all(|b| b.is_ascii_digit() || b == b'.'));
+        let arch = std::env::consts::ARCH;
+        assert_eq!(
+            body,
+            format!(
+                "What happened?\r\n\r\nWhat did you expect?\r\n\r\n{DISPLAY_NAME} {BUILD_ID}\r\n{system} {version} ({arch})"
+            )
+        );
+        let build = BUILD_ID.replace('+', "%2B");
+        assert_eq!(
+            url,
+            format!(
+                "mailto:{SUPPORT_ADDRESS}?subject={DISPLAY_NAME}%20problem%20report&body=What%20happened%3F%0D%0A%0D%0AWhat%20did%20you%20expect%3F%0D%0A%0D%0A{DISPLAY_NAME}%20{build}%0D%0A{system}%20{version}%20%28{arch}%29"
+            )
+        );
+        page.watch(Duration::from_secs(3));
+    }
+    assert!(shows(
+        &page.press(folder),
+        "Couldn't open the folder. Try again."
+    ));
+    page.core.take_url_opens(&mut opens);
+    assert_eq!(opens.len(), 0);
+}
+
+#[test]
+fn the_report_actions_wrap_in_a_narrow_column_at_large_text() {
+    let (mut page, mut items) = Page::mount(&LIVE(), &Root::of::<Reporting>());
+    let width = px(220.0);
+    page.core.set_viewport(size(width, px(1800.0)));
+    page.core.set_font_scale(2.25);
+    items.extend(page.settle());
+    let mut bottom = px(0.0);
+    for name in [
+        "Report a problem",
+        "Copy address",
+        "Copy details",
+        "Open folder",
+    ] {
+        let node = page.core.measure(named(&items, name).unwrap()).unwrap();
+        let at = Bounds::new(node.page, node.frame.size);
+        assert!(
+            at.left() >= px(0.0) && at.right() <= width,
+            "{name}: {at:?}"
+        );
+        assert!(at.top() >= bottom, "{name}: {at:?}");
+        bottom = at.bottom();
+    }
+}
+
+#[test]
+fn copy_failure_is_local_to_the_pressed_button_and_clears_on_leaving() {
+    let environment = Environment {
+        clipboard_write_result: true,
+        ..LIVE()
+    };
+    let (mut page, items) = Page::mount(&environment, &Root::of::<Reporting>());
+    let button = named(&items, "Copy details").unwrap();
+    page.press(button);
+    assert!(page.core.component_event(
+        nsh_core::ROOT_ID,
+        EventKind::ClipboardWrite,
+        &EventPayload::None
+    ));
+    assert_eq!(named(&page.settle(), "Couldn't copy"), Some(button));
+    page.tell(Change::Shown(false));
+    let returned = page.tell(Change::Shown(true));
+    assert!(named(&returned, "Copy details").is_some());
+    assert!(!shows(&returned, "Couldn't copy"));
 }
 
 /// How often `items` give a shader something to draw.

@@ -701,8 +701,18 @@ beside the executable on Windows and under `Contents/Resources` in the Mac shell
 When the backend's `DOCUMENTS` says the package carries them, the root looks for them once at
 start on the blocking pool. A press opens the named file with NativeShell's `open_path`, off the
 UI thread. Missing documents aren't offered, so a loose build with no packaged documents has no
-such list; a failed open says so until the next press or visit. What's new, the update
-row and Report a problem wait for updates and problem reports. General (`settings_view::general`) draws Paper's rows from a `GeneralDisplay` the shell
+such list; a failed open says so until the next press or visit. What's new and the update
+row wait for updates.
+
+`constants::REPORTS_ENABLED` keeps Report a problem and its fallback off until the mailbox
+is live. When enabled, About gives `open_url` a `mailto:` link to `constants::SUPPORT_ADDRESS`
+only on a press. The subject and body are percent-encoded separately. Copy details uses
+the same plain text: two questions, `BUILD_ID`, OS name and version, and architecture.
+Both copy actions stay available even after a successful open: the mail app might have no
+account. Open folder uses Privacy's existing press and failure state. The draft reads no
+record, names no file and has no attachment. The mail app may sync the draft before Send.
+
+General (`settings_view::general`) draws Paper's rows from a `GeneralDisplay` the shell
 reads from the shared settings: both names as fields, which edit, save and cancel through
 shell-core's `Field` drafts as Welcome's do. NativeShell gives a focused field's keys to that field
 alone, so each reports its own Esc (`SettingsPress::Escape`): one that would dismiss cancels that

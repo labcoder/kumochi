@@ -596,6 +596,14 @@ texts! {
     AboutVersion => "about-version",
     AboutHelp => "about-help",
     AboutSource => "about-source",
+    ReportProblem => "report-problem",
+    ReportHelp => "report-help",
+    ReportCopyAddress => "report-copy-address",
+    ReportCopyDetails => "report-copy-details",
+    ReportMailFailed => "report-mail-failed",
+    ReportAttach => "report-attach",
+    ReportSubject => "report-subject",
+    ReportDetails => "report-details",
     AboutLicenses => "about-licenses",
     AboutLicense => "about-license",
     AboutNotices => "about-notices",
@@ -1373,6 +1381,17 @@ impl Strings {
         let mut args = FluentArgs::new();
         args.set("version", version);
         self.format(Text::AboutVersion.id(), Some(&args))
+    }
+
+    /// The complete text offered to the clipboard and the mail app.
+    pub fn report_details(&self) -> String {
+        let mut args = FluentArgs::new();
+        args.set("build", kumochi_protocol::BUILD_ID);
+        args.set("system", std::env::consts::OS);
+        args.set("version", kumochi_logging::platform::system_version());
+        args.set("architecture", std::env::consts::ARCH);
+        self.format(Text::ReportDetails.id(), Some(&args))
+            .replace('\n', "\r\n")
     }
 
     /// A text that names the assistant as well as the product.
