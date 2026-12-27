@@ -110,7 +110,8 @@ new install needs; if that folder is itself a copy, Setup updates it instead.
 4. Each new file replaces the old one with a rename.
 
 If anything fails before step 4, such as a full disk, the old copy is untouched, and a new install takes
-its record and folder away. If step 4 stops
+its record and folder away; the record stays while something holds a staged file, so the next Setup can
+finish. If step 4 stops
 partway, the shell and brain can be of two builds, which refuse each other at the handshake: running
 Setup again on the same folder repairs that. Setup never runs `Uninstall.exe`, and neither may an
 updater: moving to a new version must not remove what an uninstall removes.
