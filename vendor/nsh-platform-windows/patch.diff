@@ -11758,11 +11758,11 @@ index 0000000..52fdf7b
 +    }
 +}
 diff --git a/src/text_input.rs b/src/text_input.rs
-index d0da5e7..28e69f8 100644
+index d0da5e7..2eb62ed 100644
 --- a/src/text_input.rs
 +++ b/src/text_input.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: input write stamps; what an edit replaced; sensitive inputs; a held return submits once; text size changes at fixed DPI; Tab keeps a multiline field's selection; a closed dialog's opener gets the focus as its window does (docs/development/shell-nsh.md).
++// Modified for Kumochi: input write stamps; what an edit replaced; sensitive inputs; a held return submits once; text size changes at fixed DPI; Tab keeps a multiline field's selection; only a plain Escape is reported; a closed dialog's opener gets the focus as its window does (docs/development/shell-nsh.md).
  //! Text inputs: Windows' own text box, a windowless RichEdit control
  //! ([`crate::richedit`]), hosted in the input's view at the content box the
  //! core laid out (inside padding and border) and drawn with Direct2D into
@@ -13266,9 +13266,12 @@ index d0da5e7..28e69f8 100644
                  Some(blur) => submit(surface, &view, &input, blur),
              }
              true
-@@ -3149,9 +3710,21 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
+@@ -3147,11 +3708,23 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
+                 notify_composition(surface, CPS_CANCEL);
+                 return true;
              }
-             if !m.ctrl && !m.alt && !event.repeat {
+-            if !m.ctrl && !m.alt && !event.repeat {
++            if m == Modifiers::default() && !event.repeat {
                  key_press(surface, &view, "Escape");
 +                if input.is_sensitive() {
 +                    input.empty();
@@ -17105,14 +17108,14 @@ index 0000000..64ecfb9
 +}
 diff --git a/src/text_input/sensitive/tests.rs b/src/text_input/sensitive/tests.rs
 new file mode 100644
-index 0000000..360e035
+index 0000000..6a8b3fd
 --- /dev/null
 +++ b/src/text_input/sensitive/tests.rs
-@@ -0,0 +1,2689 @@
+@@ -0,0 +1,2724 @@
 +// Added for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
 +use nsh_core::{
-+    Command, EventMask, EventPayload, InputConfig, MountItem, NodeId, PasteBehavior, ROOT_ID,
-+    ViewKind,
++    Command, EventMask, EventPayload, InputConfig, MountItem, NodeId, PasteBehavior, PayloadValue,
++    ROOT_ID, ViewKind,
 +    geometry::{Bounds, Point, Points, Size},
 +};
 +use windows::Win32::UI::{
@@ -17807,6 +17810,41 @@ index 0000000..360e035
 +        text(WindowsEditors.take(ticket(53, state))),
 +        Ok(String::new())
 +    );
++}
++
++#[test]
++fn a_field_leaves_escape_with_shift_or_the_windows_key_alone() {
++    let surface = Surface::new(Default::default());
++    surface.record_events();
++    for (id, config) in [(54, InputConfig::default()), (55, sensitive_config(None))] {
++        let (view, _input) = mount_input(&surface, id, ROOT_ID, config);
++        focus(&view);
++        let escape = |modifiers| {
++            surface.take_events();
++            let event = KeyEvent {
++                modifiers,
++                ..key(VK_ESCAPE.0, true)
++            };
++            let used = crate::input::key(&surface, event);
++            let told = surface.take_events().iter().any(|(node, kind, payload)| {
++                let escape = PayloadValue::Str("Escape".into());
++                (*node, *kind) == (id, EventKind::KeyPress)
++                    && *payload == EventPayload::Map(vec![("key", escape)])
++            });
++            (used, told, focused(&surface).is_some())
++        };
++        let none = Modifiers::default();
++        for held in [
++            Modifiers {
++                shift: true,
++                ..none
++            },
++            Modifiers { meta: true, ..none },
++        ] {
++            assert_eq!(escape(held), (false, false, true), "field {id}, {held:?}");
++        }
++        assert_eq!(escape(none), (true, true, false), "field {id}");
++    }
 +}
 +
 +#[test]

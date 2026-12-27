@@ -2923,7 +2923,9 @@ answer), or with `TYPED_SCREEN` off.
   hears), even a sent turn's run that hasn't started yet; else a shown drawing clears; else the
   panel dismisses. The pop-out's Esc never dismisses; its field reports Esc to the same order,
   since the root never sees a focused field's keys. Buttons are nsh-base buttons, which Enter and Space
-  press; a press on Send or Stop hands the focus back to the field, since that button leaves. An
+  press; a press on Send or Stop hands the focus back to the field, since that button leaves. A
+  field reports only a plain Esc: upstream's Windows field also took one with Shift or the Windows
+  key held, which our patch leaves alone, as the Mac's does (OSC-2017). An
   Esc from the field that stops or clears takes the focus back too, since the pin's navigation takes
   it on Esc.
 - **Stop.** The box's Stop stops only the work it was pressed for. The press carries a `StopFor`
