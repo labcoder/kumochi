@@ -1,19 +1,22 @@
 use std::fs;
-use std::io;
+use std::future::poll_fn;
+use std::io::{self, Write as _};
 use std::os::fd::AsFd as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::process::CommandExt as _;
 use std::path::Path;
+use std::pin::{Pin, pin};
 use std::process::Command;
 use std::sync::Arc;
+use std::task::Poll;
 use std::time::Instant;
 
 use kumochi_protocol::frame::Pipe;
 use tokio::io::AsyncReadExt as _;
 use tokio::time::{advance, timeout};
 
-use super::super::bridge;
-use super::{LIMIT, REPLACEMENT, fixture, guard, wait_for};
+use super::super::{OFFER, RunWatch, bridge, qpc_at};
+use super::{LIMIT, REPLACEMENT, fixture, guard, pending, wait_for};
 use crate::bridge::listener::{Binding, LaunchContext, Listener, SessionEnd};
 use crate::bridge::{LaunchId, ToBridge};
 use crate::engines::claude_code::audit::AuditGate;
@@ -38,7 +41,8 @@ async fn client_entry() {
     if regroup {
         rustix::process::setpgid(None, None).unwrap();
     }
-    let refused = regroup || Path::new("lost-guard").exists();
+    let refused =
+        regroup || Path::new("lost-guard").exists() || Path::new("replace-leader").exists();
     let mut stream = if refused {
         timeout(LIMIT, tokio::net::UnixStream::connect(name))
             .await
@@ -117,20 +121,42 @@ fn a_nonprivate_parent_cannot_host_the_bridge() {
     assert!(!name.exists());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn cancelling_a_launch_releases_its_exclusive_bridge_address() {
     let id = launch();
     let listener = Listener::create(id).expect("a private local bridge");
     assert!(Listener::create(id).is_err());
-    let task = tokio::spawn(async move {
-        let exe = std::env::current_exe().unwrap();
-        listener
-            .serve(&claude::Membership::new(), &exe, context())
+    let exe = std::env::current_exe().unwrap();
+    let member = claude::Membership::new();
+    let mut serving = Box::pin(listener.serve(&member, &exe, context()));
+    assert!(
+        poll_fn(|cx| Poll::Ready(serving.as_mut().poll(cx)))
             .await
+            .is_pending()
+    );
+    drop(serving);
+    let listener = Listener::create(id).expect("cancelled accept released the address");
+    assert_eq!(
+        listener.serve(&member, &exe, context()).await,
+        SessionEnd::NoClient
+    );
+    drop(Listener::create(id).expect("the accept deadline released the address"));
+}
+
+#[tokio::test]
+async fn a_failed_identity_lookup_after_bind_releases_the_address() {
+    let id = launch();
+    let name = bridge::name(&id.hex()).unwrap();
+    let result = bridge::bind_with(&name, |_, _| {
+        assert!(Path::new(&name).exists());
+        Err(rustix::io::Errno::IO)
     });
-    tokio::task::yield_now().await;
-    task.abort();
-    assert!(task.await.unwrap_err().is_cancelled());
+    assert!(matches!(result, Err(e) if e.raw_os_error() == Some(libc::EIO)));
+    let left = Path::new(&name).exists();
+    if left {
+        fs::remove_file(&name).unwrap();
+    }
+    assert!(!left);
     drop(Listener::create(id).expect("the address was removed"));
 }
 
@@ -150,12 +176,28 @@ async fn cleanup_leaves_a_replacement_alone() {
     let name = bridge::name(&id.hex()).unwrap();
     let listener = Listener::create(id).unwrap();
     fs::remove_file(&name).unwrap();
-    drop(std::fs::File::create_new(&name).unwrap());
+    let _replacement = std::os::unix::net::UnixListener::bind(&name).unwrap();
     drop(listener);
-    fs::remove_file(name).expect("only the socket belonged to the listener");
+    fs::remove_file(name).expect("the replacement socket belongs to another listener");
 }
 
-#[tokio::test(start_paused = true)]
+async fn accepted(mut serving: Pin<&mut impl Future<Output = SessionEnd>>, name: &str) {
+    timeout(
+        LIMIT,
+        poll_fn(|cx| {
+            assert!(serving.as_mut().poll(cx).is_pending());
+            if Path::new(name).exists() {
+                Poll::Pending
+            } else {
+                Poll::Ready(())
+            }
+        }),
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn an_early_connector_waits_for_resume_but_not_past_eof_end_or_deadline() {
     for ending in ["eof", "end", "deadline"] {
         let dir = fixture();
@@ -167,27 +209,46 @@ async fn an_early_connector_waits_for_resume_but_not_past_eof_end_or_deadline() 
             claude::Run::new(Arc::new(claude::lock(&dir.dir().join("lock")).unwrap())).unwrap();
         let member = Arc::clone(&run.membership);
         let client = platform::open_bridge(&name, &exe).unwrap();
-        let task = tokio::spawn(async move { listener.serve(&member, &exe, context()).await });
-        timeout(LIMIT / 2, async {
-            while Path::new(&name).exists() {
-                tokio::time::sleep(super::POLL).await;
-            }
-        })
-        .await
-        .unwrap();
-        assert!(
-            matches!(client.try_read(&mut [0]), Err(e) if e.kind() == io::ErrorKind::WouldBlock)
-        );
+        let mut serving = pin!(listener.serve(&member, &exe, context()));
+        accepted(serving.as_mut(), &name).await;
         match ending {
             "eof" => drop(client),
             "end" => drop(run),
-            _ => advance(LIMIT).await,
+            _ => {
+                tokio::time::pause();
+                advance(LIMIT).await;
+            }
         }
         assert_eq!(
-            timeout(LIMIT / 2, task).await.unwrap().unwrap(),
+            timeout(LIMIT / 2, serving).await.unwrap(),
             SessionEnd::NoClient
         );
     }
+}
+
+#[tokio::test]
+async fn admitting_the_resumed_group_wakes_an_already_accepted_bridge_for_hello() {
+    let dir = fixture();
+    let id = launch();
+    let name = bridge::name(&id.hex()).unwrap();
+    let listener = Listener::create(id).unwrap();
+    fs::write(dir.dir().join("bridge"), id.hex()).unwrap();
+    let exe = std::env::current_exe().unwrap();
+    let member = claude::Membership::new();
+    let (mut guard, root) = pending(dir.dir());
+    let by = Instant::now() + LIMIT * 2;
+    let left = || by.checked_duration_since(Instant::now());
+    let watch = RunWatch::arm([guard.pid, root], &left).unwrap();
+    let until = qpc_at(left().unwrap()).unwrap();
+    guard.control.write_all(&until.to_ne_bytes()).unwrap();
+    let mut serving = pin!(listener.serve(&member, &exe, context()));
+    accepted(serving.as_mut(), &name).await;
+    guard.read_through(OFFER + 1, &left).unwrap();
+    assert_eq!(guard.reply.borrow()[OFFER], 1);
+    member.admit(root, watch);
+    assert_eq!(serving.await, SessionEnd::Closed);
+    wait_for(|| dir.dir().join("client-ended").exists());
+    guard.end().unwrap();
 }
 
 #[tokio::test]
@@ -242,7 +303,7 @@ async fn an_unrelated_copy_of_the_brain_uses_up_the_only_attempt_without_hello()
 }
 
 #[tokio::test]
-async fn the_bridge_also_checks_its_server() {
+async fn the_bridge_rejects_an_expected_path_other_than_its_own_executable() {
     let id = launch();
     let name = bridge::name(&id.hex()).unwrap();
     let _listener = Listener::create(id).unwrap();
@@ -267,13 +328,35 @@ async fn a_live_member_cannot_connect_after_the_guard_is_lost() {
     let guard = run.guard.as_ref().unwrap();
     assert!(!super::super::exited(guard.pid).unwrap());
     rustix::process::kill_process(guard.pid, rustix::process::Signal::KILL).unwrap();
-    assert!(guard.wait(Instant::now() + LIMIT).is_err());
+    assert_eq!(
+        guard.wait(Instant::now() + LIMIT).unwrap_err().kind(),
+        io::ErrorKind::BrokenPipe
+    );
     let result = platform::bridge_peer(stream, &run.membership, &std::env::current_exe().unwrap());
     drop(server);
     fs::write(dir.dir().join("release"), []).unwrap();
     drop(run);
     wait_for(|| dir.dir().join("client-ended").exists());
     wait_for(|| claude::lock(&dir.dir().join("lock")).is_some());
+    assert_eq!(result, Err(ClientRefused::Exited));
+}
+
+#[tokio::test]
+async fn a_leader_exec_after_accept_refuses_the_still_connected_bridge() {
+    let dir = fixture();
+    let id = launch();
+    let mut server = bridge::bind(&bridge::name(&id.hex()).unwrap()).unwrap();
+    fs::write(dir.dir().join("bridge"), id.hex()).unwrap();
+    fs::write(dir.dir().join("replace-leader"), []).unwrap();
+    let (run, _pipes) = begin(dir.dir());
+    let stream = timeout(LIMIT, bridge::accept(&mut server, &run.membership))
+        .await
+        .unwrap()
+        .unwrap();
+    fs::write(dir.dir().join("accepted"), []).unwrap();
+    wait_for(|| dir.dir().join("replaced").exists());
+    let result = platform::bridge_peer(stream, &run.membership, &std::env::current_exe().unwrap());
+    run.end(Job::terminate, LIMIT).unwrap();
     assert_eq!(result, Err(ClientRefused::Exited));
 }
 

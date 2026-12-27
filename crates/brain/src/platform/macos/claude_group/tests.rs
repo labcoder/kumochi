@@ -126,6 +126,15 @@ fn root_entry() {
     }
     if Path::new("bridge").exists() {
         let mut client = subprocess(bridge::CLIENT, Path::new("."));
+        if Path::new("replace-leader").exists() {
+            wait_for(|| Path::new("accepted").exists());
+            let _held = platform::spawn_lock();
+            let error = Command::new(std::env::current_exe().unwrap())
+                .args(REPLACEMENT)
+                .env_clear()
+                .exec();
+            panic!("leader replacement failed: {error}");
+        }
         wait_for(|| client.try_wait().unwrap().is_some_and(|s| s.success()));
         fs::write("client-ended", []).unwrap();
     }

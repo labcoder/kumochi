@@ -18,11 +18,11 @@ the guard cannot reach children that leave the group.
 
 ## The bridge
 
-Native bridge connections require a private local transport and checks on both processes. The
-client connects and checks the server image in one platform call, preserving native I/O
-errors separately from an image mismatch. On Windows the listener holds a handle to the
-checked client through the session. In-memory tests exercise the same
-framing without standing in for those native checks.
+Native bridge connections require a private local transport and checks on both processes.
+On Windows the client distinguishes native I/O errors from a server image mismatch, and the
+listener holds a handle to the checked client through the session. On macOS the client reports
+connection errors as I/O errors but treats any failed peer check as `NotOurBrain`. In-memory
+tests exercise the same framing without standing in for those native checks.
 
 `kumochid --mcp-bridge <launch>` is a stdio MCP server. Claude Code starts it, and it connects
 back to the brain on Windows at `\\.\pipe\<prefix>-<session>-claude-bridge-<launch>`, where `<launch>` is 32
@@ -150,17 +150,21 @@ No home directory or environment variable enters the name. The first accept, eve
 closes the listener and removes the socket file. Cancellation and timeout also remove it. A crash
 can leave an entry behind; the next launch draws a new name and never removes an old one.
 
-Both ends check effective user and `LOCAL_PEERTOKEN`. Security checks the live peer against
-our designated requirement and the code hash of our own executable, so another edition won't
-do. Before `Hello` the brain requires the guard's resume acknowledgement, checks the connector's
-session and process group against the CLI leader, rechecks the connector's live identity and
-checks for exit or exec of the guard or leader since before resume. A helper that starts a new
-group or session gets no `Hello` and a distinct warning with no process or message data.
+Both ends check effective user and `LOCAL_PEERTOKEN`. Security checks the peer by audit token
+against our designated requirement. It checks both running processes against our own code
+hash, without hashing the whole executable on the async thread. An update can't admit a new
+build to an old brain: different hashes or a failure to validate either image mean refusal.
 
-These checks turn away unrelated connections, not same-user code. Another matching executable
-started inside the run could connect first. A trusted process could also pass on a connected
-descriptor: the token identifies the original peer, not a later holder. The shared start check,
-binding, consent and reply checks still apply.
+Before `Hello` the brain waits for the guard's resume acknowledgement, checks the peer's
+session and process group against the CLI leader, then checks the peer's live identity again.
+Exit or exec of the guard or leader since before resume also denies admission. A helper in a
+different group or session gets no `Hello` and a warning with no process or message data.
+
+The token names the last process to use the other end of the socket, not necessarily the
+opener or the next writer. These checks turn away unrelated connections, not same-user code.
+A matching executable in the run could connect first or pass on its descriptor. Another
+process could also keep a copy and borrow that executable's identity by having it poll the
+socket. The shared start check, binding, consent and reply checks still apply.
 
 ## What a launch gets
 

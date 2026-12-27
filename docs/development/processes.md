@@ -218,8 +218,9 @@ registered child has been seen reaped.
 A Mac leaf must earn a `Seat` before it serves (`platform/macos/leaf.rs`). It checks the
 descriptor set and the watched parent's session and process group, sends a fresh random nonce,
 then requires the peer audit token to name that parent before checking its running code against
-the leaf's designated requirement. The reply must echo the nonce and match the requested role
-and build. The job takes the launch ID from the brain's committed incarnation. Immediately
+the leaf's designated requirement. The token names the last process to use the peer socket.
+The reply must echo the nonce and match the requested role and build. The job takes the
+launch ID from the brain's committed incarnation. Immediately
 before acknowledging, the leaf checks the peer's PID and PID version again and polls its own
 exit/exec queue without waiting on its lifetime watcher. A recorded exit or exec ends it with
 70; other refusals exit unserved with 76. The lifetime watch keeps running after admission.
@@ -244,8 +245,8 @@ credential store. The one-shot control refuses further launches. The optional mo
 uses normal supervised replacement after confirmed exit, but only generation zero can
 complete the check. The executable takes fd 3 only; the platform retains the seat while
 serving, and the inherited lock stays on fd 4. Success requires typed replies and a
-confirmed reap after the gate stops. Every seat retains the original audit token, not
-just a PID. After a valid first `Unload` or `Load` the signed package variant checks that
+confirmed reap after the gate stops. Every seat retains the audit token sampled at admission,
+not just a PID. After a valid first `Unload` or `Load` the signed package variant checks that
 guest and itself against the sealed helper, including live, non-debugged status.
 It [checks and loads the pinned pair](voice-natives.md#signed-mac-speech-package)
 before replying. A malformed or unsupported first request triggers neither check nor
@@ -416,9 +417,9 @@ and are `Interrupted` after.
 - **Job membership as a check** (`Job::contains`, `IsProcessInJob`): the bridge listener
   serves only a client inside its launch's own run job, which a run's children inherit. It proves
   where a process came from, not which one of the run's processes it is (see
-  [claude-code.md](claude-code.md), "The listener"). The Mac stand-in requires the live
-  connector to share both the CLI's session and its group. A child leaving that group is
-  beyond the guard's reach and can't serve as the bridge.
+  [claude-code.md](claude-code.md), "The listener"). The Mac stand-in requires the process
+  named by the peer token to share both the CLI's session and its group. A child leaving
+  that group is beyond the guard's reach and fails the membership check.
 - **The shell** isn't in any job, so a brain crash doesn't take the window with it. Each process
   starts the other detached and, where the starting job allows it, outside that job.
 

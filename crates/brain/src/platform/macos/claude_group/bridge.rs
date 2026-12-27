@@ -1,6 +1,6 @@
 //! One local connection per launch. The address routes it; only the live peer checks admit it.
 
-use std::ffi::{CStr, OsString};
+use std::ffi::{CStr, OsStr, OsString};
 use std::fs::File;
 use std::io;
 use std::os::fd::AsFd as _;
@@ -57,16 +57,18 @@ pub(super) fn address(dir: &Path, launch: &str) -> io::Result<String> {
 struct Address {
     dir: File,
     name: OsString,
-    inode: libc::ino_t,
+    inode: Option<libc::ino_t>,
 }
 
 impl Address {
     fn remove(&self) -> rustix::io::Result<()> {
-        let stat = statat(&self.dir, &self.name, AtFlags::SYMLINK_NOFOLLOW)?;
-        if stat.st_ino == self.inode && FileType::from_raw_mode(stat.st_mode) == FileType::Socket {
-            unlinkat(&self.dir, &self.name, AtFlags::empty())?;
+        if let Some(inode) = self.inode {
+            let stat = statat(&self.dir, &self.name, AtFlags::SYMLINK_NOFOLLOW)?;
+            if stat.st_ino != inode || FileType::from_raw_mode(stat.st_mode) != FileType::Socket {
+                return Ok(());
+            }
         }
-        Ok(())
+        unlinkat(&self.dir, &self.name, AtFlags::empty())
     }
 }
 
@@ -91,18 +93,27 @@ fn directory(name: &str) -> io::Result<File> {
 }
 
 pub(crate) fn bind(name: &str) -> io::Result<Server> {
+    bind_with(name, |dir, leaf| {
+        retry_on_intr(|| statat(dir, leaf, AtFlags::SYMLINK_NOFOLLOW)).map(|s| s.st_ino)
+    })
+}
+
+pub(super) fn bind_with(
+    name: &str,
+    inode: impl FnOnce(&File, &OsStr) -> rustix::io::Result<libc::ino_t>,
+) -> io::Result<Server> {
     let dir = directory(name)?;
     let leaf = Path::new(name)
         .file_name()
         .ok_or(io::ErrorKind::InvalidInput)?;
     let socket = UnixSocket::new_stream()?;
     socket.bind(name)?;
-    let inode = retry_on_intr(|| statat(&dir, leaf, AtFlags::SYMLINK_NOFOLLOW))?.st_ino;
-    let address = Address {
+    let mut address = Address {
         dir,
         name: leaf.to_owned(),
-        inode,
+        inode: None,
     };
+    address.inode = Some(inode(&address.dir, leaf)?);
     Ok(Server {
         bound: Some((socket.listen(1)?, address)),
         stream: None,
@@ -188,9 +199,7 @@ pub(super) fn authenticate(
         .ok()
         .and_then(Pid::from_raw)
         .ok_or(ClientRefused::Query)?;
-    if !code_matches(&token)
-        || !Image::verify(expected, "always").is_some_and(|image| image.matches(pid))
-    {
+    if !code_matches(&token) || !Image::same_build(&token) {
         return Err(ClientRefused::NotOurImage);
     }
     member(pid)?;
