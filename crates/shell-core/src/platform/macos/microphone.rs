@@ -6,7 +6,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use async_channel::Sender;
-use kumochi_protocol::message::MicPcm;
+use kumochi_protocol::message::{MicPcm, MicrophoneId};
 
 use objc2_core_audio::AudioGetCurrentHostTime;
 use objc2_core_audio_types::{
@@ -50,14 +50,22 @@ pub fn input_devices() -> Option<Vec<InputDevice>> {
     core_audio::input_devices()
 }
 
-/// One hold on this Mac's default input, run by the worker a `MicOwner` starts.
+/// One hold on the `saved` input, or this Mac's default one, run by the worker a `MicOwner` starts.
 pub(in crate::platform) fn capture(
+    saved: Option<&MicrophoneId>,
     token: &Generation,
     session: &Arc<AtomicBool>,
     running: &Sender<Running>,
     output: &Sender<MicPcm>,
 ) -> Result<Finalization, MicError> {
-    collect::capture_with(&core_audio::CoreAudio, token, session, running, output)
+    collect::capture_with(
+        &core_audio::CoreAudio,
+        saved,
+        token,
+        session,
+        running,
+        output,
+    )
 }
 
 /// The acceptance edge on the clock `AudioTimeStamp.mHostTime` uses.

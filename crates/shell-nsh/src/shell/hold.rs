@@ -836,6 +836,7 @@ impl Shell {
         };
         let (token, session, stamp) = (hold.token().clone(), hold.session().clone(), hold.stamp());
         let level = hold.level().clone();
+        let reserved = reserved.on(self.saved_microphone());
         #[cfg(test)]
         let started = match self.hold.start.take() {
             Some(start) => start(reserved, session.alive()),
@@ -843,6 +844,7 @@ impl Shell {
         };
         #[cfg(not(test))]
         let started = MicOwner::start_reserved(reserved, session.alive());
+        self.microphone_opened();
         let mic = match started {
             Ok(mic) => mic,
             Err(reason) => return self.hold_source(SourceEvent::Started(Err(reason)), now),
@@ -873,13 +875,13 @@ impl Shell {
                 let Some(mut started) = self.hold.mic.take_if(|started| mine(started)) else {
                     return;
                 };
-                match running {
-                    Some(running) => {
-                        started.running = Some((running, now));
-                        self.hold.mic = Some(started);
-                        self.hold_collect(now);
-                    }
-                    None => self.hold_join(started),
+                if let Some(running) = running {
+                    started.running = Some((running, now));
+                    self.hold.mic = Some(started);
+                    self.hold_collect(now);
+                } else {
+                    self.microphone_opened();
+                    self.hold_join(started);
                 }
             }
             MicEvent::NearLimit(watch, alive, stamp) => {

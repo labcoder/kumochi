@@ -295,6 +295,7 @@ impl VoiceDisplay {
                 refused: None,
                 failed: false,
                 captures: true,
+                opens: 0,
             },
             speak_answers: on(),
             speak_restart_needed: false,
@@ -989,6 +990,7 @@ mod tests {
                     refused: None,
                     failed: false,
                     captures: true,
+                    opens: 0,
                 },
                 speak_answers: Preference::default(),
                 speak_restart_needed: false,
@@ -1777,7 +1779,7 @@ mod tests {
         for (reduce_motion, quiet, heard) in rows {
             let stop = local(Text::OnboardingVoiceCheckStop);
             assert!(quiet.contains(&stop), "reduced {reduce_motion}: {quiet:?}");
-            assert!(quiet.iter().any(|line| line.contains("default microphone")));
+            assert!(quiet.iter().any(|line| line.contains("your microphone")));
             assert!(
                 !quiet.iter().any(|text| text.contains("hears you")),
                 "reduced {reduce_motion}: {quiet:?}"

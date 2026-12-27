@@ -44,8 +44,12 @@ download anything or add to your chat. Choose **Stop** or press Escape in Settin
 
 The **Microphone** choice is saved to your profile, not applied to the Windows default.
 **System default** removes the saved override. Reopen Voice to refresh the device list. If
-Windows reports a privacy block, the page links to Windows microphone settings. For now the choice is
-only saved: holding to talk still uses the microphone Windows has as its default for communications.
+Windows reports a privacy block, the page links to Windows microphone settings.
+
+Holding to talk and **Check microphone** use the microphone you chose. If it isn't connected, Kumo
+uses the system default and the row says so. If it's connected but can't be opened, the recording
+ends rather than switch to another microphone. The row shows the choice for the next start: changing
+it while Kumo listens leaves the open microphone as it is.
 
 For speech input, **Free memory when idle** lets you keep its model warm or unload it after 15 idle minutes or
 an idle hour. The policy takes effect only after

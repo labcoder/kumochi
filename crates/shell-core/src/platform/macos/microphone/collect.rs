@@ -7,7 +7,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use async_channel::Sender;
-use kumochi_protocol::message::MicPcm;
+use kumochi_protocol::message::{MicPcm, MicrophoneId};
 
 use super::drain::Drain;
 use super::source::{Hal, Source, live};
@@ -17,9 +17,10 @@ use crate::platform::microphone::{
     Finalization, Generation, MicError, Mode, POLL, PacketBoundary, Packetizer, Running,
 };
 
-/// Runs one hold over `hal`.
+/// Runs one hold over `hal`, on the `saved` input or the default one.
 pub(super) fn capture_with<H: Hal>(
     hal: &H,
+    saved: Option<&MicrophoneId>,
     token: &Generation,
     session: &Arc<AtomicBool>,
     running: &Sender<Running>,
@@ -30,7 +31,7 @@ pub(super) fn capture_with<H: Hal>(
         session,
         output,
         &mut PacketBoundary::default(),
-        Source::open(hal, token, session),
+        Source::open(hal, saved, token, session),
         |source, packets, boundary| {
             collect(source, token, session, running, output, packets, boundary)
         },

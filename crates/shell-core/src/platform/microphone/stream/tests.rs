@@ -4,14 +4,14 @@ use std::thread;
 use std::time::Instant;
 
 use async_channel::Sender;
-use kumochi_protocol::message::{GestureId, MicPcm};
+use kumochi_protocol::message::{GestureId, MicPcm, MicrophoneId};
 
 use super::super::pcm::{Format, Packetizer, Sample};
 use super::super::{
     ARMED, COLLECTING, CollectionGate, Finalization, Generation, MicError, Mode, OPENING,
     PacketBoundary, PacketStatus, RUNNING,
 };
-use super::{Packet, Polled, Stream, copy_packet, poll, run};
+use super::{Packet, Polled, Stream, copy_packet, open_saved, poll, run};
 
 const GESTURE: GestureId = GestureId(1);
 
@@ -1074,5 +1074,92 @@ fn key_up_during_a_copy_the_queue_has_no_room_for_keeps_what_the_hold_already_ha
         );
         assert_eq!(result, Ok(Finalization::Released { packets: kept }));
         assert_eq!(sent.len(), 160 * usize::try_from(kept).unwrap());
+    }
+}
+
+/// A device's stream while it is open; only one ever is.
+struct Opened<'a>(&'static str, &'a std::cell::Cell<bool>);
+
+impl Drop for Opened<'_> {
+    fn drop(&mut self) {
+        self.1.set(false);
+    }
+}
+
+/// Opens "usb" as each look finds it, its open ending as `ends`, or else "default". Returns every
+/// device opened, in order, and the one that stayed open or the error.
+fn opens(
+    saved: Option<&MicrophoneId>,
+    looks: &[Result<bool, MicError>],
+    ends: Result<(), MicError>,
+) -> (Vec<&'static str>, Result<&'static str, MicError>) {
+    let (open, looks) = (
+        std::cell::Cell::new(false),
+        std::cell::RefCell::new(looks.iter()),
+    );
+    let tried = std::cell::RefCell::new(Vec::new());
+    let stream = open_saved(
+        saved,
+        |id| {
+            assert_eq!(id.as_str(), "usb");
+            let look = *looks.borrow_mut().next().expect("another look");
+            look.map(|connected| connected.then_some("usb"))
+        },
+        || Ok("default"),
+        |device| {
+            tried.borrow_mut().push(device);
+            assert!(!open.replace(true), "the first is closed before the next");
+            let stream = Opened(device, &open);
+            if device == "usb" { ends } else { Ok(()) }.map(|()| stream)
+        },
+    )
+    .map(|stream| stream.0);
+    assert!(looks.into_inner().next().is_none(), "every look was taken");
+    (tried.into_inner(), stream)
+}
+
+/// Which microphone a start opens, on every system. Mutations: ignore the saved one; refuse an
+/// absent one; fall back while it is still connected, or after an end that isn't the device's.
+#[test]
+fn a_start_opens_the_saved_microphone_and_the_default_only_when_it_is_gone() {
+    let usb = MicrophoneId::new("usb").unwrap();
+    let usb = Some(&usb);
+    let (there, gone) = (Ok(true), Ok(false));
+    let unreadable = Err(MicError::Unavailable);
+    assert_eq!(opens(None, &[], Ok(())), (vec!["default"], Ok("default")));
+    assert_eq!(opens(usb, &[there], Ok(())), (vec!["usb"], Ok("usb")));
+    assert_eq!(
+        opens(usb, &[gone], Ok(())),
+        (vec!["default"], Ok("default"))
+    );
+    assert_eq!(
+        opens(usb, &[unreadable], Ok(())),
+        (vec![], Err(MicError::Unavailable))
+    );
+    for error in [MicError::Unavailable, MicError::Format] {
+        assert_eq!(
+            opens(usb, &[there, gone], Err(error)),
+            (vec!["usb", "default"], Ok("default")),
+            "{error:?} as it left"
+        );
+        for still in [there, unreadable] {
+            assert_eq!(
+                opens(usb, &[there, still], Err(error)),
+                (vec!["usb"], Err(error)),
+                "{error:?} while connected"
+            );
+        }
+    }
+    for error in [
+        MicError::Cancelled,
+        MicError::SessionLost,
+        MicError::Deadline,
+        MicError::Unconfirmed,
+    ] {
+        assert_eq!(
+            opens(usb, &[there], Err(error)),
+            (vec!["usb"], Err(error)),
+            "{error:?}"
+        );
     }
 }
