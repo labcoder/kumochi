@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc as std_mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::SpokenLanguage;
 use kumochi_protocol::voice::{MODEL_FILES, VoicePart};
@@ -14,7 +14,7 @@ use super::{
     CONFIG, Engine, MAX_SAY_BYTES, SAMPLE_RATE, Speak, TOKENIZER, TtsBusy, TtsError, TtsEvent,
     TtsHandle, VOICE, WEIGHTS, to_pcm,
 };
-use crate::voice::{LoadEvent, LoadReport, Reports};
+use crate::voice::{LoadEvent, LoadReport, Reports, pump::FIRST_PCM_LIMIT};
 
 const WAIT: Duration = Duration::from_secs(5);
 
@@ -821,6 +821,88 @@ fn phonon_loads_only_manifest_files() {
                 .any(|file| file.part == VoicePart::SpokenReplies && file.name == name),
             "{name}"
         );
+    }
+}
+
+/// Speaks to nobody: no sound, window or network. `PHONON_MODELS` names a private folder holding the
+/// pinned files, read-only, as an install leaves them.
+#[test]
+#[ignore = "a measurement of the real voice: PHONON_MODELS=<folder> cargo test -p kumochi-brain --lib measure_phonon -- --ignored --nocapture"]
+fn measure_phonon() {
+    const RATE: u32 = 48_000;
+    const SENTENCES: [&str; 3] = [
+        "Start here.",
+        "The water rises as vapor, then it cools and falls again as rain.",
+        "Each time the ball comes back down it has lost a little energy, so every bounce is lower \
+         than the last one, until it finally rolls to a stop.",
+    ];
+    let dir = std::path::PathBuf::from(std::env::var_os("PHONON_MODELS").expect("the folder"));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("a runtime");
+    let (reports, mut heard) = Reports::new();
+    let handle = TtsHandle::spawn(runtime.handle().clone(), reports).expect("the owner starts");
+    let show = |what: &str, mut times: Vec<Duration>| {
+        let first = times[0];
+        times.sort_unstable();
+        let (middle, slowest) = (times[times.len() / 2], times[times.len() - 1]);
+        println!("{what}: first {first:?}, median {middle:?}, slowest {slowest:?}");
+        slowest
+    };
+
+    let mut loads = Vec::new();
+    for ask in 1..=5 {
+        if ask > 1 {
+            handle.unload(ask - 1);
+            assert_eq!(
+                heard.blocking_recv(),
+                Some(report(ask - 1, LoadEvent::Unloaded))
+            );
+        }
+        let asked = Instant::now();
+        handle.load(dir.clone(), ask);
+        assert_eq!(heard.blocking_recv(), Some(report(ask, LoadEvent::Loaded)));
+        loads.push(asked.elapsed());
+    }
+    show("load", loads);
+
+    for text in SENTENCES {
+        let (mut firsts, mut speeds) = (Vec::new(), Vec::new());
+        for _ in 0..30 {
+            let (out, mut events) = mpsc::channel(4);
+            let spoken = Speak {
+                segment: 0,
+                generation: handle.generation(),
+                rate: RATE,
+                text: text.into(),
+                language: SpokenLanguage::English,
+                out,
+                gpu: None,
+                opening: None,
+                supertonic: None,
+            };
+            let asked = Instant::now();
+            handle.try_speak(spoken).expect("nothing else is waiting");
+            let mut first = None;
+            let audio = loop {
+                match events.blocking_recv().expect("an outcome") {
+                    TtsEvent::Pcm { .. } => _ = first.get_or_insert_with(|| asked.elapsed()),
+                    TtsEvent::Done { total, .. } => break f64::from(total) / f64::from(RATE),
+                    TtsEvent::Failed { error, .. } => panic!("{error}"),
+                }
+            };
+            speeds.push(audio / asked.elapsed().as_secs_f64());
+            firsts.push(first.expect("audio"));
+        }
+        let slowest = show(&format!("first sound, {} bytes", text.len()), firsts);
+        speeds.sort_unstable_by(f64::total_cmp);
+        println!(
+            "speed: median {:.1}x real time, slowest {:.1}x",
+            speeds[speeds.len() / 2],
+            speeds[0]
+        );
+        assert!(slowest < FIRST_PCM_LIMIT, "{slowest:?}");
+        assert!(speeds[0] > 1.0, "slower than speech");
     }
 }
 
