@@ -1,17 +1,22 @@
-//! A hold's reply that nothing speaks, from the key-up to the peek's close.
+//! A hold's reply on the peek, from the key-up to the peek's close: one that nothing speaks, and
+//! one Kumo speaks.
 
 use std::time::{Duration, Instant};
 
-use kumochi_protocol::message::{ControlToBrain, DataToShell, Phase, RunId, ThreadId};
+use kumochi_protocol::message::{ControlToBrain, DataToShell, Phase, RunId, SegmentId, ThreadId};
+use kumochi_shell_core::escape::SpeechEscapeOwner;
 use kumochi_shell_core::link::{LinkEvent, LinkState};
 use kumochi_shell_core::presence::geometry::peek::Visibility;
-use kumochi_shell_core::presence::wanted::{Front, PeekEvent};
+use kumochi_shell_core::presence::wanted::{Front, PeekEvent, Primary};
+use kumochi_shell_core::speaker::{Frontier, SEGMENT_WORDS};
 use kumochi_shell_core::voice::owner::Step;
 
 use super::super::hold::tests::{
     ANSWER, G1, answer, answer_on, leave_for_task, placed_ready, released, released_on, tell,
 };
-use super::super::{Announcement, NativeEvent, Next, Owed, PeekCopy, Shell, TypingEvent};
+use super::super::{
+    Announcement, KeyEffect, NativeEvent, Next, Owed, PeekCopy, Shell, TypingEvent,
+};
 
 type Heard = async_channel::Receiver<ControlToBrain>;
 
@@ -456,4 +461,264 @@ fn only_the_hold_s_own_reply_shows() {
     let asked = at(&mut shell, now);
     let copy = asked.copy.expect("the reply left the card");
     assert!(copy.reply.is_none() && copy.first != "Other");
+}
+
+const FIRST: &str = "It rains until six this evening. ";
+const SECOND: &str = "After that it stays dry.";
+const SPEAKING: &str = "Speaking · Esc to stop";
+
+/// A hold's answer that Kumo speaks: two sentences, announced and not yet heard, on a speaker the
+/// test moves by hand.
+struct Spoken {
+    shell: Shell,
+    reached: Box<dyn Fn(Frontier)>,
+    now: Instant,
+    /// The card as last told.
+    card: PeekCopy,
+    _heard: Heard,
+}
+
+fn level(started: Option<u32>, finished: Option<u32>) -> Frontier {
+    Frontier {
+        run: ANSWER,
+        started: started.map(SegmentId),
+        finished: finished.map(SegmentId),
+        silent: false,
+        heard: false,
+        unspoken: [0; SEGMENT_WORDS],
+    }
+}
+
+impl Spoken {
+    fn new() -> Self {
+        let now = Instant::now();
+        let (mut shell, heard) = answering(now);
+        let reached = (shell.session.as_ref().expect("connected")).speak_for_tests(ANSWER);
+        // This desk's keys have no plain Esc role, so the state would give way to its Stop button.
+        shell.plain_escape.failed = false;
+        lease(&shell, Some(now + Duration::from_secs(3600)));
+        let run = ANSWER;
+        tell(&mut shell, DataToShell::ReplySpeech { run, spoken: true });
+        for (id, sentence, end) in [
+            (0, FIRST, FIRST.len()),
+            (1, SECOND, FIRST.len() + SECOND.len()),
+        ] {
+            text(&mut shell, sentence);
+            let segment = DataToShell::ReplySegment {
+                run,
+                segment: SegmentId(id),
+                text_end: u32::try_from(end).expect("short"),
+            };
+            tell(&mut shell, segment);
+        }
+        Self {
+            shell,
+            reached: Box::new(reached),
+            now,
+            card: PeekCopy::default(),
+            _heard: heard,
+        }
+    }
+
+    /// The pump's turn as the speaker gets to `level`, `ms` after the last one.
+    fn reaches(&mut self, level: Frontier, ms: u64) -> Asked {
+        (self.reached)(level);
+        self.after(ms)
+    }
+
+    fn after(&mut self, ms: u64) -> Asked {
+        self.now += Duration::from_millis(ms);
+        let asked = at(&mut self.shell, self.now);
+        self.shell.chat_settle(self.now);
+        self.card = asked.copy.clone().unwrap_or(self.card.clone());
+        asked
+    }
+
+    /// Steps the pump until no word waits to be written, and says how long that took.
+    fn written(&mut self) -> (Duration, Asked) {
+        let from = self.now;
+        let (now, asked, _) = written(&mut self.shell, from);
+        self.now = now;
+        self.card = asked.copy.clone().unwrap_or(self.card.clone());
+        (now - from, asked)
+    }
+
+    /// The wakes asked for to write on, among those for the voice's lease and Chat's own limits.
+    fn writes(&self, asked: &Asked) -> usize {
+        let soon = self.now + Duration::from_millis(50);
+        asked.wakes.iter().filter(|at| **at <= soon).count()
+    }
+
+    /// The reply's words on the card.
+    fn words(&self) -> Option<&str> {
+        self.card.reply.map(|_| &*self.card.first)
+    }
+}
+
+/// Kumo's voice plays the answer until `until`, or nothing plays.
+fn lease(shell: &Shell, until: Option<Instant>) {
+    shell.link.output().speech_for_tests(|speech| {
+        speech.lease = until.map(|until| (1, ANSWER, until));
+    });
+}
+
+/// Each sentence of a spoken answer shows as its sound starts, is written on at the voice's pace
+/// and rests at its end with no wake asked for. Once all of it was heard the last words stay
+/// through the peek's linger, and a screen reader is told nothing. Mutations: write past the
+/// sentence; write at the unspoken pace; wait for the next event to follow the voice; wake between
+/// sentences; drop the words with the sound; announce the reply.
+#[test]
+fn a_spoken_answer_shows_each_sentence_as_its_sound_starts() {
+    let mut spoken = Spoken::new();
+    let before = spoken.after(0);
+    assert_eq!(
+        before.lines(),
+        Some((SPEAKING, "Voice on", None)),
+        "no sound yet"
+    );
+    let first = spoken.reaches(level(Some(0), None), 10);
+    assert_eq!(first.lines(), Some(("It", SPEAKING, Some(false))));
+    let (took, asked) = spoken.written();
+    assert_eq!(asked.lines(), Some((FIRST.trim(), SPEAKING, Some(false))));
+    assert!((1700..2000).contains(&took.as_millis()), "{took:?}");
+    let gap = spoken.reaches(level(Some(0), Some(0)), 100);
+    assert_eq!((spoken.writes(&gap), gap.lines()), (0, None), "it rests");
+    let second = spoken.reaches(level(Some(1), Some(0)), 100);
+    let words = format!("{FIRST}After");
+    assert_eq!(second.lines(), Some((&*words, SPEAKING, Some(false))));
+    lease(&spoken.shell, None);
+    let heard = Frontier {
+        silent: true,
+        heard: true,
+        ..level(Some(1), Some(1))
+    };
+    let _ = spoken.reaches(heard, 100);
+    end(&mut spoken.shell);
+    // The run's end is stamped with the real time, which the steps above ran ahead of.
+    spoken.now = Instant::now();
+    let after = spoken.after(1);
+    let whole = format!("{FIRST}{SECOND}");
+    assert_eq!(spoken.words(), Some(&*whole));
+    assert_eq!((after.said(), &after.peek), (vec![], &vec![]));
+    let shown = &spoken.card;
+    assert_eq!((&*shown.first, &*shown.second), (&*whole, ""));
+    let closed = spoken.after(2000);
+    assert_eq!(closed.peek, [Some(Visibility::Rest)]);
+    assert_eq!((closed.said(), spoken.words()), (vec![], None));
+}
+
+/// A voice that starts its next sentence after more than half a second still moves the card on, and
+/// the card doesn't run ahead with Chat in between. Mutations: write what Chat shows; follow the
+/// voice only while Chat is paced.
+#[test]
+fn a_late_sentence_still_moves_the_card_on() {
+    let mut spoken = Spoken::new();
+    let _ = spoken.reaches(level(Some(0), None), 0);
+    let _ = spoken.written();
+    let _ = spoken.reaches(level(Some(0), Some(0)), 0);
+    let _ = spoken.after(600);
+    let paced = |spoken: &Spoken| {
+        (spoken.shell.chat.runs().shown()).is_some_and(|shown| shown.pacing.paced())
+    };
+    assert!(!paced(&spoken), "Chat shows all of it");
+    let gap = spoken.after(100);
+    assert_eq!(spoken.writes(&gap), 0, "nothing to write");
+    assert_eq!(spoken.words(), Some(FIRST.trim()));
+    let next = spoken.reaches(level(Some(1), Some(0)), 100);
+    let words = format!("{FIRST}After");
+    assert_eq!(next.lines(), Some((&*words, SPEAKING, Some(false))));
+}
+
+/// The words leave with the sound, however it ends, and a voice that fails before its first sound
+/// shows none. Mutations: keep the last sentence; show the reply nothing speaks any more; let the
+/// older words stay under a newer hold.
+#[test]
+fn a_spoken_answer_s_words_end_with_its_sound() {
+    type Case = (&'static str, bool, Box<dyn Fn(&mut Spoken)>);
+    let silenced = Frontier {
+        silent: true,
+        ..level(Some(0), None)
+    };
+    let failed = Frontier {
+        silent: true,
+        ..level(None, None)
+    };
+    let cases: [Case; 5] = [
+        (
+            "Esc",
+            true,
+            Box::new(|spoken| {
+                let owner = SpeechEscapeOwner::Outside;
+                let effect = KeyEffect::Escape(owner);
+                let _ = (spoken.shell).native(NativeEvent::Keys { stamp: 1, effect }, spoken.now);
+            }),
+        ),
+        (
+            "failed partway",
+            true,
+            Box::new(move |spoken| (spoken.reached)(silenced)),
+        ),
+        (
+            "failed before a sound",
+            false,
+            Box::new(move |spoken| (spoken.reached)(failed)),
+        ),
+        (
+            "a new hold",
+            true,
+            Box::new(|spoken| {
+                spoken.shell.apply_hold([Step::TurnBegan], spoken.now);
+            }),
+        ),
+        (
+            "the run failed",
+            true,
+            Box::new(|spoken| answer(&mut spoken.shell, Phase::Failed)),
+        ),
+    ];
+    for (name, sounded, ends) in cases {
+        let mut spoken = Spoken::new();
+        if sounded {
+            let first = spoken.reaches(level(Some(0), None), 0);
+            assert_eq!(first.lines(), Some(("It", SPEAKING, Some(false))), "{name}");
+        }
+        ends(&mut spoken);
+        let _ = spoken.after(50);
+        assert_eq!(spoken.words(), None, "{name}");
+        let after = spoken.after(1000);
+        assert_eq!((spoken.writes(&after), spoken.words()), (0, None), "{name}");
+        assert!(!spoken.card.first.starts_with("It"), "{name}");
+    }
+}
+
+/// While the voice says a drawing's line, which isn't in the reply, the card says only that Kumo
+/// is speaking. Mutation: keep the sentence before it.
+#[test]
+fn a_drawing_s_spoken_line_leaves_the_state_on_the_card() {
+    let mut spoken = Spoken::new();
+    let _ = spoken.reaches(level(Some(0), None), 0);
+    let line = spoken.reaches(level(Some(2), Some(1)), 100);
+    assert_eq!(line.lines(), Some((SPEAKING, "Voice on", None)));
+}
+
+/// With the peek hidden, by Chat or by a fullscreen app, a spoken sentence asks for no wake, and
+/// the voice's place is taken up again once a fullscreen app has gone. Mutations: write on behind
+/// Chat; write on behind the fullscreen app; ask at a time that has passed.
+#[test]
+fn a_hidden_peek_writes_nothing() {
+    let mut spoken = Spoken::new();
+    let _ = spoken.reaches(level(Some(0), None), 0);
+    let full = |primary| NativeEvent::Fullscreen(primary);
+    (spoken.shell).native(full(Primary::Fullscreen), spoken.now);
+    for _ in 0..3 {
+        let asked = spoken.after(100);
+        assert_eq!(spoken.writes(&asked), 0, "behind a fullscreen app");
+    }
+    (spoken.shell).native(full(Primary::Clear), spoken.now);
+    let _ = spoken.reaches(level(Some(1), Some(0)), 100);
+    assert_eq!(spoken.words(), Some(&*format!("{FIRST}After")));
+    let (_, asked) = open_chat(&mut spoken.shell, spoken.now);
+    assert_eq!(asked.lines().map(|(.., reply)| reply), Some(None));
+    let asked = spoken.after(100);
+    assert_eq!(spoken.writes(&asked), 0, "behind Chat");
 }

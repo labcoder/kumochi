@@ -85,6 +85,7 @@ pub(super) fn lines(copy: Memo<PeekCopy>, grown: Memo<f32>) -> View {
         .text_color(|| theme().foreground)
         .on_layout(move |frame: &Bounds<Points>| height.set(frame.size.height.0))
         .bind_translate_y(&roll);
+    let speaking = computed(move || copy.with(|copy| copy.speaking));
     let caption = move || {
         text(move || under.get().unwrap_or_default())
             .absolute()
@@ -101,10 +102,11 @@ pub(super) fn lines(copy: Memo<PeekCopy>, grown: Memo<f32>) -> View {
         .top(px(CARD_TOP))
         .left(px(12.0))
         .right(px(12.0))
-        // A reader hears the reply whole, from its announcement, and finds it here once written.
-        .accessibility_elements_hidden(move || !reply.get().whole)
+        // A reader finds the reply here once written, and that Kumo is speaking it until then.
+        .accessibility_elements_hidden(move || !reply.get().whole && !speaking.get())
         .child(
             view()
+                .accessibility_elements_hidden(move || !reply.get().whole)
                 .h(move || px(full.get().min(room.get()) * leading()))
                 .overflow_hidden()
                 .child(words),

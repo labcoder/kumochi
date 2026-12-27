@@ -336,6 +336,90 @@ fn a_started_segment_that_ends_nothing_for_32_seconds_opens_the_run() {
     assert_eq!(pacing.revealed(), 10);
 }
 
+/// The voice pauses 0.5 s with a sentence waiting, which opens the run, and then goes on.
+fn late(t0: Instant) -> Pacing {
+    let mut pacing = spoken(t0);
+    pacing.frontier(level(Some(0), None), t0);
+    pacing.frontier(level(Some(0), Some(0)), ms(t0, 1_000));
+    pacing.tick(ms(t0, 1_500));
+    pacing
+}
+
+/// What Chat shows of a run a late voice opened stays all of it, whatever the voice then does.
+/// Mutations: pace the run again at the next sentence; name what the voice skips once open.
+#[test]
+fn a_run_a_late_voice_opened_shows_everything_from_then_on() {
+    let t0 = Instant::now();
+    let mut pacing = late(t0);
+    let chat = |pacing: &Pacing| {
+        let named = pacing.unspoken().count();
+        assert_eq!((pacing.paced(), named), (false, 0));
+        assert_eq!(pacing.name_state(), ([0; SEGMENT_WORDS], 0));
+        assert_eq!(pacing.deadline(), None);
+        pacing.revealed()
+    };
+    assert_eq!(chat(&pacing), 10);
+    pacing.text(20, ms(t0, 1_600));
+    assert_eq!(chat(&pacing), 20, "text shows as it comes");
+    pacing.unsegmented(10..20, "");
+    pacing.text(30, ms(t0, 1_600));
+    pacing.segment(SegmentId(2), 30, ms(t0, 1_600));
+    assert_eq!(chat(&pacing), 30);
+    for (started, finished, unspoken) in [(1, 0, &[][..]), (1, 2, &[2])] {
+        let level = level_with(Some(started), Some(finished), unspoken);
+        pacing.frontier(level, ms(t0, 1_700));
+        assert_eq!(chat(&pacing), 30);
+    }
+}
+
+/// Mutation: stop following the voice, or its sentences, once the run is open.
+#[test]
+fn the_sentence_being_said_is_followed_past_a_late_voice() {
+    let t0 = Instant::now();
+    let mut pacing = spoken(t0);
+    assert_eq!(pacing.saying(), None, "before the first sound");
+    pacing.frontier(level(Some(0), Some(0)), t0);
+    assert_eq!(pacing.saying(), Some(0..5), "through the gap after it");
+    let mut pacing = late(t0);
+    assert_eq!(pacing.saying(), Some(0..5), "no further than the voice");
+    pacing.frontier(level(Some(1), Some(0)), ms(t0, 1_600));
+    assert_eq!(pacing.saying(), Some(5..10));
+    pacing.text(14, ms(t0, 1_700));
+    pacing.segment(SegmentId(2), 14, ms(t0, 1_700));
+    pacing.ended();
+    pacing.frontier(level(Some(2), Some(1)), ms(t0, 1_800));
+    assert_eq!(pacing.saying(), Some(10..14), "one announced since");
+}
+
+/// Mutations: keep the last sentence for a drawing's line; start a sentence at the silent line
+/// before it; go on after a stop or a hint that can't be true.
+#[test]
+fn only_a_sentence_of_the_reply_is_being_said() {
+    let t0 = Instant::now();
+    let mut pacing = spoken(t0);
+    pacing.text(18, t0);
+    pacing.unsegmented(10..18, "");
+    pacing.text(23, t0);
+    pacing.segment(SegmentId(3), 23, t0);
+    pacing.frontier(level(Some(2), Some(1)), t0);
+    assert_eq!(pacing.saying(), None, "a drawing's line isn't in the reply");
+    pacing.frontier(level(Some(3), Some(2)), t0);
+    assert_eq!(pacing.saying(), Some(18..23));
+    let ends: [Case; 2] = [
+        ("stopped", |pacing, _| pacing.stopped()),
+        ("a wrong hint", |pacing, now| {
+            pacing.segment(SegmentId(4), 99, now);
+        }),
+    ];
+    for (name, end) in ends {
+        let mut pacing = pacing.clone();
+        end(&mut pacing, t0);
+        assert_eq!(pacing.saying(), None, "{name}");
+        pacing.frontier(level(Some(4), Some(3)), t0);
+        assert_eq!(pacing.saying(), None, "{name}, for good");
+    }
+}
+
 #[test]
 fn an_idle_run_with_nothing_hidden_arms_nothing() {
     let t0 = Instant::now();

@@ -175,6 +175,7 @@ impl Component for Peek {
             hint: None,
             second: "Retry".into(),
             notice: false,
+            speaking: false,
             dot: false,
             model: String::new(),
             action: Some(Action::Retry(7)),

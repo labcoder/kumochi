@@ -151,6 +151,16 @@ about what you said, Chat asks you to try again. It keeps your draft and doesn't
 voice request. Press Enter again once Kumo starts answering or after you cancel the request.
 If Kumo is already reading an answer aloud, sending a message can interrupt the speech.
 
+### When the answer is read aloud
+
+With Chat closed, the peek shows the words Kumo is saying, a sentence at a time and two lines at
+most, or one with large text. "Speaking · Esc to stop" stands under them where there's room. The
+words go when the sound stops; after a whole answer, the last ones stay a moment. While Kumo says
+a drawing's lines, the peek shows only "Speaking · Esc to stop".
+
+If your system reduces motion, a line appears once it's full or the answer is over, so a short
+answer may show only at its end.
+
 ### When the answer isn't read aloud
 
 When Kumo doesn't read an answer aloud and Chat is closed, the peek writes the

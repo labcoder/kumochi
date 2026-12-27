@@ -1,5 +1,5 @@
-//! A hold's unspoken reply on the peek's card: how fast its newest words are written there, and how
-//! it ends.
+//! A hold's reply on the peek's card: how fast its newest words are written there, and how one that
+//! nothing speaks ends.
 
 use std::time::{Duration, Instant};
 
@@ -15,6 +15,10 @@ const LONGEST: Duration = Duration::from_secs(12);
 
 /// Letters written a second while the reply isn't ahead [tuned by eye].
 const PACE: usize = 35;
+/// The same for a reply Kumo speaks.
+/// shortcut: an estimate of the voices' own pace, corrected as each sentence starts; measure them
+/// if the words are heard to drift inside a sentence.
+const SPOKEN_PACE: usize = 15;
 /// How far behind the reply the writing may finish.
 const CATCH_UP: Duration = Duration::from_secs(10);
 /// How long the pace takes to change, so it never jumps.
@@ -42,6 +46,8 @@ pub struct Writing {
     /// The last step while words wait to be written.
     stepped: Option<Instant>,
     due: Option<Instant>,
+    /// Where the sentence being spoken begins, in a reply Kumo speaks.
+    said: Option<usize>,
 }
 
 /// A reply as far as it has come.
@@ -107,6 +113,34 @@ fn revealed(mut words: String, written: usize) -> String {
 }
 
 impl Writing {
+    /// Writes on in a reply Kumo speaks, whose text ends with the sentence begun at `said`: what
+    /// comes before that sentence is written at once, and the sentence at the voice's pace.
+    pub fn say(
+        &mut self,
+        reply: Reply<'_>,
+        said: usize,
+        now: Instant,
+        plain: impl Fn(&str) -> String,
+    ) -> (String, Written) {
+        if self.said.replace(said) != Some(said) {
+            self.start_at(reply.part);
+            let past = reply.text.get(self.from..said).unwrap_or_default();
+            let past = self.before + letters(&plain(&squeezed(past)));
+            self.thousandths = self.thousandths.max(past * 1000);
+            self.stepped = None;
+        }
+        self.write(reply, now, plain)
+    }
+
+    /// Lets go of what comes before `part`.
+    fn start_at(&mut self, part: usize) {
+        if self.from < part {
+            self.from = part;
+            self.before = self.thousandths.div_ceil(1000);
+            self.thousandths = self.before * 1000;
+        }
+    }
+
     /// Writes on in the reply and says the newest words written. `plain` takes the marks out.
     pub fn write(
         &mut self,
@@ -115,11 +149,7 @@ impl Writing {
         plain: impl Fn(&str) -> String,
     ) -> (String, Written) {
         let plain = |text: &str| plain(&squeezed(text));
-        if self.from < part {
-            self.from = part;
-            self.before = self.thousandths.div_ceil(1000);
-            self.thousandths = self.before * 1000;
-        }
+        self.start_at(part);
         while let Some(end) = next_block(&text[self.from..]) {
             let gone = self.before + letters(&plain(&text[self.from..self.from + end]));
             if self.letters() < gone + KEPT {
@@ -155,7 +185,11 @@ impl Writing {
         let past = millis(self.stepped.map_or(Duration::ZERO, |at| now - at));
         let behind = ((here + unread) * 1000).saturating_sub(self.thousandths);
         let (eased, ease) = (past.min(millis(EASE)), millis(EASE));
-        let pace = self.pace.max(PACE) * (ease - eased) + (behind / left).max(PACE) * eased;
+        let (least, wanted) = match self.said {
+            Some(_) => (SPOKEN_PACE, SPOKEN_PACE),
+            None => (PACE, (behind / left).max(PACE)),
+        };
+        let pace = self.pace.max(least) * (ease - eased) + wanted * eased;
         self.pace = pace.div_ceil(ease);
         self.thousandths = (self.thousandths + self.pace * past).min(here * 1000);
         self.stepped = (self.thousandths < here * 1000 || unread > 0).then_some(now);
