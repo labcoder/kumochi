@@ -1386,6 +1386,92 @@ fn no_debug_output_carries_a_hold_s_pointer() {
     }
 }
 
+/// A hold's log lines name where it was and why, in fixed words: no key code, pointer, gesture or
+/// spoken words, down to what a debug build logs. Mutation: log the gesture or the pointer.
+#[test]
+fn a_hold_s_log_lines_carry_only_fixed_words() {
+    use kumochi_shell_core::input::{Edge, Event, Key, PhysicalKey};
+    use kumochi_shell_core::presenter::fixture::logged_at;
+    use kumochi_shell_core::voice::gates::CutView;
+
+    use crate::platform::keys::Hold;
+    use crate::platform::keys::tests::{Fake, chord, deliver};
+
+    const WORDS: &str = "planted words";
+    const KEYS: Fake = Fake { refuse: false };
+    let now = Instant::now();
+    let pointer = Some(ReleasePointer(PhysicalPoint([31_337, 4_242])));
+    let settings = || settings_at(1, DockPosition::Center);
+    let log = logged_at(tracing::Level::DEBUG, || {
+        // Another key held down keeps the chord from being one; then a chord is recognized.
+        for blocked in [true, false] {
+            let (route, _told) = async_channel::unbounded();
+            let keys = Hold::new(LinkHandle::recording().0, route, CutView::default(), || {});
+            if blocked {
+                let key = Key::Other(PhysicalKey::new(42).expect("a key"));
+                let edge = Edge::Down;
+                deliver(&keys, &KEYS, Event::Key { key, edge }, now);
+            }
+            if let Some(due) = chord(&keys, &KEYS, Edge::Down, now) {
+                deliver(&keys, &KEYS, Event::Deadline, due);
+            }
+        }
+        // Refused at admission, for a stop still owed.
+        let (mut shell, _heard) = ready(now, settings());
+        let session = shell.session.clone().expect("connected");
+        let earlier = ControlToBrain::VoiceHoldRecognized {
+            gesture: GestureId(9),
+            thread: Some(ThreadId(1)),
+            selection: 1,
+        };
+        assert!(shell.link.send_control(&session, earlier));
+        warm(&mut shell, G1, now);
+        recognize(&mut shell, G1, pointer, now);
+        shell.native(NativeEvent::Tick, now);
+        // Admitted, and its microphone can't start.
+        let (mut shell, _heard) = ready(now, settings());
+        warm(&mut shell, G1, now);
+        recognize(&mut shell, G1, pointer, now);
+        shell.hold.start = Some(Box::new(|_, _| Err(MicError::Unavailable)));
+        shell.apply(LinkEvent::VoiceHold {
+            generation: 1,
+            gesture: G1,
+            status: HoldStatus::Admitted,
+        });
+        // Heard and released, its words on their way back, and its microphone's receipt wrong.
+        let (mut shell, _heard) = ready(now, settings());
+        let join = listening_at(&mut shell, G1, pointer, now);
+        keys_up(&mut shell, now);
+        shell.apply(LinkEvent::Data {
+            generation: 1,
+            bytes: 40,
+            message: DataToShell::HoldWords {
+                gesture: G1,
+                words: WORDS.into(),
+            },
+        });
+        finish_cancel(&mut shell, join, now);
+    });
+    assert!(!log.contains(WORDS), "{log}");
+    let lines: Vec<_> = (log.lines())
+        .filter_map(|line| line.split_once("held speech input "))
+        .map(|(_, line)| line)
+        .collect();
+    for stage in ["Gesture", "Admission", "CaptureStart", "CaptureReceipt"] {
+        let stage = format!("stage={stage} ");
+        assert!(lines.iter().any(|line| line.contains(&stage)), "{log}");
+    }
+    for line in lines {
+        let fixed = (line.split_whitespace().skip(1)).all(|field| {
+            field.split_once('=').is_some_and(|(name, value)| {
+                ["stage", "reason", "by", "refused"].contains(&name)
+                    && value.chars().all(char::is_alphabetic)
+            })
+        });
+        assert!(fixed, "{line}");
+    }
+}
+
 /// Moves the box to task 9's conversation, as a selection does, and settles the pump.
 pub(in crate::platform::shell) fn leave_for_task(shell: &mut Shell, now: Instant) {
     assert!(shell.chat.runs_mut().select_thread(Some(ThreadId(9))));

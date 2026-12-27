@@ -228,7 +228,10 @@ fn recipient() -> ScreenRecipient {
 /// Turn 2's image, uploaded whole: its begin, then its chunks.
 fn image_frames(image: &[u8]) -> Vec<Vec<u8>> {
     let len = u32::try_from(image.len()).expect("small");
-    let mut frames = vec![DataToBrain::ImageBegin { turn: 2, len }];
+    let mut frames = vec![DataToBrain::ImageBegin {
+        turn: 2,
+        lens: vec![len],
+    }];
     frames.extend(
         image
             .chunks(MAX_IMAGE_CHUNK)

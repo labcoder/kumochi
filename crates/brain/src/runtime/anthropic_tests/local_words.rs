@@ -1049,7 +1049,14 @@ async fn submit_image(
     let jpeg = crate::test_support::sealed_jpeg(8, 8);
     let len = u32::try_from(jpeg.len()).expect("small");
     let bytes = kumochi_protocol::message::ImageBytes(zeroize::Zeroizing::new(jpeg));
-    submit(shell, DataToBrain::ImageBegin { turn, len }).await;
+    submit(
+        shell,
+        DataToBrain::ImageBegin {
+            turn,
+            lens: vec![len],
+        },
+    )
+    .await;
     submit(shell, DataToBrain::ImageChunk { turn, bytes }).await;
     let words = DataToBrain::TextSubmit {
         turn,

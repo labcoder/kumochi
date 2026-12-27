@@ -510,7 +510,8 @@ A completion for any other token than the part's current one changes nothing, ex
 removal holds or drains it (see [Remove](#remove)).
 
 Windows starts voice after the removal sweep, under kernel containment. `start_speech` starts
-the supervisor and input thread independently of spoken replies. Each handle travels with its
+the supervisor and input thread independently of spoken replies, and `start_replies` starts
+Phonon's thread in the brain, which needs no worker process. Each handle travels with its
 own report receiver to `Brain::attach_voice`. It starts one installer and orders the receivers
 as `VoicePart::ALL`: speech input, spoken replies, GPU, multilingual. Reconnecting drains
 pending reports into the same installer before the opening view. The Mac app doesn't attach
@@ -518,7 +519,9 @@ voice.
 
 In the parent-bound test, the [helpers gate](processes.md#the-helpers-lock) can open after
 chat starts. One channel belongs to the brain for that start. Its connected loop takes
-the speech handle and reports. A closed channel leaves voice absent.
+the speech handle and reports, which may be absent, and adds English spoken replies through
+the same `start_replies` as Windows. The GPU and multilingual voices stay absent. A closed
+channel leaves voice absent.
 The brain sends the current removal list and a profile lock loan to the blocking pool for
 deletion and file checks. It keeps serving while they run. A failed profile folder check or
 a panic during preparation leaves voice absent until Kumochi restarts. Release builds
@@ -1356,9 +1359,9 @@ stages. A bad source leaves nothing staged. A
 copy of the test binary labelled low runs at low integrity and can't open the root, either staging
 folder or the DLL for write-attributes, write-data, delete, write-DAC or write-owner.
 
-The installer must not put a VC++ runtime beside `kumochid.exe`: the brain imports
-`VCRUNTIME140.dll` itself, so an app-local copy would load first and make speech input refuse with
-`Conflict`.
+The brain [links its C runtime statically](release.md#windows-installer). The voice DLLs
+still import the system's VC++ runtime. Don't install an app-local copy: the speech worker
+refuses a runtime loaded from outside the system folder with `Conflict`.
 
 ### The speech worker
 

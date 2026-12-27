@@ -281,7 +281,7 @@ pub(crate) struct Shell {
     speech: escape::Speech,
     /// The pending hold, its notice and its gates.
     hold: hold::HoldOwner,
-    screen_seen: (u64, u64),
+    screen_seen: (u64, u64, bool),
     screen_publish: bool,
     /// The capture exclusion's lease; this shell's one request for it is refused.
     capture: Capture,
@@ -406,7 +406,7 @@ impl Shell {
             plain_escape: EscapeRole::default(),
             speech: escape::Speech::default(),
             hold: hold::HoldOwner::sharing(cuts),
-            screen_seen: (0, 0),
+            screen_seen: (0, 0, false),
             screen_publish: false,
             capture: Capture::default(),
             watch: None,
@@ -564,9 +564,9 @@ impl Shell {
             }
             _ => None,
         };
-        let spoken = self.voice.observe(&key, event);
         let reason = self.reason_to_say();
-        let spoken = (self.voice).with_reason(spoken, &key, reason, &mut self.hold.reasoned);
+        let unsaved = self.unsaved_to_say(&key);
+        let spoken = (self.voice).announce(&key, event, reason, &mut self.hold.reasoned, unsaved);
         let lines = key.changed(&mut self.copy).map(Next::PeekCopy);
         let spoken = spoken.map(Next::Announce);
         self.owed

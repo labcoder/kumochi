@@ -26,7 +26,7 @@ use super::tts::{OPENING, Speak, TtsError, TtsEvent, TtsHandle};
 const CHANNEL: usize = 4;
 
 // shortcut: five seconds is provisional until first PCM is measured on the current build.
-const FIRST_PCM_LIMIT: Duration = Duration::from_secs(5);
+pub(super) const FIRST_PCM_LIMIT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OutputMode {

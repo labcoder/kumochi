@@ -75,6 +75,26 @@ async fn closed_gate_is_consumed_once_and_shutdown_refuses_an_already_claimed_st
 
 #[cfg(any(windows, target_os = "macos"))]
 #[tokio::test]
+async fn a_late_start_brings_spoken_replies_even_without_speech_input() {
+    let scratch = Scratch::trusted("late-replies");
+    drop(crate::platform::create_model_dir(&scratch.dir().join("models")).unwrap());
+    let mut brain = test_support::brain(&scratch, "");
+    assert!(brain.expect_speech().unwrap().send(absent()).is_ok());
+    settle_speech(&mut brain).await;
+    assert_eq!(
+        start::connect(&mut brain).await,
+        VoiceView {
+            speech_input: NO_SPEECH_INPUT,
+            spoken_replies: PartState::NotInstalled,
+            multilingual: None,
+            gpu: None,
+        }
+    );
+    brain.close().await;
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[tokio::test]
 async fn installed_input_arriving_on_an_open_connection_shows_loading_then_ready() {
     let scratch = Scratch::trusted("late-load");
     seed_part(&scratch.dir().join("models"), VoicePart::SpeechInput, 0);

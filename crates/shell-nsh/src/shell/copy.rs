@@ -106,13 +106,13 @@ impl PeekCopy {
                 Glance::default()
             } else {
                 Glance {
-                    chord: Some(shortcut::DEFAULT),
                     voice: Some(if mood == Mood::Quiet {
                         Text::PeekVoiceOff
                     } else {
                         Text::PeekVoiceConfigured
                     }),
                     model: &model,
+                    ..Glance::default()
                 }
             };
             Key::project(
@@ -138,6 +138,7 @@ pub(super) struct Glance<'a> {
     chord: Option<ShortcutChord>,
     voice: Option<Text>,
     model: &'a str,
+    unsaved: bool,
 }
 
 impl Default for Glance<'_> {
@@ -146,6 +147,7 @@ impl Default for Glance<'_> {
             chord: Some(shortcut::DEFAULT),
             voice: None,
             model: "",
+            unsaved: false,
         }
     }
 }
@@ -154,6 +156,7 @@ impl<'a> Glance<'a> {
     pub(super) fn read(session: Option<&Session>, prefs: &'a Settings) -> Self {
         let unread = Self {
             chord: prefs.shortcut.named(),
+            unsaved: prefs.dock_notice() == Some(Text::SettingsNotSaved),
             ..Self::default()
         };
         let Some(generation) = session.filter(|pair| pair.open()).map(Session::generation) else {
@@ -339,7 +342,7 @@ impl<'a> Key<'a> {
                 key.hint = Some((hint_line(glance.voice, chord), chord));
             }
         }
-        key
+        key.glance_line(glance.unsaved.then_some(Text::SettingsNotSaved), None)
     }
 
     /// Esc's `control`, Stop or Clear, as the second line's button in place of the glance, a
@@ -528,7 +531,8 @@ impl<'a> Key<'a> {
                 notice: matches!(
                     self.second,
                     Some(
-                        Text::DrawingReplacementFailed
+                        Text::SettingsNotSaved
+                            | Text::DrawingReplacementFailed
                             | Text::DrawingNotReturned
                             | Text::SavedDrawingRejected
                             | Text::ScreenNotIncludedModel

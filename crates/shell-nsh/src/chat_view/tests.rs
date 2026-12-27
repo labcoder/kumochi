@@ -5136,6 +5136,89 @@ fn a_mounted_model_change_names_the_model_as_soon_as_its_catalog_arrives() {
     assert!(m.words().contains(&"Now on Luna"));
 }
 
+/// The line about screenshots moves to another model in its place, and a mounted row follows.
+/// Mutation: read the words only when the row is made.
+#[test]
+fn a_mounted_screenshot_line_follows_the_model_it_names() {
+    use kumochi_protocol::message::ModelName;
+    use kumochi_shell_core::strings::Text;
+    use kumochi_shell_core::threads::ScreenNote;
+
+    let mut m = stored(&[(PageEventKind::User, "hi")]);
+    for model in ["Luna", "Terra"] {
+        m.chat.fixture_update(|threads, _| {
+            let after = threads.events.first().map(|event| event.id);
+            threads.set_screen_note_for_tests(ScreenNote {
+                thread: MAIN,
+                after,
+                text: Text::ScreenNoteCan,
+                model: ModelName::new(model).unwrap(),
+            });
+        });
+        m.change(Change::Publish);
+        let line = format!("At this point, holding to talk could send a screenshot to {model}.");
+        assert!(m.words().iter().any(|words| *words == line), "{model}");
+    }
+}
+
+/// The line going and coming back is no message: nothing around it is announced, a reader above it
+/// keeps their place and one at the end stays there, without Latest. Mutations: make the caption a
+/// live region; stop following the end.
+#[test]
+fn a_screenshot_line_taken_back_is_neither_announced_nor_scrolled_to() {
+    use kumochi_protocol::message::ModelName;
+    use kumochi_shell_core::strings::Text;
+
+    let [luna, terra] = ["Luna", "Terra"].map(|name| ModelName::new(name).unwrap());
+    let steps = [
+        (Some((Text::ScreenNoteCan, &luna)), Some("Luna")),
+        (None, None),
+        (Some((Text::ScreenNoteCan, &terra)), Some("Terra")),
+    ];
+    for above in [false, true] {
+        let mut m = Mounted::new(1);
+        m.chat.fixture_update(|threads, _| {
+            threads.screen_default(Some(MAIN), Some((Text::ScreenNoteCant, &luna)), None);
+        });
+        let at = above.then(|| {
+            m.scroll(m.end() - 100.0);
+            m.reading(INSIDE)
+        });
+        m.saw_latest = false;
+        for (now, named) in steps {
+            m.chat.fixture_update(|threads, _| {
+                threads.screen_default(Some(MAIN), now, Some(&terra));
+                if named.is_some() {
+                    reply(threads, &older(None), 201..=250, Some(201));
+                }
+            });
+            m.change(Change::Publish);
+            let line = "holding to talk could send a screenshot to";
+            let shown = m.words().iter().any(|words| words.contains(line));
+            assert_eq!(shown, named.is_some());
+            if let Some(name) = named {
+                let node = m.word(&format!("{line} {name}."));
+                for id in m.above(node) {
+                    let region = m.props.get(&id).map(|p| p.accessibility.live_region);
+                    assert_ne!(
+                        region,
+                        Some(LiveRegion::Polite),
+                        "{name}'s line is announced"
+                    );
+                }
+            }
+            if let Some(at) = at {
+                m.assert_at(at);
+            } else {
+                let y = m.physical_sample().offset.y.0;
+                assert!((y - m.end()).abs() <= 1.0, "{named:?}: {y} of {}", m.end());
+            }
+            assert!(m.quiet(), "{named:?} moved the reader");
+            assert!(!m.saw_latest, "{named:?} offered Latest");
+        }
+    }
+}
+
 #[test]
 fn the_live_drawing_preamble_keeps_its_message_cursor_when_storage_takes_over() {
     use kumochi_protocol::message::{CallOutcome, SceneId, Tool, Work};

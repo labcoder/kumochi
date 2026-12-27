@@ -32,7 +32,10 @@ async fn send<S: tokio::io::AsyncRead + tokio::io::AsyncWrite>(
 /// Turn 2's upload begun and half sent: a JPEG's first two of four bytes.
 fn half_upload() -> [DataToBrain; 2] {
     [
-        DataToBrain::ImageBegin { turn: 2, len: 4 },
+        DataToBrain::ImageBegin {
+            turn: 2,
+            lens: vec![4],
+        },
         DataToBrain::ImageChunk {
             turn: 2,
             bytes: ImageBytes(Zeroizing::new(vec![0xFF, 0xD8])),
@@ -66,7 +69,10 @@ async fn a_dormant_attached_turn_is_refused_in_its_place() {
             thread: None,
             text: "look".into(),
         };
-        let begin = DataToBrain::ImageBegin { turn: 1, len: 6 };
+        let begin = DataToBrain::ImageBegin {
+            turn: 1,
+            lens: vec![6],
+        };
         send(&mut shell, [begin, chunk(), chunk(), submit]).await;
         assert_eq!(
             shell.control().await,
@@ -123,7 +129,14 @@ async fn the_pairs_end_zeroes_its_upload_and_held_image() {
     for (turn, whole) in [(1, true), (2, false)] {
         let uploads = brain.holds.uploads();
         let mut slot = uploads.lock();
-        slot.frame(ImageFrame::Begin { turn, len }, now).unwrap();
+        slot.frame(
+            ImageFrame::Begin {
+                turn,
+                lens: vec![len],
+            },
+            now,
+        )
+        .unwrap();
         let bytes = ImageBytes(Zeroizing::new(image.clone()));
         slot.frame(ImageFrame::Chunk { turn, bytes }, now).unwrap();
         if whole {
@@ -157,7 +170,7 @@ fn seeing(scratch: &Scratch, engine: impl crate::engines::Engine + 'static) -> s
 fn attached_turn(image: &[u8]) -> Vec<DataToBrain> {
     let mut frames = vec![DataToBrain::ImageBegin {
         turn: 1,
-        len: u32::try_from(image.len()).unwrap(),
+        lens: vec![u32::try_from(image.len()).unwrap()],
     }];
     frames.extend(
         image
