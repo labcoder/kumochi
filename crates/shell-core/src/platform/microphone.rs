@@ -12,7 +12,7 @@
 //! `CoreAudio` input calls the same helper at `src/host/coreaudio/macos/device.rs:781`.
 
 #[cfg_attr(
-    all(not(windows), not(test)),
+    not(any(windows, target_os = "macos", test)),
     expect(
         dead_code,
         reason = "only native capture and PCM tests use this module"
@@ -21,7 +21,7 @@
 mod pcm;
 #[cfg_attr(
     all(not(windows), not(test)),
-    expect(dead_code, reason = "only native capture and its tests drive a stream")
+    expect(dead_code, reason = "only Windows and tests poll a stream for packets")
 )]
 pub(in crate::platform) mod stream;
 #[cfg(test)]
@@ -46,7 +46,7 @@ pub(super) use pcm::{Format, Packetizer, Sample};
 pub const POLL: Duration = Duration::from_millis(20);
 /// One wire chunk, as the packetizer cuts them.
 #[cfg_attr(
-    all(not(windows), not(any(test, feature = "test-support"))),
+    not(any(windows, target_os = "macos", test, feature = "test-support")),
     expect(
         dead_code,
         reason = "only native or injected capture sizes a PCM queue"
@@ -59,7 +59,7 @@ const CHUNK: Duration = Duration::from_millis(20);
     reason = "a chunk count of a 100 ms buffer fits usize"
 )]
 #[cfg_attr(
-    all(not(windows), not(any(test, feature = "test-support"))),
+    not(any(windows, target_os = "macos", test, feature = "test-support")),
     expect(
         dead_code,
         reason = "only native or injected capture creates a PCM queue"
@@ -98,7 +98,7 @@ pub enum MicError {
     Unavailable,
     #[error("microphone access is off")]
     Permission,
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     #[error("native microphone capture is unsupported on this platform")]
     Unsupported,
     #[error("microphone format is unsupported")]
@@ -115,7 +115,7 @@ pub enum MicError {
 
 #[derive(Clone, Copy)]
 #[cfg_attr(
-    all(not(windows), not(test)),
+    not(any(windows, target_os = "macos", test)),
     expect(
         dead_code,
         reason = "only native capture and packet tests inspect device status"
@@ -133,7 +133,7 @@ pub(super) struct PacketStatus {
 /// The endpoint buffer the adapter asks for: five polls, so the pump can stall up to about
 /// 100 ms before the device overruns and drops audio.
 #[cfg_attr(
-    all(not(windows), not(any(test, feature = "test-support"))),
+    not(any(windows, target_os = "macos", test, feature = "test-support")),
     expect(
         dead_code,
         reason = "only native or injected capture sizes a PCM queue"
@@ -144,7 +144,7 @@ pub(super) const CAPTURE_BUFFER: Duration = Duration::from_millis(100);
 /// A hold fails when more than one frame in this many of its span, from the first kept frame
 /// to the last, never reached it: sparse losses pass and a mostly lost hold doesn't.
 #[cfg_attr(
-    all(not(windows), not(test)),
+    not(any(windows, target_os = "macos", test)),
     expect(
         dead_code,
         reason = "native capture and packet tests enforce this loss bound"
@@ -154,7 +154,7 @@ const MISSING_SHARE_DIVISOR: u64 = 4;
 
 #[derive(Default)]
 #[cfg_attr(
-    all(not(windows), not(test)),
+    not(any(windows, target_os = "macos", test)),
     expect(
         dead_code,
         reason = "only native capture and packet tests track packet boundaries"
@@ -178,7 +178,7 @@ pub(super) struct PacketBoundary {
 }
 
 #[cfg_attr(
-    all(not(windows), not(test)),
+    not(any(windows, target_os = "macos", test)),
     expect(
         dead_code,
         reason = "only native capture and packet tests track packet boundaries"
@@ -293,7 +293,7 @@ impl PacketBoundary {
 /// Copies one borrowed native batch (or fills silence) only if collection is authorized both
 /// before and after the copy; a batch revoked in between is scrubbed and admits nothing.
 #[cfg_attr(
-    all(not(windows), not(test)),
+    not(any(windows, target_os = "macos", test)),
     expect(dead_code, reason = "native capture and its tests copy batches")
 )]
 pub(in crate::platform) fn copy_batch(
@@ -547,10 +547,10 @@ impl Generation {
     }
 
     #[cfg_attr(
-        not(test),
+        not(any(target_os = "macos", test)),
         expect(
             dead_code,
-            reason = "only the dormant Mac capture and tests poll collection authority"
+            reason = "only Mac capture and tests poll collection authority"
         )
     )]
     pub(super) fn collecting(&self, session: &AtomicBool) -> bool {
@@ -586,7 +586,7 @@ impl Generation {
     /// The acceptance edge for audio captured while collecting. It survives key-up, which ends
     /// what may be kept but not what was; a cancel, session loss or deadline ends it.
     #[cfg_attr(
-        all(not(windows), not(test)),
+        not(any(windows, target_os = "macos", test)),
         expect(dead_code, reason = "native capture and its tests read the edge")
     )]
     pub(super) fn committed_cutoff(&self, session: &AtomicBool) -> Option<u64> {
@@ -625,7 +625,7 @@ impl Generation {
     }
 
     #[cfg_attr(
-        all(not(windows), not(any(test, feature = "test-support"))),
+        not(any(windows, target_os = "macos", test, feature = "test-support")),
         expect(
             dead_code,
             reason = "native capture and fixture sources publish readiness"
@@ -724,7 +724,7 @@ pub struct MicOwner {
 }
 
 #[cfg_attr(
-    all(not(windows), not(any(test, feature = "test-support"))),
+    not(any(windows, target_os = "macos", test, feature = "test-support")),
     expect(dead_code, reason = "only native or injected capture creates a worker")
 )]
 struct WorkerCleanup {
@@ -766,10 +766,10 @@ impl MicOwner {
 
     /// Whether this system can capture at all; everywhere else `start_reserved` refuses with
     /// `Unsupported`.
-    pub const CAPTURES: bool = cfg!(windows);
+    pub const CAPTURES: bool = cfg!(any(windows, target_os = "macos"));
 
     /// Starts a generation whose single start was claimed (see [`Generation::reserve`]).
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub fn start_reserved(
         mut reserved: Reserved,
         session: Arc<AtomicBool>,
@@ -780,12 +780,15 @@ impl MicOwner {
                 Ok(Finalization::Discarded(MicError::Unavailable))
             });
         }
+        #[cfg(target_os = "macos")]
+        return Self::spawn(generation, session, super::macos::microphone::capture);
+        #[cfg(windows)]
         Self::spawn(generation, session, |token, session, running, output| {
             super::windows::microphone::capture(token, session, running, output)
         })
     }
 
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     pub fn start_reserved(_: Reserved, _: Arc<AtomicBool>) -> Result<Self, MicError> {
         Err(MicError::Unsupported)
     }
@@ -846,7 +849,7 @@ impl MicOwner {
     }
 
     #[cfg_attr(
-        all(not(windows), not(any(test, feature = "test-support"))),
+        not(any(windows, target_os = "macos", test, feature = "test-support")),
         expect(dead_code, reason = "only native or injected capture starts a worker")
     )]
     fn spawn(

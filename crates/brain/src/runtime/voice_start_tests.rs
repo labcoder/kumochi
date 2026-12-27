@@ -5,15 +5,7 @@ use crate::voice::supertonic::Supertonic;
 use kumochi_protocol::voice::VoicePart::SpeechInput;
 
 pub(super) async fn connect(brain: &mut Brain) -> VoiceView {
-    let ((control, data), mut shell) = duplex();
-    let mut tap = Tap::from_env();
-    let (ended, view) = tokio::time::timeout(super::super::PATIENCE, async {
-        tokio::join!(brain.serve(control, data, &mut tap), async move {
-            opening(&mut shell).await
-        })
-    })
-    .await
-    .expect("opening view and disconnect");
+    let (ended, view) = super::connect(brain, opening).await;
     assert_eq!(ended, Ended::Lost);
     view
 }

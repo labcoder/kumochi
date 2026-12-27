@@ -382,7 +382,7 @@ from the root's mount, while the link is still starting.
   `Dock::tray_menu` then opens `popup_tray_menu` for that item, even if the pointer has moved.
   AppKit fits the menu below the menu bar, including on a notched display. A missing target
   dismisses the menu instead of opening it elsewhere. `MenuClosed` carries the pick or dismissal.
-  `on_select` resolves the pick, so Stop spares any hold recognized between selection and close.
+  `on_select` resolves the pick when the engine hears the selection, not at close, so Stop spares holds recognized after that.
   The Mac never sends `TrayClicked`, so a click only ever asks for the menu. A secondary click
   (or a Control-click) asks too: the vendored backend reports one like a primary click when the item
   has no menu of its own, where upstream sends it to that menu and so drops it (OSC-1433).
@@ -1081,8 +1081,8 @@ input and spoken replies separately; `Aids` declares microphone support. Windows
 three. The Mac supplies microphone support only: the speech rows say so instead of
 showing download sizes. Saved choices remain visible but read-only. The pump checks
 support again before acting, including automatic microphone refresh. Only Welcome can start
-a microphone check, and only with an available device observation. Preview needs spoken
-replies, not speech input or a microphone. When the first Spoken Replies install finishes, its
+a microphone check, and only with an available device observation and, on Mac, a grant.
+Preview needs spoken replies, not speech input or a microphone. When the first Spoken Replies install finishes, its
 defaulted snapshot makes the same single Talk-back offer the GPUI shell's presence makes,
 through the shared `Settings::send_deferred_talk_back`: an idle pair saves On, and a pair that
 refuses it is left alone, without an error and without a retry.
@@ -1093,8 +1093,9 @@ that voice runs on this computer and only the words reach the model, as text.
 `Settings::voice_section` projects the current model status, progress and available operations;
 the pump checks the opening
 and connection again before sending a save. The microphone inventory and the audition are shared
-across both hosts. Entering Voice refreshes endpoint metadata off the UI thread, and choosing a
-device rechecks it before sending the profile save. A pending or refused save does not change the
+across both hosts. Entering Voice refreshes endpoint metadata off the UI thread. On Mac a
+change to the microphone grant or a return to Voice from System Settings refreshes it too.
+Choosing a device rechecks it before sending the profile save. A pending or refused save does not change the
 confirmed selection.
 An endpoint recheck belongs to the Settings opening that requested it as well as the connection;
 a worker reply after that opening closes cannot save a choice or launch Windows Settings.
@@ -1109,8 +1110,8 @@ the exact data end and queued local quiet. It does not poll the speaker to re-en
 Play reflects the queue's nonblocking availability check, including a pending spoken-reply mode
 switch. The output sends a wake if an ordinary reply goes quiet after its other terminal events;
 a contended snapshot does not pin the control disabled. The queue rechecks admission at dispatch.
-The Settings section never opens a capture stream. A hold's capture, like the GPUI shell's, opens
-the default communications microphone, not the saved selection.
+The Settings section never opens a capture stream. Capture uses the default communications
+microphone on Windows and the system default input on Mac, not the saved selection.
 
 ## The link and the pump
 

@@ -448,10 +448,7 @@ async fn late_speech_updates_the_same_pair_that_served_chat_while_helpers_were_b
     let script = Script {
         no_settings: true,
         helpers: Some(gate),
-        speech: Some((
-            crate::StartMode::Normal,
-            Box::new(move |_| crate::runtime::test_speech(held)),
-        )),
+        speech: Some(Box::new(move |_| crate::runtime::test_speech(held))),
         ..Script::default()
     };
     let voice = |frame: &ControlToShell| matches!(frame, ControlToShell::Voice(_));
@@ -491,53 +488,6 @@ async fn late_speech_updates_the_same_pair_that_served_chat_while_helpers_were_b
     assert_eq!(ran, Ok(()));
     assert_eq!(stages, STAGES);
     assert!(item.get().is_none());
-}
-
-#[cfg(target_os = "macos")]
-#[tokio::test]
-async fn a_drawing_replay_drops_the_late_speech_start_before_serving() {
-    let scratch = Scratch::new("pair-speech-replay");
-    let item = Item::default();
-    let shell = fixture();
-    let (pair, ends) = inherited();
-    let gate =
-        HelpersGate::open(Box::new(|| Some(crate::platform::HelpersJob::new())), SHORT).unwrap();
-    let (ran, called) = tokio::sync::oneshot::channel();
-    let (_release, held) = mpsc::channel();
-    let script = Script {
-        helpers: Some(gate),
-        speech: Some((
-            crate::StartMode::Draw,
-            Box::new(move |_| {
-                ran.send(()).unwrap();
-                crate::runtime::test_speech(held)
-            }),
-        )),
-        ..Script::default()
-    };
-    let ((result, _), ()) = bounded(async {
-        tokio::join!(
-            run_on_fixtures(
-                &scratch,
-                pair,
-                &shell,
-                by(),
-                item.clone(),
-                custody(),
-                script
-            ),
-            async {
-                let mut greeter = parent(ends, &item).await;
-                greeter.hellos().await;
-                greeter.metrics().await;
-                greeter.control_until(scenes).await;
-                assert!(called.await.is_err());
-                greeter.quit().await;
-            }
-        )
-    })
-    .await;
-    assert_eq!(result, Ok(()));
 }
 
 #[tokio::test]

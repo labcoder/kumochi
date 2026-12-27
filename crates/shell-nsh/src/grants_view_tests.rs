@@ -314,6 +314,99 @@ fn texts(items: &[MountItem]) -> Vec<String> {
         .collect()
 }
 
+#[test]
+fn microphone_shows_its_own_switch_in_settings_and_welcome() {
+    let States { spent, .. } = states();
+    let mic = GrantRow {
+        grant: Grant::Microphone,
+        state: spent,
+        reopen: false,
+    };
+    for drawn in [SETTINGS, WELCOME] {
+        DRAWN.set(drawn);
+        let (_core, items, _post) = mount(shown(&[mic], (0, None)));
+        DRAWN.set(SETTINGS);
+        let words = texts(&items);
+        assert!(words.iter().any(|text| text == "Microphone"));
+        assert!(words.iter().any(|text| text.ends_with("› Microphone.")));
+        assert!(words.iter().any(|text| text.contains("default microphone")));
+    }
+    let display = shown(&[mic], (0, None)).grants;
+    assert_eq!(
+        catalog().get(said(&display, Grant::Microphone)),
+        "Microphone allowed"
+    );
+}
+
+#[test]
+fn welcome_voice_rereads_the_microphone_on_a_grant_change_and_return_not_every_frame() {
+    use crate::platform::settings_view::{VoicePress, welcome_voice};
+
+    thread_local! {
+        static READS: Cell<u32> = const { Cell::new(0) };
+    }
+    struct Voice;
+    impl Component for Voice {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            let screen = signal(FIRST.take().unwrap());
+            let screens = SCREENS.take().unwrap();
+            nsh_core::element::spawn(async move {
+                while let Ok(next) = screens.recv().await {
+                    screen.set(next);
+                }
+            });
+            welcome_voice(
+                screen,
+                || true,
+                |press| {
+                    assert!(matches!(press, VoicePress::RefreshMicrophone));
+                    READS.set(READS.get() + 1);
+                },
+            )
+        }
+    }
+    let States { prompt, on, .. } = states();
+    let screen = |state| {
+        let mic = GrantRow {
+            grant: Grant::Microphone,
+            state,
+            reopen: false,
+        };
+        let mut screen = shown(&[mic], (0, None));
+        screen.welcome.generation = Some(3);
+        screen
+    };
+    let (post, screens) = async_channel::bounded(1);
+    FIRST.set(Some(screen(prompt)));
+    SCREENS.set(Some(screens));
+    let mut core = Core::new(ApproxTextEngine, Size::new(Points(440.0), Points(660.0)));
+    window(&mut core, Shown::Visible);
+    core.mount_root(&Root::new::<Voice>(|| ()));
+    core.commit();
+    assert_eq!(READS.get(), 1);
+    screen_to(&mut core, &post, screen(on));
+    assert_eq!(READS.get(), 2);
+    let mut same = screen(on);
+    same.window += 1;
+    screen_to(&mut core, &post, same);
+    assert_eq!(READS.get(), 2);
+    let mut away = WindowState::default();
+    away.visible = true;
+    away.focused = false;
+    core.set_environment(Environment {
+        window_state: Some(away),
+        ..Environment::default()
+    });
+    core.commit();
+    assert_eq!(READS.get(), 2);
+    window(&mut core, Shown::Visible);
+    core.commit();
+    assert_eq!(READS.get(), 3);
+}
+
 /// Screen Recording's row shows in Settings and in Welcome with its own words, and a screen reader
 /// hears its own line once it's allowed. Mutations: leave the row without words; draw it only in
 /// Settings; say another row's line.
@@ -342,8 +435,8 @@ fn the_screen_recording_row_shows_its_words_in_settings_and_welcome() {
     }
     let display = shown(&[screen], (0, None)).grants;
     assert_eq!(
-        said(&display, Grant::Screen).map(|line| catalog().get(line)),
-        Some("Screen Recording allowed".to_owned())
+        catalog().get(said(&display, Grant::Screen)),
+        "Screen Recording allowed"
     );
 }
 

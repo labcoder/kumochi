@@ -34,15 +34,12 @@ pub(super) mod leg;
     reason = "the pair's descriptors and socket options are raw"
 )]
 pub(super) mod pair;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "Mac capture fills the ring from its own pull request"
-    )
-)]
+#[cfg(target_os = "macos")]
 #[expect(
     unsafe_code,
     reason = "the ring's slots are shared with the audio IO thread"
 )]
 pub(super) mod ring;
+#[cfg(all(test, not(target_os = "macos")))]
+#[expect(unsafe_code, reason = "tests share the audio ring's raw slots")]
+mod ring;

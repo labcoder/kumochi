@@ -67,7 +67,11 @@ impl std::fmt::Debug for Voice {
 /// One owner's handle, if it started, and its own reports.
 pub(crate) type Started<T> = (Option<T>, UnboundedReceiver<LoadReport>);
 
-pub(crate) type Speech = (Started<SttHandle>, Arc<dyn Fetch>);
+pub(crate) type Speech = Started<SttHandle>;
+
+pub(super) fn absent<T>() -> Started<T> {
+    (None, crate::voice::Reports::new().1)
+}
 
 type Inspection = [Result<bool, ErrorKey>; VoicePart::COUNT];
 

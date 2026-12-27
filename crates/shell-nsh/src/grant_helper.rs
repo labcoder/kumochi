@@ -80,7 +80,7 @@ fn target(wanted: Option<Wanted>, displays: &[Area]) -> Target {
 /// or activating, above System Settings on its Space only.
 pub(crate) fn attributes(grant: Grant) -> WindowAttributes {
     let mut attributes = WindowAttributes::default();
-    attributes.title = grants_view::name(grant).map(|name| catalog().get(name));
+    attributes.title = Some(catalog().get(grants_view::name(grant)));
     attributes.frame = Some(WindowFrameStyle::None);
     for off in [
         &mut attributes.focusable,

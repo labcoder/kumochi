@@ -11,6 +11,7 @@ use super::permission::{Permission, read};
 /// A pane with a list of apps, where only the person can add or turn on Kumochi.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pane {
+    Microphone,
     InputMonitoring,
     /// Reading and using other apps, whatever this macOS calls its pane.
     Control,
@@ -41,6 +42,7 @@ pub(crate) fn open(link: &str) -> bool {
 /// Opens `pane`'s list. False when nothing opened.
 pub fn open_pane(pane: Pane) -> bool {
     open(match pane {
+        Pane::Microphone => return open_microphone(),
         Pane::InputMonitoring => INPUT_MONITORING,
         Pane::Control => CONTROL,
         Pane::ScreenRecording => SCREEN_RECORDING,

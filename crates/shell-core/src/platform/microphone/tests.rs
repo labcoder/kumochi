@@ -3,6 +3,27 @@ use super::*;
 use async_channel::Sender;
 use kumochi_protocol::message::{HOLD_START_TIMEOUT_MS, MAX_HOLD_CHUNKS};
 
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn a_test_start_joins_a_synthetic_owner_without_collecting() {
+    let gate = CollectionGate::default();
+    let generation = gate.arm(GestureId(1)).unwrap();
+    let session = Arc::new(AtomicBool::new(true));
+    let mut owner =
+        MicOwner::start_reserved(generation.reserve().unwrap(), Arc::clone(&session)).unwrap();
+    assert_eq!(
+        receipt(&mut owner).unwrap().finalization,
+        Finalization::Discarded(MicError::Unavailable)
+    );
+    assert!(owner.running.is_empty() && owner.pcm.is_empty());
+    assert!(generation.retired());
+    assert!(matches!(
+        MicOwner::start(generation, session),
+        Err(MicError::Stale)
+    ));
+    assert!(gate.arm(GestureId(2)).is_ok());
+}
+
 #[test]
 fn dropping_an_owner_drains_its_committed_unforwarded_queue() {
     let gate = CollectionGate::default();

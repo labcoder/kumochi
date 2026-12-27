@@ -7,7 +7,7 @@ resumes a saved `permissions` at Voice. A save at Voice or later never moves bac
 
 Some features need the system's permission first: Input Monitoring for the talk shortcut on the
 Mac, Screen Recording for the screenshot a hold or a typed message can include ("Screen
-Recording" below, built but not shown yet), and later the microphone. The Mac's permission to
+Recording" below, built but not shown yet), and Microphone for Welcome's local check. The Mac's permission to
 read and use other apps has a row too, though nothing uses it yet ("Other apps" below). One machine in shell-core,
 `grants.rs`, owns every ask. It is plain state with no I/O, no text and no timers. The pump owns
 the one instance and carries out its effects, and a platform backend, `platform::Grants`, does
@@ -118,8 +118,9 @@ no rows and never calls it. Each call returns at once:
 
 - `read` reads one grant without prompting and tells `Read` once for the newest read of that
   grant, with none when it failed; a read a newer one replaced tells nothing;
-- `ask` carries out one press the pump admitted, reading the system afresh first, and tells
-  `Asked` once with the route or why nothing was asked, unless the attempt was retired first;
+- `ask` carries out one press the pump admitted, reading the system afresh first. It tells
+  `Asked` with the route or why nothing was asked, unless the attempt was retired first.
+  A microphone dialog also tells `Answered`; a fresh grant that beat the request tells only `Answered`;
 - `follow` follows the System Settings window the attempt opened and tells `Anchor` when where
   the helper can show changes, `Gone` once when the window or System Settings is gone, and `Due`
   when the grant is due a read while the helper shows;
@@ -129,13 +130,13 @@ no rows and never calls it. Each call returns at once:
 - `show` opens the attempt's fixed link again, and `retire` marks the attempt dead and ends its
   follow. Neither tells anything.
 
-The Mac gates Input Monitoring, Screen Recording and the permission to use other apps. Their
+The Mac gates Microphone, Input Monitoring, Screen Recording and the permission to use other apps. Their
 reads and asks run on one worker thread, so a hung system call holds that thread and never multiplies them; each job drains its own Objective-C temporaries.
 Each grant has one pending read slot on the worker: a newer read replaces the job in that slot
 without adding another queue entry. If the receiver shuts down before taking the read, dropping
 the queued wake reports failure for the latest read in that slot, not for any replaced read. If
 the worker cannot start, one best-effort warning is written
-off the UI and engine threads. The backend serves one attempt at a time. A press prepares the
+off the UI and engine threads. The backend serves one attempt at a time. A press prepares any
 drag tile and reads the grant afresh, then claims the attempt just before its system call: an
 attempt retired before then, even while that work was blocked, asks nothing and tells nothing.
 A press that makes two calls, macOS 27.3's request and then its link, claims the attempt again
@@ -152,9 +153,22 @@ can still show its alert. A press asks:
 | Ask macOS instead | macOS can't ask | Nothing | `Refused(Spent)` |
 
 The links are constants in shell-core's `platform/macos/privacy.rs`; Chat's link allowlist isn't
-widened. A link that opened means a handler took it, not that the pane showed. The microphone's
-arm comes with its consumer. Show System Settings only opens the list
+widened. A link that opened means a handler took it, not that the pane showed. Show System Settings only opens the list
 of the row that was pressed again: it asks nothing and reports nothing.
+
+### Microphone
+
+Only the shell asks. On macOS 14 and later `AVAudioApplication.recordPermission` reads
+granted, denied or undetermined. Only undetermined offers **Allow**. An absent class or
+unknown value fails the read; neither stands for a denial. Before requesting, the worker
+checks the active edition's shell bundle identifier and a nonblank `NSMicrophoneUsageDescription`.
+Without them it refuses `Unprepared`: macOS can end a process that asks without usage text.
+
+`Asked(Prompt)` goes to the pump before `requestRecordPermissionWithCompletionHandler`:
+macOS can answer inline or on another thread. The callback carries only the attempt id and
+the answer. A no ends the question; it doesn't launch anything. Only a press with a fresh
+denial opens **Privacy & Security › Microphone**. Its helper points to a switch, never a
+drag or an Add button. A read, the Voice page, Check and a hold never ask.
 
 ### Screen Recording
 
@@ -321,7 +335,7 @@ a drag; native pointer movement does. The helper adds no animation for the tile.
 Settings › Privacy and `WELCOME` in Welcome › Permissions.
 `WELCOME` leaves out the other apps' row, which nothing uses yet, and the pump enables the Welcome
 page when the backend exposes at least one wired grant row that Welcome draws, not when a
-particular grant is off. Today the Mac shows Input Monitoring, and Other apps in Settings only;
+particular grant is off. Today the Mac shows Microphone and Input Monitoring, and Other apps in Settings only;
 Screen Recording's row joins both pages when the Mac's build captures displays;
 Windows gates neither, has no separate Permissions page and keeps microphone privacy in Voice. A read never asks and no grant blocks
 Continue.

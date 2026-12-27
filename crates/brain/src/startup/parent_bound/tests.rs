@@ -1410,6 +1410,15 @@ fn the_exit_follows_the_served_end_unless_a_stage_is_short_of_confirmed() {
 }
 
 #[test]
+fn a_drawing_replay_never_offers_a_late_speech_start() {
+    assert!(
+        Ordinary::production(StartMode::Draw.into())
+            .speech_start()
+            .is_none()
+    );
+}
+
+#[test]
 fn production_maintenance_requires_a_normal_unscoped_start() {
     let normal = Ordinary::production(StartMode::Normal.into()).erase_profile();
     assert_eq!(normal.is_some(), !kumochi_protocol::constants::SCOPED_GATE);

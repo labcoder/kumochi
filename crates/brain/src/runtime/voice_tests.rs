@@ -44,14 +44,27 @@ mod queued_default;
 #[path = "voice_start_tests.rs"]
 mod start;
 
-pub(super) fn absent<T>() -> runtime_voice::Started<T> {
-    (None, Reports::new().1)
-}
+pub(super) use runtime_voice::absent;
 
 pub(crate) fn test_speech(held: std_mpsc::Receiver<()>) -> runtime_voice::Speech {
     let (reports, heard) = Reports::new();
     let (stt, _) = crate::voice::stt::held_for_runtime(reports, held);
-    ((Some(stt), heard), held_fetch().0)
+    (Some(stt), heard)
+}
+
+async fn connect<T>(
+    brain: &mut Brain,
+    client: impl AsyncFnOnce(&mut Shell<tokio::io::DuplexStream>) -> T,
+) -> (Ended, T) {
+    let ((control, data), mut shell) = duplex();
+    let mut tap = Tap::from_env();
+    tokio::time::timeout(super::PATIENCE, async {
+        tokio::join!(brain.serve(control, data, &mut tap), async move {
+            client(&mut shell).await
+        })
+    })
+    .await
+    .expect("voice session ends in time")
 }
 
 /// Returns the owner's idle terminal report without applying it to the installer.

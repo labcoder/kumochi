@@ -99,7 +99,7 @@ pub(in crate::startup) trait Prerequisites {
         custody: &SessionCustody,
         launch: LeafLaunch,
     ) -> Result<Option<HelpersGate>, BrainError>;
-    fn speech_start(&mut self) -> Option<(StartMode, gate::SpeechStart)> {
+    fn speech_start(&mut self) -> Option<gate::SpeechStart> {
         None
     }
 }
@@ -670,7 +670,7 @@ impl<S: InstanceStore> Root<S> {
             .as_mut()
             .expect("the stages built the brain");
         if let Some(gate) = &self.helpers
-            && let Some((StartMode::Normal, start)) = pre.speech_start()
+            && let Some(start) = pre.speech_start()
             && let Some(send) = brain.expect_speech()
         {
             gate.when_open(Box::new(move |job| {

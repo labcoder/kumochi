@@ -170,7 +170,7 @@ fn notice(error: MicError) -> Option<Text> {
         MicError::Stale | MicError::Discontinuity | MicError::Timestamp | MicError::Overflow => {
             Some(Text::HoldFailed)
         }
-        // Unavailable, Permission, Format and, off Windows, Unsupported.
+        // Unavailable, Permission, Format or Unsupported.
         _ => Some(Text::HoldMicrophoneUnavailable),
     }
 }

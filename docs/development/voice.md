@@ -518,13 +518,17 @@ pending reports into the same installer before the opening view. The Mac app doe
 voice.
 
 In the parent-bound test, the [helpers gate](processes.md#the-helpers-lock) can open after
-chat starts. One channel belongs to the brain for that start, not to a shell session. Its
-connected and idle loops take the same result. A closed channel leaves voice absent.
+chat starts. One channel belongs to the brain for that start. Its connected loop takes
+the speech handle and reports. A closed channel leaves voice absent.
 The brain sends the current removal list and a profile lock loan to the blocking pool for
-deletion and file checks. It keeps serving while they run. It then queues `RemoveDone` for
+deletion and file checks. It keeps serving while they run. A failed profile folder check or
+a panic during preparation leaves voice absent until Kumochi restarts. Release builds
+abort on panic.
+Otherwise the brain uses that same models folder for downloads, queues `RemoveDone` for
 the folders gone, starts the same installer with the current settings and sends the usual
-`Voice` view to an open shell. An erase fence pauses the handoff; recording the erase or
-shutting down closes it. A delete already running keeps its loan until it finishes.
+`Voice` view to an open shell. An erase fence pauses the handoff. Recording the erase
+ends serving; quit closes the handoff. A delete already running keeps its loan until it
+finishes.
 
 At startup, without network access:
 
@@ -1892,8 +1896,9 @@ session or deadline ends quietly, a closed or missing microphone shows
 
 In NativeShell the pump (`shell/check.rs`) holds the check, its `MicOwner` until the running
 receipt is decided, and the `CheckView` the Voice rows show. **Check microphone** appears only
-while the Voice rows list a microphone and this system's capture can run (`MicOwner::CAPTURES`),
-so the Mac, which lists its microphones, shows none until its capture lands. A
+while the Voice rows list a microphone and this system's capture can run (`MicOwner::CAPTURES`).
+The Mac requires allowed access, not just an unasked device list. Windows still permits a
+check when its access API can't say. Losing the offer cancels a live check. A
 press stops the sample and opens the check; Play ends it. The root (`check_source.rs`) watches
 the running receipt, then runs `hear` off the engine and tells the pump `Heard` once and the
 receipt. A check whose start deadline passed before it listened shows
