@@ -627,7 +627,8 @@ Each supplies its own checks and fonts. If fonts are missing, Windows can still 
 shapes; the Mac helper refuses the drawing.
 
 The disabled shell adapter refuses Release. It starts the fixed nested Dev helper in a new
-session with an empty environment, two one-way sockets and null stderr. It checks the live
+session with an empty environment, two one-way sockets, null stderr and a read-only lock on
+descriptor 4. Only this spawn restores `SIGXCPU` to default and unblocks it. It checks the live
 IDs, common Apple Development team, hardened runtime, exact grants and footprint before
 handing out either socket. A refusal needs a confirmed reap. Suspending the child could strand
 it if the shell died before resume. Instead, that program has run without picture data at refusal.
@@ -673,8 +674,20 @@ grace still apply. Only a timely reply and clean exit count. Ending wakes both s
 If the Mac shell loses custody of the child, can't start its owner thread and still can't
 confirm exit after 2 s, or can't start the slot's exit waiter, it keeps the drawing slot
 until restart. Further diagrams stay as code.
-Erase needs an edition lock and must stay incomplete while a worker
-holds it, even a stopped orphan. See [container removal](mac-dev-bundle.md#picture-helper-container).
+
+#### Picture work and Delete everything
+
+The Mac reader and its caller share a read-only lock on `<DATA_DIR>.pictures.lock` in
+Application Support. The reader keeps its share through a late read and the caller through
+sealing. Every drawing or sealing child inherits its own shared lock at spawn. Last close
+releases it, not cancellation, the caller's deadline or the death of the shell.
+
+On startup and Try again, the brain needs the exclusive lock before either a sweep or a
+retry of marker removal. A stopped orphan that never exits keeps deletion incomplete until
+it exits or the Mac shuts down. No attempt waits for a worker or signals an old PID.
+Like the helpers lock, the empty file stays after deletion so overlapping opens always meet
+at one file. The lock coordinates cooperating processes, not another writer replacing it
+between launches. [Container removal](mac-dev-bundle.md#picture-helper-container) is separate.
 
 ### Resource command receipts
 

@@ -254,6 +254,41 @@ fn a_reader_started_after_the_deadline_opens_nothing() {
 }
 
 #[test]
+#[cfg(target_os = "macos")]
+fn picture_lock_outlives_cancellation_of_a_blocked_reader() {
+    use std::fs::{File, TryLockError};
+
+    static READING: AtomicBool = AtomicBool::new(false);
+    let dir = crate::scratch::dir("picture-read");
+    let path = dir.join("lock");
+    let witness = File::create(&path).unwrap();
+    let acquire = move || {
+        let file = File::open(path)?;
+        file.try_lock_shared()?;
+        Ok(file)
+    };
+    let stop = by(soon());
+    let reading = stop.clone();
+    let (release, held) = mpsc::channel();
+    let result = until(&READING, &stop, move || {
+        super::guarded(&reading, acquire, || {
+            reading.cancel.cancel();
+            held.recv_timeout(Duration::from_secs(5)).unwrap();
+            Ok(Zeroizing::new(vec![1]))
+        })
+    });
+    assert_eq!(result.map(drop), Err(SealError::Cancelled));
+    assert!(matches!(witness.try_lock(), Err(TryLockError::WouldBlock)));
+    release.send(()).unwrap();
+    let deadline = soon();
+    while let Err(error) = witness.try_lock() {
+        assert!(matches!(error, TryLockError::WouldBlock));
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
 fn a_cancel_stops_an_intake_that_never_returns_at_once() {
     static READING: AtomicBool = AtomicBool::new(false);
     let stop = by(soon());

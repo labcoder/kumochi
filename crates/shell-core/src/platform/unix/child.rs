@@ -133,26 +133,42 @@ impl Darwin {
         reaps_itself(action.sa_sigaction, action.sa_flags)
     }
 
-    pub(super) fn spawn_picture(&mut self) -> io::Result<libc::pid_t> {
+    pub(super) fn spawn_picture(&mut self, lock: &std::fs::File) -> io::Result<libc::pid_t> {
+        const LOCK_FD: libc::c_int = 4;
         let ends = self.ends.take().ok_or(io::ErrorKind::InvalidInput)?;
         let input = ends.control.as_raw_fd();
         let reply = ends.data.as_raw_fd();
-        if input < 3 || reply < 3 || Self::reaps_children() {
+        // A self-dup on Darwin can leave close-on-exec set and lose the child's lock.
+        let spare = (lock.as_raw_fd() == LOCK_FD)
+            .then(|| lock.try_clone())
+            .transpose()?;
+        let lock = spare.as_ref().unwrap_or(lock).as_raw_fd();
+        if input < 3 || reply < 3 || lock < 3 || Self::reaps_children() {
             return Err(io::ErrorKind::Unsupported.into());
         }
-        self.launch([
-            Action::Dup2 { from: input, to: 0 },
-            Action::Dup2 { from: reply, to: 1 },
-            Action::Null { fd: 2, write: true },
-        ])
+        self.launch(
+            [
+                Action::Dup2 { from: input, to: 0 },
+                Action::Dup2 { from: reply, to: 1 },
+                Action::Null { fd: 2, write: true },
+                Action::Dup2 {
+                    from: lock,
+                    to: LOCK_FD,
+                },
+            ],
+            &Attributes::picture()?,
+        )
     }
 
-    fn launch(&mut self, plan: impl IntoIterator<Item = Action>) -> io::Result<libc::pid_t> {
+    fn launch(
+        &mut self,
+        plan: impl IntoIterator<Item = Action>,
+        attributes: &Attributes,
+    ) -> io::Result<libc::pid_t> {
         let mut actions = FileActions::new()?;
         for action in plan {
             actions.add(action)?;
         }
-        let attributes = Attributes::close_by_default()?;
         let argv = null_terminated(&self.argv);
         let envp = [ptr::null_mut()];
         let mut pid = 0;
@@ -184,11 +200,14 @@ impl Os for Darwin {
 
     fn spawn(&mut self) -> io::Result<()> {
         let ends = self.ends.take().ok_or(io::ErrorKind::InvalidInput)?;
-        self.launch(pair::plan(
-            ends.control.as_raw_fd(),
-            ends.data.as_raw_fd(),
-            descriptor_limit()?,
-        )?)?;
+        self.launch(
+            pair::plan(
+                ends.control.as_raw_fd(),
+                ends.data.as_raw_fd(),
+                descriptor_limit()?,
+            )?,
+            &Attributes::close_by_default(0)?,
+        )?;
         Ok(())
     }
 
@@ -370,13 +389,34 @@ impl Drop for FileActions {
 struct Attributes(libc::posix_spawnattr_t);
 
 impl Attributes {
+    fn picture() -> io::Result<Self> {
+        let mut attributes =
+            Self::close_by_default(libc::POSIX_SPAWN_SETSIGDEF | libc::POSIX_SPAWN_SETSIGMASK)?;
+        let mut mask = 0;
+        // SAFETY: the null input only queries the calling thread's mask.
+        check(unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, ptr::null(), &raw mut mask) })?;
+        let mut cpu = 0;
+        // SAFETY: both Darwin sets are initialized and SIGXCPU is a valid signal.
+        if unsafe { libc::sigaddset(&raw mut cpu, libc::SIGXCPU) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        mask &= !cpu;
+        // SAFETY: initialized attributes and a readable signal set, copied by the call.
+        check(unsafe {
+            libc::posix_spawnattr_setsigdefault(&raw mut attributes.0, &raw const cpu)
+        })?;
+        // SAFETY: initialized attributes and a readable mask, copied by the call.
+        check(unsafe { libc::posix_spawnattr_setsigmask(&raw mut attributes.0, &raw const mask) })?;
+        Ok(attributes)
+    }
+
     /// Starts a new session with only descriptors named by a file action.
-    fn close_by_default() -> io::Result<Self> {
+    fn close_by_default(extra: libc::c_int) -> io::Result<Self> {
         let mut attributes = ptr::null_mut();
         // SAFETY: `attributes` is valid for one write of the opaque handle.
         check(unsafe { libc::posix_spawnattr_init(&raw mut attributes) })?;
         let mut attributes = Self(attributes);
-        let flags = libc::c_short::try_from(libc::POSIX_SPAWN_CLOEXEC_DEFAULT)
+        let flags = libc::c_short::try_from(libc::POSIX_SPAWN_CLOEXEC_DEFAULT | extra)
             .expect("the spawn flag fits a c_short")
             | SET_SESSION;
         // SAFETY: initialized just above.

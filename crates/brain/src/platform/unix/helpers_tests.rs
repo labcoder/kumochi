@@ -455,6 +455,124 @@ fn a_leaf_keeps_the_lock_after_its_brain_is_gone_running_or_stopped() {
     }
 }
 
+fn stopped_picture_orphan(support: &Path, file: File) -> Group {
+    let script = "exec 3<&0; /bin/sh -c '
+        n=500
+        while [ ! -e stop ]; do
+            n=$((n-1)); [ $n -gt 0 ] || exit 1
+            /bin/sleep 0.02
+        done
+        kill -STOP $$
+    ' <&3 & echo $! > leaf.pid";
+    let (group, _, _) = {
+        let _spawn = crate::platform::spawn_lock();
+        Group::spawn(
+            Command::new("/bin/sh")
+                .current_dir(support)
+                .stdin(file)
+                .args(["-c", script]),
+        )
+        .unwrap()
+    };
+    assert_eq!(
+        group
+            .observe_exit(Instant::now() + BOUND)
+            .unwrap()
+            .exit_status(),
+        Some(0)
+    );
+    // Becoming an orphan can continue a stopped process group. Stop only afterwards.
+    std::fs::write(support.join("stop"), b"").unwrap();
+    let pid = std::fs::read_to_string(support.join(LEAF_PID))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(seen_within(pid, &group, |status| status == libc::SSTOP));
+    group
+}
+
+#[tokio::test]
+async fn a_stopped_picture_orphan_keeps_the_erase_owed_across_start_and_retry() {
+    use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _};
+
+    use kumochi_protocol::constants::DATA_DIR;
+    use kumochi_protocol::message::{Category, EraseState, Remaining};
+
+    use crate::connections::vault::fake::FakeStore;
+    use crate::erase::{self, Models, Profile, Settings};
+    use crate::platform::credential::PasteStage;
+    use crate::startup::custody::SessionCustody;
+
+    if crate::test_support::ran_in_child(&format!(
+        "{HERE}a_stopped_picture_orphan_keeps_the_erase_owed_across_start_and_retry"
+    )) {
+        return;
+    }
+    let scratch = Scratch::trusted("picture-orphan");
+    let support = scratch.dir();
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(support)
+        .unwrap();
+    let path = support.join(format!("{DATA_DIR}.pictures.lock"));
+    let file = kumochi_storage::admit_support(support)
+        .unwrap()
+        .share_pictures(DATA_DIR)
+        .unwrap();
+    let original = file.metadata().unwrap().ino();
+    {
+        let old = SessionCustody::bootstrap_at(support).unwrap();
+        erase::mark_profile(&old.lend_fixture().unwrap(), Models::Remove).unwrap();
+    }
+    let group = stopped_picture_orphan(support, file);
+    assert!(busy(&path));
+
+    let custody = SessionCustody::bootstrap_at(support).unwrap();
+    let lock = custody.lend_fixture().unwrap();
+    let mut attempt = crate::startup::attempts(&lock, |lock, models, finalization| {
+        erase::run(
+            lock,
+            &Profile {
+                settings: Settings::Local,
+                claude: lock.data_dir().to_owned(),
+            },
+            models,
+            FakeStore::default(),
+            PasteStage::Shared,
+            "picture-orphan",
+            || Ok(()),
+            finalization,
+        )
+    });
+    let mut remaining = Remaining::default();
+    remaining.add(Category::Other);
+    for models in [Models::Keep, Models::Remove] {
+        if models == Models::Remove {
+            remaining.add(Category::Models);
+        }
+        assert_eq!(
+            crate::ipc::attempt(attempt(models)).await,
+            EraseState::Incomplete { remaining }
+        );
+        assert!(
+            matches!(erase::owed_profile(&lock), Ok(Some(owed)) if owed.models == Models::Remove)
+        );
+    }
+    drop(group);
+    assert!(frees_within(&path, BOUND));
+    assert_eq!(
+        crate::ipc::attempt(attempt(Models::Keep)).await,
+        EraseState::Complete {
+            remote_confirmed: false,
+            others: 0
+        }
+    );
+    assert!(matches!(erase::owed_profile(&lock), Ok(None)));
+    let left = std::fs::metadata(path).unwrap();
+    assert_eq!((left.ino(), left.len()), (original, 0));
+}
+
 #[test]
 fn speech_fixture_rejects_a_late_zero_and_stops_its_lock_holder() {
     let (scratch, path, _) = fixture("speech-fixture-late-leader", STOPPING);

@@ -206,6 +206,12 @@ impl Shell {
         self.chat.0.borrow_mut().compose.attached = attach::Attachments::default();
     }
 
+    pub(in crate::platform::shell) fn erase_images(&self) {
+        let mut m = self.chat.0.borrow_mut();
+        let now = self.attach_now(&m);
+        m.compose.attached.settle(&now, |_| false);
+    }
+
     pub(super) fn pick_blocked(&self, m: &Model, now: Instant) -> Option<NoPick> {
         m.compose
             .included()
@@ -214,6 +220,9 @@ impl Shell {
     }
 
     pub(super) fn attach_input(&mut self, input: AttachInput, at: Instant) {
+        if self.inert() {
+            return;
+        }
         let mut m = self.chat.0.borrow_mut();
         if !m.compose.attached.offered() {
             return;

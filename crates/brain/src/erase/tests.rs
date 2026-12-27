@@ -469,6 +469,52 @@ fn a_product_move_mid_sweep_leaves_the_replacement_untouched_and_erase_owed() {
 
 #[test]
 #[cfg(target_os = "macos")]
+fn the_picture_lock_guards_even_marker_only_retries_and_rejects_replacement() {
+    use kumochi_protocol::constants::DATA_DIR;
+    use std::os::unix::fs::{MetadataExt as _, symlink};
+
+    let scratch = Scratch::trusted("erase-pictures");
+    let support = scratch.dir();
+    private_dirs(support).unwrap();
+    let custody = crate::startup::custody::SessionCustody::bootstrap_at(support).unwrap();
+    let profile = custody.lend_fixture().unwrap();
+    EraseFiles(&profile).mark_len(REMOVE_PROVED, 8).unwrap();
+    let mut finalization = Finalization(Some((Models::Remove, 7)));
+    let anchor = kumochi_storage::admit_support(support).unwrap();
+    let share = || anchor.share_pictures(DATA_DIR);
+    let first = share().unwrap();
+    let held = share().unwrap().try_clone().unwrap();
+    assert_eq!(first.metadata().unwrap().mode() & 0o777, 0o600);
+    assert!(std::io::Write::write(&mut &first, b"x").is_err());
+    drop(first);
+    assert!(Arc::clone(&profile).for_erase().is_err());
+    drop(held);
+    let path = support.join(format!("{DATA_DIR}.pictures.lock"));
+    let moved = support.join("moved");
+    let attempt = Arc::clone(&profile).for_erase().unwrap();
+    assert!(share().is_err());
+    fs::rename(&path, &moved).unwrap();
+    drop(share().unwrap());
+    assert_eq!(
+        finalization.resume(&attempt, Models::Keep),
+        Some(Err(left(Category::Other)))
+    );
+    assert_eq!(EraseFiles(&profile).marker_len(REMOVE_PROVED), Ok(Some(8)));
+    drop(attempt);
+    fs::remove_file(&path).unwrap();
+    symlink(&moved, &path).unwrap();
+    assert!(share().is_err() && Arc::clone(&profile).for_erase().is_err());
+    fs::rename(&moved, &path).unwrap();
+    fs::write(&path, b"not empty").unwrap();
+    assert!(share().is_err() && Arc::clone(&profile).for_erase().is_err());
+    assert_eq!(fs::read(&path).unwrap(), b"not empty");
+    fs::write(&path, b"").unwrap();
+    let retry = profile.for_erase().unwrap();
+    assert_eq!(finalization.resume(&retry, Models::Keep), Some(Ok(7)));
+}
+
+#[test]
+#[cfg(target_os = "macos")]
 fn maintenance_never_completes_with_content_in_its_held_session_lock() {
     use std::os::unix::fs::OpenOptionsExt as _;
 

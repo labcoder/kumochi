@@ -227,6 +227,7 @@ impl EraseFiles<'_> {
     }
 
     pub(crate) fn unmark(&self, name: &str) -> Result<(), Untrusted> {
+        self.0.check_pictures()?;
         #[cfg(target_os = "macos")]
         if let Some(held) = self.held() {
             return held.erase_unmark(name).map_err(admission);

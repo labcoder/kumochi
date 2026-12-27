@@ -41,6 +41,7 @@ pub struct SessionLock {
 enum Guard {
     File(UnlockOnDrop),
     Lent(Arc<super::InstanceLock>),
+    Erasing(Arc<super::InstanceLock>, File),
 }
 
 impl fmt::Debug for SessionLock {
@@ -93,9 +94,28 @@ impl SessionLock {
 
     pub(crate) fn shared_custody(&self) -> Option<&Arc<super::InstanceLock>> {
         match &self.guard {
-            Guard::Lent(lock) => Some(lock),
+            Guard::Lent(lock) | Guard::Erasing(lock, _) => Some(lock),
             Guard::File(_) => None,
         }
+    }
+
+    /// Each maintenance attempt takes its own loan through the last marker removal.
+    pub(crate) fn for_erase(self: Arc<Self>) -> Result<Arc<Self>, super::Untrusted> {
+        let Some(lock) = self.shared_custody() else {
+            return Ok(self);
+        };
+        let pictures = lock.exclude_pictures()?;
+        Ok(Arc::new(Self {
+            guard: Guard::Erasing(Arc::clone(lock), pictures),
+            authority: self.authority.clone(),
+        }))
+    }
+
+    pub(super) fn check_pictures(&self) -> Result<(), super::Untrusted> {
+        if let Guard::Erasing(lock, pictures) = &self.guard {
+            lock.check_pictures(pictures)?;
+        }
+        Ok(())
     }
 
     #[cfg_attr(

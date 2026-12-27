@@ -46,6 +46,13 @@ pub(crate) enum Page {
     Welcome(Welcome),
 }
 
+pub(crate) fn inert(status: EraseStatus) -> bool {
+    matches!(
+        status,
+        EraseStatus::Requesting | EraseStatus::Maintenance(_)
+    )
+}
+
 /// The app window's page and what the Settings hosts read, as the pump last decided them.
 #[derive(Clone, PartialEq)]
 pub(crate) struct Screen {

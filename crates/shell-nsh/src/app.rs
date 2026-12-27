@@ -449,6 +449,7 @@ impl Component for EmptyApp {
                 }));
             }
         };
+        let mut picker = None;
         spawn(shell::serve(
             link,
             chat,
@@ -467,7 +468,7 @@ impl Component for EmptyApp {
                 Next::Composer(composer) => shared_view.composer(*composer),
                 Next::PickImage(id) => {
                     let natives = poster.clone();
-                    root.run(|| shared_view.pick_image(id, natives));
+                    picker = root.run(|| shared_view.pick_image(id, natives));
                 }
                 Next::SealImage(seal) => {
                     let route = poster.clone();
@@ -513,7 +514,15 @@ impl Component for EmptyApp {
                     chords.update(|count| *count += 1);
                     conversation.hush();
                 }
-                Next::Screen(next) => show(next),
+                Next::Screen(next) => {
+                    if super::erase::inert(next.status)
+                        && let Some(control) = picker.take()
+                    {
+                        control.cancel();
+                    }
+                    conversation.erase_status(next.status);
+                    show(next);
+                }
                 Next::Connections(next) => {
                     if settings
                         .connections

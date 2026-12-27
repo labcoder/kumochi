@@ -1,6 +1,6 @@
 #![expect(
     unsafe_code,
-    reason = "require ECHILD on the refused child before returning"
+    reason = "observe child retirement and check signal inheritance in an isolated stand-in"
 )]
 
 use std::io::{Read as _, Write as _};
@@ -9,6 +9,10 @@ use super::*;
 use crate::worker::{Cancel, Cut, End as _, Stop, converse};
 
 const BY: Duration = Duration::from_secs(5);
+
+fn unused_lock() -> File {
+    File::open("/dev/null").unwrap()
+}
 
 impl Ender {
     pub(crate) fn pending() -> (Self, Arc<OnceLock<bool>>) {
@@ -58,6 +62,7 @@ fn a_live_refusal_reaps_the_exact_child_before_returning_no_pipes() {
         &[],
         usize::MAX,
         &|| Some(BY),
+        unused_lock(),
         |child| {
             pid = child;
             false
@@ -73,9 +78,14 @@ fn a_live_refusal_reaps_the_exact_child_before_returning_no_pipes() {
 #[test]
 fn a_failed_start_or_first_footprint_never_reaches_admission() {
     for (exe, limit) in [("/nonexistent/worker", usize::MAX), ("/bin/cat", 0)] {
-        let result = start_with(Path::new(exe), &[], limit, &|| Some(BY), |_| {
-            panic!("must not reach the live check")
-        });
+        let result = start_with(
+            Path::new(exe),
+            &[],
+            limit,
+            &|| Some(BY),
+            unused_lock(),
+            |_| panic!("must not reach the live check"),
+        );
         assert!(result.is_err());
     }
 }
@@ -89,6 +99,7 @@ fn an_expired_start_does_not_hand_out_pipes() {
         &[],
         usize::MAX,
         &|| (!cancelled.cancelled()).then_some(BY),
+        unused_lock(),
         |child| {
             pid = child;
             cancelled.cancel();
@@ -103,9 +114,91 @@ fn an_expired_start_does_not_hand_out_pipes() {
 }
 
 #[test]
+fn picture_spawn_resets_an_ignored_and_blocked_cpu_signal() {
+    signal_fixture(b'P');
+}
+
+const SIGNAL_ARGS: [&str; 4] = [
+    "--exact",
+    "platform::unix::contained::tests::picture_signal_entry",
+    "--ignored",
+    "--nocapture",
+];
+
+fn signal_fixture(role: u8) {
+    let ContainedChild {
+        mut stdin,
+        mut stdout,
+        end,
+    } = start_with(
+        &std::env::current_exe().unwrap(),
+        &SIGNAL_ARGS.map(OsStr::new),
+        usize::MAX,
+        &|| Some(BY),
+        unused_lock(),
+        |_| true,
+    )
+    .unwrap();
+    stdin.write_all(&[role]).unwrap();
+    assert!(end.ended_within(BY));
+    let mut output = String::new();
+    stdout.read_to_string(&mut output).unwrap();
+    assert!(end.succeeded() && output.contains("1 passed"), "{output}");
+}
+
+#[test]
+#[ignore = "isolated entries for cargo test -p kumochi-shell-core picture_spawn_resets"]
+fn picture_signal_entry() {
+    if !std::env::args_os().skip(1).eq(SIGNAL_ARGS) {
+        return;
+    }
+    let mut role = [0];
+    std::io::stdin().read_exact(&mut role).unwrap();
+    let mut mask = 0;
+    if role == *b"P" {
+        for signal in [libc::SIGXCPU, libc::SIGUSR1] {
+            // SAFETY: only this isolated parent changes dispositions, to a standard constant.
+            let previous = unsafe { libc::signal(signal, libc::SIG_IGN) };
+            assert_ne!(previous, libc::SIG_ERR);
+            // SAFETY: the initialized Darwin signal set is writable and the signal is valid.
+            assert_eq!(unsafe { libc::sigaddset(&raw mut mask, signal) }, 0);
+        }
+        // SAFETY: mask is initialized; no previous mask requested.
+        let result = unsafe {
+            libc::pthread_sigmask(libc::SIG_BLOCK, &raw const mask, std::ptr::null_mut())
+        };
+        assert_eq!(result, 0);
+        signal_fixture(b'C');
+    } else {
+        assert_eq!(role, *b"C");
+        // SAFETY: a null input reads this thread's mask into a writable set.
+        let result =
+            unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, std::ptr::null(), &raw mut mask) };
+        assert_eq!(result, 0);
+        for (signal, expected) in [
+            (libc::SIGXCPU, libc::SIG_DFL),
+            (libc::SIGUSR1, libc::SIG_IGN),
+        ] {
+            // SAFETY: the disposable child inspects each previous disposition by installing ignore.
+            assert_eq!(unsafe { libc::signal(signal, libc::SIG_IGN) }, expected);
+            // SAFETY: mask is initialized and the signal is valid.
+            let blocked = unsafe { libc::sigismember(&raw const mask, signal) };
+            assert_eq!(blocked != 0, signal == libc::SIGUSR1);
+        }
+    }
+}
+
+#[test]
 fn a_real_exchange_needs_a_clean_exit_and_reaps_once() {
+    use std::os::fd::AsRawFd as _;
     let mut pid = 0;
-    let command = "test ! -e /dev/fd/3 && read -r line && printf '%s' \"$line\"";
+    let scratch = crate::scratch::dir("picture-child");
+    let path = scratch.join("lock");
+    let witness = File::create(&path).unwrap();
+    let lock = File::open(path).unwrap();
+    lock.try_lock_shared().unwrap();
+    let source = lock.as_raw_fd();
+    let command = "read -r line && test ! -e /dev/fd/3 && test -f /dev/fd/4 && test ! -e /dev/fd/5 && printf '%s' \"$line\"";
     let ContainedChild {
         mut stdin,
         mut stdout,
@@ -115,15 +208,21 @@ fn a_real_exchange_needs_a_clean_exit_and_reaps_once() {
         &[OsStr::new("-c"), OsStr::new(command)],
         usize::MAX,
         &|| Some(BY),
+        lock,
         |child| {
             pid = child;
             true
         },
     )
     .expect("bounded stand-in");
+    assert!(
+        matches!(witness.try_lock(), Err(std::fs::TryLockError::WouldBlock)),
+        "the worker must hold the lock inherited from fd {source}"
+    );
     stdin.write_all(b"hello\n").expect("send request");
     assert!(end.ended_within(BY));
     assert!(end.succeeded());
+    witness.try_lock().expect("exit released the child's share");
     let stop = Stop {
         deadline: Instant::now() + BY,
         cancel: Cancel::new(),
@@ -152,6 +251,7 @@ fn a_lingering_or_unsuccessful_worker_cannot_confirm_a_seal() {
             &[OsStr::new("-c"), OsStr::new(command)],
             usize::MAX,
             &|| Some(BY),
+            unused_lock(),
             |child| {
                 pid = child;
                 true
@@ -178,6 +278,7 @@ fn cancellation_during_exit_grace_and_concurrent_ends_do_not_publish() {
         &[OsStr::new("30")],
         usize::MAX,
         &|| Some(BY),
+        unused_lock(),
         |child| {
             pid = child;
             true
@@ -212,6 +313,7 @@ fn dropping_the_end_handle_retires_the_child_even_with_both_pipes_open() {
         &[],
         usize::MAX,
         &|| Some(BY),
+        unused_lock(),
         |child| {
             pid = child;
             true
@@ -234,7 +336,7 @@ fn a_live_process_over_budget_is_ended_without_a_pipe_deadline() {
     let spawn = kumochi_process::spawn_lock();
     let (_pipes, ends) = pair::pairs().expect("socket pairs");
     let mut child = Darwin::new(Path::new("/bin/cat"), &[], ends).expect("stand-in");
-    let pid = child.spawn_picture().expect("child");
+    let pid = child.spawn_picture(&unused_lock()).expect("child");
     drop(spawn);
     let reaped_status = Arc::new(OnceLock::new());
     let mut owner = Owner {
@@ -264,7 +366,7 @@ fn zero_footprint_waits_for_a_late_clean_exit_without_sampling_again() {
     let spawn = kumochi_process::spawn_lock();
     let (pipes, ends) = pair::pairs().expect("socket pairs");
     let mut child = Darwin::new(Path::new("/bin/cat"), &[], ends).expect("stand-in");
-    let pid = child.spawn_picture().expect("child");
+    let pid = child.spawn_picture(&unused_lock()).expect("child");
     drop(spawn);
     let status = Arc::new(OnceLock::new());
     let mut owner = Owner {
@@ -341,6 +443,7 @@ fn both_blocked_directions_wake_on_cancel_or_timeout() {
             &[OsStr::new("30")],
             usize::MAX,
             &|| Some(BY),
+            unused_lock(),
             |child| {
                 pid = child;
                 true

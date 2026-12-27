@@ -25,7 +25,7 @@ use nsh_core::element::{
     Styled, View, cleanup, computed, effect, element_ref, on_key, pick_path_for, provide_context,
     px, request_animation_frame, signal, spawn, stored, untracked, view, when,
 };
-use nsh_core::file_dialog::{FileFilter, OpenDialog};
+use nsh_core::file_dialog::{FileFilter, OpenDialog, PickControl};
 
 use super::tasks_view::{self, TasksState};
 use super::typing_view::{self, EndShows, HeaderEnd, ICON_GAP, Presses};
@@ -175,7 +175,11 @@ impl ViewState {
     /// Opens the system's file window for one image, over the host whose picture button asked, and
     /// answers for `id`. With no such host it answers as one that couldn't open. The pick is
     /// revoked, and answered as cancelled, if that window goes first.
-    pub(super) fn pick_image(self, id: AttachId, natives: Sender<NativeEvent>) {
+    pub(super) fn pick_image(
+        self,
+        id: AttachId,
+        natives: Sender<NativeEvent>,
+    ) -> Option<PickControl> {
         let words = catalog();
         let picked = self.presses.with(|p| p.over.take()).map(|window| {
             let images = FileFilter::new(words.get(Text::AttachWindowTypes), IMAGE_FILES);
@@ -184,6 +188,7 @@ impl ViewState {
                 .filter(images);
             pick_path_for(&window, dialog)
         });
+        let cancel = picked.as_ref().map(nsh_core::element::OwnedPath::control);
         drop(spawn(async move {
             let answer = match picked {
                 None => FilePicked::Failed,
@@ -198,6 +203,7 @@ impl ViewState {
                 .await
                 .ok();
         }));
+        cancel
     }
 
     /// Custody's tells for one editor: a box's or a card's reply field.

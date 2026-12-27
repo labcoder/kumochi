@@ -184,6 +184,7 @@ struct Store {
     /// same thread can be read again.
     stretch: Stretch,
     turns: u64,
+    paused: bool,
     running: Option<Cancel>,
     /// Drawings in a row that found the worker's slot taken.
     busy: u8,
@@ -216,6 +217,9 @@ impl Store {
     }
 
     fn settled(&self, source: &Written, form: Form) -> bool {
+        if self.paused {
+            return true;
+        }
         let empty = |kept: &Kept| kept.source == *source && kept.shown.image.is_none();
         self.drawn(source, form) || self.given_up(source) && !self.kept.iter().any(empty)
     }
@@ -296,6 +300,7 @@ impl Pictures {
             hasher: RandomState::new(),
             stretch: Stretch::default(),
             turns: 0,
+            paused: false,
             running: None,
             busy: 0,
             starved: false,
@@ -557,11 +562,20 @@ impl Pictures {
         self.change();
     }
 
+    pub(super) fn erase_status(self, status: kumochi_shell_core::runs::EraseStatus) {
+        let paused = crate::platform::erase::inert(status);
+        self.reset_if(|store| std::mem::replace(&mut store.paused, paused) != paused);
+    }
+
     /// Follows the conversation to `stretch`: anything from an earlier one is dropped, and its
     /// drawing ended, whose answer is then dropped too. Returns whether there was one to leave.
     pub(super) fn follow(self, stretch: Stretch) -> bool {
+        self.reset_if(|store| std::mem::replace(&mut store.stretch, stretch) != stretch)
+    }
+
+    fn reset_if(self, changed: impl FnOnce(&mut Store) -> bool) -> bool {
         let left = self.0.with(|store| {
-            if std::mem::replace(&mut store.stretch, stretch) == stretch {
+            if !changed(store) {
                 return false;
             }
             store.turns += 1;

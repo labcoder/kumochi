@@ -973,6 +973,10 @@ speech-model choice survives a crash. Every start reads the markers under the pr
 the store, the settings or the vault open. A marker that can't be read or trusted, or markers for
 both choices, refuse the start; they never read as "nothing owed".
 
+On Mac each attempt first takes the [pictures lock](processes.md#picture-work-and-delete-everything)
+exclusively through the held Support folder. A busy, unsafe or replaced lock leaves the erase
+incomplete under Other profile files, including when only marker removal remains.
+
 ```mermaid
 flowchart TD
     A[Profile lock held] --> B{Marker?}

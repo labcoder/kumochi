@@ -55,12 +55,25 @@ fn the_jpeg_sealed_from_a_single_read_is_exactly_the_one_sent() {
         deadline: Instant::now() + SEAL_TIME,
         cancel: ask.cancel,
     };
-    let input = intake::load(&path, &stop).unwrap();
+    let lock = dir.join("picture.lock");
+    let witness = std::fs::File::create(&lock).unwrap();
+    let input = intake::load(&path, &stop, move || {
+        let share = std::fs::File::open(lock)?;
+        share.try_lock_shared()?;
+        Ok(share)
+    })
+    .unwrap();
     std::fs::remove_file(&path).unwrap();
-    assert_eq!(&*input, gif);
+    assert_eq!(&*input.0, gif);
+    assert!(matches!(
+        witness.try_lock(),
+        Err(std::fs::TryLockError::WouldBlock)
+    ));
 
     let mut request = Vec::new();
-    write_request(&mut request, ask.fit, &input).unwrap();
+    write_request(&mut request, ask.fit, &input.0).unwrap();
+    drop(input);
+    witness.try_lock().unwrap();
     let mut reply = Vec::new();
     serve(&mut request.as_slice(), &mut reply).unwrap();
     let sealed = read_reply_in(&mut reply.as_slice(), ask.fit, excluded)

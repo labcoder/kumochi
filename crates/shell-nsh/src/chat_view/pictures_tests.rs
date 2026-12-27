@@ -997,6 +997,23 @@ fn an_erase_keeps_no_picture_even_while_hidden() {
 }
 
 #[test]
+fn erase_drops_a_late_drawing_and_starts_nothing_until_refused() {
+    use kumochi_shell_core::runs::{EraseStatus, Refusal};
+
+    let mut m = Mounted::new(&[&fenced(SVG)]);
+    let out = m.next();
+    m.tell(|conversation, _| conversation.erase_status(EraseStatus::Requesting));
+    assert!(out.cancel.cancelled());
+    m.answer(out, picture([40, 20], None));
+    assert!(m.images.is_empty());
+    m.asks_nothing();
+    m.tell(|conversation, _| conversation.erase_status(EraseStatus::Refused(Refusal::Busy)));
+    let again = m.next();
+    m.answer(again, picture([40, 20], None));
+    assert_eq!(m.images.len(), 1);
+}
+
+#[test]
 fn a_drawing_cancelled_by_leaving_never_lands_on_coming_back() {
     let mut m = Mounted::new(&[&fenced(SVG)]);
     let out = m.next();
