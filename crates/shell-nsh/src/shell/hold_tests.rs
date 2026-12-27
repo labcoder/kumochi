@@ -1441,17 +1441,7 @@ fn a_hold_s_log_lines_carry_only_fixed_words() {
         // Heard and released, its words on their way back, and its microphone's receipt wrong.
         let (mut shell, _heard) = ready(now, settings());
         let join = listening_at(&mut shell, G1, pointer, now);
-        let end = HoldKey::End {
-            gesture: G1,
-            reason: HoldEnd::Released,
-            released_at: now,
-            qpc: 3,
-            pointer,
-            display: None,
-            held: TalkHeld::default(),
-            continuous: true,
-        };
-        key(&mut shell, end, now);
+        keys_up(&mut shell, now);
         shell.apply(LinkEvent::Data {
             generation: 1,
             bytes: 40,
