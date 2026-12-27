@@ -153,11 +153,23 @@ pub(in crate::startup) struct Ordinary {
 }
 
 impl Ordinary {
+    /// The one voice start. English spoken replies run in the brain, so a normal start offers it
+    /// even when `mode` has no speech worker.
     fn speech(&self, mode: platform::SpeechMode) -> Option<gate::SpeechStart> {
-        if mode == platform::SpeechMode::Off || self.mode != StartMode::Normal {
+        if self.mode != StartMode::Normal {
             return None;
         }
-        Some(Box::new(move |job| native_workers::late_speech(mode, job)))
+        Some(match mode {
+            platform::SpeechMode::Off => Box::new(|_| {
+                (
+                    crate::runtime::voice::absent(),
+                    crate::runtime::voice::absent(),
+                )
+            }),
+            platform::SpeechMode::Replies | platform::SpeechMode::Leaf => {
+                Box::new(move |job| native_workers::late_speech(mode, job))
+            }
+        })
     }
 
     /// Opens the profile custody lent, once its root passed the checks, with this start's replay.

@@ -515,10 +515,11 @@ the supervisor and input thread independently of spoken replies, and `start_repl
 Phonon's thread in the brain, which needs no worker process. Each handle travels with its
 own report receiver to `Brain::attach_voice`. It starts one installer and orders the receivers
 as `VoicePart::ALL`: speech input, spoken replies, GPU, multilingual. Reconnecting drains
-pending reports into the same installer before the opening view. Mac speech is off by default.
+pending reports into the same installer before the opening view.
 
-In a parent-bound start with speech enabled, the [helpers gate](processes.md#the-helpers-lock) can open after
-chat starts. One channel belongs to the brain for that start. Its connected loop takes
+The Mac app starts voice once the [helpers gate](processes.md#the-helpers-lock) opens, which can be
+after chat starts. Its speech workers are off by default, so only English spoken replies run. A drawing
+replay starts no voice. One channel belongs to the brain for that start. Its connected loop takes
 speech input and Supertonic's owner, each with its reports and either of them absent, and adds
 English spoken replies through the same `start_replies` as Windows. The GPU voice stays absent. A
 closed channel leaves voice absent.

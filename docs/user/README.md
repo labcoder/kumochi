@@ -98,7 +98,8 @@ If something gets in the way:
 - The shortcut is left Control + left Command, and Kumochi hears it only once you allow
   [Input Monitoring](shortcut.md#on-a-mac).
 - Sign-ins and keys are saved in the Keychain.
-- Not yet: screenshots, holding to talk, spoken replies, attaching images and Claude Code.
+- Not yet: screenshots, holding to talk, spoken replies except in English, attaching images and
+  Claude Code.
 
 ## The guide
 

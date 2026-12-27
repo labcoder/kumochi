@@ -1159,7 +1159,7 @@ The Settings section never opens a capture stream. A hold and Welcome's check op
 When it mounts, the root starts the scene dropper (`kumochi_scene::deferred`), then shell-core's
 link with `link::prepare` and `LinkStart::spawn`, the same link the GPUI shell runs, on its own
 threads. It uses `AudioSession::QueuedRequired`, and `shell::narration` picks what each pair asks:
-`Conducted` where the host speaks replies (`Host::VOICE_MODELS`, so Windows) and the shell draws,
+`Conducted` where the host speaks replies (`Host::VOICE_MODELS`) and the shell draws,
 otherwise `Plain`. On a `Conducted` pair a speech-start drawing step waits for its
 sentence ([narration](#the-drawing-owners-port), [languages](voice.md#a-spoken-run)). A shell that doesn't draw has no presenter to answer for a
 step, so narrated speech would end its pair. The rest is the GPUI shell's: output registration,
@@ -1464,7 +1464,7 @@ flowchart LR
   `NarrationReady` runs the owner's pass on the pair that sent it. A narration too busy to answer
   is waited for on the blocking pool (`Act::RetryNarration`), then `NarrationRetried` runs the
   pass again, on that same pair only. A refused update seals the pair and ends it once. Windows
-  asks for `Conducted` where it draws; the Mac asks for `Plain`, so none of this runs there.
+  and the Mac ask for `Conducted` where they draw.
 - **Not wired yet.** The plain escape, activity and run changes do nothing: this shell has no run
   state to update. Where it doesn't
   draw, the shell starts neither the drawing owner nor `text_profiles`, so it measures
