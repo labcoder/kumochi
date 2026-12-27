@@ -11,11 +11,29 @@ InstallDir "$LOCALAPPDATA\Programs\${PRODUCT_NAME}"
 InstallDirRegKey HKCU "${ENTRY_KEY}" "InstallLocation"
 RequestExecutionLevel user
 SetCompressor /FINAL /SOLID bzip2
+XPStyle on
+ManifestDPIAware true
+SetFont "Segoe UI" 9
+Icon "${ICON}"
+UninstallIcon "${ICON}"
+BrandingText " "
+ShowInstDetails nevershow
+ShowUninstDetails nevershow
+!include "${__FILEDIR__}\look.nsh"
+; These two change while Setup runs. Empty keeps NSIS's own.
+MiscButtonText "" "" "$CancelText" "$CloseText"
+; The headings name the page, so the title is the product's name alone.
+SubCaption 1 " "
+SubCaption 3 " "
+SubCaption 4 " "
+UninstallSubCaption 0 " "
+UninstallSubCaption 1 " "
+UninstallSubCaption 2 " "
 
-Page directory
-Page instfiles
+Page directory "" ShowFolder
+Page instfiles "" ShowInstall ShowInstalled
 UninstPage uninstConfirm "" un.ShowBox un.ReadBox
-UninstPage instfiles
+UninstPage instfiles "" un.ShowUninstall un.ShowUninstalled
 
 LoadLanguageFile "${NSISDIR}\Contrib\Language files\English.nlf"
 !include "${__FILEDIR__}\..\..\locales\en\installer.nsh"
@@ -37,6 +55,8 @@ Var New
 ; The uninstaller's box, and whether it was ticked. A silent uninstall has neither.
 Var DeleteBox
 Var DeleteData
+; The done page's box. A silent Setup has none.
+Var OpenBox
 
 ; Every file but the brain, which Uninstall keeps until last.
 !macro PayloadButBrain operation
@@ -187,6 +207,56 @@ Function OverlapsProfile
   Pop $3
 FunctionEnd
 
+!insertmacro Look "" ".onGUIInit"
+!insertmacro Look "un." "un.onGUIInit"
+
+Function ShowFolder
+  StrCpy $CloseText "$(FinishButton)"
+  Push "$(SetupHeading)"
+  Call ShowPage
+  !insertmacro PlaceControl $Page 1020 28 238 524 58
+  !insertmacro PlaceControl $Page 1001 451 254 88 28
+  !insertmacro PlaceControl $Page 1023 28 313 524 16
+  !insertmacro PlaceControl $Page 1024 28 329 524 16
+  !insertmacro Colour $Page 1020 000000 ${CREAM}
+  !insertmacro Colour $Page 1001 "" ${CREAM}
+  !insertmacro Colour $Page 1023 000000 ${CREAM}
+  !insertmacro Colour $Page 1024 000000 ${CREAM}
+  !insertmacro PlaceControl $Page 1019 41 256 401 24
+  ; The field had scrolled to the path's end while it was narrow.
+  SendMessage $1 ${EM_SETSEL} 0 0
+FunctionEnd
+
+Function ShowInstall
+  Push "$(InstallHeading)"
+  Call ShowWork
+FunctionEnd
+
+Function ShowInstalled
+  IfAbort stopped
+    StrCpy $6 "$(OpenApp)"
+    !insertmacro AddBox 234
+    StrCpy $OpenBox $6
+    SendMessage $OpenBox ${BM_SETCHECK} ${BST_CHECKED} 0
+    Push "$(DoneHeading)"
+    Push "done"
+    Goto show
+  stopped:
+    Push "$(StoppedHeading)"
+    Push "failed"
+  show:
+  Call ShowEnd
+FunctionEnd
+
+; Runs when the person leaves the done page.
+Function .onInstSuccess
+  StrCmp $OpenBox "" silent
+  SendMessage $OpenBox ${BM_GETCHECK} 0 0 $0
+  StrCmp $0 ${BST_CHECKED} 0 silent
+    Exec '"$INSTDIR\${SHELL_EXE}"'
+  silent:
+FunctionEnd
+
 Function .onVerifyInstDir
   Call OverlapsProfile
   StrCmp $1 1 invalid
@@ -313,48 +383,53 @@ Section
     Goto done
   open:
     MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(StillOpen)" /SD IDCANCEL IDRETRY closed
+    StrCpy $Reason "$(StoppedOpen)"
     Goto failed
   other_account:
-    MessageBox MB_OK|MB_ICONSTOP "$(OtherAccount)" /SD IDOK
+    StrCpy $Reason "$(OtherAccount)"
+    MessageBox MB_OK|MB_ICONSTOP "$Reason" /SD IDOK
     Goto failed
   unavailable:
-    MessageBox MB_OK|MB_ICONSTOP "$(InstallDirectoryExists)" /SD IDOK
+    StrCpy $Reason "$(InstallDirectoryExists)"
+    MessageBox MB_OK|MB_ICONSTOP "$Reason" /SD IDOK
     Goto failed
   halfway:
-    MessageBox MB_OK|MB_ICONSTOP "$(UpdateFilesRemain)" /SD IDOK
+    StrCpy $Reason "$(UpdateFilesRemain)"
+    MessageBox MB_OK|MB_ICONSTOP "$Reason" /SD IDOK
   failed:
     SetErrorLevel 2
     Abort
   done:
 SectionEnd
 
-; Turns a place on the page $0, in dialog units, into pixels in $2 to $5.
-!macro PagePixels x y width height
-  System::Call '*(i ${x}, i ${y}, i ${width}, i ${height}) p .r1'
-  System::Call 'user32::MapDialogRect(p r0, p r1)'
-  System::Call '*$1(i .r2, i .r3, i .r4, i .r5)'
-  System::Free $1
-!macroend
-
-!macro MoveControl id x y width height
-  !insertmacro PagePixels ${x} ${y} ${width} ${height}
-  GetDlgItem $1 $0 ${id}
-  System::Call 'user32::SetWindowPos(p r1, p 0, i r2, i r3, i r4, i r5, i 0x14)'
-!macroend
-
-; Makes room for the page's text (1006) above the folder (1029 and 1000), and adds the box below it: a
-; visible child (0x50000000) that Tab reaches (0x10000) and that ticks itself (3).
+; The page that asks: the box is below the folder (1029 and 1000).
 Function un.ShowBox
-  FindWindow $0 "#32770" "" $HWNDPARENT
-  !insertmacro MoveControl 1006 25 0 241 56
-  !insertmacro MoveControl 1029 0 66 55 8
-  !insertmacro MoveControl 1000 56 64 209 12
-  !insertmacro PagePixels 25 86 241 12
+  StrCpy $CloseText "$(CloseButton)"
+  Push "$(UninstallHeading)"
+  Call un.ShowPage
+  !insertmacro PlaceControl $Page 1029 28 260 106 16
+  !insertmacro PlaceControl $Page 1000 136 256 416 24
+  !insertmacro Colour $Page 1029 000000 ${CREAM}
   StrCpy $6 "$(DeleteData)"
-  System::Call 'user32::CreateWindowExW(i 0, w "BUTTON", w r6, i 0x50010003, i r2, i r3, i r4, i r5, p r0, p 0, p 0, p 0) p .r1'
-  StrCpy $DeleteBox $1
-  SendMessage $0 ${WM_GETFONT} 0 0 $2
-  SendMessage $DeleteBox ${WM_SETFONT} $2 1
+  !insertmacro AddBox 299
+  StrCpy $DeleteBox $6
+FunctionEnd
+
+Function un.ShowUninstall
+  Push "$(UninstallingHeading)"
+  Call un.ShowWork
+FunctionEnd
+
+Function un.ShowUninstalled
+  IfAbort stopped
+    Push "$(UninstalledHeading)"
+    Push "ready"
+    Goto show
+  stopped:
+    Push "$(UninstallStoppedHeading)"
+    Push "failed"
+  show:
+  Call un.ShowEnd
 FunctionEnd
 
 Function un.ReadBox
@@ -473,15 +548,18 @@ Section "Uninstall"
     SetErrorLevel 2
     Goto done
   refuse:
-    MessageBox MB_OK|MB_ICONSTOP "$(InstallRecordMissing)" /SD IDOK
+    StrCpy $Reason "$(InstallRecordMissing)"
+    MessageBox MB_OK|MB_ICONSTOP "$Reason" /SD IDOK
     SetErrorLevel 2
     Abort
   other_account:
-    MessageBox MB_OK|MB_ICONSTOP "$(OtherAccount)" /SD IDOK
+    StrCpy $Reason "$(OtherAccount)"
+    MessageBox MB_OK|MB_ICONSTOP "$Reason" /SD IDOK
     SetErrorLevel 2
     Abort
   failed:
-    MessageBox MB_OK|MB_ICONSTOP "$(UninstallFilesRemain)" /SD IDOK
+    StrCpy $Reason "$(UninstallFilesRemain)"
+    MessageBox MB_OK|MB_ICONSTOP "$Reason" /SD IDOK
     SetErrorLevel 2
     Abort
   done:

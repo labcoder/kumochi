@@ -135,6 +135,24 @@ Setup again on the same folder repairs that. The uninstaller goes first because 
 brain could remove the app and say nothing of the connections. Setup never runs `Uninstall.exe`, and neither may an
 updater: moving to a new version must not remove what an uninstall removes.
 
+**The pages.** `xtask/windows/look.nsh` lays one sky under NSIS's own pages, with Windows' own controls on
+it, so the keyboard and screen readers work as in any dialog. The page that shows the progress turns into the
+last one when the work ends. Four rules keep it whole:
+
+- The sky is the first control of the window, so Windows paints it before the rest. After a word or a picture
+  changes, the whole window is painted again.
+- From y 226 down the sky is one colour, `CREAM`. Check boxes, group captions and buttons paint their own
+  background, so they sit there and get the same one.
+- Places are pixels at 100% times the display's scale. NSIS's own dialog units don't scale evenly.
+- With high contrast on when Setup starts, or a picture that can't be drawn, there is no picture and Windows
+  picks every colour. The picture and the words' colours always go together.
+
+The pictures in `assets/setup` are the sky and four Kumos on a clear background, at 100, 150 and 200%.
+Windows' GDI+ puts them together at the display's scale. A new picture keeps its name and size.
+
+The last page's **Open Kumochi** box is ticked, and starts the shell when the person chooses Finish. It's the
+only program Setup starts; a silent Setup starts none.
+
 Run `Uninstall.exe` from the installation directory to remove
 the files Setup owns and the profile's connections. The uninstaller refuses an absent or mismatched
 install record and leaves unrelated files in place.

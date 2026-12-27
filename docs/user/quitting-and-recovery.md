@@ -24,7 +24,8 @@ Quit Kumochi, run the new `Kumochi-Setup.exe` and choose the folder Kumochi is a
 suggests the one you installed last. If you browse and Setup adds `\Kumochi` to it, leave that: Setup
 finds the copy there. Your chats, settings and connections stay. If Setup says some files couldn't be
 replaced, or Kumochi doesn't open afterwards, run Setup again on the same folder. Don't go back to an
-older Setup: an older Kumochi may not open chats a newer one has saved.
+older Setup: an older Kumochi may not open chats a newer one has saved. When Setup is done it opens
+Kumochi, unless you untick **Open Kumochi**.
 
 ## Uninstalling on Windows
 
