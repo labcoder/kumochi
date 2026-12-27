@@ -573,3 +573,153 @@ fn an_esc_retires_the_open_visits_previews() {
     chat.shell.chat_settle(Instant::now());
     chat.assert_preview_retired(key, request);
 }
+
+/// A drawing that outlasts its answer (OSC-2089): the box's Stop is there for it, and a send isn't.
+mod drawing {
+    use kumochi_shell_core::presenter::fixture::step;
+
+    use super::*;
+    use crate::drawing::tests::{Jobs, queued};
+    use crate::platform::shell::drawing_tests::prepare;
+
+    const OLD: (RunId, SceneId) = (RunId(5), SceneId(10));
+    const NEW: (RunId, SceneId) = (RunId(6), SceneId(11));
+
+    impl Opened {
+        fn drawing(jobs: &Jobs) -> Self {
+            let (painter, _stage) = stage::painter();
+            let mut chat = chat_open_with(|link| {
+                let drawings = Drawings::new(staged(), painter, queued(jobs), system_dark);
+                Shell::drawing(link, drawings)
+            });
+            chat.shell.apply(LinkEvent::ScenesV1 {
+                generation: 1,
+                scenes: Bounded::default(),
+            });
+            chat
+        }
+
+        /// `run`'s answer ends with its drawing's one step still to prepare, which then moves for a
+        /// second.
+        fn outlasted(&mut self, (run, id): (RunId, SceneId)) {
+            let moving = step(
+                r#"{"step":{"id":"motion","put":[{"shape":{"id":"r","kind":"rect","box":[0,0,10,10],"enter":"none"}},{"anim":{"target":"r","track":"x","keys":[[0,0],[1000,100]]}}]}}"#,
+            );
+            let commit = DataToShell::SceneStepCommit {
+                run,
+                scene: id,
+                index: 0,
+                step: moving,
+                speech: None,
+            };
+            for event in [
+                run_state(1, run.0, Phase::Answering),
+                begin(1, id, 10),
+                scene(1, commit, 20),
+                run_state(1, run.0, Phase::Done),
+                LinkEvent::Data {
+                    generation: 1,
+                    message: DataToShell::RunEnd { run },
+                    bytes: 2,
+                },
+            ] {
+                self.shell.apply(event);
+            }
+            assert!(!self.shell.chat.runs().working(), "the answer is over");
+        }
+
+        fn shows_stop(&mut self, now: Instant) -> bool {
+            self.shell.chat_settle(now);
+            let shown = self.shell.composer_for_tests();
+            shown.expect("the view was told a composer").stop.is_some()
+        }
+
+        /// The runs whose drawing moves now.
+        fn moving(&self) -> Vec<RunId> {
+            let Scenes::Drawn(drawings) = &self.shell.scenes else {
+                panic!("a drawing shell");
+            };
+            drawings.presenter().moving_runs(Instant::now()).collect()
+        }
+
+        /// The runs the brain was told to stop, each with whether by its drawing.
+        fn stopped(&self) -> Vec<(RunId, bool)> {
+            (controls_of(&self.controls).into_iter())
+                .filter_map(|told| match told {
+                    ControlToBrain::StopScenes { run, .. } => Some((run, true)),
+                    ControlToBrain::Stop { run, .. } => Some((run, false)),
+                    _ => None,
+                })
+                .collect()
+        }
+    }
+
+    /// Mutations: show Stop only while a run works; count only a step on screen; leave Stop until
+    /// the next event that isn't the drawing's own wake.
+    #[test]
+    fn stop_shows_until_a_drawing_that_outlasts_its_answer_rests() {
+        let jobs = Jobs::default();
+        let mut chat = Opened::drawing(&jobs);
+        chat.outlasted(OLD);
+        assert!(chat.shows_stop(Instant::now()), "its step still waits");
+        prepare(&mut chat.shell, &jobs);
+        let now = Instant::now();
+        assert!(chat.shows_stop(now), "it moves");
+        let Scenes::Drawn(drawings) = &chat.shell.scenes else {
+            panic!("a drawing shell");
+        };
+        let rest = drawings.presenter().next_wake(now).expect("a wake at rest");
+        assert!(!chat.shows_stop(rest), "it rests");
+    }
+
+    /// Mutations: end the drawing as its next message goes; end only the new run; end the drawing
+    /// again with that run.
+    #[test]
+    fn a_send_leaves_the_drawing_and_one_stop_then_ends_both() {
+        let jobs = Jobs::default();
+        let mut chat = Opened::drawing(&jobs);
+        chat.outlasted(OLD);
+        prepare(&mut chat.shell, &jobs);
+        let _ = chat.send("What is that?");
+        assert_eq!(chat.moving(), [OLD.0], "the send leaves it");
+        chat.shell.apply(typed_state(NEW.0.0, 1, Phase::Thinking));
+        assert_eq!(chat.moving(), [OLD.0], "and so does its run");
+        assert_eq!(chat.stopped(), []);
+        let stop = chat.stop_press();
+        chat.ask(stop);
+        assert_eq!(chat.stopped(), [(OLD.0, true), (NEW.0, false)]);
+        assert_eq!(chat.moving(), []);
+        assert!(!chat.shows_stop(Instant::now()));
+    }
+
+    /// Mutation: end every drawing that moves as the press is delivered.
+    #[test]
+    fn a_stop_shown_for_one_drawing_leaves_a_newer_one() {
+        let jobs = Jobs::default();
+        let mut chat = Opened::drawing(&jobs);
+        chat.outlasted(OLD);
+        prepare(&mut chat.shell, &jobs);
+        let stop = chat.stop_press();
+        chat.outlasted(NEW);
+        prepare(&mut chat.shell, &jobs);
+        chat.ask(stop);
+        assert_eq!(chat.stopped(), [(OLD.0, true)]);
+        assert_eq!(chat.moving(), [NEW.0]);
+        assert!(chat.shows_stop(Instant::now()), "for the newer one");
+    }
+
+    /// A send asks before it stops another task's run, so the Stop shown for a drawing beside it
+    /// never does. Mutation: name the working task's run in the press.
+    #[test]
+    fn a_stop_for_a_drawing_leaves_another_tasks_run() {
+        let jobs = Jobs::default();
+        let mut chat = Opened::drawing(&jobs);
+        chat.outlasted(OLD);
+        prepare(&mut chat.shell, &jobs);
+        chat.shell.apply(run_state(2, NEW.0.0, Phase::Thinking));
+        let stop = chat.stop_press();
+        chat.ask(stop);
+        assert_eq!(chat.stopped(), [(OLD.0, true)]);
+        assert_eq!(chat.shell.chat.runs().stoppable(), Some(NEW.0));
+    }
+}

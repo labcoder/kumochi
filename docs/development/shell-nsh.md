@@ -2754,8 +2754,9 @@ sequenceDiagram
 The box sits under the conversation: the field, named and hinted "Message Kumo" (14/20, one line
 growing to six, then scrolling inside), then a row as tall as a compact button
 (`button::compact_height`), that ends in the talk keys while the
-box is empty, Send once it holds words, or Stop while this chat's own turn works or a hold waits
-on the speech it cut (another task's run leaves Send, which asks first); `Composer::trailing`
+box is empty, Send once it holds words, or Stop while this chat's own turn works, a drawing still
+moves or a hold waits on the speech it cut (another task's run and its drawing leave Send, which
+asks first); `Composer::trailing`
 picks one, and the three cross-fade in
 `LIGHT_MS`, the faded ones taking no press and hidden from screen readers. While the dock's keys
 aren't heard (`shortcut::heard_chord`: the `Report` has no `Keys` backend, or the keys were refused
@@ -2950,6 +2951,12 @@ answer), or with `TYPED_SCREEN` off.
   exact pair and run. A local stop keeps its retry budget and cannot end the pair. The pump
   still sends any owed run stop and scene cuts, but neither that send nor retirement queues a
   second speaker stop. A refused send still seals the pair.
+
+  A drawing can outlast its answer: the run ended, or Esc stopped only its voice. Stop shows until
+  it rests (`Presenter::moving_runs`), and the drawing's own frames and wakes settle the box then.
+  The press names the newest run the brain has named whose drawing moves, and `stop_drawings` ends
+  each one through that run, never a newer one, beside whatever run the press also stops. A send
+  leaves these drawings alone. While another task works, the press names neither its run nor its drawing.
 
   The next pump settle also ends a writing answer whose run is fenced, in Chat or a task.
   It keeps the partial text, lays it out as finished Markdown, shows Stopped and changes

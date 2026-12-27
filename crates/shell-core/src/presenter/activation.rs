@@ -494,28 +494,35 @@ impl Presenter {
     }
 
     pub fn live_work(&self, now: Instant) -> bool {
-        if self.frames.borrow().retirement.is_some() {
-            return true;
-        }
-        let open_run = |run| self.fenced.is_none_or(|f| run > f);
-        if self.lane.as_ref().is_some_and(|lane| {
-            lane.disposition == super::RunDisposition::Live && open_run(lane.run)
-        }) || self.held.iter().any(|(frame, _, disposition)| {
-            disposition.live()
-                && matches!(&**frame, DataToShell::SceneStepCommit { run, .. } if open_run(*run))
-        }) {
-            return true;
-        }
-        self.scenes.values().any(|scene| {
-            if scene.cut != Cut::Open || scene.skipping {
-                return false;
-            }
-            scene.running.is_some()
-                || !scene.ready.is_empty()
-                || !scene.queue.is_empty()
-                || scene.activation.installed.is_some_and(|installed| {
-                    open_run(installed.run) && !scene.view.at_rest(scene.activation.time(now))
-                })
-        })
+        self.frames.borrow().retirement.is_some() || self.moving_runs(now).next().is_some()
+    }
+
+    /// The runs whose drawing moves at `now` or has a step waiting, in no order and with repeats.
+    pub fn moving_runs(&self, now: Instant) -> impl Iterator<Item = RunId> + '_ {
+        let open_run = |run: &RunId| self.fenced.is_none_or(|f| *run > f);
+        let retiring = (self.frames.borrow().retirement.as_ref()).and_then(|retired| retired.run);
+        let lane = (self.lane.as_ref())
+            .filter(|lane| lane.disposition == super::RunDisposition::Live)
+            .map(|lane| lane.run);
+        let held = (self.held.iter())
+            .filter(|(_, _, disposition)| disposition.live())
+            .filter_map(|(frame, ..)| match &**frame {
+                DataToShell::SceneStepCommit { run, .. } => Some(*run),
+                _ => None,
+            });
+        let scenes = (self.scenes.values())
+            .filter(|scene| scene.cut == Cut::Open && !scene.skipping)
+            .flat_map(move |scene| {
+                let shown = scene.activation.installed.filter(|installed| {
+                    open_run(&installed.run) && !scene.view.at_rest(scene.activation.time(now))
+                });
+                (scene.running.iter().map(|work| work.run))
+                    .chain(scene.ready.iter().map(|work| work.run))
+                    .chain(scene.queue.iter().map(|work| work.run))
+                    .chain(shown.map(|installed| installed.run))
+            });
+        (retiring.into_iter())
+            .chain(lane.into_iter().chain(held).filter(open_run))
+            .chain(scenes)
     }
 }
