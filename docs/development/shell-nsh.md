@@ -3917,6 +3917,11 @@ and goes on, so that one picture doesn't go; the words still do.
 - A typing open that is only `Asked`, or a close awaiting its hidden receipt, refuses a capture;
   a shown panel is covered with the rest,
   and a shown panel the UI thread can't find fails the lease. The quit refuses every capture.
+- A file window has no exclusion slot. The pump refuses capture from the picture button's
+  accepted press until the matching answer. If the native request can't prove retirement,
+  the pick fails and capture stays off for the session, not Chat. In the other direction,
+  the button and the pump refuse a pick during acquisition, a grant or a still-published
+  capture, even after revocation. Restoration alone doesn't hold the button off.
 - Kumo's own window is covered while he sits in it. [His puffs' sheet](kumo.md#the-puff-trail)
   has no slot, so a capture and [his pull](kumo.md#the-pull) refuse each other.
 - Typing and host handoffs do not open a new surface while a published capture can still take a

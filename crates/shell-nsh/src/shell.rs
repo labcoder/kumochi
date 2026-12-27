@@ -603,6 +603,7 @@ impl Shell {
 
     fn end(&mut self, act: Act) -> Option<Act> {
         self.voice.quit();
+        self.images_quit();
         self.hold_quit();
         self.check_end();
         let released = self.grants_quit();

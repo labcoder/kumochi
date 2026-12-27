@@ -80,7 +80,7 @@ pub(crate) enum Refusal {
     TypingChanging,
     /// The open window's exclusion has not been proved across native restore.
     WindowUnproved,
-    /// The UI thread stopped answering: final.
+    /// A native route could no longer prove exclusion: final.
     RouteLost,
     /// No open connection.
     NoSession,
@@ -101,7 +101,7 @@ pub(crate) struct Capture {
     published: Option<Published>,
     /// The instant the pump was last asked to tick at.
     woken: Option<Instant>,
-    /// The UI thread stopped answering: final.
+    /// A native route could no longer prove exclusion: final.
     lost: bool,
 }
 
@@ -268,8 +268,14 @@ impl Capture {
             (Op::Exclude, _) => self.exclusion.excluded(ask.id, done, now),
             (Op::Restore, _) => self.exclusion.restored(ask.id, done),
         }
+        if reply == Reply::Lost {
+            self.route_lost();
+        }
+    }
+
+    pub(crate) fn route_lost(&mut self) {
         // Once: a stale ask's loss ends a granted lease too, and a restore asked again can't loop.
-        if reply == Reply::Lost && !std::mem::replace(&mut self.lost, true) {
+        if !std::mem::replace(&mut self.lost, true) {
             self.revoke();
         }
     }
@@ -340,6 +346,10 @@ impl Capture {
         self.published
             .as_ref()
             .is_some_and(|capture| capture.until.is_none_or(|until| now < until))
+    }
+
+    pub(crate) fn blocks_picker(&self, now: Instant) -> bool {
+        matches!(self.stand(), Stand::Acquiring | Stand::Granted) || self.has_published_capture(now)
     }
 
     /// Notes a written `ScreenRelease` or pictured typed turn. Its stamp precedes lease
