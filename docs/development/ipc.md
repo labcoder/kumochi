@@ -526,9 +526,10 @@ length or payload.
 - `BeginAnthropicKeyCheck { request, target }` starts an attempt against the saved
   revision `target` (`None` when no key is saved).
 - `SubmitAnthropicKey { request }` is the marker for one private frame that follows it
-  directly on the control pipe. Until the brain can receive one, its reader ends the
-  pair on a marker, because the frame that follows can't be skipped. The erase-maintenance
-  reader never receives one, so it ends that connection on a marker the same way.
+  directly on the control pipe. The pair's reader takes that frame straight after the
+  marker when the attempt armed it (accounts.md); any other marker ends the pair, because
+  the frame that follows can't be skipped. The erase-maintenance reader never receives
+  one, so it ends that connection on a marker.
 - `CommitAnthropicKey { request }` saves the checked key. It is the only step that
   changes the key's route, so it is the only one that ends a hold.
 - `CancelAnthropicKeyCheck { request }` gives the attempt up.
@@ -538,8 +539,8 @@ length or payload.
   `PairUnsupported` is standing: the connection can't carry a key, and retrying on it
   can't help. Each `Failed` kind can pass.
 
-Today the brain answers every Begin with `Failed(Unavailable)` and ignores Commit and
-Cancel.
+The shipped build keeps key entry `Legacy`: the brain answers every Begin with
+`Failed(Unavailable)`, and Commit and Cancel find no attempt.
 
 ## Transport
 
@@ -1508,7 +1509,7 @@ readers can skip their fields. Neither bootstrap messages nor existing recorded 
 |---|---|---|
 | `DeleteThread` | Control, shell to brain | `thread`, `after_turns` (the `TextSubmit`s this connection queued before it), `resend` |
 | `ThreadDeleted` | Control, brain to shell | `thread`, `outcome` (`NotHidden`, `Hidden` or `Removed`), `last_run` |
-| `TurnRefused` | Control, brain to shell | `turn`, the `thread` the refused submit named, and the store's `reason` when it refused the turn (absent otherwise) |
+| `TurnRefused` | Control, brain to shell | `turn`, the `thread` the refused submit named, and an optional `reason` with no content: the store's when it refused the turn, or the cause of a refusal before a run that the person can act on (absent otherwise; it never says the shell stopped the turn) |
 | `TurnKept` | Control, brain to shell | `run`, and whether the store `kept` its turn. Appended as control tag 51. |
 | `ScenesRemoved` | Data, brain to shell | the deleted thread's visible scenes |
 
@@ -1890,8 +1891,9 @@ turn refused once, with `CaptureFailed` only if no frame answered the lease. A l
 retires it and owes nothing. A capture the worker refuses because the display changed or is
 mirrored, before its frame or after it, refuses its turn with `TurnRefused { reason }`: appended
 error keys 90 `ScreenDisplayChanged` and 91 `ScreenMirrored`, whose line the shell shows beside the
-words it gives back. Every other refusal of a screen turn before its run carries no reason, and
-the shell says only that the screen couldn't be included. At the seal the checks after the read
+words it gives back, unless the person stopped that turn in the shell before the refusal arrived:
+the stop wins, so the words come back, with their check when they are the untouched draft again, and nothing is said. Every other refusal of a screen turn before its run carries no reason, and
+the shell says only that the screen couldn't be included, again unless the person stopped that turn. At the seal the checks after the read
 run again (a stop or lapse,
 the offer and gate, the recipient on its read's sign-in), and the picture is handed to the turn,
 which is admitted as a typed turn is, then refused unless its thread isn't being deleted and its

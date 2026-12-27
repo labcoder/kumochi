@@ -49,6 +49,43 @@ pub(crate) fn claim_inherited() -> Result<InheritedFds, Unclaimed> {
     Err(Unclaimed)
 }
 
+/// Whether this system's screen worker runs as a leaf of its brain's helpers' job.
+pub(crate) const SCREEN_LEAF: bool = cfg!(target_os = "macos");
+
+/// No leaf runs here.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn screen_leaf() -> u8 {
+    super::UNAVAILABLE
+}
+
+/// Runs the screen worker as a leaf: takes descriptor 3, the admission socket its brain passed,
+/// once and before anything else in the process can own it, and serves only after admission.
+#[cfg(target_os = "macos")]
+#[expect(unsafe_code, reason = "takes only the inherited admission descriptor")]
+pub(crate) fn screen_leaf() -> u8 {
+    use std::os::fd::{FromRawFd as _, OwnedFd, RawFd};
+
+    use kumochi_brain::platform::{admits_parent_bound, serve_screen_leaf};
+    use kumochi_protocol::constants::ProductIdentity;
+
+    const ADMISSION: RawFd = 3;
+    if !admits_parent_bound(ProductIdentity::ACTIVE) {
+        return super::UNAVAILABLE;
+    }
+    // SAFETY: F_GETFD only reads the descriptor's flags; no memory is passed.
+    if unsafe { libc::fcntl(ADMISSION, libc::F_GETFD) } == -1 {
+        return super::REFUSED;
+    }
+    // SAFETY: 3 is open, and main calls this once, before anything in the process makes an
+    // owner for 3, so this handle is its only owner.
+    let socket = unsafe { OwnedFd::from_raw_fd(ADMISSION) };
+    if serve_screen_leaf(socket).is_ok() {
+        0
+    } else {
+        super::INCOMPLETE
+    }
+}
+
 #[cfg(speech_leaf_fixture)]
 #[expect(
     unsafe_code,

@@ -7,8 +7,10 @@ unavailable, the request says why without giving screenshot instructions. These 
 inserted after the history context budget is settled; the full request still has its wire size
 limit.
 
-`kumochid --screen` installs its separate screen log and location-only panic hook before serving
-stdin/stdout. It runs the hold protocol's loop (`screen/actor.rs`, below). Request contents and panic payloads never enter logs;
+On Windows `kumochid --screen` installs its separate screen log and location-only panic hook
+before serving stdin/stdout. On a Mac it is a leaf of the helpers' job: it takes the seat its
+brain admits it to before it serves, and opens no log ([processes.md](processes.md)). Either way
+it runs the hold protocol's loop (`screen/actor.rs`, below). Request contents and panic payloads never enter logs;
 transport failures and foreign errors are numeric codes, not foreign error strings.
 
 ```mermaid
@@ -26,8 +28,10 @@ The supervisor is the shared one in `supervise`, which also runs the speech work
 [voice.md](voice.md), "The speech worker"); this page gives the screen kind's numbers. The task
 owns the process, pending replies, request ids and crash history. The last request handle
 closing stops it. Pipe threads own their file ends; they end when their channels close and the
-worker terminates. The worker inherits exactly two handles through an explicit handle list and is
-created inside the brain job, never a run job. Closing the brain job kills it.
+worker terminates. On Windows the worker inherits exactly two handles through an explicit handle
+list and is created inside the brain job, never a run job; closing the brain job kills it. On a
+Mac it is started in the helpers' job, with its pipes and the two descriptors every leaf gets,
+its admission socket and the helpers lock, and is reaped with that job.
 
 Frames use the protocol's 256 KiB data cap before allocation. A request and a reply each carry
 serialized body bytes in ordered chunks starting at zero, with one request id throughout, under
@@ -327,8 +331,10 @@ never cross the pipe**. Only the hold's seal exports one image (below).
   first, then ScreenCaptureKit, loaded at runtime with a handle kept for the process's life, then
   the classes and selectors its captures use. Anything missing refuses `Unsupported`. The brain
   doesn't link ScreenCaptureKit, so it still launches on older systems. Opening reads no grant and
-  captures nothing. Display capture is built but not active, because the Mac worker route stays
-  unavailable. Other platforms refuse every capture as `Unsupported`.
+  captures nothing. Display capture is built but not active: the worker's route and its start
+  through the helpers' gate are in place ([processes.md](processes.md#the-helpers-lock)), and
+  no Mac build turns `DISPLAY_CAPTURE` on yet, so none starts. Other platforms refuse every
+  capture as `Unsupported`.
 - **macOS display capture.** It maps each active display onto physical pixels at its own whole
   scale, so a display's DPI is 96 times its own scale, whatever sits beside it. The mapping is
   `kumochi_protocol::geometry::quartz::displays`, the one the shell places with
@@ -751,13 +757,17 @@ a real page is measured.
 
 ## The brain's hold client
 
-`screen/client.rs` is the brain's side of the worker's loop, for one hold's frame. The brain
-starts its one screen worker with `HoldClient::start` and gives the client to screen holds. A
+`screen/client.rs` is the brain's side of the worker's loop, for one frame: a hold's, or a typed
+message's. On Windows the brain starts its one screen worker with `HoldClient::start` as it
+starts, and gives the client to screen holds. A Mac build that captures displays registers the
+start with the helpers' gate instead (`HoldClient::start_when_open`), so the client can arrive
+after the brain is serving: it comes through the brain's seat, and the offer is sent again
+then. A
 brain serving the screen marks replay starts it with `HoldClient::start_marks` instead, as the
 worker that generates its pictures. A
 worker that can't start doesn't stop the brain: screen holds get no client, so the gate reads
-`Unsupported` for the session, and voice holds go on as before. Only a screen hold's task calls
-the client. It speaks to the worker through the
+`Unsupported` for the session, and voice holds go on as before. Only a screen hold's task, or a
+typed message's capture, calls the client. It speaks to the worker through the
 shared supervisor as its own kind, `Holds`, with the screen worker's argument and caps, the
 actor's messages and the zeroing reply reader. The image gate also takes whether the platform
 captures a display, its `DISPLAY_CAPTURE`, so Windows offers screen holds and every other

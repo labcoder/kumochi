@@ -262,7 +262,7 @@ fn released(voice: &mut VoiceBox, now: Instant) {
     voice.shell.link.microphone_gate().release(G1);
     let end = HoldKey::End {
         gesture: G1,
-        cancelled: false,
+        reason: HoldEnd::Released,
         released_at: now,
         qpc: 3,
         pointer: None,
@@ -288,7 +288,7 @@ fn released(voice: &mut VoiceBox, now: Instant) {
 fn finish_cancelled(voice: &mut VoiceBox, now: Instant) {
     let end = HoldKey::End {
         gesture: G1,
-        cancelled: false,
+        reason: HoldEnd::Released,
         released_at: now,
         qpc: 3,
         pointer: None,

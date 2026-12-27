@@ -157,6 +157,12 @@ impl NativeKeys {
         self.blocked
     }
 
+    pub fn forget_released(&mut self, down: [bool; 2]) {
+        for (recorded, held) in self.down.iter_mut().zip(down) {
+            *recorded &= held;
+        }
+    }
+
     #[must_use]
     pub fn reset(&mut self, now: Instant) -> shortcut::Reduction {
         self.down = [false; 2];

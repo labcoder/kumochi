@@ -615,7 +615,7 @@ fn release(shell: &mut Shell, at: PhysicalPoint, now: Instant) {
 fn end(at: PhysicalPoint, released_at: Instant) -> HoldKey {
     HoldKey::End {
         gesture: G1,
-        cancelled: false,
+        reason: HoldEnd::Released,
         released_at,
         qpc: 3,
         pointer: Some(ReleasePointer(at)),
@@ -1321,7 +1321,7 @@ fn a_fenced_end_while_starting_stops_the_watch_and_sends_nothing() {
     let (mut shell, heard, _join, lease) = starting(now);
     let fenced = HoldKey::End {
         gesture: G1,
-        cancelled: true,
+        reason: HoldEnd::Cancelled,
         released_at: now,
         qpc: 4,
         pointer: None,
@@ -2358,7 +2358,7 @@ fn a_release_the_keys_read_discontinuous_sends_no_screen() {
     shell.link.microphone_gate().release(G1);
     let discontinuous = HoldKey::End {
         gesture: G1,
-        cancelled: false,
+        reason: HoldEnd::Released,
         released_at: now,
         qpc: 3,
         pointer: Some(ReleasePointer(ACROSS)),
@@ -5454,21 +5454,24 @@ enum Refills {
 
 /// Esc, or the box's Stop, after a pictured send was written and before its run is named: the person
 /// cancelled, so the words come back with their check and no line, and the next Send takes a fresh
-/// lease. The check never comes back to other words. Mutations: say the capture failed; say the
+/// lease. The check never comes back to other words. A refusal for the display that crossed the
+/// stop changes none of it: the person stopped it. Mutations: say the capture failed; say the
 /// words weren't sent; put the check back before the field answers; put it back over one ticked
-/// elsewhere; drop it unsaid there.
+/// elsewhere; drop it unsaid there; let a crossed refusal's reason speak.
 #[test]
 fn esc_after_a_pictured_send_went_brings_its_words_and_check_back_quietly() {
     use chat::boxed::{BoxInput, BoxTold};
+    use kumochi_protocol::message::ErrorKey;
     use kumochi_shell_core::custody::{Answer, Source};
 
-    for (panel, refills) in [
-        (false, Refills::Taken),
-        (true, Refills::Taken),
-        (true, Refills::TypedSince),
-        (true, Refills::Elsewhere),
+    for (panel, refills, crossed) in [
+        (false, Refills::Taken, None),
+        (true, Refills::Taken, None),
+        (true, Refills::Taken, Some(ErrorKey::ScreenDisplayChanged)),
+        (true, Refills::TypedSince, None),
+        (true, Refills::Elsewhere, None),
     ] {
-        let state = format!("panel: {panel}, {refills:?}");
+        let state = format!("panel: {panel}, {refills:?}, {crossed:?}");
         let now = Instant::now();
         let mut typed = typed_ready(now);
         typed.send_pictured(WORDS, now);
@@ -5508,7 +5511,7 @@ fn esc_after_a_pictured_send_went_brings_its_words_and_check_back_quietly() {
             generation: 1,
             turn: 1,
             thread: Some(ThreadId(1)),
-            reason: None,
+            reason: crossed.map(Into::into),
         });
         let told = typed.told_box(now);
         match (refills, &told[..]) {
