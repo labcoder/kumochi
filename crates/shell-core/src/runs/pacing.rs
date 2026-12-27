@@ -142,9 +142,6 @@ impl Pacing {
 
     /// The worker's level for this run. Before pacing begins it is only remembered.
     pub fn frontier(&mut self, level: Frontier, now: Instant) {
-        let (idle, started) = (self.idle(), self.started);
-        self.started = self.started.max(level.started);
-        self.finished = self.finished.max(level.finished);
         if self.state == State::Open {
             return;
         }
@@ -152,9 +149,12 @@ impl Pacing {
             self.open();
             return;
         }
-        if self.started > started {
+        let (idle, started) = (self.idle(), self.started);
+        if level.started > self.started {
+            self.started = level.started;
             self.busy_from = Some(now);
         }
+        self.finished = self.finished.max(level.finished);
         for (bits, level) in self.unspoken.iter_mut().zip(level.unspoken) {
             *bits |= level;
         }
@@ -177,25 +177,27 @@ impl Pacing {
         }
     }
 
-    /// `RunEnd`, or `ReplySpeech { spoken: false }`: no more text, or no more segments.
+    /// `RunEnd`: no more text.
     pub fn ended(&mut self) {
         self.open();
     }
 
-    /// Any stop of this run's speech. Sticky, whenever it arrives.
+    /// Any stop of this run's speech, or `ReplySpeech { spoken: false }`: what plays from here on may
+    /// not be all of its sentence. Sticky, whenever it arrives.
     pub fn stopped(&mut self) {
         self.lost = true;
         self.open();
     }
 
-    /// Where the sentence the voice last started stands in the delivered reply, also once a late
-    /// voice opened the run. None before the first, once speech stopped, and while the voice says
-    /// what isn't in the reply, as a drawing's line.
+    /// Where the sentence of `segment` stands in the delivered reply, also once a late voice opened
+    /// the run. None once speech stopped, and for what isn't in the reply, as a drawing's line.
     #[must_use]
-    pub fn saying(&self) -> Option<Range<usize>> {
-        let started = self.started.filter(|_| !self.lost)?;
+    pub fn sentence(&self, segment: SegmentId) -> Option<Range<usize>> {
+        if self.lost {
+            return None;
+        }
         let at = (self.ends)
-            .binary_search_by_key(&started, |&(id, _)| id)
+            .binary_search_by_key(&segment, |&(id, _)| id)
             .ok()?;
         let end = self.ends[at].1;
         let before = at.checked_sub(1).map_or(0, |before| self.ends[before].1);

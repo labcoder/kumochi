@@ -372,39 +372,35 @@ fn a_run_a_late_voice_opened_shows_everything_from_then_on() {
     }
 }
 
-/// Mutation: stop following the voice, or its sentences, once the run is open.
+/// Mutations: take no more sentences once the run is open; forget them at its end.
 #[test]
-fn the_sentence_being_said_is_followed_past_a_late_voice() {
+fn a_run_s_sentences_are_known_past_a_late_voice_and_its_end() {
     let t0 = Instant::now();
-    let mut pacing = spoken(t0);
-    assert_eq!(pacing.saying(), None, "before the first sound");
-    pacing.frontier(level(Some(0), Some(0)), t0);
-    assert_eq!(pacing.saying(), Some(0..5), "through the gap after it");
     let mut pacing = late(t0);
-    assert_eq!(pacing.saying(), Some(0..5), "no further than the voice");
-    pacing.frontier(level(Some(1), Some(0)), ms(t0, 1_600));
-    assert_eq!(pacing.saying(), Some(5..10));
+    assert_eq!(pacing.sentence(SegmentId(1)), Some(5..10));
     pacing.text(14, ms(t0, 1_700));
     pacing.segment(SegmentId(2), 14, ms(t0, 1_700));
     pacing.ended();
-    pacing.frontier(level(Some(2), Some(1)), ms(t0, 1_800));
-    assert_eq!(pacing.saying(), Some(10..14), "one announced since");
+    assert_eq!(
+        pacing.sentence(SegmentId(2)),
+        Some(10..14),
+        "one announced since"
+    );
 }
 
 /// Mutations: keep the last sentence for a drawing's line; start a sentence at the silent line
 /// before it; go on after a stop or a hint that can't be true.
 #[test]
-fn only_a_sentence_of_the_reply_is_being_said() {
+fn only_a_sentence_of_the_reply_has_a_place_in_it() {
     let t0 = Instant::now();
     let mut pacing = spoken(t0);
     pacing.text(18, t0);
     pacing.unsegmented(10..18, "");
     pacing.text(23, t0);
     pacing.segment(SegmentId(3), 23, t0);
-    pacing.frontier(level(Some(2), Some(1)), t0);
-    assert_eq!(pacing.saying(), None, "a drawing's line isn't in the reply");
-    pacing.frontier(level(Some(3), Some(2)), t0);
-    assert_eq!(pacing.saying(), Some(18..23));
+    let line = pacing.sentence(SegmentId(2));
+    assert_eq!(line, None, "a drawing's line isn't in the reply");
+    assert_eq!(pacing.sentence(SegmentId(3)), Some(18..23));
     let ends: [Case; 2] = [
         ("stopped", |pacing, _| pacing.stopped()),
         ("a wrong hint", |pacing, now| {
@@ -414,9 +410,10 @@ fn only_a_sentence_of_the_reply_is_being_said() {
     for (name, end) in ends {
         let mut pacing = pacing.clone();
         end(&mut pacing, t0);
-        assert_eq!(pacing.saying(), None, "{name}");
-        pacing.frontier(level(Some(4), Some(3)), t0);
-        assert_eq!(pacing.saying(), None, "{name}, for good");
+        pacing.segment(SegmentId(5), 23, t0);
+        for id in [3, 5] {
+            assert_eq!(pacing.sentence(SegmentId(id)), None, "{name}: {id}");
+        }
     }
 }
 

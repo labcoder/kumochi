@@ -11,6 +11,7 @@ use kumochi_protocol::message::{Phase, RunId, ThreadId};
 use kumochi_shell_core::link::Session;
 use kumochi_shell_core::presence::wanted::{Ending, Event as SurfaceEvent, PeekEvent};
 use kumochi_shell_core::runs::Shown;
+use kumochi_shell_core::speaker::Frontier;
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::voice::owner;
 use kumochi_shell_core::voice::reply::{Outcome, Reply, Writing, Written, squeezed};
@@ -83,16 +84,17 @@ fn newest(shown: &Shown) -> Option<usize> {
     Some(shown.turn.part(part).start)
 }
 
-/// Writes `shown` on in the sentence being said, or to that sentence's end once the turn's `ending`
-/// says all of it was heard.
+/// Writes `shown` on in the sentence the voice last started at `level`, or at once to its end when
+/// its sound is over. The turn's `ending` is `Spoken` once all of the reply was heard.
 fn say(
     writing: &mut Writing,
     shown: &Shown,
+    level: Frontier,
     ending: Option<Ending>,
     now: Instant,
 ) -> Option<(String, Written)> {
-    let heard = ending == Some(Ending::Spoken);
-    let said = shown.pacing.saying()?;
+    let over = level.finished >= level.started;
+    let said = shown.pacing.sentence(level.started?)?;
     let [start, end] = [said.start, said.end].map(|at| shown.text.floor_char_boundary(at));
     let part = (0..=shown.turn.groups().len())
         .rev()
@@ -101,9 +103,9 @@ fn say(
     let reply = Reply {
         text: &shown.text[..end],
         part,
-        whole: heard,
+        whole: ending == Some(Ending::Spoken),
     };
-    (start < end).then(|| writing.say(reply, if heard { end } else { start }, now, plain))
+    (start < end).then(|| writing.say(reply, if over { end } else { start }, now, plain))
 }
 
 impl Shell {
@@ -231,15 +233,15 @@ impl Shell {
         }
         let level = (pair.and_then(Session::frontier)).filter(|level| level.run == answer.run);
         let ending = owner::answered_ending(level, answer.ended);
-        if let Some(level) = level {
-            self.chat.runs_mut().frontier(level, now);
-        }
-        if self.hold.covered {
+        if self.hold.covered || !matches!(ending, None | Some(Ending::Spoken)) {
             answer.words = None;
         } else if open {
             let runs = self.chat.runs();
             let shown = runs.shown().filter(|shown| shown.run == answer.run);
-            answer.words = shown.and_then(|shown| say(&mut answer.writing, shown, ending, now));
+            // The level is only read here: Chat's own settle feeds it to the run's pacing.
+            answer.words = shown
+                .zip(level)
+                .and_then(|(shown, level)| say(&mut answer.writing, shown, level, ending, now));
             drop(runs);
             if answer.words.is_some() {
                 let wake = answer.wakes(now).map(Next::Wake);

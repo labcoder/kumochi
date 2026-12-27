@@ -252,7 +252,24 @@ fn first_line(copy: Memo<PeekCopy>, grown: Memo<f32>) -> AnyElement {
     let reply = computed(move || copy.with(|c| c.reply.is_some()));
     let alone = computed(move || copy.with(PeekCopy::failed_alone));
     let notice = computed(move || copy.with(|c| c.notice));
+    // That Kumo is speaking, and how to stop it, where the reply's words leave it no room.
+    let speaking = computed(move || {
+        copy.with(|c| (c.speaking && !written::fit(c, grown.get()).1).then(|| c.state_alone()))
+    });
+    let cramped = computed(move || speaking.with(Option::is_some));
+    let sized = |line: nsh_core::element::Text| {
+        if font_scale() > 1.0 {
+            // Down to its size at 100%, where a narrow desktop stops the card growing.
+            line.shrink_to_fit(to_usual)
+        } else {
+            line
+        }
+    };
     dynamic(move || {
+        if cramped.get() {
+            let state = computed(move || speaking.get().unwrap_or_default());
+            return sized(state_line(state)).into_element();
+        }
         if reply.get() {
             return written::lines(copy, grown).into_element();
         }
@@ -265,11 +282,8 @@ fn first_line(copy: Memo<PeekCopy>, grown: Memo<f32>) -> AnyElement {
                     let line = state_line(copy);
                     if alone.get() {
                         whole(line, grown)
-                    } else if font_scale() > 1.0 {
-                        // Down to its size at 100%, where a narrow desktop stops the card growing.
-                        line.shrink_to_fit(to_usual)
                     } else {
-                        line
+                        sized(line)
                     }
                     .into_element()
                 },
@@ -567,6 +581,7 @@ pub(crate) mod tests {
     use kumochi_shell_core::presence::geometry::Position;
     use kumochi_shell_core::presence::geometry::peek::{DockArea, Visibility};
     use kumochi_shell_core::presence::kumo::Mood;
+    use kumochi_shell_core::voice::reply::Written;
     use nsh_core::element::{Component, JsEvent, NoEvent, Root, Scope, signal};
     use nsh_core::{ApproxTextEngine, AttributedText, Core, MountItem, Points, Size, TextEngine};
 
@@ -872,6 +887,41 @@ pub(crate) mod tests {
                 let size = text.spans[0].style.font_size.0;
                 assert!(size >= 12.0, "{words:?} is {size} at {scale}");
             }
+        }
+    }
+
+    /// Large text on a card that can't grow has no room for a spoken reply's words and the way to
+    /// stop it, so the way to stop it has the card alone, whole and found by a screen reader.
+    /// Mutations: show the words there; drop the line under them; do the same with room for both.
+    #[test]
+    fn a_cramped_card_says_how_to_stop_a_spoken_reply_in_place_of_its_words() {
+        let speaking = catalog().get(Text::PeekSpeakingEscape);
+        for (scale, words) in [(1.0, true), (1.5, false), (2.25, false)] {
+            let copy = PeekCopy {
+                first: "It rains until six.".into(),
+                reply: Some(Written::default()),
+                second: speaking.clone(),
+                speaking: true,
+                ..PeekCopy::default()
+            };
+            let mut core = mounted(copy, scale);
+            let items = settled(&mut core);
+            let shown = |wanted: &str| {
+                items
+                    .iter()
+                    .any(|item| matches!(item, MountItem::Text { text, .. } if text.text == wanted))
+            };
+            let both = [shown("It rains until six."), shown(&speaking)];
+            assert_eq!(both, [words, true], "{scale}");
+            let line = items.iter().find_map(|item| match item {
+                MountItem::Text { id, text, .. } if text.text == speaking => Some(*id),
+                _ => None,
+            });
+            let found = items.iter().any(|item| {
+                matches!(item, MountItem::ViewProps { id, props }
+                    if Some(*id) == line && props.accessibility.accessible == Some(true))
+            });
+            assert_eq!(found, !words, "the state's own line at {scale}");
         }
     }
 

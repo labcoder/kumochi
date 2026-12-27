@@ -489,6 +489,15 @@ fn level(started: Option<u32>, finished: Option<u32>) -> Frontier {
     }
 }
 
+/// All that was made of both sentences has played, and the output closed.
+fn heard() -> Frontier {
+    Frontier {
+        silent: true,
+        heard: true,
+        ..level(Some(1), Some(1))
+    }
+}
+
 impl Spoken {
     fn new() -> Self {
         let now = Instant::now();
@@ -587,12 +596,7 @@ fn a_spoken_answer_shows_each_sentence_as_its_sound_starts() {
     let words = format!("{FIRST}After");
     assert_eq!(second.lines(), Some((&*words, SPEAKING, Some(false))));
     lease(&spoken.shell, None);
-    let heard = Frontier {
-        silent: true,
-        heard: true,
-        ..level(Some(1), Some(1))
-    };
-    let _ = spoken.reaches(heard, 100);
+    let _ = spoken.reaches(heard(), 100);
     end(&mut spoken.shell);
     // The run's end is stamped with the real time, which the steps above ran ahead of.
     spoken.now = Instant::now();
@@ -605,6 +609,71 @@ fn a_spoken_answer_shows_each_sentence_as_its_sound_starts() {
     let closed = spoken.after(2000);
     assert_eq!(closed.peek, [Some(Visibility::Rest)]);
     assert_eq!((closed.said(), spoken.words()), (vec![], None));
+}
+
+/// A sentence whose sound ends before its words are written is written to its end at once, and
+/// nothing wakes the pump to write until the next one starts. Mutation: write on through the gap.
+#[test]
+fn a_sentence_s_words_are_all_there_when_its_sound_ends() {
+    let mut spoken = Spoken::new();
+    let _ = spoken.reaches(level(Some(0), None), 0);
+    let _ = spoken.after(200);
+    assert_ne!(spoken.words(), Some(FIRST.trim()), "still being written");
+    let gap = spoken.reaches(level(Some(0), Some(0)), 50);
+    assert_eq!(spoken.words(), Some(FIRST.trim()));
+    assert_eq!(spoken.writes(&gap), 0, "nothing left to write");
+    let gap = spoken.after(300);
+    assert_eq!((spoken.writes(&gap), gap.lines()), (0, None), "it rests");
+    let next = spoken.reaches(level(Some(1), Some(0)), 50);
+    let words = format!("{FIRST}After");
+    assert_eq!(next.lines(), Some((&*words, SPEAKING, Some(false))));
+    assert_eq!(spoken.writes(&next), 1, "and it goes on");
+}
+
+/// A voice that fails inside a sentence withdraws the reply's speech, and every sample it did make
+/// is heard: the sentence it cut short leaves the card and doesn't come back as said. Mutation:
+/// take the withdrawal for the run's ordinary end.
+#[test]
+fn a_sentence_cut_short_is_not_shown_as_said() {
+    let mut spoken = Spoken::new();
+    let first = spoken.reaches(level(Some(0), None), 0);
+    assert_eq!(first.lines(), Some(("It", SPEAKING, Some(false))));
+    let withdrawn = DataToShell::ReplySpeech {
+        run: ANSWER,
+        spoken: false,
+    };
+    tell(&mut spoken.shell, withdrawn);
+    let asked = spoken.after(50);
+    assert_eq!((spoken.writes(&asked), spoken.words()), (0, None));
+    let _ = spoken.reaches(heard(), 50);
+    end(&mut spoken.shell);
+    spoken.now = Instant::now();
+    let _ = spoken.after(1);
+    assert_eq!(spoken.words(), None, "nor once the run is done");
+}
+
+/// The card only reads how far the voice is: the run Chat shows hears of it at Chat's own settle,
+/// so its deadline and what it shows come when they did. Mutation: feed the level to the run as
+/// the card reads it.
+#[test]
+fn the_card_s_look_at_the_voice_leaves_chat_s_timing_alone() {
+    let mut spoken = Spoken::new();
+    let _ = spoken.reaches(level(Some(0), None), 0);
+    let chat = |spoken: &Spoken| {
+        let runs = spoken.shell.chat.runs();
+        (
+            runs.shown().map(|shown| shown.pacing.clone()),
+            runs.pace_deadline(),
+        )
+    };
+    let before = chat(&spoken);
+    (spoken.reached)(level(Some(0), Some(0)));
+    let _ = at(&mut spoken.shell, spoken.now);
+    assert!(chat(&spoken) == before, "the card's turn");
+    let settled = spoken.now + Duration::from_millis(40);
+    spoken.shell.chat_settle(settled);
+    let late = settled + Duration::from_millis(500);
+    assert_eq!(chat(&spoken).1, Some(late), "timed from Chat's turn");
 }
 
 /// A voice that starts its next sentence after more than half a second still moves the card on, and
@@ -683,8 +752,8 @@ fn a_spoken_answer_s_words_end_with_its_sound() {
             assert_eq!(first.lines(), Some(("It", SPEAKING, Some(false))), "{name}");
         }
         ends(&mut spoken);
-        let _ = spoken.after(50);
-        assert_eq!(spoken.words(), None, "{name}");
+        let first = spoken.after(50);
+        assert_eq!((spoken.writes(&first), spoken.words()), (0, None), "{name}");
         let after = spoken.after(1000);
         assert_eq!((spoken.writes(&after), spoken.words()), (0, None), "{name}");
         assert!(!spoken.card.first.starts_with("It"), "{name}");
@@ -697,6 +766,7 @@ fn a_spoken_answer_s_words_end_with_its_sound() {
 fn a_drawing_s_spoken_line_leaves_the_state_on_the_card() {
     let mut spoken = Spoken::new();
     let _ = spoken.reaches(level(Some(0), None), 0);
+    assert_eq!(spoken.words(), Some("It"));
     let line = spoken.reaches(level(Some(2), Some(1)), 100);
     assert_eq!(line.lines(), Some((SPEAKING, "Voice on", None)));
 }

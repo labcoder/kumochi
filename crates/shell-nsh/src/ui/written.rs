@@ -22,7 +22,7 @@ const ROLL_MS: f32 = 160.0;
 
 /// How many lines a reply takes on a card `grown` times its usual room, and whether the line under
 /// it fits too.
-fn fit(copy: &PeekCopy, grown: f32) -> (f32, bool) {
+pub(super) fn fit(copy: &PeekCopy, grown: f32) -> (f32, bool) {
     if copy.action.is_some() {
         return (1.0, false);
     }

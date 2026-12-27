@@ -88,6 +88,17 @@ impl PeekCopy {
         self.destructive && self.second.is_empty()
     }
 
+    /// The card with its second line, that Kumo is speaking, in the reply's place.
+    pub(crate) fn state_alone(&self) -> Self {
+        Self {
+            first: self.second.clone(),
+            second: String::new(),
+            reply: None,
+            speaking: false,
+            ..self.clone()
+        }
+    }
+
     pub(crate) fn first_parts(&self) -> (&str, &str) {
         self.state_end
             .and_then(|end| self.first.split_at_checked(end))

@@ -154,9 +154,9 @@ If Kumo is already reading an answer aloud, sending a message can interrupt the 
 ### When the answer is read aloud
 
 With Chat closed, the peek shows the words Kumo is saying, a sentence at a time and two lines at
-most, or one with large text. "Speaking · Esc to stop" stands under them where there's room. The
-words go when the sound stops; after a whole answer, the last ones stay a moment. While Kumo says
-a drawing's lines, the peek shows only "Speaking · Esc to stop".
+most, with "Speaking · Esc to stop" under them. When large text leaves no room for both, it shows
+only "Speaking · Esc to stop" while Kumo speaks, as it does while Kumo says a drawing's lines. The
+words go when the sound stops; after a whole answer, the last ones stay a moment.
 
 If your system reduces motion, a line appears once it's full or the answer is over, so a short
 answer may show only at its end.
