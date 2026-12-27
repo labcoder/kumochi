@@ -171,7 +171,12 @@ impl NarratedRun {
                     self.end = Some(end);
                     vec![Input::RunStored { run }]
                 }
-                Effect::Speak { run, segment, .. } => {
+                Effect::Speak { run, segment, .. }
+                | Effect::ReleaseSpeech(kumochi_protocol::message::SpeechDispatch {
+                    run,
+                    segment,
+                    ..
+                }) => {
                     let samples = usize::try_from(Self::SAMPLES).expect("a short sentence");
                     [Synthesized::Audio(vec![0; samples]), Synthesized::Done]
                         .map(|made| Input::Tts { run, segment, made })

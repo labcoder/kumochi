@@ -2462,6 +2462,8 @@ impl Brain {
                 Effect::ArmModelReads { at } => self.model_reads_at = Some(at),
                 Effect::Broken(reason) => broken = Some(reason),
                 speech @ (Effect::Speak { .. }
+                | Effect::PrepareSpeech(..)
+                | Effect::ReleaseSpeech(_)
                 | Effect::Credit { .. }
                 | Effect::CancelSpeech { .. }
                 | Effect::RevokeSpeech { .. }
@@ -2486,6 +2488,14 @@ impl Brain {
     /// A run's speech effect: the pump's work and its timers. With no pump, a Speak fails as
     /// if TTS weren't loaded.
     fn speech(&mut self, effect: Effect) {
+        if matches!(
+            effect,
+            Effect::Speak { .. } | Effect::PrepareSpeech(..) | Effect::ReleaseSpeech(_)
+        ) && let Some(pump) = self.pump.as_mut()
+        {
+            let ready = self.voice.as_ref().and_then(voice::Voice::supertonic_ready);
+            pump.set_supertonic(ready.as_ref());
+        }
         match effect {
             Effect::Speak {
                 run,
@@ -2499,8 +2509,6 @@ impl Brain {
                     pump.set_output(self.coordinator.output_mode());
                     let voice = self.voice.as_ref();
                     let gpu = voice.and_then(voice::Voice::gpu_ready);
-                    let supertonic = voice.and_then(voice::Voice::supertonic_ready);
-                    pump.set_supertonic(supertonic.as_ref());
                     if opens
                         && self.coordinator.has_preview(run)
                         && let Some(ask) = voice.and_then(voice::Voice::loading_gpu)
@@ -2516,6 +2524,16 @@ impl Brain {
                     let made = Synthesized::Failed { run: true };
                     let failed = self.inputs_tx.send(Input::Tts { run, segment, made });
                     debug_assert!(failed.is_ok(), "the brain holds its own receiver");
+                }
+            }
+            Effect::PrepareSpeech(key, rate, text) => {
+                if let Some(pump) = &mut self.pump {
+                    pump.prepare(key, rate, text);
+                }
+            }
+            Effect::ReleaseSpeech(key) => {
+                if let Some(pump) = &mut self.pump {
+                    pump.release(key);
                 }
             }
             Effect::Credit { run, samples } => {
