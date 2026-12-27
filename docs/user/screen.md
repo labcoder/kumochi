@@ -50,8 +50,8 @@ another display, the screenshot is of that other display, without the line.
 
 Nothing is captured while you hold. A hold cancelled before you let go captures nothing, and one
 cancelled after you let go, before the answer starts, sends nothing. A task with its own model sends
-the screenshot to that model. If the model isn't confirmed to take screenshots, or a card's reply or
-**Carry on** has the input, only your words go. Changing the model during the hold cancels the
+the screenshot to that model. Only your words go if Kumochi can't confirm that the model takes screenshots,
+or if what you say is going to a task's **Needs you** reply or **Carry on**. Changing the model during the hold cancels the
 hold.
 
 When you change your default model to one that can't take screenshots, the conversation you have
@@ -81,17 +81,14 @@ most, without marking it. The marks do not take clicks: a click reaches the app 
 Shown marks stay up on clicks in the same window, though a click before they arrive skips them. A wheel scroll or key in another
 app, switching apps, another hold, turning screen sharing off, locking the session or losing the
 connection clears the marks.
-They also expire 60 seconds after the answer ends. That deadline applies only to desktop
-annotations, not contained drawings. Esc takes the marks; if their answer is still running,
-the same press stops it too. Marks are the model's reading of the picture and can be wrong,
+They also go 60 seconds after the answer ends; that time limit isn't for other drawings.
+Esc clears the marks, and if their answer is still running, the same press stops it too. Marks are the model's reading of the picture and can be wrong,
 so look at what a mark is on before you click.
 
-The watch notices selected input, not changing pixels. A late page load, moving video,
-touch or a touchpad's two-finger gesture can leave marks over content that has changed until
-another recognized event or the deadline. Moving the pointer alone does not clear them.
-If marks are skipped, the peek says "Marks skipped: your screen changed"; separate pipe
-ordering can also cause that skip before a run is named. A lock cannot retract a picture
-already sent to the model. Other platforms without these sources skip desktop marks.
+A page that loads late, a moving video, a touch or a two-finger gesture on a touchpad can leave
+marks in the wrong place until you scroll, press a key or switch apps, or their time runs out.
+Moving the pointer alone doesn't clear them. If marks are skipped, the peek says "Marks skipped: your
+screen changed". Locking your computer can't take back a picture already sent to the model.
 
 Not checked yet: displays at different scales, multiple monitors, HDR and exclusive fullscreen.
 

@@ -42,9 +42,9 @@ window for the dock, and the dock's card opens for a few seconds so you can see 
 The card can't open over a full-screen app.
 
 Use **Back** to revisit a step. **Finish later**, Esc or closing the window saves a valid edit
-and hides Welcome without finishing onboarding. Once Finish has been accepted, closing the
-window or Esc only skips the rest of Kumo's leave. The next launch resumes at the first
-incomplete step. Profiles that already completed onboarding skip Welcome.
+and hides Welcome without finishing onboarding. After you choose **Finish**, closing the
+window or pressing Esc only skips the rest of Kumo's goodbye. Next time, Welcome resumes at the
+first step you haven't done, and once you've finished it doesn't open again.
 
 To see Welcome again from the start, set `onboarded = false` and delete any `onboarding_from`
 line in `config.toml`, in the `Kumochi` folder under `%APPDATA%`, then restart Kumochi.
