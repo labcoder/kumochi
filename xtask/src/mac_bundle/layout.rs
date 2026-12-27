@@ -111,7 +111,7 @@ pub(super) fn write(layout: &Layout<'_>) -> Result<Vec<u8>> {
     let mut file = vec![0; NODE_AT + 2 * PAGE];
     let mut put = |at: usize, bytes: &[u8]| file[at..at + bytes.len()].copy_from_slice(bytes);
     // The allocator's header: its table's place and size, twice, then sixteen bytes nobody has
-    // documented, as dmgbuild's writer leaves them.
+    // documented, as `ds_store`'s writer leaves them (linked from the docs page).
     put(0, b"\0\0\0\x01Bud1\0\0\x08\0\0\0\x08\0\0\0\x08\0");
     put(20, b"\0\0\x10\x0c\0\0\0\x87\0\0\x20\x0b\0\0\0\0");
     // The tree's own record: its root node's block, no levels below it, the records, one node,
