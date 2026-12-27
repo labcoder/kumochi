@@ -1815,7 +1815,7 @@ async fn a_message_with_no_models_listed_since_the_start_is_answered_here() {
             Some(reply("400 Bad Request", workspace)),
             "fell_back SignedOut",
         ),
-        ("unreadable", None, "fell_back SignedOut"),
+        ("unreadable", None, "fell_back Unavailable"),
     ] {
         let scratch = Scratch::new(&format!("local-words-unlisted-{name}"));
         drop(before_sending_on(&scratch));

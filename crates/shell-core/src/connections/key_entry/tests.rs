@@ -242,7 +242,35 @@ fn a_failed_seal_ends_the_pair_without_sending_begin() {
         row.model.key_entry().outcome,
         Some((1, Outcome::Unverified))
     );
+    row.reconnect();
+    assert_eq!(
+        row.model.key_entry().outcome,
+        Some((1, Outcome::Unverified))
+    );
     assert!(row.controls.is_empty());
+}
+
+#[test]
+fn a_failed_begin_or_a_link_lost_before_ready_reports_once_for_this_visit() {
+    for refused in [true, false] {
+        let mut row = Row::new();
+        let ticket = if refused {
+            let (ticket, draft) = row.take();
+            row.controls.close();
+            row.model.key_returned(&ticket, draft, row.now);
+            ticket
+        } else {
+            row.begin()
+        };
+        row.reconnect();
+        assert!(!ticket.live() && row.controls.is_empty());
+        assert_eq!(
+            row.model.key_entry().outcome,
+            Some((1, Outcome::Unverified))
+        );
+        row.model.close();
+        assert_eq!(row.model.key_entry().outcome, None);
+    }
 }
 
 #[test]
@@ -258,6 +286,8 @@ fn take_loss_and_local_refusals_retire_without_a_begin() {
         let mut row = Row::new();
         let (ticket, _discard) = row.take();
         row.model.key_returned(&ticket, result, row.now);
+        assert_eq!(row.model.key_entry().outcome, Some((1, reason)));
+        row.reconnect();
         assert_eq!(row.model.key_entry().outcome, Some((1, reason)));
         assert!(!ticket.live() && row.controls.is_empty());
     }

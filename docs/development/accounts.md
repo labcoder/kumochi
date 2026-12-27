@@ -74,6 +74,10 @@ snapshot can't unlock the row. An unreadable vault leaves both actions locked
 and allows another Check. The catalog's result shows separately and doesn't
 block either action once the local read succeeds. Disconnect retires the
 request but keeps the unknown outcome so the user can Check after reconnecting.
+The brain gives a local Check 30 seconds from admission, including its wait in the
+credential queue. Expiry ends the wait, not the native call. A late answer can't
+unlock the row, start a catalog check or replace a retry's result. This is not a
+deadline on a save or removal.
 Whenever Paste is available, the row warns that it can replace a saved key.
 A fresh shell can receive a cached Missing view while a prior adoption is
 still in flight, so Missing does not suppress the warning.
@@ -270,7 +274,11 @@ publication, not the earlier receipt. A failed save never reopens a retired rout
 saved isn't known (an unknown save, an interrupted read, no revision), Begin answers
 `Failed(Unknown)` until a matching local read on the current link settles it. A save with a
 definite result needs no read of its own, even after its link is gone. The local read
-never checks with the provider or grants a route. Same-link supersession leaves a single failure
+has the same 30-second bound and never checks with the provider or grants a route.
+If there's no usable route, an inconclusive read or failed save reports `Unavailable`
+for [local fallback](runs.md#falling-back). A read confirming no saved key reports
+`SignedOut`. Neither case reopens a retired route.
+Same-link supersession leaves a single failure
 notice for the interrupted attempt or read, not a stale success. Link loss discards those notices
 and resets request numbering, not the local-only recovery policy of the replacement slot.
 

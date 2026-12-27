@@ -285,6 +285,10 @@ async fn stale_begin_replies_and_failed_queue_cannot_admit_a_paste() {
     assert_eq!(account.connections.stage_admission, None);
     assert!(account.connections.verified.is_none());
     assert_eq!(account.connections.view.anthropic, KeyView::Unconfirmed);
+    assert_eq!(
+        account.connections.unread(),
+        Some(FallbackReason::Unavailable)
+    );
     account
         .close(tokio::time::Instant::now(), tokio::time::Instant::now())
         .await;
@@ -541,6 +545,10 @@ async fn failed_first_paste_updates_the_reconnected_shell_without_an_old_receipt
         account.handle(failed),
         [view_frame(KeyView::Unconfirmed, None)]
     );
+    assert_eq!(
+        account.connections.unread(),
+        Some(FallbackReason::Unavailable)
+    );
     assert!(!account.connections.loading);
     assert!(matches!(
         account.connections.route_input(),
@@ -583,6 +591,75 @@ async fn committed_paste_survives_disconnect_but_its_reply_does_not_cross_links(
             result: Err(KeyStageFailure::Changed)
         }]
     );
+    account
+        .close(tokio::time::Instant::now(), tokio::time::Instant::now())
+        .await;
+}
+
+#[tokio::test]
+async fn a_silent_local_read_releases_recovery_and_its_late_key_cannot_win() {
+    let scratch = Scratch::new("key-recovery-deadline");
+    let (mut account, _, peer) = keyed(&scratch).await;
+    let check = |request| ConnectionEvent::Op(ConnectionOp::ReconcileAnthropicKey { request });
+    let checking = || view_frame(KeyView::Checking, None);
+    assert_eq!(account.connection_event(check(2)), [checking()]);
+    let late = next(&mut account).await;
+    tokio::time::pause();
+    let expired = timeout(Duration::from_secs(31), account.next())
+        .await
+        .expect("recovery must end even without a worker answer");
+    tokio::time::resume();
+    assert_eq!(
+        account.handle(expired),
+        [
+            view_frame(KeyView::Unconfirmed, Some(1)),
+            ControlToShell::AnthropicKeyReconciled {
+                request: 2,
+                read: None
+            }
+        ]
+    );
+    assert!(account.connections.granted());
+    assert_eq!(account.connections.unread(), None);
+    assert_eq!(account.connection_event(check(3)), [checking()]);
+    assert_eq!(account.handle(late), []);
+    assert!(account.connections.read.is_none());
+    let retry = next(&mut account).await;
+    assert!(matches!(
+        account.handle(retry).last(),
+        Some(ControlToShell::AnthropicKeyReconciled {
+            request: 3,
+            read: Some(KeyRecoveryRead::Present { revision: 1, .. })
+        })
+    ));
+    settle(&mut account).await;
+    ready_old(&account);
+    assert_eq!(starts(&peer), 2);
+    account
+        .close(tokio::time::Instant::now(), tokio::time::Instant::now())
+        .await;
+}
+
+#[tokio::test]
+async fn a_local_read_already_queued_at_expiry_never_starts_a_catalog_check() {
+    let scratch = Scratch::new("key-recovery-late");
+    let (mut account, _, peer) = keyed(&scratch).await;
+    account.connection_event(ConnectionEvent::Op(ConnectionOp::ReconcileAnthropicKey {
+        request: 2,
+    }));
+    let loaded = next(&mut account).await;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(30)).await;
+    tokio::time::resume();
+    assert!(matches!(
+        account.handle(loaded).last(),
+        Some(ControlToShell::AnthropicKeyReconciled {
+            request: 2,
+            read: None
+        })
+    ));
+    assert!(account.connections.read.is_none());
+    assert_eq!(starts(&peer), 1);
     account
         .close(tokio::time::Instant::now(), tokio::time::Instant::now())
         .await;
@@ -640,7 +717,7 @@ async fn recovery_with_unavailable_catalog(status: Option<u16>) {
     );
     assert!(account.connections.read.is_none());
     let unread = |account: &Accounts| account.connections.unread();
-    assert_eq!(unread(&account), Some(FallbackReason::SignedOut));
+    assert_eq!(unread(&account), Some(FallbackReason::Unavailable));
 
     store.0.lock().expect("fake").denied_read = None;
     account.connection_event(ConnectionEvent::Op(ConnectionOp::ReconcileAnthropicKey {

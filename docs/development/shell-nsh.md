@@ -5652,6 +5652,10 @@ A menu or move/size loop entered while another field key is held ends at once (`
 the outer message loop, so a missed exit notification can't keep it open. Binding a field
 refuses on a thread without the hook. Copy and cut stay off even when shown. The field stays
 dormant: the shell's key row isn't editable until the native checks pass.
+The inline row shows a refusal even when it precedes `ReadyToSubmit`, including
+loss of the link while preparing the key. An unknown save isn't a refusal: the
+same attempt can still report one after the saved key is read back. A refusal
+lasts ten seconds or until editing; replaying its request doesn't restart it.
 An alert or action sheet owns its window's keys and blocks covered sensitive menu actions.
 Otherwise the focused sensitive field takes fresh Ctrl+V, Shift+Insert and plain Return
 (main or keypad) before application shortcuts. Modified Return never submits a sensitive field.

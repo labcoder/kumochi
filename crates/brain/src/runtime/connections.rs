@@ -10,6 +10,7 @@ use kumochi_protocol::message::{
     KeyView, RunId,
 };
 use tokio::task::JoinHandle;
+use tokio::time::{Duration, Instant};
 
 use crate::config::tuning::ModelTuning;
 use crate::connections::anthropic::{
@@ -32,6 +33,8 @@ mod question;
 pub(super) mod replacement;
 use replacement::{Attempt, KeyEntryMode, Outcome};
 
+const KEY_TIMEOUT: Duration = Duration::from_secs(30);
+
 pub(crate) enum ConnectionEvent {
     Op(ConnectionOp),
     StagePlan {
@@ -49,6 +52,7 @@ pub(crate) enum ConnectionEvent {
         generation: u64,
         result: KeyResult,
     },
+    LoadExpired(u64),
     Checked {
         generation: u64,
         result: Result<Vec<CatalogModel>, CheckError>,
@@ -183,6 +187,7 @@ pub(super) struct Connections {
     unlisted: Option<FallbackReason>,
     read: Option<JoinHandle<()>>,
     loading: bool,
+    load_by: Option<Instant>,
     /// A Remove is admitted but hasn't committed (design §5): every key op retries it.
     // shortcut: the pending fence is process-local, so a restart before the removal commits can
     // reload the key; a durable pending intent is needed only if removal must survive that exit.
@@ -219,6 +224,7 @@ impl Default for Connections {
             unlisted: None,
             read: None,
             loading: false,
+            load_by: None,
             removing: None,
             remove_request: None,
             check_request: None,
@@ -327,10 +333,14 @@ impl Connections {
                 if self.transport.is_some() {
                     self.key = None;
                 }
-                self.view.anthropic = KeyView::Unconfirmed;
-                self.unlisted = Some(FallbackReason::Unavailable);
+                self.unavailable();
             }
         }
+    }
+
+    fn unavailable(&mut self) {
+        self.view.anthropic = KeyView::Unconfirmed;
+        self.unlisted = Some(FallbackReason::Unavailable);
     }
 
     /// A refusal retires the key, and the account hears which connection it was.
@@ -457,6 +467,7 @@ impl Connections {
     fn advance(&mut self) -> u64 {
         self.replacement.supersede();
         self.cancel();
+        self.load_by = None;
         self.generation = self
             .generation
             .checked_add(1)
@@ -470,6 +481,28 @@ impl Connections {
             self.models.clear();
         }
         self.generation
+    }
+
+    pub(super) fn key_waiting(&self) -> bool {
+        self.load_by.is_some() || self.replacement.waiting()
+    }
+
+    pub(super) async fn next_key(&mut self, stopped: impl Future<Output = ()>) -> Event {
+        let Some(by) = self.load_by else {
+            return Event::Replacement(self.next_replacement(stopped).await);
+        };
+        tokio::select! {
+            () = tokio::time::sleep_until(by) => Event::Connection(ConnectionEvent::LoadExpired(self.generation)),
+            receipt = self.next_replacement(stopped), if self.replacement.waiting() => Event::Replacement(receipt),
+        }
+    }
+
+    fn load_failed(&mut self) {
+        self.loading = false;
+        self.load_by = None;
+        self.fresh = false;
+        self.view.anthropic_revision = self.verified.as_ref().map(|key| key.revision);
+        self.unavailable();
     }
 }
 
@@ -564,7 +597,7 @@ impl Accounts {
                 ConnectionOp::AnthropicKeyStaged { plan } => {
                     let mut frames = Vec::new();
                     if self.connections.adopting.take().is_some() {
-                        self.connections.view.anthropic = KeyView::Unconfirmed;
+                        self.connections.unavailable();
                         frames.push(self.connections.frame());
                     }
                     frames.push(ControlToShell::AnthropicKeyStageDone {
@@ -602,11 +635,12 @@ impl Accounts {
         self.connections.view.anthropic = KeyView::Checking;
         self.connections.view.anthropic_revision = None;
         self.connections.loading = true;
+        if matches!(op, KeyOp::Load) {
+            self.connections.load_by = Some(Instant::now() + KEY_TIMEOUT);
+        }
         let work = Work::Key { generation, op };
         if !self.send_key_work(work) {
-            self.connections.fresh = false;
-            self.connections.view.anthropic = KeyView::Unconfirmed;
-            self.connections.loading = false;
+            self.connections.load_failed();
         }
     }
 
@@ -654,16 +688,15 @@ impl Accounts {
         }
     }
 
-    fn take_check_request(&mut self, generation: u64) -> Option<u64> {
-        self.connections
+    fn recovery_reply(
+        &mut self,
+        generation: u64,
+        read: Option<KeyRecoveryRead>,
+    ) -> Option<ControlToShell> {
+        let (_, request) = self
+            .connections
             .check_request
-            .take_if(|(expected, _)| *expected == generation)
-            .map(|(_, request)| request)
-    }
-
-    fn recovery_read(&mut self, generation: u64, result: &KeyResult) -> Option<ControlToShell> {
-        let request = self.take_check_request(generation)?;
-        let read = Self::local_read(result);
+            .take_if(|(expected, _)| *expected == generation)?;
         Some(ControlToShell::AnthropicKeyReconciled { request, read })
     }
 
@@ -703,7 +736,7 @@ impl Accounts {
             }
             Err(error) => {
                 if let Some((_, base)) = adopted {
-                    self.connections.view.anthropic = KeyView::Unconfirmed;
+                    self.connections.unavailable();
                     if self.connections.removing.is_none()
                         && let Some(base) = base
                     {
@@ -774,7 +807,7 @@ impl Accounts {
                     .take()
                     .is_some_and(|base| revision != Some(base)))
         {
-            self.connections.view.anthropic = KeyView::Unconfirmed;
+            self.connections.unavailable();
             return removal;
         }
         match result {
@@ -797,15 +830,15 @@ impl Accounts {
                         .ok();
                 }));
             }
-            Ok(None) => self.connections.view.anthropic = KeyView::Missing,
+            Ok(None) => {
+                self.connections.view.anthropic = KeyView::Missing;
+                self.connections.unlisted = Some(FallbackReason::SignedOut);
+            }
             Err(KeyError::Rejected(reason)) => {
                 self.connections.view.anthropic = KeyView::Rejected(reason);
                 self.connections.unlisted = Some(FallbackReason::SignedOut);
             }
-            Err(KeyError::Vault(_)) => {
-                self.connections.view.anthropic = KeyView::Unconfirmed;
-                self.connections.unlisted = Some(FallbackReason::SignedOut);
-            }
+            Err(KeyError::Vault(_)) => self.connections.unavailable(),
             Err(KeyError::Changed) => {
                 self.connections.view.anthropic = KeyView::Unconfirmed;
             }
@@ -843,12 +876,7 @@ impl Accounts {
         if in_flight {
             return Vec::new();
         }
-        let abandoned = self
-            .take_check_request(self.connections.generation)
-            .map(|request| ControlToShell::AnthropicKeyReconciled {
-                request,
-                read: None,
-            });
+        let abandoned = self.recovery_reply(self.connections.generation, None);
         self.load_key(self.connections.removing.map_or(KeyOp::Load, KeyOp::Remove));
         let removal = if self.connections.loading {
             None
@@ -893,12 +921,29 @@ impl Accounts {
                 return self.stage_done(epoch, generation, plan, result);
             }
             ConnectionEvent::Op(op) => return self.key_op(op),
+            ConnectionEvent::LoadExpired(generation) => {
+                if generation != self.connections.generation || self.connections.load_by.is_none() {
+                    return Vec::new();
+                }
+                self.connections.load_failed();
+                self.recovery_reply(generation, None)
+            }
             ConnectionEvent::Loaded { generation, result } => {
                 if generation != self.connections.generation || !self.connections.loading {
                     return Vec::new();
                 }
-                let recovered = self.recovery_read(generation, &result);
-                self.key_loaded(generation, result).or(recovered)
+                if self
+                    .connections
+                    .load_by
+                    .take()
+                    .is_some_and(|by| Instant::now() >= by)
+                {
+                    self.connections.load_failed();
+                    self.recovery_reply(generation, None)
+                } else {
+                    let recovered = self.recovery_reply(generation, Self::local_read(&result));
+                    self.key_loaded(generation, result).or(recovered)
+                }
             }
             ConnectionEvent::Checked { generation, result } => {
                 if generation != self.connections.generation || self.connections.read.is_none() {
@@ -922,12 +967,7 @@ impl Accounts {
                 };
                 // A Check waiting on its load had cleared the revision; the saved key is unchanged.
                 self.connections.view.anthropic_revision = Some(revision);
-                let abandoned = self.connections.check_request.take().map(|(_, request)| {
-                    ControlToShell::AnthropicKeyReconciled {
-                        request,
-                        read: None,
-                    }
-                });
+                let abandoned = self.recovery_reply(self.connections.generation, None);
                 self.connections.refuse(attempt);
                 // A Check already waiting on its load or its catalog read can't bring the key back.
                 self.connections.advance();
