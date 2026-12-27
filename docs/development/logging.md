@@ -10,9 +10,11 @@ The first panic writes synchronously, before the ordinary location line. Only th
 location crosses the hook boundary, never the payload. Both files use the crate directory
 and path from `src`, `tests` or `build.rs` (for example `core/src/option.rs`), falling back
 to the file name when there is no safe crate path. The record adds the role, UTC Unix milliseconds,
-build, system version, architecture and up to 32 hexadecimal return offsets relative to
+build, system version, architecture, image identifier when available and up to 32 hexadecimal return offsets relative to
 the executable. Windows captures addresses in the recorder's executable region; macOS
-asks for image offsets and keeps the recorder's image UUID only. Neither writes absolute
+asks for image offsets and keeps the recorder's image only. At startup, Windows reads the
+CodeView GUID and age from the loaded executable; Mac uses its Mach-O UUID. These select
+the [private release symbols](release.md#private-symbols). Neither writes absolute
 addresses, arguments, other images, symbols or memory.
 
 `kumochi-storage` replaces `shell-panic.txt` or `brain-panic.txt` in `logs` from a checked

@@ -37,6 +37,10 @@ impl Image {
         Self(images([address], 1)[0].uuid)
     }
 
+    pub(super) fn symbols(&self) -> Option<String> {
+        (self.0 != [0; 16]).then(|| format!("{:032X}", u128::from_be_bytes(self.0)))
+    }
+
     pub(super) fn offsets(&self) -> impl Iterator<Item = u32> {
         let mut frames = [std::ptr::null_mut(); FRAMES];
         let size = i32::try_from(frames.len()).unwrap_or_default();

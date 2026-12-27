@@ -5,6 +5,7 @@
 //! once to show the system accepts its entitlements. A `--beta` bundle is then notarized when
 //! this Mac has notarytool's keychain profile.
 
+use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _};
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -25,6 +26,8 @@ mod notarize;
 mod plist;
 mod process;
 mod speech;
+mod symbols;
+pub(crate) use symbols::copy_symbols;
 
 const APP_ID: &str = "com.apple.application-identifier";
 const TEAM_ID: &str = "com.apple.developer.team-identifier";
@@ -184,6 +187,18 @@ struct Role<'a> {
     microphone: Microphone,
 }
 
+pub(crate) fn private_output(out: &Path) -> Result<()> {
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(out)
+        .context("creating a private output folder, which must not exist")?;
+    ensure!(
+        out.metadata()?.mode() & 0o777 == 0o700,
+        "private output needs mode 0700"
+    );
+    Ok(())
+}
+
 pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
     let args = parse(args)?;
     let (product, ids) = args.mode.edition();
@@ -209,7 +224,7 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
     };
 
     if args.speech_libraries.is_some() {
-        speech::private_output(&args.out)?;
+        private_output(&args.out)?;
     } else {
         std::fs::create_dir(&args.out)
             .context("creating the output folder, which must not exist")?;
@@ -259,6 +274,9 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
     }
     if constraint.is_some() {
         speech::verify(&brain_app, &args.identity, team)?;
+    }
+    if args.mode == Mode::Beta {
+        symbols::archive(&args.out, built, &shell_app, &brain_app)?;
     }
     let mut brain_run = Command::new(brain_app.join(format!("Contents/MacOS/{BRAIN_EXE}")));
     launch(&mut brain_run, LAUNCH_WAIT)?;

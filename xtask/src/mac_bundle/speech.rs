@@ -1,6 +1,6 @@
 use std::fs::{self, File};
 use std::io::{self, Read as _, Write as _};
-use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, PermissionsExt as _};
+use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, ensure};
@@ -15,18 +15,6 @@ mod tests;
 
 const CODESIGN: &str = "/usr/bin/codesign";
 const RECORD: &str = "Contents/Resources/speech-libraries.bin";
-
-pub(super) fn private_output(out: &Path) -> Result<()> {
-    fs::DirBuilder::new()
-        .mode(0o700)
-        .create(out)
-        .context("creating the private speech output folder, which must not exist")?;
-    ensure!(
-        out.metadata()?.mode() & 0o777 == 0o700,
-        "speech output needs mode 0700"
-    );
-    Ok(())
-}
 
 pub(super) fn stage(
     source: &Path,

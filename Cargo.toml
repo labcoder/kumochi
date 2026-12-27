@@ -89,6 +89,8 @@ enum_glob_use = "allow"
 [profile.release]
 lto = "fat"
 codegen-units = 1
+debug = "line-tables-only"
+split-debuginfo = "packed"
 strip = true
 panic = "abort"
 

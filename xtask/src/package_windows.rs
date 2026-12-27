@@ -86,7 +86,10 @@ fn package(root: &Path, output: &Path) -> Result<Sizes> {
         .status()
         .context("running the Windows release build")?;
     ensure!(status.success(), "Windows release build failed: {status}");
-    let staged = stage(&cache.join(TARGET).join("release"), root, output)?;
+    let images = cache.join(TARGET).join("release");
+    let staged = stage(&images, root, output)?;
+    let pairs = IMAGES.map(|(built, name)| (images.join(built), output.join(name)));
+    crate::symbols::archive(output, pairs)?;
 
     let installer = format!("{DISPLAY_NAME}-Setup.exe");
     let status = Command::new("makensis.exe")
@@ -107,6 +110,38 @@ fn package(root: &Path, output: &Path) -> Result<Sizes> {
         voice_natives: NATIVE_FILES.iter().map(|file| file.bytes).sum(),
         voice_models: VoicePart::SpeechInput.files().map(|file| file.bytes).sum(),
     })
+}
+
+pub(crate) fn copy_symbols(built: &Path, exe: &Path) -> Result<(String, String)> {
+    use crate::platform::symbol_index;
+
+    let image = symbol_index(exe)?;
+    let end = image
+        .pdbfile
+        .iter()
+        .position(|&c| c == 0)
+        .context("unterminated PDB name")?;
+    let name = String::from_utf16(&image.pdbfile[..end])?;
+    let expected = built
+        .with_extension("pdb")
+        .file_name()
+        .context("missing PDB name")?
+        .to_string_lossy()
+        .replace('-', "_");
+    ensure!(
+        name == expected,
+        "expected only Cargo's PDB basename in the executable"
+    );
+    let saved = exe.with_file_name(&name);
+    fs::copy(built.with_file_name(name), &saved).context("saving Cargo's PDB")?;
+    let pdb = symbol_index(&saved)?;
+    ensure!(
+        image.guid.to_u128() != 0 && image.age != 0,
+        "missing CodeView identity"
+    );
+    Ok([image, pdb]
+        .map(|index| format!("{:032X}-{} ({TARGET})", index.guid.to_u128(), index.age))
+        .into())
 }
 
 /// Stages what Setup installs into `output` and returns its bytes.
