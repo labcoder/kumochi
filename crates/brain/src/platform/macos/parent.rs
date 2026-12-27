@@ -120,19 +120,11 @@ impl ParentWatch {
 }
 
 /// Only the admitting thread reads this queue; the lifetime watch cannot drain its evidence.
-#[cfg_attr(
-    not(any(test, speech_leaf_fixture)),
-    expect(dead_code, reason = "leaf entry stays dormant")
-)]
 pub(super) struct DecisionWatch {
     pid: u32,
     queue: OwnedFd,
 }
 
-#[cfg_attr(
-    not(any(test, speech_leaf_fixture)),
-    expect(dead_code, reason = "leaf entry stays dormant")
-)]
 impl DecisionWatch {
     pub(super) fn arm() -> Result<(Self, ParentWatch), Unconfirmed> {
         let pid = parent_id();
@@ -252,6 +244,35 @@ fn stop_ident(stop: &PipeReader) -> usize {
 
 fn queue() -> io::Result<OwnedFd> {
     let _spawn = super::super::spawn_lock();
+    new_queue()
+}
+
+#[cfg(test)]
+pub(super) struct RunWatch(OwnedFd);
+
+#[cfg(test)]
+impl RunWatch {
+    pub(super) fn arm(
+        pids: [rustix::process::Pid; 2],
+        left: &dyn Fn() -> Option<std::time::Duration>,
+    ) -> io::Result<Self> {
+        let queue = {
+            let _spawn = super::super::spawn_lock_until(left)?;
+            new_queue()?
+        };
+        for pid in pids {
+            let ident = usize::try_from(pid.as_raw_pid()).map_err(io::Error::other)?;
+            receipt(&queue, &change(ident, libc::EVFILT_PROC, LEAF_EVENTS))?;
+        }
+        Ok(Self(queue))
+    }
+
+    pub(super) fn live(self) -> bool {
+        matches!(poll(&self.0, None, &NOW), Ok(None))
+    }
+}
+
+fn new_queue() -> io::Result<OwnedFd> {
     // SAFETY: kqueue has no inputs and returns a fresh descriptor on success.
     let fd = unsafe { libc::kqueue() };
     if fd < 0 {

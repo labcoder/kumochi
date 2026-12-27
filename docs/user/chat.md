@@ -6,7 +6,8 @@ the tray menu, or the menu bar item on a Mac. Enter sends your message to Kumo, 
 reopening keeps your draft.
 
 The conversation sits above the message box, in the panel and in the window that **Open as window**
-opens. Both show the same history, and a reply appears
+opens. In the panel that is the icon at the end of the header; point at it to read its name. Both
+show the same history, and a reply appears
 as it streams. Shift+Tab from the message box moves into the conversation. Up and Down move
 between messages, and Page Up and Page Down move a page at a time, loading earlier messages at
 the top. End, or **Latest ↓**, returns to the newest message. You can select and copy message
@@ -28,8 +29,9 @@ Hold Shift and press an arrow key to move the end you dragged. On Windows, Shift
 **Copy** above the first line of a code block copies the code
 and tells you if the clipboard refused it. Only web and email links open, in your browser or
 mail app; Kumochi never opens a file, a folder or another app from an answer, and says so.
-Tab reaches each link of an answer in reading order, and Enter opens it; screen readers name it
-as a link. A link's menu (right-click, or the menu key) offers **Load preview**: only that click
+Tab reaches each link of an answer in reading order, and Enter opens it. If the link has scrolled
+out of sight, the first Enter brings it back into view and the next one opens it. Screen readers
+name it as a link. A link's menu (right-click, or the menu key) offers **Load preview**: only that click
 contacts the linked site, from your machine and following its redirects, and the answer then
 shows that page's title and description under the text, with the site it came from. Nothing is
 fetched until you ask, and no image or other file from the page is requested.
@@ -188,9 +190,9 @@ still include your screen in a message you type; holds still send none, and the 
 
 If the model or account changes before you send, your screen comes off the message and a line says so.
 Send then sends the words alone. Clearing Kumo's chat does the same to a message you're writing there.
-It leaves your screen on a message in any other chat; press **×** on the tag to take it off. If the
-screenshot can't be taken, a line says so, and why if the display changed or is mirrored; nothing
-is sent and your words are kept. If you press Esc
+It leaves your screen on a message in any other chat; press **×** on the tag to take it off. If
+Kumochi can't take a screenshot, it sends nothing and keeps your words. Unless you stopped the
+message yourself, a message tells you when Kumochi detects that the display changed. If you press Esc
 before the message goes, nothing is sent, and your words and the tag stay. If you typed something else,
 attached an image or moved to another chat before the words came back, the tag comes off and a line
 says so. If another task is working, stop it first; the tag stays then too.

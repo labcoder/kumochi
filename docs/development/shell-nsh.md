@@ -365,7 +365,11 @@ shows that it does.
 - **Hide** stops serving the opening. The keyboard goes back to the app in front as the panel orders
   out after its fade; until then keys reach the blurred panel.
 
-The pop-out's shortcut restore and the quit question still answer dormant.
+The pop-out's shortcut restore and the quit question's front still answer dormant. Its hide is
+proved: the question's marker names the window it sits in under the question's ticket
+(`binding::quit_hidden`), and only that window, gone or not visible, says the question is hidden.
+A question whose window was never found stays unproved, which keeps
+[capture fenced](screen.md#local-shell-exclusion) until Kumochi restarts.
 
 **The menu bar item.** `macos/tray.rs` shows the tray through NativeShell's `set_tray`. It's set by
 `Dock::tooltip`, which the root's status effect calls on the engine thread, so the item exists
@@ -1932,11 +1936,16 @@ surface present, not when the window system first composed the panel and drawing
 A 60-point header sits over the glass: Kumo's place (the overlay draws him there), the Chat,
 Tasks and Settings tabs as one nsh-base `Tabs` switch, and Kumo's state word, which says nothing
 while he is ready. Short of room, the state word gives way first: it is cut to one line with an
-ellipsis, down to nothing if need be, while the host's button, Open as window or Back to the
-dock, keeps its width. Above default text, a button that no longer fits takes the word with it to
-a second row, and the header grows to hold it; Kumo's place and the tabs stay in the first. At
-default text, or in a dock under 240 points tall times the text size (`TALL`), the header keeps one
-row; the pop-out's wraps at any height, since its button keeps its words. Above default text the
+ellipsis, down to nothing if need be, while the host's button keeps its width. The panel's is an
+icon wherever it shows (`AS_WINDOW`, a window with an arrow out of it, through `compact_icon`),
+with the quiet look of Dismiss one…'s icon beside it: a screen reader and its tooltip say Open as
+window. The pop-out's Back to the dock keeps its words.
+A button that no longer fits beside the tabs takes the word with it to
+a second row, and the header grows to hold it; Kumo's place and the tabs stay in the first. The
+pop-out's words do so only above default text, so a first waiting task never adds a row there. The
+panel's icon does so at any text size, which at default text takes a panel under about 377 points
+wide; up to about 400, a first waiting task moves it down. A dock under 240 points tall times the
+text size (`TALL`) keeps one row. Above default text the
 Tasks count keeps its place while it is nothing, so a count never moves the button between rows,
 and a count past 99 reads 99+.
 `presence::navigation::Navigation` holds the tab and Settings section;
@@ -2445,8 +2454,9 @@ If a picture replaces selected code, the range stops on the anchor side; if the 
 selection. A drag, Shift+arrows and Copy all use that same range.
 Both desktops pass selection keys to `SelectionModel::extend` and reveal the caret in its
 text view, including inside a sideways scroller. Windows maps Shift+Home/End to line edges
-and Ctrl+Shift+Home/End to document edges. Both desktops leave Shift+arrows for the
-visible page when the answer is hidden. The Mac keeps its AppKit bindings.
+and Ctrl+Shift+Home/End to document edges. Both desktops leave selection keys for the
+visible page when the answer is hidden. The Mac keeps its AppKit bindings and the selection
+itself, but doesn't offer Copy or take Select All or Escape for a hidden area.
 
 Link preview cards and the live region for Copy and link feedback stay outside the range.
 The live region stays mounted and announces changes, but never adds a blank line or its
@@ -2547,20 +2557,23 @@ scroll. Chat and the Tasks detail share it. A tint over the rows would stack on 
 A note under the answer says Copied, Couldn't copy, Couldn't open the link or why a link stayed
 shut, for three seconds. Its text stays mounted in a polite live region and only changes, since
 the Windows backend announces a changed text, not a new one. Pictures and Copy code are their own
-elements. A link inside the text is a span. The vendored Windows and macOS backends make each span
-that takes presses a stop for Tab, after its text and in text order
-(`AttributedText::focus_links`). The span gets the focus (its `focus:` state, `Focus` and `Blur`),
-Return presses it through the same opener and scheme check as a click, and Space is left to the
-page. In UI Automation each link is a Hyperlink element under the text's element, named by its
+elements. A link inside the text is a span. Both desktops stop Tab at pressable spans in text
+order (`AttributedText::focus_links`). A linked picture has its own named stop, not another
+on its placeholder. Both text engines skip spans with no laid-out characters after truncation.
+Tab scrolls a link into view and gives the span `focus:`, `Focus` and `Blur`. If scrolling then
+hides every stretch of the link, Return (or on Windows, Menu or Shift+F10) only brings it back
+(`input::link_ready`). Any part in sight is enough to act. Return uses the same opener and scheme
+check as a click. Space is left to the page. A screen reader's own press doesn't need a reveal.
+In UI Automation each link is a Hyperlink element under the text's element, named by its
 words; on macOS each is a link element that reports and takes the focus. There AppKit gives the
 focus to views only, so the text's view holds it and remembers which link it is on. A text with such
 links must then be a view, not just a layer in its parent's, and its sibling texts under the same
 parent become views with it. `cargo test -p nsh-platform-macos --test link_focus` checks it in a
-window that never shows. The answer's `TextViewClasses` link class turns a link Tab reached
-into a primary chip, because a part's typed style has no focus state. A modal that closes gives
-the focus back to the link it took it from. A batch that removes the focused link, or makes it or
-a focused view no stop, clears that focus and reports its `Blur` in the same batch, before
-anything reads the focus.
+window that never shows. The answer's `TextViewClasses` link class fills a focused link with
+`info`. Inline code follows its link's focus group so its own tint can't cover that fill.
+A modal that closes gives the focus back to the link it took it from. A batch that removes
+the focused link, or makes it or a focused view no stop, clears that focus and reports its
+`Blur` in the same batch, before anything reads the focus.
 
 #### Diagram pictures
 
@@ -2914,7 +2927,9 @@ answer), or with `TYPED_SCREEN` off.
   hears), even a sent turn's run that hasn't started yet; else a shown drawing clears; else the
   panel dismisses. The pop-out's Esc never dismisses; its field reports Esc to the same order,
   since the root never sees a focused field's keys. Buttons are nsh-base buttons, which Enter and Space
-  press; a press on Send or Stop hands the focus back to the field, since that button leaves. An
+  press; a press on Send or Stop hands the focus back to the field, since that button leaves. A
+  field reports only a plain Esc: upstream's Windows field also took one with Shift or the Windows
+  key held, which our patch leaves alone, as the Mac's does (OSC-2017). An
   Esc from the field that stops or clears takes the focus back too, since the pin's navigation takes
   it on Esc.
 - **Stop.** The box's Stop stops only the work it was pressed for. The press carries a `StopFor`
@@ -3884,8 +3899,9 @@ and goes on, so that one picture doesn't go; the words still do.
   another clock carries none: capture re-arms only the deadline its own wake matches, and asks
   it again only when that delivery came before its instant.
 - `CaptureDone` or `CaptureFailed` for the lease's own connection and input releases it.
-  `ExclusionLapsed` goes to the brain once, only for a lease a `ScreenRelease` named that stopped
-  protecting capture before its capture ended.
+  `ExclusionLapsed` goes to the brain once, only for a published lease, one a hold's
+  `ScreenRelease` or a pictured typed turn named, that stopped protecting capture before its
+  capture ended.
 
 The drawing slot is the renderer's host, not a window, so the pump answers it in place: a
 snapshot reads the host the painter hasn't proved gone (`Painter::unproved`), and an exclude or
@@ -3916,7 +3932,8 @@ sequenceDiagram
     S->>C: drawing_answered: Granted
 ```
 
-Only a screen hold's release asks for a capture. `released` gives a `Cover`, and `hold_cover`
+A screen hold's release asks for a capture, as does a typed message sent with the screen
+(`Admission::Typed`, below). For a hold, `released` gives a `Cover`, and `hold_cover`
 stops the line, takes its sampler and requests the capture under the release's `Admission::Screen`;
 a refused request, or a watch that left the wait as it was asked, refuses the release at once.
 Each ticket lives in one `WatchPhase`: `Covering` holds the cover, `Starting` the watch, and
@@ -4053,10 +4070,10 @@ under it, the empty place closes (`Room::tight`), and the content moves down whe
 comes. The header stays where the overlay
 draws Kumo; Settings and the task list keep their whole height.
 
-A panel under 240 points tall times the text size, by its own window's height, uses header icons
-instead (`HeaderEnd`):
-**Dismiss one…**, then **Open as window**. Each keeps its whole name for a screen reader and in its
-tooltip. Where only one fits it is **Dismiss one…** if available, otherwise **Open as window**.
+A panel under 240 points tall times the text size, by its own window's height, has no room for
+that row (`HeaderEnd`): **Dismiss one…** becomes a header icon too, before **Open as window**'s.
+Each keeps its whole name for a screen reader and in its tooltip. Where only one fits it is
+**Dismiss one…** if available, otherwise **Open as window**.
 Under about 335 points wide, or 410 at 150% text, neither fits. Point at the drawing or mark without
 clicking, then activate **Dismiss at pointer** with Enter, Space or an assistive action.
 The picker also lists the choices with their approximate location. A drawing is named by its own
@@ -4139,7 +4156,9 @@ goes; then custody clears the field it was pressed at, and a refusal brings its 
 one notice. Esc takes it back with nothing written, gives the lease and the permit back and leaves
 the words and the check in the box. Esc after the write, which the brain answers by refusing the turn,
 ends the same way: nothing is said, and the check comes back with the words once the field answers for
-them untouched (`Model::stopped_settle`). Words that wait behind Restore, in a conversation the box
+them untouched (`Model::stopped_settle`). A refusal that carries a reason, such as a display the
+worker refused, and crossed that stop ends so too: the stop is the person's, so its reason isn't
+said. Words that wait behind Restore, in a conversation the box
 has left, or beside an image attached or being chosen since (`Compose::imaged`) come back without it,
 and its line says so there. A ticked press that would stop a working task is refused before any cover,
 so its check stays too. The lease is
@@ -4328,8 +4347,11 @@ applies each call's steps at once.
   state's place, below. A newer hold takes the turn over without ending it. While Listening, Kumo
   listens and line one says so over the glance row. A notice whose turn ends `Failed` (`owner::ending`) opens the peek for
   the failure's linger (`PeekEvent::Failed`); until it passes, or a newer hold begins, Kumo's run
-  is failed and line one is the notice's sentence in the destructive colour. A cancel, or a hold
-  refused because hold-to-talk is off, shows nothing more.
+  is failed and line one is the notice's sentence in the destructive colour. A lost release
+  on either shortcut carries `HoldEnd::LostRelease` to the pump. It cancels like any other
+  lost input, but the peek shows `HoldCancelled` for the same linger, even if the microphone's
+  cancellation receipt arrived before the key event. Other cancellations
+  and holds refused because hold-to-talk is off show nothing more.
 - **An unspoken reply.** The card writes out the words after the run's last tool work, without
   their Markdown, and shows the newest two lines, or one where large text leaves room for no
   more. Once lines have rolled off, "Click for the rest in Chat" shows under them where it fits.

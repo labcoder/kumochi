@@ -28,7 +28,8 @@ Otherwise, Esc does one thing at a time, in this order:
 3. Otherwise, it closes the panel, or [Welcome](onboarding.md) until you next start Kumochi.
 
 In a Settings name or **How Kumo should help** you're editing, Esc first puts the saved text back, and
-the next one follows the order above. To leave a task's **Rename**, choose **Cancel**.
+the next one follows the order above. To leave a task's **Rename**, choose **Cancel**. In a text
+field, only Esc on its own does any of this: Shift+Esc does nothing in Kumochi.
 
 Esc doesn't close [an answer shown in the peek](voice.md#when-the-answer-isnt-read-aloud): it
 closes by itself, and Esc stays with your app.

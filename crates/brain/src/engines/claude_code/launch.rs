@@ -25,7 +25,7 @@ use super::supervisor::{
 use crate::bridge::LaunchId;
 use crate::connections::model::budget::Budget;
 use crate::context::{InputItem, Origin, ToolSchema};
-use crate::coordinator::{BuildKey, Input as CoordinatorInput, SendKey};
+use crate::coordinator::{BuildKey, Input as CoordinatorInput, PictureGrant, SendKey};
 use crate::engines::{
     Answer, ClaudeStreamFailure, Engine, EngineFailure, Finish, PictureReceipt, Round, RunRequest,
     SendGate, ToolName, TurnEvent,
@@ -570,7 +570,8 @@ impl Question<'_> {
             Ok(Answer::Rebuild) => return None,
             Err(_) => return Some(expired(launch, report)),
         };
-        let grant = lease.carries_picture().then_some(request.key);
+        let picture = lease.picture.clone();
+        let grant = picture.as_ref().map(|_| request.key);
         *self.receipt = grant.map(|_| lease.track_picture_receipt());
         if Instant::now() >= until {
             return Some(expired(launch, report));
@@ -580,17 +581,18 @@ impl Question<'_> {
         }
         if let Err(lease) = launch.hold_send(lease) {
             drop(lease);
-            return Some(refused(launch, report));
+            return Some(refused(launch, report, picture.as_ref()));
         }
         match queue_seed(&mut writer, &mut mapper, request, grant, until).await {
             Ok(()) => {}
             Err(StdinRefused::Deadline) => return Some(expired(launch, report)),
-            Err(StdinRefused::Revoked) => return Some(refused(launch, report)),
+            Err(StdinRefused::Revoked) => return Some(refused(launch, report, picture.as_ref())),
             Err(_) => {
                 report.report(Outcome::Launch);
                 return Some(failed(Outcome::Launch));
             }
         }
+        drop(picture);
         if attempt.snapshot.offer != Offer::Nothing {
             mapper.refuse_written_records();
         }
@@ -828,12 +830,13 @@ fn expired(launch: &Launch, report: Report) -> Finish {
     failed(Outcome::Deadline)
 }
 
-/// The send or the seed was refused before the seed went out: `Start` when Claude Code's stdout
-/// had already ended and Kumochi didn't withdraw the launch, since it didn't start correctly;
-/// otherwise `Launch`, as for a picture grant Kumochi closed while the process ran.
-fn refused(launch: &Launch, report: Report) -> Finish {
+/// A closed picture grant can itself end stdout; don't report that as a startup failure.
+fn refused(launch: &Launch, report: Report, picture: Option<&PictureGrant>) -> Finish {
     let control = launch.control();
-    let outcome = if control.stdout_ended() && !control.is_withdrawn() {
+    let outcome = if control.stdout_ended()
+        && !control.is_withdrawn()
+        && picture.is_none_or(PictureGrant::is_open)
+    {
         tracing::warn!("claude code didn't start correctly before its seed");
         Outcome::Start
     } else {

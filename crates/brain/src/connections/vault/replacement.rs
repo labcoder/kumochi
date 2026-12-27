@@ -34,10 +34,6 @@ pub(crate) struct CheckedKey {
 
 pub(crate) type Saved = Result<(u64, Secret<AnthropicKey>), Failure>;
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "no live replacement ingress yet")
-)]
 impl CheckedKey {
     pub(crate) async fn verify(
         base: Base,

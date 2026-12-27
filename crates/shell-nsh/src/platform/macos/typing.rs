@@ -349,8 +349,8 @@ impl crate::platform::Panels for super::Mac {
             .map(|window| window.isVisible())
     }
 
-    fn quit_hidden(_ticket: u64) -> bool {
-        false
+    fn quit_hidden(ticket: u64) -> bool {
+        binding::quit_hidden(ticket)
     }
 
     fn quit_activate(_ticket: u64) -> bool {

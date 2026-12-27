@@ -143,7 +143,7 @@ sequenceDiagram
     participant C as CLI stand-in
     G->>C: Start suspended
     G->>B: Audit token and leader PID, or nothing started
-    B->>B: Check code hash and file identity
+    B->>B: Watch guard and leader; check code hash and file identity
     B->>G: Grant until continuous-clock deadline, or close
     alt Same parent, live control and time left
         G->>C: Resume
@@ -158,6 +158,9 @@ sequenceDiagram
 The install check requires the Apple Developer ID chain, Anthropic team and CLI identifier.
 It uses `kumochi-process` to read the verified image's code hash for the suspended CLI check.
 Tests use the test image instead. A changed install needs discovery again, not a version list.
+Before granting resume the brain registers for exit and exec of the guard and suspended leader.
+Only a positive acknowledgement admits the [bridge](claude-code.md#macos-bridge-stand-ins-only)
+to check membership. An event or a failed check rules out the run, even if a PID still matches.
 
 Stop closes the brain's write side. On close, deadline, parent loss or root exit, the guard
 repeats the group kill to catch a member that was forking. On macOS a group containing
@@ -179,12 +182,14 @@ this recovery when it's absent. A suspended child can then hold the lock until t
 restarts. The same limit applies if both brain and guard die, or the guard dies before
 it can send the token.
 
-The macOS `Job` keeps custody of leaf workers, the speech workers, which start no
+The macOS `Job` keeps custody of leaf workers, the speech and screen workers, which start no
 descendants. It isn't a kernel tier. Outside test builds the only job is the helpers' job, made
 under the edition's helpers lock (below), and it starts only the brain's own image with one
 argument naming a leaf role (`LeafRole`); anything else returns `Unsupported`. Worker assembly
 asks each mode's tier whether it holds what the worker needs (`ContainmentTier::holds`): Kernel
-holds Group, Group holds only Group, and speech still asks for Kernel, so no leaf starts yet. A
+holds Group, Group holds only Group, and speech still asks for Kernel, so it doesn't start. The
+screen worker needs only Group and starts through the helpers' gate (below), once the build
+captures displays (`platform::DISPLAY_CAPTURE`), which no Mac build does yet. A
 spawn takes `platform::spawn_lock` and the job's lock, refuses once the job refuses workers or
 unless SIGCHLD has its default disposition without `SA_NOCLDWAIT`, then `posix_spawn`s
 `[exe, arg]`. The worker gets the two pipes on 0 and 1, `/dev/null` on 2, an empty
@@ -216,8 +221,9 @@ registered child has been seen reaped.
 A Mac leaf must earn a `Seat` before it serves (`platform/macos/leaf.rs`). It checks the
 descriptor set and the watched parent's session and process group, sends a fresh random nonce,
 then requires the peer audit token to name that parent before checking its running code against
-the leaf's designated requirement. The reply must echo the nonce and match the requested role
-and build. The job takes the launch ID from the brain's committed incarnation. Immediately
+the leaf's designated requirement. The token names the last process to use the peer socket.
+The reply must echo the nonce and match the requested role and build. The job takes the
+launch ID from the brain's committed incarnation. Immediately
 before acknowledging, the leaf checks the peer's PID and PID version again and polls its own
 exit/exec queue without waiting on its lifetime watcher. A recorded exit or exec ends it with
 70; other refusals exit unserved with 76. The lifetime watch keeps running after admission.
@@ -231,8 +237,14 @@ only a confirmed exit permits a replacement, and retirement can end a child duri
 When Darwin refuses a receive-timeout change after the peer closes, a nonblocking read can still
 take the queued ACK or observe EOF without extending the deadline.
 The admission socket closes before the first request, so the framing pipes keep their EOF
-behavior. Windows continues to admit workers through its Job Object. No shipping Mac route
-uses the seat. A stopped leaf still cannot run its watch.
+behavior. Windows continues to admit workers through its Job Object. A stopped leaf still
+cannot run its watch.
+
+The screen worker (`--screen`) is the one shipping route that earns a seat. The executable takes
+descriptor 3 before anything else in the process can own it, `platform::serve_screen_leaf`
+admits it as `LeafRole::Screen` (role tag 2 in the grant; speech is 1), and only then does the
+worker serve its pipes, holding the seat until it exits. It opens no log: a leaf has no
+environment to find one in.
 
 The [optional Dev speech fixture](mac-dev-bundle.md#dormant-speech-leaf-check) watches its
 actual driver, takes the one commit claim and consumes it into a fresh `LeafLaunch`. It uses
@@ -242,8 +254,8 @@ credential store. The one-shot control refuses further launches. The optional mo
 uses normal supervised replacement after confirmed exit, but only generation zero can
 complete the check. The executable takes fd 3 only; the platform retains the seat while
 serving, and the inherited lock stays on fd 4. Success requires typed replies and a
-confirmed reap after the gate stops. Every seat retains the original audit token, not
-just a PID. After a valid first `Unload` or `Load` the signed package variant checks that
+confirmed reap after the gate stops. Every seat retains the audit token sampled at admission,
+not just a PID. After a valid first `Unload` or `Load` the signed package variant checks that
 guest and itself against the sealed helper, including live, non-debugged status.
 It [checks and loads the pinned pair](voice-natives.md#signed-mac-speech-package)
 before replying. A malformed or unsupported first request triggers neither check nor
@@ -283,6 +295,10 @@ unavailable, not that a leaf is alive.
   unavailable, and the log says the lock is held. Only a busy lock is retried: any other failure
   to take or keep it closes the file, which frees the lock, leaves helpers unavailable for this
   start, and drops every registered start unrun. No shipping feature registers a start yet.
+  The screen worker's start will be the first (`HoldClient::start_when_open`, behind
+  `DISPLAY_CAPTURE`, which is off on the Mac). It hands the worker's client to the brain's seat
+  (`Brain::screen_seat`); the connection's loop attaches it and sends the screen offer again,
+  since the first offer can go out before the gate opens.
   The parent-bound tests register a simulated speech start only after ordinary admission,
   never during erase maintenance or drawing replay. The gate hands its result to the
   [existing brain](voice.md#the-installer), not to the connection that happened to be open.
@@ -414,8 +430,9 @@ and are `Interrupted` after.
 - **Job membership as a check** (`Job::contains`, `IsProcessInJob`): the bridge listener
   serves only a client inside its launch's own run job, which a run's children inherit. It proves
   where a process came from, not which one of the run's processes it is (see
-  [claude-code.md](claude-code.md), "The listener"). macOS counterpart: a process-group check
-  on the peer pid, which is weaker (unverified).
+  [claude-code.md](claude-code.md), "The listener"). The Mac stand-in requires the process
+  named by the peer token to share both the CLI's session and its group. A child leaving
+  that group is beyond the guard's reach and fails the membership check.
 - **The shell** isn't in any job, so a brain crash doesn't take the window with it. Each process
   starts the other detached and, where the starting job allows it, outside that job.
 

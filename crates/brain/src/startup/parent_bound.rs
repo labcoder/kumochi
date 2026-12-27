@@ -138,7 +138,8 @@ impl ProcessInit {
 /// The parent-bound prerequisites: ready only where parent-bound is supported, the macOS build.
 /// No name an earlier build wrote may be in the Keychain. The root is the
 /// one custody holds, an earlier run's or a new one; the store, the authority and the settings
-/// judge what's in it. The log is in its `logs`; there are no helpers.
+/// judge what's in it. The log is in its `logs`; its one helper is the screen worker, which
+/// starts through the helpers' gate once the build captures displays.
 pub(in crate::startup) struct Ordinary {
     /// The run's model requests; OAuth and catalog traffic never draw on it.
     budget: Budget,
@@ -755,6 +756,13 @@ impl<S: InstanceStore> Root<S> {
         self.helpers = pre
             .containment(custody, launch)
             .map_err(|_| ParentBoundError::Refused)?;
+        // Only a gate starts a worker here, and the Mac's capture is off until it takes
+        // screenshots, so none starts before then.
+        if platform::DISPLAY_CAPTURE
+            && let (Some(gate), Some(brain)) = (&self.helpers, self.stages.brain.as_mut())
+        {
+            crate::screen::HoldClient::start_when_open(gate, brain.screen_seat());
+        }
         fence().map_err(|_| ParentBoundError::Refused)?;
         Ok(Staged::Ordinary)
     }

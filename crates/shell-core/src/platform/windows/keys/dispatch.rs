@@ -128,6 +128,11 @@ impl std::fmt::Debug for Keys {
     }
 }
 
+#[must_use]
+pub fn default_down() -> [bool; 2] {
+    [VK_LCONTROL.0, VK_LMENU.0].map(focused::async_down)
+}
+
 impl Keys {
     /// Keys that ask `owns_escape` whether a panel is in front when a plain Esc fires, and tell
     /// `note`, when there is one, which left makes skip a re-arm.
@@ -242,7 +247,7 @@ impl Keys {
             WM_TIMER if wparam.0 == DEADLINE_TIMER => {
                 tracing::debug!(stage = ?InputStage::Native, reason = ?InputReason::DeadlineDelivered, "held speech input boundary");
                 self.disarm(hwnd);
-                at.default_down = Some([VK_LCONTROL.0, VK_LMENU.0].map(focused::async_down));
+                at.default_down = Some(default_down());
                 Event::Deadline
             }
             WM_TIMER if wparam.0 == focused::PRACTICE_TIMER => {

@@ -1987,6 +1987,60 @@ async fn a_ready_part_is_only_paired_with_its_armed_recipient() {
 }
 
 #[tokio::test]
+async fn a_fenced_erase_returns_decoded_words_without_starting_a_run() {
+    use kumochi_protocol::frame;
+
+    for pictured in [true, false] {
+        let scratch = Scratch::new("erase-decoded-hold");
+        let mut brain = test_support::brain(&scratch, "");
+        let (_rig, _, _) = sees_on_sol(&mut brain);
+        let (out, mut output) = mpsc::channel(16);
+        let queue = RefCell::new(DataQueue::new(super::super::window()));
+        let notify = Notify::new();
+        let mut tap = Tap::from_env();
+        let mut link = Link::new(&out, &queue, &notify, &mut tap);
+        link.recovery = Some(crate::runtime::Recovery::new(&[], 1024));
+        if pictured {
+            screen_hold(&mut brain, KEY, ready());
+        } else {
+            recording(&mut brain);
+        }
+        let erase = crate::coordinator::EraseKey {
+            epoch: brain.epoch,
+            request: 1,
+            models: crate::erase::Models::Keep,
+        };
+        assert!(brain.coordinator.fence_erase(erase));
+        assert!(brain.account.fence_issuing());
+        let decoded = Event::Decoded(KEY, SttResult::Text("words".into()));
+        brain.hold_event(decoded, &mut link).unwrap();
+        assert_eq!(
+            brain.coordinator.current_run(),
+            None,
+            "pictured: {pictured}"
+        );
+        assert_eq!(
+            status(&mut output),
+            HoldStatus::Failed(HoldFailure::ChoiceChanged)
+        );
+        let bytes = queue.borrow_mut().pop(std::time::Instant::now()).unwrap();
+        assert_eq!(
+            frame::decode::<DataToShell>(&bytes[frame::HEADER_LEN..]).unwrap(),
+            DataToShell::HoldWords {
+                gesture: KEY.gesture,
+                words: "words".into()
+            }
+        );
+        assert!(brain.erase_checked(erase, Some(false)).is_some());
+        recording(&mut brain);
+        let decoded = Event::Decoded(KEY, SttResult::Text("next".into()));
+        brain.hold_event(decoded, &mut link).unwrap();
+        assert!(brain.coordinator.current_run().is_some());
+        brain.close().await;
+    }
+}
+
+#[tokio::test]
 async fn the_transcript_hands_a_ready_image_to_its_run() {
     let scratch = Scratch::new("hold-screen-run");
     let mut brain = test_support::brain(&scratch, "");
@@ -2532,6 +2586,41 @@ fn gates(output: &mut mpsc::Receiver<Vec<u8>>) -> Vec<ScreenHolds> {
             _ => None,
         })
         .collect()
+}
+
+/// The Mac's screen worker starts after the brain is built, once the helpers' gate opens, so the
+/// first offer can go without it. Its client is attached as soon as it is seated, and the shell
+/// hears the offer again, also when a hold runs out between the seat being taken and its
+/// dispatch. Mutations: attach the seated client without sending the offer; end the expired hold
+/// in place of seating the client.
+#[tokio::test]
+async fn a_screen_worker_seated_late_is_offered_at_once() {
+    use kumochi_protocol::message::ScreenOff;
+    let scratch = Scratch::new("hold-screen-seated-late");
+    let (mut brain, _release, _decoded, _fetch) =
+        crate::runtime::tests::holds::input(&scratch, Vec::new(), "not submitted").await;
+    let (out, mut output) = mpsc::channel(16);
+    let queue = RefCell::new(DataQueue::new(super::super::window()));
+    let ready_notify = Notify::new();
+    let mut tap = Tap::from_env();
+    let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+    let (_rig, _sol, _luna) = sees_on_sol(&mut brain);
+    let client = brain.holds.screen.take().expect("the fixture's client");
+    brain.holds.display_capture = true;
+    brain.screen_holds_changed(&mut link).unwrap();
+    assert_eq!(
+        gates(&mut output),
+        [ScreenHolds::Off(ScreenOff::Unsupported)]
+    );
+    recording(&mut brain);
+    brain.screen_seat().try_send(client).expect("an empty seat");
+    let seated = tokio::time::timeout(Duration::from_secs(5), super::next(&mut brain.holds))
+        .await
+        .expect("the seat is taken");
+    brain.holds.pending.as_mut().expect("the hold").deadline = Instant::now();
+    brain.hold_event(seated, &mut link).unwrap();
+    assert!(matches!(gates(&mut output)[..], [ScreenHolds::On { .. }]));
+    brain.close().await;
 }
 
 fn unanswered() -> ScreenPart {

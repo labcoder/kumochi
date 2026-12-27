@@ -43,6 +43,8 @@ use crate::runtime::{PairStart, Seen, Stage};
 use crate::tap::Tap;
 use crate::test_support::{self, Captured, Scratch};
 
+#[path = "account_tests/key_check.rs"]
+mod key_check;
 #[path = "account_tests/typed_replay.rs"]
 mod typed_replay;
 
