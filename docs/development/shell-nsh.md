@@ -5105,14 +5105,18 @@ more than the data behind them:
   than ten shader views at a time. wgpu treats a full heap as out of memory and the device is
   lost, so a change that mounts shader views by the hundred raises this first.
 
-With both, the release Gate shell's private bytes on the reference machine went from 155.4 to
-147.8 MB with the peek open and from 161.4 to about 153 MB with Chat open (27 December 2026, one
-40-second run per state). About 10 MB of the device's cost remains that its data doesn't explain:
-that 512 KiB buffer still takes a whole 4 MiB device block and 64 KiB of staging a whole 4 MiB
-host block, and going lower would mean carrying wgpu-hal too. The memory limits on the reference
-machine are set with that in mind: 160 MB of private bytes with the peek open and 165 MB with
-Chat open, over the shell, the brain and both workers (OSC-2098). A machine whose driver charges
-only what a heap uses needs neither change and loses nothing by them.
+With both, and with Kumo's cloud shaded, the release Gate shell's private bytes on the reference
+machine went from about 155.5 MB to between 147.2 and 148.3 MB with the peek open, and from 165.3
+to 158.8 MB with Chat open (27 December 2026, 40-second runs, three per state with the patch and
+one or two without). The brain and both workers add 10 MB, so the whole tree read 157 to 158 MB
+and 169 MB. When the computer is busy the shader can miss its wait and the cloud stays plain,
+which reads about 6 MB lower. About 10 MB of the device's cost remains that its data doesn't
+explain: that 512 KiB buffer still takes a whole 4 MiB device block and 64 KiB of staging a whole
+4 MiB host block, and going lower would mean carrying wgpu-hal too. The memory limits on the
+reference machine are set with that in mind, both for the shaded cloud: 160 MB of private bytes
+with the peek open and 170 MB with Chat open, over the shell, the brain and both workers
+(OSC-2098). A machine whose driver charges only what a heap uses needs neither change and loses
+nothing by them.
 
 On Windows the shader renderer is built with Direct3D 12 and OpenGL only. It asks Direct3D 12
 alone first, then Direct3D 12 and OpenGL together (`backend_order`). That second request picks
