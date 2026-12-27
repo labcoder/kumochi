@@ -1113,7 +1113,7 @@ fn link_ready(surface: &std::rc::Rc<Surface>, view: &NshView, link: TextLink) ->
             rects.push(r);
         }
     });
-    let clip = view.visible_bounds();
+    let clip = view.link_bounds();
     nsh_core::input::link_ready(
         &rects,
         |r| !clip.intersect(r).is_empty(),
@@ -1123,7 +1123,7 @@ fn link_ready(surface: &std::rc::Rc<Surface>, view: &NshView, link: TextLink) ->
 
 fn reveal_link_view(surface: &std::rc::Rc<Surface>, view: &NshView) -> bool {
     if view.state().props.accessibility.role != nsh_core::AccessibilityRole::Link
-        || !view.visible_bounds().is_empty()
+        || !view.link_bounds().is_empty()
     {
         return false;
     }
@@ -1158,7 +1158,7 @@ pub(crate) fn activate(surface: &std::rc::Rc<Surface>, event: &KeyEvent) -> bool
     let node = match focused_control(surface) {
         Some(Pressed::Control(view)) => {
             if event.repeat
-                || (key == Key::Enter && reveal_link_view(surface, &view))
+                || reveal_link_view(surface, &view)
                 || activate_button(surface, &view, None) != Activation::Press
             {
                 return true;
@@ -2292,6 +2292,33 @@ mod tests {
                 [(10, EventKind::ContextMenu, _)]
             ));
         }
+        scroll
+            .state_mut()
+            .scroll
+            .as_mut()
+            .unwrap()
+            .behavior
+            .scrollbar_inset
+            .bottom = nsh_core::Points(24.0);
+        text.state_mut().frame.origin.y = nsh_core::Points(38.0);
+        for (event, kind) in [
+            (key(0x0D), EventKind::Press),
+            (key(crate::input::VK_APPS), EventKind::ContextMenu),
+            (shift_f10, EventKind::ContextMenu),
+        ] {
+            let y = scroll.state().scroll.as_ref().unwrap().origin().y.0;
+            crate::scroll::scroll_by(&surface, &scroll, 0.0, -y);
+            assert!(visible() && link.top().0 >= text.visible_bounds().bottom().0 - 24.0);
+            assert!(crate::input::key(&surface, event));
+            assert!(
+                surface.take_events().is_empty(),
+                "the link is under the bar"
+            );
+            settle();
+            assert!(link.bottom().0 <= text.visible_bounds().bottom().0 - 24.0);
+            assert!(crate::input::key(&surface, event));
+            assert!(matches!(surface.take_events().as_slice(), [(10, k, _)] if *k == kind));
+        }
     }
 
     #[test]
@@ -2314,6 +2341,20 @@ mod tests {
         surface.step_frame_clients_at(surface.clock() + 1.0);
         assert!(!picture.visible_bounds().is_empty());
         assert!(crate::input::key(&surface, key(0x0D)));
+        assert_eq!(
+            surface.take_events(),
+            [(2, EventKind::Press, EventPayload::None)]
+        );
+        crate::scroll::scroll_by(&surface, &scroll, 0.0, 120.0);
+        assert!(picture.visible_bounds().is_empty());
+        assert!(crate::input::key(&surface, key(0x20)));
+        assert!(
+            surface.take_events().is_empty(),
+            "Space reveals the picture"
+        );
+        surface.step_frame_clients_at(surface.clock() + 1.0);
+        assert!(!picture.visible_bounds().is_empty());
+        assert!(crate::input::key(&surface, key(0x20)));
         assert_eq!(
             surface.take_events(),
             [(2, EventKind::Press, EventPayload::None)]

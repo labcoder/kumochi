@@ -1473,9 +1473,7 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &NSEvent, down: bool) -> bool {
                     }
                 }
                 Pressed::Control(view) => {
-                    if event.keyCode() != 49
-                        && view.state().props().accessibility.role
-                            == nsh_core::AccessibilityRole::Link
+                    if view.state().props().accessibility.role == nsh_core::AccessibilityRole::Link
                         && !nsh_platform_apple::sight::admits(
                             link_sight(&view),
                             crate::sight::placed(view.ns().bounds()),
@@ -1627,13 +1625,27 @@ fn link_sight(view: &NshView) -> nsh_platform_apple::sight::Sight {
         .parent(view)
         .map_or(Sight::All, |parent| link_sight(&parent));
     let (origin, zoom, clips) = Views.content(view);
-    inner(
+    let sight = inner(
         outer,
         Views.frame(view),
         (origin, zoom),
         clips,
         Views.transform(view),
-    )
+    );
+    let state = view.state();
+    let (Sight::Within((l, t, r, b)), Some(scroll)) = (sight, &state.scroll) else {
+        return sight;
+    };
+    let clear = nsh_core::scroll::clear_viewport(&scroll.behavior, state.frame.size);
+    let left = l.max(origin.0 + clear.left().0 / zoom);
+    let top = t.max(origin.1 + clear.top().0 / zoom);
+    let right = r.min(origin.0 + clear.right().0 / zoom);
+    let bottom = b.min(origin.1 + clear.bottom().0 / zoom);
+    if right > left && bottom > top {
+        Sight::Within((left, top, right, bottom))
+    } else {
+        Sight::Hidden
+    }
 }
 
 /// The link of `view`'s text with span `node`, while Tab stops at it.
