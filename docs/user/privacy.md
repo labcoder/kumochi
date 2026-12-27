@@ -1,7 +1,7 @@
 # Privacy
 
-Kumochi keeps your data on your computer and sends no analytics or telemetry about you. What leaves
-is what you send to the services you set up.
+Kumochi keeps your data on your computer and sends no analytics or telemetry about you. This page
+says what stays, what leaves and when it goes online.
 
 ## What stays on your computer
 
@@ -18,19 +18,34 @@ is what you send to the services you set up.
 
 - **To the model you chose:** your messages and the conversation they're part of, the names and
   **How Kumo should help** text you set, and any [screenshot](screen.md#what-happens-to-a-screenshot)
-  or [image](chat.md#attach-images) you send. The provider keeps it under its own terms. With a
-  [model on your computer](local-chat.md#what-stays-on-this-computer), it goes to the server at the
-  address you chose.
-- **To your providers**, to check a sign-in or a saved key, and to list models.
+  or [image](chat.md#attach-images) you send. The provider keeps it under its own terms. Speech is
+  turned into text on this computer first.
+- **To your providers:** sign-ins, checks of saved accounts and keys, and requests for their model
+  lists. A ChatGPT sign-in includes a random ID for this profile.
 - **To GitHub**, when you connect it and file an issue.
-- **Downloads you ask for:** voice models from Hugging Face and GitHub, and local models, which
-  Ollama fetches.
-- **Link previews:** only when you choose **Load preview** on a link. That contacts the site, may
-  follow redirects, and reads only the page's title and description. On a Mac, macOS may also look
-  up the site's certificate.
 
 Kumochi uses only the connections you set up in it. It never reads the sign-ins or settings of
 other apps.
+
+## When Kumochi goes online
+
+- **When it starts,** it can check your connected accounts, load their model lists and finish signing
+  out earlier sessions. On Windows it also runs an installed Claude Code to check its version and
+  sign-in, unless you [turn that off](accounts.md#turning-off-claude-code).
+- **Sitting idle,** once it has started and finished what you asked for, Kumochi sends nothing.
+- **Downloads you ask for:** voice models come from Hugging Face and its download servers, and the
+  graphics card voice's libraries from GitHub's release servers. When you press **Download** for a
+  [local model](local-chat.md), Ollama gets it from the internet.
+- **A model on this computer:** opening **Settings → Models** looks for Ollama here, and Kumochi talks
+  to your model server only within this computer. Use a server you trust: it can
+  [keep or forward](local-chat.md#what-stays-on-this-computer) what you send it.
+- **Link previews:** only when you choose **Load preview** on a link. Kumochi contacts that site, may
+  follow redirects to other public addresses, and reads only the page's title and description.
+- **To connect by name,** your computer looks the name up. On a Mac, the system may also contact
+  certificate services to check the connection.
+
+Links, sign-in pages, your mail app and the file window belong to you and your system, and can go
+online on their own when you use them.
 
 ## Logs and crash records
 
