@@ -244,6 +244,35 @@ fn stop_ident(stop: &PipeReader) -> usize {
 
 fn queue() -> io::Result<OwnedFd> {
     let _spawn = super::super::spawn_lock();
+    new_queue()
+}
+
+#[cfg(test)]
+pub(super) struct RunWatch(OwnedFd);
+
+#[cfg(test)]
+impl RunWatch {
+    pub(super) fn arm(
+        pids: [rustix::process::Pid; 2],
+        left: &dyn Fn() -> Option<std::time::Duration>,
+    ) -> io::Result<Self> {
+        let queue = {
+            let _spawn = super::super::spawn_lock_until(left)?;
+            new_queue()?
+        };
+        for pid in pids {
+            let ident = usize::try_from(pid.as_raw_pid()).map_err(io::Error::other)?;
+            receipt(&queue, &change(ident, libc::EVFILT_PROC, LEAF_EVENTS))?;
+        }
+        Ok(Self(queue))
+    }
+
+    pub(super) fn live(self) -> bool {
+        matches!(poll(&self.0, None, &NOW), Ok(None))
+    }
+}
+
+fn new_queue() -> io::Result<OwnedFd> {
     // SAFETY: kqueue has no inputs and returns a fresh descriptor on success.
     let fd = unsafe { libc::kqueue() };
     if fd < 0 {

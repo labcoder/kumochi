@@ -13,19 +13,19 @@ creating a worker or transport.
 The dormant macOS adapter can find an install candidate in a supplied profile. Tests run a
 stand-in with the [one-shot group guard](processes.md#containment-tiers), not an installed CLI.
 A real host still needs to bind discovery to the actual home, signed executable and policy
-sources, keep sign-in separate and admit only the expected bridge peer. Unlike a Windows job,
+sources, keep sign-in separate and verify how the CLI starts its helpers. Unlike a Windows job,
 the guard cannot reach children that leave the group.
 
 ## The bridge
 
-Native bridge connections require the platform's owner-only pipe and peer process checks. The
-client opens the pipe and checks the server image in one platform call, preserving native I/O
-errors separately from an image mismatch. The listener holds an opaque peer guard through the
-session, so the relay never needs the native process handle. In-memory tests exercise the same
-framing without standing in for those native checks.
+Native bridge connections require a private local transport and checks on both processes.
+On Windows the client distinguishes native I/O errors from a server image mismatch, and the
+listener holds a handle to the checked client through the session. On macOS the client reports
+connection errors as I/O errors but treats any failed peer check as `NotOurBrain`. In-memory
+tests exercise the same framing without standing in for those native checks.
 
 `kumochid --mcp-bridge <launch>` is a stdio MCP server. Claude Code starts it, and it connects
-back to the brain on `\\.\pipe\<prefix>-<session>-claude-bridge-<launch>`, where `<launch>` is 32
+back to the brain on Windows at `\\.\pipe\<prefix>-<session>-claude-bridge-<launch>`, where `<launch>` is 32
 lowercase hex digits drawn for that launch. The bridge decides nothing about tools: it checks each
 JSON-RPC line's envelope and id, relays requests, and writes the brain's answers back under the
 original id. It logs no message body.
@@ -140,8 +140,31 @@ writes `mcp.json`, under a fresh `LaunchId`; it's never recreated for the same l
   frame.
 - **Nothing the client sent is printed.** Error bodies are fixed; `McpOrigin`, `McpCall`,
   `McpReply` and `SessionEnd` print kinds, ids and lengths only.
-- **macOS counterpart:** the peer pid through `LOCAL_PEERPID` and a process-group check, which is
-  weaker (unverified).
+
+### macOS bridge (stand-ins only)
+
+The same listener and relay use a Unix stream socket. Before writing `mcp.json` or starting
+the program, the brain checks the system's per-user temporary directory (owner, 0700, no ACL,
+trusted local chain), checks that `<launch>.sock` fits the socket address and binds exclusively.
+No home directory or environment variable enters the name. The first accept, even a refusal,
+closes the listener and removes the socket file. Cancellation and timeout also remove it. A crash
+can leave an entry behind; the next launch draws a new name and never removes an old one.
+
+Both ends check effective user and `LOCAL_PEERTOKEN`. Security checks the peer by audit token
+against our designated requirement. It checks both running processes against our own code
+hash, without hashing the whole executable on the async thread. An update can't admit a new
+build to an old brain: different hashes or a failure to validate either image mean refusal.
+
+Before `Hello` the brain waits for the guard's resume acknowledgement, checks the peer's
+session and process group against the CLI leader, then checks the peer's live identity again.
+Exit or exec of the guard or leader since before resume also denies admission. A helper in a
+different group or session gets no `Hello` and a warning with no process or message data.
+
+The token names the last process to use the other end of the socket, not necessarily the
+opener or the next writer. These checks turn away unrelated connections, not same-user code.
+A matching executable in the run could connect first or pass on its descriptor. Another
+process could also keep a copy and borrow that executable's identity by having it poll the
+socket. The shared start check, binding, consent and reply checks still apply.
 
 ## What a launch gets
 
@@ -191,7 +214,7 @@ run: there's no list of versions.
   run job in the brain job and keeps the process handle private. The listener shares only
   the job for its peer check. The Mac test adapter owns a guard instead of a job. A guard
   that couldn't start the program reports that nothing ran, so the lane can retry.
-  The Mac host stays off outside tests. There is no Mac bridge yet.
+  The Mac host stays off. Only stand-ins use the Mac bridge in tests.
 
 ## Discovery and the lane
 
@@ -752,9 +775,6 @@ sequenceDiagram
 - **Every failure has a reason:** a question that ends on an error result, a broken stream or
   an early end without its own reason tells the shell `ClaudeCodeFailed`. The turn cap, and a run
   the coordinator ends itself (its deadline or its own limits), keep their own handling.
-
-The brain's side of the pipe, and the launch that writes `mcp.json`, come with C4b and C5a.
-On macOS the pipe would be a Unix socket in the owned folder (unverified).
 
 ## MCP calls
 
