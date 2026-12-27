@@ -869,16 +869,13 @@ impl Shell {
                 let Some(mut started) = self.hold.mic.take_if(|started| mine(started)) else {
                     return;
                 };
-                match running {
-                    Some(running) => {
-                        started.running = Some((running, now));
-                        self.hold.mic = Some(started);
-                        self.hold_collect(now);
-                    }
-                    None => {
-                        self.microphone_opened();
-                        self.hold_join(started);
-                    }
+                if let Some(running) = running {
+                    started.running = Some((running, now));
+                    self.hold.mic = Some(started);
+                    self.hold_collect(now);
+                } else {
+                    self.microphone_opened();
+                    self.hold_join(started);
                 }
             }
             MicEvent::NearLimit(watch, alive, stamp) => {

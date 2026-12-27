@@ -318,22 +318,22 @@ fn the_check_opens_the_saved_microphone() {
 }
 
 /// Welcome's Voice page over a live shell: the shell's screens go in, the row's presses come back,
-/// and each list it asks for is answered with `connected`.
+/// and each list it asks for is answered with `devices`.
 struct Row {
     core: Core<ApproxTextEngine>,
     screens: async_channel::Sender<Screen>,
     presses: async_channel::Receiver<VoicePress>,
     items: Vec<MountItem>,
-    connected: bool,
+    devices: &'static [&'static str],
     reads: usize,
 }
 
 impl Row {
-    fn mount(shell: &mut Shell, connected: bool) -> Self {
+    fn mount(shell: &mut Shell, devices: &'static [&'static str]) -> Self {
         shell.erase_screen();
         let (screens, shown) = async_channel::unbounded();
-        let (pressed, presses) = async_channel::unbounded();
-        PAGE.set(Some((shell.screen.clone(), shown, pressed)));
+        let (press, presses) = async_channel::unbounded();
+        PAGE.set(Some((shell.screen.clone(), shown, press)));
         let mut core = Core::new(ApproxTextEngine, Size::new(Points(440.0), Points(660.0)));
         let mut focused = WindowState::default();
         focused.visible = true;
@@ -349,13 +349,13 @@ impl Row {
             screens,
             presses,
             items,
-            connected,
+            devices,
             reads: 0,
         }
     }
 
     /// Runs the page and the shell until neither asks for more: the saved row's line.
-    fn settle(&mut self, shell: &mut Shell, now: Instant) -> String {
+    fn settle(&mut self, shell: &mut Shell, now: Instant) -> Text {
         loop {
             shell.erase_screen();
             self.screens.try_send(shell.screen.clone()).expect("open");
@@ -374,20 +374,20 @@ impl Row {
                 .owed
                 .retain(|owed| !matches!(owed, Owed::Next(Next::Microphone(_))));
             self.reads += 1;
-            shell.microphone_observed(ticket, listed(self.connected));
+            shell.microphone_observed(ticket, listed(self.devices));
         }
-        let lines = [
-            Text::VoiceMicrophoneHelp,
-            Text::VoiceMicrophoneSelectedUnavailable,
-        ]
-        .map(|line| crate::words::catalog().get(line));
-        let shown = self.items.iter().rev().find_map(|item| match item {
-            MountItem::Text { text, .. } => lines.iter().find(|line| text.text == **line).cloned(),
+        let line = self.items.iter().rev().find_map(|item| match item {
+            MountItem::Text { text, .. } => [HEARD, GONE]
+                .into_iter()
+                .find(|line| text.text == crate::words::catalog().get(*line)),
             _ => None,
         });
-        shown.expect("the row has a line").to_string()
+        line.expect("the row has a line")
     }
 }
+
+const HEARD: Text = Text::VoiceMicrophoneHelp;
+const GONE: Text = Text::VoiceMicrophoneSelectedUnavailable;
 
 type Wires = (
     Screen,
@@ -421,19 +421,13 @@ impl Component for VoicePage {
     }
 }
 
-/// The devices listed, the saved one among them or not.
-fn listed(connected: bool) -> Observation {
-    let device = |id: &str| MicrophoneDevice {
+fn listed(devices: &[&str]) -> Observation {
+    let device = |id: &&str| MicrophoneDevice {
         id: MicrophoneId::new(id).expect("a valid id"),
-        name: id.to_owned(),
-    };
-    let devices = if connected {
-        vec![device("built-in"), device("usb")]
-    } else {
-        vec![device("built-in")]
+        name: (*id).to_owned(),
     };
     Observation::Available {
-        devices: devices.into(),
+        devices: devices.iter().map(device).collect(),
         access: MicrophoneAccess::Allowed,
     }
 }
@@ -443,15 +437,7 @@ fn listed(connected: bool) -> Observation {
 /// Mutations: ask at neither moment, or at one; ask whatever the choice.
 #[test]
 fn a_check_brings_the_saved_microphone_s_line_up_to_date() {
-    let line = |connected| {
-        crate::words::catalog()
-            .get(if connected {
-                Text::VoiceMicrophoneHelp
-            } else {
-                Text::VoiceMicrophoneSelectedUnavailable
-            })
-            .to_string()
-    };
+    let (with, without): (&[&str], &[&str]) = (&["built-in", "usb"], &["built-in"]);
     let choose = |shell: &mut Shell, microphone| {
         let mut settings = saved(microphone);
         let LinkEvent::Settings { view, .. } = &mut settings else {
@@ -460,29 +446,29 @@ fn a_check_brings_the_saved_microphone_s_line_up_to_date() {
         view.onboarded = false;
         shell.apply(settings);
     };
-    for before in [true, false] {
+    for (before, was, after, is) in [(with, HEARD, without, GONE), (without, GONE, with, HEARD)] {
         let now = Instant::now();
         let mut shell = welcome_voice(now);
         choose(&mut shell, Some("usb"));
         let mut row = Row::mount(&mut shell, before);
-        assert_eq!(row.settle(&mut shell, now), line(before));
+        assert_eq!(row.settle(&mut shell, now), was);
 
-        row.connected = !before;
-        assert_eq!(row.settle(&mut shell, now), line(before), "nothing watches");
+        row.devices = after;
+        assert_eq!(row.settle(&mut shell, now), was, "nothing watches");
         shell.check.start = Some(scripted());
         press(&mut shell, VoicePress::CheckMicrophone, now);
-        assert_eq!(row.settle(&mut shell, now), line(!before), "as it opens");
+        assert_eq!(row.settle(&mut shell, now), is, "as it opens");
 
-        row.connected = before;
+        row.devices = before;
         let gesture = shell.check.check.gesture().expect("the check opens");
         shell.native(NativeEvent::Check(CheckEvent::Running(gesture, None)), now);
-        assert_eq!(row.settle(&mut shell, now), line(before), "as it fails");
+        assert_eq!(row.settle(&mut shell, now), was, "as it fails");
     }
 
     let now = Instant::now();
     let mut shell = welcome_voice(now);
     choose(&mut shell, None);
-    let mut row = Row::mount(&mut shell, true);
+    let mut row = Row::mount(&mut shell, with);
     row.settle(&mut shell, now);
     assert_eq!(row.reads, 1, "as the page opens");
     shell.check.start = Some(scripted());

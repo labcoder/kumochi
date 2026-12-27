@@ -481,7 +481,7 @@ fn refresh_microphone(
         Some((generation, grant))
     });
     let refresh = Rc::new(refresh);
-    let entered = refresh.clone();
+    let entered = Rc::clone(&refresh);
     effect(move || {
         if let Some((generation, _)) = watch.get() {
             entered(generation);
