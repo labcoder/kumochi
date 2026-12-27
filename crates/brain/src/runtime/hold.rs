@@ -1245,27 +1245,7 @@ impl Brain {
                         words: text.as_str().into(),
                     })?;
                 }
-                // A screen hold's words wait for the picture it's still capturing, until the
-                // ticket's deadline.
-                if let Some(hold) = self.holds.pending.as_mut()
-                    && let ScreenPart::Capturing { until, .. } = hold.screen
-                {
-                    hold.deadline = until;
-                    hold.words = Some(text);
-                    #[cfg(test)]
-                    self.observer.send(super::Seen::WordsWaiting).ok();
-                    return Ok(());
-                }
-                if self.hold_awaits_list()
-                    && let Some(hold) = self.holds.pending.as_mut()
-                {
-                    hold.deadline = Instant::now() + self.coordinator.tuning.finding_wait;
-                    hold.words = Some(text);
-                    #[cfg(test)]
-                    self.observer.send(super::Seen::WordsWaiting).ok();
-                    return Ok(());
-                }
-                self.hold_submit(text, link)
+                self.hold_transcribed(text, link)
             }
             Event::Decoded(_, SttResult::NotLoaded | SttResult::Stale) => {
                 self.hold_end(HoldStatus::Failed(HoldFailure::NotLoaded), link)
@@ -1282,6 +1262,26 @@ impl Brain {
             // The loop hands a typed capture's events to `typed_event`.
             Event::Typed(_) => Ok(()),
         }
+    }
+
+    /// Submits the pending hold's words, or keeps them: for the picture a screen hold is still
+    /// capturing, until the ticket's deadline, or for `ChatGPT`'s model list.
+    fn hold_transcribed(&mut self, text: String, link: &mut Link<'_, '_>) -> Result<(), Full> {
+        let list = (self.hold_awaits_list())
+            .then(|| Instant::now() + self.coordinator.tuning.finding_wait);
+        if let Some(hold) = self.holds.pending.as_mut()
+            && let Some(until) = match hold.screen {
+                ScreenPart::Capturing { until, .. } => Some(until),
+                _ => list,
+            }
+        {
+            hold.deadline = until;
+            hold.words = Some(text);
+            #[cfg(test)]
+            self.observer.send(super::Seen::WordsWaiting).ok();
+            return Ok(());
+        }
+        self.hold_submit(text, link)
     }
 
     /// `ChatGPT`'s model list is still being read, and the pending hold can't answer before it.
