@@ -905,7 +905,7 @@ fn speech_leaf_fixture_build_selects_only_its_feature_and_excludes_other_modes()
 }
 
 #[test]
-fn signed_speech_inputs_are_opt_in_only_on_the_dev_fixture() {
+fn speech_libraries_are_opt_in_for_plain_dev_and_the_speech_fixture() {
     let required = [
         "--identity",
         SHA1,
