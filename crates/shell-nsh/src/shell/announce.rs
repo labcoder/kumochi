@@ -11,7 +11,7 @@ use kumochi_shell_core::strings::Text;
 use super::{DockGeometry, Shell, copy};
 use crate::words::with_catalog;
 
-/// The status, never the task or connection detail, with why a live hold's screen was left out; or
+/// The status, never the task or connection detail, with a screen or unsaved-name notice; or
 /// a hold's reply. The weak witness is revoked
 /// as soon as the pump stops serving this opening or reply, including on quit before native
 /// teardown catches up.
@@ -78,6 +78,7 @@ pub(super) struct Spoken {
     failure: Option<(u64, RunId)>,
     link_failure: Option<Text>,
     shortcut_failed: bool,
+    unsaved: bool,
 }
 
 impl Spoken {
@@ -124,6 +125,14 @@ impl Shell {
         let released = pending.released().map(|_| pending.token().gesture());
         (self.chat.runs().hold_screen_reason()).filter(|(hold, _)| released == Some(*hold))
     }
+
+    pub(super) fn unsaved_to_say(&self, key: &copy::Key<'_>) -> Option<Text> {
+        let pending = self.hold.state.pending.as_ref();
+        (key.shows(Text::SettingsNotSaved)
+            && self.keys.current.is_none()
+            && pending.is_none_or(|hold| hold.released().is_some()))
+        .then_some(Text::SettingsNotSaved)
+    }
 }
 
 impl PeekVoice {
@@ -167,23 +176,34 @@ impl PeekVoice {
         })
     }
 
-    /// Adds `reason`, why a hold's screen was left out, to what the open peek says, the first time it
-    /// shows it for that hold; `heard` is the last hold it did so for.
-    pub(super) fn with_reason(
-        &self,
-        said: Option<Announcement>,
+    /// A screen reason speaks once per hold, an unsaved name once per opening.
+    pub(super) fn announce(
+        &mut self,
         key: &copy::Key<'_>,
+        event: Option<StatusEvent>,
         reason: Option<(GestureId, Text)>,
         heard: &mut Option<GestureId>,
+        unsaved: Option<Text>,
     ) -> Option<Announcement> {
-        let Self::Open { opening, live, .. } = self else {
+        let said = self.observe(key, event);
+        let Self::Open {
+            opening,
+            live,
+            spoken,
+        } = self
+        else {
             return said;
         };
         let fresh = reason.filter(|&(hold, why)| key.shows(why) && *heard != Some(hold));
-        let Some((hold, why)) = fresh else {
+        let why = if let Some((hold, why)) = fresh {
+            *heard = Some(hold);
+            why
+        } else if let Some(text) = unsaved.filter(|_| !spoken.unsaved) {
+            spoken.unsaved = true;
+            text
+        } else {
             return said;
         };
-        *heard = Some(hold);
         Some(Announcement {
             text: with_catalog(|words| {
                 let why = words.get(why);

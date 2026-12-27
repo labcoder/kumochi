@@ -2,8 +2,10 @@
 
 use kumochi_protocol::message::{ConnectionKind, Effort, ModelChoice, ModelSlug, ScreenClass};
 
+use crate::context::bound::request_bytes;
 use crate::context::{
-    Geometry, ImageRefused, InputItem, Jpeg, ModelRequest, NoCanvas, Role, Screen,
+    Attached, Geometry, ImageRefused, InputItem, Jpeg, ModelRequest, NoCanvas, Role, Screen,
+    build_bound,
 };
 use crate::test_support::SENTINEL;
 
@@ -30,6 +32,24 @@ fn request(connection: Option<ConnectionKind>, input: Vec<InputItem>) -> ModelRe
         instructions: String::new(),
         input,
         tools: Vec::new(),
+    }
+}
+
+/// The fullest request the builder makes for several images still goes once their labels and line are
+/// added. Mutation: let that build fill the whole bound.
+#[test]
+fn the_fullest_build_has_room_for_the_lines_about_several_images() {
+    let mut bytes = SOI.to_vec();
+    bytes.resize(crate::screen::JPEG_CAP, 0x42);
+    let largest = jpeg(&bytes);
+    for count in [2, kumochi_protocol::message::MAX_IMAGES] {
+        let screen = Screen::Images(vec![largest.clone(); count]);
+        let mut full = request(Some(ConnectionKind::ChatGpt), vec![message(Role::User, "")]);
+        let room = build_bound(count) - request_bytes(&full);
+        full.input = vec![message(Role::User, &"a".repeat(room))];
+        assert_eq!(request_bytes(&full), build_bound(count));
+        (full.add_screen(&screen, true, Attached::Typed)).expect("added");
+        assert!(crate::engines::responses::body(&full).is_ok(), "{count}");
     }
 }
 
@@ -84,6 +104,39 @@ fn an_image_goes_right_after_the_newest_user_message() {
             message(Role::Developer, "note"),
         ]
     );
+}
+
+/// Mutations: insert the images last first; number them from the end; give them the one-image line.
+#[test]
+fn attached_images_keep_their_order_and_numbers_between_the_message_and_their_line() {
+    let images = [1, 2, 3, 4, 5].map(|at| jpeg(&[0xFF, 0xD8, 0xFF, at]));
+    let mut request = request(
+        Some(ConnectionKind::ChatGpt),
+        vec![message(Role::User, "now"), message(Role::Developer, "note")],
+    );
+    request
+        .add_screen(&Screen::Images(images.to_vec()), true, Attached::Typed)
+        .expect("added");
+    let [said, shown @ .., line, note] = &request.input[..] else {
+        panic!("the images and a line: {:?}", request.input);
+    };
+    assert_eq!(said, &message(Role::User, "now"));
+    let expected: Vec<_> = (images.into_iter().zip(1..))
+        .flat_map(|(image, at)| {
+            let label = InputItem::ImageLabel(format!("Image {at}:"));
+            [label, InputItem::Image(image)]
+        })
+        .collect();
+    assert_eq!(shown, expected);
+    let InputItem::Message { role, text } = line else {
+        panic!("a line: {line:?}");
+    };
+    assert_eq!(*role, Role::Developer);
+    assert!(
+        text.starts_with("The 5 images are ones the user attached"),
+        "{text}"
+    );
+    assert_eq!(note, &message(Role::Developer, "note"));
 }
 
 #[test]
@@ -239,7 +292,7 @@ fn a_run_without_a_sent_picture_of_the_first_display_has_no_canvas() {
 #[test]
 fn an_attached_image_is_a_picture_but_never_a_canvas() {
     let marker = b"synthetic-image-sentinel";
-    let image = Screen::Image(jpeg(&[&[0xFF, 0xD8, 0xFF][..], marker].concat()));
+    let image = Screen::Images(vec![jpeg(&[&[0xFF, 0xD8, 0xFF][..], marker].concat())]);
     assert!(image.is_picture());
     assert_eq!(image.held(), kumochi_protocol::message::HeldScreen::Image);
     assert_eq!(

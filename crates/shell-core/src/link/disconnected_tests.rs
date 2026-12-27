@@ -10,6 +10,19 @@ use kumochi_protocol::message::{AudioSession, ControlToBrain, Incarnation, Narra
 use super::{LinkEvent, LinkHandle, LinkState, QuitEnding, Session, Shared, prepare_disconnected};
 
 #[test]
+fn no_public_control_send_can_queue_a_private_marker_without_its_frame() {
+    use kumochi_protocol::message::ConnectionOp;
+
+    let mut link = LinkHandle::detached();
+    let sent = link.record_controls();
+    let session = Session::detached(1, Incarnation(1));
+    let marker = || ControlToBrain::Connection(ConnectionOp::SubmitAnthropicKey { request: 1 });
+    assert!(!link.send_control(&session, marker()));
+    assert!(!link.try_send_read(&session, marker()));
+    assert!(sent.is_empty());
+}
+
+#[test]
 fn scoped_gate_requires_a_connected_generation_even_after_a_whole_quit_write() {
     use super::{Attempt, QuitEnd, QuitOutcome};
     use crate::platform::{Exit, Settled};

@@ -1,12 +1,14 @@
-//! An attached turn on the data pipe: its image's frames, the app its new task is linked to, if it
-//! is, then the `TextSubmit` naming the image. They are queued as one item, so none ever goes without
+//! An attached turn on the data pipe: its images' frames, the app its new task is linked to, if it
+//! is, then the `TextSubmit` naming the images. They are queued as one item, so none ever goes without
 //! the others. The wire's side is in `docs/development/ipc.md`, "Attached images".
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use kumochi_process::DumpExclusion;
 use kumochi_protocol::frame::HEADER_LEN;
-use kumochi_protocol::message::{DataToBrain, ImageBytes, MAX_IMAGE_CHUNK, ScreenChoice};
+use kumochi_protocol::message::{
+    DataToBrain, ImageBytes, MAX_IMAGE_CHUNK, MAX_IMAGES, ScreenChoice,
+};
 use zeroize::{Zeroize as _, Zeroizing};
 
 use super::Outgoing;
@@ -14,14 +16,15 @@ use crate::attach::Attachment;
 
 pub(super) struct Attached {
     turn: u32,
-    image: Attachment,
+    images: Vec<Attachment>,
     app: Option<DataToBrain>,
     submit: DataToBrain,
 }
 
 impl Attached {
-    /// `image` with the submit naming it, or `image` back when `submit` names none.
-    pub(super) fn new(submit: Outgoing, image: Attachment) -> Result<Self, Attachment> {
+    /// `images` with the submit naming them, or `images` back when `submit` names none, or they're
+    /// none or too many for one turn.
+    pub(super) fn new(submit: Outgoing, images: Vec<Attachment>) -> Result<Self, Vec<Attachment>> {
         let Outgoing {
             message: submit,
             app,
@@ -31,13 +34,13 @@ impl Attached {
                 turn,
                 screen: ScreenChoice::Attached(_) | ScreenChoice::AttachedSentOn(_),
                 ..
-            } => Ok(Self {
+            } if (1..=MAX_IMAGES).contains(&images.len()) => Ok(Self {
                 turn,
-                image,
+                images,
                 app: app.map(|app| DataToBrain::TaskApp { turn, app }),
                 submit,
             }),
-            _ => Err(image),
+            _ => Err(images),
         }
     }
 
@@ -45,8 +48,8 @@ impl Attached {
         self.turn
     }
 
-    pub(super) fn into_image(self) -> Attachment {
-        self.image
+    pub(super) fn into_images(self) -> Vec<Attachment> {
+        self.images
     }
 
     /// Gives `write` each frame in order, and stops at the first it fails.
@@ -55,11 +58,15 @@ impl Attached {
         mut write: impl FnMut(&DataToBrain) -> Result<(), E>,
     ) -> Result<(), E> {
         let turn = self.turn;
-        let jpeg = self.image.jpeg();
-        let len = u32::try_from(jpeg.len()).expect("a sealed image is at most 2 MiB");
-        write(&DataToBrain::ImageBegin { turn, len })?;
-        let mut copy = Guarded::with_capacity(jpeg.len().min(MAX_IMAGE_CHUNK));
-        for chunk in jpeg.chunks(MAX_IMAGE_CHUNK) {
+        let lens = (self.images.iter())
+            .map(|image| {
+                u32::try_from(image.jpeg().len()).expect("a sealed image is at most 2 MiB")
+            })
+            .collect();
+        write(&DataToBrain::ImageBegin { turn, lens })?;
+        let chunks = || (self.images.iter()).flat_map(|image| image.jpeg().chunks(MAX_IMAGE_CHUNK));
+        let mut copy = Guarded::with_capacity(chunks().map(<[u8]>::len).max().unwrap_or(0));
+        for chunk in chunks() {
             copy.bytes.clear();
             copy.bytes.extend_from_slice(chunk);
             // Lent to the message and back, in the same guarded allocation.

@@ -1,6 +1,7 @@
-//! An image the user attached to a typed turn (OSC-857): its upload, assembled by the data reader
-//! in one zeroed, dump-excluded buffer of exactly its declared length, bounded in size, chunk and
-//! time, then held in the pair's one slot until its turn's run takes it or the turn is refused.
+//! The images the user attached to a typed turn (OSC-857): their upload, assembled by the data
+//! reader in one zeroed, dump-excluded buffer an image of exactly its declared length, bounded in
+//! count, size, chunk and time, then held in the pair's one slot until its turn's run takes them
+//! all or the turn is refused.
 //! The turn queue carries only the turn, so a stop reaches the bytes at once. With
 //! `ATTACH_IMAGES` off, every attached turn is refused in order and its upload's frames dropped.
 
@@ -9,7 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use kumochi_protocol::constants::ATTACH_IMAGES;
 use kumochi_protocol::message::{
-    ConnectionKind, IMAGE_UPLOAD_TIME, MAX_IMAGE_BYTES, MAX_IMAGE_CHUNK,
+    ConnectionKind, IMAGE_UPLOAD_TIME, MAX_IMAGE_BYTES, MAX_IMAGE_CHUNK, MAX_IMAGES,
 };
 use tokio::sync::Notify;
 use tokio::time::Instant;
@@ -26,23 +27,23 @@ const _: () = assert!(
     "an attached image fits the picture cap"
 );
 
-/// The pair's one attached image, from its upload's first frame until its run takes it.
+/// The pair's one attached turn's images, from its upload's first frame until its run takes it.
 #[derive(Debug, Default)]
 enum Slot {
     #[default]
     Empty,
     /// Arriving, until its submit or deadline.
     Open(Upload),
-    /// Whole and checked, waiting for its turn's run.
-    Ready(Upload, [u32; 2]),
+    /// Whole and checked, with each image's size, waiting for its turn's run.
+    Ready(Upload, Vec<[u32; 2]>),
 }
 
-/// One pair's attached image, shared by the data reader, which fills it, and the core, which
+/// One pair's attached images, shared by the data reader, which fills it, and the core, which
 /// stops, expires and empties it. Never borrowed across an await.
 #[derive(Debug, Default)]
 pub(in crate::runtime) struct Uploads {
     slot: Slot,
-    /// A turn whose upload began while another image was ready: its frames are dropped and its
+    /// A turn whose upload began while another turn's images were ready: its frames are dropped and its
     /// submit is refused as busy.
     busy: Option<u32>,
     /// The highest turn the user stopped.
@@ -57,33 +58,63 @@ pub(in crate::runtime) struct Uploads {
     pub(super) on: Option<bool>,
 }
 
-/// An upload: its buffer holds exactly `len` bytes once whole, and is zeroed when dropped.
+/// One turn's upload.
+#[derive(Debug)]
 struct Upload {
-    /// Declared first, so it drops after `Drop` zeroes the bytes and before they're freed.
-    dump: Option<crate::platform::DumpExclusion>,
-    bytes: Zeroizing<Vec<u8>>,
     turn: u32,
-    len: usize,
+    /// In the order they arrive, each whole before the next begins.
+    images: Vec<Arriving>,
     deadline: Instant,
 }
 
-impl Drop for Upload {
+/// One image of an upload: its buffer holds exactly `len` bytes once whole, and is zeroed when
+/// dropped.
+struct Arriving {
+    /// Declared first, so it drops after `Drop` zeroes the bytes and before they're freed.
+    dump: Option<crate::platform::DumpExclusion>,
+    bytes: Zeroizing<Vec<u8>>,
+    len: usize,
+}
+
+impl Drop for Arriving {
     fn drop(&mut self) {
         self.bytes.zeroize();
     }
 }
 
-impl fmt::Debug for Upload {
+impl fmt::Debug for Arriving {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Upload")
-            .field("turn", &self.turn)
+        f.debug_struct("Arriving")
             .field("len", &self.len)
             .field("arrived", &self.bytes.len())
             .finish_non_exhaustive()
     }
 }
 
-impl Upload {
+impl Arriving {
+    fn new(len: usize) -> Self {
+        let bytes = Zeroizing::new(Vec::with_capacity(len));
+        Self {
+            dump: crate::platform::DumpExclusion::new(bytes.as_ptr(), bytes.capacity()),
+            bytes,
+            len,
+        }
+    }
+
+    /// How many of its bytes are still to come.
+    fn left(&self) -> usize {
+        self.len - self.bytes.len()
+    }
+
+    /// Its size, once it's a whole sealed JPEG that fits what the shell seals for `kind`.
+    fn checked(&self, kind: ConnectionKind) -> Result<[u32; 2], NoImage> {
+        if !self.bytes.starts_with(&[0xFF, 0xD8, 0xFF]) || !self.bytes.ends_with(&[0xFF, 0xD9]) {
+            return Err(NoImage::NotJpeg);
+        }
+        let size = sealed_size(&self.bytes).ok_or(NoImage::NotJpeg)?;
+        fits(size, kind).then_some(size).ok_or(NoImage::Unfit)
+    }
+
     /// The image for its run: the bytes and the dump registration covering them move together,
     /// with no copy.
     fn into_jpeg(mut self, size: [u32; 2]) -> Jpeg {
@@ -239,12 +270,16 @@ impl Uploads {
             return Ok(());
         }
         match frame {
-            ImageFrame::Begin { turn, len } => {
+            ImageFrame::Begin { turn, lens } => {
                 if matches!(self.slot, Slot::Open(_)) || self.busy.is_some() {
                     return Err("an image upload began over another");
                 }
-                let len = usize::try_from(len).unwrap_or(usize::MAX);
-                if !(1..=MAX_IMAGE_BYTES).contains(&len) {
+                let lens: Vec<_> = (lens.into_iter())
+                    .map(|len| usize::try_from(len).unwrap_or(usize::MAX))
+                    .collect();
+                if !(1..=MAX_IMAGES).contains(&lens.len())
+                    || !lens.iter().all(|len| (1..=MAX_IMAGE_BYTES).contains(len))
+                {
                     return Err("an image upload's length is out of bounds");
                 }
                 if self.stopped(turn) {
@@ -254,12 +289,9 @@ impl Uploads {
                     self.busy = Some(turn);
                     return Ok(());
                 }
-                let bytes = Zeroizing::new(Vec::with_capacity(len));
                 self.slot = Slot::Open(Upload {
-                    dump: crate::platform::DumpExclusion::new(bytes.as_ptr(), bytes.capacity()),
-                    bytes,
                     turn,
-                    len,
+                    images: lens.into_iter().map(Arriving::new).collect(),
                     deadline: now + IMAGE_UPLOAD_TIME,
                 });
                 self.opened.notify_one();
@@ -274,10 +306,11 @@ impl Uploads {
                 if upload.turn != turn {
                     return Err("an image chunk for another turn's upload");
                 }
-                if bytes.0.len() > upload.len - upload.bytes.len() {
-                    return Err("an image chunk past its upload's length");
-                }
-                upload.bytes.extend_from_slice(&bytes.0);
+                let image = (upload.images.iter_mut())
+                    .find(|image| image.left() > 0)
+                    .filter(|image| bytes.0.len() <= image.left())
+                    .ok_or("an image chunk past its upload's length")?;
+                image.bytes.extend_from_slice(&bytes.0);
             }
             ImageFrame::Abort { turn } => {
                 self.busy.take_if(|busy| *busy == turn);
@@ -303,13 +336,13 @@ impl Uploads {
         (open, self.busy.take() == Some(turn))
     }
 
-    /// Turn `turn`'s submit at `now`, naming no image: any upload still arriving is zeroed.
+    /// Turn `turn`'s submit at `now`, naming no images: any upload still arriving is zeroed.
     pub(in crate::runtime) fn close(&mut self, turn: u32, now: Instant) {
         drop(self.closing(turn, now));
     }
 
-    /// Turn `turn`'s submit at `now`, naming an image for a model on `kind`: only its own upload,
-    /// whole, a JPEG and within that model's fit, is held for its run.
+    /// Turn `turn`'s submit at `now`, naming images for a model on `kind`: only its own upload,
+    /// with every image whole, a JPEG and within that model's fit, is held for its run.
     pub(in crate::runtime) fn submit(
         &mut self,
         turn: u32,
@@ -327,24 +360,24 @@ impl Uploads {
             return Err(NoImage::Busy);
         }
         let upload = open
-            .filter(|upload| upload.turn == turn && upload.bytes.len() == upload.len)
+            .filter(|upload| upload.turn == turn)
+            .filter(|upload| upload.images.iter().all(|image| image.left() == 0))
             .ok_or(NoImage::Missing)?;
-        if !upload.bytes.starts_with(&[0xFF, 0xD8, 0xFF]) || !upload.bytes.ends_with(&[0xFF, 0xD9])
-        {
-            return Err(NoImage::NotJpeg);
-        }
-        let size = sealed_size(&upload.bytes).ok_or(NoImage::NotJpeg)?;
-        if !fits(size, kind) {
-            return Err(NoImage::Unfit);
-        }
-        self.slot = Slot::Ready(upload, size);
+        let sizes = (upload.images.iter())
+            .map(|image| image.checked(kind))
+            .collect::<Result<_, _>>()?;
+        self.slot = Slot::Ready(upload, sizes);
         Ok(())
     }
 
-    /// Turn `turn`'s held image, for its run; nothing for any other turn.
-    fn take(&mut self, turn: u32) -> Option<Jpeg> {
+    /// Turn `turn`'s held images, for its run; nothing for any other turn.
+    fn take(&mut self, turn: u32) -> Option<Vec<Jpeg>> {
         match std::mem::take(&mut self.slot) {
-            Slot::Ready(upload, size) if upload.turn == turn => Some(upload.into_jpeg(size)),
+            Slot::Ready(upload, sizes) if upload.turn == turn => Some(
+                (upload.images.into_iter().zip(sizes))
+                    .map(|(image, size)| image.into_jpeg(size))
+                    .collect(),
+            ),
             held => {
                 self.slot = held;
                 None
@@ -352,14 +385,14 @@ impl Uploads {
         }
     }
 
-    /// Drops turn `turn`'s held image, which zeroes it; another turn's stays.
+    /// Drops turn `turn`'s held images, which zeroes them; another turn's stay.
     fn release(&mut self, turn: u32) {
         if matches!(&self.slot, Slot::Ready(upload, _) if upload.turn == turn) {
             self.slot = Slot::Empty;
         }
     }
 
-    /// Whether an image is held for its run, for tests.
+    /// The turn whose images are held for its run, for tests.
     #[cfg(test)]
     pub(in crate::runtime) fn holds(&self) -> Option<u32> {
         match &self.slot {
@@ -369,7 +402,7 @@ impl Uploads {
     }
 }
 
-/// The pair's attached image, shared by its data reader and the core, and locked only between
+/// The pair's attached images, shared by its data reader and the core, and locked only between
 /// awaits.
 #[derive(Clone, Debug, Default)]
 pub(in crate::runtime) struct Shared(Arc<Mutex<Uploads>>);
@@ -423,7 +456,7 @@ impl Brain {
             .is_some_and(|pending| pending.0 == key)
     }
 
-    /// Takes attached turn `key`'s read: its recipient, then its image for the run. What the core
+    /// Takes attached turn `key`'s read: its recipient, then its images for the run. What the core
     /// then handles: the picture, or the turn's refusal.
     pub(in crate::runtime) fn attached_prepared(
         &mut self,
@@ -437,18 +470,17 @@ impl Brain {
         } else {
             result.map_err(|()| NoImage::NotRead).and_then(|snapshot| {
                 let recipient = self.attached_recipient(&attached, &snapshot)?;
-                let image = self.holds.uploads.lock().take(attached.turn);
-                let image = image.ok_or(NoImage::Stopped)?;
-                Ok((snapshot, recipient, image))
+                let images = self.holds.uploads.lock().take(attached.turn);
+                Ok((snapshot, recipient, images.ok_or(NoImage::Stopped)?))
             })
         };
         Some(match picked {
-            Ok((snapshot, recipient, image)) => {
+            Ok((snapshot, recipient, images)) => {
                 tracing::info!("attached turn admitted");
                 Input::TypedPicture(Box::new(TypedPicture {
                     snapshot,
                     text: attached.text,
-                    screen: Screen::Image(image),
+                    screen: Screen::Images(images),
                     recipient,
                     picked: Picked::File,
                     sent_on: attached.sent_on.then_some(attached.to),

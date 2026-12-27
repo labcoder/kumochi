@@ -182,6 +182,49 @@ fn counting_frame(total: usize) -> Vec<u8> {
 }
 
 #[test]
+fn the_control_writer_finishes_the_private_frame_before_cancel() {
+    use kumochi_protocol::message::ConnectionOp;
+
+    let (control, _data, mut brain) = bound();
+    control.set_timeout(Some(BOUND));
+    crate::link::LinkHandle::write_test_submission(control);
+    assert_eq!(
+        brain.control_message(),
+        ControlToBrain::Connection(ConnectionOp::SubmitAnthropicKey { request: 1 })
+    );
+    assert_eq!(
+        brain.receive(Pipe::Control),
+        crate::connections::Lent::prepared().bytes()
+    );
+    assert_eq!(
+        brain.control_message(),
+        ControlToBrain::Connection(ConnectionOp::CancelAnthropicKeyCheck { request: 1 })
+    );
+}
+
+#[test]
+fn a_blocked_private_frame_uses_its_own_deadline() {
+    let (control, data, _brain) = bound();
+    control.set_timeout(Some(BOUND));
+    let frame = crate::connections::Lent::prepared();
+    let mut stream = &control.stream;
+    loop {
+        match stream.write(&[0; 8192]) {
+            Ok(0) => panic!("closed before the write"),
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+            Err(error) => panic!("{error}"),
+        }
+    }
+    let deadline = Instant::now() + SHORT;
+    let failed = control.write_by(frame.bytes(), Some(deadline)).unwrap_err();
+    assert_eq!(failed.kind(), io::ErrorKind::TimedOut);
+    assert!(Instant::now() >= deadline);
+    assert!(Instant::now() < deadline + Duration::from_secs(2));
+    assert!(control.is_aborted() && data.is_aborted());
+}
+
+#[test]
 fn frames_cross_both_legs_once_the_initiator_has_bound_the_pair() {
     let (control, data, mut brain) = bound();
     control.set_timeout(Some(BOUND));

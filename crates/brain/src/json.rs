@@ -4,6 +4,7 @@ use std::fmt;
 
 use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Value};
+use zeroize::Zeroizing;
 
 /// `bytes` as one JSON value read exactly as written: a member name repeated in any object is
 /// refused, since readers differ on which copy counts. Names are read as plain strings, so no
@@ -11,6 +12,29 @@ use serde_json::{Map, Value};
 /// would otherwise read.
 pub(crate) fn literal(bytes: &[u8]) -> serde_json::Result<Value> {
     serde_json::from_slice::<Literal>(bytes).map(|Literal(value)| value)
+}
+
+/// `json` with `pieces`, each an offset in it and a length, inserted in order and filled by
+/// `write`, in one zeroing buffer of exactly the new length. None for an offset past the end or
+/// before the last one's, or when `write` refuses.
+pub(crate) fn spliced(
+    json: &[u8],
+    pieces: &[(usize, usize)],
+    mut write: impl FnMut(usize, &mut [u8]) -> Option<()>,
+) -> Option<Zeroizing<Vec<u8>>> {
+    let added: usize = pieces.iter().map(|&(_, len)| len).sum();
+    let mut bytes = Zeroizing::new(vec![0; json.len() + added]);
+    let (mut read, mut rest) = (0, bytes.as_mut_slice());
+    for (index, &(at, len)) in pieces.iter().enumerate() {
+        let kept = json.get(read..at)?;
+        let (before, after) = rest.split_at_mut(kept.len());
+        before.copy_from_slice(kept);
+        let (piece, after) = after.split_at_mut(len);
+        write(index, piece)?;
+        (read, rest) = (at, after);
+    }
+    rest.copy_from_slice(&json[read..]);
+    Some(bytes)
 }
 
 /// The members of `object` in order, each name decoded and each value exactly as written; None

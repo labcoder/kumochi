@@ -7,7 +7,7 @@ use tokio::task::JoinHandle;
 
 use super::{Brain, Folder, Full, Inspection, Link, Speech, absent, sweep, whole};
 use crate::config::Config;
-use crate::platform::SessionLock;
+use crate::platform::{SessionLock, native_workers::start_replies};
 use crate::voice::download::Online;
 
 #[derive(Default)]
@@ -124,7 +124,12 @@ impl Brain {
         self.attach_inspected(
             models,
             &stuck,
-            (speech, absent(), absent(), absent()),
+            (
+                speech,
+                start_replies(tokio::runtime::Handle::current()),
+                absent(),
+                absent(),
+            ),
             fetch,
             whole,
         );

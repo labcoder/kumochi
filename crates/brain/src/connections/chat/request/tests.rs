@@ -11,7 +11,7 @@ fn model() -> LocalModelId {
 fn user(text: &str) -> Message<'_> {
     Message::User {
         text,
-        picture: None,
+        pictures: &[],
     }
 }
 
@@ -113,7 +113,10 @@ fn a_picture_joins_its_user_message_as_one_data_url_part() {
         &model(),
         &[Message::User {
             text: "Look",
-            picture: Some(&picture),
+            pictures: &[Shown {
+                label: None,
+                picture: &picture,
+            }],
         }],
         &[],
         MAX_OUTPUT_TOKENS,
@@ -142,14 +145,20 @@ fn a_picture_joins_its_user_message_as_one_data_url_part() {
 fn a_second_picture_or_an_unsealed_one_is_refused() {
     let (first, second) = (sealed(3, &[]), sealed(3, &[]));
     let unsealed = Jpeg::new(vec![0xFF, 0xD8, 0xFF]).expect("a JPEG");
-    let seen = |picture| Message::User {
+    let [one, two, bare] = [&first, &second, &unsealed].map(|picture| {
+        [Shown {
+            label: None,
+            picture,
+        }]
+    });
+    let seen = |pictures| Message::User {
         text: "Look",
-        picture: Some(picture),
+        pictures,
     };
     let rows: [(&str, &[Message<'_>], Result<bool, Refused>); 3] = [
-        ("one", &[seen(&first)], Ok(true)),
-        ("two", &[seen(&first), seen(&second)], Err(Refused)),
-        ("unsealed", &[seen(&unsealed)], Err(Refused)),
+        ("one", &[seen(&one)], Ok(true)),
+        ("two", &[seen(&one), seen(&two)], Err(Refused)),
+        ("unsealed", &[seen(&bare)], Err(Refused)),
     ];
     for (row, messages, expected) in rows {
         let body = ChatBody::new(&model(), messages, &[], MAX_OUTPUT_TOKENS, Thinking::Unsaid)
@@ -270,7 +279,10 @@ fn the_body_and_the_picture_admit_their_exact_limits_and_refuse_one_byte_more() 
             &model(),
             &[Message::User {
                 text: "Look",
-                picture: Some(&picture),
+                pictures: &[Shown {
+                    label: None,
+                    picture: &picture,
+                }],
             }],
             &tools,
             MAX_OUTPUT_TOKENS,
@@ -297,7 +309,10 @@ fn debug_never_prints_text_arguments_results_or_picture_bytes() {
         Message::System(MARK),
         Message::User {
             text: MARK,
-            picture: Some(&picture),
+            pictures: &[Shown {
+                label: None,
+                picture: &picture,
+            }],
         },
         Message::Assistant {
             text: MARK,

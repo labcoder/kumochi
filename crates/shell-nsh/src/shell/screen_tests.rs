@@ -6922,6 +6922,34 @@ fn a_live_hold_says_on_the_peek_why_its_screen_was_left_out() {
     }
 }
 
+#[test]
+fn a_holds_screen_line_temporarily_replaces_the_unsaved_name_notice() {
+    use kumochi_shell_core::settings::Field;
+
+    let now = Instant::now();
+    let (mut shell, _heard, _, _) = marks_released(now);
+    esc_held(&mut shell);
+    shell.prefs.change(Field::Assistant, "");
+    shell.save_name(Field::Assistant);
+    shell.native(NativeEvent::Tick, now);
+    let line = |shell: &mut Shell| peek_second(shell).map(|(text, _, _)| text);
+    assert_eq!(line(&mut shell).as_deref(), Some("Settings not saved"));
+    shell.apply(LinkEvent::HoldScreen {
+        generation: 1,
+        gesture: G1,
+        outcome: HeldScreen::NotIncluded(ScreenClass::Changed),
+    });
+    assert_eq!(
+        line(&mut shell).as_deref(),
+        Some("Screen not included: the display changed")
+    );
+    run_state(&mut shell, 2, Some(RunOrigin::Hold { gesture: G1 }));
+    assert_eq!(line(&mut shell).as_deref(), Some("Settings not saved"));
+    shell.prefs.cancel(Field::Assistant);
+    shell.native(NativeEvent::Tick, now);
+    assert_ne!(line(&mut shell).expect("a new line"), "Settings not saved");
+}
+
 /// Turning sharing off during a hold whose model can't see says that on the peek, as it does for a
 /// hold that was to carry the screen. Mutation: leave the old reason up.
 #[test]

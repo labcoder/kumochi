@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use kumochi_protocol::message::{
-    ConnectionKind, IMAGE_UPLOAD_TIME, ImageBytes, MAX_IMAGE_BYTES, MAX_IMAGE_CHUNK,
+    ConnectionKind, IMAGE_UPLOAD_TIME, ImageBytes, MAX_IMAGE_BYTES, MAX_IMAGE_CHUNK, MAX_IMAGES,
 };
 use tokio::time::Instant;
 use zeroize::Zeroizing;
@@ -23,9 +23,14 @@ fn on() -> Uploads {
 }
 
 fn begin(turn: u32, len: usize) -> ImageFrame {
+    begins(turn, &[len])
+}
+
+fn begins(turn: u32, lens: &[usize]) -> ImageFrame {
+    let lens = lens.iter().map(|&len| u32::try_from(len).expect("small"));
     ImageFrame::Begin {
         turn,
-        len: u32::try_from(len).expect("small"),
+        lens: lens.collect(),
     }
 }
 
@@ -51,7 +56,10 @@ fn upload(uploads: &mut Uploads, turn: u32, image: &[u8], now: Instant) {
 
 /// Turn `turn`'s held image's bytes and size, taken for its run.
 fn taken(uploads: &mut Uploads, turn: u32) -> Option<(Vec<u8>, [u32; 2])> {
-    let image = uploads.take(turn)?;
+    let images = uploads.take(turn)?;
+    let [image] = &images[..] else {
+        panic!("one image: {images:?}");
+    };
     let (bytes, size) = image.capture().expect("a sized image");
     Some((bytes.to_vec(), size))
 }
@@ -72,6 +80,100 @@ fn the_largest_image_is_held_whole_and_one_byte_more_breaks_the_upload() {
     assert_eq!(
         uploads.frame(begin(2, 0), now),
         Err("an image upload's length is out of bounds")
+    );
+}
+
+/// The most images are held apart, each with its own bytes and size, in the order they were sent.
+/// Mutations: put a chunk in the last image; pair the sizes the other way round.
+#[test]
+fn several_images_are_held_whole_in_their_order() {
+    let now = Instant::now();
+    let mut uploads = on();
+    let images: Vec<_> = (1..=u32::try_from(MAX_IMAGES).unwrap())
+        .map(|at| {
+            (
+                padded_jpeg(&sealed_jpeg(8 * at, 8), MAX_IMAGE_CHUNK + 1),
+                [8 * at, 8],
+            )
+        })
+        .collect();
+    let lens: Vec<_> = images.iter().map(|(bytes, _)| bytes.len()).collect();
+    uploads.frame(begins(1, &lens), now).unwrap();
+    for part in images
+        .iter()
+        .flat_map(|(bytes, _)| bytes.chunks(MAX_IMAGE_CHUNK))
+    {
+        uploads.frame(chunk(1, part), now).unwrap();
+    }
+    assert_eq!(
+        uploads.frame(chunk(1, &[1]), now),
+        Err("an image chunk past its upload's length")
+    );
+    assert_eq!(uploads.submit(1, CHAT, now), Ok(()));
+    let taken = uploads.take(1).expect("held");
+    let taken: Vec<_> = (taken.iter())
+        .map(|image| image.capture().expect("a sized image"))
+        .map(|(bytes, size)| (bytes.to_vec(), size))
+        .collect();
+    assert!(taken == images, "each image's own bytes and size, in order");
+}
+
+/// A list no turn could have is refused before anything is kept for it. Mutations: allow an empty
+/// list or one image more; check only the first length.
+#[test]
+fn a_bad_list_of_images_keeps_nothing() {
+    let now = Instant::now();
+    let mut uploads = on();
+    for lens in [
+        &[][..],
+        &[4; MAX_IMAGES + 1],
+        &[4, 0],
+        &[4, MAX_IMAGE_BYTES + 1],
+    ] {
+        assert_eq!(
+            uploads.frame(begins(1, lens), now),
+            Err("an image upload's length is out of bounds"),
+            "{lens:?}"
+        );
+        assert_eq!(uploads.deadline(), None, "{lens:?} opened an upload");
+    }
+}
+
+/// One image missing, cut short, or not the seal's refuses them all, and a chunk never runs from
+/// one image into the next. Mutations: hold what arrived whole; check only the first image; fill
+/// the next image with a chunk's rest.
+#[test]
+fn several_images_are_held_all_or_none() {
+    let now = Instant::now();
+    let mut uploads = on();
+    let image = jpeg();
+    let lens = [image.len(); 3];
+    for (turn, last) in [(1, &[][..]), (2, &image[..image.len() - 1])] {
+        uploads.frame(begins(turn, &lens), now).unwrap();
+        for part in [&image[..], &image, last]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+        {
+            uploads.frame(chunk(turn, part), now).unwrap();
+        }
+        assert_eq!(uploads.submit(turn, CHAT, now), Err(NoImage::Missing));
+        assert_eq!(uploads.holds(), None);
+    }
+
+    let mut png = image.clone();
+    png[1] = 0x50;
+    uploads.frame(begins(3, &lens), now).unwrap();
+    for part in [&image, &png, &image] {
+        uploads.frame(chunk(3, part), now).unwrap();
+    }
+    assert_eq!(uploads.submit(3, CHAT, now), Err(NoImage::NotJpeg));
+    assert_eq!(uploads.holds(), None);
+
+    uploads.frame(begins(4, &lens), now).unwrap();
+    uploads.frame(chunk(4, &image[1..]), now).unwrap();
+    assert_eq!(
+        uploads.frame(chunk(4, &image[..2]), now),
+        Err("an image chunk past its upload's length")
     );
 }
 

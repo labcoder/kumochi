@@ -56,7 +56,15 @@ impl Desk {
         let now = tokio::time::Instant::now();
         let len = u32::try_from(image.len()).unwrap();
         let mut uploads = self.brain.holds.uploads.lock();
-        uploads.frame(ImageFrame::Begin { turn, len }, now).unwrap();
+        uploads
+            .frame(
+                ImageFrame::Begin {
+                    turn,
+                    lens: vec![len],
+                },
+                now,
+            )
+            .unwrap();
         let bytes = kumochi_protocol::message::ImageBytes(zeroize::Zeroizing::new(image));
         uploads
             .frame(ImageFrame::Chunk { turn, bytes }, now)
@@ -190,10 +198,13 @@ async fn an_attached_turn_on_the_shown_model_gets_its_image() {
     assert_eq!(picture.picked, crate::coordinator::Picked::File);
     assert_eq!(picture.recipient.model.as_str(), SOL);
     assert_eq!(picture.recipient.route.kind, ConnectionKind::ChatGpt);
-    let Screen::Image(image) = &picture.screen else {
+    let Screen::Images(images) = &picture.screen else {
         panic!("not an attached image: {:?}", picture.screen);
     };
-    assert_eq!(image.capture().map(|(_, size)| size), Some([40, 30]));
+    let sizes: Vec<_> = (images.iter())
+        .map(|image| image.capture().map(|(_, size)| size))
+        .collect();
+    assert_eq!(sizes, [Some([40, 30])]);
     desk.brain.close().await;
 }
 
@@ -343,7 +354,10 @@ async fn a_stop_closes_its_turns_upload_for_good() {
     let queue = RefCell::new(DataQueue::new(0));
     let ready = Notify::new();
     let mut tap = Tap::from_env();
-    let begin = || ImageFrame::Begin { turn: 2, len: 4 };
+    let begin = || ImageFrame::Begin {
+        turn: 2,
+        lens: vec![4],
+    };
     brain.image_frame(begin()).unwrap();
     brain
         .image_frame(ImageFrame::Chunk {

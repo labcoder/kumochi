@@ -966,7 +966,15 @@ Working, it reads "Task still running" instead. `Attention::working` says a task
 mood, since Kumo's own chat thinks with the same face. While a run that moved to the model on this
 computer goes on ([runs.md](runs.md#falling-back)), it reads "Qwen3 8B on this computer is answering."
 
-A notice on the second line (why a live hold's screen was left out, or what became of a drawing)
+Closing the Settings panel or window saves both edited names even if the field never reports
+losing focus. A disconnect also ends the edit. If a name is invalid or can't be sent, the peek
+says “Settings not saved”. Editing or cancelling clears it. On the next accepted settings update,
+the shell retries an unsent name if it still differs. A failed send keeps the warning.
+
+The warning replaces the ordinary glance, not a failure, control, hold warning, screen or drawing
+notice, or answer. A screen reader hears it once per opening, after both hold and keys release.
+
+A notice on the second line (an unsaved name, why a live hold's screen was left out, or what became of a drawing)
 shares the card's 61 points, times the text size, with the state over it. It has two lines. On a work
 area too narrow for the grown card the two shrink when they don't both fit, neither below its default
 size, and neither is cut.
@@ -1461,9 +1469,11 @@ it or stopped showing it; a change made in `chat_settle` asks the pump to wake a
 host follows in the next turn rather than at an unrelated event. Each ask carries an id
 (`Threads::drawing_ask`), and a row's Cancel or Hide names it, so it counts only from the visit
 that asked and only for that ask, never for a newer one. While a drawing is still coming or
-shown, Esc after a hold, consent, question or voice sample takes it down and nothing else, and
+shown, Esc after a hold (its question still waiting for an answer included), consent, question or
+voice sample takes it down and nothing else, and
 plain Esc is held for it; an unavailable ask only offers its retry and takes no press. The peek's
-fallback Esc control (`escape_control`) stays away meanwhile, since a press would only hide it. The rules are in
+fallback Esc control (`escape_control`) stays away meanwhile, since a press would only hide it,
+except its Stop for a waiting question, which comes first. The rules are in
 [presence.md](presence.md#a-stored-drawing-shown-again).
 
 ## The hidden window's binding
@@ -3140,6 +3150,18 @@ answer), or with `TYPED_SCREEN` off.
   as a centred caption, "Now on Terra · High", named by shell-core's `picker::changed_line` from
   the catalogs the pump copies into the chat on each `Models`. A model no catalog lists is named
   by its id; a mounted line updates as soon as its catalog arrives.
+- **The screenshot line.** `Chat::default_sees` runs wherever the shell takes in a change to the screen
+  offer (`screen_sync`) and tells both of the pump's `Threads` whether the default model takes a
+  hold's picture, by the rules in [presence.md](presence.md#the-line-and-hit-testing) (Screen note).
+  Only an answer about the default counts: one about a chat's own model, which this shell also asks
+  for, would make moving between chats look like a change. A shell whose holds can't carry a
+  picture, from the start or since its screen watch or keys were lost for good
+  (`screen_hold_lasts`), hears no answer, so a recovery still tells the change.
+  `Threads::screen_default` keeps the newest line true: one that waits for its place, or has nothing
+  stored after it, is taken back once the default is another model or, while it waits, has no
+  answer. The default's own answer is then said in its place once, even a refusal that is no change
+  from the last answer. A line with something stored after it says what was true there and keeps its
+  name.
 - **The left-out line.** A stored `TurnsLeftOut` event ([store.md](store.md#who-a-run-is-for)) is a
   centred caption before the turn it's about: `chat-turns-left-out`. `OlderLeftOut` is another, after
   the first turn sent without the chat's oldest ones: `chat-older-left-out`.
@@ -3472,7 +3494,8 @@ A hold asks nothing, since it can't show a question: the hold owner's `Facts.war
 host shows the warning, so `voice::owner` keeps the working task in the ticket and begins it
 with `begin_warned_screen_hold` (`TaskHoldRecognized`). The peek's second line then reads
 "Asking now stops <task> · Esc cancels" while `Runs::hold_replacement` names it; Esc cancels
-the hold first, and the task stops only when the brain admits the hold's words. The GPUI shell
+the hold first, and the task stops only when the brain admits the hold's words. When the system
+refuses Esc, a waiting question's Stop button takes that line's place ([Esc that isn't held](#the-message-box)). The GPUI shell
 sets `warns: false` and keeps refusing such a hold.
 
 `Runs` records the run a replacement stopped and where its words went (`stopped_by`) once the
@@ -4525,7 +4548,7 @@ and refused pages (`erase.rs`, id `app`), with a 520 by 480 minimum. Settings li
 panel and the pop-out, which share Privacy's "Your data" group.
 The same host opens the narrower [Welcome window](onboarding.md#nativeshell-welcome)
 with a fresh identity after the first accepted ordinary settings snapshot if the profile owes
-onboarding.
+onboarding. Entering either name step selects the whole name once, so typing replaces it.
 
 ```mermaid
 stateDiagram-v2

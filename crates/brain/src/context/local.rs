@@ -49,17 +49,20 @@ pub(crate) fn build_local(
     drawings: &Digest,
     limits: Limits,
 ) -> Result<Built, BuildError> {
-    let refused = limits.refused_draws > 0;
-    let words = Limits {
-        refused_draws: REFUSED_DRAWS,
-        ..limits.clone()
-    };
     let made = |limits| {
         let (turn, scenes) = ((thread, current), (picture, drawings));
         assemble(&snapshot, run, turn, scenes, limits)
     };
-    let built = match made(limits) {
-        Err(BuildError::TooLarge { .. }) if refused => made(words),
+    let fitted = |limits: Limits| match made(limits.clone()) {
+        Err(BuildError::TooLarge { .. }) if limits.refused_draws > 0 => made(Limits {
+            refused_draws: REFUSED_DRAWS,
+            ..limits
+        }),
+        built => built,
+    };
+    let built = match fitted(limits.clone().beside_pictures()) {
+        // One picture pushes out older turns, but never refuses a message that fits without it.
+        Err(BuildError::TooLarge { .. }) if limits.pictures == 1 => fitted(limits),
         built => built,
     }?;
     snapshot.end()?;
@@ -75,6 +78,7 @@ fn assemble(
         bound,
         draw,
         refused_draws,
+        ..
     }: Limits,
 ) -> Result<Built, BuildError> {
     let (draw, undrawn) = match draw {

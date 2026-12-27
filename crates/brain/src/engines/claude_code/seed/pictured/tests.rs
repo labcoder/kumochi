@@ -1,6 +1,9 @@
 use serde_json::{Value, json};
 
-use super::{PictureSeedError, attached, check_non_image_lower_bound, encode, pictured_len};
+use super::{
+    PictureSeedError, PicturedSeed, attached, check_non_image_lower_bound, newest_user,
+    pictured_len,
+};
 use crate::context::{InputItem, Jpeg, ModelRequest, Role};
 use crate::engines::CallId;
 
@@ -20,6 +23,19 @@ fn message(role: Role, text: &str) -> InputItem {
         role,
         text: text.to_owned(),
     }
+}
+
+/// `request`'s seed with a sealed image right after its newest user message.
+fn encode(
+    request: &ModelRequest,
+    jpeg: &[u8],
+    size: [u32; 2],
+) -> Result<PicturedSeed, PictureSeedError> {
+    let image = Jpeg::sealed(zeroize::Zeroizing::new(jpeg.to_vec()), size, None);
+    let mut request = request.clone();
+    let at = newest_user(&request).map_or(0, |at| at + 1);
+    request.input.insert(at, InputItem::Image(image));
+    attached(&request)
 }
 
 #[test]
@@ -54,6 +70,40 @@ fn puts_one_image_after_the_latest_user_and_keeps_lookalikes_as_text() {
         format!("{seed:?}") == format!("PicturedSeed {{ len: {} }}", seed.bytes().len()),
         "seed Debug must show only its length"
     );
+}
+
+/// Mutations: put every image at the first one's place; keep only the first.
+#[test]
+fn several_images_go_in_order_each_after_its_label() {
+    let image = |last| {
+        let bytes = [JPEG, &[last]].concat();
+        InputItem::Image(Jpeg::sealed(zeroize::Zeroizing::new(bytes), [1, 1], None))
+    };
+    let label = |at| InputItem::ImageLabel(format!("Image {at}:"));
+    let request = request(vec![
+        message(Role::User, "now"),
+        label(1),
+        image(1),
+        label(2),
+        image(2),
+        message(Role::Developer, "Two."),
+    ]);
+    let seed = attached(&request).expect("seed");
+    let value: Value = serde_json::from_slice(seed.bytes()).expect("JSON");
+    let blocks = value["message"]["content"].as_array().expect("blocks");
+    let shown = |data| json!({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": data}});
+    assert_eq!(
+        blocks[1..6],
+        [
+            json!({"type": "text", "text": "user:\nnow"}),
+            json!({"type": "text", "text": "Image 1:"}),
+            shown("/9j/AAEB"),
+            json!({"type": "text", "text": "Image 2:"}),
+            shown("/9j/AAEC"),
+        ]
+    );
+    let note = blocks[6]["text"].as_str().expect("the note");
+    assert!(blocks.len() == 7 && note.contains("Two."), "{note}");
 }
 
 #[test]

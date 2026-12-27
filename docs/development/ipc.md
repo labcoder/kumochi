@@ -517,14 +517,24 @@ the length, binding and key length, and zeroes the rest. Any refusal leaves the 
 frame zeroed. A body's first byte (`A`) is not a `ControlToBrain` tag, so a body read as
 a control frame fails to decode.
 
+The dormant shell control writer accepts a submission marker only with one matching
+private frame in that connection's outbox. The public control senders reject bare markers.
+Queue refusal drops the frame. The writer takes it out of the slot before I/O, then writes
+the marker and the whole frame in order, without reading another command between them.
+Cancel follows both. Each write uses the same absolute deadline, 30 seconds from queuing
+Begin; it does not change the reader's timeout. A missing frame, short write, error or
+expiry breaks the connection. The frame is wiped on drop, including on teardown.
+Only offline tests admit a pair. No production protection adapter is installed.
+
 ### Dormant key check controls
 
-These tags let a typed key be checked before anything is saved (OSC-1755). No shell
+These tags let a typed key be checked before anything is saved (OSC-1755). No production shell
 sends them yet. Each carries metadata only; the tap records just the op name, with no
 length or payload.
 
 - `BeginAnthropicKeyCheck { request, target }` starts an attempt against the saved
-  revision `target` (`None` when no key is saved).
+  revision `target` (`None` when no key is saved). It shares one strictly increasing
+  request sequence with `ReconcileAnthropicKey` on each connection.
 - `SubmitAnthropicKey { request }` is the marker for one private frame that follows it
   directly on the control pipe. The pair's reader takes that frame straight after the
   marker when the attempt armed it (accounts.md); any other marker ends the pair, because
@@ -1927,20 +1937,22 @@ with the tag. It counts as a turn like `TextSubmit`, shares its 64-turn bound, a
 
 ### Attached images
 
-A typed turn may carry one image the user attached (OSC-857), behind the shared
-`ATTACH_IMAGES` switch, which is on. The shell uploads it on the data pipe, in order with the turns, before
-the `TextSubmit` naming it: `ImageBegin { turn, len }` (data tag 14), then
-`ImageChunk { turn, bytes }` (15) until `len` bytes arrived, or `ImageAbort { turn }` (16) to drop
-it. A chunk's bytes are one byte string, decoded in one copy. The submit's appended
+A typed turn may carry 1 to 5 images the user attached (OSC-857, OSC-1960), behind the shared
+`ATTACH_IMAGES` switch, which is on. The message box attaches one so far. The shell uploads them on
+the data pipe, in order with the turns, before the `TextSubmit` naming them: `ImageBegin { turn, lens }`
+(data tag 14) with every image's length, then `ImageChunk { turn, bytes }` (15), each image's chunks
+before the next one's, until all have arrived, or `ImageAbort { turn }` (16) to drop them. The lengths
+go first so that an upload cut short or out of time is refused whole: with a begin for each image,
+the first could be lost to the deadline and the rest sent. A chunk's bytes are one byte string, decoded in one copy. The submit's appended
 `ScreenChoice::Attached(ScreenRecipient)` (choice tag 3) names the model the shell showed the
-image going to; its words leave room for that at its longest encoding (87 bytes).
+images going to; its words leave room for that at its longest encoding (87 bytes).
 
 ```mermaid
 sequenceDiagram
     participant S as Shell
     participant B as Brain
-    S->>B: ImageBegin { turn, len }
-    loop until len bytes
+    S->>B: ImageBegin { turn, lens }
+    loop each image, until its length
         S->>B: ImageChunk { turn, bytes }
     end
     S->>B: TextSubmit { turn, screen: Attached(recipient) }
@@ -1949,18 +1961,18 @@ sequenceDiagram
 
 | Bound | Value | Breaking it |
 | --- | --- | --- |
-| `len` | 1 to `MAX_IMAGE_BYTES` (2 MiB, the picture cap) | ends the connection |
-| a chunk | 1 to `MAX_IMAGE_CHUNK` (192 KiB), within the upload's `len` | ends the connection |
+| `lens` | 1 to `MAX_IMAGES` (5) of them, each 1 to `MAX_IMAGE_BYTES` (2 MiB, the picture cap) | ends the connection, with nothing kept |
+| a chunk | 1 to `MAX_IMAGE_CHUNK` (192 KiB), within its image's length | ends the connection |
 | open uploads | one at a time | a begin while one is open or busy, or a chunk naming another turn, ends the connection |
-| held images | one, from its submit until its run takes it | a begin meanwhile is busy: its frames are dropped and its submit refused `ImageBusy` |
+| held uploads | one turn's, from its submit until its run takes them | a begin meanwhile is busy: its frames are dropped and its submit refused `ImageBusy` |
 | time | `IMAGE_UPLOAD_TIME` (10 s) from the reader taking the begin to the submit | the upload is zeroed and a late chunk dropped |
 | size | the JPEG header's, nonzero, at most 1568 a side, and at most 1280×720 for Claude Code | the submit is refused `ImageUnreadable` |
 | framing | the seal's marker framing: the start marker and the encoder's one JFIF header (version 1.2, 1:1 aspect, no thumbnail); then only table (DQT, DHT) and one baseline frame (SOF0) segments before one scan; in the scan's data no marker but stuffed bytes; then the end marker. No comment, restart interval or marker, second JFIF header, APP1 (Exif, XMP), APP2 (ICC, MPF), APP13 (IPTC) or other segment anywhere. The table, frame and scan segments' contents aren't checked, so this doesn't prove the seal wrote them or that the pixels decode; the worker's re-encode is what leaves no source bytes, and this is a second barrier | the submit is refused `ImageUnreadable` |
 
-The shell queues the image and its submit as one item (`link/attached.rs`), so a full queue refuses
-both and gives the image back. A `TextSubmit` naming an attached image is refused anywhere else. The
+The shell queues the images and their submit as one item (`link/attached.rs`), so a full queue refuses
+all and gives the images back. A `TextSubmit` naming attached images is refused anywhere else. The
 data writer expands the item into its frames with nothing between them: microphone packets and credit
-wait for at most one image. An item that fails part way ends the connection, since the brain ends one
+wait for at most one turn's images. An item that fails part way ends the connection, since the brain ends one
 that begins another upload over an open one. A chunk's two copies on the way out, the message and its
 encoded frame, are each written into one buffer registered as a `DumpExclusion` before any byte of
 the image is in it, and wiped before that ends.
@@ -1976,14 +1988,14 @@ other turn. If the change then costs that run its image before any send, it fail
 `ImageUnavailable`, which brings the words back as not sent.
 
 The data reader takes each image frame as it arrives, so frames never wait in the turn queue and
-an upload never waits behind a run. It assembles the upload in one dump-excluded buffer of exactly
-`len` bytes in the pair's one slot, which the core shares: `Empty`, `Open` while arriving, `Ready`
+an upload never waits behind a run. It assembles the upload in the pair's one slot, each image in a
+dump-excluded buffer of exactly its length, which the core shares: `Empty`, `Open` while arriving, `Ready`
 once whole and checked. Any submit, repeat, replacement or question closes an upload still
-arriving. Only the attached submit of the upload's own turn, whole, starting and ending as a JPEG,
-in the seal's marker framing and with a frame header whose size fits its recipient, makes it
-`Ready`. One walk over its segments, in place and with no pixels decoded, both checks the
+arriving. Only the attached submit of the upload's own turn, with every image whole, starting and ending as
+a JPEG, in the seal's marker framing and with a frame header whose size fits its recipient, makes it
+`Ready`; one that fails refuses them all. One walk over an image's segments, in place and with no pixels decoded, both checks the
 framing and reads the size, so no second parser can read the segments another way; the turn queue
-then carries only the turn and whether its image is held. The core's timer, which a begin wakes, the next frame and
+then carries only the turn and whether its images are held. The core's timer, which a begin wakes, the next frame and
 the submit each zero an upload past its deadline. A `CancelPictured` covering the turn zeroes the
 slot at once, whether arriving or held, and keeps that turn's later upload from opening; so does
 the pair's end, before its grace. A `CancelPictured` the control leg reads during that grace still
@@ -1996,8 +2008,8 @@ every attached turn in its place with `TurnRefused` and no reason.
 An attached turn is admitted as a typed screen turn is, with the upload in place of a capture.
 Its thread is read first, and later turns wait behind the read. The read choice must be exactly
 the kind and slug the shell showed, and that model must take images on its route; then its
-sign-in is pinned. Only then does the image move, bytes and dump registration together, from the
-slot to the run as the run's picture (`PictureOrigin::Attached`), with its real size. From there
+sign-in is pinned. Only then do the images move, bytes and dump registrations together, from the
+slot to the run as the run's picture (`PictureOrigin::Attached`), with their real sizes. From there
 it is the typed screen picture's carriage: every build checks the frozen recipient, a send's grant
 waits for the store's `granted_image`, Stop ends the run, and a picture that may no longer go
 before any send fails the run with `ImageUnavailable` (its turn reads `unsent`), whether its model

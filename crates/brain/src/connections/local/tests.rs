@@ -13,7 +13,7 @@ use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
 use super::*;
-use crate::connections::chat::request::Message;
+use crate::connections::chat::request::{Message, Shown};
 
 const TEXT: &[u8] = include_bytes!("../../../fixtures/local/synthetic-llama-server-text.sse");
 const REFUSALS: [&[u8]; 3] = [
@@ -33,7 +33,7 @@ fn body() -> ChatBody {
         &LocalModelId::new("local-model").expect("id"),
         &[Message::User {
             text: "Hi",
-            picture: None,
+            pictures: &[],
         }],
         &[],
         crate::connections::chat::request::MAX_OUTPUT_TOKENS,
@@ -661,7 +661,7 @@ fn the_request_is_fixed_text_the_endpoint_authority_and_the_json() {
             Message::System("Be brief."),
             Message::User {
                 text: "Hi \"there\"\r\nHost: evil",
-                picture: None,
+                pictures: &[],
             },
         ],
         &[],
@@ -714,7 +714,10 @@ async fn a_pictured_body_under_a_lease_without_a_picture_connects_to_nothing() {
         &LocalModelId::new("local-model").expect("id"),
         &[Message::User {
             text: "Look",
-            picture: Some(&picture),
+            pictures: &[Shown {
+                label: None,
+                picture: &picture,
+            }],
         }],
         &[],
         crate::connections::chat::request::MAX_OUTPUT_TOKENS,

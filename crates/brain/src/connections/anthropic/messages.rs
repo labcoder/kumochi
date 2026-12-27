@@ -99,7 +99,7 @@ pub async fn stream<C: AnthropicConnect, L: Lease>(
         lease: Some(lease),
     };
     let tuning = client.tuning;
-    let by = Instant::now() + tuning.send;
+    let by = Instant::now() + tuning.send_time(request.expose().len());
     let sent = timeout_at(by, async {
         let io = crate::platform::connect_scope(by, None, client.connect.connect())
             .await

@@ -2822,11 +2822,11 @@ async fn read_data<const WATCH_FATAL: bool>(
             }
             // Taken here, never queued, so an upload waits behind no turn and a submit holds only
             // what arrived before it.
-            Ok(Some(DataToBrain::ImageBegin { turn, len })) => {
-                if let Err(broken) = uploads
-                    .lock()
-                    .frame(ImageFrame::Begin { turn, len }, tokio::time::Instant::now())
-                {
+            Ok(Some(DataToBrain::ImageBegin { turn, lens })) => {
+                if let Err(broken) = uploads.lock().frame(
+                    ImageFrame::Begin { turn, lens },
+                    tokio::time::Instant::now(),
+                ) {
                     return Ended::Broken(broken);
                 }
             }

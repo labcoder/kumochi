@@ -87,6 +87,16 @@ fn package(root: &Path, output: &Path) -> Result<Sizes> {
         .context("running the Windows release build")?;
     ensure!(status.success(), "Windows release build failed: {status}");
     let staged = stage(&cache.join(TARGET).join("release"), root, output)?;
+    let dumpbin = dumpbin()?;
+    for (_, name) in IMAGES {
+        let listing = Command::new(&dumpbin)
+            .args(["/nologo", "/imports"])
+            .arg(output.join(name))
+            .output()
+            .with_context(|| format!("reading {name}'s imports with dumpbin"))?;
+        ensure!(listing.status.success(), "dumpbin failed for {name}");
+        crate::windows_imports::check(name, &String::from_utf8_lossy(&listing.stdout))?;
+    }
 
     let installer = format!("{DISPLAY_NAME}-Setup.exe");
     let status = Command::new("makensis.exe")
@@ -107,6 +117,30 @@ fn package(root: &Path, output: &Path) -> Result<Sizes> {
         voice_natives: NATIVE_FILES.iter().map(|file| file.bytes).sum(),
         voice_models: VoicePart::SpeechInput.files().map(|file| file.bytes).sum(),
     })
+}
+
+fn dumpbin() -> Result<PathBuf> {
+    let programs = std::env::var_os("ProgramFiles(x86)").context("missing ProgramFiles(x86)")?;
+    let vswhere = Path::new(&programs).join(r"Microsoft Visual Studio\Installer\vswhere.exe");
+    let tools = Command::new(vswhere)
+        .args([
+            "-utf8",
+            "-latest",
+            "-products",
+            "*",
+            "-requires",
+            "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
+            "-find",
+            r"VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe",
+        ])
+        .output()
+        .context("locating MSVC with vswhere")?;
+    ensure!(tools.status.success(), "vswhere failed");
+    let path = std::str::from_utf8(&tools.stdout)?
+        .lines()
+        .next()
+        .context("no x64 dumpbin in the Visual C++ build tools")?;
+    Ok(PathBuf::from(path))
 }
 
 /// Stages what Setup installs into `output` and returns its bytes.

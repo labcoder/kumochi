@@ -449,8 +449,9 @@ lists of the approved keys, words and placeholder forms rather than importing th
 
 ## `image`
 
-`cargo xtask live image` checks that the account's model accepts an image the way the product sends
-it, and reads it. `cargo xtask live image --diagnostic` sends two other images instead, to tell
+`cargo xtask live image` checks that the account's model accepts the most and largest images one
+message may carry, the way the product sends them, and reads each one.
+`cargo xtask live image --diagnostic` sends two other images instead, one a request, to tell
 why one wasn't read (below). Run either only in a live turn the owner approved, from the
 reviewed head.
 
@@ -464,17 +465,18 @@ reviewed head.
   10 before logging. Its preflight is the catalog capture's: the dev names, the
   `...\live\<digits>\bin` folder, one vault open, and a settled session that outlives the request.
   It never renews the session, and it checks that again before each request.
-- Before anything is sent, it builds three requests through the product's own path
-  (`ModelRequest::attach`, then the Responses body), on the default model at low effort. Each
-  user message asks for the colours of the image's left and right halves, and the image follows it
-  as `input_image` with a `data:image/jpeg;base64` URL and `detail: "high"`. The images are
-  built in memory: a 256×256 JPEG, red on the left and blue on the right; the same halves with
-  noise at the screen worker's 2 MiB JPEG cap; and the same at the largest size whose body stays
-  under the 4 MiB body ceiling. The two noisy images are 2048 wide, with their height searched up
-  to 4096, so they stay between square and 3:2 rather than becoming strips. If either comes out
-  more than 2% under its target, the brain exits 18 before the vault opens. No screen, file or
-  other app is read.
-- The diagnostic builds two requests the same way: the 256×256 halves with the same noise as the
+- Before anything is sent, it builds one request through the product's own path
+  (`ModelRequest::add_screen`, then the Responses body), on the default model at low effort. Its
+  user message asks for the colour of each image's left half, in order, and five images follow it,
+  each after its label, as `input_image` with a `data:image/jpeg;base64` URL and `detail: "high"`.
+  The images are built in memory: halves of red and blue with noise, close to the screen worker's
+  2 MiB JPEG cap, about 14 MB of body in all. The second, third and fifth have blue on the left, so
+  only an answer that saw every image in order matches. They are 2048 wide, with their height
+  searched up to 4096, so they stay between square and 3:2 rather than becoming strips. If one
+  comes out more than 2% under the cap, not counting the 32 rows the blue-left ones are cut by, the brain
+  exits 18 before the vault opens. No screen, file or other app is read.
+- The diagnostic builds two requests the same way, each asking for both halves of its one image:
+  the 256×256 halves with the same noise as the
   large images (`small-noisy`), then the flat halves at 1024×1024 (`flat-large`). The small flat
   image came back unmatched in two runs while the large noisy ones matched; these separate "too
   small" from "too flat".
@@ -482,23 +484,23 @@ reviewed head.
   longer fresh, stops the run with the rest unspent.
 
 **Requests.** The mode's `Budget` is fixed at five, so within one run a sixth send can't happen,
-retries and renewals included; it never retries or renews, so a check sends at most three and a
+retries and renewals included; it never retries or renews, so a check sends one request and a
 diagnostic at most two. Nothing counts across runs: a run happens only in a live turn the owner
 approved, and that approval states how many image requests earlier runs have sent. The brain
-prints one line per request, from counts and fixed words only: the image's kind, width and height,
-JPEG and body bytes, the status (`2xx` on success), the provider's error code and the request part
+prints one line per request, from counts and fixed words only: the images' kind, the first one's
+width and height, all their JPEG bytes and the body's, the status (`2xx` on success), the provider's error code and the request part
 it names when it gave known ones, the result, the completed response's input token count
 (`input_tokens`, `-` when there's none), the milliseconds and `content_match`, which is true when
-the answer's words are exactly `red` then `blue`. The answer itself is kept only in memory for
+the answer's words are exactly the expected colours in order. The answer itself is kept only in memory for
 that match and zeroed. xtask prints only the brain's lines that start with `request=`, then one
 line from the exit code:
 
 ```
-request=1 image=small size=256x256 jpeg_bytes=<n> body_bytes=<n> status=2xx code=- param=- result=completed input_tokens=<n> ms=<n> content_match=true
-image check: done (requests: 3)
+request=1 image=several size=2048x<n> jpeg_bytes=<n> body_bytes=<n> status=2xx code=- param=- result=completed input_tokens=<n> ms=<n> content_match=true
+image check: done (requests: 1)
 image check: nothing sent, exit 16 (requests: 0)
-image check: stopped, exit 20 (requests: at most 3)
-image check: no exit code (requests: at most 3)
+image check: stopped, exit 20 (requests: at most 2)
+image check: no exit code (requests: at most 1)
 ```
 
 Exits 10–17 mean the same as the catalog capture's and send nothing; 18 means an image or body
@@ -506,9 +508,8 @@ couldn't be built, so nothing was sent; 20 means a request didn't complete or th
 stale. A run that stopped or has no exit code may have sent one more request than it printed,
 for example when printing a line failed, so its count is an upper bound.
 
-No run sends a text-only request, so read `input_tokens` by comparing a run's lines with each
-other. Every request carries the same text, so counts that barely differ between the small image
-and the large ones mean the images weren't counted. In one diagnostic run, the whole small noisy
+No run sends a text-only request, so read `input_tokens` against the diagnostic's: a count near one
+image's means the others weren't counted. In one diagnostic run, the whole small noisy
 request came to 115 input tokens and the flat 1024×1024 one to 1,267.
 
 ## `marks`

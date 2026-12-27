@@ -4,8 +4,8 @@ use async_channel::bounded;
 use kumochi_protocol::frame::{self, Pipe};
 use kumochi_protocol::message::{
     AccountOp, AppName, ConnectionKind, ConnectionOp, ControlToBrain, DataToBrain, Effort,
-    ImageBytes, Incarnation, LeaseGeneration, MAX_IMAGE_BYTES, MAX_IMAGE_CHUNK, ModelChoice,
-    ModelSlug, ScreenChoice, ScreenRecipient, SettingsOp,
+    ImageBytes, Incarnation, LeaseGeneration, MAX_IMAGE_BYTES, MAX_IMAGE_CHUNK, MAX_IMAGES,
+    ModelChoice, ModelSlug, ScreenChoice, ScreenRecipient, SettingsOp,
 };
 use zeroize::Zeroizing;
 
@@ -32,7 +32,12 @@ fn jpeg(len: usize) -> Vec<u8> {
 }
 
 fn item(submit: DataToBrain, image: &[u8]) -> DataOut {
-    let attached = Attached::new(submit.into(), sealed_of(image)).expect("an attached submit");
+    items(submit, &[image])
+}
+
+fn items(submit: DataToBrain, images: &[&[u8]]) -> DataOut {
+    let images = images.iter().map(|image| sealed_of(image)).collect();
+    let attached = Attached::new(submit.into(), images).expect("an attached submit");
     DataOut::Attached(Some(Box::new(attached)))
 }
 
@@ -73,11 +78,17 @@ fn an_attached_turn_is_its_image_in_chunks_then_its_submit() {
         let end = written(&mut wire, vec![item(submit(7, "look"), &image)]);
         assert_eq!(end, DataEnd::Drained);
         let sent = frames(&wire);
-        let Some((DataToBrain::ImageBegin { turn: 7, len: told }, rest)) = sent.split_first()
+        let Some((
+            DataToBrain::ImageBegin {
+                turn: 7,
+                lens: told,
+            },
+            rest,
+        )) = sent.split_first()
         else {
             panic!("it begins the upload");
         };
-        assert_eq!(usize::try_from(*told), Ok(len));
+        assert_eq!(told, &[u32::try_from(len).expect("small")]);
         let Some((last, parts)) = rest.split_last() else {
             panic!("it ends in the submit");
         };
@@ -93,6 +104,50 @@ fn an_attached_turn_is_its_image_in_chunks_then_its_submit() {
             chunks
         );
         assert!(parts.concat() == image, "the image's own bytes, in order");
+    }
+}
+
+/// Every length goes first, then each image's own chunks, so no chunk holds two images' bytes.
+/// Mutations: chunk the images as one run of bytes; begin an upload for each.
+#[test]
+fn several_images_go_in_order_after_all_their_lengths() {
+    let images = [vec![9; 3], jpeg(MAX_IMAGE_CHUNK + 1), jpeg(2)];
+    let mut wire = Vec::new();
+    let turn = items(submit(7, "look"), &images.each_ref().map(Vec::as_slice));
+    assert_eq!(written(&mut wire, vec![turn]), DataEnd::Drained);
+    let chunk = |bytes: &[u8]| DataToBrain::ImageChunk {
+        turn: 7,
+        bytes: ImageBytes(Zeroizing::new(bytes.to_vec())),
+    };
+    let expected = [
+        DataToBrain::ImageBegin {
+            turn: 7,
+            lens: images
+                .each_ref()
+                .map(|image| u32::try_from(image.len()).unwrap())
+                .to_vec(),
+        },
+        chunk(&images[0]),
+        chunk(&images[1][..MAX_IMAGE_CHUNK]),
+        chunk(&images[1][MAX_IMAGE_CHUNK..]),
+        chunk(&images[2]),
+        submit(7, "look"),
+    ];
+    assert_eq!(frames(&wire), expected);
+}
+
+/// Mutation: queue a turn with none, or with one more than the brain takes.
+#[test]
+fn a_turn_takes_one_to_the_most_images() {
+    for (count, fits) in [
+        (0, false),
+        (1, true),
+        (MAX_IMAGES, true),
+        (MAX_IMAGES + 1, false),
+    ] {
+        let images = (0..count).map(|_| sealed_of(&[1, 2, 3])).collect();
+        let back = Attached::new(submit(7, "look").into(), images).err();
+        assert_eq!(back.map(|images| images.len()), (!fits).then_some(count));
     }
 }
 
@@ -156,13 +211,16 @@ fn an_attached_submit_goes_only_with_its_image_and_an_image_only_with_one() {
         thread: None,
         text: "look".into(),
     };
-    let (denied, image) = link
-        .send_attached(&session, plain, sealed_of(&[1, 2, 3]))
+    let (denied, images) = link
+        .send_attached(&session, plain, vec![sealed_of(&[1, 2, 3])])
         .expect_err("a plain turn names no image");
-    assert_eq!((denied, image.jpeg()), (SendDenied::Busy, &[1, 2, 3][..]));
+    assert_eq!(
+        (denied, images[0].jpeg()),
+        (SendDenied::Busy, &[1, 2, 3][..])
+    );
     assert!(sent.try_recv().is_err());
 
-    link.send_attached(&session, submit(1, "look"), image)
+    link.send_attached(&session, submit(1, "look"), images)
         .expect("it goes");
     let sent: Vec<_> = std::iter::from_fn(|| sent.try_recv().ok()).collect();
     assert_eq!(sent.len(), 3);
@@ -206,7 +264,7 @@ fn an_attached_submit_whose_words_were_sent_on_goes_only_with_its_image() {
         link.send_data(&session, submit.clone()),
         Err(SendDenied::Busy)
     );
-    link.send_attached(&session, submit.clone(), sealed_of(&[1, 2, 3]))
+    link.send_attached(&session, submit.clone(), vec![sealed_of(&[1, 2, 3])])
         .expect("it goes");
     let sent: Vec<_> = std::iter::from_fn(|| sent.try_recv().ok()).collect();
     assert_eq!(sent.len(), 3);
@@ -252,7 +310,7 @@ fn an_account_change_first_takes_back_the_attached_turn_on_its_way() {
         let told = link.record_controls();
         let told = || std::iter::from_fn(|| told.try_recv().ok()).collect::<Vec<_>>();
         let session = Session::detached(1, Incarnation(1));
-        link.send_attached(&session, submit(7, "look"), sealed_of(&[1, 2, 3]))
+        link.send_attached(&session, submit(7, "look"), vec![sealed_of(&[1, 2, 3])])
             .expect("it goes");
         assert!(link.send_control(&session, model.clone()));
         assert_eq!(told(), std::slice::from_ref(&model));
@@ -281,7 +339,7 @@ fn an_answered_attached_turn_is_left_to_the_brain() {
         withdrawn
     };
     for answered in [7, 8] {
-        link.send_attached(&session, submit(7, "look"), sealed_of(&[1, 2, 3]))
+        link.send_attached(&session, submit(7, "look"), vec![sealed_of(&[1, 2, 3])])
             .expect("it goes");
         link.shared.unnamed.answered(1, 6);
         link.shared.unnamed.answered(2, 7);
@@ -335,14 +393,14 @@ fn notes(turn: u32) -> DataToBrain {
 #[test]
 fn a_linked_turns_app_goes_directly_before_its_submit() {
     let linked = || {
-        let sealed = sealed_of(&jpeg(3));
+        let sealed = vec![sealed_of(&jpeg(3))];
         let attached = Attached::new(from_notes(submit(7, "look")), sealed).expect("attached");
         DataOut::Attached(Some(Box::new(attached)))
     };
     let mut wire = Vec::new();
     assert_eq!(written(&mut wire, vec![linked()]), DataEnd::Drained);
     let [
-        DataToBrain::ImageBegin { turn: 7, len: 3 },
+        DataToBrain::ImageBegin { turn: 7, lens },
         DataToBrain::ImageChunk { turn: 7, .. },
         name,
         last,
@@ -350,6 +408,7 @@ fn a_linked_turns_app_goes_directly_before_its_submit() {
     else {
         panic!("an upload, a name and a submit");
     };
+    assert_eq!(lens, &[3]);
     assert_eq!((name, last), (&notes(7), &submit(7, "look")));
 
     let mut pipe = Breaks {

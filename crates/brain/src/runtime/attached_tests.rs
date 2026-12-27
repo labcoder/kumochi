@@ -32,7 +32,10 @@ async fn send<S: tokio::io::AsyncRead + tokio::io::AsyncWrite>(
 /// Turn 2's upload begun and half sent: a JPEG's first two of four bytes.
 fn half_upload() -> [DataToBrain; 2] {
     [
-        DataToBrain::ImageBegin { turn: 2, len: 4 },
+        DataToBrain::ImageBegin {
+            turn: 2,
+            lens: vec![4],
+        },
         DataToBrain::ImageChunk {
             turn: 2,
             bytes: ImageBytes(Zeroizing::new(vec![0xFF, 0xD8])),
@@ -66,7 +69,10 @@ async fn a_dormant_attached_turn_is_refused_in_its_place() {
             thread: None,
             text: "look".into(),
         };
-        let begin = DataToBrain::ImageBegin { turn: 1, len: 6 };
+        let begin = DataToBrain::ImageBegin {
+            turn: 1,
+            lens: vec![6],
+        };
         send(&mut shell, [begin, chunk(), chunk(), submit]).await;
         assert_eq!(
             shell.control().await,
@@ -123,7 +129,14 @@ async fn the_pairs_end_zeroes_its_upload_and_held_image() {
     for (turn, whole) in [(1, true), (2, false)] {
         let uploads = brain.holds.uploads();
         let mut slot = uploads.lock();
-        slot.frame(ImageFrame::Begin { turn, len }, now).unwrap();
+        slot.frame(
+            ImageFrame::Begin {
+                turn,
+                lens: vec![len],
+            },
+            now,
+        )
+        .unwrap();
         let bytes = ImageBytes(Zeroizing::new(image.clone()));
         slot.frame(ImageFrame::Chunk { turn, bytes }, now).unwrap();
         if whole {
@@ -153,15 +166,18 @@ fn seeing(scratch: &Scratch, engine: impl crate::engines::Engine + 'static) -> s
     brain
 }
 
-/// Turn 1's whole upload of `image`, then its attached submit for `gpt-6-sol`.
-fn attached_turn(image: &[u8]) -> Vec<DataToBrain> {
+/// Turn 1's whole upload of `images`, then its attached submit for `gpt-6-sol`.
+fn attached_turn(images: &[&[u8]]) -> Vec<DataToBrain> {
+    let lens = images
+        .iter()
+        .map(|image| u32::try_from(image.len()).unwrap());
     let mut frames = vec![DataToBrain::ImageBegin {
         turn: 1,
-        len: u32::try_from(image.len()).unwrap(),
+        lens: lens.collect(),
     }];
     frames.extend(
-        image
-            .chunks(MAX_IMAGE_CHUNK)
+        (images.iter())
+            .flat_map(|image| image.chunks(MAX_IMAGE_CHUNK))
             .map(|part| DataToBrain::ImageChunk {
                 turn: 1,
                 bytes: ImageBytes(Zeroizing::new(part.to_vec())),
@@ -205,7 +221,7 @@ async fn an_attached_turn_keeps_the_app_named_for_its_task() {
     let scratch = Scratch::new("attached-app");
     let (seen, _requests) = tokio::sync::mpsc::unbounded_channel();
     let mut brain = seeing(&scratch, super::holds::Requested(seen));
-    let mut frames = attached_turn(&test_support::sealed_jpeg(40, 30));
+    let mut frames = attached_turn(&[&test_support::sealed_jpeg(40, 30)]);
     let named = DataToBrain::TaskApp {
         turn: 1,
         app: kumochi_protocol::message::AppName::new("Notes").expect("a name"),
@@ -227,20 +243,25 @@ async fn an_attached_turn_keeps_the_app_named_for_its_task() {
 }
 
 /// An attached turn through a served pair reaches its model: the request goes to the model the
-/// shell showed, with the one uploaded image and the image's own line, never the screenshot's.
-/// Mutation: the loop stops taking the attached read's answer.
+/// shell showed, with the uploaded images in order and their own line, never the screenshot's.
+/// Mutations: the loop stops taking the attached read's answer; the run gets only the first image.
 #[tokio::test]
-async fn an_attached_turn_reaches_its_model_with_its_image() {
+async fn an_attached_turn_reaches_its_model_with_its_images() {
     use crate::context::{InputItem, Role};
     let scratch = Scratch::new("attached-served");
     let (seen, mut requests) = tokio::sync::mpsc::unbounded_channel();
     let mut brain = seeing(&scratch, super::holds::Requested(seen));
-    let image = test_support::sealed_jpeg(40, 30);
+    let sizes = [[40, 30], [24, 56], [8, 16], [16, 8], [32, 32]];
+    let images = sizes.map(|[w, h]| test_support::sealed_jpeg(w, h));
     let ((control, data), mut shell) = duplex();
     let mut tap = Tap::from_env();
     let client = async {
         assert_eq!(shell.scenes().await, []);
-        send(&mut shell, attached_turn(&image)).await;
+        send(
+            &mut shell,
+            attached_turn(&images.each_ref().map(Vec::as_slice)),
+        )
+        .await;
         run_ends(&mut shell).await;
         drop(shell);
     };
@@ -253,7 +274,7 @@ async fn an_attached_turn_reaches_its_model_with_its_image() {
         (choice.connection, choice.model.as_str()),
         (ConnectionKind::ChatGpt, SOL)
     );
-    let images: Vec<_> = request
+    let got: Vec<_> = request
         .request
         .input
         .iter()
@@ -262,8 +283,11 @@ async fn an_attached_turn_reaches_its_model_with_its_image() {
             _ => None,
         })
         .collect();
-    assert_eq!(images, [(&image[..], [40, 30])]);
-    let line = crate::context::localized_line("image-attached", None).unwrap();
+    let whole: Vec<_> = images.iter().map(Vec::as_slice).zip(sizes).collect();
+    assert_eq!(got, whole);
+    let mut args = fluent_bundle::FluentArgs::new();
+    args.set("count", images.len());
+    let line = crate::context::localized_line("images-attached", Some(&args)).unwrap();
     let lines: Vec<_> = request
         .request
         .input
@@ -344,7 +368,11 @@ async fn a_stop_during_the_grace_cancels_a_granted_send_before_its_first_write()
     let mut tap = Tap::from_env();
     let client = async {
         assert_eq!(shell.scenes().await, []);
-        send(&mut shell, attached_turn(&test_support::sealed_jpeg(8, 8))).await;
+        send(
+            &mut shell,
+            attached_turn(&[&test_support::sealed_jpeg(8, 8)]),
+        )
+        .await;
         let granted = async {
             loop {
                 tokio::select! {

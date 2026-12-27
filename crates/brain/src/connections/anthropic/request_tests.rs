@@ -279,30 +279,30 @@ fn a_splice_writes_only_inside_the_body_and_the_request_cap() {
     let body = MessagesBody::new(&request()).expect("envelope");
     let old = body.bytes().to_vec();
     let at = old.len() - 2;
-    let filled = |out: &mut [u8]| {
+    let filled = |_: usize, out: &mut [u8]| {
         out.fill(b'x');
-        Ok::<(), ()>(())
+        Some(())
     };
-    let spliced = body.spliced(at, 3, filled).expect("spliced");
+    let spliced = body.spliced(&[(at, 3)], filled).expect("spliced");
     assert_eq!(
         spliced.bytes(),
         [&old[..at], b"xxx", &old[at..]].concat().as_slice()
     );
     assert!(spliced.pictured() && !body.pictured());
     let room = MAX_REQUEST_BYTES - old.len();
-    let full = body.spliced(at, room, filled).expect("at the cap");
+    let full = body.spliced(&[(at, room)], filled).expect("at the cap");
     assert_eq!(full.bytes().len(), MAX_REQUEST_BYTES);
-    let unwritten = |_: &mut [u8]| -> Result<(), ()> { panic!("written past a refusal") };
+    let unwritten = |_: usize, _: &mut [u8]| -> Option<()> { panic!("written past a refusal") };
     assert!(matches!(
-        body.spliced(at, room + 1, unwritten),
+        body.spliced(&[(at, room + 1)], unwritten),
         Err(Failure::Request)
     ));
     assert!(matches!(
-        body.spliced(old.len() + 1, 0, unwritten),
+        body.spliced(&[(old.len() + 1, 0)], unwritten),
         Err(Failure::Request)
     ));
     assert!(matches!(
-        body.spliced(at, 3, |_| Err(())),
+        body.spliced(&[(at, 3)], |_, _| None),
         Err(Failure::Request)
     ));
 }

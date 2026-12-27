@@ -1083,7 +1083,7 @@ fn pasting(now: Instant, key: KeyView) -> Connections {
     model
 }
 
-fn recorded(sent: &mut Vec<ControlToBrain>) -> impl FnOnce(ControlToBrain) -> bool + '_ {
+fn recorded(sent: &mut Vec<ControlToBrain>) -> impl FnMut(ControlToBrain) -> bool + '_ {
     |op| {
         sent.push(op);
         true

@@ -442,6 +442,11 @@ impl Shell {
 }
 
 impl Mounted {
+    pub(super) fn retire_key(&mut self) {
+        self.model.retire_key();
+        self.dirty = true;
+    }
+
     /// Connections' own GitHub, which a filing decision reads at press time.
     pub(super) fn github(&self) -> &kumochi_shell_core::github_connections::GitHubConnections {
         self.model.github()
