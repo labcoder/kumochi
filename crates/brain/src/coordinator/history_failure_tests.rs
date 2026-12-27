@@ -261,6 +261,7 @@ fn only_a_finished_refusal_or_an_unopened_connection_proves_a_granted_request_un
         (EngineFailure::Stream(Responses::Truncated), None),
         (EngineFailure::Anthropic(Anthropic::Truncated), None),
         (EngineFailure::Stream(Responses::Spent), None),
+        (EngineFailure::Stream(Responses::Request), None),
         (EngineFailure::Access(None), None),
         (EngineFailure::Provider, None),
         (
@@ -309,6 +310,10 @@ fn before_any_grant_only_a_send_that_never_started_proves_not_sent() {
         (EngineFailure::Access(None), Some(DeliveryProof::NotSent)),
         (
             EngineFailure::Stream(Responses::Spent),
+            Some(DeliveryProof::NotSent),
+        ),
+        (
+            EngineFailure::Stream(Responses::Request),
             Some(DeliveryProof::NotSent),
         ),
         (responses(429, RejectionOrigin::Whole), None),

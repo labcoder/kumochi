@@ -11,6 +11,9 @@ const ASSUMED: u32 = 4_096;
 /// A token's worth of a request's JSON, low so an estimate sends too little rather than too much:
 /// `qwen2.5` on `llama-server` measured 3.5 with the compact drawing tool and 3.05 with the full one.
 const BYTES_PER_TOKEN: usize = 3;
+/// The tokens kept for each picture beside a request's JSON: what Ollama itself takes one to use
+/// [guess, since real use varies by model].
+const PICTURE_TOKENS: usize = 768;
 const SMALL_DRAW: &str = include_str!("../../prompts/draw-local.md");
 
 /// A local server's context size, in tokens.
@@ -36,6 +39,7 @@ impl Window {
             bound,
             draw: drawing(bound),
             refused_draws: 0,
+            pictures: 0,
         }
     }
 }
@@ -48,6 +52,23 @@ pub(crate) struct Limits {
     pub(crate) draw: Option<ToolSchema>,
     /// The run's rounds so far that held a refused compact drawing.
     pub(crate) refused_draws: u32,
+    /// How many pictures the run carries, which `bound` doesn't count.
+    pub(crate) pictures: usize,
+}
+
+impl Limits {
+    /// What's left beside the pictures. Several take the drawing tool once it's over half of that;
+    /// one takes room from older turns alone.
+    pub(crate) fn beside_pictures(self) -> Self {
+        let kept = self.pictures * PICTURE_TOKENS * BYTES_PER_TOKEN;
+        let bound = self.bound.saturating_sub(kept);
+        let draw = (self.draw).filter(|draw| self.pictures < 2 || tool_bytes(draw) <= bound / 2);
+        Self {
+            bound,
+            draw,
+            ..self
+        }
+    }
 }
 
 /// The one place that picks the drawing tool a local request of at most `bound` bytes is offered: the
@@ -91,6 +112,31 @@ mod tests {
                 (window.answer(), limits.bound, limits.draw.is_some()),
                 (answer, bound, draws),
                 "{reported:?}"
+            );
+        }
+    }
+
+    /// Mutations: count one picture whatever the number; let the room wrap below nothing; let one
+    /// picture take the drawing tool.
+    #[test]
+    fn each_picture_takes_its_tokens_from_the_words() {
+        for (reported, pictures, bound, draws) in [
+            (4_096, 0, 9_216, true),
+            (2_048, 1, 2_304, true),
+            (2_048, 2, 0, false),
+            (4_096, 1, 6_912, true),
+            (4_096, 5, 0, false),
+            (16_384, 5, 25_344, true),
+        ] {
+            let limits = Limits {
+                pictures,
+                ..Window::of(Some(reported)).limits()
+            }
+            .beside_pictures();
+            assert_eq!(
+                (limits.bound, limits.draw.is_some()),
+                (bound, draws),
+                "{reported} {pictures}"
             );
         }
     }

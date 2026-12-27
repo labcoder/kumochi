@@ -8,14 +8,14 @@ use std::fmt;
 use base64::display::Base64Display;
 use base64::engine::general_purpose::STANDARD;
 use kumochi_protocol::Secret;
-use kumochi_protocol::message::LocalModelId;
+use kumochi_protocol::message::{LocalModelId, MAX_IMAGES};
 use serde::ser::{Serialize, SerializeMap, Serializer};
 use serde_json::{Map, Value};
 use zeroize::Zeroizing;
 
 use super::reader::MAX_NAME_BYTES;
 use crate::connections::model::{MAX_REQUEST_BYTES, serialized_len};
-use crate::context::{BOUND, Jpeg, ToolSchema};
+use crate::context::{BOUND, Jpeg, MAX_IMAGE_BASE64, ToolSchema};
 use crate::engines::CallId;
 use crate::json::{literal, object_within_depth};
 use crate::screen::JPEG_CAP;
@@ -26,21 +26,28 @@ pub(crate) const MAX_ARGUMENT_DEPTH: usize = 96;
 const DATA_URL: &str = "data:image/jpeg;base64,";
 /// What a picture adds to its user message, besides the text and the base64.
 const PICTURED: &str = r#"[{"type":"text","text":},{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,"}}]"#;
-// A body at its bound with the largest picture still fits the transport's request cap.
+// A body at its bound with the most and largest pictures still fits the transport's request cap.
 const _: () = assert!(
-    BOUND + PICTURED.len() + JPEG_CAP.div_ceil(3) * 4 <= MAX_REQUEST_BYTES,
-    "a bound body with the largest picture is over the request cap"
+    BOUND + MAX_IMAGES * (PICTURED.len() + MAX_IMAGE_BASE64) <= MAX_REQUEST_BYTES,
+    "a bound body with the largest pictures is over the request cap"
 );
+
+/// A picture in a user message, after the words that say which of several it is.
+#[derive(Clone, Copy)]
+pub(crate) struct Shown<'a> {
+    pub(crate) label: Option<&'a str>,
+    pub(crate) picture: &'a Jpeg,
+}
 
 /// One message of the body.
 #[derive(Clone, Copy)]
 pub(crate) enum Message<'a> {
     /// The app's instructions.
     System(&'a str),
-    /// The user's text, and the one picture a body may carry.
+    /// The user's text, and its pictures, which one message of a body may have.
     User {
         text: &'a str,
-        picture: Option<&'a Jpeg>,
+        pictures: &'a [Shown<'a>],
     },
     /// The model's text, then the calls it made after it.
     Assistant {
@@ -58,10 +65,10 @@ impl fmt::Debug for Message<'_> {
                 .debug_struct("System")
                 .field("text_bytes", &text.len())
                 .finish(),
-            Self::User { text, picture } => f
+            Self::User { text, pictures } => f
                 .debug_struct("User")
                 .field("text_bytes", &text.len())
-                .field("picture", picture)
+                .field("pictures", &pictures.len())
                 .finish(),
             Self::Assistant { text, calls } => f
                 .debug_struct("Assistant")
@@ -194,8 +201,8 @@ impl ChatBody {
     /// # Errors
     /// [`Refused`] unless each assistant message's calls are answered once each, in order, by
     /// the tool messages right after it, with no id twice and no result alone; unless the body
-    /// ends with a user or tool message; for a second picture, one that isn't a sealed capture
-    /// within [`JPEG_CAP`], or JSON past [`MAX_REQUEST_BYTES`].
+    /// ends with a user or tool message; for pictures in a second message, one that isn't a sealed
+    /// capture within [`JPEG_CAP`], or JSON past [`MAX_REQUEST_BYTES`].
     pub(crate) fn new(
         model: &LocalModelId,
         messages: &[Message<'_>],
@@ -246,7 +253,7 @@ impl fmt::Debug for ChatBody {
 }
 
 /// Whether `messages` pair every call with its result and end where a model answers; returns
-/// whether they carry the body's one picture.
+/// whether they carry pictures.
 fn checked(messages: &[Message<'_>]) -> Result<bool, Refused> {
     let mut ids = HashSet::new();
     let mut unanswered: &[Call<'_>] = &[];
@@ -264,19 +271,16 @@ fn checked(messages: &[Message<'_>]) -> Result<bool, Refused> {
                 }
                 unanswered = calls;
             }
-            Message::User {
-                picture: Some(picture),
-                ..
-            } => {
-                let sealed = picture
-                    .capture()
-                    .is_some_and(|(jpeg, _)| jpeg.len() <= JPEG_CAP);
-                if pictured || !sealed {
+            Message::User { pictures, .. } => {
+                let sealed = |shown: &Shown<'_>| {
+                    (shown.picture.capture()).is_some_and(|(jpeg, _)| jpeg.len() <= JPEG_CAP)
+                };
+                if !pictures.is_empty() && (pictured || !pictures.iter().all(sealed)) {
                     return Err(Refused);
                 }
-                pictured = true;
+                pictured |= !pictures.is_empty();
             }
-            Message::System(_) | Message::User { picture: None, .. } => {}
+            Message::System(_) => {}
         }
     }
     let answerable = matches!(
@@ -314,29 +318,20 @@ impl Serialize for Message<'_> {
                 map.serialize_entry("role", "system")?;
                 map.serialize_entry("content", text)?;
             }
-            Self::User {
-                text,
-                picture: None,
-            } => {
+            Self::User { text, pictures: [] } => {
                 map.serialize_entry("role", "user")?;
                 map.serialize_entry("content", text)?;
             }
-            Self::User {
-                text,
-                picture: Some(picture),
-            } => {
+            Self::User { text, pictures } => {
+                let shown = pictures.iter().flat_map(|shown| {
+                    let label = shown.label.map(|text| Part::Text { text });
+                    let url = DataUrl(shown.picture);
+                    let image_url = Url { url };
+                    label.into_iter().chain([Part::ImageUrl { image_url }])
+                });
+                let parts: Vec<_> = [Part::Text { text }].into_iter().chain(shown).collect();
                 map.serialize_entry("role", "user")?;
-                map.serialize_entry(
-                    "content",
-                    &(
-                        Part::Text { text },
-                        Part::ImageUrl {
-                            image_url: Url {
-                                url: DataUrl(picture),
-                            },
-                        },
-                    ),
-                )?;
+                map.serialize_entry("content", &parts)?;
             }
             Self::Assistant { text, calls } => {
                 map.serialize_entry("role", "assistant")?;
@@ -376,7 +371,7 @@ impl Serialize for Call<'_> {
     }
 }
 
-/// One part of a pictured user message's content: its text, then its picture.
+/// One part of a pictured user message's content: its text, then each picture and its label.
 #[derive(serde::Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Part<'a> {

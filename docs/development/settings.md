@@ -845,7 +845,8 @@ needs `filing_requests_count >= listing_requests_count + 4` and `listing_s <= fi
 `[tuning.model]` rides on `ModelClient` (`with_tuning`), so the ChatGPT engine and each Anthropic
 Messages post use it; image and marks checks and API-key checks keep the built-in waits.
 `send_s` can only shorten the existing upload timeout so it stays below the coordinator's
-shortest send-grant deadline. A group with `content_idle_s` below `idle_s` takes its defaults.
+shortest send-grant deadline. `send_image_s` can only shorten what a further image's worth of body adds,
+since the coordinator adds the built-in 9 s for each. A group with `content_idle_s` below `idle_s` takes its defaults.
 `[tuning.runs]` supplies the coordinator and Claude Code lane: the round and call counts only
 lower the compile-time ceilings `MAX_ROUNDS` and
 `MAX_CALLS` (the engine's attempt budget is sized from `MAX_ROUNDS`), and `wall_clock_s` and

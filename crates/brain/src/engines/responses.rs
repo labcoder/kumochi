@@ -132,6 +132,9 @@ fn input_item(item: &InputItem) -> Result<Value, BodyError> {
             };
             json!({ "type": "message", "role": role, "content": text })
         }
+        InputItem::ImageLabel(label) => {
+            json!({ "type": "message", "role": "user", "content": label })
+        }
         InputItem::FunctionCall {
             call,
             name,

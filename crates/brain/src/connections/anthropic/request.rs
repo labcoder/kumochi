@@ -8,7 +8,7 @@ use zeroize::Zeroizing;
 
 use super::error::Failure;
 use crate::connections::model::MAX_REQUEST_BYTES;
-use crate::json::literal;
+use crate::json::{literal, spliced};
 
 /// Serialized, validated Messages input, without a content-bearing formatter.
 pub struct MessagesBody(Secret<Zeroizing<Vec<u8>>>, bool);
@@ -36,24 +36,18 @@ impl MessagesBody {
         Ok(Self(Secret::new(bytes), false))
     }
 
-    /// This checked body with `len` bytes that `write` fills inserted at `at`, in one zeroing
-    /// buffer of exactly the new length: the Messages encoder's picture, whose fixed JSON and
-    /// base64 keep the body valid without reading it again.
-    pub(crate) fn spliced<E>(
+    /// This checked body with `pieces` inserted ([`spliced`]): the Messages encoder's pictures,
+    /// whose fixed JSON and base64 keep the body valid without reading it again.
+    pub(crate) fn spliced(
         &self,
-        at: usize,
-        len: usize,
-        write: impl FnOnce(&mut [u8]) -> Result<(), E>,
+        pieces: &[(usize, usize)],
+        write: impl FnMut(usize, &mut [u8]) -> Option<()>,
     ) -> Result<Self, Failure> {
-        let old = self.bytes();
-        let total = old.len() + len;
-        if at > old.len() || total > MAX_REQUEST_BYTES {
+        let added: usize = pieces.iter().map(|&(_, len)| len).sum();
+        if self.bytes().len() + added > MAX_REQUEST_BYTES {
             return Err(Failure::Request);
         }
-        let mut bytes = Zeroizing::new(vec![0; total]);
-        bytes[..at].copy_from_slice(&old[..at]);
-        write(&mut bytes[at..at + len]).map_err(|_| Failure::Request)?;
-        bytes[at + len..].copy_from_slice(&old[at..]);
+        let bytes = spliced(self.bytes(), pieces, write).ok_or(Failure::Request)?;
         Ok(Self(Secret::new(bytes), true))
     }
 

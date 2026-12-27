@@ -594,6 +594,37 @@ async fn dropping_the_round_mid_write_closes_then_settles() {
     assert_eq!(received(&mut server), (Vec::new(), true));
 }
 
+/// A body of the largest images outlasts the one-image deadline, up to its own, and a stop past
+/// the first still ends it at once. Mutation: keep one deadline for every size.
+#[tokio::test(start_paused = true)]
+async fn a_long_upload_gets_its_own_time_and_still_stops_at_once() {
+    let body = body(&"p".repeat(5 * crate::context::MAX_IMAGE_BASE64));
+    for stopped in [true, false] {
+        let harness = Harness::new(4096);
+        let mut call = harness.call(&body, 1);
+        assert!(poll(&mut call).is_pending());
+        harness.grant(1);
+        assert!(poll(&mut call).is_pending());
+        let mut server = harness.accept();
+        tokio::time::advance(Duration::from_secs(40)).await;
+        assert!(poll(&mut call).is_pending());
+        assert_eq!(harness.settled(), []);
+        if stopped {
+            drop(call);
+        } else {
+            tokio::time::advance(Duration::from_secs(6)).await;
+            assert!(matches!(
+                poll(&mut call),
+                Poll::Ready((Err(Failure::Transport), _))
+            ));
+        }
+        assert_eq!(harness.seen(), (vec![], vec![0]), "{stopped}");
+        assert_eq!(harness.settled().len(), 1, "{stopped}");
+        let (sent, closed) = received(&mut server);
+        assert_eq!((sent.len(), closed), (4096, true), "{stopped}");
+    }
+}
+
 #[tokio::test]
 async fn dropping_the_round_after_a_sent_prefix_closes_then_settles() {
     let harness = Harness::new(4096);

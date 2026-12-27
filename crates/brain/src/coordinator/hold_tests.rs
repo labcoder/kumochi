@@ -2548,6 +2548,46 @@ fn attached_image() -> crate::context::Screen {
     )])
 }
 
+/// A stopped run waiting for the store no longer holds its pictures' bytes, and still says what its
+/// turn carried. Mutation: drop them only when the run is let go.
+#[test]
+fn a_stopped_run_drops_its_pictures_before_the_store_settles() {
+    use crate::context::{PictureRecipient, Route, Screen};
+    let Screen::Images(one) = attached_image() else {
+        unreachable!("an attached image")
+    };
+    let shot = Screen::Picture(one[0].clone(), None, crate::context::Geometry::FIXTURE);
+    for screen in [Screen::Images(vec![one[0].clone(); 2]), shot] {
+        let mut core = ready_for("captured");
+        let recipient = PictureRecipient {
+            route: Route::chatgpt(0),
+            model: ModelSlug::new("captured").unwrap(),
+        };
+        let carried = screen.held();
+        core.submit_typed_picture(3, Some(T), screen, recipient);
+        core.handle(Input::TurnStored { run: R }).unwrap();
+        core.handle(typed_build(&core)).unwrap();
+        let revealed = Vec::new();
+        core.handle(Input::Stop { run: R, revealed }).unwrap();
+        let ended = core
+            .ending
+            .iter()
+            .find(|run| run.id == R)
+            .expect("unsettled");
+        let kept = ended.screen().expect("what it carried");
+        assert_eq!(kept.held(), carried);
+        let images = match kept {
+            Screen::Picture(image, ..) => std::slice::from_ref(image),
+            Screen::Images(images) => images,
+            _ => unreachable!("a picture"),
+        };
+        assert!(
+            !images.is_empty() && !images.contains(&one[0]),
+            "{carried:?}"
+        );
+    }
+}
+
 /// Whether `effects` fail run `R` with `ImageUnavailable`.
 fn image_unavailable(effects: &[Effect]) -> bool {
     effects.iter().any(|effect| {
@@ -2557,6 +2597,40 @@ fn image_unavailable(effects: &[Effect]) -> bool {
                 if error.key() == kumochi_protocol::message::ErrorKey::ImageUnavailable
         )
     })
+}
+
+/// A run's build is told how many images it holds, and the send that carries them gets the
+/// transport's time for each after the first. Mutations: count a run's images as one; arm every
+/// grant alike.
+#[test]
+fn several_attached_images_are_counted_for_the_build_and_the_send() {
+    use crate::context::{PictureRecipient, Route, Screen};
+    for (count, seconds) in [(1, 15), (3, 33)] {
+        let mut core = ready_for("captured");
+        let recipient = PictureRecipient {
+            route: Route::chatgpt(0),
+            model: ModelSlug::new("captured").unwrap(),
+        };
+        let Screen::Images(one) = attached_image() else {
+            unreachable!("an attached image")
+        };
+        let images = Screen::Images(vec![one[0].clone(); count]);
+        core.submit_typed_picture(3, Some(T), images, recipient);
+        let stored = core.handle(Input::TurnStored { run: R }).unwrap();
+        let pictures = stored.iter().find_map(|effect| match effect {
+            Effect::Store(StoreOp::BuildContext(build)) => Some(build.pictures),
+            _ => None,
+        });
+        assert_eq!(pictures, Some(count));
+        core.handle(typed_build(&core)).unwrap();
+        let armed = sending(&mut core)
+            .into_iter()
+            .find_map(|effect| match effect {
+                Effect::ArmSendDeadline { after, .. } => Some(after.as_secs()),
+                _ => None,
+            });
+        assert_eq!(armed, Some(seconds), "{count}");
+    }
 }
 
 /// An attached image's first request carries it with its own line, never the screen's, and the

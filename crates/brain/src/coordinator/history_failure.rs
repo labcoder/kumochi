@@ -108,10 +108,11 @@ pub(super) fn delivery(key: BuildKey, run: &Run, failure: &EngineFailure) -> Opt
         return None;
     }
     let (proof, first) = match failure {
+        // A body that can't be built or is too large is refused before the send is asked for.
         EngineFailure::Access(_)
-        | EngineFailure::Stream(Responses::Spent)
-        | EngineFailure::Anthropic(Anthropic::Spent)
-        | EngineFailure::Local(Local::Spent) => (DeliveryProof::NotSent, None),
+        | EngineFailure::Stream(Responses::Request | Responses::Spent)
+        | EngineFailure::Anthropic(Anthropic::Request | Anthropic::Spent)
+        | EngineFailure::Local(Local::Request | Local::Spent) => (DeliveryProof::NotSent, None),
         EngineFailure::Stream(Responses::Unreachable)
         | EngineFailure::Anthropic(Anthropic::Unreachable)
         | EngineFailure::Local(Local::Unreachable) => (DeliveryProof::NotSent, Some(key)),

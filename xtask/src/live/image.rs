@@ -11,8 +11,8 @@ use kumochi_protocol::constants::BRAIN_EXE;
 use super::{brain_command, drained, refuse_running};
 use crate::platform;
 
-/// How long the check may run [guess: three requests, each under the stream's 10 s send and
-/// 60 s idle bounds, plus building a 3 MB image a few times].
+/// How long the check may run [guess: at most two requests, each under the stream's 46 s send and
+/// 60 s idle bounds, plus building a 2 MB image a few times].
 const LIMIT: Duration = Duration::from_mins(6);
 
 /// Runs the brain in `folder`'s `bin` with `flag`, the check's or the diagnostic's, and reports

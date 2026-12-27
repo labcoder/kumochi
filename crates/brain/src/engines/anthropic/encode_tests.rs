@@ -1387,6 +1387,39 @@ fn a_tool_round_keeps_its_picture_once_and_only_while_pictures_are_on() {
     }
 }
 
+/// Several pictures go in one message in their order, each right after its label, and a tool round
+/// sends the same ones again. Mutations: keep the last picture only; put every block at the first
+/// one's place.
+#[test]
+fn several_pictures_go_in_order_each_after_its_label_and_go_again() {
+    let images = [64, 65, 66].map(sealed);
+    let mut input = vec![message(Role::User, "look")];
+    let mut content = vec![json!({"type": "text", "text": "look"})];
+    for (at, image) in images.iter().enumerate() {
+        let label = format!("Image {}:", at + 1);
+        content.push(json!({"type": "text", "text": label}));
+        content.push(image_block(image));
+        input.push(InputItem::ImageLabel(label));
+        input.push(InputItem::Image(image.clone()));
+    }
+    input.push(message(Role::Developer, "Three."));
+    content.push(json!({"type": "text", "text": "Kumochi note:\nThree."}));
+    let (sent, first) = body_under(&request(input), TAG, ON).expect("a body");
+    let read: Value = serde_json::from_slice(sent.sent()).expect("json");
+    assert_eq!(
+        read["messages"],
+        json!([{"role": "user", "content": content}])
+    );
+
+    let mut mapper = Mapper::answering(&first);
+    streamed(&mut mapper, &called("toolu_1"));
+    let reply = mapper.reply().expect("a whole reply");
+    let model = slug("claude-sonnet-5-5");
+    let next = next_under(first, TAG, &model, reply, &results(&["toolu_1"]), ON);
+    let read: Value = serde_json::from_slice(next.expect("continues").0.sent()).expect("json");
+    assert_eq!(read["messages"][0]["content"], json!(content));
+}
+
 /// Text that spells an image block stays an escaped string beside the one real block, and the
 /// conversation a tool round keeps holds no copy of the picture: only the sent body has it.
 #[test]
@@ -1431,7 +1464,7 @@ fn a_look_alike_stays_text_and_only_the_sent_body_holds_the_picture() {
         serde_json::to_string(&conversation.head).expect("json"),
         format!("{sent:?} {conversation:?}"),
     ];
-    assert!(at.is_some());
+    assert_eq!(at.len(), 1);
     for kept in kept {
         assert!(
             !kept.contains("TU1N") && !kept.contains(r#"{"type":"image""#),

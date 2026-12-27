@@ -118,6 +118,7 @@ fn build(control: Control, connection: ConnectionKind) -> BuildContext {
         )],
         key_results: Vec::new(),
         refused_draws: 0,
+        pictures: 0,
     }
 }
 
@@ -152,6 +153,21 @@ fn a_local_tasks_build_is_its_own_text_alone() {
     assert_eq!(offered, ["draw"]);
     assert_eq!(built.request.choice, Some(on(ConnectionKind::LocalChat)));
     assert_eq!(built.sources, vec![TASK]);
+}
+
+/// A run's pictures reach the bound of its local request. Mutation: drop the count on the way.
+#[test]
+fn a_local_build_whose_pictures_fill_the_context_is_too_large() {
+    let scratch = Scratch::new("page-local-pictures");
+    let store = task_on(&scratch, ConnectionKind::LocalChat);
+    let side = store.side();
+    let mut asked = build(control(), ConnectionKind::LocalChat);
+    asked.pictures = 40;
+    let built = super::context::read(Some(&side), asked, ContextTuning::default(), || ());
+    assert!(matches!(
+        built.result,
+        Err(Unbuilt::TooLarge { room: None })
+    ));
 }
 
 /// A cancel that lands once the read began still ends a local task's build.

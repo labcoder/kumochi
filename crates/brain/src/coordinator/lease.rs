@@ -19,6 +19,7 @@ use tokio::time::Instant;
 
 use super::availability::sign_in_needed;
 use super::{BuildKey, Coordinator, Effect, JobKey, Stale, StoreOp};
+use crate::connections::model::SEND_IMAGE;
 use crate::store::{Failure, UnsentScreen};
 
 /// How long a granted send may go without settling [guess].
@@ -638,6 +639,7 @@ impl Coordinator {
                 self.arm_send(
                     id,
                     hold.map(|at| at.min(Instant::now() + self.tuning.send_lease)),
+                    0,
                     effects,
                 );
                 return;
@@ -831,6 +833,8 @@ impl Coordinator {
         effects: &mut Vec<Effect>,
     ) {
         let id = self.next_send(key);
+        let pictures = (screen.and_then(|_| self.current.live()?.screen()))
+            .map_or(0, crate::context::Screen::pictures);
         self.leases.push(Lease {
             id,
             sources,
@@ -842,14 +846,23 @@ impl Coordinator {
             words: None,
         });
         effects.push(Effect::Grant(id));
-        self.arm_send(id, hold, effects);
+        self.arm_send(id, hold, pictures, effects);
     }
 
-    fn arm_send(&self, lease: LeaseId, until: Option<Instant>, effects: &mut Vec<Effect>) {
+    /// Arms `lease`'s deadline: `until`, or the send lease and what the transport adds to an upload
+    /// for each of `pictures` after the first.
+    fn arm_send(
+        &self,
+        lease: LeaseId,
+        until: Option<Instant>,
+        pictures: usize,
+        effects: &mut Vec<Effect>,
+    ) {
+        let more = u32::try_from(pictures.saturating_sub(1)).unwrap_or(u32::MAX);
         effects.push(until.map_or(
             Effect::ArmSendDeadline {
                 lease,
-                after: self.tuning.send_lease,
+                after: self.tuning.send_lease + SEND_IMAGE * more,
             },
             |at| Effect::ArmSendDeadlineAt { lease, at },
         ));

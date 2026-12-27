@@ -50,6 +50,8 @@ pub struct BuildContext {
     pub(crate) key_results: Vec<(CallId, crate::dispatch::ToolOutput)>,
     /// The run's stored rounds that held a refused compact drawing.
     pub(crate) refused_draws: u32,
+    /// How many pictures the run carries, which a local model's context must hold beside the words.
+    pub(crate) pictures: usize,
 }
 
 impl PartialEq for BuildContext {
@@ -64,6 +66,7 @@ impl PartialEq for BuildContext {
             && self.picture_models == other.picture_models
             && self.key_results == other.key_results
             && self.refused_draws == other.refused_draws
+            && self.pictures == other.pictures
     }
 }
 impl Eq for BuildContext {}
@@ -340,6 +343,7 @@ impl Coordinator {
             current.tools.key_results.clone()
         };
         let refused_draws = current.refused_draws;
+        let pictures = (current.screen()).map_or(0, crate::context::Screen::pictures);
         let (drawings, picture_models) = (self.drawing.digest(thread), self.picture_models());
         let mut build = Build::new(key, exposed, None, control.clone());
         build.screen_digests = drawings
@@ -373,6 +377,7 @@ impl Coordinator {
             picture_models,
             key_results,
             refused_draws,
+            pictures,
         })));
     }
 
@@ -619,8 +624,6 @@ impl Coordinator {
             return Ok(());
         }
         let current = self.current(key.run)?;
-        // shortcut: the screen's developer line isn't counted in BOUND, so a request built within
-        // about 60 bytes of it is refused at send (failing safe); count it if that's ever hit.
         if current.screen.as_ref().is_some_and(|screen| {
             let attached = match screen.origin {
                 super::PictureOrigin::Hold(_) => crate::context::Attached::Hold,

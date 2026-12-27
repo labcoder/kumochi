@@ -1,8 +1,8 @@
 //! Debug builds only: `kumochid --image-check`, the bounded image check behind
-//! `cargo xtask live image`. It sends at most three Responses requests (two in the diagnostic) on
-//! the stored session,
-//! never renewing it, each carrying one synthetic JPEG built here through the product's own
-//! request path, and prints one line of counts per request. No screen, file or log is touched.
+//! `cargo xtask live image`. It sends one Responses request (two in the diagnostic) on the stored
+//! session, never renewing it, with synthetic JPEGs built here through the product's own request
+//! path: the most and largest one message may carry, or one each in the diagnostic. It prints one
+//! line of counts per request. No screen, file or log is touched.
 
 #[cfg(test)]
 mod tests;
@@ -14,7 +14,7 @@ use image::ExtendedColorType;
 use image::codecs::jpeg::JpegEncoder;
 use kumochi_protocol::Secret;
 use kumochi_protocol::constants::{CREDENTIAL_SERVICE, DATA_DIR};
-use kumochi_protocol::message::{ConnectionKind, Effort, ModelChoice, ModelSlug};
+use kumochi_protocol::message::{ConnectionKind, Effort, MAX_IMAGES, ModelChoice, ModelSlug};
 use zeroize::Zeroizing;
 
 use super::catalog::DEFAULT_SLUG;
@@ -27,38 +27,48 @@ use super::model::sse::SseEvent;
 use super::model::{ResponsesBody, stream};
 use super::provenance::{Outcome, dev_names, output_path, usable};
 use super::vault::Vault;
-use crate::context::{BODY_CEILING, InputItem, Jpeg, ModelRequest, Role};
+use crate::context::{Attached, InputItem, Jpeg, ModelRequest, Role, Screen};
 use crate::engines::responses::body;
 use crate::platform::credential::admitted_store;
 use crate::screen::JPEG_CAP;
 
 /// The hard cap on model requests this process may send, retries and renewals included; the
-/// owner's terms allow five, the check uses three and the diagnostic two.
+/// owner's terms allow five, the check uses one and the diagnostic two.
 const BUDGET: u32 = 5;
 const _: () = assert!(BUDGET <= 5, "the owner's terms allow five image requests");
 /// Exit code when an image or a body couldn't be built; nothing was sent.
 const UNBUILT: u8 = 18;
 /// Exit code when a request didn't complete, or the session went stale between requests.
 const STOPPED: u8 = 20;
-const INSTRUCTIONS: &str = "Answer with exactly two lowercase words.";
+const INSTRUCTIONS: &str = "Answer with lowercase colour words only.";
 const PROMPT: &str = "Name the colour of the image's left half, then of its right half.";
+const PROMPT_EACH: &str = "Name the colour of each image's left half, one word an image, in order.";
+/// The check's images by their left half, so only an answer that saw each one, in order, matches.
+const LEFTS: [Left; MAX_IMAGES] = [Left::Red, Left::Blue, Left::Blue, Left::Red, Left::Blue];
+/// How much shorter a blue-left image is, so its different noise can't take it over the cap.
+const SHORTER: u32 = 32;
 /// The most answer text kept for the match.
 const ANSWER_BYTES: usize = 256;
 const QUALITY: u8 = 85;
 /// Noise in each channel, out of 256, so the large images don't compress away while each half
 /// stays plainly red or blue.
 const NOISE: u32 = 64;
-/// The noisy images' width, and the most their searched height may reach. At this width both
-/// large images come out between square and 3:2, so a refusal can't be about an extreme shape.
+/// The noisy images' width, and the most their searched height may reach. At this width they come
+/// out between square and 3:2, so a refusal can't be about an extreme shape.
 const WIDTH: u32 = 2048;
 const TOP: u32 = 4096;
-/// Room left in the near-ceiling body for everything but the image.
-const SLACK: usize = 16 * 1024;
+
+/// An image's left half; its right half is the other colour.
+#[derive(Clone, Copy)]
+enum Left {
+    Red,
+    Blue,
+}
 
 /// Which images a run sends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Set {
-    /// Three: the small flat image, then noisy ones at the JPEG cap and near the body ceiling.
+    /// One request with the most images a message may carry, noisy and at the JPEG cap.
     Check,
     /// Two, to tell "too small" from "too flat": the small image with the large ones' noise, and
     /// the flat halves at 1024×1024.
@@ -101,7 +111,9 @@ pub fn run(set: Set) -> u8 {
     let client = ModelClient::new(tls);
     let budget = Budget::limited(Some(BUDGET));
     let code = runtime.block_on(async {
-        for (number, (kind, size, jpeg_bytes, body, body_bytes)) in requests.iter().enumerate() {
+        for (number, (kind, size, jpeg_bytes, body, body_bytes, words)) in
+            requests.iter().enumerate()
+        {
             let bearer = match usable(
                 account.as_ref().map(Secret::expose),
                 SystemClock.unix_seconds(),
@@ -122,7 +134,7 @@ pub fn run(set: Set) -> u8 {
                 |event: &SseEvent| keep(&mut answer, &mut input_tokens, event),
             )
             .await
-            .map(|()| (matches(&answer), input_tokens));
+            .map(|()| (matches(&answer, words), input_tokens));
             let line = report(
                 number + 1,
                 kind,
@@ -142,8 +154,16 @@ pub fn run(set: Set) -> u8 {
     code
 }
 
-/// One request, built before anything is sent: kind, image size, JPEG bytes, body and body bytes.
-type Prepared = (&'static str, [u32; 2], usize, ResponsesBody, usize);
+/// One request, built before anything is sent: kind, its first image's size, its images' JPEG
+/// bytes, body, body bytes and the answer that shows every image was read.
+type Prepared = (
+    &'static str,
+    [u32; 2],
+    usize,
+    ResponsesBody,
+    usize,
+    Vec<&'static str>,
+);
 
 /// One image to send: kind, size and JPEG.
 type Image = (&'static str, [u32; 2], Vec<u8>);
@@ -153,14 +173,18 @@ type Image = (&'static str, [u32; 2], Vec<u8>);
 fn images(set: Set) -> Option<Vec<Image>> {
     Some(match set {
         Set::Check => {
-            let near_ceiling = (BODY_CEILING - SLACK) / 4 * 3;
-            let (cap, cap_height) = sized(WIDTH, TOP, JPEG_CAP)?;
-            let (ceiling, ceiling_height) = sized(WIDTH, TOP, near_ceiling)?;
-            vec![
-                ("small", [256, 256], halves(256, 256, 0)?),
-                ("cap", [WIDTH, cap_height], cap),
-                ("ceiling", [WIDTH, ceiling_height], ceiling),
-            ]
+            let (cap, height) = sized(WIDTH, TOP, JPEG_CAP)?;
+            let shorter = height - SHORTER;
+            let blue = sides(WIDTH, shorter, NOISE, Left::Blue)?;
+            if blue.len() > JPEG_CAP {
+                return None;
+            }
+            LEFTS
+                .map(|left| match left {
+                    Left::Red => ("several", [WIDTH, height], cap.clone()),
+                    Left::Blue => ("several", [WIDTH, shorter], blue.clone()),
+                })
+                .into()
         }
         Set::Diagnostic => vec![
             ("small-noisy", [256, 256], halves(256, 256, NOISE)?),
@@ -172,10 +196,24 @@ fn images(set: Set) -> Option<Vec<Image>> {
 /// `set`'s requests; nothing when an image misses its size or a body is refused.
 fn requests(set: Set) -> Option<Vec<Prepared>> {
     let model = ModelSlug::new(DEFAULT_SLUG).ok()?;
-    images(set)?
-        .into_iter()
-        .map(|(kind, size, jpeg)| {
-            let jpeg_bytes = jpeg.len();
+    let images = images(set)?;
+    let (each, prompt, words) = match set {
+        Set::Check => {
+            let words = LEFTS.map(|left| match left {
+                Left::Red => "red",
+                Left::Blue => "blue",
+            });
+            (images.len(), PROMPT_EACH, words.to_vec())
+        }
+        Set::Diagnostic => (1, PROMPT, vec!["red", "blue"]),
+    };
+    images
+        .chunks(each)
+        .map(|images| {
+            let (kind, size, _) = images[0];
+            let jpeg_bytes = images.iter().map(|(_, _, jpeg)| jpeg.len()).sum();
+            let jpegs = images.iter().map(|(_, _, jpeg)| Jpeg::new(jpeg.clone()));
+            let screen = Screen::Images(jpegs.collect::<Option<_>>()?);
             let mut request = ModelRequest {
                 choice: Some(ModelChoice {
                     model: model.clone(),
@@ -185,11 +223,11 @@ fn requests(set: Set) -> Option<Vec<Prepared>> {
                 instructions: INSTRUCTIONS.to_owned(),
                 input: vec![InputItem::Message {
                     role: Role::User,
-                    text: PROMPT.to_owned(),
+                    text: prompt.to_owned(),
                 }],
                 tools: Vec::new(),
             };
-            request.attach(Jpeg::new(jpeg)?).ok()?;
+            request.add_screen(&screen, true, Attached::Typed).ok()?;
             let value = body(&request).ok()?;
             let body_bytes = value.to_string().len();
             Some((
@@ -198,6 +236,7 @@ fn requests(set: Set) -> Option<Vec<Prepared>> {
                 jpeg_bytes,
                 ResponsesBody::new(&value).ok()?,
                 body_bytes,
+                words.clone(),
             ))
         })
         .collect()
@@ -223,6 +262,11 @@ fn sized(width: u32, top: u32, cap: usize) -> Option<(Vec<u8>, u32)> {
 
 /// A JPEG whose left half is red and right half blue, each channel moved by up to `noise`.
 fn halves(width: u32, height: u32, noise: u32) -> Option<Vec<u8>> {
+    sides(width, height, noise, Left::Red)
+}
+
+/// [`halves`], with `left` on the left.
+fn sides(width: u32, height: u32, noise: u32, left: Left) -> Option<Vec<u8>> {
     let mut rgb = Vec::with_capacity(usize::try_from(width * height * 3).ok()?);
     for y in 0..height {
         for x in 0..width {
@@ -230,10 +274,9 @@ fn halves(width: u32, height: u32, noise: u32) -> Option<Vec<u8>> {
                 let hashed = jitter(x * 3 + channel, y);
                 u8::try_from(u32::from(hashed) * noise / 256).unwrap_or(0)
             });
-            rgb.extend(if x < width / 2 {
-                [255 - a, b, c]
-            } else {
-                [a, b, 255 - c]
+            rgb.extend(match (left, x < width / 2) {
+                (Left::Red, true) | (Left::Blue, false) => [255 - a, b, c],
+                (Left::Red, false) | (Left::Blue, true) => [a, b, 255 - c],
             });
         }
     }
@@ -271,14 +314,14 @@ fn keep(answer: &mut String, input_tokens: &mut Option<u64>, event: &SseEvent) {
     }
 }
 
-/// Whether the answer names red, then blue, and nothing else.
-fn matches(answer: &str) -> bool {
-    let words: Vec<String> = answer
+/// Whether the answer is `words`, in order, and nothing else.
+fn matches(answer: &str, words: &[&str]) -> bool {
+    let said: Vec<String> = answer
         .split(|c: char| !c.is_ascii_alphabetic())
         .filter(|word| !word.is_empty())
         .map(str::to_ascii_lowercase)
         .collect();
-    words == ["red", "blue"]
+    said == words
 }
 
 /// One request's line, from counts and fixed words only: never the answer or a provider string.

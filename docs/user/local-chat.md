@@ -86,7 +86,9 @@ server's other models under **Other models**.
 ## Long messages
 
 A long message may not fit a small context. When a server reports no size, Kumochi assumes 4,096
-tokens. Ollama's context length setting raises it, and uses more memory.
+tokens. Ollama's context length setting raises it, and uses more memory. A picture takes room too:
+Kumochi keeps 768 tokens for it, so fewer of your older messages go along. A small context may take
+fewer than five.
 
 ## If it doesn't answer
 
