@@ -196,14 +196,19 @@ mod tests {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         let policy = Policy::read(root).unwrap();
         let output = assets(root, &policy).unwrap();
-        let (_, speech) = output.split_once("\n## voice-native-runtime\n\n").unwrap();
-        let license = speech.lines().next().unwrap();
+        let (_, speech) = output
+            .split_once("\n## voice-native-runtime\n\nLicense: ")
+            .unwrap();
+        let (license, speech) = speech.split_once('\n').unwrap();
         let speech = speech.split("\n\nLicense: ").next().unwrap();
         for exception in [
             "LicenseRef-utf8proc-Unicode-1991-2007",
             "LicenseRef-MurmurHash3-Public-Domain",
         ] {
-            assert!(license.split(" AND ").any(|id| id == exception), "{license}");
+            assert!(
+                license.split(" AND ").any(|id| id == exception),
+                "{license}"
+            );
             for other in ["llama-cpp-vulkan", "parakeet", "other"] {
                 assert!(policy.asset(other, exception).is_err(), "{other}");
             }
