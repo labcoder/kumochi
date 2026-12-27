@@ -1,7 +1,7 @@
 # Microphone ownership
 
-The Shell microphone has shared Rust authority/framing and one narrow Windows
-input adapter. There is no screen, playback, transcript, resampler, device watcher
+The shell microphone has shared Rust authority and framing, with Windows and Mac
+input adapters. There is no screen, playback, transcript, resampler, device watcher
 or automatic reopen here. Brain admission and the connection-local hold identity
 remain the caller's responsibility.
 
@@ -12,9 +12,9 @@ No endpoint is activated for this list. Explicit denial from `AppCapability::Che
 the fixed microphone privacy Settings URI; the worker checks again before opening it. If that
 API cannot establish access for the desktop app, endpoint names can still be listed but do not
 imply capture permission. The profile stores the chosen opaque endpoint ID, not its name, and
-never changes the Windows default. Selecting System default removes the override. The view
-neither opens capture nor claims that a microphone streams; the capture owner will apply the
-saved choice once NativeShell's held input is wired.
+never changes the Windows default. Selecting System default removes the saved choice.
+Neither backend routes by that choice yet: Windows opens the default communications
+input and the Mac opens the system default input.
 
 ## Handoff
 
@@ -236,8 +236,7 @@ is the host clock that `AudioTimeStamp.mHostTime` uses, read two ticks on,
 because a cycle at the adjacent tick is ambiguous across threads. A kept
 cycle's sample time must be whole, finite, below 2^53 and moving forward. A
 fractional, repeated or backward position fails the hold, and a forward gap
-counts as missing frames. Only the dormant capture worker below calls these
-yet.
+counts as missing frames.
 
 ## macOS capture ring
 
@@ -323,8 +322,10 @@ It needs no permission, opens no stream and logs nothing; `InputDevice`'s Debug
 prints neither field. A device that can't be read, such as one unplugged
 mid-list, is left out, and a system list that can't be read is `None`.
 
-Nothing builds a `Source` in product builds yet: `MicOwner::start_reserved`
-still refuses on macOS.
+Welcome's [local check](voice.md#welcomes-microphone-check) runs this adapter through
+`MicOwner::start_reserved`. Test and `test-support` builds use a synthetic source instead.
+It needs no speech model and sends nothing to the brain. Mac holds still need a ready
+speech input model and brain admission.
 
 ### Native checks
 
@@ -345,7 +346,7 @@ cargo test -p kumochi-shell-core --lib platform::macos::microphone::core_audio::
 - **N3:** unplugging a USB input mid-hold ends it `Unavailable`, or
   `Unconfirmed`, after which holds refuse until the shell restarts.
 - **N4:** revoking access in System Settings mid-hold, then key-up, must end
-  `Discarded(Permission)`. Mac capture stays unadmitted until it does.
+  `Discarded(Permission)`. This remains a gate for Mac dictation.
 - **N5:** killing the shell mid-hold clears the indicator.
 - **N6:** AirPods and other Bluetooth inputs are recorded as they behave.
 
@@ -355,7 +356,7 @@ stay for teardown's scrub. A kept cycle passes the shared acceptance edge, is
 staged in one cycle's scratch, converted and packetized frame by frame, and the
 scratch is zeroized after every cycle, failures included. Key-up keeps what the
 block already committed: the worker's cutoff survives release, while a cancel,
-session loss or deadline wipes those cycles unread. Nothing runs the worker yet.
+session loss or deadline wipes those cycles unread.
 
 ## Evidence
 
@@ -386,13 +387,13 @@ the microphone permission before it creates any audio object.
 granted; undetermined, denied and any unknown value end the hold as
 `MicError::Permission`, and on macOS 13 and older the class is absent and capture
 refuses the same way. The voice reducer shows that as the existing microphone
-unavailable text. Capture doesn't call it yet: Mac capture adopts it in its own change.
+unavailable text. Only the [permission row](permissions.md#microphone) requests access.
 `permission::read` is the same read without that fallback: none when the class is absent or
 the value undocumented. The Voice settings' microphone row shows that as unsupported, and
 System Settings' Microphone pane opens only for a real denial.
 
-Compilation, native permissions/device/rate/stop behavior and hot-path allocation,
+Native permissions/device/rate/stop behavior and hot-path allocation,
 latency and memory measurements still require their separately approved checks.
 Windows 11 x64 is the initial target, not a measured support claim. Other Windows
 versions/ARM64 and built-in/USB/Bluetooth differences remain unverified. There is
-no Mac capture or parity claim.
+no native Mac capture result or parity claim here.

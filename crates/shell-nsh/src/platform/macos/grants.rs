@@ -1,4 +1,4 @@
-//! The Mac's permissions: Input Monitoring, Screen Recording and the one to use other apps, read
+//! The Mac's permissions: Microphone, Input Monitoring, Screen Recording and Other apps, read
 //! and asked for on one worker thread, so a hung system call holds that thread and never
 //! multiplies them. The fixed links are opened here; Chat's link allowlist isn't widened. How it
 //! fits: docs/development/permissions.md.
@@ -14,6 +14,7 @@ use kumochi_shell_core::grants::{
 };
 use kumochi_shell_core::platform::macos::control::{self, ControlAccess};
 use kumochi_shell_core::platform::macos::keys::{self, ListenAccess};
+use kumochi_shell_core::platform::macos::permission;
 use kumochi_shell_core::platform::macos::privacy::{self, Pane};
 use kumochi_shell_core::platform::macos::screen_access;
 use kumochi_shell_core::platform::macos::settings_window::{self, Notice};
@@ -23,6 +24,8 @@ use nsh_platform_macos::objc2::rc::autoreleasepool;
 
 use super::{Mac, grant_tile};
 use crate::platform::{GrantReport, Grants, note_failure};
+
+mod microphone;
 
 type Job = Box<dyn FnOnce() + Send>;
 
@@ -85,7 +88,12 @@ enum Wake {
 }
 
 impl Grants for Mac {
-    const GATED: &'static [Grant] = &[Grant::Keys, Grant::Screen, Grant::Control];
+    const GATED: &'static [Grant] = &[
+        Grant::Microphone,
+        Grant::Keys,
+        Grant::Screen,
+        Grant::Control,
+    ];
 
     fn control_pane() -> ControlPane {
         control::pane()
@@ -98,7 +106,7 @@ impl Grants for Mac {
     }
 
     fn ask(
-        tell: impl Fn(GrantReport) + Clone + Send + 'static,
+        tell: impl Fn(GrantReport) + Clone + Send + Sync + 'static,
         id: AttemptId,
         grant: Grant,
         how: How,
@@ -106,7 +114,7 @@ impl Grants for Mac {
         ATTEMPTS.serve(id, grant);
         let report = tell.clone();
         let job: Job = Box::new(move || {
-            let open = move || pane(grant).is_some_and(privacy::open_pane);
+            let open = move || privacy::open_pane(pane(grant));
             let asked = match grant {
                 Grant::Keys => carry_out(
                     &ATTEMPTS,
@@ -133,9 +141,14 @@ impl Grants for Mac {
                     screen_access::request,
                     open,
                 ),
-                Grant::Microphone => {
-                    carry_out(&ATTEMPTS, id, || (), |(), _| Err(Refused::Unopened))
-                }
+                Grant::Microphone => microphone::press(
+                    &ATTEMPTS,
+                    id,
+                    || microphone::prepare(how, permission::read(), microphone::prepared),
+                    report.clone(),
+                    permission::prompt,
+                    open,
+                ),
             };
             if let Some(asked) = asked {
                 report(GrantReport::Asked(id, asked));
@@ -170,7 +183,7 @@ impl Grants for Mac {
     }
 
     fn show(id: AttemptId) {
-        let Some(pane) = ATTEMPTS.want_reopen(id).and_then(pane) else {
+        let Some(pane) = ATTEMPTS.want_reopen(id).map(pane) else {
             return;
         };
         if let Some(worker) = WORKER.get().and_then(Option::as_ref) {
@@ -649,18 +662,18 @@ fn read_now(grant: Grant) -> Option<Seen> {
         Grant::Keys => Some(seen(keys::listen_access())),
         Grant::Control => control_seen(control::access()),
         Grant::Screen => Some(screen_seen(screen_access::access())),
-        Grant::Microphone => None,
+        Grant::Microphone => permission::read().map(microphone::seen),
     }
 }
 
 /// The list System Settings keeps `grant` in, which a press opens and Show System Settings opens
-/// again; none for a grant without one.
-fn pane(grant: Grant) -> Option<Pane> {
+/// again.
+fn pane(grant: Grant) -> Pane {
     match grant {
-        Grant::Keys => Some(Pane::InputMonitoring),
-        Grant::Control => Some(Pane::Control),
-        Grant::Screen => Some(Pane::ScreenRecording),
-        Grant::Microphone => None,
+        Grant::Keys => Pane::InputMonitoring,
+        Grant::Control => Pane::Control,
+        Grant::Screen => Pane::ScreenRecording,
+        Grant::Microphone => Pane::Microphone,
     }
 }
 
@@ -711,12 +724,12 @@ fn seen(listen: ListenAccess) -> Seen {
 /// then the attempt is claimed just before the system call. None when the attempt was retired
 /// first: nothing is asked or told. A route that makes a second call claims again through its
 /// `live`, and no claim holds the lock over a call.
-fn carry_out<Ready>(
+fn carry_out<Ready, Output>(
     attempts: &Attempts,
     id: AttemptId,
     ready: impl FnOnce() -> Ready,
-    route: impl FnOnce(Ready, &dyn Fn() -> bool) -> Result<Route, Refused>,
-) -> Option<Result<Route, Refused>> {
+    route: impl FnOnce(Ready, &dyn Fn() -> bool) -> Output,
+) -> Option<Output> {
     if !attempts.claim(id) {
         return None;
     }
@@ -1073,10 +1086,142 @@ mod tests {
     /// Mutation: open Input Monitoring's list again whichever row's handoff is open.
     #[test]
     fn show_system_settings_opens_the_pressed_row_s_own_list() {
-        assert_eq!(pane(Grant::Keys), Some(Pane::InputMonitoring));
-        assert_eq!(pane(Grant::Control), Some(Pane::Control));
-        assert_eq!(pane(Grant::Screen), Some(Pane::ScreenRecording));
-        assert_eq!(pane(Grant::Microphone), None);
+        assert_eq!(pane(Grant::Keys), Pane::InputMonitoring);
+        assert_eq!(pane(Grant::Control), Pane::Control);
+        assert_eq!(pane(Grant::Screen), Pane::ScreenRecording);
+        assert_eq!(pane(Grant::Microphone), Pane::Microphone);
+    }
+
+    #[test]
+    fn microphone_asks_only_for_a_live_unanswered_press_in_a_prepared_shell() {
+        use permission::Permission::{Denied, Granted, Undetermined};
+
+        assert!(Mac::GATED.contains(&Grant::Microphone));
+        for (permission, access, offer) in [
+            (Undetermined, Access::Off, Offer::Prompt),
+            (Denied, Access::Off, Offer::Settings),
+            (Granted, Access::On, Offer::Settings),
+        ] {
+            assert_eq!(microphone::seen(permission), Seen { access, offer });
+        }
+
+        let attempts = Attempts::new();
+        let (id, _) = two_attempts();
+        let route = |how, read, prepared, retire| {
+            attempts.serve(id, Grant::Microphone);
+            microphone::press(
+                &attempts,
+                id,
+                || {
+                    if retire {
+                        attempts.retire(id);
+                    }
+                    microphone::prepare(how, read, || prepared)
+                },
+                |_| panic!("no dialog"),
+                |_| -> Option<fn()> { panic!("must not ask") },
+                || {
+                    assert_eq!(read, Some(Denied));
+                    assert!(!retire);
+                    true
+                },
+            )
+        };
+        let main = |read, prepared| route(How::Main, read, prepared, false);
+        assert_eq!(main(None, true), Some(Err(Refused::Unprepared)));
+        assert_eq!(
+            main(Some(Undetermined), false),
+            Some(Err(Refused::Unprepared))
+        );
+        assert_eq!(
+            route(How::Settings, Some(Undetermined), true, false),
+            Some(Err(Refused::Unopened))
+        );
+        assert_eq!(
+            route(How::Settings, Some(Denied), true, false),
+            Some(Ok(Route::Settings(Guide::Switch)))
+        );
+        assert_eq!(
+            route(How::Request, Some(Denied), true, false),
+            Some(Err(Refused::Spent))
+        );
+        for read in [Undetermined, Denied] {
+            assert_eq!(route(How::Main, Some(read), true, true), None);
+        }
+        attempts.serve(id, Grant::Microphone);
+        assert_eq!(
+            microphone::press(
+                &attempts,
+                id,
+                || Ok(Undetermined),
+                |_| panic!("retired before the prompt was ready"),
+                |_| {
+                    attempts.retire(id);
+                    Some(|| panic!("retired before the prompt was ready"))
+                },
+                || panic!("not denied"),
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn immediate_and_deferred_microphone_answers_follow_their_own_prompt() {
+        use permission::Permission::{Granted, Undetermined};
+
+        let attempts = Attempts::new();
+        let (first, second) = two_attempts();
+        let (send, reports) = mpsc::channel();
+        for (id, granted) in [(first, false), (second, true)] {
+            attempts.serve(id, Grant::Microphone);
+            let send = send.clone();
+            let mut deferred = None;
+            let route = microphone::press(
+                &attempts,
+                id,
+                || microphone::prepare(How::Main, Some(Undetermined), || true),
+                move |report| send.send(report).unwrap(),
+                |answer| {
+                    Some(|| {
+                        if granted {
+                            deferred = Some(answer);
+                        } else {
+                            answer(false);
+                        }
+                    })
+                },
+                || panic!("the answer never opens Settings"),
+            );
+            assert_eq!(route, None, "the worker must not report the prompt twice");
+            assert_eq!(
+                reports.try_recv(),
+                Ok(GrantReport::Asked(id, Ok(Route::Prompt)))
+            );
+            if let Some(answer) = deferred {
+                assert!(reports.try_recv().is_err());
+                attempts.retire(id);
+                std::thread::spawn(move || answer(true)).join().unwrap();
+            }
+            let access = if granted { Access::On } else { Access::Off };
+            assert_eq!(reports.try_recv(), Ok(GrantReport::Answered(id, access)));
+            assert!(reports.try_recv().is_err());
+        }
+        attempts.serve(second, Grant::Microphone);
+        assert_eq!(
+            microphone::press(
+                &attempts,
+                second,
+                || microphone::prepare(How::Main, Some(Granted), || panic!("no usage read")),
+                move |report| send.send(report).unwrap(),
+                |_| -> Option<fn()> { panic!("already allowed") },
+                || panic!("already allowed"),
+            ),
+            None
+        );
+        assert_eq!(
+            reports.try_recv(),
+            Ok(GrantReport::Answered(second, Access::On))
+        );
     }
 
     /// macOS shows Screen Recording's alert once a launch and no read says whether it still can,

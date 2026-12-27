@@ -151,14 +151,8 @@ pub(crate) fn layout_current(_: Option<super::delivery::KeyLayout>) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-    use std::sync::atomic::AtomicBool;
-
-    use kumochi_protocol::message::GestureId;
-
     #[cfg(not(target_os = "macos"))]
     use super::*;
-    use crate::platform::microphone::{CollectionGate, MicError, MicOwner};
 
     #[test]
     fn native_ipc_credentials_and_logging_refuse_without_a_backend() {
@@ -192,7 +186,15 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(target_os = "macos"))]
     fn unsupported_capture_returns_no_owner_and_retires_the_reservation() {
+        use std::sync::Arc;
+        use std::sync::atomic::AtomicBool;
+
+        use kumochi_protocol::message::GestureId;
+
+        use crate::platform::microphone::{CollectionGate, MicError, MicOwner};
+
         let gate = CollectionGate::default();
         let generation = gate.arm(GestureId(1)).unwrap();
         let reserved = generation.reserve().unwrap();

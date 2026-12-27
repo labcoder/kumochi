@@ -729,7 +729,7 @@ voice-install = Install
 voice-remove = Remove
 voice-download-offline = Connect to the internet to download this model.
 voice-microphone = Microphone
-voice-microphone-help = Which one Kumo hears
+voice-microphone-help = Kumo uses your default microphone, even if you save a different one.
 voice-microphone-default = System default
 voice-microphone-unknown = Microphone access could not be checked.
 voice-microphone-unasked = Kumochi hasn’t asked for microphone access yet.
@@ -835,7 +835,7 @@ screen-access-path = System Settings → Privacy & Security → Screen & System 
 screen-access-granted = macOS allows Screen Recording for this app.
 # macOS shows this when the app first asks for microphone access. One plain line: the Mac bundle
 # task copies it as is.
-mac-microphone-usage = Kumo hears you through the microphone while you hold to talk.
+mac-microphone-usage = Kumo uses your microphone when you check it or hold to talk.
 show-screen-history = A screenshot of your screen may have been sent with this message. { $app } does not save the image in chat history.
 image-history = An image you attached may have been sent with this message. { $app } does not save the image in chat history.
 voice-restart-required = Speech input unavailable. Restart the app.
@@ -1042,6 +1042,7 @@ onboarding-voice = Voice
 onboarding-voice-help = Optional. Choose how you talk with { $assistant }. Voice models are set up or removed in Settings.
 onboarding-voice-unavailable = You can continue with text. Voice setup isn’t available in this build.
 onboarding-voice-check = Check microphone
+onboarding-voice-check-help = Checks your default microphone without saving or sending audio.
 onboarding-voice-check-stop = Stop
 onboarding-voice-heard = { $assistant } hears you
 onboarding-voice-check-busy = The microphone is busy. Try again in a moment.
@@ -1085,6 +1086,10 @@ grant-keys-path = It's in System Settings › Privacy & Security › Input Monit
 grant-keys-allowed = Input Monitoring allowed
 # The permission to read and use other apps. Nothing uses it yet, so its row has its own name, and
 # its path names the pane as this version of macOS does.
+grant-microphone-purpose = Lets { $app } check your default microphone on this Mac. The check doesn’t save or send audio.
+grant-microphone-path = It's in System Settings › Privacy & Security › Microphone.
+grant-microphone-allowed = Microphone allowed
+
 grant-control = Other apps
 grant-control-purpose = macOS asks before an app may read and use other apps. { $app } doesn't do that yet, so this can stay off.
 grant-control-path-accessibility = It's in System Settings › Privacy & Security › Accessibility.

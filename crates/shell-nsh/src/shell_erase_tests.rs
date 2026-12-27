@@ -2060,13 +2060,13 @@ fn first_light_voice_refuses_old_presses_without_starting_work_or_changing_choic
         work,
         Owed::Next(Next::Check(_)) | Owed::Act(Act::Preview(..))
     )));
-    // The Mac lists microphones, but its capture can't run a check, even once one is listed.
+    // Listing a microphone before permission isn't enough to open it.
     let ticket = microphone_check_ticket(&mut shell);
     shell.microphone_observed(
         ticket,
         super::voice_settings::Observation::Available {
             devices: std::sync::Arc::new([]),
-            access: kumochi_shell_core::settings::MicrophoneAccess::Allowed,
+            access: kumochi_shell_core::settings::MicrophoneAccess::Unasked,
         },
     );
     press(
@@ -2083,6 +2083,46 @@ fn first_light_voice_refuses_old_presses_without_starting_work_or_changing_choic
             .iter()
             .any(|work| matches!(work, Owed::Next(Next::Check(_))))
     );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn welcome_checks_the_allowed_mac_microphone_locally_without_a_model() {
+    use crate::platform::check_source::CheckAsk;
+    use crate::platform::settings_view::VoicePress;
+
+    let (mut shell, heard) = Shell::first_light_voice();
+    let window = shell.screen.window;
+    let voice = |shell: &mut Shell, press| {
+        shell.erase_pressed(
+            Press::WelcomeVoice {
+                window,
+                generation: 1,
+                press,
+            },
+            Instant::now(),
+        );
+    };
+    voice(&mut shell, VoicePress::RefreshMicrophone);
+    let ticket = microphone_check_ticket(&mut shell);
+    shell.microphone_observed(
+        ticket,
+        super::voice_settings::Observation::Available {
+            devices: std::sync::Arc::new([]),
+            access: kumochi_shell_core::settings::MicrophoneAccess::Allowed,
+        },
+    );
+    voice(&mut shell, VoicePress::CheckMicrophone);
+    voice(&mut shell, VoicePress::CheckMicrophone);
+    assert_eq!(
+        shell
+            .owed
+            .iter()
+            .filter(|owed| matches!(owed, Owed::Next(Next::Check(CheckAsk::Listen(..)))))
+            .count(),
+        1
+    );
+    assert_eq!(sent(&heard), []);
 }
 
 #[test]

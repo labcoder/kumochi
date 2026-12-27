@@ -7,6 +7,10 @@ use zeroize::Zeroize;
 use super::MicError;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    all(target_os = "macos", not(test)),
+    expect(dead_code, reason = "Mac capture admits only float samples")
+)]
 pub(crate) enum Sample {
     U8,
     I16,

@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use kumochi_shell_core::grants::{AttemptId, Effect, End, Grant, Grants, How, Open, Page};
 use kumochi_shell_core::onboarding::Welcome;
+use kumochi_shell_core::platform::microphone::MicOwner;
 use kumochi_shell_core::presence::role::{Capability, Reason, Report};
 
 use super::voice_settings::{Admission, SettingsHost};
@@ -138,7 +139,7 @@ impl Shell {
                 // Nothing uses it yet: the row is the feature.
                 Grant::Control => true,
                 Grant::Screen => displays == Capability::Available,
-                Grant::Microphone => false,
+                Grant::Microphone => MicOwner::CAPTURES,
             })
             .collect();
         Grants::new(&usable)
@@ -314,6 +315,7 @@ impl Shell {
                 self.grants.read(grant, id, seen, page)
             }
             GrantReport::Asked(id, route) => self.grants.asked(id, route),
+            GrantReport::Answered(id, access) => self.grants.answered(id, access),
             GrantReport::Anchor(id, anchor) => {
                 if self.grants.open() == Some(id) {
                     self.owed.push(Owed::Next(Next::GrantAnchor(id, anchor)));
@@ -515,6 +517,77 @@ mod tests {
         assert_eq!(tell(&mut shell, ask), []);
     }
 
+    #[test]
+    fn microphone_answers_only_finish_the_live_question_and_never_open_settings() {
+        use crate::platform::welcome_view::WelcomeInput;
+
+        for (leave, access) in [
+            (false, Access::Off),
+            (false, Access::On),
+            (true, Access::On),
+        ] {
+            let (mut shell, _) = shell();
+            shell.grants = Grants::new(&[Grant::Microphone]);
+            let step = Welcome::Permissions;
+            shell.show(Shown::Welcome(step));
+            let window = shell.window;
+            let page = GrantPage::Welcome {
+                window,
+                generation: 1,
+                step,
+            };
+            let revision = shell.grants.row(Grant::Microphone).unwrap().revision;
+            let ask = GrantPress::Ask {
+                grant: Grant::Microphone,
+                revision,
+                how: How::Main,
+                visit: Visit::new(10).claim(),
+            };
+            shell.grant_pressed(page, ask.clone());
+            shell.grant_pressed(page, ask);
+            let [Effect::Read(Grant::Microphone, read)] = effects(&mut shell)[..] else {
+                panic!("only one check");
+            };
+            shell.grant_told(GrantReport::Read(Grant::Microphone, read, Some(OFF)));
+            let [Effect::Ask(id, Grant::Microphone, How::Main)] = effects(&mut shell)[..] else {
+                panic!("only one ask");
+            };
+            shell.grant_told(GrantReport::Asked(id, Ok(Route::Prompt)));
+            assert_eq!(
+                shell.grants.row(Grant::Microphone).unwrap().open,
+                Some((id, Open::Question))
+            );
+            if leave {
+                shell.welcome_pressed(window, 1, step, WelcomeInput::Continue);
+                assert_eq!(effects(&mut shell), [Effect::Release(id, End::Dismissed)]);
+            }
+            let before = shell.grants_display();
+            shell.grant_told(GrantReport::Answered(id, access));
+            if leave {
+                assert_eq!(shell.grants_display(), before);
+                assert_eq!(effects(&mut shell), []);
+            } else {
+                let end = if access == Access::On {
+                    End::Allowed
+                } else {
+                    End::Answered
+                };
+                assert_eq!(effects(&mut shell), [Effect::Release(id, end)]);
+                assert_eq!(
+                    shell.grants.row(Grant::Microphone).unwrap().seen,
+                    Seen {
+                        access,
+                        offer: Offer::Settings
+                    }
+                );
+                assert_eq!(
+                    shell.allowed.1,
+                    (access == Access::On).then_some(Grant::Microphone)
+                );
+            }
+        }
+    }
+
     /// A press reads first, its read asks, and the shortcut section draws the opened handoff.
     /// Mutations: ask without the read; owe nothing; leave the section's row stale.
     #[test]
@@ -569,11 +642,11 @@ mod tests {
         };
         assert_eq!(
             rows(&gated, Report::wired(&[Role::Keys]), off),
-            [false, true, false, true]
+            [MicOwner::CAPTURES, true, false, true]
         );
         assert_eq!(
             rows(&gated, Report::wired(&[]), on),
-            [false, false, true, true],
+            [MicOwner::CAPTURES, false, true, true],
             "Screen Recording's row waits on the capture, the other apps' on no feature"
         );
         assert_eq!(rows(&[], Report::wired(&[Role::Keys]), on), [false; 4]);

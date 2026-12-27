@@ -6,6 +6,7 @@ use std::sync::Arc;
 use kumochi_protocol::message::{
     ControlToBrain, MicrophoneId, RunId, UserError, VoicePreviewAction, VoicePreviewState,
 };
+use kumochi_shell_core::grants::Grant;
 use kumochi_shell_core::onboarding::Welcome;
 use kumochi_shell_core::platform::microphone::MicOwner;
 use kumochi_shell_core::presence::wanted::Generation;
@@ -16,7 +17,7 @@ use kumochi_shell_core::settings::{
 
 use super::{Act, Next, Owed, Shell};
 use crate::platform::erase::Page;
-use crate::platform::{Aids as _, Os};
+use crate::platform::{Aids as _, Grants as _, Os};
 use kumochi_shell_core::link::{LinkHandle, Session};
 
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -64,7 +65,15 @@ pub(crate) struct MicrophoneView {
 
 impl MicrophoneView {
     pub(crate) fn can_check(&self) -> bool {
-        self.captures && matches!(self.observed, Observation::Available { .. })
+        let Observation::Available { access, .. } = self.observed else {
+            return false;
+        };
+        self.captures
+            && match access {
+                MicrophoneAccess::Allowed => true,
+                MicrophoneAccess::Unasked => false,
+                MicrophoneAccess::Unverified => !Os::GATED.contains(&Grant::Microphone),
+            }
     }
 
     /// Whether the row offers its devices, so that what failed was a save.
@@ -557,6 +566,9 @@ impl Shell {
                 }
             }
         }
+        if !view.can_check() {
+            self.check_end();
+        }
     }
 
     pub(super) fn microphone_privacy_result(&mut self, ticket: u64, result: PrivacyLaunch) {
@@ -590,6 +602,27 @@ mod tests {
         };
         assert!(!listed(&mut shell, Devices::with::<true, false>()));
         assert!(listed(&mut shell, Devices::with::<true, true>()));
+    }
+
+    #[test]
+    fn unasked_access_cannot_check_but_windows_unverified_still_can() {
+        for (access, offered) in [
+            (MicrophoneAccess::Unasked, false),
+            #[cfg(target_os = "macos")]
+            (MicrophoneAccess::Unverified, false),
+            #[cfg(windows)]
+            (MicrophoneAccess::Unverified, true),
+        ] {
+            let view = MicrophoneView {
+                observed: Observation::Available {
+                    devices: Arc::new([]),
+                    access,
+                },
+                captures: true,
+                ..MicrophoneView::default()
+            };
+            assert_eq!(view.can_check(), offered);
+        }
     }
 
     #[test]

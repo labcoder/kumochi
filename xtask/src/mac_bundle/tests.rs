@@ -1496,7 +1496,7 @@ fn only_a_microphone_role_carries_the_audio_input_exception_and_the_catalogs_pro
     };
     assert_eq!(
         info(&listening, BUILD).expect("info")["NSMicrophoneUsageDescription"],
-        "Kumo hears you through the microphone while you hold to talk."
+        "Kumo uses your microphone when you check it or hold to talk."
     );
     assert!(
         info(&role(shell, SHELL_EXE), BUILD)
@@ -1598,7 +1598,7 @@ fn the_shell_alone_reads_the_microphone_and_asks_for_it_in_its_plist() {
     );
     assert_eq!(
         info(&shell, BUILD).expect("info")["NSMicrophoneUsageDescription"],
-        "Kumo hears you through the microphone while you hold to talk."
+        "Kumo uses your microphone when you check it or hold to talk."
     );
     assert!(
         info(&brain, BUILD)

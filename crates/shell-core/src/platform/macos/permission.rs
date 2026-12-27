@@ -1,7 +1,7 @@
-//! The microphone's privacy permission, read without prompting. macOS feeds silence to input it
-//! hasn't authorized, so capture checks this before it creates any audio object.
+//! Microphone access. Only the permission row requests it; capture always reads without asking.
 
-use objc2::runtime::AnyClass;
+use block2::RcBlock;
+use objc2::runtime::{AnyClass, Bool};
 use objc2_avf_audio::{AVAudioApplication, AVAudioApplicationRecordPermission};
 
 use crate::platform::microphone::MicError;
@@ -27,6 +27,16 @@ pub fn read() -> Option<Permission> {
     let application = unsafe { AVAudioApplication::sharedInstance() };
     // SAFETY: a read-only property getter on that live instance; it never prompts.
     from_raw(unsafe { application.recordPermission() })
+}
+
+/// Prepares the shell's explicit Allow request. Calling it may answer immediately.
+pub fn prompt(answer: impl Fn(bool) + Send + Sync + 'static) -> Option<impl FnOnce()> {
+    AnyClass::get(c"AVAudioApplication")?;
+    let response = RcBlock::new(move |granted: Bool| answer(granted.as_bool()));
+    Some(move || {
+        // SAFETY: the class exists; AVFAudio copies the block for a deferred answer on any thread.
+        unsafe { AVAudioApplication::requestRecordPermissionWithCompletionHandler(&response) };
+    })
 }
 
 /// Only the three documented values are read.

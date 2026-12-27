@@ -4,6 +4,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use kumochi_protocol::message::{Backdrop, DockWidth, KumoRate, Look};
+use kumochi_shell_core::grants::Grant;
 use kumochi_shell_core::presence::navigation::{Row, Section};
 use kumochi_shell_core::runs::Models;
 use kumochi_shell_core::settings::{AppearanceChange, AppearanceFields, LocalPress};
@@ -237,17 +238,20 @@ pub(super) fn content(
         });
     }
     let recheck_microphone = preference.clone();
-    effect(move || {
-        if visible()
-            && section() == Section::Voice
-            && let Some(generation) = displayed_generation.get()
-        {
+    refresh_microphone(
+        screen,
+        move || {
+            (visible() && section() == Section::Voice)
+                .then(|| displayed_generation.get())
+                .flatten()
+        },
+        move |generation| {
             recheck_microphone(
                 generation,
                 PreferencePress::Voice(VoicePress::RefreshMicrophone),
             );
-        }
-    });
+        },
+    );
     // Leaving a section, by the sidebar or a link from elsewhere such as Chat's Open Connections,
     // ends a permission handoff it began; losing focus doesn't.
     let leave = preference.clone();
@@ -452,24 +456,51 @@ pub(super) fn welcome_connections(
     )
 }
 
-/// Welcome's Voice page: the shared rows without model setup or removal, checking the microphone
-/// whenever it shows on a new settings view.
+/// Voice reads its own inventory on entry, on a change to the microphone grant and on return
+/// from System Settings. A grant alone says nothing about the device.
+fn refresh_microphone(
+    screen: Signal<Screen>,
+    shown: impl Fn() -> Option<u64> + 'static,
+    refresh: impl Fn(u64) + 'static,
+) {
+    let window = current_window();
+    let watch = computed(move || {
+        let generation = shown()?;
+        let grant = screen.with(|s| {
+            s.grants
+                .rows
+                .iter()
+                .find(|row| row.grant == Grant::Microphone)
+                .map(|row| (row.state.seen, row.state.failed))
+        });
+        if grant.is_some() && window.state().is_some_and(|state| !state.focused) {
+            return None;
+        }
+        Some((generation, grant))
+    });
+    effect(move || {
+        if let Some((generation, _)) = watch.get() {
+            refresh(generation);
+        }
+    });
+}
+
+/// Welcome's Voice page: the shared rows without model setup or removal.
 pub(super) fn welcome_voice(
     screen: Signal<Screen>,
     active: impl Fn() -> bool + 'static,
     press: impl Fn(VoicePress) + Clone + 'static,
 ) -> impl IntoElement {
-    let shown = computed(move || {
-        active()
-            .then(|| screen.with(|s| s.welcome.generation))
-            .flatten()
-    });
     let recheck = press.clone();
-    effect(move || {
-        if shown.get().is_some() {
-            recheck(VoicePress::RefreshMicrophone);
-        }
-    });
+    refresh_microphone(
+        screen,
+        move || {
+            active()
+                .then(|| screen.with(|s| s.welcome.generation))
+                .flatten()
+        },
+        move |_| recheck(VoicePress::RefreshMicrophone),
+    );
     voice::content(screen, press, Mode::Welcome)
 }
 

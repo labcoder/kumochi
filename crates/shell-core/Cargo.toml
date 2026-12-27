@@ -83,6 +83,7 @@ objc2-foundation = { version = "=0.3.2", default-features = false, features = [
 objc2-avf-audio = { version = "=0.3.2", default-features = false, features = [
     "std",
     "AVAudioApplication",
+    "block2",
 ] }
 objc2-core-audio = { version = "=0.3.2", default-features = false, features = [
     "std",

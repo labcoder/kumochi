@@ -160,7 +160,7 @@ use kumochi_protocol::geometry::{DisplayId, PhysicalPoint, PhysicalRect, Release
 use kumochi_protocol::message::{GestureId, ModelChoice, Narration};
 use kumochi_shell_core::grants::place::Area;
 use kumochi_shell_core::grants::{
-    AttemptId, ControlPane, Grant, How, ReadId, Refused, Route as GrantRoute, Seen,
+    Access, AttemptId, ControlPane, Grant, How, ReadId, Refused, Route as GrantRoute, Seen,
 };
 use kumochi_shell_core::input::shortcut::binding::{Action, Route};
 use kumochi_shell_core::link::{LinkEvent, LinkHandle, LinkStart};
@@ -564,7 +564,7 @@ pub(crate) trait Aids {
     fn microphones(natives: &Sender<NativeEvent>, work: Work);
 }
 
-/// What a permissions backend tells the pump, once per call.
+/// What a permissions backend tells the pump.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(
     all(not(target_os = "macos"), not(test)),
@@ -578,6 +578,8 @@ pub(crate) enum GrantReport {
     Read(Grant, ReadId, Option<Seen>),
     /// Where a press led, or why nothing was asked.
     Asked(AttemptId, Result<GrantRoute, Refused>),
+    /// The system answered a permission prompt.
+    Answered(AttemptId, Access),
     /// Where System Settings' window is now, or that the helper has nowhere to show.
     Anchor(AttemptId, Option<Area>),
     /// System Settings' window is gone, told once.
@@ -607,9 +609,9 @@ pub(crate) trait Grants {
     fn read(_tell: impl Fn(GrantReport) + Clone + Send + 'static, _grant: Grant, _id: ReadId) {}
 
     /// Carries out one press the pump admitted, reading the system afresh first, and tells
-    /// `Asked`. It refuses rather than guesses.
+    /// `Asked`. A prompt also tells `Answered`, possibly straight away.
     fn ask(
-        _tell: impl Fn(GrantReport) + Clone + Send + 'static,
+        _tell: impl Fn(GrantReport) + Clone + Send + Sync + 'static,
         _id: AttemptId,
         _grant: Grant,
         _how: How,

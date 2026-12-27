@@ -535,12 +535,12 @@ fn microphone_check(
             });
             let said = line(move || {
                 let (check, _) = read();
-                check.notice.map(local).or_else(|| {
-                    check.heard.then(|| {
-                        screen.with(|s| {
-                            catalog().with_names(Text::OnboardingVoiceHeard, &s.assistant)
-                        })
-                    })
+                Some(if let Some(notice) = check.notice {
+                    local(notice)
+                } else if check.heard {
+                    screen.with(|s| catalog().with_names(Text::OnboardingVoiceHeard, &s.assistant))
+                } else {
+                    local(Text::OnboardingVoiceCheckHelp)
                 })
             });
             row(local(Text::OnboardingVoiceCheck), said, |_| button).style_when(
@@ -1777,6 +1777,7 @@ mod tests {
         for (reduce_motion, quiet, heard) in rows {
             let stop = local(Text::OnboardingVoiceCheckStop);
             assert!(quiet.contains(&stop), "reduced {reduce_motion}: {quiet:?}");
+            assert!(quiet.iter().any(|line| line.contains("default microphone")));
             assert!(
                 !quiet.iter().any(|text| text.contains("hears you")),
                 "reduced {reduce_motion}: {quiet:?}"

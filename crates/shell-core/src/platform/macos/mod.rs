@@ -62,15 +62,11 @@ pub(super) mod key_stage;
 )]
 pub mod keys;
 mod logging;
-#[expect(
-    dead_code,
-    reason = "Mac capture reads its pin and edge from its own pull request"
-)]
 #[expect(unsafe_code, reason = "reads the Core Audio host clock")]
 pub mod microphone;
 #[expect(
     unsafe_code,
-    reason = "reads the microphone permission through AVFAudio"
+    reason = "reads and requests microphone permission through AVFAudio"
 )]
 pub mod permission;
 pub mod privacy;

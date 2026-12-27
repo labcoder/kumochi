@@ -79,7 +79,7 @@ impl Context {
     }
 
     /// What a malformed cycle leaves, for the worker's tests.
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     pub(super) fn fault_for_tests(&self) {
         self.fault.fetch_max(FORMAT, Ordering::AcqRel);
     }

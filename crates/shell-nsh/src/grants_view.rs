@@ -151,16 +151,21 @@ struct Words {
     allowed: Text,
 }
 
-/// shortcut: the microphone has no row yet; its words come with its row (OSC-1773 cut 9).
-fn words(grant: Grant, pane: ControlPane) -> Option<Words> {
+fn words(grant: Grant, pane: ControlPane) -> Words {
     match grant {
-        Grant::Keys => Some(Words {
+        Grant::Microphone => Words {
+            name: Text::VoiceMicrophone,
+            purpose: Text::GrantMicrophonePurpose,
+            path: Text::GrantMicrophonePath,
+            allowed: Text::GrantMicrophoneAllowed,
+        },
+        Grant::Keys => Words {
             name: Text::GrantKeys,
             purpose: Text::GrantKeysPurpose,
             path: Text::GrantKeysPath,
             allowed: Text::GrantKeysAllowed,
-        }),
-        Grant::Control => Some(Words {
+        },
+        Grant::Control => Words {
             name: Text::GrantControl,
             purpose: Text::GrantControlPurpose,
             path: match pane {
@@ -169,31 +174,28 @@ fn words(grant: Grant, pane: ControlPane) -> Option<Words> {
                 ControlPane::Override => Text::GrantControlPathOverride,
             },
             allowed: Text::GrantControlAllowed,
-        }),
-        Grant::Screen => Some(Words {
+        },
+        Grant::Screen => Words {
             name: Text::GrantScreen,
             purpose: Text::GrantScreenPurpose,
             path: Text::GrantScreenPath,
             allowed: Text::GrantScreenAllowed,
-        }),
-        Grant::Microphone => None,
+        },
     }
 }
 
 /// What a screen reader hears when `grant`'s attempt ends allowed: the row's limited line when
 /// that is what it now reads.
-fn said(display: &GrantsDisplay, grant: Grant) -> Option<Text> {
-    let limited = display
+fn said(display: &GrantsDisplay, grant: Grant) -> Text {
+    if display
         .rows
         .iter()
-        .any(|row| row.grant == grant && row.state.seen.access == Access::Limited);
-    words(grant, display.pane).map(|words| {
-        if limited {
-            Text::GrantLimited
-        } else {
-            words.allowed
-        }
-    })
+        .any(|row| row.grant == grant && row.state.seen.access == Access::Limited)
+    {
+        Text::GrantLimited
+    } else {
+        words(grant, display.pane).allowed
+    }
 }
 
 impl Button {
@@ -297,8 +299,8 @@ pub(crate) fn rows(
             *last = (*last).max(count);
             first
         });
-        if first && let Some(line) = grant.and_then(|grant| said(&display, grant)) {
-            announce_for_accessibility(spoken.get(line));
+        if first && let Some(grant) = grant {
+            announce_for_accessibility(spoken.get(said(&display, grant)));
         }
     });
     dynamic(move || {
@@ -308,14 +310,14 @@ pub(crate) fn rows(
                 .rows
                 .iter()
                 .filter(|row| drawn.contains(&row.grant))
-                .filter_map(|row| {
-                    Some(row_view(
+                .map(|row| {
+                    row_view(
                         &strings,
                         *row,
-                        words(row.grant, display.pane)?,
+                        words(row.grant, display.pane),
                         (&visit, &ask, live),
                         drawn,
-                    ))
+                    )
                 })
                 .collect::<Vec<_>>(),
         )

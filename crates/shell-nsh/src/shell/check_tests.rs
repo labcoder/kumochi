@@ -153,6 +153,23 @@ fn following(shell: &Shell) -> Result<Generation, MicError> {
     ))
 }
 
+#[test]
+fn a_lost_permission_cancels_the_check_when_its_stop_button_goes_away() {
+    let now = Instant::now();
+    let mut shell = welcome_voice(now);
+    let (gesture, mic) = listening(&mut shell, now);
+    press(&mut shell, VoicePress::RefreshMicrophone, now);
+    let ticket = microphone_check_ticket(&mut shell);
+    shell.microphone_observed(ticket, Observation::Blocked);
+    assert!(!shell.microphone_view().can_check());
+    assert!(!shell.check_view().listening);
+    assert_eq!(
+        joined(&mut shell, gesture, mic, now),
+        Finalization::Discarded(MicError::Cancelled)
+    );
+    assert!(following(&shell).is_ok());
+}
+
 /// Every way off the Voice step ends the check by cancelling it; its receipt leaves the rows and
 /// Kumo's level silent and the gate to the next hold. Mutation: drop `end` from
 /// `left_welcome_voice`, then from `Shell::end`.
