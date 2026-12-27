@@ -247,10 +247,14 @@ Kumochi downloads these only when the user installs voice. Pins and provenance a
   [k2-fsa/sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx). It includes kaldi-native-fbank,
   kaldi-decoder, kaldifst, OpenFst and simple-sentencepiece, each Apache-2.0, KISS FFT
   (BSD-3-Clause), Eigen 5.0.1 (MPL-2.0; source at
-  [libeigen/eigen 5.0.1](https://gitlab.com/libeigen/eigen/-/tree/5.0.1)), utf8proc (MIT; it
-  transforms [Unicode data](https://github.com/JuliaStrings/utf8proc/blob/v2.12.0/LICENSE.md#unicode-data-license)
-  into its own tables under the 1991–2007 terms), hclust-cpp (BSD-2-Clause), nlohmann/json (MIT), and simple-sentencepiece's
-  vendored Darts-clone (BSD-2-Clause) and ThreadPool (Zlib).
+  [libeigen/eigen 5.0.1](https://gitlab.com/libeigen/eigen/-/tree/5.0.1)), utf8proc (MIT),
+  hclust-cpp (BSD-2-Clause), nlohmann/json (MIT), and simple-sentencepiece's vendored
+  Darts-clone (BSD-2-Clause) and ThreadPool (Zlib). utf8proc transforms
+  [Unicode 18.0.0 data](https://github.com/JuliaStrings/utf8proc/blob/v2.12.0/data/Makefile)
+  into its own tables. We include [Unicode License v3](https://www.unicode.org/license.txt)
+  and the [1991–2007 notice](https://github.com/JuliaStrings/utf8proc/blob/v2.12.0/LICENSE.md#unicode-data-license)
+  utf8proc still prints. Supertone's Supertonic **code** (MIT, Copyright (c) 2025 Supertone Inc.)
+  is distinct from the model weights. The Whisper code credits OpenAI and whisper.cpp (MIT).
 - **ONNX Runtime** 1.28.2 (`onnxruntime.dll`), MIT, built from
   [microsoft/onnxruntime v1.28.2](https://github.com/microsoft/onnxruntime/tree/v1.28.2) by
   [csukuangfj/onnxruntime-libs](https://github.com/csukuangfj/onnxruntime-libs/releases/tag/v1.28.2)
@@ -258,10 +262,15 @@ Kumochi downloads these only when the user installs voice. Pins and provenance a
   ONNX, Eigen (MPL-2.0; source at
   [eigen-mirror/eigen@1d8b82b0](https://github.com/eigen-mirror/eigen/tree/1d8b82b0740839c0de7f1242a3585e3390ff5f33)
   with ONNX Runtime's two s390x patches) and Boost mp11 (BSL-1.0).
-  [MurmurHash3](https://github.com/microsoft/onnxruntime/blob/v1.28.2/onnxruntime/contrib_ops/cpu/murmur_hash3.cc#L1-L8)
-  is Austin Appleby's public-domain code, with scikit-learn code (BSD-3-Clause) and Microsoft changes.
+  RE2 includes Lucent's rune code and Unicode tables. The framework and CPU operator use
+  Austin Appleby's public-domain MurmurHash3; the latter also credits scikit-learn
+  (BSD-3-Clause) and Microsoft. The logging code credits g3log (Unlicense). The unchanged
+  version pattern comes from [*Semantic Versioning 2.0.0*](https://github.com/semver/semver/blob/d58db1686379c8c6d52e32d42d3a530a964264e5/semver.md#L357-L373),
+  originally by Tom Preston-Werner ([CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)).
 
-The [runtime notice](assets/licenses/voice-native-runtime.txt) identifies the sources and patches.
+The [runtime notice](assets/licenses/voice-native-runtime.txt) identifies the sources and patches,
+including the Microsoft STL adaptation (Apache-2.0 WITH LLVM-exception), WIL's libc++ credit
+(MIT), the Pillow reference (HPND) and cppreference's `bit_cast` example (CC BY-SA 3.0).
 The full license and NOTICE texts are in `third-party.txt`, including ONNX Runtime's broader
 inventory and ONNX's Python wheel credits. Not every component they mention is in these DLLs.
 

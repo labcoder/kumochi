@@ -120,11 +120,18 @@ impl Policy {
                                 "MPL-2.0"
                                     | "LicenseRef-utf8proc-Unicode-1991-2007"
                                     | "LicenseRef-MurmurHash3-Public-Domain"
+                                    | "LicenseRef-RE2-Lucent"
+                                    | "CC-BY-3.0"
+                                    | "HPND"
+                                    | "Unlicense"
+                                    | "CC-BY-SA-3.0"
                             )
-                            | ("voice-native-runtime" | "llama-cpp-vulkan", "BSL-1.0")
+                            | (
+                                "voice-native-runtime" | "llama-cpp-vulkan",
+                                "BSL-1.0" | "Apache-2.0 WITH LLVM-exception"
+                            )
                             | ("lfm3-audio", "LicenseRef-LFM-Open-License-1.0")
                             | ("supertonic", "LicenseRef-BigScience-Open-RAIL-M")
-                            | ("llama-cpp-vulkan", "Apache-2.0 WITH LLVM-exception")
                             | ("nsis", "bzip2-1.0.6")
                     )
             }),

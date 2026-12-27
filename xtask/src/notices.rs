@@ -192,7 +192,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_speech_runtime_names_its_two_exceptions_and_keeps_the_full_notices() {
+    fn the_speech_runtime_names_its_exceptions_and_keeps_the_full_notices() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         let policy = Policy::read(root).unwrap();
         let output = assets(root, &policy).unwrap();
@@ -201,9 +201,17 @@ mod tests {
             .unwrap();
         let (license, speech) = speech.split_once('\n').unwrap();
         let speech = speech.split("\n\nLicense: ").next().unwrap();
+        for required in ["Unicode-3.0", "Apache-2.0 WITH LLVM-exception"] {
+            assert!(license.split(" AND ").any(|id| id == required), "{license}");
+        }
         for exception in [
             "LicenseRef-utf8proc-Unicode-1991-2007",
             "LicenseRef-MurmurHash3-Public-Domain",
+            "LicenseRef-RE2-Lucent",
+            "CC-BY-3.0",
+            "HPND",
+            "Unlicense",
+            "CC-BY-SA-3.0",
         ] {
             assert!(
                 license.split(" AND ").any(|id| id == exception),
@@ -214,7 +222,19 @@ mod tests {
             }
         }
         for file in [
+            "voice-native-runtime.txt",
             "utf8proc-LICENSE.txt",
+            "Unicode-3.0.txt",
+            "re2-Lucent.txt",
+            "supertonic-code-LICENSE.txt",
+            "whisper-LICENSE.txt",
+            "llama-cpp-LICENSE.txt",
+            "wil-libcxx.txt",
+            "gsl-lite-LICENSE.txt",
+            "MS-STL-LICENSE.txt",
+            "ort-float16.txt",
+            "CC-BY-3.0.txt",
+            "CC-BY-SA-3.0.txt",
             "onnxruntime-ThirdPartyNotices.txt",
             "onnx-NOTICE.txt",
         ] {

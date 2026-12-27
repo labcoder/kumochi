@@ -15,7 +15,11 @@ come from llama.cpp's pinned release on GitHub. Installation and download
 verification check each file's expected size and SHA-256. Start-up and idle reload do not
 repeat SHA-256 verification for speech input or the Juniper voice. The Supertonic and graphics card
 voices' model files are checked again each time they load, and the graphics card voice's libraries
-each time its process starts. The other parts' native runtime ships with the app, not as a download.
+each time its process starts.
+
+**Windows Setup includes no voice libraries.** Speech input and replies in other languages
+need two libraries that their model downloads don't yet include. Installing those models
+alone won't make them work. English spoken replies don't need those libraries.
 
 Downloads need space for the remaining bytes plus 10%. Cancelled or interrupted downloads
 keep their partial files for a later explicit attempt; they never resume just because the app

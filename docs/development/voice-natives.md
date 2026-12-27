@@ -203,7 +203,9 @@ must never be captured or routed anywhere.
 |---|---|---|---|
 | sherpa-onnx 2.0.1 | Apache-2.0 | its `LICENSE` | yes |
 | kaldi-native-fbank, kaldi-decoder, kaldifst, OpenFst, simple-sentencepiece | Apache-2.0 | linked, by symbol strings | yes |
-| utf8proc 2.12.0 | MIT; `utf8proc_data.c` is derived from Unicode data under the [1991–2007 terms](https://github.com/JuliaStrings/utf8proc/blob/v2.12.0/LICENSE.md#unicode-data-license), not Unicode-3.0 | [CMake pin](https://github.com/k2-fsa/sherpa-onnx/blob/v2.0.1/cmake/utf8proc.cmake) and link line | MIT plus a named data exception for this runtime only |
+| utf8proc 2.12.0 | MIT; `utf8proc_data.c` transforms [Unicode 18.0.0](https://github.com/JuliaStrings/utf8proc/blob/v2.12.0/data/Makefile) data ([Unicode-3.0](https://www.unicode.org/license.txt)). Its license also prints the [1991–2007 notice](https://github.com/JuliaStrings/utf8proc/blob/v2.12.0/LICENSE.md#unicode-data-license). | [CMake pin](https://github.com/k2-fsa/sherpa-onnx/blob/v2.0.1/cmake/utf8proc.cmake) and link line | named exception for the older notice only |
+| [Supertonic code](https://github.com/k2-fsa/sherpa-onnx/blob/v2.0.1/sherpa-onnx/csrc/offline-tts-supertonic-impl.cc#L1-L7) | MIT, Supertone Inc., distinct from the weights | TTS sources and DLL strings | yes |
+| OpenAI Whisper and whisper.cpp | MIT | offline Whisper alignment and kaldi-native-fbank's `whisper-feature.cc` | yes |
 | hclust-cpp 2026-02-25 (fastcluster) | BSD-2-Clause | seen: `fastclustercpp` | yes |
 | nlohmann/json 3.12.0, with Björn Hoehrmann's UTF-8 decoder and Florian Loitsch's Grisu2 (MIT) and Hedley (CC0-1.0) | MIT | seen: `json_abi_v3_12_0` | MIT yes; Hedley's CC0-1.0 is header macros only |
 | KISS FFT `febd4cae`, through kaldi-native-fbank's `cmake/kissfft.cmake` | BSD-3-Clause | kaldi-native-fbank's link line (`kissfft-float`) | yes |
@@ -219,11 +221,10 @@ csukuangfj/openfst `v1.8.5-2026-07-09`) and simple-sentencepiece 0.7. kaldi-deco
 `CMAKE_MODULE_PATH` first, so kaldi-decoder's `include(eigen)` loads sherpa-onnx's Eigen 5.0.1.
 None of the Apache-2.0 sources has a `NOTICE` file.
 
-Vendored code was checked by scanning every source file of those projects (sherpa-onnx's `csrc`
-and `c-api`, and each linked project's library sources) for license headers and "copied from"
-notes. Besides the two simple-sentencepiece headers above, the copied code is from Kaldi, k2,
-icefall and CATT, all Apache-2.0. Three non-Apache texts are present in the sources but not compiled into
-this DLL: kaldifst's copy of libc++'s `basic_filebuf` (only under `_LIBCPP_VERSION`), `tee-stream.h`
+Source credits also name Kaldi, k2, icefall, CATT and Pynini (Apache-2.0).
+Keep both Unicode notices with every copy and in the docs, and identify the change to the data.
+Three examples of source that isn't compiled into this DLL: kaldifst's copy of libc++'s
+`basic_filebuf` (only under `_LIBCPP_VERSION`), `tee-stream.h`
 (only in the websocket servers), and the BSD-licensed `AlignedBox::transform` template in Eigen's
 `Geometry` module, which nothing instantiates. Eigen's LAPACKE and MKL files are off because
 neither `EIGEN_USE_LAPACKE` nor `EIGEN_USE_MKL` is defined.
@@ -231,8 +232,8 @@ neither `EIGEN_USE_LAPACKE` nor `EIGEN_USE_MKL` is defined.
 ### `onnxruntime.dll` (csukuangfj/onnxruntime-libs' build)
 
 Versions are ORT v1.28.2's `cmake/deps.txt` pins, which a `build.py` build without `--use_vcpkg`
-fetches. Licenses are from its `ThirdPartyNotices.txt`, which the rebuild's tarball carries
-unchanged and Kumochi retains.
+fetches. The rebuild's tarball carries `ThirdPartyNotices.txt` unchanged. Keep that full
+file, but also check the source headers: not all credits appear in the upstream notice.
 
 | Component, version | License | In the DLL | Allow list |
 |---|---|---|---|
@@ -240,21 +241,28 @@ unchanged and Kumochi retains.
 | protobuf v21.12 | BSD-3-Clause | yes | yes |
 | ONNX v1.22.0 | Apache-2.0 | yes | yes |
 | abseil-cpp 20250814.0 | Apache-2.0 | yes | yes |
-| re2 2024-07-02 | BSD-3-Clause | seen | yes |
+| re2 2024-07-02 | BSD-3-Clause, [Lucent](https://github.com/google/re2/blob/2024-07-02/util/rune.cc#L1-L13), Unicode-3.0 ([15.1.0 tables](https://github.com/google/re2/blob/2024-07-02/re2/unicode.py)) | `rune.cc` in CMake, `parse.cc` and `compile.cc` in DLL strings | named exception for Lucent's full notice with every copy and in supporting docs |
 | flatbuffers v23.5.26 | Apache-2.0 | yes | yes |
 | pytorch/cpuinfo `4628dc06` | BSD-2-Clause | seen | yes |
 | nlohmann/json v3.11.3 | MIT | seen: `json_abi_v3_11_3` | yes |
-| Microsoft GSL v4.2.1, wil v1.0.250325.1, SafeInt 3.0.28 | MIT | header-only | yes |
+| Microsoft GSL v4.2.1, WIL v1.0.250325.1, SafeInt 3.0.28, gsl-lite | MIT, including [WIL's libc++ credit](https://github.com/microsoft/wil/blob/v1.0.250325.1/ThirdPartyNotices.txt) | headers | yes |
+| Microsoft STL `filesystem::canonical`, LLVM SmallVector, cppfront | Apache-2.0 WITH LLVM-exception | Windows `env.cc`, `inlined_containers_fwd.h` and GSL's `pointers` | named native assets only |
 | HowardHinnant/date v3.0.1 | MIT | [logging fallback](https://github.com/microsoft/onnxruntime/blob/v1.28.2/onnxruntime/core/common/logging/logging.cc) when the standard library lacks the C++20 time formatter; not confirmed linked | yes |
 | DLPack `5c210da4` | Apache-2.0 | header-only | yes |
-| [MurmurHash3](https://github.com/microsoft/onnxruntime/blob/v1.28.2/onnxruntime/contrib_ops/cpu/murmur_hash3.cc#L1-L8) | Appleby's public-domain dedication, scikit-learn BSD-3-Clause and Microsoft changes. The MIT heading in ORT's notice refers to SMHasher. | seen | named exception for this dedication only |
+| MurmurHash3 in the [framework](https://github.com/microsoft/onnxruntime/blob/v1.28.2/onnxruntime/core/framework/murmurhash3.cc#L6-L9) and [CPU operator](https://github.com/microsoft/onnxruntime/blob/v1.28.2/onnxruntime/contrib_ops/cpu/murmur_hash3.cc#L1-L8) | Appleby's public-domain dedication; the operator also uses scikit-learn (BSD-3-Clause) with Microsoft changes. The MIT heading in ORT's notice refers to SMHasher. | seen | named exception for this dedication only |
+| [Semantic Versioning 2.0.0](https://github.com/semver/semver/blob/d58db1686379c8c6d52e32d42d3a530a964264e5/semver.md#L357-L373) | CC BY 3.0 | unchanged 179-byte version pattern in `semver.cc` and DLL, omitted from ORT's notices | only that pattern, no added restrictions |
+| [g3log](https://github.com/microsoft/onnxruntime/blob/v1.28.2/onnxruntime/core/common/logging/capture.cc#L20-L25) | Unlicense | `ProcessPrintf` and both its error and truncation strings | only this logging routine |
+| [Pillow](https://github.com/microsoft/onnxruntime/blob/v1.28.2/onnxruntime/core/providers/cpu/tensor/upsamplebase.h#L739-L745) | HPND | ORT cites the lookup and computes its own table; not evidence of copied bytes | only this lookup |
+| [cppreference `bit_cast`](https://en.cppreference.com/w/cpp/numeric/bit_cast) | [CC BY-SA 3.0](https://en.cppreference.com/w/Cppreference:FAQ.html) | `math_cpu.cc` cites the example; `tree_ensemble_common.h` has a close match. Inline code not individually identifiable. | only these possible adaptations; see below |
 | **Eigen** `1d8b82b0` from eigen-mirror/eigen, with [both s390x patches](https://github.com/microsoft/onnxruntime/blob/v1.28.2/cmake/external/eigen.cmake) | **MPL-2.0** | yes, header-only (the CPU thread pool and kernels) | named runtime exception |
 | **Boost** mp11 `boost-1.82.0` | **BSL-1.0** | header-only | allowed for third-party native binaries (owner, 2026-12-14) and listed in the notices; `xtask/src/notices/licenses.rs` admits it for native-binary assets only |
 | mimalloc v2.1.1 | MIT | no: ORT's mimalloc option is off and no mimalloc string appears | yes |
 | FP16, FXdiv, psimd, pthreadpool, XNNPACK, KleidiAI, dnnl, MKL | various | no: XNNPACK-EP and other provider dependencies, off in this build; only provider names appear | n/a |
 
-`deny.toml` governs Cargo crates only, so `cargo deny` can't enforce these tables; the asset policy
-in `xtask/src/notices/licenses.rs` and this page do.
+`cargo deny` checks crates. The asset policy in `xtask/src/notices/licenses.rs` checks the
+declared terms, not their completeness or whether a particular license applies. Before distribution
+resolve whether the `bit_cast` adaptations are covered and can be shared on equivalent terms
+without added restrictions. A credit alone cannot establish that.
 
 **What was checked:**
 - **Direct imports** of both DLLs, with `dumpbin /dependents` on the reference machine,
@@ -266,12 +274,16 @@ in `xtask/src/notices/licenses.rs` and this page do.
   ORT's provider list.
 - **ORT's retained `ThirdPartyNotices.txt`**, identical to the one in the rebuild's tarball. It's a
   broad inventory, so a name there doesn't prove a component is compiled into this CPU build.
+- **Source headers and inline credits** in sherpa's C API and core, ORT's headers, core and
+  CPU operators, and their pinned dependencies. Search for copyright and permission notices
+  and for copied, adapted or derived code. A search can miss uncredited copies.
 
 The `voice-native-runtime` entry in `assets/licenses/inventory.json` carries the texts for
 both DLLs, including [ONNX's NOTICE](https://github.com/onnx/onnx/blob/v1.22.0/NOTICE).
 Its wheel versions are not ORT's dependency pins. ORT's notice omits the names on
 [date.h](https://github.com/HowardHinnant/date/blob/v3.0.1/include/date/date.h); the
-runtime notice includes them and points to both Eigen sources and the exact patches.
+runtime notice includes them and points to both Eigen sources, the exact patches and ORT's
+own MPL-2.0 `Barrier.h` and `EigenNonBlockingThreadPool.h`.
 
 **Limits:** use the tagged workflows and dependency pins together with the DLL hashes,
 imports and strings. Those checks found no GPL or LGPL code. They cannot establish that

@@ -153,10 +153,13 @@ cannot silently reuse one version's text for a new version.
 Every current voice-manifest file must be covered exactly once with its hash and source. New embedded fonts or a new asset license require review; `deny.toml` bans the `nsh-base` features that would embed fonts, emoji data or syntax sets.
 
 Parakeet's CC-BY-4.0 model attribution includes its ONNX/int8 conversion.
-Phonon and Juniper notices use the retained Gradium Phonon Apache-2.0 grant. The `voice-native-runtime`
-row alone admits Eigen's MPL-2.0, utf8proc's 1991–2007 Unicode data terms and MurmurHash3's
-public-domain dedication. These exceptions, Boost BSL-1.0 for native binaries and the `nsis`
-exception for Setup's bzip2 module do not broaden crate policy.
+Phonon and Juniper notices use the retained Gradium Phonon Apache-2.0 grant. For the two pinned
+Windows speech DLLs only, `voice-native-runtime` names Eigen (MPL-2.0), utf8proc's older Unicode
+notice alongside Unicode-3.0, MurmurHash3 (public domain), Lucent's RE2 code, the SemVer pattern
+(CC BY 3.0), g3log (Unlicense), Pillow (HPND) and cppreference's `bit_cast` example (CC BY-SA 3.0).
+Resolve the scope of the last adaptation and its share-alike terms before distributing the DLLs.
+These exceptions, BSL-1.0 and Apache-2.0 WITH LLVM-exception for the named native runtimes and
+the `nsis` exception for Setup's bzip2 module do not broaden crate policy.
 The `nsis` notice is NSIS 3.13's COPYING without upstream's LZMA/CPL-1.0 section, since Setup doesn't use LZMA.
 The full retained ONNX Runtime notice includes optional components; carrying that notice
 does not establish their presence or an exact-build SBOM. The additional prerequisites
