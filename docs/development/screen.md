@@ -365,11 +365,12 @@ never cross the pipe**. Only the hold's seal exports one image (below).
   checking the deadline, whose stamp keeps counting through sleep, after each slice and on
   every result. At expiry it ends the job's phase if nothing is committed, then waits up to
   200 ms on the continuous clock for the chain to finish, and takes a result only while that
-  clock still reads inside the grace. The phase is the job's own (`JobPhase`: live, committed or
-  ended), and the worker's loop holds it too: a Drop or a Retire it takes while the job is still
+  clock still reads inside the grace. Otherwise it answers `Retire`. The phase is the job's own
+  (`JobPhase`: live, ended, or committed, which is the chain's stage), and the worker's loop holds
+  it too: a Drop or a Retire it takes while the job is still
   out ends it the same way, so the content callback and the commit submit nothing after an Esc, a
   Stop or a lapsed lease either, without waiting for the deadline. A screenshot already committed
-  is not called back; its image is discarded when it arrives. Otherwise it answers `Retire`. After the image arrives,
+  is not called back; its image is discarded when it arrives. After the image arrives,
   the same display must still be under the point with the same bounds, or it refuses
   `DisplayChanged`, and the deadline is checked once more right before drawing. The image is checked for size and format, then the frame is cleared and the
   image copied over all of it as premultiplied BGRA. Drawing reports no failure, so only those

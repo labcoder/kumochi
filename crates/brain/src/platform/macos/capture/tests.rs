@@ -520,7 +520,7 @@ fn a_job_ended_while_its_callback_is_out_takes_no_screenshot() {
         fake.expired();
         assert_eq!(shot.join().unwrap(), Err(Refusal::Expired.into()));
         assert_eq!(fake.counts(), counts);
-        assert!(!phase.live() && !phase.commit(), "it stays ended");
+        assert!(!phase.moves(JobPhase::LIVE), "it stays ended");
     }
 }
 

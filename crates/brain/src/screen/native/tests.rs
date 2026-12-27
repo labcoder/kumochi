@@ -29,7 +29,7 @@ impl Capturer for Local {
         _: u32,
         _: u64,
         deadline: Deadline,
-        _: &std::sync::Arc<crate::screen::JobPhase>,
+        _: &std::sync::Arc<crate::screen::capture::JobPhase>,
         frame: &mut RawFrame,
     ) -> Result<(Acquired, PhysicalRect), Failure> {
         if self.owner != std::thread::current().id() {

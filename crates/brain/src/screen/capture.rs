@@ -43,36 +43,29 @@ pub(crate) struct Acquired {
     pub(crate) dpi: u32,
 }
 
-/// Where one capture job stands: live, its screenshot committed, or ended. The job's end (the
-/// platform's own expiry, or a drop or retirement the worker took while the job was out) and the
-/// platform's last step before it submits a screenshot each move it from live, and only the
-/// first does: nothing is submitted for a job that has ended.
+/// Where one capture job stands: live, ended, or at a stage of the platform's own, such as a
+/// screenshot it has committed to. The job's end (the platform's own expiry, or a drop or
+/// retirement the worker took while the job was out) and the platform's last step before it
+/// submits a screenshot each move it from live, and only the first does: nothing is submitted
+/// for a job that has ended.
 #[derive(Default)]
 pub(crate) struct JobPhase(AtomicU8);
 
 impl JobPhase {
-    const LIVE: u8 = 0;
-    const COMMITTED: u8 = 1;
-    const ENDED: u8 = 2;
+    pub(crate) const LIVE: u8 = 0;
+    const ENDED: u8 = u8::MAX;
 
-    pub(crate) fn live(&self) -> bool {
-        self.0.load(Ordering::Acquire) == Self::LIVE
-    }
-
-    /// Whether this call committed the job's screenshot; false once the job has ended.
-    pub(crate) fn commit(&self) -> bool {
-        self.moves(Self::COMMITTED)
-    }
-
-    /// Ends the job unless its screenshot is already committed.
-    pub(crate) fn end(&self) {
-        self.moves(Self::ENDED);
-    }
-
-    fn moves(&self, to: u8) -> bool {
+    /// Moves a live job to `to`; false when it wasn't live. Moving it to [`Self::LIVE`] changes
+    /// nothing and says whether it is.
+    pub(crate) fn moves(&self, to: u8) -> bool {
         self.0
             .compare_exchange(Self::LIVE, to, Ordering::AcqRel, Ordering::Acquire)
             .is_ok()
+    }
+
+    /// Ends the job unless the platform already moved it on.
+    pub(crate) fn end(&self) {
+        self.moves(Self::ENDED);
     }
 }
 
@@ -105,6 +98,10 @@ pub(crate) trait Capturer {
     /// arrived in time; `Excluded` on macOS as above; `DisplayChanged` when the monitor's
     /// geometry moved, none holds `point` or it isn't the one named; `Mirrored` on macOS for a
     /// mirrored one; a numeric fault; or `Retire` when it can't show its capture stopped.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one capture's where, whose, by when and into what, and its job's phase"
+    )]
     fn capture_display(
         &mut self,
         _point: PhysicalPoint,

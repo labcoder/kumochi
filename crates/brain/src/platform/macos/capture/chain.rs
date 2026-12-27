@@ -9,6 +9,9 @@ use std::time::{Duration, Instant};
 use super::layout::Screen;
 use crate::screen::{Deadline, Failure, JobPhase, Refusal};
 
+/// The job's screenshot is submitted: its end no longer stops it, and its image is awaited.
+const COMMITTED: u8 = 1;
+
 /// `SCStreamErrorUserDeclined`.
 const USER_DECLINED: isize = -3801;
 /// The chain didn't show it finished within the grace, so native work may still be running.
@@ -156,14 +159,14 @@ fn on_content<S: Sck>(
 ) {
     let submitted = (|| {
         let content = content?;
-        if !chain.phase.live() || !chain.live() {
+        if !chain.phase.moves(JobPhase::LIVE) || !chain.live() {
             return Err(Ended::Stopped);
         }
         let shot = sck.prepare(content, request)?;
         if !sck.preflight() {
             return Err(Ended::Refused(Refusal::NotPermitted));
         }
-        let commit = || chain.live() && chain.phase.commit();
+        let commit = || chain.live() && chain.phase.moves(COMMITTED);
         let shooting = Arc::clone(chain);
         sck.shoot(
             shot,

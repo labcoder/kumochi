@@ -161,7 +161,7 @@ impl Capturer for Fake {
         _: u32,
         _: u64,
         _: Deadline,
-        phase: &std::sync::Arc<crate::screen::JobPhase>,
+        phase: &std::sync::Arc<crate::screen::capture::JobPhase>,
         frame: &mut RawFrame,
     ) -> Result<(Acquired, PhysicalRect), Failure> {
         if let Some(gate) = self.foreground.take() {
@@ -175,7 +175,8 @@ impl Capturer for Fake {
         if let Some(gate) = self.capture.take() {
             gate.wait();
         }
-        self.ended.send(!phase.live()).unwrap_or_default();
+        let live = phase.moves(crate::screen::capture::JobPhase::LIVE);
+        self.ended.send(!live).unwrap_or_default();
         if point == PhysicalPoint([-1, 1]) || display == GONE {
             return Err(Refusal::DisplayChanged.into());
         }
