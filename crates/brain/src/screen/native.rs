@@ -1,12 +1,13 @@
 //! One capture producer: its non-Send capturer never leaves its dedicated thread.
 
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
 use std::time::Instant;
 
 use kumochi_protocol::geometry::{DisplayId, PhysicalPoint};
 
 use super::actor::Key;
-use super::capture::{Acquired, Capturer, Deadline, Failure, Shown};
+use super::capture::{Acquired, Capturer, Deadline, Failure, JobPhase, Shown};
 use super::elements::Wake;
 use super::frame::RawFrame;
 use super::wire::Refusal;
@@ -23,6 +24,8 @@ pub(super) struct Job {
     pub(super) shell: u32,
     pub(super) excluded: u64,
     pub(super) deadline: Deadline,
+    /// Shared with the actor, which ends it when the job is dropped or retired while it is out.
+    pub(super) phase: Arc<JobPhase>,
 }
 
 /// The frame comes back on every outcome; a success names what it shows.
@@ -66,6 +69,7 @@ impl CaptureThread {
                                     job.shell,
                                     job.excluded,
                                     deadline,
+                                    &job.phase,
                                     &mut job.frame,
                                 )
                                 .map(|(acquired, bounds)| {

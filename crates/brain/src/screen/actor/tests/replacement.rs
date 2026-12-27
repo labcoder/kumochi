@@ -36,6 +36,7 @@ impl Capturer for Captures {
         _: u32,
         _: u64,
         _: Deadline,
+        _: &std::sync::Arc<crate::screen::capture::JobPhase>,
         frame: &mut RawFrame,
     ) -> Result<(Acquired, PhysicalRect), Failure> {
         let display = PhysicalRect {
