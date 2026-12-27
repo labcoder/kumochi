@@ -3124,8 +3124,13 @@ answer), or with `TYPED_SCREEN` off.
   offer (`screen_sync`) and tells both of the pump's `Threads` whether the default model takes a
   hold's picture, by the rules in [presence.md](presence.md#the-line-and-hit-testing) (Screen note).
   Only an answer about the default counts: one about a chat's own model, which this shell also asks
-  for, would make moving between chats look like a change. A shell without drawings or a release
-  counter says nothing, since its holds never carry a picture.
+  for, would make moving between chats look like a change. A shell whose holds can't carry a
+  picture, from the start or since its screen watch or keys were lost for good
+  (`screen_hold_lasts`), hears no answer, so a recovery still tells the change.
+  `Threads::screen_default` keeps the newest line true: one that waits for its place, or has nothing
+  stored after it, is taken back once the default is another model or, while it waits, has no
+  answer, and is said again with the default's own answer. A line with something stored after it
+  says what was true there and keeps its name.
 - **The left-out line.** A stored `TurnsLeftOut` event ([store.md](store.md#who-a-run-is-for)) is a
   centred caption before the turn it's about: `chat-turns-left-out`. `OlderLeftOut` is another, after
   the first turn sent without the chat's oldest ones: `chat-older-left-out`.

@@ -524,7 +524,10 @@ impl Conversation {
         if matches!(key, RowKey::Answer(_) | RowKey::AnswerAfter(..)) {
             self.live.get();
         }
-        if matches!(key, RowKey::Notice(Notice::ModelChanged, Some(_))) {
+        if matches!(
+            key,
+            RowKey::Notice(Notice::ModelChanged | Notice::Screen, Some(_))
+        ) {
             self.version.get();
         }
         self.chat.with(|chat| {

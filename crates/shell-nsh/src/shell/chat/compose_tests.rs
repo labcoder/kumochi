@@ -1575,6 +1575,7 @@ mod picker {
         drawings.primary = || None;
         opened.shell.scenes = Scenes::Drawn(Box::new(drawings));
         opened.shell.counter = Some(|| 1);
+        opened.shell.watch_failed = false;
         stage
     }
 
@@ -1596,40 +1597,51 @@ mod picker {
         settle(&mut opened.shell, &mut drop, &mut drop);
     }
 
-    /// Answers the read `thread`'s history owes with one stored event.
+    /// [`history_to`] one stored event.
     fn history_read(opened: &mut Opened, thread: ThreadId) {
-        settle(&mut opened.shell, &mut drop, &mut drop);
-        let request = std::iter::from_fn(|| opened.sent.try_recv().ok())
-            .find_map(|frame| match frame {
-                DataToBrain::PageRequest {
+        history_to(opened, thread, 1);
+    }
+
+    /// Answers every read `thread`'s history owes, at least one, with events up to `newest`.
+    fn history_to(opened: &mut Opened, thread: ThreadId, newest: u64) {
+        let mut answered = false;
+        loop {
+            settle(&mut opened.shell, &mut drop, &mut drop);
+            let read = std::iter::from_fn(|| opened.sent.try_recv().ok()).find_map(|frame| {
+                let DataToBrain::PageRequest { request, page } = frame else {
+                    return None;
+                };
+                matches!(page, PageOf::Events { thread: read, .. } if read == thread)
+                    .then_some(request)
+            });
+            let Some(request) = read else {
+                break;
+            };
+            answered = true;
+            let event = |id| PageEvent {
+                id: EventId(id),
+                created_ms: 0,
+                run: None,
+                kind: PageEventKind::TaskStopped {
+                    thread: STOPPED.0,
+                    run: STOPPED.1,
+                },
+                text: String::new(),
+                cut: false,
+                written: false,
+            };
+            let _ = opened.shell.apply(LinkEvent::Data {
+                generation: 1,
+                bytes: 40,
+                message: DataToShell::Page {
                     request,
-                    page: PageOf::Events { thread: read, .. },
-                } if read == thread => Some(request),
-                _ => None,
-            })
-            .expect("the history is read");
-        let _ = opened.shell.apply(LinkEvent::Data {
-            generation: 1,
-            bytes: 40,
-            message: DataToShell::Page {
-                request,
-                thread,
-                next: None,
-                events: vec![PageEvent {
-                    id: EventId(1),
-                    created_ms: 0,
-                    run: None,
-                    kind: PageEventKind::TaskStopped {
-                        thread: STOPPED.0,
-                        run: STOPPED.1,
-                    },
-                    text: String::new(),
-                    cut: false,
-                    written: false,
-                }],
-            },
-        });
-        settle(&mut opened.shell, &mut drop, &mut drop);
+                    thread,
+                    next: None,
+                    events: (1..=newest).rev().map(event).collect(),
+                },
+            });
+        }
+        assert!(answered, "the history is read");
     }
 
     /// The line about screenshots in the conversation shown, and the model it names.
@@ -1790,25 +1802,169 @@ mod picker {
         );
     }
 
-    /// A shell that can't cover a release never says a hold could send the screen. Mutation: drop
-    /// the `screen_hold_wired` check.
+    /// A shell that can't show a hold the screen, from the start or since it lost its screen watch or
+    /// its keys for good, never says a hold could. Once it can again, the change is still said.
+    /// Mutations: drop the `screen_hold_lasts` check; leave the check out of `screen_stamp`.
     #[test]
     fn a_shell_that_cannot_take_the_screen_leaves_no_line_about_it() {
         use kumochi_protocol::message::ScreenOff;
 
+        use crate::platform::shell::keys::{KeysLoss, KeysState};
+
+        type Break = fn(&mut Shell);
+        let breaks: [(Break, Break); 3] = [
+            (
+                |shell| shell.counter = None,
+                |shell| shell.counter = Some(|| 1),
+            ),
+            (
+                |shell| shell.watch_failed = true,
+                |shell| shell.watch_failed = false,
+            ),
+            (
+                |shell| {
+                    let lost = NativeEvent::KeysLost(KeysLoss::Failed);
+                    let _ = shell.native(lost, Instant::now());
+                },
+                |shell| shell.keys.state = KeysState::Armed,
+            ),
+        ];
+        for (lose, find) in breaks {
+            let mut opened = offered(choice("gpt-a", High, ChatGpt));
+            let _stage = screen_wired(&mut opened);
+            opened.noted();
+            default_pictures(&mut opened, ScreenHolds::Off(ScreenOff::ModelCantSee));
+            lose(&mut opened.shell);
+            default_pictures(&mut opened, takes_pictures("gpt-a", "Luna", ChatGpt));
+            assert_eq!(screen_line(&opened), None);
+            find(&mut opened.shell);
+            history_read(&mut opened, ThreadId(1));
+            assert_eq!(
+                screen_line(&opened),
+                Some((Text::ScreenNoteCan, "Luna".into())),
+                "it can again"
+            );
+        }
+    }
+
+    /// The local model's catalog, and it the default, which takes no pictures yet; then the person
+    /// allows it.
+    fn allowed_here(opened: &mut Opened) {
+        use kumochi_protocol::message::ScreenOff;
+
+        let local = ConnectionKind::LocalChat;
+        let catalog = catalog_seeing(local, &[("here", "Here", &[])], Some(&[]));
+        let _ = opened.shell.apply(catalog);
+        let _ = opened.shell.apply(defaulting(choice("here", Low, local)));
+        default_pictures(opened, ScreenHolds::Off(ScreenOff::ModelCantSee));
+        default_pictures(opened, takes_pictures("here", "Here", local));
+    }
+
+    /// Terra on ChatGPT becomes the default, which also takes pictures.
+    fn terra(opened: &mut Opened) {
+        let terra = choice("gpt-b", High, ChatGpt);
+        let _ = opened.shell.apply(defaulting(terra));
+        default_pictures(opened, takes_pictures("gpt-b", "Terra", ChatGpt));
+    }
+
+    /// Kumo's chat, or with `task` an open task that follows the default, its history read.
+    fn following(task: bool) -> (Opened, ThreadId, impl Sized) {
         let mut opened = offered(choice("gpt-a", High, ChatGpt));
+        let stage = screen_wired(&mut opened);
         opened.noted();
-        assert!(matches!(opened.shell.scenes, Scenes::Refused(_)));
-        default_pictures(&mut opened, ScreenHolds::Off(ScreenOff::ModelCantSee));
         default_pictures(&mut opened, takes_pictures("gpt-a", "Luna", ChatGpt));
-        assert!(
-            opened
-                .shell
-                .chat
-                .read(|threads, _, _| threads.sees.is_none()),
-            "nothing is owed a line"
-        );
-        assert_eq!(screen_line(&opened), None);
+        if !task {
+            return (opened, ThreadId(1), stage);
+        }
+        let tasks = Visit::new(Host::Panel(1));
+        for input in [
+            chat::TasksInput::Enter(String::new()),
+            chat::TasksInput::Open(Open::Task(STOPPED.0)),
+        ] {
+            let event = NativeEvent::Tasks(tasks.clone(), input);
+            let _ = opened.shell.native(event, Instant::now());
+        }
+        settle(&mut opened.shell, &mut drop, &mut drop);
+        answer_selected_model(&mut opened, STOPPED.0, found(SavedChoice::Inherit, 0));
+        history_read(&mut opened, STOPPED.0);
+        (opened, STOPPED.0, stage)
+    }
+
+    /// Allowing the model on the person's own server screenshots and then picking a ChatGPT model,
+    /// in one visit to Settings: back in chat, after "Now on Terra", the line names Terra. Turning
+    /// sharing off before coming back leaves none. Mutation: keep the first name of a waiting line.
+    #[test]
+    fn a_line_still_waiting_for_its_place_names_the_model_that_is_the_default_now() {
+        use kumochi_protocol::message::ScreenOff;
+
+        for shares in [true, false] {
+            let (mut opened, kumo, _stage) = following(false);
+            let chat = |opened: &mut Opened, input| {
+                let event = NativeEvent::Chat(opened.visit.clone(), input);
+                let _ = opened.shell.native(event, Instant::now());
+            };
+            chat(&mut opened, chat::Input::Leave);
+            allowed_here(&mut opened);
+            terra(&mut opened);
+            if !shares {
+                default_pictures(&mut opened, ScreenHolds::Off(ScreenOff::TurnedOff));
+            }
+            let _ = opened.shell.apply(events_changed(kumo));
+            chat(&mut opened, chat::Input::Enter);
+            history_to(&mut opened, kumo, 2);
+            let line = shares.then(|| (Text::ScreenNoteCan, "Terra".into()));
+            assert_eq!(screen_line(&opened), line);
+        }
+    }
+
+    /// With the conversation open meanwhile, Settings in the pop-out, the newest line moves to the
+    /// new default, before its own answer comes too. Mutation: keep the name of a placed line.
+    #[test]
+    fn the_newest_line_never_names_a_model_that_is_no_longer_the_default() {
+        for task in [false, true] {
+            let (mut opened, thread, _stage) = following(task);
+            allowed_here(&mut opened);
+            history_read(&mut opened, thread);
+            let here = Some((Text::ScreenNoteCan, "Here".into()));
+            assert_eq!(screen_line(&opened), here, "task {task}");
+
+            let picked = defaulting(choice("gpt-b", High, ChatGpt));
+            let _ = opened.shell.apply(picked);
+            settle(&mut opened.shell, &mut drop, &mut drop);
+            assert_eq!(screen_line(&opened), None, "Terra hasn't answered yet");
+            terra(&mut opened);
+            history_read(&mut opened, thread);
+            let now = Some((Text::ScreenNoteCan, "Terra".into()));
+            assert_eq!(screen_line(&opened), now, "task {task}");
+        }
+    }
+
+    /// A line with a message after it says what was true there: it keeps its name, and moving
+    /// between two models that take pictures adds none. Mutation: rename or drop any line.
+    #[test]
+    fn a_line_with_a_message_after_it_keeps_its_name() {
+        for task in [false, true] {
+            let (mut opened, thread, _stage) = following(task);
+            allowed_here(&mut opened);
+            history_read(&mut opened, thread);
+            let _ = opened.shell.apply(events_changed(thread));
+            history_to(&mut opened, thread, 2);
+            terra(&mut opened);
+            let here = Some((Text::ScreenNoteCan, "Here".into()));
+            assert_eq!(screen_line(&opened), here, "task {task}");
+            opened.shell.chat.read(|threads, _, _| {
+                let after = threads.visible_screen_note().and_then(|note| note.after);
+                assert_eq!(after, Some(EventId(1)), "task {task}");
+            });
+        }
+    }
+
+    fn events_changed(thread: ThreadId) -> LinkEvent {
+        LinkEvent::Data {
+            generation: 1,
+            bytes: 40,
+            message: DataToShell::EventsChanged { thread },
+        }
     }
 
     fn answer_selected_model(opened: &mut Opened, target: ThreadId, result: ChoiceRead) {

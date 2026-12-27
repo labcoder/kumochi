@@ -5135,6 +5135,30 @@ fn a_mounted_model_change_names_the_model_as_soon_as_its_catalog_arrives() {
     assert!(m.words().contains(&"Now on Luna"));
 }
 
+/// The line about screenshots moves to another model in its place, and a mounted row follows.
+/// Mutation: read the words only when the row is made.
+#[test]
+fn a_mounted_screenshot_line_follows_the_model_it_names() {
+    use kumochi_protocol::message::ModelName;
+    use kumochi_shell_core::threads::ScreenNote;
+
+    let mut m = stored(&[(PageEventKind::User, "hi")]);
+    for model in ["Luna", "Terra"] {
+        m.chat.fixture_update(|threads, _| {
+            let after = threads.events.first().map(|event| event.id);
+            threads.set_screen_note_for_tests(ScreenNote {
+                thread: MAIN,
+                after,
+                text: Text::ScreenNoteCan,
+                model: ModelName::new(model).unwrap(),
+            });
+        });
+        m.change(Change::Publish);
+        let line = format!("At this point, holding to talk could send a screenshot to {model}.");
+        assert!(m.words().iter().any(|words| *words == line), "{model}");
+    }
+}
+
 #[test]
 fn the_live_drawing_preamble_keeps_its_message_cursor_when_storage_takes_over() {
     use kumochi_protocol::message::{CallOutcome, SceneId, Tool, Work};

@@ -499,8 +499,8 @@ flowchart LR
   (`On`), or it can't take one (`ModelCantSee`). The first answer after start-up is
   remembered and says nothing. A changed answer leaves one `ScreenNote` in the hold's target
   conversation when that is the open one and its first page has landed: a centred, muted line
-  with the picture's icon, after the newest message, saying a hold can't include a screenshot
-  right now or that it could send one to the model it names. The other states (the setting off, not ready, a thread with
+  after the newest message (the GPUI shell alone adds the picture's icon), saying a hold can't
+  include a screenshot right now or that it could send one to the model it names. The other states (the setting off, not ready, a thread with
   its own model, no capture) say nothing and leave what is remembered alone. The note lives
   in the shell only and is never stored: a newer one replaces it, a change while the target
   is another conversation, one with no thread yet or one whose page hasn't landed drops it,

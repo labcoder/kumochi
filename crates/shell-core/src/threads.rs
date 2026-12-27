@@ -543,6 +543,47 @@ impl Threads {
         }
     }
 
+    /// [`Self::screen_sees`] for a shell that follows its default: `now` is the default's answer,
+    /// none while it has none, and `default` its name meanwhile. The newest line never names
+    /// another model: one still waiting for its place, or with nothing stored after it, is taken
+    /// back, and its change is said again once the default's own answer is known.
+    pub fn screen_default(
+        &mut self,
+        thread: Option<ThreadId>,
+        now: Option<(Text, &ModelName)>,
+        default: Option<&ModelName>,
+    ) -> bool {
+        let (open, newer) = (self.open, self.has_newer_events());
+        let newest = self.events.first().map(|event| event.id);
+        let text = now.map(|(text, _)| text);
+        let model = now.map(|(_, model)| model).or(default);
+        let stale = |note: &ScreenNote| {
+            note.text == Text::ScreenNoteCan && model.is_some_and(|model| *model != note.model)
+        };
+        let waiting = self.window.as_mut().and_then(|window| {
+            let taken =
+                |note: &ScreenNote| text.is_none_or(|text| text == note.text && stale(note));
+            window.note.take_if(|waiting| taken(&waiting.note))
+        });
+        let placed = self.screen_note.take_if(|note| {
+            let followed = newest > note.after || newest == note.after && newer;
+            text != Some(Text::ScreenNoteCant)
+                && stale(note)
+                && !(open == Some(note.thread) && followed)
+        });
+        // A line of a conversation that isn't open just goes: nothing changed in the one that is.
+        let last = |note: &ScreenNote| open == Some(note.thread) && newest == note.after;
+        let unsaid = waiting.map(|waiting| waiting.note.text);
+        if let Some(text) = unsaid.or(placed.as_ref().filter(|note| last(note)).map(|n| n.text)) {
+            self.sees = Some(match text {
+                Text::ScreenNoteCan => Text::ScreenNoteCant,
+                _ => Text::ScreenNoteCan,
+            });
+        }
+        let said = now.is_some_and(|(text, model)| self.screen_sees(thread, text, model));
+        said || unsaid.is_some() || placed.is_some()
+    }
+
     pub fn visible_screen_note(&self) -> Option<&ScreenNote> {
         self.screen_note.as_ref().filter(|note| {
             self.window.is_none()

@@ -8,8 +8,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use kumochi_protocol::message::{
     ConnectionKind, DataToShell, DraftId, EventId, GestureId, HistoryFailureCause, ModelInfo,
-    PageEventKind, Phase, RepeatHow, RunId, SceneId, ScreenRecipient, SettingsView, TaskRun,
-    TaskRunOutcome, ThreadId, ThreadRow, WorkingTask,
+    ModelName, PageEventKind, Phase, RepeatHow, RunId, SceneId, ScreenRecipient, SettingsView,
+    TaskRun, TaskRunOutcome, ThreadId, ThreadRow, WorkingTask,
 };
 use kumochi_shell_core::custody::{Heard, Veto};
 use kumochi_shell_core::link::{LinkEvent, PageSend, Session, policy};
@@ -812,26 +812,21 @@ impl Chat {
     }
 
     /// Says once in the conversation shown when the default model starts or stops taking a hold's
-    /// picture. A chat's own model says nothing: moving between chats isn't a change of the default.
-    pub(super) fn default_sees(&self, settings: &Settings) {
+    /// picture; `target` is what a hold runs on, unsettled while none can show the screen. A chat's
+    /// own model has no say: moving between chats isn't a change of the default.
+    pub(super) fn default_sees(&self, target: ScreenTarget<'_>, default: Option<&ModelName>) {
         let mut m = self.0.borrow_mut();
         let m = &mut *m;
-        if m.lent.is_some() {
-            return;
-        }
-        let target = m.runs.screen_target(settings);
-        if !matches!(target, ScreenTarget::Model { own: false, .. }) {
-            return;
-        }
-        let (text, model) = match m.runs.screen_notice(target) {
-            ScreenNotice::On(model) => (Text::ScreenNoteCan, model),
-            ScreenNotice::ModelCantSee(model) => (Text::ScreenNoteCant, model),
-            _ => return,
+        let now = match (target, m.runs.screen_notice(target)) {
+            (ScreenTarget::Model { own: true, .. }, _) => None,
+            (_, ScreenNotice::On(model)) => Some((Text::ScreenNoteCan, model)),
+            (_, ScreenNotice::ModelCantSee(model)) => Some((Text::ScreenNoteCant, model)),
+            _ => None,
         };
         let thread = m.runs.thread();
         // Both hear it, so neither later takes an answer the other had for a change.
-        let kumo = m.threads.screen_sees(thread, text, model);
-        if m.browse.screen_sees(thread, text, model) || kumo {
+        let kumo = m.threads.screen_default(thread, now, default);
+        if m.browse.screen_default(thread, now, default) || kumo {
             m.refresh();
         }
     }
