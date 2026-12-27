@@ -6,8 +6,8 @@ use std::sync::{Arc, atomic::AtomicBool};
 
 use kumochi_protocol::BUILD_ID;
 use kumochi_protocol::constants::{
-    CREDENTIAL_SERVICE, SCOPED_GATE, SESSION_LOCK, SHELL_EXE, STORE_FILE, UNINSTALL_LEFT,
-    UNINSTALL_OPEN, UNINSTALL_OTHERS,
+    CREDENTIAL_SERVICE, SCOPED_GATE, SESSION_LOCK, SHELL_EXE, STORE_FILE, UNINSTALL_DONE,
+    UNINSTALL_OPEN, UNINSTALL_OTHERS, UNINSTALL_OWED,
 };
 use kumochi_protocol::message::{
     CAPABILITY_LEN, Capability, Category, EraseState, Incarnation, Remaining, RunId, ThreadId,
@@ -625,25 +625,28 @@ fn erase_profile(
     }
 }
 
-/// Uninstalls the profile at its own place: the exit code for how that ended.
-pub(crate) fn uninstall(scope: Scope) -> u8 {
+/// Uninstalls the profile at its own place: the exit code for how that ended, or none when what the
+/// profile holds isn't known.
+pub(crate) fn uninstall(scope: Scope) -> Option<i32> {
     use erase::uninstall::{Stopped, run};
 
-    let left = |category| {
-        let mut remaining = Remaining::default();
-        remaining.add(category);
-        Stopped::Left(remaining)
-    };
-    let ran = store::default_path()
-        .map_err(|_| left(Category::Other))
-        .and_then(|store| {
-            super::profile_lock(&store.with_file_name(SESSION_LOCK)).map_err(|error| match error {
-                BrainError::ProfileBusy => Stopped::Open,
-                _ => left(Category::Other),
-            })
+    if SCOPED_GATE {
+        return None;
+    }
+    // Every folder is settled before the lock's file is made in one of them.
+    let store = store::default_path().ok()?;
+    let profile = uninstall_profile(
+        store.parent()?,
+        scope,
+        native_workers::claude_base()?,
+        platform::account_config_dir(),
+    )?;
+    let ran = super::profile_lock(&store.with_file_name(SESSION_LOCK))
+        .map_err(|error| match error {
+            BrainError::ProfileBusy => Stopped::Open,
+            _ => Stopped::Unknown,
         })
         .and_then(|lock| {
-            let profile = erase_roots(lock.data_dir()).map_err(left)?;
             run(
                 &lock,
                 &profile,
@@ -659,19 +662,43 @@ pub(crate) fn uninstall(scope: Scope) -> u8 {
     uninstall_code(ran)
 }
 
-fn uninstall_code(ran: Result<u32, erase::uninstall::Stopped>) -> u8 {
+/// The folders an uninstall of `local` may touch. Only deleting the rest needs the settings folder,
+/// so only that is refused without this account's own.
+fn uninstall_profile(
+    local: &Path,
+    scope: Scope,
+    claude: PathBuf,
+    settings: Option<PathBuf>,
+) -> Option<erase::Profile> {
+    let settings = match scope {
+        Scope::Connections => erase::Settings::Local,
+        Scope::Everything => erase::Settings::of(settings?, local),
+    };
+    let profile = erase::Profile { settings, claude };
+    profile.fits(local).then_some(profile)
+}
+
+fn uninstall_code(ran: Result<erase::uninstall::Left, erase::uninstall::Stopped>) -> Option<i32> {
     use erase::uninstall::Stopped;
 
-    match ran {
-        Ok(0) => 0,
-        Ok(_) => UNINSTALL_OTHERS,
-        Err(Stopped::Open) => UNINSTALL_OPEN,
-        Err(Stopped::Left(remaining)) => Category::ALL
-            .into_iter()
-            .enumerate()
-            .filter(|&(_, category)| remaining.contains(category))
-            .fold(UNINSTALL_LEFT, |code, (nth, _)| code | 1 << nth),
+    let left = match ran {
+        Ok(left) => left,
+        Err(Stopped::Open) => return Some(UNINSTALL_OPEN),
+        Err(Stopped::Unknown) => return None,
+    };
+    let mut code = UNINSTALL_DONE;
+    for (nth, category) in Category::ALL.into_iter().enumerate() {
+        if left.remaining.contains(category) {
+            code |= 1 << nth;
+        }
     }
+    if left.others > 0 {
+        code |= UNINSTALL_OTHERS;
+    }
+    if left.owed {
+        code |= UNINSTALL_OWED;
+    }
+    Some(code)
 }
 
 /// The folders an erase of `local` empties besides it, the one check a live request and a

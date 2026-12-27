@@ -40,6 +40,8 @@ pub enum Today {
     Environment,
     /// The Known Folder.
     KnownFolder,
+    /// The environment's, refused unless it's the Known Folder too.
+    Account,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,6 +107,15 @@ pub fn roaming_app_data() -> Result<PathBuf, AppDataError> {
     resolve(Today::Environment, Half::Roaming)
 }
 
+/// [`roaming_app_data`] for deleting what's in it: an ordinary build refuses an environment that names
+/// any folder but this account's own.
+///
+/// # Errors
+/// As [`local_app_data`], and `OldDriver` in an ordinary build too.
+pub fn account_roaming_app_data() -> Result<PathBuf, AppDataError> {
+    resolve(Today::Account, Half::Roaming)
+}
+
 fn resolve(today: Today, half: Half) -> Result<PathBuf, AppDataError> {
     if kumochi_protocol::constants::SCOPED_GATE {
         let pair = super::gate::roots()?;
@@ -160,6 +171,14 @@ fn choose(
         let path = match today {
             Today::Environment => (inputs.environment)(half).map(PathBuf::from),
             Today::KnownFolder => (inputs.known)(half),
+            Today::Account => {
+                let set = (inputs.environment)(half).map(PathBuf::from);
+                let known = (inputs.known)(half).ok_or(AppDataError::Unavailable)?;
+                if set.as_ref().is_some_and(|set| !same_path(set, &known)) {
+                    return Err(AppDataError::OldDriver);
+                }
+                set
+            }
         };
         return path
             .filter(|path| path.is_absolute())
@@ -351,6 +370,21 @@ mod tests {
             ordinary(Today::Environment, Half::Roaming),
             Ok(plain(r"D:\old-driver\roaming"))
         );
+    }
+
+    #[test]
+    fn an_ordinary_build_deletes_only_in_the_accounts_own_roaming_folder() {
+        let at = |roaming| {
+            let fake = Fake {
+                environment: [Some(ANCHOR), roaming],
+                ..Fake::conflicting()
+            };
+            fake.choose(Build::Ordinary, Today::Account, Half::Roaming)
+        };
+        assert_eq!(at(Some(r"D:\backup\roaming")), Err(AppDataError::OldDriver));
+        assert_eq!(at(None), Err(AppDataError::Unavailable));
+        let spelled = concat!(r"c:\users\ME\AppData\Roaming", r"\");
+        assert_eq!(at(Some(spelled)), Ok(plain(spelled)));
     }
 
     #[test]

@@ -43,8 +43,11 @@ models can take up more than 2 GB.
 - If something can't be removed, the uninstaller lists it. **Retry** tries again, **Ignore** removes the
   app and leaves those things, and **Abort** keeps the app. While a connection is left, your chats and
   settings aren't deleted.
-- If an uninstall with the box ticked is stopped partway, uninstall again to finish it. Otherwise
-  Kumochi finishes deleting the next time it opens, also after a new install.
+- If an uninstall with the box ticked is stopped partway, uninstall again and tick the box again to finish
+  it. If you leave the box empty, your connections and the app go, and the uninstaller says the rest isn't
+  finished. Once deleting your chats and settings has begun, Kumochi finishes it the next time it opens,
+  also after a new install.
+- If the uninstaller stops after Kumochi has left Installed apps, run `Uninstall.exe` in Kumochi's folder.
 - Two copies of Kumochi on one Windows account share the same chats, settings and connections, so
   uninstalling either one removes the connections of both.
 - If the uninstaller says sign-ins it has no record of are left, see

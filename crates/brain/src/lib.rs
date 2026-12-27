@@ -250,12 +250,12 @@ pub fn forget_containers() -> std::io::Result<()> {
 const UNINSTALL_LIMIT: Duration = Duration::from_secs(60);
 
 /// Removes what `scope` names from the profile: the exit code the uninstaller reads,
-/// or `None` when it didn't finish in time. The caller then ends the process.
+/// or `None` when it couldn't tell or didn't finish in time. The caller then ends the process.
 #[must_use]
-pub fn uninstall(scope: Scope) -> Option<u8> {
+pub fn uninstall(scope: Scope) -> Option<i32> {
     let (done, ended) = std::sync::mpsc::channel();
     std::thread::spawn(move || done.send(startup::uninstall(scope)));
-    ended.recv_timeout(UNINSTALL_LIMIT).ok()
+    ended.recv_timeout(UNINSTALL_LIMIT).ok().flatten()
 }
 
 /// Ends the runtime [`run`] ran on without waiting for blocking work. Quit and close already

@@ -287,8 +287,9 @@ fn main() -> ExitCode {
         Route::Uninstall(_) if ProductIdentity::ACTIVE == ProductIdentity::DEV => {
             ExitCode::from(UNAVAILABLE)
         }
+        // Its codes don't fit an `ExitCode`, so no other start can end with one.
         Route::Uninstall(scope) => {
-            ExitCode::from(kumochi_brain::uninstall(scope).unwrap_or(INCOMPLETE))
+            std::process::exit(kumochi_brain::uninstall(scope).unwrap_or(INCOMPLETE.into()))
         }
         Route::Diagnostic(diagnostic) => run_diagnostic(diagnostic),
     }

@@ -482,13 +482,17 @@ pub const UNINSTALL_KEEP: &str = "keep";
 /// Deletes them too.
 pub const UNINSTALL_DELETE: &str = "delete";
 
-/// [`UNINSTALL_ARG`]'s exit codes besides 0. Any other means it couldn't tell. Kumochi is open, so
-/// nothing was removed.
-pub const UNINSTALL_OPEN: u8 = 3;
-/// Done, and connections this profile has no record of are left.
-pub const UNINSTALL_OTHERS: u8 = 4;
-/// Plus `1 << n` for each thing left, the nth of `message::Category::ALL`.
-pub const UNINSTALL_LEFT: u8 = 0x80;
+/// [`UNINSTALL_ARG`]'s exit code when Kumochi is open, so nothing was removed.
+pub const UNINSTALL_OPEN: i32 = 3;
+/// [`UNINSTALL_ARG`]'s exit code when it knows what's left, plus the bits below and `1 << n` for each
+/// thing it should have removed, the nth of `message::Category::ALL`. No other start of a brain ends
+/// above 255, so an older one, which takes the argument for a normal start and can end with 0, is
+/// never taken for done. Any other code means it couldn't tell.
+pub const UNINSTALL_DONE: i32 = 0x400;
+/// Connections this profile has no record of are left.
+pub const UNINSTALL_OTHERS: i32 = 0x80;
+/// An erase that began earlier is still owed, and the next start finishes it.
+pub const UNINSTALL_OWED: i32 = 0x100;
 
 /// The credential store account under [`INSTANCE_SERVICE`] holding the capability. Windows
 /// appends the session id ([`instance_entry`]), since each session runs its own brain; a Gate

@@ -791,17 +791,38 @@ async fn a_full_credential_store_refuses_only_after_the_first_attempt() {
     assert!(!lifecycle.published);
 }
 
-/// Setup's script reads these numbers: Kumochi open, done with others' sign-ins left, and one bit
-/// for each thing left.
+/// Setup's script reads these numbers: Kumochi open, or done with a bit for each thing left. Done is
+/// more than any normal start can end with, and what isn't known has no code of its own.
 #[test]
 fn an_uninstall_ends_with_the_code_its_script_reads() {
-    use crate::erase::uninstall::Stopped;
+    use crate::erase::uninstall::{Left, Stopped};
 
-    let mut remaining = Remaining::default();
-    assert_eq!(uninstall_code(Ok(0)), 0);
-    assert_eq!(uninstall_code(Ok(2)), 4);
-    assert_eq!(uninstall_code(Err(Stopped::Open)), 3);
-    remaining.add(Category::Connections);
-    remaining.add(Category::Other);
-    assert_eq!(uninstall_code(Err(Stopped::Left(remaining))), 128 + 2 + 64);
+    assert_eq!(uninstall_code(Err(Stopped::Open)), Some(3));
+    assert_eq!(uninstall_code(Err(Stopped::Unknown)), None);
+    let mut left = Left::default();
+    assert_eq!(uninstall_code(Ok(left)), Some(1024));
+    left.remaining.add(Category::Connections);
+    left.remaining.add(Category::Other);
+    left.others = 2;
+    assert_eq!(uninstall_code(Ok(left)), Some(1024 + 2 + 64 + 128));
+    left.owed = true;
+    assert_eq!(uninstall_code(Ok(left)), Some(1024 + 2 + 64 + 128 + 256));
+}
+
+/// Without this account's own settings folder nothing may delete the rest, and removing the
+/// connections doesn't need it. A local folder that isn't the account's is refused for both.
+#[test]
+fn an_uninstall_refuses_folders_that_are_not_the_accounts() {
+    let local = Path::new(r"C:\Users\me\AppData\Local\Kumochi");
+    let roaming = || Some(PathBuf::from(r"C:\Users\me\AppData\Roaming\Kumochi"));
+    let admitted = |scope, claude: &str, settings| {
+        uninstall_profile(local, scope, claude.into(), settings).is_some()
+    };
+    let own = r"C:\Users\me\AppData\Local\Kumochi";
+    assert!(admitted(Scope::Everything, own, roaming()));
+    assert!(!admitted(Scope::Everything, own, None));
+    assert!(admitted(Scope::Connections, own, None));
+    for scope in [Scope::Connections, Scope::Everything] {
+        assert!(!admitted(scope, r"D:\Elsewhere\Kumochi", roaming()));
+    }
 }

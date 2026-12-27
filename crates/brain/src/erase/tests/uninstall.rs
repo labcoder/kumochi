@@ -3,10 +3,22 @@
 
 use kumochi_protocol::constants::{HOST_ANCHOR_DIR, INSTANCE_SERVICE, STORE_FILE};
 
-use super::super::uninstall::{Scope, Stopped, run as uninstall};
+use super::super::uninstall::{Left, Scope, Stopped, run as uninstall};
 use super::*;
 
-fn remove(fixture: &Fixture, scope: Scope) -> Result<u32, Stopped> {
+/// Everything asked for is gone.
+fn gone() -> Left {
+    Left::default()
+}
+
+fn stays(categories: &[Category]) -> Left {
+    Left {
+        remaining: only(categories),
+        ..Left::default()
+    }
+}
+
+fn remove(fixture: &Fixture, scope: Scope) -> Result<Left, Stopped> {
     uninstall(
         &fixture.lock,
         &fixture.profile,
@@ -64,7 +76,7 @@ fn an_empty_box_removes_the_connections_and_keeps_every_other_byte() {
     let before = data(&fixture);
     assert!(before.len() > 4, "the profile has data to keep");
 
-    assert_eq!(remove(&fixture, Scope::Connections), Ok(0));
+    assert_eq!(remove(&fixture, Scope::Connections), Ok(gone()));
 
     assert_eq!(fixture.store.names(), [foreign]);
     assert!(!fixture.local.join(CLAUDE_CODE_DIR).exists());
@@ -91,7 +103,7 @@ fn a_ticked_box_leaves_no_folder_and_no_anchor() {
     fs::write(anchor.join("host.anchor"), [7; 32]).expect("anchor");
     whole_part(&fixture.local.join(MODELS_DIR), VoicePart::ALL[0]);
 
-    assert_eq!(remove(&fixture, Scope::Everything), Ok(0));
+    assert_eq!(remove(&fixture, Scope::Everything), Ok(gone()));
 
     assert_eq!(credentials(&fixture.store), 0);
     assert!(!fixture.roaming().exists(), "the settings folder");
@@ -111,7 +123,138 @@ fn a_running_shell_stops_it_before_anything_is_deleted() {
     assert_eq!((data(&fixture).len(), fixture.store.names()), before);
     assert!(fixture.local.join(CLAUDE_CODE_DIR).exists());
     drop(shell);
-    assert_eq!(remove(&fixture, Scope::Everything), Ok(0));
+    assert_eq!(remove(&fixture, Scope::Everything), Ok(gone()));
+}
+
+/// Whoever locked it may have written to it, or let no one else open it.
+#[cfg(windows)]
+#[test]
+fn a_shell_lock_that_cannot_be_judged_counts_as_open() {
+    let fixture = profile_in_use("uninstall-unread-lock");
+    let before = (data(&fixture).len(), fixture.store.names());
+    let path = fixture.local.join(format!("{SHELL_LOCK}-3.lock"));
+    for shared in [0, 7] {
+        let shell = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .share_mode(shared)
+            .open(&path)
+            .expect("lock");
+        shell.set_len(1).expect("a byte in it");
+        shell.try_lock().expect("the shell's lock");
+
+        assert_eq!(remove(&fixture, Scope::Everything), Err(Stopped::Open));
+
+        drop(shell);
+        assert_eq!((data(&fixture).len(), fixture.store.names()), before);
+    }
+}
+
+#[test]
+fn a_profile_it_cannot_look_at_is_unknown_and_untouched() {
+    let mut fixture = profile_in_use("uninstall-unknown");
+    let before = (data(&fixture), fixture.store.names());
+    fixture.profile.claude = fixture.scratch.dir().join("elsewhere");
+
+    assert_eq!(remove(&fixture, Scope::Everything), Err(Stopped::Unknown));
+
+    assert_eq!((data(&fixture), fixture.store.names()), before);
+}
+
+/// Only the folder is Claude Code's. What has its marker's name must be that marker to go.
+#[test]
+fn a_folder_with_the_markers_name_is_left_alone() {
+    let fixture = profile_in_use("uninstall-marker");
+    let marker = fixture.local.join(CLAUDE_CODE_DELETING);
+    fs::remove_file(&marker).expect("no marker");
+    private_dirs(&marker).expect("a folder in its place");
+    fs::write(marker.join("mine.txt"), b"mine").expect("someone's file");
+
+    assert_eq!(
+        remove(&fixture, Scope::Connections),
+        Ok(stays(&[Category::ClaudeSignIn]))
+    );
+
+    assert_eq!(fs::read(marker.join("mine.txt")).expect("kept"), b"mine");
+    assert!(!fixture.local.join(CLAUDE_CODE_DIR).exists());
+}
+
+/// A brain that another session starts from here may hold Claude Code's lock, and a lock file with
+/// something in it isn't only a lock.
+#[test]
+fn only_empty_locks_nobody_holds_are_tidied_away() {
+    for held in [true, false] {
+        let fixture = never_opened(&format!("uninstall-tidy-{held}"));
+        let path = fixture.local.join(format!("{SHELL_LOCK}-3.lock"));
+        let taken = std::cell::RefCell::new(None);
+        let started = || {
+            let lock = File::create(&path).expect("lock");
+            if held {
+                lock.try_lock().expect("a shell that just started");
+                *taken.borrow_mut() = Some(lock);
+            } else {
+                fs::write(&path, b"mine").expect("something in it");
+            }
+        };
+        let left = uninstall(
+            &fixture.lock,
+            &fixture.profile,
+            Scope::Connections,
+            || {
+                started();
+                Ok((fixture.store.clone(), PasteStage::Shared))
+            },
+            SERVICE,
+            || Ok(()),
+        );
+
+        assert_eq!(left, Ok(gone()));
+        assert!(path.exists(), "held: {held}");
+        assert!(fixture.local.join(SESSION_LOCK).exists());
+    }
+}
+
+/// Removing the link would lose the way to the folder behind it.
+#[cfg(windows)]
+#[test]
+fn a_linked_settings_folder_stays_linked() {
+    let fixture = never_opened("uninstall-link");
+    let target = fixture.scratch.dir().join("target");
+    private_dirs(&target).expect("the folder behind it");
+    private_dirs(fixture.roaming()).expect("settings folder");
+    platform::sherpa::tests::set_junction(fixture.roaming(), &target).expect("a junction");
+
+    assert_eq!(remove(&fixture, Scope::Connections), Ok(gone()));
+
+    assert!(fs::symlink_metadata(fixture.roaming()).is_ok());
+}
+
+/// Names only a session can have are this edition's, and a deletion that says it worked is checked.
+#[test]
+fn only_exact_capabilities_go_and_one_that_stays_stops_the_rest() {
+    let fixture = profile_in_use("uninstall-capability");
+    let lookalikes = ["backup", "03", "+3", "4294967296"]
+        .map(|session| format!("capability-{session}.{INSTANCE_SERVICE}"));
+    for name in &lookalikes {
+        plant(&fixture.store, name);
+    }
+    let own = format!("capability-3.{INSTANCE_SERVICE}");
+    plant(&fixture.store, &own);
+    let before = data(&fixture);
+    fixture.store.0.lock().expect("fake lock").sticky_deletes = 1;
+
+    assert_eq!(
+        remove(&fixture, Scope::Everything),
+        Ok(stays(&[Category::Connections]))
+    );
+    assert!(fixture.store.names().contains(&own), "it stayed");
+    assert_eq!(data(&fixture), before);
+
+    assert_eq!(remove(&fixture, Scope::Everything), Ok(gone()));
+    let mut kept = lookalikes.to_vec();
+    kept.sort();
+    assert_eq!(fixture.store.names(), kept);
 }
 
 #[test]
@@ -122,13 +265,17 @@ fn a_connection_that_stays_leaves_chats_and_settings_alone() {
 
     assert_eq!(
         remove(&fixture, Scope::Everything),
-        Err(Stopped::Left(only(&[Category::Connections])))
+        Ok(stays(&[Category::Connections]))
     );
 
     assert_eq!(data(&fixture), before);
     assert_eq!(owed(&fixture.local), Ok(None), "nothing more is owed");
     fixture.store.0.lock().expect("fake lock").refuse_deletes = false;
-    assert_eq!(remove(&fixture, Scope::Everything), Ok(0), "Retry finishes");
+    assert_eq!(
+        remove(&fixture, Scope::Everything),
+        Ok(gone()),
+        "Retry finishes"
+    );
 }
 
 #[test]
@@ -136,35 +283,46 @@ fn a_running_claude_code_keeps_its_folder_and_is_named() {
     let fixture = profile_in_use("uninstall-claude");
     let running = File::create(fixture.local.join(CLAUDE_CODE_LOCK)).expect("lock");
     running.try_lock().expect("another brain's lock");
+    plant(&fixture.store, &unrecorded());
 
     assert_eq!(
         remove(&fixture, Scope::Everything),
-        Err(Stopped::Left(only(&[Category::ClaudeSignIn])))
+        Ok(Left {
+            remaining: only(&[Category::ClaudeSignIn]),
+            others: 1,
+            owed: false,
+        }),
+        "the sign-ins it has no record of are still told"
     );
 
     assert!(fixture.local.join(CLAUDE_CODE_DIR).exists());
     assert!(fixture.local.join(STORE_FILE).exists());
 }
 
+/// The process ends once the erase is recorded, before it deletes anything but the connections.
+fn cut_short(fixture: &Fixture) {
+    let crashed = panic::catch_unwind(AssertUnwindSafe(|| {
+        uninstall(
+            &fixture.lock,
+            &fixture.profile,
+            Scope::Everything,
+            || Ok((fixture.store.clone(), PasteStage::Shared)),
+            SERVICE,
+            || panic!("the process ended"),
+        )
+    }));
+    assert!(crashed.is_err(), "the erase stopped halfway");
+    assert!(matches!(owed(&fixture.local), Ok(Some(_))), "it stays owed");
+}
+
 #[test]
 fn a_crash_after_the_box_was_ticked_is_finished_by_a_start_or_another_uninstall() {
     for again in [true, false] {
         let fixture = profile_in_use(&format!("uninstall-crash-{again}"));
-        let crashed = panic::catch_unwind(AssertUnwindSafe(|| {
-            uninstall(
-                &fixture.lock,
-                &fixture.profile,
-                Scope::Everything,
-                || Ok((fixture.store.clone(), PasteStage::Shared)),
-                SERVICE,
-                || panic!("the process ended"),
-            )
-        }));
-        assert!(crashed.is_err(), "the erase stopped halfway");
-        assert!(matches!(owed(&fixture.local), Ok(Some(_))), "it stays owed");
+        cut_short(&fixture);
 
         if again {
-            assert_eq!(remove(&fixture, Scope::Everything), Ok(0));
+            assert_eq!(remove(&fixture, Scope::Everything), Ok(gone()));
             assert!(!fixture.local.exists());
         } else {
             assert_eq!(erase(&fixture), Remaining::default());
@@ -174,16 +332,123 @@ fn a_crash_after_the_box_was_ticked_is_finished_by_a_start_or_another_uninstall(
     }
 }
 
+/// The next start finishes it, and the person who left the box empty is told so.
+#[test]
+fn an_empty_box_leaves_an_owed_erase_owed_and_says_so() {
+    let fixture = profile_in_use("uninstall-owed");
+    cut_short(&fixture);
+    let before = (data(&fixture), owed(&fixture.local));
+
+    assert_eq!(
+        remove(&fixture, Scope::Connections),
+        Ok(Left {
+            owed: true,
+            ..Left::default()
+        })
+    );
+
+    assert_eq!((data(&fixture), owed(&fixture.local)), before);
+    assert_eq!(erase(&fixture), Remaining::default());
+    assert_eq!(names(&fixture.local), [CLAUDE_CODE_LOCK, SESSION_LOCK]);
+}
+
+/// The store brings a deleted key back after an uninstall that proved it gone was cut short.
+#[test]
+fn a_key_that_came_back_after_the_proof_is_checked_again() {
+    for recorded in [true, false] {
+        let fixture = profile_in_use(&format!("uninstall-back-{recorded}"));
+        let anchor = fixture.local.with_file_name(HOST_ANCHOR_DIR);
+        private_dirs(&anchor).expect("anchor folder");
+        fs::write(anchor.join("host.anchor"), [7; 32]).expect("anchor");
+        let snapshot = fixture.store.0.lock().expect("fake lock").values.clone();
+        let mine = fixture.store.names();
+        cut_short(&fixture);
+        fixture.store.rollback(&snapshot, &mine);
+        if !recorded {
+            fs::remove_file(fixture.local.join(AUTHORITY_FILE)).expect("its record is gone");
+        }
+        let before = data(&fixture);
+
+        let left = remove(&fixture, Scope::Everything);
+
+        if recorded {
+            assert_eq!(left, Ok(gone()));
+            assert_eq!(credentials(&fixture.store), 0);
+            assert!(!fixture.local.exists());
+        } else {
+            assert_eq!(left, Ok(stays(&[Category::Connections])));
+            assert_eq!(fixture.store.names(), mine, "whose they are isn't guessed");
+            assert_eq!(data(&fixture), before);
+            assert!(anchor.join("host.anchor").exists());
+        }
+    }
+}
+
+/// A key that comes back and won't go right after the check that let the rest go.
+#[test]
+fn chats_never_go_while_a_connection_is_reported_left() {
+    let fixture = profile_in_use("uninstall-one-check");
+    let snapshot = fixture.store.0.lock().expect("fake lock").values.clone();
+    let mine = fixture.store.names();
+    let looks = std::cell::Cell::new(0);
+    let left = uninstall(
+        &fixture.lock,
+        &fixture.profile,
+        Scope::Everything,
+        || {
+            looks.set(looks.get() + 1);
+            if looks.get() == 2 {
+                fixture.store.rollback(&snapshot, &mine);
+                fixture.store.0.lock().expect("fake lock").refuse_deletes = true;
+            }
+            Ok((fixture.store.clone(), PasteStage::Shared))
+        },
+        SERVICE,
+        || Ok(()),
+    )
+    .expect("it ran");
+    assert_eq!(
+        left.remaining.contains(Category::Connections),
+        fixture.local.join(STORE_FILE).exists()
+    );
+}
+
+/// The anchor's folder holds only what its owner put there, until someone else adds to it.
+#[test]
+fn only_the_anchors_own_files_leave_its_folder() {
+    let fixture = profile_in_use("uninstall-anchor");
+    let anchor = fixture.local.with_file_name(HOST_ANCHOR_DIR);
+    private_dirs(anchor.join("theirs")).expect("someone's folder");
+    let stage = format!("{}.part", "0a".repeat(16));
+    for name in ["host.anchor", &stage, "notes.part"] {
+        fs::write(anchor.join(name), [7; 32]).expect("a file");
+    }
+
+    assert_eq!(remove(&fixture, Scope::Everything), Ok(gone()));
+
+    assert_eq!(names(&anchor), ["notes.part", "theirs"]);
+}
+
+/// A generation name this profile's records don't have.
+fn unrecorded() -> String {
+    kumochi_protocol::constants::generation_target(SERVICE, "github", &"ab".repeat(16), 0)
+}
+
 #[test]
 fn another_profiles_connections_stay_with_their_anchor_and_are_counted() {
     let fixture = profile_in_use("uninstall-others");
     let anchor = fixture.local.with_file_name(HOST_ANCHOR_DIR);
     private_dirs(&anchor).expect("anchor folder");
-    let theirs =
-        kumochi_protocol::constants::generation_target(SERVICE, "github", &"ab".repeat(16), 0);
+    let theirs = unrecorded();
     plant(&fixture.store, &theirs);
 
-    assert_eq!(remove(&fixture, Scope::Everything), Ok(1));
+    assert_eq!(
+        remove(&fixture, Scope::Everything),
+        Ok(Left {
+            others: 1,
+            ..Left::default()
+        })
+    );
 
     assert_eq!(fixture.store.names(), [theirs]);
     assert!(anchor.exists());
@@ -224,22 +489,23 @@ fn the_uninstaller_removes_a_key_from_the_real_credential_manager() {
         .expect("a leftover capability");
     assert!(saved() > 0);
 
-    assert_eq!(crate::startup::uninstall(Scope::Connections), 0);
+    let done = Some(kumochi_protocol::constants::UNINSTALL_DONE);
+    assert_eq!(crate::startup::uninstall(Scope::Connections), done);
 
     assert_eq!(saved(), 0);
     let left = NativeCredentialStore.get(&capability).expect("a read");
     assert!(left.is_none(), "the leftover capability");
     assert!(local.join(AUTHORITY_FILE).exists(), "the profile stays");
-    assert_eq!(crate::startup::uninstall(Scope::Everything), 0);
+    assert_eq!(crate::startup::uninstall(Scope::Everything), done);
     assert!(!local.exists());
 }
 
-#[test]
-fn a_profile_that_was_never_opened_leaves_no_folder_behind() {
-    let scratch = Scratch::trusted("uninstall-unused");
+/// A profile with nothing in it but its lock.
+fn never_opened(name: &str) -> Fixture {
+    let scratch = Scratch::trusted(name);
     let local = scratch.dir().join("local");
     private_dirs(&local).expect("product folder");
-    let fixture = Fixture {
+    Fixture {
         profile: Profile {
             settings: Settings::Apart(scratch.dir().join("roaming")),
             claude: local.clone(),
@@ -248,9 +514,14 @@ fn a_profile_that_was_never_opened_leaves_no_folder_behind() {
         store: FakeStore::default(),
         local,
         scratch,
-    };
+    }
+}
 
-    assert_eq!(remove(&fixture, Scope::Connections), Ok(0));
+#[test]
+fn a_profile_that_was_never_opened_leaves_no_folder_behind() {
+    let fixture = never_opened("uninstall-unused");
+
+    assert_eq!(remove(&fixture, Scope::Connections), Ok(gone()));
 
     assert!(!fixture.local.exists());
 }

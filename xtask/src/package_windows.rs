@@ -6,8 +6,8 @@ use crate::notices::SHIPPED_PACKAGES;
 use anyhow::{Context as _, Result, bail, ensure};
 use kumochi_protocol::constants::{
     BRAIN_EXE, DISPLAY_NAME, DOCUMENTS, FORGET_CONTAINERS_ARG, GATE_EDITION, NSH_SHELL_EXE,
-    ProductIdentity, SHELL_EXE, UNINSTALL_ARG, UNINSTALL_DELETE, UNINSTALL_KEEP, UNINSTALL_LEFT,
-    UNINSTALL_OPEN, UNINSTALL_OTHERS,
+    ProductIdentity, SHELL_EXE, UNINSTALL_ARG, UNINSTALL_DELETE, UNINSTALL_DONE, UNINSTALL_KEEP,
+    UNINSTALL_OPEN, UNINSTALL_OTHERS, UNINSTALL_OWED,
 };
 use kumochi_protocol::voice::{NATIVE_FILES, VoicePart};
 
@@ -121,7 +121,8 @@ fn package(root: &Path, output: &Path) -> Result<Sizes> {
         .arg(format!("/DUNINSTALL_DELETE={UNINSTALL_DELETE}"))
         .arg(format!("/DUNINSTALL_OPEN={UNINSTALL_OPEN}"))
         .arg(format!("/DUNINSTALL_OTHERS={UNINSTALL_OTHERS}"))
-        .arg(format!("/DUNINSTALL_LEFT={UNINSTALL_LEFT}"))
+        .arg(format!("/DUNINSTALL_OWED={UNINSTALL_OWED}"))
+        .arg(format!("/DUNINSTALL_DONE={UNINSTALL_DONE}"))
         .arg(format!("/DPAYLOAD_BYTES={staged}"))
         .arg(format!("/DVERSION={}", env!("CARGO_PKG_VERSION")))
         .arg(format!(
@@ -274,7 +275,7 @@ mod tests {
         let define = format!("!define RUN_KEY \"{key}\"");
         assert!(script.lines().any(|line| line == define));
         let steps = [
-            "!insertmacro Payload RemoveFile",
+            "!insertmacro PayloadButBrain RemoveFile",
             "ReadRegStr $3 HKCU \"${RUN_KEY}\" \"${PRODUCT_NAME}\"",
             "!insertmacro SamePath '\"$INSTDIR\\${SHELL_EXE}\"' kept",
             "DeleteRegValue HKCU \"${RUN_KEY}\" \"${PRODUCT_NAME}\"",
@@ -333,8 +334,8 @@ mod tests {
         }
     }
 
-    /// The button in Installed apps runs Uninstall.exe, so it goes once the program has and before
-    /// that does.
+    /// The button in Installed apps runs Uninstall.exe, which asks the brain what's left, so both go
+    /// after it: a second try from there always has them.
     #[test]
     fn uninstall_removes_its_entry_before_the_uninstaller_it_runs() {
         let script = include_str!("../windows/installer.nsi");
@@ -342,12 +343,27 @@ mod tests {
             .split_once("Section \"Uninstall\"")
             .expect("the uninstaller's section");
         let found = [
-            "!insertmacro Payload RemoveFile",
+            "!insertmacro PayloadButBrain RemoveFile",
+            "FileOpen $0 \"$INSTDIR\\${BRAIN_EXE}\" a",
             "DeleteRegKey HKCU \"${ENTRY_KEY}\"",
+            "!insertmacro RemoveFile \"${BRAIN_EXE}\"",
             r#"Delete "$INSTDIR\${UNINSTALL_EXE}""#,
             r#"Delete "$INSTDIR\${INSTALL_RECORD}""#,
         ]
         .map(|step| uninstall.find(step).unwrap_or_else(|| panic!("no {step}")));
+        assert!(found.is_sorted(), "{found:?}");
+    }
+
+    /// An update that stops partway must not leave an old uninstaller with a new brain: it wouldn't
+    /// ask for the connections, or say they're left.
+    #[test]
+    fn an_update_replaces_the_uninstaller_before_the_program() {
+        let script = include_str!("../windows/installer.nsi");
+        let found = [
+            "!insertmacro ReplaceFile \"${UNINSTALL_EXE}\"",
+            "!insertmacro Payload ReplaceFile",
+        ]
+        .map(|step| script.find(step).unwrap_or_else(|| panic!("no {step}")));
         assert!(found.is_sorted(), "{found:?}");
     }
 

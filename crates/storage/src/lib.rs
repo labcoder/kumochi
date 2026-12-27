@@ -70,13 +70,13 @@ pub use platform::macos::{anchor_models_at, with_sync_root};
 #[cfg(windows)]
 pub use platform::windows::{
     AppDataError, GateRun, Left, Marker, PartialFile, PublishRefused, SQLITE_FILES, Today,
-    admit_leaf, check_leaf, check_model_final, claim_panics, create_model_dir, create_model_write,
-    discard_model, discard_model_partial, existing_product_folder, hold_chain, hold_file,
-    hold_model_creation, hold_or_create_plain, hold_plain, keep_model_final, known_folder,
-    local_app_data, mark, mark_len, marker, model_file, model_final, new_owner_only_dir,
-    open_model_write, owner_only_dir, private_dir, product_folder, publish_model,
-    remove_model_file, remove_model_tree, remove_tree, resume_model_write, roaming_app_data,
-    save_panic, unmark, user_sid, validate_model_path,
+    account_roaming_app_data, admit_leaf, check_leaf, check_model_final, claim_panics,
+    create_model_dir, create_model_write, discard_model, discard_model_partial,
+    existing_product_folder, hold_chain, hold_file, hold_model_creation, hold_or_create_plain,
+    hold_plain, keep_model_final, known_folder, local_app_data, mark, mark_len, marker, model_file,
+    model_final, new_owner_only_dir, open_model_write, owner_only_dir, private_dir, product_folder,
+    publish_model, remove_model_file, remove_model_tree, remove_tree, resume_model_write,
+    roaming_app_data, save_panic, unmark, user_sid, validate_model_path,
 };
 #[cfg(all(windows, any(test, feature = "test-support")))]
 pub use platform::windows::{DaclEntry, dacl_entries, dacl_sddl, set_dacl, set_junction};
