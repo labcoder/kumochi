@@ -215,6 +215,8 @@ Function ShowFolder
   Push "$(SetupHeading)"
   Call ShowPage
   !insertmacro PlaceControl $Page 1020 28 238 524 58
+  ; First in the page's order, so the folder field after it takes its caption as a name.
+  System::Call 'user32::SetWindowPos(p r1, p 0, i 0, i 0, i 0, i 0, i 0x13)'
   !insertmacro PlaceControl $Page 1001 451 254 88 28
   !insertmacro PlaceControl $Page 1023 28 313 524 16
   !insertmacro PlaceControl $Page 1024 28 329 524 16
@@ -467,11 +469,19 @@ FunctionEnd
     StrCpy $1 "$1$\r$\n- ${name}"
 !macroend
 
+; Shows a text, and keeps it for the last page unless that has one already.
+!macro Tell icon text
+  MessageBox MB_OK|${icon} "${text}" /SD IDOK
+  StrCmp $Reason "" 0 +2
+    StrCpy $Reason "${text}"
+!macroend
+
 Section "Uninstall"
   !insertmacro ReadRecord "$INSTDIR" refuse
   StrCmp $0 $LOCALAPPDATA 0 other_account
   StrCpy $2 0
   connections:
+  StrCpy $Reason ""
   !insertmacro RequireClosed "${SHELL_EXE}"
   !insertmacro RequireClosed "${BRAIN_EXE}"
   ; Only the brain knows what a profile holds, so this comes before any file goes. The brain checks
@@ -504,6 +514,7 @@ Section "Uninstall"
     StrCpy $5 0
     StrCpy $1 "$(UninstallUnknown)"
   ask:
+    StrCpy $Reason $1
     MessageBox MB_ABORTRETRYIGNORE|MB_ICONEXCLAMATION "$1$\r$\n$\r$\n$(UninstallChoices)" /SD IDABORT IDRETRY connections IDIGNORE remove
     Goto keep
   open:
@@ -554,14 +565,14 @@ Section "Uninstall"
   SetOutPath "$TEMP"
   RMDir "$INSTDIR"
   IntOp $0 $5 & ${UNINSTALL_OTHERS}
-  StrCmp $0 0 +2
-    MessageBox MB_OK|MB_ICONINFORMATION "$(UnrecordedSignIns)" /SD IDOK
+  StrCmp $0 0 +4
+    !insertmacro Tell MB_ICONINFORMATION "$(UnrecordedSignIns)"
   IntOp $0 $5 & ${UNINSTALL_OWED}
-  StrCmp $0 0 +3
-    MessageBox MB_OK|MB_ICONINFORMATION "$(EraseOwed)" /SD IDOK
+  StrCmp $0 0 +5
+    !insertmacro Tell MB_ICONINFORMATION "$(EraseOwed)"
     SetErrorLevel 2
   StrCmp $2 0 done
-    MessageBox MB_OK|MB_ICONEXCLAMATION "$(WorkerFoldersRemain)" /SD IDOK
+    !insertmacro Tell MB_ICONEXCLAMATION "$(WorkerFoldersRemain)"
     SetErrorLevel 2
     Goto done
   refuse:

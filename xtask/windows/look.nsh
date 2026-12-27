@@ -13,7 +13,7 @@ Var Heading
 ; The two buttons' words on the page that ends Setup or Uninstall.
 Var CancelText
 Var CloseText
-; Why it stopped, if a message said so.
+; Why it stopped, or what an uninstall left, if a message said so.
 Var Reason
 
 !macro Scale value result
@@ -67,12 +67,13 @@ Var Reason
   !endif
 !macroend
 
-; Draws a picture on the bitmap in $2. Goes to `missing` if it can't be read.
+; Draws a picture on the bitmap in $2. Goes to `missing` if it can't be read or drawn.
 !macro Draw file x y width height missing
   System::Call 'gdiplus::GdipCreateBitmapFromFile(w "${file}", *p .r3) i .r4'
   StrCmp $4 0 0 ${missing}
-  System::Call 'gdiplus::GdipDrawImageRectI(p r2, p r3, i ${x}, i ${y}, i ${width}, i ${height})'
+  System::Call 'gdiplus::GdipDrawImageRectI(p r2, p r3, i ${x}, i ${y}, i ${width}, i ${height}) i .r4'
   System::Call 'gdiplus::GdipDisposeImage(p r3)'
+  StrCmp $4 0 0 ${missing}
 !macroend
 
 ; `un` is "un." for Uninstall's copies of these functions, as NSIS wants, and empty for Setup's.
@@ -168,6 +169,8 @@ Function ${callback}
     System::Call 'dwmapi::DwmSetWindowAttribute(p $HWNDPARENT, i 20, *i 1, i 4)'
 
   ; The nearest size, and the larger one halfway: Windows draws a picture better smaller than larger.
+  ; NSIS says so and closes the window if it can't write one. Without this it would end with 0.
+  SetErrorLevel 2
   InitPluginsDir
   IntCmp $Dpi 120 medium 0 more
     !insertmacro Pictures 100 "${un}"
@@ -180,6 +183,7 @@ Function ${callback}
   large:
     !insertmacro Pictures 200 "${un}"
   extracted:
+  SetErrorLevel -1
   System::Call '*(i 1, p 0, i 0, i 0) p .r1'
   System::Call 'gdiplus::GdiplusStartup(*p .r2, p r1, p 0) i .r0'
   System::Free $1
@@ -247,10 +251,14 @@ Function ${un}ShowEnd
     Goto shown
   stopped:
     StrCpy $CancelText "$(CloseButton)"
-    GetDlgItem $1 $Page 1006
+  shown:
+  StrCmp $Reason "" no_reason
+    !insertmacro PlaceControl $Page 1006 28 176 524 164
+    ; NSIS's label on this page keeps to one line: WS_CHILD and SS_NOPREFIX alone let it wrap.
+    System::Call 'user32::SetWindowLongW(p r1, i -16, i 0x40000080)'
     SendMessage $1 ${WM_SETTEXT} 0 "STR:$Reason"
     ShowWindow $1 8
-  shown:
+  no_reason:
   ; Everything from the sky up, or a transparent label would keep its old words behind the new.
   System::Call 'user32::RedrawWindow(p $HWNDPARENT, p 0, p 0, i 0x185)'
 FunctionEnd

@@ -152,7 +152,8 @@ Windows' GDI+ puts them together at the display's scale. A new picture keeps its
 
 The last page's **Open Kumochi** box is ticked, and starts the shell when the person chooses Finish. It's the
 only program Setup starts; a silent Setup starts none. When Setup stops, that page gives the reason if it's known. It
-says the disk is full only when the files that are still missing need more room than is left.
+says the disk is full only when the files that are still missing need more room than is left. After an uninstall
+that left something, the last page repeats the first message that said so.
 
 Run `Uninstall.exe` from the installation directory to remove
 the files Setup owns and the profile's connections. The uninstaller refuses an absent or mismatched
