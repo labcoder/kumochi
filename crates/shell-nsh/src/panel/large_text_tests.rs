@@ -2745,6 +2745,25 @@ fn a_focused_local_model_stays_in_view_as_the_list_arrives() {
     }
 }
 
+#[test]
+fn privacy_names_the_saved_screenshot_recipient_only_while_allowed() {
+    let mut page = Saving::open(Section::Privacy, 520.0, 1.0);
+    for allowed in [false, true, false] {
+        page.show(move |s| {
+            let mut local = local_server(None);
+            let saved = local.saved.as_mut().expect("saved");
+            saved.pictures = allowed;
+            saved.model = LocalModelId::new("C:\\private\\mine.gguf").expect("id");
+            s.local = Some(Arc::new(local));
+        });
+        let shown = page.words().join("\n");
+        assert_eq!(shown.contains("mine.gguf"), allowed);
+        assert_eq!(shown.contains("127.0.0.1:11434"), allowed);
+        assert_eq!(shown.contains("keep them or pass them on"), allowed);
+        assert!(!shown.contains("private") && !shown.contains("nowhere else"));
+    }
+}
+
 /// The buttons of Privacy stay mounted, and so keep the focus, while the words of their rows change
 /// and while anything else in the shell does. Mutation: read the screen where a button is made.
 #[test]
@@ -2852,6 +2871,70 @@ fn the_suggested_models_are_picked_by_name() {
     assert!(words.contains(&unknown) && !words.contains(&catalog().get(Text::LocalFits)));
 }
 
+#[test]
+fn turning_screenshots_off_keeps_the_focused_switch_through_rechecks() {
+    use kumochi_protocol::message::{LocalServerState, LocalServerView};
+
+    if !kumochi_shell_core::platform::CAPTURES_DISPLAYS {
+        return;
+    }
+    let mut page = Saving::open(Section::Models, 520.0, 1.0);
+    let name = catalog().get(Text::LocalPictures);
+    let server = |pictures| LocalServer {
+        address: local_address(),
+        model: LocalModelId::new("eyes").expect("id"),
+        pictures,
+    };
+    let show = |page: &mut Saving, pictures, state| {
+        page.prefs.set_local_server(Some(LocalServerView {
+            server: server(pictures),
+            state,
+        }));
+        let local = page.prefs.local_section();
+        page.show(move |s| s.local = Some(Arc::new(local)));
+    };
+    let ready = LocalServerState::Ready { pictures: true };
+    show(&mut page, true, ready.clone());
+    let switch = page.named(AccessibilityRole::Switch, &name).0;
+    let at = page.page.bounds(switch).expect("mounted");
+    page.page
+        .core
+        .set_input_modality(nsh_core::platform::InputModality::Keyboard);
+    page.focus(switch);
+    assert_eq!(
+        page.press_local(switch),
+        [LocalPress::Pictures(server(false))]
+    );
+    for _ in 0..2 {
+        show(&mut page, false, LocalServerState::Checking);
+        let words = page.words();
+        assert!(words.contains(&name));
+        assert!(!words.contains(&catalog().get(Text::LocalPicturesUnknown)));
+        let (same, now) = page.named(AccessibilityRole::Switch, &name);
+        assert_eq!((same, now.state.disabled), (switch, false));
+        assert_eq!(now.state.checked, Some(Checked::False));
+        assert_eq!(page.page.bounds(switch), Some(at));
+        let ring = page.page.items.iter().rev().find_map(|item| match item {
+            MountItem::ViewStyle { id, style } if *id == switch => Some(style.outline),
+            _ => None,
+        });
+        assert!(ring.is_some_and(|ring| ring.is_visible()));
+        assert_eq!(page.press_local(switch), []);
+        show(&mut page, false, ready.clone());
+        assert_eq!(page.named(AccessibilityRole::Switch, &name).0, switch);
+        assert_eq!(
+            page.press_local(switch),
+            [LocalPress::Pictures(server(true))]
+        );
+    }
+    show(
+        &mut page,
+        false,
+        LocalServerState::Ready { pictures: false },
+    );
+    assert!(!page.words().contains(&name));
+}
+
 /// The screenshots switch asks of the server and model it was shown for. Another gets a switch of
 /// its own, and a press on the old one asks nothing. A yes can be taken back whatever the model reads.
 /// A build that sends the server no pictures has no switch and doesn't speak of screenshots.
@@ -2884,7 +2967,7 @@ fn a_screenshots_switch_answers_only_for_its_own_model() {
             page.show(move |s| {
                 s.local = Some(Arc::new(LocalSection {
                     saved: Some(shown),
-                    text_only,
+                    picture_note: text_only.then_some(Text::LocalPicturesTextOnly),
                     ..local_server(None)
                 }));
             });
@@ -2915,6 +2998,17 @@ fn a_screenshots_switch_answers_only_for_its_own_model() {
     let words = page.words();
     assert!(words.contains(&catalog().get(Text::LocalSwitching)));
     assert!(!words.iter().any(|said| said.contains("creenshots")));
+    for note in [Text::LocalPicturesTextOnly, Text::LocalPicturesUnknown] {
+        page.show(move |s| {
+            s.local = Some(Arc::new(LocalSection {
+                pictures: false,
+                picture_note: Some(note),
+                ..local_server(None)
+            }));
+        });
+        let words = page.words();
+        assert!(words.contains(&catalog().get(note)) && !words.contains(&name));
+    }
 }
 
 /// Someone who looks for a server stays where they pressed: Enter keeps the focus in the address, and

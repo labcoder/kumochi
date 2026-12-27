@@ -37,7 +37,9 @@ const MAX_ROWS: usize = 64;
 pub(super) struct LocalServer {
     endpoint: LoopbackEndpoint,
     model: LocalModelId,
-    /// Its saver says its model takes pictures, and its list didn't say it reads text alone.
+    /// The server confirmed image input, independently of the user's permission.
+    vision: bool,
+    /// Both the server and the user said yes.
     pictures: bool,
     /// Its model's context size, when its list gives one; a run asks for it otherwise.
     context: Option<u32>,
@@ -403,11 +405,12 @@ impl Brain {
         let state = match self.coordinator.availability_of(ConnectionKind::LocalChat) {
             _ if self.local.check.is_some() => LocalServerState::Checking,
             Availability::Finding => LocalServerState::Checking,
-            Availability::Ready(ready) => LocalServerState::Ready {
-                pictures: ready
-                    .images
+            Availability::Ready(_) => LocalServerState::Ready {
+                pictures: self
+                    .local
+                    .server
                     .as_ref()
-                    .is_some_and(|images| !images.is_empty()),
+                    .is_some_and(|server| server.vision),
             },
             Availability::Unavailable(reason) => LocalServerState::Unavailable(reason.clone()),
         };
@@ -452,7 +455,7 @@ impl Brain {
         let (endpoint, model) = (saved.endpoint, saved.model.clone());
         let task = tokio::spawn(async move {
             let budget = Budget::default();
-            let result = catalog::lists(endpoint, &probe, &budget, &model).await;
+            let result = catalog::check(endpoint, &probe, &budget, &model).await;
             events.send(Event::LocalChecked { generation, result }).ok();
         });
         self.local.check = Some(LocalCheck {
@@ -461,24 +464,33 @@ impl Brain {
             fence,
             task,
         });
+        if unchanged && !pictures {
+            return self.withdraw_local_pictures(link);
+        }
         if unchanged {
-            // Pictures turned off stop at once; turned on, they wait for the list.
-            let server = self.local.server.as_mut().expect("an unchanged server");
-            if server.pictures && !pictures {
-                server.pictures = false;
-                let ready = server.ready();
-                return self.report_local(Availability::Ready(ready), link);
-            }
             return Ok(());
         }
         self.local.retire();
         self.report_local(Availability::Finding, link)
     }
 
-    /// A check's answer, taken once: an answer for a check that ended or was replaced changes
-    /// nothing. A listed model makes the server Ready with the context size its list gives, taking
-    /// pictures only when its saver says so and its list doesn't say it reads text alone; anything
-    /// else retires it.
+    pub(super) fn withdraw_local_pictures(
+        &mut self,
+        link: Option<&mut Link<'_, '_>>,
+    ) -> Result<(), Full> {
+        if let Some(check) = &mut self.local.check {
+            check.saved.pictures = false;
+        }
+        if let Some(server) = self.local.server.as_mut().filter(|server| server.pictures) {
+            server.vision = false;
+            server.pictures = false;
+            let ready = server.ready();
+            self.report_local(Availability::Ready(ready), link)?;
+        }
+        Ok(())
+    }
+
+    /// Only the current check counts. A model needs both permission and confirmed image input.
     pub(super) fn local_checked(
         &mut self,
         generation: u64,
@@ -508,24 +520,26 @@ impl Brain {
         let reason = match result {
             Ok((Listed::No, _)) => ErrorKey::LocalModelGone.into(),
             Ok((listed, context)) => {
-                let pictures = saved.pictures && listed == Listed::Yes;
+                let vision = listed == Listed::Yes;
+                let pictures = saved.pictures && vision && !self.changing_local_server();
                 let server = match self
                     .local
                     .server
                     .as_mut()
                     .filter(|server| server.is(&saved))
                 {
-                    Some(server) if server.pictures == pictures => {
-                        server.context = context;
-                        return Ok(());
-                    }
                     Some(server) => {
-                        (server.pictures, server.context) = (pictures, context);
+                        (server.vision, server.context) = (vision, context);
+                        if server.pictures == pictures {
+                            return Ok(());
+                        }
+                        server.pictures = pictures;
                         server
                     }
                     None => self.local.server.insert(LocalServer {
                         endpoint: saved.endpoint,
                         model: saved.model,
+                        vision,
                         pictures,
                         context,
                         fence,
@@ -564,6 +578,7 @@ impl Brain {
         link: Option<&mut Link<'_, '_>>,
     ) -> Result<Cancel, Full> {
         let (model, inputs) = (local.model.clone(), self.inputs_tx.clone());
+        let picture = local.screen;
         let (answer, asked) = oneshot::channel();
         if self.local.server.is_some() {
             answer.send(self.asked(&local)).ok();
@@ -577,16 +592,18 @@ impl Brain {
             let said = match asked.await {
                 Ok(Ok((endpoint, fence, listed))) => {
                     let budget = Budget::default();
-                    let said = catalog::sized(endpoint, &fence, &budget, &model, listed).await;
+                    let said =
+                        catalog::sized(endpoint, &fence, &budget, &model, listed, picture).await;
                     said.map_err(Failure::user_error)
                 }
                 Ok(Err(reason)) => Err(reason),
                 Err(_) => Err(ErrorKey::LocalMoved.into()),
             };
-            let served = said.map(|(name, size, thinking)| Served {
+            let served = said.map(|(name, size, thinking, vision)| Served {
                 name,
                 window: Window::of(size),
                 thinking,
+                vision,
             });
             inputs.send(Input::LocalSized { key, served }).ok();
         });
@@ -657,6 +674,7 @@ impl Brain {
             .insert(LocalServer {
                 endpoint,
                 model,
+                vision: false,
                 pictures: false,
                 context: Some(context),
                 fence: Fence::default(),
@@ -668,6 +686,7 @@ impl Brain {
                 name: server.model.clone(),
                 window: Window::of(server.context),
                 thinking: crate::connections::chat::request::Thinking::Unsaid,
+                vision: false,
             }),
             ..server.arrival()
         });

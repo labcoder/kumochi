@@ -110,7 +110,6 @@ impl Receiver {
 
     pub(in crate::runtime) async fn receive(
         &mut self,
-        id: Attempt,
         input: &mut (impl AsyncRead + Unpin),
         open: impl FnOnce(&mut [u8; BODY_LEN]) -> Result<(), OpenError>,
     ) -> Result<(), Ended> {
@@ -119,7 +118,7 @@ impl Receiver {
         {
             let inbox = self.inbox.upgrade().ok_or(Ended::Lost)?;
             let mut frame = inbox.try_lock().map_err(|_| Ended::Lost)?;
-            if id != self.id || !matches!(*frame, Frame::Empty) {
+            if !matches!(*frame, Frame::Empty) {
                 return Err(Ended::Broken("unexpected key delivery"));
             }
             *frame = Frame::Receiving;

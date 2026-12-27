@@ -107,7 +107,9 @@ async fn closed_speech_waits_across_live_data_credits_then_dispatches_once() {
         "0 text Plain.\n",
         r#"0 step {"records":[{"begin":{"v":1,"scene":"diagram","surface":"overlay","alt":""}},"#,
         r#"{"step":{"id":"s1","start":"speech","say":"Narration.","put":[{"shape":{"id":"a","#,
-        r#""kind":"rect","box":[0,0,10,10]}}]}},{"end":{}}]}"#,
+        r#""kind":"rect","box":[0,0,10,10]}}]}},"#,
+        r#"{"step":{"id":"s2","start":"speech","say":"Next.","put":[{"shape":{"id":"b","#,
+        r#""kind":"rect","box":[20,0,10,10]}}]}},{"end":{}}]}"#,
     );
     brain.engine = Box::new(DrawThenFinish(Fixture::parse(script).unwrap()));
     enable_spoken(&mut brain);
@@ -158,8 +160,7 @@ async fn closed_speech_waits_across_live_data_credits_then_dispatches_once() {
                 last,
             })
         };
-        let (mut scene, mut committed, mut announced, mut scene_ended) =
-            (None, false, false, false);
+        let (mut scene, mut committed, mut announced, mut scene_ended) = (None, 0, 0, false);
         let (mut hint_on, mut reply_bytes, mut hint_end) = (false, 0, None);
         let mut written = false;
         let mut plain_pcm = Vec::new();
@@ -211,15 +212,15 @@ async fn closed_speech_waits_across_live_data_credits_then_dispatches_once() {
                         (owner, index, speech),
                         (
                             run,
-                            0,
+                            committed,
                             Some(SpeechPromise {
                                 output_generation: output,
-                                segment: key.segment
+                                segment: SegmentId(committed + 1)
                             })
                         )
                     );
                     assert_eq!(scene, Some(id));
-                    assert!(!std::mem::replace(&mut committed, true));
+                    committed += 1;
                 }
                 DataToShell::SegmentQueued {
                     run: owner,
@@ -228,22 +229,22 @@ async fn closed_speech_waits_across_live_data_credits_then_dispatches_once() {
                     start,
                     output_generation,
                 } => {
-                    assert!(committed);
+                    assert!(committed > announced);
                     let id = scene.expect("commit precedes its speech");
                     assert_eq!(
                         (owner, segment, step, start, output_generation),
                         (
                             run,
-                            key.segment,
+                            SegmentId(announced + 1),
                             Some(StepRef {
                                 scene: id,
-                                index: 0
+                                index: announced
                             }),
                             SegmentStart::Speech,
                             output
                         )
                     );
-                    assert!(!std::mem::replace(&mut announced, true));
+                    announced += 1;
                 }
                 DataToShell::SceneEnd {
                     run: owner,
@@ -255,7 +256,7 @@ async fn closed_speech_waits_across_live_data_credits_then_dispatches_once() {
                 }
                 DataToShell::ReplyWritten { run: owner } => {
                     assert_eq!(owner, run);
-                    assert!(announced && scene_ended, "after the last step");
+                    assert_eq!((committed, announced, scene_ended), (2, 2, true));
                     assert!(!std::mem::replace(&mut written, true));
                 }
                 DataToShell::SpeechPcm(SpeechPcm {
@@ -323,7 +324,34 @@ async fn closed_speech_waits_across_live_data_credits_then_dispatches_once() {
             shell.data().await,
             pcm(key.segment, 1, Vec::new(), Some(240))
         );
+        assert!(
+            timeout(Duration::from_millis(100), shell.data())
+                .await
+                .is_err()
+        );
         shell.send(&retire(key.segment, 240)).await;
+        let next = SpeechDispatch {
+            segment: SegmentId(2),
+            ..key
+        };
+        shell
+            .send(&ControlToBrain::SpeechDecision(next, SpeechDecision::Allow))
+            .await;
+        assert_eq!(
+            shell.control().await,
+            Some(ControlToShell::SpeechDecisionTaken(next))
+        );
+        assert_eq!(
+            timeout(Duration::from_secs(5), shell.data())
+                .await
+                .expect("Allow releases the prepared step"),
+            pcm(next.segment, 0, vec![0; 240], None)
+        );
+        assert_eq!(
+            shell.data().await,
+            pcm(next.segment, 1, Vec::new(), Some(240))
+        );
+        shell.send(&retire(next.segment, 240)).await;
         assert_eq!(shell.state().await, (run, Phase::Done));
         assert_eq!(shell.data().await, DataToShell::RunEnd { run });
         drop(shell);

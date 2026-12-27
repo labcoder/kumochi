@@ -25,7 +25,7 @@ use std::io::{self, Read, Write};
 use std::sync::mpsc as std_mpsc;
 use std::time::Duration;
 
-use kumochi_protocol::constants::{BRIDGE_LOG, BRIDGE_PIPE, OBJECT_PREFIX};
+use kumochi_protocol::constants::BRIDGE_LOG;
 use kumochi_protocol::frame::{self, Pipe};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt as _};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -97,15 +97,9 @@ pub fn serve(launch: &str) -> Result<(), BridgeError> {
     {
         return Err(BridgeError::Launch);
     }
-    let session = platform::session_id().map_err(BridgeError::Connect)?;
-    let name = pipe_name(session, launch);
+    let name = platform::claude::bridge::name(launch).map_err(BridgeError::Connect)?;
     let own = std::env::current_exe().map_err(BridgeError::Connect)?;
     run(|| connect(&name, &own), io::stdin(), io::stdout())
-}
-
-/// The launch's pipe, for one Windows session and the launch's 32 hex digits.
-fn pipe_name(session: u32, launch: &str) -> String {
-    format!(r"\\.\pipe\{OBJECT_PREFIX}-{session}-{BRIDGE_PIPE}-{launch}")
 }
 
 /// Runs the relay between `stdin`, `stdout` and the pipe `open` gives. Nothing here waits on

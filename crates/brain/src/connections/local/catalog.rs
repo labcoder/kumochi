@@ -4,7 +4,7 @@
 //! Ollama too old to answer. Before each run also Ollama's `GET /api/tags`, which says whether a model
 //! runs on Ollama's servers instead, its `GET /api/ps`, which says a loaded model's context size, the
 //! empty `POST /api/chat` that loads one, by a name Ollama runs only on this computer, and the
-//! `POST /api/show` that says whether it can answer without thinking first. Settings
+//! `POST /api/show` that says whether it sees images and can answer without thinking first. Settings
 //! reads the first two lists for the user to pick from. No credential or word of the user's is sent,
 //! and no id, byte or status text is logged or kept. See docs/development/engines.md, "The local server's check".
 
@@ -38,16 +38,46 @@ pub(crate) const MAX_CATALOG_BYTES: usize = 1 << 20;
 /// The most entries the list may hold, counted before any is skipped [guess].
 pub(crate) const MAX_LISTED: usize = 1024;
 
-/// What the list says of the saved model.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What the list says of the saved model, least permission first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Listed {
     /// Not listed by its exact id.
     No,
     /// Listed, with `architecture.input_modalities` naming no `image`, or an `architecture` that
     /// breaks its shape, on any of its entries.
     TextOnly,
-    /// Listed, with nothing saying it can't see.
+    /// Listed without input modalities.
+    Unknown,
+    /// Explicitly accepts images.
     Yes,
+}
+
+/// Only the saved model gets an Ollama capability check, within the list's deadline.
+pub(crate) async fn check(
+    endpoint: LoopbackEndpoint,
+    fence: &Fence,
+    budget: &Budget,
+    model: &LocalModelId,
+) -> Result<(Listed, Option<u32>), Failure> {
+    let by = Instant::now() + CATALOG_DEADLINE;
+    let (mut vision, context) = lists(endpoint, fence, budget, by, model).await?;
+    if vision == Listed::Unknown && !cloud_named(model) {
+        let tags = asked::<Tags>(endpoint, fence, budget, by, Ask::Get("/api/tags")).await;
+        if optional(tags)?.and_then(|tags| tags.remote(model)) == Some(false)
+            && let Ok(name) = local_only(model)
+            && let Some((_, true)) = optional(shown(endpoint, fence, budget, by, &name).await)?
+        {
+            vision = Listed::Yes;
+        }
+    }
+    Ok((vision, context))
+}
+
+fn optional<T>(answer: Result<T, Failure>) -> Result<Option<T>, Failure> {
+    match answer {
+        Err(failure @ (Failure::Retired | Failure::Spent)) => Err(failure),
+        other => Ok(other.ok()),
+    }
 }
 
 /// What the server at `endpoint` lists for `model`, by its exact id, and the context size its list
@@ -57,13 +87,13 @@ pub(crate) enum Listed {
 /// Why the list wasn't read; see [`Failure`]. A revoked fence ends it as [`Failure::Retired`].
 /// [`Failure::OldOllama`] for a listed model on an Ollama that's [`too_old`], which only a server whose
 /// list gives no size is asked about, since Ollama's never does.
-pub(crate) async fn lists(
+async fn lists(
     endpoint: LoopbackEndpoint,
     fence: &Fence,
     budget: &Budget,
+    by: Instant,
     model: &LocalModelId,
 ) -> Result<(Listed, Option<u32>), Failure> {
-    let by = Instant::now() + CATALOG_DEADLINE;
     let entries = listed(endpoint, fence, budget, by).await?;
     let Some(entry) = entries.iter().find(|entry| entry.id == model.as_str()) else {
         return Ok((Listed::No, None));
@@ -71,12 +101,7 @@ pub(crate) async fn lists(
     if entry.context.is_none() && too_old(endpoint, fence, budget, by, model).await? {
         return Err(Failure::OldOllama);
     }
-    let listed = if entry.text_only {
-        Listed::TextOnly
-    } else {
-        Listed::Yes
-    };
-    Ok((listed, entry.context))
+    Ok((entry.vision, entry.context))
 }
 
 /// Whether the server is an Ollama older than [`OLDEST_OLLAMA`]. Other servers answer Ollama's paths
@@ -169,7 +194,7 @@ pub(crate) async fn offers(
             .is_some_and(|away| away.contains(model.as_str()) || cloud_named(&model));
         Some(Offered {
             model,
-            text_only: entry.text_only,
+            text_only: entry.vision == Listed::TextOnly,
             remote,
         })
     });
@@ -177,11 +202,11 @@ pub(crate) async fn offers(
 }
 
 /// The name a run asks the server at `endpoint` for `model` by, the context size it runs it with, and
-/// what the run says of thinking, asked before the run sends it anything.
+/// what the run says of thinking and whether its picture can go, asked before sending turn data.
 ///
 /// Ollama can be told to pass a model on to its own servers at any time, so there the name is one it
 /// refuses to pass on, [`local_only`]; any other server gets the model's id. The size is the one its
-/// list gave, `listed`, or what Ollama's `/api/ps` says of the loaded model, once an empty chat has
+/// list gave, `context`, or what Ollama's `/api/ps` says of the loaded model, once an empty chat has
 /// loaded one that wasn't. The turn would load it anyway, with the same options, so with the same size.
 /// `None` when no size is given. All of it, the load included, has as long as a server has to start the
 /// turn itself, [`FIRST_OUTPUT`].
@@ -194,14 +219,20 @@ pub(crate) async fn offers(
 /// so is taken for Ollama, [`Failure::Unlisted`] for one `/api/tags` doesn't list and
 /// [`Failure::Protocol`] when that can't be read. Otherwise as [`lists`], when the server wasn't
 /// reached, didn't finish an answer, or refused to load the model.
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "only a pictured run needs a vision check"
+)]
 pub(crate) async fn sized(
     endpoint: LoopbackEndpoint,
     fence: &Fence,
     budget: &Budget,
     model: &LocalModelId,
-    listed: Option<u32>,
-) -> Result<(LocalModelId, Option<u32>, Thinking), Failure> {
+    context: Option<u32>,
+    picture: bool,
+) -> Result<(LocalModelId, Option<u32>, Thinking, bool), Failure> {
     let by = Instant::now() + FIRST_OUTPUT;
+    let check_by = || by.min(Instant::now() + CATALOG_DEADLINE);
     let tags = asked::<Tags>(endpoint, fence, budget, by, Ask::Get("/api/tags")).await;
     let remote = known(tags)?.map(|tags| tags.remote(model));
     if remote == Some(Some(true)) {
@@ -209,14 +240,20 @@ pub(crate) async fn sized(
     }
     let running = known(loaded(endpoint, fence, budget, by, model).await)?;
     match remote {
-        None if running.is_none() => return Ok((model.clone(), listed, Thinking::Unsaid)),
+        None if running.is_none() => {
+            let sees = |entry: &Entry| entry.id == model.as_str() && entry.vision == Listed::Yes;
+            let vision = picture
+                && optional(listed(endpoint, fence, budget, check_by()).await)?
+                    .is_some_and(|entries| entries.iter().any(sees));
+            return Ok((model.clone(), context, Thinking::Unsaid, vision));
+        }
         None => return Err(Failure::Protocol),
         Some(None) => return Err(Failure::Unlisted),
         Some(_) if cloud_named(model) => return Err(Failure::Remote),
         Some(_) => {}
     }
     let name = local_only(model)?;
-    let mut size = listed.or(running.flatten());
+    let mut size = context.or(running.flatten());
     if size.is_none() && running.is_some() {
         let empty = serde_json::json!({ "model": name.as_str(), "messages": [] }).to_string();
         let load = Ask::Post("/api/chat", empty);
@@ -226,8 +263,14 @@ pub(crate) async fn sized(
         }
         size = known(loaded(endpoint, fence, budget, by, model).await)?.flatten();
     }
-    let thinking = thinking(endpoint, fence, budget, by, &name).await?;
-    Ok((name, size.filter(|&size| size > 0), thinking))
+    let by = if picture { check_by() } else { by };
+    let answer = shown(endpoint, fence, budget, by, &name).await;
+    let (thinking, vision) = if picture {
+        optional(answer)?.unwrap_or((Thinking::Unsaid, false))
+    } else {
+        answer?
+    };
+    Ok((name, size.filter(|&size| size > 0), thinking, vision))
 }
 
 /// What a run says of thinking to the Ollama at `endpoint`, which runs the model as `name`.
@@ -236,30 +279,40 @@ pub(crate) async fn sized(
 /// it's told, but only where its `/api/show` lists `false` among the model's thinking values: a model
 /// that can't stop, told to, can put its thoughts in the answer instead. A server that doesn't say, as
 /// Ollama before 0.34.3 doesn't, or refuses the question, is told nothing.
-async fn thinking(
+async fn shown(
     endpoint: LoopbackEndpoint,
     fence: &Fence,
     budget: &Budget,
     by: Instant,
     name: &LocalModelId,
-) -> Result<Thinking, Failure> {
+) -> Result<(Thinking, bool), Failure> {
     let named = serde_json::json!({ "model": name.as_str() }).to_string();
-    match asked::<Shown>(endpoint, fence, budget, by, Ask::Post("/api/show", named)).await {
-        Ok(Shown {
-            thinking: Some(can),
-        }) if can.values.contains(&false.into()) => Ok(Thinking::Off),
-        Ok(_) | Err(Failure::Refused { .. } | Failure::AuthRequired | Failure::Protocol) => {
-            Ok(Thinking::Unsaid)
+    let parse = |bytes: &[u8]| {
+        bytes.trim_ascii_start().strip_prefix(b"{")?;
+        serde_json::from_slice::<Shown>(bytes).ok()
+    };
+    let ask = Ask::Post("/api/show", named);
+    match answer(endpoint, fence, budget, by, ask, parse).await {
+        Ok(shown) => {
+            let off = shown
+                .thinking
+                .is_some_and(|can| can.values.contains(&false.into()));
+            let vision = shown.capabilities.iter().any(|cap| cap == "vision");
+            Ok((if off { Thinking::Off } else { Thinking::Unsaid }, vision))
+        }
+        Err(Failure::Refused { .. } | Failure::AuthRequired | Failure::Protocol) => {
+            Ok((Thinking::Unsaid, false))
         }
         Err(failure) => Err(failure),
     }
 }
 
-/// Ollama's `/api/show`: `{ "thinking": { "values": [false, true], … }, … }`, every other member
-/// ignored.
+/// Ollama's `/api/show`: only `thinking.values` and `capabilities` matter.
 #[derive(Deserialize)]
 struct Shown {
     thinking: Option<Values>,
+    #[serde(default)]
+    capabilities: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -496,7 +549,7 @@ struct Ids(Vec<Entry>);
 #[derive(PartialEq, Eq)]
 struct Entry {
     id: String,
-    text_only: bool,
+    vision: Listed,
     context: Option<u32>,
 }
 
@@ -505,7 +558,7 @@ impl fmt::Debug for Entry {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Entry")
             .field("id", &self.id.len())
-            .field("text_only", &self.text_only)
+            .field("vision", &self.vision)
             .field("context", &self.context)
             .finish()
     }
@@ -555,7 +608,7 @@ impl<'de> Visitor<'de> for EntryFields {
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Entry, A::Error> {
-        let (mut id, mut architecture, mut text_only) = (None, false, false);
+        let (mut id, mut architecture, mut vision) = (None, false, Listed::Unknown);
         let mut context = None;
         while let Some(key) = map.next_key::<String>()? {
             match key.as_str() {
@@ -566,7 +619,11 @@ impl<'de> Visitor<'de> for EntryFields {
                 }
                 "architecture" => {
                     let raw = map.next_value::<&RawValue>()?;
-                    text_only |= architecture || reads_text_alone(raw);
+                    vision = if architecture {
+                        Listed::TextOnly
+                    } else {
+                        modalities(raw)
+                    };
                     architecture = true;
                 }
                 "meta" => {
@@ -579,7 +636,7 @@ impl<'de> Visitor<'de> for EntryFields {
         }
         Ok(Entry {
             id: id.ok_or_else(|| de::Error::missing_field("id"))?,
-            text_only,
+            vision,
             context,
         })
     }
@@ -597,13 +654,12 @@ fn smaller(one: Option<u32>, other: Option<u32>) -> Option<u32> {
     one.into_iter().chain(other).min()
 }
 
-/// Whether an entry's `architecture` says its model reads text alone: modalities naming no
-/// `image`, or any shape but the documented one.
-fn reads_text_alone(architecture: &RawValue) -> bool {
-    !matches!(
-        serde_json::from_str::<Option<Architecture>>(architecture.get()),
-        Ok(None | Some(Architecture(None | Some(true))))
-    )
+fn modalities(architecture: &RawValue) -> Listed {
+    match serde_json::from_str::<Option<Architecture>>(architecture.get()) {
+        Ok(Some(Architecture(Some(true)))) => Listed::Yes,
+        Ok(None | Some(Architecture(None))) => Listed::Unknown,
+        _ => Listed::TextOnly,
+    }
 }
 
 /// Whether a list of strings holds `image`; nothing it reads is kept.
@@ -692,7 +748,7 @@ impl<'de> Visitor<'de> for Bounded {
             // the smallest context any gives.
             match kept.iter_mut().find(|known| known.id == entry.id) {
                 Some(known) => {
-                    known.text_only |= entry.text_only;
+                    known.vision = known.vision.min(entry.vision);
                     known.context = smaller(known.context, entry.context);
                 }
                 None => kept.push(entry),

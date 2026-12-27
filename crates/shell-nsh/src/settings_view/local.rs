@@ -82,6 +82,7 @@ pub(super) fn section(
     });
     let more = shown(screen, |local| local.more);
     let offered = shown(screen, |local| local.pictures);
+    let note = shown(screen, |local| local.picture_note);
     let (server, screenshots) = (press.clone(), press.clone());
     view()
         .gap(px(4.0))
@@ -107,6 +108,9 @@ pub(super) fn section(
                     .gap(px(4.0))
                     .child(caption(catalog().get(Text::LocalSwitching)))
                     .child(caption(catalog().with_app(Text::LocalUse)))
+                    .children((!offered).then(|| {
+                        line(move || note.get().flatten().map(|text| catalog().get(text)))
+                    }))
                     .children(offered.then(|| pictures(screen, server, screenshots.clone())))
             })
         }))
@@ -358,23 +362,23 @@ fn pictures(
         local.saved.as_ref().is_some_and(|saved| saved.pictures)
     });
     let given = move || given.get() == Some(true);
-    let blind = shown(screen, |local| local.text_only);
-    let blind = move || blind.get() == Some(true);
     let offline = move || screen.with(|screen| screen.appearance_generation.is_none());
-    let help = caption(move || {
-        catalog().get(if blind() {
-            Text::LocalPicturesTextOnly
-        } else {
-            Text::LocalPicturesHelp
-        })
+    let checking = shown(screen, |local| {
+        local.status == Some(LocalStatus::Text(Text::LocalChecking))
     });
+    let note = shown(screen, |local| local.picture_note);
+    let help =
+        caption(move || catalog().get(note.get().flatten().unwrap_or(Text::LocalPicturesHelp)));
     row(label.clone(), help, move |notes| {
         switch(
             label,
             given,
             // A yes given before the model was known to read text alone can still be taken back.
-            move || blind() && !given() || offline(),
+            move || note.get().flatten().is_some() && !given() || offline(),
             move |pictures| {
+                if pictures && checking.get_untracked() == Some(true) {
+                    return;
+                }
                 press(LocalPress::Pictures(LocalServer {
                     pictures,
                     ..server.clone()

@@ -304,6 +304,14 @@ impl Brain {
         });
     }
 
+    pub(super) fn changing_local_server(&self) -> bool {
+        self.local.saving
+            || self
+                .settings_ops
+                .iter()
+                .any(|queued| matches!(queued.change, Change::User(SettingsOp::SetLocalServer(_))))
+    }
+
     /// Stops superseded installs and manual loads at receipt, without reordering their replies.
     pub(super) fn queue_settings(
         &mut self,
@@ -311,6 +319,7 @@ impl Brain {
         link: Option<&mut Link<'_, '_>>,
     ) -> Result<(), super::Ended> {
         let off = op == SettingsOp::SetShowScreen(false);
+        let local = matches!(op, SettingsOp::SetLocalServer(_));
         let change = if matches!(op, SettingsOp::CancelVoiceInstall)
             && let Some(before) = self.fence_voice_installs()
         {
@@ -334,6 +343,9 @@ impl Brain {
         // going; the commit's withdrawal then finds nothing left to close.
         if off {
             self.show_screen_off(link)?;
+        } else if local {
+            self.withdraw_local_pictures(link)
+                .map_err(|_| super::Ended::Lost)?;
         }
         Ok(())
     }
@@ -376,19 +388,19 @@ impl Brain {
                 )?;
                 continue;
             }
-            // A server this build may not open is never saved.
-            if let Change::User(SettingsOp::SetLocalServer(Some(server))) = &change
-                && let Err(failure) = (self.local.endpoint)(server.address)
-            {
-                let reason = failure.user_error().key();
-                self.settled(epoch, Outcome::Refused(reason), link.as_deref_mut())?;
-                continue;
-            }
             let model = matches!(&change, Change::User(SettingsOp::SetDefaultModel(_)));
             let op = match &change {
                 Change::User(op) => Some(op.clone()),
                 _ => None,
             };
+            // A server this build may not open is never saved.
+            if let Some(SettingsOp::SetLocalServer(Some(server))) = &op
+                && let Err(failure) = (self.local.endpoint)(server.address)
+            {
+                let reason = failure.user_error().key();
+                self.refused_before_write(epoch, op.as_ref(), reason, link.as_deref_mut())?;
+                continue;
+            }
             if model {
                 self.holds
                     .invalidate(kumochi_protocol::message::HoldStatus::Failed(
@@ -524,11 +536,31 @@ impl Brain {
                     if let Some(write) = voice {
                         self.voice_written(write, Err(error.key()), link.as_deref_mut())?;
                     }
-                    self.settled(epoch, Outcome::Refused(error.key()), link.as_deref_mut())?;
+                    self.refused_before_write(
+                        epoch,
+                        op.as_ref(),
+                        error.key(),
+                        link.as_deref_mut(),
+                    )?;
                 }
             }
         }
         Ok(())
+    }
+
+    fn refused_before_write(
+        &mut self,
+        epoch: u64,
+        op: Option<&SettingsOp>,
+        reason: ErrorKey,
+        mut link: Option<&mut Link<'_, '_>>,
+    ) -> Result<(), Full> {
+        let answered = self.settled(epoch, Outcome::Refused(reason), link.as_deref_mut());
+        if matches!(op, Some(SettingsOp::SetLocalServer(_))) && self.config.local_server().is_some()
+        {
+            self.check_saved_server(if answered.is_ok() { link } else { None })?;
+        }
+        answered
     }
 
     /// A write whose outcome isn't known: its change is taken with the screen off, and every
@@ -683,8 +715,7 @@ impl Brain {
         }
         // Every save checks its server, an unchanged one too: it may be running now. A removed or
         // replaced server is retired with its settings, in the same step.
-        let saved = std::mem::take(&mut self.local.saving) && outcome == Outcome::Applied;
-        if saved || self.config.local_server() != server_was {
+        if std::mem::take(&mut self.local.saving) || self.config.local_server() != server_was {
             let link = if answered.is_ok() {
                 link.as_deref_mut()
             } else {
