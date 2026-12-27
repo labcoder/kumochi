@@ -68,7 +68,7 @@ fn check_launch_paths(root: &Path, shell: &str, image: &Path) {
     fs::rename(elsewhere, &libraries).unwrap();
 }
 
-fn package(root: &Path, shell: &str) -> PathBuf {
+pub(in crate::platform::macos) fn package(root: &Path, shell: &str) -> PathBuf {
     let image = root.join(shell).join("Contents").join(BRAIN_HELPER);
     let contents = image.parent().unwrap().parent().unwrap();
     fs::create_dir_all(image.parent().unwrap()).unwrap();
@@ -116,6 +116,11 @@ fn refuses_before_signing(name: &str) {
         Package::checked(&image, |_| panic!("read the signature with {name} offline")).err(),
         Some(NativeError::Unsafe)
     );
+}
+
+#[test]
+fn an_offline_executable_refuses_before_signing_reads() {
+    refuses_before_signing(BRAIN_HELPER.split_once("/Contents/").unwrap().1);
 }
 
 #[test]

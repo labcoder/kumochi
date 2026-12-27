@@ -41,7 +41,7 @@ pub(crate) use super::speech_wire::NativeError;
 pub(crate) type Models = Path;
 #[cfg(windows)]
 pub(crate) use staging::staging_root;
-#[cfg(windows)]
+#[cfg(all(has_speech_worker, not(speech_leaf_fixture)))]
 pub(crate) use voice::Voice;
 
 /// Decoder threads [S5].
@@ -224,7 +224,7 @@ pub(crate) struct Sherpa {
 }
 
 impl Sherpa {
-    #[cfg(speech_leaf_fixture)]
+    #[cfg(target_os = "macos")]
     pub(in crate::platform) fn resident(
         ort: Library,
         sherpa: impl FnOnce() -> Result<Library, NativeError>,
@@ -455,7 +455,7 @@ fn both_sherpa_release_identifiers_are_required() {
     assert_eq!(release(c"2.0.1", c"af2d8d80"), Err(NativeError::Abi));
 }
 
-#[cfg(speech_leaf_fixture)]
+#[cfg(target_os = "macos")]
 #[test]
 fn failed_telemetry_or_a_failed_second_open_never_unloads_the_first_image() {
     let scratch = crate::scratch::dir("speech-partial");

@@ -146,14 +146,29 @@ pub(crate) fn check_speech(rate: u32, samples: usize) -> Result<(), NativeError>
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SpeechUse {
+    Input,
+    Voice,
+}
+
+impl SpeechUse {
+    pub(crate) const fn fixed(self) -> Option<Self> {
+        if cfg!(target_os = "macos") {
+            Some(self)
+        } else {
+            None
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 pub(crate) enum SpeechRequest {
-    /// Stage the natives from `natives`, load them, create Parakeet's recognizer from `models`
-    /// and warm it up. Any model already loaded is dropped first.
+    /// Load and warm Parakeet. Windows supplies paths; a Mac leaf requires both empty.
     Load { natives: PathBuf, models: PathBuf },
     /// Transcribe mono 16-bit little-endian PCM at `rate`.
     Decode { rate: u32, pcm: Vec<u8> },
-    /// Drop the model and the natives.
+    /// Drop the model. On Mac the libraries stay resident.
     Unload,
     #[cfg(debug_assertions)]
     Fault(SpeechFault),

@@ -69,7 +69,7 @@ pub(crate) type Started<T> = (Option<T>, UnboundedReceiver<LoadReport>);
 
 pub(crate) type Speech = Started<SttHandle>;
 
-pub(super) fn absent<T>() -> Started<T> {
+pub(crate) fn absent<T>() -> Started<T> {
     (None, crate::voice::Reports::new().1)
 }
 

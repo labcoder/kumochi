@@ -159,7 +159,7 @@ of the row that was pressed again: it asks nothing and reports nothing.
 
 ### Microphone
 
-Launch the signed Dev app bundle with `open`, not its executable from a terminal.
+Launch the signed Dev bundle with `open` so macOS attributes the request to the app, not the terminal.
 Only the shell asks. On macOS 14 and later `AVAudioApplication.recordPermission` reads
 granted, denied or undetermined. Only undetermined offers **Allow**. An absent class or
 unknown value fails the read; neither stands for a denial. Before requesting, the worker

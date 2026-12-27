@@ -2,8 +2,12 @@
 
 pub mod credential;
 pub(crate) mod host_machine;
+#[cfg(all(target_os = "macos", not(speech_leaf_fixture)))]
+pub use macos::serve_speech_leaf;
 #[cfg(speech_leaf_fixture)]
 pub use macos::speech_fixture;
+#[cfg(speech_leaf_fixture)]
+pub use macos::speech_fixture::serve_leaf as serve_speech_leaf;
 
 /// A greeting read by its own authenticated pair. Only Unix has such a pair.
 #[cfg(not(unix))]
@@ -329,7 +333,7 @@ mod connected_shell;
 mod counter;
 mod erase_files;
 #[cfg_attr(
-    not(any(windows, test, speech_leaf_fixture)),
+    not(any(windows, test, target_os = "macos")),
     expect(
         dead_code,
         reason = "the Mac speech load policy is its first caller (G4)"
@@ -544,7 +548,7 @@ pub(crate) use protected::{
     model_final, open_model_write, owner_only_dir, publish_model, remove_model_entry, remove_tree,
     resume_model_write, unmark, validate_model_path,
 };
-pub use runtime_admission::{Mode, admits_parent_bound, supports};
+pub use runtime_admission::{Mode, SpeechMode, admits_parent_bound, speech_mode, supports};
 #[cfg(windows)]
 use windows::launch_containment;
 
@@ -611,7 +615,7 @@ pub(crate) use kumochi_process::spawn_lock_until;
 
 #[expect(unsafe_code, reason = "calls into the pinned sherpa-onnx C API")]
 #[cfg_attr(
-    not(windows),
+    not(any(windows, all(target_os = "macos", not(speech_leaf_fixture)))),
     expect(dead_code, reason = "the Mac speech worker activates it (G4)")
 )]
 pub(crate) mod sherpa;
@@ -667,6 +671,8 @@ pub(crate) use windows::{profile_dir, user_folders};
 // shortcut: macOS will capture with ScreenCaptureKit; true once that adapter lands.
 #[cfg(not(windows))]
 pub(crate) const DISPLAY_CAPTURE: bool = false;
+
+const MAC_SPEECH: SpeechMode = SpeechMode::Off;
 
 /// Whether the screen worker makes the screen marks replay's generated picture. Only Windows has
 /// that capturer; anywhere else a marks hold would capture the screen, so the replay refuses.

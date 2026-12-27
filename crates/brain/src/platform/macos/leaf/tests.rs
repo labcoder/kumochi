@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::watch;
 
 use super::super::parent::ParentWatch;
+use super::super::speech_package::tests::package;
 use super::channel::{Nonce, grant};
 use super::{AuditToken, Channel, LeafRole, Refusal, Seat, exchange, io};
 use super::{Unconfirmed, Verdict, end, end_on_verdict};
@@ -41,12 +42,13 @@ fn transcript(
     brain.set_read_timeout(Some(BOUND)).unwrap();
     brain.write_all(reply).unwrap();
     brain.shutdown(Shutdown::Write).unwrap();
+    let scratch = crate::scratch::dir("leaf-transcript");
     let seat = exchange(
         Channel::new(leaf, Instant::now() + BOUND),
-        parent,
-        ROLE,
+        (parent, ROLE),
         NONCE,
         peer,
+        || Ok(package(&scratch, "Test.app")),
         verify,
         terminal,
     );
@@ -81,6 +83,27 @@ pub(in crate::platform::macos) fn refusal_after_parent_event(
         super::admit_or_exit(result);
         panic!("a recorded terminal parent event earned a seat");
     })
+}
+
+#[test]
+fn speech_admission_refuses_an_unbundled_image_before_the_parent_code_check() {
+    let (leaf, mut brain) = UnixStream::pair().unwrap();
+    brain.set_read_timeout(Some(BOUND)).unwrap();
+    brain.write_all(&grant(NONCE, ROLE, LAUNCH)).unwrap();
+    brain.shutdown(Shutdown::Write).unwrap();
+    let result = exchange(
+        Channel::new(leaf, Instant::now() + BOUND),
+        (PARENT, ROLE),
+        NONCE,
+        |_| Ok(token(PARENT, 1)),
+        std::env::current_exe,
+        |_| panic!("asked macOS about the parent before checking the package"),
+        || Ok(false),
+    );
+    assert_eq!(result, Err(Refusal::Unverified));
+    let mut out = Vec::new();
+    brain.read_to_end(&mut out).unwrap();
+    only_hello(&out);
 }
 
 #[test]
@@ -164,10 +187,10 @@ fn a_partial_admit_cannot_refresh_the_absolute_deadline() {
     assert_eq!(
         exchange(
             Channel::new(leaf, by),
-            PARENT,
-            ROLE,
+            (PARENT, ROLE),
             NONCE,
             |_| panic!("partial record"),
+            || panic!("partial record"),
             |_| true,
             || Ok(false)
         ),
@@ -183,14 +206,15 @@ fn a_partial_admit_cannot_refresh_the_absolute_deadline() {
 fn a_healthy_exchange_returns_the_launch_and_acknowledges_the_brain() {
     let (leaf, brain) = UnixStream::pair().unwrap();
     let by = Instant::now() + BOUND;
+    let scratch = crate::scratch::dir("leaf-exchange");
     let launcher = thread::spawn(move || Channel::new(brain, by).admit(ROLE, LAUNCH));
     assert_eq!(
         exchange(
             Channel::new(leaf, by),
-            PARENT,
-            ROLE,
+            (PARENT, ROLE),
             NONCE,
             |_| Ok(token(PARENT, 1)),
+            || Ok(package(&scratch, "Test.app")),
             |_| true,
             || Ok(false)
         ),

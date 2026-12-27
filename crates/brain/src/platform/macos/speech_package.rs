@@ -17,7 +17,7 @@ use crate::platform::sherpa::{self, NativeError};
 
 mod signing;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 const SF_DATALESS: u32 = 0x4000_0000;
 const READ: OFlags = OFlags::RDONLY
@@ -51,6 +51,7 @@ fn local_contents(image: &Path) -> Result<(PathBuf, libc::dev_t), NativeError> {
         bin.push(component);
         directory(&bin, volume)?;
     }
+    Held::open(image, volume)?;
     let contents = bin.parent().ok_or(NativeError::Unsafe)?;
     directory(&contents.join("_CodeSignature"), volume)?;
     for name in [

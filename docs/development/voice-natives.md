@@ -59,8 +59,8 @@ RTLD_LOCAL` on unix, which refuses a relative path so nothing is searched for), 
 the size and SHA-256 check a pin passes through a held handle before it loads. sherpa-onnx's ABI,
 its recognizer and the telemetry call above sit on that and build everywhere. Where a pin may load
 from is each platform's load policy: Windows stages the pins and checks the import closure
-(`platform/sherpa/staging.rs`); the Mac checks a signed package in a headless Dev fixture
-only (`platform/macos/speech_package.rs`). Mac speech input stays off.
+(`platform/sherpa/staging.rs`); the Mac worker and its headless Dev fixture check the same
+signed package (`platform/macos/speech_package.rs`). Mac speech input stays off.
 
 An absolute path to `dlopen` names only the library itself. dyld resolves its dependencies
 separately. Checking a mapped file later can't prevent an initializer running. The Mac
@@ -90,10 +90,11 @@ The [signed package check](mac-dev-bundle.md#dormant-speech-leaf-check) requires
 macOS 14 or later. The worker resolves its executable path before each signing check, so a linked parent,
 different case or a renamed outer `.app` need not change the path used for export
 checks. The helper layout stays fixed. Before checking the parent at admission, even for
-the empty control, the worker checks the folders and files for the helper's `Info.plist`,
-`_CodeSignature/CodeResources` and `embedded.provisionprofile`. On the first `Unload` or
-fixed `Load` the seated library worker repeats those checks and opens the record and two
-dylibs before asking Security about either process. All these files must be regular and
+the empty control, the worker checks the resolved helper executable, its `Info.plist`,
+`_CodeSignature/CodeResources`, `embedded.provisionprofile` and their folders. The ordinary
+worker repeats the checks on first `Load` or `LoadVoice`, the signed fixture on first
+`Unload` or `Load`. Both open the record and two dylibs before asking Security about
+either process. All these files must be regular and
 single-link on the app's own local volume. The worker refuses links and online-only
 placeholders before opening them. Security checks the
 nested helper seal strictly and offline.

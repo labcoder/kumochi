@@ -514,10 +514,9 @@ the supervisor and input thread independently of spoken replies, and `start_repl
 Phonon's thread in the brain, which needs no worker process. Each handle travels with its
 own report receiver to `Brain::attach_voice`. It starts one installer and orders the receivers
 as `VoicePart::ALL`: speech input, spoken replies, GPU, multilingual. Reconnecting drains
-pending reports into the same installer before the opening view. The Mac app doesn't attach
-voice.
+pending reports into the same installer before the opening view. Mac speech is off by default.
 
-In the parent-bound test, the [helpers gate](processes.md#the-helpers-lock) can open after
+In a parent-bound start with speech enabled, the [helpers gate](processes.md#the-helpers-lock) can open after
 chat starts. One channel belongs to the brain for that start. Its connected loop takes
 the speech handle and reports, which may be absent, and adds English spoken replies through
 the same `start_replies` as Windows. The GPU and multilingual voices stay absent. A closed
@@ -531,7 +530,8 @@ Otherwise the brain queues `RemoveDone` for the folders gone, starts the same in
 the current settings and sends the usual `Voice` view to an open shell. An erase fence pauses
 the handoff. A recorded or possibly recorded erase cancels queued work before the final reply,
 as quit does. A running sweep keeps its loan even past pair EOF. The shell waits for the old
-brain's confirmed exit before starting a replacement.
+brain's confirmed exit before starting a replacement. If the shell has to end a slow brain,
+the next start finishes the interrupted sweep from the saved removal list.
 
 At startup, without network access:
 
@@ -541,8 +541,8 @@ At startup, without network access:
 2. For each available, installed part, complete manifest sizes allow a load, except that Hold
    to talk off leaves speech input unloaded. Missing or short files give
    `Failed { VoiceCorrupt, installed: true }`.
-   On both Windows and Mac, install and repair check size and SHA-256. Loading does not
-   rehash the model: a file changed later without changing its size can reach the model reader.
+   On both Windows and Mac, install and repair check size and SHA-256. Speech input does not
+   rehash Parakeet at load: a file changed later without changing its size can reach the model reader.
 3. For a part with a handle, a failed removal shows `Failed { VoiceStorage, installed: false }`.
    Once the folder is gone, the part shows `NotInstalled` while `RemoveDone` is in flight and
    stays removing until that write commits. A failed write also shows `VoiceStorage`. Without
@@ -1379,7 +1379,24 @@ The Linux test host builds the shared protocol and parent-side supervisor, but h
 speech worker, recognizer or voice runtime. Its native entry refuses before dispatching
 `--speech`.
 
-Ordinary macOS builds also refuse `--speech`. The opt-in
+On macOS the ordinary worker is off (`platform::MAC_SPEECH`). Enabling it admits only
+arm64 macOS 14 or later, debug Dev, without first light or the speech fixtures. A
+normal start offers speech input; drawing replay doesn't even open the helpers gate.
+The exact `--speech` entry [earns its seat](processes.md#the-helpers-lock) before it
+serves. No request or setting can supply a path. The parent sends both path fields
+empty and the leaf refuses anything else. It checks the inherited lock's location and
+edition on fd 4 and uses that edition's `models` folder under Application Support.
+
+The input supervisor allows only `Load` (Parakeet, `speech-input`); a separate voice
+supervisor can use `LoadVoice` (Supertonic, `spoken-replies-multilingual`). The first
+load binds a leaf to that kind, even if the model fails. The same kind can retry or
+reload after `Unload`; trying to switch ends the leaf. The first load checks and opens
+the [signed library pair](voice-natives.md#signed-mac-speech-package) once for the life
+of the process. The Windows and Mac loops share warm-up, decode and synthesis. Unload
+drains work and drops the model and its files before replying. The Mac start does not
+start a Supertonic owner or enable Hold to talk.
+
+The separate opt-in
 [Dev fixture](mac-dev-bundle.md#dormant-speech-leaf-check) still accepts one `Unload`
 as its no-model control. Only the [signed package](voice-natives.md#signed-mac-speech-package)
 can instead start with `Load`. Both path fields must be empty on every load: the worker

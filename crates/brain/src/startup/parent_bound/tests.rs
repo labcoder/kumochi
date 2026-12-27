@@ -1411,10 +1411,18 @@ fn the_exit_follows_the_served_end_unless_a_stage_is_short_of_confirmed() {
 
 #[test]
 fn a_drawing_replay_never_offers_a_late_speech_start() {
-    assert!(
-        Ordinary::production(StartMode::Draw.into())
-            .speech_start()
-            .is_none()
+    use platform::SpeechMode::{Leaf, Off};
+
+    let mut draw = Ordinary::production(StartMode::Draw.into());
+    let mut normal = Ordinary::production(StartMode::Normal.into());
+    assert!(draw.speech_start().is_none());
+    assert!(draw.speech(Leaf).is_none());
+    assert!(draw.speech(Off).is_none());
+    assert!(normal.speech(Off).is_none());
+    assert!(normal.speech(Leaf).is_some());
+    assert_eq!(
+        normal.speech_start().is_some(),
+        platform::speech_mode() == Leaf
     );
 }
 
@@ -2350,6 +2358,20 @@ mod ordinary {
     }
 
     #[test]
+    fn a_speech_start_without_an_admitted_image_returns_no_input() {
+        let normal = Ordinary::production(StartMode::Normal.into());
+        let start = normal.speech(platform::SpeechMode::Leaf).unwrap();
+        let job = Arc::new(platform::HelpersJob::new().unwrap());
+        let (input, mut reports) = start(Arc::clone(&job));
+        assert!(input.is_none());
+        assert!(matches!(
+            reports.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Disconnected)
+        ));
+        job.all_reaped().unwrap();
+    }
+
+    #[test]
     fn a_token_custody_opens_nothing() {
         let mut acquired = false;
         let mut pre = Ordinary::new(counted());
@@ -2362,6 +2384,26 @@ mod ordinary {
         assert!(!acquired);
         assert!(refused_root(&pre.open(&custody, &mut acquired)));
         assert!(!acquired);
+    }
+
+    /// The drawing replay opens no helpers' gate, so nothing can start a screen worker under it,
+    /// while a normal start goes on to ask custody for the helpers lock. Mutation: open the gate
+    /// whatever the mode.
+    #[test]
+    fn a_draw_start_opens_no_helpers_gate() {
+        let custody = SessionCustody::fixture(Arc::new(()));
+        let claim = live().claim_commit().expect("the one claim");
+        let launch = LeafLaunch::committed(claim, Incarnation(42));
+        let mut draw = Ordinary {
+            mode: StartMode::Draw,
+            ..Ordinary::new(counted())
+        };
+        assert!(matches!(draw.containment(&custody, launch), Ok(None)));
+        let mut normal = Ordinary::new(counted());
+        assert!(matches!(
+            normal.containment(&custody, launch),
+            Err(BrainError::ProfileLock(error)) if error.kind() == io::ErrorKind::NotFound
+        ));
     }
 
     /// A draw start on a custody that lends nothing opens no replay and no receipt.

@@ -8,7 +8,7 @@ pub(crate) mod fixture;
 pub(crate) mod staged;
 mod supervisor;
 use crate::platform::speech_wire as wire;
-#[cfg(any(windows, speech_leaf_fixture))]
+#[cfg(has_speech_worker)]
 pub(crate) mod worker;
 
 use kumochi_protocol::frame::FrameError;
@@ -32,7 +32,7 @@ pub fn serve() -> Result<(), FrameError> {
     platform::serve_speech()
 }
 
-#[cfg(any(windows, speech_leaf_fixture))]
+#[cfg(has_speech_worker)]
 fn reply(
     output: &mut impl std::io::Write,
     id: u64,
