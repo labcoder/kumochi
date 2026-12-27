@@ -8,8 +8,9 @@ drawings.
 
 While a drawing from history is coming or shown again (**Show drawing**), Esc
 takes it down and does nothing else: it doesn't stop an answer, clear a drawing or close the
-panel. One press is not the drawing's: an Esc from another app while a spoken reply plays stops
-that speech, as below, and the drawing stays. One that couldn't be shown takes no press, and the
+panel. Two presses are not the drawing's, and it stays. While your spoken question waits for its
+answer, Esc cancels the question first. While a spoken reply plays, an Esc from another app stops
+that speech, as below. A drawing that couldn't be shown takes no press, and the
 window's Stop or Clear for Esc stays away while such a drawing would take the press; use its
 row's **Cancel** or **Hide drawing**.
 
@@ -46,4 +47,5 @@ panel. With a few [shortcuts of your own](shortcut.md#your-own-shortcut), the ap
 that press too.
 If the system won't give Kumochi the Esc key while your question waits or a drawing is on screen,
 hover over the dock: its card shows **Stop** or **Clear** in place of its second line, and so does
-the tray menu.
+the tray menu. For a waiting question, **Stop** also takes the place of the line that says asking now
+stops another task.

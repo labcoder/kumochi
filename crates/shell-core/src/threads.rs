@@ -283,6 +283,8 @@ pub struct Threads {
     /// The note for what the default model last did with a hold's picture; none until it has
     /// said.
     pub sees: Option<Text>,
+    /// A line someone could see was taken back: the next answer is said even if it's no change.
+    screen_owed: bool,
     #[cfg(debug_assertions)]
     pub fixture_engine: bool,
     /// The scenes on screen now, so their stored steps say so.
@@ -515,7 +517,9 @@ impl Threads {
     /// that conversation's first page has landed, leaves none and drops the old one: a note
     /// placed before its messages are known would sit above all of them.
     pub fn screen_sees(&mut self, thread: Option<ThreadId>, text: Text, model: &ModelName) -> bool {
-        if self.sees.replace(text).is_none_or(|was| was == text) {
+        let changed = self.sees.replace(text).is_some_and(|was| was != text);
+        let waits = (self.window.as_ref()).is_some_and(|window| window.note.is_some());
+        if !changed && (!self.screen_owed || waits) {
             return false;
         }
         let note = thread
@@ -530,6 +534,8 @@ impl Threads {
                 text,
                 model: model.clone(),
             });
+        // Still owed until it is placed.
+        self.screen_owed &= note.is_some() && self.window.is_some();
         if let Some(window) = &mut self.window {
             let changed = self.screen_note.take().is_some() || note.is_some();
             window.note = note.map(|note| PendingNote {
@@ -541,6 +547,48 @@ impl Threads {
             self.screen_note = note;
             self.screen_note.is_some()
         }
+    }
+
+    /// [`Self::screen_sees`] for a shell that follows its default: `now` is the default's answer,
+    /// none while it has none, and `default` its name meanwhile. The newest line never names
+    /// another model: one still waiting for its place, or with nothing stored after it, is taken
+    /// back. The default's own answer is said in its place, whichever it is.
+    pub fn screen_default(
+        &mut self,
+        thread: Option<ThreadId>,
+        now: Option<(Text, &ModelName)>,
+        default: Option<&ModelName>,
+    ) -> bool {
+        let (open, newer) = (self.open, self.has_newer_events());
+        let newest = self.events.first().map(|event| event.id);
+        let text = now.map(|(text, _)| text);
+        let model = now.map(|(_, model)| model).or(default);
+        let stale = |note: &ScreenNote| {
+            note.text == Text::ScreenNoteCan && model.is_some_and(|model| *model != note.model)
+        };
+        let waiting = self.window.as_mut().and_then(|window| {
+            let taken =
+                |note: &ScreenNote| text.is_none_or(|text| text == note.text && stale(note));
+            window.note.take_if(|waiting| taken(&waiting.note))
+        });
+        let placed = self.screen_note.take_if(|note| {
+            let followed = newest > note.after || newest == note.after && newer;
+            text != Some(Text::ScreenNoteCant)
+                && stale(note)
+                && !(open == Some(note.thread) && followed)
+        });
+        // A line of a conversation that isn't open just goes: nothing changed in the one that is.
+        self.screen_owed |=
+            (placed.as_ref()).is_some_and(|note| open == Some(note.thread) && newest == note.after);
+        let unsaid = waiting.map(|waiting| waiting.note.text);
+        if let Some(text) = unsaid {
+            self.sees = Some(match text {
+                Text::ScreenNoteCan => Text::ScreenNoteCant,
+                _ => Text::ScreenNoteCan,
+            });
+        }
+        let said = now.is_some_and(|(text, model)| self.screen_sees(thread, text, model));
+        said || unsaid.is_some() || placed.is_some()
     }
 
     pub fn visible_screen_note(&self) -> Option<&ScreenNote> {
@@ -873,6 +921,7 @@ impl Threads {
         if let Some(window) = &mut self.window {
             *window = HistoryWindow::default();
         }
+        self.screen_owed = false;
         self.loaded = thread.is_some() && self.cleared_main == thread;
         self.event_revision = self.event_revision.wrapping_add(1);
         self.event_needed = thread.map(|_| Read::First);
@@ -1466,6 +1515,7 @@ impl Threads {
                     {
                         note.after = events.first().map(|event| event.id);
                         self.screen_note = Some(note);
+                        self.screen_owed = false;
                     }
                     return;
                 }

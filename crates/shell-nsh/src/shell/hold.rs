@@ -392,15 +392,21 @@ impl Shell {
         self.offer_noticed(Runs::typed_screen_notice)
     }
 
+    /// Whether this shell can ever show a hold the screen: it draws, and can stamp a release.
+    pub(super) fn screen_hold_wired(&self) -> bool {
+        matches!(self.scenes, Scenes::Drawn(_)) && self.counter.is_some()
+    }
+
+    /// [`Self::screen_hold_wired`], with nothing it needs lost for the rest of the run.
+    fn screen_hold_lasts(&self) -> bool {
+        self.screen_hold_wired() && !self.watch_failed && self.keys.heard()
+    }
+
     fn offer_noticed(
         &self,
         notice: for<'a> fn(&'a Runs, ScreenTarget<'a>) -> ScreenNotice<'a>,
     ) -> Option<Offer> {
-        let ready = matches!(self.scenes, Scenes::Drawn(_))
-            && self.display.is_some()
-            && !self.watch_failed
-            && self.keys.heard()
-            && self.counter.is_some();
+        let ready = self.screen_hold_lasts() && self.display.is_some();
         let session = self
             .session
             .as_ref()
@@ -1153,8 +1159,10 @@ impl Shell {
         self.screen_sync();
     }
 
-    fn screen_stamp(&self) -> (u64, u64) {
-        (self.chat.runs().screen_epoch(), self.link.choice_revision())
+    fn screen_stamp(&self) -> (u64, u64, bool) {
+        let epoch = self.chat.runs().screen_epoch();
+        let choice = self.link.choice_revision();
+        (epoch, choice, self.screen_hold_lasts())
     }
 
     /// [`Self::screen_moved`] for a change outside `Runs`, such as a default or catalog update.
@@ -1170,6 +1178,13 @@ impl Shell {
         self.screen_publish = true;
         let target = self.chat.screen_request_target(&self.prefs);
         self.chat.runs_mut().observe_screen_target(target);
+        let runs = self.chat.screen_runs();
+        let target = runs
+            .filter(|_| self.screen_hold_lasts())
+            .map_or(ScreenTarget::Unsettled, |runs| {
+                runs.screen_target(&self.prefs)
+            });
+        (self.chat).default_sees(target, self.prefs.default_model_name());
         let current = self.current_offer();
         let same = |a: Option<Offer>, b: Option<Offer>| {
             a.map(|offer| Offer { epoch: 0, ..offer }) == b.map(|offer| Offer { epoch: 0, ..offer })
