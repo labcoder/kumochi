@@ -20,8 +20,8 @@ says what stays, what leaves and when it goes online.
   **How Kumo should help** text you set, and any [screenshot](screen.md#what-happens-to-a-screenshot)
   or [image](chat.md#attach-images) you send. The provider keeps it under its own terms. Speech is
   turned into text on this computer first.
-- **To your providers:** sign-ins, checks of saved accounts and keys, and requests for their model
-  lists. A ChatGPT sign-in includes a random ID for this profile.
+- **To your providers:** sign-ins, checks of saved accounts and of API keys you enter or saved, and
+  requests for their model lists. A ChatGPT sign-in includes a random ID for this profile.
 - **To GitHub**, when you connect it and file an issue.
 
 Kumochi uses only the connections you set up in it. It never reads the sign-ins or settings of

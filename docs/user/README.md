@@ -24,7 +24,7 @@ The first time you start Kumochi, Welcome opens in its own window.
 
 It starts with **Language** (English), then Kumo's greeting and **Your name**. Both
 names are optional; press Enter or leave the field to save an edit. **Connect** lets you
-sign in with ChatGPT or Claude Code, or continue without one; a sign-in you start there keeps
+sign in with ChatGPT or Claude Code, add an Anthropic API key, or continue without one; a sign-in you start there keeps
 running when you continue; **Finish later** cancels it only while the page is still **Connect**.
 On Mac, **Permissions** shows whether Input Monitoring is allowed so the talk shortcut can
 work while you're in another app. You can **Continue** without allowing it and come back to
@@ -98,8 +98,7 @@ If something gets in the way:
 - The shortcut is left Control + left Command, and Kumochi hears it only once you allow
   [Input Monitoring](shortcut.md#on-a-mac).
 - Sign-ins and keys are saved in the Keychain.
-- Not yet: screenshots, holding to talk, spoken replies, attaching images, adding an Anthropic API
-  key and Claude Code.
+- Not yet: screenshots, holding to talk, spoken replies, attaching images and Claude Code.
 
 ## The guide
 
