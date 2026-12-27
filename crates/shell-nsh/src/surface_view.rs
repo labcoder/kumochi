@@ -709,6 +709,95 @@ fn body(inactive: impl Fn() -> bool + Copy + 'static) -> View {
         .accessibility_elements_hidden(inactive)
 }
 
+fn crash_offer(
+    header: Header,
+    state: ViewState,
+    field: ElementRef,
+    settings: Option<Settings>,
+    mount: Option<&ChatMount>,
+) -> nsh_core::element::If {
+    use crate::platform::erase::Page;
+    use crate::ui::{button::action, text::muted};
+    use kumochi_shell_core::{link::LinkState, runs::EraseStatus};
+
+    let shown = signal(false);
+    if let Some(settings) = settings
+        && let Some(claim) = settings.reports
+        && let Some(mount) = mount
+    {
+        let (chat, visit, caught_up) = (mount.conversation, mount.visit, mount.caught_up);
+        let eligible = computed(move || {
+            if !header.admitted.get()
+                || header.navigation.get().tab() != Tab::Chat
+                || !caught_up.get()
+                || state.refusal.with(Option::is_some)
+                || chat.covered()
+                || !chat.ready_for_report()
+                || state.composer.with(|c| {
+                    !c.online
+                        || c.held.is_some()
+                        || c.asking.is_some()
+                        || c.given_back.is_some()
+                        || c.drawing_notice.is_some()
+                })
+            {
+                return None;
+            }
+            let id = visit.with(|v| v.as_ref().map(chat::Visit::id))?;
+            settings.screen.with(|s| {
+                (s.page == Page::Hidden
+                    && s.link == LinkState::Connected
+                    && s.retry.is_none()
+                    && s.status == EraseStatus::Available)
+                    .then_some((id, s.appearance_generation?))
+            })
+        });
+        effect(move || {
+            shown.set(false);
+            if let Some((_, connection)) = eligible.get()
+                && settings.checked_panics.replace(Some(connection)) != Some(connection)
+            {
+                claim(shown);
+            }
+        });
+    }
+    when(
+        move || shown.get(),
+        move || {
+            let words = catalog();
+            view()
+                .w_full()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap(px(4.0))
+                .px(typing_view::header_side)
+                .py(px(4.0))
+                .accessibility_live_region(|| nsh_core::LiveRegion::Polite)
+                .child(muted(words.with_app(Text::StoppedUnexpectedly)))
+                .child(action(
+                    words.get(Text::ReportProblem),
+                    Kind::Link,
+                    || false,
+                    move || {
+                        if shown.get_untracked() {
+                            shown.set(false);
+                            header.navigate(Some(field), state, |n| {
+                                n.settings(Some(SettingsTarget::Row(Row::ReportProblem)))
+                            });
+                        }
+                    },
+                ))
+                .child(action(
+                    words.get(Text::DismissNotice),
+                    Kind::Quiet,
+                    || false,
+                    move || shown.set(false),
+                ))
+        },
+    )
+}
+
 /// Which of the two hosts shows the tabs.
 #[derive(Clone, Copy)]
 pub(crate) enum HostKind {
@@ -874,6 +963,7 @@ impl Mount {
         let boxed = state.box_state(admitted, editor);
         // A box whose last entry was refused enters again as its host's visit begins.
         let visit = mount.map(|m| m.visit);
+        let offer = crash_offer(header, state, field, settings, mount);
         effect(move || {
             if visit.is_some_and(|visit| visit.with(Option::is_some)) {
                 let slot = boxed.composer.with_untracked(|c| c.slot);
@@ -1046,6 +1136,7 @@ impl Mount {
                                             wide,
                                             (
                                                 [
+                                                    offer,
                                                     when(task_open, move || {
                                                         tasks_view::task_header(
                                                             tasks,

@@ -15,6 +15,29 @@ pub(crate) mod unlock;
 #[expect(unsafe_code, reason = "Win32 file and security APIs stay in platform")]
 pub(crate) mod windows;
 
+#[cfg(any(windows, target_os = "macos"))]
+fn mark_panics<E>(
+    open: impl Fn(crate::PanicFile) -> Result<std::fs::File, E>,
+    valid: fn(crate::PanicFile, &str) -> bool,
+) -> bool {
+    use crate::PanicFile;
+    use std::io::{Read as _, Write as _};
+
+    let mark = |role| {
+        let Ok(mut file) = open(role) else {
+            return false;
+        };
+        let mut record = String::new();
+        let limit = PanicFile::MAX_BYTES + 1;
+        let bound = u64::try_from(limit).expect("a panic record fits in u64");
+        matches!((&mut file).take(bound).read_to_string(&mut record), Ok(n) if n < limit)
+            && valid(role, &record)
+            && file.write_all(b"\n").is_ok()
+            && file.sync_all().is_ok()
+    };
+    mark(PanicFile::Shell) | mark(PanicFile::Brain)
+}
+
 /// Why a path can't be trusted. It carries no path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum Untrusted {

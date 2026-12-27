@@ -447,6 +447,37 @@ pub fn admit_support(support: &Path) -> Result<Support, AcquisitionError> {
     Ok(Support(directories))
 }
 
+/// Appends one blank line to each matching private panic record. Returns whether any flushed.
+///
+/// # Errors
+/// Refuses an unavailable or unsafe directory chain. Skips individual files it can't claim.
+pub fn claim_panics(
+    product: &Path,
+    valid: fn(crate::PanicFile, &str) -> bool,
+) -> Result<bool, AcquisitionError> {
+    use crate::PanicFile;
+
+    let support = admit_support(product.parent().ok_or(Untrusted::Unsafe)?)?;
+    let name = product
+        .file_name()
+        .and_then(OsStr::to_str)
+        .ok_or(Untrusted::Unsafe)?;
+    let ProductFolder::Held(Product { mut held }) = support.product_folder(name)? else {
+        return Ok(false);
+    };
+    let logs = open_at(held.last()?.as_raw_fd(), c"logs", DIRECTORY_FLAGS, 0)?;
+    held.push_private(logs, c"logs".to_owned())?;
+    let open = |role: PanicFile| -> Result<File, AcquisitionError> {
+        let name = basename(role.name())?;
+        let file = held.open_private(held.private_start + 1, &name, libc::O_RDWR, false)?;
+        file.try_lock().map_err(|_| Untrusted::Io)?;
+        let identity = protected::inspect_object(&file, held.user, ObjectKind::Regular)?;
+        named(held.last()?, &name, &identity)?;
+        Ok(file)
+    };
+    Ok(crate::platform::mark_panics(open, valid))
+}
+
 impl Support {
     /// The held chain, anchor last.
     pub(super) fn into_held(self) -> Directories {

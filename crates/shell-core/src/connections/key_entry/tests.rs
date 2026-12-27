@@ -182,15 +182,19 @@ fn the_checked_control_server_protects_only_the_body_before_begin() {
     use kumochi_protocol::frame::HEADER_LEN;
     use kumochi_protocol::key_submission::BODY_LEN;
 
-    let (_server, mut client) = test_pair(&format!(
+    let (_server, client) = test_pair(&format!(
         r"\\.\pipe\{}-key-sealer-{}",
         kumochi_protocol::constants::OBJECT_PREFIX,
         std::process::id()
     ))
     .unwrap();
+    let mut client = std::sync::Arc::new(client);
     assert!(KeySealer::admitted(&client).is_none());
     assert_eq!(
-        client.key_server_image().unwrap(),
+        std::sync::Arc::get_mut(&mut client)
+            .unwrap()
+            .key_server_image()
+            .unwrap(),
         std::env::current_exe().unwrap()
     );
     let mut row = Row::new();

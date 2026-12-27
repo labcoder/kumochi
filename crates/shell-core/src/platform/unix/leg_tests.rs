@@ -182,6 +182,55 @@ fn counting_frame(total: usize) -> Vec<u8> {
 }
 
 #[test]
+#[cfg(target_os = "macos")]
+fn only_the_live_bound_control_leg_can_protect_a_submission() {
+    use crate::platform::key_sealer::KeySealer;
+    use kumochi_protocol::constants::ProductIdentity;
+
+    enum End {
+        Abort,
+        Drop,
+        DataRefusal,
+    }
+
+    for end in [End::Abort, End::Drop, End::DataRefusal] {
+        let (control, data, _brain) = bound();
+        let control = Arc::new(control);
+        let data = Arc::new(data);
+        assert!(KeySealer::admitted(&data).is_none());
+        let sealer = KeySealer::admitted(&control);
+        assert_eq!(
+            sealer.is_some(),
+            cfg!(debug_assertions)
+                && cfg!(feature = "first-light")
+                && cfg!(feature = "key-submission-acceptance")
+                && ProductIdentity::ACTIVE == ProductIdentity::DEV
+        );
+        let mut body = [1; kumochi_protocol::key_submission::BODY_LEN];
+        if let Some(ref sealer) = sealer {
+            sealer.seal(&mut body).unwrap();
+            assert!(body.iter().all(|byte| *byte == 1));
+        }
+        match end {
+            End::Abort => {
+                control.abort();
+                assert!(KeySealer::admitted(&control).is_none());
+            }
+            End::Drop => drop(control),
+            End::DataRefusal => {
+                let refused = data.write_by(&[1], None).unwrap_err();
+                assert_eq!(refused.kind(), std::io::ErrorKind::InvalidInput);
+                assert!(KeySealer::admitted(&control).is_none());
+            }
+        }
+        if let Some(sealer) = sealer {
+            assert!(sealer.seal(&mut body).is_err());
+            assert!(body.iter().all(|byte| *byte == 0));
+        }
+    }
+}
+
+#[test]
 fn the_control_writer_finishes_the_private_frame_before_cancel() {
     use kumochi_protocol::message::ConnectionOp;
 
@@ -192,10 +241,16 @@ fn the_control_writer_finishes_the_private_frame_before_cancel() {
         brain.control_message(),
         ControlToBrain::Connection(ConnectionOp::SubmitAnthropicKey { request: 1 })
     );
-    assert_eq!(
-        brain.receive(Pipe::Control),
-        crate::connections::Lent::prepared().bytes()
-    );
+    {
+        let opener = &mut brain.session.control.opener;
+        let record = handshake_message(&mut brain.control, |envelope| opener.record_len(envelope));
+        let delivery = opener.open(&record).unwrap();
+        assert!(delivery.frame_done());
+        assert_eq!(
+            delivery.bytes(),
+            crate::connections::Lent::prepared().bytes()
+        );
+    }
     assert_eq!(
         brain.control_message(),
         ControlToBrain::Connection(ConnectionOp::CancelAnthropicKeyCheck { request: 1 })

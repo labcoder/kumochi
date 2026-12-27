@@ -123,9 +123,17 @@ impl Component for FullSettings {
 
 /// The bodies of a panel opened on `state` where `to` goes.
 fn opened(state: ViewState, to: impl FnOnce(&mut Navigation) -> Focus) -> impl IntoElement {
+    opened_with(state, settings(), to)
+}
+
+fn opened_with(
+    state: ViewState,
+    settings: Settings,
+    to: impl FnOnce(&mut Navigation) -> Focus,
+) -> impl IntoElement {
     let (send, heard) = async_channel::unbounded();
     SENT.set(Some(heard));
-    let panel = Panel::make(send, Owner::current(), None, None, Some(settings()), state);
+    let panel = Panel::make(send, Owner::current(), None, None, Some(settings), state);
     panel.window_life.set(Some(1));
     let field = element_ref();
     panel.field.set(Some(field));
@@ -883,6 +891,138 @@ fn scene(
 /// The panel open on `tab` of `state`.
 fn on(tab: Tab, state: ViewState) -> AnyElement {
     opened(state, move |n| n.choose(tab, Intent::Activated)).into_element()
+}
+
+fn after_panic(scale: f32) -> Page {
+    scene(size(px(426.0), px(580.0)), scale, false, || {
+        let state = chat(PageEventKind::User);
+        state.composer(Composer {
+            online: true,
+            ..Composer::default()
+        });
+        let mut settings = settings();
+        settings.reports = Some(|show| show.set(true));
+        opened_with(state, settings, |n| n.choose(Tab::Chat, Intent::Activated)).into_element()
+    })
+}
+
+#[test]
+fn the_crash_offer_waits_for_recovery_and_drops_a_late_result_on_disconnect() {
+    use crate::platform::erase::Page as Recovery;
+    use kumochi_shell_core::onboarding::Welcome;
+
+    thread_local! {
+        static WAIT: Cell<Option<async_channel::Receiver<()>>> = const { Cell::new(None) };
+        static CHECKS: Cell<usize> = const { Cell::new(0) };
+    }
+    let (send, changes) = async_channel::unbounded::<Change>();
+    CHANGES.set(Some(changes));
+    let (finish, pending) = async_channel::bounded(1);
+    WAIT.set(Some(pending));
+    let mut page = scene(size(px(426.0), px(580.0)), 1.0, false, || {
+        let state = chat(PageEventKind::User);
+        state.composer(Composer {
+            online: true,
+            ..Composer::default()
+        });
+        let mut settings = settings();
+        settings
+            .screen
+            .update(|s| s.page = Recovery::Welcome(Welcome::Greeting));
+        settings.reports = Some(|shown| {
+            CHECKS.set(CHECKS.get() + 1);
+            let wait = WAIT.take();
+            drop(spawn(async move {
+                if let Some(wait) = wait {
+                    wait.recv().await.unwrap();
+                }
+                shown.set(true);
+            }));
+        });
+        opened_with(state, settings, |n| n.choose(Tab::Chat, Intent::Activated)).into_element()
+    });
+    let change = |page: &mut Page, f: fn(&mut Screen)| {
+        send.try_send(Box::new(f)).unwrap();
+        page.settle();
+    };
+    let offered = |page: &Page| {
+        page.texts()
+            .iter()
+            .any(|(_, _, text)| text == "Report a problem")
+    };
+    change(&mut page, |s| s.page = Recovery::Maintenance);
+    change(&mut page, |s| {
+        s.page = Recovery::Hidden;
+        s.retry = Some(1);
+    });
+    assert_eq!(CHECKS.get(), 0);
+    change(&mut page, |s| s.retry = None);
+    assert_eq!(CHECKS.get(), 1);
+    change(&mut page, |s| s.link = LinkState::Reconnecting);
+    assert!(finish.try_send(()).is_err(), "retired the waiting view");
+    page.settle();
+    assert!(!offered(&page));
+    change(&mut page, |s| {
+        s.link = LinkState::Connected;
+        s.appearance_generation = Some(2);
+    });
+    assert!(offered(&page));
+    change(&mut page, |s| s.link = LinkState::Reconnecting);
+    assert!(!offered(&page));
+}
+
+#[test]
+fn the_crash_offer_wraps_and_opens_about_at_the_mail_button_without_pressing_it() {
+    for scale in [1.0, 2.0] {
+        let mut page = after_panic(scale);
+        for word in ["stopped unexpectedly.", "Report a problem", "Dismiss"] {
+            let (id, at, _) = page
+                .texts()
+                .into_iter()
+                .find(|(_, _, text)| text.ends_with(word))
+                .unwrap_or_else(|| panic!("missing {word}"));
+            assert_eq!(page.clipped(id, at), None, "{word} at {scale}");
+        }
+        let before = page.items.len();
+        page.press("Report a problem");
+        let (label, ..) = page
+            .texts()
+            .into_iter()
+            .find(|(_, _, text)| text == "Report a problem")
+            .expect("About action");
+        let path = path_from_root(&page.items, label);
+        assert!(
+            page.items[before..].iter().any(|item| matches!(item,
+                MountItem::Command { id, command: Command::Focus } if path.contains(id)
+            )),
+            "the About action gets focus"
+        );
+        let mut opens = Vec::new();
+        page.core.take_url_opens(&mut opens);
+        assert_eq!(opens.len(), 0);
+    }
+}
+
+#[test]
+fn ignoring_or_dismissing_the_offer_ends_it_even_on_returning_to_chat() {
+    for dismiss in [false, true] {
+        let mut page = after_panic(1.0);
+        let offered = |page: &Page| {
+            page.texts()
+                .iter()
+                .any(|(_, _, text)| text.ends_with("stopped unexpectedly."))
+        };
+        assert!(offered(&page));
+        if dismiss {
+            page.press("Dismiss");
+            assert!(!offered(&page));
+        }
+        for tab in ["Settings", "Chat"] {
+            activate_tab(&mut page.core, tab_node(&page.items, tab));
+            page.settle();
+            assert!(!offered(&page));
+        }
+    }
 }
 
 /// A panel on a chat whose one message is of `kind`.

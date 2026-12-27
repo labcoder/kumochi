@@ -13,10 +13,11 @@ Both carry the [shell](shell-nsh.md), which starts the brain nested in its own b
 `--first-light` it also builds the brain's and the shell's default-off
 `first-light` features, which add the offline drawing replay; that flag is refused with
 `--beta`. `--key-paste`, only with `--first-light`, also turns on the shell's
-`key-paste-acceptance`.
+`key-paste-acceptance`. The alternative `--key-submission` builds the dormant
+[verified-key adapters](accounts.md) in both processes. It enables neither Paste nor key entry.
 
 ```text
-cargo xtask mac-bundle [--beta | --first-light [--key-paste] | --speech-leaf-fixture] [--speech-libraries <dir>] [--live-budget=<count>] --identity <sha1> --shell-profile <file> --brain-profile <file> --out <new-dir>
+cargo xtask mac-bundle [--beta | --first-light [--key-paste | --key-submission] | --speech-leaf-fixture] [--speech-libraries <dir>] [--live-budget=<count>] --identity <sha1> --shell-profile <file> --brain-profile <file> --out <new-dir>
 ```
 
 For an approved live check, `--live-budget=<count>` is accepted without `--beta` or either speech option. It prints the explicit shell launch argument after staging; it doesn't embed the cap
@@ -65,10 +66,10 @@ reach both until one of them is changed. The menu bar item's tooltip names its e
 
 In plain Dev, `--speech-libraries <dir>` stages the pinned pair without selecting a fixture
 feature or enabling speech. Omit it to stage no libraries. Like the fixture, the pair excludes
-`--beta`, `--first-light`, `--key-paste` and `--live-budget`.
+`--beta`, `--first-light`, `--key-paste`, `--key-submission` and `--live-budget`.
 
 `--speech-leaf-fixture` alone selects the brain's default-off `speech-leaf-fixture` feature
-in a debug Dev bundle. It excludes `--beta`, `--first-light`, `--key-paste` and
+in a debug Dev bundle. It excludes `--beta`, `--first-light`, `--key-paste`, `--key-submission` and
 `--live-budget`. It does not change provisioning, bundle identity, hardened runtime or the
 bare brain's exit-69 check. It is not a distribution mode.
 
@@ -307,6 +308,10 @@ flowchart LR
   `kumochi-shell-nsh/key-paste-acceptance` to that list and changes nothing else; it is refused
   without `--first-light` or when given twice. First-light success output says whether API-key
   Paste was enabled by the selected build features; it doesn't check Paste.
+  Instead of `--key-paste`, `--key-submission` adds `key-submission-acceptance`
+  to the brain and NativeShell, which forwards it to shell-core. It requires
+  `--first-light` and prints `first-light API-key submission adapters: built, entry disabled`.
+  This is a debug acceptance build: use made-up keys only.
 - **Identity matrix.** Apple Development signing uses `ai.kumochi.dev.shell` and
   `ai.kumochi.dev.brain`, with the `ai.kumochi.dev.instance` shared Keychain group suffix.
   `--beta` uses Developer ID Application signing for `ai.kumochi.shell` and `ai.kumochi.brain`,

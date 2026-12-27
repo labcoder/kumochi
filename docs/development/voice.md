@@ -583,7 +583,8 @@ queue order, with the current settings, and progress follows as `Voice`.
 
 1. An install of a part that isn't installed, or that failed, takes a new token and fetches. One
    fetch runs at a time, so an install while another fetch runs, even a cancelled one that hasn't
-   ended yet, shows `Verifying` and waits its turn.
+   ended yet, shows `Verifying` and waits its turn. For speech input, Supertonic and GPU voice
+   it also waits for the cancelled load's terminal report that the files are free.
 2. The fetch shows `Verifying` while it hashes files already on disk, and
    `Downloading { done, total }` once it requests bytes. A failed fetch is `Failed` with its key
    (`VoiceNoSpace`, `VoiceDownload`, `VoiceCorrupt` or `VoiceStorage`), and nothing is written.

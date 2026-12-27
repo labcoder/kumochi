@@ -169,6 +169,7 @@ workspace = true
 [features]
 # The macOS debug build's offline drawing replay (`--draw-replay`). Parent-bound needs no feature.
 first-light = []
+key-submission-acceptance = []
 picture-helper = []
 speech-leaf-fixture = []
 speech-leaf-libraries = ["speech-leaf-fixture"]

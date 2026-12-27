@@ -96,6 +96,7 @@ nsh-platform-windows = { workspace = true, features = ["test-support"] }
 first-light = ["kumochi-shell-core/first-light"]
 # The Mac key row's Paste, for the owner's acceptance run with `first-light`. Debug builds only.
 key-paste-acceptance = ["kumochi-shell-core/key-paste-acceptance"]
+key-submission-acceptance = ["kumochi-shell-core/key-submission-acceptance"]
 
 [lints]
 workspace = true

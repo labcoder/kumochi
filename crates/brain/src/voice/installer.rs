@@ -989,12 +989,9 @@ impl Installer {
     }
 }
 
-/// Whether `part`'s worker keeps its model files held until it has exited, so a fetch waits for it.
+/// Whether a fetch must wait for the worker's terminal report to know the files are free.
 fn holds_its_files(part: VoicePart) -> bool {
-    matches!(
-        part,
-        VoicePart::SpokenRepliesGpu | VoicePart::SpokenRepliesMultilingual
-    )
+    part != VoicePart::SpokenReplies
 }
 
 /// A part's place in `VoicePart::ALL`.
