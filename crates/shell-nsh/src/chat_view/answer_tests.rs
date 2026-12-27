@@ -68,6 +68,8 @@ struct Mounted {
     layouts: HashMap<NodeId, TextLayout>,
     props: HashMap<NodeId, Box<ViewProps>>,
     opacity: HashMap<NodeId, f32>,
+    rules: Vec<NodeId>,
+    scroll: Option<(NodeId, Points)>,
     parents: HashMap<NodeId, NodeId>,
     /// Every image, video or web view created, image size read, file request or URL opened.
     reached: Vec<String>,
@@ -109,6 +111,8 @@ impl Mounted {
             layouts: HashMap::new(),
             props: HashMap::new(),
             opacity: HashMap::new(),
+            rules: Vec::new(),
+            scroll: None,
             parents: HashMap::new(),
             reached: Vec::new(),
             woken,
@@ -153,9 +157,15 @@ impl Mounted {
                     }
                     MountItem::ViewStyle { id, style } => {
                         self.opacity.insert(id, style.opacity);
+                        if style.borders.is_visible() {
+                            self.rules.push(id);
+                        }
                     }
                     MountItem::Insert { parent, child, .. } => {
                         self.parents.insert(child, parent);
+                    }
+                    MountItem::ScrollContent { id, size } => {
+                        self.scroll = Some((id, size.width));
                     }
                     MountItem::AccessibilityLabel { id, label } => {
                         if let Some(props) = self.props.get_mut(&id) {
@@ -656,7 +666,7 @@ fn prose_keeps_one_reading_width_while_a_table_spans_the_answer() {
 
 | Hour | Sky |
 |------|----:|
-| 7 am | clear |",
+| 7 am | clear in the morning, with scattered clouds in the afternoon and showers expected in the evening, clearing by midnight |",
     );
     let place = |words: &str| {
         let id = m
@@ -675,10 +685,97 @@ fn prose_keeps_one_reading_width_while_a_table_spans_the_answer() {
         ["Listed words", "Nested words", "Quoted words"].map(place),
         [(21.0, 360.0), (42.0, 363.0), (16.0, 359.0)]
     );
-    // The first column starts on the prose's edge, and the right-aligned last one ends a cell's
-    // right padding short of the answer's full width.
     assert_eq!(place("Hour").0, 0.0);
-    assert_eq!(place("clear").1, 404.0);
+    assert_eq!(place("clear").1, 420.0);
+    let (&sky, _) = m
+        .text
+        .iter()
+        .find(|(_, text)| text.text.starts_with("clear"))
+        .unwrap();
+    assert!(DWriteTextEngine::default().lines(&m.layouts[&sky]).len() > 1);
+}
+
+#[test]
+fn a_short_table_ends_at_its_last_column_with_room_only_between_columns() {
+    let m = Mounted::new("| Hour | Sky |\n|---|---:|\n| 7 am | clear |");
+    let engine = DWriteTextEngine::default();
+    let at = |word| {
+        let (&id, _) = m.text.iter().find(|(_, t)| t.text == word).unwrap();
+        let at = m.core.measure(id).unwrap();
+        (at.page.x.0, at.page.x.0 + at.frame.size.width.0)
+    };
+    let (_, end) = at("Hour");
+    let (start, right) = at("clear");
+    assert_eq!(start - end, 16.0);
+    assert_eq!(at("Sky").1, right);
+    let width = |word| {
+        let t = m.text.values().find(|t| t.text == word).unwrap();
+        engine.measure(&engine.prepare(t), None).width.0
+    };
+    let natural = width("Hour").max(width("7 am")) + 16.0 + width("Sky").max(width("clear"));
+    assert!((natural - right).abs() <= 1.0, "{natural} vs {right}");
+    let rules: Vec<_> = m
+        .rules
+        .iter()
+        .filter_map(|&id| m.core.measure(id))
+        .collect();
+    assert_eq!(rules.len(), 2);
+    for rule in rules {
+        assert_eq!((rule.page.x.0, rule.frame.size.width.0), (0.0, right));
+    }
+}
+
+#[test]
+fn a_long_link_wraps_inside_its_table() {
+    let url = format!("https://example.org/{}", "x".repeat(180));
+    let m = Mounted::new(&format!(
+        "| Unit | Item | Cost |\n|---|---|---:|\n| box | [{url}]({url}) | 17 |"
+    ));
+    let engine = DWriteTextEngine::default();
+    for word in [&*url, "17"] {
+        let (&id, _) = m.text.iter().find(|(_, t)| t.text == word).unwrap();
+        let frame = m.core.measure(id).unwrap();
+        let lines = engine.lines(&m.layouts[&id]);
+        assert_eq!(lines.len() > 1, word == url);
+        for line in lines {
+            let right = frame.page.x.0 + line.x.0 + line.width.0;
+            assert!(right <= 420.5, "{right}");
+            if word == "17" {
+                assert!((right - 420.0).abs() < 1.0, "{right}");
+            }
+        }
+    }
+}
+
+#[test]
+fn only_a_table_too_wide_for_one_em_per_column_scrolls_sideways() {
+    for (n, scale, expected) in [
+        (14, 1.0, 420.0),
+        (15, 1.0, 434.0),
+        (9, 2.0, 420.0),
+        (10, 2.0, 424.0),
+    ] {
+        let head = "| item ".repeat(n);
+        let divider = "|---".repeat(n);
+        let mut m = Mounted::new(&format!("{head}|\n{divider}|\n{head}|"));
+        m.core.set_font_scale(scale);
+        m.core.set_environment(Environment {
+            os: Os::Windows,
+            font_scale: scale,
+            ..Environment::default()
+        });
+        m.settle();
+        let (id, width) = m.scroll.expect("the table's scroll view");
+        assert_eq!(m.core.measure(id).unwrap().frame.size.width.0, 420.0);
+        assert_eq!(width.0, expected, "{n} columns");
+        let rules: Vec<_> = m
+            .rules
+            .iter()
+            .filter_map(|&id| m.core.measure(id))
+            .map(|rule| rule.frame.size.width)
+            .collect();
+        assert_eq!(rules, [width, width]);
+    }
 }
 
 #[test]
@@ -701,6 +798,7 @@ fn inline_code_sits_on_its_own_chip_with_room_at_each_side() {
         .map(|b| b.color);
     assert_eq!(chip, Some(color(crate::ui::theme::Tone::Code.token())));
     assert_ne!(chip, Some(color("secondary")));
+    assert_eq!(t.background_at(at).unwrap().radius, Points(4.0));
     let room: Vec<(u32, Points)> = t.attachments.iter().map(|a| (a.index, a.width)).collect();
     assert_eq!(
         room,

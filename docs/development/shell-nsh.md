@@ -2550,8 +2550,11 @@ A settled answer spans the list. Its paragraphs and headings keep the reading wi
 block they are in, so prose inside a list or a quote is narrowed once rather than once per
 level. In the docked panel they also stop at 640 points at 100% text, about 80 characters, and that
 grows with the text (`answer::reading_width`): Medium's panel doesn't reach it and Large's does. A
-window has no such stop. Code blocks and tables may use the whole width and only then scroll sideways.
-Code in a line sits on the lavender `code` chip with four points of room on each side.
+window has no such stop. Code blocks may use the whole width and only then scroll sideways.
+Tables fit their contents, with 16 points between columns and none after the last, and wrap at the
+chat's edge unless even one em per column won't fit, when they scroll sideways without taking the
+vertical wheel from Chat.
+Code in a line sits on the lavender `code` chip with four points of room on each side and a four-point radius.
 In both the formatted prefix and the finished answer, that room stays with the chip.
 `nsh-core` finds the Unicode line breaks without the padding, keeping real inline views.
 Only an outer edge at one of those breaks may wrap: after a space, a slash or a hyphen,

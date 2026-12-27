@@ -518,13 +518,33 @@ fn styles() {
                 style.line_height(px(length(Size::LeadingBody, 20.0)))
             })
             .part(TextViewPart::TableGrid, |style| {
-                style.border_t(px(0.0)).border_l(px(0.0))
+                style
+                    .w(Length::Auto)
+                    .min_w(Length::Auto)
+                    .flex_shrink(1.0)
+                    .grid_template_columns("none")
+                    .gap_x(px(16.0))
+                    .border_t(px(0.0))
+                    .border_l(px(0.0))
+                    .border_b_1()
+            })
+            .part(TextViewPart::TableRow, |style| {
+                style
+                    .absolute()
+                    .col_span(1)
+                    .left(px(0.0))
+                    .right(px(0.0))
+                    .top(px(0.0))
+                    .border_t_1()
+                    .border_color(|| theme().border)
             })
             .part(TextViewPart::TableHead, |style| {
-                style.bg(|| theme().background.opacity(0.0))
+                style
+                    .border_t(px(0.0))
+                    .bg(|| theme().background.opacity(0.0))
             })
             .part(TextViewPart::TableCell, |style| {
-                style.border_r(px(0.0)).pl(px(0.0)).pr(px(16.0)).py(px(6.0))
+                style.border(px(0.0)).min_w(px(0.0)).px(px(0.0)).py(px(6.0))
             }),
     );
 }
@@ -589,12 +609,13 @@ where
         // Copy code shows quietly at rest and in full under the pointer or with the focus.
         // shortcut: the pinned Copy code button draws no focus ring of its own, and a ring on
         // its header would also follow a click, until the pin rings the action (OSC-1477).
-        .classes(TextViewClasses {
+        .classes(|| TextViewClasses {
             link: Some(
                 "transition-colors hover:bg-secondary active:bg-foreground/20 active:text-foreground focus-visible:bg-info focus-visible:text-primary-foreground"
                     .into(),
             ),
             code_block_header: Some("focus-within:opacity-100".into()),
+            table_grid: Some(format!("auto-cols-[minmax({}px,auto)]", 14.0 * font_scale()).into()),
             ..TextViewClasses::default()
         })
         // shortcut: nsh shows an app's menu items everywhere in the view, so Load
