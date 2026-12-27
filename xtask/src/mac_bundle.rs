@@ -75,11 +75,8 @@ pub(crate) const USAGE: &str =
                     --speech-libraries signs the two pinned arm64 dylibs locally, without loading them.
                     Use it in plain Dev or with --speech-leaf-fixture. Neither speech option
                     accepts --beta, --first-light, either key option or --live-budget.
-                    for an Anthropic API key check, use --first-light --key-paste
-                    and confirm 'first-light API-key paste: enabled'. Without --key-paste
-                    you can't add or replace a key. --first-light adds the drawing replay;
+                    --first-light adds the drawing replay;
                     it excludes --beta. Neither connects a Claude subscription.
-                    --key-submission builds both dormant adapters, not Paste or key entry.
                     --live-budget (not with --beta) prints the argument for a
                     separately approved capped shell launch. It does not launch the shell.
                     Build the Dev shell (--beta: Release), nest the
@@ -305,9 +302,6 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
     if let Some(summary) = first_light_paste_summary(features) {
         println!("{summary}");
     }
-    if features == Some(FIRST_LIGHT_KEY_SUBMISSION) {
-        println!("first-light API-key submission adapters: built, entry disabled");
-    }
     println!("signed and verified the bundle; the detached brain refused launch as expected");
     if notarizing {
         notarize::notarize(&shell_app, &args.out, &notary)?;
@@ -421,7 +415,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args> {
     );
     ensure!(
         key != Some(KeyAcceptance::Paste) || first_light,
-        "--key-paste needs --first-light: only the acceptance build offers the key row's Paste"
+        "--key-paste needs --first-light"
     );
     ensure!(
         live_budget.is_none() || mode == Mode::Dev,
@@ -472,9 +466,8 @@ impl Args {
 
 fn first_light_paste_summary(features: Option<&str>) -> Option<&'static str> {
     match features {
-        Some(FIRST_LIGHT_KEY_PASTE) => Some("first-light API-key paste: enabled"),
-        Some(FIRST_LIGHT | FIRST_LIGHT_KEY_SUBMISSION) => {
-            Some("first-light API-key paste: disabled")
+        Some(FIRST_LIGHT | FIRST_LIGHT_KEY_PASTE | FIRST_LIGHT_KEY_SUBMISSION) => {
+            Some("first-light API-key paste: enabled")
         }
         _ => None,
     }

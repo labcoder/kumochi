@@ -12,9 +12,8 @@ requires its own notary credentials ([Notarization](#notarization)).
 Both carry the [shell](shell-nsh.md), which starts the brain nested in its own bundle. With
 `--first-light` it also builds the brain's and the shell's default-off
 `first-light` features, which add the offline drawing replay; that flag is refused with
-`--beta`. `--key-paste`, only with `--first-light`, also turns on the shell's
-`key-paste-acceptance`. The alternative `--key-submission` builds the dormant
-[verified-key adapters](accounts.md) in both processes. It enables neither Paste nor key entry.
+`--beta`. Dev and Release both use [verified key entry](accounts.md). Neither
+`--key-paste` nor `--key-submission` is needed.
 
 ```text
 cargo xtask mac-bundle [--beta
@@ -183,29 +182,26 @@ the omission variation outside the product: there is no option to weaken signing
 
 ## First-light Anthropic API key check
 
-**Use both flags.** Without `--key-paste` you can't add or replace a key. On a fresh
-profile that leaves no way to connect Claude: the Mac has no [Claude Code subscription
-host](claude-code.md). The flag doesn't control other accounts or checks of an already saved key.
+Use a fresh test profile. The Mac has no [Claude Code subscription host](claude-code.md).
 
 ```sh
-cargo xtask mac-bundle --first-light --key-paste \
+cargo xtask mac-bundle --first-light \
   --identity "$IDENTITY" --shell-profile "$SHELL_PROFILE" \
   --brain-profile "$BRAIN_PROFILE" --out "$NEW_DIR"
 ```
 
-1. Require a successful build that prints `first-light API-key paste: enabled`. If it says
-   `disabled`, rebuild in a new output directory before testing. The line confirms the build
-   features, not Keychain access or provider acceptance.
-2. Launch that signed Dev bundle. In **Settings → Connections → Anthropic API key**, wait for
-   **No key saved**. **Paste and check key** replaces any saved key *before* the provider
-   checks it. Only the person doing the check should paste a workspace-scoped key. **Key saved**
-   can appear while checking; wait for **Anthropic accepted the key**.
+1. Require a successful build that prints `first-light API-key paste: enabled`.
+   The line does not confirm Keychain access or provider acceptance.
+2. Launch that signed Dev bundle. In Welcome or **Settings → Connections → Anthropic API key**,
+   try a deliberately invalid short string. Enter should empty the field and explain the
+   refusal without a provider request. The field keeps focus unless you move it.
+3. Only for an approved live check, the person doing the check enters their own
+   workspace-scoped key. Submit checks it before saving. Wait for **Verified**; a
+   refusal must leave any old key unchanged. Relaunching causes a separate provider check.
    The [Keychain adapter](accounts.md#anthropic-api-key)
    requests no UI: stop on a runtime Keychain prompt. A build-time signing prompt is separate.
-3. Quit and relaunch the same bundle and profile. Verify the key is accepted without pasting
-   again. To check inference, select an Anthropic model and send one approved typed turn.
-4. Choose **Remove key… → Remove key**. Confirm **No key saved** now and after a second
-   relaunch. This disconnects the key locally, not at the provider.
+4. In Settings choose **Disconnect** and confirm. This removes the saved key locally,
+   not at the provider.
 
 ## How the bundle is built
 
@@ -311,12 +307,10 @@ flowchart LR
   signing, K-8 checks and launch check are the Dev mode's. It adds the debug-only drawing replay
   and the draw timing flag, never in a beta. `--key-paste` adds
   `kumochi-shell-nsh/key-paste-acceptance` to that list and changes nothing else; it is refused
-  without `--first-light` or when given twice. First-light success output says whether API-key
-  Paste was enabled by the selected build features; it doesn't check Paste.
+  without `--first-light` or when given twice.
   Instead of `--key-paste`, `--key-submission` adds `key-submission-acceptance`
   to the brain and NativeShell, which forwards it to shell-core. It requires
-  `--first-light` and prints `first-light API-key submission adapters: built, entry disabled`.
-  This is a debug acceptance build: use made-up keys only.
+  `--first-light`. These debug flags remain for compatibility; they don't select the key flow.
 - **Identity matrix.** Apple Development signing uses `ai.kumochi.dev.shell` and
   `ai.kumochi.dev.brain`, with the `ai.kumochi.dev.instance` shared Keychain group suffix.
   `--beta` uses Developer ID Application signing for `ai.kumochi.shell` and `ai.kumochi.brain`,

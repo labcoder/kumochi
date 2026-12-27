@@ -488,7 +488,7 @@ impl Connections {
                 self.claude.pending().is_none()
                     && matches!(self.claude.view, Some(ClaudeCodeView::Ready { .. }))
             }
-            ConnectionKind::AnthropicKey => self.key.settled(),
+            ConnectionKind::AnthropicKey => !self.entry_saving() && self.key.settled(),
             ConnectionKind::LocalChat => true,
         }
     }
@@ -679,8 +679,18 @@ impl Connections {
                 };
                 if let Intent::RemoveKey(confirmation) = intent {
                     self.key.remove(confirmation, record);
-                } else if matches!(intent, Intent::RetryKeyRemoval) || self.entry_retry() {
+                } else if matches!(intent, Intent::RetryKeyRemoval)
+                    || self.entry.enabled && self.key.check_available()
+                {
                     self.key.check(record);
+                } else if self.entry.enabled {
+                    if let SavedKey::At(revision) = self.saved_key()
+                        && record(ConnectionOp::CheckAnthropicKey)
+                    {
+                        self.key.receive(KeyView::Checking, Some(revision));
+                    } else {
+                        self.entry.check_offline = true;
+                    }
                 } else {
                     self.key.check_connection(record);
                 }

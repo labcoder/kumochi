@@ -115,8 +115,6 @@ fn next_name(next: &Next) -> &'static str {
         Next::PickImage(_) => "pick image",
         Next::SealImage(_) => "seal image",
         Next::CopyConnectionCode(_) => "copy connection code",
-        Next::ReadKey(_) => "read key",
-        Next::WriteKey(_) => "write key",
         Next::Shortcut(_) => "shortcut",
         Next::Escape(_) => "escape",
         Next::TalkEscape(_) => "talk escape",

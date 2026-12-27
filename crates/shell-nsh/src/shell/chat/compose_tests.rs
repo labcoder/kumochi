@@ -2678,25 +2678,27 @@ mod picker {
     /// Mutation: read the recipient from the model list alone.
     #[test]
     fn an_image_has_no_recipient_while_its_key_is_being_replaced() {
-        use kumochi_protocol::Secret;
         use kumochi_protocol::message::{
-            ClaudeCodeView, ConnectionOp, ConnectionsView, KeyStageId, KeyStagePlan, KeyView,
+            ClaudeCodeView, ConnectionOp, ConnectionsView, KeyCheckOutcome, KeyView,
         };
         use kumochi_shell_core::attach::Recipient;
-        use kumochi_shell_core::connections::{ActionKind, Surface};
+        use kumochi_shell_core::connections::{Surface, Taken};
+        use std::sync::Arc;
 
-        const PLAN: KeyStageId = KeyStageId([17; 16]);
-        let ready = || LinkEvent::Connections {
+        let ready = |revision| LinkEvent::Connections {
             generation: 1,
             view: ConnectionsView {
                 anthropic: KeyView::Ready,
-                anthropic_revision: Some(1),
+                anthropic_revision: Some(revision),
                 claude_code: ClaudeCodeView::NotFound,
             },
         };
-        let key_stage = |reply| LinkEvent::KeyStage {
+        let key_stage = |outcome| LinkEvent::KeyStage {
             generation: 1,
-            reply,
+            reply: ControlToShell::AnthropicKeyCheck {
+                request: 1,
+                outcome,
+            },
         };
         let sonnet = || catalog(AnthropicKey, &[("sonnet", "Sonnet", &[High])]);
         let known = Recipient::Known(ScreenRecipient {
@@ -2707,48 +2709,38 @@ mod picker {
         let mut opened = offered(choice("sonnet", High, AnthropicKey));
         let shell = &mut opened.shell;
         let _ = shell.apply(sonnet());
-        let _ = shell.apply(ready());
+        let _ = shell.apply(ready(1));
         assert_eq!(shell.recipient_for_tests(), known);
 
+        let link = shell.link.clone();
+        let pair = shell.session.clone().unwrap();
+        let owner = Arc::new(());
         let model = shell.connections_for_tests();
-        model.admit_key_paste();
+        model.admit_key_entry_for_test();
         model.open(Surface::Settings, |_| true);
-        let paste = (model.rows(now)[2].actions.iter())
-            .find(|action| action.kind() == ActionKind::PasteKey)
-            .expect("the admitted Paste")
-            .clone();
-        let key = Secret::new(format!("sk-ant-api{}", "a".repeat(90)).into());
-        assert!(model.enter_key(&paste, key, now, |_| true).is_some());
-        shell.owed.clear();
-        let _ = shell.apply(key_stage(ControlToShell::AnthropicKeyStage {
-            request: 1,
-            result: Ok(KeyStagePlan { id: PLAN, len: 100 }),
-        }));
-        let job = (shell.owed.drain(..))
-            .find_map(|owed| match owed {
-                Owed::Next(Next::WriteKey(write)) => Some(write.0),
-                _ => None,
-            })
-            .expect("a write");
+        let (ticket, mut frame) = model
+            .lend_key(&link, &pair, Arc::downgrade(&owner), now)
+            .unwrap();
+        let marker = b"sk-ant-api-SENTINEL";
+        frame.as_mut()[..marker.len()].copy_from_slice(marker);
+        model.key_returned(&ticket, Taken::Draft(frame, marker.len()), now);
+        let _ = shell.apply(key_stage(KeyCheckOutcome::ReadyToSubmit));
         drop(controls_of(&opened.controls));
         let account = shell.link.account_revision();
-        let _ = shell.native(NativeEvent::KeyWritten(job.simulate_write(now)), now);
+        let _ = shell.apply(key_stage(KeyCheckOutcome::Checked));
         assert_eq!(
             controls_of(&opened.controls),
             [ControlToBrain::Connection(
-                ConnectionOp::AnthropicKeyStaged { plan: PLAN }
+                ConnectionOp::CommitAnthropicKey { request: 1 }
             )]
         );
         assert_eq!(shell.link.account_revision(), account + 1);
         assert_eq!(shell.recipient_for_tests(), Recipient::Unknown, "saving");
-        let _ = shell.apply(key_stage(ControlToShell::AnthropicKeyStageDone {
-            plan: PLAN,
-            result: Ok(()),
-        }));
+        let _ = shell.apply(key_stage(KeyCheckOutcome::Committed(2)));
         let _ = shell.apply(catalog(AnthropicKey, &[]));
         let _ = shell.apply(sonnet());
         assert_eq!(shell.recipient_for_tests(), Recipient::Unknown, "checking");
-        let _ = shell.apply(ready());
+        let _ = shell.apply(ready(2));
         assert_eq!(shell.recipient_for_tests(), known);
     }
 

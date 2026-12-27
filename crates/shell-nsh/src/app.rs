@@ -21,7 +21,6 @@ use kumochi_scene::theme::Theme;
 use kumochi_shell_core::grants::Effect;
 use kumochi_shell_core::input::shortcut::binding::Action;
 use kumochi_shell_core::link::{LinkHandle, LinkState};
-use kumochi_shell_core::platform::clipboard::KeyClipboardRead;
 use kumochi_shell_core::presence::kumo::{Mood, Motion};
 use kumochi_shell_core::presence::surface::{Failure, Op, Outcome};
 use kumochi_shell_core::presence::wanted::PeekEvent;
@@ -529,19 +528,6 @@ impl Component for EmptyApp {
                     settings.connections.set(*next);
                 }
                 Next::CopyConnectionCode(challenge) => clipboard::copy(challenge, settings),
-                Next::ReadKey(shell::connections::ReadKey(attempt)) => {
-                    let (captured, route) = (KeyClipboardRead::capture(), poster.clone());
-                    drop(blocking(move || {
-                        let (at, result) = attempt.read(captured);
-                        route.try_send(NativeEvent::KeyClipboard(at, result)).ok();
-                    }));
-                }
-                Next::WriteKey(shell::connections::WriteKey(job)) => {
-                    let route = poster.clone();
-                    drop(blocking(move || {
-                        route.try_send(NativeEvent::KeyWritten(job.run())).ok();
-                    }));
-                }
                 Next::Microphone(work) if Os::MICROPHONES => Os::microphones(&poster, work),
                 Next::Microphone(_) => {}
                 Next::Grant(effect) => grant(effect, &poster, &grant_helper),

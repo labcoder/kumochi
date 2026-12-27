@@ -1,7 +1,5 @@
 //! The macOS reader for the Accounts key row: on an explicit paste and off the UI thread, the
 //! UTF-8 text of the general pasteboard's one item, never another type, and never a write.
-//! Only the `key-paste-acceptance` build routes `KeyClipboardRead` here until the signed paste
-//! checks admit the row.
 //!
 //! Every `AppKit` call goes through `clipboard.m`, which catches an Objective-C exception before it
 //! reaches a Rust frame, where the release profile's `panic = "abort"` would end the process.

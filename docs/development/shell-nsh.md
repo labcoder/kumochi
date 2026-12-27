@@ -3696,8 +3696,8 @@ A Connections visit is also a revocable identity. Leaving the section, replacing
 retiring its host invalidates native work for that visit, even while another host keeps the model
 open. The panel revokes at the end of its opening, before the physical window fades or hides.
 
-**Dormant inline API key.** `Projection::read` leaves `inline` absent. The current shipped
-Paste flow and its disclosures are unchanged. The replacement row is shared by Welcome Connect
+**Inline API key.** `Projection::read` projects the portable owner's saved revision,
+attempt, admission and recovery status. One row is shared by Welcome Connect
 and both Settings hosts. Only the editor and eye retire when removal consent opens; an ordinary
 status update does not rebuild the editor. Eight placeholder dots mean a saved revision is known.
 They're never derived from the key. Only an authoritative Ready can add **Verified**. A recheck
@@ -3738,10 +3738,14 @@ and asks the person to try again if a draft was lost. Each refusal has its own t
 timer on the row, independent of the attempt. Editing dismisses it sooner. Removal and
 retry come from the model's `Removal`, not the heading or notice. Both hide saved dots
 and block entry until settled. Welcome points to Settings for the retry.
-Until the verify-before-save path is integrated, even a taken draft is wiped
-and reported as a temporary failure, never sent to the current
-save-first path. Enabling the row needs both native adapters and the verified-commit owner;
-the latter must supply the submit origin, attempt, expiry, saved-key state and reconciliation.
+Submit and Enter request the [one frame loan](accounts.md#saved-keys-and-verification).
+The native take checks both the editor epoch and the loan's lifetime. A private one-shot
+channel returns that same frame; the ordinary input queue carries only a wake. A dropped
+return or expired loan cannot start a check. The pump schedules the owner's deadline and
+routes Escape to the submitting host. Quitting or covering that visit also cancels it.
+On the Mac an empty field that handed over its draft can keep the keyboard while read-only:
+only Tab and Escape pass. A later refusal never asks for focus. An accepted Commit makes the
+old image recipient unknown until the new authority is confirmed. No staging fallback exists.
 
 **ChatGPT's recovery.** The row's Check is the one recovery the account owner allows, under the name
 its sentence uses: **Check again** (`CheckSavedSignIn`), **Load models** (`LoadModels`), or `Retry`,
@@ -5567,8 +5571,8 @@ detached tests cover mounted transitions, focus intent, key routing and the past
 not real window focus, displayed pixels, app-menu dispatch, VoiceOver or speech.
 
 The `nsh-core` patch also carries a sensitive input (`Input::sensitive`, `nsh_core::sensitive`) for
-the Anthropic key field (OSC-1736). It's dormant until a backend installs its `sensitive::Editors`,
-and `sensitive::supported()` stays false until then. Sensitivity is fixed for the mount. It makes
+the Anthropic key field. Windows and macOS install `sensitive::Editors`; until then,
+`sensitive::supported()` stays false. Sensitivity is fixed for the mount. It makes
 the input secure and clears any value it had. From then on the core keeps no value for it and
 refuses `secure`, `value`, `defaultValue` and `Command::InsertText`. An insert queued before the
 input turned sensitive is dropped too, and no attribute store keeps a `value` or `defaultValue` for
@@ -5689,8 +5693,7 @@ method is detached and no paste is pending. Queued `WM_CHAR`s never reach a sens
 A menu or move/size loop entered while another field key is held ends at once (`EndMenu`,
 `WM_CANCELMODE`), so a repeat can't reach the loop's own translation. The loop count resets in
 the outer message loop, so a missed exit notification can't keep it open. Binding a field
-refuses on a thread without the hook. Copy and cut stay off even when shown. The field stays
-dormant: the shell's key row isn't editable until the native checks pass.
+refuses on a thread without the hook. Copy and cut stay off even when shown.
 The inline row shows a refusal even when it precedes `ReadyToSubmit`, including
 loss of the link while preparing the key. An unknown save isn't a refusal: the
 same attempt can still report one after the saved key is read back. A refusal
@@ -5707,7 +5710,7 @@ focus generation and selection ticket before posting, then recheck before tracki
 Only the posting window's matching wake can take the pending popup. An ordinary menu cannot
 follow a field promoted to sensitive.
 
-The dormant Windows binding associates one empty read-only editor with distinct mounted eye
+The Windows binding associates one empty read-only editor with distinct mounted eye
 and Submit buttons in the same root. Either wrapper can initially be hidden; activation still
 requires a visible, enabled control. Submit is not a member of the reveal focus pair.
 The shell supplies the host check and a separate mount, visit and session lifetime. The panel

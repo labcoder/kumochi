@@ -7,16 +7,20 @@ that can retry a previously authorized removal.
 
 ## Anthropic API key
 
-NativeShell shows the Anthropic API key row in Settings → Connections and Welcome. On macOS,
-use the [signed first-light key check](mac-dev-bundle.md#first-light-anthropic-api-key-check)
-to add or replace a key.
+NativeShell uses one masked field in Welcome and in Settings → Connections, in the panel or
+window. Enter or Submit checks the draft with Anthropic before saving it. Typing and Paste
+only edit the draft. The eye shows only that draft; a saved key is never read into the field.
+See the [signed Mac check](mac-dev-bundle.md#first-light-anthropic-api-key-check).
+
+### Clipboard and legacy staging
+
 In the GPUI row, at the explicit Paste click, the UI thread samples the clipboard sequence number
 as metadata. A row-only Windows adapter reads the payload off the UI thread:
 it takes only Unicode text when present, never queries, reads or names any
 other format, and never writes to the clipboard. The adapter strictly decodes
 the terminated UTF-16 text and bounds the raw UTF-8 result to 2,048 bytes before
-trim. A macOS reader exists, and `KeyClipboardRead` takes it only in a `key-paste-acceptance`
-build until the signed paste checks admit the row. Those checks also settle whether reading a
+trim. The macOS reader serves `KeyClipboardRead::capture_for_entry` independently of
+`key-paste-acceptance`, which gates the old staging route. Signed checks settle whether reading a
 lazily provided item off the main thread is safe and whether macOS still treats the click as a
 user paste; Apple
 documents neither. Off the UI thread it opens the general pasteboard only while
@@ -81,46 +85,16 @@ deadline on a save or removal.
 Whenever Paste is available, the row warns that it can replace a saved key.
 A fresh shell can receive a cached Missing view while a prior adoption is
 still in flight, so Missing does not suppress the warning.
-The key never crosses the pipe or enters a file, log, command line or environment variable.
+The staged key never crosses the pipe or enters a file, log, command line or environment variable.
 Only keys connected inside Kumochi are used; live checks must read the same Kumochi-owned
 credential, never another app's key.
 
-In `shell-nsh` the row's Paste is the shared model's `ActionKind::PasteKey`, offered only while
-`platform::clipboard::key_paste_admitted()` holds. That one predicate reads the build's system,
-profile, features and identity, and a table test covers it: every Windows build admits Paste,
-release included, since its bounded reader and Credential Manager stage writer are the ones the
-GPUI row used. On the Mac only a Dev debug build with `first-light` and
-`key-paste-acceptance`, a feature that doesn't compile in release, admits it, until the signed
-paste checks (OSC-1131) pass; no other system does. The GPUI shell's own Paste doesn't ask. The
-Mac reader and writer also refuse at runtime unless the gate holds, but never build the GPUI
-shell with `key-paste-acceptance`. Even where admitted, the row offers Paste only once the live
-link has told what the vault holds, never while that read is out or the link is down, and after
-a save whose end went unheard only that link's Check reading the vault unlocks it again. Welcome
-shows the same row and notes as Settings, so the replace note always comes with Paste. If the build
-doesn't admit Paste, both tell the user to use a build with key paste enabled instead of telling
-them to copy a key. They still disclose startup checks and show why a saved key was rejected,
-without directing the user to Paste. A press owes the app a `ReadKey` and a wake at the deadline.
-The app captures `KeyClipboardRead` as it handles that effect, runs the read in the blocking pool
-and sends the result back as `KeyClipboard`. The brain's plan owes a `WriteKey`, which the app runs
-the same way and answers with `KeyWritten`. `KeyPaste` stays the one state machine, the pump expires the paste when it
-settles at the deadline, and every carrier of the key prints only its name. A read, write or
-brain reply retires the key row's actions only when it advances or ends the pending operation,
-including a refusal or expiry. A late or duplicate result can't invalidate a newer Paste.
-The legacy `Connections::enter_key` helper accepts text only under the row's current
-Paste action. `KeyPaste::entered` opens its own
-attempt at the submit: the same 2,048-byte bound on the raw text, the same validation and the same
-one-use plan, with the 30-second deadline counted from the submit. The text arrives as
-`Secret<Zeroizing<String>>`, and `PastedAnthropicKey` keeps it in that `Secret` until the stage
-write consumes it. The [dormant inline field](shell-nsh.md) never calls this helper. Its
-Submit and Enter consume one draft into the key region of a wiped frame and fail closed
-until verify-before-save is integrated. It shares the rejection reasons, not the instructions
-to paste again. `clippy.toml` disallows
-NativeShell's `clipboard_text`: it reads the whole pasteboard unbounded, with no change-count or
-item check, so it must never carry a key. The row keeps the billing and per-failure notes and its
-saved line, as well as the GPUI row's paste disclosure and replace warning when applicable.
-On Windows the app samples the clipboard sequence when it handles the press's `ReadKey`, on the
-UI thread, rather than inside the click handler as the GPUI row does; a change in between is read
-as the newer text, which is validated as a key like any paste.
+The [NativeShell field](shell-nsh.md#connections) never calls `Connections::enter_key`
+or stages a write. Only a native paste command captures the clipboard sequence or change
+count. A worker reads one bounded line for that editor and selection. A later clipboard
+change cancels the read. `clippy.toml` disallows NativeShell's unbounded `clipboard_text`.
+
+### Saved keys and verification
 
 The key-chat transport gives each verified authority a nonzero random tag.
 Without the transport, a readable saved key reports Unconfirmed; startup, Check
@@ -216,8 +190,8 @@ no live provider call is part of the tests.
 
 ### Authority paste staging
 
-`vault::replacement` is a dormant, separate save boundary, not a change to the running paste
-flow below. Its preflight matches a clean absence (never a locally quarantined credential) or
+`vault::replacement` is the verified save boundary. Its preflight matches a clean absence
+(never a locally quarantined credential) or
 an exact active revision without reading or writing credential bytes. It binds the actual head
 to the held session and requires custody even on v5, without changing older rows or erase
 eligibility. Only a provider-checked key can enter the private write/read-back path. The
@@ -225,8 +199,8 @@ authority rechecks that custody at Pending insertion and in the activation trans
 Loss of custody blocks activation and immediate deletion. Ambiguous activation is unknown,
 never permission to delete. A later owned open handles any cleanup still owed.
 
-The runtime path is wired but dormant. `Replacement` holds a `KeyEntryMode` read once from
-`VERIFIED_KEY_ENTRY` (false), kept as a value so tests run both modes. Under `Legacy` no pair binds
+`Replacement` holds a `KeyEntryMode` read once from `VERIFIED_KEY_ENTRY` (true),
+kept as a value so tests run both modes. Under `Legacy` no pair binds
 the slot, recovery checks take the legacy local path, and Begin answers `Failed(Unavailable)`.
 Under `Verified`, a pair binds the slot only when its admission minted a key opener; without one
 Begin answers `PairUnsupported`, the one standing refusal. Only under `Verified` does the account
@@ -282,7 +256,7 @@ Same-link supersession leaves a single failure
 notice for the interrupted attempt or read, not a stale success. Link loss discards those notices
 and resets request numbering, not the local-only recovery policy of the replacement slot.
 
-The shell's dormant `Connections` owner has one attempt across hosts. It lends a wiping
+The shell's `Connections` owner has one attempt across hosts. It lends a wiping
 frame to one editor visit and rejects a different attempt's frame even with a current ticket.
 Returning a valid draft starts Begin. Only its Ready can hand off the frame; only its Checked
 can queue Commit. Changing the saved target, leaving the visit or cancelling retires work
@@ -315,17 +289,16 @@ This keeps the key out of plaintext pipe traffic. It does **not** exclude anothe
 in the same Windows logon and does not authenticate the bytes. Peer checks still matter;
 the brain checks the session, request, target and format before using an opened key.
 
-On macOS, [the signed Dev first-light bundle](mac-dev-bundle.md) admits a verified
-submission only when built with `--key-submission`, not `--key-paste`.
-The shell and brain each require their own
-`key-submission-acceptance` feature, first light, debug assertions and the Dev identity.
+On macOS both processes require a [signed Dev or Release identity](mac-dev-bundle.md).
 Only the live control leg after `BindAck` qualifies. The brain checks the bound pair
 after both greetings; a process handle, clipboard permission or a saved-key check
 doesn't admit a submission. Private-store and role checks still precede provider work.
-The existing [encrypted records](ipc.md#dormant-private-submission-layout) protect the
+The existing [encrypted records](ipc.md#private-submission-layout) protect the
 frame. This is limited to the two local signed processes, with hardened runtime,
 core dumps disabled and fresh session keys. It doesn't enable remote pairing, grant
-Keychain access or turn on verified entry.
+Keychain access or allow a staged fallback.
+
+### Legacy one-use plans
 
 The worker mints one pending write-once plan for a validated 16–2048-byte
 length without changing the saved key. One protocol helper owns its lowercase

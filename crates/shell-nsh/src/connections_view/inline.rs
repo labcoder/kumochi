@@ -7,13 +7,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
-use kumochi_protocol::key_submission::{FRAME_LEN, draft_region};
 use kumochi_protocol::message::{KeyCheckFailure, KeyCheckOutcome, KeyRejection, KeyView};
-use kumochi_shell_core::connections::{Action, ActionKind, Provider, Row, Status};
-use kumochi_shell_core::key_paste::{PasteFailure, Removal, rejection_reason};
-use kumochi_shell_core::platform::clipboard::{
-    KeyClipboardRead, MAX_KEY_CLIPBOARD_BYTES, key_paste_admitted,
+use kumochi_shell_core::connections::{
+    Action, ActionKind, Provider, Row, Status, Taken, Ticket as CheckTicket,
 };
+use kumochi_shell_core::key_paste::{PasteFailure, Removal, rejection_reason};
+use kumochi_shell_core::platform::clipboard::{KeyClipboardRead, MAX_KEY_CLIPBOARD_BYTES};
 use kumochi_shell_core::strings::Text;
 use nsh_base::theme;
 use nsh_core::element::{
@@ -27,7 +26,7 @@ use nsh_core::{LiveRegion, PasteBehavior, SubmitBehavior};
 use super::{Mode, actions};
 use crate::platform::shell::before;
 use crate::platform::shell::connections::{
-    Admission, Inline, Input, KeyBinding, Projection, Visit,
+    Admission, Inline, Input, KeyAccess, KeyBinding, Loan, Projection, Visit,
 };
 use crate::platform::{Os, Panels};
 use crate::ui::button::{Kind, action};
@@ -39,28 +38,9 @@ use crate::words::catalog;
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 
-struct Draft(Vec<u8>);
-
-impl AsMut<[u8]> for Draft {
-    fn as_mut(&mut self) -> &mut [u8] {
-        draft_region(self.0.as_mut_slice().try_into().expect("fixed frame"))
-    }
-}
-
-impl Drop for Draft {
-    fn drop(&mut self) {
-        sensitive::wipe(&mut self.0);
-    }
-}
-
-impl std::fmt::Debug for Draft {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Draft(***)")
-    }
-}
-
 #[derive(Clone, Copy)]
 struct Editor {
+    send: Stored<Rc<dyn Fn(Input)>>,
     field: ElementRef,
     eye: ElementRef,
     button: ElementRef,
@@ -73,6 +53,8 @@ struct Editor {
     pending: Stored<Option<Pending>>,
     ready: Signal<bool>,
     reading: Signal<bool>,
+    taking: Signal<bool>,
+    checking: Stored<Option<CheckTicket>>,
     busy: Memo<bool>,
     feedback: Feedback,
 }
@@ -288,8 +270,9 @@ impl Request {
 }
 
 impl Editor {
-    fn new(busy: Memo<bool>, feedback: Feedback) -> Self {
+    fn new(busy: Memo<bool>, feedback: Feedback, send: impl Fn(Input) + 'static) -> Self {
         Self {
+            send: stored(Rc::new(send)),
             field: element_ref(),
             eye: element_ref(),
             button: element_ref(),
@@ -302,18 +285,14 @@ impl Editor {
             pending: stored(None),
             ready: signal(false),
             reading: signal(false),
+            taking: signal(false),
+            checking: stored(None),
             busy,
             feedback,
         }
     }
 
-    fn bind(
-        self,
-        visit: Visit,
-        generation: Admission,
-        owner: Stored<Option<Arc<()>>>,
-        send: impl Fn(Input) + 'static,
-    ) {
+    fn bind(self, visit: Visit, generation: Admission, owner: Stored<Option<Arc<()>>>) {
         let life = Arc::new(());
         let mount = Arc::downgrade(&life);
         owner.replace(Some(life));
@@ -326,7 +305,6 @@ impl Editor {
         });
         initialize(self.observed, move |after| {
             if !sensitive::supported()
-                || !key_paste_admitted()
                 || !visit.live()
                 || mount.strong_count() == 0
                 || generation.0.strong_count() == 0
@@ -334,7 +312,7 @@ impl Editor {
                 return;
             }
             let (answer, receive) = async_channel::bounded(1);
-            send(Input::BindKey(
+            self.send.get()(Input::BindKey(
                 visit.clone(),
                 generation.clone(),
                 Weak::clone(&mount),
@@ -388,7 +366,9 @@ impl Editor {
                             move |ticket| accept.submit(ticket),
                         ),
                         move |epoch, lease| {
-                            gestures.capture(epoch, lease, || KeyClipboardRead::capture().ok())
+                            gestures.capture(epoch, lease, || {
+                                KeyClipboardRead::capture_for_entry().ok()
+                            })
                         },
                         move |state| press.eye(state),
                     )
@@ -558,7 +538,9 @@ impl Editor {
                 }
             }));
         }
-        self.feedback.flash(reason);
+        if !self.checking.get().is_some_and(|t| t.live()) {
+            self.feedback.flash(reason);
+        }
         true
     }
 
@@ -599,17 +581,47 @@ impl Editor {
         let Some(request) = self.accept_submit() else {
             return;
         };
+        self.checking.replace(None);
+        self.taking.set(true);
+        let (reply, receive) = async_channel::bounded(1);
+        let send = self.send.get();
+        send(Input::LendKey(request.binding.clone(), reply));
         drop(spawn(async move {
-            let take = request.guarded().take_into(Draft(vec![0; FRAME_LEN]));
-            let result = before(pin!(take), timer_until(request.deadline))
-                .await
-                .and_then(Result::ok)
-                .and_then(|(_, result)| result.ok());
-            let reason = match result {
-                Some((Took::TooLong, _)) => rejection_reason(KeyRejection::Format),
-                _ => Text::AnthropicTryAgain,
+            let Some(Ok(Loan {
+                ticket,
+                frame,
+                answer,
+            })) = before(pin!(receive.recv()), timer_until(request.deadline)).await
+            else {
+                self.taking.set(false);
+                self.refused(&request, None, Text::AnthropicTryAgain);
+                return;
             };
-            self.refused(&request, result.map(|(_, state)| state), reason);
+            self.checking.replace(Some(ticket.clone()));
+            let guard = request.clone();
+            let take = sensitive::guarded(request.ticket, move || guard.live() && ticket.live())
+                .take_into(frame);
+            let result = before(pin!(take), timer_until(request.deadline)).await;
+            let (taken, state) = match result {
+                Some(Ok((frame, Ok((Took::Draft { len }, state))))) => {
+                    (Taken::Draft(frame, len), Some(state))
+                }
+                Some(Ok((frame, Ok((Took::TooLong, state))))) => {
+                    (Taken::TooLong(frame), Some(state))
+                }
+                Some(Ok((frame, Err(_)))) => (Taken::Refused(frame), None),
+                _ => (Taken::Lost, None),
+            };
+            let current = match state {
+                Some(_) => self.finish(&request, state),
+                None => self.refused(&request, None, Text::AnthropicTryAgain),
+            };
+            if current {
+                self.taking.set(false);
+            }
+            if answer.try_send(current.then_some(taken)).is_ok() {
+                send(Input::KeyReturned);
+            }
         }));
     }
 }
@@ -704,7 +716,7 @@ pub(super) fn row(
                     && projection
                         .with(|p| p.inline.is_some_and(|key| key.removal == Removal::Retry))
             },
-            || muted(catalog().get(Text::AccountRetryInSettings)),
+            || muted(catalog().get(Text::AnthropicDisconnectInSettings)),
         ))
         .child(actions(Provider::ClaudeKey, offered, press))
 }
@@ -729,15 +741,21 @@ fn indication(key: Inline) -> Indication {
             Some(Committed(revision)) if key.revision != Some(revision) => {
                 Some(Text::AnthropicCheckingSaved)
             }
+            _ if key.access == KeyAccess::Checking => Some(Text::AnthropicChecking),
             _ => None,
         },
     };
-    let unavailable = outcome == Some(PairUnsupported) || key.view == KeyView::UnsupportedPlatform;
-    let dots =
-        pending.is_none() && matches!(key.revision, Some(1..)) && key.view != KeyView::Missing;
+    let unavailable = outcome == Some(PairUnsupported)
+        || key.view == KeyView::UnsupportedPlatform
+        || key.access == KeyAccess::Unavailable;
+    let dots = pending.is_none()
+        && key.failure != Some(PasteFailure::Unconfirmed)
+        && matches!(key.revision, Some(1..))
+        && key.view != KeyView::Missing;
     let note = match key.failure {
         Some(PasteFailure::RemovalChanged) => Some(Text::AnthropicRemoveChanged),
         Some(PasteFailure::Offline) => Some(Text::AccountSendFailed),
+        Some(PasteFailure::Unconfirmed) => Some(Text::AnthropicUnconfirmed),
         _ => match key.view {
             _ if unavailable => Some(Text::AnthropicEntryUnavailable),
             KeyView::Checking => Some(Text::AnthropicChecking),
@@ -750,7 +768,10 @@ fn indication(key: Inline) -> Indication {
         dots,
         verified: dots && key.view == KeyView::Ready && !unavailable,
         note: pending.or(note),
-        disabled: pending.is_some() || unavailable || key.view == KeyView::Checking,
+        disabled: pending.is_some()
+            || unavailable
+            || key.access != KeyAccess::Editable
+            || key.view == KeyView::Checking,
     }
 }
 
@@ -767,11 +788,12 @@ fn entry(
     let editor = Editor::new(
         computed(move || status.get().is_none_or(|s| s.disabled)),
         feedback,
+        send,
     );
     let attempt = computed(move || inline.get().and_then(|k| k.attempt));
     effect(move || editor.outcome(attempt.get()));
     if let Some(admission) = admission {
-        editor.bind(visit, admission, owner, send);
+        editor.bind(visit, admission, owner);
     }
     let filled = move || editor.observed.get().is_some_and(|s| s.filled);
     let standing = move || !filled() && feedback.error.get().is_none();
@@ -830,13 +852,22 @@ fn controls(
         .sensitive()
         .label(strings.get(Text::AnthropicTitle))
         .element_ref(&editor.field)
-        .readonly(disabled)
+        .readonly(move || {
+            disabled() && !(editor.taking.get() && editor.checking.get().is_none_or(|t| t.live()))
+        })
         .max_length(u32::try_from(MAX_KEY_CLIPBOARD_BYTES).expect("key bound fits u32"))
         .paste_behavior(PasteBehavior::Request)
         .submit_behavior(SubmitBehavior::Submit)
         .placeholder(move || placeholder.get())
         .optional_hint(move || (!filled()).then(|| placeholder.get().into()))
         .on_sensitive_change(move |state: &SensitiveState| editor.observe(*state))
+        .on_key_press(move |key: &str| {
+            if key == "Escape"
+                && let Some(ticket) = editor.checking.get().filter(CheckTicket::live)
+            {
+                editor.send.get()(Input::CancelKey(ticket));
+            }
+        })
         .on_paste_request(move || editor.paste())
         .on_submit(move |_: &str| editor.submit())
         .flex_1()

@@ -691,6 +691,33 @@ fn begin_and_recovery_share_one_rising_request_sequence_on_the_same_connection()
 }
 
 #[test]
+fn checking_a_saved_key_asks_for_the_catalog_not_a_local_save_receipt() {
+    for view in [
+        KeyView::Unconfirmed,
+        KeyView::Rejected(KeyRejection::Refused),
+    ] {
+        let mut row = Row::new();
+        row.key_view(view, Some(4));
+        let failed = row.action(ActionKind::Check);
+        assert!(!row.model.check(&failed, |_| false));
+        assert_eq!(
+            row.model.key_entry().failure,
+            Some(crate::key_paste::PasteFailure::Offline)
+        );
+        let action = row.action(ActionKind::Check);
+        assert!(
+            row.model
+                .check(&action, |m| row.link.send_control(&row.session, m))
+        );
+        assert_eq!(row.sent(), Op::CheckAnthropicKey);
+        assert_eq!(row.model.key_entry().failure, None);
+        assert!(row.lend().is_none());
+        row.snapshot(Some(4));
+        assert!(row.lend().is_some());
+    }
+}
+
+#[test]
 fn unknown_reads_once_then_only_on_press_or_reconnect_and_never_resubmits() {
     for reconnect in [true, false] {
         let mut row = Row::new();

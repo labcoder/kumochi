@@ -6,11 +6,7 @@ use kumochi_protocol::constants::ProductIdentity;
 use zeroize::Zeroizing;
 
 #[cfg_attr(
-    not(any(
-        test,
-        windows,
-        all(target_os = "macos", feature = "key-paste-acceptance")
-    )),
+    not(any(test, windows, target_os = "macos")),
     expect(dead_code, reason = "only a native key clipboard reader drives it")
 )]
 pub(in crate::platform) mod board;
@@ -35,9 +31,7 @@ pub enum ClipboardRefusal {
 
 pub type KeyClipboardResult = Result<Zeroizing<String>, ClipboardRefusal>;
 
-/// Whether the key row offers Paste: every Windows build, release included, and on the Mac only
-/// the Dev debug build made for the owner's acceptance run, until the signed paste checks admit
-/// the product. The GPUI shell's own Paste doesn't ask.
+/// Admission for the old staged paste, not a paste into the sensitive field.
 pub fn key_paste_admitted() -> bool {
     Build::this().admits()
 }
@@ -94,11 +88,27 @@ pub struct KeyClipboardRead {
     #[cfg(windows)]
     sequence: u32,
     /// The general pasteboard's change count at the paste action.
-    #[cfg(all(target_os = "macos", feature = "key-paste-acceptance"))]
+    #[cfg(target_os = "macos")]
     change_count: isize,
 }
 
 impl KeyClipboardRead {
+    /// Capture a native paste into an admitted field, without admitting a staged write.
+    pub fn capture_for_entry() -> Result<Self, ClipboardRefusal> {
+        if !super::key_sealer::KeySealer::ENABLED {
+            return Err(ClipboardRefusal::Unsupported);
+        }
+        #[cfg(target_os = "macos")]
+        {
+            if kumochi_protocol::constants::AppleIds::admitted(ProductIdentity::ACTIVE).is_none() {
+                return Err(ClipboardRefusal::Unsupported);
+            }
+            Self::stamp()
+        }
+        #[cfg(not(target_os = "macos"))]
+        Self::capture()
+    }
+
     #[cfg(windows)]
     pub fn capture() -> Result<Self, ClipboardRefusal> {
         let sequence = super::windows::clipboard::sequence();
@@ -108,16 +118,21 @@ impl KeyClipboardRead {
         Ok(Self { sequence })
     }
 
-    #[cfg(all(target_os = "macos", feature = "key-paste-acceptance"))]
+    #[cfg(target_os = "macos")]
     pub fn capture() -> Result<Self, ClipboardRefusal> {
         // A GPUI build that unifies the feature still lacks the admitted Dev first-light build.
         if !key_paste_admitted() {
             return Err(ClipboardRefusal::Unsupported);
         }
+        Self::stamp()
+    }
+
+    #[cfg(target_os = "macos")]
+    fn stamp() -> Result<Self, ClipboardRefusal> {
         super::macos::clipboard::capture().map(|change_count| Self { change_count })
     }
 
-    #[cfg(not(any(windows, all(target_os = "macos", feature = "key-paste-acceptance"))))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     pub fn capture() -> Result<Self, ClipboardRefusal> {
         Err(ClipboardRefusal::Unsupported)
     }
@@ -127,12 +142,12 @@ impl KeyClipboardRead {
         super::windows::clipboard::read(self.sequence, deadline, is_current)
     }
 
-    #[cfg(all(target_os = "macos", feature = "key-paste-acceptance"))]
+    #[cfg(target_os = "macos")]
     pub fn read(self, deadline: Instant, is_current: impl Fn() -> bool) -> KeyClipboardResult {
         super::macos::clipboard::read(self.change_count, deadline, is_current)
     }
 
-    #[cfg(not(any(windows, all(target_os = "macos", feature = "key-paste-acceptance"))))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     pub fn read(self, _: Instant, _: impl Fn() -> bool) -> KeyClipboardResult {
         let Self {} = self;
         Err(ClipboardRefusal::Unsupported)

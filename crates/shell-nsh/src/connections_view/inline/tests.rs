@@ -5,6 +5,7 @@ use nsh_core::sensitive::Refused;
 use nsh_core::{Core, EventKind, EventPayload, MountItem, Points, Size};
 
 use super::*;
+use crate::platform::shell::connections::tests::bound_key;
 
 const SHOWN: SensitiveState = SensitiveState {
     visit: 1,
@@ -15,17 +16,48 @@ const SHOWN: SensitiveState = SensitiveState {
 
 #[test]
 fn a_lent_draft_exposes_only_the_key_region_and_never_prints_it() {
-    let mut draft = Draft(vec![0; FRAME_LEN]);
+    let owner = Arc::new(());
+    let (binding, send, _controls) = bound_key(&owner);
+    let (tx, rx) = async_channel::bounded(1);
+    send(Input::LendKey(binding, tx));
+    let mut draft = rx.try_recv().unwrap().frame;
     let marker = b"not-a-real-key";
     draft.as_mut()[..marker.len()].copy_from_slice(marker);
     assert_eq!(draft.as_mut().len(), MAX_KEY_CLIPBOARD_BYTES);
-    assert_eq!(format!("{draft:?}"), "Draft(***)");
+    assert_eq!(format!("{draft:?}"), "Lent(***)");
+    assert_eq!(
+        format!("{:?}", Taken::Draft(draft, marker.len())),
+        "Taken(***)"
+    );
+}
+
+#[test]
+fn local_refusal_keeps_the_saved_placeholder_but_an_unknown_save_hides_it() {
+    let key = Inline {
+        access: KeyAccess::Unavailable,
+        removal: Removal::None,
+        failure: None,
+        view: KeyView::Ready,
+        revision: Some(4),
+        attempt: None,
+    };
+    let denied = indication(key);
+    assert!(denied.disabled && denied.dots && !denied.verified);
+    assert_eq!(denied.note, Some(Text::AnthropicEntryUnavailable));
+    let unresolved = indication(Inline {
+        access: KeyAccess::Locked,
+        failure: Some(PasteFailure::Unconfirmed),
+        ..key
+    });
+    assert!(unresolved.disabled && !unresolved.dots && !unresolved.verified);
+    assert_eq!(unresolved.note, Some(Text::AnthropicUnconfirmed));
 }
 
 #[test]
 fn neither_a_receipt_nor_an_unsettled_save_can_claim_a_verified_key() {
     use KeyCheckOutcome::{Checked, Committed, Failed, PairUnsupported, ReadyToSubmit};
     let key = Inline {
+        access: crate::platform::shell::connections::KeyAccess::Editable,
         removal: Removal::None,
         failure: None,
         view: KeyView::Ready,
@@ -123,9 +155,23 @@ impl Component for BoundRow {
     type Event = NoEvent;
 
     fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
-        let editor = Editor::new(computed(|| false), Feedback::new());
         let owner = Arc::new(());
-        editor.binding.replace(Some(KeyBinding::detached(&owner)));
+        let (binding, send, heard) = bound_key(&owner);
+        let inline = signal(None::<Inline>);
+        let busy = computed(move || inline.get().is_some_and(|key| indication(key).disabled));
+        let editor = Editor::new(busy, Feedback::new(), move |input| {
+            inline.set(send(input).inline);
+            while let Ok(control) = heard.try_recv() {
+                if let kumochi_protocol::message::ControlToBrain::Connection(
+                    kumochi_protocol::message::ConnectionOp::BeginAnthropicKeyCheck { .. },
+                ) = control
+                {
+                    BEGINS.set(BEGINS.get() + 1);
+                }
+            }
+        });
+        effect(move || editor.outcome(inline.get().and_then(|key| key.attempt)));
+        editor.binding.replace(Some(binding));
         editor.ready.set(true);
         editor.observe(SHOWN);
         view()
@@ -229,8 +275,9 @@ impl sensitive::Editors for EditorCalls {
             into.fill(0);
             Took::TooLong
         } else {
-            into[..6].copy_from_slice(b"sample");
-            Took::Draft { len: 6 }
+            let marker = b"sk-ant-api-SENTINEL";
+            into[..marker.len()].copy_from_slice(marker);
+            Took::Draft { len: marker.len() }
         };
         Ok((
             took,
@@ -270,6 +317,28 @@ fn submit_once(editor: Editor) {
     editor.submit();
 }
 
+thread_local! {
+    static BEGINS: Cell<u32> = const { Cell::new(0) };
+}
+
+#[test]
+fn a_native_take_begins_one_check_without_staging_the_draft() {
+    let calls = Rc::new(EditorCalls::default());
+    sensitive::install(Rc::<EditorCalls>::clone(&calls));
+    let (mut core, _) = mounted(submit_once);
+    core.run_component_tasks();
+    assert_eq!(BEGINS.get(), 0);
+    for task in core.take_main_thread_tasks() {
+        task.run();
+    }
+    core.run_component_tasks();
+    assert_eq!(BEGINS.get(), 1);
+    assert!(matches!(calls.0.take().as_slice(), [("take", _)]));
+    press(&mut core, |editor| {
+        assert!(!editor.observed.get_untracked().unwrap().filled);
+    });
+}
+
 #[test]
 fn an_oversize_take_reports_a_format_error_instead_of_an_outage() {
     sensitive::install(Rc::new(EditorCalls(RefCell::default(), true)));
@@ -285,6 +354,28 @@ fn an_oversize_take_reports_a_format_error_instead_of_an_outage() {
             Some(Text::AnthropicFormat)
         );
         assert!(!editor.observed.get_untracked().unwrap().filled);
+    });
+}
+
+#[test]
+fn an_edit_before_the_take_cancels_the_check_without_refusing_the_new_draft() {
+    let calls = Rc::new(EditorCalls::default());
+    sensitive::install(Rc::<EditorCalls>::clone(&calls));
+    let (mut core, _) = mounted(submit_once);
+    core.run_component_tasks();
+    press(&mut core, |editor| {
+        editor.observe(SensitiveState { epoch: 12, ..SHOWN });
+    });
+    for task in core.take_main_thread_tasks() {
+        task.run();
+    }
+    core.run_component_tasks();
+    assert_eq!(BEGINS.get(), 0);
+    assert_eq!(calls.0.take(), []);
+    press(&mut core, |editor| {
+        assert_eq!(editor.observed.get_untracked().unwrap().epoch, 12);
+        assert!(!editor.busy.get_untracked());
+        assert!(editor.feedback.error.get_untracked().is_none());
     });
 }
 

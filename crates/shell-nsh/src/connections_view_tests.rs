@@ -97,6 +97,7 @@ fn reconnect_remounts_an_empty_editor_on_the_same_connections_visit() {
     SESSION.set(Some(Admission(Arc::downgrade(&first))));
     GIVEN.set(Some((Mode::Settings, KeyView::Ready)));
     INLINE.set(Some(Inline {
+        access: crate::platform::shell::connections::KeyAccess::Editable,
         removal: Removal::None,
         failure: None,
         view: KeyView::Missing,
@@ -139,6 +140,26 @@ fn reconnect_remounts_an_empty_editor_on_the_same_connections_visit() {
 }
 
 #[test]
+fn welcome_names_disconnect_not_chatgpts_retry_for_an_unconfirmed_key_removal() {
+    use crate::platform::shell::connections::{Inline, KeyAccess};
+    let mut core = Core::new(TextEngine::default(), Size::new(Points(332.), Points(900.)));
+    core.set_tokens(crate::ui::theme::tokens().unwrap());
+    GIVEN.set(Some((Mode::Welcome, KeyView::Ready)));
+    INLINE.set(Some(Inline {
+        access: KeyAccess::Locked,
+        removal: Removal::Retry,
+        failure: None,
+        view: KeyView::Ready,
+        revision: Some(1),
+        attempt: None,
+    }));
+    core.mount_root(&Root::new::<ProviderRows>(|| ()));
+    let items = core.commit().unwrap().items;
+    assert!(says(&items, "Disconnect again in Settings → Connections."));
+    assert!(!says(&items, "Retry is in Settings → Connections."));
+}
+
+#[test]
 fn inline_entry_replaces_only_the_key_actions_and_never_prefills_a_saved_key() {
     use crate::platform::shell::connections::Inline;
     for (mode, width) in [(Mode::Settings, 332.0), (Mode::Welcome, 304.0)] {
@@ -150,6 +171,7 @@ fn inline_entry_replaces_only_the_key_actions_and_never_prefills_a_saved_key() {
             core.set_tokens(crate::ui::theme::tokens().expect("product theme"));
             GIVEN.set(Some((mode, KeyView::Ready)));
             INLINE.set(Some(Inline {
+                access: crate::platform::shell::connections::KeyAccess::Editable,
                 removal: Removal::None,
                 failure: None,
                 view: KeyView::Ready,
@@ -236,6 +258,7 @@ fn native_observations_update_the_eye_without_replacing_the_field_or_rolling_bac
     core.set_tokens(crate::ui::theme::tokens().expect("product theme"));
     GIVEN.set(Some((Mode::Welcome, KeyView::Ready)));
     INLINE.set(Some(Inline {
+        access: crate::platform::shell::connections::KeyAccess::Editable,
         removal: Removal::None,
         failure: None,
         view: KeyView::Ready,
@@ -339,6 +362,7 @@ fn disconnect_consent_retires_the_field_but_keeps_the_originating_button() {
     core.set_tokens(crate::ui::theme::tokens().expect("product theme"));
     GIVEN.set(Some((Mode::Settings, KeyView::Ready)));
     INLINE.set(Some(Inline {
+        access: crate::platform::shell::connections::KeyAccess::Editable,
         removal: Removal::None,
         failure: None,
         view: KeyView::Ready,
@@ -525,6 +549,7 @@ fn saved_key_projection(
     Projection {
         admission: SESSION.take(),
         inline: Some(Inline {
+            access: crate::platform::shell::connections::KeyAccess::Editable,
             removal: Removal::None,
             failure: None,
             view: KeyView::Ready,
@@ -635,6 +660,7 @@ fn a_failed_native_clear_replaces_the_dead_input_and_explains_the_loss() {
     core.set_tokens(crate::ui::theme::tokens().unwrap());
     GIVEN.set(Some((Mode::Settings, KeyView::Ready)));
     INLINE.set(Some(Inline {
+        access: crate::platform::shell::connections::KeyAccess::Editable,
         removal: Removal::None,
         failure: None,
         view: KeyView::Ready,
@@ -725,6 +751,7 @@ fn removal_and_retry_override_the_saved_key_even_while_the_model_says_checking()
         NEXT.set(Some(Projection {
             rows: model.rows(now),
             inline: Some(Inline {
+                access: crate::platform::shell::connections::KeyAccess::Editable,
                 removal: model.key_paste().removal(),
                 failure: model.key_paste().failure(),
                 view: model.key_paste().view().unwrap(),
@@ -767,6 +794,7 @@ fn removal_and_retry_override_the_saved_key_even_while_the_model_says_checking()
 fn a_rows_buttons_stay_while_the_row_says_something_else() {
     use crate::platform::shell::connections::Inline;
     let typed = Inline {
+        access: crate::platform::shell::connections::KeyAccess::Editable,
         removal: Removal::None,
         failure: None,
         view: KeyView::Missing,
@@ -1073,6 +1101,7 @@ fn checked_rows() -> [CheckedRow; 4] {
     };
     let refused = || key(KeyView::Rejected(KeyRejection::Credit));
     let typed = Inline {
+        access: crate::platform::shell::connections::KeyAccess::Editable,
         removal: Removal::None,
         failure: None,
         view: KeyView::Missing,

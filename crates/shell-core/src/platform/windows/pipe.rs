@@ -266,6 +266,11 @@ pub(super) fn image_of(process: &OwnedHandle, format: PROCESS_NAME_FORMAT) -> io
 /// Fails when the pipe can't be created or opened.
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) fn test_pair(name: &str) -> io::Result<(PipeClient, PipeClient)> {
+    Ok((test_server(name)?, PipeClient::open(name)?))
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn test_server(name: &str) -> io::Result<PipeClient> {
     use windows::Win32::Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX};
     use windows::Win32::System::Pipes::{
         CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
@@ -289,14 +294,12 @@ pub(crate) fn test_pair(name: &str) -> io::Result<(PipeClient, PipeClient)> {
     }
     // SAFETY: CreateNamedPipeW returned a valid handle that nothing else owns.
     let server = unsafe { OwnedHandle::from_raw_handle(server.0) };
-    let client = PipeClient::open(name)?;
-    let server = PipeClient {
+    Ok(PipeClient {
         same_logon: None,
         handle: server,
         timeout_ms: AtomicU32::new(INFINITE),
         aborted: AtomicBool::new(false),
-    };
-    Ok((server, client))
+    })
 }
 
 /// The Windows session this process runs in.

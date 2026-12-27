@@ -823,7 +823,7 @@ fn key_paste_adds_its_feature_only_to_a_first_light_build_given_at_most_once() {
     );
     assert_eq!(
         first_light_paste_summary(no_paste),
-        Some("first-light API-key paste: disabled")
+        Some("first-light API-key paste: enabled")
     );
     let plain = args(&full).expect("plain").features();
     assert_eq!(plain, None);
@@ -864,7 +864,7 @@ fn key_paste_adds_its_feature_only_to_a_first_light_build_given_at_most_once() {
     let refused = |list: &[&str]| args(list).expect_err("refused").to_string();
     assert_eq!(
         refused(&[&["--key-paste"][..], &full].concat()),
-        "--key-paste needs --first-light: only the acceptance build offers the key row's Paste"
+        "--key-paste needs --first-light"
     );
     assert_eq!(
         refused(&[&["--first-light", "--key-paste", "--key-paste"][..], &full].concat()),
@@ -1668,7 +1668,7 @@ fn submission_builds_both_adapters_only_in_first_light_without_paste() {
     );
     assert_eq!(
         first_light_paste_summary(parsed.features()),
-        Some("first-light API-key paste: disabled")
+        Some("first-light API-key paste: enabled")
     );
     assert!(args(&full).is_err());
     for other in [

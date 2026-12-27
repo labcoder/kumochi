@@ -6,13 +6,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use kumochi_protocol::message::{KeyCheckOutcome, KeyView, RepoName, UserCode};
-use kumochi_shell_core::connections::{Action, ActionKind, Connections, RepoChoices, Row, Surface};
-use kumochi_shell_core::key_paste::{
-    Attempt, ClipboardAttempt, KeyPaste, KeyWriteJob, KeyWriteResult, PasteFailure, Removal,
+use kumochi_shell_core::connections::{
+    Action, ActionKind, Connections, Lent, RepoChoices, Row, Surface, Taken, Ticket,
 };
+use kumochi_shell_core::key_paste::{KeyPaste, PasteFailure, Removal, SavedKey};
 use kumochi_shell_core::link::{LinkEvent, Session};
 use kumochi_shell_core::onboarding::{Leave, Welcome};
-use kumochi_shell_core::platform::clipboard::KeyClipboardResult;
 
 use super::{Next, Owed, Shell};
 use crate::platform::erase::Page;
@@ -73,9 +72,25 @@ pub(crate) enum Input {
         std::sync::Weak<()>,
         async_channel::Sender<(Host, KeyBinding)>,
     ),
+    LendKey(KeyBinding, async_channel::Sender<Loan>),
+    KeyReturned,
+    CancelKey(Ticket),
     Press(Visit, Action),
     ConfirmDisconnect(Visit, Action),
     ChooseRepository(Visit, RepoChoices, RepoName),
+}
+
+pub(crate) struct Loan {
+    pub(crate) ticket: Ticket,
+    pub(crate) frame: Lent,
+    pub(crate) answer: async_channel::Sender<Option<Taken>>,
+}
+
+struct Submission {
+    host: Host,
+    binding: KeyBinding,
+    ticket: Ticket,
+    answer: Option<async_channel::Receiver<Option<Taken>>>,
 }
 
 #[derive(Clone)]
@@ -84,6 +99,12 @@ pub(crate) struct KeyBinding {
     session: Session,
     generation: Admission,
     mount: std::sync::Weak<()>,
+}
+
+impl std::fmt::Debug for KeyBinding {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("KeyBinding")
+    }
 }
 
 impl KeyBinding {
@@ -116,24 +137,6 @@ impl PartialEq for Admission {
 
 impl Eq for Admission {}
 
-/// A paste's one clipboard read, for the app to capture and run off the UI thread.
-pub(crate) struct ReadKey(pub(crate) ClipboardAttempt);
-
-impl std::fmt::Debug for ReadKey {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("ReadKey")
-    }
-}
-
-/// The brain's plan for a paste, for the app to write off the UI thread. Holds the key.
-pub(crate) struct WriteKey(pub(crate) KeyWriteJob);
-
-impl std::fmt::Debug for WriteKey {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("WriteKey")
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Challenge {
     pub(crate) code: UserCode,
@@ -153,6 +156,7 @@ pub(crate) struct Projection {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Inline {
+    pub(crate) access: KeyAccess,
     pub(crate) view: KeyView,
     pub(crate) revision: Option<u64>,
     pub(crate) removal: Removal,
@@ -160,11 +164,40 @@ pub(crate) struct Inline {
     pub(crate) attempt: Option<(u64, KeyCheckOutcome)>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum KeyAccess {
+    Editable,
+    Checking,
+    Locked,
+    Unavailable,
+}
+
 impl Projection {
     fn read(model: &Connections, now: Instant) -> Self {
+        let entry = model.key_entry();
+        let key = model.key_paste();
+        let saved = model.saved_key();
         Self {
             rows: model.rows(now),
-            inline: None,
+            inline: entry.enabled.then(|| Inline {
+                access: if entry.deadline.is_some() {
+                    KeyAccess::Checking
+                } else if !entry.available {
+                    KeyAccess::Unavailable
+                } else if !key.can_paste() || saved == SavedKey::Unknown {
+                    KeyAccess::Locked
+                } else {
+                    KeyAccess::Editable
+                },
+                view: key.view().unwrap_or(KeyView::Missing),
+                revision: match saved {
+                    SavedKey::At(n) => Some(n),
+                    SavedKey::Missing | SavedKey::Unknown => None,
+                },
+                removal: key.removal(),
+                failure: entry.failure,
+                attempt: entry.outcome,
+            }),
             admission: None,
             needs_you: model.needs_you(now),
             can_manage_usage: model.can_manage_usage(),
@@ -192,6 +225,8 @@ pub(super) struct Mounted {
     last: Projection,
     session: Option<u64>,
     key_generation: Option<Arc<()>>,
+    key_deadline: Option<Instant>,
+    submission: Option<Submission>,
     dirty: bool,
 }
 
@@ -240,7 +275,7 @@ impl Shell {
         &self.connections.model
     }
 
-    /// The accounts, for a test to offer Paste on and press.
+    /// The accounts, for a test to submit a replacement key.
     #[cfg(test)]
     pub(super) fn connections_for_tests(&mut self) -> &mut Connections {
         &mut self.connections.model
@@ -255,6 +290,7 @@ impl Shell {
         .filter(|s| s.open());
         let mounted = &mut self.connections;
         mounted.set_session(session.map(Session::generation));
+        mounted.retire_departed();
         if matches!(
             event,
             LinkEvent::Connected(_)
@@ -265,34 +301,11 @@ impl Shell {
                 | LinkEvent::GitHub { .. }
                 | LinkEvent::GitHubError { .. }
         ) {
-            let job = mounted.model.receive(event, Instant::now(), |message| {
+            drop(mounted.model.receive(event, Instant::now(), |message| {
                 session.is_some_and(|s| self.link.send_control(s, message))
-            });
+            }));
             mounted.dirty = true;
-            if let Some(job) = job {
-                self.owed.push(Owed::Next(Next::WriteKey(WriteKey(job))));
-            }
         }
-    }
-
-    /// The paste's clipboard read returned from the blocking pool.
-    pub(super) fn key_clipboard(&mut self, at: Attempt, result: KeyClipboardResult, now: Instant) {
-        let session = self.session.as_ref().filter(|s| s.open());
-        self.connections
-            .model
-            .key_clipboard_read(at, result, now, |message| {
-                session.is_some_and(|s| self.link.send_control(s, message))
-            });
-        self.connections.dirty = true;
-    }
-
-    /// The paste's staged write returned from the blocking pool.
-    pub(super) fn key_written(&mut self, result: &KeyWriteResult, now: Instant) {
-        let session = self.session.as_ref().filter(|s| s.open());
-        self.connections.model.key_written(result, now, |message| {
-            session.is_some_and(|s| self.link.send_control(s, message))
-        });
-        self.connections.dirty = true;
     }
 
     pub(super) fn connections_input(&mut self, host: Host, input: Input, now: Instant) {
@@ -322,10 +335,11 @@ impl Shell {
                 sync_github_intent(model, &self.connections.visits);
             }
             Input::BindKey(token, generation, mount, reply) if token.live() && current(&token) => {
-                if self.connections.last.inline.is_some()
+                if model.key_entry().available
                     && let Some(session) = session
                     && self.connections.session == Some(session.generation())
                     && self.connections.admission().as_ref() == Some(&generation)
+                    && self.connections.last.admission.as_ref() == Some(&generation)
                 {
                     drop(reply.try_send((
                         host,
@@ -337,6 +351,18 @@ impl Shell {
                         },
                     )));
                 }
+            }
+            Input::LendKey(binding, reply) if current(&binding.visit) && binding.live() => {
+                self.lend_key(host, binding, &reply, now);
+            }
+            Input::CancelKey(ticket)
+                if self
+                    .connections
+                    .submission
+                    .as_ref()
+                    .is_some_and(|s| s.host == host) =>
+            {
+                model.cancel_key(&ticket);
             }
             Input::Press(token, action) if current(&token) && session.is_some() => {
                 match action.kind() {
@@ -352,13 +378,6 @@ impl Shell {
                                     code: code.clone(),
                                     expires,
                                 })));
-                        }
-                    }
-                    ActionKind::PasteKey if self.connections.last.inline.is_none() => {
-                        if let Some(read) = model.paste(&action, now) {
-                            let deadline = read.attempt().deadline;
-                            self.owed.push(Owed::Next(Next::ReadKey(ReadKey(read))));
-                            self.owed.push(Owed::Next(Next::Wake(deadline)));
                         }
                     }
                     ActionKind::SignIn | ActionKind::CancelSignIn => {
@@ -378,6 +397,47 @@ impl Shell {
                 model.choose_repository(&choices, &repo, send);
             }
             _ => {}
+        }
+    }
+
+    fn lend_key(
+        &mut self,
+        host: Host,
+        binding: KeyBinding,
+        reply: &async_channel::Sender<Loan>,
+        now: Instant,
+    ) {
+        let Some(session) = self
+            .session
+            .as_ref()
+            .filter(|s| s.open() && s.generation() == binding.session.generation())
+        else {
+            return;
+        };
+        let model = &mut self.connections.model;
+        let Some((ticket, frame)) = model.lend_key(
+            &self.link,
+            session,
+            std::sync::Weak::clone(&binding.mount),
+            now,
+        ) else {
+            return;
+        };
+        let (answer, receive) = async_channel::bounded(1);
+        let loan = Loan {
+            ticket: ticket.clone(),
+            frame,
+            answer,
+        };
+        if reply.try_send(loan).is_ok() {
+            self.connections.submission = Some(Submission {
+                host,
+                binding,
+                ticket,
+                answer: Some(receive),
+            });
+        } else {
+            model.key_returned(&ticket, Taken::Lost, now);
         }
     }
 
@@ -417,7 +477,33 @@ impl Shell {
                 .filter(|s| s.open())
                 .map(Session::generation),
         );
+        mounted.retire_departed();
         mounted.dirty |= mounted.model.expire_key(now);
+        if let Some(submission) = &mut mounted.submission
+            && let Some(answer) = &submission.answer
+        {
+            let returned = answer.try_recv();
+            if !matches!(returned, Err(async_channel::TryRecvError::Empty)) {
+                submission.answer = None;
+                if let Some(taken) = returned.unwrap_or(Some(Taken::Lost)) {
+                    mounted.model.key_returned(&submission.ticket, taken, now);
+                } else {
+                    mounted.model.cancel_key(&submission.ticket);
+                }
+                mounted.dirty = true;
+            }
+        }
+        let entry = mounted.model.key_entry();
+        if !entry.cancellable {
+            mounted.submission = None;
+        }
+        if mounted.key_deadline != entry.deadline {
+            mounted.key_deadline = entry.deadline;
+            if let Some(deadline) = entry.deadline {
+                self.owed.push(Owed::Next(Next::Wake(deadline)));
+            }
+            mounted.dirty = true;
+        }
         let expired = mounted
             .last
             .challenge
@@ -431,7 +517,7 @@ impl Shell {
             mounted.model.github(),
         );
         let mut next = Projection::read(&mounted.model, now);
-        if next.inline.is_some() {
+        if entry.available {
             next.admission = mounted.admission();
         }
         if next != mounted.last {
@@ -443,7 +529,29 @@ impl Shell {
 }
 
 impl Mounted {
+    fn retire_departed(&mut self) {
+        if let Some(submission) = self.submission.take_if(|s| !s.binding.live()) {
+            self.model.cancel_key(&submission.ticket);
+            self.dirty = true;
+        }
+    }
+
+    pub(super) fn checking_from(&self, panel: kumochi_shell_core::escape::Panel) -> bool {
+        use kumochi_shell_core::escape::Panel;
+        self.submission.as_ref().is_some_and(|s| {
+            s.ticket.live()
+                && self.model.key_entry().cancellable
+                && matches!(
+                    (s.host, panel),
+                    (Host::Welcome(_), Panel::Onboarding)
+                        | (Host::Panel(_), Panel::Open)
+                        | (Host::Window(_), Panel::Closed)
+                )
+        })
+    }
+
     pub(super) fn retire_key(&mut self) {
+        self.submission = None;
         self.model.retire_key();
         self.dirty = true;
     }
@@ -476,4 +584,4 @@ impl Mounted {
 
 #[cfg(test)]
 #[path = "connections_tests.rs"]
-mod tests;
+pub(crate) mod tests;

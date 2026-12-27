@@ -329,7 +329,7 @@ the last `ShellProcess`. A borrow holds the watch read lock and can
 block publication while teardown joins the publisher. Keep that join off the async dispatcher
 and deadline-critical paths, and test retirement racing with publication.
 
-For dormant [verified key entry](accounts.md), `kumochi-process` checks both Windows
+For [verified key entry](accounts.md), `kumochi-process` checks both Windows
 process tokens at admission using the peer handle from the image check. It retains only
 the same-logon verdict. The shell drops the process handle; the brain still needs its
 shell handle to watch for exit. This adds no handshake or authority over the peer.
