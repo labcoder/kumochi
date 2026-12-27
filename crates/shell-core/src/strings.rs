@@ -2338,6 +2338,27 @@ mod tests {
         );
     }
 
+    /// The message box's reasons that name a permission; the reopen line names the product.
+    #[test]
+    fn the_box_says_which_permission_its_screen_waits_on() {
+        let strings = Strings::english();
+        assert_eq!(
+            strings.get(Text::TypedScreenRecording),
+            "Your screen can't be included until you allow Screen Recording in Settings."
+        );
+        assert_eq!(
+            strings.get(Text::TypedScreenKeys),
+            "Your screen can't be included until you allow Input Monitoring in Settings."
+        );
+        assert_eq!(
+            strings.get(Text::TypedScreenReopen),
+            format!(
+                "Your screen can't be included until you quit and reopen {}.",
+                kumochi_protocol::constants::DISPLAY_NAME
+            )
+        );
+    }
+
     #[test]
     fn each_screen_class_has_its_line_and_the_model_lines_name_the_model() {
         use kumochi_protocol::message::{HeldScreen, ScreenClass};
@@ -2373,21 +2394,6 @@ mod tests {
                 format!("Screen not included: {reason}"),
             );
         }
-        assert_eq!(
-            strings.get(Text::TypedScreenRecording),
-            "Your screen can't be included until you allow Screen Recording in Settings."
-        );
-        assert_eq!(
-            strings.get(Text::TypedScreenKeys),
-            "Your screen can't be included until you allow Input Monitoring in Settings."
-        );
-        assert_eq!(
-            strings.get(Text::TypedScreenReopen),
-            format!(
-                "Your screen can't be included until you quit and reopen {}.",
-                kumochi_protocol::constants::DISPLAY_NAME
-            )
-        );
         assert_eq!(
             strings.get(Text::ScreenNoteCant),
             "Hold to talk can't include a screenshot right now."
