@@ -14,6 +14,7 @@ use super::{
     CONFIG, Engine, MAX_SAY_BYTES, SAMPLE_RATE, Speak, TOKENIZER, TtsBusy, TtsError, TtsEvent,
     TtsHandle, VOICE, WEIGHTS, to_pcm,
 };
+use crate::test_support::Scratch;
 use crate::voice::{LoadEvent, LoadReport, Reports, pump::FIRST_PCM_LIMIT};
 
 const WAIT: Duration = Duration::from_secs(5);
@@ -824,19 +825,26 @@ fn phonon_loads_only_manifest_files() {
     }
 }
 
-/// Speaks to nobody: no sound, window or network. `PHONON_MODELS` names a private folder holding the
-/// pinned files, read-only, as an install leaves them.
+/// Speaks to nobody: no sound, window or network. `PHONON_MODELS` names a folder holding the pinned
+/// files, read-only, which it copies to its own scratch.
 #[test]
 #[ignore = "a measurement of the real voice: PHONON_MODELS=<folder> cargo test -p kumochi-brain --lib measure_phonon -- --ignored --nocapture"]
 fn measure_phonon() {
     const RATE: u32 = 48_000;
+    const LOADS: u64 = 5;
     const SENTENCES: [&str; 3] = [
         "Start here.",
         "The water rises as vapor, then it cools and falls again as rain.",
         "Each time the ball comes back down it has lost a little energy, so every bounce is lower \
          than the last one, until it finally rolls to a stop.",
     ];
-    let dir = std::path::PathBuf::from(std::env::var_os("PHONON_MODELS").expect("the folder"));
+    let source = std::path::PathBuf::from(std::env::var_os("PHONON_MODELS").expect("the folder"));
+    let scratch = Scratch::trusted("measure-phonon");
+    let dir = scratch.dir().join(VoicePart::SpokenReplies.dir());
+    drop(crate::platform::create_model_dir(&dir).expect("a model folder"));
+    for file in VoicePart::SpokenReplies.files() {
+        std::fs::copy(source.join(file.name), dir.join(file.name)).expect("a pinned file");
+    }
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
         .expect("a runtime");
@@ -851,7 +859,7 @@ fn measure_phonon() {
     };
 
     let mut loads = Vec::new();
-    for ask in 1..=5 {
+    for ask in 1..=LOADS {
         if ask > 1 {
             handle.unload(ask - 1);
             assert_eq!(
@@ -904,6 +912,11 @@ fn measure_phonon() {
         assert!(slowest < FIRST_PCM_LIMIT, "{slowest:?}");
         assert!(speeds[0] > 1.0, "slower than speech");
     }
+    handle.unload(LOADS);
+    assert_eq!(
+        heard.blocking_recv(),
+        Some(report(LOADS, LoadEvent::Unloaded))
+    );
 }
 
 #[test]
