@@ -190,14 +190,15 @@ while a card's reply or Carry on has the input.
 Changing the task's model or the default model during the hold cancels the hold: neither the
 words nor a screenshot go.
 
-When you switch to a model that doesn't support screenshots, the conversation you have open
-says so once, in a quiet line: "GPT-5.5 doesn't support screenshots, so messages will go
-without one." Switching back to one that does adds "… supports screenshots, so holding to talk
-will send one along." The line isn't saved with the conversation, so it's gone after you
-restart Kumochi. It appears only in the conversation that is open in chat, once its messages
-have loaded: a switch made while chat is closed, or in a new conversation you haven't sent
-anything in yet, leaves no line. A switch made with the setting off, or in a task that uses its
-own model, is noticed later and may leave no line.
+When you change your default model to one that can't take screenshots, the conversation you have
+open says so once, in a quiet line: "Hold to talk can't include a screenshot right now."
+Changing back to one that can adds "At this point, holding to talk could send a screenshot to"
+and the model's name. A model on [your own server](local-chat.md) counts as one that can't until
+you allow it screenshots, so allowing that while it is your default adds the second line. The line
+isn't saved with the conversation, so it's gone after you restart Kumochi. It appears only in the
+conversation that is open, once its messages have loaded: a change made before you first open chat,
+or in a new conversation you haven't sent anything in yet, leaves no line. A change made with the
+setting off, or in a task that uses its own model, is noticed later and may leave no line.
 
 A hold says nothing more about the screenshot while you hold, unless the model doesn't support
 screenshots: then the peek says so from the start. If the screenshot couldn't be included, the peek says why: the screen wasn't ready, the display changed, the

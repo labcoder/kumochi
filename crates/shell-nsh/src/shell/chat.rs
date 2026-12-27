@@ -14,7 +14,7 @@ use kumochi_protocol::message::{
 use kumochi_shell_core::custody::{Heard, Veto};
 use kumochi_shell_core::link::{LinkEvent, PageSend, Session, policy};
 use kumochi_shell_core::presence::wanted::{Generation, Tab};
-use kumochi_shell_core::runs::{Applied, Runs, ScreenTarget, Shown, Target};
+use kumochi_shell_core::runs::{Applied, Runs, ScreenNotice, ScreenTarget, Shown, Target};
 use kumochi_shell_core::settings::Settings;
 use kumochi_shell_core::speaker::SEGMENT_WORDS;
 use kumochi_shell_core::strings::{Strings, Text};
@@ -809,6 +809,31 @@ impl Chat {
 
     pub(super) fn screen_request_target<'a>(&self, settings: &'a Settings) -> ScreenTarget<'a> {
         self.0.borrow().screen_request_target(settings)
+    }
+
+    /// Says once in the conversation shown when the default model starts or stops taking a hold's
+    /// picture. A chat's own model says nothing: moving between chats isn't a change of the default.
+    pub(super) fn default_sees(&self, settings: &Settings) {
+        let mut m = self.0.borrow_mut();
+        let m = &mut *m;
+        if m.lent.is_some() {
+            return;
+        }
+        let target = m.runs.screen_target(settings);
+        if !matches!(target, ScreenTarget::Model { own: false, .. }) {
+            return;
+        }
+        let (text, model) = match m.runs.screen_notice(target) {
+            ScreenNotice::On(model) => (Text::ScreenNoteCan, model),
+            ScreenNotice::ModelCantSee(model) => (Text::ScreenNoteCant, model),
+            _ => return,
+        };
+        let thread = m.runs.thread();
+        // Both hear it, so neither later takes an answer the other had for a change.
+        let kumo = m.threads.screen_sees(thread, text, model);
+        if m.browse.screen_sees(thread, text, model) || kumo {
+            m.refresh();
+        }
     }
 
     /// The working task a hold stops once its words are sent, by name; empty when unnamed.

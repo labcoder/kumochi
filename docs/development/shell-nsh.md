@@ -3097,6 +3097,12 @@ answer), or with `TYPED_SCREEN` off.
   as a centred caption, "Now on Terra · High", named by shell-core's `picker::changed_line` from
   the catalogs the pump copies into the chat on each `Models`. A model no catalog lists is named
   by its id; a mounted line updates as soon as its catalog arrives.
+- **The screenshot line.** `Chat::default_sees` runs wherever the shell takes in a change to the screen
+  offer (`screen_sync`) and tells both of the pump's `Threads` whether the default model takes a
+  hold's picture, by the rules in [presence.md](presence.md#the-line-and-hit-testing) (Screen note).
+  Only an answer about the default counts: one about a chat's own model, which this shell also asks
+  for, would make moving between chats look like a change. A shell without drawings or a release
+  counter says nothing, since its holds never carry a picture.
 - **The left-out line.** A stored `TurnsLeftOut` event ([store.md](store.md#who-a-run-is-for)) is a
   centred caption before the turn it's about: `chat-turns-left-out`. `OlderLeftOut` is another, after
   the first turn sent without the chat's oldest ones: `chat-older-left-out`.

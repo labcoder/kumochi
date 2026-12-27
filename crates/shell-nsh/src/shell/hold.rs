@@ -392,15 +392,19 @@ impl Shell {
         self.offer_noticed(Runs::typed_screen_notice)
     }
 
+    /// Whether this shell can ever show a hold the screen: it draws, and can stamp a release.
+    pub(super) fn screen_hold_wired(&self) -> bool {
+        matches!(self.scenes, Scenes::Drawn(_)) && self.counter.is_some()
+    }
+
     fn offer_noticed(
         &self,
         notice: for<'a> fn(&'a Runs, ScreenTarget<'a>) -> ScreenNotice<'a>,
     ) -> Option<Offer> {
-        let ready = matches!(self.scenes, Scenes::Drawn(_))
+        let ready = self.screen_hold_wired()
             && self.display.is_some()
             && !self.watch_failed
-            && self.keys.heard()
-            && self.counter.is_some();
+            && self.keys.heard();
         let session = self
             .session
             .as_ref()
@@ -1170,6 +1174,9 @@ impl Shell {
         self.screen_publish = true;
         let target = self.chat.screen_request_target(&self.prefs);
         self.chat.runs_mut().observe_screen_target(target);
+        if self.screen_hold_wired() {
+            self.chat.default_sees(&self.prefs);
+        }
         let current = self.current_offer();
         let same = |a: Option<Offer>, b: Option<Offer>| {
             a.map(|offer| Offer { epoch: 0, ..offer }) == b.map(|offer| Offer { epoch: 0, ..offer })

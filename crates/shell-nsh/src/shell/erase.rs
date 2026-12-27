@@ -11,7 +11,7 @@ use kumochi_shell_core::onboarding::{Leave, NameAdvance, Welcome};
 use kumochi_shell_core::runs::{EraseStatus, EraseUpdate, Models};
 use kumochi_shell_core::settings::{AppearanceChange, Field, Save, VoiceHost};
 
-use super::{Act, Next, Offer, Owed, Scenes, Shell};
+use super::{Act, Next, Offer, Owed, Shell};
 use crate::platform::erase::{Page, Press, Screen};
 use crate::platform::settings_view::{GeneralDisplay, PrivacyDisplay, VoiceDisplay, VoicePress};
 use crate::ui::theme::draws;
@@ -354,7 +354,7 @@ impl Shell {
     fn privacy_display(&self) -> PrivacyDisplay {
         let runs = self.chat.runs();
         PrivacyDisplay {
-            screen_hold_wired: matches!(self.scenes, Scenes::Drawn(_)) && self.counter.is_some(),
+            screen_hold_wired: self.screen_hold_wired(),
             screen_recipient: self
                 .current_offer()
                 .and_then(|_| Some(runs.screen_holds()?.for_hold().ok()?.model.clone())),
