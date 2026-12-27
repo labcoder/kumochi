@@ -841,8 +841,10 @@ flowchart LR
   Kumo's shader view stays empty until it has a shaded frame while the 150 ms reveal
   runs; the card and word don't wait. If neither a frame nor a refusal arrives within
   500 ms (`FIRST_FRAME_WITHIN`), the dock shows a still, plain Kumo beneath the waiting
-  shader, at the same size and position. On Windows and Mac the first shaded frame removes
-  that underlay in the same opening. Blinks and smoke resume unless motion is reduced.
+  shader, at the same size and position. On Windows and Mac, Ready means the first shaded
+  frame was submitted, not that it is visible. If the plain body is showing, it stays
+  underneath until the second display frame after Ready so the handoff doesn't leave a gap.
+  Blinks and smoke then resume unless motion is reduced.
   A refusal still leaves him plain for the rest of the mount.
   Once no view has held or taken the device
   across two of the surface's 60-second checks, it is released, so the next peek opens it again.

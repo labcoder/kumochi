@@ -803,6 +803,12 @@ fn a_cold_peek_never_mounts_plain_art_if_the_first_frame_arrives_in_time() {
         let mut widths = Vec::new();
         for _ in 0..24 {
             let items = peek.step();
+            if shader.is_some() {
+                assert!(
+                    !items.iter().any(|i| matches!(i, MountItem::Create { .. })),
+                    "no plain cloud mounts while the shader is pending"
+                );
+            }
             for words in layers(&items).into_iter().flatten() {
                 shader.get_or_insert_with(|| cloud_layer(&items));
                 widths.push(f32::from_bits(words[34]));
@@ -861,6 +867,24 @@ fn the_peek_shows_plain_art_only_from_the_timeout_to_the_late_frame() {
         6,
         "the four solid body pieces and both eyes show"
     );
+    let [Some(words)] = &layers(&first)[..] else {
+        panic!("one shader");
+    };
+    let [x, y, unit] = [32, 33, 34].map(|i| f32::from_bits(words[i]));
+    let origin = peek.core.measure(id).expect("shader").page;
+    for (&piece, [across, up, half_w, half_h]) in plain
+        .iter()
+        .zip(kumochi_shell_core::presence::geometry::peek::KUMO_SILHOUETTE)
+    {
+        let body = peek.core.measure(piece).expect("plain body");
+        let size = body.frame.size;
+        let left = body.page.x.0 - origin.x.0;
+        let top = body.page.y.0 - origin.y.0;
+        assert!((left + size.width.0 / 2.0 - (x + across * unit)).abs() <= 1.0);
+        assert!((top + size.height.0 / 2.0 - (y - up * unit)).abs() <= 1.0);
+        assert!((size.width.0 - 2.0 * half_w * unit).abs() <= 1.0);
+        assert!((size.height.0 - 2.0 * half_h * unit).abs() <= 1.0);
+    }
     assert!(peek.step_by(Duration::from_secs(1)).is_empty());
     assert_eq!(peek.core.next_task_timer(), None);
     assert!(!peek.core.wants_frame());
@@ -869,6 +893,12 @@ fn the_peek_shows_plain_art_only_from_the_timeout_to_the_late_frame() {
         .shader_first_frame(id, revision)
         .expect("lateness is not a refusal");
     assert!(peek.core.component_event(id, EventKind::Ready, &payload));
+    peek.core.run_component_tasks();
+    assert!(
+        peek.core.commit().is_none(),
+        "submission is not presentation"
+    );
+    assert!(peek.step().is_empty(), "the first refresh still has a body");
     let shaded = peek.step();
     for piece in plain {
         assert!(
@@ -908,6 +938,12 @@ fn the_late_peek_keeps_its_place_and_blinks_and_drifts_once_shaded() {
         .shader_first_frame(id, revision)
         .expect("same layer");
     assert!(peek.core.component_event(id, EventKind::Ready, &payload));
+    peek.core.run_component_tasks();
+    assert!(
+        peek.step().is_empty(),
+        "hold the still pose through the handoff"
+    );
+    assert_eq!(peek.core.next_task_timer(), None);
     let mut drifted = false;
     let mut blinked = false;
     for _ in 0..300 {

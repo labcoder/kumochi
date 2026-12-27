@@ -577,7 +577,15 @@ pub(super) fn cloud(
                 .size_full()
                 .children(underlay)
                 .child(cloud.on_ready(move |(): &()| {
-                    ready.set(true);
+                    if matches!(late_frame, LateFrame::Underlay(late) if late.get()) {
+                        spawn(async move {
+                            next_frame().await;
+                            next_frame().await;
+                            ready.set(true);
+                        });
+                    } else {
+                        ready.set(true);
+                    }
                     art_ready();
                 }))
                 .into_element()
