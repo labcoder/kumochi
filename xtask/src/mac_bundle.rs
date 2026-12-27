@@ -75,6 +75,7 @@ pub(crate) const USAGE: &str =
                     accepts --beta, --first-light or --live-budget.
                     --first-light adds the drawing replay;
                     it excludes --beta. Neither connects a Claude subscription.
+                    --key-paste adds the legacy stage writer to --first-light only.
                     --live-budget (not with --beta) prints the argument for a
                     separately approved capped shell launch. It does not launch the shell.
                     Build the Dev shell (--beta: Release), nest the

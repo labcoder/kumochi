@@ -289,7 +289,7 @@ impl Connections {
             .filter(|c| c.owns(ticket) && !c.saving())
         {
             self.entry.interrupted = Some(c.request);
-            self.retire_key();
+            self.retire_entry_check();
         }
     }
 
@@ -300,6 +300,11 @@ impl Connections {
     }
 
     pub fn retire_key(&mut self) {
+        self.entry.interrupted = None;
+        self.retire_entry_check();
+    }
+
+    pub(super) fn retire_entry_check(&mut self) {
         self.entry.check_offline = false;
         if let Some(c) = self.entry.check.take_if(|c| !c.saving()) {
             c.cancel();

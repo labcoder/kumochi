@@ -3701,7 +3701,9 @@ attempt, admission and recovery status. One row is shared by Welcome Connect
 and both Settings hosts. Only the editor and eye retire when removal consent opens; an ordinary
 status update does not rebuild the editor. Eight placeholder dots mean a saved revision is known.
 They're never derived from the key. The accessible hint says **Key saved**. Only an authoritative
-Ready can add **Verified**, announced politely on a successful check, not on mount. A recheck
+Ready can add **Verified**. Both platforms announce changes to an existing text, not its
+creation. One zero-height polite text stays mounted with the row and changes to the current
+status or refusal, then **Verified** after a successful check or save, not on initial display. A recheck
 can show dots with a check in progress, an unconfirmed check or a refusal reason instead. A new
 draft, pending replacement, uncertain save, removal or entry error hides the dots. The eye is a named
 toggle only for a draft, with no animation of the text. Its wrapper preserves pointer focus; a
@@ -3738,7 +3740,8 @@ on the original epoch. A returned take can also report on its own empty epoch, n
 unrelated empty observation such as Escape. A different editor visit revokes the request.
 If a native clear retires the editor instead of emptying it, the row mounts a fresh field
 and asks the person to try again if a draft was lost. A refusal stays until the person
-edits, submits again or leaves. Removal and
+edits, submits again or leaves, or a later status supersedes it. Opening and cancelling
+Disconnect keep it; checking, removal or losing admission replace it. Removal and
 retry come from the model's `Removal`, not the heading or notice. Both hide saved dots
 and block entry until settled. Welcome points to Settings for the retry.
 Submit and Enter request the [one frame loan](accounts.md#saved-keys-and-verification).
@@ -3747,7 +3750,8 @@ channel returns that same frame; the ordinary input queue carries only a wake. A
 return or expired loan cannot start a check. The pump schedules the owner's deadline and
 routes Escape to the submitting host. Quitting or covering that visit also cancels it.
 Only losing the panel to another app leaves a retry notice for the next visit, and only
-before Commit. A focused Submit stays in the tab order, unavailable until another draft.
+before Commit. The notice is spent once; Disconnect and Delete everything discard it.
+A focused Submit stays in the tab order, unavailable until another draft.
 On the Mac an empty field that handed over its draft can keep the keyboard while read-only:
 only Tab and Escape pass. A later refusal never asks for focus. An accepted Commit makes the
 old image recipient unknown until the new authority is confirmed. No staging fallback exists.

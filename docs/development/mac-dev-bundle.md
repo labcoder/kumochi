@@ -302,7 +302,8 @@ flowchart LR
 - **First-light mode.** `--first-light` changes only the build: `cargo build` gets
   `--features kumochi-brain/first-light,kumochi-shell-nsh/first-light`, and the profiles,
   signing, K-8 checks and launch check are the Dev mode's. It adds the debug-only drawing replay
-  and the draw timing flag, never in a beta.
+  and the draw timing flag, never in a beta. `--key-paste` adds the legacy stage writer
+  to `--first-light` only. It doesn't change NativeShell's key entry.
 - **Identity matrix.** Apple Development signing uses `ai.kumochi.dev.shell` and
   `ai.kumochi.dev.brain`, with the `ai.kumochi.dev.instance` shared Keychain group suffix.
   `--beta` uses Developer ID Application signing for `ai.kumochi.shell` and `ai.kumochi.brain`,

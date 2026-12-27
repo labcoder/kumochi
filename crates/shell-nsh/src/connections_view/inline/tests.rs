@@ -101,7 +101,7 @@ fn only_the_current_attempt_can_fail_and_edits_retire_its_error() {
             ..Default::default()
         };
         editor.observe(empty);
-        let send = |id, state| editor.outcome(Some((id, state)));
+        let send = |id, state| editor.feedback.outcome(Some((id, state)));
         send(1, Checked);
         send(2, ReadyToSubmit);
         send(1, Rejected(KeyRejection::Refused));
@@ -170,7 +170,11 @@ impl Component for BoundRow {
                 }
             }
         });
-        effect(move || editor.outcome(inline.get().and_then(|key| key.attempt)));
+        effect(move || {
+            editor
+                .feedback
+                .outcome(inline.get().and_then(|key| key.attempt));
+        });
         editor.binding.replace(Some(binding));
         editor.ready.set(true);
         editor.observe(SHOWN);
@@ -187,7 +191,7 @@ impl Component for BoundRow {
             .child(controls(
                 editor,
                 computed(|| false),
-                computed(|| None),
+                computed(|| false),
                 || true,
             ))
     }
@@ -484,8 +488,12 @@ fn a_refusal_outlives_an_earlier_edit_with_the_same_number() {
     core.run_component_tasks();
     clock.advance_to(clock.now() + Duration::from_secs(6));
     press(&mut core, |editor| {
-        editor.outcome(Some((SHOWN.epoch, KeyCheckOutcome::ReadyToSubmit)));
-        editor.outcome(Some((SHOWN.epoch, KeyCheckOutcome::Unverified)));
+        editor
+            .feedback
+            .outcome(Some((SHOWN.epoch, KeyCheckOutcome::ReadyToSubmit)));
+        editor
+            .feedback
+            .outcome(Some((SHOWN.epoch, KeyCheckOutcome::Unverified)));
     });
     core.run_component_tasks();
     clock.advance_to(clock.now() + Duration::from_secs(4));

@@ -1172,7 +1172,8 @@ fn only_a_check_cancelled_by_another_app_is_reported_when_the_panel_reopens() {
         for event in [TypingEvent::Shown(2), TypingEvent::Activated(2)] {
             shell.native(NativeEvent::Typing(event), now);
         }
-        shell.connections_input(Host::Panel(2), Input::Enter(Visit::default()), now);
+        let visit = Visit::default();
+        shell.connections_input(Host::Panel(2), Input::Enter(visit.clone()), now);
         shell.connections_settle(now);
         let attempt = shell.connections.last.inline.unwrap().attempt;
         assert_eq!(
@@ -1184,6 +1185,12 @@ fn only_a_check_cancelled_by_another_app_is_reported_when_the_panel_reopens() {
             },
             "{end}"
         );
+        if end == "blur" {
+            shell.connections_input(Host::Panel(2), Input::Leave(visit), now);
+            shell.connections_input(Host::Panel(2), Input::Enter(Visit::default()), now);
+            shell.connections_settle(now);
+            assert_eq!(shell.connections.last.inline.unwrap().attempt, None);
+        }
     }
 }
 

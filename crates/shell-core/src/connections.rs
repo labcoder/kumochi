@@ -249,7 +249,7 @@ impl Connections {
 
     /// End the last host's visit and retire controls from the closed view.
     pub fn close(&mut self) {
-        self.retire_key();
+        self.retire_entry_check();
         self.open = false;
         self.origins = Default::default();
         self.github_hidden();

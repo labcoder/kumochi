@@ -1644,7 +1644,8 @@ fn submission_is_no_longer_a_bundle_option() {
     ];
     let first_light = [&full[..], &["--first-light"]].concat();
     assert!(args(&first_light).is_err());
-    assert!(!USAGE.contains("--key-"));
+    assert!(!USAGE.contains("--key-submission"));
+    assert!(USAGE.contains("--key-paste"));
     assert!(!USAGE.contains("API-key paste"));
     assert!(args(&full).is_err());
     for other in [

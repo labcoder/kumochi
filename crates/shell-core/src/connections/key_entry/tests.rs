@@ -429,6 +429,22 @@ fn a_busy_worker_is_temporary_but_an_unsupported_pair_cannot_retry() {
 }
 
 #[test]
+fn disconnect_or_delete_everything_supersedes_the_interrupted_panel_notice() {
+    for disconnect in [true, false] {
+        let mut row = Row::new();
+        let ticket = row.checking();
+        row.model.interrupt_key(&ticket);
+        if disconnect {
+            assert!(row.disconnect(&row.action(ActionKind::Disconnect)));
+        } else {
+            row.model.retire_key();
+        }
+        row.model.open(Surface::Settings, |_| false);
+        assert_eq!(row.model.key_entry().outcome, None);
+    }
+}
+
+#[test]
 fn closing_or_escaping_after_commit_keeps_the_save_receipt() {
     for close in [true, false] {
         let mut row = Row::new();
