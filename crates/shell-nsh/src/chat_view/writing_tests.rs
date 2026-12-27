@@ -402,6 +402,100 @@ fn heading_spacing_matches_the_finished_answer_across_deliveries() {
     }
 }
 
+fn style_at(batch: &MountBatch, word: &str) -> nsh_core::ResolvedTextStyle {
+    batch
+        .items
+        .iter()
+        .find_map(|item| {
+            let MountItem::Text { text, .. } = item else {
+                return None;
+            };
+            let at = text.text.find(word)?;
+            let start = u32::try_from(text.text[..at].encode_utf16().count()).unwrap();
+            let end = start + u32::try_from(word.encode_utf16().count()).unwrap();
+            text.spans
+                .iter()
+                .find(|s| s.start <= start && s.end >= end)
+                .map(|s| s.style)
+        })
+        .expect("styled word")
+}
+
+#[test]
+fn marks_format_before_the_paragraph_ends_and_only_complete_links_act() {
+    let mut m = Mounted::new(Arm::Live);
+    let batch = m.frame("Try **warm");
+    assert!(batch.items.iter().any(|item| matches!(item,
+        MountItem::Text { text, .. } if text.text == "Try warm\u{fffc}"
+            && text.spans.iter().any(|span| span.style.font_weight >= 600)
+    )));
+    let pending = m.frame("** [water](https://example.");
+    assert!(pending.items.iter().any(|item| matches!(item,
+        MountItem::Text { text, .. } if text.text == "Try warm water\u{fffc}" && text.links.is_empty()
+    )));
+    let linked = m.frame("org)");
+    assert!(linked.items.iter().any(|item| matches!(item,
+        MountItem::Text { text, .. } if text.text == "Try warm water\u{fffc}" && text.links.len() == 1
+    )));
+}
+
+#[test]
+fn an_address_stays_inert_until_its_boundary_even_in_a_link_label() {
+    for (start, end) in [
+        ("See https://example.org", " now"),
+        ("See www.example.org", " now"),
+        ("See tea@example.org", " now"),
+        ("See [https://example.org](https://example.", "org)"),
+        ("[https://example.org](https://example.net/a(b)", ")"),
+        ("[https://example.org here](https://example.", "net)"),
+        ("> See https://example.org", " now"),
+        ("> - See https://example.org", " now"),
+    ] {
+        let mut m = Mounted::new(Arm::Live);
+        let pending = m.frame(start);
+        assert!(pending.items.iter().any(|item| matches!(item,
+            MountItem::Text { text, .. } if text.text.contains("example.org") && text.links.is_empty()
+        )), "{start}");
+        let linked = m.frame(end);
+        assert!(
+            linked.items.iter().any(|item| matches!(item,
+                MountItem::Text { text, .. } if text.links.len() == 1
+            )),
+            "{start}"
+        );
+    }
+}
+
+#[test]
+fn a_selected_quote_keeps_its_words_and_shows_the_next_ones() {
+    let mut m = Mounted::new(Arm::Live);
+    let first = m.frame("> **warm** tea");
+    let id = words(&first)
+        .find(|(_, s)| s.contains("warm tea"))
+        .unwrap()
+        .0;
+    m.select("warm");
+    let next = m.frame(" stays hot");
+    assert!(words(&next).any(|(node, text)| node == id && text.contains("warm tea stays hot")));
+}
+
+#[test]
+fn an_open_table_stays_literal_through_inline_marks() {
+    let mut m = Mounted::new(Arm::Live);
+    let body = "| Name | Count |\n| --- | --- |\n| **Tea** | `2` |";
+    let batch = m.frame(body);
+    assert!(words(&batch).any(|(_, s)| s.strip_suffix('\u{fffc}') == Some(body)));
+}
+
+#[test]
+fn an_open_fence_shows_its_code_without_partial_closers() {
+    let mut m = Mounted::new(Arm::Live);
+    let batch = m.frame("```rs\nlet x = **n;\n``");
+    assert!(words(&batch).any(|(_, s)| s == "let x = **n;\n\u{fffc}"));
+    let body = m.frame("x");
+    assert!(words(&body).any(|(_, s)| s == "let x = **n;\n``x\u{fffc}"));
+}
+
 #[test]
 fn a_completed_paragraph_stays_mounted_above_the_one_that_changes() {
     let mut m = Mounted::new(Arm::Live);
@@ -410,14 +504,16 @@ fn a_completed_paragraph_stays_mounted_above_the_one_that_changes() {
         .find(|(_, s)| *s == "One")
         .expect("formatted word")
         .0;
-    assert!(words(&first).any(|(_, s)| s == "Two **\u{fffc}"));
+    assert!(words(&first).any(|(_, s)| s == "Two\u{fffc}"));
+    assert!(style_at(&first, "One").font_weight >= 600);
+    let prose = style_at(&first, "Two");
     let top = m.core.measure(id).expect("prefix").page.y;
     for (delta, expected) in [
-        ("words**", "Two **words**"),
+        ("words**", "Two words"),
         ("\n\n# Head", "Head"),
         ("\n- item", "• item"),
-        ("\n```rs\nlet n", "```rs\nlet n"),
-        (" = 2;", "```rs\nlet n = 2;"),
+        ("\n```rs\nlet n", "let n"),
+        (" = 2;", "let n = 2;"),
     ] {
         let next = m.frame(delta);
         let updates = words(&next).collect::<Vec<_>>();
@@ -429,6 +525,13 @@ fn a_completed_paragraph_stays_mounted_above_the_one_that_changes() {
         );
         assert!(!updates.iter().any(|(node, _)| *node == id));
         assert_eq!(m.core.measure(id).expect("same prefix").page.y, top);
+        if expected.starts_with("Two") {
+            assert!(style_at(&next, "words").font_weight >= 600);
+        } else if expected.starts_with("let") {
+            let code = style_at(&next, "let");
+            assert!(code.font_family.is_some());
+            assert_ne!(code.font_family, prose.font_family);
+        }
     }
 }
 
@@ -516,8 +619,9 @@ fn a_list_grows_in_one_text_even_when_the_marker_arrives_in_pieces() {
     let next = m.frame("\n**strong**");
     assert_eq!(
         words(&next).collect::<Vec<_>>(),
-        [(three, "• 三\n**strong**\u{fffc}")]
+        [(three, "• 三\nstrong\u{fffc}")]
     );
+    assert!(style_at(&next, "strong").font_weight >= 600);
     let next = m.frame("\n\nNext");
     assert!(words(&next).any(|(_, s)| s.contains("strong") && !s.contains("**")));
     assert!(words(&next).any(|(_, s)| s == "Next\u{fffc}"));
@@ -531,7 +635,11 @@ fn a_loose_step_formats_only_after_its_sibling_starts() {
             "{indent}9. **First**\n\n{indent}   - nested **child**\n\n{indent}   More **words**.\n\n{indent}   ```sh\n{indent}   cargo check\n\n{indent}   cargo test\n{indent}   ```"
         );
         let open = m.frame(&first);
-        assert!(words(&open).any(|(_, s)| s.contains("**First**") && s.ends_with('\u{fffc}')));
+        assert!(words(&open).any(|(_, s)| s.starts_with("9. First") && s.ends_with('\u{fffc}')));
+        assert!(style_at(&open, "First").font_weight >= 600);
+        assert!(style_at(&open, "child").font_weight >= 600);
+        assert!(style_at(&open, "words").font_weight >= 600);
+        assert!(style_at(&open, "cargo test").font_family.is_some());
         let pending = m.frame(&format!("\n\n{indent}1."));
         assert!(!words(&pending).any(|(_, s)| s == "First"));
         let next = m.frame(" **Second**");
@@ -544,7 +652,8 @@ fn a_loose_step_formats_only_after_its_sibling_starts() {
                 .iter()
                 .any(|s| s.contains("cargo check\n\ncargo test"))
         );
-        assert!(drawn.contains(&"10. **Second**\u{fffc}"));
+        assert!(drawn.contains(&"10. Second\u{fffc}"));
+        assert!(style_at(&next, "Second").font_weight >= 600);
         let end = m.frame("\n\nFollowing");
         assert!(words(&end).any(|(_, s)| s == "10."));
         assert!(words(&end).any(|(_, s)| s == "Second"));
@@ -555,16 +664,28 @@ fn a_loose_step_formats_only_after_its_sibling_starts() {
 #[test]
 fn a_loose_list_keeps_its_count_across_batches_and_a_selection() {
     let mut m = Mounted::new(Arm::Live);
-    m.frame("3. **First**");
+    let first = m.frame("3. **First**");
+    let id = words(&first)
+        .find(|(_, s)| *s == "3. First\u{fffc}")
+        .unwrap()
+        .0;
+    assert!(style_at(&first, "First").font_weight >= 600);
     m.select("First");
     let held = m.frame("\n\n1. **Second**\n\n1. **Third**");
-    assert!(words(&held).any(|(_, s)| s.contains("**First**") && s.contains("**Third**")));
+    assert!(
+        words(&held)
+            .any(|(node, s)| node == id && s.starts_with("3. First") && s.contains("Third"))
+    );
+    for word in ["First", "Second", "Third"] {
+        assert!(style_at(&held, word).font_weight >= 600);
+    }
     m.select("");
     let released = m.core.commit().expect("released");
     let drawn = words(&released).map(|(_, s)| s).collect::<Vec<_>>();
-    for expected in ["3.", "First", "4.", "Second", "5. **Third**\u{fffc}"] {
+    for expected in ["3.", "First", "4.", "Second", "5. Third\u{fffc}"] {
         assert!(drawn.contains(&expected), "{drawn:?}");
     }
+    assert!(style_at(&released, "Third").font_weight >= 600);
     let last = m.frame("\n\n1. Fourth\n\n1. Fifth\n\nFollowing");
     let drawn = words(&last).map(|(_, s)| s).collect::<Vec<_>>();
     for expected in [
@@ -693,16 +814,109 @@ fn copy_has_its_own_space_above_a_long_first_line() {
 }
 
 #[test]
+fn inline_limit_keeps_a_selection_extended_across_the_crossing() {
+    use nsh_core::AttributedText;
+    use nsh_core::geometry::Point;
+    use nsh_core::selection::{SelectionModel, SelectionTexts, TextPosition};
+    use std::sync::Arc;
+
+    struct Prose(
+        NodeId,
+        Arc<AttributedText>,
+        nsh_core::geometry::Bounds<Points>,
+    );
+    impl SelectionTexts for Prose {
+        fn len(&self) -> usize {
+            1
+        }
+        fn content(&self, _: usize) -> &str {
+            &self.1.text
+        }
+        fn key(&self, _: usize) -> u64 {
+            u64::from(self.0)
+        }
+        fn attributed(&self, _: usize) -> Option<&AttributedText> {
+            Some(&self.1)
+        }
+        fn frame(&self, _: usize) -> nsh_core::geometry::Bounds<Points> {
+            self.2
+        }
+        fn offset_at(&self, _: usize, _: Point<Points>) -> u32 {
+            unreachable!()
+        }
+    }
+    fn prose(batch: &MountBatch, m: &Mounted) -> Prose {
+        batch
+            .items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::Text { id, text, .. } if text.text.contains("kettle") => Some(Prose(
+                    *id,
+                    Arc::clone(text),
+                    m.core.measure(*id).unwrap().frame,
+                )),
+                _ => None,
+            })
+            .unwrap()
+    }
+    let mut m = Mounted::new(Arm::Live);
+    let mut body = format!("**kettle** 🫖 {}", "some words ".repeat(200));
+    body.truncate(2043);
+    body.push_str(" warm");
+    assert_eq!(body.len(), 2048);
+    let first = prose(&m.frame(&body), &m);
+    assert!(first.1.text.starts_with("kettle 🫖 "));
+    let start = u32::try_from(
+        first.1.text[..first.1.text.rfind("warm").unwrap()]
+            .encode_utf16()
+            .count(),
+    )
+    .unwrap();
+    let mut selection = SelectionModel::new();
+    selection.select_range(
+        &first,
+        TextPosition::new(0, start),
+        TextPosition::new(0, start + 4),
+    );
+    assert_eq!(selection.text(&first), "warm");
+    m.select("warm");
+    let crossed = prose(&m.frame(" tea"), &m);
+    selection.texts_changed(&crossed);
+    assert_eq!(selection.text(&crossed), "warm");
+    selection.select_range(
+        &crossed,
+        TextPosition::new(0, start + 8),
+        TextPosition::new(0, start),
+    );
+    assert_eq!(selection.text(&crossed), "warm tea");
+    m.select("warm tea");
+    let more = prose(&m.frame(" stays hot"), &m);
+    selection.texts_changed(&more);
+    assert_eq!(selection.text(&more), "warm tea");
+    assert!(more.1.text.ends_with("warm tea stays hot\u{fffc}"));
+    m.select("");
+    let released = prose(&m.core.commit().expect("release"), &m);
+    assert!(released.1.text.starts_with("**kettle** 🫖 "));
+    assert!(released.1.text.ends_with("warm tea stays hot\u{fffc}"));
+}
+
+#[test]
 fn selecting_the_open_paragraph_keeps_its_node_until_release() {
     let mut m = Mounted::new(Arm::Live);
     let first = m.frame("First\n\n**second");
-    let id = words(&first).find(|(_, s)| s.starts_with("**")).unwrap().0;
+    let id = words(&first)
+        .find(|(_, s)| *s == "second\u{fffc}")
+        .unwrap()
+        .0;
+    assert!(style_at(&first, "second").font_weight >= 600);
     m.select("second");
     let next = m.frame("**\n\nThird");
     assert_eq!(
         words(&next).collect::<Vec<_>>(),
-        [(id, "**second**\n\nThird\u{fffc}")]
+        [(id, "second\n\nThird\u{fffc}")]
     );
+    assert!(style_at(&next, "second").font_weight >= 600);
+    assert!(style_at(&next, "Third").font_weight < 600);
     m.select("");
     let released = m.core.commit().expect("catch up after release");
     assert!(words(&released).any(|(_, s)| s == "second"));

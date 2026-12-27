@@ -981,7 +981,7 @@ fn message_text(
     words.into_element()
 }
 
-fn caret() -> View {
+pub(super) fn caret() -> View {
     view()
         .accessibility_elements_hidden(true)
         .w(px(2.0))

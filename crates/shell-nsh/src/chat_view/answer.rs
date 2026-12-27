@@ -428,6 +428,59 @@ pub(super) fn prefix(
         .child(caption)
 }
 
+pub(super) fn streaming() -> MarkdownOptions {
+    MarkdownOptions {
+        streaming: true,
+        ..options()
+    }
+}
+
+#[derive(Clone, PartialEq)]
+pub(super) enum Open {
+    Markdown(SharedString),
+    Drawn(Document),
+}
+
+impl std::fmt::Debug for Open {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Markdown(words) => f
+                .debug_struct("Markdown")
+                .field("bytes", &words.len())
+                .finish(),
+            Self::Drawn(document) => f
+                .debug_struct("Drawn")
+                .field("blocks", &document.blocks.len())
+                .finish(),
+        }
+    }
+}
+
+impl Open {
+    fn markdown(&self) -> Option<SharedString> {
+        match self {
+            Self::Markdown(words) => Some(words.clone()),
+            Self::Drawn(_) => None,
+        }
+    }
+
+    fn document(&self) -> Option<Document> {
+        match self {
+            Self::Drawn(document) => Some(document.clone()),
+            Self::Markdown(_) => None,
+        }
+    }
+}
+
+pub(super) fn writing(source: Memo<Open>, top: f32, strings: Rc<Strings>) -> impl IntoElement {
+    styles();
+    let notes = Notes::new(NOTE_FOR);
+    view()
+        .mt(px(top))
+        .child(formatted(Source::Writing(source), &strings, notes, |_| {}))
+        .child(notes.caption(strings))
+}
+
 #[derive(Clone, PartialEq)]
 pub(super) struct Batch {
     pub(super) range: Range<usize>,
@@ -448,6 +501,7 @@ pub(super) fn item_margin() -> f32 {
 enum Source {
     Settled(Memo<Document>, picture::Row),
     Prefix(SharedString, f32, Option<Step>, bool),
+    Writing(Memo<Open>),
 }
 
 /// `prose` at an answer's reading width: a share of the block it is in, and in the docked panel no more
@@ -567,6 +621,11 @@ where
             .with_label(strings.get(Text::ChatCopyLink)),
     ];
     let body = match source {
+        Source::Writing(source) => text_view()
+            .options(streaming())
+            .streaming_caret(super::row::caret())
+            .markdown(move || source.with(Open::markdown))
+            .document(move || source.with(Open::document)),
         Source::Settled(document, row) => {
             menu.push(
                 TextViewMenuItem::new(LOAD_PREVIEW).with_label(strings.get(Text::ChatLoadPreview)),
@@ -897,6 +956,15 @@ fn shown_address(address: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn debugging_an_open_answer_omits_its_words() {
+        let marker = "private phrase";
+        let words = super::Open::Markdown(marker.into());
+        let drawn = super::Open::Drawn(super::read(marker));
+        assert_eq!(format!("{words:?}"), "Markdown { bytes: 14 }");
+        assert_eq!(format!("{drawn:?}"), "Drawn { blocks: 1 }");
+    }
+
     /// Mutations: the look for a diagram's name minds its case, or skips a name written with a
     /// character reference.
     #[test]
