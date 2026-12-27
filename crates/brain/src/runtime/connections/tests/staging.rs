@@ -621,6 +621,15 @@ async fn a_silent_local_read_releases_recovery_and_its_late_key_cannot_win() {
     );
     assert!(account.connections.granted());
     assert_eq!(account.connections.unread(), None);
+    assert_eq!(
+        account.connection_event(ConnectionEvent::Loaded {
+            generation: account.connections.generation,
+            result: (None, Ok(None)),
+        }),
+        [],
+        "expiry alone must retire the read, even before retry advances the generation"
+    );
+    assert!(account.connections.granted());
     assert_eq!(account.connection_event(check(3)), [checking()]);
     assert_eq!(account.handle(late), []);
     assert!(account.connections.read.is_none());
