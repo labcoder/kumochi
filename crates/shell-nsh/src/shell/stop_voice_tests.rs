@@ -14,6 +14,7 @@ use kumochi_protocol::message::{
 use kumochi_render::fixture as stage;
 use kumochi_shell_core::link::output::ActiveRun;
 use kumochi_shell_core::link::policy::{STOP_RETRY, STOP_TRIES, Told};
+use kumochi_shell_core::presence::role::{Report, Role};
 use kumochi_shell_core::presenter::Completion;
 use kumochi_shell_core::presenter::fixture as drawing;
 use kumochi_shell_core::runs::RunDisposition;
@@ -23,7 +24,7 @@ use kumochi_shell_core::voice::source::forward;
 use super::super::super::chat::compose::Composer;
 use super::super::super::chat::{self, Host, Visit, compose};
 use super::super::super::tests::{active, open, placed};
-use super::super::super::{Scenes, Session};
+use super::super::super::{KeyEffect, Scenes, Session};
 use super::*;
 use crate::drawing::Drawings;
 use crate::drawing::tests::{staged, system_dark};
@@ -115,15 +116,8 @@ impl VoiceBox {
         let _source = self.send_as(9, None, words, now);
     }
 
-    /// Kumo's box mounted as editor `editor`, the slot's unsent item restored first when
-    /// `restore`, and `words` sent from it: turn 1 goes. Returns the source it pressed from.
-    fn send_as(
-        &mut self,
-        editor: u64,
-        restore: Option<&str>,
-        words: &str,
-        now: Instant,
-    ) -> kumochi_shell_core::custody::Source {
+    /// Kumo's box mounted as editor `editor`: the source a press from it names.
+    fn enter(&mut self, editor: u64, now: Instant) -> kumochi_shell_core::custody::Source {
         use kumochi_shell_core::custody::{Answer, EditorId, Entered, SlotKey, Source};
 
         use super::super::super::chat::boxed::{BoxInput, BoxTold};
@@ -146,16 +140,33 @@ impl VoiceBox {
                 _ => None,
             })
             .expect("the box takes Kumo's slot");
-        let mut at = Source {
+        let at = Source {
             editor,
             basis: write.generation,
             edits: 0,
         };
-        let answered = |at| BoxInput::Answered {
-            id: write.id,
-            answer: Answer::Applied(at),
-        };
-        self.deliver(boxed(answered(at)), now);
+        let answer = Answer::Applied(at);
+        let id = write.id;
+        self.deliver(boxed(BoxInput::Answered { id, answer }), now);
+        at
+    }
+
+    /// Kumo's box mounted as editor `editor`, the slot's unsent item restored first when
+    /// `restore`, and `words` sent from it: turn 1 goes. Returns the source it pressed from.
+    fn send_as(
+        &mut self,
+        editor: u64,
+        restore: Option<&str>,
+        words: &str,
+        now: Instant,
+    ) -> kumochi_shell_core::custody::Source {
+        use kumochi_shell_core::custody::{Answer, Source};
+
+        use super::super::super::chat::boxed::{BoxInput, BoxTold};
+
+        let mut at = self.enter(editor, now);
+        let visit = self.visit.clone();
+        let boxed = move |input| NativeEvent::Compose(visit.clone(), compose::Input::Box(input));
         if let Some(expected) = restore {
             let field = String::new();
             self.deliver(boxed(BoxInput::Restore { source: at, field }), now);
@@ -323,6 +334,86 @@ fn pcm(seq: u32) -> MicPcm {
         rate: 8_000,
         last: false,
         samples: vec![0; 160],
+    }
+}
+
+/// Esc and Send wait in the pump's one queue and act in its order: an Esc queued before a message
+/// leaves that message alone, and one queued after it stops it. Mutation: the pump takes a waiting
+/// Esc after what was queued behind it.
+#[test]
+fn an_esc_queued_before_a_message_leaves_it_alone() {
+    use super::super::super::chat::boxed::BoxInput;
+    use super::super::super::pump::{NoStage, run};
+    use kumochi_shell_core::custody::Source;
+    use kumochi_shell_core::escape::SpeechEscapeOwner;
+
+    for esc_first in [true, false] {
+        let now = Instant::now();
+        let mut voice = VoiceBox::open(Branch::Typed, now);
+        let source = Source {
+            edits: 1,
+            ..voice.enter(9, now)
+        };
+        let send = NativeEvent::Compose(
+            voice.visit.clone(),
+            compose::Input::Box(BoxInput::Press {
+                seen: Seen::default(),
+                source,
+                words: "a new message".into(),
+            }),
+        );
+        let esc = NativeEvent::PlainEscape(KeyEffect::Escape(SpeechEscapeOwner::Outside));
+        let queued = if esc_first { [esc, send] } else { [send, esc] };
+        let VoiceBox {
+            shell,
+            controls,
+            data,
+            ..
+        } = voice;
+        let (links, link_events) = async_channel::unbounded();
+        let (natives, native_events) = async_channel::unbounded();
+        for event in queued {
+            assert!(natives.try_send(event).is_ok());
+        }
+        let mut running = pin!(run(
+            shell,
+            link_events,
+            native_events,
+            None::<NoStage>,
+            Report::wired(&[Role::Surfaces, Role::Keys, Role::Pointer, Role::Escape]),
+            |_| {},
+            |_| {},
+        ));
+        let mut turn = || {
+            for _ in 0..4 {
+                let polled = running
+                    .as_mut()
+                    .poll(&mut Context::from_waker(Waker::noop()));
+                assert_eq!(polled, Poll::Pending, "the pump keeps running");
+            }
+        };
+        turn();
+        assert!(natives.is_empty(), "the pump took both");
+        let sent = std::iter::from_fn(|| data.try_recv().ok())
+            .filter(|frame| matches!(frame, DataToBrain::TextSubmit { turn: 1, .. }));
+        assert_eq!(sent.count(), 1, "the message went");
+        let named = LinkEvent::RunState {
+            generation: 1,
+            run: RUN,
+            thread: ThreadId(1),
+            phase: Phase::Thinking,
+            error: None,
+            origin: Some(RunOrigin::Typed { turn: 1 }),
+        };
+        assert!(links.try_send(named).is_ok());
+        turn();
+        let stops = std::iter::from_fn(|| controls.try_recv().ok())
+            .filter(|told| matches!(told, ControlToBrain::Stop { run: RUN, .. }));
+        assert_eq!(
+            stops.count(),
+            usize::from(!esc_first),
+            "esc first: {esc_first}"
+        );
     }
 }
 

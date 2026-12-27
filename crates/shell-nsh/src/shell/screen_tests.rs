@@ -2880,6 +2880,26 @@ fn a_failure_after_the_watch_listened_ends_it() {
     assert_eq!(watch_asks(&mut shell).len(), 0, "the watch keeps listening");
 }
 
+/// An older hold's release that failed to go ends neither the watch nor the lease of the hold after
+/// it. Mutations: drop the watch whichever hold failed; revoke whichever lease is held.
+#[test]
+fn an_older_hold_s_failed_release_leaves_the_next_hold_s_watch() {
+    let now = Instant::now();
+    let (mut shell, _heard, lease, _) = marks_released(now);
+    let stand = shell.capture.stand();
+    shell.apply_hold(
+        [kumochi_shell_core::voice::owner::Step::ReleaseFailed(
+            GestureId(7),
+            LeaseGeneration(lease.0 + 1),
+        )],
+        now,
+    );
+    shell.exclusion_turn(now);
+    assert!(presenter(&shell).screen_unchanged(), "still watching");
+    assert_eq!(watch_asks(&mut shell).len(), 0, "its sources keep running");
+    assert_eq!(shell.capture.stand(), stand, "its lease stands");
+}
+
 /// A state of the hold's named run that a stop fenced off ends the watch. Mutation: ignore the
 /// state's visibility.
 #[test]
