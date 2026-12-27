@@ -490,6 +490,82 @@ async fn late_speech_updates_the_same_pair_that_served_chat_while_helpers_were_b
     assert!(item.get().is_none());
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn a_running_sweep_holds_the_lent_profile_past_pair_eof() {
+    use std::os::unix::fs::DirBuilderExt as _;
+
+    use kumochi_protocol::constants::CONFIG_FILE;
+    use kumochi_protocol::voice::{MODELS_DIR, VoicePart};
+
+    use crate::startup::custody::CustodyError;
+
+    let scratch = Scratch::trusted("pair-running-sweep");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(scratch.dir())
+        .unwrap();
+    let start = || SessionCustody::bootstrap_at(scratch.dir());
+    let custody = start().unwrap();
+    let profile = custody.lend_fixture().unwrap();
+    let models = profile.data_dir().join(MODELS_DIR);
+    let part = models.join(VoicePart::SpeechInput.dir());
+    drop(crate::platform::create_model_dir(&part).unwrap());
+    profile
+        .write_settings(
+            &profile.data_dir().join(CONFIG_FILE),
+            b"[voice]\nremoving = [\"speech-input\"]\n",
+        )
+        .unwrap();
+    drop(profile);
+    let (entered, sweeping) = tokio::sync::oneshot::channel();
+    let (release, wait) = mpsc::channel();
+    crate::platform::pause_after_check(
+        models,
+        Box::new(move || {
+            entered.send(()).unwrap();
+            wait.recv_timeout(Duration::from_secs(15)).unwrap();
+        }),
+    );
+    let (_release, held) = mpsc::channel();
+    let script = Script {
+        helpers: Some(
+            HelpersGate::open(Box::new(|| Some(crate::platform::HelpersJob::new())), SHORT)
+                .unwrap(),
+        ),
+        speech: Some(Box::new(move |_| crate::runtime::test_speech(held))),
+        ..Script::default()
+    };
+    let item = Item::default();
+    let shell = fixture();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let ((ran, _), ()) = runtime.block_on(bounded(async {
+        let (pair, ends) = inherited();
+        tokio::join!(
+            run_on_fixtures(&scratch, pair, &shell, by(), item.clone(), custody, script),
+            async {
+                let mut greeter = parent(ends, &item).await;
+                greeter.hellos().await;
+                greeter.metrics().await;
+                greeter.control_until(scenes).await;
+                sweeping.await.unwrap();
+                greeter.send_control(&ControlToBrain::Quitting).await;
+                greeter.read_to_end().await;
+            }
+        )
+    }));
+    assert_eq!(ran, Ok(()));
+    assert!(part.is_dir());
+    assert!(matches!(start(), Err(CustodyError::Busy)));
+    release.send(()).unwrap();
+    runtime.shutdown_timeout(Duration::from_secs(10));
+    assert!(!part.exists());
+    drop(start().unwrap());
+}
+
 #[tokio::test]
 async fn holds_without_voice_or_screen_fail_not_loaded_and_a_quit_exits_cleanly() {
     use kumochi_protocol::message::{

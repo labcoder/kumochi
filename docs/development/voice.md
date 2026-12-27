@@ -522,15 +522,16 @@ chat starts. One channel belongs to the brain for that start. Its connected loop
 the speech handle and reports, which may be absent, and adds English spoken replies through
 the same `start_replies` as Windows. The GPU and multilingual voices stay absent. A closed
 channel leaves voice absent.
-The brain sends the current removal list and a profile lock loan to the blocking pool for
-deletion and file checks. It keeps serving while they run. A failed profile folder check or
+The brain sends the current removal list and a profile lock loan to the blocking pool. It derives
+the models folder once from that loan for deletion, inspection, downloads and loads. It keeps
+serving while the checks run. A failed profile folder check or
 a panic during preparation leaves voice absent until Kumochi restarts. Release builds
 abort on panic.
-Otherwise the brain uses that same models folder for downloads, queues `RemoveDone` for
-the folders gone, starts the same installer with the current settings and sends the usual
-`Voice` view to an open shell. An erase fence pauses the handoff. Recording the erase
-ends serving; quit closes the handoff. A delete already running keeps its loan until it
-finishes.
+Otherwise the brain queues `RemoveDone` for the folders gone, starts the same installer with
+the current settings and sends the usual `Voice` view to an open shell. An erase fence pauses
+the handoff. A recorded or possibly recorded erase cancels queued work before the final reply,
+as quit does. A running sweep keeps its loan even past pair EOF. The shell waits for the old
+brain's confirmed exit before starting a replacement.
 
 At startup, without network access:
 
@@ -540,7 +541,8 @@ At startup, without network access:
 2. For each available, installed part, complete manifest sizes allow a load, except that Hold
    to talk off leaves speech input unloaded. Missing or short files give
    `Failed { VoiceCorrupt, installed: true }`.
-   shortcut: a corrupt file of the right size still loads until an install re-hashes it.
+   On both Windows and Mac, install and repair check size and SHA-256. Loading does not
+   rehash the model: a file changed later without changing its size can reach the model reader.
 3. For a part with a handle, a failed removal shows `Failed { VoiceStorage, installed: false }`.
    Once the folder is gone, the part shows `NotInstalled` while `RemoveDone` is in flight and
    stays removing until that write commits. A failed write also shows `VoiceStorage`. Without
