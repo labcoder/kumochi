@@ -216,7 +216,6 @@ texts! {
     ChatCopiedMark => "chat-copied-mark",
     ChatCopyMine => "chat-copy-mine",
     ChatCopyAssistant => "chat-copy-assistant",
-    ChatScreenSent => "chat-screen-sent",
     ChatCauseChatGptSignedOut => "chat-cause-chatgpt-signed-out",
     ChatCauseChatGptUnreachable => "chat-cause-chatgpt-unreachable",
     ChatCauseAnthropicUnreachable => "chat-cause-anthropic-unreachable",

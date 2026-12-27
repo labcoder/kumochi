@@ -884,19 +884,18 @@ fn actions(
         return copy(strings, body, Some(assistant), current);
     };
     let copy = copy(strings, body, None, current);
-    let (note, glyph): (Text, fn() -> Painter) = match screen {
-        Some(HeldScreen::Attached | HeldScreen::Screen) => (Text::ChatScreenSent, monitor),
-        Some(HeldScreen::Image) => (Text::ImageHistory, || {
-            glyph::picture(theme().muted_foreground)
-        }),
-        Some(HeldScreen::NotIncluded(_) | HeldScreen::Withdrawn | HeldScreen::Unsent) | None => {
-            return match screen.and_then(Text::held_screen) {
-                Some(why) => beside(copy).child(sentence(strings.get(why))),
-                None => copy,
-            };
-        }
+    // History can't know a picture left, only that it may have: the note says no more.
+    let Some(note) = screen.and_then(|screen| strings.pictured(screen)) else {
+        return match screen.and_then(Text::held_screen) {
+            Some(why) => beside(copy).child(sentence(strings.get(why))),
+            None => copy,
+        };
     };
-    beside(copy).child(picture_mark(strings.with_app(note), glyph, current))
+    let glyph: fn() -> Painter = match screen {
+        Some(HeldScreen::Image) => || glyph::picture(theme().muted_foreground),
+        _ => monitor,
+    };
+    beside(copy).child(picture_mark(note, glyph, current))
 }
 
 /// Copy's row, for what became of the message's picture.
