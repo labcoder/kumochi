@@ -1458,9 +1458,11 @@ it or stopped showing it; a change made in `chat_settle` asks the pump to wake a
 host follows in the next turn rather than at an unrelated event. Each ask carries an id
 (`Threads::drawing_ask`), and a row's Cancel or Hide names it, so it counts only from the visit
 that asked and only for that ask, never for a newer one. While a drawing is still coming or
-shown, Esc after a hold, consent, question or voice sample takes it down and nothing else, and
+shown, Esc after a hold (its question still waiting for an answer included), consent, question or
+voice sample takes it down and nothing else, and
 plain Esc is held for it; an unavailable ask only offers its retry and takes no press. The peek's
-fallback Esc control (`escape_control`) stays away meanwhile, since a press would only hide it. The rules are in
+fallback Esc control (`escape_control`) stays away meanwhile, since a press would only hide it,
+except its Stop for a waiting question, which comes first. The rules are in
 [presence.md](presence.md#a-stored-drawing-shown-again).
 
 ## The hidden window's binding
@@ -3456,7 +3458,8 @@ A hold asks nothing, since it can't show a question: the hold owner's `Facts.war
 host shows the warning, so `voice::owner` keeps the working task in the ticket and begins it
 with `begin_warned_screen_hold` (`TaskHoldRecognized`). The peek's second line then reads
 "Asking now stops <task> · Esc cancels" while `Runs::hold_replacement` names it; Esc cancels
-the hold first, and the task stops only when the brain admits the hold's words. The GPUI shell
+the hold first, and the task stops only when the brain admits the hold's words. When the system
+refuses Esc, a waiting question's Stop button takes that line's place ([Esc that isn't held](#the-message-box)). The GPUI shell
 sets `warns: false` and keeps refusing such a hold.
 
 `Runs` records the run a replacement stopped and where its words went (`stopped_by`) once the
