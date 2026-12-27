@@ -201,8 +201,9 @@ impl Component for Reporting {
                 shown.set(is);
             }
         });
-        about::content::<true>(
+        about::content(
             screen,
+            Some(nsh_core::element::element_ref()),
             move || shown.get(),
             nsh_core::element::view(),
             move |press| {

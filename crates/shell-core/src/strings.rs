@@ -596,6 +596,7 @@ texts! {
     AboutVersion => "about-version",
     AboutHelp => "about-help",
     AboutSource => "about-source",
+    StoppedUnexpectedly => "stopped-unexpectedly",
     ReportProblem => "report-problem",
     ReportHelp => "report-help",
     ReportCopyAddress => "report-copy-address",

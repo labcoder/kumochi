@@ -712,6 +712,14 @@ Both copy actions stay available even after a successful open: the mail app migh
 account. Open folder uses Privacy's existing press and failure state. The draft reads no
 record, names no file and has no attachment. The mail app may sync the draft before Send.
 
+The same switch gates a single quiet row in Chat's scrolling heading, shared by the
+panel and pop-out. The first admitted Chat visit with an ordinary connected profile,
+loaded history and no recovery notice starts the [local check](logging.md) off the
+UI thread. The result belongs to that visit and connection. The row takes no focus;
+Dismiss, leaving Chat, moving hosts or disconnecting ends it. Report a problem uses
+the existing Settings row navigation to reveal and focus About's button. It takes a
+separate press there to open a draft.
+
 General (`settings_view::general`) draws Paper's rows from a `GeneralDisplay` the shell
 reads from the shared settings: both names as fields, which edit, save and cancel through
 shell-core's `Field` drafts as Welcome's do. NativeShell gives a focused field's keys to that field

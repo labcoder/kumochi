@@ -29,6 +29,11 @@ folder keeps the shell's window placement and web storage, and a profile erase r
 the folder. It used to sit outside the profile, under the shell's app id in Application Support
 (or `%APPDATA%` on Windows), where a throwaway profile didn't isolate it (OSC-1805).
 
+The [panic record check](logging.md) never creates a profile, `logs` or a file. Windows
+holds the directory chain and refuses competing writers and deleters. On Mac the lookup
+is relative to admitted directories and a nonblocking exclusive lock serializes checks.
+Neither adapter follows a link or accepts a file with another name.
+
 On macOS the default path is `<Application Support>/<product>/history.db`, beside the
 configuration file. The shared OS lookup ignores `HOME` and refuses if it can't provide an
 absolute path. Computing it doesn't open the database or create the folder. The native

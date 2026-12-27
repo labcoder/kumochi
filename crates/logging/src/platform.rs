@@ -21,7 +21,13 @@ mod macos;
 pub use macos::Logger;
 
 #[cfg(any(windows, target_os = "macos"))]
-pub use crash::system_version;
+pub use crash::{claim_panics, system_version};
+
+#[cfg(not(any(windows, target_os = "macos")))]
+/// No native panic records on this target.
+pub const fn claim_panics(_: &Path) -> bool {
+    false
+}
 
 #[cfg(not(any(windows, target_os = "macos")))]
 /// No native version reader on this target.

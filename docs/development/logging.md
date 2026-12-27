@@ -21,10 +21,19 @@ addresses, arguments, other images, symbols or memory.
 draft without opening any log or panic file.
 
 `kumochi-storage` replaces `shell-panic.txt` or `brain-panic.txt` in `logs` from a checked
-`.tmp` sibling. Each is under 1 KiB. Windows checks the original folder identity and private
+`.tmp` sibling. Each new record is under 1 KiB. Windows checks the original folder identity and private
 access; the Mac requires a live, still-named admitted log. An early panic, a contended or
 retired sink or a failed write can leave no new record. Delete everything sweeps these files
 with the logs. There is no upload.
+
+With reporting enabled, the shell asks once per healthy connection, from visible Chat,
+whether either file contains an unoffered `panic-v1` record. Storage opens only existing
+private files and reads at most 1 KiB each. Logging checks the role, header, optional image
+and location, stack and final newline. Storage appends one more newline through the same
+handle and flushes before returning success. The blank line leaves the record readable
+but no longer eligible; a replacement starts unmarked. Both files are checked even when
+the first succeeds. Only a yes or no reaches the view. Losing the view or the process
+after marking can lose an offer, never queue one for a later visit.
 
 ## Mac daily files
 

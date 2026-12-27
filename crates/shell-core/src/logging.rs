@@ -12,6 +12,12 @@ use tracing_appender::rolling::{InitError, RollingFileAppender, Rotation};
 /// Daily files kept before the oldest is deleted.
 const KEEP_DAYS: usize = 7;
 
+/// Checks the current edition's existing profile on a blocking worker, never at startup.
+pub fn claim_panics() -> bool {
+    crate::platform::profile_folder()
+        .is_some_and(|folder| kumochi_logging::platform::claim_panics(folder.path()))
+}
+
 /// Why logging couldn't start.
 #[derive(Debug, thiserror::Error)]
 pub enum LoggingError {

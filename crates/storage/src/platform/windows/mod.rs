@@ -10,6 +10,7 @@ mod protected;
 
 pub use super::partial::{Left, PartialFile, PublishRefused};
 pub use admit::{SQLITE_FILES, admit_leaf};
+pub use files::claim_panics;
 pub use files::{
     Marker, check_marker, file_id, hold_file, hold_or_create_plain, hold_plain, mark, mark_len,
     marker, private_dir, remove_tree, same_entry, save_panic, unmark,

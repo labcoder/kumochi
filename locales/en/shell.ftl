@@ -662,6 +662,7 @@ about-phonon = Phonon and Juniper voice
 about-supertonic = Supertonic voice
 about-lfm3-audio = LFM3-Audio voice
 about-open-failed = Couldn't open that. Try again.
+stopped-unexpectedly = { $app } stopped unexpectedly.
 report-problem = Report a problem
 report-help = Opens an email draft with your { $app } version and system details. You choose whether to send it.
 report-copy-address = Copy address
