@@ -102,7 +102,13 @@ fn close_chat(shell: &mut Shell, id: u64, now: Instant) {
 /// when that was, what it asked for on the way and how many steps it took.
 #[track_caller]
 fn written(shell: &mut Shell, from: Instant) -> (Instant, Asked, usize) {
-    let (mut now, mut steps) = (from.max(Instant::now()), 1);
+    write_on(shell, from.max(Instant::now()))
+}
+
+/// The same from `now` exactly, on a clock of the test's own.
+#[track_caller]
+fn write_on(shell: &mut Shell, mut now: Instant) -> (Instant, Asked, usize) {
+    let mut steps = 1;
     let mut all = at(shell, now);
     while let Some(next) = (shell.hold.answered.as_ref())
         .filter(|answer| answer.outcome.is_none() && answer.writing.next().is_some())
@@ -527,7 +533,8 @@ impl Spoken {
         Self {
             shell,
             reached: Box::new(reached),
-            now,
+            // The run stamps what it is told with the real time, so the clock starts after that.
+            now: Instant::now(),
             card: PeekCopy::default(),
             _heard: heard,
         }
@@ -547,10 +554,18 @@ impl Spoken {
         asked
     }
 
+    /// The run ends, which the shell times by the real clock. The test's clock goes on from just
+    /// before that, and this is a time just after it, so no delay in between counts.
+    fn end(&mut self) -> Instant {
+        self.now = Instant::now();
+        end(&mut self.shell);
+        Instant::now()
+    }
+
     /// Steps the pump until no word waits to be written, and says how long that took.
     fn written(&mut self) -> (Duration, Asked) {
         let from = self.now;
-        let (now, asked, _) = written(&mut self.shell, from);
+        let (now, asked, _) = write_on(&mut self.shell, from);
         self.now = now;
         self.card = asked.copy.clone().unwrap_or(self.card.clone());
         (now - from, asked)
@@ -601,15 +616,14 @@ fn a_spoken_answer_shows_each_sentence_as_its_sound_starts() {
     assert_eq!(second.lines(), Some((&*words, SPEAKING, Some(false))));
     lease(&spoken.shell, None);
     let _ = spoken.reaches(heard(), 100);
-    end(&mut spoken.shell);
-    // The run's end is stamped with the real time, which the steps above ran ahead of.
-    spoken.now = Instant::now();
+    let ended = spoken.end();
     let after = spoken.after(1);
     let whole = format!("{FIRST}{SECOND}");
     assert_eq!(spoken.words(), Some(&*whole));
     assert_eq!((after.said(), &after.peek), (vec![], &vec![]));
     let shown = &spoken.card;
     assert_eq!((&*shown.first, &*shown.second), (&*whole, ""));
+    spoken.now = ended;
     let closed = spoken.after(2000);
     assert_eq!(closed.peek, [Some(Visibility::Rest)]);
     assert_eq!((closed.said(), spoken.words()), (vec![], None));
@@ -684,8 +698,7 @@ fn a_cramped_card_keeps_the_state_until_a_spoken_answer_is_over() {
     assert_eq!(roomy[1..], ["Stop"], "room for both");
     lease(&spoken.shell, None);
     let _ = spoken.reaches(heard(), 50);
-    end(&mut spoken.shell);
-    spoken.now = Instant::now();
+    let _ = spoken.end();
     let _ = spoken.after(1);
     assert_eq!(cramped(&spoken), [&*format!("{FIRST}{SECOND}")]);
 }
@@ -706,8 +719,7 @@ fn a_sentence_cut_short_is_not_shown_as_said() {
     let asked = spoken.after(50);
     assert_eq!((spoken.writes(&asked), spoken.words()), (0, None));
     let _ = spoken.reaches(heard(), 50);
-    end(&mut spoken.shell);
-    spoken.now = Instant::now();
+    let _ = spoken.end();
     let _ = spoken.after(1);
     assert_eq!(spoken.words(), None, "nor once the run is done");
 }
