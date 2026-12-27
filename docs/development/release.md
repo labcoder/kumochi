@@ -144,9 +144,9 @@ no path and logs nothing.
    `APPDATA` that isn't this account's own roaming folder; `keep` doesn't use that folder.
 2. It takes the profile's lock and checks the shells' own locks. If either is held, or a shell's can't be
    read, Kumochi counts as open and nothing is removed.
-3. It deletes the instance capabilities left in Credential Manager and lists them again, then the saved
-   credentials, which it proves gone, then the Claude Code folder under its own lock and the marker of a
-   Disconnect that didn't finish. One that stays doesn't stop the others. `credentials.db` stays:
+3. It deletes the Claude Code folder under its own lock and the marker of a Disconnect that didn't finish,
+   then the instance capabilities left in Credential Manager, which it lists again, then the saved
+   credentials, which it proves gone. One that stays doesn't stop the others. `credentials.db` stays:
    it holds no secret, and lets a later install recognise a deleted entry that Windows brings back.
 4. With `delete`, and only if step 3 just proved the connections gone, it records the same erase Delete
    everything does, with that proof, and runs it, voice models included. An older proof isn't enough, since
@@ -175,9 +175,10 @@ Unless step 4 already did, Uninstall then runs
 (voice, sealing and drawing) and exits without opening a profile. Windows keeps each
 as a record and a folder under `LocalAppData\Packages`, outside the installation; they
 hold no user data, and the next worker to start makes its own again, so a second
-installed copy loses nothing. If that fails, or the brain is missing, the files still
-go, and Uninstall says so and exits with 2. That is the code of the copy of itself that `Uninstall.exe`
-starts and doesn't wait for, so whoever starts `Uninstall.exe` sees 0. Setup never changes a user's chats
+installed copy loses nothing. If that fails, the files still go, and Uninstall says so and exits with 2.
+That is the code of the copy of itself that `Uninstall.exe`
+starts and doesn't wait for, so whoever starts `Uninstall.exe` sees 0. If the brain is missing, the files go
+only when the person chose Ignore. Setup never changes a user's chats
 or credentials.
 
 A new install adds Kumochi to the Start menu and to Windows' Installed apps, both for the current account
@@ -190,9 +191,10 @@ succeeds.
 
 Uninstall removes the shell and the notices, the shortcut, the entry in Installed apps, `kumochid.exe`,
 `Uninstall.exe` and the install record, in that order. So a second try from Installed apps always finds the
-brain, and asks it again with the box as it is then. Before the entry goes, Uninstall checks that
-`kumochid.exe` can be opened for writing, and stops there if it can't. If something takes hold of it right
-after that, run `Uninstall.exe` in the installation folder to finish.
+brain, and asks it again with the box as it is then. Before the shortcut and the entry go, Uninstall checks
+that Windows would let it delete the three files that come after them, and stops there if not. If something
+takes hold of one right after that, run `Uninstall.exe` in the installation folder to finish. If it's gone
+too, run Setup again on the same folder, then uninstall.
 
 **Open when Windows starts** is a value of the user's `Run` key, the setting's only record. A new install
 adds it, exactly as the switch in Settings does. If Windows refuses it, or Startup apps has Kumochi turned

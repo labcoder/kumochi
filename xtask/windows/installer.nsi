@@ -161,6 +161,16 @@ Var DeleteData
   "${name}_closed:"
 !macroend
 
+; Goes to `held` if something keeps the file from being deleted. A file can be open to others for
+; writing and still not for that.
+!macro RequireDeletable name held
+  IfFileExists "$INSTDIR\${name}" 0 "${name}_deletable"
+    System::Call 'kernel32::CreateFileW(w "$INSTDIR\${name}", i 0x10000, i 7, p 0, i 3, i 0, p 0) p .r0'
+    StrCmp $0 -1 ${held}
+    System::Call 'kernel32::CloseHandle(p r0)'
+  "${name}_deletable:"
+!macroend
+
 ; Leaves 1 in $1 if the install folder and one of the profile's two folders are the same or one holds
 ; the other: deleting a profile would take the program with it.
 Function OverlapsProfile
@@ -422,13 +432,11 @@ Section "Uninstall"
   ClearErrors
   !insertmacro PayloadButBrain RemoveFile
   IfErrors failed
-  ; The brain and the uninstaller go after the entry in Installed apps, so a second try from there
-  ; always has both. Something holding the brain is found now, while there still is an entry.
-  IfFileExists "$INSTDIR\${BRAIN_EXE}" 0 brain_free
-    FileOpen $0 "$INSTDIR\${BRAIN_EXE}" a
-    IfErrors failed
-    FileClose $0
-  brain_free:
+  ; These three go after the entry in Installed apps, so a second try from there always has them.
+  ; Something holding one is found now, while there still is an entry.
+  !insertmacro RequireDeletable "${BRAIN_EXE}" failed
+  !insertmacro RequireDeletable "${UNINSTALL_EXE}" failed
+  !insertmacro RequireDeletable "${INSTALL_RECORD}" failed
   ; As in Setup, the entry says whose it and the shortcut are.
   ReadRegStr $3 HKCU "${ENTRY_KEY}" "InstallLocation"
   !insertmacro SamePath "$INSTDIR" entry_kept

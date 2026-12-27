@@ -344,7 +344,9 @@ mod tests {
             .expect("the uninstaller's section");
         let found = [
             "!insertmacro PayloadButBrain RemoveFile",
-            "FileOpen $0 \"$INSTDIR\\${BRAIN_EXE}\" a",
+            "!insertmacro RequireDeletable \"${BRAIN_EXE}\" failed",
+            "!insertmacro RequireDeletable \"${UNINSTALL_EXE}\" failed",
+            "!insertmacro RequireDeletable \"${INSTALL_RECORD}\" failed",
             "DeleteRegKey HKCU \"${ENTRY_KEY}\"",
             "!insertmacro RemoveFile \"${BRAIN_EXE}\"",
             r#"Delete "$INSTDIR\${UNINSTALL_EXE}""#,

@@ -144,7 +144,8 @@ fn shell_runs(files: &EraseFiles<'_>) -> Result<bool, Untrusted> {
 }
 
 /// Removes the profile's connections, each kind even when another stays, and proves them gone. An
-/// earlier erase's proof isn't taken for it: a credential store can bring a deleted name back.
+/// earlier erase's proof isn't taken for it: a credential store can bring a deleted name back. For
+/// the same reason the store comes last, right before that proof is recorded.
 fn connections<S: CredentialStore>(
     files: &EraseFiles<'_>,
     lock: &Arc<SessionLock>,
@@ -152,6 +153,9 @@ fn connections<S: CredentialStore>(
     service: &str,
 ) -> Left {
     let mut left = Left::default();
+    if forget_claude(files).is_err() {
+        left.remaining.add(Category::ClaudeSignIn);
+    }
     let gone = open().is_ok_and(|(store, stage)| {
         let capabilities = forget_capabilities(&store).unwrap_or(false);
         match Vault::erase(store, stage, service, Arc::clone(lock)) {
@@ -164,9 +168,6 @@ fn connections<S: CredentialStore>(
     });
     if !gone {
         left.remaining.add(Category::Connections);
-    }
-    if forget_claude(files).is_err() {
-        left.remaining.add(Category::ClaudeSignIn);
     }
     left
 }

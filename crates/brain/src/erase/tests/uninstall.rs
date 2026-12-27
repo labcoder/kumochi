@@ -384,33 +384,32 @@ fn a_key_that_came_back_after_the_proof_is_checked_again() {
     }
 }
 
-/// A key that comes back and won't go right after the check that let the rest go.
+/// A key comes back and won't go while Claude Code's folder is being deleted. Its record and the
+/// chats must outlast it.
 #[test]
 fn chats_never_go_while_a_connection_is_reported_left() {
-    let fixture = profile_in_use("uninstall-one-check");
-    let snapshot = fixture.store.0.lock().expect("fake lock").values.clone();
+    let fixture = profile_in_use("uninstall-back-meanwhile");
+    let before = data(&fixture);
     let mine = fixture.store.names();
-    let looks = std::cell::Cell::new(0);
-    let left = uninstall(
-        &fixture.lock,
-        &fixture.profile,
-        Scope::Everything,
-        || {
-            looks.set(looks.get() + 1);
-            if looks.get() == 2 {
-                fixture.store.rollback(&snapshot, &mine);
-                fixture.store.0.lock().expect("fake lock").refuse_deletes = true;
-            }
-            Ok((fixture.store.clone(), PasteStage::Shared))
-        },
-        SERVICE,
-        || Ok(()),
-    )
-    .expect("it ran");
-    assert_eq!(
-        left.remaining.contains(Category::Connections),
-        fixture.local.join(STORE_FILE).exists()
+    let snapshot = fixture.store.0.lock().expect("fake lock").values.clone();
+    let (store, names) = (fixture.store.clone(), mine.clone());
+    platform::pause_after_check(
+        fixture.local.join(CLAUDE_CODE_DIR),
+        Box::new(move || {
+            store.rollback(&snapshot, &names);
+            store.0.lock().expect("fake lock").refuse_deletes = true;
+        }),
     );
+
+    assert_eq!(
+        remove(&fixture, Scope::Everything),
+        Ok(stays(&[Category::Connections]))
+    );
+
+    assert!(!fixture.local.join(CLAUDE_CODE_DIR).exists());
+    assert_eq!(fixture.store.names(), mine);
+    assert!(fixture.local.join(AUTHORITY_FILE).exists());
+    assert_eq!(data(&fixture), before);
 }
 
 /// The anchor's folder holds only what its owner put there, until someone else adds to it.

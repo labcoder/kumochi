@@ -5,7 +5,7 @@ LangString OtherAccount ${LANG_ENGLISH} "Another Windows account installed this 
 LangString UpdateFilesRemain ${LANG_ENGLISH} "Some files couldn't be replaced, so ${PRODUCT_NAME} may not open. Run Setup again and choose the same folder. Your chats, settings and connections weren't changed."
 LangString InstallRecordMissing ${LANG_ENGLISH} "This folder does not contain the matching install record. No files were removed."
 LangString UninstallPage ${LANG_ENGLISH} "Uninstall ${PRODUCT_NAME}? This removes the app and the connections saved on this computer: your keys, your sign-ins and the Claude Code sign-in folder. It doesn't end your sessions with the providers. Your settings, chats, tasks, logs and voice models stay on this computer unless you tick the box. The voice models can take up more than 2 GB. Deleting can't be undone."
-LangString DeleteData ${LANG_ENGLISH} "Also delete my settings, chats and tasks"
+LangString DeleteData ${LANG_ENGLISH} "Also delete my settings, chats, tasks, logs and voice models"
 LangString UninstallLeft ${LANG_ENGLISH} "${PRODUCT_NAME} couldn't remove everything. Still on this computer:"
 LangString LeftHistory ${LANG_ENGLISH} "Chats, tasks and drawings"
 LangString LeftConnections ${LANG_ENGLISH} "Saved connections and keys"

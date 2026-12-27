@@ -36,8 +36,8 @@ Kumochi's Claude Code sign-in folder. It doesn't end your sessions with the prov
 keys. Do that with each provider.
 
 Your settings, chats, tasks, drawings, logs and voice models stay, so a later install finds them. To
-delete them too, tick **Also delete my settings, chats and tasks**. That can't be undone. The voice
-models can take up more than 2 GB.
+delete them too, tick **Also delete my settings, chats, tasks, logs and voice models**. That can't be
+undone. The voice models can take up more than 2 GB.
 
 - If Kumochi is open, quit it from its tray icon, then choose **Retry**.
 - If something can't be removed, the uninstaller lists it. **Retry** tries again, **Ignore** removes the
@@ -48,6 +48,7 @@ models can take up more than 2 GB.
   finished. Once deleting your chats and settings has begun, Kumochi finishes it the next time it opens,
   also after a new install.
 - If the uninstaller stops after Kumochi has left Installed apps, run `Uninstall.exe` in Kumochi's folder.
+  If it's gone too, run Setup again on the same folder, then uninstall.
 - Two copies of Kumochi on one Windows account share the same chats, settings and connections, so
   uninstalling either one removes the connections of both.
 - If the uninstaller says sign-ins it has no record of are left, see
