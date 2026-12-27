@@ -402,6 +402,8 @@ async fn a_granted_text_seed_writes_only_while_its_grant_is_open() {
 
 #[tokio::test]
 async fn a_missing_or_closed_grant_or_unsealed_capture_never_seeds() {
+    use crate::engines::claude_code::supervisor::tests::barrier;
+
     for reason in ["no-grant", "closed", "unsealed"] {
         let mut rig = Rig::new(reason, &offering_nothing()).await;
         let image = if reason == "unsealed" {
@@ -411,39 +413,99 @@ async fn a_missing_or_closed_grant_or_unsealed_capture_never_seeds() {
         };
         let request = request_with(image);
         let question = rig.claude.question(&request).expect("admitted");
-        let (id, _) = rig.last();
+        let (id, control) = rig.last();
         let folder = rig.base.owned().join(ENGINE_DIR).join(id.hex());
-        let mut played = play_with(&question, request);
-        let lease = if reason == "no-grant" {
-            played.lease()
+        let key = request.key;
+        let lease = LeaseId { key, send: 1 };
+        let (core, mut receipts) = mpsc::unbounded_channel();
+        let (engine, mut events) = mpsc::channel(1);
+        let asks = Asks::default();
+        let mut round = question.start(
+            request,
+            engine,
+            SendGate::new(key, Arc::clone(&asks), core.clone()),
+        );
+        let asked = rig
+            .drive(async {
+                tokio::select! {
+                    receipt = receipts.recv() => receipt,
+                    () = &mut round => panic!("the round ended without asking to send"),
+                }
+            })
+            .await;
+        assert!(
+            matches!(asked, Some(Input::SendReady { key: asked, .. }) if asked == key),
+            "{reason}"
+        );
+        let grant = if reason == "no-grant" {
+            None
         } else {
             let grant = PictureGrant::open_for_tests();
-            let answer = pictured_lease(&mut rig, &played, grant.clone());
+            rig.claude
+                .picture_granted(key, Some(ConnectionKind::ClaudeCode), grant.clone());
             if reason == "closed" {
+                assert!(!control.stdout_ended(), "the child is waiting for its seed");
                 grant.close();
             }
-            answer
+            Some(grant)
         };
-        rig.drive(played.asked(lease)).await;
-        let events = rig.drive(played.events()).await;
+        let pending_write = (reason == "closed").then(|| {
+            let (pause, writing) = barrier();
+            control.picture_hooks.lock().expect("hooks").write = Some(pause);
+            writing
+        });
+        engines::answer(
+            &asks,
+            key,
+            Answer::Grant(SendLease::new(lease, core).with_picture(grant)),
+        );
+        if let Some(writing) = pending_write {
+            let queued = tokio::task::unconstrained(std::future::poll_fn(|cx| {
+                std::task::Poll::Ready(round.as_mut().poll(cx))
+            }))
+            .await;
+            assert!(queued.is_pending(), "wait for the stdin pump");
+            assert!(writing.reached_within(WAIT), "picture write reached");
+            writing.release();
+            until(
+                "the refused write closes stdout before the round resumes",
+                || control.stdout_ended(),
+            )
+            .await;
+        }
+        rig.drive(round).await;
         let failure = TurnEvent::Finished(Finish::Failed(EngineFailure::Provider));
+        assert_eq!(
+            timeout(WAIT, receipts.recv())
+                .await
+                .expect("settled in time"),
+            Some(Input::SendUnsent { lease }),
+            "{reason}"
+        );
         if reason == "no-grant" {
-            assert_eq!(events, [failure]);
-            receipt(&mut played, |lease| Input::SendUnsent { lease }).await;
+            assert_eq!(events.try_recv(), Ok(failure), "{reason}");
         } else {
-            assert_eq!(events, [TurnEvent::Finished(Finish::ReceiptOrdered)]);
-            receipt(&mut played, |lease| Input::SendUnsent { lease }).await;
-            let SendKey::Build(key) = played.key else {
+            assert_eq!(
+                events.try_recv(),
+                Ok(TurnEvent::Finished(Finish::ReceiptOrdered)),
+                "{reason}"
+            );
+            let SendKey::Build(key) = key else {
                 panic!("pictured build")
             };
             assert_eq!(
-                played.inputs.try_recv(),
+                receipts.try_recv(),
                 Ok(Input::Engine {
                     key,
                     event: failure
-                })
+                }),
+                "{reason}"
             );
         }
+        assert_eq!(
+            events.try_recv(),
+            Err(mpsc::error::TryRecvError::Disconnected)
+        );
         assert_eq!(rig.stdin(), ["1 initialize", "1 mcp_status"]);
         until("removed after refusal", || !folder.exists()).await;
         rig.close().await;
