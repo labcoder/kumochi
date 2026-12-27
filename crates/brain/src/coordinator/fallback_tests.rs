@@ -654,7 +654,7 @@ fn a_message_sent_for_its_picture_stays_with_the_model_it_was_sent_for() {
     let key = TypedKey { epoch: 0, turn: 1 };
     for (origin, screen) in [
         (PictureOrigin::Typed(key), picture()),
-        (PictureOrigin::Attached(key), Screen::Image(jpeg())),
+        (PictureOrigin::Attached(key), Screen::Images(vec![jpeg()])),
         (PictureOrigin::Hold(HOLD), Screen::Withdrawn),
     ] {
         for told in [false, true] {

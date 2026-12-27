@@ -3,7 +3,7 @@
 use kumochi_protocol::message::{ConnectionKind, Effort, ModelChoice, ModelSlug, ScreenClass};
 
 use crate::context::{
-    Geometry, ImageRefused, InputItem, Jpeg, ModelRequest, NoCanvas, Role, Screen,
+    Attached, Geometry, ImageRefused, InputItem, Jpeg, ModelRequest, NoCanvas, Role, Screen,
 };
 use crate::test_support::SENTINEL;
 
@@ -84,6 +84,27 @@ fn an_image_goes_right_after_the_newest_user_message() {
             message(Role::Developer, "note"),
         ]
     );
+}
+
+/// Mutations: insert the images last first; put the line between them.
+#[test]
+fn attached_images_keep_their_order_between_the_message_and_their_line() {
+    let images = [1, 2, 3].map(|at| jpeg(&[0xFF, 0xD8, 0xFF, at]));
+    let mut request = request(
+        Some(ConnectionKind::ChatGpt),
+        vec![message(Role::User, "now"), message(Role::Developer, "note")],
+    );
+    request
+        .add_screen(&Screen::Images(images.to_vec()), true, Attached::Typed)
+        .expect("added");
+    let [said, first, second, third, line, note] = &request.input[..] else {
+        panic!("three images and a line: {:?}", request.input);
+    };
+    assert_eq!(said, &message(Role::User, "now"));
+    let expected = images.map(InputItem::Image);
+    assert_eq!([first, second, third], expected.each_ref());
+    assert!(matches!(line, InputItem::Message { role: Role::Developer, text } if text != "note"));
+    assert_eq!(note, &message(Role::Developer, "note"));
 }
 
 #[test]
@@ -239,7 +260,7 @@ fn a_run_without_a_sent_picture_of_the_first_display_has_no_canvas() {
 #[test]
 fn an_attached_image_is_a_picture_but_never_a_canvas() {
     let marker = b"synthetic-image-sentinel";
-    let image = Screen::Image(jpeg(&[&[0xFF, 0xD8, 0xFF][..], marker].concat()));
+    let image = Screen::Images(vec![jpeg(&[&[0xFF, 0xD8, 0xFF][..], marker].concat())]);
     assert!(image.is_picture());
     assert_eq!(image.held(), kumochi_protocol::message::HeldScreen::Image);
     assert_eq!(
