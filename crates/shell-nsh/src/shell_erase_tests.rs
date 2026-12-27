@@ -890,6 +890,75 @@ fn welcome_keeps_your_name_until_the_save_succeeds() {
     );
 }
 
+/// Leaving Welcome with a name still being typed, by Finish later or the window's close button, saves
+/// one that is valid and drops one that isn't. Mutations: save nothing on the way out; keep the edit.
+#[test]
+fn leaving_welcome_saves_a_valid_name_and_drops_an_invalid_one() {
+    use kumochi_protocol::message::{OnboardingStep, UserName};
+
+    let later = |shell: &mut Shell| {
+        let window = shell.screen.window;
+        press(shell, Press::FinishLater { window });
+    };
+    let casey = UserName::new("Casey").expect("fixture name");
+    for leave in [later, close] {
+        for (typed, saved) in [("Casey", Some(casey.clone())), ("two\nlines", None)] {
+            let (link, heard) = recording();
+            let mut shell = Shell::new(link);
+            connect(&mut shell, 1);
+            let mut event = fresh(1);
+            let LinkEvent::Settings { view, .. } = &mut event else {
+                unreachable!("fixture settings");
+            };
+            view.onboarding_from = OnboardingStep::YourName;
+            shell.apply(event);
+            shell.erase_screen();
+            sent(&heard);
+            welcome_input(&mut shell, 1, WelcomeInput::Name(typed.to_owned()));
+            leave(&mut shell);
+            assert_eq!(shell.screen.page, Page::Hidden, "{typed:?}");
+            let kept = saved.is_some();
+            let ops: Vec<_> = saved
+                .map(|name| ControlToBrain::Settings(SettingsOp::SetUserName(Some(name))))
+                .into_iter()
+                .collect();
+            assert_eq!(sent(&heard), ops, "{typed:?}");
+            let field = Welcome::YourName.field().expect("the name's field");
+            assert_eq!(shell.prefs.value(field) == typed, kept, "{typed:?}");
+        }
+    }
+}
+
+/// A Finish the connection couldn't take says so and leaves Ready open to press again. Mutation:
+/// take an unsent finish as asked.
+#[test]
+fn an_unsent_finish_says_so_and_can_be_pressed_again() {
+    let mut link = LinkHandle::detached();
+    let heard = link.record_controls_bounded();
+    let mut shell = Shell::new(link);
+    connect(&mut shell, 1);
+    shell.apply(at_ready(1));
+    shell.erase_screen();
+    let session = shell.session.clone().expect("connected");
+    while shell
+        .link
+        .send_control(&session, ControlToBrain::ScreenOfferFor(None))
+    {}
+    welcome_input(&mut shell, 1, WelcomeInput::Finish);
+    assert_eq!(shell.screen.page, Page::Welcome(Welcome::Ready));
+    assert!(shell.screen.welcome.finish_error, "it says so");
+    assert!(!shell.screen.welcome.saving, "nothing is on its way");
+    assert!(!sent(&heard).contains(&ControlToBrain::Settings(SettingsOp::FinishOnboarding)));
+
+    welcome_input(&mut shell, 1, WelcomeInput::Finish);
+    assert_eq!(
+        sent(&heard),
+        [ControlToBrain::Settings(SettingsOp::FinishOnboarding)]
+    );
+    assert!(shell.screen.welcome.saving);
+    assert!(!shell.screen.welcome.finish_error);
+}
+
 fn press(shell: &mut Shell, press: Press) {
     shell.native(NativeEvent::Erase(press), Instant::now());
     shell.erase_screen();
