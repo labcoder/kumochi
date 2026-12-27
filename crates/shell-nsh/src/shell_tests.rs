@@ -706,9 +706,10 @@ fn a_resumed_cold_retry_that_expires_quits_instead_of_placing_after_the_undo() {
     let (mut shell, waiting) = cold_stopped(LinkState::StoreFull, Instant::now());
     let due = waiting.due.expect("a deadline");
     let ready = NativeEvent::PlaceReady(waiting.request);
-    let resumed = shell
-        .native(ready, due - Duration::from_nanos(1))
-        .expect("ready");
+    let before = due
+        .checked_sub(Duration::from_nanos(1))
+        .expect("after start");
+    let resumed = shell.native(ready, before).expect("ready");
     let hide = shell.native(answered(&resumed), due).expect("undo");
     assert_eq!(hide.request.op, Op::Hide);
     assert_eq!(owed(&mut shell), ["quit"]);
