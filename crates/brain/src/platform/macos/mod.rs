@@ -22,13 +22,6 @@ pub(super) mod credential;
 )]
 pub(super) mod held_store;
 pub(super) mod instance;
-#[cfg_attr(
-    not(any(test, speech_leaf_fixture)),
-    expect(
-        dead_code,
-        reason = "Mac leaf routes stay dormant until the signed composition passes"
-    )
-)]
 #[expect(
     unsafe_code,
     reason = "the leaf checks inherited descriptors and code identity and ends with _exit"
@@ -51,6 +44,27 @@ pub mod speech_fixture;
     reason = "Security validates signed speech code and its live status"
 )]
 mod speech_package;
+
+/// Serves the screen worker once the brain that started it has admitted it on `socket`, the
+/// inherited admission socket. A refused admission exits without serving. The seat is held while
+/// it serves. It opens no log: a leaf has no environment to find one in.
+///
+/// # Errors
+/// `Unsupported` unless this edition admits a parent-bound start; then a framing or transport
+/// failure.
+pub fn serve_screen_leaf(
+    socket: std::os::fd::OwnedFd,
+) -> Result<(), kumochi_protocol::frame::FrameError> {
+    use kumochi_protocol::constants::ProductIdentity;
+
+    if !super::admits_parent_bound(ProductIdentity::ACTIVE) {
+        return Err(kumochi_protocol::frame::FrameError::Io(
+            std::io::ErrorKind::Unsupported.into(),
+        ));
+    }
+    let _seat = leaf::admit(super::unix::process::LeafRole::Screen, socket);
+    crate::screen::actor::serve_admitted()
+}
 
 /// Parent-bound is the one launch with an adapter here: a private process group and the
 /// original-parent watch, on every build.

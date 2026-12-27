@@ -149,11 +149,11 @@ fn neither_editions_claims_admit_the_other() {
 }
 
 #[test]
-fn only_dev_has_an_item() {
+fn dev_and_release_have_their_own_item_and_gate_has_none() {
     assert_eq!(instance_edition(ProductIdentity::DEV), Ok(AppleIds::DEV));
     assert_eq!(
         instance_edition(ProductIdentity::RELEASE),
-        Err(ItemError::NotAdmitted)
+        Ok(AppleIds::RELEASE)
     );
     assert_eq!(
         instance_edition(ProductIdentity::GATE),

@@ -15,8 +15,8 @@ CI checks this crate in its own steps and leaves it out of the shared gates with
 selects, so the other crates are also checked without NativeShell's feature requests. A local
 `--workspace` command still selects both shells and unifies their features.
 
-On Windows it runs with any identity. On the Mac only a Dev build starts ([The Mac](#the-mac));
-everywhere else, and for a Mac Release or Gate build, it exits with code 69 (unsupported) before it does
+On Windows it runs with any identity. On the Mac a Dev or Release build starts ([The Mac](#the-mac));
+everywhere else, and for a Mac Gate build, it exits with code 69 (unsupported) before it does
 anything.
 
 ## Staging it beside a brain
@@ -72,8 +72,8 @@ opened or logged: there's no NativeShell backend here for other systems yet.
 ### The Mac
 
 The Mac's shell is its brain's parent, and the brain is a helper inside the shell's bundle, so
-nothing is taken before the brain is ready. `Mac::start` reads the flags and nothing else, and only
-in a Dev build; any other build exits 69. With no log yet, a bad flag exits 1 unlogged. The backstop arms right after,
+nothing is taken before the brain is ready. `Mac::start` checks the edition, then acts on the
+parsed flags: Dev and Release go on, and Gate exits 69. With no log yet, a bad flag exits 1 unlogged. The backstop arms right after,
 at process start, since there's no lock to arm behind.
 
 `Mac::link` is shell-core's `prepare_owned` with the ordinary queued speaker, on the
@@ -185,7 +185,7 @@ with a build that can complete it (80). After a quit Apple event's quit, logout'
 `main` holds its lock, and empties it if the quit didn't.
 
 **The dock's window.** The Mac's `REPORT` wires `Surfaces`, `Escape`, `Drawing` and `Keys`,
-which only the Dev build reaches, and leaves the screen watch unwired. Keys whose event
+which only an edition `start` admits reaches, and leaves the screen watch unwired. Keys whose event
 tap is refused tell the pump `KeysLost` with whether a grant would help (`KeysLoss`). Without
 Input Monitoring, the peek says Kumochi needs it, and Welcome and Settings' shared editor is
 disabled. The editor says to turn Kumochi on there, and offers **Allow Input Monitoring…**, which
@@ -378,9 +378,9 @@ from the root's mount, while the link is still starting.
   `Dock::tray_menu` then opens `popup_tray_menu` for that item, even if the pointer has moved.
   AppKit fits the menu below the menu bar, including on a notched display. A missing target
   dismisses the menu instead of opening it elsewhere. `MenuClosed` carries the pick or dismissal.
-  The Mac
-  never sends `TrayClicked`, so a click only ever asks for the menu. A secondary click (or a
-  Control-click) asks too: the vendored backend reports one like a primary click when the item
+  `on_select` resolves the pick, so Stop spares any hold recognized between selection and close.
+  The Mac never sends `TrayClicked`, so a click only ever asks for the menu. A secondary click
+  (or a Control-click) asks too: the vendored backend reports one like a primary click when the item
   has no menu of its own, where upstream sends it to that menu and so drops it (OSC-1433).
 - **Rows.** The rows match Windows' tray menu: the peek's Stop or Clear and an enabled Retry
   first, Open, Open as window, Settings, the dock positions with the placed one checked, then a
@@ -497,8 +497,7 @@ the [pop-out](#open-as-window), the setup and maintenance host
 ([Delete everything](#delete-everything)), and the working-task quit question, a dialog.
 The dock starts hidden, with no taskbar entry,
 under the app id `SHELL_APP_ID` (`ai.kumochi.dev.shell`, `ai.kumochi.gate.shell`) and the title
-`DISPLAY_NAME`. macOS [Release packaging](mac-dev-bundle.md) stages `ai.kumochi.shell`, but
-the Mac's Release startup is still refused. NativeShell
+`DISPLAY_NAME`. The Release edition's is `ai.kumochi.shell`. NativeShell
 keeps its own storage (window placement and web storage) in `WINDOW_STATE_DIR` inside the product
 folder in the local application data root, so a throwaway profile isolates it and
 [Delete everything](#delete-everything) removes it. NativeShell's image cache is off. The root
@@ -866,7 +865,9 @@ itself can't say it, and it has no focus ring of its own (OSC-1477).
 
 On both desktops, a secondary click on an inline link goes to the innermost span that listens
 for a context menu (`nsh_core::input::context_link`), not to its paragraph. Clicking outside an
-open menu still just dismisses it. Ordinary prose keeps the text view's menu.
+open menu still just dismisses it. On Windows, the Menu key or Shift+F10 opens the
+focused link's own menu at the bottom-start of its text range. Ordinary prose and links
+without a menu keep the text view's menu.
 
 A link's context menu also offers Load preview: only that click starts a request for that link,
 and nothing is fetched before it. The brain loads it and the answer's preview area, a dynamic
@@ -1931,11 +1932,16 @@ surface present, not when the window system first composed the panel and drawing
 A 60-point header sits over the glass: Kumo's place (the overlay draws him there), the Chat,
 Tasks and Settings tabs as one nsh-base `Tabs` switch, and Kumo's state word, which says nothing
 while he is ready. Short of room, the state word gives way first: it is cut to one line with an
-ellipsis, down to nothing if need be, while the host's button, Open as window or Back to the
-dock, keeps its width. Above default text, a button that no longer fits takes the word with it to
-a second row, and the header grows to hold it; Kumo's place and the tabs stay in the first. At
-default text, or in a dock under 240 points tall times the text size (`TALL`), the header keeps one
-row; the pop-out's wraps at any height, since its button keeps its words. Above default text the
+ellipsis, down to nothing if need be, while the host's button keeps its width. The panel's is an
+icon wherever it shows (`AS_WINDOW`, a window with an arrow out of it, through `compact_icon`),
+with the quiet look of Dismiss one…'s icon beside it: a screen reader and its tooltip say Open as
+window. The pop-out's Back to the dock keeps its words.
+A button that no longer fits beside the tabs takes the word with it to
+a second row, and the header grows to hold it; Kumo's place and the tabs stay in the first. The
+pop-out's words do so only above default text, so a first waiting task never adds a row there. The
+panel's icon does so at any text size, which at default text takes a panel under about 377 points
+wide; up to about 400, a first waiting task moves it down. A dock under 240 points tall times the
+text size (`TALL`) keeps one row. Above default text the
 Tasks count keeps its place while it is nothing, so a count never moves the button between rows,
 and a count past 99 reads 99+.
 `presence::navigation::Navigation` holds the tab and Settings section;
@@ -2437,13 +2443,15 @@ stored history. The Markdown component owns new text nodes, so the pin's usual r
 both desktops give `SelectionModel::reconcile` every text between the ends, even an empty
 cell or a paragraph touched only at its edge. It follows surviving nodes by key, comparing
 replacement text from the start of each node through the last selected UTF-16 offset.
-It allows the writing caret's attachment and final line breaks to disappear, but never
-searches for matching words.
+The model keeps each end before the writing caret's noncopying attachment, so the first
+appended character cannot enter the selection. It allows the caret and final line breaks
+to disappear, but never searches for matching words.
 If a picture replaces selected code, the range stops on the anchor side; if the anchor went away, so does the
 selection. A drag, Shift+arrows and Copy all use that same range.
 Both desktops pass selection keys to `SelectionModel::extend` and reveal the caret in its
 text view, including inside a sideways scroller. Windows maps Shift+Home/End to line edges
-and Ctrl+Shift+Home/End to document edges. The Mac keeps its AppKit bindings.
+and Ctrl+Shift+Home/End to document edges. Both desktops leave Shift+arrows for the
+visible page when the answer is hidden. The Mac keeps its AppKit bindings.
 
 Link preview cards and the live region for Copy and link feedback stay outside the range.
 The live region stays mounted and announces changes, but never adds a blank line or its
@@ -3881,8 +3889,9 @@ and goes on, so that one picture doesn't go; the words still do.
   another clock carries none: capture re-arms only the deadline its own wake matches, and asks
   it again only when that delivery came before its instant.
 - `CaptureDone` or `CaptureFailed` for the lease's own connection and input releases it.
-  `ExclusionLapsed` goes to the brain once, only for a lease a `ScreenRelease` named that stopped
-  protecting capture before its capture ended.
+  `ExclusionLapsed` goes to the brain once, only for a published lease, one a hold's
+  `ScreenRelease` or a pictured typed turn named, that stopped protecting capture before its
+  capture ended.
 
 The drawing slot is the renderer's host, not a window, so the pump answers it in place: a
 snapshot reads the host the painter hasn't proved gone (`Painter::unproved`), and an exclude or
@@ -3913,7 +3922,8 @@ sequenceDiagram
     S->>C: drawing_answered: Granted
 ```
 
-Only a screen hold's release asks for a capture. `released` gives a `Cover`, and `hold_cover`
+A screen hold's release asks for a capture, as does a typed message sent with the screen
+(`Admission::Typed`, below). For a hold, `released` gives a `Cover`, and `hold_cover`
 stops the line, takes its sampler and requests the capture under the release's `Admission::Screen`;
 a refused request, or a watch that left the wait as it was asked, refuses the release at once.
 Each ticket lives in one `WatchPhase`: `Covering` holds the cover, `Starting` the watch, and
@@ -4050,10 +4060,10 @@ under it, the empty place closes (`Room::tight`), and the content moves down whe
 comes. The header stays where the overlay
 draws Kumo; Settings and the task list keep their whole height.
 
-A panel under 240 points tall times the text size, by its own window's height, uses header icons
-instead (`HeaderEnd`):
-**Dismiss one…**, then **Open as window**. Each keeps its whole name for a screen reader and in its
-tooltip. Where only one fits it is **Dismiss one…** if available, otherwise **Open as window**.
+A panel under 240 points tall times the text size, by its own window's height, has no room for
+that row (`HeaderEnd`): **Dismiss one…** becomes a header icon too, before **Open as window**'s.
+Each keeps its whole name for a screen reader and in its tooltip. Where only one fits it is
+**Dismiss one…** if available, otherwise **Open as window**.
 Under about 335 points wide, or 410 at 150% text, neither fits. Point at the drawing or mark without
 clicking, then activate **Dismiss at pointer** with Enter, Space or an assistive action.
 The picker also lists the choices with their approximate location. A drawing is named by its own
@@ -4136,7 +4146,9 @@ goes; then custody clears the field it was pressed at, and a refusal brings its 
 one notice. Esc takes it back with nothing written, gives the lease and the permit back and leaves
 the words and the check in the box. Esc after the write, which the brain answers by refusing the turn,
 ends the same way: nothing is said, and the check comes back with the words once the field answers for
-them untouched (`Model::stopped_settle`). Words that wait behind Restore, in a conversation the box
+them untouched (`Model::stopped_settle`). A refusal that carries a reason, such as a display the
+worker refused, and crossed that stop ends so too: the stop is the person's, so its reason isn't
+said. Words that wait behind Restore, in a conversation the box
 has left, or beside an image attached or being chosen since (`Compose::imaged`) come back without it,
 and its line says so there. A ticked press that would stop a working task is refused before any cover,
 so its check stays too. The lease is
@@ -4158,7 +4170,7 @@ thread:
   process's, so one armed dispatcher per process is this shell's own invariant: one dock per UI
   thread, armed only after the last one dropped. An arm that still fails tells the pump
   `KeysLost` and loses the hold (below), so no later dock arms either.
-- The hold the keys feed (core's `Fence`, `Gesture` and `HoldPresses`, and the talk Esc's
+- The hold the keys feed (core's `Fence`, `NativeKeys` with its `Live`, `HoldPresses` and
   `TalkEscape`) lives on the UI thread for the process's life, so a rebuilt dock's gestures stay
   newer than any the link's collection gate has seen. It is shared code, `Hold<K: ChordKeys>` in
   `src/keys.rs`: a system's keys lend it the talk Esc, whether the last Esc give-back is trusted,

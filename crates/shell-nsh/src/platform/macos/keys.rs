@@ -88,9 +88,9 @@ pub(super) fn watch(link: LinkHandle, route: Sender<NativeEvent>, cuts: CutView)
         route,
         cuts,
         Mac::REPORT.get(Role::Keys),
-        |deliver, lost| {
+        |deliver, lost, checking| {
             let mtm = MainThreadMarker::new().ok_or(KeysRefused::Tap)?;
-            MacKeys::arm(mtm, deliver, lost)
+            MacKeys::arm(mtm, deliver, lost, checking)
         },
     );
 }
@@ -101,11 +101,12 @@ pub(super) fn watch_with(
     route: Sender<NativeEvent>,
     cuts: CutView,
     keys: Capability,
-    make: impl FnOnce(Deliver, Lost) -> Result<MacKeys, KeysRefused>,
+    make: impl FnOnce(Deliver, Lost, fn() -> bool) -> Result<MacKeys, KeysRefused>,
 ) {
     let hold = Rc::new(Hold::new(link, route, cuts, drop_keys));
+    let checking = || dock_hold().is_some_and(|hold| hold.live().checking());
     let armed = (keys == Capability::Available)
-        .then(|| arm(&hold, Chord, make))
+        .then(|| arm(&hold, Chord, |deliver, lost| make(deliver, lost, checking)))
         .flatten();
     let (keys, stamp) = match armed {
         Some((keys, stamp)) => (Some(Rc::new(keys)), stamp),

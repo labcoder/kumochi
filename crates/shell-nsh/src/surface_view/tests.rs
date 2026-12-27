@@ -675,6 +675,7 @@ impl<const WINDOW: bool> nsh_core::element::Component for Worded<WINDOW> {
             targets: None,
         };
         let end = HeaderEnd::mounted();
+        let end = if WINDOW { end.in_words() } else { end };
         typing_view::header(
             header.navigation,
             header.admitted,
@@ -760,6 +761,28 @@ fn placed(items: &[nsh_core::MountItem], node: nsh_core::NodeId) -> (f32, f32) {
     (left, left + own.size.width.0)
 }
 
+/// The host's button: the icon a screen reader calls `name`, or the button with those words on it.
+fn host_button(items: &[nsh_core::MountItem], name: &str) -> nsh_core::NodeId {
+    use nsh_core::MountItem;
+    let icon = items.iter().find_map(|item| match item {
+        MountItem::ViewProps { id, props }
+            if props.accessibility.label.as_deref() == Some(name) =>
+        {
+            Some(*id)
+        }
+        _ => None,
+    });
+    let worded = || {
+        let label = items.iter().find_map(|item| match item {
+            MountItem::Text { id, text, .. } if text.text == name => Some(*id),
+            _ => None,
+        });
+        parent(items, label?)
+    };
+    icon.or_else(worded)
+        .unwrap_or_else(|| panic!("no button is {name:?}"))
+}
+
 /// OSC-1775: a long status gives way, cut to one line but still showing, and never pushes the
 /// host's button past the panel's edge, in the panel and in the pop-out at the panel's width.
 /// Mutations: let the status keep its width, wrap or vanish, or let the host's controls shrink
@@ -796,8 +819,7 @@ fn a_long_status_is_cut_to_one_line_and_the_host_button_stays_inside() {
         };
         let (status, lines, cut) = text_of(STATUS);
         let (status_left, status_right) = placed(&items, status);
-        let button = parent(&items, text_of(label).0).expect("the label's button");
-        let (button_left, button_right) = placed(&items, button);
+        let (button_left, button_right) = placed(&items, host_button(&items, label));
         assert!(
             button_right <= width,
             "{label}: the button ends at {button_right} of {width}"
@@ -902,7 +924,7 @@ fn header_frames(
     } else {
         Text::OpenAsWindow
     });
-    let button = parent(&items, text_node(&label)).expect("the label's button");
+    let button = host_button(&items, &label);
     // The label's row, then the tab around it.
     let tab = |word| {
         let row = parent(&items, text_node(&strings.get(word))).expect("the tab's row");
@@ -985,6 +1007,7 @@ impl<const WINDOW: bool> nsh_core::element::Component for Counted<WINDOW> {
             targets: None,
         };
         let end = HeaderEnd::mounted();
+        let end = if WINDOW { end.in_words() } else { end };
         view().size_full().flex_col().child(typing_view::header(
             header.navigation,
             header.admitted,
@@ -1114,16 +1137,15 @@ fn docked_rows(width: f32, scale: f32, counts: &[u32]) -> Vec<(usize, f32, (f32,
     at_text_size(&mut core, width, scale);
     core.mount_root(&nsh_core::element::Root::new::<Counted<false>>(|| ()));
     let mut items = core.commit().expect("the header").items;
-    let label = items
-        .iter()
-        .find_map(|item| match item {
-            MountItem::Text { id, text, .. } if text.text == "Open as window" => Some(*id),
-            _ => None,
+    let button = host_button(&items, "Open as window");
+    // The icon's place, then the wrapper, the word's and button's item and the header.
+    let [_, _, end, header] = {
+        let mut up = button;
+        std::array::from_fn(|_| {
+            up = parent(&items, up).expect("the button is in the header");
+            up
         })
-        .expect("the host's label");
-    let button = parent(&items, label).expect("the label's button");
-    let end = parent(&items, parent(&items, button).expect("the wrapper")).expect("its item");
-    let header = parent(&items, end).expect("the header");
+    };
     let lead = items
         .iter()
         .find_map(|item| match item {
@@ -1287,6 +1309,20 @@ fn a_narrow_dock_keeps_one_row_at_default_text() {
     }
 }
 
+/// A tall dock too narrow for the icon beside the tabs gives it the second row at default text,
+/// whole, whether or not a task waits. Mutation: keep one row at default text.
+#[test]
+fn a_tall_dock_too_narrow_for_the_icon_gives_it_the_second_row() {
+    for (rows, height, (left, right)) in docked_rows(336.0, 1.0, &[0, 1, 100, 0]) {
+        assert_eq!(rows, 2, "{height}");
+        assert!(height <= 120.0, "{height}");
+        assert!(
+            left >= 20.0 - 0.5 && right <= 316.0 + 0.5 && (right - left - 28.0).abs() < 0.5,
+            "{left}..{right}"
+        );
+    }
+}
+
 /// The narrowest docks at the largest text: the word and the button share the second row, never a
 /// third. Mutation: let the word and the button wrap apart.
 #[test]
@@ -1316,22 +1352,18 @@ fn a_click_on_the_host_button_leaves_the_keyboard_in_the_box() {
             nsh_core::element::Root::new::<Worded<false>>(|| ())
         });
         let items = core.commit().expect("the header").items;
-        let label_id = items
-            .iter()
-            .find_map(|item| match item {
-                MountItem::Text { id, text, .. } if text.text == label => Some(*id),
-                _ => None,
-            })
-            .unwrap_or_else(|| panic!("no text reads {label:?}"));
-        let button = parent(&items, label_id).expect("the label's button");
-        let wrapper = parent(&items, button).expect("the button's wrapper");
+        let button = host_button(&items, label);
         let focusable = |node| {
             items.iter().rev().find_map(|item| match item {
                 MountItem::ViewProps { id, props } if *id == node => Some(props.focusable),
                 _ => None,
             })
         };
-        assert_eq!(focusable(wrapper), Some(Some(false)), "{label}");
+        // The panel's icon has its place between it and the wrapper.
+        let wrapped = std::iter::successors(parent(&items, button), |&up| parent(&items, up))
+            .take(2)
+            .any(|up| focusable(up) == Some(Some(false)));
+        assert!(wrapped, "{label}: a press keeps the focus");
         assert_ne!(
             focusable(button),
             Some(Some(false)),

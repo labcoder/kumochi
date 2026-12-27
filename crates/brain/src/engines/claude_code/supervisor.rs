@@ -26,7 +26,7 @@ use zeroize::Zeroizing;
 use super::audit::AuditGate;
 use super::lane::Failure;
 use super::lane::POLL;
-use super::lane::{Folders, Host, PIPE_GRACE, Program, Run, StandardPipes};
+use super::lane::{Folders, Host, PIPE_GRACE, Program};
 use super::policy::{EntryPoint, OwnedFolders};
 use crate::bridge::LaunchId;
 use crate::bridge::listener::{Binding, McpCall};
@@ -35,7 +35,8 @@ use crate::connections::model::Lease as _;
 use crate::context::ToolSchema;
 use crate::coordinator::PictureWrite;
 use crate::engines::{PictureReceipt, SendLease};
-use crate::platform::{self, Job, Stdio};
+use crate::platform::claude::{Membership, Run, StandardPipes};
+use crate::platform::{self, Stdio};
 
 /// The longest a launch may live, from admission [guess, not measured: C5b's 30 s warm window
 /// plus the 120 s question].
@@ -848,7 +849,7 @@ fn begin(
         .map_err(|_| LaunchFailed::Spawn)?;
     // Served before the start, so the bridge finds it.
     let context = Context {
-        job: Arc::clone(&run.job),
+        membership: Arc::clone(&run.membership),
         brain_exe: host.brain_exe.clone(),
         deadline,
         tools: question.tools,
@@ -860,11 +861,8 @@ fn begin(
     let remaining = || control.remaining(closing, deadline);
     let child_pipes = run
         .start(
-            host,
-            &program.exe,
-            &paths.work,
-            &data,
-            Stdio::Piped,
+            &host.brain_job,
+            &data.launch(&program.exe, &paths.work, Stdio::Piped),
             &|| remaining().ok(),
         )
         .map_err(|_| remaining().err().unwrap_or(LaunchFailed::Spawn))?;
@@ -976,7 +974,7 @@ fn make_folder(
 
 /// What the listener's task owns.
 struct Context {
-    job: Arc<Job>,
+    membership: Arc<Membership>,
     brain_exe: PathBuf,
     deadline: Instant,
     tools: Arc<[ToolSchema]>,
@@ -997,7 +995,7 @@ fn serve(
         let _served = served;
         listener
             .serve(
-                &context.job,
+                &context.membership,
                 &context.brain_exe,
                 LaunchContext {
                     deadline: context.deadline.into(),
@@ -1082,7 +1080,7 @@ impl Running {
         #[cfg(test)]
         tests::pause_picture(&self.control, |hooks| hooks.terminate.take());
         if let Some(run) = &self.run
-            && run.end(host).is_err()
+            && run.end(host.terminate, PIPE_GRACE).is_err()
         {
             tracing::warn!("a claude launch's processes didn't end; Claude Code stays closed");
             return false;

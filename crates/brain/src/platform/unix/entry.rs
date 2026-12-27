@@ -164,11 +164,11 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(10));
         };
-        // Only the Dev build admits parent-bound; Gate and Release are unsupported.
-        let refused = if ProductIdentity::ACTIVE == ProductIdentity::DEV {
-            76
-        } else {
+        // Dev and Release builds admit parent-bound; Gate is unsupported.
+        let refused = if ProductIdentity::ACTIVE == ProductIdentity::GATE {
             69
+        } else {
+            76
         };
         assert_eq!(status.code(), Some(refused));
     }

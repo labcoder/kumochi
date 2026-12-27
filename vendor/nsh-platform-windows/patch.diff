@@ -3344,7 +3344,7 @@ index 0227bf3..5f14fee 100644
      fn svg_tints_through_alpha() {
          // `tintColor` is a color matrix over the premultiplied pixels: the
 diff --git a/src/input.rs b/src/input.rs
-index e57039c..ecd6c70 100644
+index e57039c..2429a9b 100644
 --- a/src/input.rs
 +++ b/src/input.rs
 @@ -1,3 +1,4 @@
@@ -3381,7 +3381,83 @@ index e57039c..ecd6c70 100644
      // `pointerEvents`, `hitSlop` and `delayLongPress` are
      // read from the state when a pointer goes down.
      let marks = {
-@@ -1345,33 +1354,40 @@ pub(crate) fn context_menu(surface: &Rc<Surface>, x: f32, y: f32, modifiers: Mod
+@@ -1273,10 +1282,41 @@ fn menu_area(view: &NshView) -> Option<NshView> {
+ /// listens excepted: [`menu_area`]). True when a view
+ /// heard it.
+ pub(crate) fn show_context_menu(surface: &Rc<Surface>, view: &NshView) -> bool {
++    show_context_menu_for(surface, view, None)
++}
++
++pub(crate) fn show_context_menu_for(
++    surface: &Surface,
++    view: &NshView,
++    link: Option<nsh_core::TextLink>,
++) -> bool {
+     surface.chrome.context_area.take();
+     let menu_area = menu_area(view);
+     let app_menu = menu_area.is_some();
+     let rtl = surface.mounter.try_borrow().is_ok_and(|m| m.rtl);
++    let send = |v: &NshView, id, position: nsh_core::Point<Points>| {
++        surface.chrome.context_area.replace(menu_area);
++        let (page_x, page_y) = v
++            .to_root()
++            .and_then(|m| m.map(position.x.0, position.y.0))
++            .unwrap_or((position.x.0, position.y.0));
++        let event = nsh_core::ContextMenuEvent::new(
++            position,
++            point(Points(page_x), Points(page_y)),
++            Default::default(),
++            None,
++        );
++        surface.event(id, EventKind::ContextMenu, EventPayload::ContextMenu(event));
++        true
++    };
++    if let Some(link) = link {
++        let bounds = crate::text::range_bounds(&view.state(), link.start, link.end);
++        let position = match bounds {
++            Some(r) => r.origin + input::context_menu_anchor(r.size, rtl),
++            None => input::context_menu_anchor(view.state().frame.size, rtl),
++        };
++        return send(view, link.node, position);
++    }
+     let mut at = Some(view.clone());
+     while let Some(v) = at {
+         let (id, listens, field, selectable, size) = {
+@@ -1291,20 +1331,7 @@ pub(crate) fn show_context_menu(surface: &Rc<Surface>, view: &NshView) -> bool {
+         };
+         let stop = field || (selectable && !app_menu);
+         if listens {
+-            surface.chrome.context_area.replace(menu_area);
+-            let position = nsh_core::input::context_menu_anchor(size, rtl);
+-            let (page_x, page_y) = v
+-                .to_root()
+-                .and_then(|m| m.map(position.x.0, position.y.0))
+-                .unwrap_or((position.x.0, position.y.0));
+-            let event = nsh_core::ContextMenuEvent::new(
+-                position,
+-                point(Points(page_x), Points(page_y)),
+-                Default::default(),
+-                None,
+-            );
+-            surface.event(id, EventKind::ContextMenu, EventPayload::ContextMenu(event));
+-            return true;
++            return send(&v, id, input::context_menu_anchor(size, rtl));
+         }
+         if stop {
+             return false;
+@@ -1314,8 +1341,9 @@ pub(crate) fn show_context_menu(surface: &Rc<Surface>, view: &NshView) -> bool {
+     false
+ }
+ 
+-/// A secondary click at `(x, y)` (root coordinates): the nearest view
+-/// around the one under it that listens to `onContextMenu` hears it,
++/// A secondary click at `(x, y)` (root coordinates) goes first to a listening
++/// inline link unless it only dismisses an overlay. Otherwise the
++/// nearest view around the one under it that listens to `onContextMenu` hears it,
+ /// unless a text field or selectable text is nearer: that shows its edit
+ /// menu, but where its selectable view, or a view between them, listens
+ /// ([`nsh_core::input::context_menu_target`], as on Linux and macOS; the
+@@ -1345,33 +1373,40 @@ pub(crate) fn context_menu(surface: &Rc<Surface>, x: f32, y: f32, modifiers: Mod
              }
          })
          .collect();
@@ -3443,7 +3519,7 @@ index e57039c..ecd6c70 100644
          }
          Some(nsh_core::input::ContextMenuTarget::Field(i)) => {
              crate::text_input::context_menu(surface, &views[i], None);
-@@ -1699,6 +1715,17 @@ pub(crate) fn wheel(surface: &Rc<Surface>, event: WheelEvent) {
+@@ -1699,6 +1734,17 @@ pub(crate) fn wheel(surface: &Rc<Surface>, event: WheelEvent) {
      wheel_input(surface, x, y, dx, dy, event.time * 1000.0, kind);
  }
  
@@ -3461,7 +3537,7 @@ index e57039c..ecd6c70 100644
  /// A key from the window; true when handled.
  ///
  /// A key down goes, in order, to the window's shortcuts, the dialogs the
-@@ -1712,8 +1739,25 @@ pub(crate) fn wheel(surface: &Rc<Surface>, event: WheelEvent) {
+@@ -1712,8 +1758,25 @@ pub(crate) fn wheel(surface: &Rc<Surface>, event: WheelEvent) {
  /// key the keymap took is not reported to the raw listeners too. A key up
  /// is reported to the focused custom view (or heard for Alt's release)
  /// and runs nothing else.
@@ -3488,7 +3564,7 @@ index e57039c..ecd6c70 100644
      if MODIFIER_KEYS.contains(&event.vk) && !event.repeat {
          modifiers_changed(surface, event.modifiers);
      } else if event.down {
-@@ -1733,6 +1777,13 @@ pub(crate) fn key(surface: &Rc<Surface>, event: KeyEvent) -> bool {
+@@ -1733,6 +1796,13 @@ pub(crate) fn key(surface: &Rc<Surface>, event: KeyEvent) -> bool {
          // Only the `WM_CONTEXTMENU` of this key is NSH's to answer.
          input.context_key.set(false);
      }
@@ -3502,7 +3578,7 @@ index e57039c..ecd6c70 100644
      // The window's shortcuts (full screen, the dev host's reload) work
      // wherever the focus is.
      let shortcut = surface.shortcuts.borrow().iter().any(|f| f(&event));
-@@ -1752,8 +1803,8 @@ pub(crate) fn key(surface: &Rc<Surface>, event: KeyEvent) -> bool {
+@@ -1752,8 +1822,8 @@ pub(crate) fn key(surface: &Rc<Surface>, event: KeyEvent) -> bool {
              }
              opened
          }
@@ -3513,7 +3589,7 @@ index e57039c..ecd6c70 100644
          || crate::text::key(surface, &event)
          || crate::selectable_view::key(surface, &event)
          || crate::app_window::escape(surface, &event)
-@@ -1769,6 +1820,166 @@ pub(crate) fn key(surface: &Rc<Surface>, event: KeyEvent) -> bool {
+@@ -1769,6 +1839,166 @@ pub(crate) fn key(surface: &Rc<Surface>, event: KeyEvent) -> bool {
      handled
  }
  
@@ -3680,7 +3756,7 @@ index e57039c..ecd6c70 100644
  /// Whether a key (the Menu key or Shift+F10) opened a context menu since
  /// the last time this was asked: Windows then sends the window a
  /// `WM_CONTEXTMENU` of its own for the key, which the window answers
-@@ -1782,36 +1993,63 @@ pub(crate) fn keyboard_context_menu_opened(surface: &Surface) -> bool {
+@@ -1782,36 +2012,63 @@ pub(crate) fn keyboard_context_menu_opened(surface: &Surface) -> bool {
  /// Tab and Shift + Tab move the keyboard focus between the stops, in tree
  /// order (GTK's focus chain does this on Linux), within the newest modal
  /// of the window the input is in: the text fields and the focusable custom
@@ -3758,7 +3834,7 @@ index e57039c..ecd6c70 100644
  fn collect_stops(view: &NshView, out: &mut Vec<NshView>) {
      let skipped = |view: &NshView| {
          let s = view.state();
-@@ -1840,7 +2078,9 @@ fn collect_stops(view: &NshView, out: &mut Vec<NshView>) {
+@@ -1840,7 +2097,9 @@ fn collect_stops(view: &NshView, out: &mut Vec<NshView>) {
          let field = view.state().kind == ViewKind::Input;
          // A field in a `display: none` view has no area, as a custom stop
          // there has none (`keyboard::has_area`).
@@ -3769,7 +3845,7 @@ index e57039c..ecd6c70 100644
      }));
  }
  
-@@ -2090,6 +2330,31 @@ fn down(
+@@ -2090,6 +2349,31 @@ fn down(
              item = Some(c);
          }
      }
@@ -3801,7 +3877,7 @@ index e57039c..ecd6c70 100644
      // The press gives the keyboard focus to the stop it is on (the view or
      // its nearest focusable ancestor), as a click does on a desktop; a
      // hosted item (a video's controls, a component's window) or a field
-@@ -2102,9 +2367,10 @@ fn down(
+@@ -2102,9 +2386,10 @@ fn down(
          // A press in a `focusable(false)` view (a completion list, a format
          // toolbar, a field's clear button) leaves the focus where it is, as
          // on macOS and Linux: the field keeps its caret and selection.
@@ -3815,7 +3891,7 @@ index e57039c..ecd6c70 100644
          _ => {
              if let Some(target) = crate::keyboard::focus_target(surface, &hit.view) {
                  crate::keyboard::focus_pointer(surface, &target);
-@@ -2123,13 +2389,11 @@ fn down(
+@@ -2123,13 +2408,11 @@ fn down(
              }
          }
      }
@@ -3829,7 +3905,7 @@ index e57039c..ecd6c70 100644
      // The gate follows the first pointer only, as on the other platforms.
      let first = input.pointers.borrow().is_empty();
      // Where the pointer is from the edges of the root it is measured in.
-@@ -2164,20 +2428,6 @@ fn down(
+@@ -2164,20 +2447,6 @@ fn down(
          .iter()
          .find(|v| pinch.as_ref() == Some(*v) || crate::scroll::pinches(surface, v))
          .cloned();
@@ -3850,7 +3926,7 @@ index e57039c..ecd6c70 100644
      let id = input.next_id.get();
      input.next_id.set(id.wrapping_add(1));
      let mut p = Pointer {
-@@ -2246,6 +2496,69 @@ fn down(
+@@ -2246,6 +2515,74 @@ fn down(
      put(surface, p);
  }
  
@@ -3891,8 +3967,13 @@ index e57039c..ecd6c70 100644
 +        up(&self.0, Key::Mouse, None, self.0.clock(), false);
 +    }
 +
-+    /// Dispatch a selection key through the window's keyboard path.
-+    pub fn shift(&self, key: nsh_core::keymap::Key, ctrl: bool) {
++    /// Whether a text field holds the editing focus.
++    pub fn field_focused(&self) -> bool {
++        crate::text_input::focused(&self.0).is_some()
++    }
++
++    /// Dispatch a selection key and report whether the window handled it.
++    pub fn shift(&self, key: nsh_core::keymap::Key, ctrl: bool) -> bool {
 +        let event = KeyEvent {
 +            vk: key.virtual_key().expect("a Windows key"),
 +            down: true,
@@ -3908,7 +3989,7 @@ index e57039c..ecd6c70 100644
 +            translated: false,
 +            time: None,
 +        };
-+        dispatch_key(&self.0, event, KeyOrigin::Synthetic);
++        dispatch_key(&self.0, event, KeyOrigin::Synthetic)
 +    }
 +
 +    /// What Copy would use, without touching a clipboard.
@@ -3920,7 +4001,7 @@ index e57039c..ecd6c70 100644
  fn motion(surface: &Rc<Surface>, key: Key, x: f32, y: f32, time: f64) {
      let Some(mut p) = take(surface, key) else {
          return;
-@@ -2258,8 +2571,12 @@ fn motion(surface: &Rc<Surface>, key: Key, x: f32, y: f32, time: f64) {
+@@ -2258,8 +2595,12 @@ fn motion(surface: &Rc<Surface>, key: Key, x: f32, y: f32, time: f64) {
      p.y = y;
      p.time = time;
      p.velocity.add(time, point(Points(x), Points(y)));
@@ -3935,7 +4016,7 @@ index e57039c..ecd6c70 100644
      }
      let moved = std::mem::replace(&mut p.moved, true);
      let (tx, ty) = (x - p.start.0, y - p.start.1);
-@@ -2603,6 +2920,12 @@ fn press_out(surface: &Rc<Surface>, press: &mut Press, fire: bool, at: (f32, f32
+@@ -2603,6 +2944,12 @@ fn press_out(surface: &Rc<Surface>, press: &mut Press, fire: bool, at: (f32, f32
  
  /// Sends `kind` of `press` with the pointer at `(x, y)` (root coordinates).
  fn press_event(surface: &Surface, press: &Press, kind: EventKind, (x, y): (f32, f32)) {
@@ -3948,7 +4029,7 @@ index e57039c..ecd6c70 100644
      log::debug!(target: "nsh::input", "{} on {}", kind.prop_name(), press.node);
      let (location_x, location_y) = local(&press.view, x, y);
      let event = nsh_core::PressEvent {
-@@ -3270,7 +3593,7 @@ fn scroll_wheel(surface: &Rc<Surface>, view: &NshView, dx: f32, dy: f32) {
+@@ -3270,7 +3617,7 @@ fn scroll_wheel(surface: &Rc<Surface>, view: &NshView, dx: f32, dy: f32) {
  }
  
  /// Whether `view` is still shown in its surface.
@@ -3957,7 +4038,7 @@ index e57039c..ecd6c70 100644
      if !view.attached() {
          return false;
      }
-@@ -3470,6 +3793,47 @@ mod tests {
+@@ -3470,6 +3817,47 @@ mod tests {
  
      use crate::geom::rect;
  
@@ -4005,7 +4086,7 @@ index e57039c..ecd6c70 100644
      /// Selectable text shows its edit menu, unless its selectable view, or
      /// a view between them, listens to `onContextMenu`, which hears the
      /// menu asked for instead; a listener around the selectable view does
-@@ -4047,6 +4411,30 @@ mod tests {
+@@ -4047,6 +4435,30 @@ mod tests {
          assert!(surface.input.window_parts.borrow().is_empty());
      }
  
@@ -4037,11 +4118,11 @@ index e57039c..ecd6c70 100644
      fn removing_pressed_view_clears_capture_and_pressed_state() {
          let surface = Surface::new(Default::default());
 diff --git a/src/keyboard.rs b/src/keyboard.rs
-index ae0306f..a4f4d78 100644
+index ae0306f..c23b033 100644
 --- a/src/keyboard.rs
 +++ b/src/keyboard.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: sensitive inputs; a new focus is known before its window gets the keyboard (docs/development/shell-nsh.md).
++// Modified for Kumochi: sensitive inputs, early window focus and focused link menus (docs/development/shell-nsh.md).
  //! Keyboard focus for custom views, and the hardware key events they hear.
  //!
  //! Windows gives the keyboard to a text field NSH hosts or to a web view's
@@ -4496,7 +4577,7 @@ index ae0306f..a4f4d78 100644
      let key = match event.vk {
          0x0D => Key::Enter,
          0x20 => Key::Char(' '),
-@@ -958,13 +1121,19 @@ pub(crate) fn activate(surface: &std::rc::Rc<Surface>, event: &KeyEvent) -> bool
+@@ -958,20 +1121,26 @@ pub(crate) fn activate(surface: &std::rc::Rc<Surface>, event: &KeyEvent) -> bool
      if !event.down || !nsh_core::input::presses_focused_control(key, held) {
          return false;
      }
@@ -4520,8 +4601,26 @@ index ae0306f..a4f4d78 100644
      }
      true
  }
-@@ -983,7 +1152,7 @@ pub(crate) fn context_menu(surface: &std::rc::Rc<Surface>, event: &KeyEvent) ->
-     if let Some(view) = focused_in(surface, surface.input_root().id()) {
+ 
+ /// The Menu key or Shift+F10 ([`nsh_core::input::opens_context_menu`])
+ /// opens the context menu of what has the keyboard focus, with no
+-/// pointer, as a secondary click does: the focused view or the nearest
++/// pointer: a listening link first, then the focused view or the nearest
+ /// around it that listens to `onContextMenu` ([`crate::input::show_context_menu`]);
+ /// a focused text field shows its edit menu at its bottom-start corner
+ /// unless it listens itself.
+@@ -980,10 +1149,16 @@ pub(crate) fn context_menu(surface: &std::rc::Rc<Surface>, event: &KeyEvent) ->
+     if !opens_context_menu(event) {
+         return false;
+     }
+-    if let Some(view) = focused_in(surface, surface.input_root().id()) {
++    let window = surface.input_root().id();
++    if let Some((view, link)) = focused_link(surface, window)
++        && link.events.contains(EventKind::ContextMenu)
++    {
++        return crate::input::show_context_menu_for(surface, &view, Some(link));
++    }
++    if let Some(view) = focused_in(surface, window) {
          return crate::input::show_context_menu(surface, &view);
      }
 -    let Some(field) = crate::text_input::focused(surface) else {
@@ -4529,7 +4628,7 @@ index ae0306f..a4f4d78 100644
          return false;
      };
      if !crate::input::show_context_menu(surface, &field) {
-@@ -1070,19 +1239,24 @@ pub(crate) fn release(surface: &std::rc::Rc<Surface>, event: &KeyEvent) {
+@@ -1070,19 +1245,24 @@ pub(crate) fn release(surface: &std::rc::Rc<Surface>, event: &KeyEvent) {
      surface.event(view.id(), EventKind::KeyUp, EventPayload::Key(key));
  }
  
@@ -4563,7 +4662,64 @@ index ae0306f..a4f4d78 100644
      let sys = msg.message == WM_SYSKEYDOWN;
      if !sys && msg.message != WM_KEYDOWN {
          return false;
-@@ -1885,4 +2059,200 @@ mod tests {
+@@ -1445,6 +1625,56 @@ mod tests {
+         assert!(!crate::input::keyboard_context_menu_opened(&surface));
+     }
+ 
++    #[test]
++    fn menu_and_shift_f10_open_the_focused_links_menu() {
++        let surface = surface();
++        let text = linked_text(
++            &surface,
++            2,
++            "one and two",
++            &[(0, 3, 10, true), (8, 11, 11, true)],
++        );
++        {
++            let mut state = text.state_mut();
++            state.props.focusable = Some(true);
++            state.events.set(EventKind::ContextMenu, true);
++            let drawn = state.text.as_mut().unwrap();
++            std::sync::Arc::make_mut(&mut drawn.text).links[1]
++                .events
++                .set(EventKind::ContextMenu, true);
++        }
++        let mut shift_f10 = key(0x79);
++        shift_f10.modifiers.shift = true;
++        assert!(focus_control(&surface, &text));
++        surface.record_events();
++        for (link, target) in [(None, 2), (Some(10), 2), (Some(11), 11)] {
++            if link.is_some() {
++                assert!(crate::input::key(&surface, key(0x09)));
++                surface.take_events();
++            }
++            assert_eq!(focused_link(&surface, ROOT_ID).map(|(_, l)| l.node), link);
++            for event in [key(crate::input::VK_APPS), shift_f10] {
++                assert!(crate::input::key(&surface, event));
++                let events = surface.take_events();
++                let [(id, EventKind::ContextMenu, EventPayload::ContextMenu(menu))] =
++                    events.as_slice()
++                else {
++                    panic!("{events:?}");
++                };
++                assert_eq!(*id, target);
++                assert!(menu.pointer_type.is_none());
++                if target == 11 {
++                    let bounds = crate::text::range_bounds(&text.state(), 8, 11).unwrap();
++                    assert_eq!(menu.position, bounds.bottom_left());
++                    assert_eq!(
++                        menu.page_position,
++                        text.state().frame.origin + menu.position
++                    );
++                }
++            }
++        }
++    }
++
+     #[test]
+     fn return_and_space_press_the_focused_control() {
+         let surface = surface();
+@@ -1885,4 +2115,200 @@ mod tests {
          apply(&surface, &[MountItem::Delete { id: 4 }]);
          assert!(focused_in(&surface, ROOT_ID).is_none());
      }
@@ -23773,7 +23929,7 @@ index 8a0b1e1..5830699 100644
      fn bounds_change_by_the_fields_given() {
          let start = Bounds::new(point(px(10.0), px(20.0)), size(px(300.0), px(200.0)));
 diff --git a/src/selectable_view.rs b/src/selectable_view.rs
-index 6c2eecc..66f9999 100644
+index 6c2eecc..7cd716e 100644
 --- a/src/selectable_view.rs
 +++ b/src/selectable_view.rs
 @@ -1,3 +1,4 @@
@@ -23921,7 +24077,7 @@ index 6c2eecc..66f9999 100644
  pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
      const VK_A: u16 = 0x41;
      const VK_C: u16 = 0x43;
-@@ -922,11 +959,29 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
+@@ -922,15 +959,32 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
          return false;
      }
      let key = surface.key();
@@ -23930,10 +24086,14 @@ index 6c2eecc..66f9999 100644
          return false;
      };
      let area = current.area.clone();
-     let (attached, empty) = (area.attached(), current.model.is_empty());
-+    if attached
-+        && let Some((movement, direction)) = extend_key(event)
-+    {
+-    let (attached, empty) = (area.attached(), current.model.is_empty());
+-    put(current);
+-    if !attached {
++    if !crate::input::shown(&area) {
++        put(current);
+         return false;
+     }
++    if let Some((movement, direction)) = extend_key(event) {
 +        let texts = Texts::of(&area);
 +        current.model.texts_changed(&texts);
 +        if current.model.extend(&texts, movement, direction) {
@@ -23949,6 +24109,8 @@ index 6c2eecc..66f9999 100644
 +        }
 +        return focus.is_some();
 +    }
-     put(current);
-     if !attached {
-         return false;
++    let empty = current.model.is_empty();
++    put(current);
+     let ctrl = event.modifiers.ctrl && !event.modifiers.alt;
+     match event.vk {
+         VK_C | VK_INSERT if ctrl && !empty => {

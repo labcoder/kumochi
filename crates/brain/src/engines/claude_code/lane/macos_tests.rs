@@ -75,6 +75,43 @@ fn a_spawn_lock_timeout_is_retryable_not_a_stuck_lane() {
 }
 
 #[test]
+fn a_missing_program_leaves_the_lane_open_for_retry() {
+    let base = Scratch::trusted("claude-missing");
+    owner_only_dir(base.dir()).unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let mut worker = worker(&base, &runtime);
+    worker.guard = Some(Arc::new(claude::lock(&base.dir().join("lock")).unwrap()));
+    let data = LaunchData {
+        args: Vec::new(),
+        env: Vec::new(),
+    };
+    let call = Call {
+        generation: 0,
+        stdio: Stdio::Piped,
+        cap: super::VERSION_CAP,
+        deadline: super::DEADLINE,
+        recheck: None,
+    };
+    let exe = std::env::current_exe().unwrap();
+    let missing = base.dir().join("missing-cli");
+    fs::write(&missing, []).unwrap();
+    assert_eq!(
+        worker.run_call(&exe, base.dir(), &data, call),
+        Err(Failure::Spawn)
+    );
+    assert!(!worker.stuck);
+    fs::remove_file(missing).unwrap();
+    fs::write(base.dir().join("stay"), []).unwrap();
+    fs::write(base.dir().join("release"), []).unwrap();
+    assert!(matches!(
+        worker.run_call(&exe, base.dir(), &data, call),
+        Ok(Some((0, _)))
+    ));
+}
+
+#[test]
 fn a_superseded_call_and_shutdown_interrupt_the_account_lock_wait() {
     let base = Scratch::trusted("claude-withdraw");
     owner_only_dir(base.dir()).unwrap();
@@ -155,11 +192,8 @@ fn stop_ends_the_stand_in_and_the_run_holds_the_lock_through_retirement() {
     let left = || by.checked_duration_since(Instant::now());
     let _pipes = run
         .start(
-            &host,
-            &host.brain_exe,
-            base.dir(),
-            &data,
-            Stdio::Piped,
+            &host.brain_job,
+            &data.launch(&host.brain_exe, base.dir(), Stdio::Piped),
             &left,
         )
         .unwrap();
@@ -167,11 +201,11 @@ fn stop_ends_the_stand_in_and_the_run_holds_the_lock_through_retirement() {
         assert!(left().is_some());
         assert!(!run.exits_within(super::POLL).unwrap());
     }
-    run.end(&host).unwrap();
+    run.end(host.terminate, super::PIPE_GRACE).unwrap();
     assert!(run.exits_within(Duration::ZERO).unwrap());
     assert!(claude::lock(&lock).is_none());
     drop(run);
-    assert!(claude::lock(&lock).is_some());
+    claude::wait_for(|| claude::lock(&lock).is_some());
 }
 
 #[test]

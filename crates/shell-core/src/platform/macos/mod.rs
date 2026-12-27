@@ -74,6 +74,7 @@ pub mod microphone;
 )]
 pub mod permission;
 pub mod privacy;
+pub mod screen_access;
 #[expect(
     unsafe_code,
     reason = "hears other apps' mouse presses through AppKit's global monitor"

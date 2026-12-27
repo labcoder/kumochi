@@ -119,6 +119,7 @@ fn rows_are_the_usable_grants_once_each_and_start_unread() {
             },
             failed: false,
             witness: Witness::None,
+            unopened: false,
             prompt: false,
             open: None,
             revision: 0,
@@ -127,6 +128,62 @@ fn rows_are_the_usable_grants_once_each_and_start_unread() {
     assert_eq!(grants.row(Grant::Microphone), None);
     let reads = grants.refresh(ALL);
     assert_eq!(reads.len(), 2, "one read per row: {reads:?}");
+}
+
+/// A link to System Settings that didn't open is remembered, so the row can show its path and
+/// Ask macOS instead, until an ask leads somewhere or the row reads granted. Ask macOS instead
+/// from that idle row asks after its own check. Mutations: forget it at the next off read;
+/// keep it once System Settings opened; refuse the idle row's request.
+#[test]
+fn a_link_that_did_not_open_is_remembered_until_an_ask_leads_somewhere() {
+    let unopened = || {
+        let mut grants = read_as(Grant::Keys, OFF_ASKABLE);
+        let id = launch(&mut grants, Grant::Keys, How::Main, OFF_ASKABLE, How::Main);
+        assert_eq!(
+            grants.asked(id, Err(Refused::Unopened)),
+            [Effect::Release(id, End::Refused(Refused::Unopened))]
+        );
+        let row = state(&grants, Grant::Keys);
+        assert!(row.unopened && row.prompt && row.open.is_none());
+        grants
+    };
+
+    let mut grants = unopened();
+    let read = refresh_one(&mut grants, Grant::Keys);
+    grants.read(Grant::Keys, read, Some(OFF_ASKABLE), Page::Current);
+    assert!(
+        state(&grants, Grant::Keys).unopened,
+        "still off, still unopened"
+    );
+    let id = launch(
+        &mut grants,
+        Grant::Keys,
+        How::Request,
+        OFF_ASKABLE,
+        How::Request,
+    );
+    assert_eq!(
+        grants.asked(id, Ok(Route::Handed)),
+        [Effect::Release(id, End::Handed)]
+    );
+    let row = state(&grants, Grant::Keys);
+    assert!(!row.unopened && !row.prompt);
+
+    let mut grants = unopened();
+    let id = launch(
+        &mut grants,
+        Grant::Keys,
+        How::Settings,
+        OFF_ASKABLE,
+        How::Settings,
+    );
+    grants.asked(id, Ok(Route::Settings(Guide::List)));
+    assert!(!state(&grants, Grant::Keys).unopened, "the link opened");
+
+    let mut grants = unopened();
+    let read = refresh_one(&mut grants, Grant::Keys);
+    grants.read(Grant::Keys, read, Some(ON), Page::Current);
+    assert!(!state(&grants, Grant::Keys).unopened, "granted");
 }
 
 /// A page reads the rows it draws, and never starts the read of a row drawn elsewhere.

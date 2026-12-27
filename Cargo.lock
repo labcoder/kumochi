@@ -4268,7 +4268,9 @@ dependencies = [
 name = "kumochi-process"
 version = "0.1.2"
 dependencies = [
+ "core-foundation 0.10.1",
  "kumochi-storage",
+ "security-framework 3.7.0",
  "tracing",
  "windows-sys 0.61.2",
  "zeroize",

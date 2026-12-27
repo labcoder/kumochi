@@ -5968,7 +5968,7 @@ index be4adbc..90aa994 100644
      /// once (a card or chart appearing in the last row) is followed by an
      /// animated scroll whose target keeps up with the end, rather than a
 diff --git a/src/input.rs b/src/input.rs
-index ffd12f8..4218b1a 100644
+index ffd12f8..c80ed89 100644
 --- a/src/input.rs
 +++ b/src/input.rs
 @@ -1,3 +1,4 @@
@@ -5995,6 +5995,37 @@ index ffd12f8..4218b1a 100644
  /// Who answers a secondary click on the first of `hops` (innermost first:
  /// the view under the pointer, then the views around it), the same on
  /// every desktop: the nearest view that listens to `onContextMenu`, unless
+@@ -1352,6 +1365,30 @@ mod tests {
+         context_menu_target(&hops)
+     }
+ 
++    #[test]
++    fn inline_context_menu_ignores_hover_only_nested_spans() {
++        let link = |start, end, node, kind| {
++            let mut events = crate::EventMask::default();
++            events.set(kind, true);
++            crate::TextLink {
++                start,
++                end,
++                node,
++                events,
++                focus_stop: false,
++            }
++        };
++        let outer = link(0, 10, 2, EventKind::ContextMenu);
++        let hover = link(2, 8, 3, EventKind::MouseEnter);
++        let inner = link(3, 7, 4, EventKind::ContextMenu);
++        assert_eq!(context_link(&[outer, hover], 4).map(|l| l.node), Some(2));
++        assert_eq!(
++            context_link(&[outer, hover, inner], 4).map(|l| l.node),
++            Some(4)
++        );
++        assert!(context_link(&[outer, hover], 10).is_none());
++    }
++
+     #[test]
+     fn context_menu_goes_to_the_nearest_listener() {
+         use ContextMenuTarget::*;
 diff --git a/src/mount.rs b/src/mount.rs
 index d7eb1a0..c6c704f 100644
 --- a/src/mount.rs
@@ -11133,7 +11164,7 @@ index 6ffc433..365bcf8 100644
      /// `options` (TS: `ref.reveal(options)`), with the layout of
      /// the commit this call goes out with. Lists keep their rows' offsets
 diff --git a/src/selection.rs b/src/selection.rs
-index f14f177..9adeb76 100644
+index f14f177..db853d3 100644
 --- a/src/selection.rs
 +++ b/src/selection.rs
 @@ -1,3 +1,4 @@
@@ -11141,10 +11172,11 @@ index f14f177..9adeb76 100644
  //! A selection across the texts of a selectable view (a `View` with
  //! `selectable`, a selectable `TextView`): one range from a point in one text
  //! to a point in another, in document order, as a browser selects across
-@@ -526,6 +527,103 @@ impl SelectionModel {
+@@ -526,17 +527,123 @@ impl SelectionModel {
          moved || self.bounds() != before
      }
  
+-    /// Records the keys of the texts the selection is in.
 +    /// Native id for a selectable area keyed to one document across renderer changes.
 +    pub const RETAIN_SELECTION: &str = "nsh:retain-selection";
 +
@@ -11242,10 +11274,37 @@ index f14f177..9adeb76 100644
 +        }
 +    }
 +
-     /// Records the keys of the texts the selection is in.
++    /// Save each end before new text can take the writing caret's place.
      fn remember(&mut self, texts: &impl SelectionTexts) {
-         let key = |p: Option<TextPosition>| {
-@@ -557,31 +655,38 @@ impl SelectionModel {
+-        let key = |p: Option<TextPosition>| {
+-            p.filter(|p| p.text < texts.len())
+-                .map(|p| texts.key(p.text))
++        let key = |p: Option<&mut TextPosition>| {
++            let p = p.filter(|p| p.text < texts.len())?;
++            if p.text + 1 == texts.len()
++                && let Some(text) = texts.attributed(p.text)
++                && p.offset == text.len_utf16()
++                && let Some(last) = text.attachments.last()
++                && last.index + 1 == p.offset
++                && text.copy_texts.last().is_none_or(|c| c.index != last.index)
++            {
++                p.offset = last.index;
++            }
++            Some(texts.key(p.text))
+         };
+         self.keys = [
+-            key(self.anchor),
+-            key(self.focus),
+-            key(self.anchor_unit.map(|u| u.0)),
+-            key(self.anchor_unit.map(|u| u.1)),
++            key(self.anchor.as_mut()),
++            key(self.focus.as_mut()),
++            key(self.anchor_unit.as_mut().map(|u| &mut u.0)),
++            key(self.anchor_unit.as_mut().map(|u| &mut u.1)),
+         ];
+     }
+ 
+@@ -557,31 +664,38 @@ impl SelectionModel {
      /// What each text has selected: its index and UTF-16 range, in order,
      /// only non-empty ranges (what the backend highlights).
      pub fn ranges(&self, texts: &impl SelectionTexts) -> Vec<(usize, Range<u32>)> {
@@ -11306,7 +11365,7 @@ index f14f177..9adeb76 100644
      /// The selected text, as a copy gives it: each text's selected part
      /// as [`SelectionTexts::copied`] gives it (attachments as their copy
      /// text, hidden runs left out),
-@@ -2245,6 +2350,24 @@ fn utf16_len(text: &str) -> u32 {
+@@ -2245,6 +2359,24 @@ fn utf16_len(text: &str) -> u32 {
      text.chars().map(|c| c.len_utf16() as u32).sum()
  }
  
@@ -11331,7 +11390,55 @@ index f14f177..9adeb76 100644
  /// The UTF-8 index of UTF-16 offset `offset` of `text` (rounded down to a
  /// character, clamped to the end).
  fn byte_offset(text: &str, offset: u32) -> usize {
-@@ -3164,6 +3287,89 @@ mod tests {
+@@ -2803,6 +2935,47 @@ mod tests {
+         t
+     }
+ 
++    #[test]
++    fn a_drag_to_the_writing_caret_does_not_take_the_first_new_character() {
++        let writing = |s: &str| {
++            let mut text = rich(&[(s, 400, false, None)]);
++            text.push_attachment(crate::geometry::size_pt(2.0, 14.0), Default::default());
++            Rich(vec![(text, None)], 0.0)
++        };
++        let before = writing("The cup is warm.");
++        let after = writing("The cup is warm. Ready.");
++        let start = at(1.0, 5.0);
++        let end = at(1.0, 60.0);
++        for (from, to) in [(end, start), (start, end)] {
++            let mut model = SelectionModel::new();
++            model.press(&before, from, 1, false);
++            model.drag(&before, to);
++            assert_eq!(model.text(&before), "The cup is warm.");
++            model.texts_changed(&after);
++            assert_eq!(model.text(&after), "The cup is warm.");
++        }
++    }
++
++    #[test]
++    fn select_all_stops_before_only_the_trailing_noncopying_attachment() {
++        let text = rich(&[("🍵\u{fffc}", 400, false, None)]);
++        let mut model = SelectionModel::new();
++        let mut texts = Rich(vec![(text, None)], 0.0);
++        model.select_all(&texts);
++        assert_eq!(model.focus(), Some(pos(0, 3)));
++        let text = &mut texts.0[0].0;
++        text.push_attachment(crate::geometry::size_pt(12.0, 14.0), Default::default());
++        text.copy_texts
++            .push(crate::text::AttachmentCopyText::new(3, "tea"));
++        model.select_all(&texts);
++        assert_eq!(model.text(&texts), "🍵tea");
++        texts.0[0]
++            .0
++            .push_attachment(crate::geometry::size_pt(2.0, 14.0), Default::default());
++        model.select_all(&texts);
++        assert_eq!(model.focus(), Some(pos(0, 4)));
++    }
++
+     #[test]
+     fn html_keeps_bold_italic_and_links() {
+         let texts = Rich(
+@@ -3164,6 +3337,89 @@ mod tests {
          assert_eq!(copy_offset(&texts, pos(2, 0)), 13 + 21 + 2);
      }
  
@@ -11421,7 +11528,7 @@ index f14f177..9adeb76 100644
      #[test]
      fn a_selection_follows_its_texts_by_key() {
          let texts = Keyed(column(), vec![10, 20, 30]);
-@@ -3313,6 +3519,19 @@ mod tests {
+@@ -3313,6 +3569,19 @@ mod tests {
          assert_eq!(model.bounds(), None);
      }
  

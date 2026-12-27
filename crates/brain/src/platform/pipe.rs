@@ -49,7 +49,7 @@ mod unsupported {
     use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
     use super::{BridgeConnectError, ClientRefused, Instance};
-    use crate::platform::Job;
+    use crate::platform::claude::Membership;
     use crate::shell_process::ShellProcess;
 
     /// A native server can't exist without a platform pipe adapter.
@@ -113,7 +113,7 @@ mod unsupported {
 
     pub(crate) fn bridge_peer(
         pipe: &PipeServer,
-        _: &Job,
+        _: &Membership,
         _: &Path,
     ) -> Result<std::convert::Infallible, ClientRefused> {
         match *pipe {}

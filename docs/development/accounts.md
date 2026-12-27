@@ -1066,7 +1066,7 @@ on every exit, including panic unwinding. `CredentialStore` is the seam for a ma
 On macOS, `platform::macos::credential::MacCredentialStore` is the native store, and
 `admitted_store()` returns it only through `MacCredentialStore::admitted`. A process that claims no
 application identifier, such as an unsigned or ad-hoc build, gets `Unsupported` there, so its
-not-found reads can never pass for an empty store. The signed Dev brain opens the
+not-found reads can never pass for an empty store. A signed brain opens the
 private store after parent-bound admission when the profile's authority is ready, not on a
 history-only open. The separate paste stage, `StageStore`, only reads and deletes in the
 instance group (see above). The private store uses the data protection keychain, never the

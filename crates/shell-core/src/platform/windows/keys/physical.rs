@@ -201,6 +201,16 @@ impl Physical {
         ))
     }
 
+    pub(super) fn lost_release(&mut self, down: [bool; 2]) {
+        for device in &mut self.devices {
+            for (slot, held) in [CONTROL, ALT].into_iter().zip(down) {
+                if !held {
+                    device.apply(slot, Edge::Up);
+                }
+            }
+        }
+    }
+
     /// The left Ctrl and left Alt held with no break owed, by physical key.
     pub fn held(&self) -> TalkHeld {
         let down = |slot| {

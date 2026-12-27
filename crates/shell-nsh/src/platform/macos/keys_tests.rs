@@ -177,7 +177,7 @@ fn the_mac_report_makes_the_tap_once_and_a_refusal_tells_keys_lost() {
     let watch = |keys| {
         let made = Rc::clone(&made);
         let (route, heard) = async_channel::unbounded();
-        watch_with(ready(), route, CutView::default(), keys, move |_, _| {
+        watch_with(ready(), route, CutView::default(), keys, move |_, _, _| {
             made.set(made.get() + 1);
             Err(KeysRefused::NotGranted)
         });
@@ -218,6 +218,36 @@ fn a_hold_s_end_is_continuous_only_after_a_trusted_give_back() {
     }
 }
 
+#[test]
+fn a_secure_deadline_skips_a_real_hold_check_but_not_the_start_check() {
+    let _ratchet = Ratchet::at(0, 0);
+    let (route, _heard) = async_channel::unbounded();
+    watch_with(
+        ready(),
+        route,
+        CutView::default(),
+        Capability::Available,
+        |deliver, lost, checking| Ok(MacKeys::portless(deliver, lost, checking)),
+    );
+    let keys = super::dock_keys().unwrap();
+    let hold = super::dock_hold().unwrap();
+    let send = |event, at| super::deliver_event(&hold, &super::Chord, 1, event, EventTime::new(at));
+    let pair = |edge, at| {
+        [Key::ChordFirst, Key::ChordSecond].map(|key| send(Event::Key { key, edge }, at))[1]
+    };
+    let due = pair(Edge::Down, Instant::now()).unwrap();
+    let check = send(Event::Deadline, due).unwrap();
+    assert_eq!(
+        keys.secure_deadline_for_test(check),
+        Some(check + Duration::from_millis(250))
+    );
+    assert!(hold.current());
+    pair(Edge::Up, check);
+    let due = pair(Edge::Down, check).unwrap();
+    assert_eq!(keys.secure_deadline_for_test(due), None);
+    assert!(!hold.current());
+}
+
 /// A talk Esc press ends the tracked hold through the keys, and a loss meanwhile drops them.
 /// Mutations: an empty `talk_pressed`; an empty `drop_keys`.
 #[test]
@@ -230,7 +260,7 @@ fn a_talk_escape_press_ends_the_hold_and_a_loss_drops_the_keys() {
         route,
         CutView::default(),
         Capability::Available,
-        |deliver, lost| Ok(MacKeys::portless(deliver, lost)),
+        |deliver, lost, checking| Ok(MacKeys::portless(deliver, lost, checking)),
     );
     let dock = || {
         DOCK.with(|cell| {
@@ -274,7 +304,7 @@ fn a_claimed_escape_fences_the_tracked_tail_without_a_plain_escape() {
         route,
         CutView::default(),
         Capability::Available,
-        |deliver, lost| Ok(MacKeys::portless(deliver, lost)),
+        |deliver, lost, checking| Ok(MacKeys::portless(deliver, lost, checking)),
     );
     link.track_input(GestureId(1));
     pull_escape();
@@ -311,7 +341,7 @@ fn a_claimed_escape_without_an_armed_tap_still_fences_the_hold() {
         route,
         CutView::default(),
         Capability::Unavailable(Reason::NoBackend),
-        |_, _| unreachable!("no tap is made"),
+        |_, _, _| unreachable!("no tap is made"),
     );
     link.track_input(GestureId(1));
     pull_escape();
@@ -333,9 +363,9 @@ fn a_later_loss_tells_keys_lost_and_drops_the_keys() {
         route,
         CutView::default(),
         Capability::Available,
-        move |deliver, lost| {
+        move |deliver, lost, checking| {
             kept.replace(Some(lost));
-            Ok(MacKeys::portless(deliver, Box::new(|_| {})))
+            Ok(MacKeys::portless(deliver, Box::new(|_| {}), checking))
         },
     );
     let dock = || {

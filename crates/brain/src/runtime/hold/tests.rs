@@ -2536,6 +2536,41 @@ fn gates(output: &mut mpsc::Receiver<Vec<u8>>) -> Vec<ScreenHolds> {
         .collect()
 }
 
+/// The Mac's screen worker starts after the brain is built, once the helpers' gate opens, so the
+/// first offer can go without it. Its client is attached as soon as it is seated, and the shell
+/// hears the offer again, also when a hold runs out between the seat being taken and its
+/// dispatch. Mutations: attach the seated client without sending the offer; end the expired hold
+/// in place of seating the client.
+#[tokio::test]
+async fn a_screen_worker_seated_late_is_offered_at_once() {
+    use kumochi_protocol::message::ScreenOff;
+    let scratch = Scratch::new("hold-screen-seated-late");
+    let (mut brain, _release, _decoded, _fetch) =
+        crate::runtime::tests::holds::input(&scratch, Vec::new(), "not submitted").await;
+    let (out, mut output) = mpsc::channel(16);
+    let queue = RefCell::new(DataQueue::new(super::super::window()));
+    let ready_notify = Notify::new();
+    let mut tap = Tap::from_env();
+    let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
+    let (_rig, _sol, _luna) = sees_on_sol(&mut brain);
+    let client = brain.holds.screen.take().expect("the fixture's client");
+    brain.holds.display_capture = true;
+    brain.screen_holds_changed(&mut link).unwrap();
+    assert_eq!(
+        gates(&mut output),
+        [ScreenHolds::Off(ScreenOff::Unsupported)]
+    );
+    recording(&mut brain);
+    brain.screen_seat().try_send(client).expect("an empty seat");
+    let seated = tokio::time::timeout(Duration::from_secs(5), super::next(&mut brain.holds))
+        .await
+        .expect("the seat is taken");
+    brain.holds.pending.as_mut().expect("the hold").deadline = Instant::now();
+    brain.hold_event(seated, &mut link).unwrap();
+    assert!(matches!(gates(&mut output)[..], [ScreenHolds::On { .. }]));
+    brain.close().await;
+}
+
 fn unanswered() -> ScreenPart {
     ScreenPart::Capturing {
         generation: None,

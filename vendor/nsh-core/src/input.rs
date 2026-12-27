@@ -1366,6 +1366,30 @@ mod tests {
     }
 
     #[test]
+    fn inline_context_menu_ignores_hover_only_nested_spans() {
+        let link = |start, end, node, kind| {
+            let mut events = crate::EventMask::default();
+            events.set(kind, true);
+            crate::TextLink {
+                start,
+                end,
+                node,
+                events,
+                focus_stop: false,
+            }
+        };
+        let outer = link(0, 10, 2, EventKind::ContextMenu);
+        let hover = link(2, 8, 3, EventKind::MouseEnter);
+        let inner = link(3, 7, 4, EventKind::ContextMenu);
+        assert_eq!(context_link(&[outer, hover], 4).map(|l| l.node), Some(2));
+        assert_eq!(
+            context_link(&[outer, hover, inner], 4).map(|l| l.node),
+            Some(4)
+        );
+        assert!(context_link(&[outer, hover], 10).is_none());
+    }
+
+    #[test]
     fn context_menu_goes_to_the_nearest_listener() {
         use ContextMenuTarget::*;
         assert_eq!(menu(&["", "L", "L"]), Some(Listener(1)));

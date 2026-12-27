@@ -385,7 +385,7 @@ fn allow(
         let primary = match open {
             None if row.failed => Some((settings, How::Settings, false)),
             None if row.seen.access == Access::On => None,
-            None if row.seen.access == Access::Off && !row.prompt => {
+            None if row.seen.access == Access::Off && (!row.prompt || row.unopened) => {
                 Some((settings, How::Settings, false))
             }
             None => Some((allow, How::Main, false)),
@@ -408,7 +408,7 @@ fn allow(
             .children(in_settings.then(|| {
                 action_button(show, Kind::Primary, || false).on_press(pressed(How::Settings))
             }))
-            .children((in_settings && row.prompt).then(|| {
+            .children(((in_settings || row.unopened) && row.prompt).then(|| {
                 action_button(ask_macos, Kind::Secondary, || false).on_press(pressed(How::Request))
             }))
             .children(open.map(|(id, _)| {
@@ -1203,11 +1203,19 @@ pub(super) mod tests {
                 failed: true,
                 ..idle
             },
+            // The link didn't open: macOS's own question stays within reach.
+            RowState {
+                unopened: true,
+                ..idle
+            },
         ] {
             let (mut core, items) = mount(lost(row));
             let mut expected = vec![("Open Settings", false)];
             if row.failed {
                 expected.push(("Check again", false));
+            }
+            if row.unopened {
+                expected.push(("Ask macOS instead", false));
             }
             assert_eq!(buttons(&items), expected, "{row:?}");
             let button = control(&items, "Open Settings");

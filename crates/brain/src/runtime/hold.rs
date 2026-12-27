@@ -182,6 +182,9 @@ pub(super) struct Holds {
     receive: mpsc::Receiver<Packet>,
     /// The screen worker's client; 2c4 gives the brain one.
     screen: Option<Arc<HoldClient>>,
+    /// Where a screen worker that starts after the brain was built hands over its client, as the
+    /// Mac's does once its helpers' gate opens; none where the worker starts first.
+    seated: Option<mpsc::Receiver<Arc<HoldClient>>>,
     /// Whether this platform captures a display for a screen hold; a client alone doesn't say so.
     display_capture: bool,
     /// The gate's state last sent on this connection, unstamped, with the sign-in it spoke for.
@@ -291,6 +294,7 @@ impl Default for Holds {
             send,
             receive,
             screen: None,
+            seated: None,
             display_capture: crate::platform::DISPLAY_CAPTURE,
             screen_sent: None,
             notice: None,
@@ -467,6 +471,8 @@ pub(super) enum Event {
     Screen(ScreenEvent),
     /// A typed capture's answer, or `None` when a closer ended it and its refusal is due.
     Typed(Option<ScreenEvent>),
+    /// The screen worker started late: its client.
+    Seated(Arc<HoldClient>),
 }
 
 pub(super) async fn next(holds: &mut Holds) -> Event {
@@ -493,6 +499,12 @@ pub(super) async fn next(holds: &mut Holds) -> Event {
             CaptureKey::Hold(_) => Event::Screen(event),
             CaptureKey::Typed(_) => Event::Typed(Some(event)),
         },
+        Some(client) = async {
+            match holds.seated.as_mut() {
+                Some(seated) => seated.recv().await,
+                None => std::future::pending().await,
+            }
+        } => Event::Seated(client),
         result = async {
             let Some(slot) = decode else { return std::future::pending().await };
             let Some(receive) = slot.as_mut() else { return std::future::pending().await };
@@ -534,6 +546,14 @@ impl Brain {
     /// Gives screen holds the client of the brain's one screen worker.
     pub(crate) fn attach_screen(&mut self, client: Arc<HoldClient>) {
         self.holds.screen = Some(client);
+    }
+
+    /// The seat for a screen worker that starts after the brain was built. The client sent here
+    /// is attached when the connection's loop next turns, and the shell hears the offer again.
+    pub(crate) fn screen_seat(&mut self) -> mpsc::Sender<Arc<HoldClient>> {
+        let (seat, seated) = mpsc::channel(1);
+        self.holds.seated = Some(seated);
+        seat
     }
 
     fn hold_status(key: HoldKey, status: HoldStatus, link: &mut Link<'_, '_>) -> Result<(), Full> {
@@ -1159,9 +1179,12 @@ impl Brain {
             tracing::debug!(stage = ?FailureStage::Decode, reason = ?Refusal::StaleCompletion, "held speech input refused");
             return Ok(());
         }
-        // A screen answer can settle its publication after the voice hold has ended.
-        if !matches!(event, Event::Screen(_) | Event::PublicationDue)
-            && let Some(hold) = self.holds.pending.as_mut()
+        // A screen answer can settle its publication after the voice hold has ended, and the
+        // worker's seat is the brain's, whatever a hold does.
+        if !matches!(
+            event,
+            Event::Screen(_) | Event::PublicationDue | Event::Seated(_)
+        ) && let Some(hold) = self.holds.pending.as_mut()
         {
             if hold.cancel.load(Ordering::SeqCst) {
                 return self.hold_end(HoldStatus::Failed(HoldFailure::ChoiceChanged), link);
@@ -1175,6 +1198,11 @@ impl Brain {
             }
         }
         match event {
+            Event::Seated(client) => {
+                self.holds.screen = Some(client);
+                self.holds.seated = None;
+                self.screen_holds_changed(link)
+            }
             Event::Deadline => self.hold_end(HoldStatus::Failed(HoldFailure::TimedOut), link),
             Event::Overflow(gesture) => {
                 if self

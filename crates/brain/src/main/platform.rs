@@ -1,7 +1,17 @@
-//! The executable's platform step: owning the inherited pair's descriptors. Only macOS starts a
-//! brain on an inherited pair.
+//! Platform steps for a parent-bound brain and the Windows picture workers.
 
 use kumochi_brain::platform::InheritedFds;
+
+#[path = "platform/fonts.rs"]
+mod fonts;
+pub(crate) use fonts::picture_fonts;
+
+pub(crate) fn admit_picture() -> Result<(), std::process::ExitCode> {
+    kumochi_brain::platform::quiet_failures();
+    kumochi_brain::platform::Container::holds_this_process()
+        .then_some(())
+        .ok_or(std::process::ExitCode::FAILURE)
+}
 
 /// Descriptors 3 and 4 weren't both open.
 pub(crate) struct Unclaimed;
@@ -37,6 +47,43 @@ pub(crate) fn claim_inherited() -> Result<InheritedFds, Unclaimed> {
 #[cfg(not(target_os = "macos"))]
 pub(crate) fn claim_inherited() -> Result<InheritedFds, Unclaimed> {
     Err(Unclaimed)
+}
+
+/// Whether this system's screen worker runs as a leaf of its brain's helpers' job.
+pub(crate) const SCREEN_LEAF: bool = cfg!(target_os = "macos");
+
+/// No leaf runs here.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn screen_leaf() -> u8 {
+    super::UNAVAILABLE
+}
+
+/// Runs the screen worker as a leaf: takes descriptor 3, the admission socket its brain passed,
+/// once and before anything else in the process can own it, and serves only after admission.
+#[cfg(target_os = "macos")]
+#[expect(unsafe_code, reason = "takes only the inherited admission descriptor")]
+pub(crate) fn screen_leaf() -> u8 {
+    use std::os::fd::{FromRawFd as _, OwnedFd, RawFd};
+
+    use kumochi_brain::platform::{admits_parent_bound, serve_screen_leaf};
+    use kumochi_protocol::constants::ProductIdentity;
+
+    const ADMISSION: RawFd = 3;
+    if !admits_parent_bound(ProductIdentity::ACTIVE) {
+        return super::UNAVAILABLE;
+    }
+    // SAFETY: F_GETFD only reads the descriptor's flags; no memory is passed.
+    if unsafe { libc::fcntl(ADMISSION, libc::F_GETFD) } == -1 {
+        return super::REFUSED;
+    }
+    // SAFETY: 3 is open, and main calls this once, before anything in the process makes an
+    // owner for 3, so this handle is its only owner.
+    let socket = unsafe { OwnedFd::from_raw_fd(ADMISSION) };
+    if serve_screen_leaf(socket).is_ok() {
+        0
+    } else {
+        super::INCOMPLETE
+    }
 }
 
 #[cfg(speech_leaf_fixture)]
@@ -132,15 +179,13 @@ mod tests {
             .env(CLAIM_CHILD, "1")
             .output()
             .expect("run the fixture child");
-        // Only the macOS Dev build admits parent-bound; Gate, Release and every other build refuse
-        // before the claim.
-        let refused = if std::env::consts::OS == "macos"
-            && kumochi_protocol::constants::ProductIdentity::ACTIVE
-                == kumochi_protocol::constants::ProductIdentity::DEV
+        // Dev and Release builds admit parent-bound; Gate refuses before the claim.
+        let refused = if kumochi_protocol::constants::ProductIdentity::ACTIVE
+            == kumochi_protocol::constants::ProductIdentity::GATE
         {
-            76
-        } else {
             69
+        } else {
+            76
         };
         assert_eq!(child.status.code(), Some(refused), "{child:?}");
     }
