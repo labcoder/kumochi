@@ -12,7 +12,6 @@ const DUMMY: &[u8] = b"sk-ant-api123456";
 impl Lent {
     pub(crate) fn prepared() -> Self {
         let mut row = Row::new();
-        row.session.key_sealer = Some(KeySealer::Plain);
         row.begin();
         let Phase::Preparing(frame) = row.model.entry.check.unwrap().phase else {
             panic!("one prepared frame")

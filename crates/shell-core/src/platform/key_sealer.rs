@@ -8,8 +8,6 @@ pub(crate) enum KeySealer {
     Windows(kumochi_process::SameLogon),
     #[cfg(any(test, feature = "test-support"))]
     Detached(Result<(), SealError>),
-    #[cfg(test)]
-    Plain,
 }
 
 #[derive(Clone, Copy, Debug, thiserror::Error)]
@@ -35,12 +33,7 @@ impl KeySealer {
             #[cfg(windows)]
             Self::Windows(proof) => proof.seal(body).map_err(|_| SealError),
             #[cfg(any(test, feature = "test-support"))]
-            Self::Detached(result) => {
-                body.fill(0);
-                result
-            }
-            #[cfg(test)]
-            Self::Plain => Ok(()),
+            Self::Detached(result) => result,
         }
     }
 }
