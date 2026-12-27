@@ -649,6 +649,7 @@ pub(super) fn row(
 ) -> impl IntoElement {
     let strings = catalog();
     let (owner, exposed) = mount;
+    let feedback = Feedback::new();
     let admission = computed(move || projection.with(|p| p.admission.clone()));
     let offered = move || {
         let (mut offered, recovery) =
@@ -679,7 +680,6 @@ pub(super) fn row(
             move || {
                 let visit = visit.clone();
                 let send = send.clone();
-                let feedback = Feedback::new();
                 dynamic(move || {
                     let session = admission.get();
                     let visit = visit.clone();

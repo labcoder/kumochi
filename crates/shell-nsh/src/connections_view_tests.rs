@@ -68,7 +68,10 @@ impl Component for ProviderRows {
             inline: INLINE.take(),
             ..Projection::default()
         });
-        let rows = Mount::new(|| true, |_| {}).section(settings, || true, |_| {}, mode);
+        let mount = Mount::new(|| true, |_| {});
+        let rows = view()
+            .child(mount.section(settings, || true, |_| {}, mode))
+            .child(mount.confirmation(settings.connections, || true, |_| {}));
         if SESSION.take().is_some() {
             return view()
                 .on_press(move |(): &()| {
@@ -329,6 +332,9 @@ fn native_observations_update_the_eye_without_replacing_the_field_or_rolling_bac
 #[test]
 fn disconnect_consent_retires_the_field_but_keeps_the_originating_button() {
     use crate::platform::shell::connections::Inline;
+    use kumochi_protocol::message::KeyCheckOutcome;
+    let clock = nsh_core::time::Clock::manual(std::time::SystemTime::UNIX_EPOCH);
+    let _entered = clock.enter();
     let mut core = Core::new(TextEngine::default(), Size::new(Points(332.), Points(900.)));
     core.set_tokens(crate::ui::theme::tokens().expect("product theme"));
     GIVEN.set(Some((Mode::Settings, KeyView::Ready)));
@@ -337,10 +343,19 @@ fn disconnect_consent_retires_the_field_but_keeps_the_originating_button() {
         failure: None,
         view: KeyView::Ready,
         revision: Some(1),
-        attempt: None,
+        attempt: Some((1, KeyCheckOutcome::Unverified)),
     }));
     core.mount_root(&Root::new::<ProviderRows>(|| ()));
     let items = core.commit().expect("mounted connections").items;
+    let refusal = "Couldn’t verify this key. Try again.";
+    assert!(says(&items, refusal));
+    core.run_component_tasks();
+    clock.advance_to(clock.now() + std::time::Duration::from_secs(10));
+    core.run_component_tasks();
+    assert!(!says(
+        &core.commit().expect("expired refusal").items,
+        refusal
+    ));
     let field = items
         .iter()
         .find_map(|item| match item {
@@ -365,9 +380,26 @@ fn disconnect_consent_retires_the_field_but_keeps_the_originating_button() {
         EventKind::Press,
         &nsh_core::EventPayload::Press(nsh_core::PressEvent::default())
     ));
-    core.commit().expect("dialog coverage");
+    let dialog = core.commit().expect("dialog coverage").items;
     assert!(!core.listens(field, EventKind::PasteRequest));
     assert!(core.listens(remove, EventKind::Press));
+    let cancel = dialog
+        .iter()
+        .find_map(|item| match item {
+            MountItem::ViewProps { id, props }
+                if props.accessibility.label.as_deref() == Some("Cancel") =>
+            {
+                Some(*id)
+            }
+            _ => None,
+        })
+        .expect("cancel");
+    assert!(core.component_event(
+        cancel,
+        EventKind::Press,
+        &nsh_core::EventPayload::Press(nsh_core::PressEvent::default())
+    ));
+    assert!(!says(&core.commit().unwrap().items, refusal));
 }
 
 #[test]
