@@ -371,6 +371,36 @@ fn a_refused_cut_hold_stops_nothing() {
     assert_eq!(speaking.stops(), []);
 }
 
+/// A hold for Kumo while another task works and speaks is refused before that speech stops, so the
+/// task goes on aloud. Mutation: leave the working task out of the wake's read.
+#[test]
+fn a_hold_over_another_task_s_speech_is_refused_before_it_stops() {
+    let mut speaking = Speaking::new();
+    speaking.shell.apply(LinkEvent::RunState {
+        generation: 1,
+        run: R7,
+        thread: ThreadId(9),
+        phase: Phase::Answering,
+        error: None,
+        origin: None,
+    });
+    let (due, told) = speaking.hold();
+    assert_eq!(
+        told,
+        [
+            "over speech",
+            "recognized Some((RunId(7), true)) armed true"
+        ]
+    );
+    assert_eq!(
+        speaking.shell.hold.state.status,
+        Some(Text::AnotherTaskWorking)
+    );
+    speaking.tick(due + RECHECK);
+    assert_eq!(speaking.stops(), []);
+    assert_eq!(speaking.key_downs(), []);
+}
+
 /// The wake's read refuses a hold on the Tasks overview, where no box would take it, so the
 /// drain stops no speech for a hold custody would then refuse. Mutation: leave the overview out
 /// of the wake's read.

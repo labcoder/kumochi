@@ -843,10 +843,16 @@ impl std::io::Write for Captured {
 
 /// What `road` logs, as the shell's log writes it without a time.
 pub fn logged(road: impl FnOnce()) -> String {
+    logged_at(tracing::Level::INFO, road)
+}
+
+/// [`logged`] down to `level`: a debug build's log goes down to `DEBUG`.
+pub fn logged_at(level: tracing::Level, road: impl FnOnce()) -> String {
     let captured = Captured::default();
     let writer = captured.clone();
     let subscriber = tracing_subscriber::fmt()
         .without_time()
+        .with_max_level(level)
         .with_ansi(false)
         .with_writer(move || writer.clone())
         .finish();
