@@ -74,8 +74,7 @@ const FIRST_FRAME_WITHIN: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Copy)]
 pub(super) enum LateFrame {
-    KeepPlain,
-    Underlay,
+    Underlay(Signal<bool>),
     /// Another view shows him until then.
     Elsewhere,
 }
@@ -264,6 +263,7 @@ fn mounted(
     let start = now();
     let compiles = program.is_some();
     let plain_only = signal(false);
+    let underlay = signal(false);
     // A memo, so a place that moves and still holds the cloud doesn't step the presenter.
     let lifted = signal(None::<Off>);
     let fits = computed(move || {
@@ -283,7 +283,7 @@ fn mounted(
         let mut input = Input::new(
             preset,
             facts.get(),
-            reduce_motion(),
+            reduce_motion() || underlay.get(),
             compiles && !plain_only.get() && shaders_available() && fits.get(),
         );
         if reveal.panel_requested() {
@@ -328,7 +328,7 @@ fn mounted(
         place,
         words,
         (drawn, plain_only),
-        LateFrame::KeepPlain,
+        LateFrame::Underlay(underlay),
         || {},
     );
     // Words that come as the peek is asked to close wait until it's asked to open again.
@@ -557,24 +557,25 @@ pub(super) fn cloud(
                     )
                 });
             let ready = signal(false);
-            view()
-                .size_full()
-                .child(when(
+            let underlay = match late_frame {
+                LateFrame::Elsewhere => None,
+                LateFrame::Underlay(late) => Some(when(
                     move || !ready.get(),
                     move || {
-                        let late = signal(false);
-                        // Ends with the wait, at the first frame or when the mount goes.
+                        cleanup(move || {
+                            late.try_set(false);
+                        });
                         spawn(async move {
                             timer(FIRST_FRAME_WITHIN).await;
-                            match late_frame {
-                                LateFrame::KeepPlain => plain_only.set(true),
-                                LateFrame::Underlay => late.set(true),
-                                LateFrame::Elsewhere => {}
-                            }
+                            late.set(true);
                         });
                         when(move || late.get(), move || fallback().absolute())
                     },
-                ))
+                )),
+            };
+            view()
+                .size_full()
+                .children(underlay)
                 .child(cloud.on_ready(move |(): &()| {
                     ready.set(true);
                     art_ready();
@@ -897,7 +898,7 @@ fn live_art(
         place,
         words,
         (drawn, refused),
-        LateFrame::Underlay,
+        LateFrame::Underlay(signal(false)),
         art_ready,
     )
 }

@@ -840,17 +840,19 @@ flowchart LR
   peek opened by the pointer has no earlier intent, since entering the bar opens it at once, so
   Kumo's shader view stays empty until it has a shaded frame while the 150 ms reveal
   runs; the card and word don't wait. If neither a frame nor a refusal arrives within
-  500 ms (`FIRST_FRAME_WITHIN`, about 100 ms beyond the slowest cold launch above),
-  the dock chooses the plain body for the rest of that mount. A late frame cannot swap it
-  back. Fixed shader art keeps its existing 500 ms underlay.
+  500 ms (`FIRST_FRAME_WITHIN`), the dock shows a still, plain Kumo beneath the waiting
+  shader, at the same size and position. On Windows and Mac the first shaded frame removes
+  that underlay in the same opening. Blinks and smoke resume unless motion is reduced.
+  A refusal still leaves him plain for the rest of the mount.
   Once no view has held or taken the device
   across two of the surface's 60-second checks, it is released, so the next peek opens it again.
 - **Mounted tests.** `ui/kumo/mounted_tests.rs` mounts the peek on NativeShell's `Core` with
   no window and no GPU, on a clock that moves a display frame at a time. It shows one new layer
   for the renderer a step while Kumo moves (in focus, one on every 144 Hz refresh at either rate;
   ambient, frame asks that follow a live rate change), nothing mounted beside the peek once it settles, the
-  shader waiting without mounting a temporary plain body, a refused or timed-out pipeline turning
-  it plain, the body seated while panel copy is visible even after interruption, and visible travel
+  shader waiting without a plain body for the first 500 ms, a late frame replacing the plain
+  body without moving it, a refusal keeping it plain, the body seated while panel copy is
+  visible even after interruption, and visible travel
   to the header or pill,
   the chord's warm-up point for one second, a
   still Done turning Ready on its timer, no frame and no timer left once the panel settles or the
@@ -908,9 +910,8 @@ Known limits:
   memory (it measures 61) and a settled Quiet step to zero. It counts the frame, the view's
   packing and tasks, and the commit on the thread that steps the core. What the platform does
   with a commit, including the renderer's copy of the uniforms, is outside this count.
-  So are the steps before the cloud's first shaded frame (331 to 392 ms on a cold device under
-  FXC), and past the 500 ms bound the
-  plain Kumo's restyling on every moving step; that cost is not measured.
+  So are steps before the cloud's first shaded frame, including mounting and removing the
+  plain underlay if the shader takes longer than 500 ms.
 - Round 3's lean, Working's sweep, its variable halo and its moving puffs have no channel in the
   presenter, so the shader doesn't draw them; they wait for the presenter, not a second table.
 
