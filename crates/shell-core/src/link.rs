@@ -2479,7 +2479,7 @@ impl Session {
     pub fn detached(generation: u64, incarnation: Incarnation) -> Self {
         let (wake, _sleeping) = async_channel::bounded::<DataOut>(1);
         Self {
-            key_sealer: Some(platform::key_sealer::KeySealer::Detached),
+            key_sealer: Some(platform::key_sealer::KeySealer::Detached(Ok(()))),
             alive: Arc::new(AtomicBool::new(true)),
             closing: Arc::default(),
             generation,

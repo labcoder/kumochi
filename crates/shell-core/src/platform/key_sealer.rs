@@ -7,14 +7,12 @@ pub(crate) enum KeySealer {
     #[cfg(windows)]
     Windows(kumochi_process::SameLogon),
     #[cfg(any(test, feature = "test-support"))]
-    Detached,
+    Detached(Result<(), SealError>),
     #[cfg(test)]
     Plain,
-    #[cfg(test)]
-    Refusing,
 }
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Clone, Copy, Debug, thiserror::Error)]
 #[error("the key frame couldn't be protected")]
 pub(crate) struct SealError;
 
@@ -37,14 +35,12 @@ impl KeySealer {
             #[cfg(windows)]
             Self::Windows(proof) => proof.seal(body).map_err(|_| SealError),
             #[cfg(any(test, feature = "test-support"))]
-            Self::Detached => {
-                body.fill(0xa5);
-                Ok(())
+            Self::Detached(result) => {
+                body.fill(0);
+                result
             }
             #[cfg(test)]
             Self::Plain => Ok(()),
-            #[cfg(test)]
-            Self::Refusing => Err(SealError),
         }
     }
 }

@@ -1,6 +1,7 @@
 use super::*;
 use crate::connections::{Action, ActionKind, Surface};
 use crate::link::LinkEvent;
+use crate::platform::key_sealer::SealError;
 use crate::strings::Text;
 use kumochi_protocol::message::{
     ClaudeCodeView, ConnectionsView, ControlToShell, Incarnation, KeyRecoveryRead, KeyView,
@@ -229,7 +230,7 @@ fn a_pair_without_protection_never_takes_a_draft() {
 #[test]
 fn a_failed_seal_ends_the_pair_without_sending_begin() {
     let mut row = Row::new();
-    row.session.key_sealer = Some(KeySealer::Refusing);
+    row.session.key_sealer = Some(KeySealer::Detached(Err(SealError)));
     let (ticket, frame) = row.take();
     row.model.key_returned(&ticket, frame, row.now);
     assert!(!row.session.open());
