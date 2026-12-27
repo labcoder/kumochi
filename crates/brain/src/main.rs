@@ -293,7 +293,8 @@ fn speech_leaf_check(path: &std::path::Path, check: SpeechCheck) -> u8 {
 }
 
 /// Takes descriptors 3 and 4 only after the mode and identity checks, and before anything else in
-/// the process can open a descriptor. Only a supporting build's Dev edition gets that far.
+/// the process can open a descriptor. Only a supporting build's Dev or Release edition gets
+/// that far.
 fn parent_bound(start: ParentBoundStart) -> u8 {
     if !admits_parent_bound(ProductIdentity::ACTIVE) {
         return UNAVAILABLE;

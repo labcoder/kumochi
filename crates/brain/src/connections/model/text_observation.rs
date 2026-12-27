@@ -155,13 +155,13 @@ impl Observation {
     /// The macOS first-light drawing receipt, asked for by the draw mode, not the environment:
     /// one model request, stamped on the brain's own clock and written nowhere, since nothing
     /// reads a Mac receipt yet. The draw timing reaches the shell in the existing reports. Only
-    /// the Dev edition gets here: `platform::admits_parent_bound` owns that rule.
+    /// the Dev edition gets here: protocol's `draw_admission` owns that rule.
     #[cfg(all(target_os = "macos", draw_replay))]
     pub(crate) fn prepare_draw() {
         debug_assert_eq!(
             ProductIdentity::ACTIVE,
             ProductIdentity::DEV,
-            "only the Dev edition starts parent-bound"
+            "only the Dev edition replays a drawing on the Mac"
         );
         OBSERVATION
             .get_or_init(|| Self::start_mode(io::sink(), 1, Some(drawing::DrawReceipt::default())));

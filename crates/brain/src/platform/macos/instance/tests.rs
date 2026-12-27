@@ -8,11 +8,23 @@ use crate::startup::custody::SessionCustody;
 use crate::test_support::Scratch;
 
 #[test]
-fn another_edition_refuses_before_any_folder_lookup() {
-    for identity in [ProductIdentity::RELEASE, ProductIdentity::GATE] {
-        let refused =
-            custody_in(identity, StartMode::Normal, || panic!("no folder lookup")).map(drop);
-        assert_eq!(refused, Err(CustodyError::NotAdmitted), "{identity:?}");
+fn gate_refuses_before_any_folder_lookup_and_dev_and_release_get_to_it() {
+    let refused = custody_in(ProductIdentity::GATE, StartMode::Normal, || {
+        panic!("no folder lookup")
+    });
+    assert_eq!(refused.map(drop), Err(CustodyError::NotAdmitted));
+    for identity in [ProductIdentity::DEV, ProductIdentity::RELEASE] {
+        let mut looked = false;
+        let refused = custody_in(identity, StartMode::Normal, || {
+            looked = true;
+            Err(ApplicationSupportError::Unavailable)
+        });
+        assert_eq!(
+            refused.map(drop),
+            Err(CustodyError::Unavailable),
+            "{identity:?}"
+        );
+        assert!(looked, "{identity:?} never asked for the folder");
     }
 }
 

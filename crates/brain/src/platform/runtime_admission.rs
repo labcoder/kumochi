@@ -59,12 +59,12 @@ mod tests {
     use super::{Mode, admits_parent_bound, supports};
 
     #[test]
-    fn only_the_dev_edition_of_a_supporting_build_admits_parent_bound() {
-        let dev = supports(Mode::ParentBound);
+    fn a_supporting_build_admits_dev_and_release_parent_bound_and_never_gate() {
+        let supported = supports(Mode::ParentBound);
         for (identity, admitted) in [
-            (ProductIdentity::DEV, dev),
+            (ProductIdentity::DEV, supported),
             (ProductIdentity::GATE, false),
-            (ProductIdentity::RELEASE, false),
+            (ProductIdentity::RELEASE, supported),
         ] {
             assert_eq!(admits_parent_bound(identity), admitted);
         }

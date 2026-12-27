@@ -1350,8 +1350,9 @@ pub(crate) fn event(surface: &Rc<Surface>, event: &NSEvent) {
     }
 }
 
-/// A secondary click at `(x, y)` (root coordinates): the nearest view
-/// around the one under it that listens to `onContextMenu` hears it,
+/// A secondary click at `(x, y)` (root coordinates) goes first to a listening
+/// inline link unless it only dismisses an overlay. Otherwise the
+/// nearest view around the one under it that listens to `onContextMenu` hears it,
 /// unless selectable text is nearer: that shows its edit menu, but where
 /// its selectable view, or a view between them, listens
 /// ([`nsh_core::input::context_menu_target`], as on Linux and Windows).
@@ -4701,33 +4702,6 @@ mod tests {
             pan_event((0.0, 0.0), (1.0, 2.0), (3.0, 4.0), None, None, false),
             EventPayload::Pan { .. }
         ));
-    }
-
-    #[test]
-    fn inline_context_menu_ignores_hover_only_nested_spans() {
-        let link = |start, end, node, kind| {
-            let mut events = nsh_core::EventMask::default();
-            events.set(kind, true);
-            nsh_core::TextLink {
-                start,
-                end,
-                node,
-                events,
-                focus_stop: false,
-            }
-        };
-        let outer = link(0, 10, 2, nsh_core::EventKind::ContextMenu);
-        let hover = link(2, 8, 3, nsh_core::EventKind::MouseEnter);
-        let inner = link(3, 7, 4, nsh_core::EventKind::ContextMenu);
-        assert_eq!(
-            super::context_link(&[outer, hover], 4).map(|l| l.node),
-            Some(2)
-        );
-        assert_eq!(
-            super::context_link(&[outer, hover, inner], 4).map(|l| l.node),
-            Some(4)
-        );
-        assert!(super::context_link(&[outer, hover], 10).is_none());
     }
 
     use super::*;

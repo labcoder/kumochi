@@ -3,10 +3,8 @@
 mod evidence;
 mod skew;
 
-use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, ensure};
@@ -17,16 +15,17 @@ use kumochi_protocol::constants::{
 };
 use kumochi_protocol::message::MaxFrameRate;
 
-use super::{observation, retained_run};
+use super::retained_run;
 use crate::hermetic::{self, Folders, Prebuilt, Run};
 use crate::platform::{self, gate_capture};
 use crate::session;
 use evidence::Shell;
 
 const LIMIT: Duration = Duration::from_secs(90);
-const SHELL_LIMIT_MS: u64 = 65_000;
-/// When a `NativeShell` trial's shell quits on its own: well after the replay's four steps show.
-const NSH_QUIT_MS: u64 = 30_000;
+/// When the shell quits on its own: well after the replay's four steps show.
+const QUIT_MS: u64 = 30_000;
+/// The same for a narrated trial, whose voice has to load and speak first.
+const NARRATED_QUIT_MS: u64 = 65_000;
 
 /// A narrated trial's frame cap and the installed models folder its voice comes from.
 struct Narration {
@@ -53,7 +52,6 @@ pub(super) fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
     } else {
         None
     };
-    let gpui = args.next_if(|arg| arg == "--gpui").is_some();
     let release_mode = args.next_if(|arg| arg == "--prebuilt").is_some();
     let pins = Prebuilt::parse(&mut args)?;
     ensure!(
@@ -89,20 +87,16 @@ pub(super) fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
             fs::write(
                 output.join("identity.txt"),
                 format!(
-                    "driver_build_id={}\nidentity={}\nprofile={}\nshell={}\nnarrated_max_frame_rate={}\ndriver_sha256={}\nshell_sha256={}\nbrain_sha256={}\n",
+                    "driver_build_id={}\nidentity={}\nprofile={}\nnarrated_max_frame_rate={}\ndriver_sha256={}\nshell_sha256={}\nbrain_sha256={}\n",
                     kumochi_protocol::BUILD_ID,
                     ProductIdentity::ACTIVE.data_dir,
                     if release_mode { "release" } else { "debug" },
-                    if gpui { "gpui" } else { "nsh" },
                     narration.map_or_else(|| "none".to_owned(), |n| n.max_frame_rate.to_string()),
                     gate_capture::file_sha256(&exe)?,
                     pins.shell_sha256,
                     pins.brain_sha256,
                 ),
             )?;
-            if !gpui {
-                return nsh_trial(output, &shell, &stamps, &folders, max_frame_rate);
-            }
             trial(output, &shell, &stamps, &folders, max_frame_rate)
         },
     )
@@ -159,70 +153,6 @@ fn stage_debug(images: &Path, bin: &Path, hashes: [&str; 2]) -> Result<()> {
     hermetic::require_compatible(&bin.join(BRAIN_EXE), hermetic::BRAIN_ROLE)
 }
 
-/// `max_frame_rate` is set for a narrated trial.
-fn trial(
-    output: &Path,
-    shell: &Path,
-    stamps: &Path,
-    folders: &Folders,
-    max_frame_rate: Option<u16>,
-) -> Result<()> {
-    let before = output.join("environment-before.txt");
-    let after = output.join("environment-after.txt");
-    fs::write(&before, gate_capture::desktop_metadata()?)?;
-    let trace_path = output.join("observer.log");
-    let mut observer_arg = OsString::from("--gate-observer=");
-    observer_arg.push(&trace_path);
-    let end = Instant::now() + LIMIT;
-    ensure!(
-        platform::processes()?.is_empty(),
-        "unexpected product before draw launch"
-    );
-    let mut child = platform::launch_with(
-        shell,
-        folders,
-        SHELL_LIMIT_MS,
-        [observer_arg, "--draw-timing".into()],
-        |command| configure(command, max_frame_rate),
-    )?;
-    let pid = child.id();
-    let mut window = None;
-    let mut helpers = Vec::new();
-    let painted = (|| {
-        window = Some(session::discover(&mut child)?);
-        helpers = session::owned_helpers(pid)?;
-        let brain = helpers
-            .iter()
-            .find_map(|(role, process, _)| (*role == "brain").then_some(process.pid))
-            .context("missing owned brain")?;
-        let mut reader = observation::Reader::open(&trace_path, pid)?;
-        // A narrated trial also waits for the last sentence, so every final audio row exists.
-        while !reader.update().map(|observed| {
-            observed.all_painted() && (max_frame_rate.is_none() || observed.last_speech_settled())
-        })? {
-            ensure!(Instant::now() < end, "draw paint trial deadline exceeded");
-            ensure!(
-                child.try_wait()?.is_none(),
-                "owned shell exited before four draw paints and the last speech"
-            );
-            sleep(Duration::from_millis(10));
-        }
-        Ok(brain)
-    })();
-    let stopped = session::stop_product(Some(&mut child), window, helpers, end);
-    let environment = gate_capture::desktop_metadata()
-        .and_then(|metadata| fs::write(&after, metadata).map_err(anyhow::Error::from));
-    let result = match painted {
-        Ok(brain) => stopped.and_then(|()| {
-            let observed = observation::read(&trace_path, pid)?;
-            let display = display(&before, &after, max_frame_rate)?;
-            evidence::report(output, stamps, brain, Shell::Observed(&observed), display)
-        }),
-        Err(error) => session::combine([Err(error), stopped]),
-    };
-    session::combine([result, environment])
-}
-
 /// The narrated trial's display, whose refresh is the same `before` and `after` it.
 fn display(
     before: &Path,
@@ -239,11 +169,9 @@ fn display(
     }))
 }
 
-/// A `NativeShell` trial. The shell has no observer: it asks once, stamps each step's accepted
-/// paint beside the brain's receipt, with its speech's onset when `max_frame_rate` makes the trial
-/// narrated, and quits on its own: after [`NSH_QUIT_MS`], or [`SHELL_LIMIT_MS`] when the voice has
-/// to load and speak first.
-fn nsh_trial(
+/// The shell asks once, stamps each step's accepted paint beside the brain's receipt, with its
+/// speech's onset when `max_frame_rate` makes the trial narrated, and quits on its own.
+fn trial(
     output: &Path,
     shell: &Path,
     stamps: &Path,
@@ -258,7 +186,7 @@ fn nsh_trial(
         platform::processes()?.is_empty(),
         "unexpected product before draw launch"
     );
-    let quit_ms = max_frame_rate.map_or(NSH_QUIT_MS, |_| SHELL_LIMIT_MS);
+    let quit_ms = max_frame_rate.map_or(QUIT_MS, |_| NARRATED_QUIT_MS);
     let mut child = platform::launch_with(shell, folders, quit_ms, ["--draw-timing"], |command| {
         configure(command, max_frame_rate);
     })?;
@@ -271,13 +199,13 @@ fn nsh_trial(
             .find_map(|(role, process, _)| (*role == "brain").then_some(process.pid))
             .context("missing owned brain")
     })();
-    let stopped = session::stop_product(Some(&mut child), None, helpers, end);
+    let stopped = session::stop_product(&mut child, helpers, end);
     let environment = gate_capture::desktop_metadata()
         .and_then(|metadata| fs::write(&after, metadata).map_err(anyhow::Error::from));
     let result = match found {
         Ok(brain) => stopped.and_then(|()| {
             let frequency = gate_capture::qpc_frequency()?;
-            let shell = Shell::Stamped {
+            let shell = Shell {
                 paints: &stamps.with_file_name(DRAW_PAINT_STAMPS_FILE),
                 pid,
                 frequency,

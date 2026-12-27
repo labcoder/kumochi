@@ -21,11 +21,12 @@ use windows_sys::Win32::Storage::FileSystem::FILE_ALL_ACCESS;
 
 use super::{
     DEADLINE, Done, Failure, Host, LANE_QUEUE, Lane, Outcome, PIPE_GRACE, Program, STATUS_CAP,
-    STDERR_CAP, VERSION_CAP, Work, end_call,
+    STDERR_CAP, VERSION_CAP, Work,
 };
 use crate::engines::claude_code::auth::StatusFailure;
 use crate::engines::claude_code::install::FindError;
 use crate::platform::Stdio;
+use crate::platform::claude::end_call;
 use crate::platform::sherpa::tests::{icacls, set_junction};
 use crate::platform::{
     DaclEntry, FAKE_CLAUDE, Job, SessionLock, dacl_entries, dacl_sddl, local_app_data,
@@ -1423,7 +1424,7 @@ async fn ending_a_call_waits_for_its_root_but_only_a_job_that_wont_empty_sticks_
     let job = Job::new().expect("a job");
     let mut waited = None;
     assert_eq!(
-        end_call(&host, &job, |wait| {
+        end_call(host.terminate, &job, PIPE_GRACE, |wait| {
             waited = Some(wait);
             Ok(false)
         })
@@ -1433,14 +1434,17 @@ async fn ending_a_call_waits_for_its_root_but_only_a_job_that_wont_empty_sticks_
     );
     assert_eq!(waited, Some(PIPE_GRACE));
     assert_eq!(
-        end_call(&host, &job, |_| Err(io::ErrorKind::Other.into())).map_err(|error| error.kind()),
+        end_call(host.terminate, &job, PIPE_GRACE, |_| Err(
+            io::ErrorKind::Other.into()
+        ))
+        .map_err(|error| error.kind()),
         Ok(()),
         "a failed wait is no more than a missed one"
     );
     host.terminate = terminate_fails;
     waited = None;
     assert!(
-        end_call(&host, &job, |wait| {
+        end_call(host.terminate, &job, PIPE_GRACE, |wait| {
             waited = Some(wait);
             Ok(true)
         })
