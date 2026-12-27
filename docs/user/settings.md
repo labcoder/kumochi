@@ -114,9 +114,10 @@ record audio or take a screenshot.
 
 ## Privacy
 
-**Kumo can see what you see** is a switch, named for your assistant. On Windows, while
+**Kumo can see what you see** is a switch, named for your assistant. While
 it's on, a hold to talk also sends the model you're using one screenshot of the screen your
-pointer is on, taken when you let go. It's only for holds: a message you type sends your screen only
+pointer is on, taken when you let go. On a Mac, a hold's screenshot also needs Screen Recording
+and Input Monitoring allowed (below). It's only for holds: a message you type sends your screen only
 when you [include it](chat.md#include-your-screen). A [model on your own server](local-chat.md#what-a-local-model-can-do)
 needs a separate yes in Models. Privacy names the server, which may keep or forward screenshots.
 Kumochi keeps no copy once the answer is done. With Claude Code it goes through
@@ -125,8 +126,7 @@ Claude Code's own process, which may keep a copy for a while
 you had turned off the earlier setting that shared one window.
 [Voice](voice.md#showing-your-screen) says what is in the screenshot and what is left out.
 If shortcut screenshots are unavailable in this session, the switch still saves your choice, which may
-apply after a restart. On Mac it only saves your choice: even after a restart, Kumochi
-can't take screenshots yet. The page goes on to say what stays on this computer, what
+apply after a restart. The page goes on to say what stays on this computer, what
 leaves it and that Kumochi does no tracking, and **Open folder** shows the files Kumochi saved.
 
 **Your data** has **Clear Kumo's chat** and **Delete everything**
@@ -136,11 +136,14 @@ until cleanup can run.
 
 On a Mac, **Privacy** also shows **Screen Recording**, which lets Kumochi take the screenshot a
 hold or a message includes, and **Input Monitoring**, which lets Kumochi hear the talk shortcut
-while you're in another app. In the installed Mac app, **Allow** and **Open Settings** both open
-Input Monitoring in System Settings. If Kumochi isn't listed, drag the **Drag Kumochi** tile from
+while you're in another app. In the installed Mac app, a row's **Allow** and **Open Settings** both open
+that permission's own list in System Settings, Screen Recording or Input Monitoring, without
+making macOS ask. If Kumochi isn't listed, drag the **Drag Kumochi** tile from
 the small panel into the list, or use **+** to add the app. Turn on the switch yourself; a drag
-doesn't grant access. The row also offers **Ask macOS instead** while the system can still show
-its prompt. If Kumochi couldn't check the grant, the row offers **Open Settings** and
+doesn't grant access. While macOS can still show its own prompt for that permission, the row also
+offers **Ask macOS instead**, which makes macOS show it. Where Kumochi has no tile to offer,
+**Allow** makes macOS show that prompt the first time, and opens the list after that.
+If Kumochi couldn't check the grant, the row offers **Open Settings** and
 **Check again**, which only rereads it. **Not now** ends the attempt. The panel follows System
 Settings while it is in front,
 or hides during movement with Reduce Motion. If you turn it on while Kumochi runs, the row asks

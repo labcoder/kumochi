@@ -181,8 +181,9 @@ model the screenshot goes to. Press the button again, or **×** on the tag, to t
 itself takes no picture. Kumochi takes one when you send, of the display your pointer is on.
 
 It's for that message only: the next one goes without your screen unless you include it again.
-Everything visible on that display is in the screenshot, including passwords and notifications. Only
-Kumochi's own dock and panels, and what other apps keep out of screenshots, are left out
+Everything visible on that display is in the screenshot, including passwords and notifications.
+Kumochi's own dock and panels are left out. On Windows, so is what other apps keep out of
+screenshots. On a Mac, don't count on anything else being left out
 ([Voice](voice.md#showing-your-screen)).
 
 The screenshot goes to the model the chat shows. [Your own server](local-chat.md#what-a-local-model-can-do)
@@ -199,8 +200,10 @@ If the model or account changes before you send, your screen comes off the messa
 Send then sends the words alone. Clearing Kumo's chat does the same to a message you're writing there.
 It leaves your screen on a message in any other chat; press **×** on the tag to take it off. If
 Kumochi can't take a screenshot, it sends nothing and keeps your words. Unless you stopped the
-message yourself, a message tells you when Kumochi detects that the display changed or, on a Mac,
-that it is mirrored. If you press Esc
+message yourself, a line says your screen couldn't be included. It gives the reason only when the
+display changed while the screenshot was being taken or, on a Mac, when the display is mirrored. A
+display that changes earlier, while the message waits to go, gets the line without a reason.
+If you press Esc
 before the message goes, nothing is sent, and your words and the tag stay. If you typed something else,
 attached an image or moved to another chat before the words came back, the tag comes off and a line
 says so. If another task is working, stop it first; the tag stays then too.
@@ -208,4 +211,6 @@ says so. If another task is working, stop it first; the tag stays then too.
 The button is off, and hovering over it says why, while an image is attached, the model can't take
 screenshots, Chat is open as a window, Kumochi isn't ready yet, or your screen setting isn't saved.
 On a Mac, it's also off until you allow Screen Recording and Input Monitoring in System Settings; if
-you allowed Input Monitoring while Kumochi was open, quit and reopen Kumochi.
+you allowed Input Monitoring while Kumochi was open, quit and reopen Kumochi. If Kumochi couldn't
+check Screen Recording, the button stays available. Kumochi checks again when you send, and if it
+isn't allowed, nothing is sent and your words stay.

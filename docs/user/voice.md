@@ -179,8 +179,11 @@ The setting is only for holds: with it off, you can still
 The setting starts on, unless you had turned off the earlier setting that shared one window.
 
 On a Mac, macOS must also allow Kumochi under **Screen Recording**. Its row is in
-**Settings → Privacy** and in Welcome, and only pressing **Allow** there asks macOS: a hold or a
-message never does. Until it's allowed, a hold still sends your words, and the peek says
+**Settings → Privacy** and in Welcome. In the installed Mac app, **Allow** there opens Screen
+Recording in System Settings, where you turn Kumochi on yourself, and **Ask macOS instead** makes
+macOS show its own prompt ([Settings](settings.md#privacy)). A hold or a message never makes
+Kumochi ask. macOS may still show its own reminder that Kumochi can record the screen.
+Until it's allowed, a hold still sends your words, and the peek says
 "Screen not included: Kumochi isn't allowed to record the screen". The Mac also needs
 [Input Monitoring](shortcut.md), which the talk shortcut already uses.
 

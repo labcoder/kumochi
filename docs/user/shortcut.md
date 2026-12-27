@@ -20,7 +20,8 @@ only rereads it.
 **Show System Settings** brings the pane forward again.
 **Not now** ends Kumochi's attempt but can't retract a macOS prompt already shown. Input Monitoring lets an app see the keys you press. Kumochi
 uses only when the shortcut's keys go down and up, and whether another key was pressed
-with them; it keeps nothing you type and sends none of it anywhere. To stop it listening, turn
+with them; it keeps nothing you type and sends none of it anywhere. Any key you press in another app also
+ends a screenshot Kumochi hasn't taken yet; Kumochi keeps no key. To stop it listening, turn
 Kumochi off in Input Monitoring. You can change and practice a shortcut in Settings or Welcome
 (below). You can also type by choosing **Open
 Kumochi** from the menu bar item.

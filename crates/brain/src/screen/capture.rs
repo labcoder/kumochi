@@ -85,7 +85,7 @@ pub(crate) trait Capturer {
     ///
     /// - Windows: the frame must be drawn at least one compositor redraw after `excluded`, a
     ///   performance-counter stamp. `shell` is ignored.
-    /// - macOS (built, not active while the Mac worker route is closed): `excluded` must be
+    /// - macOS (not yet checked against real pixels): `excluded` must be
     ///   nonzero, and the frame comes through a content filter that excludes exactly the
     ///   application whose process is `shell`. When that process can't be identified or the
     ///   filter can't be built exactly, the capture refuses `Excluded` before any screenshot.

@@ -1031,8 +1031,8 @@ Accessibility → Display) is read on the main thread right after subscribing to
 `NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification` and again at each, which asks for no
 permission, so Glass falls back to Solid live. Its `cursor` and `primary_display` are read on
 shell-core's `desktop`, and its input counter is shell-core's
-`keys::input_stamp` (`CLOCK_MONOTONIC_RAW`, the brain's Mac clock); no release asks for the
-screen watch yet, since the Mac has no release counter. The diagram below is the Windows path.
+`keys::input_stamp` (`CLOCK_MONOTONIC_RAW`, the brain's Mac clock), which is also its release
+counter, so a release asks for the screen watch as on Windows. The diagram below is the Windows path.
 
 ```mermaid
 flowchart LR
@@ -1427,7 +1427,7 @@ flowchart LR
   model, by route and slug, with the show-screen choice on and the target on that model by the
   chat's committed answer (`Runs::screen_target`, never the thread list's row; an unread chat is
   voice only, [ipc](ipc.md#screen-holds)), while this shell draws and has a display, its watch and
-  keys, and a release counter (`Watch::RELEASE_COUNTER`). So the Mac stays voice only.
+  keys, and a release counter (`Watch::RELEASE_COUNTER`), which Windows and the Mac both have.
 - **Narration.** On a `Conducted` pair, a speech step waits for Kumo's sentence. Each connection
   attaches its own narration to the presenter, so no step waits for the last pair's voice.
   `NarrationReady` runs the owner's pass on the pair that sent it. A narration too busy to answer
@@ -4582,8 +4582,8 @@ release read the choice in flight. The visible and accessible switch description
 shortcut step read the same disclosure from `PrivacyDisplay`. While local screenshot permission
 is saved, What leaves names the server address and the model's display name, never its file path.
 The pump checks for an admitted drawing owner and a counter for an implemented screen release,
-not merely a wired keyboard, paint clock or live screen offer. Windows uses its input counter;
-Mac retains its paint clock but has no release counter until its screen watch is implemented.
+not merely a wired keyboard, paint clock or live screen offer. Windows uses its input counter and
+the Mac its input stamp (`keys::input_stamp`).
 Without both, no shortcut screenshot can be taken or sent in
 this session; the saved choice may apply after a restart. With both, the copy describes what an
 eligible hold may send and notes that the local Claude Code process may keep a copy.

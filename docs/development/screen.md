@@ -92,8 +92,10 @@ Debug builds accept one-request fault fixtures and `KUMOCHI_SCREEN_FAULT=hang|cr
 The environment switch applies on the first request of every respawn, and `exit` before serving; neither path exists in a
 release worker. Windows UI Automation supplies the element operation; OCR is not connected.
 
-The macOS platform equivalent is `posix_spawn` file actions for stdio and a process-group kill;
-it remains unimplemented and unverified.
+On macOS the screen worker is a leaf (`kumochid --screen`) that the root starts through the
+helpers' gate and that ends with its group ([processes.md](processes.md#the-helpers-lock)). That
+start, its late offer and its end at Quit are tested with a scripted leaf; a real leaf under the
+signed app is not verified yet.
 
 ## Local shell exclusion
 
@@ -190,8 +192,7 @@ marker found its window in the shell's process, and the drawing host's cover tha
 panel there ([shell-nsh.md](shell-nsh.md#capture-exclusion),
 [render.md](render.md#the-macs-host-panels-owned-on-main)). So on the Mac "covered" means that
 every surface the shell shows belongs to the process the worker leaves out. The tray menu and the
-quit question keep their fences. No real frame has shown this yet, and nothing asks for a lease on
-the Mac until its capture is switched on.
+quit question keep their fences. No real frame has shown this yet.
 
 Known limits. Restoration isn't tied to native source drain or worker exit: the timer restores
 at three seconds whatever the worker is doing, and only the lapse keeps a later frame out of a
@@ -303,8 +304,7 @@ never cross the pipe**. Only the hold's seal exports one image (below).
   and frame units come from one set of counter arithmetic (`platform/counter.rs`) at the
   backend's frequency, 10^9 on macOS. A suspend spends the grant. The Mac brain can measure
   shell stamp age on that same clock. A failed read, zero stamp or future stamp gives no age.
-  Screen release and capture remain disabled on macOS. Verify suspend and resume before enabling
-  capture. The producer passes the original stamp and its reader with the local
+  A real suspend and resume during a Mac capture is not verified yet. The producer passes the original stamp and its reader with the local
   bound to both adapter methods. Windows uses the conservative projection on its QPC-backed
   `Instant` for the start and wait checks, without changing the draw/exclusion clock. Each retry
   sleeps for 1 ms and may wake later due to scheduling. An expired wake does not issue another
@@ -340,9 +340,9 @@ never cross the pipe**. Only the hold's seal exports one image (below).
   first, then ScreenCaptureKit, loaded at runtime with a handle kept for the process's life, then
   the classes and selectors its captures use. Anything missing refuses `Unsupported`. The brain
   doesn't link ScreenCaptureKit, so it still launches on older systems. Opening reads no grant and
-  captures nothing. Display capture is built but not active: the worker's route and its start
-  through the helpers' gate are in place ([processes.md](processes.md#the-helpers-lock)), and
-  no Mac build turns `DISPLAY_CAPTURE` on yet, so none starts. Other platforms refuse every
+  captures nothing. Display capture is on (`DISPLAY_CAPTURE`): the root starts the worker
+  through the helpers' gate ([processes.md](processes.md#the-helpers-lock)), except under the
+  drawing replay, which opens no gate. No capture has run under the signed app yet. Other platforms refuse every
   capture as `Unsupported`.
 - **macOS display capture.** It maps each active display onto physical pixels at its own whole
   scale, so a display's DPI is 96 times its own scale, whatever sits beside it. The mapping is
@@ -387,8 +387,8 @@ never cross the pipe**. Only the hold's seal exports one image (below).
   checks can refuse. The seal accepts only the display that capture sampled, still at the same
   bounds and DPI, so a same-sized display moved into its place doesn't pass.
 - **Keeping Kumochi out of a display frame differs by platform.** On Windows the frame must be
-  drawn after the exclusion stamp, as described under "Display under a point". On macOS (built,
-  not active) the stamp only has to be nonzero, and the frame comes through a content filter that
+  drawn after the exclusion stamp, as described under "Display under a point". On macOS (not
+  yet checked against real pixels) the stamp only has to be nonzero, and the frame comes through a content filter that
   excludes exactly the application whose process is the connected shell's. When that process can't
   be identified or the filter can't be built exactly, the capture refuses `Excluded` before any
   screenshot. The screenshot is requested only after the stamp, but Apple's documentation for
@@ -799,7 +799,7 @@ worker that can't start doesn't stop the brain: screen holds get no client, so t
 typed message's capture, calls the client. It speaks to the worker through the
 shared supervisor as its own kind, `Holds`, with the screen worker's argument and caps, the
 actor's messages and the zeroing reply reader. The image gate also takes whether the platform
-captures a display, its `DISPLAY_CAPTURE`, so Windows offers screen holds and every other
+captures a display, its `DISPLAY_CAPTURE`, so Windows and macOS offer screen holds and every other
 platform reads `Unsupported`.
 
 The gate in `runtime/screen_gate.rs` first checks display capture support, its worker and the
