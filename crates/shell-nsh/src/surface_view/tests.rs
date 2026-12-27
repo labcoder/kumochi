@@ -748,7 +748,7 @@ impl<const WINDOW: bool, const FAILED: bool> nsh_core::element::Component
 fn a_failure_fits_a_full_height_dock() {
     use nsh_core::{Core, MountItem, Points, Size as Extent, TextEngine as _};
     let engine = crate::platform::TextEngine::default();
-    for (width, scale) in [(520.0, 1.75), (520.0, 2.0), (683.0, 2.25)] {
+    for (width, scale) in [(520.0, 1.75), (606.0, 1.75), (520.0, 2.0), (683.0, 2.25)] {
         let extent = Extent::new(Points(width), Points(600.0 * scale));
         let mut core = Core::new(crate::platform::TextEngine::default(), extent);
         core.set_tokens(crate::ui::theme::tokens().unwrap());

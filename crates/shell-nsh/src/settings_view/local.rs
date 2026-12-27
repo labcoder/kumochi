@@ -317,7 +317,14 @@ fn models(
                                 .child(heading(title, Size::TextCaption, Size::LeadingCaption))
                                 .into_element()
                         }
-                        Entry::Words(text) => caption(catalog().with_app(text)).into_element(),
+                        Entry::Words(text) => {
+                            let gap = if text == Text::LocalMemoryUnknown {
+                                RING_REACH
+                            } else {
+                                0.0
+                            };
+                            caption(catalog().with_app(text)).mb(px(gap)).into_element()
+                        }
                         Entry::Model(first) => {
                             let now = computed(move || match entry.get() {
                                 Entry::Model(model) => model,

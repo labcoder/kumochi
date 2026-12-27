@@ -2825,11 +2825,12 @@ fn chat_with(host: HostKind, messages: &[(PageEventKind, &str)], extent: Size<Po
 fn an_answers_lines_stop_widening_only_in_the_docked_panel() {
     let long = |opening: &str| format!("{opening} {}", "words that run on ".repeat(40));
     let answer = format!(
-        "{}\n\n# {}\n\n- {}\n\n```\n{}\n```\n\n| Hour | Sky |\n|---|---:|\n| 7 am | clear |",
+        "{}\n\n# {}\n\n- {}\n\n```\n{}\n```\n\n| Hour | Sky |\n|---|---:|\n| 7 am | {} |",
         long("Plain"),
         long("Heading"),
         long("Listed"),
         long("Coded"),
+        long("clear"),
     );
     let mine = long("Mine");
     let messages = [
@@ -2872,7 +2873,7 @@ fn an_answers_lines_stop_widening_only_in_the_docked_panel() {
                 assert!((line[1] - line[0] - prose).abs() < 0.6, "{case}");
             }
             assert!(listed[1] - listed[0] <= prose + 0.6, "{case}");
-            assert!((clear[1] - (20.0 + column - 16.0)).abs() < 0.6, "{case}");
+            assert!((clear[1] - (20.0 + column)).abs() < 0.6, "{case}");
             assert!(code[1] - code[0] > column - 30.0, "{case}");
         }
         assert_eq!(in_panel[6], in_window[6], "the person's words, {case}");
