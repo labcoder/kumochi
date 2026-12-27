@@ -4496,7 +4496,8 @@ choice with the reason, and a press the link can't take shows the row's unavaila
 keeps the saved choice. A disconnect drops that line and any refusal with the view. The save's
 revoke and refresh steps aren't run: no notice or marks show here, and a hold's `Begin` and
 release read the choice in flight. The visible and accessible switch description and Welcome's
-shortcut step read the same disclosure from `PrivacyDisplay`.
+shortcut step read the same disclosure from `PrivacyDisplay`. While local screenshot permission
+is saved, What leaves names the server address and the model's display name, never its file path.
 The pump checks for an admitted drawing owner and a counter for an implemented screen release,
 not merely a wired keyboard, paint clock or live screen offer. Windows uses its input counter;
 Mac retains its paint clock but has no release counter until its screen watch is implemented.

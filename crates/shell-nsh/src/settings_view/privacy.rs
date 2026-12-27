@@ -161,11 +161,25 @@ pub(super) fn content(
         let (strings, press) = (Rc::clone(&help_strings), Rc::clone(&showing));
         let help = move || screen.with(|screen| screen.privacy.screen_help(&strings));
         let said = |label, help| {
-            setting::row(
-                help_strings.get(label),
-                caption(help_strings.with_app(help)),
-                |_| view(),
-            )
+            let strings = Rc::clone(&help_strings);
+            let words = move || {
+                let mut words = strings.with_app(help);
+                if label == Text::PrivacyLeaves {
+                    screen.with(|screen| {
+                        if let Some(server) = screen
+                            .local
+                            .as_ref()
+                            .and_then(|local| local.saved.as_ref())
+                            .filter(|server| server.pictures)
+                        {
+                            words.push(' ');
+                            words.push_str(&strings.local_screenshots(server));
+                        }
+                    });
+                }
+                words
+            };
+            setting::row(help_strings.get(label), caption(words), |_| view())
         };
         view()
             .child(toggle(

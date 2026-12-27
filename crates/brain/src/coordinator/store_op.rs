@@ -326,6 +326,7 @@ pub struct Served {
     pub(crate) window: crate::context::window::Window,
     /// What every request of the run says of thinking.
     pub(crate) thinking: crate::connections::chat::request::Thinking,
+    pub(crate) vision: bool,
 }
 
 #[cfg(test)]
@@ -336,6 +337,7 @@ impl Served {
             name: kumochi_protocol::message::LocalModelId::new(model).expect("id"),
             window: crate::context::window::Window::of(Some(32_768)),
             thinking: crate::connections::chat::request::Thinking::Unsaid,
+            vision: true,
         }
     }
 }

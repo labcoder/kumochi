@@ -732,7 +732,7 @@ sequenceDiagram
   key that changed, or whose check never ran, gives no reason, so its message doesn't move.
 - **A spoken message goes on as words alone.** A hold's screenshot is attached by itself, so the
   message can do without it, whether or not the cloud model had it. The run drops its copy, the local
-  model is told no picture came, and the line says "without your screenshot". A message that had only a
+  model is told no picture came even if it has screenshot permission, and the line says "without your screenshot". A message that had only a
   reason for having no picture keeps that reason under its words, and the line doesn't repeat it. Two gaps are
   accepted: if the model on this computer then fails too, Chat drops that reason and says only that the
   message failed, and a picture the move leaves out is said in Chat but not on the live peek, whose
@@ -783,7 +783,7 @@ These classifications have no typed reader yet, so they stay here rather than in
 | `ChatGPT` | account sign-in and recovery | native Responses | switched on in its row; per model by its catalog | Kumochi's OAuth sign-in | fixed OpenAI HTTPS routes |
 | Anthropic key | the checked key and its catalog | native Messages | switched on in its row | the key in Credential Manager | fixed Anthropic HTTPS routes |
 | Claude Code | discovery, sign-in and policy | launch-scoped MCP | switched on in its row; every model on every version | Claude Code's own sign-in in Kumochi's folder | the contained child, bound to its provider |
-| Local server | nothing yet: always unavailable, and its dispatched engine is a refusal | Chat Completions calls; `draw` alone is offered | off in its row, which only tests turn on; then per model by its saver and its model list | none | none yet; the [local engine](engines.md#the-local-engine) is built only in tests |
+| Local server | checked model on the saved server | Chat Completions calls; `draw` alone is offered | consent for that exact address and model plus confirmed support | none | [local engine](engines.md#the-local-engine), numeric loopback only |
 
 The tools column is a ceiling, never an offer: each request's offer is built and admitted as in
 [the tool loop](#the-tool-loop). A picture switch never makes a model take pictures or skips its

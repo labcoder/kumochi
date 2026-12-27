@@ -136,7 +136,7 @@ mod tests {
                 3,
                 "local_chat",
                 Replay::Calls,
-                false,
+                true,
             ),
         ] {
             assert_eq!(
