@@ -11,12 +11,14 @@ release build of the shell and brain.
 `--out target/beta` on Mac or `target/beta` on Windows, the second is
 `target/beta.symbols`. Choose a local parent outside any sync service.
 Windows creates the symbols directory with the parent's default permissions;
-Mac creates it with mode `0700`. Neither reuses an existing directory.
+Mac creates it with mode `0700`. Both refuse existing directories before building.
 Keep that sibling on the release machine for as long as anyone runs the build,
 including across `cargo clean` (move it out of `target` first). Treat failed runs
 as incomplete and retry with a fresh name.
 
-Cargo packs release line tables separately and strips the executables. The task
+Only those two packaging commands ask Cargo for separate line tables
+(`profile.release.debug="line-tables-only"` and `profile.release.split-debuginfo="packed"`).
+Ordinary `--release` builds skip them. Cargo still strips the executables. The task
 saves copies of the staged executables with their PDBs (Windows) or dSYMs (Mac),
 checks the copies and writes `index.txt` last. It refuses mismatched or missing
 symbols. Neither Setup nor the app bundle contains the archive. Don't distribute

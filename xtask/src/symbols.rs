@@ -12,16 +12,26 @@ use crate::mac_bundle::copy_symbols;
 #[cfg(windows)]
 use crate::package_windows::copy_symbols;
 
-pub(crate) fn archive(
-    output: &Path,
-    images: impl IntoIterator<Item = (PathBuf, PathBuf)>,
-) -> Result<()> {
+pub(crate) const PROFILE: [&str; 4] = [
+    "--config",
+    "profile.release.debug=\"line-tables-only\"",
+    "--config",
+    "profile.release.split-debuginfo=\"packed\"",
+];
+
+pub(crate) fn create(output: &Path) -> Result<PathBuf> {
     let dir = std::path::absolute(output.with_added_extension("symbols"))?;
     #[cfg(windows)]
     fs::create_dir(&dir).context("creating the symbols folder, which must not exist")?;
     #[cfg(target_os = "macos")]
     crate::mac_bundle::private_output(&dir)?;
+    Ok(dir)
+}
 
+pub(crate) fn archive(
+    dir: &Path,
+    images: impl IntoIterator<Item = (PathBuf, PathBuf)>,
+) -> Result<()> {
     let mut index = format!("build={BUILD_ID}\n");
     for (built, staged) in images {
         let name = staged.file_name().context("missing executable name")?;
@@ -32,6 +42,6 @@ pub(crate) fn archive(
         writeln!(index, "{} image={image}", name.display())?;
     }
     fs::write(dir.join("index.txt"), index)?;
-    println!("release symbols (keep locally): {}", dir.display());
+    println!("keep the .symbols folder beside the output on this machine");
     Ok(())
 }

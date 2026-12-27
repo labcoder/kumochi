@@ -229,6 +229,9 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
         std::fs::create_dir(&args.out)
             .context("creating the output folder, which must not exist")?;
     }
+    let archive = (args.mode == Mode::Beta)
+        .then(|| crate::symbols::create(&args.out))
+        .transpose()?;
     let features = args.features();
     let version = build_version()?;
     let built = build(features, args.mode)?;
@@ -275,8 +278,8 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
     if constraint.is_some() {
         speech::verify(&brain_app, &args.identity, team)?;
     }
-    if args.mode == Mode::Beta {
-        symbols::archive(&args.out, built, &shell_app, &brain_app)?;
+    if let Some(dir) = archive {
+        symbols::archive(&dir, built, &shell_app, &brain_app)?;
     }
     let mut brain_run = Command::new(brain_app.join(format!("Contents/MacOS/{BRAIN_EXE}")));
     launch(&mut brain_run, LAUNCH_WAIT)?;
@@ -892,6 +895,9 @@ fn build(features: Option<&'static str>, mode: Mode) -> Result<Vec<(String, Path
             .context("Cargo's metadata")?;
     let mut command = Command::new(cargo);
     command.args(shipped.args());
+    if mode == Mode::Beta {
+        command.args(crate::symbols::PROFILE);
+    }
     let shown = features.map_or_default(|list| format!(" --features {list}"));
     let profile = mode.build_profile();
     let identity = mode.identity_feature();

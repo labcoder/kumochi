@@ -105,19 +105,30 @@ fn a_startup_exit_is_logged_once_even_if_the_handshake_retries() {
     let dir = crate::scratch::dir("startup-exit");
     let subscriber =
         crate::logging::file_subscriber(&dir, kumochi_protocol::constants::SHELL_LOG).unwrap();
-    let mut outcomes = std::iter::repeat_with(|| LinkError::NoBrain)
-        .take(3)
-        .chain([LinkError::NotOurBrain]);
+    let mut outcomes = [
+        LinkError::NoBrain,
+        LinkError::NoBrain,
+        LinkError::NoBrain,
+        LinkError::BuildMismatch,
+        LinkError::NoBrain,
+        LinkError::NoBrain,
+        LinkError::NotOurBrain,
+    ]
+    .into_iter();
+    let mut exits = [0xc000_0005_u32.cast_signed(), 75].into_iter();
     let result = tracing::subscriber::with_default(subscriber, || {
         super::detached::connect_with(
             Instant::now() + Duration::from_secs(5),
             || false,
             |_| panic!("not quitting"),
             |_| Err(outcomes.next().unwrap()),
-            || Ok(|| Some(0xc000_0005_u32.cast_signed())),
+            || {
+                let code = exits.next().unwrap();
+                Ok(move || Some(code))
+            },
         )
     });
-    assert!(matches!(result, Err(LinkError::NotOurBrain)));
+    assert!(matches!(result, Err(LinkError::Busy)));
     let log: String = fs::read_dir(&dir)
         .unwrap()
         .map(|entry| fs::read_to_string(entry.unwrap().path()).unwrap())
@@ -127,6 +138,7 @@ fn a_startup_exit_is_logged_once_even_if_the_handshake_retries() {
             .count(),
         1
     );
+    assert!(log.contains("brain exited during startup code=0x0000004b"));
 }
 
 #[cfg(all(not(target_os = "macos"), debug_assertions))]

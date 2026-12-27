@@ -134,11 +134,8 @@ fn each_main_hook_leaves_one_private_stack_and_never_the_payload() {
             assert!(text.len() < 1024);
             assert!(text.starts_with(&format!("panic-v1 {name} unix-ms=")));
             assert!(text.contains(BUILD_ID) && text.contains(std::env::consts::ARCH));
-            if let Some(id) = native::Image::current().symbols() {
-                assert!(text.lines().any(|line| line == format!("image={id}")));
-            } else {
-                assert!(cfg!(windows) && !text.contains("image="));
-            }
+            let id = native::Image::current().symbols().expect("test image ID");
+            assert!(text.contains(&format!("\nimage={id}\n")));
             assert!(text.contains("tests.rs:"));
             let stack = text.lines().last().unwrap().strip_prefix("stack ").unwrap();
             assert!((1..=32).contains(&stack.split_whitespace().count()));

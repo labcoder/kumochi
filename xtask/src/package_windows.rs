@@ -68,6 +68,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<PathBuf> {
 }
 
 fn package(root: &Path, output: &Path) -> Result<Sizes> {
+    let symbols = crate::symbols::create(output)?;
     let mut args = vec!["build", "--locked", "--release", "--target", TARGET];
     args.extend(
         SHIPPED_PACKAGES
@@ -81,6 +82,7 @@ fn package(root: &Path, output: &Path) -> Result<Sizes> {
     let status = Command::new(cargo)
         .current_dir(root)
         .args(shipped.args())
+        .args(crate::symbols::PROFILE)
         .arg("--target-dir")
         .arg(&cache)
         .status()
@@ -99,7 +101,7 @@ fn package(root: &Path, output: &Path) -> Result<Sizes> {
         crate::windows_imports::check(name, &String::from_utf8_lossy(&listing.stdout))?;
     }
     let pairs = IMAGES.map(|(built, name)| (images.join(built), output.join(name)));
-    crate::symbols::archive(output, pairs)?;
+    crate::symbols::archive(&symbols, pairs)?;
 
     let installer = format!("{DISPLAY_NAME}-Setup.exe");
     let status = Command::new("makensis.exe")

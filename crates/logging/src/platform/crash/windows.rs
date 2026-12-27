@@ -4,7 +4,6 @@ use windows_sys::Win32::System::Diagnostics::Debug::{
     IMAGE_DIRECTORY_ENTRY_DEBUG, IMAGE_NT_HEADERS64, ReadProcessMemory, RtlCaptureStackBackTrace,
 };
 use windows_sys::Win32::System::Memory::{MEMORY_BASIC_INFORMATION, VirtualQuery};
-use windows_sys::Win32::System::ProcessStatus::{K32GetModuleInformation, MODULEINFO};
 use windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW;
 use windows_sys::Win32::System::SystemServices::{IMAGE_DOS_HEADER, IMAGE_NT_SIGNATURE};
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
@@ -67,18 +66,7 @@ impl Image {
         }
         // SAFETY: this pseudo-handle names only the current process and needs no cleanup.
         let process = unsafe { GetCurrentProcess() };
-        let mut module = MODULEINFO::default();
-        let len = u32::try_from(size_of::<MODULEINFO>()).ok()?;
-        let handle = std::ptr::without_provenance_mut(self.base);
-        // SAFETY: the executable stays loaded, and module is writable for len bytes.
-        if unsafe { K32GetModuleInformation(process, handle, &raw mut module, len) } == 0 {
-            return None;
-        }
-        let limit = usize::try_from(module.SizeOfImage).ok()?;
         let read = |rva: usize, bytes: &mut [u8]| {
-            if rva.checked_add(bytes.len())? > limit {
-                return None;
-            }
             let address = std::ptr::without_provenance(self.base.checked_add(rva)?);
             let mut count = 0;
             // SAFETY: Windows checks the source range. The slice and count are separate live outputs.
@@ -102,6 +90,7 @@ impl Image {
         if word(pe)? != usize::try_from(IMAGE_NT_SIGNATURE).ok()? {
             return None;
         }
+        let limit = word(pe + offset_of!(IMAGE_NT_HEADERS64, OptionalHeader.SizeOfImage))?;
         let debug = pe.checked_add(
             offset_of!(IMAGE_NT_HEADERS64, OptionalHeader.DataDirectory)
                 + usize::from(IMAGE_DIRECTORY_ENTRY_DEBUG) * size_of::<IMAGE_DATA_DIRECTORY>(),
@@ -112,7 +101,7 @@ impl Image {
         if start == 0 || start.checked_add(size)? > limit {
             return None;
         }
-        for i in 0..size / width {
+        for i in 0..(size / width).min(32) {
             let entry = start.checked_add(i * width)?;
             if word(entry + offset_of!(IMAGE_DEBUG_DIRECTORY, Type))?
                 != usize::try_from(IMAGE_DEBUG_TYPE_CODEVIEW).ok()?
@@ -121,7 +110,9 @@ impl Image {
             }
             let rva = word(entry + offset_of!(IMAGE_DEBUG_DIRECTORY, AddressOfRawData))?;
             let mut cv = [0; 24];
-            if word(entry + offset_of!(IMAGE_DEBUG_DIRECTORY, SizeOfData))? < cv.len() {
+            if rva.checked_add(cv.len())? > limit
+                || word(entry + offset_of!(IMAGE_DEBUG_DIRECTORY, SizeOfData))? < cv.len()
+            {
                 return None;
             }
             read(rva, &mut cv)?;

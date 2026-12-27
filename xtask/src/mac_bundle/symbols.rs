@@ -6,7 +6,7 @@ use anyhow::{Context as _, Result, ensure};
 use super::{BRAIN_EXE, SIGN_WAIT, bounded, command};
 
 pub(super) fn archive(
-    out: &Path,
+    dir: &Path,
     built: Vec<(String, PathBuf)>,
     shell: &Path,
     brain: &Path,
@@ -15,7 +15,7 @@ pub(super) fn archive(
         let app = if name == BRAIN_EXE { brain } else { shell };
         (path, app.join("Contents/MacOS").join(name))
     });
-    crate::symbols::archive(out, images)
+    crate::symbols::archive(dir, images)
 }
 
 pub(crate) fn copy_symbols(built: &Path, exe: &Path) -> Result<(String, String)> {
@@ -67,7 +67,7 @@ mod tests {
     #[ignore = "needs both unsigned release binaries and dSYMs in target/release; cargo test -p xtask release_symbols -- --ignored"]
     fn release_symbols_only_index_matching_executables_in_a_private_sibling() {
         use crate::mac_bundle::{BRAIN_EXE, NSH_BIN};
-        use crate::symbols::archive;
+        use crate::symbols::{archive, create};
         use std::os::unix::fs::MetadataExt as _;
         use std::path::Path;
 
@@ -77,14 +77,20 @@ mod tests {
         let brain = release.join(BRAIN_EXE);
         let out = root.join("beta");
         std::fs::create_dir(&out).unwrap();
-        archive(&out, [&shell, &brain].map(|exe| (exe.clone(), exe.clone()))).unwrap();
+        let saved = create(&out).unwrap();
+        assert_eq!(saved, root.join("beta.symbols"));
+        assert!(create(&out).is_err());
+        archive(
+            &saved,
+            [&shell, &brain].map(|exe| (exe.clone(), exe.clone())),
+        )
+        .unwrap();
         assert!(out.read_dir().unwrap().next().is_none());
-        let saved = root.join("beta.symbols");
         assert_eq!(saved.metadata().unwrap().mode() & 0o777, 0o700);
         assert!(!saved.join(format!("{NSH_BIN}.dSYM")).is_symlink());
         assert!(saved.join("index.txt").is_file());
-        assert!(archive(&out, [(shell.clone(), shell.clone())]).is_err());
-        let error = archive(&root.join("wrong"), [(shell, brain)]).unwrap_err();
+        let wrong = create(&root.join("wrong")).unwrap();
+        let error = archive(&wrong, [(shell, brain)]).unwrap_err();
         assert!(error.to_string().contains("don't match"));
         assert!(!root.join("wrong.symbols/index.txt").exists());
     }
