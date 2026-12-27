@@ -206,7 +206,16 @@ fn stage(images: &Path, root: &Path, output: &Path) -> Result<u64> {
         installed += fs::copy(root.join(source), output.join(shipped))
             .with_context(|| format!("staging {source}"))?;
     }
-    Ok(installed)
+    checked_core_bytes(installed)
+}
+
+fn checked_core_bytes(bytes: u64) -> Result<u64> {
+    const LIMIT: u64 = 50_000_000;
+    ensure!(
+        bytes < LIMIT,
+        "installed core is {bytes} bytes; it must be under {LIMIT} bytes"
+    );
+    Ok(bytes)
 }
 
 fn is_release(bytes: &[u8]) -> bool {
@@ -347,6 +356,15 @@ mod tests {
         assert_eq!(shell, b"Kumochi instance\0shell");
         assert_eq!(installed.expect("staged"), 22 + 16 + documents);
         assert_eq!(staged, 22 + 16 + documents);
+    }
+
+    #[test]
+    fn the_installed_core_must_be_under_50_million_bytes() {
+        assert_eq!(super::checked_core_bytes(49_999_999).unwrap(), 49_999_999);
+        for bytes in [50_000_000, 50_000_001] {
+            let error = super::checked_core_bytes(bytes).unwrap_err();
+            assert!(error.to_string().contains(&bytes.to_string()));
+        }
     }
 
     /// Setup installs each document as checked out: Git's line-ending rules pin them to LF, so the
