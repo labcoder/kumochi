@@ -3,7 +3,7 @@
 
 use std::future::{Future, pending};
 use std::io;
-use std::os::fd::{AsRawFd as _, OwnedFd};
+use std::os::fd::{AsRawFd as _, BorrowedFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::thread;
 use std::time::Instant;
@@ -40,16 +40,19 @@ impl Seat {
         parent_code::guest(&self.parent)
     }
 
-    pub(super) fn speech_lock_path(&self) -> io::Result<std::path::PathBuf> {
-        use std::os::fd::BorrowedFd;
-        use std::os::unix::ffi::OsStrExt as _;
-
+    pub(super) fn speech_lock(&self) -> io::Result<BorrowedFd<'_>> {
         if self.role != LeafRole::Speech {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         // SAFETY: admission checked the inherited regular file, held until process exit.
-        let lock = unsafe { BorrowedFd::borrow_raw(LOCK_FD) };
-        let name = rustix::fs::getpath(lock)?;
+        Ok(unsafe { BorrowedFd::borrow_raw(LOCK_FD) })
+    }
+
+    #[cfg(speech_leaf_fixture)]
+    pub(super) fn speech_lock_path(&self) -> io::Result<std::path::PathBuf> {
+        use std::os::unix::ffi::OsStrExt as _;
+
+        let name = rustix::fs::getpath(self.speech_lock()?)?;
         Ok(std::ffi::OsStr::from_bytes(name.to_bytes()).into())
     }
 }

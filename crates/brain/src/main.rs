@@ -94,7 +94,7 @@ fn route(mut args: impl Iterator<Item = OsString>) -> Route {
         Some(arg) if arg == SCREEN_WORKER => Route::Screen,
         #[cfg(draw_replay)]
         Some(arg) if arg == kumochi_brain::SCREEN_MARKS_WORKER => Route::ScreenMarks,
-        Some(arg) if arg == SPEECH_WORKER => speech_route(platform::speech_mode(), args),
+        Some(arg) if arg == SPEECH_WORKER => speech_route(platform::speech_entry_mode(), args),
         #[cfg(speech_leaf_fixture)]
         Some(arg) if arg == kumochi_brain::platform::speech_fixture::CHECK_ARG => {
             use kumochi_brain::platform::speech_fixture::DECODE_ARG;

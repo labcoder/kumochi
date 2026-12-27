@@ -32,7 +32,7 @@ fn token(pid: u32, version: u32) -> AuditToken {
 }
 
 fn transcript(
-    parent: u32,
+    (parent, role): (u32, LeafRole),
     reply: &[u8],
     peer: impl FnMut(&UnixStream) -> io::Result<AuditToken>,
     verify: impl FnOnce(&AuditToken) -> bool,
@@ -45,10 +45,13 @@ fn transcript(
     let scratch = crate::scratch::dir("leaf-transcript");
     let seat = exchange(
         Channel::new(leaf, Instant::now() + BOUND),
-        (parent, ROLE),
+        (parent, role),
         NONCE,
         peer,
-        || Ok(package(&scratch, "Test.app")),
+        || {
+            assert_eq!(role, LeafRole::Speech);
+            Ok(package(&scratch, "Test.app"))
+        },
         verify,
         terminal,
     );
@@ -69,7 +72,7 @@ pub(in crate::platform::macos) fn refusal_after_parent_event(
 ) -> Box<dyn FnOnce()> {
     let pid = decision.pid();
     let (result, out) = transcript(
-        pid,
+        (pid, ROLE),
         &grant(NONCE, ROLE, LAUNCH),
         |_| Ok(token(pid, 1)),
         |_| {
@@ -114,7 +117,7 @@ fn wrong_or_unreadable_peer_never_reaches_code_validation() {
     ] {
         let mut who = Some(who);
         let (seat, out) = transcript(
-            PARENT,
+            (PARENT, ROLE),
             &grant(NONCE, ROLE, LAUNCH),
             |_| who.take().expect("refused after the first observation"),
             |_| panic!("an unverified peer reaches the code check"),
@@ -133,9 +136,9 @@ fn code_nonce_role_build_and_record_shape_must_all_agree() {
     wrong[1][17] = 2; // another role
     wrong[2][26] ^= 1; // another build
     wrong[3][0] = 1; // a Hello isn't an Admit
-    let rejects = |reply: &[u8], signed| {
+    let rejects = |role, reply: &[u8], signed| {
         let (seat, out) = transcript(
-            PARENT,
+            (PARENT, role),
             reply,
             |_| Ok(token(PARENT, 1)),
             |_| signed,
@@ -144,12 +147,14 @@ fn code_nonce_role_build_and_record_shape_must_all_agree() {
         assert_eq!(seat, Err(Refusal::Unverified));
         only_hello(&out);
     };
-    rejects(&record, false);
-    for record in wrong {
-        rejects(&record, true);
+    for role in [LeafRole::Speech, LeafRole::Screen] {
+        rejects(role, &grant(NONCE, role, LAUNCH), false);
     }
-    rejects(&[], true);
-    rejects(&record[..record.len() - 1], true);
+    for record in wrong {
+        rejects(ROLE, &record, true);
+    }
+    rejects(ROLE, &[], true);
+    rejects(ROLE, &record[..record.len() - 1], true);
 }
 
 #[test]
@@ -167,7 +172,7 @@ fn the_last_look_requires_the_same_live_execution() {
     ] {
         let mut tokens = [Ok(token(PARENT, 1)), later].into_iter();
         let (seat, out) = transcript(
-            PARENT,
+            (PARENT, ROLE),
             &record,
             |_| tokens.next().unwrap(),
             |_| true,
