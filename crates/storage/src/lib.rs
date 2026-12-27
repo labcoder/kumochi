@@ -25,6 +25,28 @@ compile_error!(
 #[cfg(any(test, feature = "test-support"))]
 pub use pause::{pause_after_check, paused};
 pub use platform::Untrusted;
+
+/// The complete set of panic records in an edition's logs folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PanicFile {
+    /// The window process.
+    Shell,
+    /// The main background process, never its helpers.
+    Brain,
+}
+
+impl PanicFile {
+    /// Maximum bytes in one complete record.
+    pub const MAX_BYTES: usize = 1023;
+
+    /// A reserved basename, outside the daily log rotation.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Shell => "shell-panic.txt",
+            Self::Brain => "brain-panic.txt",
+        }
+    }
+}
 #[cfg(all(target_os = "macos", debug_assertions))]
 pub use platform::macos::apart_from_support;
 #[cfg(target_os = "macos")]
@@ -53,8 +75,8 @@ pub use platform::windows::{
     hold_or_create_plain, hold_plain, keep_model_final, known_folder, local_app_data, mark,
     mark_len, marker, model_file, model_final, new_owner_only_dir, open_model_write,
     owner_only_dir, private_dir, product_folder, publish_model, remove_model_file,
-    remove_model_tree, remove_tree, resume_model_write, roaming_app_data, unmark, user_sid,
-    validate_model_path,
+    remove_model_tree, remove_tree, resume_model_write, roaming_app_data, save_panic, unmark,
+    user_sid, validate_model_path,
 };
 #[cfg(all(windows, any(test, feature = "test-support")))]
 pub use platform::windows::{DaclEntry, dacl_entries, dacl_sddl, set_dacl, set_junction};

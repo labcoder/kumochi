@@ -17,3 +17,12 @@ Kumochi runs as two processes: the window you see and a background process that 
   reconnects.
 - An unrelated second window crash may clear up to four visible overlay drawings to stop a
   crash loop; their history is kept.
+
+## Crash records
+
+Kumochi can save a crash record only when it notices the failure itself. Not every crash
+leaves one. Kumochi sends nothing. To see the files, choose **Settings → Privacy → Open folder**,
+then open **logs**. The window and the background process each keep at most one record
+(`shell-panic.txt` and `brain-panic.txt`). It lists the time, versions, which program stopped
+and where it failed in the code, not your conversations or screenshots. **Delete everything**
+removes both records.

@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use time::{Date, OffsetDateTime};
 use tracing_subscriber::field::RecordFields;
@@ -286,16 +286,28 @@ impl Drop for Entered {
 
 impl<L: Log> Writer<L> {
     pub(crate) fn panic_at(&self, at: Option<&Location<'_>>) {
+        self.panic_with(at, |_| true);
+    }
+
+    pub(crate) fn panic_with(&self, at: Option<&Location<'_>>, record: impl FnOnce(&L) -> bool) {
         let cell = &self.0;
         let Some(_entered) = Entered::enter() else {
             cell.counts.add(Count::PanicOmitted, 1);
             return;
         };
-        if cell.stop.load(Ordering::Acquire) || cell.refused.load(Ordering::Acquire) {
-            cell.counts.add(Count::PanicOmitted, 1);
-            return;
+        let by = Instant::now() + Duration::from_millis(50);
+        let mut current = cell.current.try_lock();
+        while matches!(current, Err(TryLockError::WouldBlock))
+            && !cell.stop.load(Ordering::Acquire)
+            && !cell.refused.load(Ordering::Acquire)
+            && Instant::now() < by
+        {
+            let left = by.saturating_duration_since(Instant::now());
+            thread::sleep(Duration::from_millis(1).min(left));
+            current = cell.current.try_lock();
         }
-        let Some(current) = cell.current() else {
+        let Ok(current) = current else {
+            cell.counts.add(Count::PanicOmitted, 1);
             return;
         };
         if current.state != State::Open
@@ -306,10 +318,10 @@ impl<L: Log> Writer<L> {
             return;
         }
         if let Some(log) = &current.log {
-            let location = at.map_or_else(
-                || "unknown".to_owned(),
-                |at| format!("{}:{}", at.file(), at.line()),
-            );
+            if !record(log) {
+                cell.counts.add(Count::Write, 1);
+            }
+            let location = crate::platform::location(at);
             if log
                 .append(format!("panic location={location}\n").as_bytes())
                 .is_err()

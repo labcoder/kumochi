@@ -39,13 +39,7 @@ pub enum LoggingError {
 pub fn init(prefix: &str) -> Result<(), LoggingError> {
     let dir = crate::platform::logging_data_dir()?.join(kumochi_protocol::constants::LOGS_DIR);
     tracing::subscriber::set_global_default(file_subscriber(&dir, prefix)?)?;
-    // The payload can hold any value an assertion printed, so only the location is logged.
-    std::panic::set_hook(Box::new(|info| {
-        let at = info
-            .location()
-            .map(|l| format!("{}:{}", l.file(), l.line()));
-        tracing::error!(location = at.as_deref().unwrap_or("unknown"), "panic");
-    }));
+    kumochi_logging::platform::install_panic_hook(Some((&dir, prefix)));
     Ok(())
 }
 

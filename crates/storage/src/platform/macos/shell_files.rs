@@ -299,6 +299,50 @@ impl Write for &AdmittedLog {
 }
 
 impl AdmittedLog {
+    /// Replaces a panic record beside this log, only while the log is still named.
+    ///
+    /// # Errors
+    /// Refuses a retired log, unsafe file or directory, oversize record or failed write.
+    pub fn save_panic(&self, role: crate::PanicFile, bytes: &[u8]) -> Result<(), AcquisitionError> {
+        let dirs = &self.directories;
+        let folder = dirs.last()?;
+        let parent = dirs.private_start + 1;
+        if bytes.len() > crate::PanicFile::MAX_BYTES {
+            return Err(Untrusted::Unsafe.into());
+        }
+        named(folder, &self.name, &self.identity)?;
+        #[cfg(any(test, feature = "test-support"))]
+        crate::pause::paused(Path::new(
+            self.name.to_str().map_err(|_| Untrusted::Unsafe)?,
+        ));
+        let target = basename(role.name())?;
+        let temp = basename(&role.name().replace(".txt", ".tmp"))?;
+        let mut file = dirs.open_private(parent, &temp, libc::O_WRONLY, true)?;
+        file.set_len(0)
+            .and_then(|()| file.write_all(bytes))
+            .map_err(|error| AcquisitionError::Open(error.kind()))?;
+        match dirs.open_private(parent, &target, libc::O_RDONLY, false) {
+            Ok(_) | Err(AcquisitionError::Open(io::ErrorKind::NotFound)) => {}
+            Err(error) => return Err(error),
+        }
+        let live = named(folder, &self.name, &self.identity);
+        named(
+            folder,
+            &temp,
+            &protected::inspect_object(&file, dirs.user, ObjectKind::Regular)?,
+        )?;
+        if let Err(retired) = live {
+            super::private::unlink(folder, &temp, 0)?;
+            return Err(retired.into());
+        }
+        let fd = folder.as_raw_fd();
+        // SAFETY: the logs directory is held and both names are fixed, terminated basenames.
+        if unsafe { libc::renameat(fd, temp.as_ptr(), fd, target.as_ptr()) } != 0 {
+            return Err(AcquisitionError::Open(io::Error::last_os_error().kind()));
+        }
+        Ok(())
+    }
+
     fn open(
         directories: &Arc<Directories>,
         name: CString,

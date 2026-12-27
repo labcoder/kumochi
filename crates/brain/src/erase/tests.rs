@@ -590,6 +590,23 @@ fn the_maintenance_sweep_empties_logs_without_invalidating_shell_admission() {
     shell_lock.check().expect("the next READY still passes");
     assert!(logs.is_dir(), "the admitted directory is still named");
     assert_eq!(names(&logs), Vec::<String>::new(), "no old log survives");
+    let name = "erase-racing-shell.2000-01-01.log";
+    let shell_log = storage.append_log(name).unwrap();
+    let swept = logs.join(name);
+    kumochi_storage::pause_after_check(
+        name.into(),
+        Box::new(move || fs::remove_file(swept).unwrap()),
+    );
+    assert!(
+        shell_log
+            .save_panic(kumochi_storage::PanicFile::Shell, b"record")
+            .is_err()
+    );
+    assert_eq!(
+        names(&logs),
+        Vec::<String>::new(),
+        "no staged record survives"
+    );
     let fresh_log = shell_lock
         .open_logs()
         .expect("the new brain's log namespace")
@@ -621,6 +638,9 @@ fn the_maintenance_sweep_empties_logs_without_invalidating_shell_admission() {
 #[test]
 fn a_complete_erase_leaves_only_the_held_locks() {
     let fixture = profile_in_use("erase-complete");
+    for name in ["shell-panic.txt", "brain-panic.txt", "brain-panic.tmp"] {
+        fs::write(fixture.local.join(LOGS_DIR).join(name), b"record").expect("panic file");
+    }
     let roaming = fixture.roaming();
     let _parent = platform::hold_chain(fixture.scratch.dir()).expect("checked ancestor chain");
     #[cfg_attr(

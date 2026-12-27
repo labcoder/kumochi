@@ -40,7 +40,18 @@ impl Logger {
                     .map_err(|_| StartError::Subscriber)
             })?;
         let writer = owner.writer();
-        std::panic::set_hook(Box::new(move |info| writer.panic_at(info.location())));
+        let record = super::crash::Recorder::new(prefix);
+        std::panic::set_hook(Box::new(move |info| {
+            if let Some(record) = &record {
+                writer.panic_with(info.location(), |log| {
+                    record.write(info.location(), |role, bytes| {
+                        log.save_panic(role, bytes).is_ok()
+                    })
+                });
+            } else {
+                writer.panic_at(info.location());
+            }
+        }));
         Ok(Self { owner })
     }
 

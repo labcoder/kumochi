@@ -61,7 +61,7 @@ pub fn init(prefix: &str) -> Result<(), LoggingError> {
     crate::platform::product_folder(&data).map_err(LoggingError::Folder)?;
     let dir = data.join(kumochi_protocol::constants::LOGS_DIR);
     tracing::subscriber::set_global_default(file_subscriber(&dir, prefix)?)?;
-    install_panic_hook();
+    kumochi_logging::platform::install_panic_hook(Some((&dir, prefix)));
     Ok(())
 }
 
@@ -105,11 +105,5 @@ pub fn file_subscriber(dir: &Path, prefix: &str) -> Result<impl Subscriber, Init
 
 /// Replaces the default panic output, which prints the payload, with the location alone.
 pub fn install_panic_hook() {
-    // The payload can hold any value an assertion printed, so only the location is logged.
-    std::panic::set_hook(Box::new(|info| {
-        let at = info
-            .location()
-            .map(|l| format!("{}:{}", l.file(), l.line()));
-        tracing::error!(location = at.as_deref().unwrap_or("unknown"), "panic");
-    }));
+    kumochi_logging::platform::install_panic_hook(None);
 }

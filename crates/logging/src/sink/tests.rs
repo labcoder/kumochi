@@ -467,6 +467,37 @@ fn record_debug_and_errors_do_not_expose_content_or_foreign_error_text() {
 }
 
 #[test]
+fn a_panic_waits_out_a_brief_append_but_not_a_stuck_writer() {
+    for stuck in [false, true] {
+        let fixture = Arc::new(Fixture::default());
+        let (writer, _receiver) = ingress(&fixture, 1);
+        let held = writer.0.current.lock().unwrap();
+        let hook = writer.clone();
+        let (send, done) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            send.send(()).unwrap();
+            let mut recorded = false;
+            hook.panic_with(None, |_| {
+                recorded = true;
+                true
+            });
+            send.send(()).unwrap();
+            recorded
+        });
+        done.recv_timeout(WAIT).unwrap();
+        if stuck {
+            done.recv_timeout(WAIT).expect("the hook must give up");
+        } else {
+            thread::sleep(Duration::from_millis(3));
+        }
+        drop(held);
+        assert_eq!(worker.join().unwrap(), !stuck);
+        assert_eq!(writer.statistics().get(Count::PanicOmitted), usize::from(stuck));
+        assert_eq!(fixture.bytes.lock().unwrap().is_empty(), stuck);
+    }
+}
+
+#[test]
 fn panic_output_is_location_only_and_recursion_does_not_clear_the_outer_guard() {
     let fixture = Arc::new(Fixture::default());
     let (writer, _receiver) = ingress(&fixture, 1);

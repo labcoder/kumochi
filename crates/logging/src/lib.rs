@@ -1,6 +1,6 @@
 //! Kumochi's file logger over admitted storage, for any process that holds that storage: a
-//! bounded queue, one writer thread and `<prefix>.<date>.log` files, seven kept. A panic logs its
-//! location only, written synchronously.
+//! bounded queue, one writer thread and `<prefix>.<date>.log` files, seven kept. The shell and
+//! brain also share a bounded, synchronous record of fatal Rust panics.
 //!
 //! Content (prompts, transcripts, screen text, images, tool arguments) is never logged, so nothing
 //! needs redacting after the fact. Secrets are `kumochi_protocol::Secret`s and print as `***`.
