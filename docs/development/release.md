@@ -9,7 +9,9 @@ release build of the shell and brain.
 
 `package-windows` and `mac-bundle --beta` need **two new directories**. Given
 `--out target/beta` on Mac or `target/beta` on Windows, the second is
-`target/beta.symbols`. Choose a local, private parent outside any sync service.
+`target/beta.symbols`. Choose a local parent outside any sync service.
+Windows creates the symbols directory with the parent's default permissions;
+Mac creates it with mode `0700`. Neither reuses an existing directory.
 Keep that sibling on the release machine for as long as anyone runs the build,
 including across `cargo clean` (move it out of `target` first). Treat failed runs
 as incomplete and retry with a fresh name.
