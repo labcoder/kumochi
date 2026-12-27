@@ -769,12 +769,7 @@ async fn only_a_submission_build_binds_the_greeted_pairs_key_slot() {
             })
         };
         let mut replies = greeter.control_until(reply).await;
-        if cfg!(target_os = "macos")
-            && cfg!(debug_assertions)
-            && cfg!(feature = "first-light")
-            && cfg!(feature = "key-submission-acceptance")
-            && ProductIdentity::ACTIVE == ProductIdentity::DEV
-        {
+        if cfg!(target_os = "macos") {
             assert_eq!(replies.pop(), outcome(KeyCheckOutcome::ReadyToSubmit));
             greeter
                 .send_control(&ControlToBrain::Connection(

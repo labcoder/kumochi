@@ -12,12 +12,11 @@ requires its own notary credentials ([Notarization](#notarization)).
 Both carry the [shell](shell-nsh.md), which starts the brain nested in its own bundle. With
 `--first-light` it also builds the brain's and the shell's default-off
 `first-light` features, which add the offline drawing replay; that flag is refused with
-`--beta`. Dev and Release both use [verified key entry](accounts.md). Neither
-`--key-paste` nor `--key-submission` is needed.
+`--beta`. Dev and Release both use [verified key entry](accounts.md).
 
 ```text
 cargo xtask mac-bundle [--beta
-                        | [--first-light [--key-paste | --key-submission]] [--live-budget=<count>]
+                        | [--first-light] [--live-budget=<count>]
                         | [--speech-leaf-fixture] [--speech-libraries <dir>]]
                        --identity <sha1> --shell-profile <file> --brain-profile <file> --out <new-dir>
 ```
@@ -54,7 +53,7 @@ and signed by hand, since `mac-bundle` refuses a mixed one.
 and Release, never Gate. The shell's start and its right to own a brain, the brain's start, the
 Keychain items and the Input Monitoring grant tile all ask it.
 
-Kumochi's test switches stay out of Release. First light, key paste and the storage test hooks don't compile
+Kumochi's test switches stay out of Release. First light and the storage test hooks don't compile
 in a release build, and the `KUMOCHI_*` test variables and `--live-budget` do nothing or are
 refused. The one exception is `--quit-after-ms`, which works as it does on Windows, where the
 installer check needs it.
@@ -68,10 +67,10 @@ reach both until one of them is changed. The menu bar item's tooltip names its e
 
 In plain Dev, `--speech-libraries <dir>` stages the pinned pair without selecting a fixture
 feature or enabling speech. Omit it to stage no libraries. Like the fixture, the pair excludes
-`--beta`, `--first-light`, `--key-paste`, `--key-submission` and `--live-budget`.
+`--beta`, `--first-light` and `--live-budget`.
 
 `--speech-leaf-fixture` alone selects the brain's default-off `speech-leaf-fixture` feature
-in a debug Dev bundle. It excludes `--beta`, `--first-light`, `--key-paste`, `--key-submission` and
+in a debug Dev bundle. It excludes `--beta`, `--first-light` and
 `--live-budget`. It does not change provisioning, bundle identity, hardened runtime or the
 bare brain's exit-69 check. It is not a distribution mode.
 
@@ -180,27 +179,25 @@ the omission variation outside the product: there is no option to weaken signing
    Require no successful reply, exit 70, confirmed reap and a free lock. An earlier
    refusal, a timeout or a failed test alone does not prove enforcement.
 
-## First-light Anthropic API key check
+## Anthropic API key check
 
 Use a fresh test profile. The Mac has no [Claude Code subscription host](claude-code.md).
 
 ```sh
-cargo xtask mac-bundle --first-light \
+cargo xtask mac-bundle \
   --identity "$IDENTITY" --shell-profile "$SHELL_PROFILE" \
   --brain-profile "$BRAIN_PROFILE" --out "$NEW_DIR"
 ```
 
-1. Require a successful build that prints `first-light API-key paste: enabled`.
-   The line does not confirm Keychain access or provider acceptance.
-2. Launch that signed Dev bundle. In Welcome or **Settings → Connections → Anthropic API key**,
+1. Launch the signed Dev bundle. In Welcome or **Settings → Connections → Anthropic API key**,
    try a deliberately invalid short string. Enter should empty the field and explain the
    refusal without a provider request. The field keeps focus unless you move it.
-3. Only for an approved live check, the person doing the check enters their own
+2. Only for an approved live check, the person doing the check enters their own
    workspace-scoped key. Submit checks it before saving. Wait for **Verified**; a
    refusal must leave any old key unchanged. Relaunching causes a separate provider check.
    The [Keychain adapter](accounts.md#anthropic-api-key)
    requests no UI: stop on a runtime Keychain prompt. A build-time signing prompt is separate.
-4. In Settings choose **Disconnect** and confirm. This removes the saved key locally,
+3. In Settings choose **Disconnect** and confirm. This removes the saved key locally,
    not at the provider.
 
 ## How the bundle is built
@@ -305,12 +302,7 @@ flowchart LR
 - **First-light mode.** `--first-light` changes only the build: `cargo build` gets
   `--features kumochi-brain/first-light,kumochi-shell-nsh/first-light`, and the profiles,
   signing, K-8 checks and launch check are the Dev mode's. It adds the debug-only drawing replay
-  and the draw timing flag, never in a beta. `--key-paste` adds
-  `kumochi-shell-nsh/key-paste-acceptance` to that list and changes nothing else; it is refused
-  without `--first-light` or when given twice.
-  Instead of `--key-paste`, `--key-submission` adds `key-submission-acceptance`
-  to the brain and NativeShell, which forwards it to shell-core. It requires
-  `--first-light`. These debug flags remain for compatibility; they don't select the key flow.
+  and the draw timing flag, never in a beta.
 - **Identity matrix.** Apple Development signing uses `ai.kumochi.dev.shell` and
   `ai.kumochi.dev.brain`, with the `ai.kumochi.dev.instance` shared Keychain group suffix.
   `--beta` uses Developer ID Application signing for `ai.kumochi.shell` and `ai.kumochi.brain`,

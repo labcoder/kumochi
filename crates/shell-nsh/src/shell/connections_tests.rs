@@ -292,8 +292,13 @@ fn connections_mount_lists_on_entry_and_settings_marks_failure() {
     let text = words(&empty);
     assert_eq!(
         text.iter().filter(|&&word| word == "Not connected").count(),
-        4
+        3
     );
+    assert!(text.contains(
+        &"Kumochi checks the key with Anthropic before saving it and each time Kumochi starts."
+    ));
+    assert!(text.contains(&"Submit"));
+    assert!(!text.contains(&"Paste"));
     for row in ["ChatGPT plan", "Claude plan", "Anthropic API key", "GitHub"] {
         assert!(text.contains(&row), "missing {row}");
     }
@@ -613,7 +618,6 @@ fn verified_entry_projects_the_authoritative_key_and_blocks_actions_while_saving
             claude_code: ClaudeCodeView::NotFound,
         },
     });
-    shell.connections.model.admit_key_entry_for_test();
     shell.connections_settle(now);
     let saved = shell.connections.last.inline.expect("inline entry");
     assert_eq!(saved.view, KeyView::Ready);
@@ -667,7 +671,6 @@ fn bind_key(shell: &mut Shell, owner: &Arc<()>, now: Instant) -> super::KeyBindi
     let visit = Visit::default();
     shell.connections_input(PANEL, Input::Enter(visit.clone()), now);
     shell.apply(key_row(KeyView::Missing));
-    shell.connections.model.admit_key_entry_for_test();
     shell.connections_settle(now);
     let (tx, rx) = async_channel::bounded(1);
     shell.connections_input(

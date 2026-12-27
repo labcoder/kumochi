@@ -200,9 +200,11 @@ fn a_native_flood_cannot_starve_the_link_or_its_quit() {
             "bind",
             "kumo",
             "peek copy",
+            "connections",
             "tasks",
             "kumo",
             "peek copy",
+            "connections",
             "tasks",
             "retire"
         ],

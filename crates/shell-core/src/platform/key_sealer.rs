@@ -28,15 +28,10 @@ impl KeySealer {
         return control.same_logon.map(Self::Windows);
         #[cfg(target_os = "macos")]
         {
-            use kumochi_protocol::constants::ProductIdentity;
+            use kumochi_protocol::constants::{AppleIds, ProductIdentity};
 
-            (cfg!(all(
-                debug_assertions,
-                feature = "first-light",
-                feature = "key-submission-acceptance"
-            )) && ProductIdentity::ACTIVE == ProductIdentity::DEV
-                && control.bound_control())
-            .then(|| Self::Mac(BoundControl(std::sync::Arc::downgrade(control))))
+            (AppleIds::admitted(ProductIdentity::ACTIVE).is_some() && control.bound_control())
+                .then(|| Self::Mac(BoundControl(std::sync::Arc::downgrade(control))))
         }
         #[cfg(not(any(windows, target_os = "macos")))]
         {

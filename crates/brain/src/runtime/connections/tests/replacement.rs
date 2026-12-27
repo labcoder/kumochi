@@ -53,7 +53,6 @@ pub(in crate::runtime) async fn verified_accounts(
     scratch: &Scratch,
 ) -> (Accounts, FakeStore, Scripted) {
     let (mut account, private, _) = custody(scratch).await;
-    account.connections.replacement.mode = KeyEntryMode::Verified;
     let script = peer(CATALOG);
     account
         .connections
