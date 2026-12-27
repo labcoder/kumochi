@@ -60,6 +60,20 @@ struct Ending {
     answer: Option<Reply>,
 }
 
+impl std::fmt::Debug for Ending {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let answer = self.answer.as_ref().map(|answer| match answer {
+            Ok(Some(_)) => "chosen",
+            Ok(None) => "cancelled",
+            Err(_) => "failed",
+        });
+        f.debug_struct("Ending")
+            .field("closing", &self.closing)
+            .field("answer", &answer)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Ending {
     fn request(&mut self, action: Option<Action>) {
         self.closing = true;
@@ -259,6 +273,20 @@ fn close_where(mut close: impl FnMut(&mut Open) -> bool) {
 mod tests {
     use super::*;
     use objc2_foundation::NSObject;
+
+    #[test]
+    fn debug_omits_the_waiting_path_and_error() {
+        for answer in [
+            Ok(Some(PathBuf::from("private.png"))),
+            Err("private".into()),
+        ] {
+            let ending = Ending {
+                answer: Some(answer),
+                ..Ending::default()
+            };
+            assert!(!format!("{ending:?}").contains("private"));
+        }
+    }
 
     #[test]
     fn a_close_cancels_a_waiting_choice_even_if_the_callback_never_ran() {
