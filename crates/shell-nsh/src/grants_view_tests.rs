@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 
-use kumochi_shell_core::grants::{Effect, Grants, Guide, Offer, Page, Route, Seen};
+use kumochi_shell_core::grants::{Effect, End, Grants, Guide, Offer, Page, Refused, Route, Seen};
 use nsh_core::desktop::WindowState;
 use nsh_core::element::{Component, Environment, NoEvent, Root, Scope, signal};
 use nsh_core::{ApproxTextEngine, Command, Core, EventKind, EventPayload, MountItem, Points, Size};
@@ -40,7 +40,7 @@ fn row(grants: &Grants) -> RowState {
 fn states() -> States {
     let refreshed = |answer| {
         let mut grants = Grants::new(&[Grant::Keys]);
-        let effects = grants.refresh();
+        let effects = grants.refresh(SETTINGS);
         read(&mut grants, &effects, answer);
         grants
     };
@@ -197,7 +197,71 @@ fn each_row_state_draws_its_line_and_buttons() {
     }
 }
 
+/// What the machine saw of a row that reads off decides its line, and every such line comes with
+/// the path and Open Settings. The keys' read can lag a grant until Kumochi reopens, so a row
+/// whose keys were lost for want of it never says it's still off: it keeps the plain line.
+/// Mutations: say "still off" for a row that needs a reopen; show Allow on a lost row; draw
+/// limited as allowed.
+#[test]
+fn an_off_row_says_what_was_seen_and_a_limited_one_says_so() {
+    let States { prompt, on, .. } = states();
+    let read_again = |grants: &mut Grants, access| {
+        let effects = grants.refresh(SETTINGS);
+        read(grants, &effects, Some(seen(access, Offer::Settings)));
+        row(grants)
+    };
+    let mut grants = Grants::new(&[Grant::Keys]);
+    assert_eq!(
+        read_again(&mut grants, Access::Limited).seen.access,
+        Access::Limited
+    );
+    let limited = row(&grants);
+    let lost = read_again(&mut grants, Access::Off);
+    let effects = grants.press(Grant::Keys, lost.revision, How::Settings);
+    let [Effect::Ask(attempt, ..)] = read(
+        &mut grants,
+        &effects,
+        Some(seen(Access::Off, Offer::Prompt)),
+    )[..] else {
+        panic!("one ask");
+    };
+    grants.asked(attempt, Ok(Route::Settings(Guide::List)));
+    grants.end(attempt, kumochi_shell_core::grants::End::NotNow);
+    let asked_askable = row(&grants);
+    let asked = RowState {
+        prompt: false,
+        ..asked_askable
+    };
+    let settings = |line| Face {
+        line: Some(line),
+        path: true,
+        waiting: false,
+        buttons: vec![(Button::OpenSettings, false)],
+    };
+    for (state, reopen, drawn) in [
+        (limited, false, settings(Text::GrantLimited)),
+        (lost, false, settings(Text::GrantLost)),
+        (lost, true, settings(Text::GrantLost)),
+        (asked, false, settings(Text::GrantAsked)),
+        (asked_askable, false, settings(Text::GrantAsked)),
+        (asked, true, settings(Text::GrantOff)),
+        (asked_askable, true, face(&keys(prompt))),
+        (on, false, face(&keys(on))),
+    ] {
+        assert_eq!(
+            face(&GrantRow {
+                grant: Grant::Keys,
+                state,
+                reopen,
+            }),
+            drawn,
+            "{state:?} reopen {reopen}"
+        );
+    }
+}
+
 thread_local! {
+    static DRAWN: std::cell::Cell<&'static [Grant]> = const { std::cell::Cell::new(SETTINGS) };
     static ASKED: RefCell<Vec<GrantPress>> = const { RefCell::new(Vec::new()) };
     static SCREENS: RefCell<Option<async_channel::Receiver<Screen>>> = const { RefCell::new(None) };
     static FIRST: RefCell<Option<Screen>> = const { RefCell::new(None) };
@@ -208,6 +272,7 @@ fn shown(rows: &[GrantRow], allowed: (u64, Option<Grant>)) -> Screen {
         grants: Arc::new(GrantsDisplay {
             rows: rows.to_vec(),
             allowed,
+            pane: ControlPane::default(),
         }),
         ..Screen::default()
     }
@@ -234,8 +299,96 @@ impl Component for Rows {
                 ASKED.with_borrow_mut(|asked| asked.push(press));
             })),
             nsh_core::element::stored(0),
+            DRAWN.get(),
         )
     }
+}
+
+fn texts(items: &[MountItem]) -> Vec<String> {
+    items
+        .iter()
+        .filter_map(|item| match item {
+            MountItem::Text { text, .. } => Some(text.text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Screen Recording's row shows in Settings and in Welcome with its own words, and a screen reader
+/// hears its own line once it's allowed. Mutations: leave the row without words; draw it only in
+/// Settings; say another row's line.
+#[test]
+fn the_screen_recording_row_shows_its_words_in_settings_and_welcome() {
+    let States { spent, .. } = states();
+    let screen = GrantRow {
+        grant: Grant::Screen,
+        state: spent,
+        reopen: false,
+    };
+    let app = kumochi_protocol::constants::DISPLAY_NAME;
+    for drawn in [SETTINGS, WELCOME] {
+        DRAWN.set(drawn);
+        let (_core, items, _post) = mount(shown(&[screen], (0, None)));
+        DRAWN.set(SETTINGS);
+        let texts = texts(&items);
+        for line in [
+            "Screen Recording".to_owned(),
+            format!("Lets {app} take a screenshot when you send one with a hold or a message."),
+            "It's in System Settings › Privacy & Security › Screen & System Audio Recording."
+                .to_owned(),
+        ] {
+            assert!(texts.contains(&line), "{line}: {texts:?}");
+        }
+    }
+    let display = shown(&[screen], (0, None)).grants;
+    assert_eq!(
+        said(&display, Grant::Screen).map(|line| catalog().get(line)),
+        Some("Screen Recording allowed".to_owned())
+    );
+}
+
+/// The other apps' row shows in Settings, with the pane named as this macOS names it, and never in
+/// Welcome, where the keys' row still shows. Mutations: draw it in Welcome; name one pane for
+/// every macOS.
+#[test]
+fn the_other_apps_row_names_its_pane_and_stays_out_of_welcome() {
+    let States { spent, .. } = states();
+    let control = GrantRow {
+        grant: Grant::Control,
+        state: spent,
+        reopen: false,
+    };
+    for (pane, path) in [
+        (ControlPane::Accessibility, "Accessibility."),
+        (
+            ControlPane::DeviceControl,
+            "Device Control and Data Access.",
+        ),
+        (ControlPane::Override, "System & App Protection Override."),
+    ] {
+        let mut screen = shown(&[keys(spent), control], (0, None));
+        Arc::make_mut(&mut screen.grants).pane = pane;
+        let (_core, items, _post) = mount(screen);
+        let texts = texts(&items);
+        assert!(texts.iter().any(|text| text == "Other apps"), "{texts:?}");
+        assert!(
+            texts
+                .iter()
+                .any(|text| text
+                    == &format!("It's in System Settings › Privacy & Security › {path}")),
+            "{pane:?}: {texts:?}"
+        );
+    }
+    DRAWN.set(WELCOME);
+    let (_core, items, _post) = mount(shown(&[keys(spent), control], (0, None)));
+    DRAWN.set(SETTINGS);
+    let texts = texts(&items);
+    assert!(
+        texts.iter().any(|text| text == "Input Monitoring"),
+        "{texts:?}"
+    );
+    assert!(!texts.iter().any(|text| text == "Other apps"), "{texts:?}");
+    assert!(WELCOME.contains(&Grant::Keys) && !WELCOME.contains(&Grant::Control));
 }
 
 /// Mounts the rows in a focused window, as `first` shows them, with a route for later screens.
@@ -305,7 +458,11 @@ fn showing_reads_the_rows_and_each_button_sends_what_its_row_drew() {
         ..
     } = states();
     let (mut core, items, _post) = mount(shown(&[keys(prompt)], (0, None)));
-    assert_eq!(ASKED.take(), [GrantPress::Check], "showing reads the rows");
+    assert_eq!(
+        ASKED.take(),
+        [GrantPress::Check(SETTINGS)],
+        "showing reads the rows"
+    );
     assert!(core.component_event(
         button(&items, "Allow"),
         EventKind::Press,
@@ -350,7 +507,69 @@ fn showing_reads_the_rows_and_each_button_sends_what_its_row_drew() {
         EventKind::Press,
         &EventPayload::None
     ));
-    assert_eq!(ASKED.take(), [GrantPress::Check]);
+    assert_eq!(ASKED.take(), [GrantPress::Check(SETTINGS)]);
+}
+
+/// A press whose link to System Settings didn't open leaves the row saying where the permission
+/// is, with Open Settings to try the link again and, while macOS can still ask, Ask macOS
+/// instead, which asks only when it's pressed. Mutations: forget the link that didn't open; drop
+/// Ask macOS instead; offer it once macOS won't ask.
+#[test]
+fn a_link_that_did_not_open_leaves_the_path_and_ask_macos_instead() {
+    let off = Some(seen(Access::Off, Offer::Prompt));
+    let mut grants = Grants::new(&[Grant::Keys]);
+    let effects = grants.refresh(SETTINGS);
+    read(&mut grants, &effects, off);
+    let effects = grants.press(Grant::Keys, row(&grants).revision, How::Main);
+    let [Effect::Ask(attempt, ..)] = read(&mut grants, &effects, off)[..] else {
+        panic!("one ask");
+    };
+    assert_eq!(
+        grants.asked(attempt, Err(Refused::Unopened)),
+        [Effect::Release(attempt, End::Refused(Refused::Unopened))]
+    );
+    let unopened = row(&grants);
+    let path = "It's in System Settings › Privacy & Security › Input Monitoring.";
+
+    let (mut core, items, _post) = mount(shown(&[keys(unopened)], (0, None)));
+    ASKED.take();
+    let drawn = texts(&items);
+    assert!(drawn.iter().any(|text| text == path), "{drawn:?}");
+    assert!(!drawn.iter().any(|text| text == "Allow"), "{drawn:?}");
+    for label in ["Open Settings", "Ask macOS instead"] {
+        assert!(core.component_event(button(&items, label), EventKind::Press, &EventPayload::None));
+    }
+    let asked = ASKED.take();
+    assert!(
+        matches!(
+            asked[..],
+            [
+                GrantPress::Ask { how: How::Settings, revision: r1, .. },
+                GrantPress::Ask { how: How::Request, revision: r2, .. },
+            ] if r1 == unopened.revision && r2 == unopened.revision
+        ),
+        "{asked:?}"
+    );
+    let effects = grants.press(Grant::Keys, unopened.revision, How::Request);
+    assert!(
+        matches!(
+            read(&mut grants, &effects, off)[..],
+            [Effect::Ask(_, Grant::Keys, How::Request)]
+        ),
+        "the press asks macOS, after its own check"
+    );
+
+    let spent = RowState {
+        prompt: false,
+        ..unopened
+    };
+    let (_core, items, _post) = mount(shown(&[keys(spent)], (0, None)));
+    let drawn = texts(&items);
+    assert!(drawn.iter().any(|text| text == path), "{drawn:?}");
+    assert!(
+        !drawn.iter().any(|text| text == "Ask macOS instead"),
+        "{drawn:?}"
+    );
 }
 
 /// A row drawn before its window lost the focus still presses under a live claim once the focus
@@ -372,7 +591,11 @@ fn a_press_after_the_focus_comes_back_carries_a_live_claim() {
     assert!(
         matches!(
             ASKED.take()[..],
-            [GrantPress::Check, GrantPress::Left(_), GrantPress::Check]
+            [
+                GrantPress::Check(_),
+                GrantPress::Left(_),
+                GrantPress::Check(_)
+            ]
         ),
         "showing, leaving and coming back"
     );
@@ -413,6 +636,27 @@ fn an_allowed_attempt_is_announced_once_while_its_row_shows() {
     assert_eq!(
         show(shown(&[reopen], (4, Some(Grant::Keys)))),
         Vec::<String>::new()
+    );
+    let control = |access| {
+        let mut state = on;
+        state.seen.access = access;
+        GrantRow {
+            grant: Grant::Control,
+            state,
+            reopen: false,
+        }
+    };
+    assert_eq!(
+        show(shown(&[control(Access::On)], (5, Some(Grant::Control)))),
+        ["Access to other apps allowed"]
+    );
+    assert_eq!(
+        show(shown(
+            &[control(Access::Limited)],
+            (6, Some(Grant::Control))
+        )),
+        ["Limited to the apps you chose in System Settings."],
+        "an attempt that ended on some apps is said as limited"
     );
 }
 
@@ -536,6 +780,63 @@ fn disabled(items: &[MountItem], label: &str) -> Option<bool> {
     })
 }
 
+/// One attempt serves every row and the newest press wins it, so no row is disabled for another
+/// row's open handoff: its button stays usable, for a screen reader too, and sends its own press,
+/// which the machine takes. Mutation: disable or drop the other row's ask while a handoff is open.
+#[test]
+fn a_row_s_ask_stays_usable_while_another_row_s_handoff_is_open() {
+    let off = Some(seen(Access::Off, Offer::Settings));
+    let mut grants = Grants::new(&[Grant::Keys, Grant::Control]);
+    for effect in grants.refresh(SETTINGS) {
+        let Effect::Read(grant, id) = effect else {
+            panic!("only reads");
+        };
+        grants.read(grant, id, off, Page::Current);
+    }
+    let display = |grants: &Grants| {
+        SETTINGS
+            .iter()
+            .filter_map(|&grant| {
+                Some(GrantRow {
+                    grant,
+                    state: grants.row(grant)?,
+                    reopen: false,
+                })
+            })
+            .collect::<Vec<_>>()
+    };
+    let other = "Other apps, Open Settings";
+    let (mut core, _items, post) = mount(shown(&display(&grants), (0, None)));
+    let effects = grants.press(Grant::Keys, row(&grants).revision, How::Settings);
+    let [Effect::Ask(attempt, ..)] = read(&mut grants, &effects, off)[..] else {
+        panic!("one ask");
+    };
+    grants.asked(attempt, Ok(Route::Settings(Guide::List)));
+    let open = screen_to(&mut core, &post, shown(&display(&grants), (0, None)));
+    assert_eq!(disabled(&open, other), Some(false));
+
+    ASKED.take();
+    assert!(core.component_event(
+        labelled_button(&open, other),
+        EventKind::Press,
+        &EventPayload::None
+    ));
+    let drawn = grants.row(Grant::Control).expect("the row").revision;
+    assert!(matches!(
+        ASKED.take()[..],
+        [GrantPress::Ask { grant: Grant::Control, how: How::Settings, revision, .. }]
+            if revision == drawn
+    ));
+    assert!(matches!(
+        grants.press(Grant::Control, drawn, How::Settings)[..],
+        [
+            Effect::Helper(None),
+            Effect::Release(ended, End::NotNow),
+            Effect::Read(Grant::Control, _)
+        ] if ended == attempt
+    ));
+}
+
 /// Privacy's other parts redraw from every screen, but its rows stay mounted: their visit, its
 /// read on show and their announcement's count outlive a screen that changes something else.
 /// Mutation: draw the rows inside a part that reads the screen.
@@ -543,7 +844,7 @@ fn disabled(items: &[MountItem], label: &str) -> Option<bool> {
 fn a_screen_update_leaves_the_rows_mounted_and_reads_nothing() {
     let States { on, .. } = states();
     let (mut core, _items, post) = privacy(&[keys(on)], (3, Some(Grant::Keys)), 1);
-    assert!(matches!(PREFERRED.take()[..], [(4, GrantPress::Check)]));
+    assert!(matches!(PREFERRED.take()[..], [(4, GrantPress::Check(_))]));
     let mut other = on_view(shown(&[keys(on)], (3, Some(Grant::Keys))), Some(4));
     other.assistant = "Mochi".into();
     screen_to(&mut core, &post, other);
@@ -653,7 +954,7 @@ fn privacy_hands_its_rows_presses_on_under_the_settings_view() {
         matches!(
             preferred[..],
             [
-                (4, GrantPress::Check),
+                (4, GrantPress::Check(_)),
                 (4, GrantPress::Ask { grant: Grant::Keys, how: How::Main, revision, .. }),
             ] if revision == prompt.revision
         ),

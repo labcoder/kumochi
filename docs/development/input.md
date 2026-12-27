@@ -68,14 +68,19 @@ change. While VoiceOver runs and the saved chord holds Control (either side) and
 shortcut section adds one line naming the clash and pointing to Restore default. Nothing changes
 the chord by itself. Windows never sends the event, so its section is unchanged.
 
-`shell-core::input::shortcut` takes the same validated `ShortcutChord` as storage and uses
-the default gesture's hold and double-tap timing. Sided modifiers can arrive in either order;
-an optional function key must make last. The first verified break of a participant ends the
+`shell-core::input::shortcut::Live` recognizes every live `ShortcutChord`, including `DEFAULT`.
+The default's `NativeKeys` translates the two sided slots, tracks other keys until neutral
+and runs the exact re-arm read after a reset or a lost release. It doesn't decide taps or
+holds. The native release still carries the physical keys, not the slots, to the screen watch.
+The default can start a hold at its deadline from the raw edges alone.
+Sided modifiers can arrive in either order; an optional function key must make last.
+The first verified break of a participant ends the
 gesture normally. A repeat is exempt from invalidating a screen watch only when it is the
 same still-held physical key, on the same device; this applies to function keys too.
 
-The reducer starts disarmed at the current input generation, so queued input from before a
-rebind cannot arm it. That generation begins at a positively established neutral boundary.
+For saved custom chords and the shortcut editors, the reducer starts disarmed at the current
+input generation, so queued input from before a rebind cannot arm it. That generation
+begins at a positively established neutral boundary.
 An adapter must certify desktop, layout, right-Alt-up and the complete
 participant set at each eligible edge and deadline. A raw match or a timer alone cannot
 authorize an effect. Missing or conflicting evidence cancels, not releases, and old callbacks
@@ -176,7 +181,7 @@ attempt, even if the focused pad has not yet received a route from the pump.
 
 `Keys::listen_shortcut` (Windows) and `MacKeys::listen_shortcut` read the saved chord beside the
 default's decoding, from any window and with no owner. Each checked edge goes to `Hold::hear`, whose
-`shortcut::Live` is practice's recognizer. From its effects on, a custom hold takes the default's
+`shortcut::Live` uses the same `Shortcut` as practice. A custom hold takes the default's
 path: the same `Fence`, gesture ids, microphone gate, screenshot and `NativeEvent`s, on the
 router's `Legacy::Custom` lease. While that lease is out, `Hold::deliver` ignores the default's
 keys.
@@ -206,12 +211,27 @@ chord has a function key. An edge isn't refused for waiting in the
 queue, as an editor's is after 50 ms, since a busy UI thread must not end a hold; it still counts
 from when it happened.
 
-A key-up can go untold: secure input starts, or an elevated window takes the front. So a hold's keys
-are proved again every 250 ms. A chord key found up may only be a release still to be read, so the
-hold waits for that key's release until the next proof is due. After that, or at a new press or the
-chord's other key coming up, it is cancelled even if the key is down again: neither can undo a lost
-release. Another key down, secure input or a
-changed layout cancels at once. A cancelled hold sends nothing.
+A key-up can go untold. Both the default and a saved chord check their keys every 250 ms
+while holding. The check counts only after one read has seen the whole chord down. Windows'
+[`GetAsyncKeyState`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getasynckeystate)
+can return zero for a key that's up **or** when access to the foreground thread is denied.
+A remapping tool can also make the state disagree with the raw keys. If no read ever confirms
+the chord, its ordinary release, reset and speech limit still apply. This hasn't been tried
+with a real administrator window or remapping tool.
+
+An administrator window that comes to the front during a confirmed hold and blocks the key
+read ends the hold, since its release can't be heard reliably either.
+
+Once confirmed, a missing key gets until the next check for its release to arrive. A repeat
+of a held modifier doesn't cancel the hold or extend that grace. A new press,
+a different key's release or the next sample cancels the hold even if the key is down again:
+none can undo a lost release. A cancelled hold sends nothing. Only a lost release shows
+“Speech input cancelled.” Esc, another key and a reset still cancel quietly.
+When a check ends in cancellation, Windows uses the timer's sample or, if an edge ended
+the hold first, reads both keys then. Both the raw and gesture records forget keys
+seen up. A key that still owes a break must deliver it before a repeat can count.
+On the Mac, a default recheck during secure input skips the sample. Secure input still resets
+a default chord edge or start deadline and cancels a saved chord as before.
 
 The boundary a key must come after is the time `Neutral` itself was proved, never the stamp of the
 event that asked for the proof. Keys still queued from before a new route or a reset can't count.
@@ -227,7 +247,7 @@ typing request from the tray doesn't carry a shortcut lease.
 sequenceDiagram
     participant W as Windows (Raw Input)
     participant P as Proxy window procedure (UI thread)
-    participant G as Gesture (shell-core, input.rs)
+    participant G as NativeKeys and Live (shell-core)
     participant O as Presence owner (GPUI)
     W->>P: WM_INPUT (RIDEV_INPUTSINK)
     P->>P: stamp Instant, read make code and E0/E1
@@ -263,8 +283,8 @@ sequenceDiagram
   be remembered; if that also fills, the modifier is refused until restart rather than guessing.
   The reducer doesn't decode Windows scan codes; diagnostics don't print devices, slots,
   layout identifiers or edge values.
-- **Same callback.** The gesture lives in an `Rc<Cell<Gesture>>` shared by the native callback
-  and the owner. The callback installs the shared hold fence and revokes collection before
+- **Same callback.** The native callback keeps `Live` in a `Cell<NativeKeys>`.
+  The callback installs the shared hold fence and revokes collection before
   deferring anything. Voice intents capture the target revision, session generation, choice
   revision and original QPC; double-tap effects retain their ordinary typing path. Key-down's
   gate also freezes the screen offer published for that connection, choice and target
@@ -281,10 +301,10 @@ sequenceDiagram
   the outbox lock; deferred Hold cancellation does not change those paths. If delivery is
   closed, the callback still revokes local input and hands any remaining cancels to the
   background executor without applying owner effects.
-- **Deadlines.** The gesture returns at most one deadline: the 300 ms hold or the double-tap
-  window. The proxy arms it with `SetTimer` after delivery, for the time left from then, rounded
+- **Deadlines.** The gesture returns at most one deadline: the 300 ms hold, the double-tap
+  window or a held-key check. The proxy arms it with `SetTimer` after delivery, rounded
   up to whole milliseconds, so slow delivery never lengthens the hold, and disarms it
-  when it's gone. There's no polling and no timer while nothing is pending. `KillTimer` can leave
+  when it's gone. There's no timer while nothing is pending. `KillTimer` can leave
   a WM_TIMER already queued; delivering it is harmless, because the gesture ignores a deadline it
   hasn't reached and returns the remaining one. Timer resolution is the system tick, about
   16 ms [guess, unmeasured on the reference machine]. WM_TIMER is the lowest priority message, so a
@@ -335,7 +355,7 @@ sequenceDiagram
 ### The Mac's key events
 
 The Mac hears the chord through an event tap (below). Its events reach the same
-`Gesture` through shell-core's `platform::mac_keys::Chord::decode`, a pure function that every
+`Live` through shell-core's `platform::mac_keys::Chord::decode`, a pure function that every
 system's tests run. It takes the flags last seen, the raw event (`Raw`: a modifier change, a key
 down or up, the tap disabled, sleep or the session resigning, or the deadline) and whether secure
 input is on, and returns up to four gesture events and the flags to keep.
@@ -348,7 +368,7 @@ reads `mac_keys::TALK`, the heard chord, checked at compile time. The focused ed
 (`mac_focused`) reads the same table.
 
 - **The chord's edges are flag changes.** The chord's two keys (left Control `0x1` and left
-  Option `0x20` for Control + Option) go down or up when their device-dependent bit changes, so
+  Command `0x8`) go down or up when their device-dependent bit changes, so
   any keyboard event that carries flags, a key's included, repairs a missed modifier change. Their keycodes alone mean nothing.
 - **Only the keyboard's events repair.** An event another process posted (a clipboard manager's
   Cmd+V, dictation) is reported by other apps to carry no side bits; unverified here. Its flags
@@ -367,8 +387,8 @@ reads `mac_keys::TALK`, the heard chord, checked at compile time. The focused ed
 - **A disabled tap, sleep and the session resigning reset.**
 - **Secure input refuses the chord.** Under secure input a tap still sees modifier changes but
   not the keys typed (reported by other apps; unverified here), so they can't cancel a chord held
-  into a password field. While it's on, the chord's edges and the deadline become `Reset`, so
-  neither a hold nor a double tap can start; other keys still pass.
+  into a password field. While it's on, the chord's edges and start deadline become `Reset`, so
+  neither a hold nor a double tap can start. A recheck alone doesn't read the hidden flags.
 - **`Chord::exact`** answers the re-arm read: the chord's two bits set, no other modifier bit,
   and no other keycode reading down. Caps Lock's light isn't a key down.
 
@@ -377,7 +397,7 @@ reads `mac_keys::TALK`, the heard chord, checked at compile time. The focused ed
 `platform::macos::keys::MacKeys` hears the keyboard through a listen-only session event tap on
 the main run loop, and hands each decoded event to the same `Deliver` Windows' dispatcher feeds.
 The Mac's `REPORT` wires `Keys`, so NativeShell's dock keys make it once, at their watch, and feed
-the shared `Hold`: hold-to-talk and the double tap are the same `Gesture` and `Fence` on both
+the shared `Hold`: hold-to-talk and the double tap use the same `Live` and `Fence` on both
 systems, and shell-core's `platform/keys_conformance_tests.rs` runs one table of key presses
 through each system's decoder and expects the same decisions.
 
@@ -778,9 +798,18 @@ a window or launches the product, and removes its registrations when it ends.
 
 ### Cold start
 
-`xtask cold-start <path-session.txt>` runs ten input-free launches of NativeShell as the gate
-identity and holds the slowest to 400 ms from process creation to the dock's first present. It
+`xtask cold-start <path-session.txt> [--new-files]` runs ten input-free launches of NativeShell
+as the gate identity. It measures from process creation to the first dock present **after the
+UI thread marks the pill's first visible style**. The report calls it “the earliest that could
+show the pill”. Even the counted present can be empty: this is not a pixel check. The tool
 builds the images it launches, or takes pinned ones ([the gate identity](gate-identity.md)).
+
+Every launch must take at most 400 ms, and the median of launches 2–10 at most 325 ms. Use
+`--new-files` only to attest that launch 1 is the first start of newly installed or updated
+files. This includes images the tool builds from changed code if those images have never run.
+Running the build command again, staging another copy or creating a fresh profile doesn't
+qualify. The report keeps that launch but doesn't apply the 400 ms limit to it. Neither staging
+nor the hashes can establish whether files have run.
 
 The complete stdout **and** stderr transcript is required evidence. In Git Bash, choose a fresh
 absolute filename outside the repository, in an existing folder, whose name ends in
@@ -808,6 +837,11 @@ Each launch works like this:
   one process the run launched.
 - The run waits up to 3 s for the brain and both its workers, records for 3 s, and stops the trace.
   The shell quits on its own after 8 s, and every process must exit cleanly.
+- On quit the shell reports its process ID and the UI thread's QPC (`pill-style.txt`). The
+  marker runs after the batch that applies the visible pill style. If the UI thread paints
+  between applying the batch and running the marker, the time can read up to about one frame
+  late. Don't tune against that frame. A missing, duplicate, stale or tied timestamp, or no
+  later present, leaves the launch unmeasured.
 - The dock's chain is the one that presented at a sync interval above 0 and showed a present. A
   chain that never waits is a fill shader's own visual, which NativeShell hosts once it has
   settled ([shell-nsh.md](shell-nsh.md)). No waiting chain, or several, leaves the launch
@@ -817,24 +851,25 @@ Each launch works like this:
   unmeasured: a dock that presented once has no row, and another window's chain could stand in for
   it. `windows.txt` keeps what it saw. A window that shows and hides between two looks isn't seen,
   so the launch is also not measured when any gap between looks, from the process's creation until
-  the counted chain first showed a frame, could hold two frames of the primary display (13.9 ms at
+  the first eligible CSV row showed, could hold two frames of the primary display (13.9 ms at
   144 Hz). `longest_window_gap_ms` in `cold.tsv` is that gap.
 - PresentMon 2.6 leaves out each chain's first present. From that chain's first CSV row the run
   derives it: present = `QPCTime − msBetweenPresents`, displayed = the row's display time
   `− msBetweenDisplayChange`, in checked QPC arithmetic. If a lost graphics device made the dock a
   new chain after a single present, that first present is missed and the time reads late, never
-  early. A chain's rows must be in time order. The present needs only its own positive
-  interval. When the row is dropped, or its display interval is zero, `NA` or would put the
-  display before the present, the display is unmeasured (`NA` in `cold.tsv`), never inferred.
-  `seed.txt` keeps the raw row.
+  early. `seed.txt` keeps that first row and the derived seed. In chain order, including the
+  seed, the first present after visible style must have display proof. A dropped or unproven
+  candidate leaves the launch unmeasured; no later frame substitutes for it. Only the present
+  time is gated, not its display latency.
 - Process creation comes from `GetProcessTimes`, mapped from its UTC time through a precise
   UTC and QPC bracket of at most 1 ms. The limit reads the conservative upper bound;
   `anchor_estimate_ms` is not a physical lower bound, because the creation time's own granularity
   is outside that bracket.
 
-`cold.tsv` ends with nearest-rank p50, p95 and maximum; no outlier is dropped. These are fresh
-processes, not a cache-flushed boot: OS caches aren't purged. Launch 1 starts a profile already
-marked onboarded, so onboarding's own start cost is unmeasured.
+`cold.tsv` ends with nearest-rank p50, p95 and maximum for all ten, then launch 1, whether it
+was a first start of new files, the slowest ordinary launch and the warm median. No outlier is
+dropped. These are fresh processes, not a cache-flushed boot: OS caches aren't purged. Launch 1
+starts a profile already marked onboarded, so onboarding's own start cost is unmeasured.
 
 ### Offline drawing timing
 
@@ -850,33 +885,27 @@ or pointer motion. The recorded Responses plot is followed by three labeled synt
 steps in the same drawing. The run starts no build. Its trial deadline does not include
 all setup and the shared job's cleanup backstop.
 
-The timing endpoint is the same for both shells: the brain stamps each step's `StepShown` as
-the control pipe delivers it, and a shell sends that at the counted paint. First step byte to
-that stamp is the timing of record, `first_step_byte_to_shown_ms`, and the receipt is
-refused without one for every step. The GPUI shell's opt-in observer also marks readiness,
-activation and first accepted overlay paint by run, scene and index, and the report joins
-them as before. The gate has
-no independent swapchain identity for this overlay, so the report says “present not
+The brain stamps each step's `StepShown` as the control pipe delivers it, and the shell sends
+that at the counted paint. First step byte to that stamp is the timing of record,
+`first_step_byte_to_shown_ms`, and the receipt is refused without one for every step. The gate has
+no independent swapchain identity for the drawing, so the report says “present not
 matched”; it does not infer a display time from other surfaces.
 `cold_launch_ready_to_first_shown_ms` is the brain's `ready` stamp to step 0's: first ink in a
 session that has just started, which includes any wait for a drawing device. It is information
 beside the timing of record, not a bar.
 
-The run times NativeShell's shell, staged as `kumochi.exe`, unless `--gpui` says the pinned shell
-is the old one. NativeShell has no separate observer: a Gate
-build's `--draw-timing` asks the same question once its pair admits turns and the drawing
+A Gate build's `--draw-timing` asks the question once its pair admits turns and the drawing
 stage it woke, as a hold's start would, reports `Warmed`, so step 0 times a stage that is warm
 by then, through the same submission a typed send makes, and the shell quits on its own after 30 seconds.
 The shell also writes `draw-paint.stamps` beside the brain's receipt: one row per step,
 `paint <pid> <run> <scene> <index> <qpc> <lag_us>`, where `qpc` is the input counter (the brain's
 clock) when the presenter accepts the step as shown, and `lag_us` is how long before that the stage
 answered the presented frame that counted its paint. The report takes the lag off to get
-`accepted_paint_qpc` and gives `first_step_byte_to_accepted_paint_ms`, the endpoint the GPUI
-observer gives. It is stamped after the present returns; GPUI's observer stamps its paint before presenting.
-The shell reads its clock on both sides of the counter and dates the counter by the middle. If the
-two are more than 100 µs apart it writes no row, and the trial fails.
+`accepted_paint_qpc` and gives `first_step_byte_to_accepted_paint_ms`. It is stamped after the
+present returns. The shell reads its clock on both sides of the counter and dates the counter by
+the middle. If the two are more than 100 µs apart it writes no row, and the trial fails.
 Each row must name the brain's exact step and fall between its pipe queue and `StepShown`
-stamps. Before publishing a NativeShell trial, the report also requires a `draw-rest.stamps`
+stamps. Before publishing a trial, the report also requires a `draw-rest.stamps`
 row for each counted paint, in paint order, matching the shell PID, run, scene and index.
 
 ```
@@ -892,34 +921,23 @@ non-frame routes. Watchdog history on a frame route does not establish causality
 file has no header; the retained copy starts with `frequency <hz>` and then keeps the rows as
 written.
 
-The narration-time field is zero with the current presenter; authored entrances and delays
-still count.
-The report estimates narration overlap only if a narrated predecessor reserves time
-beyond its entrance.
-
-The automatic submit requires the Gate identity, the explicit draw mode (the GPUI
-shell's observer, or NativeShell's `--draw-timing`), and the release replay feature or a
-Debug Gate build. An explicit unsupported replay
+The automatic submit requires the Gate identity, the shell's `--draw-timing`, and the release
+replay feature or a Debug Gate build. An explicit unsupported replay
 refuses rather than using an account engine. The Brain requires the one-run budget,
-the fixed release replay model, and a create-new receipt. The extra rows contain
-identifiers, clocks, durations and a bit for nonblank `say`, not scene or user content.
-The bit doesn't mean the step was spoken or reserved time.
-The ordinary gate observer still writes its existing geometry and counters. Without
-drawing observation there are presenter option and fresh-paint checks, but no added
-drawing clock reads or file writes. Their cost has not been measured end to end.
+the fixed release replay model, and a create-new receipt. The stamps contain identifiers and
+clocks, not scene or user content.
 
 #### Narrated drawing hooks
 
 With `KUMOCHI_DRAW_NARRATED=1` beside the Gate draw fixture, the Brain's replay gives its three
 timing steps `start: speech`, each with its own fixed sentence for the local spoken-replies
-voice. The recorded plot stays step 0. The Brain accepts only `1`, and so does the old shell, once
-it admits the fixture.
+voice. The recorded plot stays step 0. The Brain accepts only `1`.
 
 Nobody hears the voice. A Gate shell started with the variable plays it on the real output
 device and blanks each buffer as the last thing its callback does, after taking the timing and
 the level from it. So the onsets are the device's own, and the computer's volume stays as it is.
 
-NativeShell asks the narrated question once its own session reports Spoken replies ready, on top
+The shell asks the narrated question once its own session reports Spoken replies ready, on top
 of what the Plain one waits for, and it looks again at each link event. It has no deadline of its
 own: if the voice never comes, the shell quits after 65 seconds with nothing drawn, and the trial
 fails. As each step activates on the narrated pair, it adds a row to `draw-onset.stamps`, beside
@@ -934,50 +952,11 @@ conductor predicted its speech would start, so the report takes one off the othe
 onset. `conducted=0` means the step activated on its authored clock, a silent fallback, with
 `ago_us` zero. Each row must name one of the brain's steps and fall between that step's pipe queue
 and accepted paint. The counter is dated as a paint's is; a wider pair of reads leaves the onset
-missing. NativeShell stamps neither the handoff to the speaker nor the Allow.
+missing.
 
 When the speaker reports the last step's speech over, heard or not, the shell adds
 `ended <pid> <run> <scene> <index>`. Without that row the last step's onset counts as missing, so a
 trial whose shell quit during the last sentence can't pass.
-
-The rest of this section is the old shell's, up to the Brain's receipt, which both share.
-
-The shell submits the narrated fixture only once its own session reports Spoken replies
-ready and the brain has acknowledged its Conducted output registration, so the first sentence
-can speak. Like the Plain fixture it first waits for the pair to admit turns. It polls every
-20 ms without waiting for a lock, and its 30-second deadline runs on its own: once it passes,
-a prompt still held is dropped and the shell quits, failing the trial, whether or not a pair
-is admitting turns.
-
-```mermaid
-sequenceDiagram
-    participant Link as Speech link (UI thread)
-    participant Speaker as Speaker worker
-    participant Presenter
-    participant Observer as Gate observer
-    Link->>Observer: draw_narrate (head handed to the speaker)
-    Link->>Speaker: Allow
-    Link->>Observer: draw_allow
-    Speaker-->>Presenter: Picture::At(onset), from the callback anchor
-    Presenter->>Observer: draw_onset (predicted onset, mapped to the counter)
-    Presenter->>Observer: draw_paint (first accepted paint)
-    Speaker-->>Link: Ended (segment over)
-    Link->>Observer: draw_spoken (played or not)
-```
-
-The extra observer rows come from UI-thread hooks on the existing opt-in drawing timing
-observer, and only a narrated fixture's observer writes them; a Plain trial's file keeps the
-rows it always had. The speaker worker and its report channel are untouched, so the first
-admitted PCM isn't observed. `draw_narrate` is the link handing the announced step to the
-speaker as its head. For later steps that waits for the earlier speech, so it isn't the
-announcement's arrival. `draw_onset` maps the conductor's predicted onset from the session
-clock onto the performance counter. It reads the counter, then `Instant::now()`, then the
-counter again, and uses the midpoint. A bracket wider than 100 µs, or a reading that can't
-map, writes a keyed `draw_unmapped` row with the activation's counter instead, so that step
-has no measured onset; the observer's queue-loss count stays for lost records alone.
-`conducted=0` means the step activated on its authored clock, a silent fallback.
-`draw_spoken` is the speaker reporting the step's allowed speech over, its final audio queued.
-Every observer hook sends with a bounded `try_send`, so none of them waits.
 
 The Brain's receipt adds one `speech` row per segment with the samples its final chunk
 carried and the output rate. That mark never waits for the receipt's lock. A mark that finds
@@ -1014,8 +993,7 @@ variable. A contained worker must not decide this from an inherited environment.
 #### Narrated drawing timing
 
 `xtask draw-timing <transcript> --narrated <fps> <models-dir> [--prebuilt] <shell-sha256> <brain-sha256>`
-runs a trial with the [narrated hooks](#narrated-drawing-hooks) on, NativeShell's unless `--gpui`
-follows `<models-dir>`. The run copies the
+runs a trial with the [narrated hooks](#narrated-drawing-hooks) on. The run copies the
 voice from `<models-dir>/spoken-replies`, checked against the manifest, into its own models
 folder. It lists the voice as installed with talk-back on, and sets `max_frame_rate` to
 `<fps>`, which must be one of the caps a user can pick. Use 144 on a 144 Hz display and 60 for
@@ -1024,19 +1002,16 @@ mode. The product pacer divides the refresh by the smallest whole number that br
 cap or under, so 60 on a 144 Hz display draws at 48 fps. The run needs an output device and makes
 no sound.
 
-NativeShell quits on its own after 65 seconds, under the trial's 90-second deadline. The old shell's
-trial stops the app only after all four paints and the last step's speech outcome: its
-`draw_spoken` row, or an onset with `conducted=0`. The report prints
+The shell quits on its own after 65 seconds, under the trial's 90-second deadline. The report prints
 `speech_rows` and `speech_lost`, and leaves out the Plain recipe's step 3 after-delay, which
 the narrated recipe doesn't have.
 
 Each speech step becomes one row of `skew.txt`, with the run, scene, step index, onset and
 paint times from the drawing call, signed skew (paint minus onset), the display refresh rate
-and the frame cap, the narrate → Allow and Allow → onset splits, which are `NA` for NativeShell,
-and `derived_gap_us`. That gap
+and the frame cap, and `derived_gap_us`. That gap
 is derived, not observed: the step's onset minus the previous step's onset and the previous
-segment's synthesized length. `state` is `measured`, `silent` or `missing` (no onset row,
-an unmapped one, or a last sentence that hadn't ended). `refresh_hz` is the display mode from `environment-before.txt` and
+segment's synthesized length. `state` is `measured`, `silent` or `missing` (no onset row, or a last
+sentence that hadn't ended). `refresh_hz` is the display mode from `environment-before.txt` and
 `environment-after.txt`. The trial fails if the two differ. A summary line follows with
 p50, p95 and max of signed and absolute skew, nearest rank, over the measured steps. `met` is
 `1` or `0` for whether p95 absolute skew is at most 50 ms, but only when every speech step

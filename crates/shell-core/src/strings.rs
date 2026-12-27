@@ -912,8 +912,21 @@ texts! {
     GrantKeysPurpose => "grant-keys-purpose",
     GrantKeysPath => "grant-keys-path",
     GrantKeysAllowed => "grant-keys-allowed",
+    GrantControl => "grant-control",
+    GrantControlPurpose => "grant-control-purpose",
+    GrantControlPathAccessibility => "grant-control-path-accessibility",
+    GrantControlPathDevice => "grant-control-path-device",
+    GrantControlPathOverride => "grant-control-path-override",
+    GrantControlAllowed => "grant-control-allowed",
+    GrantScreen => "grant-screen",
+    GrantScreenPurpose => "grant-screen-purpose",
+    GrantScreenPath => "grant-screen-path",
+    GrantScreenAllowed => "grant-screen-allowed",
     GrantUnchecked => "grant-unchecked",
     GrantOff => "grant-off",
+    GrantAsked => "grant-asked",
+    GrantLost => "grant-lost",
+    GrantLimited => "grant-limited",
     GrantQuestion => "grant-question",
     GrantFinish => "grant-finish",
     GrantAllowed => "grant-allowed",
@@ -926,6 +939,7 @@ texts! {
     GrantHelperTile => "grant-helper-tile",
     GrantDragApp => "grant-drag-app",
     GrantHelperSwitch => "grant-helper-switch",
+    GrantHelperChoose => "grant-helper-choose",
     GrantHelperPassword => "grant-helper-password",
     // Delete everything
     EraseTooOld => "erase-too-old",
@@ -1253,9 +1267,13 @@ impl Strings {
         self.format("voice-model-line", Some(&args))
     }
 
+    /// The tray or menu bar item's tooltip, which names the edition since two can run at once.
     pub fn dock_tooltip(&self, state: Text) -> String {
         let mut args = FluentArgs::new();
-        args.set("app", kumochi_protocol::constants::DISPLAY_NAME);
+        args.set(
+            "app",
+            kumochi_protocol::constants::ProductIdentity::ACTIVE.display_name,
+        );
         args.set("state", self.get(state));
         self.format(Text::DockTooltip.id(), Some(&args))
     }

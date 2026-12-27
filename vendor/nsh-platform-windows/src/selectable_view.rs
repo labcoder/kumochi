@@ -1,4 +1,4 @@
-// Modified for Kumochi: reconcile a selection before releasing its highlights (docs/development/shell-nsh.md).
+// Modified for Kumochi: reconcile selections and extend them with Shift (docs/development/shell-nsh.md).
 //! Selectable views (`View`'s `selectable`, a view whose
 //! `ViewProps::selectable_view` is set): one selection across the texts of
 //! the area's subtree, from text to text in document order, as a browser
@@ -27,9 +27,10 @@ use std::{
 use nsh_core::{
     AttributedText, Bounds, EventKind, EventPayload, NodeId, PayloadValue, Point, Points,
     geometry::point,
+    keymap::Key,
     selection::{
-        KeptRows, SelectionModel, SelectionTexts, autoscroll_step, marker_of, reading_order,
-        reorder,
+        Direction, KeptRows, Movement, SelectionModel, SelectionTexts, autoscroll_step, marker_of,
+        reading_order, reorder,
     },
 };
 
@@ -119,7 +120,7 @@ impl Texts {
         let Some(to_root) = view.to_root() else {
             return;
         };
-        let Some(frame) = self.to_area(&to_root, content) else {
+        let Some(frame) = Self::map_bounds(&to_root, &self.area, content) else {
             return;
         };
         if !takes_part(&text) {
@@ -135,16 +136,15 @@ impl Texts {
         self.to_root.push(to_root);
     }
 
-    /// `content` (a view's coordinates) in the area's: the bounds of its
-    /// corners.
-    fn to_area(&self, to_root: &Mat4, content: Bounds<Points>) -> Option<Bounds<Points>> {
+    /// Transform a text's bounds to its area, or the area's caret back to the text.
+    fn map_bounds(from: &Mat4, to: &Mat4, content: Bounds<Points>) -> Option<Bounds<Points>> {
         let (x, y) = (content.origin.x.0, content.origin.y.0);
         let (w, h) = (content.size.width.0, content.size.height.0);
         let mut min = (f32::INFINITY, f32::INFINITY);
         let mut max = (f32::NEG_INFINITY, f32::NEG_INFINITY);
         for (cx, cy) in [(x, y), (x + w, y), (x, y + h), (x + w, y + h)] {
-            let (rx, ry) = to_root.map(cx, cy)?;
-            let (ax, ay) = self.area.unproject(rx, ry)?;
+            let (rx, ry) = from.map(cx, cy)?;
+            let (ax, ay) = to.unproject(rx, ry)?;
             min = (min.0.min(ax), min.1.min(ay));
             max = (max.0.max(ax), max.1.max(ay));
         }
@@ -196,7 +196,7 @@ impl SelectionTexts for Texts {
 
     fn range_bounds(&self, i: usize, range: Range<u32>) -> Option<Bounds<Points>> {
         let local = crate::text::range_bounds(&self.views[i].state(), range.start, range.end)?;
-        self.to_area(&self.to_root[i], local)
+        Self::map_bounds(&self.to_root[i], &self.area, local)
     }
 }
 
@@ -926,8 +926,30 @@ pub(crate) fn has_selection(surface: &Surface) -> bool {
     })
 }
 
-/// Keys for the current area's selection (Ctrl+C / Ctrl+Insert, Ctrl+A,
-/// Escape); true when handled.
+fn extend_key(event: &KeyEvent) -> Option<(Movement, Direction)> {
+    let m = event.modifiers;
+    if !m.shift || m.alt || m.meta {
+        return None;
+    }
+    let key = Key::from_virtual_key(event.vk)?;
+    let direction = if matches!(key, Key::Left | Key::Up | Key::Home) {
+        Direction::Backward
+    } else {
+        Direction::Forward
+    };
+    let movement = match (key, m.ctrl) {
+        (Key::Left | Key::Right, false) => Movement::Character,
+        (Key::Left | Key::Right, true) => Movement::Word,
+        (Key::Up | Key::Down, false) => Movement::Line,
+        (Key::Up | Key::Down, true) => Movement::Paragraph,
+        (Key::Home | Key::End, false) => Movement::LineEdge,
+        (Key::Home | Key::End, true) => Movement::Document,
+        _ => return None,
+    };
+    Some((movement, direction))
+}
+
+/// Keys for the current area's selection; true when handled.
 pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
     const VK_A: u16 = 0x41;
     const VK_C: u16 = 0x43;
@@ -937,15 +959,32 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
         return false;
     }
     let key = surface.key();
-    let Some(current) = take(key, None) else {
+    let Some(mut current) = take(key, None) else {
         return false;
     };
     let area = current.area.clone();
-    let (attached, empty) = (area.attached(), current.model.is_empty());
-    put(current);
-    if !attached {
+    if !crate::input::shown(&area) {
+        put(current);
         return false;
     }
+    if let Some((movement, direction)) = extend_key(event) {
+        let texts = Texts::of(&area);
+        current.model.texts_changed(&texts);
+        if current.model.extend(&texts, movement, direction) {
+            current.apply(&texts);
+        }
+        let focus = current.model.focus();
+        let caret = current.model.focus_caret(&texts);
+        put(current);
+        if let Some((focus, caret)) = focus.zip(caret)
+            && let Some(local) = Texts::map_bounds(&texts.area, &texts.to_root[focus.text], caret)
+        {
+            crate::scroll::reveal_area(surface, &texts.views[focus.text], local);
+        }
+        return focus.is_some();
+    }
+    let empty = current.model.is_empty();
+    put(current);
     let ctrl = event.modifiers.ctrl && !event.modifiers.alt;
     match event.vk {
         VK_C | VK_INSERT if ctrl && !empty => {

@@ -19,12 +19,12 @@ use crate::platform::unix::process::LeafRole;
 use crate::shell_process::{Unconfirmed, Verdict};
 
 pub(in crate::platform) mod channel;
-mod parent_code;
+pub(super) mod parent_code;
 
 use channel::{ADMISSION_FD, ADMIT_WAIT, Channel, LOCK_FD, Nonce};
 use parent_code::{AuditToken, code_matches, peer};
 
-/// Only the authenticated bootstrap can make a seat. No production route claims one yet.
+/// Only the authenticated bootstrap can make a seat.
 #[derive(PartialEq, Eq)]
 #[cfg_attr(test, derive(Debug))]
 pub(in crate::platform) struct Seat {

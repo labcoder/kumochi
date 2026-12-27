@@ -26,7 +26,7 @@ use zeroize::Zeroizing;
 use super::audit::AuditGate;
 use super::lane::Failure;
 use super::lane::POLL;
-use super::lane::{Folders, Host, PIPE_GRACE, Program, Run, StandardPipes};
+use super::lane::{Folders, Host, PIPE_GRACE, Program};
 use super::policy::{EntryPoint, OwnedFolders};
 use crate::bridge::LaunchId;
 use crate::bridge::listener::{Binding, McpCall};
@@ -35,7 +35,8 @@ use crate::connections::model::Lease as _;
 use crate::context::ToolSchema;
 use crate::coordinator::PictureWrite;
 use crate::engines::{PictureReceipt, SendLease};
-use crate::platform::{self, Job, Stdio};
+use crate::platform::claude::{Membership, Run, StandardPipes};
+use crate::platform::{self, Stdio};
 
 /// The longest a launch may live, from admission [guess, not measured: C5b's 30 s warm window
 /// plus the 120 s question].
@@ -303,6 +304,19 @@ pub(crate) struct Control {
 }
 
 impl Control {
+    fn remaining(&self, closing: &AtomicBool, deadline: Instant) -> Result<Duration, LaunchFailed> {
+        if self.is_revoked() {
+            return Err(LaunchFailed::Revoked);
+        }
+        if closing.load(Ordering::Acquire) {
+            return Err(LaunchFailed::Lane(Failure::Refused));
+        }
+        deadline
+            .checked_duration_since(Instant::now())
+            .filter(|left| !left.is_zero())
+            .ok_or(LaunchFailed::Expired)
+    }
+
     /// Takes `lease` until the job is confirmed empty, or gives it back when the launch is
     /// revoked, its teardown began, or it holds one already.
     fn hold_send(&self, lease: SendLease) -> Result<(), SendLease> {
@@ -616,15 +630,7 @@ impl Start {
 
     /// Whether it may start now.
     pub(super) fn due(&self, closing: &AtomicBool) -> Result<(), LaunchFailed> {
-        if self.control.is_revoked() {
-            Err(LaunchFailed::Revoked)
-        } else if closing.load(Ordering::Acquire) {
-            Err(LaunchFailed::Lane(Failure::Refused))
-        } else if Instant::now() >= self.deadline {
-            Err(LaunchFailed::Expired)
-        } else {
-            Ok(())
-        }
+        self.control.remaining(closing, self.deadline).map(drop)
     }
 
     /// Answers a launch that never starts: nothing was made, so its teardown is done.
@@ -692,6 +698,7 @@ pub(crate) fn admit(question: Question) -> Result<(Start, Launch), LaunchRefused
 pub(super) struct Ready {
     pub(super) program: Program,
     pub(super) folders: Folders,
+    pub(super) lock: Arc<platform::claude::Lock>,
 }
 
 /// Runs `start` from its turn to its teardown, on the lane's thread.
@@ -737,7 +744,7 @@ pub(super) fn run(
             #[cfg(test)]
             hooks,
         };
-        begin(&mut running, ready, parts, host)
+        begin(&mut running, ready, parts, host, closing)
     });
     match begun {
         Err(failure) => {
@@ -781,6 +788,7 @@ fn begin(
     ready: Ready,
     parts: Parts<'_>,
     host: &Host,
+    closing: &AtomicBool,
 ) -> Result<Pipes, LaunchFailed> {
     let Parts {
         id,
@@ -797,7 +805,11 @@ fn begin(
     if let Some(sent) = &hooks.id {
         sent.send(id).ok();
     }
-    let Ready { program, folders } = ready;
+    let Ready {
+        program,
+        folders,
+        lock,
+    } = ready;
     running.parents = folders.held;
     let (work, tmp) = make_folder(running, host, id)?;
     #[cfg(test)]
@@ -813,7 +825,7 @@ fn begin(
         .map_err(|_| LaunchFailed::Lane(Failure::Folders))?;
     let run = running
         .run
-        .insert(Run::new().map_err(|_| LaunchFailed::Spawn)?);
+        .insert(Run::new(lock).map_err(|_| LaunchFailed::Spawn)?);
     let allowed: BTreeSet<String> = question
         .tools
         .iter()
@@ -837,7 +849,7 @@ fn begin(
         .map_err(|_| LaunchFailed::Spawn)?;
     // Served before the start, so the bridge finds it.
     let context = Context {
-        job: Arc::clone(&run.job),
+        membership: Arc::clone(&run.membership),
         brain_exe: host.brain_exe.clone(),
         deadline,
         tools: question.tools,
@@ -846,9 +858,14 @@ fn begin(
         calls: question.calls,
     };
     running.listener = Some(serve(listener, context, &host.runtime));
+    let remaining = || control.remaining(closing, deadline);
     let child_pipes = run
-        .start(host, &program.exe, &paths.work, &data, Stdio::Piped, None)
-        .map_err(|_| LaunchFailed::Spawn)?;
+        .start(
+            &host.brain_job,
+            &data.launch(&program.exe, &paths.work, Stdio::Piped),
+            &|| remaining().ok(),
+        )
+        .map_err(|_| remaining().err().unwrap_or(LaunchFailed::Spawn))?;
     let stdout = pumps(
         running,
         child_pipes,
@@ -957,7 +974,7 @@ fn make_folder(
 
 /// What the listener's task owns.
 struct Context {
-    job: Arc<Job>,
+    membership: Arc<Membership>,
     brain_exe: PathBuf,
     deadline: Instant,
     tools: Arc<[ToolSchema]>,
@@ -978,7 +995,7 @@ fn serve(
         let _served = served;
         listener
             .serve(
-                &context.job,
+                &context.membership,
                 &context.brain_exe,
                 LaunchContext {
                     deadline: context.deadline.into(),
@@ -1063,7 +1080,7 @@ impl Running {
         #[cfg(test)]
         tests::pause_picture(&self.control, |hooks| hooks.terminate.take());
         if let Some(run) = &self.run
-            && run.end(host).is_err()
+            && run.end(host.terminate, PIPE_GRACE).is_err()
         {
             tracing::warn!("a claude launch's processes didn't end; Claude Code stays closed");
             return false;

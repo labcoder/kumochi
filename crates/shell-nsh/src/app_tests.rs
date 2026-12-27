@@ -600,6 +600,8 @@ impl Component for WelcomeConnect {
         });
         settings.connections.set(Projection {
             inline: Some(Inline {
+                removal: kumochi_shell_core::key_paste::Removal::None,
+                failure: None,
                 view: kumochi_protocol::message::KeyView::Ready,
                 revision: Some(1),
                 attempt: None,
@@ -843,7 +845,7 @@ impl Component for PermissionsPage {
         let handoff = PERMISSION_HANDOFF.take();
         let project = move |access| {
             let mut grants = Grants::new(&[Grant::Keys]);
-            let [Effect::Read(Grant::Keys, id)] = grants.refresh()[..] else {
+            let [Effect::Read(Grant::Keys, id)] = grants.refresh(&[Grant::Keys])[..] else {
                 panic!("one requested grant");
             };
             let seen = Some(Seen {
@@ -900,7 +902,7 @@ impl Component for PermissionsPage {
             |_| {},
             |window, generation, step, input| {
                 assert_eq!((window, generation, step), (0, 1, Welcome::Permissions));
-                assert!(matches!(input, WelcomeInput::Grant(GrantPress::Check)));
+                assert!(matches!(input, WelcomeInput::Grant(GrantPress::Check(_))));
                 PERMISSION_CHECKS.set(PERMISSION_CHECKS.get() + 1);
             },
             |_| {},
@@ -1083,7 +1085,7 @@ impl Component for WelcomeArtPage {
         use crate::platform::shortcut::Section;
         use crate::platform::welcome_view::Detail;
         use kumochi_protocol::message::ShortcutView;
-        use kumochi_shell_core::grants::{Access, Grant, Offer, RowState, Seen};
+        use kumochi_shell_core::grants::{Access, Grant, Offer, RowState, Seen, Witness};
         use kumochi_shell_core::input::shortcut::binding::Binding;
         use kumochi_shell_core::onboarding::WelcomePages;
 
@@ -1106,6 +1108,8 @@ impl Component for WelcomeArtPage {
                             offer: Offer::Settings,
                         },
                         failed: false,
+                        witness: Witness::None,
+                        unopened: false,
                         prompt: false,
                         open: None,
                         revision: 1,
@@ -3057,7 +3061,7 @@ impl Component for MountedScrollForm {
         use crate::platform::grants_view::{GrantRow, GrantsDisplay};
         use crate::platform::settings_view::{self, GeneralDisplay, VoiceDisplay};
         use kumochi_protocol::message::{Category, Remaining};
-        use kumochi_shell_core::grants::{Access, Grant, Offer, RowState, Seen};
+        use kumochi_shell_core::grants::{Access, Grant, Offer, RowState, Seen, Witness};
         use kumochi_shell_core::link::LinkState;
         use kumochi_shell_core::runs::{EraseStatus, Maintenance, Refusal};
         use nsh_core::element::Styled;
@@ -3085,6 +3089,8 @@ impl Component for MountedScrollForm {
                         offer: Offer::Settings,
                     },
                     failed: false,
+                    witness: Witness::None,
+                    unopened: false,
                     revision: 1,
                     prompt: false,
                     open: None,

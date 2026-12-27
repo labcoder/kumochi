@@ -1133,6 +1133,77 @@ fn finish_selection(m: &mut Mounted<nsh_platform_windows::DWriteTextEngine>) {
 
 #[cfg(windows)]
 #[test]
+fn shift_moves_the_dragged_end_of_an_answer_selection() {
+    use nsh_core::keymap::Key;
+
+    let mut m = streaming("First\n\nSecond\n\nThird");
+    finish_selection(&mut m);
+    let native = m.selection.as_ref().unwrap();
+    let id = NodeId::MAX;
+    native.mount(&nsh_core::MountBatch {
+        items: vec![
+            MountItem::Create {
+                id,
+                kind: ViewKind::Input,
+            },
+            MountItem::Insert {
+                parent: m.named(AccessibilityRole::Group, "Message box").unwrap(),
+                child: id,
+                before: None,
+            },
+            MountItem::Command {
+                id,
+                command: Command::Focus,
+            },
+        ],
+    });
+    assert!(native.field_focused());
+    let x = m.left("Second").0;
+    let y = m.top("Second") + 9.0;
+    native.down(x + 150.0, y);
+    assert!(!native.field_focused());
+    native.drag(x, y);
+    native.up();
+    assert_eq!(native.selected(), "Second");
+    for (key, ctrl, expected) in [
+        (Key::Right, false, "econd"),
+        (Key::Left, false, "Second"),
+        (Key::Down, false, ""),
+        (Key::Up, false, "Second"),
+        (Key::End, false, ""),
+        (Key::Home, false, "Second"),
+        (Key::End, true, "Third"),
+        (Key::Home, true, "First\n\nSecond"),
+    ] {
+        assert!(native.shift(key, ctrl));
+        assert_eq!(native.selected(), expected, "{key:?}, ctrl={ctrl}");
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_hidden_answer_does_not_take_shift_arrows() {
+    let m = selecting("The kettle is warm on the shelf.");
+    let native = m.selection.as_ref().unwrap();
+    native.up();
+    let before = native.selected();
+    assert!(before.contains("kettle"));
+    native.mount(&nsh_core::MountBatch {
+        items: vec![MountItem::ViewStyle {
+            id: m.list(),
+            style: Box::new(nsh_core::ViewStyle {
+                hidden: true,
+                ..Default::default()
+            }),
+        }],
+    });
+    let handled = native.shift(nsh_core::keymap::Key::Right, false);
+    assert_eq!(native.selected(), before);
+    assert!(!handled);
+}
+
+#[cfg(windows)]
+#[test]
 fn a_finished_answer_keeps_a_drag_touching_a_paragraph_edge_or_the_caret() {
     for (from, start, to, end, expected, ending) in [
         ("First", 200.0, "Second", 200.0, "Second", ""),
@@ -1203,6 +1274,28 @@ fn selecting_a_finished_answer_omits_its_loaded_preview() {
         }],
     });
     assert_eq!(native.selected(), "Read the guide today.");
+}
+
+#[cfg(windows)]
+#[test]
+fn dragging_back_from_the_writing_caret_leaves_new_words_out() {
+    let mut m = streaming("The kettle is on the shelf.\n\nThe cup is warm.");
+    let native = m.selection.as_ref().unwrap();
+    native.down(m.left("cup").0 + 200.0, m.top("cup") + 9.0);
+    native.drag(m.left("kettle").0, m.top("kettle") + 9.0);
+    native.up();
+    let before = native.selected();
+    assert!(before.contains("kettle") && before.ends_with("warm."));
+    m.shell.chat.fixture_update(|_, runs| {
+        let run = RunId(7);
+        let delta = " Ready.".into();
+        runs.apply_data(DataToShell::AssistantText { run, delta }, 1);
+    });
+    m.tell(|conversation, _| conversation.changed());
+    assert!(m.text_of("Ready.").is_some());
+    assert_eq!(m.selection.as_ref().unwrap().selected(), before);
+    finish_selection(&mut m);
+    assert_eq!(m.selection.as_ref().unwrap().selected(), before);
 }
 
 #[cfg(windows)]

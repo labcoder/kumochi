@@ -14,9 +14,11 @@ use async_channel::Sender;
 use kumochi_protocol::geometry::ReleasePointer;
 use kumochi_protocol::message::{GestureId, ShortcutChord};
 use kumochi_shell_core::escape::{self, Front, TalkEscape};
-use kumochi_shell_core::input::{Event, shortcut as custom};
+use kumochi_shell_core::input::{Event, TalkHeld, shortcut as custom};
 use kumochi_shell_core::link::LinkHandle;
 use kumochi_shell_core::platform::delivery::EventTime;
+#[cfg(not(test))]
+use kumochi_shell_core::platform::keys::dispatch::default_down;
 use kumochi_shell_core::platform::keys::dispatch::{self, EscapeHotkey, Keys, KeysError};
 use kumochi_shell_core::platform::presence::{focus, performance_counter};
 use kumochi_shell_core::voice::gates::CutView;
@@ -65,6 +67,13 @@ impl ChordKeys for Chord {
         shortcut::legacy()
     }
 
+    fn cancelled_check(&self, sample: Option<[bool; 2]>) -> Option<[bool; 2]> {
+        let keys = self.keys.upgrade()?;
+        let down = sample.unwrap_or_else(default_down);
+        keys.lost_release(down);
+        Some(down)
+    }
+
     fn pointer() -> Option<ReleasePointer> {
         pointer()
     }
@@ -84,6 +93,8 @@ struct DockHold {
     front: Cell<Front>,
     /// The newest keys' plain Esc.
     escape: RefCell<Weak<EscapeLease>>,
+    /// The newest keys' dispatcher.
+    keys: RefCell<Weak<Keys>>,
     /// A rebuild of the dock waits for the current hold to be done.
     rebuild_owed: Cell<bool>,
 }
@@ -106,6 +117,7 @@ pub(super) fn watch(link: LinkHandle, route: Sender<NativeEvent>, cuts: CutView)
         drawing: Cell::new(EscapeAsk::Release),
         front: Cell::new(Front::Other),
         escape: RefCell::default(),
+        keys: RefCell::default(),
         rebuild_owed: Cell::new(false),
     };
     HOLD.with(|cell| cell.set(Rc::new(hold))).ok();
@@ -146,6 +158,12 @@ pub(super) fn defer_rebuild() -> bool {
             current
         })
     })
+}
+
+/// Which of `held`, the talk keys down at a hold's release, are still down.
+pub(super) fn still_down(held: TalkHeld) -> TalkHeld {
+    let keys = HOLD.with(|cell| cell.get().and_then(|hold| hold.keys.borrow().upgrade()));
+    keys.map_or_default(|keys| keys.still_down(held))
 }
 
 /// Gives the talk Esc back if `gesture`'s keys still hold it: the pump's owner refused that hold.
@@ -209,6 +227,11 @@ fn pointer() -> Option<ReleasePointer> {
 )]
 fn pointer() -> Option<ReleasePointer> {
     Some(ReleasePointer(tests::POINTER))
+}
+
+#[cfg(test)]
+fn default_down() -> [bool; 2] {
+    [false; 2]
 }
 
 impl DockHold {
@@ -298,6 +321,7 @@ impl KeysUi {
         escape.draw(hold.drawing.get());
         escape.front(hold.front.get());
         hold.escape.replace(Rc::downgrade(&escape));
+        hold.keys.replace(Rc::downgrade(&keys));
         Some(Self {
             keys,
             escape,
@@ -403,14 +427,14 @@ pub(super) mod tests {
     use kumochi_protocol::geometry::PhysicalPoint;
     use kumochi_protocol::message::GestureId;
     use kumochi_shell_core::escape::SpeechEscapeOwner;
-    use kumochi_shell_core::input::{Edge, Key};
+    use kumochi_shell_core::input::{Edge, Key, PhysicalKey};
     use kumochi_shell_core::platform::microphone::MicError;
     use windows::Win32::UI::WindowsAndMessaging::WM_INPUTLANGCHANGE;
 
     use super::super::binding::tests::{Window, panel_under};
     use super::*;
-    use crate::platform::shell::HoldKey;
     use crate::platform::shell::KeyEffect::{Ended, Escape, EscapeRefused, OpenInput, Recognized};
+    use crate::platform::shell::{HoldEnd, HoldKey};
     use crate::platform::shortcut::tests::Ratchet;
 
     /// Where the keys see the pointer in tests.
@@ -528,6 +552,65 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn the_first_raw_pair_after_a_lost_release_starts_a_new_hold() {
+        next_raw_pair([false; 2]);
+    }
+
+    #[test]
+    fn the_other_keys_break_before_the_timer_also_forgets_the_lost_release() {
+        next_raw_pair([true, false]);
+    }
+
+    fn next_raw_pair(down: [bool; 2]) {
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::UI::Input::KeyboardAndMouse::HKL;
+        use windows::Win32::UI::Input::RAWKEYBOARD;
+        use windows::Win32::UI::WindowsAndMessaging::RI_KEY_BREAK;
+
+        let told = wired(ready());
+        let keys = KeysUi::new().unwrap();
+        let chord = keys.chord(HWND::default());
+        let send = |event, at| keys.hold.deliver(keys.stamp, &chord, event, at);
+        let raw = |now, make, flags| {
+            let mut at = EventTime::new(now)
+                .with_queued_press(2)
+                .with_keyboard_read(Ok);
+            let raw = RAWKEYBOARD {
+                MakeCode: make,
+                Flags: flags,
+                ..Default::default()
+            };
+            let (event, _) = keys
+                .keys
+                .input_for_test((HANDLE::default(), raw), &mut at, Some(HKL::default()))
+                .unwrap();
+            send(event, at)
+        };
+        let press = |now| {
+            [0x1D, 0x38].map(|make| raw(now, make, 0))[1].expect("the second make starts the chord")
+        };
+        let sample = |now, down| {
+            let mut at = EventTime::new(now);
+            at.default_down = Some(down);
+            send(Event::Deadline, at)
+        };
+        let due = press(Instant::now());
+        let check = sample(due, [true; 2]).unwrap();
+        let last = sample(check, down).unwrap();
+        if down[0] {
+            assert_eq!(raw(check, 0x1D, u16::try_from(RI_KEY_BREAK).unwrap()), None);
+        } else {
+            assert_eq!(sample(last, [false; 2]), None);
+        }
+        assert_eq!(
+            heard(&told),
+            [(1, Recognized(GestureId(1))), (1, Ended(GestureId(1)))]
+        );
+        sample(press(last + LATER), [true; 2]);
+        assert_eq!(heard(&told), [(1, Recognized(GestureId(2)))]);
+    }
+
+    #[test]
     fn a_recognized_hold_takes_the_chord_escape_and_retires_its_generation() {
         let told = wired(ready());
         let keys = KeysUi::new().expect("wired");
@@ -548,6 +631,20 @@ pub(super) mod tests {
             ],
             "the owner retired the first hold's gate, so the second arms"
         );
+    }
+
+    /// The screen watch asks the newest keys which talk keys are still down. Mutations: answer the
+    /// release's as they were; keep no dispatcher to ask.
+    #[test]
+    fn the_newest_keys_say_which_talk_keys_are_still_down() {
+        let _told = wired(ready());
+        let [f5, f6] = [0x3F, 0x40].map(PhysicalKey::new);
+        let both = TalkHeld([f5, f6, None, None]);
+        let old = KeysUi::new().expect("wired");
+        old.keys.press_for_tests(0x3F);
+        let keys = KeysUi::new().expect("wired");
+        keys.keys.press_for_tests(0x40);
+        assert_eq!(super::still_down(both), TalkHeld([None, f6, None, None]));
     }
 
     /// A custom hold's Esc is its own lease, so the default's is still free. Mutation: register the
@@ -706,7 +803,7 @@ pub(super) mod tests {
                 key:
                     HoldKey::End {
                         gesture,
-                        cancelled: true,
+                        reason: HoldEnd::Cancelled,
                         ..
                     },
                 ..
@@ -1116,7 +1213,7 @@ pub(super) mod tests {
                     NativeEvent::Hold {
                         key: HoldKey::End {
                             gesture: GestureId(3),
-                            cancelled: true,
+                            reason: HoldEnd::Cancelled,
                             ..
                         },
                         ..

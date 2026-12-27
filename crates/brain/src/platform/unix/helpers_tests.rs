@@ -13,12 +13,14 @@ use super::super::mac_group::Group;
 use super::tests::exited_within;
 use super::{HelpersLock, Job, KillRefused, LeafLaunch, admit_helpers, faults};
 use crate::runtime::Stage;
+use crate::screen::HoldClient;
 use crate::startup::parent_bound::gate::admitting;
 use crate::startup::parent_bound::{HelpersGate, joined};
 use crate::test_support::Scratch;
 
 const BOUND: Duration = Duration::from_secs(10);
 const SPEECH: &str = crate::SPEECH_WORKER;
+const SCREEN: &str = crate::SCREEN_WORKER;
 const BRAIN: &str = "KUMOCHI_HELPERS_TEST_BRAIN";
 const HERE: &str = "platform::unix::process::helpers_tests::";
 const LEAF_PID: &str = "leaf.pid";
@@ -99,7 +101,7 @@ fn an_admitted_job_starts_only_its_own_image_in_a_leaf_role() {
     let foreign = Path::new("/bin/sh");
     for (exe, arg) in [
         (foreign, SPEECH),
-        (image.as_path(), "--screen"),
+        (image.as_path(), crate::VOICE_WORKER),
         (image.as_path(), ""),
     ] {
         assert_eq!(
@@ -110,14 +112,63 @@ fn an_admitted_job_starts_only_its_own_image_in_a_leaf_role() {
             "{exe:?} {arg:?}"
         );
     }
-    let (helper, mut pipes) = Job::spawn_piped(&image, SPEECH, &[&job]).expect("a leaf");
-    assert!(helper.exits_within(BOUND).expect("the wait"));
-    let mut out = String::new();
-    pipes.stdout.read_to_string(&mut out).expect("its output");
-    assert_eq!(
-        (helper.exit_code().expect("its code"), out.as_str()),
-        (0, SPEECH)
+    for role in [SPEECH, SCREEN] {
+        let (helper, mut pipes) = Job::spawn_piped(&image, role, &[&job]).expect("a leaf");
+        assert!(helper.exits_within(BOUND).expect("the wait"));
+        let mut out = String::new();
+        pipes.stdout.read_to_string(&mut out).expect("its output");
+        assert_eq!(
+            (helper.exit_code().expect("its code"), out.as_str()),
+            (0, role)
+        );
+    }
+}
+
+/// The screen worker starts through the gate in its own leaf role, is granted under that role's
+/// tag (2; speech is 1), hands its client to the brain's seat, and is reaped once the gate stops.
+/// One that isn't admitted seats nothing. Mutations: give the screen role the speech role's tag;
+/// keep a worker that wasn't admitted.
+#[test]
+fn the_screen_worker_starts_when_the_gate_opens_and_is_reaped_with_it() {
+    // As `ADMIT`, but it keeps the grant's role byte, which follows the tag and the nonce.
+    let admitted = concat!(
+        "printf '\\0010123456789abcdef' >&3\n",
+        "/bin/dd bs=1 count=122 <&3 2>/dev/null | /usr/bin/od -An -tu1 -j17 -N1 >\"$0.role\" ",
+        "|| exit 1\n",
+        "printf '\\003' >&3\n",
+        "exec /bin/sleep 30\n",
     );
+    for (leaf, seated) in [(admitted, true), ("exit 1\n", false)] {
+        let (_scratch, path, image) = fixture("helpers-screen", leaf);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        let (lock, exe) = (path.clone(), image.clone());
+        let (client, stage) = runtime.block_on(async move {
+            let admit = admitting(open(&lock), exe.clone(), LeafLaunch::fixture());
+            let gate = HelpersGate::open(admit, RETRY).expect("the gate");
+            let (seat, mut seats) = tokio::sync::mpsc::channel(1);
+            HoldClient::start_when_open(&gate, seat);
+            let client = tokio::time::timeout(BOUND, seats.recv())
+                .await
+                .expect("the start ran");
+            let job = gate.stop().expect("the gate made its job");
+            let retire = Arc::clone(&job);
+            let retiring =
+                tokio::task::spawn_blocking(move || retire.retire_by(Instant::now() + BOUND));
+            (client, joined(job, retiring).await)
+        });
+        assert_eq!(client.is_some(), seated, "{leaf}");
+        assert_eq!(stage, Stage::Confirmed, "{leaf}");
+        if seated {
+            let role = std::fs::read_to_string(image.with_extension("role")).expect("the role");
+            assert_eq!(role.trim(), "2");
+        }
+        // The client's supervisor holds the job, and the job the lock.
+        drop((client, runtime));
+        assert!(frees_within(&path, BOUND), "{leaf}");
+    }
 }
 
 #[test]

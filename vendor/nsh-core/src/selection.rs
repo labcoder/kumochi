@@ -624,17 +624,26 @@ impl SelectionModel {
         }
     }
 
-    /// Records the keys of the texts the selection is in.
+    /// Save each end before new text can take the writing caret's place.
     fn remember(&mut self, texts: &impl SelectionTexts) {
-        let key = |p: Option<TextPosition>| {
-            p.filter(|p| p.text < texts.len())
-                .map(|p| texts.key(p.text))
+        let key = |p: Option<&mut TextPosition>| {
+            let p = p.filter(|p| p.text < texts.len())?;
+            if p.text + 1 == texts.len()
+                && let Some(text) = texts.attributed(p.text)
+                && p.offset == text.len_utf16()
+                && let Some(last) = text.attachments.last()
+                && last.index + 1 == p.offset
+                && text.copy_texts.last().is_none_or(|c| c.index != last.index)
+            {
+                p.offset = last.index;
+            }
+            Some(texts.key(p.text))
         };
         self.keys = [
-            key(self.anchor),
-            key(self.focus),
-            key(self.anchor_unit.map(|u| u.0)),
-            key(self.anchor_unit.map(|u| u.1)),
+            key(self.anchor.as_mut()),
+            key(self.focus.as_mut()),
+            key(self.anchor_unit.as_mut().map(|u| &mut u.0)),
+            key(self.anchor_unit.as_mut().map(|u| &mut u.1)),
         ];
     }
 
@@ -2927,6 +2936,47 @@ mod tests {
     }
 
     #[test]
+    fn a_drag_to_the_writing_caret_does_not_take_the_first_new_character() {
+        let writing = |s: &str| {
+            let mut text = rich(&[(s, 400, false, None)]);
+            text.push_attachment(crate::geometry::size_pt(2.0, 14.0), Default::default());
+            Rich(vec![(text, None)], 0.0)
+        };
+        let before = writing("The cup is warm.");
+        let after = writing("The cup is warm. Ready.");
+        let start = at(1.0, 5.0);
+        let end = at(1.0, 60.0);
+        for (from, to) in [(end, start), (start, end)] {
+            let mut model = SelectionModel::new();
+            model.press(&before, from, 1, false);
+            model.drag(&before, to);
+            assert_eq!(model.text(&before), "The cup is warm.");
+            model.texts_changed(&after);
+            assert_eq!(model.text(&after), "The cup is warm.");
+        }
+    }
+
+    #[test]
+    fn select_all_stops_before_only_the_trailing_noncopying_attachment() {
+        let text = rich(&[("🍵\u{fffc}", 400, false, None)]);
+        let mut model = SelectionModel::new();
+        let mut texts = Rich(vec![(text, None)], 0.0);
+        model.select_all(&texts);
+        assert_eq!(model.focus(), Some(pos(0, 3)));
+        let text = &mut texts.0[0].0;
+        text.push_attachment(crate::geometry::size_pt(12.0, 14.0), Default::default());
+        text.copy_texts
+            .push(crate::text::AttachmentCopyText::new(3, "tea"));
+        model.select_all(&texts);
+        assert_eq!(model.text(&texts), "🍵tea");
+        texts.0[0]
+            .0
+            .push_attachment(crate::geometry::size_pt(2.0, 14.0), Default::default());
+        model.select_all(&texts);
+        assert_eq!(model.focus(), Some(pos(0, 4)));
+    }
+
+    #[test]
     fn html_keeps_bold_italic_and_links() {
         let texts = Rich(
             vec![
@@ -3517,6 +3567,19 @@ mod tests {
         let mut model = SelectionModel::new();
         assert!(!model.extend(&texts, Movement::Character, Direction::Forward));
         assert_eq!(model.bounds(), None);
+    }
+
+    #[test]
+    fn a_character_key_moves_the_dragged_end_not_always_the_right_edge() {
+        let texts = column();
+        for (anchor, focus, expected) in [(16.0, 40.0, "llo "), (40.0, 16.0, "lo")] {
+            let mut model = SelectionModel::new();
+            model.press(&texts, at(anchor, 5.0), 1, false);
+            model.drag(&texts, at(focus, 5.0));
+            assert_eq!(model.text(&texts), "llo");
+            model.extend(&texts, Movement::Character, Direction::Forward);
+            assert_eq!(model.text(&texts), expected);
+        }
     }
 
     #[test]

@@ -1,8 +1,33 @@
 use std::fs::File;
-use std::io;
+use std::io::{self, PipeReader, PipeWriter};
 use std::path::Path;
 
 use super::Untrusted;
+
+#[cfg(windows)]
+mod job;
+#[cfg(windows)]
+pub(crate) use super::Job as Membership;
+#[cfg(not(windows))]
+pub(crate) struct Membership;
+
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) use super::macos::claude_group::{Run, tests::wait_for};
+#[cfg(windows)]
+pub(crate) use job::Run;
+#[cfg(all(windows, test))]
+pub(crate) use job::end_call;
+#[cfg(not(any(windows, all(test, target_os = "macos"))))]
+mod unsupported;
+#[cfg(not(any(windows, all(test, target_os = "macos"))))]
+pub(crate) use unsupported::Run;
+
+pub(crate) type StandardPipes = (Option<PipeWriter>, Option<PipeReader>, Option<PipeReader>);
+
+#[derive(Debug)]
+pub(crate) struct StartFailed {
+    pub(crate) needs_end: bool,
+}
 
 #[cfg(not(target_os = "macos"))]
 pub(crate) use super::{SessionLock as Lock, hold_chain};
@@ -10,18 +35,36 @@ pub(crate) use super::{SessionLock as Lock, hold_chain};
 pub(crate) use kumochi_storage::hold_local_chain as hold_chain;
 
 #[cfg(not(target_os = "macos"))]
-pub(crate) fn lock(path: &Path) -> Option<Lock> {
+pub(crate) fn lane_lock(path: &Path, _: &dyn Fn() -> bool) -> Option<Lock> {
     Lock::try_acquire(path).ok()
 }
 
 #[cfg(target_os = "macos")]
 pub(crate) type Lock = File;
 
-#[cfg(target_os = "macos")]
+#[cfg(all(test, target_os = "macos"))]
 pub(crate) fn lock(path: &Path) -> Option<Lock> {
     let file = super::hold_or_create_plain(path).ok()?;
     file.try_lock().ok()?;
     Some(file)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn lane_lock(path: &Path, live: &dyn Fn() -> bool) -> Option<Lock> {
+    use super::unix::process::{EMPTY_TIMEOUT, POLL};
+    use std::time::Instant;
+
+    let by = Instant::now() + EMPTY_TIMEOUT;
+    while live() && Instant::now() < by {
+        let file = super::hold_or_create_plain(path).ok()?;
+        match file.try_lock() {
+            Ok(()) => return Some(file),
+            Err(std::fs::TryLockError::WouldBlock) => {}
+            Err(std::fs::TryLockError::Error(_)) => return None,
+        }
+        std::thread::sleep(POLL.min(by.checked_duration_since(Instant::now())?));
+    }
+    None
 }
 
 pub(crate) fn hold_folders(

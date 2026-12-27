@@ -360,7 +360,7 @@ impl Shell {
         self.advance_watch(now);
         self.route_asks(now);
         if let Scenes::Drawn(drawings) = &mut self.scenes {
-            drawings.set_lease(self.capture.lease(), now);
+            drawings.set_lease(self.capture.lease(now), now);
         }
         let lapse = self.capture.lapsed(now);
         if let Some(at) = self.capture.wake() {
@@ -395,7 +395,7 @@ impl Shell {
     /// Hands the root the window asks and answers the drawing slot's in place, until none is left:
     /// an answer here can ask again, as a refused cover's revoke asks its restores.
     fn route_asks(&mut self, now: Instant) {
-        while let Some(route) = self.capture.next() {
+        while let Some(route) = self.capture.next(now) {
             let (ask, host, lease) = match route {
                 Toward::Window(ask, held) => {
                     self.owed.push(Owed::Next(Next::Exclusion(ask, held)));

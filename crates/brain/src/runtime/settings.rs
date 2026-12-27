@@ -734,22 +734,28 @@ impl Brain {
     /// follow a reparse point, so a junction on the way, or a folder someone else could change,
     /// deletes nothing. A folder that's already gone counts as deleted. A part whose folder can't
     /// be deleted stays listed with the refusal, so only ordinary cleanup failures can retry.
-    /// Blocking is fine: it runs at start-up, before anything is served.
     pub(crate) fn finish_removals(&mut self, models: &Path) -> Vec<(VoicePart, Folder)> {
-        let mut stuck = Vec::new();
-        for part in self.config.removing() {
-            let folder = super::voice::delete(models, part, std::sync::Arc::clone(&self.profile));
+        let removed = super::voice::sweep(models, self.config.removing(), &self.profile);
+        let stuck = self.record_removals(removed);
+        self.pump_settings_offline();
+        stuck
+    }
+
+    pub(super) fn record_removals(
+        &mut self,
+        mut removed: Vec<(VoicePart, Folder)>,
+    ) -> Vec<(VoicePart, Folder)> {
+        removed.retain(|&(part, folder)| {
             if folder != Folder::Missing {
-                stuck.push((part, folder));
-                continue;
+                return true;
             }
             self.settings_ops.push_back(Queued {
                 change: Change::Voice(VoiceWrite::RemoveDone(part)),
                 epoch: BRAIN,
             });
-        }
-        self.pump_settings_offline();
-        stuck
+            false
+        });
+        removed
     }
 
     /// Notes, once shutdown began, a write's save as it's seen, or its failure.

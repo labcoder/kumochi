@@ -778,7 +778,7 @@ fn sweep(agrees: impl Fn(u16, bool) -> bool) -> bool {
         .all(|key| agrees(key, async_down(key)))
 }
 
-fn async_down(key: u16) -> bool {
+pub(super) fn async_down(key: u16) -> bool {
     // SAFETY: a read-only state query for a virtual key on the active desktop.
     unsafe { GetAsyncKeyState(i32::from(key)) < 0 }
 }

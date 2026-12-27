@@ -201,6 +201,16 @@ impl Physical {
         ))
     }
 
+    pub(super) fn lost_release(&mut self, down: [bool; 2]) {
+        for device in &mut self.devices {
+            for (slot, held) in [CONTROL, ALT].into_iter().zip(down) {
+                if !held {
+                    device.apply(slot, Edge::Up);
+                }
+            }
+        }
+    }
+
     /// The left Ctrl and left Alt held with no break owed, by physical key.
     pub fn held(&self) -> TalkHeld {
         let down = |slot| {
@@ -212,6 +222,17 @@ impl Physical {
                 .map(|bank| identity(bank, slot))
         };
         TalkHeld([down(CONTROL), down(ALT), None, None])
+    }
+
+    /// Which of `held` are still down.
+    pub(super) fn still_down(&self, held: TalkHeld) -> TalkHeld {
+        let down = |&id: &PhysicalKey| {
+            let mut banks = self.devices.iter().enumerate();
+            banks.any(|(bank, device)| {
+                (0..512).any(|slot| device.held(slot) && identity(bank, slot) == id)
+            })
+        };
+        TalkHeld(held.0.map(|key| key.filter(down)))
     }
 
     pub(super) fn shortcut_key(&self, handle: HANDLE, slot: u16) -> Option<PhysicalKey> {

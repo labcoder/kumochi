@@ -496,6 +496,27 @@ async fn a_shell_with_another_secret_is_refused() {
     ));
 }
 
+/// With the same secret, each edition's brain refuses the other edition's shell. Mutation: the
+/// pair's channel stops following the edition.
+#[tokio::test]
+async fn a_shell_of_the_other_edition_is_refused() {
+    for (ours, theirs) in [
+        (ProductIdentity::DEV, ProductIdentity::RELEASE),
+        (ProductIdentity::RELEASE, ProductIdentity::DEV),
+    ] {
+        let (pair, [mut shell_control, _shell_data]) = ends();
+        let theirs = channel(theirs).expect("the shell's channel");
+        let (_shell, init) = ShellAwaitsReply::start(&SECRET, theirs).expect("shell starts");
+        shell_control.write_all(&init.bytes).await.expect("init");
+        let ours = channel(ours).expect("the brain's channel");
+        let brain = BrainAwaitsInit::new(&SECRET, ours).expect("brain starts");
+        assert!(matches!(
+            respond(pair, brain, by()).await,
+            Err(PairError::Session(SessionError::Handshake))
+        ));
+    }
+}
+
 #[tokio::test]
 async fn ready_input_after_the_deadline_still_misses_it() {
     let (pair, [mut shell_control, _shell_data]) = ends();

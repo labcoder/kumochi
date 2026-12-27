@@ -1,4 +1,4 @@
-// Modified for Kumochi: end sensitive edits on removal; the links of a text are Tab stops (docs/development/shell-nsh.md).
+// Modified for Kumochi: end sensitive edits on removal; inline link Tab stops and shared context menus (docs/development/shell-nsh.md).
 //! Pointer and keyboard input of a surface: hit testing, touches for the
 //! JS responder system, presses, hover / pressed states, cursors, native
 //! pan / pinch / rotation values, and routing mouse wheel, trackpad and
@@ -67,8 +67,8 @@ use nsh_core::{
     geometry::{Points, point},
     input::{
         self, Candidate, ContextMenuTarget, Gate, HitArea, PAN_SLOP, PRESS_SLOP, TOUCHPAD_IDLE,
-        VelocityTracker, WheelLatch, WheelStep, ZOOM_IDLE, has_press, laid_out, latch_holds,
-        transforms,
+        VelocityTracker, WheelLatch, WheelStep, ZOOM_IDLE, context_link, has_press, laid_out,
+        latch_holds, transforms,
     },
     platform::InputModality,
     tailwind::state::{FOCUSED, HOVERED, PRESSED},
@@ -1350,20 +1350,9 @@ pub(crate) fn event(surface: &Rc<Surface>, event: &NSEvent) {
     }
 }
 
-/// The innermost span hearing a context menu at this UTF-16 character.
-/// Hover-only inner spans leave the surrounding span's action reachable.
-fn context_link(links: &[nsh_core::TextLink], at: u32) -> Option<nsh_core::TextLink> {
-    links
-        .iter()
-        .filter(|link| {
-            link.start <= at && at < link.end && link.events.contains(EventKind::ContextMenu)
-        })
-        .min_by_key(|link| link.end - link.start)
-        .copied()
-}
-
-/// A secondary click at `(x, y)` (root coordinates): the nearest view
-/// around the one under it that listens to `onContextMenu` hears it,
+/// A secondary click at `(x, y)` (root coordinates) goes first to a listening
+/// inline link unless it only dismisses an overlay. Otherwise the
+/// nearest view around the one under it that listens to `onContextMenu` hears it,
 /// unless selectable text is nearer: that shows its edit menu, but where
 /// its selectable view, or a view between them, listens
 /// ([`nsh_core::input::context_menu_target`], as on Linux and Windows).
@@ -4713,33 +4702,6 @@ mod tests {
             pan_event((0.0, 0.0), (1.0, 2.0), (3.0, 4.0), None, None, false),
             EventPayload::Pan { .. }
         ));
-    }
-
-    #[test]
-    fn inline_context_menu_ignores_hover_only_nested_spans() {
-        let link = |start, end, node, kind| {
-            let mut events = nsh_core::EventMask::default();
-            events.set(kind, true);
-            nsh_core::TextLink {
-                start,
-                end,
-                node,
-                events,
-                focus_stop: false,
-            }
-        };
-        let outer = link(0, 10, 2, nsh_core::EventKind::ContextMenu);
-        let hover = link(2, 8, 3, nsh_core::EventKind::MouseEnter);
-        let inner = link(3, 7, 4, nsh_core::EventKind::ContextMenu);
-        assert_eq!(
-            super::context_link(&[outer, hover], 4).map(|l| l.node),
-            Some(2)
-        );
-        assert_eq!(
-            super::context_link(&[outer, hover, inner], 4).map(|l| l.node),
-            Some(4)
-        );
-        assert!(super::context_link(&[outer, hover], 10).is_none());
     }
 
     use super::*;

@@ -19,20 +19,7 @@ fn attach(scratch: &Scratch, saved: &str, input_short: Option<u64>) -> Rig {
     let models = seeded(scratch, saved, 0);
     #[cfg(windows)]
     if let Some(short) = input_short {
-        let input = models.join(SpeechInput.dir());
-        std::fs::create_dir_all(&input).unwrap();
-        let last = SpeechInput.files().count() - 1;
-        for (index, file) in SpeechInput.files().enumerate() {
-            let size = if index == last {
-                file.bytes - short
-            } else {
-                file.bytes
-            };
-            std::fs::File::create(input.join(file.name))
-                .unwrap()
-                .set_len(size)
-                .unwrap();
-        }
+        seed_part(&models, SpeechInput, short);
     }
     #[cfg(not(windows))]
     seed_voice_settings(scratch, saved);
@@ -53,8 +40,12 @@ fn attach(scratch: &Scratch, saved: &str, input_short: Option<u64>) -> Rig {
     brain.attach_voice(
         models.clone(),
         &[],
-        (Some(stt), Some(tts), None, None),
-        [stt_heard, tts_heard, Reports::new().1, Reports::new().1],
+        (
+            (Some(stt), stt_heard),
+            (Some(tts), tts_heard),
+            absent(),
+            absent(),
+        ),
         Arc::<HeldFetch>::clone(&fetch),
     );
     #[cfg(not(windows))]

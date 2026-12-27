@@ -1370,7 +1370,7 @@ fn anything_that_takes_the_pointer_or_the_peek_ends_a_pull_once() {
                 async_channel::unbounded().0,
                 CutView::default(),
                 Capability::Available,
-                |deliver, lost| Ok(MacKeys::portless(deliver, lost)),
+                |deliver, lost, checking| Ok(MacKeys::portless(deliver, lost, checking)),
             );
             assert!(watched(Left::Down));
             assert!(link.begin_quit());
@@ -1418,7 +1418,7 @@ fn esc_ends_a_pull_after_the_keys_and_a_waiting_press_leaves_it_to_the_drawing()
         route,
         CutView::default(),
         Capability::Available,
-        |deliver, lost| Ok(MacKeys::portless(deliver, lost)),
+        |deliver, lost, checking| Ok(MacKeys::portless(deliver, lost, checking)),
     );
     native::AT.set(Some(KUMO));
     let stamp = press_kumo(&heard);

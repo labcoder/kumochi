@@ -30,6 +30,9 @@ use crate::voice::stt::SttHandle;
 use crate::voice::supertonic::{self, Supertonic};
 use crate::voice::tts::TtsHandle;
 
+mod late;
+pub(super) use late::Late;
+
 #[cfg(all(test, windows))]
 mod path_tests;
 
@@ -61,13 +64,18 @@ impl std::fmt::Debug for Voice {
     }
 }
 
-/// The voices' handles, each `None` if it didn't start: speech input, Phonon with the thread that
-/// speaks for every voice, the GPU voice and Supertonic.
-pub(crate) type Handles = (
-    Option<SttHandle>,
-    Option<TtsHandle>,
-    Option<Gpu>,
-    Option<Supertonic>,
+/// One owner's handle, if it started, and its own reports.
+pub(crate) type Started<T> = (Option<T>, UnboundedReceiver<LoadReport>);
+
+pub(crate) type Speech = (Started<SttHandle>, Arc<dyn Fetch>);
+
+type Inspection = [Result<bool, ErrorKey>; VoicePart::COUNT];
+
+type Parts = (
+    Started<SttHandle>,
+    Started<TtsHandle>,
+    Started<Gpu>,
+    Started<Supertonic>,
 );
 
 #[derive(Debug)]
@@ -247,6 +255,17 @@ fn deleted(
     }
 }
 
+pub(super) fn sweep(
+    models: &Path,
+    removing: Vec<VoicePart>,
+    profile: &Arc<platform::SessionLock>,
+) -> Vec<(VoicePart, Folder)> {
+    removing
+        .into_iter()
+        .map(|part| (part, delete(models, part, Arc::clone(profile))))
+        .collect()
+}
+
 /// Deletes `part`'s folder under `models`, and says whether it's still there. Every folder from the
 /// volume root down to `models` is held while the part's folder is deleted through handles that
 /// never follow a reparse point, so a junction on the way, or a folder someone else could change,
@@ -350,6 +369,15 @@ impl Brain {
             .is_some_and(|voice| voice.deletes[installer::index(part)].is_some())
     }
 
+    #[cfg(all(test, windows))]
+    pub(crate) fn attached_voice(&self) -> VoiceView {
+        self.voice
+            .as_ref()
+            .expect("voice attached")
+            .installer
+            .view()
+    }
+
     /// Whether the GPU voice's container, if there is one, was left by a folder deleted outside
     /// Kumochi. A removal still owed deletes its own container and has to hear the result.
     pub(crate) fn gpu_container_unowned(&self, models: &Path) -> bool {
@@ -359,18 +387,29 @@ impl Brain {
 
     /// Starts voice at brain start, with no network: installed parts with complete files load
     /// except speech input when Hold to talk is off. `stuck` names the removals whose folders
-    /// couldn't be deleted; every other
-    /// unfinished removal has its `RemoveDone` queued. A handle that didn't start is `None`, and
-    /// its part fails to load for the session. `reports` are the handles' report receivers, in
-    /// `VoicePart::ALL` order, and `fetcher` fetches what an install asks for.
+    /// couldn't be deleted; every other unfinished removal has its `RemoveDone` queued.
+    /// A missing handle leaves its part unavailable for the session.
     pub(crate) fn attach_voice(
         &mut self,
         models: PathBuf,
         stuck: &[(VoicePart, Folder)],
-        (stt, tts, gpu, supertonic): Handles,
-        reports: [UnboundedReceiver<LoadReport>; VoicePart::COUNT],
+        parts: Parts,
         fetcher: Arc<dyn Fetch>,
     ) {
+        let whole = VoicePart::ALL.map(|part| whole(&models, part));
+        self.attach_inspected(models, stuck, parts, fetcher, whole);
+    }
+
+    fn attach_inspected(
+        &mut self,
+        models: PathBuf,
+        stuck: &[(VoicePart, Folder)],
+        parts: Parts,
+        fetcher: Arc<dyn Fetch>,
+        whole: Inspection,
+    ) {
+        self.late_speech.stop();
+        let ((stt, input), (tts, spoken), (gpu, card), (supertonic, multilingual)) = parts;
         let removing = self.config.removing();
         let listed = self.config.installed();
         let durable = VoicePart::ALL.map(|part| {
@@ -382,7 +421,6 @@ impl Brain {
                 Durable::Absent
             }
         });
-        let whole = VoicePart::ALL.map(|part| whole(&models, part));
         let (installer, effects) = Installer::start(
             durable,
             whole,
@@ -402,7 +440,7 @@ impl Brain {
             stt,
             gpu,
             supertonic,
-            reports,
+            reports: [input, spoken, card, multilingual],
             fetcher,
             fetch: None,
             deletes: std::array::from_fn(|_| None),
@@ -688,6 +726,7 @@ impl Brain {
     /// Quit's voice boundary, before settings drain: no install starts from here on, and the
     /// running fetch is told to stop.
     pub(super) fn voice_quit(&mut self) {
+        self.late_speech.stop();
         let Some(voice) = &mut self.voice else {
             return;
         };

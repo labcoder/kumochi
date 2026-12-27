@@ -1,6 +1,6 @@
 use std::io;
 
-use kumochi_protocol::constants::ProductIdentity;
+use kumochi_protocol::constants::{AppleIds, ProductIdentity};
 
 /// The brain's launch and lifetime contract.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,11 +21,11 @@ pub const fn supports(mode: Mode) -> bool {
     )
 }
 
-/// Whether a parent-bound start may take its descriptors as `identity`: only the Dev edition has
-/// Mac identifiers until the Release ones are provisioned.
+/// Whether a parent-bound start may take its descriptors as `identity`, an edition
+/// [`AppleIds::admitted`] allows on the Mac.
 #[must_use]
 pub fn admits_parent_bound(identity: ProductIdentity) -> bool {
-    supports(Mode::ParentBound) && identity == ProductIdentity::DEV
+    supports(Mode::ParentBound) && AppleIds::admitted(identity).is_some()
 }
 
 pub(crate) fn require_mode(mode: Mode) -> io::Result<()> {
@@ -59,12 +59,12 @@ mod tests {
     use super::{Mode, admits_parent_bound, supports};
 
     #[test]
-    fn only_the_dev_edition_of_a_supporting_build_admits_parent_bound() {
-        let dev = supports(Mode::ParentBound);
+    fn a_supporting_build_admits_dev_and_release_parent_bound_and_never_gate() {
+        let supported = supports(Mode::ParentBound);
         for (identity, admitted) in [
-            (ProductIdentity::DEV, dev),
+            (ProductIdentity::DEV, supported),
             (ProductIdentity::GATE, false),
-            (ProductIdentity::RELEASE, false),
+            (ProductIdentity::RELEASE, supported),
         ] {
             assert_eq!(admits_parent_bound(identity), admitted);
         }

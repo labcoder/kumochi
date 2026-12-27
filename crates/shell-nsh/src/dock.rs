@@ -162,6 +162,9 @@ pub(super) fn content(
             if opacity <= 0.0 {
                 return s.hidden();
             }
+            if kumochi_protocol::constants::GATE_IDENTITY {
+                Os::pill_visible();
+            }
             let [left, top, width, height, radius] = g.local_shape(g.shapes.pill());
             s.left(px(left))
                 .top(px(top))
@@ -357,16 +360,17 @@ mod tests {
 
     #[test]
     fn the_tooltip_shows_only_the_product_and_localized_state() {
-        use kumochi_protocol::constants::DISPLAY_NAME;
+        use kumochi_protocol::constants::ProductIdentity;
 
+        let app = ProductIdentity::ACTIVE.display_name;
         let strings = catalog();
         assert_eq!(
             strings.dock_tooltip(Mood::NeedsYou.word()),
-            format!("{DISPLAY_NAME} · Needs you")
+            format!("{app} · Needs you")
         );
         assert_eq!(
             strings.dock_tooltip(Mood::Failed.word()),
-            format!("{DISPLAY_NAME} · Something failed")
+            format!("{app} · Something failed")
         );
     }
 

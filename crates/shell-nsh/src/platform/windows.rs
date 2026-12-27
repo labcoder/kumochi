@@ -92,6 +92,8 @@ use crate::launch::{Launch, LaunchError};
 /// The Windows backend's process edges.
 pub(crate) struct Windows;
 
+static PILL_STYLE: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+
 /// Windows' microphone access is the Voice section's, so it has no rows.
 impl super::Grants for Windows {}
 
@@ -141,8 +143,17 @@ impl super::Host for Windows {
         QuitRequestOptions::default()
     }
 
-    /// Nothing: `main` holds the lock until `run_app` ends the process.
-    fn release() {}
+    /// Report the Gate clock off the UI thread. `main` holds the lock until `run_app` exits.
+    fn release() {
+        use std::io::Write as _;
+
+        if constants::GATE_IDENTITY
+            && let Some(at) = PILL_STYLE.get()
+            && writeln!(std::io::stdout(), "pill-style {} {at}", std::process::id()).is_err()
+        {
+            tracing::warn!("couldn't report the first visible pill style");
+        }
+    }
 
     fn run(root: Root) -> ExitCode {
         run(root)

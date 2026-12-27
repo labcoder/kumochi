@@ -14,6 +14,28 @@ use crate::escape::SpeechEscapeOwner;
 use crate::input::{Edge, Event, Key, PhysicalKey};
 
 #[test]
+fn a_default_deadline_delivers_a_sided_key_sample() {
+    let keys = Keys::default();
+    let sampled = Rc::new(Cell::new(false));
+    let seen = Rc::clone(&sampled);
+    assert!(
+        keys.deliver
+            .set(Box::new(move |event, at| {
+                seen.set(event == Event::Deadline && at.default_down.is_some());
+                None
+            }))
+            .is_ok()
+    );
+    keys.on_message(
+        HWND::default(),
+        super::WM_TIMER,
+        WPARAM(super::DEADLINE_TIMER),
+        LPARAM(0),
+    );
+    assert!(sampled.get());
+}
+
+#[test]
 fn wm_input_always_goes_on_to_def_window_proc() {
     let keys = Keys::default();
     let proxy = || keys.on_message(HWND::default(), WM_INPUT, WPARAM(0), LPARAM(0));
@@ -122,6 +144,47 @@ fn a_focused_picker_takes_either_registered_escape_without_releasing_the_hold() 
     }
     screen_watch::disarm();
     assert!(!changed.is_set(), "the real Esc handoff spared the watch");
+}
+
+/// A talk key that comes up after the release but before the watch starts is a fresh press the next
+/// time. One down all along only repeats, which Windows sends as more presses, and stays the hold's.
+/// Each on the first keyboard and on a second one. Mutation: start with the release's keys.
+#[test]
+fn a_talk_key_that_came_up_before_the_watch_started_counts_at_its_next_press() {
+    use crate::input::TalkHeld;
+    use crate::platform::screen_watch::disarm;
+    use crate::platform::screen_watch::rule::tests::{heard_for_test, watch};
+
+    const F6: u16 = 0x40;
+    let up = super::RI_KEY_BREAK;
+    for (keyboard, came_up) in [(1, true), (1, false), (2, true), (2, false)] {
+        let keys = Keys::default();
+        let hear = |keyboard, make, flags| {
+            let (event, _) = raw(&keys, keyboard, make, flags).expect("a key");
+            heard_for_test(event);
+            event
+        };
+        hear(1, 0x1E, 0);
+        hear(1, 0x1E, up);
+        hear(keyboard, 0x1D, 0);
+        let pressed = hear(keyboard, F6, 0);
+        let Event::Key {
+            key: Key::Other(f6),
+            ..
+        } = pressed
+        else {
+            panic!("F6 is no default talk key: {pressed:?}");
+        };
+        hear(keyboard, 0x1D, up);
+        let released = TalkHeld([Some(f6), None, None, None]);
+        if came_up {
+            hear(keyboard, F6, up);
+        }
+        let (changed, _wakes) = watch(keys.still_down(released));
+        hear(keyboard, F6, 0);
+        disarm();
+        assert_eq!(changed.is_set(), came_up, "keyboard {keyboard}");
+    }
 }
 
 #[test]

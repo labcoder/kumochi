@@ -8,7 +8,7 @@ use std::os::fd::{AsRawFd as _, OwnedFd};
 use std::rc::Rc;
 use std::sync::OnceLock;
 
-use kumochi_protocol::constants::AppleIds;
+use kumochi_protocol::constants::{AppleIds, ProductIdentity};
 use nsh_core::JsonValue;
 use nsh_platform_macos::objc2::rc::Retained;
 use nsh_platform_macos::objc2::runtime::{NSObject, ProtocolObject};
@@ -48,11 +48,22 @@ pub(super) fn prepare() -> bool {
 fn source() -> Option<Retained<NSURL>> {
     let bundle = NSBundle::mainBundle();
     let id = bundle.bundleIdentifier()?;
-    bind(&id, &bundle.bundleURL(), FileId::running_image()?)
+    bind(
+        ProductIdentity::ACTIVE,
+        &id,
+        &bundle.bundleURL(),
+        FileId::running_image()?,
+    )
 }
 
-fn bind(id: &NSString, bundle: &NSURL, running: FileId) -> Option<Retained<NSURL>> {
-    if !id.isEqualToString(&NSString::from_str(AppleIds::DEV.shell))
+fn bind(
+    edition: ProductIdentity,
+    id: &NSString,
+    bundle: &NSURL,
+    running: FileId,
+) -> Option<Retained<NSURL>> {
+    let ids = AppleIds::admitted(edition)?;
+    if !id.isEqualToString(&NSString::from_str(ids.shell))
         || !bundle.isFileURL()
         || !bundle.pathExtension()?.isEqualToString(ns_string!("app"))
     {

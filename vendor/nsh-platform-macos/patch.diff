@@ -611,15 +611,15 @@ index 33d8e4a..c16c234 100644
      /// the default labels (#3770).
      #[test]
 diff --git a/src/input.rs b/src/input.rs
-index 192784d..dd254a9 100644
+index 192784d..87e61e2 100644
 --- a/src/input.rs
 +++ b/src/input.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: end sensitive edits on removal; the links of a text are Tab stops (docs/development/shell-nsh.md).
++// Modified for Kumochi: end sensitive edits on removal; inline link Tab stops and shared context menus (docs/development/shell-nsh.md).
  //! Pointer and keyboard input of a surface: hit testing, touches for the
  //! JS responder system, presses, hover / pressed states, cursors, native
  //! pan / pinch / rotation values, and routing mouse wheel, trackpad and
-@@ -61,7 +62,7 @@ use dispatch2::{DispatchQueue, DispatchTime};
+@@ -61,13 +62,13 @@ use dispatch2::{DispatchQueue, DispatchTime};
  use nsh_core::{
      Command, Cursor, EventKind, EventPayload, GestureValues, MouseButton, MouseEvent, NodeId,
      PayloadValue, PinchEvent, PinchPhase, PointerEvents, ROOT_ID, TouchEvent, TouchPhase,
@@ -628,14 +628,22 @@ index 192784d..dd254a9 100644
      desktop::{ResizeEdge, WindowControl},
      geometry::{Points, point},
      input::{
+         self, Candidate, ContextMenuTarget, Gate, HitArea, PAN_SLOP, PRESS_SLOP, TOUCHPAD_IDLE,
+-        VelocityTracker, WheelLatch, WheelStep, ZOOM_IDLE, has_press, laid_out, latch_holds,
+-        transforms,
++        VelocityTracker, WheelLatch, WheelStep, ZOOM_IDLE, context_link, has_press, laid_out,
++        latch_holds, transforms,
+     },
+     platform::InputModality,
+     tailwind::state::{FOCUSED, HOVERED, PRESSED},
 @@ -83,6 +84,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
-
+ 
  use crate::{
      surface::Surface,
 +    text_input::Activation,
      view::{NshView, ViewObj},
  };
-
+ 
 @@ -130,6 +132,8 @@ pub(crate) struct WindowPress {
  /// Pointer state of one surface.
  #[derive(Default)]
@@ -652,7 +660,7 @@ index 192784d..dd254a9 100644
 +    input.sensitive_controls.borrow_mut().clear();
      input.js_block.set(false);
  }
-
+ 
 @@ -389,6 +394,11 @@ fn update_hover_tracking(surface: &Surface, view: &NshView) {
  /// view can outlive its component (a JS cycle through its ref), whose
  /// handlers must not run.
@@ -697,7 +705,7 @@ index 192784d..dd254a9 100644
          let Some(next) = input::next_states(s.tracked, s.states, bit, on) else {
 @@ -521,7 +538,7 @@ pub(crate) fn props_changed(surface: &Rc<Surface>, view: &NshView, old: &nsh_cor
  }
-
+ 
  fn release_invalid_control_focus(surface: &Surface, view: &NshView) {
 -    if view.kind() == ViewKind::Input || is_key_stop(view) {
 +    if view.kind() == ViewKind::Input || keeps_focus(view) {
@@ -744,7 +752,31 @@ index 192784d..dd254a9 100644
      clear_root_pointer(surface, root);
      let mut window_root = surface.input.window_root.borrow_mut();
      if window_root.as_ref() == Some(root) {
-@@ -1448,9 +1469,18 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &NSEvent, down: bool) -> bool {
+@@ -1329,20 +1350,9 @@ pub(crate) fn event(surface: &Rc<Surface>, event: &NSEvent) {
+     }
+ }
+ 
+-/// The innermost span hearing a context menu at this UTF-16 character.
+-/// Hover-only inner spans leave the surrounding span's action reachable.
+-fn context_link(links: &[nsh_core::TextLink], at: u32) -> Option<nsh_core::TextLink> {
+-    links
+-        .iter()
+-        .filter(|link| {
+-            link.start <= at && at < link.end && link.events.contains(EventKind::ContextMenu)
+-        })
+-        .min_by_key(|link| link.end - link.start)
+-        .copied()
+-}
+-
+-/// A secondary click at `(x, y)` (root coordinates): the nearest view
+-/// around the one under it that listens to `onContextMenu` hears it,
++/// A secondary click at `(x, y)` (root coordinates) goes first to a listening
++/// inline link unless it only dismisses an overlay. Otherwise the
++/// nearest view around the one under it that listens to `onContextMenu` hears it,
+ /// unless selectable text is nearer: that shows its edit menu, but where
+ /// its selectable view, or a view between them, listens
+ /// ([`nsh_core::input::context_menu_target`], as on Linux and Windows).
+@@ -1448,9 +1458,18 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &NSEvent, down: bool) -> bool {
      if down {
          surface.control(|c| c.set_input_modality(InputModality::Keyboard));
      }
@@ -765,7 +797,7 @@ index 192784d..dd254a9 100644
          }
          return true;
      }
-@@ -1547,9 +1577,98 @@ pub(crate) fn is_key_stop(view: &NshView) -> bool {
+@@ -1547,9 +1566,98 @@ pub(crate) fn is_key_stop(view: &NshView) -> bool {
              return false;
          }
      }
@@ -776,7 +808,7 @@ index 192784d..dd254a9 100644
 +fn reached_by_keys(view: &NshView) -> bool {
      view.can_target() && !view.ns().isHiddenOrHasHiddenAncestor() && view.seen_by_keys()
  }
-
+ 
 +/// The links of `view`'s text that Tab stops at after the view, in text
 +/// order ([`nsh_core::TextLink::focus_stop`]).
 +fn link_stops(view: &NshView) -> Vec<TextLink> {
@@ -864,7 +896,7 @@ index 192784d..dd254a9 100644
  /// A stop that Return and Space press ([`is_key_stop`] taking presses): a
  /// stop that takes none hears its keys through the app's keymap.
  pub(crate) fn is_key_control(view: &NshView) -> bool {
-@@ -1560,18 +1679,23 @@ pub(crate) fn is_key_control(view: &NshView) -> bool {
+@@ -1560,18 +1668,23 @@ pub(crate) fn is_key_control(view: &NshView) -> bool {
  /// it as Tab moves it there (its `becomeFirstResponder` sets `focus:` and
  /// reports `onFocus`), if it is a stop of Tab ([`is_key_stop`]).
  pub(crate) fn focus_control(surface: &Surface, view: &NshView) {
@@ -888,21 +920,21 @@ index 192784d..dd254a9 100644
 -    crate::popup::make_first_responder(&window, Some(view.ns()));
 +    focus_stop(&window, view, None);
  }
-
+ 
  /// `blur()` on a view that is not an input and has the keyboard focus:
-@@ -1585,7 +1709,7 @@ pub(crate) fn blur_control(surface: &Surface, view: &NshView) {
+@@ -1585,7 +1698,7 @@ pub(crate) fn blur_control(surface: &Surface, view: &NshView) {
  }
-
+ 
  /// Whether `view` itself is its window's first responder.
 -fn has_key_focus(view: &NshView) -> bool {
 +pub(crate) fn has_key_focus(view: &NshView) -> bool {
      view.key_window()
          .and_then(|window| crate::popup::focus_window(&window).firstResponder())
          .is_some_and(|responder| {
-@@ -1595,11 +1719,20 @@ fn has_key_focus(view: &NshView) -> bool {
+@@ -1595,11 +1708,20 @@ fn has_key_focus(view: &NshView) -> bool {
          })
  }
-
+ 
 -/// Enter or Space addressed to a focused control inside the current modal.
 +/// The focus a key presses.
 +pub(crate) enum Pressed {
@@ -922,7 +954,7 @@ index 192784d..dd254a9 100644
      if !matches!(event.keyCode(), 36 | 49 | 76)
          || event.modifierFlags().intersects(
              NSEventModifierFlags::Command
-@@ -1615,7 +1748,11 @@ pub(crate) fn control_activation_target(surface: &Surface, event: &NSEvent) -> O
+@@ -1615,7 +1737,11 @@ pub(crate) fn control_activation_target(surface: &Surface, event: &NSEvent) -> O
      if !crate::view::is_descendant(native, &crate::navigation::focus_scope(surface)) {
          return None;
      }
@@ -933,9 +965,9 @@ index 192784d..dd254a9 100644
 +        None => is_key_control(&view).then_some(Pressed::Control(view)),
 +    }
  }
-
+ 
  /// Whether the keyboard focus is on a view of the window the newest modal
-@@ -1698,7 +1835,11 @@ pub(crate) fn accessibility_press(surface: &Surface, view: &NshView) -> bool {
+@@ -1698,7 +1824,11 @@ pub(crate) fn accessibility_press(surface: &Surface, view: &NshView) -> bool {
          crate::window::control_window(&surface, &window, control, false);
          return true;
      }
@@ -947,8 +979,8 @@ index 192784d..dd254a9 100644
 +    }
      true
  }
-
-@@ -1802,7 +1943,7 @@ fn tab(surface: &Surface, event: &NSEvent) -> bool {
+ 
+@@ -1802,7 +1932,7 @@ fn tab(surface: &Surface, event: &NSEvent) -> bool {
      let from = responder
          .as_ref()
          .and_then(|responder| responder.downcast_ref::<objc2_app_kit::NSView>())
@@ -957,16 +989,16 @@ index 192784d..dd254a9 100644
          .unwrap_or(root.ns());
      crate::text_input::tab(surface, from, flags.contains(NSEventModifierFlags::Shift));
      true
-@@ -2313,7 +2454,7 @@ fn put(surface: &Surface, p: Pointer) {
+@@ -2313,7 +2443,7 @@ fn put(surface: &Surface, p: Pointer) {
      *surface.input.pointer.borrow_mut() = Some(p);
  }
-
+ 
 -fn down(
 +pub(crate) fn down(
      surface: &Rc<Surface>,
      x: f32,
      y: f32,
-@@ -2350,10 +2491,15 @@ fn down(
+@@ -2350,10 +2480,15 @@ fn down(
      // selection keeps the field (Cmd+C copies the selection around a
      // chat's composer), and so does a press in a `focusable={false}` view
      // (a completion list, a format toolbar).
@@ -984,7 +1016,7 @@ index 192784d..dd254a9 100644
          let target = views
              .iter()
              .take_while(|view| !view.state().events.contains(EventKind::Press))
-@@ -2370,7 +2516,7 @@ fn down(
+@@ -2370,7 +2505,7 @@ fn down(
              crate::popup::make_first_responder(&window, None);
          }
          if let Some(target) = target {
@@ -993,7 +1025,7 @@ index 192784d..dd254a9 100644
          } else if leaves_field {
              crate::popup::make_first_responder(&window, Some(root_in(surface, &window).ns()));
          }
-@@ -2464,7 +2610,7 @@ fn down(
+@@ -2464,7 +2599,7 @@ fn down(
      // the focus AppKit gives it (a combobox opens its list), but no view
      // around it does. The input's pad holds the field, its padding too.
      let input_view = native && hit.view.kind() == ViewKind::Input;
@@ -1002,7 +1034,7 @@ index 192784d..dd254a9 100644
          None
      } else {
          let pressable = if input_view {
-@@ -2472,7 +2618,7 @@ fn down(
+@@ -2472,7 +2607,7 @@ fn down(
          } else {
              &views[..]
          };
@@ -1011,16 +1043,16 @@ index 192784d..dd254a9 100644
              .map(|p| p.clicked(modifiers(flags), clicks as u32))
      };
      match &selecting {
-@@ -2836,7 +2982,7 @@ fn resize_cursor(edge: ResizeEdge) -> Cursor {
+@@ -2836,7 +2971,7 @@ fn resize_cursor(edge: ResizeEdge) -> Cursor {
      }
  }
-
+ 
 -fn up(surface: &Rc<Surface>, x: f32, y: f32, time: f64) {
 +pub(crate) fn up(surface: &Rc<Surface>, x: f32, y: f32, time: f64) {
      let Some(mut p) = take(surface) else {
          return;
      };
-@@ -3120,13 +3266,12 @@ fn release_pressed(surface: &Surface, p: &mut Pointer) {
+@@ -3120,13 +3255,12 @@ fn release_pressed(surface: &Surface, p: &mut Pointer) {
  /// presses.
  fn find_press(
      surface: &Surface,
@@ -1035,8 +1067,8 @@ index 192784d..dd254a9 100644
      {
          let (lx, ly) = local(surface, target, x, y);
          let s = target.state();
-@@ -3175,6 +3320,12 @@ fn press_out(surface: &Rc<Surface>, press: &mut Press, fire: bool, at: (f32, f32
-
+@@ -3175,6 +3309,12 @@ fn press_out(surface: &Rc<Surface>, press: &mut Press, fire: bool, at: (f32, f32
+ 
  /// Sends `kind` of `press` with the pointer at `(x, y)` (root coordinates).
  fn press_event(surface: &Surface, press: &Press, kind: EventKind, (x, y): (f32, f32)) {
 +    if kind == EventKind::Press
@@ -1048,6 +1080,40 @@ index 192784d..dd254a9 100644
      log::debug!(target: "nsh::input", "{} on {}", kind.prop_name(), press.node);
      let (location_x, location_y) = local(surface, &press.view, x, y);
      let event = nsh_core::PressEvent {
+@@ -4564,33 +4704,6 @@ mod tests {
+         ));
+     }
+ 
+-    #[test]
+-    fn inline_context_menu_ignores_hover_only_nested_spans() {
+-        let link = |start, end, node, kind| {
+-            let mut events = nsh_core::EventMask::default();
+-            events.set(kind, true);
+-            nsh_core::TextLink {
+-                start,
+-                end,
+-                node,
+-                events,
+-                focus_stop: false,
+-            }
+-        };
+-        let outer = link(0, 10, 2, nsh_core::EventKind::ContextMenu);
+-        let hover = link(2, 8, 3, nsh_core::EventKind::MouseEnter);
+-        let inner = link(3, 7, 4, nsh_core::EventKind::ContextMenu);
+-        assert_eq!(
+-            super::context_link(&[outer, hover], 4).map(|l| l.node),
+-            Some(2)
+-        );
+-        assert_eq!(
+-            super::context_link(&[outer, hover, inner], 4).map(|l| l.node),
+-            Some(4)
+-        );
+-        assert!(super::context_link(&[outer, hover], 10).is_none());
+-    }
+-
+     use super::*;
+ 
+     #[test]
 diff --git a/src/keyboard.rs b/src/keyboard.rs
 index d7e763c..987df6d 100644
 --- a/src/keyboard.rs
@@ -4404,10 +4470,10 @@ index c6bf889..e7ab1b8 100644
      };
 diff --git a/src/text_input/sensitive.rs b/src/text_input/sensitive.rs
 new file mode 100644
-index 0000000..e8309a8
+index 0000000..6a64793
 --- /dev/null
 +++ b/src/text_input/sensitive.rs
-@@ -0,0 +1,934 @@
+@@ -0,0 +1,923 @@
 +// Added for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
 +//! A single-line responder without a field editor, undo storage or a text input client.
 +
@@ -4456,9 +4522,13 @@ index 0000000..e8309a8
 +        epoch == self.epoch
 +    }
 +
-+    fn show(&mut self, shown: bool) {
++    fn show(&mut self, shown: bool) -> bool {
++        if shown && self.text.as_str().is_empty() {
++            return false;
++        }
 +        self.shown = shown;
 +        self.epoch = next_epoch();
++        true
 +    }
 +
 +    fn take(&mut self) -> SensitiveText {
@@ -4716,29 +4786,14 @@ index 0000000..e8309a8
 +        if shown { Access::Pair } else { Access::Host },
 +        live,
 +    )?;
-+    if shown && (field.paste_pending() || !field.state().filled) {
++    if shown && field.paste_pending() {
 +        return Err(Refused::Stale);
 +    }
-+    Ok(field.update(|draft| draft.show(shown)).1)
++    let (accepted, state) = field.update(|draft| draft.show(shown));
++    accepted.then_some(state).ok_or(Refused::Stale)
 +}
 +
 +impl Editors for MacEditors {
-+    fn take(&self, ticket: Ticket) -> Result<(SensitiveText, SensitiveState), Refused> {
-+        Ok(checked(ticket, Access::Host, None)?.update(Draft::take))
-+    }
-+
-+    fn take_if(
-+        &self,
-+        ticket: Ticket,
-+        live: &dyn Fn() -> bool,
-+    ) -> Result<(SensitiveText, SensitiveState), Refused> {
-+        let field = checked(ticket, Access::Host, Some(live))?;
-+        if field.paste_pending() {
-+            return Err(Refused::Stale);
-+        }
-+        Ok(field.update(Draft::take))
-+    }
-+
 +    fn take_into_if(
 +        &self,
 +        ticket: Ticket,
@@ -5344,10 +5399,10 @@ index 0000000..e8309a8
 +mod tests;
 diff --git a/src/text_input/sensitive/tests.rs b/src/text_input/sensitive/tests.rs
 new file mode 100644
-index 0000000..d34cf43
+index 0000000..394453f
 --- /dev/null
 +++ b/src/text_input/sensitive/tests.rs
-@@ -0,0 +1,1509 @@
+@@ -0,0 +1,1517 @@
 +// Added for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
 +use super::*;
 +
@@ -5386,6 +5441,14 @@ index 0000000..d34cf43
 +    assert!(!draft.state(1).filled && !draft.state(1).shown);
 +    assert_eq!(draft.selection(), (0, 0));
 +    assert_eq!(draft.take().as_str(), "");
++}
++
++#[test]
++fn sensitive_show_refuses_an_empty_draft_without_moving_its_ticket() {
++    let mut draft = Draft::new();
++    let before = draft.state(1);
++    assert!(!draft.show(true));
++    assert_eq!(draft.state(1), before);
 +}
 +
 +#[test]
@@ -10490,10 +10553,10 @@ index 0000000..d8df0d5
 +}
 diff --git a/tests/link_focus.rs b/tests/link_focus.rs
 new file mode 100644
-index 0000000..f10ab41
+index 0000000..e58025d
 --- /dev/null
 +++ b/tests/link_focus.rs
-@@ -0,0 +1,354 @@
+@@ -0,0 +1,393 @@
 +// Added for Kumochi: link focus and selection through a text replacement
 +// (docs/development/shell-nsh.md).
 +//! The keyboard on a text's links, read from the window's own focus: Tab and
@@ -10546,6 +10609,7 @@ index 0000000..f10ab41
 +    const GONE: u8 = 3;
 +    const SELECT: u8 = 4;
 +    const REPLACE: u8 = 5;
++    const SETTINGS: u8 = 6;
 +
 +    fn heard(what: &str, name: &str) {
 +        HEARD
@@ -10598,18 +10662,33 @@ index 0000000..f10ab41
 +            .child(button("after"))
 +            .child(
 +                view()
-+                    .element_ref(&area)
-+                    .native_id(nsh_core::selection::SelectionModel::RETAIN_SELECTION)
-+                    .selectable(true)
-+                    .on_text_selection_change(|e: &TextSelectionEvent| heard("selection", &e.text))
-+                    .child(dynamic(move || {
-+                        if shown.get() == REPLACE {
-+                            view().key("finished").child(text("Warm tea."))
++                    .label("Chat")
++                    .style_with(move |s| {
++                        if shown.get() == SETTINGS {
++                            s.hidden()
 +                        } else {
-+                            view().key("writing").child(text("Warm tea"))
++                            s
 +                        }
-+                    })),
++                    })
++                    .accessibility_elements_hidden(move || shown.get() == SETTINGS)
++                    .child(
++                        view()
++                            .element_ref(&area)
++                            .native_id(nsh_core::selection::SelectionModel::RETAIN_SELECTION)
++                            .selectable(true)
++                            .on_text_selection_change(|e: &TextSelectionEvent| {
++                                heard("selection", &e.text)
++                            })
++                            .child(dynamic(move || {
++                                if shown.get() >= REPLACE {
++                                    view().key("finished").child(text("Warm tea."))
++                                } else {
++                                    view().key("writing").child(text("Warm tea"))
++                                }
++                            })),
++                    ),
 +            )
++            .child(when(move || shown.get() == SETTINGS, || button("Settings")))
 +            .child(when(
 +                move || shown.get() == DIALOG,
 +                || {
@@ -10843,6 +10922,29 @@ index 0000000..f10ab41
 +                Some("selection Warm tea")
 +            );
 +        }
++        let right = || key(&window, 124, "\u{f703}", NSEventModifierFlags::Shift);
++        SHOWN.store(SETTINGS, Ordering::SeqCst);
++        until("Settings to take the focus", || {
++            tab();
++            focused(&window) == "Settings"
++        });
++        settle();
++        take();
++        right();
++        settle();
++        let events = take();
++        assert!(
++            !events.iter().any(|e| e.starts_with("selection ")),
++            "Chat is hidden: {events:?}"
++        );
++        SHOWN.store(REPLACE, Ordering::SeqCst);
++        settle();
++        take();
++        right();
++        until("Shift+Right to extend the visible answer", || {
++            HEARD.lock().expect("the events").last().map(String::as_str)
++                == Some("selection Warm tea.")
++        });
 +        app.stop();
 +        window.close();
 +        println!("link_focus: ok");
@@ -12250,7 +12352,7 @@ index 0000000..e2a9cab
 +    }
 +}
 diff --git a/src/selectable_view.rs b/src/selectable_view.rs
-index ebd9749..0fe3a85 100644
+index ebd9749..3cd6dae 100644
 --- a/src/selectable_view.rs
 +++ b/src/selectable_view.rs
 @@ -1,3 +1,4 @@
@@ -12276,6 +12378,15 @@ index ebd9749..0fe3a85 100644
              parts[i] = Some((range.start, range.end));
          }
          let listed: FxHashSet<*const ViewObj> =
+@@ -551,7 +552,7 @@ pub(crate) fn extend_by_key(
+         let Some(active) = slot.as_mut() else {
+             return false;
+         };
+-        let Some(area) = active.area() else {
++        let Some(area) = active.area().filter(NshView::seen_by_keys) else {
+             return false;
+         };
+         let texts = collect(&area);
 @@ -763,7 +764,21 @@ pub(crate) fn end_batch(surface: &Surface) {
          return;
      }

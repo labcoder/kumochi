@@ -82,17 +82,12 @@ pub(super) fn status(op: Op, code: i32) -> Result<(), ItemError> {
     })
 }
 
-/// This edition's identifiers. Only Dev has an item until release packaging provisions one; Gate
-/// never maps to either.
+/// This edition's identifiers, when [`AppleIds::admitted`] allows it.
 ///
 /// # Errors
 /// `NotAdmitted` for every other edition.
 pub fn instance_edition(identity: ProductIdentity) -> Result<AppleIds, ItemError> {
-    if identity == ProductIdentity::DEV {
-        Ok(AppleIds::DEV)
-    } else {
-        Err(ItemError::NotAdmitted)
-    }
+    AppleIds::admitted(identity).ok_or(ItemError::NotAdmitted)
 }
 
 /// The admitted group: this process's own entitlements, checked as `role` before any item call.
