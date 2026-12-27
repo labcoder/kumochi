@@ -11,7 +11,7 @@ use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 
 use super::{LoadEvent, Reports};
-use crate::platform::Job;
+use crate::platform::{Job, voice_job};
 use crate::supervise::{Ending, Generation, SpawnFailure};
 use crate::voice_gpu::memory;
 
@@ -301,7 +301,7 @@ async fn run<W: Worker>(
                     reports.send(ask, LoadEvent::NoRoom);
                     continue;
                 }
-                let Ok(limit) = Job::limited(1).map(Arc::new) else {
+                let Ok(limit) = voice_job().map(Arc::new) else {
                     reports.send(ask, LoadEvent::Failed);
                     continue;
                 };

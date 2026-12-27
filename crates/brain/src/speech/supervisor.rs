@@ -70,7 +70,7 @@ impl SpeechSupervisor {
         Self::with_deadlines(exe, jobs, DEADLINES)
     }
 
-    /// Starts the worker in `limit`, a job of its own nested in `jobs`.
+    /// Starts the worker in `jobs` and in `limit`, a job of its own.
     pub(crate) fn start_owned(
         exe: PathBuf,
         jobs: Arc<Job>,
