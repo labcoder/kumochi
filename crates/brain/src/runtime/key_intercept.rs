@@ -72,12 +72,9 @@ impl Intercept {
     ) -> Result<(), Ended> {
         let taken = self.armed.borrow_mut().take();
         let mut receiver = taken.ok_or(Ended::Broken("unexpected key submission"))?;
-        let id = receiver.id();
-        if id.request != request {
+        if receiver.id().request != request {
             return Err(Ended::Broken("unexpected key submission"));
         }
-        receiver
-            .receive(id, pipe, |body| self.opener.open(body))
-            .await
+        receiver.receive(pipe, |body| self.opener.open(body)).await
     }
 }
