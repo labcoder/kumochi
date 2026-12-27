@@ -896,7 +896,10 @@ fn build(features: Option<&'static str>, mode: Mode) -> Result<Vec<(String, Path
     let mut command = Command::new(cargo);
     command.args(shipped.args());
     if mode == Mode::Beta {
-        command.args(crate::symbols::PROFILE);
+        command
+            .args(crate::symbols::PROFILE)
+            .arg("--config")
+            .arg(crate::release_paths::config(root)?);
     }
     let shown = features.map_or_default(|list| format!(" --features {list}"));
     let profile = mode.build_profile();

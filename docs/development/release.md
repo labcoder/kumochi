@@ -24,6 +24,17 @@ checks the copies and writes `index.txt` last. It refuses mismatched or missing
 symbols. Neither Setup nor the app bundle contains the archive. Don't distribute
 it: it can name local source paths. Kumochi uploads no symbols or panic records.
 
+### Source paths in shipped files
+
+Both packaging tasks use rustc's `--remap-path-prefix` with `--remap-path-scope=macro`
+to shorten the home, checkout, rustup and Cargo roots in embedded source locations.
+The crate, file and line still identify a panic site. Private debugger data keeps
+the original paths. Before creating Setup or notarizing a beta, packaging checks
+the staged programs and license documents for the builder's home directory in
+UTF-8 and UTF-16LE. Windows also checks the finished Setup. A match stops
+packaging and reports only the file name and count. Neither package includes
+the separately downloaded voice libraries.
+
 ### Reading a panic record offline
 
 A tester can read and share just `shell-panic.txt` or `brain-panic.txt` from
