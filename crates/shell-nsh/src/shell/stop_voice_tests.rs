@@ -394,9 +394,9 @@ fn an_esc_queued_before_a_message_leaves_it_alone() {
         };
         turn();
         assert!(natives.is_empty(), "the pump took both");
-        let sent = std::iter::from_fn(|| data.try_recv().ok())
+        let went = std::iter::from_fn(|| data.try_recv().ok())
             .filter(|frame| matches!(frame, DataToBrain::TextSubmit { turn: 1, .. }));
-        assert_eq!(sent.count(), 1, "the message went");
+        assert_eq!(went.count(), 1, "the message went");
         let named = LinkEvent::RunState {
             generation: 1,
             run: RUN,

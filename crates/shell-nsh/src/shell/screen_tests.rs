@@ -2890,7 +2890,7 @@ fn an_older_hold_s_failed_release_leaves_the_next_hold_s_watch() {
     shell.apply_hold(
         [kumochi_shell_core::voice::owner::Step::ReleaseFailed(
             GestureId(7),
-            LeaseGeneration(lease.0 + 1),
+            LeaseGeneration(lease.0 - 1),
         )],
         now,
     );
