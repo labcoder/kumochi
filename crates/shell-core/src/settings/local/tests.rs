@@ -150,6 +150,8 @@ fn ollama_discovery_happens_once_and_never_replaces_an_edit_or_saved_server() {
         [SettingsOp::ListLocalModels(address(AT))]
     );
     assert_eq!(host.status(), Some(says(Text::OllamaLooking)));
+    host.typed(AT);
+    assert_eq!(host.status(), Some(says(Text::OllamaLooking)));
     host.answered();
     host.settings
         .set_local_models(address(AT), Err(ErrorKey::LocalNotAnswering.into()));
@@ -161,6 +163,38 @@ fn ollama_discovery_happens_once_and_never_replaces_an_edit_or_saved_server() {
     let mut saved = Host::new();
     saved.told(server("mine", true), LocalServerState::Checking);
     assert_eq!(saved.press(LocalPress::Discover), []);
+}
+
+#[test]
+fn an_empty_ollama_has_only_the_download_note_not_an_error() {
+    for catalog in [
+        OllamaCatalog::Old,
+        OllamaCatalog::Ready([OllamaFile::Missing; 2]),
+    ] {
+        let mut host = Host::new();
+        host.press(LocalPress::Discover);
+        host.answered();
+        host.answer(OllamaReply::List(list(&[]), catalog));
+        assert_eq!(host.status(), None);
+        assert_eq!(host.section().ollama, Some(catalog));
+    }
+}
+
+#[test]
+fn an_older_ollama_still_offers_its_models_for_chat() {
+    let mut host = Host::new();
+    host.press(LocalPress::Discover);
+    host.answered();
+    host.answer(OllamaReply::List(list(&["mine"]), OllamaCatalog::Old));
+    assert_eq!(host.status(), Some(says(Text::LocalPick)));
+    let saved = server("mine", false);
+    assert_eq!(
+        host.press(LocalPress::Pick(address(AT), id("mine"))),
+        [SettingsOp::SetLocalServer(Some(saved.clone()))]
+    );
+    host.answered();
+    host.told(saved, LocalServerState::Ready { pictures: false });
+    assert_eq!(host.status(), Some(says(Text::LocalReady)));
 }
 
 #[test]
@@ -267,6 +301,7 @@ fn ollama_retries_have_new_jobs_and_only_a_relisted_local_file_can_be_used_for_c
         [SettingsOp::SetLocalServer(Some(saved.clone()))]
     );
     host.answered();
+    retry_the_saved_model(&mut host, &saved, file);
     host.told(saved, LocalServerState::Ready { pictures: true });
     let mut view = view("Kumo", None);
     view.default_model = Some(ModelChoice {
@@ -279,6 +314,20 @@ fn ollama_retries_have_new_jobs_and_only_a_relisted_local_file_can_be_used_for_c
     host.settings
         .set_models(ConnectionKind::LocalChat, vec![model]);
     assert_eq!(host.section().chat_ready, Some(file));
+}
+
+fn retry_the_saved_model(host: &mut Host, saved: &LocalServer, file: OllamaModel) {
+    host.told(saved.clone(), LocalServerState::Checking);
+    assert_eq!(host.section().use_for_chat, Some(file));
+    assert_eq!(host.press(LocalPress::UseForChat(file)), []);
+    let error: UserError = ErrorKey::LocalNotAnswering.into();
+    host.told(saved.clone(), LocalServerState::Unavailable(error.clone()));
+    assert_eq!(host.status(), Some(LocalStatus::Error(error)));
+    assert_eq!(
+        host.press(LocalPress::UseForChat(file)),
+        [SettingsOp::CheckLocalServer]
+    );
+    host.answered();
 }
 
 /// Typing an address, finding its models and picking one saves that address and model, with no yes

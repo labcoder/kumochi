@@ -105,7 +105,12 @@ pub(crate) async fn download(
     let mut body = Body::new(head.framing);
     let mut stream = Stream::default();
     loop {
-        match conn.next(&mut body, tuning.idle).await {
+        let idle = if stream.checking {
+            tuning.ollama_download
+        } else {
+            tuning.idle
+        };
+        match conn.next_ollama_progress(&mut body, idle).await {
             Ok(Some(n)) => {
                 if let Err(state) = stream.feed(&conn.buf[..n], &update) {
                     return state;
@@ -123,6 +128,7 @@ struct Stream {
     line: Vec<u8>,
     layers: HashMap<String, u64>,
     done: u64,
+    checking: bool,
     success: bool,
 }
 
@@ -163,6 +169,8 @@ impl Stream {
                 } else if has(&[
                     "no such host",
                     "network is unreachable",
+                    "unreachable network",
+                    "tls handshake timeout",
                     "no route to host",
                     "i/o timeout",
                 ]) {
@@ -176,7 +184,10 @@ impl Stream {
         }
         match item.status.as_deref().ok_or(PullState::Interrupted)? {
             "success" => self.success = true,
-            "verifying sha256 digest" | "writing manifest" => update(PullState::Checking),
+            "verifying sha256 digest" | "writing manifest" => {
+                self.checking = true;
+                update(PullState::Checking);
+            }
             _ => {
                 if let (Some(digest), Some(total), Some(done)) =
                     (item.digest, item.total, item.completed)
@@ -262,6 +273,8 @@ mod tests {
                 "{\"error\":\"dial tcp: lookup private-marker: no such host\"}",
                 PullState::Offline,
             ),
+            ("{\"error\":\"unreachable network\"}", PullState::Offline),
+            ("{\"error\":\"TLS handshake timeout\"}", PullState::Offline),
         ] {
             let mut stream = Stream::default();
             assert_eq!(

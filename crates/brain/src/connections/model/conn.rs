@@ -272,6 +272,17 @@ impl<Io: AsyncRead + AsyncWrite + Unpin> ModelConn<Io> {
         }
     }
 
+    /// Ollama sends progress on a timer. Bound the framing between reads, not the sum of
+    /// hours of progress. The pull bounds each line and the whole job.
+    pub(in crate::connections) async fn next_ollama_progress(
+        &mut self,
+        body: &mut Body,
+        idle: Duration,
+    ) -> Result<Option<usize>, Failure> {
+        self.wire = 0;
+        self.next(body, idle).await
+    }
+
     /// The length of the body's next data at the front of `buf`, or `None` at its end.
     pub(in crate::connections) async fn next(
         &mut self,

@@ -8,13 +8,14 @@ Other servers with the same API, such as LM Studio and vLLM, may work, but we ha
 ## Set it up
 
 1. Open **Settings → Models → On this computer**. Kumochi looks for Ollama at `127.0.0.1:11434`.
-   If it isn't running, start it and press **Find models**. **Get Ollama** opens its download page.
-   Kumochi doesn't install or start it.
+   If you don't have Ollama, press **Get Ollama** to open its download page and install it.
+   If it isn't running, open it and press **Find models**. Kumochi doesn't install or start it.
 2. If the model you want isn't listed, check the download size and press **Download** beside a
    suggestion. This needs Ollama 0.40.13 or later. Ollama gets the model from the internet and
    stores it. You can close Settings, but keep Kumochi open.
-3. For your first model, press **Use for Chat** when the download finishes. Once the model is
-   ready, type a question in Chat and send it. Screenshots stay off.
+3. For your first model, press **Use for Chat** when the download finishes. Kumochi opens Chat
+   automatically once the model is ready. Send a question. The first answer can take several
+   minutes. Screenshots stay off.
 
 Already have a model? Pick it in the list. **Ready** means Kumochi has checked the server.
 If you already have a Chat model, pick the local model and choose it next to **Chat** at the

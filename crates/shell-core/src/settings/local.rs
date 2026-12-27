@@ -29,6 +29,7 @@ pub(super) struct Local {
     pub(super) untold: bool,
     ollama: Option<OllamaCatalog>,
     download: Option<Download>,
+    starting_chat: bool,
 }
 
 #[derive(Default, PartialEq)]
@@ -51,6 +52,13 @@ pub struct Download {
 impl Download {
     pub fn active(self) -> bool {
         matches!(self.state, PullState::Downloading(_) | PullState::Checking)
+    }
+
+    pub fn finished_on(self, suggestion: &LocalSuggestion) -> bool {
+        self.state == PullState::Finished
+            && suggestion.row.as_ref().is_some_and(|row| {
+                !row.missing && !row.blocked && row.model.as_str() == self.model.tag()
+            })
     }
 }
 
@@ -454,14 +462,9 @@ impl Settings {
         } else if local.entry == Entry::Invalid {
             Some(LocalStatus::Text(Text::LocalAddressWrong))
         } else {
-            local.found().map(|found| match found {
+            Some(match local.found()? {
                 Ok(_) if automatic && ollama.is_none() => LocalStatus::Text(Text::OllamaUnknown),
-                Ok(_) if ollama == Some(OllamaCatalog::Old) => {
-                    LocalStatus::Text(Text::OllamaUpdate)
-                }
-                Ok(list) if list.rows.is_empty() && ollama.is_some() => {
-                    LocalStatus::Text(Text::OllamaStores)
-                }
+                Ok(list) if list.rows.is_empty() && ollama.is_some() => return None,
                 Ok(list) if list.rows.is_empty() => LocalStatus::Text(Text::LocalNoModels),
                 Ok(_) => LocalStatus::Text(Text::LocalPick),
                 Err(error) if automatic && error.key() == ErrorKey::LocalNotAnswering => {
@@ -482,6 +485,18 @@ impl Settings {
                 == kumochi_protocol::message::ConnectionKind::LocalChat
             && self.default_model_name().is_some())
         .then_some(download.model)
+    }
+
+    fn offers_chat(&self, model: OllamaModel) -> bool {
+        let Some(saved) = &self.local.saved else {
+            return self.model_choices().next().is_none() && self.default_model_choice().is_none();
+        };
+        self.local.starting_chat
+            && !saved.server.pictures
+            && saved.server.model.as_str() == model.tag()
+            && self.default_model_choice().is_none_or(|choice| {
+                choice.connection == kumochi_protocol::message::ConnectionKind::LocalChat
+            })
     }
 
     /// What the server's part of Settings › Models shows now.
@@ -547,33 +562,30 @@ impl Settings {
         }
         let suggested = memory.map_or_else(Vec::new, |memory| suggest(memory, &mut rows));
         let download = local.download.filter(|_| usual);
+        let chat_ready = download.and_then(|d| self.chat_ready(d));
         let use_for_chat = download
             .filter(|d| {
-                d.state == PullState::Finished
-                    && matches!(ollama, Some(OllamaCatalog::Ready(_)))
-                    && !local.reading()
-                    && !saving
-                    && self.model_choices().next().is_none()
-                    && self.default_model_choice().is_none()
-                    && suggested.iter().any(|it| {
-                        it.row.as_ref().is_some_and(|row| {
-                            !row.missing
-                                && !row.blocked
-                                && !row.chosen
-                                && row.model.as_str() == d.model.tag()
-                        })
-                    })
+                matches!(ollama, Some(OllamaCatalog::Ready(_)))
+                    && chat_ready.is_none()
+                    && self.offers_chat(d.model)
+                    && suggested.iter().any(|it| d.finished_on(it))
             })
             .map(|d| d.model);
+        let status = self.local_status(ollama);
+        let waiting = use_for_chat.is_some()
+            && matches!(
+                status,
+                Some(LocalStatus::Text(Text::LocalChecking | Text::LocalReady))
+            );
         LocalSection {
             ollama,
             download,
             use_for_chat,
-            chat_ready: download.and_then(|d| self.chat_ready(d)),
+            chat_ready,
             saved: saved.map(|saved| saved.server.clone()),
             typed: local.typed.clone(),
-            busy: saving || local.reading(),
-            status: self.local_status(ollama),
+            busy: saving || local.reading() || waiting,
+            status,
             suggested,
             rows,
             more: list.is_some_and(|list| list.more),
@@ -614,12 +626,21 @@ impl Settings {
         send: impl Fn(SettingsOp) -> bool,
         transfer: impl Fn(OllamaRequest) -> bool,
     ) -> bool {
+        if matches!(&press, LocalPress::Address(text) if *text == self.local.typed) {
+            return false;
+        }
         if self.local.download.is_some_and(Download::active)
             && !matches!(press, LocalPress::Pictures(_) | LocalPress::Cancel(_))
         {
             return false;
         }
         let saved = self.local.saved.as_ref().map(|saved| saved.server.clone());
+        if !matches!(
+            press,
+            LocalPress::UseForChat(_) | LocalPress::Shown | LocalPress::Discover
+        ) {
+            self.local.starting_chat = false;
+        }
         // Another press answers a refused save's reason.
         if !matches!(press, LocalPress::Shown | LocalPress::Discover)
             && self.notice_slot == Some(Slot::LocalServer)
@@ -652,14 +673,19 @@ impl Settings {
                 download.cancelling
             }
             LocalPress::UseForChat(model) => {
-                if self.local_section().use_for_chat != Some(model) {
+                let section = self.local_section();
+                if section.busy || section.use_for_chat != Some(model) {
                     return false;
                 }
-                self.pick_local(
+                if saved.is_some() {
+                    return self.send_local(SettingsOp::CheckLocalServer, Slot::LocalServer, &send);
+                }
+                self.local.starting_chat = self.pick_local(
                     LoopbackAddress::OLLAMA,
                     LocalModelId::new(model.tag()).expect("catalog tag"),
                     send,
-                )
+                );
+                self.local.starting_chat
             }
             LocalPress::Address(text) => {
                 self.local.entry = Entry::Manual;

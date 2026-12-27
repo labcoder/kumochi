@@ -1380,8 +1380,6 @@ async fn read_out(brain: &mut Brain, link: &mut crate::runtime::Link<'_, '_>) {
     .expect("the list was read");
 }
 
-/// Settings reads a server's models without saving anything. A newer request closes the one before
-/// it, and only the last is answered, to the connection that made it. While the switch is off nothing is contacted.
 #[tokio::test]
 async fn only_the_matching_ollama_cancel_or_connection_loss_stops_a_stalled_job() {
     use std::cell::{Cell, RefCell};
@@ -1447,6 +1445,8 @@ async fn only_the_matching_ollama_cancel_or_connection_loss_stops_a_stalled_job(
     }
 }
 
+/// Settings reads a server's models without saving anything. A newer request closes the one before
+/// it, and only the last is answered, to the connection that made it. While the switch is off nothing is contacted.
 #[tokio::test]
 async fn settings_lists_a_servers_models_and_saves_nothing() {
     use std::cell::RefCell;

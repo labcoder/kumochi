@@ -445,17 +445,96 @@ async fn an_empty_ollama_04013_lists_null_data_but_an_empty_array_of_tags() {
 }
 
 #[tokio::test]
+async fn ollama_progress_can_outlast_the_chat_wire_limit() {
+    use kumochi_protocol::message::{OllamaModel, PullState};
+
+    let (listener, endpoint) = listener().await;
+    let peer = tokio::spawn(async move {
+        let mut socket = pull_socket(listener).await;
+        let line = include_str!("../../../../fixtures/local/synthetic-ollama-pull.ndjson")
+            .lines()
+            .nth(1)
+            .unwrap();
+        let block = format!("{line}\n").repeat(256);
+        for _ in 0..=17 * 1024 * 1024 / block.len() {
+            if socket.write_all(block.as_bytes()).await.is_err() {
+                return;
+            }
+        }
+        socket
+            .write_all(b"{\"status\":\"success\"}\n")
+            .await
+            .unwrap();
+    });
+    let state = super::pull::download(
+        endpoint,
+        &Fence::default(),
+        OllamaModel::Balanced,
+        super::ModelTuning::default(),
+        |_| {},
+    )
+    .await;
+    assert_eq!(state, PullState::Finished);
+    timeout(BOUND, peer).await.unwrap().unwrap();
+}
+
+async fn pull_socket(listener: TcpListener) -> tokio::net::TcpStream {
+    for answer in empty_ollama("0.40.13") {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        read_request(&mut socket).await;
+        socket.write_all(&answer).await.unwrap();
+    }
+    let (mut socket, _) = listener.accept().await.unwrap();
+    read_request(&mut socket).await;
+    socket
+        .write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    socket
+}
+
+#[tokio::test]
+async fn ollama_verification_may_be_silent_longer_than_the_idle_limit() {
+    use kumochi_protocol::message::{OllamaModel, PullState};
+
+    let (listener, endpoint) = listener().await;
+    let peer = tokio::spawn(async move {
+        let mut socket = pull_socket(listener).await;
+        socket
+            .write_all(b"{\"status\":\"verifying sha256 digest\"}\n")
+            .await
+            .unwrap();
+        tokio::time::sleep(QUIET * 2).await;
+        socket
+            .write_all(b"{\"status\":\"success\"}\n")
+            .await
+            .unwrap();
+    });
+    let tuning = super::ModelTuning {
+        idle: QUIET,
+        ..super::ModelTuning::default()
+    };
+    let state = super::pull::download(
+        endpoint,
+        &Fence::default(),
+        OllamaModel::Light,
+        tuning,
+        |_| {},
+    )
+    .await;
+    assert_eq!(state, PullState::Finished);
+    timeout(BOUND, peer).await.unwrap().unwrap();
+}
+
+#[tokio::test]
 async fn ollama_stalling_after_progress_drops_the_socket_at_the_idle_deadline() {
     let (listener, endpoint) = listener().await;
     let peer = tokio::spawn(async move {
-        for answer in empty_ollama("0.40.13") {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            read_request(&mut socket).await;
-            socket.write_all(&answer).await.unwrap();
-        }
-        let (mut socket, _) = listener.accept().await.unwrap();
-        read_request(&mut socket).await;
-        socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 120\r\n\r\n{\"status\":\"pulling manifest\"}\n").await.unwrap();
+        let mut socket = pull_socket(listener).await;
+        socket
+            .write_all(b"{\"status\":\"pulling manifest\"}\n")
+            .await
+            .unwrap();
         socket.read(&mut [0]).await.unwrap_or(0)
     });
     let tuning = super::ModelTuning {

@@ -1055,16 +1055,27 @@ impl Mount {
             let (save, delete, connect) = (press.clone(), press.clone(), press);
             let accepts = move || admitted.get() && !inactive(Tab::Settings);
             let start = signal(None::<(u64, OllamaModel)>);
+            let saving = stored(false);
             effect(move || {
                 let Some((generation, model)) = start.get() else {
                     return;
                 };
                 let ready = settings.screen.with(|s| {
                     let local = s.local.as_ref()?;
+                    if local.status == Some(LocalStatus::Text(Text::SettingsSaving)) {
+                        saving.replace(true);
+                    }
                     if s.appearance_generation != Some(generation)
                         || !accepts()
                         || navigation.get().section() != Section::Models
-                        || matches!(local.status, Some(LocalStatus::Error(_)))
+                        || saving.get()
+                            && matches!(
+                                local.status,
+                                Some(
+                                    LocalStatus::Error(_)
+                                        | LocalStatus::Text(Text::LocalGone | Text::LocalRemote)
+                                )
+                            )
                         || local.download.is_none_or(|d| d.model != model)
                     {
                         return None;
@@ -1098,6 +1109,7 @@ impl Mount {
                             if let settings_view::PreferencePress::Local(local) = &press {
                                 match local {
                                     LocalPress::UseForChat(model) => {
+                                        saving.replace(false);
                                         start.set(Some((generation, *model)));
                                     }
                                     LocalPress::Shown | LocalPress::Discover => (),

@@ -853,14 +853,17 @@ The sizes and digests come from registry metadata. A changed or unknown digest s
 it never prevents a local pick. The ordinary remote check and `:local` rule still apply.
 On a press, the brain checks fit, identity and absence again before `POST /api/pull` with
 `stream: true`. It never contacts the registry itself. Each NDJSON line has the catalog byte
-bound. For each layer count only increases in `completed`; the denominator is the catalog size.
+bound. Unlike a Chat response, the progress stream has no total byte cap: Ollama reports on a
+timer, even during a slow transfer. For each layer count only increases in `completed`; the
+denominator is the catalog size.
 Coalesce updates, require final `success` and clean HTTP completion, then ask for the list again.
 Tests use a synthetic stream, not a recording.
 
 Closing Settings leaves the job in the brain. Cancel, loss of the connection, shutdown, an idle
-read or the whole-job deadline ends the request. Ollama owns partial files and other clients
-may share a transfer. Retry starts the same checks again. Error wording is best effort; neither
-server errors nor paths are sent to the shell.
+read or the whole-job deadline ends the request. The idle limit stops applying when Ollama
+begins verifying the file, which can take minutes without progress. Ollama owns partial files and
+other clients may share a transfer. Retry starts the same checks again. Error wording is best
+effort; neither server errors nor paths are sent to the shell.
 
 ### Which local models draw
 

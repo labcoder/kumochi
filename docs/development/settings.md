@@ -753,6 +753,7 @@ stateDiagram-v2
   in Ollama's address and sends `ListLocalModels` once. No scan or poll. `Find` still accepts any
   loopback address. Only `Pick` and **Use for Chat** choose a server.
 - **One download at a time.** The section offers only [missing files that fit](engines.md#downloads-through-ollama).
+  On older Ollama versions the update note is about downloads; listed models keep their usual Chat status.
   While a job runs, the address and model can't change. Closing the page doesn't cancel it.
   A fresh list after success makes the model selectable. With no Chat choice or other catalog,
   **Use for Chat** saves that exact model with screenshots off. The ordinary implied default applies.
