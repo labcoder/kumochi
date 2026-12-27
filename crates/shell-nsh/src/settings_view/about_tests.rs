@@ -163,6 +163,25 @@ impl Page {
         self.settle()
     }
 
+    fn assert_polite(&self, mounted: &[MountItem], changed: &[MountItem], failure: &str) {
+        let id = changed
+            .iter()
+            .find_map(|item| match item {
+                MountItem::Text { id, text, .. } if text.text == failure => Some(*id),
+                _ => None,
+            })
+            .expect(failure);
+        let mut path = Vec::new();
+        self.core.key_path(id, &mut path);
+        assert!(
+            mounted.iter().chain(changed).any(|item| matches!(item,
+                MountItem::ViewProps { id, props } if path.contains(id)
+                    && props.accessibility.live_region == nsh_core::LiveRegion::Polite
+            )),
+            "{failure}"
+        );
+    }
+
     /// Whether each display frame over `time` was asked for, and how far off the floor the Kumo it
     /// drew is, if it drew one unlike the last.
     fn watch(&mut self, time: Duration) -> Vec<(bool, Option<f32>)> {
@@ -259,6 +278,13 @@ fn the_draft_has_no_attachment_and_both_copies_work_even_if_mail_opens() {
         );
         id
     });
+    let help = format!(
+        "Opens an email draft with your {DISPLAY_NAME} version and system details. You choose whether to send it."
+    );
+    assert!(items.iter().any(|item| matches!(item,
+        MountItem::ViewProps { id, props } if *id == report
+            && props.accessibility.description.as_deref() == Some(help.as_str())
+    )));
     let clipboard = Arc::new(MemoryClipboard::new(None));
     page.core
         .set_clipboard(Some(Arc::<MemoryClipboard>::clone(&clipboard)));
@@ -272,7 +298,11 @@ fn the_draft_has_no_attachment_and_both_copies_work_even_if_mail_opens() {
         assert_eq!(opens.len(), 1);
         let (request, url) = opens.pop().unwrap();
         page.core.answer_open_url(request, opened);
-        assert_eq!(shows(&page.settle(), failure), !opened);
+        let changed = page.settle();
+        assert_eq!(shows(&changed, failure), !opened);
+        if !opened {
+            page.assert_polite(&items, &changed, failure);
+        }
         for button in [address, details] {
             let mut changed = page.press(button);
             changed.extend(page.settle());
@@ -311,10 +341,8 @@ fn the_draft_has_no_attachment_and_both_copies_work_even_if_mail_opens() {
         );
         page.watch(Duration::from_secs(3));
     }
-    assert!(shows(
-        &page.press(folder),
-        "Couldn't open the folder. Try again."
-    ));
+    let changed = page.press(folder);
+    page.assert_polite(&items, &changed, "Couldn't open the folder. Try again.");
     page.core.take_url_opens(&mut opens);
     assert_eq!(opens.len(), 0);
 }
