@@ -5198,12 +5198,20 @@ only after the dialog is released.
 On macOS `file_requests::pick_owned` shows a single-file `NSOpenPanel` sheet on the requesting
 window only. A missing or hidden owner or an existing sheet means refusal, not another window.
 It disables alias resolution, automatic iCloud downloads and conflict resolution. Only a local
-file URL can give a path. Revocation queues cancellation on the main thread; stopping the surface
-also closes its panels. AppKit may call the completion handler while the sheet is still visible,
-so it calls `orderOut:` before retiring the pick. Kumochi's picker code doesn't read the file.
+file URL can give a path. Kumochi's picker code doesn't read the file. Before enabling attaching,
+check where AppKit remembers the last folder and cover any app-owned record in Delete everything.
+
+Switching apps doesn't dismiss Chat while it has a sheet. Hiding or closing the owner, stopping
+the surface or revoking the pick asks the main thread to end the sheet with Cancel. A late choice
+is discarded. The entry stays until completion so another close can try again. AppKit can call
+the handler while the sheet is still visible: it orders the sheet out and checks it has detached
+before hiding or closing the owner. Showing the owner again cancels a pending hide, not a close.
+If AppKit ignores the request, Chat stays on screen so the person can dismiss the sheet and
+reopen Chat; Quit doesn't wait for completion.
+
 With NativeShell's pinned gallery font under `examples/gallery/fonts/`,
-`cargo test -p nsh-platform-macos --lib file_requests::tests` checks dismissal, a discarded
-answer and URL conversion without showing a panel.
+`cargo test -p nsh-platform-macos --lib -- file_requests::tests panels::tests` checks dismissal,
+late answers, pending window actions and URL conversion without showing a panel.
 
 Kumochi reads the file at the chosen path when it opens it, so a file replaced between the
 click and that moment is the one attached.
