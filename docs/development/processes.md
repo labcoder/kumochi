@@ -225,8 +225,9 @@ only while nothing else in the brain waits on these children or changes SIGCHLD.
 `retire_by` kills every running child and waits for their reaps until a deadline; `terminate`
 refuses new workers for good, then is it with five seconds, and reports any child
 that couldn't be killed or wasn't reaped, never an empty job. `shut_down`, which ends a voice's own
-job, also waits for a start under way inside those five seconds, so nothing appears after it. `all_reaped` takes one fresh look and succeeds only once every
-registered child has been seen reaped.
+job, also waits for a start under way inside those five seconds: once it succeeds, nothing appears
+after it. If it fails, that start may still make a worker, which is ended as it registers.
+`all_reaped` takes one fresh look and succeeds only once every registered child has been seen reaped.
 
 A Mac leaf must earn a `Seat` before it serves (`platform/macos/leaf.rs`). It checks the
 descriptor set and the watched parent's session and process group, sends a fresh random nonce,

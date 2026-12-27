@@ -504,6 +504,11 @@ fn a_workers_own_job_ends_a_start_under_way() {
         });
         entered.recv_timeout(BOUND).expect("a start under way");
         scope.spawn(|| sent.send(own.shut_down().and_then(|()| job.all_reaped())));
+        let by = Instant::now() + BOUND;
+        while !own.is_shut_down() {
+            assert!(Instant::now() < by, "the shutdown never began");
+            std::thread::sleep(super::POLL);
+        }
         let early = ended.recv_timeout(Duration::from_millis(200)).is_ok();
         release.send(()).expect("the start waits");
         let late = ended.recv_timeout(BOUND).expect("an answer");
