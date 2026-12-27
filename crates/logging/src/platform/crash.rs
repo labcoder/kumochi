@@ -19,6 +19,11 @@ mod native;
 
 const FRAMES: usize = 32;
 
+/// The same OS version as the panic record, without opening a log or reading a record.
+pub fn system_version() -> String {
+    native::version()
+}
+
 pub(super) struct Recorder {
     role: PanicFile,
     system: String,
@@ -40,7 +45,7 @@ impl Recorder {
         let image = native::Image::current();
         Some(Self {
             role,
-            system: native::version(),
+            system: system_version(),
             symbols: image.symbols(),
             image,
             started: AtomicBool::new(false),

@@ -17,6 +17,9 @@ CodeView GUID and age from the loaded executable; Mac uses its Mach-O UUID. Thes
 the [private release symbols](release.md#private-symbols). Neither writes absolute
 addresses, arguments, other images, symbols or memory.
 
+`platform::system_version` supplies the same OS version to About's optional problem report
+draft without opening any log or panic file.
+
 `kumochi-storage` replaces `shell-panic.txt` or `brain-panic.txt` in `logs` from a checked
 `.tmp` sibling. Each is under 1 KiB. Windows checks the original folder identity and private
 access; the Mac requires a live, still-named admitted log. An early panic, a contended or

@@ -661,6 +661,24 @@ about-phonon = Phonon and Juniper voice
 about-supertonic = Supertonic voice
 about-lfm3-audio = LFM3-Audio voice
 about-open-failed = Couldn't open that. Try again.
+report-problem = Report a problem
+report-help = Opens an email draft with your { $app } version and system details. You choose whether to send it.
+report-copy-address = Copy address
+report-copy-details = Copy details
+report-mail-failed = Couldn't open your mail app. Copy the address and details instead.
+report-attach = You can attach a log or crash record yourself. Read it first.
+report-subject = { $app } problem report
+report-details =
+    What happened?
+
+    What did you expect?
+
+    { $app } { $build }
+    { $system ->
+        [windows] Windows
+        [macos] macOS
+       *[other] { $system }
+    } { $version } ({ $architecture })
 model-search = Search models
 model-choose = Choose a model
 model-pick-another = Pick another

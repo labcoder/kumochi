@@ -719,7 +719,7 @@ fn appearance_choices<T: Copy + Eq + 'static>(
         )
 }
 
-/// About, whose document presses go under the settings view shown.
+/// About's document and folder presses go under the settings view shown.
 fn about_section(
     settings: Settings,
     visible: impl Fn() -> bool + Copy + 'static,
@@ -727,11 +727,16 @@ fn about_section(
 ) -> AnyElement {
     let screen = settings.screen;
     let kumo = about_face(visible, settings.appearance.saved, settings.heard);
-    about::content(screen, visible, kumo, move |document| {
-        if let Some(generation) = screen.with_untracked(|s| s.appearance_generation) {
-            preference(generation, PreferencePress::Open(document));
-        }
-    })
+    about::content::<{ kumochi_protocol::constants::REPORTS_ENABLED }>(
+        screen,
+        visible,
+        kumo,
+        move |press| {
+            if let Some(generation) = screen.with_untracked(|s| s.appearance_generation) {
+                preference(generation, press);
+            }
+        },
+    )
     .into_element()
 }
 
