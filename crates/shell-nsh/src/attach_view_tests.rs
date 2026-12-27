@@ -317,7 +317,7 @@ impl Mounted {
     /// a text or name that was mounted before, in a live region.
     fn told(&self, from: usize) -> Vec<String> {
         let words = |item: &MountItem| match item {
-            MountItem::Text { id, text, .. } => Some((*id, true, text.text.to_string())),
+            MountItem::Text { id, text, .. } => Some((*id, true, String::clone(&text.text))),
             MountItem::AccessibilityLabel { id, label } => {
                 Some((*id, false, label.as_deref().unwrap_or_default().to_owned()))
             }
@@ -566,9 +566,8 @@ fn several_images_are_reached_in_order_and_each_is_named() {
 #[test]
 fn a_chip_comes_into_view_whole_as_its_added_and_as_its_button_is_reached() {
     use nsh_core::platform::InputModality;
-    const ROW: f32 = 360.0;
     for font_scale in [1.0, 2.25] {
-        let mut mounted = Mounted::sized(composer(None), "look", [ROW, 600.0], font_scale);
+        let mut mounted = Mounted::sized(composer(None), "look", [360.0, 600.0], font_scale);
         mounted.show(several(4));
         let from = mounted.items.len();
         let five = several(5);
@@ -586,16 +585,16 @@ fn a_chip_comes_into_view_whole_as_its_added_and_as_its_button_is_reached() {
             let name = mounted.named(&said).expect("its name");
             (button, mounted.edges(mounted.around(name, button)))
         };
-        let whole = |[left, _, right, _]: [f32; 4]| left >= 0.0 && right <= ROW;
         let row = mounted.scrolls(from).expect("the new one is off the row");
+        let [start, _, end, _] = mounted.edges(row);
+        let whole = |[left, _, right, _]: [f32; 4]| left >= start && right <= end;
         let (_, added) = chip(&mounted, 4);
         assert!(whole(added), "at {font_scale}: {added:?}");
 
         // Back along the row, where the system shows only the button.
         let (button, [_, _, right, _]) = chip(&mounted, 2);
-        let offset = mounted.edges(row)[0] + right - 40.0;
-        let at = chip(&mounted, 0).1[0] - 8.0;
-        mounted.scrolled(row, offset - at);
+        let first = chip(&mounted, 0).1[0] - 8.0;
+        mounted.scrolled(row, right - 40.0 - first);
         assert!(!whole(chip(&mounted, 2).1), "only its button shows");
         let from = mounted.items.len();
         mounted.core.set_input_modality(InputModality::Keyboard);
@@ -610,7 +609,7 @@ fn a_chip_comes_into_view_whole_as_its_added_and_as_its_button_is_reached() {
         let (_, reached) = chip(&mounted, 2);
         assert!(whole(reached), "at {font_scale}: {reached:?}");
         let (_, next) = chip(&mounted, 3);
-        assert!(next[0] + 24.0 <= ROW, "at {font_scale}: {next:?}");
+        assert!(next[0] + 24.0 <= end, "at {font_scale}: {next:?}");
     }
 }
 
@@ -656,7 +655,7 @@ fn each_image_is_told_once_as_it_ends_and_the_others_say_nothing() {
         press: NOT_READY,
         ..with_second(Chip::Preparing(file(1)))
     };
-    assert_eq!(hears(preparing.clone()), nothing);
+    assert_eq!(hears(preparing), nothing);
     let failed = ImageShown {
         press: Press::Kept(Text::AttachChoose),
         ..with_second(Chip::Blocked {
