@@ -59,8 +59,8 @@ server's other models under **Other models**.
   model see screenshots**. You can turn it on only when the server confirms that model can read
   screenshots. Change the address or model and you'll need to allow them again. You can always
   turn a saved choice off. Mac can't take screenshots yet.
-- With permission, you can [include your screen](chat.md#include-your-screen) or [attach images](chat.md#attach-images),
-  not both. [Holding to talk](voice.md#showing-your-screen) also needs screen sharing on in Privacy.
+- With permission, you can [include your screen](screen.md#include-your-screen) or [attach images](chat.md#attach-images),
+  not both. [Holding to talk](screen.md#when-you-hold-to-talk) also needs screen sharing on in Privacy.
   Without permission a hold sends only your words. If the server can't confirm support again before
   a screenshot goes, Kumochi sends your words alone and says the screen wasn't included.
   To offer it again, choose **Check again** in Settings.
@@ -92,6 +92,12 @@ server's other models under **Other models**.
 - A model that Ollama runs on its own servers, such as one ending in `-cloud`, is refused.
 - **Settings → Privacy** names the model and address you allowed. Kumochi can't check which program
   answers there, or whether it keeps your words and screenshots or passes them on. Use a server you trust.
+
+## Thinking
+
+In Ollama 0.34.3 or later, a model that can answer without thinking first is asked to, in every
+chat. Answers start sooner, and a small model no longer uses up its whole answer on thinking. A
+question that takes several steps may get a weaker answer.
 
 ## Long messages
 

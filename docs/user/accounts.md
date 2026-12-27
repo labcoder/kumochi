@@ -1,4 +1,4 @@
-# Accounts
+# Connections
 
 Open **Settings → Connections** to connect ChatGPT, Claude Code or an Anthropic API key. Welcome's
 **Connect** step has the same controls, except **Disconnect**. GitHub is connected from Settings
@@ -10,11 +10,9 @@ Choose **Continue with ChatGPT** to sign in using your browser. Finish there, th
 While it waits, **Cancel** stops the attempt and **Open again** replaces it. Once you've finished in
 the browser, the sign-in completes even if you press Cancel.
 
-The panel hides when your browser or Claude Code's window comes to the front. Hiding it, pressing Esc
-in it or closing the window from **Open as window** doesn't cancel a sign-in you started there: it
-ends when you finish it, press **Cancel**, it fails, or it times out. Open Connections again to see it.
-In Welcome, **Finish later**, Esc or closing the window cancels a sign-in you started on its Connect
-step, and continuing past Connect keeps it running.
+The panel hides when your browser or Claude Code's window comes to the front. That doesn't cancel
+the sign-in; open Connections again to see it. In Welcome, **Finish later**, Esc or closing the
+window cancels a sign-in you started on its **Connect** step; continuing past it keeps it running.
 
 The connected account shows its email, when provided, and **Using ChatGPT plan** when plan
 use is enabled. If plan use is off, **Enable** asks for permission in your browser. If the
@@ -23,8 +21,6 @@ account or workspace can't use its plan here, the row says so.
 **Retry** tries the account again after a temporary failure. It never starts a sign-in or signs you out,
 and it doesn't send a message again. **Sign in again** means your session ended and needs a new browser
 sign-in. If another copy of the app has the account in use, close that copy, then choose **Try again**.
-If the background process disconnects, the controls wait until it reconnects and reports the current
-state.
 
 If earlier sessions still need to end, new sign-in stays unavailable. Choose **Retry** to end them now.
 Kumochi also tries each time it starts, and the row explains when they expire and how ChatGPT's own
@@ -69,8 +65,7 @@ Local cleanup and OpenAI's confirmation are separate. The row labels what's left
 computer**, and a session OpenAI hasn't confirmed as ended **At OpenAI**. You can also disconnect the
 app in ChatGPT settings.
 
-Your sign-in is held in the system credential store, never in the settings file. Development
-builds use their own account storage, separate from an installed copy.
+Your sign-in is held in the system credential store, never in the settings file.
 
 ## Turning off Claude Code
 
@@ -101,8 +96,8 @@ Then choose **Connect Claude Code** to open Claude Code's own window. If it asks
 choose **Claude account with subscription**, not the Anthropic Console API option. If your
 browser doesn't open, open the link shown in that window yourself, sign in and authorize access.
 Copy the code from the page,
-paste it into the Claude Code window, and press Enter. This paste-code fallback is the expected
-path for now (OSC-244); Kumochi never reads or relays the link or code. During sign-in, Claude
+paste it into the Claude Code window, and press Enter. Kumochi never
+reads or relays the link or code. During sign-in, Claude
 Code runs with your own Windows profile folders so it can open your browser, so it may leave its
 own logs or cache there, for example under `%LOCALAPPDATA%`. Disconnect removes only Kumochi's
 Claude Code folder.
@@ -164,15 +159,9 @@ the picker offers no Anthropic model to choose. A new model is added in a Kumoch
 version knows Fable 5.2, Opus 5.6, Sonnet 5.6, Fable 5.1, Opus 5.5, Sonnet 5.5 and Haiku 5.5. A
 saved default the key doesn't offer stays your default, and replies that would use it are refused.
 Choosing a listed model makes it the default for Kumo and every task without a model of its own,
-and their messages go to Anthropic with that key. Screen sharing is on by default. When you
-release a screen hold, Kumochi sends a picture of the display under your pointer with your words
-to the Anthropic model you chose, if the key's current model list says it accepts pictures.
-To stop holds sharing screenshots, turn off **Kumo can see what you see** in **Settings → Privacy**.
-If a hold's picture can't be included, Kumochi can still send the words on their own.
-A message you type sends your screen only when you include it. If that picture can't be taken,
-nothing is sent and your words are kept.
-If the reply uses tools, Kumochi sends the picture again in each follow-up round, up to eight
-pictured rounds in all. Anthropic bills for the picture each time it's sent.
+and their messages go to Anthropic with that key. A [screenshot](screen.md) goes only to a model the
+key's list says accepts pictures. If the reply uses tools, it goes again in each follow-up round, up
+to eight in all, and Anthropic bills for it each time.
 
 Fable 5.2, Opus 5.6 and Fable 5.1 work only where Anthropic keeps your prompts and its replies for at
 least 30 days. An ordinary Anthropic account already allows that. If your organization or workspace

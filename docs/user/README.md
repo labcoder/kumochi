@@ -1,0 +1,117 @@
+# Using Kumochi
+
+Kumochi is a desktop assistant. Its character, Kumo, waits in a short line at the edge of your
+screen: double-tap a shortcut and type to him. He answers with your ChatGPT plan, your Claude plan
+through Claude Code, an Anthropic API key, or a model on your own computer.
+
+## Install on Windows
+
+**There's no download yet.** When there is, it will be one file, `Kumochi-Setup.exe`. Until then you
+can [build it from source](../../CONTRIBUTING.md#checks-and-ci).
+
+1. Run `Kumochi-Setup.exe`. It isn't signed yet. It installs for your Windows account, without
+   administrator rights, under `%LOCALAPPDATA%\Programs` unless you choose another folder.
+2. Setup adds Kumochi to the Start menu and to Windows' Installed apps.
+3. Leave **Open Kumochi** ticked and choose **Finish**. A new install also opens when Windows
+   starts; you can turn that off with **Open when Windows starts** in Settings → General.
+
+To get answers, Kumochi needs a [connection](accounts.md) or a
+[model on your own computer](local-chat.md).
+
+## The first time
+
+The first time you start Kumochi, Welcome opens in its own window.
+
+It starts with **Language** (English), then Kumo's greeting and **Your name**. Both
+names are optional; press Enter or leave the field to save an edit. **Connect** lets you
+sign in with ChatGPT or Claude Code, or continue without one; a sign-in you start there keeps
+running when you continue; **Finish later** cancels it only while the page is still **Connect**.
+On Mac, **Permissions** shows whether Input Monitoring is allowed so the talk shortcut can
+work while you're in another app. You can **Continue** without allowing it and come back to
+the grant in Settings. On Windows, microphone privacy stays on **Voice**.
+**Voice** lets you choose how
+you talk with Kumo: **Use voice**, the microphone, **Speak answers aloud**, a sample (once
+spoken replies are installed) and when to free memory. Press **Check microphone** to see Kumo's
+light follow your voice; nothing is recorded or sent, and leaving the page, **Stop** or playing
+the sample ends it. Leaving the page stops the sample. Voice
+models are installed or removed in [Settings](settings.md), not here. **Shortcut** explains
+screen sharing and lets you set or try the [shortcut](shortcut.md) where it’s supported.
+On **Ready**, **Take a short tour** shows three tips about the dock on the page; press it again
+to hide them. Choose **Finish** when you're done, with or without the tour. Kumo then leaves the
+window for the dock, and the dock's card opens for a few seconds so you can see where he lives.
+The card can't open over a full-screen app.
+
+Use **Back** to revisit a step. **Finish later**, Esc or closing the window saves a valid edit
+and hides Welcome without finishing onboarding. Once Finish has been accepted, closing the
+window or Esc only skips the rest of Kumo's leave. The next launch resumes at the first
+incomplete step. Profiles that already completed onboarding skip Welcome.
+
+To see Welcome again from the start, set `onboarded = false` and delete any `onboarding_from`
+line in `config.toml`, in the `Kumochi` folder under `%APPDATA%`, then restart Kumochi.
+
+## Update or repair
+
+Quit Kumochi, run the new `Kumochi-Setup.exe` and choose the folder Kumochi is already in; Setup
+suggests the one you installed last. If you browse and Setup adds `\Kumochi` to it, leave that: Setup
+finds the copy there. Your chats, settings and connections stay. If Setup says some files couldn't be
+replaced, or Kumochi doesn't open afterwards, run Setup again on the same folder. Don't go back to an
+older Setup: an older Kumochi may not open chats a newer one has saved. When Setup is done it opens
+Kumochi, unless you untick **Open Kumochi**.
+
+If Setup says Kumochi is open, quit it from its tray icon and run Setup again. If the disk is full,
+free some space and run Setup again.
+
+## Uninstall
+
+Open **Settings > Apps > Installed apps** in Windows, find Kumochi and choose **Uninstall**.
+
+- The connections saved on this computer always go: your keys, your sign-ins and Kumochi's Claude
+  Code sign-in folder. Your sessions with the providers don't end and your keys aren't revoked; do
+  that with each provider.
+- Your settings, chats, tasks, drawings, logs and voice models stay, so a later install finds them.
+  To delete them too, tick **Also delete my settings, chats, tasks, logs and voice models**. That
+  can't be undone.
+
+If something gets in the way:
+
+- If Kumochi is open, quit it from its tray icon, then choose **Retry**.
+- If something can't be removed, the uninstaller lists it. **Retry** tries again, **Ignore** removes
+  the app and leaves those things, and **Abort** keeps the app. While a connection is left, your
+  chats and settings aren't deleted.
+- If an uninstall with the box ticked stops partway, uninstall again and tick it again. Once
+  deleting your chats and settings has begun, Kumochi finishes it the next time it opens, also after
+  a new install.
+- If Kumochi has left Installed apps but the uninstaller stopped, run `Uninstall.exe` in Kumochi's
+  folder. If that's gone too, run Setup again on the same folder, then uninstall.
+- Two copies on one Windows account share chats, settings and connections, so uninstalling either
+  one removes the connections of both.
+- If it says sign-ins it has no record of are left, see
+  [what to do about them](accounts.md#if-delete-everything-leaves-connections-behind). A profile
+  that's [too old to erase](accounts.md#if-a-profile-is-too-old-to-erase) keeps its connections.
+
+## On a Mac
+
+**There's no Mac download yet**, and a build you make yourself runs only when
+[signed for your Mac](../development/mac-dev-bundle.md). Where these pages differ on a Mac:
+
+- Kumochi's menu is on its menu bar icon.
+- The shortcut is left Control + left Command, and Kumochi hears it only once you allow
+  [Input Monitoring](shortcut.md#on-a-mac).
+- Sign-ins and keys are saved in the Keychain.
+- Not yet: screenshots, holding to talk, spoken replies, attaching images, adding an Anthropic API
+  key and Claude Code.
+
+## The guide
+
+- [Connections](accounts.md): ChatGPT, Claude Code, an Anthropic API key, deleting your data
+- [A model on your computer](local-chat.md)
+- [The shortcut and the dock](shortcut.md), with what Esc does
+- [Chat](chat.md) and attaching images
+- [Voice](voice.md): holding to talk and spoken answers
+- [Your screen](screen.md): screenshots and what happens to them
+- [Drawings](drawing.md)
+- [Tasks](tasks.md)
+- [GitHub and issues](github.md)
+- [Settings](settings.md), and [tuning](tuning.md) its built-in limits
+- [Privacy](privacy.md)
+- [When something goes wrong](troubleshooting.md), and where to report a problem

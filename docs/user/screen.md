@@ -1,0 +1,109 @@
+# Your screen
+
+A screenshot can go with a message in two ways: the screen button on a message you type, or
+letting go of a hold to talk while screen sharing is on. Kumo can then answer about what you see,
+and [mark things](#marks-on-your-screen) on your screen.
+
+## Include your screen
+
+On Windows, the screen button beside the model's name sends one screenshot with your next typed
+message. Press it, and a **Your screen** tag shows above your words; hover over the tag to see which
+model the screenshot goes to. Press the button again, or **×** on the tag, to take it off. The button
+itself takes no picture. Kumochi takes one when you send, of the display your pointer is on.
+
+It's for that message only: the next one goes without your screen unless you include it again.
+Everything visible on that display is in the screenshot, including passwords and notifications. Only
+Kumochi's own dock and panels, and what other apps keep out of screenshots, are left out
+([what's left out](#when-you-hold-to-talk)).
+
+If the model or account changes before you send, your screen comes off the message and a line says so.
+Send then sends the words alone. Clearing Kumo's chat does the same to a message you're writing there.
+It leaves your screen on a message in any other chat; press **×** on the tag to take it off. If
+Kumochi can't take a screenshot, it sends nothing and keeps your words. Unless you stopped the
+message yourself, a message tells you when Kumochi detects that the display changed. If you press Esc
+before the message goes, nothing is sent, and your words and the tag stay. If you typed something else,
+attached an image or moved to another chat before the words came back, the tag comes off and a line
+says so. If another task is working, stop it first; the tag stays then too.
+
+The button is off, and hovering over it says why, while an image is attached, the model can't take
+screenshots, Chat is open as a window, Kumochi isn't ready yet, or your screen setting isn't saved.
+
+## When you hold to talk
+
+On Windows, while **Kumo can see what you see** is on in **Settings → Privacy** (the switch carries your
+assistant's name), a hold to talk also sends your model one screenshot: the screen your pointer
+is on, as it is at the moment you let go of the shortcut, shrunk to fit 1280 by 720 before it
+goes. Everything visible on that screen is in the screenshot, including passwords,
+notifications and windows running as administrator. Kumochi doesn't look for or hide anything
+in it, so turn the setting off, or move what you don't want sent out of view, before you hold.
+The setting is only for holds: with it off, you can still
+[include your screen](#include-your-screen) in a message you type.
+The setting starts on, unless you had turned off the earlier setting that shared one window.
+
+Three things are left out: Kumochi's own dock and panels; windows of apps that ask Windows to
+keep them out of screenshots, which show blank; and some videos, which show black.
+
+If you move the pointer while you hold, Kumochi draws its path on your screen as a pink line,
+and the model gets the same line on its screenshot. A pointer that stays put draws nothing. The
+line is drawn on your main display only: if you draw there and let go with the pointer on
+another display, the screenshot is of that other display, without the line.
+
+Nothing is captured while you hold. A hold cancelled before you let go captures nothing, and one
+cancelled after you let go, before the answer starts, sends nothing. A task with its own model sends
+the screenshot to that model. If the model isn't confirmed to take screenshots, or a card's reply or
+**Carry on** has the input, only your words go. Changing the model during the hold cancels the
+hold.
+
+When you change your default model to one that can't take screenshots, the conversation you have
+open says so once, in a quiet line: "Hold to talk can't include a screenshot right now."
+Changing back to one that can adds "At this point, holding to talk could send a screenshot to"
+and the model's name. A model on [your own server](local-chat.md) counts as one that can't until
+you allow it screenshots, so allowing that while it is your default adds the second line. The line
+isn't saved with the conversation, so it's gone after you restart Kumochi. It appears only in the
+conversation that is open, once its messages have loaded: a change made before you first open chat,
+or in a new conversation you haven't sent anything in yet, leaves no line. A change made with the
+setting off, or in a task that uses its own model, is noticed later and may leave no line.
+
+A hold says nothing more about the screenshot while you hold, unless the model doesn't support
+screenshots: then the peek says so from the start. If the screenshot couldn't be included, the peek says why: the screen wasn't ready, the display changed, the
+display is mirrored and can't be captured yet, the screenshot was too large, the model doesn't support screenshots, or you turned the setting off
+during the hold. Turning the setting off while a screenshot is waiting to be sent withdraws it.
+
+## Marks on your screen
+
+On Windows, Kumochi can point at things in that picture with marks and short labels over
+your desktop as it answers. It marks when you ask it to, and without being asked when finding
+something is part of the answer: where a control is, which of several to pick, what to press
+next. Asked what's wrong with something, it names the cause, marks what shows it one step at a
+time and ends with the fix. Asked only what something is or says, or to explain or rewrite it,
+it answers in words: asked what you are pointing at, it names the thing where your line gathers
+most, without marking it. The marks do not take clicks: a click reaches the app underneath.
+Shown marks stay up on clicks in the same window, though a click before they arrive skips them. A wheel scroll or key in another
+app, switching apps, another hold, turning screen sharing off, locking the session or losing the
+connection clears the marks.
+They also expire 60 seconds after the answer ends. That deadline applies only to desktop
+annotations, not contained drawings. Esc takes the marks; if their answer is still running,
+the same press stops it too. Marks are the model's reading of the picture and can be wrong,
+so look at what a mark is on before you click.
+
+The watch notices selected input, not changing pixels. A late page load, moving video,
+touch or a touchpad's two-finger gesture can leave marks over content that has changed until
+another recognized event or the deadline. Moving the pointer alone does not clear them.
+If marks are skipped, the peek says "Marks skipped: your screen changed"; separate pipe
+ordering can also cause that skip before a run is named. A lock cannot retract a picture
+already sent to the model. Other platforms without these sources skip desktop marks.
+
+Not checked yet: displays at different scales, multiple monitors, HDR and exclusive fullscreen.
+
+## What happens to a screenshot
+
+- It goes only to the model you chose: the one the chat or task shows.
+- [Your own server](local-chat.md#what-a-local-model-can-do) needs a separate yes first, and can
+  keep or forward it.
+- Kumochi never saves it to a file. It holds it in memory until the reply ends.
+- It stays with that reply: if Kumo uses tools, the follow-up requests can send it again. Later
+  messages never carry it.
+- With Claude Code, it goes through Claude Code's own process first, which may keep a copy
+  ([Pictures with Claude Code](accounts.md#pictures-with-claude-code)).
+- In chat history, a small screen icon under your message means a screenshot may have gone with it.
+  A missing icon doesn't prove none was sent while a reply is still running.

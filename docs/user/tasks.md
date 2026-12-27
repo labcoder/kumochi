@@ -1,47 +1,21 @@
 # Tasks
 
-Open the panel or window and choose the **Tasks** tab to find an earlier conversation. It groups your
-tasks as Needs you, Working, Done and Earlier. **Show sleeping** adds the sleeping ones. **More
-tasks** and **Previous tasks**, or scrolling past the end, turn the page.
+A task is a separate conversation, kept apart from your chat with Kumo. Open the **Tasks** tab to
+find one: they're grouped as **Needs you**, **Working**, **Done** and **Earlier**, and **Show
+sleeping** adds the sleeping ones. **Search** matches a phrase in stored messages. In a wide window
+the groups sit side by side.
 
-**Search** matches a phrase in stored message text. Clear it to return to your tasks. When a search
-has too many matches to list, Tasks says so and asks you to add words to it. A shortened message is
-labelled; reading the rest of that one message isn't supported yet.
+- **New task** starts one, named from its first message. Kumochi may later ask the task's model for
+  a shorter title; **Rename** sets your own, which is never replaced.
+- Open a task and what you type and say goes to it, until you choose **All tasks** or another tab.
+  Under **Needs you**, you can reply without opening it. **Next** goes to the next one that needs you.
+- Each keeps its own unsent words.
+- A task starts on the **Chat** model in Settings → Models. Once started, the model chip changes
+  only that task.
+- When a task gets long, Kumochi asks its model to summarize the oldest messages. On Claude Code
+  that, like naming a task, is one more question on your plan.
 
-Kumo's own conversation is on the **Chat** tab and can't be deleted. Input starts there each time you
-launch Kumochi.
-Pressing a task under **Needs you** in the panel's Tasks tab opens a reply field; until
-the task takes a reply sent from it, holding to talk goes to that task, not Kumo. **Open the
-task** under the field, or pressing any other task, opens it in the panel: what you type and say
-goes to it until you choose **All tasks** or another tab. **Next** goes to the following task
-that needs you. **New task** starts a separate conversation, saved and named from its first
-message. Each one keeps its own unsent words, so words you typed to Kumo stay with Kumo.
-On a small display, or with large text, a task shows one line of its title and at most two of its last
-message until you press it. On the smallest, search and **New task** scroll away with the list.
-
-In a window at least 720 points wide, Tasks shows Needs you, Working and Done side by side, with
-Earlier under Done and each column's count on top; **Show sleeping** adds Sleeping as a fourth
-column. Pressing any card there opens its task, which brings in a sidebar listing every task by
-state, with **Overview** on top to go back. A narrower window shows Tasks as the panel does.
-
-A task starts on Settings › Models › Chat and follows it. Before its first message, its chip
-still edits **Models › Chat**, which moves Kumo too. Once it has started, picking
-a model or level on its chip changes only that task, from its next message, and **Use the
-default** makes it follow **Models › Chat** again.
-
-Choose **Rename** on the open task to edit its name in place. Enter or **Save** sends the edit, and
-**Cancel** drops it; invalid
-text shows an error beside the field. Task titles must be one line, 1–80 characters after
-trimming, with no control characters. The displayed title changes only after the saved title
-is read back. A new task starts with the first words of its first message as its title. After
-one of its runs finishes, Kumochi may ask the task's model for a short title to replace those
-words; if that fails, the first words stay, and a name you set yourself is never replaced.
-The title is asked at the lowest effort. When a task gets long, Kumochi also asks the task's
-model, at the task's own effort, to summarize its oldest messages; on Claude Code each of these is
-one more question on your plan. Kumo's own name is in **Settings → General**.
-
-Switching away hides the panel. It reloads after reconnecting to the background process. If a
-new task hadn't been confirmed as stored when that process restarted, input returns to Kumo.
+## One works at a time
 
 One task works at a time. If a task is working when you send to Kumo or another task, Kumo asks
 first: Not now keeps your words, and so does changing them; Send and stop it sends them and stops the task. Holding to talk
@@ -50,19 +24,12 @@ task stops only once your words are sent. Esc, or a hold with no words, leaves i
 stopped task waits under Needs you; open it to see why it stopped, and choose **Carry on** to
 send it "Carry on." as a new message. If another task is working by then, Kumo asks first.
 
-To delete the open task, choose **Delete…** and confirm. It stays in the list, marked
-Deleting…, until it's removed. Input returns to Kumo. The copy on disk is removed
-when cleanup can run; if it can't yet, it stays on this computer. Settings → Privacy → Your data
-says when cleanup is still pending. Kumo keeps a note that a task was deleted. The assistant's own words
-in Kumo's conversation stay, including names it used. Kumochi can't remove issues you already filed on GitHub, or what your
-model provider keeps under its own terms. If deleting fails, the task stays and you can try
-again; input doesn't automatically switch back to it.
+## Delete a task
 
-Kumo can list, search and read your live tasks. A task can search and read only its own
-conversation. Deleting a task removes its quoted source text from later model requests;
-the assistant's own earlier words about it stay in the conversation.
+Choose **Delete…** on the open task and confirm. It's marked **Deleting…** until it's gone. Old
+copies may stay on this computer until cleanup can run; **Settings → Privacy → Your data** says when
+some are waiting. Kumo keeps a note that a task was deleted, and what he already said about it stays
+in his conversation. Issues you filed on GitHub and what your provider keeps aren't removed. Kumo's
+own chat can't be deleted this way; see [Clear Kumo's chat](accounts.md#clear-kumos-chat).
 
-The confirmation starts with **Cancel** focused. Enter on Cancel or Escape closes it
-without deleting. To confirm with the keyboard, Tab to **Delete**, then press Enter or
-Space; clicking Delete also confirms. Holding Enter as the confirmation opens does not
-delete the task.
+Kumo can list, search and read your tasks. A task can read only its own conversation.
