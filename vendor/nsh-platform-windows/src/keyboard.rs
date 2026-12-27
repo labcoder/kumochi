@@ -1,4 +1,4 @@
-// Modified for Kumochi: sensitive inputs; a new focus is known before its window gets the keyboard (docs/development/shell-nsh.md).
+// Modified for Kumochi: sensitive inputs, early window focus and focused link menus (docs/development/shell-nsh.md).
 //! Keyboard focus for custom views, and the hardware key events they hear.
 //!
 //! Windows gives the keyboard to a text field NSH hosts or to a web view's
@@ -1140,7 +1140,7 @@ pub(crate) fn activate(surface: &std::rc::Rc<Surface>, event: &KeyEvent) -> bool
 
 /// The Menu key or Shift+F10 ([`nsh_core::input::opens_context_menu`])
 /// opens the context menu of what has the keyboard focus, with no
-/// pointer, as a secondary click does: the focused view or the nearest
+/// pointer: a listening link first, then the focused view or the nearest
 /// around it that listens to `onContextMenu` ([`crate::input::show_context_menu`]);
 /// a focused text field shows its edit menu at its bottom-start corner
 /// unless it listens itself.
@@ -1149,7 +1149,13 @@ pub(crate) fn context_menu(surface: &std::rc::Rc<Surface>, event: &KeyEvent) -> 
     if !opens_context_menu(event) {
         return false;
     }
-    if let Some(view) = focused_in(surface, surface.input_root().id()) {
+    let window = surface.input_root().id();
+    if let Some((view, link)) = focused_link(surface, window)
+        && link.events.contains(EventKind::ContextMenu)
+    {
+        return crate::input::show_context_menu_for(surface, &view, Some(link));
+    }
+    if let Some(view) = focused_in(surface, window) {
         return crate::input::show_context_menu(surface, &view);
     }
     let Some(field) = crate::text_input::receiving(surface) else {
@@ -1617,6 +1623,56 @@ mod tests {
         assert!(crate::input::key(&surface, menu));
         crate::input::key(&surface, key(0x41));
         assert!(!crate::input::keyboard_context_menu_opened(&surface));
+    }
+
+    #[test]
+    fn menu_and_shift_f10_open_the_focused_links_menu() {
+        let surface = surface();
+        let text = linked_text(
+            &surface,
+            2,
+            "one and two",
+            &[(0, 3, 10, true), (8, 11, 11, true)],
+        );
+        {
+            let mut state = text.state_mut();
+            state.props.focusable = Some(true);
+            state.events.set(EventKind::ContextMenu, true);
+            let drawn = state.text.as_mut().unwrap();
+            std::sync::Arc::make_mut(&mut drawn.text).links[1]
+                .events
+                .set(EventKind::ContextMenu, true);
+        }
+        let mut shift_f10 = key(0x79);
+        shift_f10.modifiers.shift = true;
+        assert!(focus_control(&surface, &text));
+        surface.record_events();
+        for (link, target) in [(None, 2), (Some(10), 2), (Some(11), 11)] {
+            if link.is_some() {
+                assert!(crate::input::key(&surface, key(0x09)));
+                surface.take_events();
+            }
+            assert_eq!(focused_link(&surface, ROOT_ID).map(|(_, l)| l.node), link);
+            for event in [key(crate::input::VK_APPS), shift_f10] {
+                assert!(crate::input::key(&surface, event));
+                let events = surface.take_events();
+                let [(id, EventKind::ContextMenu, EventPayload::ContextMenu(menu))] =
+                    events.as_slice()
+                else {
+                    panic!("{events:?}");
+                };
+                assert_eq!(*id, target);
+                assert!(menu.pointer_type.is_none());
+                if target == 11 {
+                    let bounds = crate::text::range_bounds(&text.state(), 8, 11).unwrap();
+                    assert_eq!(menu.position, bounds.bottom_left());
+                    assert_eq!(
+                        menu.page_position,
+                        text.state().frame.origin + menu.position
+                    );
+                }
+            }
+        }
     }
 
     #[test]

@@ -378,9 +378,9 @@ from the root's mount, while the link is still starting.
   `Dock::tray_menu` then opens `popup_tray_menu` for that item, even if the pointer has moved.
   AppKit fits the menu below the menu bar, including on a notched display. A missing target
   dismisses the menu instead of opening it elsewhere. `MenuClosed` carries the pick or dismissal.
-  The Mac
-  never sends `TrayClicked`, so a click only ever asks for the menu. A secondary click (or a
-  Control-click) asks too: the vendored backend reports one like a primary click when the item
+  `on_select` resolves the pick, so Stop spares any hold recognized between selection and close.
+  The Mac never sends `TrayClicked`, so a click only ever asks for the menu. A secondary click
+  (or a Control-click) asks too: the vendored backend reports one like a primary click when the item
   has no menu of its own, where upstream sends it to that menu and so drops it (OSC-1433).
 - **Rows.** The rows match Windows' tray menu: the peek's Stop or Clear and an enabled Retry
   first, Open, Open as window, Settings, the dock positions with the placed one checked, then a
@@ -865,7 +865,9 @@ itself can't say it, and it has no focus ring of its own (OSC-1477).
 
 On both desktops, a secondary click on an inline link goes to the innermost span that listens
 for a context menu (`nsh_core::input::context_link`), not to its paragraph. Clicking outside an
-open menu still just dismisses it. Ordinary prose keeps the text view's menu.
+open menu still just dismisses it. On Windows, the Menu key or Shift+F10 opens the
+focused link's own menu at the bottom-start of its text range. Ordinary prose and links
+without a menu keep the text view's menu.
 
 A link's context menu also offers Load preview: only that click starts a request for that link,
 and nothing is fetched before it. The brain loads it and the answer's preview area, a dynamic
@@ -2443,8 +2445,8 @@ If a picture replaces selected code, the range stops on the anchor side; if the 
 selection. A drag, Shift+arrows and Copy all use that same range.
 Both desktops pass selection keys to `SelectionModel::extend` and reveal the caret in its
 text view, including inside a sideways scroller. Windows maps Shift+Home/End to line edges
-and Ctrl+Shift+Home/End to document edges. A hidden Windows area leaves the keys for
-the visible page. The Mac keeps its AppKit bindings.
+and Ctrl+Shift+Home/End to document edges. Both desktops leave Shift+arrows for the
+visible page when the answer is hidden. The Mac keeps its AppKit bindings.
 
 Link preview cards and the live region for Copy and link feedback stay outside the range.
 The live region stays mounted and announces changes, but never adds a blank line or its
