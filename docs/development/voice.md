@@ -723,10 +723,11 @@ not its name, so the Mac guarantee comes from somewhere else:
   private folders, files this user owns with one name and no ACL, one volume, within 32 levels and
   65,536 entries. A file's permission bits don't matter here, since the private folder governs its
   deletion, so Finder's 0644 `.DS_Store` doesn't hold an erase back. It then deletes leaves first,
-  each once its name still gives what the first pass saw, and flushes the folder above. A missing
-  part folder counts as removed only if its parent chain passes inspection and the parent folder
-  flush succeeds. `remove_private_file` runs the same two passes on one file in a private folder,
-  and refuses a folder; `remove_private_tree` refuses a file.
+  rechecking each name against the first pass's device, inode and file kind before unlinking it.
+  Even a same-kind, same-size replacement between passes survives and stops removal. The last step flushes
+  the folder above. A missing part folder counts as removed only if its parent chain passes
+  inspection and the parent folder flush succeeds. `remove_private_file` runs the same two passes
+  on one file in a private folder and refuses a folder; `remove_private_tree` refuses a file.
 
 `hold_model_chain` holds the folders the model calls work in: `hold_chain` on Windows and the
 anchored private chain on the Mac. `keep_model_final` keeps a final that hashed valid: it does nothing on Windows, where
