@@ -146,7 +146,7 @@ offers **Ask macOS instead**, which makes macOS show it. Where Kumochi has no ti
 If Kumochi couldn't check the grant, the row offers **Open Settings** and
 **Check again**, which only rereads it. **Not now** ends the attempt. The panel follows System
 Settings while it is in front,
-or hides during movement with Reduce Motion. If you turn it on while Kumochi runs, the row asks
+or hides during movement with Reduce Motion. If you turn Input Monitoring on while Kumochi runs, its row asks
 you to quit and reopen Kumochi to use it.
 While Kumochi reconnects to its background process, the row's buttons wait.
 

@@ -2906,7 +2906,7 @@ field's sibling, so an image never makes the field again. Nothing shows while th
 `screen_view.rs` draws the pump's `ScreenShown` ("A typed send's screen" below) with the image's button and
 pill: the screen button right of the picture button, and in the same row above the words the chip while
 the next message includes the screen, or that it was removed. Nothing shows while the pump offers no
-screen: where the system can't capture one, as on macOS today (`CAPTURES_DISPLAYS`, or the brain's
+screen: where the system can't capture one (`CAPTURES_DISPLAYS`, or the brain's
 answer), or with `TYPED_SCREEN` off.
 
 - **A press hands back the offer it was drawn for** (`asked`), or takes the screen off once it's
@@ -3187,7 +3187,10 @@ answer), or with `TYPED_SCREEN` off.
   Only an answer about the default counts: one about a chat's own model, which this shell also asks
   for, would make moving between chats look like a change. A shell whose holds can't carry a
   picture, from the start or since its screen watch or keys were lost for good
-  (`screen_hold_lasts`), hears no answer, so a recovery still tells the change.
+  (`screen_hold_lasts`), hears no answer, so a recovery still tells the change. Neither does one
+  whose Screen Recording row read off (`recording_off`; a row not read, or whose read failed,
+  doesn't count), so no line says a hold could send a screenshot until that row reads on. The
+  hold itself still asks, and its own line names the permission.
   `Threads::screen_default` keeps the newest line true: one that waits for its place, or has nothing
   stored after it, is taken back once the default is another model or, while it waits, has no
   answer. The default's own answer is then said in its place once, even a refusal that is no change
@@ -4619,7 +4622,8 @@ Without both, no shortcut screenshot can be taken or sent in
 this session; the saved choice may apply after a restart. With both, the copy describes what an
 eligible hold may send and notes that the local Claude Code process may keep a copy.
 While sharing is on, it names the recipient only under `Shell::current_offer`, from the brain's
-offer for the current conversation, not the saved default. Without that offer it says a hold
+offer for the current conversation, not the saved default, and not while Screen Recording's row
+read off (`recording_off`). Without that offer it says a hold
 can't include a screenshot right now.
 This does not grant capture: the hold still needs its setting, recipient, cover and watch checks.
 "Your data" holds Clear Kumo's chat, then Delete everything. Under them it says when the brain

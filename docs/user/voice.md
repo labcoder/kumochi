@@ -236,7 +236,7 @@ sent. In rare cases it can show on a message whose screenshot never left your co
 the request failed just as it started, before its upload began, or when Kumochi closed before it
 recorded how the send ended.
 
-On Windows, Kumochi can point at things in that picture with marks and short labels over
+Kumochi can point at things in that picture with marks and short labels over
 your desktop as it answers. It marks when you ask it to, and without being asked when finding
 something is part of the answer: where a control is, which of several to pick, what to press
 next. Asked what's wrong with something, it names the cause, marks what shows it one step at a
@@ -256,7 +256,8 @@ touch or a touchpad's two-finger gesture can leave marks over content that has c
 another recognized event or the deadline. Moving the pointer alone does not clear them.
 If marks are skipped, the peek says "Marks skipped: your screen changed"; separate pipe
 ordering can also cause that skip before a run is named. A lock cannot retract a picture
-already sent to the model. Other platforms without these sources skip desktop marks.
+already sent to the model. On a Mac, a pinch, Mission Control, Show Desktop or a lock without sleep
+can also leave marks up until the next key, click, scroll or app switch, or their time limit.
 
 Not checked yet: displays at different scales, multiple monitors, HDR and exclusive fullscreen.
 
