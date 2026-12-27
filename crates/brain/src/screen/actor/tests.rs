@@ -581,6 +581,43 @@ fn drop_and_retire_are_accepted_during_foreground_or_capture_and_no_ack_precedes
     }
 }
 
+/// A request refused while a capture is out replaces what may be published, not the job that is
+/// out. A drop or a retirement of the first owner still ends that job, and a retirement of the
+/// refused owner, of another kind, doesn't. Mutation: compare the control with `current` alone.
+#[test]
+fn a_control_ends_the_job_that_is_out_after_a_refused_second_request() {
+    let typed = Owner {
+        epoch: 1,
+        input: OwnerInput::Typed(9),
+    };
+    let first = key(1).owner;
+    for (control, released, ends) in [
+        (Request::Retire(first), (first, None), true),
+        (Request::Drop(key(1)), (first, Some(CaptureId(1))), true),
+        (Request::Retire(typed), (typed, None), false),
+    ] {
+        let (gate, entered, release) = gate();
+        let rig = Rig::start(None, Some(gate), None);
+        rig.send(1, &context(1));
+        entered.recv_timeout(PATIENCE).unwrap();
+        rig.send(2, &context_for(2, typed));
+        assert_eq!(rig.reply(), (2, Reply::Refused(Refusal::Stale)));
+        rig.send(3, &control);
+        rig.send(4, &Request::Ping);
+        assert_eq!(rig.reply(), (4, Reply::Pong));
+        release.send(()).unwrap();
+        assert_eq!(
+            rig.ended.recv_timeout(PATIENCE),
+            Ok(ends),
+            "released {released:?}"
+        );
+        assert_eq!(rig.reply(), (1, Reply::Refused(Refusal::Stale)));
+        assert_eq!(rig.reply(), (3, Reply::Released(released.0, released.1)));
+        rig.scrubbed();
+        rig.finish();
+    }
+}
+
 #[test]
 fn exactly_queue_release_waiters_finish_after_scrub_and_the_extra_one_is_refused() {
     let (gate, entered, release) = gate();
@@ -777,6 +814,8 @@ fn a_retired_typed_owner_neither_stales_nor_releases_a_hold() {
     rig.finish();
 }
 
+/// The actor that sees a capture's time run out also ends its job, so native work that goes on
+/// afterwards takes no screenshot. Mutation: mark the capture expired and leave its job live.
 #[test]
 fn actor_clock_expiry_scrubs_a_returning_capture_without_a_new_request() {
     let (gate, entered, release) = gate();
@@ -784,7 +823,10 @@ fn actor_clock_expiry_scrubs_a_returning_capture_without_a_new_request() {
     rig.send(1, &context(1));
     entered.recv_timeout(PATIENCE).unwrap();
     *rig.clock.lock().unwrap() += Duration::from_secs(31);
+    rig.send(2, &Request::Ping);
+    assert_eq!(rig.reply(), (2, Reply::Pong));
     release.send(()).unwrap();
+    assert_eq!(rig.ended.recv_timeout(PATIENCE), Ok(true));
     assert_eq!(rig.reply(), (1, Reply::Refused(Refusal::Expired)));
     rig.scrubbed();
     rig.finish();
