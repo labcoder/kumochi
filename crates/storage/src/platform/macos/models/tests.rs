@@ -303,6 +303,41 @@ fn a_removal_takes_any_permission_bits_but_never_an_acl_or_a_second_name() {
 }
 
 #[test]
+fn a_removal_deletes_nothing_once_a_name_changes_hands_between_its_passes() {
+    use std::os::unix::fs::DirBuilderExt as _;
+
+    let scratch = TempScratch::new();
+    let folder = File::open(scratch.join("")).expect("the scratch folder");
+    let part = scratch.join("part");
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&part)
+        .expect("a private folder");
+    fs::write(part.join("model.bin"), b"seen").expect("a fixture file");
+    // SAFETY: getuid has no arguments or ownership effects.
+    let user = unsafe { libc::getuid() };
+    let remove = |between: &dyn Fn()| {
+        remove_checked_at(&folder, c"part".to_owned(), user, None, || {
+            between();
+            Ok(())
+        })
+    };
+
+    let swapped = remove(&|| {
+        fs::rename(part.join("model.bin"), scratch.join("moved")).expect("move the seen file");
+        fs::write(part.join("model.bin"), b"arrival").expect("another file at its name");
+    });
+    assert_eq!(swapped, Err(Untrusted::Io));
+    assert_eq!(
+        fs::read(part.join("model.bin")).expect("kept"),
+        b"arrival",
+        "the arrival is never deleted"
+    );
+    assert_eq!(remove(&|| {}), Ok(()));
+    assert!(absent(&part), "the same tree goes when nothing changes");
+}
+
+#[test]
 fn seals_have_exact_modes() {
     assert_eq!(
         (Seal::ReadOnly.mode(), Seal::ReadExecute.mode()),
