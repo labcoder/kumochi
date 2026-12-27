@@ -26,6 +26,7 @@ base64 = "0.22"
 fluent-bundle.workspace = true
 kumochi-attach-seal.workspace = true
 kumochi-audio.workspace = true
+kumochi-logging = { path = "../logging" }
 kumochi-process.workspace = true
 kumochi-protocol.workspace = true
 kumochi-scene.workspace = true
@@ -80,7 +81,6 @@ rustls-native-certs = "0.8"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation = "0.10"
-kumochi-logging = { path = "../logging" }
 block2 = "=0.6.2"
 objc2 = "=0.6.5"
 security-framework = "3.7"

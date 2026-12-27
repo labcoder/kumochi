@@ -286,6 +286,10 @@ impl Drop for Entered {
 
 impl<L: Log> Writer<L> {
     pub(crate) fn panic_at(&self, at: Option<&Location<'_>>) {
+        self.panic_with(at, |_| true);
+    }
+
+    pub(crate) fn panic_with(&self, at: Option<&Location<'_>>, record: impl FnOnce(&L) -> bool) {
         let cell = &self.0;
         let Some(_entered) = Entered::enter() else {
             cell.counts.add(Count::PanicOmitted, 1);
@@ -295,7 +299,8 @@ impl<L: Log> Writer<L> {
             cell.counts.add(Count::PanicOmitted, 1);
             return;
         }
-        let Some(current) = cell.current() else {
+        let Ok(current) = cell.current.try_lock() else {
+            cell.counts.add(Count::PanicOmitted, 1);
             return;
         };
         if current.state != State::Open
@@ -306,10 +311,10 @@ impl<L: Log> Writer<L> {
             return;
         }
         if let Some(log) = &current.log {
-            let location = at.map_or_else(
-                || "unknown".to_owned(),
-                |at| format!("{}:{}", at.file(), at.line()),
-            );
+            if !record(log) {
+                cell.counts.add(Count::Write, 1);
+            }
+            let location = crate::platform::location(at);
             if log
                 .append(format!("panic location={location}\n").as_bytes())
                 .is_err()

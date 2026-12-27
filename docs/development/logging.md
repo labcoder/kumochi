@@ -1,4 +1,26 @@
-# The Mac file logger
+# File logging and local panic records
+
+## Fatal Rust panics on Windows and Mac
+
+The shell and main brain install `kumochi-logging`'s panic recorder with their normal file
+loggers. Only abort builds arm it. A worker, a caught panic in an unwind build, a lost link,
+a nonzero exit or an ordinary quit creates no record. Nothing reads system crash reports.
+
+The first panic writes synchronously, before the ordinary location line. Only the source
+location crosses the hook boundary, never the payload. Both files use the workspace path
+from `crates/` or just the file name. The record adds the role, UTC Unix milliseconds,
+build, system version, architecture and up to 32 hexadecimal return offsets relative to
+the executable. Windows captures addresses in the recorder's executable region; macOS
+asks for image offsets and keeps the recorder's image UUID only. Neither writes absolute
+addresses, arguments, other images, symbols or memory.
+
+`kumochi-storage` replaces `shell-panic.txt` or `brain-panic.txt` in `logs` from a checked
+`.tmp` sibling. Each is under 1 KiB. Windows checks the original folder identity and private
+access; the Mac requires a live, still-named admitted log. An early panic, a contended or
+retired sink or a failed write can leave no new record. Delete everything sweeps these files
+with the logs. There is no upload.
+
+## Mac daily files
 
 `crates/logging` (`kumochi-logging`) writes a process's `tracing` events to the product folder's
 `logs`, through storage's admitted file operations. The Mac shell uses it
@@ -12,7 +34,7 @@ flowchart LR
   Events["tracing events<br/>(any thread)"] -- "format, then try_send<br/>never blocks" --> Queue["queue<br/>64 records, 4096 bytes each"]
   Queue --> Worker["writer thread<br/>rolls over on a new UTC day"]
   Worker -- "append_log, retain_logs" --> Storage["ShellStorage<br/>(held product folder)"]
-  Panic["panic hook"] -- "location only, synchronous" --> Storage
+  Panic["panic hook"] -- "location and optional panic record, synchronous" --> Storage
 ```
 
 ## Contract
@@ -24,8 +46,8 @@ flowchart LR
   top of that; the shell passes none, and the brain passes its own (`logging::filter`), which drops
   the dependencies whose events can carry text.
 - **Content.** Lines hold fixed messages, kinds, counts and numeric codes. Never prompts,
-  transcripts, screen text, images or tool arguments; secrets print `***`. A panic writes its
-  location only. A record that fails to format is dropped whole, never written in part.
+  transcripts, screen text, images or tool arguments; secrets print `***`. A panic writes only
+  its location in the daily log. A record that fails to format is dropped whole, never written in part.
 - **Losses are counted, not waited on.** A full queue, a contended or oversize record, a write or
   open failure each counts and drops that record. The queue bound is its capacity, not a bound on
   total loss. The panic line can be omitted too (inside the sink, after close or a refusal).
@@ -59,9 +81,9 @@ as the Windows brain writes it. Nothing it logs names the Support folder's path
 
 ## Tests
 
-`cargo test -p kumochi-logging` runs the writer's tests against a fake store on every host. The
-sink and the crates it needs are Mac-only in normal builds: the manifest keeps them in the macOS
-target table, with matching dev-dependencies because the same code compiles for tests everywhere. The
+`cargo test -p kumochi-logging` drives each main hook in a child on Windows and Mac. The unit
+test binary arms the recorder under unwind, catches the panic and exits without cleanup.
+The same command runs the Mac writer's tests against a fake store on every host. The
 admitted file operations are storage's, tested there. The shell's
 `a_logger_that_fails_after_its_file_opens_hands_the_held_lock_back` (ignored; it needs a
 commissioned fixture parent) checks that a failed install hands the lock back.

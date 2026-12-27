@@ -42,6 +42,45 @@ use crate::platform::Untrusted;
 /// The rights that read what's in a file or folder.
 const READS: u32 = FILE_READ_DATA | FILE_READ_EA;
 
+/// Publishes a complete record only inside the original private logs directory.
+pub fn save_panic(
+    logs: &Path,
+    identity: (u64, [u8; 16]),
+    role: crate::PanicFile,
+    bytes: &[u8],
+) -> Result<(), Untrusted> {
+    use super::protected::existing_product_folder;
+    use std::io::Write as _;
+
+    let product = logs.parent().ok_or(Untrusted::Unsafe)?;
+    let _chain = super::protected::hold_chain(product)?;
+    let _product = existing_product_folder(product)?;
+    let folder = existing_product_folder(logs)?;
+    private_dir(&folder)?;
+    if file_id(&folder)? != identity || bytes.len() > crate::PanicFile::MAX_BYTES {
+        return Err(Untrusted::Unsafe);
+    }
+    let target = logs.join(role.name());
+    let temp = target.with_extension("tmp");
+    let mut file = plain(FILE_GENERIC_WRITE)
+        .share_mode(FILE_SHARE_READ)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&temp)
+        .map_err(|_| Untrusted::Io)?;
+    check_marker(&file, &temp)?;
+    if Security::read(&file)?.others_may(READS, &Trusted::readers()?, Aces::Effective)? {
+        return Err(Untrusted::Unsafe);
+    }
+    file.set_len(0)
+        .and_then(|()| file.write_all(bytes))
+        .map_err(|_| Untrusted::Io)?;
+    drop(file);
+    drop(hold_plain(&target)?);
+    std::fs::rename(temp, target).map_err(|_| Untrusted::Io)
+}
+
 /// Opens the file at `path` for reading, refusing writers and deleters while it's open, and
 /// checks it like a held folder, and also against anyone untrusted appending. Its parent must be
 /// held.

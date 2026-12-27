@@ -12,6 +12,7 @@ arc-swap = "1"
 async-channel = "2"
 fluent-bundle.workspace = true
 kumochi-attach-seal.workspace = true
+kumochi-logging = { path = "../logging" }
 kumochi-process.workspace = true
 kumochi-protocol.workspace = true
 kumochi-scene.workspace = true
@@ -36,7 +37,6 @@ libc = "=0.2.191"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = { version = "=0.6.2", default-features = false, features = ["std"] }
-kumochi-logging = { path = "../logging" }
 kumochi-session = { path = "../session" }
 kumochi-storage = { path = "../storage" }
 objc2 = "=0.6.5"

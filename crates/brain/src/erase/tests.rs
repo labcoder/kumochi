@@ -621,6 +621,9 @@ fn the_maintenance_sweep_empties_logs_without_invalidating_shell_admission() {
 #[test]
 fn a_complete_erase_leaves_only_the_held_locks() {
     let fixture = profile_in_use("erase-complete");
+    for name in ["shell-panic.txt", "brain-panic.txt", "brain-panic.tmp"] {
+        fs::write(fixture.local.join(LOGS_DIR).join(name), b"record").expect("panic file");
+    }
     let roaming = fixture.roaming();
     let _parent = platform::hold_chain(fixture.scratch.dir()).expect("checked ancestor chain");
     #[cfg_attr(
