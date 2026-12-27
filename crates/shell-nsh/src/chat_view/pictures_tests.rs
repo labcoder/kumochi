@@ -146,6 +146,8 @@ pub(in super::super) struct Mounted<T: nsh_core::TextEngine = ApproxTextEngine> 
     pub(in super::super) props: HashMap<NodeId, Box<ViewProps>>,
     text: HashMap<NodeId, String>,
     pub(in super::super) parents: HashMap<NodeId, NodeId>,
+    axes: HashMap<NodeId, bool>,
+    content: HashMap<NodeId, Size<Points>>,
     images: HashMap<NodeId, [u32; 2]>,
     pub(in super::super) videos: HashMap<NodeId, VideoProps>,
     /// Each place a video was told to jump to.
@@ -266,6 +268,8 @@ impl<T: nsh_core::TextEngine + 'static> Mounted<T> {
             props: HashMap::new(),
             text: HashMap::new(),
             parents: HashMap::new(),
+            axes: HashMap::new(),
+            content: HashMap::new(),
             images: HashMap::new(),
             videos: HashMap::new(),
             seeks: Vec::new(),
@@ -346,23 +350,20 @@ impl<T: nsh_core::TextEngine + 'static> Mounted<T> {
                     id,
                     command: Command::Focus,
                 } => self.focused.push(id),
+                MountItem::ScrollConfig { id, horizontal, .. } => {
+                    self.axes.insert(id, horizontal);
+                }
+                MountItem::ScrollContent { id, size } => {
+                    self.content.insert(id, size);
+                }
                 MountItem::ScrollBy { id, dy, .. } => {
-                    let applied = self.applied.entry(id).or_default();
-                    *applied += 1;
-                    let y = self.offsets.entry(id).or_default();
-                    *y += dy.0;
-                    self.core
-                        .set_scroll_offset(id, point(Points(0.0), Points(*y)), *applied);
+                    let y = self.offsets.get(&id).copied().unwrap_or_default() + dy.0;
+                    self.scrolled(id, Points(0.0), Points(y));
                 }
                 MountItem::Command {
                     id,
                     command: Command::ScrollTo { x, y, .. },
-                } => {
-                    let applied = self.applied.entry(id).or_default();
-                    *applied += 1;
-                    self.offsets.insert(id, y.0);
-                    self.core.set_scroll_offset(id, point(x, y), *applied);
-                }
+                } => self.scrolled(id, x, y),
                 MountItem::Delete { id } => self.delete(id),
                 _ => {}
             }
@@ -387,6 +388,13 @@ impl<T: nsh_core::TextEngine + 'static> Mounted<T> {
             self.core.run_frame(nsh_core::time::now());
         }
         false
+    }
+
+    fn scrolled(&mut self, id: NodeId, x: Points, y: Points) {
+        let applied = self.applied.entry(id).or_default();
+        *applied += 1;
+        self.offsets.insert(id, y.0);
+        self.core.set_scroll_offset(id, point(x, y), *applied);
     }
 
     fn insert(&mut self, child: NodeId, parent: NodeId, before: Option<NodeId>) {
@@ -1228,6 +1236,52 @@ fn a_finished_answer_keeps_a_drag_touching_a_paragraph_edge_or_the_caret() {
             "{from}"
         );
     }
+}
+
+#[test]
+fn a_wide_table_leaves_the_vertical_wheel_to_chat() {
+    let row = "| Column ".repeat(20);
+    let table = format!("{row}|\n{}|\n{row}|", "|---".repeat(20));
+    let m = Mounted::new(&[&"Earlier words ".repeat(300), &table]);
+    let views: Vec<_> = std::iter::successors(m.text_of("Column"), |id| m.parents.get(id).copied())
+        .filter(|id| m.axes.contains_key(id))
+        .collect();
+    let list = m.list();
+    let table = views[0];
+    assert_ne!(table, list);
+    let target = |dx, dy| {
+        nsh_core::input::scroll_target(
+            views.clone(),
+            Points(dx),
+            Points(dy),
+            |id| m.axes.get(id).copied(),
+            |id| {
+                let frame = m.core.measure(*id).unwrap().frame.size;
+                let size = m.content[id];
+                if m.axes[id] {
+                    size.width > frame.width
+                } else {
+                    size.height > frame.height
+                }
+            },
+        )
+    };
+    assert_eq!(target(20.0, 0.0), Some(table));
+    assert_eq!(target(0.0, -20.0), Some(list));
+}
+
+#[cfg(windows)]
+#[test]
+fn a_finished_answer_keeps_only_the_selected_words_across_a_code_chip() {
+    let mut m = streaming("| Drink | Cost |\n|---|---:|\n| A `warm` kettle | 17 |\n\nAfter it.");
+    let native = m.selection.as_ref().unwrap();
+    native.down(m.left("Drink").0 + 1.0, m.top("Drink") + 9.0);
+    native.drag(m.left("17").0 + 45.0, m.top("17") + 9.0);
+    native.up();
+    let expected = "Drink\tCost\nA warm kettle\t17";
+    assert_eq!(native.selected(), expected);
+    finish_selection(&mut m);
+    assert_eq!(m.selection.as_ref().unwrap().selected(), expected);
 }
 
 #[cfg(windows)]

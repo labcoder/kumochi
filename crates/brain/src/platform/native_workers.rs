@@ -7,7 +7,7 @@ use crate::{BrainError, config::Config, runtime::Brain};
 
 use crate::engines::claude_code::lane::{Host, Lane};
 use crate::runtime::voice::Started;
-use crate::voice::stt::SttHandle;
+use crate::voice::{stt::SttHandle, tts::TtsHandle};
 use crate::{runtime::claude, speech, voice};
 
 pub(crate) enum ClaudeSetting {
@@ -116,6 +116,17 @@ fn start_speech(
     (stt, heard)
 }
 
+/// English spoken replies: a thread in the brain, with no worker process.
+pub(crate) fn start_replies(runtime: tokio::runtime::Handle) -> Started<TtsHandle> {
+    let (reports, heard) = voice::Reports::new();
+    let tts = TtsHandle::spawn(runtime, reports)
+        .inspect_err(|error| {
+            tracing::warn!(target: env!("CARGO_CRATE_NAME"), kind = ?error.kind(), "spoken replies can't start");
+        })
+        .ok();
+    (tts, heard)
+}
+
 fn start_voice(
     brain: &mut Brain,
     models: std::path::PathBuf,
@@ -125,11 +136,9 @@ fn start_voice(
 ) {
     use voice::Reports;
     use voice::supertonic::Supertonic;
-    use voice::tts::TtsHandle;
 
     let runtime = tokio::runtime::Handle::current();
     let input = start_speech(&runtime, exe, jobs);
-    let (tts_reports, tts_heard) = Reports::new();
     let windows_x64 = cfg!(all(windows, target_arch = "x86_64"));
     let (supertonic_reports, supertonic_heard) = Reports::new();
     let supertonic = windows_x64.then(|| {
@@ -140,11 +149,7 @@ fn start_voice(
             None,
         )
     });
-    let tts = TtsHandle::spawn(runtime, tts_reports)
-        .inspect_err(|error| {
-            tracing::warn!(target: env!("CARGO_CRATE_NAME"), kind = ?error.kind(), "spoken replies can't start");
-        })
-        .ok();
+    let replies = start_replies(runtime);
     if brain.gpu_container_unowned(&models) {
         drop(tokio::task::spawn_blocking(
             crate::voice_gpu::forget_container,
@@ -166,7 +171,7 @@ fn start_voice(
         stuck,
         (
             input,
-            (tts, tts_heard),
+            replies,
             (gpu, gpu_heard),
             (supertonic, supertonic_heard),
         ),
@@ -341,9 +346,11 @@ async fn the_running_mode_decides_the_claude_setting_and_the_helpers() {
     ));
     let mut brain = crate::test_support::brain(&scratch, "");
     let result = prepare(&mut brain, ClaudeSetting::Enabled, Mode::ParentBound);
+    let silent = brain.expect_speech().is_some();
     brain.close().await;
     assert!(
         matches!(result, Err(BrainError::Helpers(error)) if error.kind() == ErrorKind::Unsupported),
         "a mode without containment refuses"
     );
+    assert!(silent, "and attaches no voice, spoken replies included");
 }

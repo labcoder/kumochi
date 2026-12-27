@@ -2655,6 +2655,8 @@ enum Redock {
     KeepMessage,
     /// The message came back, as no model on this computer is set up.
     NotSent,
+    Offline,
+    DeliveryUnknown,
     /// Enter was pressed over that image.
     RefuseSend,
     /// The box's task will be linked to an app.
@@ -2875,6 +2877,23 @@ fn redock_steps(
                     });
                 }
                 Redock::List(cards) => state.show_tasks(cards()),
+                Redock::Offline => {
+                    state.composer(crate::platform::shell::chat::compose::Composer {
+                        online: false,
+                        slot,
+                        ..Default::default()
+                    });
+                }
+                Redock::DeliveryUnknown => {
+                    answer_page(&chat, &kumochi_protocol::message::PageEventKind::User);
+                    conversation.changed();
+                    state.composer(crate::platform::shell::chat::compose::Composer {
+                        online: true,
+                        slot,
+                        held: Some(kumochi_shell_core::custody::Why::DeliveryUnknown),
+                        ..Default::default()
+                    });
+                }
                 Redock::NotSent => {
                     state.composer(crate::platform::shell::chat::compose::Composer {
                         online: true,

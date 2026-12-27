@@ -121,7 +121,7 @@ impl Eq for TypedRead {}
 impl Picked {
     /// Where a test's `screen` came from, by its kind.
     pub(super) fn of(screen: &Screen) -> Self {
-        if matches!(screen, Screen::Image(_)) {
+        if matches!(screen, Screen::Images(_)) {
             Self::File
         } else {
             Self::Screen

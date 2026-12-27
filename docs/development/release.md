@@ -54,8 +54,11 @@ cargo xtask package-windows target/package
 
 Use a new directory with an existing parent. The task builds the locked x64 MSVC
 release shell and brain together, checks their release identity without running
-them, then writes `kumochi.exe`, `kumochid.exe`, the license files in `constants::DOCUMENTS` and
-`Kumochi-Setup.exe`. The Cargo build cache is `target/package-windows-build`. A
+them, then stages `kumochi.exe`, `kumochid.exe` and the license files in `constants::DOCUMENTS`.
+Before making `Kumochi-Setup.exe`, it uses Visual Studio Installer's `vswhere` to find
+`dumpbin /imports` and lists each program's normal and delay-loaded DLLs. Packaging refuses
+imports of VCRUNTIME, MSVCP, UCRT or its `api-ms-win-crt-*` forwarders.
+The Cargo build cache is `target/package-windows-build`. A
 failed command can leave an incomplete output directory; it never reuses one.
 
 It prints three sizes in bytes, which track how lean Kumochi stays: the Setup download, the
@@ -73,9 +76,12 @@ One locked release build selects `kumochi-shell-nsh` and `kumochi-brain` (`SHIPP
 brain's dependencies resolve with NativeShell's feature requests, and the task stages `kumochi-nsh.exe`
 as `kumochi.exe`, the name the brain admits.
 
-The NativeShell shell needs nothing beside the installed files: its text, theme and shader
-sources are embedded, and like the brain it loads only Windows and graphics-driver components
-and the Visual C++ runtime (`VCRUNTIME140.dll`). Both of its Direct3D 12 renderers, NativeShell's
+The shell and brain link the C runtime statically on x64 MSVC, including Gate builds.
+Starting Kumochi needs no separate Visual C++ install. A security fix to the linked runtime
+requires rebuilding and updating Kumochi. The optional [voice DLLs](voice-natives.md)
+still need the system's Visual C++ Redistributable.
+
+The NativeShell shell embeds its text, theme and shader sources. Both of its Direct3D 12 renderers, NativeShell's
 shaders and the drawing renderer, compile with Windows' FXC (`d3dcompiler_47.dll`) only; a
 `dxcompiler.dll` on the DLL search path changes nothing.
 

@@ -88,6 +88,16 @@ fn package(root: &Path, output: &Path) -> Result<Sizes> {
     ensure!(status.success(), "Windows release build failed: {status}");
     let images = cache.join(TARGET).join("release");
     let staged = stage(&images, root, output)?;
+    let dumpbin = dumpbin()?;
+    for (_, name) in IMAGES {
+        let listing = Command::new(&dumpbin)
+            .args(["/nologo", "/imports"])
+            .arg(output.join(name))
+            .output()
+            .with_context(|| format!("reading {name}'s imports with dumpbin"))?;
+        ensure!(listing.status.success(), "dumpbin failed for {name}");
+        crate::windows_imports::check(name, &String::from_utf8_lossy(&listing.stdout))?;
+    }
     let pairs = IMAGES.map(|(built, name)| (images.join(built), output.join(name)));
     crate::symbols::archive(output, pairs)?;
 
@@ -142,6 +152,30 @@ pub(crate) fn copy_symbols(built: &Path, exe: &Path) -> Result<(String, String)>
     Ok([image, pdb]
         .map(|index| format!("{:032X}-{} ({TARGET})", index.guid.to_u128(), index.age))
         .into())
+}
+
+fn dumpbin() -> Result<PathBuf> {
+    let programs = std::env::var_os("ProgramFiles(x86)").context("missing ProgramFiles(x86)")?;
+    let vswhere = Path::new(&programs).join(r"Microsoft Visual Studio\Installer\vswhere.exe");
+    let tools = Command::new(vswhere)
+        .args([
+            "-utf8",
+            "-latest",
+            "-products",
+            "*",
+            "-requires",
+            "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
+            "-find",
+            r"VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe",
+        ])
+        .output()
+        .context("locating MSVC with vswhere")?;
+    ensure!(tools.status.success(), "vswhere failed");
+    let path = std::str::from_utf8(&tools.stdout)?
+        .lines()
+        .next()
+        .context("no x64 dumpbin in the Visual C++ build tools")?;
+    Ok(PathBuf::from(path))
 }
 
 /// Stages what Setup installs into `output` and returns its bytes.

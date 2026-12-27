@@ -95,6 +95,14 @@ mod pipe {
         pub(crate) fn set_timeout(&self, _: Option<Duration>) {
             match *self {}
         }
+
+        pub(crate) fn write_by(
+            &self,
+            _: &[u8],
+            _: Option<std::time::Instant>,
+        ) -> io::Result<usize> {
+            match *self {}
+        }
     }
 
     impl Read for &PipeClient {

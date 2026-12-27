@@ -44,6 +44,8 @@ mod symbols;
 mod vendor;
 #[cfg(windows)]
 mod voice_assets;
+#[cfg(any(windows, test))]
+mod windows_imports;
 
 // As the gate identity, a test would drive the real gate tools, their run lock and folders in the
 // real Local AppData, so a test build with that feature doesn't compile.

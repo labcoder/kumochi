@@ -8,7 +8,7 @@ use std::os::windows::ffi::OsStringExt as _;
 use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{
     ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_OPERATION_ABORTED, ERROR_TIMEOUT, GENERIC_READ,
@@ -106,10 +106,15 @@ impl PipeClient {
     /// Bounds each later read and write; `None` waits forever. A transfer that times out is
     /// cancelled and fails with `TimedOut`.
     pub(crate) fn set_timeout(&self, timeout: Option<Duration>) {
-        let ms = timeout.map_or(INFINITE, |t| {
-            u32::try_from(t.as_millis()).unwrap_or(INFINITE - 1)
-        });
+        let ms = timeout.map_or(INFINITE, millis);
         self.timeout_ms.store(ms, Ordering::Relaxed);
+    }
+
+    fn wait_ms(&self, by: Option<Instant>) -> u32 {
+        by.map_or_else(
+            || self.timeout_ms.load(Ordering::Relaxed),
+            |end| millis(end.saturating_duration_since(Instant::now())),
+        )
     }
 
     fn raw(&self) -> HANDLE {
@@ -120,6 +125,7 @@ impl PipeClient {
     /// caller borrows for the whole call, so it outlives the operation.
     fn transfer(
         &self,
+        by: Option<Instant>,
         start: impl FnOnce(HANDLE, *mut OVERLAPPED) -> windows::core::Result<()>,
     ) -> windows::core::Result<usize> {
         // SAFETY: plain call creating an unnamed manual-reset event.
@@ -147,12 +153,8 @@ impl PipeClient {
             }
         }
         // SAFETY: the event handle is open for the borrow.
-        let waited = unsafe {
-            WaitForSingleObject(
-                HANDLE(event.as_raw_handle()),
-                self.timeout_ms.load(Ordering::Relaxed),
-            )
-        };
+        let waited =
+            unsafe { WaitForSingleObject(HANDLE(event.as_raw_handle()), self.wait_ms(by)) };
         if waited == WAIT_TIMEOUT {
             // SAFETY: cancels only this operation; the wait below lets it finish before
             // `overlapped` and the buffer go away.
@@ -171,13 +173,28 @@ impl PipeClient {
         result?;
         Ok(usize::try_from(done).expect("u32 fits in usize on Windows"))
     }
+
+    pub(crate) fn write_by(&self, buf: &[u8], by: Option<Instant>) -> io::Result<usize> {
+        if by.is_some_and(|end| Instant::now() >= end) {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        // SAFETY: `buf` outlives the operation (see `transfer`); `overlapped` is valid.
+        self.transfer(by, |handle, overlapped| unsafe {
+            WriteFile(handle, Some(buf), None, Some(overlapped))
+        })
+        .map_err(transfer_error)
+    }
+}
+
+fn millis(t: Duration) -> u32 {
+    u32::try_from(t.as_millis()).unwrap_or(INFINITE - 1)
 }
 
 impl Read for &PipeClient {
     /// A closed server reads as end of stream.
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         // SAFETY: `buf` outlives the operation (see `transfer`); `overlapped` is valid.
-        match self.transfer(|handle, overlapped| unsafe {
+        match self.transfer(None, |handle, overlapped| unsafe {
             ReadFile(handle, Some(buf), None, Some(overlapped))
         }) {
             Err(error) if error.code() == ERROR_BROKEN_PIPE.to_hresult() => Ok(0),
@@ -188,11 +205,7 @@ impl Read for &PipeClient {
 
 impl Write for &PipeClient {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        // SAFETY: `buf` outlives the operation (see `transfer`); `overlapped` is valid.
-        self.transfer(|handle, overlapped| unsafe {
-            WriteFile(handle, Some(buf), None, Some(overlapped))
-        })
-        .map_err(transfer_error)
+        self.write_by(buf, None)
     }
 
     /// Waits until the brain has read everything written.
@@ -300,9 +313,100 @@ fn win32_io_error(error: windows::core::Error) -> io::Error {
 
 #[cfg(test)]
 mod tests {
-    use std::io;
+    use std::io::{self, Write as _};
+    use std::time::{Duration, Instant};
 
-    use super::PipeClient;
+    use super::{ERROR_TIMEOUT, INFINITE, PipeClient, test_pair};
+
+    #[test]
+    fn the_control_writer_finishes_the_private_frame_before_cancel() {
+        use kumochi_protocol::frame::{self, Pipe};
+        use kumochi_protocol::message::{ConnectionOp, ControlToBrain};
+        use std::io::Read as _;
+        let (server, client) = test_pair(&format!(
+            r"\\.\pipe\{}-submission-{}",
+            kumochi_protocol::constants::OBJECT_PREFIX,
+            std::process::id()
+        ))
+        .unwrap();
+        server.set_timeout(Some(Duration::from_secs(5)));
+        client.set_timeout(Some(Duration::from_secs(5)));
+        crate::link::LinkHandle::write_test_submission(client);
+        let next = || {
+            frame::read::<ControlToBrain>(&mut &server, Pipe::Control)
+                .unwrap()
+                .unwrap()
+        };
+        assert_eq!(
+            next(),
+            ControlToBrain::Connection(ConnectionOp::SubmitAnthropicKey { request: 1 })
+        );
+        let mut got = [0; kumochi_protocol::key_submission::FRAME_LEN];
+        (&server).read_exact(&mut got).unwrap();
+        assert_eq!(got.as_slice(), crate::connections::Lent::prepared().bytes());
+        assert_eq!(
+            next(),
+            ControlToBrain::Connection(ConnectionOp::CancelAnthropicKeyCheck { request: 1 })
+        );
+    }
+
+    #[test]
+    fn a_blocked_private_frame_uses_its_own_deadline() {
+        let (_server, client) = test_pair(&format!(
+            r"\\.\pipe\{}-private-wait-{}",
+            kumochi_protocol::constants::OBJECT_PREFIX,
+            std::process::id()
+        ))
+        .unwrap();
+        client.set_timeout(Some(Duration::from_secs(10)));
+        (&client).write_all(&vec![0; 64 * 1024]).unwrap();
+        let frame = crate::connections::Lent::prepared();
+        let client = &client;
+        std::thread::scope(|scope| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            scope.spawn(move || {
+                let started = Instant::now();
+                let deadline = Instant::now() + Duration::from_millis(137);
+                let result = client.write_by(frame.bytes(), Some(deadline));
+                tx.send((started.elapsed(), result)).unwrap();
+            });
+            let result = rx.recv_timeout(Duration::from_secs(3));
+            client.abort();
+            let (elapsed, result) = result.unwrap();
+            assert!(elapsed >= Duration::from_millis(50));
+            let error = result.unwrap_err();
+            let expected: io::Error = windows::core::Error::from(ERROR_TIMEOUT.to_hresult()).into();
+            assert_eq!(error.raw_os_error(), expected.raw_os_error());
+        });
+    }
+
+    #[test]
+    fn a_private_deadline_does_not_change_an_ordinary_write_or_its_timeout_error() {
+        let (_server, client) = test_pair(&format!(
+            r"\\.\pipe\{}-write-wait-{}",
+            kumochi_protocol::constants::OBJECT_PREFIX,
+            std::process::id()
+        ))
+        .unwrap();
+        assert_eq!(client.wait_ms(None), INFINITE);
+        client.set_timeout(Some(Duration::from_millis(137)));
+        let error = client.write_by(b"x", Some(Instant::now())).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(client.wait_ms(None), 137);
+        let expected: io::Error = windows::core::Error::from(ERROR_TIMEOUT.to_hresult()).into();
+        let mut client = &client;
+        std::thread::scope(|scope| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            scope.spawn(move || {
+                tx.send(client.write(&vec![0; 256 * 1024])).unwrap();
+            });
+            let result = rx.recv_timeout(Duration::from_secs(5));
+            client.abort();
+            let error = result.unwrap().unwrap_err();
+            assert_eq!(error.raw_os_error(), expected.raw_os_error());
+            assert_eq!(error.kind(), expected.kind());
+        });
+    }
 
     #[test]
     fn a_missing_pipe_is_not_found() {

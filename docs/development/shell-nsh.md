@@ -676,7 +676,8 @@ Settings is drawn as Paper lays it out, from five more:
   takes the focus from a disabled control, so one that is disabled while it has the focus only dims,
   takes no press and adds "unavailable" to its name until the focus leaves. It is scrolled to when it
   changes place in its list while it has the focus. The model list leaves the reach of that
-  row's focus ring below each heading.
+  row's focus ring below each heading and below the sentence that replaces the first heading
+  when the computer's memory is unknown.
   `ui::tab::section_tab` is the section list's row.
 
 The sections are listed in Paper's order: General, Appearance, Connections, Models, Voice,
@@ -965,7 +966,15 @@ Working, it reads "Task still running" instead. `Attention::working` says a task
 mood, since Kumo's own chat thinks with the same face. While a run that moved to the model on this
 computer goes on ([runs.md](runs.md#falling-back)), it reads "Qwen3 8B on this computer is answering."
 
-A notice on the second line (why a live hold's screen was left out, or what became of a drawing)
+Closing the Settings panel or window saves both edited names even if the field never reports
+losing focus. A disconnect also ends the edit. If a name is invalid or can't be sent, the peek
+says “Settings not saved”. Editing or cancelling clears it. On the next accepted settings update,
+the shell retries an unsent name if it still differs. A failed send keeps the warning.
+
+The warning replaces the ordinary glance, not a failure, control, hold warning, screen or drawing
+notice, or answer. A screen reader hears it once per opening, after both hold and keys release.
+
+A notice on the second line (an unsaved name, why a live hold's screen was left out, or what became of a drawing)
 shares the card's 61 points, times the text size, with the state over it. It has two lines. On a work
 area too narrow for the grown card the two shrink when they don't both fit, neither below its default
 size, and neither is cut.
@@ -2302,7 +2311,10 @@ The heading and the conversation share the page's viewport, and the box and its 
 scrolling one never moves the other. Both rest at their end, where the newest words and the box
 are, until the reader scrolls. A question or notice over the box is never shortened: where it and the
 smallest box don't fit together, the footer rests at its start instead, and typing brings the box
-back until something new is said (`FooterScroll::notice`). A notice taller than the footer scrolls. A move to another address
+back until something new is said (`FooterScroll::notice`). With “Delivery unknown; check history.”
+after reconnecting, the editor scrolls under the notice to leave up to three lines of history
+until the first edit, but only where those lines would not otherwise fit.
+A notice taller than the footer scrolls. A move to another address
 starts at the end again. Pressing the Tasks tab with a task open brings its heading back. A dock under about 400 points tall can't
 always give three lines: the box stays whole and the conversation takes what it leaves. The room
 below the header decides which viewport can scroll, and in a short dock the draft does too. Focusing the
@@ -2551,8 +2563,11 @@ A settled answer spans the list. Its paragraphs and headings keep the reading wi
 block they are in, so prose inside a list or a quote is narrowed once rather than once per
 level. In the docked panel they also stop at 640 points at 100% text, about 80 characters, and that
 grows with the text (`answer::reading_width`): Medium's panel doesn't reach it and Large's does. A
-window has no such stop. Code blocks and tables may use the whole width and only then scroll sideways.
-Code in a line sits on the lavender `code` chip with four points of room on each side.
+window has no such stop. Code blocks may use the whole width and only then scroll sideways.
+Tables fit their contents, with 16 points between columns and none after the last, and wrap at the
+chat's edge unless even one em per column won't fit, when they scroll sideways without taking the
+vertical wheel from Chat.
+Code in a line sits on the lavender `code` chip with four points of room on each side and a four-point radius.
 In both the formatted prefix and the finished answer, that room stays with the chip.
 `nsh-core` finds the Unicode line breaks without the padding, keeping real inline views.
 Only an outer edge at one of those breaks may wrap: after a space, a slash or a hyphen,
@@ -2775,8 +2790,9 @@ sequenceDiagram
 The box sits under the conversation: the field, named and hinted "Message Kumo" (14/20, one line
 growing to six, then scrolling inside), then a row as tall as a compact button
 (`button::compact_height`), that ends in the talk keys while the
-box is empty, Send once it holds words, or Stop while this chat's own turn works or a hold waits
-on the speech it cut (another task's run leaves Send, which asks first); `Composer::trailing`
+box is empty, Send once it holds words, or Stop while this chat's own turn works, a drawing still
+moves or a hold waits on the speech it cut (another task's run and its drawing leave Send, which
+asks first); `Composer::trailing`
 picks one, and the three cross-fade in
 `LIGHT_MS`, the faded ones taking no press and hidden from screen readers. While the dock's keys
 aren't heard (`shortcut::heard_chord`: the `Report` has no `Keys` backend, or the keys were refused
@@ -2973,6 +2989,15 @@ answer), or with `TYPED_SCREEN` off.
   exact pair and run. A local stop keeps its retry budget and cannot end the pair. The pump
   still sends any owed run stop and scene cuts, but neither that send nor retirement queues a
   second speaker stop. A refused send still seals the pair.
+
+  A drawing can outlast its answer: the run ended, or Esc stopped only its voice. Stop shows until
+  it rests (`Presenter::moving_runs`), and the drawing's own frames and wakes settle the box then.
+  A step whose first paint is late still counts, since its motion starts from that paint.
+  The press names the newest run the brain has named whose drawing moves, and `stop_drawings` ends
+  each one through that run, never a newer one, beside whatever run the press also stops. A scene is
+  cut whole, so newer steps of the same scene go with the old drawing. A send
+  leaves these drawings alone. While another task works, the press spares that task's run and its
+  drawing, but still ends a message just sent with **Send and stop it**.
 
   The next pump settle also ends a writing answer whose run is fenced, in Chat or a task.
   It keeps the partial text, lays it out as finished Markdown, shows Stopped and changes
@@ -4503,7 +4528,7 @@ and refused pages (`erase.rs`, id `app`), with a 520 by 480 minimum. Settings li
 panel and the pop-out, which share Privacy's "Your data" group.
 The same host opens the narrower [Welcome window](onboarding.md#nativeshell-welcome)
 with a fresh identity after the first accepted ordinary settings snapshot if the profile owes
-onboarding.
+onboarding. Entering either name step selects the whole name once, so typing replaces it.
 
 ```mermaid
 stateDiagram-v2
@@ -5176,9 +5201,9 @@ This hardens diagnostics before delivery; it does not enable a picker or change 
 `nsh-core` also has a dormant, single-file `element::pick_path_for` request, with a title and
 file types of its own. It requires
 the render-captured window and a separate, per-engine backend (`Core::set_pick_backend`, which a
-platform reaches through `EngineControl::set_pick_backend`). Windows registers one as its engine
-starts; macOS registers none, so it refuses there. The
-shell asks only for an attached image ("The box's image").
+platform reaches through `EngineControl::set_pick_backend`). Windows and macOS register one as
+each engine starts. The shell asks only for an attached image ("The box's image"); attaching is
+still off on Mac.
 Ordinary file-dialog support does not opt in, and refusal never opens a fallback.
 Copies of `FileRequest::OwnedOpen` share one start right. Cancellation before claim rules
 out a start even if a batch is lost. After claim it requests closure; only the running
@@ -5209,6 +5234,27 @@ while it waits. Quitting doesn't wait for the thread. The picked file isn't adde
 only: `with_com` turns an error into its code before the apartment closes, since the error can hold a
 COM object. COM is uninitialized by a guard, so a panic can't skip it, and the ticket is acknowledged
 only after the dialog is released.
+
+On macOS `file_requests::pick_owned` shows a single-file `NSOpenPanel` sheet on the requesting
+window only. A missing or hidden owner or an existing sheet means refusal, not another window.
+It disables alias resolution, automatic iCloud downloads and conflict resolution. Only a local
+file URL can give a path. Kumochi's picker code doesn't read the file. Before enabling attaching,
+check where AppKit remembers the last folder and cover any app-owned record in Delete everything.
+
+Switching apps doesn't dismiss Chat while it has a sheet. Hiding or closing the owner, stopping
+the surface or revoking the pick asks the main thread to end the sheet with Cancel. A late choice
+is discarded. The entry stays until completion so another close can try again. AppKit can call
+the handler while the sheet is still visible: it orders the sheet out and checks it has detached
+before hiding or closing the owner. Showing the owner again cancels a pending hide, not a close.
+If AppKit ignores the request, Chat stays on screen so the person can dismiss the sheet and
+reopen Chat; Quit doesn't wait for completion.
+
+With NativeShell's pinned gallery font under `examples/gallery/fonts/`,
+`cargo test -p nsh-platform-macos --lib -- file_requests::tests panels::tests` checks dismissal,
+late answers, pending window actions and URL conversion without showing a panel.
+
+Kumochi reads the file at the chosen path when it opens it, so a file replaced between the
+click and that moment is the one attached.
 
 In the runs on Windows Server 2025 and with OneDrive on Windows 11, the file window fetched an
 online-only file itself and answered once it was on the device; in the former a stopped or failed

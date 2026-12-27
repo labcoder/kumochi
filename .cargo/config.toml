@@ -1,6 +1,9 @@
 [alias]
 xtask = "run --quiet --package xtask --"
 
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
 [env]
 # The checkout a build runs from, resolved from this file, so a build script's cached output
 # from another worktree sharing the target dir reruns instead of stamping the wrong commit

@@ -85,18 +85,23 @@ pub(crate) struct StopFor {
     pub(crate) waiting: Option<u64>,
     pub(crate) drain: Option<u64>,
     pub(crate) cover: Option<u64>,
+    /// The newest run the brain has named whose drawing still moves, which can outlast its answer.
+    pub(crate) drawing: Option<RunId>,
+    /// Another task's working run, which this press never ends: a send asks before it stops that one.
+    pub(crate) spares: Option<RunId>,
 }
 
 impl StopFor {
-    /// What a Stop pressed now on `pair` is for.
-    fn shown(pair: u64, shell: &Shell, m: &super::Model) -> Self {
+    /// What a Stop pressed `now` on `pair` is for.
+    fn shown(pair: u64, shell: &Shell, m: &super::Model, now: Instant) -> Self {
         let custody = &m.compose.boxes.custody;
+        let spares = m.runs.hold_warning().map(|task| task.run);
         Self {
             pair,
             hold: (custody.holding())
                 .filter(|(_, held)| *held == pair)
                 .map(|(gesture, _)| gesture),
-            run: m.runs.stoppable(),
+            run: m.runs.stoppable().filter(|run| Some(*run) != spares),
             newest: m.runs.newest_submission(),
             waiting: custody.waiting(),
             drain: shell.drain_waiting(pair),
@@ -104,6 +109,10 @@ impl StopFor {
                 .map(ScreenSend::press)
                 .filter(|(covered, _)| *covered == pair)
                 .and_then(|(_, permit)| permit),
+            drawing: (shell.drawing_runs(now))
+                .filter(|run| *run <= m.runs.newest_run() && Some(*run) != spares)
+                .max(),
+            spares,
         }
     }
 }
@@ -127,8 +136,8 @@ pub(crate) fn press_stop(stop: StopFor, fence: Option<&InputFence>, post: impl F
 pub(crate) struct Composer {
     /// A pair is open, so Send can be pressed.
     pub(crate) online: bool,
-    /// This chat's own turn works, or a hold waits on the speech it cut, so Stop shows instead of
-    /// Send.
+    /// This chat's own turn works, a drawing still moves, or a hold waits on the speech it cut, so
+    /// Stop shows instead of Send.
     pub(crate) working: bool,
     /// What Stop stops, while it shows.
     pub(crate) stop: Option<StopFor>,
@@ -585,6 +594,9 @@ impl Shell {
         {
             // Its own stops go first: a cancel is retried and a stop is not.
             self.queue_preview_retirement();
+            if let Some(newest) = stop.drawing {
+                self.stop_drawings(newest, now);
+            }
         }
         if let Some(permit) = stop.cover {
             let covering = (self.chat.0.borrow().compose.covering.as_ref()).map(ScreenSend::press);
@@ -605,7 +617,8 @@ impl Shell {
                 let mut m = self.chat.0.borrow_mut();
                 let run = [stop.hold, hold]
                     .into_iter()
-                    .find_map(|gesture| m.runs.stoppable_for(stop.run, stop.newest, gesture));
+                    .find_map(|gesture| m.runs.stoppable_for(stop.run, stop.newest, gesture))
+                    .filter(|run| Some(*run) != stop.spares);
                 run.and_then(|run| m.runs.fence_run(run))
             };
             if let Some(ControlToBrain::Stop { run, revealed }) = fenced {
@@ -623,6 +636,33 @@ impl Shell {
             && !self.tell_stop(session, pictured)
         {
             tracing::warn!("couldn't cancel a stopped turn's picture");
+        }
+    }
+
+    /// The runs whose drawing still moves.
+    fn drawing_runs(&self, now: Instant) -> impl Iterator<Item = RunId> + '_ {
+        let drawings = match &self.scenes {
+            Scenes::Drawn(drawings) => Some(drawings),
+            Scenes::Refused(_) => None,
+        };
+        (drawings.into_iter()).flat_map(move |drawings| drawings.presenter().moving_runs(now))
+    }
+
+    /// Stops each drawing that has outlasted its answer, through run `newest`'s. The live run's goes
+    /// with that run, if the press was for it.
+    fn stop_drawings(&mut self, newest: RunId, now: Instant) {
+        let live = self.chat.runs().stoppable();
+        let mut last = None;
+        while let Some(run) = (self.drawing_runs(now))
+            .filter(|run| *run <= newest && last.is_none_or(|last| *run < last))
+            .filter(|run| Some(*run) != live)
+            .max()
+        {
+            let Some(session) = self.open_session() else {
+                return;
+            };
+            self.stop_named(session, run, Vec::new(), now);
+            last = Some(run);
         }
     }
 
@@ -828,8 +868,10 @@ impl Shell {
         // it stops at once, so while that hold waits for the quiet it is the work.
         let runs = m.runs.working() && m.runs.hold_warning().is_none();
         let stop = open
-            .filter(|&pair| runs || self.hold_waiting(pair).is_some())
-            .map(|pair| StopFor::shown(pair, self, &m));
+            .map(|pair| StopFor::shown(pair, self, &m, now))
+            .filter(|stop| {
+                runs || stop.drawing.is_some() || self.hold_waiting(stop.pair).is_some()
+            });
         let shown = Composer {
             online: online && !m.runs.maintenance_connection(),
             working: stop.is_some(),
@@ -979,9 +1021,13 @@ impl Shell {
         let m = self.chat.0.borrow();
         let mut pressed = None;
         let fence = self.link.input_fence();
-        press_stop(StopFor::shown(pair, self, &m), Some(&fence), |input| {
-            pressed = Some(input);
-        });
+        press_stop(
+            StopFor::shown(pair, self, &m, Instant::now()),
+            Some(&fence),
+            |input| {
+                pressed = Some(input);
+            },
+        );
         pressed.expect("a Stop is posted")
     }
 }

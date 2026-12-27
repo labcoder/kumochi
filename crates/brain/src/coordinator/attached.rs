@@ -11,8 +11,8 @@ pub enum ImageFrame {
     Begin {
         /// The turn.
         turn: u32,
-        /// The whole image's length.
-        len: u32,
+        /// Each whole image's length.
+        lens: Vec<u32>,
     },
     /// The next part of a turn's upload.
     Chunk {

@@ -63,8 +63,9 @@ problem and each call with how it ended. Those notes are never spoken. If an ans
 breaks off while Kumo is working, the line opens by itself so you can see how far it got.
 
 With Talk-back on, each sentence or line of an answer appears as Kumo starts saying it. Text
-waits up to three seconds for speech to start and up to half a second between sentences. If
-either wait runs out, or the voice stops or can't speak, the whole answer so far appears at once
+waits up to three seconds for speech to start. After a sentence ends, that limit still applies
+until the next sentence is queued. Once it's queued, the wait is at most half a second.
+If either wait runs out, or the voice stops or can't speak, the whole answer so far appears at once
 and the rest streams as it arrives. With Talk-back off, text appears as it arrives.
 
 The chip at the start of the box's second row shows the model of the chat you're in and how hard
@@ -151,6 +152,10 @@ While Kumo answers you here, **Stop** replaces **Send**. Esc stops him too; a se
 panel. What he already wrote stays. If you had just started holding the shortcut to speak, **Stop**
 ends that too, and nothing you said is sent. While Kumo's question about a working task is up, Esc
 closes the question instead and stops nothing.
+
+**Stop** also shows while a drawing is still moving after its answer is done, and ends the drawing
+where it is. Press Enter to send a message without ending the drawing. While Kumo answers that
+message, **Stop** ends both.
 
 If a task is working when you send, Kumo asks first: "Pricing notes is working. Sending this
 stops it." **Not now** keeps your words in the box; **Send and stop it** sends them and stops

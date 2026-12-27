@@ -568,6 +568,25 @@ fn same_bound_motion_and_skipped_delayed_endpoints_invalidate_once_then_rest() {
     );
 }
 
+/// A step whose first paint is late still counts as moving for the box's Stop until its motion,
+/// begun by that paint, ends. Esc's own question keeps the staged clock. Mutation: read the staged
+/// clock for the box too.
+#[test]
+fn a_step_that_waits_for_its_first_paint_still_moves() {
+    let fade = step(
+        r#"{"step":{"id":"fade","put":[{"shape":{"id":"r","kind":"rect","box":[0,0,10,10],"enter":"fade","dur":100}}]}}"#,
+    );
+    let (mut presenter, now) = prepared(&[(RUN, fade)]);
+    presenter.advance(GENERATION, now).expect("activate");
+    presenter.sample_at(now).expect("the kept first sample");
+    let moves = |presenter: &Presenter, at| presenter.moving_runs(ms(now, at)).next();
+    assert_eq!(moves(&presenter, 110), Some(RUN), "it hasn't been painted");
+    assert!(!presenter.live_work(ms(now, 110)));
+    paint_shown(&mut presenter, ms(now, 200));
+    assert_eq!(moves(&presenter, 299), Some(RUN));
+    assert_eq!(moves(&presenter, 300), None, "it rests");
+}
+
 #[test]
 fn stop_latches_motion_cancels_a_nonzero_worker_and_ignores_late_results() {
     let moving = step(

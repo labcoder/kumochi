@@ -274,6 +274,25 @@ never checks with the provider or grants a route. Same-link supersession leaves 
 notice for the interrupted attempt or read, not a stale success. Link loss discards those notices
 and resets request numbering, not the local-only recovery policy of the replacement slot.
 
+The shell's dormant `Connections` owner has one attempt across hosts. It lends a wiping
+frame to one editor visit and rejects a different attempt's frame even with a current ticket.
+Returning a valid draft starts Begin. Only its Ready can hand off the frame; only its Checked
+can queue Commit. Changing the saved target, leaving the visit or cancelling retires work
+before Commit. Blur does not. Confirming Erase retires the draft before sending Erase, even
+if the brain then refuses it. After Commit is queued, closing the row can't undo the save.
+Paste (including typed entry), Check, Disconnect and removal retry wait for the save to
+settle or reach its deadline.
+Disconnect still targets exactly the revision shown. A changed revision needs new consent.
+The model forgets a commit receipt as soon as its revision has been seen, even when a later
+snapshot already shows a different key or no key. Only snapshots establish Ready.
+
+If Begin reports an earlier save is uncertain, the draft is immediately `Unverified`.
+After Commit, a lost or ambiguous answer stays `Failed(Unknown)` during recovery. Both
+cases ask for a local read, never a second save. Only a revision newer than the target
+clears the uncertain Commit; an older or unchanged revision or no key gives `Unverified`.
+A failed read leaves Check again available; reconnect also tries once, never on a timer.
+Neither the switch nor a pair without explicit admission can enable entry on its own.
+
 The worker mints one pending write-once plan for a validated 16–2048-byte
 length without changing the saved key. One protocol helper owns its lowercase
 generation spelling and 2,000-byte chunk layout for both processes. The shell

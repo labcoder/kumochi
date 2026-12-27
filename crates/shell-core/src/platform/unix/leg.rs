@@ -373,10 +373,20 @@ impl PipeClient {
 }
 
 impl Write for &PipeClient {
+    fn write(&mut self, frame_bytes: &[u8]) -> io::Result<usize> {
+        self.write_by(frame_bytes, None)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl PipeClient {
     /// Takes exactly one frame, header included, and writes it whole as maximally sliced records.
     /// Anything that stops it part way refuses the pair, since a frame is never resumed.
-    fn write(&mut self, frame_bytes: &[u8]) -> io::Result<usize> {
-        let client = *self;
+    pub(crate) fn write_by(&self, frame_bytes: &[u8], by: Option<Instant>) -> io::Result<usize> {
+        let client = self;
         if client.pair.refused() {
             return Err(pair_refused());
         }
@@ -393,7 +403,7 @@ impl Write for &PipeClient {
             )));
         }
         let mut sealer = locked(&client.writer);
-        let by = client.call_deadline();
+        let by = by.or_else(|| client.call_deadline());
         for record in frame_bytes.chunks(MAX_PLAINTEXT) {
             sealer
                 .seal(record)
@@ -416,10 +426,6 @@ impl Write for &PipeClient {
             }
         }
         Ok(frame_bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
     }
 }
 
