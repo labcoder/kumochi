@@ -180,6 +180,39 @@ fn a_worker_that_lingers_after_its_reply_is_ended() {
 }
 
 #[test]
+fn a_complete_seal_rejected_at_exit_is_never_published() {
+    struct Refused(AtomicBool);
+
+    impl End for Refused {
+        fn end(&self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+        fn ended_within(&self, _: Duration) -> bool {
+            true
+        }
+        fn accept_seal(&self, _: &Stop, _: Duration) -> bool {
+            false
+        }
+    }
+
+    let end = Refused(AtomicBool::new(false));
+    let stop = Stop {
+        deadline: Instant::now() + Duration::from_secs(5),
+        cancel: SealCancel::new(),
+    };
+    let sealed = exchange(
+        std::io::sink(),
+        &SEALED[..],
+        &end,
+        Fit::Default,
+        b"x",
+        &stop,
+    );
+    assert_eq!(sealed.map(drop), Err(SealError::Lost));
+    assert!(end.0.load(Ordering::SeqCst));
+}
+
+#[test]
 fn a_worker_that_exits_after_its_reply_is_left_alone() {
     let run = run(
         Worker {

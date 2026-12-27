@@ -38,7 +38,7 @@ use super::super::{
 mod stop_voice;
 
 pub(in crate::platform::shell) const G1: GestureId = GestureId(1);
-const G2: GestureId = GestureId(2);
+pub(in crate::platform::shell) const G2: GestureId = GestureId(2);
 
 pub(super) fn stamp(link: &LinkHandle) -> Stamp {
     Stamp {
@@ -959,11 +959,16 @@ pub(in crate::platform::shell) fn let_go(shell: &mut Shell, join: Join, now: Ins
 
 /// Hold 1's keys come up.
 pub(in crate::platform::shell) fn keys_up(shell: &mut Shell, now: Instant) {
-    shell.link.microphone_gate().release(G1);
+    keys_up_of(shell, G1, now);
+}
+
+/// `gesture`'s keys come up.
+pub(in crate::platform::shell) fn keys_up_of(shell: &mut Shell, gesture: GestureId, now: Instant) {
+    shell.link.microphone_gate().release(gesture);
     key(
         shell,
         HoldKey::End {
-            gesture: G1,
+            gesture,
             reason: HoldEnd::Released,
             released_at: now,
             qpc: 3,

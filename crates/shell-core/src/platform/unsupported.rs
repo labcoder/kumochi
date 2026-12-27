@@ -28,6 +28,7 @@ pub(crate) fn open_clip(_: &Path) -> Result<std::fs::File, crate::attach::Unread
 }
 
 /// No contained worker here: what needs one fails closed.
+#[cfg(not(target_os = "macos"))]
 pub(crate) mod contained {
     use std::io;
     use std::time::Duration;

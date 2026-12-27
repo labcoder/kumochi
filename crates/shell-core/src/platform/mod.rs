@@ -73,17 +73,21 @@ pub use macos::foreground;
 #[cfg(target_os = "macos")]
 pub use macos::session_id;
 #[cfg(target_os = "macos")]
+pub(crate) use unix::contained;
+#[cfg(target_os = "macos")]
 pub(crate) use unix::instance::{try_acquire_existing_lock, try_acquire_instance_lock};
 #[cfg(target_os = "macos")]
 pub(crate) use unix::leg::PipeClient;
 #[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) use unsupported::PipeClient;
 #[cfg(not(any(windows, target_os = "macos")))]
+pub(crate) use unsupported::contained;
+#[cfg(not(any(windows, target_os = "macos")))]
 use unsupported::launch_detached;
+#[cfg(not(windows))]
+pub(crate) use unsupported::picked;
 #[cfg(not(any(windows, target_os = "macos")))]
 pub use unsupported::session_id;
-#[cfg(not(windows))]
-pub(crate) use unsupported::{contained, picked};
 #[cfg(windows)]
 pub(crate) use windows::PipeClient;
 #[cfg(windows)]
@@ -104,16 +108,19 @@ pub(crate) use windows::{contained, picked};
 #[cfg(windows)]
 pub use windows::{data_dir, keyboard_ticks, session_id};
 
-/// A worker to start in a container: the brain's executable, the argument that names the work, the
-/// container's profile and the most bytes the worker's job may commit.
+/// One role and memory budget. Windows also names its container profile.
 #[derive(Clone, Copy, Debug)]
 #[cfg_attr(
-    not(windows),
-    expect(dead_code, reason = "only Windows starts contained workers")
+    not(any(windows, target_os = "macos")),
+    expect(dead_code, reason = "no contained worker on this platform")
 )]
 pub(crate) struct ContainedWorker<'a> {
     pub(crate) exe: &'a std::path::Path,
     pub(crate) arg: &'a str,
+    #[cfg_attr(
+        all(target_os = "macos", not(test)),
+        expect(dead_code, reason = "only Windows names a container profile")
+    )]
     pub(crate) profile: &'a str,
     pub(crate) memory: usize,
 }
@@ -133,6 +140,35 @@ pub(crate) struct ContainedChild {
     pub(crate) stdin: std::fs::File,
     pub(crate) stdout: std::fs::File,
     pub(crate) end: contained::Ender,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("picture worker exit unconfirmed")]
+pub(crate) struct Unreaped(pub(crate) contained::Ender);
+
+impl crate::worker::End for contained::Ender {
+    fn end(&self) {
+        self.end();
+    }
+
+    fn ended_within(&self, wait: std::time::Duration) -> bool {
+        self.ended_within(wait)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn accept_seal(&self, stop: &crate::worker::Stop, grace: std::time::Duration) -> bool {
+        if stop.left().is_none() {
+            return false;
+        }
+        let by = std::time::Instant::now() + grace;
+        let timely = || !stop.cancel.cancelled() && std::time::Instant::now() < by;
+        while timely() {
+            if self.ended_within(std::time::Duration::from_millis(1)) {
+                return self.succeeded() && timely();
+            }
+        }
+        false
+    }
 }
 
 #[cfg(target_os = "macos")]

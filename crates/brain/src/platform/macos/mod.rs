@@ -6,7 +6,7 @@ pub(super) mod capture;
 #[cfg(test)]
 #[expect(
     unsafe_code,
-    reason = "checks code signatures and adopts inherited descriptors"
+    reason = "the guard fixture adopts inherited descriptors and sets a signal handler"
 )]
 pub(super) mod claude_group;
 pub(super) mod claude_install;
