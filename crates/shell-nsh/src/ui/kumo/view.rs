@@ -74,7 +74,8 @@ const FIRST_FRAME_WITHIN: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Copy)]
 pub(super) enum LateFrame {
-    Underlay(Signal<bool>),
+    Peek(Signal<bool>),
+    Fixed(Signal<bool>),
     /// Another view shows him until then.
     Elsewhere,
 }
@@ -328,7 +329,7 @@ fn mounted(
         place,
         words,
         (drawn, plain_only),
-        LateFrame::Underlay(underlay),
+        LateFrame::Peek(underlay),
         || {},
     );
     // Words that come as the peek is asked to close wait until it's asked to open again.
@@ -559,7 +560,7 @@ pub(super) fn cloud(
             let ready = signal(false);
             let underlay = match late_frame {
                 LateFrame::Elsewhere => None,
-                LateFrame::Underlay(late) => Some(when(
+                LateFrame::Peek(late) | LateFrame::Fixed(late) => Some(when(
                     move || !ready.get(),
                     move || {
                         cleanup(move || {
@@ -577,7 +578,7 @@ pub(super) fn cloud(
                 .size_full()
                 .children(underlay)
                 .child(cloud.on_ready(move |(): &()| {
-                    if matches!(late_frame, LateFrame::Underlay(late) if late.get()) {
+                    if matches!(late_frame, LateFrame::Peek(late) if late.get()) {
                         spawn(async move {
                             next_frame().await;
                             next_frame().await;
@@ -906,7 +907,7 @@ fn live_art(
         place,
         words,
         (drawn, refused),
-        LateFrame::Underlay(signal(false)),
+        LateFrame::Fixed(signal(false)),
         art_ready,
     )
 }
