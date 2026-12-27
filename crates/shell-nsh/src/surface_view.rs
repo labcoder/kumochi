@@ -35,6 +35,7 @@ use crate::platform::shell::chat::boxed::BoxInput;
 use crate::platform::shell::chat::compose::{self, Composer, Told};
 use crate::platform::shell::chat::tasks::{Cards, Opened};
 use crate::platform::shell::{NativeEvent, SettingsPress, chat, connections};
+use crate::platform::{Os, Watch};
 use crate::ui::button::{Kind, compact, compact_height, compact_icon};
 use crate::ui::focus;
 use crate::ui::kumo::view::{HeaderKumo, header_face};
@@ -395,6 +396,11 @@ impl ChatMount {
                 {
                     presses.with(|p| compose::press_stop(stop, p.fence.as_ref(), &route));
                 }
+            }
+            // A press with the screen ticked is stamped and aimed here, before it queues.
+            compose::Input::Box(input) => {
+                let input = input.aimed(Os::RELEASE_COUNTER, Os::pointed);
+                route(compose::Input::Box(input));
             }
             input => route(input),
         }

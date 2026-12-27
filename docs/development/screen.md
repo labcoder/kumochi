@@ -210,9 +210,13 @@ session on the reference machine.
 
 NativeShell covers a typed send that asks for the screen the way it covers a hold's release
 (`shell/chat/screen_send.rs`). The send is numbered under the pictured limit before anything is
-covered. The press reads the input counter, then the pointer and its display. A send that first waits
+covered. The press reads the input counter, then the pointer and its display, as its box posts it
+(`BoxInput::aimed`, from `ChatMount::composing` on the UI thread), and carries both to the pump in
+what the box showed. The pump reads neither: by the time it takes the press, the pointer may be on
+another display. It reads only the display marker, which any change of displays since the press has
+set, and the brain refuses a stamp older than its limit, however long the press queued. A send that first waits
 for its pair or for speech to end keeps the pointer and is stamped again as it goes on. It is never aimed
-again: one whose press couldn't read the pointer, or whose displays changed while it waited, is
+again: one whose press couldn't read the pointer, or whose displays changed since, is
 refused. Its lease is taken for
 `CaptureFor::Turn(turn)`, and the counter is read again once the last surface is excluded. One
 `TextSubmit { Screen }` carries both readings and is written only after the screen watch starts;

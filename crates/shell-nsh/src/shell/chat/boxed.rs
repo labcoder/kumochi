@@ -7,6 +7,7 @@ use std::fmt;
 use std::rc::Rc;
 use std::time::Instant;
 
+use kumochi_protocol::geometry::{DisplayId, ReleasePointer};
 use kumochi_protocol::message::{
     AppName, Content, ErrorKey, GestureId, HoldStatus, RunId, ScreenRecipient, ThreadId,
 };
@@ -106,6 +107,27 @@ pub(crate) enum BoxInput {
         source: Source,
         field: String,
     },
+}
+
+impl BoxInput {
+    /// A press as its box posts it, on the thread that heard it: with the screen ticked, the
+    /// input counter is read, then the pointer and its display, so a slow read can't make an old
+    /// aim look fresh. The pump takes the press later and reads neither: the pointer may be on
+    /// another display by then.
+    pub(crate) fn aimed(
+        mut self,
+        counter: Option<fn() -> i64>,
+        pointed: fn() -> Option<(ReleasePointer, Option<DisplayId>)>,
+    ) -> Self {
+        if let Self::Press { seen, .. } | Self::PressAgain { seen, .. } = &mut self
+            && seen.screen.is_some()
+        {
+            seen.aim = counter
+                .and_then(|read| u64::try_from(read()).ok())
+                .and_then(|t_qpc| pointed().map(|(pointer, display)| (t_qpc, pointer, display)));
+        }
+        self
+    }
 }
 
 impl fmt::Debug for BoxInput {
@@ -876,6 +898,7 @@ impl Model {
             id: attached.shown(slot).map(|(id, _)| id),
             press: attached.press(slot, now),
             screen: self.compose.screen,
+            aim: None,
         }
     }
 
@@ -1591,7 +1614,7 @@ impl Shell {
         }
         if kind == Kind::Pictured && matches!(pressed, Pressed::Send(_) | Pressed::Waiting) {
             let waited = m.compose.aim.take();
-            m.compose.aim = seen.map_or_else(|| self.waited(waited), |_| self.aim());
+            m.compose.aim = seen.map_or_else(|| self.waited(waited), |seen| self.aim(seen));
         }
         // A lent target stays on its task until the brain answers the turn sent there, so only
         // the card that lent it presses meanwhile. A card lends it only once custody lets its
