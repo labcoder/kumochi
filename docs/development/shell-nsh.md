@@ -684,10 +684,12 @@ The sections are listed in Paper's order: General, Appearance, Connections, Mode
 Shortcut, Privacy, About. Opening Models shows [On this computer](settings.md#the-model-server-on-this-computer).
 An Ollama download keeps the same button through progress, cancellation and retry. While it waits
 the button ignores presses, but stays focusable until the keyboard leaves it. Only phase
-changes are announced, not each percent. When the fresh list shows the download, the row says
+changes are announced, not each percent. While Ollama checks the file, the bar stays full
+without a percentage caption. When the fresh list shows the download, the row says
 **Downloaded**. If another model is already set up, the radio takes focus only from its own
 button. Otherwise **Use for Chat** waits for the same connection's saved model, Ready and default
-catalog before opening Chat and focusing the composer. A failed check offers **Retry** on the
+catalog before opening Chat. The host owns the next frame's composer focus so clearing the
+pending request doesn't cancel it. A failed check offers **Retry** on the
 saved server. Leaving Models cancels navigation, not the download.
 
 Models (`settings_view::models`) has one row per job, each a button

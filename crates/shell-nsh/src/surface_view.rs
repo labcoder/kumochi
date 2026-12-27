@@ -1099,7 +1099,7 @@ impl Mount {
                 if ready != Some(false) {
                     start.set(None);
                     if ready == Some(true) {
-                        untracked(|| choose(Tab::Chat, Intent::Activated));
+                        stays.run(|| choose(Tab::Chat, Intent::Activated));
                     }
                 }
             });
