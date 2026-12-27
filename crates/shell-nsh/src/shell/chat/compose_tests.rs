@@ -1652,11 +1652,14 @@ mod picker {
             let line = threads
                 .visible_screen_note()
                 .map(|note| (note.text, note.model.as_str().to_owned()));
-            let rowed = rows
-                .rows()
-                .iter()
-                .any(|(key, _)| matches!(key, RowKey::Notice(Notice::Screen, _)));
-            assert_eq!(rowed, line.is_some(), "the line has its row");
+            let rowed = (rows.rows().iter())
+                .filter(|(key, _)| matches!(key, RowKey::Notice(Notice::Screen, _)))
+                .count();
+            assert_eq!(
+                rowed,
+                usize::from(line.is_some()),
+                "the line has its one row"
+            );
             line
         })
     }
@@ -1836,7 +1839,8 @@ mod picker {
             default_pictures(&mut opened, ScreenHolds::Off(ScreenOff::ModelCantSee));
             lose(&mut opened.shell);
             default_pictures(&mut opened, takes_pictures("gpt-a", "Luna", ChatGpt));
-            assert_eq!(screen_line(&opened), None);
+            let sees = opened.shell.chat.read(|threads, _, _| threads.sees);
+            assert_eq!(sees, Some(Text::ScreenNoteCant), "it still can't");
             find(&mut opened.shell);
             history_read(&mut opened, ThreadId(1));
             assert_eq!(
@@ -1860,60 +1864,77 @@ mod picker {
         default_pictures(opened, takes_pictures("here", "Here", local));
     }
 
-    /// Terra on ChatGPT becomes the default, which also takes pictures.
+    /// Terra on `ChatGPT` becomes the default, which also takes pictures.
     fn terra(opened: &mut Opened) {
         let terra = choice("gpt-b", High, ChatGpt);
         let _ = opened.shell.apply(defaulting(terra));
         default_pictures(opened, takes_pictures("gpt-b", "Terra", ChatGpt));
     }
 
-    /// Kumo's chat, or with `task` an open task that follows the default, its history read.
-    fn following(task: bool) -> (Opened, ThreadId, impl Sized) {
+    /// `thread` open and following the default, its history read: Kumo's chat, or else a task.
+    fn following(thread: ThreadId) -> (Opened, Visit, impl Sized) {
         let mut opened = offered(choice("gpt-a", High, ChatGpt));
         let stage = screen_wired(&mut opened);
         opened.noted();
         default_pictures(&mut opened, takes_pictures("gpt-a", "Luna", ChatGpt));
-        if !task {
-            return (opened, ThreadId(1), stage);
+        if thread == ThreadId(1) {
+            let chat = opened.visit.clone();
+            return (opened, chat, stage);
         }
         let tasks = Visit::new(Host::Panel(1));
         for input in [
             chat::TasksInput::Enter(String::new()),
-            chat::TasksInput::Open(Open::Task(STOPPED.0)),
+            chat::TasksInput::Open(Open::Task(thread)),
         ] {
             let event = NativeEvent::Tasks(tasks.clone(), input);
             let _ = opened.shell.native(event, Instant::now());
         }
         settle(&mut opened.shell, &mut drop, &mut drop);
-        answer_selected_model(&mut opened, STOPPED.0, found(SavedChoice::Inherit, 0));
-        history_read(&mut opened, STOPPED.0);
-        (opened, STOPPED.0, stage)
+        answer_selected_model(&mut opened, thread, found(SavedChoice::Inherit, 0));
+        history_read(&mut opened, thread);
+        (opened, tasks, stage)
     }
 
-    /// Allowing the model on the person's own server screenshots and then picking a ChatGPT model,
-    /// in one visit to Settings: back in chat, after "Now on Terra", the line names Terra. Turning
-    /// sharing off before coming back leaves none. Mutation: keep the first name of a waiting line.
+    /// Allowing the model on the person's own server screenshots and then picking a `ChatGPT` model,
+    /// in one visit to Settings: back in chat, after "Now on Terra", the line names Terra. So it
+    /// does when the conversation stayed open and its history was still out. Turning sharing off
+    /// meanwhile leaves none, and neither does a task that was left. Mutation: keep the first name
+    /// of a waiting line.
     #[test]
     fn a_line_still_waiting_for_its_place_names_the_model_that_is_the_default_now() {
         use kumochi_protocol::message::ScreenOff;
 
-        for shares in [true, false] {
-            let (mut opened, kumo, _stage) = following(false);
-            let chat = |opened: &mut Opened, input| {
-                let event = NativeEvent::Chat(opened.visit.clone(), input);
-                let _ = opened.shell.native(event, Instant::now());
+        let kumo = ThreadId(1);
+        for (thread, left, shares) in [kumo, STOPPED.0].into_iter().flat_map(|thread| {
+            [(true, true), (true, false), (false, true), (false, false)]
+                .map(|(left, shares)| (thread, left, shares))
+        }) {
+            let (mut opened, visit, _stage) = following(thread);
+            let (leave, enter) = if thread == kumo {
+                let of = |input| NativeEvent::Chat(visit.clone(), input);
+                (of(chat::Input::Leave), of(chat::Input::Enter))
+            } else {
+                let of = |input| NativeEvent::Tasks(visit.clone(), input);
+                let enter = chat::TasksInput::Enter(String::new());
+                (of(chat::TasksInput::Leave), of(enter))
             };
-            chat(&mut opened, chat::Input::Leave);
+            if left {
+                let _ = opened.shell.native(leave, Instant::now());
+            }
             allowed_here(&mut opened);
             terra(&mut opened);
             if !shares {
                 default_pictures(&mut opened, ScreenHolds::Off(ScreenOff::TurnedOff));
             }
-            let _ = opened.shell.apply(events_changed(kumo));
-            chat(&mut opened, chat::Input::Enter);
-            history_to(&mut opened, kumo, 2);
-            let line = shares.then(|| (Text::ScreenNoteCan, "Terra".into()));
-            assert_eq!(screen_line(&opened), line);
+            let _ = opened.shell.apply(events_changed(thread));
+            if left {
+                let _ = opened.shell.native(enter, Instant::now());
+            }
+            history_to(&mut opened, thread, 2);
+            let said = shares && (thread == kumo || !left);
+            let line = said.then(|| (Text::ScreenNoteCan, "Terra".into()));
+            let case = format!("{thread:?}, left {left}, shares {shares}");
+            assert_eq!(screen_line(&opened), line, "{case}");
         }
     }
 
@@ -1921,12 +1942,12 @@ mod picker {
     /// new default, before its own answer comes too. Mutation: keep the name of a placed line.
     #[test]
     fn the_newest_line_never_names_a_model_that_is_no_longer_the_default() {
-        for task in [false, true] {
-            let (mut opened, thread, _stage) = following(task);
+        for thread in [ThreadId(1), STOPPED.0] {
+            let (mut opened, _, _stage) = following(thread);
             allowed_here(&mut opened);
             history_read(&mut opened, thread);
             let here = Some((Text::ScreenNoteCan, "Here".into()));
-            assert_eq!(screen_line(&opened), here, "task {task}");
+            assert_eq!(screen_line(&opened), here, "{thread:?}");
 
             let picked = defaulting(choice("gpt-b", High, ChatGpt));
             let _ = opened.shell.apply(picked);
@@ -1935,7 +1956,36 @@ mod picker {
             terra(&mut opened);
             history_read(&mut opened, thread);
             let now = Some((Text::ScreenNoteCan, "Terra".into()));
-            assert_eq!(screen_line(&opened), now, "task {task}");
+            assert_eq!(screen_line(&opened), now, "{thread:?}");
+        }
+    }
+
+    /// Switching to another model that takes pictures and straight back, before or after its answer,
+    /// leaves one line, naming the model it came back to. Mutation: take a line back without saying
+    /// it again.
+    #[test]
+    fn switching_to_another_model_and_straight_back_leaves_one_line() {
+        for (thread, answers) in [ThreadId(1), STOPPED.0]
+            .into_iter()
+            .flat_map(|thread| [(thread, false), (thread, true)])
+        {
+            let (mut opened, _, _stage) = following(thread);
+            allowed_here(&mut opened);
+            history_read(&mut opened, thread);
+            let here = Some((Text::ScreenNoteCan, "Here".into()));
+            assert_eq!(screen_line(&opened), here, "{thread:?}");
+            if answers {
+                terra(&mut opened);
+            } else {
+                let terra = defaulting(choice("gpt-b", High, ChatGpt));
+                let _ = opened.shell.apply(terra);
+                settle(&mut opened.shell, &mut drop, &mut drop);
+            }
+            let local = ConnectionKind::LocalChat;
+            let _ = opened.shell.apply(defaulting(choice("here", Low, local)));
+            default_pictures(&mut opened, takes_pictures("here", "Here", local));
+            history_read(&mut opened, thread);
+            assert_eq!(screen_line(&opened), here, "{thread:?}, answered {answers}");
         }
     }
 
@@ -1943,18 +1993,18 @@ mod picker {
     /// between two models that take pictures adds none. Mutation: rename or drop any line.
     #[test]
     fn a_line_with_a_message_after_it_keeps_its_name() {
-        for task in [false, true] {
-            let (mut opened, thread, _stage) = following(task);
+        for thread in [ThreadId(1), STOPPED.0] {
+            let (mut opened, _, _stage) = following(thread);
             allowed_here(&mut opened);
             history_read(&mut opened, thread);
             let _ = opened.shell.apply(events_changed(thread));
             history_to(&mut opened, thread, 2);
             terra(&mut opened);
             let here = Some((Text::ScreenNoteCan, "Here".into()));
-            assert_eq!(screen_line(&opened), here, "task {task}");
+            assert_eq!(screen_line(&opened), here, "{thread:?}");
             opened.shell.chat.read(|threads, _, _| {
                 let after = threads.visible_screen_note().and_then(|note| note.after);
-                assert_eq!(after, Some(EventId(1)), "task {task}");
+                assert_eq!(after, Some(EventId(1)), "{thread:?}");
             });
         }
     }
