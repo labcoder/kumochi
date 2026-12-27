@@ -639,7 +639,7 @@ impl Tail {
                 .line_height(|| px(length(Size::LeadingCode, 20.0)))
                 .bg(|| theme().card),
             Kind::List => words
-                .ps(px(10.0))
+                .ps(px(answer::ITEM_INDENT))
                 .mt(move || {
                     px(if self.step.is_some() {
                         answer::item_margin()
@@ -760,8 +760,7 @@ pub(super) fn show(
                     });
                     answer::Open::new(document, &live.c.strings.get())
                 });
-                return answer::writing(markdown, block.margin(live))
-                    .ps(px(if block.kind == Kind::List { 10.0 } else { 0.0 }))
+                return answer::writing(markdown, block.margin(live), block.kind == Kind::List)
                     .accessibility_elements_hidden(true)
                     .label(move || name.get())
                     .on_focus(move |(): &()| focus.update(|n| *n = n.wrapping_add(1)))
