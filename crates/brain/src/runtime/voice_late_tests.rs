@@ -43,11 +43,8 @@ async fn a_replaced_product_folder_is_not_swept_or_attached() {
     drop(crate::platform::create_model_dir(&dir).unwrap());
     assert!(!brain.profile.custody().unwrap().intact());
     let (_release, held) = std_mpsc::channel();
-    brain
-        .expect_speech()
-        .unwrap()
-        .send(test_speech(held))
-        .unwrap();
+    let send = brain.expect_speech().unwrap();
+    assert!(send.send(test_speech(held)).is_ok());
     settle_speech(&mut brain).await;
     assert_eq!((dir.is_dir(), brain.voice.is_none()), (true, true));
     brain.close().await;
@@ -79,7 +76,8 @@ async fn a_late_start_brings_spoken_replies_even_without_speech_input() {
     let scratch = Scratch::trusted("late-replies");
     drop(crate::platform::create_model_dir(&scratch.dir().join("models")).unwrap());
     let mut brain = test_support::brain(&scratch, "");
-    assert!(brain.expect_speech().unwrap().send(absent()).is_ok());
+    let speech = (absent(), absent());
+    assert!(brain.expect_speech().unwrap().send(speech).is_ok());
     settle_speech(&mut brain).await;
     assert_eq!(
         start::connect(&mut brain).await,
@@ -90,6 +88,56 @@ async fn a_late_start_brings_spoken_replies_even_without_speech_input() {
             gpu: None,
         }
     );
+    brain.close().await;
+}
+
+/// Mutations: a replies start also starts speech input; the late start drops Supertonic.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn late_replies_load_and_remove_the_other_languages_voice_without_speech_input() {
+    use crate::platform::{SpeechMode, native_workers::late_speech, speaking_workers, worker_pids};
+
+    let part = VoicePart::SpokenRepliesMultilingual;
+    let scratch = Scratch::trusted("late-languages");
+    let models = scratch.dir().join("models");
+    seed_part(&models, part, 0);
+    seed_voice_settings(&scratch, "installed = [\"spoken-replies-multilingual\"]");
+    let mut brain = test_support::brain(&scratch, "");
+    let (_leaf, job, image) = speaking_workers("late-languages-worker");
+    let speech = late_speech(SpeechMode::Replies, Arc::clone(&job));
+    job.all_reaped().expect("no worker before a load");
+    assert!(brain.expect_speech().unwrap().send(speech).is_ok());
+    let (ended, ()) = connect(&mut brain, async |shell| {
+        for wanted in [PartState::Ready, PartState::NotInstalled] {
+            if wanted == PartState::NotInstalled {
+                assert_eq!(worker_pids(&image).len(), 1);
+                let remove = SettingsOp::RemoveVoice(part);
+                shell.send(&ControlToBrain::Settings(remove)).await;
+            }
+            loop {
+                let ControlToShell::Voice(view) = shell.control().await.expect("connected") else {
+                    continue;
+                };
+                assert_eq!(view.speech_input, NO_SPEECH_INPUT);
+                if view.multilingual == Some(wanted) {
+                    break;
+                }
+            }
+        }
+    })
+    .await;
+    assert_eq!(ended, Ended::Lost);
+    let removal = async {
+        while !brain.config.removing().is_empty() {
+            connect_once(&mut brain).await;
+        }
+    };
+    tokio::time::timeout(PATIENCE, removal)
+        .await
+        .expect("the removal ends");
+    job.all_reaped().expect("it ended the voice's worker");
+    assert!(!models.join(part.dir()).exists());
+    assert_eq!(worker_pids(&image).len(), 1, "nothing replaced it");
     brain.close().await;
 }
 
@@ -104,7 +152,7 @@ async fn installed_input_arriving_on_an_open_connection_shows_loading_then_ready
     let (release, held) = std_mpsc::channel();
     let (ended, ()) = connect(&mut brain, async move |shell| {
         assert_eq!(shell.scenes().await, []);
-        send.send(test_speech(held)).unwrap();
+        assert!(send.send(test_speech(held)).is_ok());
         for expected in [PartState::Loading, PartState::Ready] {
             let Some(ControlToShell::Voice(view)) = shell.control().await else {
                 panic!("expected the voice view");
@@ -138,8 +186,8 @@ async fn the_setting_committed_while_waiting_reaches_the_same_owner_on_reconnect
     assert!(!brain.config.view().hold_to_talk);
     let (_release, held) = std_mpsc::channel();
     let input = test_speech(held);
-    let wanted = crate::voice::stt::wanted_load(input.0.as_ref().unwrap());
-    send.send(input).unwrap();
+    let wanted = crate::voice::stt::wanted_load(input.0.0.as_ref().unwrap());
+    assert!(send.send(input).is_ok());
     settle_speech(&mut brain).await;
     assert_eq!(brain.hold_voice().0, PartState::Unloaded);
     assert_eq!(wanted(), None);
@@ -169,7 +217,7 @@ async fn an_erase_pauses_late_speech_until_refusal_and_closes_it_when_recorded()
         assert!(brain.coordinator.fence_erase(key));
         assert!(brain.account.fence_issuing());
         let (_release, held) = std_mpsc::channel();
-        send.send(test_speech(held)).unwrap();
+        assert!(send.send(test_speech(held)).is_ok());
         let answers = brain.inputs_tx.clone();
         let (ended, ()) = connect(&mut brain, async move |shell| {
             assert_eq!(shell.scenes().await, []);
@@ -247,11 +295,8 @@ fn the_sweep_holds_the_profile_and_quit_cancels_queued_deletes() {
             let (free, wait) = std_mpsc::channel::<()>();
             let blocker = tokio::task::spawn_blocking(move || wait.recv_timeout(PATIENCE));
             let before = Arc::strong_count(&brain.profile);
-            brain
-                .expect_speech()
-                .unwrap()
-                .send(test_speech(held))
-                .unwrap();
+            let send = brain.expect_speech().unwrap();
+            assert!(send.send(test_speech(held)).is_ok());
             connect_once(&mut brain).await;
             assert!(dir.is_dir());
             assert!(brain.voice.is_none());

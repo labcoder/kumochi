@@ -563,6 +563,8 @@ pub(crate) use protected::{
     resume_model_write, unmark, validate_model_path,
 };
 pub use runtime_admission::{Mode, SpeechMode, admits_parent_bound, speech_mode, supports};
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) use unix::process::helpers_tests::{pids as worker_pids, speaking_workers};
 #[cfg(windows)]
 use windows::launch_containment;
 

@@ -139,7 +139,7 @@ fn native_executable_modes_refuse_without_touching_app_data() {
             69
         };
     let dir = scratch::dir("unsupported-entry");
-    let leaf = cfg!(speech_leaf_fixture) || speech_mode() == SpeechMode::Leaf;
+    let leaf = cfg!(speech_leaf_fixture) || speech_mode() != SpeechMode::Off;
     let speech = if leaf { bare } else { 69 };
     let extra = if leaf { 64 } else { 69 };
     for (args, code) in [

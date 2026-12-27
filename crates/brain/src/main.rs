@@ -74,7 +74,7 @@ fn serve_screen(serve: fn() -> Result<(), kumochi_protocol::frame::FrameError>) 
 }
 
 fn speech_route(mode: SpeechMode, mut args: impl Iterator<Item = OsString>) -> Route {
-    if mode == SpeechMode::Leaf && args.next().is_some() {
+    if mode != SpeechMode::Off && args.next().is_some() {
         Route::BadArguments
     } else {
         Route::Speech

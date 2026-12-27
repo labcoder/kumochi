@@ -154,10 +154,10 @@ pub(in crate::startup) struct Ordinary {
 
 impl Ordinary {
     fn speech(&self, mode: platform::SpeechMode) -> Option<gate::SpeechStart> {
-        if mode != platform::SpeechMode::Leaf || self.mode != StartMode::Normal {
+        if mode == platform::SpeechMode::Off || self.mode != StartMode::Normal {
             return None;
         }
-        Some(Box::new(native_workers::late_input))
+        Some(Box::new(move |job| native_workers::late_speech(mode, job)))
     }
 
     /// Opens the profile custody lent, once its root passed the checks, with this start's replay.
