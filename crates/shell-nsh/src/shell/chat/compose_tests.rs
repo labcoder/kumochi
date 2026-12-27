@@ -104,7 +104,8 @@ fn kumo_checking() -> ChipShown {
 /// memory can be capped.
 fn image_checking() -> Option<ImageShown> {
     cfg!(windows).then_some(ImageShown {
-        chip: None,
+        chips: Vec::new(),
+        stamp: None,
         picking: false,
         off: Some(NoPick::ModelUnknown),
         press: Press::Plain,
@@ -2992,6 +2993,49 @@ next"
         assert_eq!(kumo_press(&mut opened), Press::Plain);
     }
 
+    /// Several go as one turn, in order, and a press on fewer than the box holds now sends none.
+    /// Mutations: send the first; name the set by its first image.
+    #[test]
+    fn several_images_go_as_one_turn_and_only_as_they_were_shown() {
+        let mut opened = kumo_with_image();
+        opened.shell.offer_images_for_tests();
+        drop(opened.step());
+        let one = opened.shell.seen_for_tests();
+        let second = attach::sealed_of(&[7, 8]);
+        (opened.shell).attach_for_tests(SlotKey::Kumo, &on("gpt-a"), Some(Ok(second)));
+        drop(opened.step());
+        let two = opened.shell.seen_for_tests();
+        while opened.sent.try_recv().is_ok() {}
+        opened.press_on("look", one, Instant::now());
+        assert_eq!(kept(&opened.box_told()), [Text::AttachOther], "one more");
+        assert!(opened.sent.try_recv().is_err());
+        let third = attach::sealed_of(&[9]);
+        (opened.shell).attach_for_tests(SlotKey::Kumo, &on("gpt-a"), Some(Ok(third)));
+        drop(opened.step());
+        let slot = SlotKey::Kumo;
+        let (id, _) = image_of(&opened).chips[2].clone();
+        opened.ask(Input::Attach(AttachInput::Remove { slot, id }));
+        drop(opened.step());
+        opened.press_on("look", two, Instant::now());
+        assert_eq!(kept(&opened.box_told()), [Text::AttachOther], "one gone");
+        assert!(opened.sent.try_recv().is_err());
+        assert_eq!(cleared(&opened.send("look")), ["look"]);
+        let sent: Vec<_> = std::iter::from_fn(|| opened.sent.try_recv().ok()).collect();
+        let [
+            DataToBrain::ImageBegin { lens, .. },
+            DataToBrain::ImageChunk { bytes: first, .. },
+            DataToBrain::ImageChunk { bytes: second, .. },
+            DataToBrain::TextSubmit { .. },
+        ] = sent.as_slice()
+        else {
+            panic!("{sent:?}");
+        };
+        assert_eq!(lens, &[3, 2]);
+        assert_eq!(first.0.as_slice(), attach::sealed_for_tests().jpeg());
+        assert_eq!(second.0.as_slice(), [7, 8]);
+        assert_eq!(kumo_press(&mut opened), Press::Plain);
+    }
+
     /// Kumo's chat following Luna with its box mounted, on a shell that can attach images.
     fn attaching() -> Opened {
         let mut opened = offered(choice("gpt-a", High, ChatGpt));
@@ -3008,7 +3052,7 @@ next"
     /// Presses the picture button on the chip shown now: the file window it opens.
     fn choose(opened: &mut Opened) -> Option<AttachId> {
         drop(opened.step());
-        let over = image_of(opened).chip.map(|(id, _)| id);
+        let over = image_of(opened).blocked().map(|(id, _)| *id);
         let slot = SlotKey::Kumo;
         opened.ask(Input::Attach(AttachInput::Choose { slot, over }));
         let owed = opened.shell.owed.iter().find_map(|owed| match owed {
@@ -3083,7 +3127,8 @@ next"
         let mut opened = attaching();
         drop(opened.step());
         let empty = ImageShown {
-            chip: None,
+            chips: Vec::new(),
+            stamp: None,
             picking: false,
             off: None,
             press: Press::Plain,
@@ -3100,25 +3145,25 @@ next"
         assert_eq!(choose(&mut opened), None, "one window at a time");
 
         assert_eq!(answered(&mut opened, id, a_file()), Some(id));
-        let preparing = ImageShown {
-            chip: Some((id, Chip::Preparing)),
-            picking: false,
-            off: Some(NoPick::Preparing),
-            press: NOT_READY,
-        };
-        assert_eq!(image_of(&opened), preparing);
+        let shown = image_of(&opened);
+        assert!(matches!(&shown.chips[..], [(at, Chip::Preparing(_))] if *at == id));
+        assert_eq!((shown.stamp, shown.picking), (Some(id), false));
+        assert_eq!(
+            (shown.off, shown.press),
+            (Some(NoPick::Preparing), NOT_READY)
+        );
         assert_eq!(kept(&opened.send("look")), [Text::AttachNotReady]);
 
         sealed(&mut opened, id);
         let shown = image_of(&opened);
-        let Some((shown_id, Chip::Ready(name))) = &shown.chip else {
+        let [(shown_id, Chip::Ready(name))] = &shown.chips[..] else {
             panic!("{shown:?}");
         };
         assert_eq!((*shown_id, name.as_str()), (id, "chart.png"));
         assert_eq!((shown.off, shown.press), (None, Press::Attached));
         assert_eq!(cleared(&opened.send("look")), ["look"]);
         drop(opened.step());
-        assert_eq!(image_of(&opened).chip, None);
+        assert_eq!(image_of(&opened).chips, []);
     }
 
     /// Closing the window keeps the image held; a failed one, a refused file and a model that changed
@@ -3126,8 +3171,8 @@ next"
     /// clear the chip as the window closes; read a file picked for another model; ignore the id.
     #[test]
     fn the_file_windows_other_answers_leave_the_image_or_say_why() {
-        let blocked = |opened: &Opened| match image_of(opened).chip {
-            Some((id, Chip::Blocked(why))) => (id, why),
+        let blocked = |opened: &Opened| match image_of(opened).blocked() {
+            Some((id, Chip::Blocked { why, .. })) => (*id, *why),
             chip => panic!("{chip:?}"),
         };
         let mut opened = attaching();
@@ -3156,7 +3201,7 @@ next"
         for (id, left) in [(next, true), (last, false)] {
             opened.ask(Input::Attach(AttachInput::Remove { slot, id }));
             drop(opened.step());
-            assert_eq!(image_of(&opened).chip.is_some(), left);
+            assert_eq!(!image_of(&opened).chips.is_empty(), left);
         }
     }
 

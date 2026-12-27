@@ -1,5 +1,5 @@
-//! The pump's half of attaching an image: the box's presses, the file window's answer, the seal and
-//! what the box shows of it. What each does to a conversation's image is shell-core's (`attach`).
+//! The pump's half of attaching images: the box's presses, the file window's answer, the seal and
+//! what the box shows of them. What each does to a conversation's images is shell-core's (`attach`).
 
 use std::fmt;
 use std::path::PathBuf;
@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use kumochi_protocol::geometry::{DisplayId, ReleasePointer};
 use kumochi_shell_core::attach::{
-    self, AttachId, Attachment, FileLabel, NoPick, Press, SealAsk, SealError, Shown,
+    self, AttachId, Attachment, Blocked, FileLabel, NoPick, Press, SealAsk, SealError, Shown,
 };
 use kumochi_shell_core::custody::SlotKey;
 use kumochi_shell_core::presence::typing::ScreenCheck;
@@ -16,16 +16,16 @@ use kumochi_shell_core::strings::Text;
 use super::super::{Next, Owed, Shell};
 use super::Model;
 
-/// What the box asks about its conversation's image. Each names the conversation and the chip it
+/// What the box asks about its conversation's images. Each names the conversation and the image it
 /// was drawn for, so a late press on another one does nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AttachInput {
-    /// The picture button or "Choose an image…".
+    /// The picture button or "Choose an image…": to add one, or to replace what failed or went.
     Choose {
         slot: SlotKey,
         over: Option<AttachId>,
     },
-    /// The chip's remove button or "Continue without it".
+    /// A chip's remove button or "Continue without it".
     Remove { slot: SlotKey, id: AttachId },
 }
 
@@ -82,10 +82,13 @@ impl fmt::Debug for SealImage {
     }
 }
 
-/// The box's image and its button.
+/// The box's images and their button.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ImageShown {
-    pub(crate) chip: Option<(AttachId, Chip)>,
+    /// In the order they were added.
+    pub(crate) chips: Vec<(AttachId, Chip)>,
+    /// Changes as any comes or goes.
+    pub(crate) stamp: Option<AttachId>,
     /// A file window is open, for this conversation or another.
     pub(crate) picking: bool,
     /// Why the button is off.
@@ -95,9 +98,14 @@ pub(crate) struct ImageShown {
 }
 
 impl ImageShown {
+    /// The first that failed, or the line that all are gone: what waits for the user to choose.
+    pub(crate) fn blocked(&self) -> Option<&(AttachId, Chip)> {
+        (self.chips.iter()).find(|(_, chip)| matches!(chip, Chip::Blocked { .. }))
+    }
+
     pub(crate) fn seen(&self) -> Seen {
         Seen {
-            id: self.chip.as_ref().map(|(id, _)| *id),
+            id: self.stamp,
             press: self.press,
             screen: None,
             aim: None,
@@ -105,7 +113,7 @@ impl ImageShown {
     }
 }
 
-/// The image or included screen a box showed as its press was made, and what that press would be.
+/// The images or included screen a box showed as its press was made, and what that press would be.
 /// The pump sends only what the user saw.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Seen {
@@ -145,14 +153,19 @@ impl Seen {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Chip {
-    Preparing,
+    Preparing(FileLabel),
     Ready(FileLabel),
-    /// Why there's no image, until the user chooses.
-    Blocked(Text),
+    /// Why an image, or with no file all of them, isn't there, until the user chooses.
+    Blocked {
+        why: Text,
+        file: Option<FileLabel>,
+        /// Several went.
+        several: bool,
+    },
 }
 
 impl Model {
-    /// What the box shows of `slot`'s image; none where no image can be attached.
+    /// What the box shows of `slot`'s images; none where no image can be attached.
     pub(super) fn image_shown(
         &self,
         slot: SlotKey,
@@ -161,14 +174,21 @@ impl Model {
     ) -> Option<ImageShown> {
         let attached = &self.compose.attached;
         attached.offered().then(|| ImageShown {
-            chip: attached.shown(slot).map(|(id, shown)| {
-                let chip = match shown {
-                    Shown::Preparing => Chip::Preparing,
-                    Shown::Ready(name) => Chip::Ready(name.clone()),
-                    Shown::Blocked(why) => Chip::Blocked(why.text()),
-                };
-                (id, chip)
-            }),
+            chips: (attached.shown(slot).into_iter())
+                .map(|(id, shown)| {
+                    let chip = match shown {
+                        Shown::Preparing(name) => Chip::Preparing(name.clone()),
+                        Shown::Ready(name) => Chip::Ready(name.clone()),
+                        Shown::Blocked(why, file) => Chip::Blocked {
+                            why: why.text(),
+                            file: file.cloned(),
+                            several: matches!(why, Blocked::Removed { several: true, .. }),
+                        },
+                    };
+                    (id, chip)
+                })
+                .collect(),
+            stamp: attached.stamp(slot),
             picking: attached.picking(),
             off: off.or_else(|| attached.pickable(now).err()),
             press: attached.press(slot, now),

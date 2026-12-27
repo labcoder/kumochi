@@ -6200,7 +6200,7 @@ fn a_message_whose_provider_was_unreachable_reads_not_sent_and_names_it() {
     ] {
         for (screen, repeat) in [
             (None, "Try again"),
-            (Some(HeldScreen::Unsent), "Try again without the image"),
+            (Some(HeldScreen::Unsent), "Try again without images"),
         ] {
             let failure = HistoryFailure {
                 cause,
@@ -6267,7 +6267,7 @@ fn the_newest_failed_message_offers_its_repeat_named_for_its_words() {
         ),
         (
             not_sent(Some(HeldScreen::Unsent)),
-            "Try again without the image",
+            "Try again without images",
             RepeatHow::TryAgain,
         ),
         (
@@ -6288,7 +6288,7 @@ fn the_newest_failed_message_offers_its_repeat_named_for_its_words() {
             PageEventKind::FailedHeldTurn {
                 screen: HeldScreen::Image,
             },
-            "Ask again without the image",
+            "Ask again without images",
             RepeatHow::AskAgain,
         ),
         (
@@ -6600,7 +6600,7 @@ const SCREEN_SENT: &str = "A screenshot of your screen may have been sent with t
 
 const WINDOW_SENT: &str = "A screenshot of the window under your pointer may have been sent with this message. Kumochi does not save the image in chat history.";
 
-const IMAGE_SENT: &str = "An image you attached may have been sent with this message. Kumochi does not save the image in chat history.";
+const IMAGE_SENT: &str = "What you attached to this message may have been sent. Kumochi does not save images in chat history.";
 
 /// Each mounted screen mark, named by its note, with the opacity it shows at through its
 /// ancestors and whether they all take the pointer.

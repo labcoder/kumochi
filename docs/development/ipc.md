@@ -1941,7 +1941,7 @@ with the tag. It counts as a turn like `TextSubmit`, shares its 64-turn bound, a
 ### Attached images
 
 A typed turn may carry 1 to 5 images the user attached (OSC-857, OSC-1960), behind the shared
-`ATTACH_IMAGES` switch, which is on. The message box attaches one so far. The shell uploads them on
+`ATTACH_IMAGES` switch, which is on. The shell uploads them on
 the data pipe, in order with the turns, before the `TextSubmit` naming them: `ImageBegin { turn, lens }`
 (data tag 14) with every image's length, then `ImageChunk { turn, bytes }` (15), each image's chunks
 before the next one's, until all have arrived, or `ImageAbort { turn }` (16) to drop them. The lengths
@@ -2022,7 +2022,7 @@ may already have reached the model; neither ever names a screenshot. Turning sho
 the screen off withdraws desktop captures only, not an attached image. It still ends a Claude Code
 run whose send also carried protected drawing context; once that send may have carried the image
 too, the run ends with `ImageScreenOff`, which says so. The request carries the
-`image-attached` developer line, never a screenshot's, and no canvas is ever drawn on it. A later
+`image-attached` developer line, or `images-attached` for several, never a screenshot's, and no canvas is ever drawn on it. A later
 Try again sends the words only.
 
 Each refusal answers its turn in place with `TurnRefused { reason }`, appended error keys 61 to

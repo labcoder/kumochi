@@ -424,7 +424,7 @@ impl Boxes {
 
     /// Whether `draft` holds nothing. Custody can't know of an image or a link.
     fn empty(&self, draft: SlotKey, attached: &Attachments) -> bool {
-        attached.shown(draft).is_none() && self.app(draft).is_none() && self.custody.idle(draft)
+        attached.stamp(draft).is_none() && self.app(draft).is_none() && self.custody.idle(draft)
     }
 
     /// The New draft its box shows: one that waits, once the one before it is empty and its box has
@@ -897,7 +897,7 @@ impl Model {
     pub(super) fn seen_now(&self, slot: SlotKey, now: &attach::Context) -> Seen {
         let attached = &self.compose.attached;
         Seen {
-            id: attached.shown(slot).map(|(id, _)| id),
+            id: attached.stamp(slot),
             press: attached.press(slot, now),
             screen: self.compose.screen,
             aim: None,
@@ -1237,8 +1237,8 @@ impl Model {
         self.compose.boxes.custody.sent(permit, turn, words)
     }
 
-    /// Writes `words` with the image of the conversation `permit` was pressed in, which leaves it
-    /// only once the link has both. The turn names the image's model itself, so the brain refuses it
+    /// Writes `words` with the images of the conversation `permit` was pressed in, which leave it
+    /// only once the link has it all. The turn names their model itself, so the brain refuses it
     /// for any other.
     fn write_attached(
         &mut self,
@@ -1252,22 +1252,18 @@ impl Model {
         let slot = self.compose.boxes.custody.slot_of_permit(permit);
         let Model { runs, compose, .. } = self;
         slot.and_then(|slot| {
-            compose.attached.send(slot, &now, |to, image| {
-                let mut image = Some(image);
+            compose.attached.send(slot, &now, |to, mut images| {
                 let sent =
                     runs.submit_claimed(words, audio, Claimed::Attached(to), audience, |message| {
-                        let sending = image.take().expect("one write a send");
+                        let sending = std::mem::take(&mut images);
                         (shell.link)
-                            .send_attached(session, Outgoing::linked(message, app), vec![sending])
-                            .map_err(|(denied, mut back)| {
-                                image = back.pop();
+                            .send_attached(session, Outgoing::linked(message, app), sending)
+                            .map_err(|(denied, back)| {
+                                images = back;
                                 denied
                             })
                     });
-                sent.map_err(|refused| {
-                    let image = image.expect("a refused send gives its image back");
-                    (refusal(refused), image)
-                })
+                sent.map_err(|refused| (refusal(refused), images))
             })
         })
         .unwrap_or(Err(Some(Text::TurnNotSent)))
