@@ -933,6 +933,36 @@ async fn a_typed_capture_whose_frame_answered_its_lease_is_refused_without_anoth
     desk.brain.close().await;
 }
 
+/// M4: a typed turn's read that comes back once Delete everything is fenced starts no capture, so
+/// the worker is asked for nothing, and the turn is refused in its order. One that comes back
+/// after the fence was let go captures as ever. Mutation: take the read whatever the erase.
+#[tokio::test]
+async fn a_typed_read_answered_under_delete_everything_asks_the_worker_nothing() {
+    use crate::coordinator::EraseKey;
+
+    let scratch = Scratch::new("typed-screen-erase");
+    let mut desk = Desk::new(&scratch);
+    let key = EraseKey {
+        epoch: 0,
+        request: 1,
+        models: crate::erase::Models::Keep,
+    };
+    assert_eq!(desk.turn(desk.typed(1, "words", 1, FRESH)), None);
+    assert!(
+        desk.brain.coordinator.fence_erase(key),
+        "a typed turn whose read is out doesn't hold the erase back"
+    );
+    assert_eq!(desk.read(1, Some(sol())), Some(refused(1)));
+    assert_eq!(desk.last(), Some(Err(NoScreen::Erasing)));
+    assert!(!desk.brain.holds.typed.capturing(), "no capture started");
+
+    desk.brain.coordinator.release_erase();
+    desk.capturing(2);
+    desk.brain.holds.lost();
+    desk.retired(2).await;
+    desk.brain.close().await;
+}
+
 /// A lost connection retires its typed capture and owes its turn no refusal. Mutation: keep the
 /// capture past the loss.
 #[tokio::test]
