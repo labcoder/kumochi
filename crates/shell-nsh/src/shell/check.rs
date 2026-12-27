@@ -82,6 +82,7 @@ impl Shell {
                 return;
             }
         };
+        let reserved = reserved.on(self.saved_microphone());
         #[cfg(test)]
         let started = match self.check.start.take() {
             Some(start) => start(reserved, alive),

@@ -830,6 +830,7 @@ impl Shell {
         };
         let (token, session, stamp) = (hold.token().clone(), hold.session().clone(), hold.stamp());
         let level = hold.level().clone();
+        let reserved = reserved.on(self.saved_microphone());
         #[cfg(test)]
         let started = match self.hold.start.take() {
             Some(start) => start(reserved, session.alive()),

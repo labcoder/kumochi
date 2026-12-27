@@ -4,7 +4,8 @@ use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
 use async_channel::Sender;
-use kumochi_protocol::message::{MAX_MIC_SAMPLES, MicPcm};
+use kumochi_protocol::message::{MAX_MIC_SAMPLES, MicPcm, MicrophoneId};
+use windows::Win32::Foundation::{E_INVALIDARG, ERROR_NOT_FOUND};
 use windows::Win32::Media::Audio::{
     AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY, AUDCLNT_BUFFERFLAGS_SILENT,
     AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR, AUDCLNT_E_DEVICE_INVALIDATED, AUDCLNT_SHAREMODE_SHARED,
@@ -16,7 +17,7 @@ use windows::Win32::System::Com::{
     CoUninitialize,
 };
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
-use windows::core::{GUID, HRESULT, Interface};
+use windows::core::{GUID, HRESULT, HSTRING, Interface};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::platform::microphone::stream::{self, Packet, Polled, Stream};
@@ -59,16 +60,36 @@ struct Source {
 }
 
 impl Source {
-    fn open(token: &Generation, session: &AtomicBool) -> Result<Self, MicError> {
+    /// Opens the `saved` endpoint, or the default communications one.
+    fn open(
+        saved: Option<&MicrophoneId>,
+        token: &Generation,
+        session: &AtomicBool,
+    ) -> Result<Self, MicError> {
         live(token, session)?;
         // SAFETY: COM is initialized on this thread; the documented class implements this interface.
         let devices: IMMDeviceEnumerator =
             unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }
                 .map_err(|_| MicError::Unavailable)?;
         live(token, session)?;
-        // SAFETY: eCapture chooses input only; this endpoint is retained for the entire generation.
-        let device = unsafe { devices.GetDefaultAudioEndpoint(eCapture, eCommunications) }
-            .map_err(|_| MicError::Unavailable)?;
+        stream::open_saved(
+            saved,
+            |id| find(&devices, id),
+            || {
+                // SAFETY: the enumerator is live, and eCapture chooses input only.
+                unsafe { devices.GetDefaultAudioEndpoint(eCapture, eCommunications) }
+                    .map_err(|_| MicError::Unavailable)
+            },
+            |device| Self::open_device(device, token, session),
+        )
+    }
+
+    /// `device` is retained for the entire generation; a failure releases all of it.
+    fn open_device(
+        device: IMMDevice,
+        token: &Generation,
+        session: &AtomicBool,
+    ) -> Result<Self, MicError> {
         live(token, session)?;
         // SAFETY: this endpoint supplies IAudioClient; no activation parameters are needed.
         let client: IAudioClient =
@@ -94,6 +115,25 @@ impl Source {
             started: false,
         })
     }
+}
+
+/// The active endpoint `saved` names, as the Voice settings list them. An ID Windows doesn't know,
+/// or can't read as one, names none.
+fn find(
+    devices: &IMMDeviceEnumerator,
+    saved: &MicrophoneId,
+) -> Result<Option<IMMDevice>, MicError> {
+    // SAFETY: the enumerator is live and the string outlives the call.
+    let device = match unsafe { devices.GetDevice(&HSTRING::from(saved.as_str())) } {
+        Ok(device) => device,
+        Err(error) if [ERROR_NOT_FOUND.to_hresult(), E_INVALIDARG].contains(&error.code()) => {
+            return Ok(None);
+        }
+        Err(_) => return Err(MicError::Unavailable),
+    };
+    // SAFETY: the endpoint is live.
+    let state = unsafe { device.GetState() }.map_err(|_| MicError::Unavailable)?;
+    Ok((state == DEVICE_STATE_ACTIVE).then_some(device))
 }
 
 impl Stream for Source {
@@ -262,18 +302,20 @@ fn capture_cutoff_100ns(ticks: i64, frequency: i64) -> Result<u64, MicError> {
 }
 
 pub(crate) fn capture(
+    saved: Option<&MicrophoneId>,
     token: &Generation,
     session: &AtomicBool,
     running: &Sender<Running>,
     output: &Sender<MicPcm>,
 ) -> Result<Finalization, MicError> {
     let mut boundary = PacketBoundary::default();
-    let result = capture_with(token, session, running, output, &mut boundary);
+    let result = capture_with(saved, token, session, running, output, &mut boundary);
     boundary.log();
     result
 }
 
 fn capture_with(
+    saved: Option<&MicrophoneId>,
     token: &Generation,
     session: &AtomicBool,
     running: &Sender<Running>,
@@ -289,7 +331,7 @@ fn capture_with(
         session,
         output,
         boundary,
-        Source::open(token, session),
+        Source::open(saved, token, session),
         |source, packets, boundary| {
             collect(source, token, session, running, output, packets, boundary)
         },

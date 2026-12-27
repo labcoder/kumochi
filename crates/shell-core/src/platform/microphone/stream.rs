@@ -6,7 +6,7 @@ use std::thread;
 use std::time::Instant;
 
 use async_channel::Sender;
-use kumochi_protocol::message::MicPcm;
+use kumochi_protocol::message::{MicPcm, MicrophoneId};
 use zeroize::Zeroize;
 
 use super::pcm::{Format, Packetizer, Sample};
@@ -42,6 +42,29 @@ pub(in crate::platform) trait Polled: Stream {
         Self: 'a;
     /// The oldest packet the device holds, or `None` while it holds none.
     fn next(&mut self) -> Result<Option<Self::Packet<'_>>, MicError>;
+}
+
+/// Opens the `saved` microphone while `find` sees it connected, else the system `default`. One that
+/// leaves while it opens takes the default too, once `open` has closed it. One still connected
+/// ends the hold with its own error, and so does any end that isn't the device's, such as a cancel
+/// or an unconfirmed teardown.
+pub(in crate::platform) fn open_saved<D, S>(
+    saved: Option<&MicrophoneId>,
+    find: impl Fn(&MicrophoneId) -> Result<Option<D>, MicError>,
+    default: impl FnOnce() -> Result<D, MicError>,
+    open: impl Fn(D) -> Result<S, MicError>,
+) -> Result<S, MicError> {
+    if let Some(id) = saved
+        && let Some(device) = find(id)?
+    {
+        let opened = open(device);
+        let left = matches!(opened, Err(MicError::Unavailable | MicError::Format))
+            && matches!(find(id), Ok(None));
+        if !left {
+            return opened;
+        }
+    }
+    open(default()?)
 }
 
 /// Polls a started stream into the packetizer until release or failure. At release it reads what

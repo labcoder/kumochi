@@ -5,7 +5,7 @@
 use std::cell::Cell;
 use std::time::{Duration, Instant};
 
-use kumochi_protocol::message::{DockPosition, GestureId, PartState, VoiceView};
+use kumochi_protocol::message::{DockPosition, GestureId, MicrophoneId, PartState, VoiceView};
 use kumochi_shell_core::input::hold::{Fence, Intent};
 use kumochi_shell_core::input::{Edge, Event, Key, NativeKeys};
 use kumochi_shell_core::link::LinkEvent;
@@ -19,6 +19,7 @@ use kumochi_shell_core::voice::Stamp;
 use super::super::capture_tests::connected;
 use super::super::erase_tests::microphone_check_ticket;
 use super::super::hold::Start;
+use super::super::hold::tests::{asked, saved};
 use super::super::tests::settings_at;
 use super::super::voice_settings::Observation;
 use super::super::{HoldKey, NativeEvent, Next, Owed, Page, Shell};
@@ -289,6 +290,26 @@ fn a_dropped_check_still_retires_its_gate() {
             assert!(Instant::now() < by, "{row}: the gate never retired");
             std::thread::sleep(Duration::from_millis(1));
         }
+    }
+}
+
+/// Mutation: start the check without the saved choice.
+#[test]
+fn the_check_opens_the_saved_microphone() {
+    for microphone in [None, Some("usb")] {
+        let now = Instant::now();
+        let mut shell = welcome_voice(now);
+        let mut settings = saved(microphone);
+        let LinkEvent::Settings { view, .. } = &mut settings else {
+            unreachable!("the fixture sends settings")
+        };
+        view.onboarded = false;
+        shell.apply(settings);
+        let (start, asked) = asked();
+        shell.check.start = Some(start);
+        press(&mut shell, VoicePress::CheckMicrophone, now);
+        let opened = asked.try_recv().expect("the microphone started");
+        assert_eq!(opened.as_ref().map(MicrophoneId::as_str), microphone);
     }
 }
 

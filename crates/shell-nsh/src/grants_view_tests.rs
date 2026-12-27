@@ -329,7 +329,7 @@ fn microphone_shows_its_own_switch_in_settings_and_welcome() {
         let words = texts(&items);
         assert!(words.iter().any(|text| text == "Microphone"));
         assert!(words.iter().any(|text| text.ends_with("› Microphone.")));
-        assert!(words.iter().any(|text| text.contains("default microphone")));
+        assert!(words.iter().any(|text| text.contains("your microphone")));
     }
     let display = shown(&[mic], (0, None)).grants;
     assert_eq!(

@@ -34,7 +34,9 @@ fn started(gate: &CollectionGate) -> (Arc<Fake>, MicOwner) {
     let owner = MicOwner::start_with(
         generation,
         Arc::new(AtomicBool::new(true)),
-        move |token, session, running, output| capture_with(&*hal, token, session, running, output),
+        move |token, session, running, output| {
+            capture_with(&*hal, None, token, session, running, output)
+        },
     )
     .unwrap();
     within(|| fake.calls().contains(&"start").then_some(()));
@@ -164,7 +166,9 @@ fn an_unconfirmed_teardown_while_opening_keeps_the_gate_unavailable() {
     let mut owner = MicOwner::start_with(
         generation,
         Arc::new(AtomicBool::new(true)),
-        move |token, session, running, output| capture_with(&*hal, token, session, running, output),
+        move |token, session, running, output| {
+            capture_with(&*hal, None, token, session, running, output)
+        },
     )
     .unwrap();
     assert_eq!(receipt(&mut owner), Err(MicError::Unconfirmed));

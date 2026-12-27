@@ -1110,8 +1110,8 @@ the exact data end and queued local quiet. It does not poll the speaker to re-en
 Play reflects the queue's nonblocking availability check, including a pending spoken-reply mode
 switch. The output sends a wake if an ordinary reply goes quiet after its other terminal events;
 a contended snapshot does not pin the control disabled. The queue rechecks admission at dispatch.
-The Settings section never opens a capture stream. Capture uses the default communications
-microphone on Windows and the system default input on Mac, not the saved selection.
+The Settings section never opens a capture stream. A hold and Welcome's check open the
+[saved microphone](microphone.md#which-microphone-a-start-opens).
 
 ## The link and the pump
 

@@ -5,6 +5,7 @@ use std::ffi::c_void;
 use std::mem::{MaybeUninit, size_of};
 use std::ptr::{self, NonNull};
 
+use kumochi_protocol::message::MicrophoneId;
 use objc2_core_audio::{
     AudioDeviceCreateIOProcIDWithBlock, AudioDeviceDestroyIOProcID, AudioDeviceIOProcID,
     AudioDeviceStart, AudioDeviceStop, AudioObjectGetPropertyData, AudioObjectGetPropertyDataSize,
@@ -277,6 +278,13 @@ impl Hal for CoreAudio {
         Ok(device)
     }
 
+    fn find(&self, saved: &MicrophoneId) -> Result<Option<AudioObjectID>, MicError> {
+        Ok(devices()?.into_iter().find(|&device| {
+            string(device, kAudioDevicePropertyDeviceUID).as_deref() == Some(saved.as_str())
+                && connected(device) == Ok(true)
+        }))
+    }
+
     fn read(&self, device: AudioObjectID) -> Result<Device, MicError> {
         let global = kAudioObjectPropertyScopeGlobal;
         let variable = kAudioDevicePropertyUsesVariableBufferFrameSizes;
@@ -351,27 +359,36 @@ impl Hal for CoreAudio {
 /// permission and opens nothing. None when the system's list can't be read; a device that can't
 /// be read, as one unplugged meanwhile, is left out.
 pub(super) fn input_devices() -> Option<Vec<InputDevice>> {
-    let system = AudioObjectID::try_from(kAudioObjectSystemObject).ok()?;
-    let devices = ids(
+    Some(
+        devices()
+            .ok()?
+            .into_iter()
+            .filter_map(input_device)
+            .collect(),
+    )
+}
+
+fn devices() -> Result<Vec<AudioObjectID>, MicError> {
+    let system =
+        AudioObjectID::try_from(kAudioObjectSystemObject).map_err(|_| MicError::Unavailable)?;
+    ids(
         system,
         kAudioHardwarePropertyDevices,
         kAudioObjectPropertyScopeGlobal,
     )
-    .ok()?;
-    Some(devices.into_iter().filter_map(input_device).collect())
+}
+
+/// Live, not hidden, and with an input stream.
+fn connected(device: AudioObjectID) -> Result<bool, MicError> {
+    let global = kAudioObjectPropertyScopeGlobal;
+    let alive = read::<u32>(device, kAudioDevicePropertyDeviceIsAlive, global)? != 0;
+    let hidden = has(device, kAudioDevicePropertyIsHidden, global)
+        && read::<u32>(device, kAudioDevicePropertyIsHidden, global)? != 0;
+    Ok(alive && !hidden && !streams(device, kAudioObjectPropertyScopeInput)?.is_empty())
 }
 
 fn input_device(device: AudioObjectID) -> Option<InputDevice> {
-    let global = kAudioObjectPropertyScopeGlobal;
-    let alive = read::<u32>(device, kAudioDevicePropertyDeviceIsAlive, global).ok()? != 0;
-    let hidden = has(device, kAudioDevicePropertyIsHidden, global)
-        && read::<u32>(device, kAudioDevicePropertyIsHidden, global).ok()? != 0;
-    if !alive
-        || hidden
-        || streams(device, kAudioObjectPropertyScopeInput)
-            .ok()?
-            .is_empty()
-    {
+    if !connected(device).ok()? {
         return None;
     }
     Some(InputDevice {
@@ -502,7 +519,9 @@ mod tests {
         let mut owner = MicOwner::start_with(
             generation,
             Arc::new(AtomicBool::new(true)),
-            super::super::capture,
+            |token, session, running, output| {
+                super::super::capture(None, token, session, running, output)
+            },
         )
         .unwrap();
         let running = owner

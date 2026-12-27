@@ -6,6 +6,8 @@ touches an install).
 The shell shows them and asks for changes; it never reads the file.
 
 The optional `[voice] microphone` is the profile's last confirmed capture-endpoint ID.
+Each start opens it while it is connected
+([microphone.md](microphone.md#which-microphone-a-start-opens)).
 An absent key follows the system default; removing the override leaves other Voice
 preferences intact. Endpoint inventory, permission state and playback are not saved.
 

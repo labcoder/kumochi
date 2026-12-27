@@ -428,11 +428,16 @@ impl Shell {
         self.sample.view = SampleView::default();
     }
 
+    /// The saved microphone as the brain last confirmed it: none for the system default.
+    pub(super) fn saved_microphone(&self) -> Option<MicrophoneId> {
+        self.prefs.view()?.microphone.clone()
+    }
+
     pub(super) fn microphone_view(&self) -> MicrophoneView {
         MicrophoneView {
             observed: self.devices.observed.clone(),
             revision: self.devices.revision,
-            selected: self.prefs.view().and_then(|view| view.microphone.clone()),
+            selected: self.saved_microphone(),
             busy: self.microphone_busy(),
             saving: self.prefs.microphone_saving(),
             refused: self.prefs.microphone_error().cloned(),
