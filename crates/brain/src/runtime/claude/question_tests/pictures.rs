@@ -5,6 +5,7 @@ use crate::context::{Geometry, InputItem, Jpeg, Role, Screen};
 use crate::coordinator::{Effect, pictured_claude_run};
 use crate::engines::ClaudeStreamFailure;
 use crate::engines::claude_code::lane::tests::PICTURE_JPEG;
+use crate::engines::claude_code::supervisor::tests::{Barrier, barrier};
 use crate::screen::ScreenContext;
 use crate::test_support::{fixture_has_picture_marker, has_picture_marker};
 
@@ -402,8 +403,6 @@ async fn a_granted_text_seed_writes_only_while_its_grant_is_open() {
 
 #[tokio::test]
 async fn a_missing_or_closed_grant_or_unsealed_capture_never_seeds() {
-    use crate::engines::claude_code::supervisor::tests::barrier;
-
     for reason in ["no-grant", "closed", "unsealed"] {
         let mut rig = Rig::new(reason, &offering_nothing()).await;
         let image = if reason == "unsealed" {
@@ -460,18 +459,7 @@ async fn a_missing_or_closed_grant_or_unsealed_capture_never_seeds() {
             Answer::Grant(SendLease::new(lease, core).with_picture(grant)),
         );
         if let Some(writing) = pending_write {
-            let queued = tokio::task::unconstrained(std::future::poll_fn(|cx| {
-                std::task::Poll::Ready(round.as_mut().poll(cx))
-            }))
-            .await;
-            assert!(queued.is_pending(), "wait for the stdin pump");
-            assert!(writing.reached_within(WAIT), "picture write reached");
-            writing.release();
-            until(
-                "the refused write closes stdout before the round resumes",
-                || control.stdout_ended(),
-            )
-            .await;
+            end_stdout_before_resuming(&mut round, &control, writing).await;
         }
         rig.drive(round).await;
         let failure = TurnEvent::Finished(Finish::Failed(EngineFailure::Provider));
@@ -510,6 +498,21 @@ async fn a_missing_or_closed_grant_or_unsealed_capture_never_seeds() {
         until("removed after refusal", || !folder.exists()).await;
         rig.close().await;
     }
+}
+
+async fn end_stdout_before_resuming(
+    round: &mut engines::Round,
+    control: &Control,
+    writing: Barrier,
+) {
+    let queued = tokio::task::unconstrained(std::future::poll_fn(|cx| {
+        std::task::Poll::Ready(round.as_mut().poll(cx))
+    }))
+    .await;
+    assert!(queued.is_pending(), "wait for the stdin pump");
+    assert!(writing.reached_within(WAIT), "picture write reached");
+    writing.release();
+    until("the refused write closes stdout", || control.stdout_ended()).await;
 }
 
 #[tokio::test]
