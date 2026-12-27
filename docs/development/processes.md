@@ -95,6 +95,11 @@ back to uncontained workers.
 
 ## The NativeShell shell's exit codes
 
+When the Windows brain observes a shell exit, it logs the hexadecimal code, including for a
+relaunch that ends before connecting. The Windows shell can log a brain exit code only for a
+brain it starts and sees exit during connection. The Mac shell logs the code or signal when it
+reaps its brain. These are observations, not crash diagnoses, and don't create panic records.
+
 `kumochi-nsh` ([shell-nsh.md](shell-nsh.md)) starts or is relaunched by a brain only when it is staged beside one as its shell.
 
 | Exit | When |

@@ -243,6 +243,10 @@ flowchart LR
   protocol compares it with its compiled `ProductIdentity::ACTIVE`, including any per-package
   overrides, and refuses mismatches before staging. Cargo must also report the expected
   debug assertions setting for both executables.
+- **Beta symbols.** After signature verification and before notarization, the task
+  keeps the signed executables and matching dSYMs in a new private sibling of
+  `--out`, with `.symbols` added to its name. Keep it on the release machine;
+  only the app goes to the notary. See [Private symbols](release.md#private-symbols).
 - **Layout.** `Kumochi Dev.app/Contents/MacOS/kumochi` for Dev, `Kumochi.app/Contents/MacOS/kumochi`
   for Release, with the brain nested at
   `Contents/Helpers/kumochid.app` as a background-only app (`LSBackgroundOnly`). The

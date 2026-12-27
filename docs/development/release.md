@@ -5,6 +5,47 @@ The workspace `rust-version` is the minimum supported compiler, not the release
 build pin. Validate a pin change with the normal CI checks and a locked Windows
 release build of the shell and brain.
 
+## Private symbols
+
+`package-windows` and `mac-bundle --beta` need **two new directories**. Given
+`--out target/beta` on Mac or `target/beta` on Windows, the second is
+`target/beta.symbols`. Choose a local parent outside any sync service.
+Windows creates the symbols directory with the parent's default permissions;
+Mac creates it with mode `0700`. Both refuse existing directories before building.
+Keep that sibling on the release machine for as long as anyone runs the build,
+including across `cargo clean` (move it out of `target` first). Treat failed runs
+as incomplete and retry with a fresh name.
+
+Only those two packaging commands ask Cargo for separate line tables
+(`profile.release.debug="line-tables-only"` and `profile.release.split-debuginfo="packed"`).
+Ordinary `--release` builds skip them. Cargo still strips the executables. The task
+saves copies of the staged executables with their PDBs (Windows) or dSYMs (Mac),
+checks the copies and writes `index.txt` last. It refuses mismatched or missing
+symbols. Neither Setup nor the app bundle contains the archive. Don't distribute
+it: it can name local source paths. Kumochi uploads no symbols or panic records.
+
+### Reading a panic record offline
+
+A tester can read and share just `shell-panic.txt` or `brain-panic.txt` from
+`logs`. No dump, whole log folder or symbol download is needed. `at=` already
+names the panic site when available. For the callers, match `build=`, platform,
+architecture, role and **`image=`** against the archive. A rebuild of the same
+commit is not a substitute. Without an exact match, don't guess.
+
+Each `stack` value is a hexadecimal return offset. Subtract one byte to land
+inside the calling instruction. For example, for `1234`:
+
+- Windows: match the CodeView GUID and decimal age. With the PDB beside the saved
+  executable, run `llvm-symbolizer --obj=kumochi.exe --relative-address 0x1233`
+  in the archive (use `kumochid.exe` for the brain).
+- Mac: match the Mach-O UUID and slice. Add the saved executable's `__TEXT`
+  `vmaddr` from `otool -l kumochi`. For `0x100000000` on Apple silicon, run
+  `dwarfdump --lookup 0x100001233 kumochi-nsh.dSYM` (use `kumochid.dSYM` for the
+  brain). Check `Line info` for the inlined call site; `atos` can show only the
+  enclosing function.
+
+Optimizations can inline or remove frames, and not every address has a source line.
+
 ## Windows installer
 
 On Windows, unpack the [NSIS 3.13 portable ZIP](https://sourceforge.net/projects/nsis/files/NSIS%203/3.13/nsis-3.13.zip/download)

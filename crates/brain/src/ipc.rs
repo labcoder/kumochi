@@ -276,7 +276,11 @@ impl Pipes {
                 () = ended(self.served.as_ref()) => {
                     // A shell that ended on purpose, such as a Quit from Retry, isn't relaunched;
                     // one that asked for a fresh shell is, as no crash.
-                    match self.served.take().and_then(|shell| shell.exit_code()) {
+                    let code = self.served.take().and_then(|shell| shell.exit_code());
+                    if let Some(code) = code {
+                        log_shell_exit(code);
+                    }
+                    match code {
                         Some(0) => continue,
                         Some(code) if code == u32::from(SHELL_EXIT_RESTART) => {
                             return Ok(Session::Restart);
@@ -622,6 +626,10 @@ async fn read_startup_data<L: Legs>(
     Ok((peer, text_metrics))
 }
 
+fn log_shell_exit(code: u32) {
+    tracing::info!(code = format_args!("{code:#010x}"), "shell exited");
+}
+
 /// How the relaunched shell ended, by its exit code ([`Session::before_connecting`]), or lost when
 /// the relaunch dropped its sender because no shell started; never when there's none to wait for.
 async fn exited(launched: &mut Option<oneshot::Receiver<Option<i32>>>) -> Session {
@@ -633,6 +641,9 @@ async fn exited(launched: &mut Option<oneshot::Receiver<Option<i32>>>) -> Sessio
         None
     });
     *launched = None;
+    if let Some(code) = code {
+        log_shell_exit(code.cast_unsigned());
+    }
     Session::before_connecting(code)
 }
 

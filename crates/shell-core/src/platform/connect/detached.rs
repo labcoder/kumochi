@@ -72,6 +72,7 @@ pub(crate) fn connect_with<Exit: FnMut() -> Option<i32>>(
 ) -> Result<Connection, LinkError> {
     let attempt = Some(deadline);
     let mut launched: Option<Exit> = None;
+    let mut exited = false;
     loop {
         check_attempt(attempt)?;
         let error = match handshake(attempt) {
@@ -88,6 +89,7 @@ pub(crate) fn connect_with<Exit: FnMut() -> Option<i32>>(
             Err(LinkError::NoBrain) if launched.is_none() => {
                 check_attempt(attempt)?;
                 launched = Some(launch().map_err(LinkError::Launch)?);
+                exited = false;
                 continue;
             }
             // That brain exits by itself; start ours once its pipe is gone.
@@ -102,12 +104,12 @@ pub(crate) fn connect_with<Exit: FnMut() -> Option<i32>>(
         };
         // Our brain refused by its exit code, such as a busy profile or a full store; no retry
         // changes that.
-        if let Some(refused) = launched
-            .as_mut()
-            .and_then(|exit| exit())
-            .and_then(LinkError::exited)
-        {
-            return Err(refused);
+        if !exited && let Some(code) = launched.as_mut().and_then(|exit| exit()) {
+            exited = true;
+            tracing::info!(target: LINK_LOG_TARGET, code = format_args!("{code:#010x}"), "brain exited during startup");
+            if let Some(refused) = LinkError::exited(code) {
+                return Err(refused);
+            }
         }
         // A brain we started is kept so it can be told to quit; otherwise nothing waits on us.
         if quitting() && launched.is_none() {

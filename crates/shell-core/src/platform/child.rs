@@ -451,7 +451,13 @@ fn own(
         // that exits by the deadline is reaped, never killed. Each wait starts from a fresh read.
         let now = Instant::now();
         let settled = match os.poll() {
-            Observation::Reaped(exit) => Some(Settled::Reaped(exit)),
+            Observation::Reaped(exit) => {
+                match exit {
+                    Exit::Code(code) => tracing::info!(code, "brain exited"),
+                    Exit::Signal(signal) => tracing::info!(signal, "brain exited"),
+                }
+                Some(Settled::Reaped(exit))
+            }
             Observation::Lost => Some(Settled::Lost),
             Observation::Running | Observation::Stopped => None,
         };
