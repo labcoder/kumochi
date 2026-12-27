@@ -4551,10 +4551,10 @@ index c6bf889..e7ab1b8 100644
      };
 diff --git a/src/text_input/sensitive.rs b/src/text_input/sensitive.rs
 new file mode 100644
-index 0000000..6a64793
+index 0000000..813c65b
 --- /dev/null
 +++ b/src/text_input/sensitive.rs
-@@ -0,0 +1,923 @@
+@@ -0,0 +1,946 @@
 +// Added for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
 +//! A single-line responder without a field editor, undo storage or a text input client.
 +
@@ -4576,6 +4576,7 @@ index 0000000..6a64793
 +    anchor: usize,
 +    caret: usize,
 +    shown: bool,
++    taken: bool,
 +    epoch: u64,
 +}
 +
@@ -4586,6 +4587,7 @@ index 0000000..6a64793
 +            anchor: 0,
 +            caret: 0,
 +            shown: false,
++            taken: false,
 +            epoch: next_epoch(),
 +        }
 +    }
@@ -4631,6 +4633,7 @@ index 0000000..6a64793
 +            return Err(Refused::Stale);
 +        }
 +        self.clear();
++        self.taken = true;
 +        Ok(took)
 +    }
 +
@@ -4695,6 +4698,7 @@ index 0000000..6a64793
 +        self.caret = cluster_edge(&next, at, true);
 +        self.anchor = self.caret;
 +        self.shown &= !next.is_empty();
++        self.taken = false;
 +        self.text = SensitiveText::new(next);
 +        self.epoch = next_epoch();
 +        Ok(())
@@ -4963,7 +4967,10 @@ index 0000000..6a64793
 +        }
 +        field
 +    };
-+    if !config.editable {
++    if config.editable && !disabling {
++        field.ivars().draft.borrow_mut().taken = false;
++    }
++    if !config.editable && !field.holds_submission() {
 +        input.cx.unfocus();
 +        if disabling {
 +            field.clear();
@@ -5113,7 +5120,15 @@ index 0000000..6a64793
 +
 +        #[unsafe(method(keyDown:))]
 +        fn key_down(&self, event: &NSEvent) {
-+            let Some(input) = self.editable() else { return };
++            let input = self.editable().or_else(|| {
++                if self.holds_submission()
++                    && matches!(crate::keyboard::named_name(event.keyCode()), Some("Tab" | "Escape"))
++                {
++                    return self.ivars().cx.input.upgrade();
++                }
++                None
++            });
++            let Some(input) = input else { return };
 +            if self.ivars().group.get().is_some() && !self.allows(Access::Field) {
 +                return;
 +            }
@@ -5289,6 +5304,14 @@ index 0000000..6a64793
 +        {
 +            self.update(|draft| draft.show(false));
 +        }
++    }
++
++    fn holds_submission(&self) -> bool {
++        matches!(self.ivars().draft.try_borrow(), Ok(draft) if draft.taken)
++            && self.ivars().cx.input.upgrade().is_some_and(
++                |input| matches!(input.config.try_borrow(), Ok(config) if !config.editable),
++            )
++            && self.allows(Access::Field)
 +    }
 +
 +    pub(super) fn editable(&self) -> Option<Rc<InputState>> {
@@ -5480,10 +5503,10 @@ index 0000000..6a64793
 +mod tests;
 diff --git a/src/text_input/sensitive/tests.rs b/src/text_input/sensitive/tests.rs
 new file mode 100644
-index 0000000..394453f
+index 0000000..2fc2cce
 --- /dev/null
 +++ b/src/text_input/sensitive/tests.rs
-@@ -0,0 +1,1517 @@
+@@ -0,0 +1,1520 @@
 +// Added for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
 +use super::*;
 +
@@ -5636,6 +5659,7 @@ index 0000000..394453f
 +    let marker = " é ";
 +    for size in [5, 4, 3] {
 +        field.update(|d| d.fill(marker, None)).0.unwrap();
++        assert!(!field.ivars().draft.borrow().taken);
 +        field.update(|d| d.show(true));
 +        field.end_admission();
 +        let before = field.state();
@@ -5651,8 +5675,10 @@ index 0000000..394453f
 +            assert!(bytes[4..].iter().all(|b| *b == 7));
 +        }
 +        assert!(!state.shown && !state.filled);
++        assert!(field.ivars().draft.borrow().taken);
 +        assert_ne!(state.epoch, before.epoch);
 +        field.clear();
++        assert!(!field.ivars().draft.borrow().taken);
 +        assert_eq!(field.state().visit, initial.visit);
 +        assert!(!field.state().filled);
 +    }

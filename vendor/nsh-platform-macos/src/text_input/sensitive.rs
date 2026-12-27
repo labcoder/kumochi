@@ -19,6 +19,7 @@ struct Draft {
     anchor: usize,
     caret: usize,
     shown: bool,
+    taken: bool,
     epoch: u64,
 }
 
@@ -29,6 +30,7 @@ impl Draft {
             anchor: 0,
             caret: 0,
             shown: false,
+            taken: false,
             epoch: next_epoch(),
         }
     }
@@ -74,6 +76,7 @@ impl Draft {
             return Err(Refused::Stale);
         }
         self.clear();
+        self.taken = true;
         Ok(took)
     }
 
@@ -138,6 +141,7 @@ impl Draft {
         self.caret = cluster_edge(&next, at, true);
         self.anchor = self.caret;
         self.shown &= !next.is_empty();
+        self.taken = false;
         self.text = SensitiveText::new(next);
         self.epoch = next_epoch();
         Ok(())
@@ -406,7 +410,10 @@ pub(super) fn configure(
         }
         field
     };
-    if !config.editable {
+    if config.editable && !disabling {
+        field.ivars().draft.borrow_mut().taken = false;
+    }
+    if !config.editable && !field.holds_submission() {
         input.cx.unfocus();
         if disabling {
             field.clear();
@@ -556,7 +563,15 @@ define_class!(
 
         #[unsafe(method(keyDown:))]
         fn key_down(&self, event: &NSEvent) {
-            let Some(input) = self.editable() else { return };
+            let input = self.editable().or_else(|| {
+                if self.holds_submission()
+                    && matches!(crate::keyboard::named_name(event.keyCode()), Some("Tab" | "Escape"))
+                {
+                    return self.ivars().cx.input.upgrade();
+                }
+                None
+            });
+            let Some(input) = input else { return };
             if self.ivars().group.get().is_some() && !self.allows(Access::Field) {
                 return;
             }
@@ -732,6 +747,14 @@ impl Field {
         {
             self.update(|draft| draft.show(false));
         }
+    }
+
+    fn holds_submission(&self) -> bool {
+        matches!(self.ivars().draft.try_borrow(), Ok(draft) if draft.taken)
+            && self.ivars().cx.input.upgrade().is_some_and(
+                |input| matches!(input.config.try_borrow(), Ok(config) if !config.editable),
+            )
+            && self.allows(Access::Field)
     }
 
     pub(super) fn editable(&self) -> Option<Rc<InputState>> {

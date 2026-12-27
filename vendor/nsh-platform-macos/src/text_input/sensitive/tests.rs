@@ -150,6 +150,7 @@ fn sensitive_take_writes_once_without_trimming_and_masks_even_on_overflow() {
     let marker = " é ";
     for size in [5, 4, 3] {
         field.update(|d| d.fill(marker, None)).0.unwrap();
+        assert!(!field.ivars().draft.borrow().taken);
         field.update(|d| d.show(true));
         field.end_admission();
         let before = field.state();
@@ -165,8 +166,10 @@ fn sensitive_take_writes_once_without_trimming_and_masks_even_on_overflow() {
             assert!(bytes[4..].iter().all(|b| *b == 7));
         }
         assert!(!state.shown && !state.filled);
+        assert!(field.ivars().draft.borrow().taken);
         assert_ne!(state.epoch, before.epoch);
         field.clear();
+        assert!(!field.ivars().draft.borrow().taken);
         assert_eq!(field.state().visit, initial.visit);
         assert!(!field.state().filled);
     }
