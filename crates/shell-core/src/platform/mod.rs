@@ -74,6 +74,8 @@ pub use macos::foreground;
 #[cfg(target_os = "macos")]
 pub use macos::session_id;
 #[cfg(target_os = "macos")]
+pub(crate) use macos::{picked, picked::read as read_picked, picture_path};
+#[cfg(target_os = "macos")]
 pub(crate) use unix::contained;
 #[cfg(target_os = "macos")]
 pub(crate) use unix::instance::{try_acquire_existing_lock, try_acquire_instance_lock};
@@ -85,7 +87,7 @@ pub(crate) use unsupported::PipeClient;
 pub(crate) use unsupported::contained;
 #[cfg(not(any(windows, target_os = "macos")))]
 use unsupported::launch_detached;
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) use unsupported::picked;
 #[cfg(not(any(windows, target_os = "macos")))]
 pub use unsupported::session_id;
@@ -128,6 +130,19 @@ pub(crate) struct ContainedWorker<'a> {
 
 /// Whether this system can cap what a contained worker commits.
 pub(crate) const CAPS_WORKERS: bool = cfg!(windows);
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) use brain_path as picture_path;
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn read_picked<T>(
+    path: &std::path::Path,
+    read: impl FnOnce(&std::fs::File, u64) -> Result<T, crate::attach::SealError>,
+) -> Result<T, crate::attach::SealError> {
+    let (file, len) = picked::open(path)
+        .inspect_err(|error| tracing::warn!(?error, "a picked file wasn't opened"))?;
+    read(&file, len)
+}
 
 /// Whether this system can take a screenshot for a typed message, as the brain's
 /// `DISPLAY_CAPTURE` says of its worker. Known before the brain connects, so where it can't, the

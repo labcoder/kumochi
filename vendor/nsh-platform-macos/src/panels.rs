@@ -7,9 +7,9 @@
 //! takes the panels away with the app, as [`crate::system::clear`] does the
 //! alerts.
 
-use std::cell::RefCell;
+use std::{cell::RefCell, path::PathBuf};
 
-use nsh_core::file_dialog::PickControl;
+use nsh_core::file_dialog::{PickControl, RunningPick};
 use objc2::{Message, msg_send, rc::Retained, runtime::AnyObject};
 use objc2_app_kit::{NSModalResponseCancel, NSWindow};
 
@@ -20,8 +20,23 @@ struct Open {
     surface: u64,
     /// An `NSSavePanel` (or an `NSOpenPanel`).
     panel: Retained<AnyObject>,
-    pick: Option<(PickControl, Retained<NSWindow>)>,
+    pick: Option<Pick>,
     ending: Ending,
+}
+
+pub(crate) type Reply = Result<Option<PathBuf>, String>;
+
+struct Pick {
+    control: PickControl,
+    owner: Retained<NSWindow>,
+    running: RunningPick,
+    presented: bool,
+}
+
+impl Open {
+    fn matches(&self, control: &PickControl) -> bool {
+        matches!(&self.pick, Some(pick) if pick.control == *control)
+    }
 }
 
 pub(crate) enum Action {
@@ -42,6 +57,21 @@ impl Action {
 struct Ending {
     closing: bool,
     after: Option<Action>,
+    answer: Option<Reply>,
+}
+
+impl std::fmt::Debug for Ending {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let answer = self.answer.as_ref().map(|answer| match answer {
+            Ok(Some(_)) => "chosen",
+            Ok(None) => "cancelled",
+            Err(_) => "failed",
+        });
+        f.debug_struct("Ending")
+            .field("closing", &self.closing)
+            .field("answer", &answer)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Ending {
@@ -57,23 +87,31 @@ impl Ending {
             self.after = None;
         }
     }
+
+    fn reply(self) -> Reply {
+        self.answer.filter(|_| !self.closing).unwrap_or(Ok(None))
+    }
 }
 
 thread_local! {
     static OPEN: RefCell<Vec<Open>> = const { RefCell::new(Vec::new()) };
 }
 
-/// `panel` shows for `surface` until [`finished`] or [`close`]. `try_with`
-/// throughout: a surface also drops as the thread ends.
+/// A closing sheet stays registered until detachment. A surface can also drop at thread exit.
 pub(crate) fn track(
     surface: &Surface,
     panel: &AnyObject,
-    pick: Option<(PickControl, Retained<NSWindow>)>,
+    pick: Option<(PickControl, Retained<NSWindow>, RunningPick)>,
 ) {
     let open = Open {
         surface: surface.key(),
         panel: panel.retain(),
-        pick,
+        pick: pick.map(|(control, owner, running)| Pick {
+            control,
+            owner,
+            running,
+            presented: false,
+        }),
         ending: Ending::default(),
     };
     let _ = OPEN.try_with(|o| o.borrow_mut().push(open));
@@ -89,17 +127,63 @@ pub(crate) fn finished(panel: &AnyObject) -> bool {
         let at = open.iter().position(|p| std::ptr::eq(&*p.panel, panel));
         at.map(|at| open.remove(at))
     });
-    let Ok(Some(open)) = taken else {
+    let Ok(Some(mut open)) = taken else {
         return taken.is_err();
     };
-    if let (Some((_, owner)), Some(action)) = (open.pick, open.ending.after) {
-        action.run(&owner);
+    let ours = !open.ending.closing;
+    if let Some(pick) = open.pick {
+        if let Some(action) = open.ending.after.take() {
+            action.run(&pick.owner);
+        }
+        pick.running.finish(open.ending.reply());
     }
-    !open.ending.closing
+    ours
+}
+
+pub(crate) fn current(control: &PickControl) -> Option<(Retained<NSWindow>, bool)> {
+    let (panel, ours) = OPEN.with_borrow(|open| {
+        let entry = open.iter().find(|p| p.matches(control))?;
+        Some((entry.panel.clone(), !entry.ending.closing))
+    })?;
+    Some((panel.downcast().ok()?, ours))
+}
+
+pub(crate) fn answered(control: &PickControl, answer: Reply) {
+    OPEN.with_borrow_mut(|open| {
+        if let Some(entry) = open.iter_mut().find(|p| p.matches(control)) {
+            entry.ending.answer = Some(answer);
+        }
+    });
+    check(control);
+}
+
+fn detached(control: &PickControl) -> bool {
+    let Some((sheet, _)) = current(control) else {
+        return true;
+    };
+    finish_if_detached(&sheet, sheet.sheetParent().is_some())
+}
+
+fn finish_if_detached(panel: &AnyObject, attached: bool) -> bool {
+    if attached {
+        return false;
+    }
+    finished(panel);
+    true
+}
+
+fn check(control: &PickControl) {
+    // The sheet can still be attached as AppKit unwinds. Retry once, never spin on the UI thread.
+    if !detached(control) {
+        let control = control.clone();
+        dispatch2::DispatchQueue::main().exec_async(move || {
+            detached(&control);
+        });
+    }
 }
 
 fn owned_by(open: &Open, owner: &NSWindow) -> bool {
-    matches!(&open.pick, Some((_, w)) if std::ptr::eq(&**w, owner))
+    matches!(&open.pick, Some(pick) if std::ptr::eq(&*pick.owner, owner))
 }
 
 pub(crate) fn after_sheet(owner: &NSWindow, action: Action) {
@@ -124,16 +208,25 @@ pub(crate) fn shown(owner: &NSWindow) {
     })
 }
 
-fn end(owner: &NSWindow, panel: &AnyObject) {
+fn end(owner: &NSWindow, panel: &AnyObject, control: &PickControl) {
     if let Some(sheet) = panel.downcast_ref::<NSWindow>()
         && sheet.sheetParent().as_deref() == Some(owner)
     {
         owner.endSheet_returnCode(sheet, NSModalResponseCancel);
     }
+    check(control);
 }
 
 pub(crate) fn presented(panel: &AnyObject) {
-    close_where(|p| p.ending.closing && std::ptr::eq(&*p.panel, panel));
+    close_where(|p| {
+        if std::ptr::eq(&*p.panel, panel)
+            && let Some(pick) = &mut p.pick
+        {
+            pick.presented = true;
+            return p.ending.closing;
+        }
+        false
+    });
 }
 
 /// The app stopped, or the surface went: close its panels and discard their choices.
@@ -142,7 +235,7 @@ pub(crate) fn close(surface: &Surface) {
 }
 
 pub(crate) fn close_revoked() {
-    close_where(|p| p.pick.as_ref().is_some_and(|(pick, _)| pick.revoked()));
+    close_where(|p| p.pick.as_ref().is_some_and(|pick| pick.control.revoked()));
 }
 
 fn close_where(mut close: impl FnMut(&mut Open) -> bool) {
@@ -153,14 +246,19 @@ fn close_where(mut close: impl FnMut(&mut Open) -> bool) {
                 return true;
             }
             p.ending.request(None);
-            ours.push((p.panel.clone(), p.pick.as_ref().map(|(_, w)| w.clone())));
+            let owner = match &p.pick {
+                Some(pick) if !pick.presented => return true,
+                Some(pick) => Some((pick.owner.clone(), pick.control.clone())),
+                None => None,
+            };
+            ours.push((p.panel.clone(), owner));
             p.pick.is_some()
         });
         ours
     });
     for (panel, owner) in taken.unwrap_or_default() {
-        if let Some(owner) = owner {
-            end(&owner, &panel);
+        if let Some((owner, control)) = owner {
+            end(&owner, &panel, &control);
             continue;
         }
         // SAFETY: AppKit's documented NSSavePanel `cancel:`, on the main
@@ -175,6 +273,54 @@ fn close_where(mut close: impl FnMut(&mut Open) -> bool) {
 mod tests {
     use super::*;
     use objc2_foundation::NSObject;
+
+    #[test]
+    fn debug_omits_the_waiting_path_and_error() {
+        for answer in [
+            Ok(Some(PathBuf::from("private.png"))),
+            Err("private".into()),
+        ] {
+            let ending = Ending {
+                answer: Some(answer),
+                ..Ending::default()
+            };
+            assert!(!format!("{ending:?}").contains("private"));
+        }
+    }
+
+    #[test]
+    fn a_close_cancels_a_waiting_choice_even_if_the_callback_never_ran() {
+        for answer in [None, Some(Ok(Some(PathBuf::from("/choice.png"))))] {
+            let mut ending = Ending {
+                answer,
+                ..Ending::default()
+            };
+            ending.request(Some(Action::Hide));
+            ending.shown();
+            assert_eq!(ending.reply(), Ok(None));
+        }
+    }
+
+    #[test]
+    fn a_sheet_still_attached_after_order_out_retains_its_answer_until_the_next_check() {
+        let panel = NSObject::new().into_super();
+        let answer = Ok(Some(PathBuf::from("/chosen.png")));
+        OPEN.with_borrow_mut(|open| {
+            open.push(Open {
+                surface: 1,
+                panel: panel.clone(),
+                pick: None,
+                ending: Ending {
+                    answer: Some(answer.clone()),
+                    ..Ending::default()
+                },
+            });
+        });
+        assert!(!finish_if_detached(&panel, true));
+        OPEN.with_borrow(|open| assert_eq!(open[0].ending.answer, Some(answer)));
+        assert!(finish_if_detached(&panel, false));
+        assert!(!finished(&panel));
+    }
 
     #[test]
     fn another_cancel_keeps_the_hide_but_showing_again_drops_only_the_hide() {

@@ -456,7 +456,7 @@ impl Shell {
             }
             Input::Pick(input) => self.pick(pick::PickAt::Chat, input),
             Input::Screen(input) => self.screen_input(input),
-            Input::Attach(input) => self.attach_input(input),
+            Input::Attach(input) => self.attach_input(input, now),
             Input::Unlink(slot) => self.chat.0.borrow_mut().unlink(slot),
             Input::Stop(_) | Input::Box(_) | Input::Looked => {}
         }
@@ -853,7 +853,7 @@ impl Shell {
                 };
                 self.drawing_notice(thread)
             });
-        let image = slot.and_then(|slot| m.image_shown(slot, &backing));
+        let image = slot.and_then(|slot| m.image_shown(slot, &backing, self.pick_blocked(&m, now)));
         let app = slot.and_then(|slot| m.compose.boxes.app(slot).cloned());
         let screen = slot.and_then(|_| m.screen_shown(offered));
         let drafts = &m.compose.boxes;

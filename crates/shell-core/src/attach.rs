@@ -28,7 +28,7 @@ pub use worker::{Attachment, SealError, SealWorker, Unread, seal_in_worker};
 // reference machine before activation.
 const SEAL_TIME: Duration = Duration::from_secs(15);
 
-/// Reads and seals the file the user picked, in a worker of the installed brain. Blocking, so never
+/// Reads and seals the file the user picked, in the installed picture worker. Blocking, so never
 /// on the UI thread.
 ///
 /// # Errors
@@ -36,7 +36,7 @@ const SEAL_TIME: Duration = Duration::from_secs(15);
 pub fn seal_picked(path: &Path, ask: &SealAsk) -> Result<Attachment, SealError> {
     let deadline = Instant::now() + SEAL_TIME;
     let exe = std::env::current_exe()
-        .and_then(|exe| crate::platform::brain_path(&exe))
+        .and_then(|exe| crate::platform::picture_path(&exe))
         .map_err(|_| SealError::Unavailable)?;
     seal_file(SealWorker::new(&exe), path, ask.fit, deadline, &ask.cancel)
 }

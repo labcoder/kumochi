@@ -3,6 +3,7 @@
 
 use std::fmt;
 use std::path::PathBuf;
+use std::time::Instant;
 
 use kumochi_protocol::geometry::{DisplayId, ReleasePointer};
 use kumochi_shell_core::attach::{
@@ -32,6 +33,7 @@ pub(crate) enum AttachInput {
 pub(crate) enum FilePicked {
     Cancelled,
     Failed,
+    Lost,
     File(PathBuf),
 }
 
@@ -40,6 +42,7 @@ impl fmt::Debug for FilePicked {
         f.write_str(match self {
             Self::Cancelled => "Cancelled",
             Self::Failed => "Failed",
+            Self::Lost => "Lost",
             Self::File(_) => "File",
         })
     }
@@ -65,6 +68,11 @@ impl SealImage {
     #[cfg(test)]
     pub(crate) fn id_for_tests(&self) -> AttachId {
         self.id
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cancel_for_tests(&self) -> attach::SealCancel {
+        self.ask.cancel.clone()
     }
 }
 
@@ -145,9 +153,13 @@ pub(crate) enum Chip {
 
 impl Model {
     /// What the box shows of `slot`'s image; none where no image can be attached.
-    pub(super) fn image_shown(&self, slot: SlotKey, now: &attach::Context) -> Option<ImageShown> {
+    pub(super) fn image_shown(
+        &self,
+        slot: SlotKey,
+        now: &attach::Context,
+        off: Option<NoPick>,
+    ) -> Option<ImageShown> {
         let attached = &self.compose.attached;
-        let screen = (self.compose.included()).map(|_| NoPick::Screen);
         attached.offered().then(|| ImageShown {
             chip: attached.shown(slot).map(|(id, shown)| {
                 let chip = match shown {
@@ -158,7 +170,7 @@ impl Model {
                 (id, chip)
             }),
             picking: attached.picking(),
-            off: screen.or_else(|| attached.pickable(now).err()),
+            off: off.or_else(|| attached.pickable(now).err()),
             press: attached.press(slot, now),
         })
     }
@@ -170,7 +182,18 @@ impl Shell {
         self.chat.0.borrow().compose.attached.picking()
     }
 
-    pub(super) fn attach_input(&mut self, input: AttachInput) {
+    pub(in crate::platform::shell) fn images_quit(&mut self) {
+        self.chat.0.borrow_mut().compose.attached = attach::Attachments::default();
+    }
+
+    pub(super) fn pick_blocked(&self, m: &Model, now: Instant) -> Option<NoPick> {
+        m.compose
+            .included()
+            .map(|_| NoPick::Screen)
+            .or_else(|| self.capture.blocks_picker(now).then_some(NoPick::Preparing))
+    }
+
+    pub(super) fn attach_input(&mut self, input: AttachInput, at: Instant) {
         let mut m = self.chat.0.borrow_mut();
         if !m.compose.attached.offered() {
             return;
@@ -178,7 +201,7 @@ impl Shell {
         match input {
             AttachInput::Choose { slot, over } => {
                 let now = self.attach_now(&m);
-                if m.compose.included().is_none()
+                if self.pick_blocked(&m, at).is_none()
                     && let Some(id) = m.compose.attached.pick(slot, over, &now)
                 {
                     m.attach_changed(slot);
@@ -200,6 +223,10 @@ impl Shell {
         let picked = match &answer {
             FilePicked::Cancelled => attach::Picked::Cancelled,
             FilePicked::Failed => attach::Picked::Failed,
+            FilePicked::Lost => {
+                self.capture.route_lost();
+                attach::Picked::Failed
+            }
             FilePicked::File(path) => attach::Picked::File(path),
         };
         let ask = m.compose.attached.picked(id, picked, &now);

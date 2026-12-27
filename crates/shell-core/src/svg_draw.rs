@@ -27,12 +27,12 @@ const LOOK: Duration = Duration::from_millis(10);
 /// The shell's one drawing worker.
 static SLOT: Slot = Slot::new();
 
-/// The executable a drawing worker runs from: the brain the shell starts.
+/// The executable a drawing worker runs from.
 ///
 /// # Errors
-/// This process can't name its own executable, or on a Mac no bundle holds the brain.
+/// This process can't name its own executable, or on a Mac it isn't in a bundle.
 pub fn worker_exe() -> io::Result<PathBuf> {
-    crate::platform::brain_path(&std::env::current_exe()?)
+    crate::platform::picture_path(&std::env::current_exe()?)
 }
 
 /// Why a drawing gave no picture, so its source stays code. It carries no source or pixel.
