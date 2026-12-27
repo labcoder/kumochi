@@ -754,8 +754,9 @@ its own switch lives.
 
 - The platform's `Login` trait owns the entry. On Windows (`platform/windows/login.rs`) it is the
   per-user Run value, named for the edition (`ProductIdentity::display_name`, so a Dev build
-  never touches an installed Kumochi) and holding this executable's quoted path, read with Task
-  Manager's Startup apps record of it (`login_state`). On the Mac (`platform/macos/login.rs`) it
+  never touches an installed Kumochi) and holding this executable's quoted path, read in any
+  letter case with Task Manager's Startup apps record of it (`login_state`). Setup writes the same
+  value for a new install ([release builds](release.md#windows-installer)). On the Mac (`platform/macos/login.rs`) it
   is NativeShell's `LoginItem`, `SMAppService.mainApp`, whose approval wait in System Settings'
   Login Items reads as `OffInStartupApps`. A signed Dev bundle on macOS 26.5 showed registering
   and removing: registering needs no approval and makes macOS post its own "Login Item Added"

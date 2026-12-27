@@ -651,6 +651,7 @@ fn a_revoke_after_encoding_drops_the_held_pcm_and_the_writer_moves_on() {
         },
     };
     let queued = SessionIo {
+        key_sealer: None,
         link: Weak::new(),
         tuning: ShellTuning::default(),
         queued: true,

@@ -68,6 +68,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<PathBuf> {
 }
 
 fn package(root: &Path, output: &Path) -> Result<Sizes> {
+    let symbols = crate::symbols::create(output)?;
     let mut args = vec!["build", "--locked", "--release", "--target", TARGET];
     args.extend(
         SHIPPED_PACKAGES
@@ -81,12 +82,14 @@ fn package(root: &Path, output: &Path) -> Result<Sizes> {
     let status = Command::new(cargo)
         .current_dir(root)
         .args(shipped.args())
+        .args(crate::symbols::PROFILE)
         .arg("--target-dir")
         .arg(&cache)
         .status()
         .context("running the Windows release build")?;
     ensure!(status.success(), "Windows release build failed: {status}");
-    let staged = stage(&cache.join(TARGET).join("release"), root, output)?;
+    let images = cache.join(TARGET).join("release");
+    let staged = stage(&images, root, output)?;
     let dumpbin = dumpbin()?;
     for (_, name) in IMAGES {
         let listing = Command::new(&dumpbin)
@@ -97,6 +100,8 @@ fn package(root: &Path, output: &Path) -> Result<Sizes> {
         ensure!(listing.status.success(), "dumpbin failed for {name}");
         crate::windows_imports::check(name, &String::from_utf8_lossy(&listing.stdout))?;
     }
+    let pairs = IMAGES.map(|(built, name)| (images.join(built), output.join(name)));
+    crate::symbols::archive(&symbols, pairs)?;
 
     let installer = format!("{DISPLAY_NAME}-Setup.exe");
     let status = Command::new("makensis.exe")
@@ -107,6 +112,12 @@ fn package(root: &Path, output: &Path) -> Result<Sizes> {
         .arg(format!("/DSHELL_EXE={SHELL_EXE}"))
         .arg(format!("/DBRAIN_EXE={BRAIN_EXE}"))
         .arg(format!("/DFORGET_CONTAINERS_ARG={FORGET_CONTAINERS_ARG}"))
+        .arg(format!("/DPAYLOAD_BYTES={staged}"))
+        .arg(format!("/DVERSION={}", env!("CARGO_PKG_VERSION")))
+        .arg(format!(
+            "/DAPP_ID={}",
+            ProductIdentity::RELEASE.shell_app_id
+        ))
         .arg(root.join("xtask/windows/installer.nsi"))
         .status()
         .context("running the NSIS compiler")?;
@@ -117,6 +128,38 @@ fn package(root: &Path, output: &Path) -> Result<Sizes> {
         voice_natives: NATIVE_FILES.iter().map(|file| file.bytes).sum(),
         voice_models: VoicePart::SpeechInput.files().map(|file| file.bytes).sum(),
     })
+}
+
+pub(crate) fn copy_symbols(built: &Path, exe: &Path) -> Result<(String, String)> {
+    use crate::platform::symbol_index;
+
+    let image = symbol_index(exe)?;
+    let end = image
+        .pdbfile
+        .iter()
+        .position(|&c| c == 0)
+        .context("unterminated PDB name")?;
+    let name = String::from_utf16(&image.pdbfile[..end])?;
+    let expected = built
+        .with_extension("pdb")
+        .file_name()
+        .context("missing PDB name")?
+        .to_string_lossy()
+        .replace('-', "_");
+    ensure!(
+        name == expected,
+        "expected only Cargo's PDB basename in the executable"
+    );
+    let saved = exe.with_file_name(&name);
+    fs::copy(built.with_file_name(name), &saved).context("saving Cargo's PDB")?;
+    let pdb = symbol_index(&saved)?;
+    ensure!(
+        image.guid.to_u128() != 0 && image.age != 0,
+        "missing CodeView identity"
+    );
+    Ok([image, pdb]
+        .map(|index| format!("{:032X}-{} ({TARGET})", index.guid.to_u128(), index.age))
+        .into())
 }
 
 fn dumpbin() -> Result<PathBuf> {
@@ -220,7 +263,7 @@ mod tests {
         let steps = [
             "!insertmacro Payload RemoveFile",
             "ReadRegStr $3 HKCU \"${RUN_KEY}\" \"${PRODUCT_NAME}\"",
-            "StrCmpS $3 '\"$INSTDIR\\${SHELL_EXE}\"' 0 kept",
+            "!insertmacro SamePath '\"$INSTDIR\\${SHELL_EXE}\"' kept",
             "DeleteRegValue HKCU \"${RUN_KEY}\" \"${PRODUCT_NAME}\"",
             "kept:",
         ];
@@ -229,7 +272,48 @@ mod tests {
             line.unwrap_or_else(|| panic!("no {step}"))
         });
         assert!(found.is_sorted(), "{found:?}");
-        assert_eq!(script.matches("DeleteReg").count(), 1);
+        assert_eq!(script.matches("DeleteRegValue").count(), 1);
+    }
+
+    /// The button in Installed apps runs Uninstall.exe, so it goes once the program has and before
+    /// that does.
+    #[test]
+    fn uninstall_removes_its_entry_before_the_uninstaller_it_runs() {
+        let script = include_str!("../windows/installer.nsi");
+        let (_, uninstall) = script
+            .split_once("Section \"Uninstall\"")
+            .expect("the uninstaller's section");
+        let found = [
+            "!insertmacro Payload RemoveFile",
+            "DeleteRegKey HKCU \"${ENTRY_KEY}\"",
+            r#"Delete "$INSTDIR\${UNINSTALL_EXE}""#,
+            r#"Delete "$INSTDIR\${INSTALL_RECORD}""#,
+        ]
+        .map(|step| uninstall.find(step).unwrap_or_else(|| panic!("no {step}")));
+        assert!(found.is_sorted(), "{found:?}");
+    }
+
+    /// Setup writes the startup entry as the shell writes it and nothing else but its own entry in
+    /// Installed apps, and starts no program: an uninstaller it ran would take the user's
+    /// connections with it.
+    #[test]
+    fn setup_writes_only_its_two_entries_and_starts_no_program() {
+        let script = include_str!("../windows/installer.nsi");
+        let entry =
+            "WriteRegStr HKCU \"${RUN_KEY}\" \"${PRODUCT_NAME}\" '\"$INSTDIR\\${SHELL_EXE}\"'";
+        assert!(script.lines().any(|line| line.trim() == entry));
+        assert!(
+            script
+                .lines()
+                .map(str::trim)
+                .filter(|line| line.starts_with("WriteReg") || line.starts_with("DeleteRegKey"))
+                .all(|line| line == entry || line.contains(" HKCU \"${ENTRY_KEY}\""))
+        );
+        let (setup, _) = script
+            .split_once("Section \"Uninstall\"")
+            .expect("the uninstaller's section");
+        let starts = |line: &str| line.trim().starts_with("Exec");
+        assert!(!setup.lines().any(starts), "Setup starts a program");
     }
 
     /// Installed core counts every staged file once: both images and each document. The shell is

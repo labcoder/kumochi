@@ -72,6 +72,7 @@ pub(crate) fn connect_with<Exit: FnMut() -> Option<i32>>(
 ) -> Result<Connection, LinkError> {
     let attempt = Some(deadline);
     let mut launched: Option<Exit> = None;
+    let mut exited = false;
     loop {
         check_attempt(attempt)?;
         let error = match handshake(attempt) {
@@ -88,6 +89,7 @@ pub(crate) fn connect_with<Exit: FnMut() -> Option<i32>>(
             Err(LinkError::NoBrain) if launched.is_none() => {
                 check_attempt(attempt)?;
                 launched = Some(launch().map_err(LinkError::Launch)?);
+                exited = false;
                 continue;
             }
             // That brain exits by itself; start ours once its pipe is gone.
@@ -102,12 +104,12 @@ pub(crate) fn connect_with<Exit: FnMut() -> Option<i32>>(
         };
         // Our brain refused by its exit code, such as a busy profile or a full store; no retry
         // changes that.
-        if let Some(refused) = launched
-            .as_mut()
-            .and_then(|exit| exit())
-            .and_then(LinkError::exited)
-        {
-            return Err(refused);
+        if !exited && let Some(code) = launched.as_mut().and_then(|exit| exit()) {
+            exited = true;
+            tracing::info!(target: LINK_LOG_TARGET, code = format_args!("{code:#010x}"), "brain exited during startup");
+            if let Some(refused) = LinkError::exited(code) {
+                return Err(refused);
+            }
         }
         // A brain we started is kept so it can be told to quit; otherwise nothing waits on us.
         if quitting() && launched.is_none() {
@@ -133,7 +135,12 @@ fn handshake(
     text_metrics: impl FnOnce() -> DrawingText,
 ) -> Result<Connection, LinkError> {
     let open_control = || {
-        let control = open(&Pipe::Control.name(session), brain, attempt)?;
+        let control = open_for(
+            &Pipe::Control.name(session),
+            brain,
+            attempt,
+            Server::Control,
+        )?;
         // A brain that hangs mid-handshake must not hang the shell with it.
         control.set_timeout(Some(HANDSHAKE_TIMEOUT));
         Ok(control)
@@ -203,14 +210,22 @@ pub(crate) fn open(
     brain: &Path,
     attempt: Option<Instant>,
 ) -> Result<PipeClient, LinkError> {
-    open_if(name, brain, attempt, |_| Ok(()))
+    open_for(name, brain, attempt, Server::Ordinary)
 }
 
-pub(super) fn open_if(
+#[derive(Clone, Copy)]
+pub(super) enum Server {
+    Ordinary,
+    Control,
+    #[cfg(windows)]
+    Gate(u32),
+}
+
+pub(super) fn open_for(
     name: &str,
     brain: &Path,
     attempt: Option<Instant>,
-    check: impl FnOnce(&PipeClient) -> Result<(), LinkError>,
+    server: Server,
 ) -> Result<PipeClient, LinkError> {
     check_attempt(attempt)?;
     let pipe = PipeClient::open(name).map_err(|error| match error.raw_os_error() {
@@ -219,9 +234,22 @@ pub(super) fn open_if(
         _ => LinkError::Io(error),
     })?;
     check_attempt(attempt)?;
-    check(&pipe)?;
-    let server = pipe.server_image().map_err(LinkError::Io)?;
-    if !server.as_os_str().eq_ignore_ascii_case(brain.as_os_str()) {
+    #[cfg(windows)]
+    let mut pipe = pipe;
+    let image = match server {
+        #[cfg(windows)]
+        Server::Gate(pid) => {
+            super::gate::gate_server(&pipe, pid)?;
+            pipe.server_image()
+        }
+        #[cfg(windows)]
+        Server::Control if crate::platform::key_sealer::KeySealer::ENABLED => {
+            pipe.key_server_image()
+        }
+        Server::Ordinary | Server::Control => pipe.server_image(),
+    }
+    .map_err(LinkError::Io)?;
+    if !image.as_os_str().eq_ignore_ascii_case(brain.as_os_str()) {
         return Err(LinkError::NotOurBrain);
     }
     check_attempt(attempt)?;

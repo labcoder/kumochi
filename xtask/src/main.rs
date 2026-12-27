@@ -39,6 +39,8 @@ mod session;
 mod slice2;
 #[cfg(windows)]
 mod stage_nsh;
+#[cfg(any(windows, target_os = "macos"))]
+mod symbols;
 mod vendor;
 #[cfg(windows)]
 mod voice_assets;

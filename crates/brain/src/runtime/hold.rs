@@ -520,6 +520,13 @@ pub(super) async fn next(holds: &mut Holds) -> Event {
 
 impl Brain {
     pub(crate) fn connected_shell(&mut self, peer: ShellProcess) {
+        self.key_opener = if self.account.connections.replacement.local_recovery()
+            && !kumochi_protocol::constants::SCOPED_GATE
+        {
+            peer.key_opener()
+        } else {
+            None
+        };
         self.holds.connected(peer);
     }
 

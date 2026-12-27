@@ -5,6 +5,47 @@ The workspace `rust-version` is the minimum supported compiler, not the release
 build pin. Validate a pin change with the normal CI checks and a locked Windows
 release build of the shell and brain.
 
+## Private symbols
+
+`package-windows` and `mac-bundle --beta` need **two new directories**. Given
+`--out target/beta` on Mac or `target/beta` on Windows, the second is
+`target/beta.symbols`. Choose a local parent outside any sync service.
+Windows creates the symbols directory with the parent's default permissions;
+Mac creates it with mode `0700`. Both refuse existing directories before building.
+Keep that sibling on the release machine for as long as anyone runs the build,
+including across `cargo clean` (move it out of `target` first). Treat failed runs
+as incomplete and retry with a fresh name.
+
+Only those two packaging commands ask Cargo for separate line tables
+(`profile.release.debug="line-tables-only"` and `profile.release.split-debuginfo="packed"`).
+Ordinary `--release` builds skip them. Cargo still strips the executables. The task
+saves copies of the staged executables with their PDBs (Windows) or dSYMs (Mac),
+checks the copies and writes `index.txt` last. It refuses mismatched or missing
+symbols. Neither Setup nor the app bundle contains the archive. Don't distribute
+it: it can name local source paths. Kumochi uploads no symbols or panic records.
+
+### Reading a panic record offline
+
+A tester can read and share just `shell-panic.txt` or `brain-panic.txt` from
+`logs`. No dump, whole log folder or symbol download is needed. `at=` already
+names the panic site when available. For the callers, match `build=`, platform,
+architecture, role and **`image=`** against the archive. A rebuild of the same
+commit is not a substitute. Without an exact match, don't guess.
+
+Each `stack` value is a hexadecimal return offset. Subtract one byte to land
+inside the calling instruction. For example, for `1234`:
+
+- Windows: match the CodeView GUID and decimal age. With the PDB beside the saved
+  executable, run `llvm-symbolizer --obj=kumochi.exe --relative-address 0x1233`
+  in the archive (use `kumochid.exe` for the brain).
+- Mac: match the Mach-O UUID and slice. Add the saved executable's `__TEXT`
+  `vmaddr` from `otool -l kumochi`. For `0x100000000` on Apple silicon, run
+  `dwarfdump --lookup 0x100001233 kumochi-nsh.dSYM` (use `kumochid.dSYM` for the
+  brain). Check `Line info` for the inlined call site; `atos` can show only the
+  enclosing function.
+
+Optimizations can inline or remove frames, and not every address has a source line.
+
 ## Windows installer
 
 On Windows, unpack the [NSIS 3.13 portable ZIP](https://sourceforge.net/projects/nsis/files/NSIS%203/3.13/nsis-3.13.zip/download)
@@ -50,8 +91,31 @@ shaders and the drawing renderer, compile with Windows' FXC (`d3dcompiler_47.dll
 
 Setup is unsigned and needs no elevation. It installs into a new directory under
 the current user's `LocalAppData\Programs` by default; choose another new directory
-for a rehearsal. If Setup fails after creating the directory, it can leave an
-incomplete installation there; use a new directory to retry.
+for a rehearsal. A silent install takes another folder with `/D=`, last on the line and without
+quotes: it must be a full path on a drive that exists, or NSIS uses the folder it would
+have suggested instead: the one Installed apps names, or the default.
+
+Setup also updates or repairs its own copy, and refuses any other folder that isn't empty. A folder is its
+own when `Kumochi.install.ini` there names exactly that folder; a copy from a Setup before this
+record held the account's data folder counts as someone else's. If that data folder isn't the
+current account's, Setup and Uninstall both refuse. Browse adds `\Kumochi` to a chosen folder, which a
+new install needs; if that folder is itself a copy, Setup updates it instead.
+
+1. A new install writes its record first, so Setup can finish one that was stopped.
+2. Every new file goes into a `Kumochi.update` subfolder, and their total size must match what was
+   packaged. Setup removes only its own file names there, and refuses a link, another copy or a folder
+   that still holds something else.
+3. An update asks to close Kumochi if `kumochi.exe` or `kumochid.exe` can't be opened for writing. This is
+   a check, not a lock: starting Kumochi right after it can still stop step 4.
+4. Each new file replaces the old one with a rename.
+
+If anything fails before step 4, such as a full disk, the old copy is untouched, and a new install takes
+its record and folder away; the record stays while something holds a staged file, so the next Setup can
+finish. If step 4 stops
+partway, the shell and brain can be of two builds, which refuse each other at the handshake: running
+Setup again on the same folder repairs that. Setup never runs `Uninstall.exe`, and neither may an
+updater: moving to a new version must not remove what an uninstall removes.
+
 Run `Uninstall.exe` from the installation directory to remove
 the files Setup owns. The uninstaller refuses an absent or mismatched install
 record and leaves unrelated files in place. Before it removes the brain it runs
@@ -60,18 +124,33 @@ record and leaves unrelated files in place. Before it removes the brain it runs
 as a record and a folder under `LocalAppData\Packages`, outside the installation; they
 hold no user data, and the next worker to start makes its own again, so a second
 installed copy loses nothing. If that fails, or the brain is missing, the files still
-go, and Uninstall says so and exits with 2. Neither command opens Kumochi, registers a
-shortcut, or changes a user's settings, chats or credentials.
+go, and Uninstall says so and exits with 2. That is the code of the copy of itself that `Uninstall.exe`
+starts and doesn't wait for, so whoever starts `Uninstall.exe` sees 0. Neither command
+opens Kumochi or changes a user's chats or credentials.
 
-**Open when Windows starts** in Settings adds a value to the user's `Run` key. Once the files are gone,
-Uninstall deletes that value only if it names this copy's `kumochi.exe`, so another copy keeps its own.
+A new install adds Kumochi to the Start menu and to Windows' Installed apps, both for the current account
+only. The shortcut carries the app ID the shell gives its windows (`ProductIdentity::shell_app_id`).
+Installed apps shows the workspace's version and the installed core's size, and its **Uninstall** runs
+`Uninstall.exe`. Its `InstallLocation` is the folder Setup suggests next time, and says which copy owns
+both entries: a new install takes them over, an update refreshes only its own copy's and never brings back
+a removed shortcut, and Uninstall removes only its own copy's. If Windows refuses one, the install still
+succeeds. Uninstall removes the entry in Installed apps once the program's files are gone and before
+`Uninstall.exe`, so its button never outlives the uninstaller. If Windows refuses that, `Uninstall.exe`
+and the install record stay for a second try.
+
+**Open when Windows starts** is a value of the user's `Run` key, the setting's only record. A new install
+adds it, exactly as the switch in Settings does. If Windows refuses it, or Startup apps has Kumochi turned
+off, Kumochi doesn't open and the switch says so. An update or repair never reads or changes it, so it
+keeps the user's choice. An uninstall loses that choice, so installing again turns it on. Once the
+files are gone, Uninstall deletes the value only if it names this copy's `kumochi.exe`, so another copy
+keeps its own. Neither touches Task Manager's record of the user's choice (`StartupApproved`).
 
 The installer uses NSIS's [Zlib-licensed core and System plug-in, and its bzip2 compressor](https://nsis.sourceforge.io/License)
 under the bzip2 license; their notice is the `nsis` entry in `third-party.txt`, and `cargo xtask notices`
 fails if Setup's compressor changes without a new license review. NSIS's LZMA compressor is
 CPL-1.0, which Kumochi doesn't ship.
-System calls Windows to claim the new directory atomically and compare the installed
-path exactly before deleting files. The compiler itself does not ship. This is not an invitation
+System calls Windows to claim the new directory atomically, compare the installed
+path exactly before replacing or deleting files, and replace each one. The compiler itself does not ship. This is not an invitation
 package: the [voice DLL license and native checks](voice-natives.md) must be closed
 before those DLLs can be added, and model weights are never bundled. Profile
 provisioning, uninstall data choices, signing and updates are separate work.

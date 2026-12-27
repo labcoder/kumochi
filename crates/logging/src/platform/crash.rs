@@ -23,6 +23,7 @@ pub(super) struct Recorder {
     role: PanicFile,
     system: String,
     image: native::Image,
+    symbols: Option<String>,
     started: AtomicBool,
 }
 
@@ -36,10 +37,12 @@ impl Recorder {
             constants::BRAIN_LOG => PanicFile::Brain,
             _ => return None,
         };
+        let image = native::Image::current();
         Some(Self {
             role,
             system: native::version(),
-            image: native::Image::current(),
+            symbols: image.symbols(),
+            image,
             started: AtomicBool::new(false),
         })
     }
@@ -76,6 +79,9 @@ impl Recorder {
             self.system,
             std::env::consts::ARCH
         )?;
+        if let Some(id) = &self.symbols {
+            writeln!(out, "image={id}")?;
+        }
         if let Some(at) = at {
             writeln!(out, "at={}:{}", super::source(at.file()), at.line())?;
         }

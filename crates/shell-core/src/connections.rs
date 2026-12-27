@@ -270,6 +270,9 @@ impl Connections {
         mut send: impl FnMut(ControlToBrain) -> bool,
     ) -> Option<KeyWriteJob> {
         match event {
+            LinkEvent::Connected(session) if self.session == Some(session.generation()) => {
+                self.admit_key_entry(session);
+            }
             LinkEvent::Account { generation, view } if self.session == Some(*generation) => {
                 self.chatgpt
                     .receive(self.session, *generation, view.clone());

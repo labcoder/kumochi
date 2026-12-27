@@ -20,6 +20,7 @@ use windows::Win32::Foundation::{
     UNICODE_STRING, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::System::Diagnostics::Debug::{SYMSRV_INDEX_INFOW, SymSrvGetFileIndexInfoW};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
@@ -33,7 +34,7 @@ use windows::Win32::System::WindowsProgramming::{QueryProcessCycleTime, QueryThr
 use windows::Win32::UI::Shell::{
     CommandLineToArgvW, FOLDERID_LocalAppData, KF_FLAG_DEFAULT, SHGetKnownFolderPath,
 };
-use windows::core::{PCWSTR, PWSTR};
+use windows::core::{HSTRING, PCWSTR, PWSTR};
 
 use crate::hermetic::Folders;
 
@@ -45,6 +46,18 @@ pub(crate) mod input_session;
 mod job;
 
 pub(crate) use job::{Held, Job};
+
+/// Only the single-threaded packaging task calls `DbgHelp`, on a local PE or PDB.
+pub(crate) fn symbol_index(path: &Path) -> Result<SYMSRV_INDEX_INFOW> {
+    let mut index = SYMSRV_INDEX_INFOW {
+        sizeofstruct: u32::try_from(size_of::<SYMSRV_INDEX_INFOW>())?,
+        ..Default::default()
+    };
+    // SAFETY: the terminated path lives through the call and index is a sized writable output.
+    unsafe { SymSrvGetFileIndexInfoW(&HSTRING::from(path), &raw mut index, 0) }
+        .with_context(|| format!("reading symbol identity of {}", path.display()))?;
+    Ok(index)
+}
 
 #[derive(Debug)]
 pub(crate) struct Entry {

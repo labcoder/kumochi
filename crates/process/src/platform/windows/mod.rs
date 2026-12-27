@@ -9,6 +9,7 @@ mod container;
 mod dump;
 mod env;
 mod job;
+mod logon;
 
 pub use container::Container;
 pub use dump::DumpExclusion;
@@ -16,6 +17,7 @@ pub use env::{environment_block, system_env};
 #[cfg(target_arch = "x86_64")]
 pub use job::own_process_limit;
 pub use job::{AttributeList, Helper, Job, size_u32};
+pub use logon::SameLogon;
 
 /// Opens process `pid` with `rights`.
 ///

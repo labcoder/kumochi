@@ -95,6 +95,11 @@ back to uncontained workers.
 
 ## The NativeShell shell's exit codes
 
+When the Windows brain observes a shell exit, it logs the hexadecimal code, including for a
+relaunch that ends before connecting. The Windows shell can log a brain exit code only for a
+brain it starts and sees exit during connection. The Mac shell logs the code or signal when it
+reaps its brain. These are observations, not crash diagnoses, and don't create panic records.
+
 `kumochi-nsh` ([shell-nsh.md](shell-nsh.md)) starts or is relaunched by a brain only when it is staged beside one as its shell.
 
 | Exit | When |
@@ -324,6 +329,11 @@ Use copied verdicts and release all watch borrows before teardown, especially be
 the last `ShellProcess`. A borrow holds the watch read lock and can
 block publication while teardown joins the publisher. Keep that join off the async dispatcher
 and deadline-critical paths, and test retirement racing with publication.
+
+For dormant [verified key entry](accounts.md), `kumochi-process` checks both Windows
+process tokens at admission using the peer handle from the image check. It retains only
+the same-logon verdict. The shell drops the process handle; the brain still needs its
+shell handle to watch for exit. This adds no handshake or authority over the peer.
 
 Each process starts its scene dropper before accepting scene data and fails startup if the
 thread cannot start. Retirement never joins that thread from the shell's UI.
