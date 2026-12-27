@@ -190,7 +190,7 @@ impl Shell {
         m.compose
             .included()
             .map(|_| NoPick::Screen)
-            .or_else(|| self.capture.blocks_picker(now).then_some(NoPick::Preparing))
+            .or_else(|| self.capture.blocks_picker(now).then_some(NoPick::Capturing))
     }
 
     pub(super) fn attach_input(&mut self, input: AttachInput, at: Instant) {

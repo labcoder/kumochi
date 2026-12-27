@@ -66,6 +66,7 @@ fn editing_the_open_file_or_linking_its_parent_invalidates_the_read() {
     fs::create_dir(&folder).unwrap();
     let path = folder.join("chosen");
     fs::write(&path, b"before").unwrap();
+    let modified = fs::metadata(&path).unwrap().modified().unwrap();
     let changed = Err(SealError::Unreadable(Unread::Changed));
     assert_eq!(
         intake(&path, || {
@@ -74,8 +75,9 @@ fn editing_the_open_file_or_linking_its_parent_invalidates_the_read() {
                 .write(true)
                 .open(&path)
                 .unwrap()
-                .set_modified(std::time::SystemTime::UNIX_EPOCH)
+                .set_modified(modified)
                 .unwrap();
+            assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), modified);
         }),
         changed
     );
@@ -96,13 +98,43 @@ fn links_and_non_files_never_reach_the_reader() {
     let linked = root.join("linked");
     fs::write(&path, b"file").unwrap();
     symlink(&path, &linked).unwrap();
-    fs::hard_link(&path, root.join("other")).unwrap();
-    for name in [&path, &linked, &root] {
+    symlink(&root, root.join("folder")).unwrap();
+    for name in [&linked, &root.join("folder/chosen")] {
         assert_eq!(
             intake(name, || panic!("no read")),
-            Err(SealError::Unreadable(Unread::NotAFile))
+            Err(SealError::Unreadable(Unread::Linked))
         );
     }
+    fs::hard_link(&path, root.join("other")).unwrap();
+    assert_eq!(
+        intake(&path, || panic!("no read")),
+        Err(SealError::Unreadable(Unread::Linked))
+    );
+    assert_eq!(
+        intake(&root, || panic!("no read")),
+        Err(SealError::Unreadable(Unread::NotAFile))
+    );
+}
+
+#[test]
+fn a_local_folder_does_not_vouch_for_the_volume_of_the_open_image() {
+    let dir = crate::scratch::dir("pick-volume");
+    let path = dir.canonicalize().unwrap().join("chosen");
+    fs::write(&path, b"here").unwrap();
+    let inode = fs::metadata(&path).unwrap().st_ino();
+    let result = thread::spawn(move || {
+        read_with_volume::<()>(
+            &path,
+            |file| {
+                assert_eq!(file.metadata().unwrap().st_ino(), inode);
+                Ok(0)
+            },
+            |_, _| panic!("no read"),
+        )
+    })
+    .join()
+    .unwrap();
+    assert_eq!(result, Err(SealError::Unreadable(Unread::NotHere)));
 }
 
 #[test]

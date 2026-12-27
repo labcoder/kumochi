@@ -1,6 +1,7 @@
 //! The same content and focus targets mounted in the panel and in the normal window.
 
 use std::cell::RefCell;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -44,6 +45,25 @@ use crate::words::catalog;
 
 /// What the file window offers. The worker decides by the bytes, whatever the name says.
 const IMAGE_FILES: [&str; 5] = ["png", "jpg", "jpeg", "gif", "webp"];
+
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "the native pick's retirement bit"
+)]
+fn file_picker_reply(retired: bool, reply: Result<Option<PathBuf>, String>) -> FilePicked {
+    match reply {
+        _ if !retired => {
+            tracing::warn!("image picker did not retire; screenshots disabled until restart");
+            FilePicked::Lost
+        }
+        Ok(Some(path)) => FilePicked::File(path),
+        Ok(None) => FilePicked::Cancelled,
+        Err(_) => {
+            tracing::warn!("the image file window didn't open");
+            FilePicked::Failed
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct ViewState {
@@ -169,15 +189,8 @@ impl ViewState {
                 None => FilePicked::Failed,
                 Some(picked) => {
                     let control = picked.control();
-                    match picked.await {
-                        _ if !control.retired() => FilePicked::Lost,
-                        Ok(Some(path)) => FilePicked::File(path),
-                        Ok(None) => FilePicked::Cancelled,
-                        Err(_) => {
-                            tracing::warn!("the image file window didn't open");
-                            FilePicked::Failed
-                        }
-                    }
+                    let reply = picked.await;
+                    file_picker_reply(control.retired(), reply)
                 }
             };
             natives

@@ -582,7 +582,7 @@ impl Pictures {
     }
 }
 
-/// Draws in the brain's contained worker, or None when this shell can't name the brain.
+/// Draws in the contained picture worker, or None when this shell can't name it.
 pub(super) fn in_worker() -> Option<Draw> {
     worker_exe().ok().map(drawing)
 }

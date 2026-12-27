@@ -37,12 +37,22 @@ pub(crate) fn read<T>(
     path: &Path,
     read: impl FnOnce(&File, u64) -> Result<T, SealError>,
 ) -> Result<T, SealError> {
+    read_with_volume(path, volume_flags, read)
+}
+
+fn read_with_volume<T>(
+    path: &Path,
+    volume: impl FnOnce(&File) -> Result<u32, Unread>,
+    read: impl FnOnce(&File, u64) -> Result<T, SealError>,
+) -> Result<T, SealError> {
     disable_downloads().map_err(SealError::Unreadable)?;
-    let (file, before) = clip::open_checked(path).map_err(SealError::Unreadable)?;
+    let (file, before) = clip::open_checked(path, Unread::Linked).map_err(SealError::Unreadable)?;
     if before.st_nlink() != 1 {
-        return Err(SealError::Unreadable(Unread::NotAFile));
+        return Err(SealError::Unreadable(Unread::Linked));
     }
-    local_volume(&file).map_err(SealError::Unreadable)?;
+    volume(&file)
+        .and_then(clip::local)
+        .map_err(SealError::Unreadable)?;
     let bytes = read(&file, before.len())?;
     // Unlike Windows' read-only share, a Mac open cannot exclude writers. Recheck both identities.
     if !same_name(path, &before)
@@ -63,14 +73,14 @@ pub(crate) fn read<T>(
     Ok(bytes)
 }
 
-fn local_volume(file: &File) -> Result<(), Unread> {
+fn volume_flags(file: &File) -> Result<u32, Unread> {
     let mut volume = MaybeUninit::uninit();
     // SAFETY: the file owns this descriptor and the output lasts through the call.
     if unsafe { libc::fstatfs(file.as_raw_fd(), volume.as_mut_ptr()) } != 0 {
         return Err(Unread::Failed);
     }
     // SAFETY: a successful fstatfs initialized the volume.
-    clip::local(unsafe { volume.assume_init() }.f_flags)
+    Ok(unsafe { volume.assume_init() }.f_flags)
 }
 
 fn same_name(path: &Path, before: &Metadata) -> bool {
