@@ -113,6 +113,8 @@ fn key_panel(opening: u64, window: &NSWindow, mtm: MainThreadMarker) -> bool {
 /// What holds the keyboard as the panel's opening is checked.
 #[derive(Clone, Copy)]
 struct Keyboard {
+    /// The panel has a sheet, even if a different app is in front.
+    sheet: bool,
     /// The panel is key.
     panel: bool,
     /// Another of this app's windows is key, or this app is in front.
@@ -122,8 +124,8 @@ struct Keyboard {
 }
 
 impl Keyboard {
-    fn location(self, sheet: bool) -> Location {
-        if sheet {
+    fn location(self) -> Location {
+        if self.sheet {
             Location::Transient
         } else if self.panel {
             Location::Panel
@@ -328,12 +330,13 @@ impl crate::platform::Panels for super::Mac {
         let own = key.is_some_and(|key| key != window)
             || front.as_ref() == Some(&NSRunningApplication::currentApplication());
         let keyboard = Keyboard {
+            sheet,
             panel: window.isKeyWindow(),
             own,
             // -hash agrees with -isEqual:, the documented way to compare running apps.
             front: front.map(|app| NSObjectProtocol::hash(&*app)),
         };
-        Some(keyboard.location(sheet))
+        Some(keyboard.location())
     }
 
     // shortcut: the keyboard goes back to the app in front, which a non-activating panel never
@@ -487,7 +490,15 @@ mod tests {
 
     #[test]
     fn the_keyboard_is_found_in_the_panel_this_app_or_another_app() {
-        let at = |panel, own, front| Keyboard { panel, own, front }.location(false);
+        let at = |panel, own, front| {
+            Keyboard {
+                sheet: false,
+                panel,
+                own,
+                front,
+            }
+            .location()
+        };
         assert_eq!(at(true, true, Some(9)), Location::Panel);
         assert_eq!(at(false, true, Some(9)), Location::Transient);
         assert_eq!(at(false, false, Some(9)), Location::Elsewhere(9));
@@ -497,11 +508,20 @@ mod tests {
     #[test]
     fn an_app_switch_does_not_dismiss_chat_under_its_sheet() {
         let away = Keyboard {
+            sheet: true,
             panel: false,
             own: false,
             front: Some(9),
         };
-        assert_eq!(away.location(true), Location::Transient);
+        assert_eq!(away.location(), Location::Transient);
+        assert_eq!(
+            Keyboard {
+                panel: true,
+                ..away
+            }
+            .location(),
+            Location::Transient
+        );
     }
 
     #[test]
