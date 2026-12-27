@@ -3344,7 +3344,7 @@ index 0227bf3..5f14fee 100644
      fn svg_tints_through_alpha() {
          // `tintColor` is a color matrix over the premultiplied pixels: the
 diff --git a/src/input.rs b/src/input.rs
-index e57039c..ecd6c70 100644
+index e57039c..1f11100 100644
 --- a/src/input.rs
 +++ b/src/input.rs
 @@ -1,3 +1,4 @@
@@ -3850,7 +3850,7 @@ index e57039c..ecd6c70 100644
      let id = input.next_id.get();
      input.next_id.set(id.wrapping_add(1));
      let mut p = Pointer {
-@@ -2246,6 +2496,69 @@ fn down(
+@@ -2246,6 +2496,74 @@ fn down(
      put(surface, p);
  }
  
@@ -3891,8 +3891,13 @@ index e57039c..ecd6c70 100644
 +        up(&self.0, Key::Mouse, None, self.0.clock(), false);
 +    }
 +
-+    /// Dispatch a selection key through the window's keyboard path.
-+    pub fn shift(&self, key: nsh_core::keymap::Key, ctrl: bool) {
++    /// Whether a text field holds the editing focus.
++    pub fn field_focused(&self) -> bool {
++        crate::text_input::focused(&self.0).is_some()
++    }
++
++    /// Dispatch a selection key and report whether the window handled it.
++    pub fn shift(&self, key: nsh_core::keymap::Key, ctrl: bool) -> bool {
 +        let event = KeyEvent {
 +            vk: key.virtual_key().expect("a Windows key"),
 +            down: true,
@@ -3908,7 +3913,7 @@ index e57039c..ecd6c70 100644
 +            translated: false,
 +            time: None,
 +        };
-+        dispatch_key(&self.0, event, KeyOrigin::Synthetic);
++        dispatch_key(&self.0, event, KeyOrigin::Synthetic)
 +    }
 +
 +    /// What Copy would use, without touching a clipboard.
@@ -3920,7 +3925,7 @@ index e57039c..ecd6c70 100644
  fn motion(surface: &Rc<Surface>, key: Key, x: f32, y: f32, time: f64) {
      let Some(mut p) = take(surface, key) else {
          return;
-@@ -2258,8 +2571,12 @@ fn motion(surface: &Rc<Surface>, key: Key, x: f32, y: f32, time: f64) {
+@@ -2258,8 +2576,12 @@ fn motion(surface: &Rc<Surface>, key: Key, x: f32, y: f32, time: f64) {
      p.y = y;
      p.time = time;
      p.velocity.add(time, point(Points(x), Points(y)));
@@ -3935,7 +3940,7 @@ index e57039c..ecd6c70 100644
      }
      let moved = std::mem::replace(&mut p.moved, true);
      let (tx, ty) = (x - p.start.0, y - p.start.1);
-@@ -2603,6 +2920,12 @@ fn press_out(surface: &Rc<Surface>, press: &mut Press, fire: bool, at: (f32, f32
+@@ -2603,6 +2925,12 @@ fn press_out(surface: &Rc<Surface>, press: &mut Press, fire: bool, at: (f32, f32
  
  /// Sends `kind` of `press` with the pointer at `(x, y)` (root coordinates).
  fn press_event(surface: &Surface, press: &Press, kind: EventKind, (x, y): (f32, f32)) {
@@ -3948,7 +3953,7 @@ index e57039c..ecd6c70 100644
      log::debug!(target: "nsh::input", "{} on {}", kind.prop_name(), press.node);
      let (location_x, location_y) = local(&press.view, x, y);
      let event = nsh_core::PressEvent {
-@@ -3270,7 +3593,7 @@ fn scroll_wheel(surface: &Rc<Surface>, view: &NshView, dx: f32, dy: f32) {
+@@ -3270,7 +3598,7 @@ fn scroll_wheel(surface: &Rc<Surface>, view: &NshView, dx: f32, dy: f32) {
  }
  
  /// Whether `view` is still shown in its surface.
@@ -3957,7 +3962,7 @@ index e57039c..ecd6c70 100644
      if !view.attached() {
          return false;
      }
-@@ -3470,6 +3793,47 @@ mod tests {
+@@ -3470,6 +3798,47 @@ mod tests {
  
      use crate::geom::rect;
  
@@ -4005,7 +4010,7 @@ index e57039c..ecd6c70 100644
      /// Selectable text shows its edit menu, unless its selectable view, or
      /// a view between them, listens to `onContextMenu`, which hears the
      /// menu asked for instead; a listener around the selectable view does
-@@ -4047,6 +4411,30 @@ mod tests {
+@@ -4047,6 +4416,30 @@ mod tests {
          assert!(surface.input.window_parts.borrow().is_empty());
      }
  
@@ -23773,7 +23778,7 @@ index 8a0b1e1..5830699 100644
      fn bounds_change_by_the_fields_given() {
          let start = Bounds::new(point(px(10.0), px(20.0)), size(px(300.0), px(200.0)));
 diff --git a/src/selectable_view.rs b/src/selectable_view.rs
-index 6c2eecc..66f9999 100644
+index 6c2eecc..7cd716e 100644
 --- a/src/selectable_view.rs
 +++ b/src/selectable_view.rs
 @@ -1,3 +1,4 @@
@@ -23921,7 +23926,7 @@ index 6c2eecc..66f9999 100644
  pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
      const VK_A: u16 = 0x41;
      const VK_C: u16 = 0x43;
-@@ -922,11 +959,29 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
+@@ -922,15 +959,32 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
          return false;
      }
      let key = surface.key();
@@ -23930,10 +23935,14 @@ index 6c2eecc..66f9999 100644
          return false;
      };
      let area = current.area.clone();
-     let (attached, empty) = (area.attached(), current.model.is_empty());
-+    if attached
-+        && let Some((movement, direction)) = extend_key(event)
-+    {
+-    let (attached, empty) = (area.attached(), current.model.is_empty());
+-    put(current);
+-    if !attached {
++    if !crate::input::shown(&area) {
++        put(current);
+         return false;
+     }
++    if let Some((movement, direction)) = extend_key(event) {
 +        let texts = Texts::of(&area);
 +        current.model.texts_changed(&texts);
 +        if current.model.extend(&texts, movement, direction) {
@@ -23949,6 +23958,8 @@ index 6c2eecc..66f9999 100644
 +        }
 +        return focus.is_some();
 +    }
-     put(current);
-     if !attached {
-         return false;
++    let empty = current.model.is_empty();
++    put(current);
+     let ctrl = event.modifiers.ctrl && !event.modifiers.alt;
+     match event.vk {
+         VK_C | VK_INSERT if ctrl && !empty => {

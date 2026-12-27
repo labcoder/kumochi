@@ -232,7 +232,7 @@ impl AppleIds {
         instance_group: "ai.kumochi.dev.instance",
     };
 
-    /// The Release edition's identifiers for packaging. They do not admit a running app.
+    /// The Release edition's identifiers.
     pub const RELEASE: Self = Self {
         shell: ProductIdentity::RELEASE.shell_app_id,
         brain: "ai.kumochi.brain",
@@ -241,12 +241,16 @@ impl AppleIds {
         instance_group: "ai.kumochi.instance",
     };
 
-    /// The identifiers of an edition allowed to run on the Mac, today Dev alone. This is the one
-    /// rule: the shell's start, its right to own a brain, the brain's start, the Keychain items
-    /// and the grant tile all ask it.
+    /// The identifiers of an edition allowed to run on the Mac: Dev and Release, never Gate, which
+    /// has none. This is the one rule: the shell's start, its right to own a brain, the brain's
+    /// start, the Keychain items and the grant tile all ask it.
     #[must_use]
     pub fn admitted(identity: ProductIdentity) -> Option<Self> {
-        (identity == ProductIdentity::DEV).then_some(Self::DEV)
+        match identity {
+            ProductIdentity::DEV => Some(Self::DEV),
+            ProductIdentity::RELEASE => Some(Self::RELEASE),
+            _ => None,
+        }
     }
 }
 

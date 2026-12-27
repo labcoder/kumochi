@@ -144,6 +144,15 @@ or hides during movement with Reduce Motion. If you turn it on while Kumochi run
 you to quit and reopen Kumochi to use it.
 While Kumochi reconnects to its background process, the row's buttons wait.
 
+**Privacy** on a Mac also shows **Other apps**: the permission macOS asks for before an app may
+read and use other apps. Kumochi doesn't do that yet, so you can leave it off; nothing asks for
+it unless you press the row's button. The row names the pane as your macOS does: Accessibility,
+Device Control and Data Access, or, from macOS 27.3, System & App Protection Override, where
+you add Kumochi with **+** and choose which apps it may use. The row then says **Allowed**, or
+**Limited to the apps you chose in System Settings**. If you asked and it's still off, or it was
+turned off while Kumochi was open, the row says so and offers **Open Settings**. The macOS 27.3
+steps haven't been checked on a Mac running it yet.
+
 ## About
 
 **About** shows Kumo, the version and the **Version and build** line, whose **Copy** button copies that

@@ -128,15 +128,15 @@ fn wait_for_fixture(
 fn native_executable_modes_refuse_without_touching_app_data() {
     use kumochi_protocol::constants::ProductIdentity;
 
-    // Only the macOS Dev build is admitted, and it gets as far as its missing descriptors 3 and
-    // 4, or a screen leaf's missing 3, and no further; Gate, Release and every other build are
+    // Only a macOS Dev or Release build is admitted, and it gets as far as its missing descriptors
+    // 3 and 4, or a screen leaf's missing 3, and no further; Gate and every other build are
     // unsupported.
-    let bare = if std::env::consts::OS == "macos" && ProductIdentity::ACTIVE == ProductIdentity::DEV
-    {
-        76
-    } else {
-        69
-    };
+    let bare =
+        if std::env::consts::OS == "macos" && ProductIdentity::ACTIVE != ProductIdentity::GATE {
+            76
+        } else {
+            69
+        };
     let dir = scratch::dir("unsupported-entry");
     let speech = if cfg!(speech_leaf_fixture) { bare } else { 69 };
     let extra = if cfg!(speech_leaf_fixture) { 64 } else { 69 };

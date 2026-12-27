@@ -1,5 +1,4 @@
-//! The operating system's process primitives: the spawn lock everywhere, the rest only on Windows
-//! yet.
+//! The spawn lock, Mac signing information and Windows process primitives.
 
 use std::fs::File;
 use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
@@ -54,6 +53,12 @@ pub struct ChildPipes {
     /// Reads the child's stdout.
     pub stdout: File,
 }
+
+#[cfg(target_os = "macos")]
+#[expect(unsafe_code, reason = "reads Security's retained signing dictionary")]
+mod signing;
+#[cfg(target_os = "macos")]
+pub use signing::SigningInfo;
 
 #[cfg(windows)]
 #[expect(

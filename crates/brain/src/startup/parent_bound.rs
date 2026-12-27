@@ -99,6 +99,9 @@ pub(in crate::startup) trait Prerequisites {
         custody: &SessionCustody,
         launch: LeafLaunch,
     ) -> Result<Option<HelpersGate>, BrainError>;
+    fn speech_start(&mut self) -> Option<(StartMode, gate::SpeechStart)> {
+        None
+    }
 }
 
 /// The log's start: production's blocking work, which the root runs off the dispatcher, or a
@@ -666,6 +669,16 @@ impl<S: InstanceStore> Root<S> {
             .brain
             .as_mut()
             .expect("the stages built the brain");
+        if let Some(gate) = &self.helpers
+            && let Some((StartMode::Normal, start)) = pre.speech_start()
+            && let Some(send) = brain.expect_speech()
+        {
+            gate.when_open(Box::new(move |job| {
+                if !send.is_closed() {
+                    drop(send.send(start(job)));
+                }
+            }));
+        }
         let ended = P::serve(&mut greeted, brain, terminal, shell, by).await;
         let kept = (!matches!(ended, Ended::Fatal(_))).then_some(greeted);
         (Ok(Served::Ordinary(ended)), kept)

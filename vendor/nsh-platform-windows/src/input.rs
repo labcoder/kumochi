@@ -2533,8 +2533,13 @@ impl SelectionTest {
         up(&self.0, Key::Mouse, None, self.0.clock(), false);
     }
 
-    /// Dispatch a selection key through the window's keyboard path.
-    pub fn shift(&self, key: nsh_core::keymap::Key, ctrl: bool) {
+    /// Whether a text field holds the editing focus.
+    pub fn field_focused(&self) -> bool {
+        crate::text_input::focused(&self.0).is_some()
+    }
+
+    /// Dispatch a selection key and report whether the window handled it.
+    pub fn shift(&self, key: nsh_core::keymap::Key, ctrl: bool) -> bool {
         let event = KeyEvent {
             vk: key.virtual_key().expect("a Windows key"),
             down: true,
@@ -2550,7 +2555,7 @@ impl SelectionTest {
             translated: false,
             time: None,
         };
-        dispatch_key(&self.0, event, KeyOrigin::Synthetic);
+        dispatch_key(&self.0, event, KeyOrigin::Synthetic)
     }
 
     /// What Copy would use, without touching a clipboard.

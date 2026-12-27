@@ -30,6 +30,9 @@ use crate::voice::stt::SttHandle;
 use crate::voice::supertonic::{self, Supertonic};
 use crate::voice::tts::TtsHandle;
 
+mod late;
+pub(super) use late::Late;
+
 #[cfg(all(test, windows))]
 mod path_tests;
 
@@ -63,6 +66,10 @@ impl std::fmt::Debug for Voice {
 
 /// One owner's handle, if it started, and its own reports.
 pub(crate) type Started<T> = (Option<T>, UnboundedReceiver<LoadReport>);
+
+pub(crate) type Speech = (Started<SttHandle>, Arc<dyn Fetch>);
+
+type Inspection = [Result<bool, ErrorKey>; VoicePart::COUNT];
 
 type Parts = (
     Started<SttHandle>,
@@ -248,6 +255,17 @@ fn deleted(
     }
 }
 
+pub(super) fn sweep(
+    models: &Path,
+    removing: Vec<VoicePart>,
+    profile: &Arc<platform::SessionLock>,
+) -> Vec<(VoicePart, Folder)> {
+    removing
+        .into_iter()
+        .map(|part| (part, delete(models, part, Arc::clone(profile))))
+        .collect()
+}
+
 /// Deletes `part`'s folder under `models`, and says whether it's still there. Every folder from the
 /// volume root down to `models` is held while the part's folder is deleted through handles that
 /// never follow a reparse point, so a junction on the way, or a folder someone else could change,
@@ -378,6 +396,19 @@ impl Brain {
         parts: Parts,
         fetcher: Arc<dyn Fetch>,
     ) {
+        let whole = VoicePart::ALL.map(|part| whole(&models, part));
+        self.attach_inspected(models, stuck, parts, fetcher, whole);
+    }
+
+    fn attach_inspected(
+        &mut self,
+        models: PathBuf,
+        stuck: &[(VoicePart, Folder)],
+        parts: Parts,
+        fetcher: Arc<dyn Fetch>,
+        whole: Inspection,
+    ) {
+        self.late_speech.stop();
         let ((stt, input), (tts, spoken), (gpu, card), (supertonic, multilingual)) = parts;
         let removing = self.config.removing();
         let listed = self.config.installed();
@@ -390,7 +421,6 @@ impl Brain {
                 Durable::Absent
             }
         });
-        let whole = VoicePart::ALL.map(|part| whole(&models, part));
         let (installer, effects) = Installer::start(
             durable,
             whole,
@@ -696,6 +726,7 @@ impl Brain {
     /// Quit's voice boundary, before settings drain: no install starts from here on, and the
     /// running fetch is told to stop.
     pub(super) fn voice_quit(&mut self) {
+        self.late_speech.stop();
         let Some(voice) = &mut self.voice else {
             return;
         };

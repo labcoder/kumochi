@@ -1,7 +1,17 @@
-//! The executable's platform step: owning the inherited pair's descriptors. Only macOS starts a
-//! brain on an inherited pair.
+//! Platform steps for a parent-bound brain and the Windows picture workers.
 
 use kumochi_brain::platform::InheritedFds;
+
+#[path = "platform/fonts.rs"]
+mod fonts;
+pub(crate) use fonts::picture_fonts;
+
+pub(crate) fn admit_picture() -> Result<(), std::process::ExitCode> {
+    kumochi_brain::platform::quiet_failures();
+    kumochi_brain::platform::Container::holds_this_process()
+        .then_some(())
+        .ok_or(std::process::ExitCode::FAILURE)
+}
 
 /// Descriptors 3 and 4 weren't both open.
 pub(crate) struct Unclaimed;
@@ -169,15 +179,13 @@ mod tests {
             .env(CLAIM_CHILD, "1")
             .output()
             .expect("run the fixture child");
-        // Only the macOS Dev build admits parent-bound; Gate, Release and every other build refuse
-        // before the claim.
-        let refused = if std::env::consts::OS == "macos"
-            && kumochi_protocol::constants::ProductIdentity::ACTIVE
-                == kumochi_protocol::constants::ProductIdentity::DEV
+        // Dev and Release builds admit parent-bound; Gate refuses before the claim.
+        let refused = if kumochi_protocol::constants::ProductIdentity::ACTIVE
+            == kumochi_protocol::constants::ProductIdentity::GATE
         {
-            76
-        } else {
             69
+        } else {
+            76
         };
         assert_eq!(child.status.code(), Some(refused), "{child:?}");
     }

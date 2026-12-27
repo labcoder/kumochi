@@ -15,8 +15,8 @@ CI checks this crate in its own steps and leaves it out of the shared gates with
 selects, so the other crates are also checked without NativeShell's feature requests. A local
 `--workspace` command still selects both shells and unifies their features.
 
-On Windows it runs with any identity. On the Mac only a Dev build starts ([The Mac](#the-mac));
-everywhere else, and for a Mac Release or Gate build, it exits with code 69 (unsupported) before it does
+On Windows it runs with any identity. On the Mac a Dev or Release build starts ([The Mac](#the-mac));
+everywhere else, and for a Mac Gate build, it exits with code 69 (unsupported) before it does
 anything.
 
 ## Staging it beside a brain
@@ -72,8 +72,8 @@ opened or logged: there's no NativeShell backend here for other systems yet.
 ### The Mac
 
 The Mac's shell is its brain's parent, and the brain is a helper inside the shell's bundle, so
-nothing is taken before the brain is ready. `Mac::start` reads the flags and nothing else, and only
-in a Dev build; any other build exits 69. With no log yet, a bad flag exits 1 unlogged. The backstop arms right after,
+nothing is taken before the brain is ready. `Mac::start` checks the edition, then acts on the
+parsed flags: Dev and Release go on, and Gate exits 69. With no log yet, a bad flag exits 1 unlogged. The backstop arms right after,
 at process start, since there's no lock to arm behind.
 
 `Mac::link` is shell-core's `prepare_owned` with the ordinary queued speaker, on the
@@ -185,7 +185,7 @@ with a build that can complete it (80). After a quit Apple event's quit, logout'
 `main` holds its lock, and empties it if the quit didn't.
 
 **The dock's window.** The Mac's `REPORT` wires `Surfaces`, `Escape`, `Drawing` and `Keys`,
-which only the Dev build reaches, and leaves the screen watch unwired. Keys whose event
+which only an edition `start` admits reaches, and leaves the screen watch unwired. Keys whose event
 tap is refused tell the pump `KeysLost` with whether a grant would help (`KeysLoss`). Without
 Input Monitoring, the peek says Kumochi needs it, and Welcome and Settings' shared editor is
 disabled. The editor says to turn Kumochi on there, and offers **Allow Input Monitoring…**, which
@@ -497,8 +497,7 @@ the [pop-out](#open-as-window), the setup and maintenance host
 ([Delete everything](#delete-everything)), and the working-task quit question, a dialog.
 The dock starts hidden, with no taskbar entry,
 under the app id `SHELL_APP_ID` (`ai.kumochi.dev.shell`, `ai.kumochi.gate.shell`) and the title
-`DISPLAY_NAME`. macOS [Release packaging](mac-dev-bundle.md) stages `ai.kumochi.shell`, but
-the Mac's Release startup is still refused. NativeShell
+`DISPLAY_NAME`. The Release edition's is `ai.kumochi.shell`. NativeShell
 keeps its own storage (window placement and web storage) in `WINDOW_STATE_DIR` inside the product
 folder in the local application data root, so a throwaway profile isolates it and
 [Delete everything](#delete-everything) removes it. NativeShell's image cache is off. The root
@@ -2437,13 +2436,15 @@ stored history. The Markdown component owns new text nodes, so the pin's usual r
 both desktops give `SelectionModel::reconcile` every text between the ends, even an empty
 cell or a paragraph touched only at its edge. It follows surviving nodes by key, comparing
 replacement text from the start of each node through the last selected UTF-16 offset.
-It allows the writing caret's attachment and final line breaks to disappear, but never
-searches for matching words.
+The model keeps each end before the writing caret's noncopying attachment, so the first
+appended character cannot enter the selection. It allows the caret and final line breaks
+to disappear, but never searches for matching words.
 If a picture replaces selected code, the range stops on the anchor side; if the anchor went away, so does the
 selection. A drag, Shift+arrows and Copy all use that same range.
 Both desktops pass selection keys to `SelectionModel::extend` and reveal the caret in its
 text view, including inside a sideways scroller. Windows maps Shift+Home/End to line edges
-and Ctrl+Shift+Home/End to document edges. The Mac keeps its AppKit bindings.
+and Ctrl+Shift+Home/End to document edges. A hidden Windows area leaves the keys for
+the visible page. The Mac keeps its AppKit bindings.
 
 Link preview cards and the live region for Copy and link feedback stay outside the range.
 The live region stays mounted and announces changes, but never adds a blank line or its

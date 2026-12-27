@@ -47,26 +47,46 @@ fn loaded_image_matches_the_kernel_vnode_of_this_executable() {
 }
 
 #[test]
-fn the_tile_rejects_duplicates_redirects_and_non_dev_bundles() {
+fn the_tile_rejects_duplicates_redirects_and_other_editions_bundles() {
     let scratch = scratch::dir("grant-tile-identity");
     let bundle = scratch.join("Running.app");
     let image = stage(&bundle);
     let dev = NSString::from_str(AppleIds::DEV.shell);
-    assert!(bind(&dev, &file_url(&bundle), image).is_some());
-    for wrong in [AppleIds::RELEASE.shell, AppleIds::DEV.brain] {
-        assert!(bind(&NSString::from_str(wrong), &file_url(&bundle), image).is_none());
+    for (edition, own) in [
+        (ProductIdentity::DEV, Some(AppleIds::DEV.shell)),
+        (ProductIdentity::RELEASE, Some(AppleIds::RELEASE.shell)),
+        (ProductIdentity::GATE, None),
+    ] {
+        for id in [
+            AppleIds::DEV.shell,
+            AppleIds::RELEASE.shell,
+            ProductIdentity::GATE.shell_app_id,
+            AppleIds::DEV.brain,
+            AppleIds::RELEASE.brain,
+        ] {
+            let bound = bind(edition, &NSString::from_str(id), &file_url(&bundle), image);
+            assert_eq!(bound.is_some(), own == Some(id), "{edition:?} {id}");
+        }
     }
     let web = NSURL::URLWithString(ns_string!("https://example.invalid/Running.app")).expect("URL");
-    assert!(bind(&dev, &web, image).is_none());
-    assert!(bind(&dev, &file_url(&scratch.join("Bare")), image).is_none());
+    assert!(bind(ProductIdentity::DEV, &dev, &web, image).is_none());
+    assert!(
+        bind(
+            ProductIdentity::DEV,
+            &dev,
+            &file_url(&scratch.join("Bare")),
+            image
+        )
+        .is_none()
+    );
 
     let redirected = scratch.join("Redirected.app");
     symlink(&bundle, &redirected).expect("a link, not the running bundle");
-    assert!(bind(&dev, &file_url(&redirected), image).is_none());
+    assert!(bind(ProductIdentity::DEV, &dev, &file_url(&redirected), image).is_none());
     let moved = scratch.join("Moved.app");
     fs::rename(&bundle, &moved).expect("rename the running bundle");
     assert_ne!(stage(&bundle), image);
-    assert!(bind(&dev, &file_url(&bundle), image).is_none());
+    assert!(bind(ProductIdentity::DEV, &dev, &file_url(&bundle), image).is_none());
 }
 
 #[test]
@@ -113,7 +133,8 @@ fn appkits_file_url_payload_cannot_follow_a_replaced_bundle_path() {
     let image = stage(&original);
     let dev = NSString::from_str(AppleIds::DEV.shell);
     let original_url = file_url(&original);
-    let reference = bind(&dev, &original_url, image).expect("the process's bundle");
+    let reference =
+        bind(ProductIdentity::DEV, &dev, &original_url, image).expect("the process's bundle");
     let serialize = |writer: &NSURL| {
         writer
             .pasteboardPropertyListForType(ns_string!("public.file-url"))

@@ -418,6 +418,128 @@ async fn text_metrics_are_handed_over_once_and_the_frame_buffered_after_them_is_
     assert!(item.get().is_none(), "settlement deleted the item");
 }
 
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn late_speech_updates_the_same_pair_that_served_chat_while_helpers_were_busy() {
+    use kumochi_protocol::message::PartState;
+
+    let scratch = Scratch::trusted("pair-late-speech");
+    drop(crate::platform::create_model_dir(&scratch.dir().join("models")).unwrap());
+    let item = Item::default();
+    let shell = fixture();
+    let (pair, ends) = inherited();
+    let (ready, wait) = mpsc::channel();
+    let (seen, busy) = tokio::sync::oneshot::channel();
+    let mut seen = Some(seen);
+    let gate = HelpersGate::open(
+        Box::new(move || {
+            if wait.try_recv().is_ok() {
+                return Some(crate::platform::HelpersJob::new());
+            }
+            if let Some(seen) = seen.take() {
+                seen.send(()).unwrap();
+            }
+            None
+        }),
+        SHORT,
+    )
+    .unwrap();
+    let (_release, held) = mpsc::channel();
+    let script = Script {
+        no_settings: true,
+        helpers: Some(gate),
+        speech: Some((
+            crate::StartMode::Normal,
+            Box::new(move |_| crate::runtime::test_speech(held)),
+        )),
+        ..Script::default()
+    };
+    let voice = |frame: &ControlToShell| matches!(frame, ControlToShell::Voice(_));
+    let ((ran, stages), ()) = bounded(async {
+        tokio::join!(
+            run_on_fixtures(&scratch, pair, &shell, by(), item.clone(), custody(), script),
+            async {
+                busy.await.unwrap();
+                let mut greeter = parent(ends, &item).await;
+                greeter.hellos().await;
+                greeter.metrics().await;
+                greeter
+                    .send_data(&DataToBrain::TextSubmit {
+                        turn: 1,
+                        thread: None,
+                        screen: ScreenChoice::None,
+                        text: "go".into(),
+                    })
+                    .await;
+                let served = greeter
+                    .control_until(|frame| {
+                        matches!(frame, ControlToShell::RunState { run: RunId(1), .. })
+                    })
+                    .await;
+                assert!(!served.iter().any(voice));
+                ready.send(()).unwrap();
+                let updated = greeter.control_until(voice).await;
+                assert!(matches!(
+                    updated.last(),
+                    Some(ControlToShell::Voice(view)) if view.speech_input == PartState::NotInstalled
+                ));
+                assert!(!greeter.quit().await.iter().any(voice));
+            }
+        )
+    })
+    .await;
+    assert_eq!(ran, Ok(()));
+    assert_eq!(stages, STAGES);
+    assert!(item.get().is_none());
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn a_drawing_replay_drops_the_late_speech_start_before_serving() {
+    let scratch = Scratch::new("pair-speech-replay");
+    let item = Item::default();
+    let shell = fixture();
+    let (pair, ends) = inherited();
+    let gate =
+        HelpersGate::open(Box::new(|| Some(crate::platform::HelpersJob::new())), SHORT).unwrap();
+    let (ran, called) = tokio::sync::oneshot::channel();
+    let (_release, held) = mpsc::channel();
+    let script = Script {
+        helpers: Some(gate),
+        speech: Some((
+            crate::StartMode::Draw,
+            Box::new(move |_| {
+                ran.send(()).unwrap();
+                crate::runtime::test_speech(held)
+            }),
+        )),
+        ..Script::default()
+    };
+    let ((result, _), ()) = bounded(async {
+        tokio::join!(
+            run_on_fixtures(
+                &scratch,
+                pair,
+                &shell,
+                by(),
+                item.clone(),
+                custody(),
+                script
+            ),
+            async {
+                let mut greeter = parent(ends, &item).await;
+                greeter.hellos().await;
+                greeter.metrics().await;
+                greeter.control_until(scenes).await;
+                assert!(called.await.is_err());
+                greeter.quit().await;
+            }
+        )
+    })
+    .await;
+    assert_eq!(result, Ok(()));
+}
+
 #[tokio::test]
 async fn holds_without_voice_or_screen_fail_not_loaded_and_a_quit_exits_cleanly() {
     use kumochi_protocol::message::{

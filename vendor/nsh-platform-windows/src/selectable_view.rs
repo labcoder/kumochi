@@ -963,10 +963,11 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
         return false;
     };
     let area = current.area.clone();
-    let (attached, empty) = (area.attached(), current.model.is_empty());
-    if attached
-        && let Some((movement, direction)) = extend_key(event)
-    {
+    if !crate::input::shown(&area) {
+        put(current);
+        return false;
+    }
+    if let Some((movement, direction)) = extend_key(event) {
         let texts = Texts::of(&area);
         current.model.texts_changed(&texts);
         if current.model.extend(&texts, movement, direction) {
@@ -982,10 +983,8 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
         }
         return focus.is_some();
     }
+    let empty = current.model.is_empty();
     put(current);
-    if !attached {
-        return false;
-    }
     let ctrl = event.modifiers.ctrl && !event.modifiers.alt;
     match event.vk {
         VK_C | VK_INSERT if ctrl && !empty => {

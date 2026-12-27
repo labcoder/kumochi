@@ -1,6 +1,6 @@
 use std::fs::{self, File};
 use std::os::windows::fs::OpenOptionsExt as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::{
     DELETE, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
@@ -78,10 +78,11 @@ fn an_entry_reached_through_a_junction_is_refused_and_kept() {
     let link = root.join("link");
     fs::create_dir(&link).expect("an empty folder");
     crate::set_junction(&link, &outside).expect("a junction");
-    assert_eq!(
-        super::remove_tree(&link.join("kept.txt")),
-        Err(Untrusted::Reparse)
-    );
+    let through = link.join("kept.txt");
+    let mixed = format!("{}/kept.txt", link.display());
+    for path in [through.as_path(), Path::new(&mixed)] {
+        assert_eq!(super::remove_tree(path), Err(Untrusted::Reparse));
+    }
     assert_eq!(
         fs::read(outside.join("kept.txt")).expect("still there"),
         b"kept"

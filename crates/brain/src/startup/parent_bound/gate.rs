@@ -16,6 +16,8 @@ pub(crate) const GATE_RETRY: Duration = Duration::from_secs(2);
 /// A feature's start for its supervisor, run with the helpers' job once the gate opens.
 pub(crate) type Start = Box<dyn FnOnce(Arc<Job>) + Send>;
 
+pub(crate) type SpeechStart = Box<dyn FnOnce(Arc<Job>) -> crate::runtime::voice::Speech + Send>;
+
 /// The helpers' job once the lock is held: `None` while another holder has it, or the job, which
 /// fails when it can't start its reaper.
 pub(crate) type Admit = Box<dyn FnMut() -> Option<io::Result<Job>> + Send>;
