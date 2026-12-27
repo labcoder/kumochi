@@ -5187,6 +5187,9 @@ fn a_screenshot_line_taken_back_is_neither_announced_nor_scrolled_to() {
         for (now, named) in steps {
             m.chat.fixture_update(|threads, _| {
                 threads.screen_default(Some(MAIN), now, Some(&terra));
+                if named.is_some() {
+                    reply(threads, &older(None), 201..=250, Some(201));
+                }
             });
             m.change(Change::Publish);
             let line = "holding to talk could send a screenshot to";
@@ -5195,8 +5198,12 @@ fn a_screenshot_line_taken_back_is_neither_announced_nor_scrolled_to() {
             if let Some(name) = named {
                 let node = m.word(&format!("{line} {name}."));
                 for id in m.above(node) {
-                    let live = m.props.get(&id).map(|p| p.accessibility.live_region);
-                    assert_ne!(live, Some(LiveRegion::Polite), "{name}'s line is announced");
+                    let region = m.props.get(&id).map(|p| p.accessibility.live_region);
+                    assert_ne!(
+                        region,
+                        Some(LiveRegion::Polite),
+                        "{name}'s line is announced"
+                    );
                 }
             }
             if let Some(at) = at {
