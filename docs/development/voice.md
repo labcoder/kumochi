@@ -245,6 +245,14 @@ flowchart LR
   `xn::set_num_threads`, which writes the process environment. A pool that comes up short or
   loses a worker keeps voice output unavailable for the rest of the process. The pool's seven
   workers live as long as the process; unload frees the model, not them.
+- **Memory:** xn-gemm keeps packed copies of the model's weights on each compute thread, up to
+  256 MiB in all, and never clears them. `platform::skip_packed_weights` turns that off on the Mac,
+  once, before the pool starts. After 60 sentences the measuring process then held 242 and 253 MiB
+  instead of 459 and 494, at 6.3 and 7.0 times real time instead of 7.5 and 7.9. That was an M2 Max
+  busy with other builds, with the signed Dev build's profile, two runs each; the release build and
+  smaller Macs aren't measured. Unloading the voice gave back at most 38 MiB either way, because the
+  system allocator keeps what Phonon frees. Windows keeps the cache only because it hasn't been
+  measured there.
 - **Environment:** Kumochi never reads, sets or unsets the process environment for voice. Its
   dependencies read five nonsecret numeric tuning variables themselves: `XN_SPIN_BUDGET`,
   `XN_Q8_REPACK` (xn), `GEMM_PACKED_LHS_CACHE`, `GEMM_PACKED_LHS_CACHE_MB` (xn-gemm) and

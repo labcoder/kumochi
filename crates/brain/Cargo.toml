@@ -87,6 +87,8 @@ security-framework = "3.7"
 tower-layer = "0.3"
 tower-service = "0.3"
 x509-parser = "0.18"
+# The voice's own math library, pinned with `xn`: only to turn off its cache of packed weights.
+xn-gemm = { version = "=0.20.2", default-features = false }
 objc2-core-foundation = { version = "=0.3.2", default-features = false, features = [
     "std",
     "CFArray",
