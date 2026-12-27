@@ -27,12 +27,17 @@ pub(crate) struct PeekCopy {
     pub first: String,
     /// Line one is a hold's reply, being written over two lines, and how much of it is.
     pub reply: Option<Written>,
+    /// While Kumo still has some of the reply to speak: the state, which takes its place on a card
+    /// with no room for both.
+    pub state: Option<String>,
     pub state_end: Option<usize>,
     /// At rest, the shortcut hint that takes the state's place.
     pub hint: Option<Hint>,
     pub second: String,
     /// The second line is a sentence that takes two lines.
     pub notice: bool,
+    /// The second line says Kumo is speaking the reply over it.
+    pub speaking: bool,
     /// The glance row's word says voice is on, so it gets its dot.
     pub dot: bool,
     pub model: String,
@@ -84,6 +89,15 @@ impl PeekCopy {
     /// Whether a failure's sentence has the card to itself, with no second line under it.
     pub(crate) fn failed_alone(&self) -> bool {
         self.destructive && self.second.is_empty()
+    }
+
+    /// The card with the state in the place of a reply still being spoken.
+    pub(crate) fn state_alone(&self) -> Option<Self> {
+        self.state.clone().map(|first| Self {
+            first,
+            reply: None,
+            ..self.clone()
+        })
     }
 
     pub(crate) fn first_parts(&self) -> (&str, &str) {
@@ -199,6 +213,8 @@ pub(super) struct Key<'a> {
     first: Text,
     /// A hold's unspoken reply, in the state's place.
     reply: Option<(Cow<'a, str>, Written)>,
+    /// Kumo still has some of the reply to speak.
+    unsaid: bool,
     hint: Option<(Text, ShortcutChord)>,
     second: Option<Text>,
     detail: Cow<'a, str>,
@@ -230,6 +246,7 @@ impl<'a> Key<'a> {
         Self {
             first: mood.word(),
             reply: None,
+            unsaid: false,
             hint: None,
             second: None,
             detail: Cow::Borrowed(""),
@@ -357,8 +374,13 @@ impl<'a> Key<'a> {
     )]
     pub(super) fn escape(self, control: Option<(Escape, u64)>, held: bool) -> Self {
         if held && self.first == Text::KumoSpeaking {
+            let second = (self.second).map(|word| match word {
+                Text::KumoSpeaking => Text::PeekSpeakingEscape,
+                word => word,
+            });
             return Self {
                 first: Text::PeekSpeakingEscape,
+                second,
                 ..self
             };
         }
@@ -376,8 +398,8 @@ impl<'a> Key<'a> {
         }
     }
 
-    /// Shows a hold's unspoken reply, or the word it came to, in the state's place. A new hold's
-    /// warning takes the card back.
+    /// Shows a hold's reply, or the word it came to, in the state's place, and that state under it
+    /// while Kumo speaks it. A new hold's warning takes the card back.
     pub(super) fn answer(self, answered: Option<&'a Answered>) -> Self {
         let word = answered.and_then(Answered::word);
         let reply = answered.and_then(Answered::words);
@@ -385,11 +407,13 @@ impl<'a> Key<'a> {
         if warned || (word.is_none() && reply.is_none()) {
             return self;
         }
+        let speaking = self.first == Text::KumoSpeaking && answered.is_some_and(Answered::spoken);
         Self {
             first: word.unwrap_or(self.first),
             reply,
+            unsaid: answered.is_some_and(Answered::unsaid),
             hint: None,
-            second: None,
+            second: speaking.then_some(self.first),
             detail: Cow::Borrowed(""),
             model: Cow::Borrowed(""),
             ..self
@@ -522,6 +546,7 @@ impl<'a> Key<'a> {
             PeekCopy {
                 first,
                 reply: (self.reply.as_ref()).map(|(_, written)| *written),
+                state: self.unsaid.then(|| self.status_in(words)),
                 state_end,
                 hint,
                 second: match self.stops.as_deref() {
@@ -546,6 +571,10 @@ impl<'a> Key<'a> {
                             | Text::ScreenNotIncludedTurnedOff
                             | Text::ShowScreenChanged
                     )
+                ),
+                speaking: matches!(
+                    self.second,
+                    Some(Text::KumoSpeaking | Text::PeekSpeakingEscape)
                 ),
                 dot: self.second == Some(Text::PeekVoiceConfigured),
                 model: if local {

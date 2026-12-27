@@ -2088,7 +2088,7 @@ impl Runs {
                         shown.speaks.get_or_insert(true);
                         shown.pacing.spoken();
                     } else {
-                        shown.pacing.ended();
+                        shown.pacing.stopped();
                     }
                 }
             }

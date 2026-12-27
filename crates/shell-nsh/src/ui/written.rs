@@ -22,15 +22,19 @@ const ROLL_MS: f32 = 160.0;
 
 /// How many lines a reply takes on a card `grown` times its usual room, and whether the line under
 /// it fits too.
-fn fit(copy: &PeekCopy, grown: f32) -> (f32, bool) {
+pub(super) fn fit(copy: &PeekCopy, grown: f32) -> (f32, bool) {
     if copy.action.is_some() {
         return (1.0, false);
     }
+    room(if copy.notice { 2 } else { 1 }, grown)
+}
+
+/// The same with `captions` lines under it and no button: two for a notice.
+pub(super) fn room(captions: u8, grown: f32) -> (f32, bool) {
     let line = leading();
-    let captions = if copy.notice { 2.0 } else { 1.0 };
-    let under = length(Size::LeadingCaption, 16.0) * font_scale() * captions;
+    let under = length(Size::LeadingCaption, 16.0) * font_scale() * f32::from(captions);
     let fits = |lines: f32, under: f32| lines * line + under <= CARD_ROOM * grown;
-    if copy.notice && !fits(2.0, under) {
+    if captions > 1 && !fits(2.0, under) {
         return (1.0, fits(1.0, under));
     }
     let lines = if fits(2.0, 0.0) { 2.0 } else { 1.0 };
@@ -85,6 +89,7 @@ pub(super) fn lines(copy: Memo<PeekCopy>, grown: Memo<f32>) -> View {
         .text_color(|| theme().foreground)
         .on_layout(move |frame: &Bounds<Points>| height.set(frame.size.height.0))
         .bind_translate_y(&roll);
+    let speaking = computed(move || copy.with(|copy| copy.speaking));
     let caption = move || {
         text(move || under.get().unwrap_or_default())
             .absolute()
@@ -101,10 +106,11 @@ pub(super) fn lines(copy: Memo<PeekCopy>, grown: Memo<f32>) -> View {
         .top(px(CARD_TOP))
         .left(px(12.0))
         .right(px(12.0))
-        // A reader hears the reply whole, from its announcement, and finds it here once written.
-        .accessibility_elements_hidden(move || !reply.get().whole)
+        // A reader finds the reply here once written, and that Kumo is speaking it until then.
+        .accessibility_elements_hidden(move || !reply.get().whole && !speaking.get())
         .child(
             view()
+                .accessibility_elements_hidden(move || !reply.get().whole)
                 .h(move || px(full.get().min(room.get()) * leading()))
                 .overflow_hidden()
                 .child(words),
