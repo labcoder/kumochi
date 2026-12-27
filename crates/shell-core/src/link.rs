@@ -42,6 +42,7 @@ use crate::speaker;
 mod attached;
 mod erase;
 mod history;
+mod key_frame;
 mod microphone;
 mod narrated;
 mod outgoing;
@@ -701,6 +702,7 @@ struct Outbox {
 
 #[derive(Debug, Default)]
 struct QueuedInput {
+    key: Option<key_frame::Pending>,
     hold: Option<QueuedHold>,
     settings_answers: u32,
     consent_answers: u32,
@@ -1185,6 +1187,12 @@ impl Shared {
         input: &mut QueuedInput,
         message: ControlToBrain,
     ) -> bool {
+        if matches!(
+            message,
+            ControlToBrain::Connection(ConnectionOp::SubmitAnthropicKey { .. })
+        ) {
+            return false;
+        }
         if !session.io.queued {
             return !matches!(&message, ControlToBrain::VoicePreview { .. })
                 && self.queue_voice_control(out, message);
@@ -4092,7 +4100,8 @@ fn watch<const SCOPED: bool>(
                 shared.accept_microphone_stop(generation, gesture);
             }
             Ok(Some(
-                reply @ (ControlToShell::AnthropicKeyStage { .. }
+                reply @ (ControlToShell::AnthropicKeyCheck { .. }
+                | ControlToShell::AnthropicKeyStage { .. }
                 | ControlToShell::AnthropicKeyStageDone { .. }
                 | ControlToShell::AnthropicKeyRemoved { .. }
                 | ControlToShell::AnthropicKeyReconciled { .. }),
@@ -4274,10 +4283,7 @@ fn watch<const SCOPED: bool>(
                     return;
                 }
             }
-            // This shell never begins a key check, so there is no attempt to answer.
-            Ok(Some(
-                ControlToShell::NoVisual { .. } | ControlToShell::AnthropicKeyCheck { .. },
-            )) => {}
+            Ok(Some(ControlToShell::NoVisual { .. })) => {}
             Ok(Some(ControlToShell::FixtureEngineActive)) => {
                 #[cfg(debug_assertions)]
                 if events
@@ -4401,6 +4407,14 @@ fn write_control<const SCOPED: bool>(
                 thread::park_timeout(Duration::from_millis(2));
             }
             return;
+        }
+        if let ControlToBrain::Connection(ConnectionOp::SubmitAnthropicKey { request }) = message {
+            if SCOPED || !shared.write_key(control, request, &message) {
+                attempt.fault.store(true, Ordering::Release);
+                control.abort();
+                return;
+            }
+            continue;
         }
         let terminal = message == ControlToBrain::Quitting;
         let result = if SCOPED && terminal {

@@ -517,14 +517,24 @@ the length, binding and key length, and zeroes the rest. Any refusal leaves the 
 frame zeroed. A body's first byte (`A`) is not a `ControlToBrain` tag, so a body read as
 a control frame fails to decode.
 
+The dormant shell control writer accepts a submission marker only with one matching
+private frame in that connection's outbox. The public control senders reject bare markers.
+Queue refusal drops the frame. The writer takes it out of the slot before I/O, then writes
+the marker and the whole frame in order, without reading another command between them.
+Cancel follows both. Each write uses the same absolute deadline, 30 seconds from queuing
+Begin; it does not change the reader's timeout. A missing frame, short write, error or
+expiry breaks the connection. The frame is wiped on drop, including on teardown.
+Only offline tests admit a pair. No production protection adapter is installed.
+
 ### Dormant key check controls
 
-These tags let a typed key be checked before anything is saved (OSC-1755). No shell
+These tags let a typed key be checked before anything is saved (OSC-1755). No production shell
 sends them yet. Each carries metadata only; the tap records just the op name, with no
 length or payload.
 
 - `BeginAnthropicKeyCheck { request, target }` starts an attempt against the saved
-  revision `target` (`None` when no key is saved).
+  revision `target` (`None` when no key is saved). It shares one strictly increasing
+  request sequence with `ReconcileAnthropicKey` on each connection.
 - `SubmitAnthropicKey { request }` is the marker for one private frame that follows it
   directly on the control pipe. The pair's reader takes that frame straight after the
   marker when the attempt armed it (accounts.md); any other marker ends the pair, because

@@ -238,6 +238,7 @@ impl Shell {
         if self.quit || !self.delete_everything || self.opening != Some(opening) {
             return;
         }
+        self.connections.retire_key();
         let Self {
             chat,
             link,
