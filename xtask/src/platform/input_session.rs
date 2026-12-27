@@ -1,12 +1,10 @@
-//! The product's own window, and the raw-input observation `input-quiet` runs.
+//! The product's own windows, and the raw-input observation `input-quiet` runs.
 
-use std::process::Child;
-
-use anyhow::{Result, ensure};
+use anyhow::Result;
 use kumochi_protocol::constants::INPUT_SESSION_MARKER;
-use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClassNameW, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, WM_CLOSE,
+    EnumWindows, GetClassNameW, GetWindowThreadProcessId, IsWindowVisible,
 };
 use windows::core::BOOL;
 
@@ -19,12 +17,6 @@ const MARKER: usize = INPUT_SESSION_MARKER;
 
 fn size<T>() -> u32 {
     u32::try_from(size_of::<T>()).expect("Win32 input structs fit in u32")
-}
-
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Window {
-    hwnd: HWND,
-    pid: u32,
 }
 
 fn pid(window: HWND) -> u32 {
@@ -85,35 +77,4 @@ pub(crate) fn shown(owner: u32) -> Result<Vec<(usize, bool)>> {
         .into_iter()
         .map(|window| (window.0.addr(), is_proxy(window)))
         .collect())
-}
-
-/// Finds the child's one presence proxy, the old shell's window.
-pub(crate) fn owned_proxy(child: &mut Child) -> Result<Window> {
-    ensure!(
-        child.try_wait()?.is_none(),
-        "owned child exited before window discovery"
-    );
-    let mut found = visible_windows(child.id())?;
-    found.retain(|&window| is_proxy(window));
-    ensure!(
-        found.len() == 1,
-        "expected exactly one owned session window, found {}",
-        found.len()
-    );
-    Ok(Window {
-        hwnd: found[0],
-        pid: child.id(),
-    })
-}
-
-impl Window {
-    pub(crate) fn close(self) -> Result<()> {
-        ensure!(
-            pid(self.hwnd) == self.pid,
-            "owned window disappeared or changed PID"
-        );
-        // SAFETY: ownership was checked; WM_CLOSE has no pointer arguments.
-        unsafe { PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) }?;
-        Ok(())
-    }
 }

@@ -161,7 +161,7 @@ pub(crate) fn app_capabilities() -> Capabilities {
 /// permission row's presses go to `ask` under the opening's visit (`grants_view::visit`).
 pub(crate) fn shortcut_section(ask: Rc<dyn Fn(GrantPress)>) -> AnyElement {
     let opening = grants_view::opening();
-    let (visit, ask) = grants_view::visit(opening, ask);
+    let (visit, ask) = grants_view::visit(opening, ask, shortcut::ROW);
     let model = global::<ShortcutSection>();
     let window = nsh_core::element::desktop::current_window();
     let area = element_ref();

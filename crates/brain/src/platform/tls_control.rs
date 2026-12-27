@@ -24,10 +24,6 @@ impl ConnectCut {
         result
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "no live replacement ingress yet")
-    )]
     pub(crate) fn close_if(&self, admit: impl FnOnce() -> bool) -> bool {
         let Ok(_gate) = self.lock() else {
             return false;

@@ -16,6 +16,8 @@ pub(crate) const GATE_RETRY: Duration = Duration::from_secs(2);
 /// A feature's start for its supervisor, run with the helpers' job once the gate opens.
 pub(crate) type Start = Box<dyn FnOnce(Arc<Job>) + Send>;
 
+pub(crate) type SpeechStart = Box<dyn FnOnce(Arc<Job>) -> crate::runtime::voice::Speech + Send>;
+
 /// The helpers' job once the lock is held: `None` while another holder has it, or the job, which
 /// fails when it can't start its reaper.
 pub(crate) type Admit = Box<dyn FnMut() -> Option<io::Result<Job>> + Send>;
@@ -82,13 +84,6 @@ impl HelpersGate {
 
     /// Runs `start` with the job on the gate's thread: at once if the gate is open, when it
     /// opens if the lock is busy. Dropped unrun once teardown has begun or the job couldn't be made.
-    #[cfg_attr(
-        not(any(test, speech_leaf_fixture)),
-        expect(
-            dead_code,
-            reason = "no leaf route opens until the speech worker's row"
-        )
-    )]
     pub(crate) fn when_open(&self, start: Start) {
         let mut state = lock(&self.0.state);
         if !state.stopped {

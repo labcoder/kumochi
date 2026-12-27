@@ -109,20 +109,33 @@ enum Phase {
         started: Instant,
         holding: bool,
     },
-    Releasing,
     Blocked,
 }
 
-#[derive(Default, Clone, Copy)]
-pub struct Gesture {
+/// Translates native default-key events into checked shortcut observations. Each platform
+/// has already resolved which physical key owns each of the two modifier slots.
+#[derive(Clone, Copy)]
+pub struct NativeKeys {
+    pub live: shortcut::Live,
     down: [bool; 2],
     other: [u64; 16],
-    timing: Timing,
+    blocked: bool,
 }
 
-impl std::fmt::Debug for Gesture {
+impl Default for NativeKeys {
+    fn default() -> Self {
+        Self {
+            live: shortcut::Live::new(shortcut::DEFAULT),
+            down: [false; 2],
+            other: [0; 16],
+            blocked: false,
+        }
+    }
+}
+
+impl std::fmt::Debug for NativeKeys {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Gesture(..)")
+        f.write_str("NativeKeys(..)")
     }
 }
 
@@ -132,39 +145,30 @@ struct Timing {
     first_tap: Option<Instant>,
 }
 
-#[derive(Clone, Copy)]
-enum ChordEdge {
-    Repeat,
-    Press { complete: bool, clear: bool },
-    Release { neutral: bool },
-}
-
-impl Gesture {
+impl NativeKeys {
     pub fn deadline(&self) -> Option<Instant> {
-        self.timing.deadline()
+        match self.live.wants() {
+            shortcut::Wants::Keys(due) => due,
+            _ => None,
+        }
     }
 
-    /// A reset left the shortcut waiting for a fresh chord to re-arm it.
     pub fn blocked(&self) -> bool {
-        matches!(self.timing.phase, Phase::Blocked)
+        self.blocked
     }
 
-    /// The chord is down.
-    pub fn held(&self) -> bool {
-        matches!(self.timing.phase, Phase::Active { .. })
+    pub fn forget_released(&mut self, down: [bool; 2]) {
+        for (recorded, held) in self.down.iter_mut().zip(down) {
+            *recorded &= held;
+        }
     }
 
-    /// The chord is down, or its first tap's window is still open.
-    pub fn engaged(&self) -> bool {
-        matches!(self.timing.phase, Phase::Active { .. }) || self.timing.first_tap.is_some()
-    }
-
-    /// Forgets every key held, so only a fresh chord is recognized again. Returns what it ends.
     #[must_use]
-    pub fn reset(&mut self) -> [Option<Effect>; 3] {
+    pub fn reset(&mut self, now: Instant) -> shortcut::Reduction {
         self.down = [false; 2];
         self.other = [0; 16];
-        self.timing.block()
+        self.blocked = true;
+        self.live.observe(shortcut::Event::Uncertain, now, None)
     }
 
     fn recover(
@@ -173,7 +177,7 @@ impl Gesture {
         queued_press: Option<u64>,
         read: impl FnOnce() -> Option<Instant>,
     ) -> Option<Instant> {
-        if !matches!(self.timing.phase, Phase::Blocked) {
+        if !self.blocked {
             return None;
         }
         let Event::Key { key, edge } = event else {
@@ -196,122 +200,99 @@ impl Gesture {
             return None;
         }
         let now = read()?;
-        self.timing.phase = Phase::Ready;
+        self.blocked = false;
+        self.live.observe(shortcut::Event::Neutral, now, None);
+        self.live
+            .observe(self.modifier(1 - index, Edge::Down), now, None);
         Some(now)
     }
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn handle(&mut self, event: Event, now: Instant) -> [Option<Effect>; 3] {
-        self.recognize(event, now, |_| {})
+        self.read(event, now, None, None).effects
     }
 
-    fn recognize(
+    fn pair([first, second]: [bool; 2]) -> TalkHeld {
+        TalkHeld([
+            first.then_some(PhysicalKey(0)),
+            second.then_some(PhysicalKey(1)),
+            None,
+            None,
+        ])
+    }
+
+    fn modifier(&self, index: usize, edge: Edge) -> shortcut::Event {
+        shortcut::Event::Key {
+            id: [PhysicalKey(0), PhysicalKey(1)][index],
+            key: shortcut::Key::Modifier(crate::platform::DEFAULT_KEYS[index]),
+            edge,
+            held: Self::pair(self.down),
+        }
+    }
+
+    fn read(
         &mut self,
         event: Event,
         now: Instant,
-        mut report: impl FnMut(hold::InputReason),
-    ) -> [Option<Effect>; 3] {
-        if matches!(event, Event::Reset | Event::Escape) {
-            if !matches!(self.timing.phase, Phase::Ready) {
-                report(hold::InputReason::Reset);
-            }
-            return self.reset();
+        queued: Option<u64>,
+        sample: Option<[bool; 2]>,
+    ) -> shortcut::Reduction {
+        if event.breaks_continuity() {
+            return self.reset(now);
         }
-        if matches!(self.timing.phase, Phase::Blocked) {
-            return [None; 3];
+        if self.blocked {
+            return shortcut::Reduction::default();
         }
-        let Event::Key { key, edge } = event else {
-            return [self.timing.advance(now), None, None];
-        };
-        let index = match key {
-            Key::ChordFirst => 0,
-            Key::ChordSecond => 1,
-            Key::Escape(key) | Key::Other(key) => {
-                if edge == Edge::Down && matches!(self.timing.phase, Phase::Active { .. }) {
-                    report(hold::InputReason::Interrupted);
+        let event = match event {
+            Event::Key {
+                key: Key::Escape(id) | Key::Other(id),
+                edge,
+            } => {
+                let word = &mut self.other[usize::from(id.0 / 64)];
+                let mask = 1u64 << (id.0 % 64);
+                if edge == Edge::Up {
+                    *word &= !mask;
+                    return shortcut::Reduction::default();
                 }
-                return self.other_key(key, edge);
+                *word |= mask;
+                shortcut::Event::Uncertain
+            }
+            Event::Key { key, edge } => {
+                let index = usize::from(key == Key::ChordSecond);
+                if self.live.wants() == shortcut::Wants::Neutral {
+                    if self.other != [0; 16] || self.down != [false; 2] {
+                        self.down[index] = edge == Edge::Down;
+                        return shortcut::Reduction::default();
+                    }
+                    self.live.observe(shortcut::Event::Neutral, now, None);
+                }
+                if edge == Edge::Up && !self.down[index] {
+                    return shortcut::Reduction::default();
+                }
+                self.down[index] = edge == Edge::Down;
+                self.modifier(index, edge)
+            }
+            _ => {
+                let Some(due) = self.deadline().filter(|due| *due <= now) else {
+                    return shortcut::Reduction::default();
+                };
+                shortcut::Event::Deadline {
+                    due,
+                    held: self.live.held(),
+                }
             }
         };
-        let down = edge == Edge::Down;
-        // shortcut: a held key's auto-repeat also reaches the threshold if both deadline timers are
-        // late, but only after the keyboard's repeat delay (about 500 ms, up to 1 s), so such a
-        // hold starts late; drop it once desk logs never show `by=Repeat`.
-        let change = if self.down[index] == down {
-            ChordEdge::Repeat
-        } else {
-            self.down[index] = down;
-            if down {
-                let complete = self.down == [true; 2];
-                ChordEdge::Press {
-                    complete,
-                    clear: complete && self.other == [0; 16],
-                }
-            } else {
-                ChordEdge::Release {
-                    neutral: self.down == [false; 2] && self.other == [0; 16],
-                }
-            }
-        };
-        self.timing.participant(change, now, report)
-    }
-
-    fn other_key(&mut self, key: PhysicalKey, edge: Edge) -> [Option<Effect>; 3] {
-        let word = usize::from(key.0 / 64);
-        let mask = 1u64 << (key.0 % 64);
-        if edge == Edge::Down {
-            if self.other[word] & mask != 0 {
-                return [None; 3];
-            }
-            self.other[word] |= mask;
-            return self.timing.cancel();
+        let event = self.live.admit(event, now);
+        let result = self.live.read(event, now, queued, sample.map(Self::pair));
+        if result.cancelled && self.other == [0; 16] {
+            self.down = [false; 2];
+            self.blocked = true;
         }
-        self.other[word] &= !mask;
-        if self.down == [false; 2] && self.other == [0; 16] {
-            self.timing.phase = Phase::Ready;
-        }
-        [None; 3]
+        result
     }
 }
 
 impl Timing {
-    fn participant(
-        &mut self,
-        change: ChordEdge,
-        now: Instant,
-        mut report: impl FnMut(hold::InputReason),
-    ) -> [Option<Effect>; 3] {
-        let threshold = self.advance(now);
-        match change {
-            ChordEdge::Press {
-                complete: true,
-                clear,
-            } => {
-                if clear && matches!(self.phase, Phase::Ready) {
-                    report(hold::InputReason::ChordStarted);
-                    return self.start(now);
-                }
-                report(hold::InputReason::ChordSuppressed);
-            }
-            ChordEdge::Release { neutral } => {
-                if matches!(self.phase, Phase::Active { .. }) {
-                    return self.finish(now, threshold);
-                }
-                if neutral {
-                    self.phase = Phase::Ready;
-                }
-            }
-            _ => {}
-        }
-        [threshold, None, None]
-    }
-
-    fn block(&mut self) -> [Option<Effect>; 3] {
-        let effects = self.cancel();
-        self.phase = Phase::Blocked;
-        effects
-    }
-
     fn deadline(&self) -> Option<Instant> {
         let hold = match self.phase {
             Phase::Active {
@@ -356,7 +337,7 @@ impl Timing {
             _ => [None; 3],
         };
         self.first_tap = None;
-        self.phase = Phase::Releasing;
+        self.phase = Phase::Blocked;
         effects
     }
 
@@ -390,7 +371,7 @@ impl Timing {
 
 #[cfg(test)]
 mod tests {
-    use super::{Edge, Effect, Event, Gesture, Key, PhysicalKey, TalkHeld, WINDOW};
+    use super::{Edge, Effect, Event, Key, NativeKeys, PhysicalKey, TalkHeld, WINDOW};
     use std::time::{Duration, Instant};
 
     /// Only a reset and an Esc break the keys' continuity, which ends a shortcut lease on every
@@ -414,11 +395,11 @@ mod tests {
         );
     }
 
-    fn key(gesture: &mut Gesture, key: Key, edge: Edge, now: Instant) -> [Option<Effect>; 3] {
+    fn key(gesture: &mut NativeKeys, key: Key, edge: Edge, now: Instant) -> [Option<Effect>; 3] {
         gesture.handle(Event::Key { key, edge }, now)
     }
 
-    fn chord(gesture: &mut Gesture, now: Instant) {
+    fn chord(gesture: &mut NativeKeys, now: Instant) {
         assert_eq!(
             key(gesture, Key::ChordFirst, Edge::Down, now),
             [None; 3],
@@ -438,7 +419,7 @@ mod tests {
         assert_eq!(format!("{:?}", TalkHeld::default()), "TalkHeld { .. }");
     }
 
-    fn tap(gesture: &mut Gesture, now: Instant) {
+    fn tap(gesture: &mut NativeKeys, now: Instant) {
         chord(gesture, now);
         assert_eq!(
             key(gesture, Key::ChordFirst, Edge::Up, now),
@@ -462,7 +443,7 @@ mod tests {
                 } else {
                     Key::ChordFirst
                 };
-                let mut gesture = Gesture::default();
+                let mut gesture = NativeKeys::default();
                 assert_eq!(
                     key(&mut gesture, first, Edge::Down, now),
                     [None; 3],
@@ -496,7 +477,7 @@ mod tests {
     fn a_chord_key_repeat_starts_the_hold_once_and_only_from_the_threshold() {
         let start = Instant::now();
         let at = |millis| start + Duration::from_millis(millis);
-        let mut gesture = Gesture::default();
+        let mut gesture = NativeKeys::default();
         chord(&mut gesture, start);
         assert_eq!(
             key(&mut gesture, Key::ChordSecond, Edge::Down, at(299)),
@@ -522,7 +503,7 @@ mod tests {
             key(&mut gesture, Key::ChordSecond, Edge::Up, at(350)),
             [None, Some(Effect::HoldEnded), Some(Effect::Resting)]
         );
-        let mut ready = Gesture::default();
+        let mut ready = NativeKeys::default();
         assert_eq!(
             key(&mut ready, Key::ChordSecond, Edge::Down, start),
             [None; 3]
@@ -532,7 +513,7 @@ mod tests {
             [None; 3],
             "a repeat while ready"
         );
-        let mut releasing = Gesture::default();
+        let mut releasing = NativeKeys::default();
         chord(&mut releasing, start);
         assert_eq!(
             key(
@@ -555,7 +536,7 @@ mod tests {
     fn hold_threshold_and_late_timer_delivery_are_exact() {
         let start = Instant::now();
         for milliseconds in [299, 300, 301] {
-            let mut gesture = Gesture::default();
+            let mut gesture = NativeKeys::default();
             chord(&mut gesture, start);
             assert_eq!(
                 gesture.deadline(),
@@ -582,7 +563,7 @@ mod tests {
                 "release at {milliseconds}ms without timer delivery"
             );
         }
-        let mut gesture = Gesture::default();
+        let mut gesture = NativeKeys::default();
         chord(&mut gesture, start);
         assert_eq!(
             gesture.handle(Event::Deadline, start + Duration::from_millis(299)),
@@ -594,7 +575,11 @@ mod tests {
             [Some(Effect::HoldStarted), None, None],
             "hold starts once"
         );
-        assert_eq!(gesture.deadline(), None, "held chord needs no polling");
+        assert_eq!(
+            gesture.deadline(),
+            Some(start + Duration::from_millis(550)),
+            "check the held chord"
+        );
         assert_eq!(
             gesture.handle(Event::Deadline, start + Duration::from_millis(300)),
             [None; 3],
@@ -616,7 +601,7 @@ mod tests {
     fn completed_double_tap_is_strictly_inside_window() {
         let start = Instant::now();
         for milliseconds in [299, 300] {
-            let mut gesture = Gesture::default();
+            let mut gesture = NativeKeys::default();
             tap(&mut gesture, start);
             chord(&mut gesture, start + Duration::from_millis(100));
             let effects = key(
@@ -641,7 +626,7 @@ mod tests {
     fn a_reset_with_a_missing_break_cannot_complete_a_double_tap() {
         let start = Instant::now();
         let at = |ms| start + Duration::from_millis(ms);
-        let mut gesture = Gesture::default();
+        let mut gesture = NativeKeys::default();
         tap(&mut gesture, start);
         chord(&mut gesture, at(50));
         assert_eq!(
@@ -689,7 +674,7 @@ mod tests {
     #[test]
     fn pending_tap_expires_while_second_chord_can_become_a_hold() {
         let start = Instant::now();
-        let mut gesture = Gesture::default();
+        let mut gesture = NativeKeys::default();
         tap(&mut gesture, start);
         chord(&mut gesture, start + Duration::from_millis(100));
         assert_eq!(
@@ -717,7 +702,7 @@ mod tests {
     #[test]
     fn interruptions_cancel_taps_and_require_both_modifiers_up() {
         let start = Instant::now();
-        let mut gesture = Gesture::default();
+        let mut gesture = NativeKeys::default();
         tap(&mut gesture, start);
         chord(&mut gesture, start);
         assert_eq!(
@@ -761,7 +746,7 @@ mod tests {
     #[test]
     fn altgr_does_not_activate_but_one_held_modifier_allows_double_tap() {
         let now = Instant::now();
-        let mut gesture = Gesture::default();
+        let mut gesture = NativeKeys::default();
         key(&mut gesture, Key::ChordFirst, Edge::Down, now);
         assert_eq!(
             key(
@@ -780,7 +765,7 @@ mod tests {
             "cancelled chord stays blocked"
         );
         for held in [Key::ChordFirst, Key::ChordSecond] {
-            let mut gesture = Gesture::default();
+            let mut gesture = NativeKeys::default();
             chord(&mut gesture, now);
             let tapped = if held == Key::ChordFirst {
                 Key::ChordSecond
@@ -800,7 +785,7 @@ mod tests {
                 "completed second tap opens input"
             );
 
-            let mut gesture = Gesture::default();
+            let mut gesture = NativeKeys::default();
             chord(&mut gesture, now);
             let deadline = now + Duration::from_millis(300);
             assert_eq!(
@@ -837,7 +822,7 @@ mod tests {
     #[test]
     fn held_other_keys_block_chords_until_every_key_is_released() {
         let now = Instant::now();
-        let mut gesture = Gesture::default();
+        let mut gesture = NativeKeys::default();
         let right_alt = Key::Other(PhysicalKey::new(0x138).unwrap());
         for other in [
             right_alt,
@@ -881,7 +866,7 @@ mod tests {
                 edge: Edge::Down,
             },
         ] {
-            let mut gesture = Gesture::default();
+            let mut gesture = NativeKeys::default();
             chord(&mut gesture, start);
             gesture.handle(Event::Deadline, start + WINDOW);
             assert_eq!(

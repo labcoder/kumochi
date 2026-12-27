@@ -905,8 +905,10 @@ pub enum ControlToShell {
         turn: u32,
         /// The thread the submit named.
         thread: Option<ThreadId>,
-        /// Why, when the brain can say: an admitted repeat the store refused, or whose thread
-        /// was deleted. `None` for a submit refused before a run.
+        /// Why, when the brain can say, and never content: an admitted repeat the store refused
+        /// or whose thread was deleted, or a submit refused before a run for a cause the person
+        /// can act on, such as a screen capture its display refused. `None` otherwise. It says
+        /// nothing about a stop: the shell knows which turns it stopped itself.
         reason: Option<UserError>,
     },
     /// The settings: once per connection before `Scenes`, once per

@@ -9,6 +9,8 @@ pub enum Grant {
     Microphone,
     Keys,
     Screen,
+    /// Reading and using other apps. Nothing uses it yet: its row only asks and shows.
+    Control,
 }
 
 /// What the system says for this process now, read without prompting.
@@ -18,8 +20,37 @@ pub enum Access {
     Unknown,
     /// Not authorized here now: refused, switched off, never asked or not listed.
     Off,
+    /// Authorized here now for the apps the person chose, not for all of them.
+    Limited,
     /// Authorized here now.
     On,
+}
+
+impl Access {
+    /// The system authorizes something here now, in full or in part.
+    pub fn granted(self) -> bool {
+        matches!(self, Self::Limited | Self::On)
+    }
+}
+
+/// What the machine saw of a row that reads off, this launch: the system itself only says off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Witness {
+    /// Nothing asked and nothing lost.
+    None,
+    /// An ask went out, and the row hasn't read granted since.
+    Asked,
+    /// The row read granted, and then off.
+    Lost,
+}
+
+/// What this system calls the pane that holds [`Grant::Control`]; it picks the row's path in words.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ControlPane {
+    #[default]
+    Accessibility,
+    DeviceControl,
+    Override,
 }
 
 /// What a press could still do, as the backend last saw it. It picks the button; it proves nothing.
@@ -59,6 +90,8 @@ pub enum Guide {
     List,
     /// Turn on the entry in the list, or drag the app into it.
     Tile,
+    /// Add the app with the pane's button, then choose what it may use.
+    Choose,
 }
 
 /// What an ask led to, as the backend reports it.
@@ -139,8 +172,8 @@ pub enum Effect {
     Release(AttemptId, End),
     /// The helper beside System Settings, or none.
     Helper(Option<(AttemptId, Grant, Guide)>),
-    /// Tell a screen reader what the grant is now.
-    Say(Grant, Access),
+    /// Tell a screen reader the grant is allowed now.
+    Say(Grant),
 }
 
 /// Where the row's open attempt stands, for what the row draws.
@@ -163,6 +196,11 @@ pub struct RowState {
     pub seen: Seen,
     /// The last read gave no answer; `seen` keeps the one before.
     pub failed: bool,
+    /// What the machine saw while the row was off.
+    pub witness: Witness,
+    /// The row's last ask found no handler for its link to System Settings: the path in words
+    /// is all that's sure, until an ask leads somewhere or the row reads granted.
+    pub unopened: bool,
     /// The system can still ask this launch: the read offers its prompt and none went out yet.
     pub prompt: bool,
     /// This row's open attempt, with the ticket its Not now ends.
@@ -184,6 +222,8 @@ struct Attempt {
     /// The ask awaiting its report: as pressed until dispatch, as sent until its report, then
     /// Settings until Ask macOS instead sends another.
     how: How,
+    /// Pressed on a row that read limited, to change the choice: only a full grant ends it allowed.
+    limited: bool,
     phase: Phase,
 }
 
@@ -206,8 +246,24 @@ struct Row {
     reading: Option<ReadId>,
     again: ReadAgain,
     failed: bool,
+    witness: Witness,
+    unopened: bool,
     spent: bool,
     revision: u64,
+}
+
+impl Row {
+    /// Takes `seen` as the row's truth. Off after granted is a loss; granted forgets what was seen.
+    fn accept(&mut self, seen: Seen) {
+        self.witness = match (self.seen.access.granted(), seen.access.granted()) {
+            (_, true) => Witness::None,
+            (true, false) => Witness::Lost,
+            (false, false) => self.witness,
+        };
+        self.unopened &= !seen.access.granted();
+        self.seen = seen;
+        self.failed = false;
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -241,6 +297,8 @@ impl Grants {
                     reading: None,
                     again: ReadAgain::No,
                     failed: false,
+                    witness: Witness::None,
+                    unopened: false,
                     spent: false,
                     revision: 0,
                 });
@@ -253,12 +311,16 @@ impl Grants {
         }
     }
 
-    /// A page with rows showed, the app became active under one, or System Settings stepped back:
-    /// every row is read once more. Never asks.
-    pub fn refresh(&mut self) -> Vec<Effect> {
+    /// A page that draws `drawn` showed, the app became active under it, or System Settings
+    /// stepped back: each of those rows is read once more, and no other, so a page never starts
+    /// the read of a row it doesn't draw. A backend with one worker still holds every later read
+    /// behind one that hangs. Never asks.
+    pub fn refresh(&mut self, drawn: &[Grant]) -> Vec<Effect> {
         self.changing(|grants, effects| {
             for index in 0..grants.rows.len() {
-                grants.want_read(index, effects);
+                if drawn.contains(&grants.rows[index].grant) {
+                    grants.want_read(index, effects);
+                }
             }
         })
     }
@@ -287,14 +349,13 @@ impl Grants {
                 return;
             }
             match seen {
-                Some(seen) => {
-                    row.seen = seen;
-                    row.failed = false;
-                }
+                Some(seen) => row.accept(seen),
                 None => row.failed = true,
             }
-            let on = seen.is_some_and(|seen| seen.access == Access::On);
             if let Some(attempt) = grants.attempt.filter(|a| a.grant == grant) {
+                let on = seen.is_some_and(|seen| {
+                    seen.access == Access::On || (seen.access.granted() && !attempt.limited)
+                });
                 match attempt.phase {
                     Phase::Checking(checked) if checked == id => {
                         if page == Page::Stale {
@@ -316,8 +377,9 @@ impl Grants {
     }
 
     /// A press on `grant`'s row, as drawn at `revision`. The pump checks the page and the session
-    /// first. While an attempt is open only its own row's Show System Settings and Ask macOS
-    /// instead are taken, and only once System Settings was opened.
+    /// first. The newest press wins: an attempt open on another row ends as its Not now ends it,
+    /// and this press starts its own. On the open attempt's own row only Show System Settings and
+    /// Ask macOS instead are taken, and only once System Settings was opened.
     pub fn press(&mut self, grant: Grant, revision: u64, how: How) -> Vec<Effect> {
         self.changing(|grants, effects| {
             let Some(index) = grants.index(grant) else {
@@ -326,6 +388,9 @@ impl Grants {
             let row = grants.rows[index];
             if row.revision != revision || (how == How::Request && !prompts(&row)) {
                 return;
+            }
+            if grants.attempt.is_some_and(|a| a.grant != grant) {
+                grants.finish(End::NotNow, effects);
             }
             let Some(attempt) = grants.attempt else {
                 let id = AttemptId(grants.take_id());
@@ -337,14 +402,13 @@ impl Grants {
                     id,
                     grant,
                     how,
+                    limited: row.seen.access == Access::Limited,
                     phase: Phase::Checking(read),
                 });
                 effects.push(Effect::Read(grant, read));
                 return;
             };
-            if attempt.grant != grant
-                || !matches!(attempt.phase, Phase::Out(Some(Route::Settings(_))))
-            {
+            if !matches!(attempt.phase, Phase::Out(Some(Route::Settings(_)))) {
                 return;
             }
             match how {
@@ -371,6 +435,10 @@ impl Grants {
             let Some(index) = grants.index(attempt.grant) else {
                 return;
             };
+            if route.is_ok() {
+                grants.rows[index].witness = Witness::Asked;
+            }
+            grants.rows[index].unopened = route == Err(Refused::Unopened);
             if matches!(
                 route,
                 Ok(Route::Prompt | Route::Handed) | Err(Refused::Spent)
@@ -424,15 +492,17 @@ impl Grants {
                 return;
             };
             let row = &mut grants.rows[index];
-            row.seen = Seen {
+            row.accept(Seen {
                 access,
                 offer: Offer::Settings,
-            };
-            row.failed = false;
+            });
+            if !access.granted() {
+                row.witness = Witness::Asked;
+            }
             row.spent = true;
             row.reading = None;
             row.again = ReadAgain::No;
-            if access == Access::On {
+            if access.granted() {
                 grants.finish(End::Allowed, effects);
             } else if !matches!(route, Some(Route::Settings(_))) {
                 grants.finish(End::Answered, effects);
@@ -510,11 +580,6 @@ impl Grants {
         self.attempt.map(|attempt| attempt.id)
     }
 
-    /// Whether this build has permission rows, before or after any reads.
-    pub fn has_rows(&self) -> bool {
-        !self.rows.is_empty()
-    }
-
     /// What a view draws for `grant`'s row; none for a grant this build has no row for.
     pub fn row(&self, grant: Grant) -> Option<RowState> {
         self.index(grant).map(|index| self.state(index))
@@ -534,6 +599,8 @@ impl Grants {
         RowState {
             seen: row.seen,
             failed: row.failed,
+            witness: row.witness,
+            unopened: row.unopened,
             prompt: prompts(row),
             open,
             revision: row.revision,
@@ -596,7 +663,8 @@ impl Grants {
             return;
         };
         // The attempt's reads die with it: nothing it started may change the row or read again.
-        if let Some(index) = self.index(attempt.grant) {
+        let index = self.index(attempt.grant);
+        if let Some(index) = index {
             self.rows[index].reading = None;
             self.rows[index].again = ReadAgain::No;
         }
@@ -605,7 +673,7 @@ impl Grants {
         }
         effects.push(Effect::Release(attempt.id, why));
         if why == End::Allowed {
-            effects.push(Effect::Say(attempt.grant, Access::On));
+            effects.push(Effect::Say(attempt.grant));
         }
     }
 

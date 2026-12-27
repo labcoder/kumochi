@@ -721,9 +721,11 @@ impl Shell {
                     turn,
                     target: thread,
                 };
-                let home = m.box_heard(Some(refused), reason.as_ref().map(UserError::key));
                 let pictured =
                     (m.compose.pictured).take_if(|p| (p.pair, p.turn) == (generation, turn));
+                // The person's stop wins over a refusal that crossed it: its reason isn't said.
+                let reason = (reason.as_ref()).filter(|_| !(stopped && pictured.is_some()));
+                let home = m.box_heard(Some(refused), reason.map(UserError::key));
                 if let Some(pictured) = pictured.filter(|_| reason.is_none()) {
                     if stopped {
                         m.compose.stopped = home.map(|slot| (slot, pictured.check));

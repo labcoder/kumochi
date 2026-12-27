@@ -1,4 +1,4 @@
-//! The Mac's backend, for the Dev build only. The shell is its brain's parent, so the
+//! The Mac's backend, for the Dev and Release editions. The shell is its brain's parent, so the
 //! lock and log come after the brain's READY, in the link's first touch, and this backend holds
 //! them in its slot until the one quit's last step. It binds, places and presents the dock's window,
 //! takes the dock's hover and clicks, shows the menu bar item and serves the typing panel, and
@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use async_channel::Sender;
-use kumochi_protocol::constants::{self, ParentBoundStart, ProductIdentity, StartMode};
+use kumochi_protocol::constants::{self, AppleIds, ParentBoundStart, ProductIdentity, StartMode};
 use kumochi_protocol::message::{
     ConnectionKind, Effort, GestureId, ModelChoice, ModelSlug, Narration,
 };
@@ -134,9 +134,9 @@ pub(crate) fn quit_keeps_windows(defaults: &NSUserDefaults) -> bool {
 impl Host for Mac {
     const DELETE_EVERYTHING: bool = !constants::SCOPED_GATE;
 
-    /// The dock's window, plain Esc, drawings and the dock's keys, which only the Dev build
-    /// reaches: `start` refuses any other. Keys whose tap is refused, as without Input Monitoring,
-    /// tell the pump `KeysLost`. The pump fails the screen watch until the Pointer role is wired,
+    /// The dock's window, plain Esc, drawings and the dock's keys, which only an edition `start`
+    /// admits reaches. Keys whose tap is refused, as without Input Monitoring, tell the pump
+    /// `KeysLost`. The pump fails the screen watch until the Pointer role is wired,
     /// with the capture's switches.
     const REPORT: Report =
         Report::wired(&[Role::Surfaces, Role::Escape, Role::Drawing, Role::Keys]);
@@ -401,13 +401,14 @@ impl Drop for Hold {
     }
 }
 
-/// Reads the flags only in the Dev build. Release has packaging IDs but is not admitted. Anything
-/// else is the brain's 69 for unsupported; with no log before first touch, a bad flag ends 1 unlogged.
+/// Checks that [`AppleIds::admitted`] allows the edition before acting on the parsed flags. Any
+/// other edition is the brain's 69 for unsupported; with no log before first touch, a bad flag ends
+/// 1 unlogged.
 fn admit(
     identity: ProductIdentity,
     launch: Result<Launch, LaunchError>,
 ) -> Result<Launch, ExitCode> {
-    if identity != ProductIdentity::DEV {
+    if AppleIds::admitted(identity).is_none() {
         return Err(ExitCode::from(super::UNSUPPORTED));
     }
     launch.map_err(|_| ExitCode::FAILURE)
@@ -631,7 +632,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_dev_build_starts_and_a_bad_flag_ends_it_unlogged() {
+    fn dev_and_release_start_gate_never_does_and_a_bad_flag_ends_it_unlogged() {
         let good = || Launch::parse(std::iter::empty());
         let table = [
             ProductIdentity::DEV,
@@ -640,7 +641,7 @@ mod tests {
         ]
         .map(|identity| admit(identity, good()).err());
         let refused = Some(ExitCode::from(69));
-        assert_eq!(table, [None, refused, refused]);
+        assert_eq!(table, [None, refused, None]);
         assert_eq!(
             admit(ProductIdentity::DEV, Err(LaunchError::Unknown)).err(),
             Some(ExitCode::from(1))

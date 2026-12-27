@@ -1366,7 +1366,7 @@ impl<const OFFLINE: bool, const DEBT: u8> Component for OfferedPrivacy<OFFLINE, 
     }
 }
 
-fn labelled(items: &[MountItem], label: &str) -> NodeId {
+pub(super) fn labelled(items: &[MountItem], label: &str) -> NodeId {
     items
         .iter()
         .rev()
@@ -3292,6 +3292,37 @@ fn an_open_task_keeps_its_conversation_and_box_at_every_dock_height() {
     }
 }
 
+/// The header's rows, stated by its rule and checked against where the host's icon stands: two
+/// only in a dock tall enough for them, where the tabs leave the icon no room beside them. The
+/// switch's edge is 3, the gaps before the word and the icon 12 each, the icon 28, the side 20.
+fn header_rows(items: &[MountItem], extent: Size<Points>, scale: f32) -> usize {
+    let at = format!("{extent:?}, text x{scale}");
+    let tall = extent.height >= px(240.0 * scale);
+    // A short dock with no room for the icon mounts none.
+    let icon = items.iter().rev().find_map(|item| match item {
+        MountItem::ViewProps { id, props }
+            if props.accessibility.label.as_deref() == Some("Open as window") =>
+        {
+            Some(frame_of(items, *id))
+        }
+        _ => None,
+    });
+    assert!(icon.is_some() || !tall, "{at}: a tall dock has its icon");
+    let laid = 1 + usize::from(icon.is_some_and(|icon| icon.top() >= px(60.0)));
+    let tabs = frame_of(items, tab_node(items, "Settings")).right();
+    let over = tabs.0 + 3.0 + 12.0 + 12.0 + 28.0 + 20.0 - extent.width.0;
+    // Within a point of the edge the text engines round apart.
+    if !tall || over.abs() >= 1.0 {
+        let rows = 1 + usize::from(tall && over > 0.0);
+        assert_eq!(laid, rows, "{at}: the tabs end {over} past the icon's room");
+    }
+    // With the Mac's text a 520-point dock keeps one row up to 200% and takes two at 225%.
+    if cfg!(target_os = "macos") && tall && extent.width == px(520.0) {
+        assert_eq!(laid, 1 + usize::from(scale > 2.0), "{at}");
+    }
+    laid
+}
+
 fn assert_task_shares_its_dock(
     (title, card): (&'static str, bool),
     extent: Size<Points>,
@@ -3339,10 +3370,12 @@ fn assert_task_shares_its_dock(
         let kept = px(60.0 + 28.0);
         assert_eq!(view.top(), kept, "{case}: Dismiss one… keeps its place");
     }
-    if end > px(0.0) && extent.height >= px(240.0) {
-        let two_rows = scale > 1.0 && extent.height >= px(240.0 * scale);
-        let header = px(if two_rows { 104.0 } else { 60.0 });
-        assert_eq!(view.top(), header, "{case}: the page follows the tabs");
+    if extent.height >= px(240.0) {
+        let two_rows = header_rows(&items, extent, scale) == 2;
+        if end > px(0.0) {
+            let header = px(if two_rows { 104.0 } else { 60.0 });
+            assert_eq!(view.top(), header, "{case}: the page follows the tabs");
+        }
     }
     if card {
         let title = items_text(&items, "I need a model to think with");
@@ -4049,7 +4082,8 @@ fn a_reminder_over_the_box_takes_the_cards_room_before_the_conversations() {
 #[test]
 fn a_task_name_keeps_two_lines_when_they_just_fit() {
     let title = "Plan the long trip to Lisbon and Porto in March";
-    let environment = shown_at(Os::Windows, size(px(340.0), px(428.0)), 1.0);
+    // 340 points leave the host's icon no room beside the tabs, so the header has two rows.
+    let environment = shown_at(Os::Windows, size(px(340.0), px(428.0 + 44.0)), 1.0);
     let (core, items) =
         mount_panel_without_model::<false, false>(&environment, (Some(title), false));
     let name = visible_frame(&core, items_text(&items, title)).size.height;

@@ -85,9 +85,10 @@ local one. A refusal ends startup with the fixed data-root error.
 
 The chain check itself (`hold_chain`, the checked create and the checks they're built from)
 lives in `kumochi-storage`'s Windows module, shared by the shell and the brain, beside the
-markers, private trees, deletion and model storage built on it. The
-brain's session lock uses the same local data root. It is the profile's one writer lock: the
-brain takes it before it opens the store and holds it for its whole run.
+markers, private trees, deletion and model storage built on it. The handle's final path must match
+the requested drive path. Only the plain requested path treats `/` like `\`; Windows' verbatim
+result does not. The brain's session lock uses the same local data root. It is the profile's one
+writer lock: the brain takes it before it opens the store and holds it for its whole run.
 
 The ordinary shell asks its instance-lock owner to acquire the lock. Windows holds one lock
 per session until exit, named `<SHELL_LOCK>-<session id>.lock` in the existing data folder.
@@ -302,8 +303,9 @@ platforms have no pair to make one, and the tests drive the same root with a fak
 
 The production prerequisites, `Ordinary`, are ready only where the support table admits
 parent-bound: macOS. Everywhere else they refuse at `ready`, and the support table refuses before
-that anyway. The edition is a separate, earlier check: the entry admits only the Dev identity
-(`admits_parent_bound`), so a Gate or Release brain exits 69 before it takes its descriptors.
+that anyway. The edition is a separate, earlier check: the entry admits only the Dev and
+Release identities (`admits_parent_bound`, by the one rule in `AppleIds::admitted`), so a Gate brain
+exits 69 before it takes its descriptors.
 On the Mac:
 
 - `preflight` checks the names earlier builds wrote are absent from the Keychain, only after

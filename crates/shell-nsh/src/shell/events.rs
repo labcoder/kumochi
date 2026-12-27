@@ -396,6 +396,13 @@ pub(crate) enum KeyEffect {
     EscapeRefused(bool),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HoldEnd {
+    Released,
+    Cancelled,
+    LostRelease,
+}
+
 /// What the dock's keys tell the pump's hold owner of a held talk chord.
 pub(crate) enum HoldKey {
     /// The chord's keys went down under this offer, if any.
@@ -424,7 +431,7 @@ pub(crate) enum HoldKey {
     },
     End {
         gesture: GestureId,
-        cancelled: bool,
+        reason: HoldEnd,
         /// The native edge, before this event waited on the pump's route.
         released_at: Instant,
         qpc: u64,

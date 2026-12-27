@@ -17,7 +17,7 @@ use windows::Win32::System::RemoteDesktop::{
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, HKL, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT,
-    MOD_WIN,
+    MOD_WIN, VK_LCONTROL, VK_LMENU,
 };
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(
@@ -128,6 +128,11 @@ impl std::fmt::Debug for Keys {
     }
 }
 
+#[must_use]
+pub fn default_down() -> [bool; 2] {
+    [VK_LCONTROL.0, VK_LMENU.0].map(focused::async_down)
+}
+
 impl Keys {
     /// Keys that ask `owns_escape` whether a panel is in front when a plain Esc fires, and tell
     /// `note`, when there is one, which left makes skip a re-arm.
@@ -150,6 +155,11 @@ impl Keys {
             #[cfg(any(test, feature = "test-support"))]
             refuse_talk_escape: Cell::new(false),
         }
+    }
+
+    /// Forget only the default keys seen up by the check that cancelled their hold.
+    pub fn lost_release(&self, down: [bool; 2]) {
+        self.physical.borrow_mut().lost_release(down);
     }
 
     /// Shares the existing Esc lease with a focused drawing picker, ahead of other owners.
@@ -237,6 +247,7 @@ impl Keys {
             WM_TIMER if wparam.0 == DEADLINE_TIMER => {
                 tracing::debug!(stage = ?InputStage::Native, reason = ?InputReason::DeadlineDelivered, "held speech input boundary");
                 self.disarm(hwnd);
+                at.default_down = Some(default_down());
                 Event::Deadline
             }
             WM_TIMER if wparam.0 == focused::PRACTICE_TIMER => {
@@ -1244,13 +1255,13 @@ mod tests {
     fn generation_after_pair(keys: &super::Keys, source: usize) -> u64 {
         use std::time::{Duration, Instant};
 
-        use crate::input::Gesture;
+        use crate::input::NativeKeys;
         use crate::input::hold::Fence;
         use crate::platform::microphone::CollectionGate;
 
         let gate = CollectionGate::default();
         let mut fence = Fence::new(gate.clone());
-        let mut state = Gesture::default();
+        let mut state = NativeKeys::default();
         let now = Instant::now();
         fence.reduce_with_keyboard_read(&mut state, Event::Reset, now, None, || Some(1), || None);
         for make in [0x1D, 0x38] {
@@ -1295,12 +1306,12 @@ mod tests {
     fn a_stale_startup_make_cannot_count_as_a_typing_tap() {
         use std::time::{Duration, Instant};
 
-        use crate::input::{Effect, Gesture};
+        use crate::input::{Effect, NativeKeys};
 
         let keys = super::Keys::default();
         keys.mark_coverage_boundary();
         let boundary = keys.covered_after.get().unwrap();
-        let state = Rc::new(RefCell::new(Gesture::default()));
+        let state = Rc::new(RefCell::new(NativeKeys::default()));
         let opened = Rc::new(std::cell::Cell::new(0));
         let (state_copy, opened_copy) = (Rc::clone(&state), Rc::clone(&opened));
         assert!(
@@ -1349,7 +1360,7 @@ mod tests {
     fn a_hold_after_altgr_typing_in_a_newly_switched_layout_is_recognised() {
         use std::time::{Duration, Instant};
 
-        use crate::input::Gesture;
+        use crate::input::NativeKeys;
         use crate::input::hold::{Fence, Intent};
         use crate::platform::microphone::CollectionGate;
 
@@ -1357,7 +1368,7 @@ mod tests {
         // Raw input carries no synthetic left Ctrl for AltGr; the second pass models one anyway.
         for synthetic_control in [false, true] {
             let keys = super::Keys::default();
-            let mut gesture = Gesture::default();
+            let mut gesture = NativeKeys::default();
             let mut fence = Fence::new(CollectionGate::default());
             let start = Instant::now();
             fence.reduce_with_keyboard_read(
@@ -1542,7 +1553,7 @@ mod tests {
     fn reset_boundary_an_already_queued_clean_pair_is_not_a_pair_of_repeats() {
         use std::time::{Duration, Instant};
 
-        use crate::input::Gesture;
+        use crate::input::NativeKeys;
         use crate::input::hold::{Fence, Intent};
         use crate::platform::microphone::CollectionGate;
         use kumochi_protocol::message::GestureId;
@@ -1557,7 +1568,7 @@ mod tests {
             WPARAM(0),
             LPARAM(0),
         );
-        let mut gesture = Gesture::default();
+        let mut gesture = NativeKeys::default();
         let mut fence = Fence::new(CollectionGate::default());
         let now = Instant::now();
         fence.reduce_with_keyboard_read(&mut gesture, Event::Reset, now, None, || Some(1), || None);
@@ -1605,7 +1616,7 @@ mod tests {
         use std::cell::Cell;
         use std::time::{Duration, Instant};
 
-        use crate::input::Gesture;
+        use crate::input::NativeKeys;
         use crate::input::hold::{Fence, Intent};
         use crate::platform::microphone::CollectionGate;
         use kumochi_protocol::message::GestureId;
@@ -1626,7 +1637,7 @@ mod tests {
             }
             let now = Instant::now();
             let gate = CollectionGate::default();
-            let mut gesture = Gesture::default();
+            let mut gesture = NativeKeys::default();
             let mut fence = Fence::new(gate.clone());
             let session = Cell::new(Some(1));
             if gap {
@@ -1763,13 +1774,13 @@ mod tests {
         use std::time::{Duration, Instant};
 
         use crate::input::hold::{Fence, Intent};
-        use crate::input::{Effect, Gesture};
+        use crate::input::{Effect, NativeKeys};
         use crate::platform::microphone::CollectionGate;
         use kumochi_protocol::message::GestureId;
 
         let keys = super::Keys::default();
         let mut fence = Fence::new(CollectionGate::default());
-        let mut gesture = Gesture::default();
+        let mut gesture = NativeKeys::default();
         let start = Instant::now();
         let mut send = |event, ms| {
             fence.reduce(
@@ -1827,14 +1838,14 @@ mod tests {
         use std::time::{Duration, Instant};
 
         use crate::input::hold::{Fence, Intent};
-        use crate::input::{Effect, Gesture};
+        use crate::input::{Effect, NativeKeys};
         use crate::platform::microphone::CollectionGate;
         use kumochi_protocol::message::GestureId;
 
         for other in [2, 0] {
             let keys = super::Keys::default();
             let mut fence = Fence::new(CollectionGate::default());
-            let mut gesture = Gesture::default();
+            let mut gesture = NativeKeys::default();
             let start = Instant::now();
             let mut send = |event, ms| {
                 fence.reduce(
@@ -1904,7 +1915,7 @@ mod tests {
         use std::cell::Cell;
         use std::time::{Duration, Instant};
 
-        use crate::input::Gesture;
+        use crate::input::NativeKeys;
         use crate::input::hold::{Delivery, Fence, Intent};
         use crate::platform::microphone::CollectionGate;
         use kumochi_protocol::message::GestureId;
@@ -1913,7 +1924,7 @@ mod tests {
             let keys = super::Keys::default();
             let state = Rc::new(RefCell::new((
                 Fence::new(CollectionGate::default()),
-                Gesture::default(),
+                NativeKeys::default(),
             )));
             let reads = Rc::new(Cell::new((false, false, 0)));
             let results = Rc::new(RefCell::new(Vec::new()));
@@ -2076,11 +2087,11 @@ mod tests {
 
     #[test]
     fn right_alt_after_synthetic_left_control_never_warms_or_arms_the_legacy_hold() {
-        use crate::input::Gesture;
+        use crate::input::NativeKeys;
         use crate::input::hold::{Fence, Intent};
         use crate::platform::microphone::CollectionGate;
         let keys = super::Keys::default();
-        let mut gesture = Gesture::default();
+        let mut gesture = NativeKeys::default();
         let mut fence = Fence::new(CollectionGate::default());
         let paused = std::cell::Cell::new(false);
         for flags in [0, super::RI_KEY_BREAK] {

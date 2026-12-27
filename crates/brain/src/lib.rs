@@ -33,13 +33,11 @@ mod runtime;
 #[path = "../../../tests/support/scratch.rs"]
 mod scratch;
 pub mod screen;
-pub mod seal_worker;
 mod shell_process;
 pub mod speech;
 mod startup;
 pub mod store;
 mod supervise;
-pub mod svg_worker;
 mod tap;
 #[cfg(test)]
 mod test_support;
@@ -325,8 +323,8 @@ pub enum ParentBoundError {
 /// drops last, after that runtime.
 ///
 /// # Errors
-/// `Unsupported` before it reads `fds` unless this is a supporting build's Dev edition; Gate and
-/// Release names would reach another edition's data.
+/// `Unsupported` before it reads `fds` unless this is a supporting build of an edition the Mac
+/// admits: Dev or Release, never Gate.
 pub fn run_parent_bound(
     fds: platform::InheritedFds,
     start: kumochi_protocol::constants::ParentBoundStart,

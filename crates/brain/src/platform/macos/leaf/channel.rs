@@ -148,6 +148,7 @@ impl Channel {
 fn role_tag(role: LeafRole) -> u8 {
     match role {
         LeafRole::Speech => 1,
+        LeafRole::Screen => 2,
     }
 }
 

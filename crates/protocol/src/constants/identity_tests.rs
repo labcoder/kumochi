@@ -204,6 +204,19 @@ fn mac_packaging_names_are_pinned_and_do_not_overlap() {
 }
 
 #[test]
+fn the_mac_admits_dev_and_release_as_themselves_and_never_gate() {
+    assert_eq!(
+        AppleIds::admitted(ProductIdentity::DEV),
+        Some(AppleIds::DEV)
+    );
+    assert_eq!(
+        AppleIds::admitted(ProductIdentity::RELEASE),
+        Some(AppleIds::RELEASE)
+    );
+    assert_eq!(AppleIds::admitted(ProductIdentity::GATE), None);
+}
+
+#[test]
 fn each_edition_has_its_own_voice_container() {
     assert_eq!(
         [

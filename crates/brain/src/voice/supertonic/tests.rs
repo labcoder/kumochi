@@ -117,6 +117,28 @@ fn failed(segment: u32, error: TtsError) -> TtsEvent {
     TtsEvent::Failed { segment, error }
 }
 
+#[tokio::test]
+async fn only_the_first_piece_loses_quiet_before_the_first_words_lead() {
+    let mut rig = rig();
+    let line = format!("{}, al final.", "a".repeat(150));
+    for (segment, lead, onset, cut) in [(0, 2_210, -99_i16, 5), (1, 2, 99, 0), (2, 2_210, -98, 0)] {
+        let mut piece = vec![98; lead];
+        piece.extend([onset, 0, 0, -98]);
+        rig.say(segment, &line, Spanish);
+        for expected in [&piece[cut..], &piece[..]] {
+            let pcm = piece.iter().flat_map(|s| s.to_le_bytes()).collect();
+            rig.answer(SpeechReply::Spoken { rate: RATE, pcm }).await;
+            let TtsEvent::Pcm { samples, .. } = rig.event().await else {
+                panic!("expected audio");
+            };
+            assert_eq!(samples.len(), expected.len());
+            assert_eq!(samples, expected);
+        }
+        let total = u32::try_from(2 * piece.len() - cut).unwrap();
+        assert_eq!(rig.event().await, TtsEvent::Done { segment, total });
+    }
+}
+
 /// It speaks with Phonon unloaded, its numbers spelled in its language, a long sentence cut at a
 /// clause, and the sound in frames of at most 100 ms.
 #[tokio::test]

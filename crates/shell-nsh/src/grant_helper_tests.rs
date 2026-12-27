@@ -31,6 +31,7 @@ fn attempt() -> AttemptId {
 fn wanted(anchor: Option<Area>) -> Wanted {
     Wanted {
         attempt: attempt(),
+        grant: Grant::Keys,
         guide: Guide::List,
         anchor,
     }
@@ -64,7 +65,7 @@ fn the_helper_shows_under_the_window_hides_without_one_and_closes_with_the_hando
 /// Space only. Mutation: leave it focusable, as `NativeShell`'s panels are by default.
 #[test]
 fn the_helper_never_takes_the_keyboard_and_floats_on_one_space() {
-    let attributes = attributes();
+    let attributes = attributes(Grant::Keys);
     assert_eq!(attributes.focusable, Some(false));
     assert_eq!(attributes.activate, Some(false));
     assert_eq!(attributes.level, Some(WindowLevel::Floating));
@@ -198,6 +199,8 @@ fn the_list_tile_keeps_the_add_alternative_and_reports_only_its_drag_ending() {
 thread_local! {
     static SHOWN: std::cell::RefCell<Vec<(AttemptId, bool)>> =
         const { std::cell::RefCell::new(Vec::new()) };
+    /// The row the host's handoff was pressed on.
+    static PRESSED: std::cell::Cell<Grant> = const { std::cell::Cell::new(Grant::Keys) };
     /// Ends the host's handoff, in the engine's turn.
     static ENDS: std::cell::RefCell<Option<async_channel::Sender<()>>> =
         const { std::cell::RefCell::new(None) };
@@ -218,7 +221,7 @@ impl Component for Host {
             SHOWN.with_borrow_mut(|shown| shown.push((id, shows)));
         });
         let id = attempt();
-        helper.set(Some((id, Grant::Keys, Guide::List)));
+        helper.set(Some((id, PRESSED.get(), Guide::List)));
         helper.anchor(id, Some(SETTINGS));
         let (end, ends) = async_channel::unbounded();
         ENDS.set(Some(end));
@@ -252,6 +255,40 @@ fn hosted(os: Option<Os>) -> (Core<ApproxTextEngine>, Vec<MountItem>) {
     core.mount_root(&Root::new::<Host>(|| ()));
     let items = core.commit().expect("the host mounted").items;
     (core, items)
+}
+
+/// The helper's window is titled with the name of the row that was pressed. Mutation: title
+/// every helper Input Monitoring.
+#[test]
+fn the_helper_s_window_is_named_for_the_pressed_row() {
+    use nsh_core::Command;
+    use nsh_core::desktop::DesktopCommand;
+
+    for (grant, name) in [
+        (Grant::Keys, "Input Monitoring"),
+        (Grant::Control, "Other apps"),
+    ] {
+        PRESSED.set(grant);
+        let (_core, items) = hosted(Some(Os::MacOs));
+        PRESSED.set(Grant::Keys);
+        SHOWN.take();
+        let title = items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::Command {
+                    command: Command::Desktop(command),
+                    ..
+                } => match command.as_ref() {
+                    DesktopCommand::OpenWindow(open) if open.options.id == "grant-helper" => {
+                        Some(open.options.attributes.title.clone())
+                    }
+                    _ => None,
+                },
+                _ => None,
+            })
+            .expect("the helper's window");
+        assert_eq!(title.as_deref(), Some(name), "{grant:?}");
+    }
 }
 
 /// A helper with nowhere to show, or whose window the system refused, says it doesn't show, so

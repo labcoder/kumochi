@@ -126,7 +126,7 @@ use escape::EscapeRole;
 #[path = "shell/events.rs"]
 mod events;
 pub(crate) use events::{
-    Act, HoldKey, KeyEffect, NarrationRetry, NativeEvent, Next, Pick, Post, SettingsPress,
+    Act, HoldEnd, HoldKey, KeyEffect, NarrationRetry, NativeEvent, Next, Pick, Post, SettingsPress,
     TypingAsk, TypingEvent, Verdict, WindowAsk, WindowEvent, fence_stops,
 };
 #[path = "shell/general.rs"]
@@ -349,7 +349,7 @@ impl Shell {
 
     fn with_chat(link: LinkHandle, chat: chat::Chat, cuts: CutView) -> Self {
         let prefs = Settings::default();
-        let grants = Self::usable_grants(Os::GATED, Os::REPORT);
+        let grants = Self::usable_grants(Os::GATED, Os::REPORT, grants::DISPLAYS);
         let shortcut = ShortcutSection::project(&prefs.shortcut, KeysState::Armed)
             .granting(grants.row(kumochi_shell_core::grants::Grant::Keys));
         Self {
@@ -445,7 +445,7 @@ impl Shell {
     pub(crate) fn start(&mut self, report: Report, now: Instant) -> Option<Post> {
         if !keys_wired_for(report) {
             self.keys.state = KeysState::Unwired;
-            self.grants = Self::usable_grants(Os::GATED, report);
+            self.grants = Self::usable_grants(Os::GATED, report, grants::DISPLAYS);
             self.shortcut = ShortcutSection::project(&self.prefs.shortcut, self.keys.state)
                 .voicing(self.voice_over);
         }

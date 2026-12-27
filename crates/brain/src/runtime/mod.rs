@@ -17,6 +17,7 @@ mod draw_stream_tests;
 mod erase;
 mod hold;
 mod issues;
+pub(crate) mod key_intercept;
 mod local;
 mod preview;
 mod recovery;
@@ -148,6 +149,8 @@ fn scenes_wait() -> Duration {
     SCENES_WAIT
 }
 
+#[cfg(test)]
+pub(crate) use tests::voice::test_speech;
 #[cfg(test)]
 use tests::{close_wait, scenes_wait};
 
@@ -297,6 +300,7 @@ pub(crate) struct Brain {
     pump: Option<Pump>,
     /// The voice parts; none when there's no data folder for them.
     voice: Option<voice::Voice>,
+    late_speech: voice::Late,
     holds: hold::Holds,
     /// The current run's drain stall timer: its run, epoch and deadline.
     drain: Option<(RunId, u32, Instant)>,
@@ -324,6 +328,8 @@ pub(crate) struct Brain {
     /// The account system; its credential work runs on its own thread.
     account: Accounts,
     issue_epochs: IssueEpochs,
+    /// The next pair's key opener, minted at its admission and taken when it starts.
+    key_opener: Option<key_intercept::KeyOpener>,
     filing: issues::Filing,
     /// Delete everything: the one request each connection gets, the exit a recorded one began, and
     /// a finished one's report. Boxed: `quit` moves the brain into its future.
@@ -546,6 +552,7 @@ impl Brain {
             model_reads_at: None,
             pump: None,
             voice: None,
+            late_speech: voice::Late::default(),
             holds: hold::Holds::default(),
             drain: None,
             quiet: Vec::new(),
@@ -561,6 +568,7 @@ impl Brain {
             config_write: None,
             account,
             issue_epochs,
+            key_opener: None,
             filing: issues::Filing::new(),
             erase,
             claude: claude::Claude::default(),
@@ -882,6 +890,7 @@ impl Brain {
         self.pump_settings_offline();
         loop {
             let send_due = self.next_send_deadline();
+            let take_speech = self.late_speech.active() && !self.erase_fenced();
             let input = tokio::select! {
                 event = self.filing.next() => {
                     let effects = self.issue_event(event);
@@ -911,6 +920,10 @@ impl Brain {
                 Some(ask) = self.access.recv() => {
                     let answered = self.access_asked(ask, None);
                     debug_assert!(answered.is_ok(), "answering without a shell can't fail");
+                    continue;
+                }
+                ready = self.late_speech.next(&self.config, &self.profile), if take_speech => {
+                    self.accept_speech(ready, None).expect("offline speech has no shell queue");
                     continue;
                 }
                 event = voice::next(&mut self.voice) => {
@@ -1228,6 +1241,13 @@ impl Brain {
             return Ended::Fatal(cause);
         }
         self.begin_pair();
+        let opener = self.key_opener.take();
+        let keyed = self.account.connections.replacement.open_pair(
+            self.epoch,
+            self.issue_session().filter(|_| opener.is_some()),
+        );
+        let intercept = opener.filter(|_| keyed).map(key_intercept::Intercept::new);
+        let intercept = intercept.as_ref();
         let (mut control_in, mut control_out) = control;
         let (mut data_in, mut data_out) = data;
         let (controls_tx, mut controls) = mpsc::channel(64);
@@ -1245,7 +1265,8 @@ impl Brain {
         let registration = registration.as_ref();
 
         let control_reader = async {
-            let read = read_control::<WATCH_FATAL>(&mut control_in, &controls_tx, &quit, fence);
+            let read =
+                read_control::<WATCH_FATAL>(&mut control_in, &controls_tx, &quit, fence, intercept);
             if kumochi_protocol::constants::SCOPED_GATE {
                 tokio::select! {
                     biased;
@@ -1286,6 +1307,7 @@ impl Brain {
                 .send(Seen::TextMetrics(link.text_metrics))
                 .ok();
             link.start = start;
+            link.intercept = intercept;
             let core = self.core::<WATCH_FATAL>(
                 &mut controls,
                 &mut turns,
@@ -1529,6 +1551,7 @@ impl Brain {
             let streams_preview = link.queue.borrow().streams_preview();
             let take_turns = self.admits_turn(&link);
             let feed = Self::feeds(&link);
+            let take_speech = self.late_speech.active() && !self.erase_fenced();
             let input = select_connection!(WATCH_FATAL, [
                 cause = poll_fn(|cx| fence.expect("active pair has a fence").poll_fatal(
                     wake.as_mut().map(Pin::as_mut).expect("enabled fatal arm has a wake"),
@@ -1669,6 +1692,12 @@ impl Brain {
                 () = sleep_until(send_due) => self.send_deadline_passed(),
                 () = sleep_until(local_slow_at) => Input::LocalSlow,
                 (run, event) = next_tts(&mut self.pump), if take_engine => tts_input(run, event),
+                ready = self.late_speech.next(&self.config, &self.profile), if take_speech => {
+                    if self.accept_speech(ready, Some(&mut link)).is_err() {
+                        return Ended::Lost;
+                    }
+                    continue;
+                }
                 event = voice::next(&mut self.voice) => {
                     if self.voice_event(event, Some(&mut link)).is_err()
                         || self.pump_settings(Some(&mut link)).is_err()
@@ -1818,10 +1847,7 @@ impl Brain {
             link.control(&ControlToShell::FixtureEngineActive)
                 .map_err(|Full| Ended::Lost)?;
         }
-        if let Some(models) = self.account.connections.models_unsent() {
-            self.send_models(link, ConnectionKind::AnthropicKey, models)
-                .map_err(|Full| Ended::Lost)?;
-        }
+        self.key_models(link).map_err(|Full| Ended::Lost)?;
         if self.config.local_server().is_some() {
             self.tell_local(Some(link)).map_err(|Full| Ended::Lost)?;
         }
@@ -3064,6 +3090,8 @@ struct Link<'a, 't> {
     catalogs: crate::connections::facts::PerKind<Option<Catalog>>,
     /// Page replies waiting for room in the data queue.
     held_pages: VecDeque<Input>,
+    /// Where this pair's private key frame is armed, when it can carry one.
+    intercept: Option<&'a key_intercept::Intercept>,
 }
 
 impl<'a, 't> Link<'a, 't> {
@@ -3085,6 +3113,7 @@ impl<'a, 't> Link<'a, 't> {
             recovery: None,
             catalogs: crate::connections::facts::PerKind::default(),
             held_pages: VecDeque::new(),
+            intercept: None,
         }
     }
 

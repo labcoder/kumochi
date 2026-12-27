@@ -1526,7 +1526,7 @@ fn an_attempt_whose_brain_goes_silent_after_ready_expires_at_its_deadline() {
 }
 
 #[test]
-fn an_owned_link_admits_only_the_dev_edition() {
+fn an_owned_link_admits_dev_and_release_and_never_gate() {
     use kumochi_protocol::constants::ProductIdentity;
     assert_eq!(
         [
@@ -1535,7 +1535,7 @@ fn an_owned_link_admits_only_the_dev_edition() {
             ProductIdentity::RELEASE
         ]
         .map(crate::platform::admits_owned),
-        [true, false, false]
+        [true, false, true]
     );
 }
 

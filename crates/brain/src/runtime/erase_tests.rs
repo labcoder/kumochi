@@ -186,6 +186,50 @@ fn fenced(brain: &mut Brain, request: u32) -> EraseKey {
     }
 }
 
+#[tokio::test]
+async fn a_prepared_hold_cannot_start_a_run_until_the_store_refuses_the_erase() {
+    use crate::context::Origin;
+    use crate::coordinator::HoldKey;
+    use kumochi_protocol::message::GestureId;
+
+    let scratch = Scratch::trusted("erase-prepared-hold");
+    let mut brain = erasable(&scratch);
+    let prepared = |brain: &Brain, gesture| {
+        let key = HoldKey {
+            epoch: brain.epoch,
+            gesture: GestureId(gesture),
+        };
+        let Ok(StoreOp::ReadHold(read)) = brain.coordinator.prepare_hold(
+            key,
+            None,
+            1,
+            brain.snapshot(Origin::Kumo),
+            Arc::default(),
+        ) else {
+            panic!("a prepared hold");
+        };
+        read.snapshot
+    };
+    let hold = prepared(&brain, 1);
+    let erase = fenced(&mut brain, 1);
+    assert_eq!(
+        brain.coordinator.submit_hold(hold, "before".into(), None),
+        Err(())
+    );
+    assert_eq!(brain.coordinator.current_run(), None);
+    assert_eq!(
+        brain.erase_checked(erase, Some(false)),
+        Some(vec![Effect::Control(answered(1, EraseState::Busy))])
+    );
+    let next = prepared(&brain, 2);
+    brain
+        .coordinator
+        .submit_hold(next, "after".into(), None)
+        .unwrap();
+    assert!(brain.coordinator.current_run().is_some());
+    brain.close().await;
+}
+
 /// A marker that failed answers Failed and lets the fence go only when none is read back; one
 /// written despite the failure keeps the fence and ends serving with Restarting.
 #[cfg(windows)]
@@ -511,6 +555,41 @@ async fn a_request_outside_the_folders_a_start_erases_fails_and_fences_nothing()
     );
     assert_eq!(brain.coordinator.erasing(), None);
     assert_eq!(owed(&local), None);
+    brain.close().await;
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn an_old_connections_erase_cannot_release_the_new_ones_voice_install() {
+    use super::voice::absent;
+    use crate::voice::{Reports, stt};
+    use kumochi_protocol::voice::VoicePart::SpeechInput;
+
+    let scratch = Scratch::trusted("erase-voice-start");
+    let mut brain = erasable(&scratch);
+    let (fetch, _results) = super::voice::held_fetch();
+    let (_release, held) = std::sync::mpsc::channel();
+    let (reports, heard) = Reports::new();
+    let (input, _) = stt::held_for_runtime(reports, held);
+    brain.attach_voice(
+        scratch.dir().join("models"),
+        &[],
+        ((Some(input), heard), absent(), absent(), absent()),
+        fetch,
+    );
+    let old = fenced(&mut brain, 1);
+    brain.drop_unrecorded_erase();
+    brain.epoch += 1;
+    let current = fenced(&mut brain, 1);
+    brain
+        .queue_settings(SettingsOp::InstallVoice(SpeechInput), None)
+        .unwrap();
+    brain.pump_settings_offline();
+    assert!(!brain.voice_fetching());
+    assert!(brain.erase_checked(old, Some(false)).is_none());
+    assert!(!brain.voice_fetching());
+    assert!(brain.erase_checked(current, Some(false)).is_some());
+    assert!(brain.voice_fetching());
     brain.close().await;
 }
 
