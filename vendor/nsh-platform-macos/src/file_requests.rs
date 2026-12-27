@@ -7,8 +7,9 @@
 //! went). The panels answer as a root `FileRequest` event when they close,
 //! the rest at once.
 //!
-//! A panel is a sheet of the surface's window while the user sees that
-//! window. One hidden (a tray app's main window, `defaultVisible: false`),
+//! An owned pick is a sheet on its requesting window or fails; it never
+//! opens a window of its own. An ordinary panel is a sheet while the user
+//! sees the surface's window. One hidden (a tray app's main window, `defaultVisible: false`),
 //! minimized or kept off every screen would keep the sheet out of sight,
 //! so the panel then shows in a window of its own, the app activated first
 //! ([`crate::window::panel_window`]). `Picker.pickFiles` shows the same
@@ -29,7 +30,7 @@ use objc2::{
     rc::Retained,
     runtime::{AnyClass, AnyObject},
 };
-use objc2_app_kit::{NSApplication, NSWorkspace};
+use objc2_app_kit::{NSApplication, NSWindow, NSWorkspace};
 use objc2_foundation::{NSArray, NSError, NSString, NSURL};
 
 use crate::surface::Surface;
@@ -197,11 +198,11 @@ fn pick_owned(surface: &Surface, ticket: &PickTicket) {
     let Some(panel) = configured_open_panel(ticket.dialog()) else {
         return running.finish(Err(String::new()));
     };
-    // SAFETY: this is a new NSOpenPanel on the main thread.
+    // SAFETY: the retained NSOpenPanel is still in configuration on the main thread.
     let _: () = unsafe { msg_send![&panel, setCanDownloadUbiquitousContents: false] };
-    // SAFETY: the same panel must not present conflict resolution.
+    // SAFETY: the same main-thread NSOpenPanel is still being configured.
     let _: () = unsafe { msg_send![&panel, setCanResolveUbiquitousConflicts: false] };
-    // SAFETY: the same panel must hand back the selection, not an alias target.
+    // SAFETY: the same main-thread NSOpenPanel is still being configured.
     let _: () = unsafe { msg_send![&panel, setResolvesAliases: false] };
     let Some(owner) = crate::window::window_of(surface, ticket.owner()).filter(|window| {
         window.isVisible()
@@ -217,26 +218,31 @@ fn pick_owned(surface: &Surface, ticket: &PickTicket) {
     if control.revoked() {
         return running.finish(Ok(None));
     }
-    let chosen = panel.clone();
+    let Ok(chosen) = panel.clone().downcast::<NSWindow>() else {
+        return running.finish(Err(String::new()));
+    };
     let once = Cell::new(Some(running));
     let pick = control.clone();
     let handler = RcBlock::new(move |response: isize| {
         let Some(running) = once.take() else { return };
+        chosen.orderOut(None);
+        if chosen.sheetParent().is_some() {
+            return;
+        }
         let ours = crate::panels::finished(&chosen) && !pick.revoked();
         let answer = owned_answer(ours, response, || {
             // SAFETY: this single-file NSOpenPanel completed on the main thread.
             unsafe { msg_send![&chosen, URL] }
         });
-        // SAFETY: AppKit can call this completion while the sheet is still visible.
-        let _: () = unsafe { msg_send![&chosen, orderOut: std::ptr::null::<AnyObject>()] };
         running.finish(answer);
     });
-    crate::panels::track(surface, &panel, Some(control));
+    crate::panels::track(surface, &panel, Some((control, owner.clone())));
     // SAFETY: the originating window and panel are live on the main thread; AppKit copies the block.
     unsafe {
         let _: () =
             msg_send![&panel, beginSheetModalForWindow: &*owner, completionHandler: &*handler];
     }
+    crate::panels::presented(&panel);
 }
 
 fn owned_answer(

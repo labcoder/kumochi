@@ -31,6 +31,7 @@ use objc2_foundation::{
 
 use crate::{
     image::{AssetBase, AssetReader},
+    panels::{Action, after_sheet},
     surface::Surface,
 };
 
@@ -1212,7 +1213,7 @@ pub(crate) fn close_main_window(key: u64) -> bool {
         // Hidden, in full screen once it has left full screen.
         crate::window::hide(&surface, nsh_core::ROOT_ID, &window);
     } else {
-        window.close();
+        after_sheet(&window, Action::Close(Box::new(NSWindow::close)));
     }
     true
 }
@@ -1472,7 +1473,7 @@ fn finish_running(app: &NSApplication) {
         // Quit has no window-close callback yet. Close without re-entering
         // this delegate, and keep the window alive until close returns.
         window.setDelegate(None);
-        window.close();
+        after_sheet(&window, Action::Close(Box::new(NSWindow::close)));
     }
     stop_running();
     // `stop:` in a modal loop ends that loop, not the app's. With an alert
