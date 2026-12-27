@@ -204,6 +204,13 @@ Copyright 2026 Longbridge <https://longbridge.com>
   the whole change is `vendor/wgpu-core/patch.diff`, described in
   [docs/development/render.md](docs/development/render.md).
 
+## Local chat models (downloaded by Ollama on request, not distributed with Kumochi)
+
+- Google's [Gemma 4 12B](https://ollama.com/library/gemma4:12b-it-q4_K_M), Apache-2.0.
+- Liquid AI's [LFM3-VL 2B](https://ollama.com/library/lfm3-vl:2b-q4_K_M),
+  [LFM Open License](https://ollama.com/library/lfm3-vl:2b-q4_K_M/blobs/30adf9d64781).
+  See section 5 for commercial use restrictions.
+
 ## Voice models (downloaded on request, not in the repo)
 
 Kumochi downloads these only when the user installs voice. Pins and provenance are in

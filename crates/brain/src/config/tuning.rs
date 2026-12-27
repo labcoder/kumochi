@@ -58,7 +58,7 @@ pub(crate) const GITHUB: [Limit; 4] = [
 
 /// `[tuning.model]`: waits on a model service's reply, defaulting to the built-in constants. The
 /// pool only shortens, because a longer one would reuse connections the service may have closed.
-pub(crate) const MODEL: [Limit; 8] = [
+pub(crate) const MODEL: [Limit; 9] = [
     limit(
         "send_s",
         model::SEND_DEADLINE.as_secs(),
@@ -76,6 +76,7 @@ pub(crate) const MODEL: [Limit; 8] = [
     limit("drain_ms", 1000, 250, 4000),
     limit("pool_idle_s", model::conn::POOL_IDLE.as_secs(), 10, 50),
     limit("backpressure_s", messages::BACKPRESSURE.as_secs(), 15, 240),
+    limit("ollama_download_s", 14_400, 600, 86_400),
     limit(
         "content_idle_s",
         messages::CONTENT_IDLE.as_secs(),
@@ -228,6 +229,7 @@ pub(crate) struct ModelTuning {
     pub(crate) backpressure: Duration,
     /// Anthropic: a reply with no new content, though bytes keep arriving.
     pub(crate) content_idle: Duration,
+    pub(crate) ollama_download: Duration,
 }
 
 impl Default for ModelTuning {
@@ -264,8 +266,9 @@ impl ModelTuning {
             drain_ms,
             pool_idle_s,
             backpressure_s,
+            ollama_download_s,
             content_idle_s,
-        ]: [u64; 8],
+        ]: [u64; 9],
     ) -> Self {
         Self {
             send: Duration::from_secs(send_s),
@@ -276,6 +279,7 @@ impl ModelTuning {
             pool_idle: Duration::from_secs(pool_idle_s),
             backpressure: Duration::from_secs(backpressure_s),
             content_idle: Duration::from_secs(content_idle_s),
+            ollama_download: Duration::from_secs(ollama_download_s),
         }
     }
 }

@@ -374,6 +374,7 @@ pub(super) fn control_input(message: ControlToBrain) -> Result<Option<Input>, En
         | ControlToBrain::QueuedAudioReconnect(..)
         | ControlToBrain::Quitting
         | ControlToBrain::Settings(_)
+        | ControlToBrain::Ollama(_)
         | ControlToBrain::VoicePreview { .. }
         | ControlToBrain::AccountOp(_)
         | ControlToBrain::Connection(_)
@@ -503,6 +504,10 @@ impl Brain {
             link.control(&ControlToShell::QueuedAudioRegistered(output))
                 .map_err(|Full| Ended::Lost)?;
             registration.set(Registration::Applied(output));
+            return Ok(None);
+        }
+        if let ControlToBrain::Ollama(request) = message {
+            self.ollama(request, link).map_err(|Full| Ended::Lost)?;
             return Ok(None);
         }
         if let ControlToBrain::VoicePreview { request, action } = message {

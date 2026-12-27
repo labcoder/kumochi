@@ -3,9 +3,9 @@
 
 use nsh_base::{RadioElement, radio, theme};
 use nsh_core::element::{
-    Accessible, AdaptiveColor, ComponentBuilder, Element, IntoElement, IntoReactive, ParentElement,
-    SharedString, Styled, View, computed, each, effect, element_ref, font_scale, px, signal, text,
-    untracked, view,
+    Accessible, AdaptiveColor, ComponentBuilder, Element, ElementRef, IntoElement, IntoReactive,
+    ParentElement, SharedString, Styled, View, computed, each, effect, font_scale, px, signal,
+    text, untracked, view,
 };
 
 use kumochi_shell_core::button::motion;
@@ -94,6 +94,7 @@ pub(crate) fn card(
 /// nothing, and its name says it's unavailable. While it has the focus it's scrolled to when its
 /// `place` in the list changes.
 pub(crate) fn row(
+    radio: ElementRef,
     place: impl Fn() -> usize + 'static,
     label: impl Fn() -> String + Clone + 'static,
     notes: impl Fn() -> Vec<String> + 'static,
@@ -105,7 +106,6 @@ pub(crate) fn row(
     let notes = computed(notes);
     // Level with the label's first line, however tall larger text makes it.
     let level = || px((length(Size::LeadingBody, 20.0) * font_scale().max(1.0) - 18.0) / 2.0);
-    let radio = element_ref();
     let held = signal(false);
     radio.on_focus_in(move || held.set(true));
     radio.on_focus_out(move || held.set(false));

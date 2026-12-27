@@ -21,7 +21,7 @@ mod options;
 mod saves;
 mod voice;
 mod voice_section;
-pub use local::{LocalPress, LocalRow, LocalSection, LocalStatus, LocalSuggestion};
+pub use local::{Download, LocalPress, LocalRow, LocalSection, LocalStatus, LocalSuggestion};
 pub use options::DockPositionPicker;
 pub use saves::{AfterSave, AppearanceChange, BeforeSave, Save, SaveOutcome};
 
@@ -299,6 +299,7 @@ pub struct Settings {
     /// The newest default model sent and not yet answered.
     model_queued: Option<ModelChoice>,
     local: local::Local,
+    next_download: u64,
 }
 
 impl fmt::Debug for Settings {

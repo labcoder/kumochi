@@ -424,6 +424,12 @@ impl Shell {
                 self.prefs.set_local_server(saved);
                 None
             }
+            LinkEvent::Ollama { generation, reply } => {
+                if let Some(session) = self.session.as_ref().filter(|s| s.generation() == generation && s.open()) {
+                    self.prefs.ollama_reply(reply, |op| self.link.send_control(session, ControlToBrain::Settings(op)));
+                }
+                None
+            }
             LinkEvent::LocalModels {
                 generation,
                 address,

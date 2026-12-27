@@ -14,7 +14,7 @@ use std::time::Duration;
 use kumochi_protocol::Secret;
 use kumochi_protocol::message::{
     AccountOp, AccountRecovery, AccountView, Action, ConnectionKind, ControlToShell, ErrorKey,
-    FallbackReason, LocalModelList, ModelInfo, PlanState, SettingsOp, UserError,
+    FallbackReason, LocalModelList, ModelInfo, OllamaCatalog, PlanState, SettingsOp, UserError,
 };
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::{AbortHandle, JoinHandle};
@@ -141,7 +141,7 @@ pub(crate) enum Event {
     /// The model list Settings asked for under `generation` was read, or wasn't.
     LocalListed {
         generation: u64,
-        result: Result<LocalModelList, UserError>,
+        result: Result<(LocalModelList, Option<OllamaCatalog>), UserError>,
     },
 }
 

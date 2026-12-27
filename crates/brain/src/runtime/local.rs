@@ -9,12 +9,13 @@
 use std::cmp::Reverse;
 
 use kumochi_protocol::frame::{self, Pipe};
-use kumochi_protocol::local_tier::{LocalTier, Memory};
+use kumochi_protocol::local_tier::{LocalTier, Memory, fitting};
 use kumochi_protocol::message::{
     ConnectionKind, ControlToShell, ErrorKey, LocalModelId, LocalModelList, LocalModelRow,
-    LocalServerState, LocalServerView, LoopbackAddress, ModelInfo, ModelSlug, UserError,
+    LocalServerState, LocalServerView, LoopbackAddress, ModelInfo, ModelSlug, OllamaCatalog,
+    OllamaModel, OllamaReply, OllamaRequest, PullState, UserError,
 };
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 
 use super::account::Event;
@@ -131,6 +132,20 @@ struct ListRead {
     _reading: Cancel,
 }
 
+#[derive(Debug)]
+struct Pull {
+    job: u64,
+    updates: watch::Receiver<PullState>,
+    fence: Fence,
+    _work: Cancel,
+}
+
+impl Drop for Pull {
+    fn drop(&mut self) {
+        self.fence.revoke();
+    }
+}
+
 /// Where and under which fence a turn may ask the server, with the context size its list gave.
 type Asked = Result<(LoopbackEndpoint, Fence, Option<u32>), UserError>;
 
@@ -154,6 +169,7 @@ pub(super) struct Local {
     /// The turn's question that waits for the check, answered by how the check ends.
     waiting: Option<Waiting>,
     list: Option<ListRead>,
+    pull: Option<Pull>,
     /// Numbers the checks and list reads, so an answer counts only for the one still out.
     generation: u64,
     /// The settings write in flight saves or removes the server.
@@ -171,6 +187,7 @@ impl Default for Local {
             check: None,
             waiting: None,
             list: None,
+            pull: None,
             saving: false,
             generation: 0,
             endpoint: LoopbackEndpoint::configured,
@@ -191,6 +208,27 @@ impl Local {
     pub(super) fn stop(&mut self) {
         self.cancel_check();
         self.list = None;
+        self.stop_pull();
+    }
+
+    pub(super) fn stop_pull(&mut self) {
+        self.pull = None;
+    }
+
+    pub(super) async fn next_pull(&mut self) -> ControlToShell {
+        let Some(pull) = self.pull.as_mut() else {
+            return std::future::pending().await;
+        };
+        let job = pull.job;
+        let state = if pull.updates.changed().await.is_ok() {
+            *pull.updates.borrow_and_update()
+        } else {
+            PullState::Interrupted
+        };
+        if !matches!(state, PullState::Downloading(_) | PullState::Checking) {
+            self.stop_pull();
+        }
+        ControlToShell::Ollama(OllamaReply::Progress(job, state))
     }
 
     /// Revokes the server, so nothing built for it connects, writes or reads again.
@@ -217,8 +255,13 @@ fn cut(
     };
     if !fits(&list) {
         list.more = true;
-        list.rows
-            .sort_by_key(|row| (Some(&row.model) != saved, Reverse(row.tier)));
+        list.rows.sort_by_key(|row| {
+            let download = address == LoopbackAddress::OLLAMA
+                && OllamaModel::ALL
+                    .iter()
+                    .any(|file| file.tag() == row.model.as_str());
+            (Some(&row.model) != saved, !download, Reverse(row.tier))
+        });
         list.rows.truncate(MAX_ROWS);
         while !fits(&list) && list.rows.pop().is_some() {}
     }
@@ -226,6 +269,66 @@ fn cut(
 }
 
 impl Brain {
+    pub(super) fn ollama(
+        &mut self,
+        request: OllamaRequest,
+        link: &mut Link<'_, '_>,
+    ) -> Result<(), Full> {
+        let (job, state) = match request {
+            OllamaRequest::Cancel(job) => {
+                if self.local.pull.as_ref().is_none_or(|pull| pull.job != job) {
+                    return Ok(());
+                }
+                self.local.stop_pull();
+                (job, PullState::Cancelled)
+            }
+            OllamaRequest::Pull(job, model) => {
+                if !self.erase_fenced()
+                    && self.local.pull.is_none()
+                    && let Ok(endpoint) = (self.local.endpoint)(LoopbackAddress::OLLAMA)
+                {
+                    let tuning = self.config.model_tuning();
+                    let (send, updates) = watch::channel(PullState::Downloading(0));
+                    let fence = Fence::default();
+                    let guard = fence.clone();
+                    let work = Cancel::spawn(None, async move {
+                        let download = async {
+                            let memory =
+                                tokio::task::spawn_blocking(crate::platform::installed_memory)
+                                    .await
+                                    .unwrap_or(Memory::Unknown);
+                            if !fitting(memory).contains(&model.tier()) {
+                                return PullState::Failed;
+                            }
+                            catalog::pull::download(endpoint, &guard, model, tuning, |state| {
+                                send.send_if_modified(|last| {
+                                    if *last == state || matches!((*last, state), (PullState::Downloading(a), PullState::Downloading(b)) if model.percent(a) == model.percent(b)) {
+                                        return false;
+                                    }
+                                    *last = state;
+                                    true
+                                });
+                            }).await
+                        };
+                        let result = tokio::time::timeout(tuning.ollama_download, download)
+                            .await
+                            .unwrap_or(PullState::Interrupted);
+                        send.send_replace(result);
+                    });
+                    self.local.pull = Some(Pull {
+                        job,
+                        updates,
+                        fence,
+                        _work: work,
+                    });
+                    return Ok(());
+                }
+                (job, PullState::Failed)
+            }
+        };
+        link.control(&ControlToShell::Ollama(OllamaReply::Progress(job, state)))
+    }
+
     /// Reads what the server at `endpoint` lists for the connection `epoch`, in place of any list
     /// still being read.
     pub(super) fn list_local_models(
@@ -239,10 +342,16 @@ impl Brain {
         let events = self.account.reads_tx.clone();
         let reading = Cancel::spawn(None, async move {
             let (fence, budget) = (Fence::default(), Budget::default());
-            let offers = catalog::offers(endpoint, &fence, &budget, CATALOG_DEADLINE).await;
+            let offers = if address == LoopbackAddress::OLLAMA {
+                catalog::pull::discover(endpoint, &fence).await
+            } else {
+                catalog::offers(endpoint, &fence, &budget, CATALOG_DEADLINE)
+                    .await
+                    .map(|rows| (rows, None))
+            };
             let memory = tokio::task::spawn_blocking(crate::platform::installed_memory);
             let memory = memory.await.unwrap_or(Memory::Unknown);
-            let result = offers.map_err(Failure::user_error).map(|offers| {
+            let result = offers.map_err(Failure::user_error).map(|(offers, ollama)| {
                 let rows = offers.into_iter().map(|offered| LocalModelRow {
                     tier: suggested(&offered.model),
                     name: offered.model.shown(),
@@ -250,11 +359,14 @@ impl Brain {
                     text_only: offered.text_only,
                     remote: offered.remote,
                 });
-                LocalModelList {
-                    rows: rows.collect(),
-                    more: false,
-                    memory,
-                }
+                (
+                    LocalModelList {
+                        rows: rows.collect(),
+                        more: false,
+                        memory,
+                    },
+                    ollama,
+                )
             });
             events.send(Event::LocalListed { generation, result }).ok();
         });
@@ -270,7 +382,7 @@ impl Brain {
     pub(super) fn local_listed(
         &mut self,
         generation: u64,
-        result: Result<LocalModelList, UserError>,
+        result: Result<(LocalModelList, Option<OllamaCatalog>), UserError>,
         link: Option<&mut Link<'_, '_>>,
     ) -> Result<(), Full> {
         let read = self
@@ -283,7 +395,15 @@ impl Brain {
         let address = read.address;
         let saved = self.config.local_server().map(|saved| saved.model);
         link.control(&match result {
-            Ok(list) => cut(address, list, saved.as_ref()),
+            Ok((list, ollama)) => match (cut(address, list, saved.as_ref()), ollama) {
+                (
+                    ControlToShell::LocalModels {
+                        result: Ok(list), ..
+                    },
+                    Some(catalog),
+                ) => ControlToShell::Ollama(OllamaReply::List(list, catalog)),
+                (other, _) => other,
+            },
             Err(reason) => ControlToShell::LocalModels {
                 address,
                 result: Err(reason),

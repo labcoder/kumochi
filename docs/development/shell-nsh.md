@@ -681,7 +681,16 @@ Settings is drawn as Paper lays it out, from five more:
   `ui::tab::section_tab` is the section list's row.
 
 The sections are listed in Paper's order: General, Appearance, Connections, Models, Voice,
-Shortcut, Privacy, About. Models (`settings_view::models`) has one row per job, each a button
+Shortcut, Privacy, About. Opening Models shows [On this computer](settings.md#the-model-server-on-this-computer).
+An Ollama download keeps the same button through progress, cancellation and retry. While it waits
+the button ignores presses, but stays focusable until the keyboard leaves it. Only phase
+changes are announced, not each percent. When the fresh list shows the download, the row says
+**Downloaded**. If another model is already set up, the radio takes focus only from its own
+button. Otherwise **Use for Chat** waits for the same connection's saved model, Ready and default
+catalog before opening Chat and focusing the composer. A failed check offers **Retry** on the
+saved server. Leaving Models cancels navigation, not the download.
+
+Models (`settings_view::models`) has one row per job, each a button
 that opens the message box's picker ([the model chip](#the-message-box)) below it. Chat is the
 global default, so a pick there, in a New chat and in Kumo's chat while it follows the default
 write the same value. The settings picker is its own `Picker`, kept beside the admission that

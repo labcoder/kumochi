@@ -2994,6 +2994,306 @@ fn a_model_focus_ring_clears_the_other_models_heading() {
     }
 }
 
+#[test]
+fn an_older_ollama_needs_an_update_only_for_downloads() {
+    let mut page = Saving::open(Section::Models, 520.0, 1.0);
+    page.show(|s| {
+        let mut local = local_server(Some(LocalStatus::Text(Text::LocalReady)));
+        local.ollama = Some(kumochi_protocol::message::OllamaCatalog::Old);
+        s.local = Some(Arc::new(local));
+    });
+    let words = page.words();
+    assert!(words.contains(&catalog().get(Text::LocalReady)));
+    assert!(!words.contains(&catalog().get(Text::OllamaUpdate)));
+    assert!(
+        words
+            .iter()
+            .any(|s| s == "Update Ollama to download models here.")
+    );
+}
+
+impl Saving {
+    fn show_local(&mut self) {
+        let local = self.prefs.local_section();
+        self.show(move |s| s.local = Some(Arc::new(local)));
+    }
+
+    fn send_local(&mut self, press: LocalPress) {
+        use kumochi_protocol::message::Incarnation;
+        use kumochi_shell_core::link::{LinkHandle, Session};
+        use kumochi_shell_core::settings::Save;
+
+        let mut link = LinkHandle::detached();
+        let _heard = link.record_controls();
+        let session = Session::detached(1, Incarnation(1));
+        let save = self
+            .prefs
+            .apply_save(Save::Local(press), Some((&link, &session)));
+        assert_eq!(save.result, Ok(true));
+        self.show_local();
+    }
+
+    fn list_ollama(&mut self, state: kumochi_protocol::message::OllamaFile) {
+        use kumochi_protocol::message::{
+            LocalModelList, LocalModelRow, OllamaCatalog, OllamaFile, OllamaModel, OllamaReply,
+        };
+
+        self.kept.default_model = None;
+        self.prefs.set_view(self.kept.clone(), Update::Answer);
+        let file = OllamaModel::Light;
+        let model = LocalModelId::new(file.tag()).unwrap();
+        let row = LocalModelRow {
+            name: model.shown(),
+            model,
+            text_only: false,
+            remote: false,
+            tier: Some(file.tier()),
+        };
+        let installed = state != OllamaFile::Missing;
+        let list = LocalModelList {
+            rows: installed.then_some(row).into_iter().collect(),
+            more: false,
+            memory: Memory::Unknown,
+        };
+        let files = OllamaCatalog::Ready([state, OllamaFile::Missing]);
+        self.prefs
+            .ollama_reply(OllamaReply::List(list, files), |_| unreachable!());
+        self.show_local();
+    }
+
+    fn progress(&mut self, state: kumochi_protocol::message::PullState) {
+        let job = self.prefs.local_section().download.unwrap().job;
+        self.prefs.ollama_reply(
+            kumochi_protocol::message::OllamaReply::Progress(job, state),
+            |_| true,
+        );
+        self.show_local();
+    }
+
+    fn live(&self, words: &str) -> bool {
+        let (id, ..) = self
+            .page
+            .texts()
+            .into_iter()
+            .find(|(.., text)| text == words)
+            .unwrap();
+        let path = path_from_root(&self.page.items, id);
+        self.page.items.iter().any(|item| {
+            matches!(item,
+            MountItem::ViewProps { id, props } if path.contains(id)
+                && props.accessibility.live_region == nsh_core::LiveRegion::Polite)
+        })
+    }
+
+    fn check_model_focus(&mut self, button: NodeId, step: &str) {
+        if !self.page.takes_focus(button) {
+            self.blur(button);
+        }
+        let ring = self.page.items.iter().rev().find_map(|item| match item {
+            MountItem::ViewStyle { id, style } if *id == button => Some(style.outline),
+            _ => None,
+        });
+        if !ring.is_some_and(|ring| ring.is_visible()) {
+            self.faults.push(format!("lost keyboard focus at {step}"));
+        }
+    }
+
+    fn check_inert_model_button(&mut self, button: NodeId, step: &str) {
+        self.check_model_focus(button, step);
+        if !self.press_local(button).is_empty() {
+            self.faults.push(format!("repeat press accepted at {step}"));
+        }
+    }
+}
+
+#[test]
+fn a_finished_ollama_download_passes_focus_to_its_radio_only_from_its_button() {
+    use kumochi_protocol::message::{ModelInfo, OllamaFile, OllamaModel, PullState};
+
+    for focused in [true, false] {
+        let mut page = Saving::open(Section::Models, 520.0, 2.0);
+        page.prefs.set_models(
+            ConnectionKind::ChatGpt,
+            vec![ModelInfo {
+                slug: ModelSlug::new("other").unwrap(),
+                display_name: ModelName::new("Other").unwrap(),
+                supported_efforts: None,
+            }],
+        );
+        page.send_local(LocalPress::Discover);
+        page.list_ollama(OllamaFile::Missing);
+        let name = "LFM3-VL 2B · Recommended";
+        let button = page
+            .named(AccessibilityRole::Button, &format!("{name}, Download"))
+            .0;
+        if focused {
+            page.focus(button);
+        }
+        page.send_local(LocalPress::Download(OllamaModel::Light));
+        page.progress(PullState::Finished);
+        assert_eq!(page.page.takes_focus(button), focused);
+        assert_eq!(page.press_local(button), []);
+        page.list_ollama(OllamaFile::Known);
+        page.page.core.run_frame(nsh_core::time::now());
+        page.page.settle();
+        let radio = page.named(AccessibilityRole::Radio, name).0;
+        assert_eq!(
+            page.page.items.iter().any(|item| matches!(item,
+            MountItem::Command {id, command: Command::Focus} if *id == radio)),
+            focused
+        );
+        assert!(page.live("Downloaded"));
+        assert_eq!(
+            page.words().iter().filter(|s| *s == "Downloaded").count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn the_ollama_download_keeps_its_keyboard_control_through_progress_and_retry() {
+    use kumochi_protocol::message::{OllamaFile, OllamaModel, PullState};
+
+    let model = OllamaModel::Light;
+    for scale in [1.0, 2.0] {
+        let mut page = Saving::open(Section::Models, 520.0, scale);
+        page.send_local(LocalPress::Discover);
+        page.list_ollama(OllamaFile::Missing);
+        let name = |verb: &str| format!("LFM3-VL 2B · Recommended, {verb}");
+        let button = page.named(AccessibilityRole::Button, &name("Download")).0;
+        let check = |page: &Saving, verb: &str| {
+            let said = page.page.items.iter().rev().find_map(|item| match item {
+                MountItem::AccessibilityLabel { id, label } if *id == button => {
+                    Some(label.as_deref())
+                }
+                MountItem::ViewProps { id, props } if *id == button => {
+                    Some(props.accessibility.label.as_deref())
+                }
+                _ => None,
+            });
+            assert_eq!(said.flatten(), Some(name(verb).as_str()));
+        };
+        assert!(
+            page.words()
+                .iter()
+                .any(|line| line.contains("About 1.5 GB"))
+        );
+        page.page
+            .core
+            .set_input_modality(nsh_core::platform::InputModality::Keyboard);
+        page.focus(button);
+        assert_eq!(page.press_local(button), [LocalPress::Download(model)]);
+        page.send_local(LocalPress::Download(model));
+        assert!(page.live(&catalog().get(Text::OllamaStarting)));
+        page.progress(PullState::Downloading(750_000_000));
+        check(&page, "Cancel");
+        let words = page.words();
+        assert!(words.iter().any(|line| line.contains("50%")), "{words:?}");
+        assert!(words.contains(&catalog().with_app(Text::OllamaKeepOpen)));
+        assert!(!page.live(words.iter().find(|s| s.contains("50%")).unwrap()));
+        let faults = page.page.faults();
+        assert!(faults.is_empty(), "{faults:?}");
+        assert_eq!(page.press_local(button), [LocalPress::Cancel(1)]);
+        page.send_local(LocalPress::Cancel(1));
+        page.check_inert_model_button(button, "cancelling");
+        page.progress(PullState::Cancelled);
+        page.check_model_focus(button, "cancelled");
+        check(&page, "Retry");
+        assert_eq!(page.press_local(button), [LocalPress::Download(model)]);
+        let faults = page.page.faults();
+        assert!(faults.is_empty(), "{faults:?}");
+        page.send_local(LocalPress::Download(model));
+        page.progress(PullState::Finished);
+        check(&page, "Cancel");
+        page.list_ollama(OllamaFile::Known);
+        check(&page, "Use for Chat");
+        let faults = page.page.faults();
+        assert!(faults.is_empty(), "{faults:?}");
+        assert!(page.live("Downloaded"));
+        page.focus(button);
+        assert_eq!(page.press_local(button), [LocalPress::UseForChat(model)]);
+        check_chat_retry(&mut page, button);
+        assert!(page.faults.is_empty(), "{:?}", page.faults);
+    }
+}
+
+fn check_chat_retry(page: &mut Saving, button: NodeId) {
+    use kumochi_protocol::message::{
+        LocalServerState, LocalServerView, ModelChoice, ModelInfo, OllamaModel,
+    };
+
+    let model = OllamaModel::Light;
+    let press = LocalPress::UseForChat(model);
+    let waiting = |page: &mut Saving| {
+        assert!(page.page.bounds(button).is_some(), "wait for Ready");
+        page.check_inert_model_button(button, "waiting for Chat");
+    };
+    page.send_local(press.clone());
+    waiting(page);
+    page.prefs.error(ErrorKey::SettingsRefused.into());
+    page.prefs.set_view(page.kept.clone(), Update::Answer);
+    page.show_local();
+    page.check_model_focus(button, "refused save");
+    assert_eq!(page.press_local(button), std::slice::from_ref(&press));
+    page.send_local(press.clone());
+    waiting(page);
+    let server = LocalServer {
+        address: local_address(),
+        model: LocalModelId::new(model.tag()).unwrap(),
+        pictures: false,
+    };
+    let tell = |page: &mut Saving, state| {
+        page.prefs.set_local_server(Some(LocalServerView {
+            server: server.clone(),
+            state,
+        }));
+        page.show_local();
+    };
+    page.prefs.set_view(page.kept.clone(), Update::Answer);
+    tell(page, LocalServerState::Checking);
+    waiting(page);
+    tell(
+        page,
+        LocalServerState::Unavailable(ErrorKey::LocalNotAnswering.into()),
+    );
+    assert!(page.words().contains(&catalog().get(Text::Retry)));
+    page.check_model_focus(button, "failed check");
+    assert_eq!(page.press_local(button), std::slice::from_ref(&press));
+    page.send_local(press);
+    waiting(page);
+    let slug = ModelSlug::new("local").unwrap();
+    page.kept.default_model = Some(ModelChoice {
+        connection: ConnectionKind::LocalChat,
+        model: slug.clone(),
+        effort: Effort::Low,
+    });
+    page.prefs.set_view(page.kept.clone(), Update::Answer);
+    tell(page, LocalServerState::Checking);
+    page.prefs.set_models(
+        ConnectionKind::LocalChat,
+        vec![ModelInfo {
+            slug,
+            display_name: server.model.shown(),
+            supported_efforts: None,
+        }],
+    );
+    page.show_local();
+    waiting(page);
+    let before = page.page.items.len();
+    tell(page, LocalServerState::Ready { pictures: false });
+    page.page.core.run_frame(nsh_core::time::now());
+    page.page.settle();
+    assert!(page.page.bounds(button).is_none(), "left Settings");
+    let radio = page
+        .named(AccessibilityRole::Radio, "LFM3-VL 2B · Recommended")
+        .0;
+    assert!(!page.page.items[before..].iter().any(|item| matches!(item,
+        MountItem::Command { id, command: Command::Focus } if *id == radio)));
+    let chat = tab_node(&page.page.items, "Chat");
+    assert!(page.page.items.iter().rev().any(|item| matches!(item,
+        MountItem::ViewProps { id, props } if *id == chat && props.accessibility.state.selected)));
+}
+
 /// The suggested models come first by their own names, the best one marked, and each says what is
 /// written under it. One the server doesn't list can't be picked, and a pick keeps every radio.
 #[test]

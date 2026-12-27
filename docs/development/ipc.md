@@ -2231,6 +2231,8 @@ tags and bytes do not change. Mixed builds still fail their build-id handshake.
 | Control, brain to shell | `DrawingReplacementFailed` | Fixed localized loss feedback for the original thread/run, including after its tool result ended. |
 | Control, brain to shell | `MovedToLocal { run, model }` | Appended as tag 53. A live run's move to the model on this computer is stored, and `model` names who answers it now ([runs.md](runs.md#falling-back)). |
 | Control, brain to shell | `LocalSlow { run }` | Appended as tag 54. A live run has waited ten seconds on the model on this computer without a word, said once a run ([engines.md](engines.md)). |
+| Control, shell to brain | `Ollama(Pull(job, model) / Cancel(job))` | Tag 54. One job per connection, one of two model tags, no address, URL or free-form name. |
+| Control, brain to shell | `Ollama(List / Progress)` | Tag 55. Answers `ListLocalModels` at Ollama's default address with the list and download eligibility, or reports a job's byte count, phase or terminal result. Neither direction records payloads. Existing `LocalModels` and bootstrap bytes stay unchanged. |
 | Control, brain to shell | `DrawingNotReturned` | A run whose `done` outcome is stored called `draw`, and the shell refused every step it committed, if any; fixed localized feedback for its thread/run. |
 | Control, shell to brain | `SceneFailed` | A terminal whole-scene refusal, distinct from a user clear; the brain already owns its originating run/thread. |
 | Control, shell to brain | `SceneSkipped { scene }` | The shell skipped a screen scene because the user's screen may have changed since its picture, so nothing of it was shown. Appended as tag 31, after `ScreenRelease`; it carries only the id. |
