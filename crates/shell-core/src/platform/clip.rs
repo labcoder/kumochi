@@ -30,7 +30,10 @@ pub(crate) const ROOT: Root = if cfg!(windows) {
     Root::Slash
 };
 
-#[cfg(any(windows, test))]
+#[cfg_attr(
+    not(any(test, windows)),
+    expect(dead_code, reason = "Windows video adapter and folder tests")
+)]
 pub(super) fn real_folders(
     file: &Path,
     also: impl FnMut(&Path, &Metadata) -> Result<(), Unread>,
