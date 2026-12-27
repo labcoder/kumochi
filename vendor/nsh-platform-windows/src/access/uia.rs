@@ -1,4 +1,4 @@
-// Modified for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
+// Modified for Kumochi: sensitive inputs and link focusability (docs/development/shell-nsh.md).
 //! The UI Automation providers: [`Root`] for the window's content (the
 //! fragment root, hosted by the window's own provider) and [`Element`] for
 //! each exposed view, with the control patterns.
@@ -1844,7 +1844,9 @@ impl IRawElementProviderSimple_Impl for Link_Impl {
             UIA_IsEnabledPropertyId => {
                 Var::bool(!t.view.state().props.accessibility.state.disabled)
             }
-            UIA_IsKeyboardFocusablePropertyId => Var::bool(link.focus_stop),
+            UIA_IsKeyboardFocusablePropertyId => {
+                Var::bool(crate::keyboard::link_stop(&t.view, self.node).is_some())
+            }
             UIA_HasKeyboardFocusPropertyId => Var::bool(
                 crate::keyboard::focused_link(&t.surface, window)
                     .is_some_and(|(view, l)| view == t.view && l.node == self.node),
