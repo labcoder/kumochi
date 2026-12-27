@@ -110,11 +110,14 @@ Function .onVerifyInstDir
 FunctionEnd
 
 ; Also runs where NSIS itself stops the section, as it does on a full disk. A new install that put no
-; program in place takes its record and folder away; the shell is the first file placed.
+; program in place takes its record and folder away; the shell is the first file placed. While
+; something still holds a staged file, the record stays, so the next Setup can finish.
 Function .onInstFailed
   StrCmp $Staging 1 0 untouched
+    !insertmacro RefuseStaged untouched
     !insertmacro RemoveStaged
     StrCmp $New 1 0 untouched
+    IfFileExists "$INSTDIR\${STAGED}" untouched
     IfFileExists "$INSTDIR\${SHELL_EXE}" untouched
     Delete "$INSTDIR\${INSTALL_RECORD}"
     RMDir "$INSTDIR"

@@ -159,6 +159,21 @@ jobs:
           Assert ((Install) -eq 0) 'Setup updates the finished install'
           Assert ($null -eq (Startup)) 'which is no longer new'
 
+          # A virus scanner can hold a new file while Setup wants to put it in place.
+          $busy = "$env:RUNNER_TEMP\Busy"
+          $held = $null
+          $setup = Start-Process "$package\Kumochi-Setup.exe" "/S /D=$busy" -PassThru
+          while (-not $held -and -not $setup.HasExited) {
+            try { $held = [IO.File]::Open("$busy\Kumochi.update\kumochi.exe", 'Open', 'Read', 'ReadWrite') } catch {}
+          }
+          $setup.WaitForExit()
+          Assert ($held -and $setup.ExitCode -eq 2) 'a new install reports a file it cannot put in place'
+          Assert (Test-Path "$busy\Kumochi.install.ini") 'its record stays while the file is held'
+          if ($held) { $held.Dispose() }
+          Assert ((Install $busy) -eq 0) 'Setup finishes that install'
+          Assert-Installed 'after the file was held' $busy
+          Assert ((Startup) -ceq "`"$busy\kumochi.exe`"") 'that install opens when Windows starts'
+
           # A small disk of its own, with less room left than the new files need.
           $small = "$env:RUNNER_TEMP\small.vhd"
           "create vdisk file=`"$small`" maximum=200", "select vdisk file=`"$small`"", 'attach vdisk',
