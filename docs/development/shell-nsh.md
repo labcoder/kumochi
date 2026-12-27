@@ -2445,8 +2445,9 @@ If a picture replaces selected code, the range stops on the anchor side; if the 
 selection. A drag, Shift+arrows and Copy all use that same range.
 Both desktops pass selection keys to `SelectionModel::extend` and reveal the caret in its
 text view, including inside a sideways scroller. Windows maps Shift+Home/End to line edges
-and Ctrl+Shift+Home/End to document edges. Both desktops leave Shift+arrows for the
-visible page when the answer is hidden. The Mac keeps its AppKit bindings.
+and Ctrl+Shift+Home/End to document edges. Both desktops leave selection keys for the
+visible page when the answer is hidden. The Mac keeps its AppKit bindings and the selection
+itself, but doesn't offer Copy or take Select All or Escape for a hidden area.
 
 Link preview cards and the live region for Copy and link feedback stay outside the range.
 The live region stays mounted and announces changes, but never adds a blank line or its

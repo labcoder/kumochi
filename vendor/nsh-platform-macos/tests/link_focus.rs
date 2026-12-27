@@ -31,10 +31,12 @@ mod macos {
     };
     use nsh_platform_macos::{
         AppOptions, AppView,
-        objc2::{MainThreadMarker, MainThreadOnly, msg_send, rc::Retained, runtime::AnyObject},
+        objc2::{
+            MainThreadMarker, MainThreadOnly, msg_send, rc::Retained, runtime::AnyObject, sel,
+        },
         objc2_app_kit::{
             NSApplication, NSBackingStoreType, NSEvent, NSEventModifierFlags, NSEventType,
-            NSWindow, NSWindowStyleMask,
+            NSMenuItem, NSWindow, NSWindowStyleMask,
         },
         objc2_foundation::{NSArray, NSDate, NSPoint, NSRect, NSRunLoop, NSSize, NSString},
     };
@@ -403,6 +405,20 @@ mod macos {
             );
         }
         let right = || key(&window, 124, "\u{f703}", NSEventModifierFlags::Shift);
+        // SAFETY: the standard Copy action, validated without using the pasteboard.
+        let copy = unsafe {
+            NSMenuItem::initWithTitle_action_keyEquivalent(
+                NSMenuItem::alloc(mtm),
+                &NSString::from_str("Copy"),
+                Some(sel!(copy:)),
+                &NSString::from_str("c"),
+            )
+        };
+        let can_copy = || -> bool {
+            // SAFETY: the app's root view answers validateMenuItem: with a BOOL.
+            unsafe { msg_send![&*page, validateMenuItem: &*copy] }
+        };
+        assert!(can_copy());
         SHOWN.store(SETTINGS, Ordering::SeqCst);
         until("Settings to take the focus", || {
             tab();
@@ -411,11 +427,15 @@ mod macos {
         settle();
         take();
         right();
+        let enabled = can_copy();
+        key(&window, 0, "a", NSEventModifierFlags::Command);
+        settle();
+        key(&window, 53, "\u{1b}", NSEventModifierFlags::empty());
         settle();
         let events = take();
         assert!(
-            !events.iter().any(|e| e.starts_with("selection ")),
-            "Chat is hidden: {events:?}"
+            !enabled && !events.iter().any(|e| e.starts_with("selection ")),
+            "Chat is hidden: Copy enabled={enabled}, {events:?}"
         );
         SHOWN.store(REPLACE, Ordering::SeqCst);
         settle();
@@ -425,6 +445,7 @@ mod macos {
             HEARD.lock().expect("the events").last().map(String::as_str)
                 == Some("selection Warm tea.")
         });
+        assert!(can_copy());
         app.stop();
         let app = AppView::new(
             mtm,

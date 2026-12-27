@@ -10599,10 +10599,10 @@ index 0000000..d8df0d5
 +}
 diff --git a/tests/link_focus.rs b/tests/link_focus.rs
 new file mode 100644
-index 0000000..8e3b7c3
+index 0000000..6cc2b21
 --- /dev/null
 +++ b/tests/link_focus.rs
-@@ -0,0 +1,496 @@
+@@ -0,0 +1,517 @@
 +// Added for Kumochi: link focus, scrolling and selection through a text replacement
 +// (docs/development/shell-nsh.md).
 +//! The keyboard on a text's links, read from the window's own focus: Tab and
@@ -10636,10 +10636,12 @@ index 0000000..8e3b7c3
 +    };
 +    use nsh_platform_macos::{
 +        AppOptions, AppView,
-+        objc2::{MainThreadMarker, MainThreadOnly, msg_send, rc::Retained, runtime::AnyObject},
++        objc2::{
++            MainThreadMarker, MainThreadOnly, msg_send, rc::Retained, runtime::AnyObject, sel,
++        },
 +        objc2_app_kit::{
 +            NSApplication, NSBackingStoreType, NSEvent, NSEventModifierFlags, NSEventType,
-+            NSWindow, NSWindowStyleMask,
++            NSMenuItem, NSWindow, NSWindowStyleMask,
 +        },
 +        objc2_foundation::{NSArray, NSDate, NSPoint, NSRect, NSRunLoop, NSSize, NSString},
 +    };
@@ -11008,6 +11010,20 @@ index 0000000..8e3b7c3
 +            );
 +        }
 +        let right = || key(&window, 124, "\u{f703}", NSEventModifierFlags::Shift);
++        // SAFETY: the standard Copy action, validated without using the pasteboard.
++        let copy = unsafe {
++            NSMenuItem::initWithTitle_action_keyEquivalent(
++                NSMenuItem::alloc(mtm),
++                &NSString::from_str("Copy"),
++                Some(sel!(copy:)),
++                &NSString::from_str("c"),
++            )
++        };
++        let can_copy = || -> bool {
++            // SAFETY: the app's root view answers validateMenuItem: with a BOOL.
++            unsafe { msg_send![&*page, validateMenuItem: &*copy] }
++        };
++        assert!(can_copy());
 +        SHOWN.store(SETTINGS, Ordering::SeqCst);
 +        until("Settings to take the focus", || {
 +            tab();
@@ -11016,11 +11032,15 @@ index 0000000..8e3b7c3
 +        settle();
 +        take();
 +        right();
++        let enabled = can_copy();
++        key(&window, 0, "a", NSEventModifierFlags::Command);
++        settle();
++        key(&window, 53, "\u{1b}", NSEventModifierFlags::empty());
 +        settle();
 +        let events = take();
 +        assert!(
-+            !events.iter().any(|e| e.starts_with("selection ")),
-+            "Chat is hidden: {events:?}"
++            !enabled && !events.iter().any(|e| e.starts_with("selection ")),
++            "Chat is hidden: Copy enabled={enabled}, {events:?}"
 +        );
 +        SHOWN.store(REPLACE, Ordering::SeqCst);
 +        settle();
@@ -11030,6 +11050,7 @@ index 0000000..8e3b7c3
 +            HEARD.lock().expect("the events").last().map(String::as_str)
 +                == Some("selection Warm tea.")
 +        });
++        assert!(can_copy());
 +        app.stop();
 +        let app = AppView::new(
 +            mtm,
@@ -12501,11 +12522,11 @@ index 0000000..e2a9cab
 +    }
 +}
 diff --git a/src/selectable_view.rs b/src/selectable_view.rs
-index ebd9749..3cd6dae 100644
+index ebd9749..1c01f01 100644
 --- a/src/selectable_view.rs
 +++ b/src/selectable_view.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: reconcile a selection before releasing its highlights (docs/development/shell-nsh.md).
++// Modified for Kumochi: retain selections and limit commands to the visible page (docs/development/shell-nsh.md).
  //! Selectable views (`ViewProps::selectable_view`, `View`'s
  //! `selectable`): one selection across the texts of a view's subtree, from a
  //! point in one text to a point in another, as a browser selects across a
@@ -12518,7 +12539,19 @@ index ebd9749..3cd6dae 100644
      shown: Vec<objc2::rc::Weak<ViewObj>>,
      /// The pressed button moved far enough to select.
      dragging: Cell<bool>,
-@@ -266,7 +267,7 @@ impl Active {
+@@ -259,6 +260,11 @@ impl Active {
+         NshView::from_ns(&view)
+     }
+ 
++    /// A hidden page retains its selection but takes no commands.
++    fn command_area(&self) -> Option<NshView> {
++        self.area().filter(NshView::seen_by_keys)
++    }
++
+     /// Sets each text's part of the selection, and clears it where the
+     /// texts no longer take part.
+     fn show(&mut self, surface: &Surface, texts: &Texts) {
+@@ -266,7 +272,7 @@ impl Active {
              keep_rendered(surface, nodes);
          }
          let mut parts = vec![None; texts.len()];
@@ -12527,16 +12560,52 @@ index ebd9749..3cd6dae 100644
              parts[i] = Some((range.start, range.end));
          }
          let listed: FxHashSet<*const ViewObj> =
-@@ -551,7 +552,7 @@ pub(crate) fn extend_by_key(
+@@ -433,7 +439,7 @@ impl AreaSelection {
+         self.active
+             .borrow()
+             .as_ref()
+-            .is_some_and(|a| !a.model.is_empty())
++            .is_some_and(|a| !a.model.is_empty() && a.command_area().is_some())
+     }
+ 
+     /// The selected text, as a copy gives it (`None` without a selection,
+@@ -441,7 +447,7 @@ impl AreaSelection {
+     pub(crate) fn text(&self) -> Option<String> {
+         let active = self.active.borrow();
+         let active = active.as_ref().filter(|a| !a.model.is_empty())?;
+-        let texts = collect(&active.area()?);
++        let texts = collect(&active.command_area()?);
+         Some(active.model.text(&texts)).filter(|t| !t.is_empty())
+     }
+ 
+@@ -451,7 +457,7 @@ impl AreaSelection {
+     pub(crate) fn copy(&self) -> Option<(String, Option<String>)> {
+         let active = self.active.borrow();
+         let active = active.as_ref().filter(|a| !a.model.is_empty())?;
+-        let texts = collect(&active.area()?);
++        let texts = collect(&active.command_area()?);
+         let text = active.model.text(&texts);
+         (!text.is_empty()).then(|| (text, active.model.html(&texts)))
+     }
+@@ -463,7 +469,7 @@ impl AreaSelection {
+         let Some(active) = guard.as_mut() else {
+             return false;
+         };
+-        let Some(area) = active.area() else {
++        let Some(area) = active.command_area() else {
+             return false;
+         };
+         let texts = collect(&area);
+@@ -551,7 +557,7 @@ pub(crate) fn extend_by_key(
          let Some(active) = slot.as_mut() else {
              return false;
          };
 -        let Some(area) = active.area() else {
-+        let Some(area) = active.area().filter(NshView::seen_by_keys) else {
++        let Some(area) = active.command_area() else {
              return false;
          };
          let texts = collect(&area);
-@@ -763,7 +764,21 @@ pub(crate) fn end_batch(surface: &Surface) {
+@@ -763,7 +769,21 @@ pub(crate) fn end_batch(surface: &Surface) {
          return;
      }
      let texts = collect(&area);

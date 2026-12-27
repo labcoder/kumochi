@@ -1,4 +1,4 @@
-// Modified for Kumochi: reconcile a selection before releasing its highlights (docs/development/shell-nsh.md).
+// Modified for Kumochi: retain selections and limit commands to the visible page (docs/development/shell-nsh.md).
 //! Selectable views (`ViewProps::selectable_view`, `View`'s
 //! `selectable`): one selection across the texts of a view's subtree, from a
 //! point in one text to a point in another, as a browser selects across a
@@ -260,6 +260,11 @@ impl Active {
         NshView::from_ns(&view)
     }
 
+    /// A hidden page retains its selection but takes no commands.
+    fn command_area(&self) -> Option<NshView> {
+        self.area().filter(NshView::seen_by_keys)
+    }
+
     /// Sets each text's part of the selection, and clears it where the
     /// texts no longer take part.
     fn show(&mut self, surface: &Surface, texts: &Texts) {
@@ -434,7 +439,7 @@ impl AreaSelection {
         self.active
             .borrow()
             .as_ref()
-            .is_some_and(|a| !a.model.is_empty())
+            .is_some_and(|a| !a.model.is_empty() && a.command_area().is_some())
     }
 
     /// The selected text, as a copy gives it (`None` without a selection,
@@ -442,7 +447,7 @@ impl AreaSelection {
     pub(crate) fn text(&self) -> Option<String> {
         let active = self.active.borrow();
         let active = active.as_ref().filter(|a| !a.model.is_empty())?;
-        let texts = collect(&active.area()?);
+        let texts = collect(&active.command_area()?);
         Some(active.model.text(&texts)).filter(|t| !t.is_empty())
     }
 
@@ -452,7 +457,7 @@ impl AreaSelection {
     pub(crate) fn copy(&self) -> Option<(String, Option<String>)> {
         let active = self.active.borrow();
         let active = active.as_ref().filter(|a| !a.model.is_empty())?;
-        let texts = collect(&active.area()?);
+        let texts = collect(&active.command_area()?);
         let text = active.model.text(&texts);
         (!text.is_empty()).then(|| (text, active.model.html(&texts)))
     }
@@ -464,7 +469,7 @@ impl AreaSelection {
         let Some(active) = guard.as_mut() else {
             return false;
         };
-        let Some(area) = active.area() else {
+        let Some(area) = active.command_area() else {
             return false;
         };
         let texts = collect(&area);
@@ -552,7 +557,7 @@ pub(crate) fn extend_by_key(
         let Some(active) = slot.as_mut() else {
             return false;
         };
-        let Some(area) = active.area().filter(NshView::seen_by_keys) else {
+        let Some(area) = active.command_area() else {
             return false;
         };
         let texts = collect(&area);
