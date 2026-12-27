@@ -12,7 +12,7 @@ use super::{
 };
 use crate::input::hold::{Fence, Intent};
 use crate::input::shortcut::{self, Wants};
-use crate::input::{Edge, Event, Gesture, Key, PhysicalKey};
+use crate::input::{Edge, Event, Key, NativeKeys, PhysicalKey};
 use crate::platform::delivery::{EventTime, Refusal};
 use crate::platform::mac_focused::Focused;
 use crate::platform::microphone::CollectionGate;
@@ -33,7 +33,7 @@ fn the_keyboard_clock_is_nonzero_and_counts_nanoseconds() {
 fn a_clean_chord_after_a_reset_or_esc_re_arms_the_gesture() {
     for stop in [Event::Reset, Event::Escape] {
         let mut fence = Fence::new(CollectionGate::default());
-        let mut gesture = Gesture::default();
+        let mut gesture = NativeKeys::default();
         let start = Instant::now();
         let at = EventTime::new(start).with_keyboard_read(Ok);
         assert_eq!(at.recovery_time(), Ok(start), "the Mac's layout is current");
@@ -113,7 +113,92 @@ fn logged(log: &Log) -> Rc<Tap> {
         Box::new(move |why| lost.borrow_mut().push(Err(why))),
         Flags(0),
         Box::new(|| true),
+        || false,
     )
+}
+
+#[test]
+fn a_lost_release_does_not_swallow_the_next_pair_of_flag_changes() {
+    let gate = CollectionGate::default();
+    let fence = RefCell::new(Fence::new(gate.clone()));
+    let state = RefCell::new(NativeKeys::default());
+    let sampled = Rc::new(Cell::new(None));
+    let read = Rc::clone(&sampled);
+    let tap = Tap::new(
+        Box::new(move |event, at| {
+            read.set(at.default_down);
+            let mut keys = state.borrow_mut();
+            let at = at.with_keyboard_read(Ok);
+            let result = fence
+                .borrow_mut()
+                .reduce_native(&mut keys, event, at, || Some(1));
+            for intent in result.intents.into_iter().flatten() {
+                if let Intent::Recognized { generation, .. } = intent {
+                    generation.unwrap().discard_unstarted().unwrap();
+                }
+            }
+            keys.deadline()
+        }),
+        Box::new(|_| unreachable!()),
+        Flags(0),
+        Box::new(|| true),
+        || true,
+    );
+    let press = |now| {
+        for (keycode, flags) in [(59, 1), (55, 9)] {
+            let raw = Raw::FlagsChanged {
+                keycode,
+                flags: Flags(flags),
+                posted: false,
+            };
+            tap.dispatch(raw, Some(2), now, || false, || unreachable!());
+        }
+        tap.deadline
+            .get()
+            .expect("the second edge starts the chord")
+    };
+    let tick = |at, flags| {
+        tap.dispatch(Raw::Deadline, None, at, || false, || Flags(flags));
+        tap.deadline.get()
+    };
+    let check = tick(press(Instant::now()), 9).unwrap();
+    assert_eq!(gate.latest(), 1);
+    let last = tick(check, 1).unwrap();
+    assert_eq!(sampled.get(), Some([true, false]));
+    assert_eq!(tick(last, 0), None);
+    tick(press(last), 9);
+    assert_eq!(gate.latest(), 2);
+}
+
+#[test]
+fn secure_input_hides_a_hold_sample_but_still_resets_a_start_deadline() {
+    for checking in [false, true] {
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let heard = Rc::clone(&events);
+        let tap = Tap::new(
+            Box::new(move |event, time| {
+                heard.borrow_mut().push((event, time.default_down));
+                None
+            }),
+            Box::new(|_| {}),
+            Flags(0x9),
+            Box::new(|| true),
+            if checking { || true } else { || false },
+        );
+        tap.dispatch(
+            Raw::Deadline,
+            None,
+            Instant::now(),
+            || true,
+            || unreachable!(),
+        );
+        let expected = if checking {
+            Event::Deadline
+        } else {
+            Event::Reset
+        };
+        assert_eq!(*events.borrow(), [(expected, None)]);
+    }
 }
 
 /// A key typed with the talk chord's flags: left Control and left Command go down before it.
@@ -172,6 +257,7 @@ fn the_screen_watch_hears_each_key_before_the_hold_and_lost_keys_as_a_change() {
         Box::new(|_| {}),
         Flags(0x9),
         Box::new(|| true),
+        || false,
     );
     let repeat = Raw::KeyDown {
         keycode: 0,
@@ -251,6 +337,7 @@ fn keys_lost_by_a_delivery_deliver_nothing_more_of_that_event() {
         Box::new(|_| {}),
         Flags(0),
         Box::new(|| true),
+        || false,
     );
     slot.set(Some(Rc::downgrade(&tap)));
     tap.hear(TYPED, None);
@@ -418,6 +505,7 @@ fn on_port(
         Box::new(move |why| lost.borrow_mut().push(Err(why))),
         Flags(0),
         Box::new(granted),
+        || false,
     );
     let asked = Rc::default();
     let port = Fake {

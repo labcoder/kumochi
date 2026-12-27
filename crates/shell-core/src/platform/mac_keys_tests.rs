@@ -1,7 +1,7 @@
 use std::time::{Duration, Instant};
 
 use super::*;
-use crate::input::{Effect, Gesture};
+use crate::input::{Effect, NativeKeys};
 
 const CTRL: u64 = 0x1;
 const OPT: u64 = 0x20;
@@ -135,7 +135,7 @@ const TWO_TAPS: [Raw; 8] = [
 /// Whether `events`, 10 ms apart, open input through the shared gesture.
 fn opens(events: &[Event]) -> bool {
     let start = Instant::now();
-    let mut gesture = Gesture::default();
+    let mut gesture = NativeKeys::default();
     (0u64..)
         .zip(events)
         .flat_map(|(i, &event)| gesture.handle(event, start + Duration::from_millis(10 * i)))
@@ -277,12 +277,12 @@ fn right_control_right_option_fn_and_caps_lock_are_other_keys() {
         "right Control's own bit gives its release"
     );
     let cancelled = run(&[changed(59, CTRL), changed(62, CTRL | 0x2000)], false);
-    let mut gesture = Gesture::default();
+    let mut gesture = NativeKeys::default();
     let now = Instant::now();
     for event in cancelled {
         gesture.handle(event, now);
     }
-    assert!(!gesture.engaged(), "right Control cancels the chord");
+    assert!(!gesture.live.engaged(), "right Control cancels the chord");
 }
 
 /// Mutation: let an autorepeat through as a press.

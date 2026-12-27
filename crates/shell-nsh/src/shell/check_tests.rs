@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::{DockPosition, GestureId, PartState, VoiceView};
 use kumochi_shell_core::input::hold::{Fence, Intent};
-use kumochi_shell_core::input::{Edge, Event, Gesture, Key};
+use kumochi_shell_core::input::{Edge, Event, Key, NativeKeys};
 use kumochi_shell_core::link::LinkEvent;
 use kumochi_shell_core::onboarding::Welcome;
 use kumochi_shell_core::platform::microphone::{
@@ -304,7 +304,7 @@ fn a_chord_during_the_check_leaves_it_listening() {
     level.hear_for_tests(&[8_192; 64]);
     let heard = level.read();
     let mut fence = Fence::new(shell.link.microphone_gate());
-    let mut keys = Gesture::default();
+    let mut keys = NativeKeys::default();
     let mut chord = |event: Event, at: Instant| {
         fence
             .reduce(&mut keys, event, at, &Cell::new(false))
