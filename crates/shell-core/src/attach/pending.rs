@@ -4,7 +4,7 @@
 //! "Attached images".
 
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use kumochi_protocol::constants::ATTACH_IMAGES;
 use kumochi_protocol::message::{ConnectionKind, MAX_IMAGES, SavedChoice, ScreenRecipient};
@@ -316,11 +316,13 @@ struct Picking {
 pub enum Picked<'a> {
     Cancelled,
     Failed,
-    File(&'a Path),
+    /// In the order the system gave them.
+    Files(&'a [PathBuf]),
 }
 
 /// How to seal a picked file, cancelled once its image is removed, replaced or no longer backed.
 pub struct SealAsk {
+    pub id: AttachId,
     pub fit: Fit,
     pub cancel: SealCancel,
 }
@@ -370,6 +372,10 @@ pub struct Attachments {
     held: Vec<Held>,
     picking: Option<Picking>,
     next: u64,
+    /// The set the newest cut choice left full, and how many of its files were added.
+    // shortcut: a cut choice in another conversation takes this one's line away; keep one for each
+    // if that bites.
+    cut: Option<(AttachId, usize)>,
     /// Whether the newest send took several: a pair has one attached send at a time.
     sent_several: bool,
     #[cfg(any(test, feature = "test-support"))]
@@ -446,6 +452,13 @@ impl Attachments {
         self.at(slot).map(|held| held.stamp)
     }
 
+    /// How many of the files last chosen for `slot` were added, when that was the most it could
+    /// hold and not all. None once any image came or went since.
+    pub fn cut(&self, slot: SlotKey) -> Option<usize> {
+        let (set, added) = self.cut?;
+        (self.stamp(slot) == Some(set)).then_some(added)
+    }
+
     fn images(&self) -> impl Iterator<Item = &Image> {
         self.held.iter().flat_map(|held| match &held.set {
             Set::Images { images, .. } => images.as_slice(),
@@ -456,6 +469,20 @@ impl Attachments {
     /// Whether a file window is open, for any conversation.
     pub fn picking(&self) -> bool {
         self.picking.is_some()
+    }
+
+    /// How many images the open file window can add: the failed one it replaces leaves its place.
+    pub fn room(&self) -> usize {
+        let Some(picking) = &self.picking else {
+            return 0;
+        };
+        match (picking.slot.and_then(|slot| self.at(slot))).map(|held| &held.set) {
+            Some(Set::Images { images, .. }) => {
+                let stay = images.iter().filter(|image| Some(image.id) != picking.over);
+                MAX_IMAGES - stay.count()
+            }
+            Some(Set::Gone { .. }) | None => MAX_IMAGES,
+        }
     }
 
     /// The conversation whose set the file window `id` last changed.
@@ -493,7 +520,7 @@ impl Attachments {
         }
     }
 
-    /// Opens a file window for `slot`: to add an image, or to replace the failed one or the line
+    /// Opens a file window for `slot`: to add images, or to replace the failed one or the line
     /// `over`. None while another is open, when `over` has changed since, or while no known model
     /// would get the image.
     pub fn pick(
@@ -541,37 +568,54 @@ impl Attachments {
         Some(id)
     }
 
-    /// The file window `id` answered. A file joins the conversation's images, or takes the failed
-    /// one's place, and is to be sealed as returned; one picked for a connection, account or model
-    /// that changed meanwhile isn't read.
-    pub fn picked(&mut self, id: AttachId, picked: Picked<'_>, now: &Context) -> Option<SealAsk> {
-        let picking = self.picking.take_if(|picking| picking.id == id)?;
-        let (slot, bound) = (picking.slot?, picking.bound);
+    /// The file window `id` answered. Its files join the conversation's images as far as there is
+    /// room, the first in the failed one's place, and are to be sealed as returned, in order and one
+    /// at a time. Files picked for a connection, account or model that changed meanwhile aren't read.
+    pub fn picked(&mut self, id: AttachId, picked: Picked<'_>, now: &Context) -> Vec<SealAsk> {
+        let room = self.room();
+        let Some(picking) = self.picking.take_if(|picking| picking.id == id) else {
+            return Vec::new();
+        };
+        let Some(slot) = picking.slot else {
+            return Vec::new();
+        };
+        let bound = picking.bound;
         let stands = picking
             .gone
             .map_or_else(|| bound.stands(slot, now), Stands::No);
         let fit = bound.fit();
-        let (image, ask) = match picked {
-            Picked::Cancelled => return None,
+        let mut asks = Vec::new();
+        let added: Vec<Image> = match picked {
+            Picked::Cancelled | Picked::Files([]) => return asks,
             Picked::Failed => {
                 let state = State::Failed(Blocked::Window);
                 let name = FileLabel(String::new());
-                (Image { id, name, state }, None)
+                vec![Image { id, name, state }]
             }
-            Picked::File(path) => match stands {
+            Picked::Files(files) => match stands {
                 Stands::No(why) => {
                     let several = match self.at(slot).map(|held| &held.set) {
                         Some(Set::Gone { several, .. }) => *several,
                         held => held.is_some(),
                     };
                     self.put(slot, id, Set::Gone { why, several });
-                    return None;
+                    return asks;
                 }
                 Stands::Yes | Stands::Unsure => {
-                    let cancel = SealCancel::new();
-                    let state = State::Preparing(Sealing(cancel.clone()));
-                    let name = FileLabel::of(path);
-                    (Image { id, name, state }, Some(SealAsk { fit, cancel }))
+                    if files.len() > room {
+                        self.cut = Some((id, room));
+                    }
+                    (files.iter().take(room).enumerate())
+                        .map(|(at, path)| {
+                            // The first is the window's own, whose id the set takes too.
+                            let id = if at == 0 { id } else { self.mint() };
+                            let cancel = SealCancel::new();
+                            let state = State::Preparing(Sealing(cancel.clone()));
+                            let name = FileLabel::of(path);
+                            asks.push(SealAsk { id, fit, cancel });
+                            Image { id, name, state }
+                        })
+                        .collect()
                 }
             },
         };
@@ -582,21 +626,24 @@ impl Attachments {
                 ..
             }) => {
                 *stamp = id;
-                match images.iter_mut().find(|held| Some(held.id) == picking.over) {
-                    Some(failed) => *failed = image,
-                    None => images.push(image),
+                let mut added = added.into_iter();
+                if let Some(failed) = (images.iter_mut()).find(|held| Some(held.id) == picking.over)
+                    && let Some(first) = added.next()
+                {
+                    *failed = first;
                 }
+                images.extend(added);
             }
             _ => self.put(
                 slot,
                 id,
                 Set::Images {
                     bound,
-                    images: vec![image],
+                    images: added,
                 },
             ),
         }
-        ask
+        asks
     }
 
     /// The seal of `id` ended. One for an image removed or replaced since is wiped here, and so is

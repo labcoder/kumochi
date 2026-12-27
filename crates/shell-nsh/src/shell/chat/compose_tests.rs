@@ -106,6 +106,7 @@ fn image_checking() -> Option<ImageShown> {
     cfg!(windows).then_some(ImageShown {
         chips: Vec::new(),
         stamp: None,
+        cut: None,
         picking: false,
         off: Some(NoPick::ModelUnknown),
         press: Press::Plain,
@@ -1395,7 +1396,7 @@ mod picker {
     use kumochi_shell_core::threads::chat::{Answer, Row};
 
     use super::*;
-    use crate::platform::shell::chat::attach::{AttachInput, Chip, FilePicked};
+    use crate::platform::shell::chat::attach::{AttachInput, Chip, FilePicked, SealImage};
     use crate::platform::shell::chat::pick::{ModelRow, PickInput};
 
     fn choice(slug: &str, effort: Effort, connection: ConnectionKind) -> ModelChoice {
@@ -3056,7 +3057,7 @@ next"
         let slot = SlotKey::Kumo;
         opened.ask(Input::Attach(AttachInput::Choose { slot, over }));
         let owed = opened.shell.owed.iter().find_map(|owed| match owed {
-            Owed::Next(Next::PickImage(id)) => Some(*id),
+            Owed::Next(Next::PickImage { id, .. }) => Some(*id),
             _ => None,
         });
         drop(opened.step());
@@ -3067,9 +3068,9 @@ next"
     fn answered(opened: &mut Opened, id: AttachId, answer: FilePicked) -> Option<AttachId> {
         let _ = (opened.shell).native(NativeEvent::ImagePicked(id, answer), Instant::now());
         let owed = opened.shell.owed.iter().find_map(|owed| match owed {
-            Owed::Next(Next::SealImage(seal)) => {
-                assert!(!format!("{seal:?}").contains("plans"));
-                Some(seal.id_for_tests())
+            Owed::Next(Next::SealImages(seals)) => {
+                assert!(!format!("{seals:?}").contains("plans"));
+                Some(seals[0].id_for_tests())
             }
             _ => None,
         });
@@ -3085,7 +3086,7 @@ next"
     }
 
     fn a_file() -> FilePicked {
-        FilePicked::File("plans/chart.png".into())
+        FilePicked::Files(vec!["plans/chart.png".into()])
     }
 
     #[test]
@@ -3093,31 +3094,38 @@ next"
         use kumochi_protocol::message::EraseState;
         use kumochi_shell_core::runs::Models;
 
-        for (picked, ready) in [(true, false), (true, true), (false, false)] {
+        // One image, then several of a choice, each with a seal of its own.
+        let cases = [(true, false), (true, true), (false, false)];
+        for ((picked, ready), count) in cases.into_iter().flat_map(|c| [(c, 1), (c, 3)]) {
+            let files = || {
+                let files = (0..count).map(|at| format!("plans/{at}.png").into());
+                FilePicked::Files(files.collect())
+            };
             let mut opened = attaching();
             let id = choose(&mut opened).unwrap();
-            let cancel = picked.then(|| {
-                let answer = NativeEvent::ImagePicked(id, a_file());
+            let mut seals: Vec<(AttachId, attach::SealCancel)> = Vec::new();
+            if picked {
+                let answer = NativeEvent::ImagePicked(id, files());
                 let _ = opened.shell.native(answer, Instant::now());
-                let cancel = opened
-                    .shell
-                    .owed
-                    .iter()
-                    .find_map(|owed| match owed {
-                        Owed::Next(Next::SealImage(seal)) => Some(seal.cancel_for_tests()),
-                        _ => None,
-                    })
-                    .unwrap();
+                for owed in &opened.shell.owed {
+                    if let Owed::Next(Next::SealImages(job)) = owed {
+                        let each =
+                            |seal: &SealImage| (seal.id_for_tests(), seal.cancel_for_tests());
+                        seals.extend(job.iter().map(each));
+                    }
+                }
                 drop(opened.step());
-                cancel
-            });
+                assert_eq!(seals.len(), count);
+            }
             let shell = &mut opened.shell;
             let opening = shell.opening.unwrap();
             shell.confirm_erase(opening + 1, Models::Keep);
             assert!(!shell.inert());
-            assert!(cancel.as_ref().is_none_or(|cancel| !cancel.cancelled()));
+            assert!(!seals.iter().any(|(_, cancel)| cancel.cancelled()));
             if ready {
-                sealed(&mut opened, id);
+                for (id, _) in &seals {
+                    sealed(&mut opened, *id);
+                }
                 assert_eq!(kumo_press(&mut opened), Press::Attached);
             }
             let shell = &mut opened.shell;
@@ -3126,7 +3134,7 @@ next"
             shell.erase_screen();
             assert!(shell.owed.iter().any(|owed| matches!(owed, Owed::Next(Next::Screen(screen)) if crate::platform::erase::inert(screen.status))));
             drop(opened.step());
-            assert!(cancel.as_ref().is_none_or(attach::SealCancel::cancelled));
+            assert!(seals.iter().all(|(_, cancel)| cancel.cancelled()));
             let shell = &mut opened.shell;
             assert_eq!(shell.picking_image(), !picked);
             let _ = shell.apply(LinkEvent::ProfileErase {
@@ -3141,20 +3149,27 @@ next"
             drop(opened.step());
             if !picked {
                 assert_eq!(choose(&mut opened), None);
-                assert_eq!(answered(&mut opened, id, a_file()), None);
+                assert_eq!(answered(&mut opened, id, files()), None);
             } else if !ready {
-                sealed(&mut opened, id);
+                for (id, _) in &seals {
+                    sealed(&mut opened, *id);
+                }
             }
             assert_eq!(kumo_press(&mut opened), CHOOSE);
+            let removed = if seals.len() > 1 {
+                Text::AttachSeveralRemovedChanged
+            } else {
+                Text::AttachRemovedChanged
+            };
             assert!(matches!(
                 image_of(&opened).blocked(),
                 Some((
                     _,
                     Chip::Blocked {
-                        why: Text::AttachRemovedChanged,
+                        why,
                         ..
                     }
-                ))
+                )) if *why == removed
             ));
             assert_eq!(kept(&opened.send("look")), [Text::AttachChoose]);
             assert_eq!(opened.turns(), []);
@@ -3194,7 +3209,7 @@ next"
             .owed
             .iter()
             .find_map(|owed| match owed {
-                Owed::Next(Next::SealImage(seal)) => Some(seal.cancel_for_tests()),
+                Owed::Next(Next::SealImages(seals)) => Some(seals[0].cancel_for_tests()),
                 _ => None,
             })
             .unwrap();
@@ -3216,6 +3231,7 @@ next"
         let empty = ImageShown {
             chips: Vec::new(),
             stamp: None,
+            cut: None,
             picking: false,
             off: None,
             press: Press::Plain,
@@ -3251,6 +3267,74 @@ next"
         assert_eq!(cleared(&opened.send("look")), ["look"]);
         drop(opened.step());
         assert_eq!(image_of(&opened).chips, []);
+    }
+
+    /// The window is told how many files there's room for, and those it gives are sealed by one job, in
+    /// order. Mutations: tell it five each time; a job for each file;
+    /// drop the count.
+    #[test]
+    fn files_chosen_together_are_sealed_by_one_job_as_far_as_there_is_room() {
+        let mut opened = attaching();
+        let window = |opened: &mut Opened| {
+            let (slot, over) = (SlotKey::Kumo, None);
+            opened.ask(Input::Attach(AttachInput::Choose { slot, over }));
+            let owed = opened.shell.owed.iter().find_map(|owed| match owed {
+                Owed::Next(Next::PickImage { id, room }) => Some((*id, *room)),
+                _ => None,
+            });
+            drop(opened.step());
+            owed.expect("a file window")
+        };
+        let give = |opened: &mut Opened, id, count| {
+            let files = (0..count).map(|at| format!("plans/{at}.png").into());
+            let answer = NativeEvent::ImagePicked(id, FilePicked::Files(files.collect()));
+            let _ = opened.shell.native(answer, Instant::now());
+            let jobs: Vec<Vec<_>> = (opened.shell.owed.iter())
+                .filter_map(|owed| match owed {
+                    Owed::Next(Next::SealImages(seals)) => {
+                        Some(seals.iter().map(SealImage::id_for_tests).collect())
+                    }
+                    _ => None,
+                })
+                .collect();
+            drop(opened.step());
+            let [job] = &jobs[..] else {
+                panic!("one job, got {}", jobs.len());
+            };
+            assert!(
+                (image_of(opened).chips.iter())
+                    .filter(|(_, chip)| matches!(chip, Chip::Preparing(_)))
+                    .map(|(id, _)| id)
+                    .eq(job)
+            );
+            for id in job {
+                assert_eq!(image_of(opened).off, Some(NoPick::Preparing));
+                sealed(opened, *id);
+            }
+        };
+        let (id, room) = window(&mut opened);
+        assert_eq!(room, 5);
+        give(&mut opened, id, 4);
+        assert_eq!(image_of(&opened).cut, None);
+        let (id, room) = window(&mut opened);
+        assert_eq!(room, 1);
+        give(&mut opened, id, 1);
+        let last = image_of(&opened);
+        assert_eq!((last.chips.len(), last.off), (5, Some(NoPick::Full)));
+
+        let slot = SlotKey::Kumo;
+        for (id, _) in &last.chips[3..] {
+            opened.ask(Input::Attach(AttachInput::Remove { slot, id: *id }));
+            drop(opened.step());
+        }
+        let (id, room) = window(&mut opened);
+        assert_eq!(room, 2);
+        give(&mut opened, id, 3);
+        let shown = image_of(&opened);
+        assert_eq!((shown.chips.len(), shown.cut), (5, Some(2)));
+        assert_eq!(cleared(&opened.send("look")), ["look"]);
+        drop(opened.step());
+        assert_eq!(image_of(&opened).cut, None);
     }
 
     /// Closing the window keeps the image held; a failed one, a refused file and a model that changed
@@ -3393,7 +3477,7 @@ next"
         assert_eq!(shown.image, None);
         let (slot, over) = (SlotKey::Kumo, None);
         opened.ask(Input::Attach(AttachInput::Choose { slot, over }));
-        let window = |owed: &Owed| matches!(owed, Owed::Next(Next::PickImage(_)));
+        let window = |owed: &Owed| matches!(owed, Owed::Next(Next::PickImage { .. }));
         assert!(!opened.shell.owed.iter().any(window));
     }
 
@@ -3407,7 +3491,7 @@ next"
         let opens = |opened: &mut Opened| {
             let (slot, over) = (SlotKey::Kumo, None);
             opened.ask(Input::Attach(AttachInput::Choose { slot, over }));
-            let window = |owed: &Owed| matches!(owed, Owed::Next(Next::PickImage(_)));
+            let window = |owed: &Owed| matches!(owed, Owed::Next(Next::PickImage { .. }));
             opened.shell.owed.iter().any(window)
         };
         let check = ScreenCheck {

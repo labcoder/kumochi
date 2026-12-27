@@ -2873,7 +2873,7 @@ sequenceDiagram
 #### The box's images
 
 `attach_view.rs` draws the pump's `ImageShown` ([custody.md](custody.md), "Attached images"): the
-picture button left of the model chip, which adds one, and a row above the words with a chip for each, or
+picture button left of the model chip, which adds some, and a row above the words with a chip for each, or
 why one or all aren't there and **Choose an image…** and **Continue without it**. The row is always the
 field's sibling, so an image never makes the field again. Nothing shows while the pump offers no image.
 
@@ -2895,6 +2895,8 @@ field's sibling, so an image never makes the field again. Nothing shows while th
   images go to only while they could go.
 - **One status text is announced** (`status`), never the chips or the failure's line. It stays mounted and
   draws nothing, and tells each image once: that it's ready, that it failed, or that they all went.
+- **Files that didn't fit** are said in the notice line above the box (`Said::ImagesCut`), after a
+  refusal, words that came back and a lost drawing. It's announced once, and stands until the set changes.
 - **One failure at a time** takes the row's place. Of several, it names the file and says the rest
   stayed attached.
 - **Room.** The model's name gives way to row two's right end, losing its middle, which keeps its level.
@@ -5282,7 +5284,7 @@ have fixed messages on both desktops. Windows reports thread-start failure with 
 and logs only the HRESULT for open/save dialog failures.
 This hardens diagnostics before delivery; it does not enable a picker or change `pick_files`.
 
-`nsh-core` also has a dormant, single-file `element::pick_path_for` request, with a title and
+`nsh-core` also has an `element::pick_paths_for` request for one file or several, with a title and
 file types of its own. It requires
 the render-captured window and a separate, per-engine backend (`Core::set_pick_backend`, which a
 platform reaches through `EngineControl::set_pick_backend`). Windows and macOS register one as
@@ -5293,8 +5295,8 @@ Copies of `FileRequest::OwnedOpen` share one start right. Cancellation before cl
 out a start even if a batch is lost. After claim it requests closure; only the running
 owner can acknowledge cleanup. Losing that owner leaves the request unretired.
 
-An empty root file event wakes the waiter. The path stays on the ticket until the unique
-future takes it or cancellation discards it, even after native retirement. The ticket keeps
+An empty root file event wakes the waiter. The paths stay on the ticket until the unique
+future takes them or cancellation discards them, even after native retirement. The ticket keeps
 only fixed errors, never backend diagnostics. The mounted window tracks choices through
 transfer, independently of the wake slot. Detaching it or an ancestor, disposing the render
 owner or dropping the waiter revokes an unclaimed choice. A choice transfers only while the
@@ -5319,10 +5321,11 @@ only: `with_com` turns an error into its code before the apartment closes, since
 COM object. COM is uninitialized by a guard, so a panic can't skip it, and the ticket is acknowledged
 only after the dialog is released.
 
-On macOS `file_requests::pick_owned` shows a single-file `NSOpenPanel` sheet on the requesting
+On macOS `file_requests::pick_owned` shows an `NSOpenPanel` sheet on the requesting
 window only. A missing or hidden owner or an existing sheet means refusal, not another window.
 It disables alias resolution, automatic iCloud downloads and conflict resolution. Only a local
-file URL can give a path. Kumochi's picker code doesn't read the file. Before enabling attaching,
+file URL can give a path. On both systems a chosen file that gives none fails the whole choice, so none
+is left out unsaid. Kumochi's picker code doesn't read the file. Before enabling attaching,
 check where AppKit remembers the last folder and cover any app-owned record in Delete everything.
 
 Switching apps doesn't dismiss Chat while it has a sheet. Hiding or closing the owner, stopping

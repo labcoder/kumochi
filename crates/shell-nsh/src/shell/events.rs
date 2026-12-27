@@ -602,9 +602,14 @@ pub(crate) enum Next {
     /// What the message box shows from the pump changed.
     Composer(Box<chat::compose::Composer>),
     /// Open the file window over the box's host, which answers with [`NativeEvent::ImagePicked`].
-    PickImage(kumochi_shell_core::attach::AttachId),
-    /// Read and seal a picked file, which answers with [`NativeEvent::ImageSealed`].
-    SealImage(chat::attach::SealImage),
+    PickImage {
+        id: kumochi_shell_core::attach::AttachId,
+        /// How many it can add.
+        room: usize,
+    },
+    /// Read and seal the picked files one after another, each answering with
+    /// [`NativeEvent::ImageSealed`].
+    SealImages(Vec<chat::attach::SealImage>),
     DockPlaced(Option<DockGeometry>),
     Present(Presentation),
     PeekCopy(PeekCopy),

@@ -467,15 +467,17 @@ impl Component for EmptyApp {
                 Next::Renamed(thread, notice) => shared_view.renamed(thread, notice),
                 Next::Compose(told) => shared_view.told(told),
                 Next::Composer(composer) => shared_view.composer(*composer),
-                Next::PickImage(id) => {
+                Next::PickImage { id, room } => {
                     let natives = poster.clone();
-                    picker = root.run(|| shared_view.pick_image(id, natives));
+                    picker = root.run(|| shared_view.pick_image(id, room, natives));
                 }
-                Next::SealImage(seal) => {
+                Next::SealImages(seals) => {
                     let route = poster.clone();
                     drop(blocking(move || {
-                        let (id, sealed) = seal.run();
-                        route.try_send(NativeEvent::ImageSealed(id, sealed)).ok();
+                        for seal in seals {
+                            let (id, sealed) = seal.run();
+                            route.try_send(NativeEvent::ImageSealed(id, sealed)).ok();
+                        }
                     }));
                 }
                 Next::DockPlaced(placed) => {

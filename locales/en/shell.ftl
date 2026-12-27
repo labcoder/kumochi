@@ -300,8 +300,11 @@ attach-off-capturing = Attach an image, unavailable while a screenshot is being 
 attach-off-picking = Attach an image, unavailable while a file window is open
 attach-off-screen = Attach an image, unavailable while this message includes your screen
 attach-off-full = Attach an image, unavailable because a message can have up to { $count } images
-# The system's file window: its title and the name of its file types.
+# More files were chosen than the message has room for.
+attach-cut = A message can have up to { $max } images. Only the first { $count } you chose were added.
+# The system's file window: its title, for one image or several, and the name of its file types.
 attach-window-title = Choose an image
+attach-window-title-several = Choose images
 attach-window-types = Images
 attach-preparing = Preparing the image…
 attach-remove = Remove { $file }

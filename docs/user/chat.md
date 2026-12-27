@@ -115,9 +115,10 @@ not the red of a refused send, because being offline isn't a mistake.
 ## Attach images
 
 On Windows, the picture button beside the model's name attaches an image to your next typed
-message. Press it again to add another, up to five. A message carries either images or your screen,
-so the button is off while yours includes your screen. It's also off with five attached, and until
-the chat has a model that can take images. Hovering over it says why.
+message. You can choose several at once, or press it again to add more, up to five. If you choose
+more than fit, the first ones are added and a line above the box says so. A message carries either
+images or your screen, so the button is off while yours includes your screen. It's also off with five
+attached, and until the chat has a model that can take images. Hovering over it says why.
 Choose a PNG, JPEG, GIF or WebP of up to 25 MB, 16 megapixels and 8,192 pixels a side. An animated
 image sends one still: its first frame, or for a PNG the still it shows where animation isn't
 supported. Picking an image that's only in OneDrive downloads it to this computer first. Chat stays

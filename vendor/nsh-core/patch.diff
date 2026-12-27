@@ -498,7 +498,7 @@ index 37f94db..ae6a607 100644
  
      /// Puts `FOCUS_VISIBLE` on the focus while it shows and takes it off
 diff --git a/src/core/components.rs b/src/core/components.rs
-index 3f98e58..7b178d5 100644
+index 3f98e58..764a460 100644
 --- a/src/core/components.rs
 +++ b/src/core/components.rs
 @@ -1,3 +1,4 @@
@@ -530,7 +530,7 @@ index 3f98e58..7b178d5 100644
          self.apply_environment(environment);
      }
  
-+    /// The platform shows `pick_path_for`'s dialogs and answers them through `backend`. Without
++    /// The platform shows `pick_paths_for`'s dialogs and answers them through `backend`. Without
 +    /// one they are refused.
 +    pub fn set_pick_backend(&mut self, backend: crate::file_dialog::PickBackend) {
 +        self.components.pick_backend = Some(backend);
@@ -2174,7 +2174,7 @@ index 6c63e63..5ecfe54 100644
      /// ([`Core::attachment_baselines`]).
      baselines: &'a [(Key, Points)],
 diff --git a/src/core/tests.rs b/src/core/tests.rs
-index f7b1e56..492af79 100644
+index f7b1e56..70564e2 100644
 --- a/src/core/tests.rs
 +++ b/src/core/tests.rs
 @@ -1,3 +1,4 @@
@@ -2836,7 +2836,7 @@ index f7b1e56..492af79 100644
      /// Measures its box when pressed (and a ref no element carries).
      #[component]
      fn Ruler() -> impl IntoElement {
-@@ -25598,6 +26166,804 @@ mod components {
+@@ -25598,6 +26166,811 @@ mod components {
              .collect()
      }
  
@@ -2885,9 +2885,9 @@ index f7b1e56..492af79 100644
 +        use super::*;
 +        use crate::{
 +            element::{
-+                OwnedPath, Root,
++                OwnedPaths, Root,
 +                desktop::{WindowRef, current_window, main_window, window},
-+                pick_path_for,
++                pick_paths_for,
 +            },
 +            file_dialog::{FileFilter, FileRequest, OpenDialog, PickBackend, PickTicket},
 +        };
@@ -2927,9 +2927,9 @@ index f7b1e56..492af79 100644
 +            (backend, rx)
 +        }
 +
-+        fn ask(c: &mut Core<FakeEngine>, window: &WindowRef) -> (OwnedPath, u32, PickTicket) {
++        fn ask(c: &mut Core<FakeEngine>, window: &WindowRef) -> (OwnedPaths, u32, PickTicket) {
 +            let _entered = c.components.runtime.enter();
-+            let pick = pick_path_for(window, OpenDialog::files());
++            let pick = pick_paths_for(window, OpenDialog::files());
 +            c.apply_actions();
 +            let mut items = file_requests(c.commit().unwrap().items);
 +            assert_eq!(items.len(), 1);
@@ -2953,7 +2953,7 @@ index f7b1e56..492af79 100644
 +        fn refuses_without_a_backend_or_the_original_mounted_window() {
 +            let (mut c, window) = mounted();
 +            let _entered = c.components.runtime.enter();
-+            let mut unsupported = pick_path_for(&window, OpenDialog::files());
++            let mut unsupported = pick_paths_for(&window, OpenDialog::files());
 +            c.apply_actions();
 +            assert_eq!(
 +                poll_once(&mut unsupported),
@@ -2963,7 +2963,7 @@ index f7b1e56..492af79 100644
 +            let (_backend, _rx) = enable(&mut c);
 +            let (_other, foreign) = mounted();
 +            let refuse = |invalid: WindowRef| {
-+                let mut choice = pick_path_for(&invalid, OpenDialog::files());
++                let mut choice = pick_paths_for(&invalid, OpenDialog::files());
 +                assert_eq!(
 +                    poll_once(&mut choice),
 +                    Poll::Ready(Err("file selection needs a mounted window".into()))
@@ -2985,7 +2985,7 @@ index f7b1e56..492af79 100644
 +            let (backend, rx) = enable(&mut c);
 +            {
 +                let _entered = c.components.runtime.enter();
-+                drop(pick_path_for(&window, OpenDialog::files()));
++                drop(pick_paths_for(&window, OpenDialog::files()));
 +            }
 +            c.apply_actions();
 +            assert!(file_requests(c.commit().map(|b| b.items).unwrap_or_default()).is_empty());
@@ -3002,7 +3002,7 @@ index f7b1e56..492af79 100644
 +
 +        /// Mutation: pass the caller's dialog on as it is.
 +        #[test]
-+        fn a_ticket_carries_its_title_and_types_and_asks_for_one_file() {
++        fn a_ticket_carries_its_title_types_and_count_and_asks_only_for_files() {
 +            let (mut c, window) = mounted();
 +            let (_backend, _rx) = enable(&mut c);
 +            let images = FileFilter::new("Images", ["png", "jpg"]);
@@ -3011,14 +3011,17 @@ index f7b1e56..492af79 100644
 +                .title("Choose an image")
 +                .filter(images.clone());
 +            let _entered = c.components.runtime.enter();
-+            let pick = pick_path_for(&window, asked);
++            let pick = pick_paths_for(&window, asked);
 +            c.apply_actions();
 +            let (_, request) = file_requests(c.commit().unwrap().items).pop().unwrap();
 +            let FileRequest::OwnedOpen(ticket) = request else {
 +                panic!()
 +            };
-+            let one = OpenDialog::files().title("Choose an image").filter(images);
-+            assert_eq!(ticket.dialog(), &one);
++            let files = OpenDialog::files()
++                .multiple(true)
++                .title("Choose an image")
++                .filter(images);
++            assert_eq!(ticket.dialog(), &files);
 +            drop(pick);
 +        }
 +
@@ -3062,7 +3065,11 @@ index f7b1e56..492af79 100644
 +                    Err("file selection failed".into()),
 +                ),
 +                (
-+                    Ok(Some("relative".into())),
++                    Ok(Some(vec![note_path("chosen.md"), "relative".into()])),
++                    Err("invalid file selection".into()),
++                ),
++                (
++                    Ok(Some(Vec::new())),
 +                    Err("invalid file selection".into()),
 +                ),
 +            ] {
@@ -3082,7 +3089,7 @@ index f7b1e56..492af79 100644
 +                let control = pick.control();
 +                let running = ticket.start(&backend, || panic!()).unwrap();
 +                assert!(ticket.clone().start(&backend, || panic!()).is_none());
-+                running.finish(Ok(Some(note_path("secret.md"))));
++                running.finish(Ok(Some(vec![note_path("secret.md")])));
 +                assert!(control.retired());
 +                let mut shown = format!("{ticket:?} {control:?}");
 +                assert!(!shown.contains("secret.md"));
@@ -3132,7 +3139,7 @@ index f7b1e56..492af79 100644
 +                drop(spawn(async move { tx.send(choice.await).unwrap() }));
 +            }
 +            b.run_component_tasks();
-+            running.finish(Ok(Some(note_path("late.md"))));
++            running.finish(Ok(Some(vec![note_path("late.md")])));
 +            control.cancel();
 +            assert!(control.retired());
 +            assert_eq!(
@@ -3150,12 +3157,12 @@ index f7b1e56..492af79 100644
 +            b.run_component_tasks();
 +            assert_eq!(selected.try_recv(), Err(mpsc::TryRecvError::Empty));
 +            assert!(!new.control().revoked());
-+            second.finish(Ok(Some(note_path("chosen.md"))));
++            second.finish(Ok(Some(vec![note_path("chosen.md")])));
 +            deliver(&mut b, &rx_b, again);
 +            b.run_component_tasks();
 +            assert_eq!(
 +                selected.try_recv().unwrap(),
-+                Ok(Some(note_path("chosen.md")))
++                Ok(Some(vec![note_path("chosen.md")]))
 +            );
 +            assert!(!new.control().revoked());
 +        }
@@ -3176,7 +3183,7 @@ index f7b1e56..492af79 100644
 +            std::thread::spawn(move || control.cancel()).join().unwrap();
 +            assert!(!ticket.control().retired());
 +            assert_eq!(poll_once(&mut pick), Poll::Pending);
-+            running.finish(Ok(Some(note_path("late.md"))));
++            running.finish(Ok(Some(vec![note_path("late.md")])));
 +            deliver(&mut c, &rx, id);
 +            assert!(ticket.control().retired());
 +            assert_eq!(poll_once(&mut pick), Poll::Ready(Ok(None)));
@@ -3207,7 +3214,7 @@ index f7b1e56..492af79 100644
 +            c.detach_id(c.nodes[host as usize].id);
 +            c.commit();
 +            assert!(!c.in_tree(key));
-+            let mut pick = pick_path_for(&window, OpenDialog::files());
++            let mut pick = pick_paths_for(&window, OpenDialog::files());
 +            c.apply_actions();
 +            assert_eq!(
 +                poll_once(&mut pick),
@@ -3231,7 +3238,7 @@ index f7b1e56..492af79 100644
 +            deliver(&mut c, &rx, id);
 +            assert_eq!(poll_once(&mut held), Poll::Ready(Ok(None)));
 +            let _entered = c.components.runtime.enter();
-+            let mut fresh = pick_path_for(&window, OpenDialog::files());
++            let mut fresh = pick_paths_for(&window, OpenDialog::files());
 +            c.apply_actions();
 +            assert_eq!(
 +                poll_once(&mut fresh),
@@ -3266,7 +3273,7 @@ index f7b1e56..492af79 100644
 +        #[test]
 +        fn a_waker_can_take_the_choice_synchronously() {
 +            thread_local! {
-+                static WAITING: Cell<Option<OwnedPath>> = const { Cell::new(None) };
++                static WAITING: Cell<Option<OwnedPaths>> = const { Cell::new(None) };
 +            }
 +            struct Repoll;
 +            impl std::task::Wake for Repoll {
@@ -3274,7 +3281,7 @@ index f7b1e56..492af79 100644
 +                    let mut choice = WAITING.take().unwrap();
 +                    assert_eq!(
 +                        poll_once(&mut choice),
-+                        Poll::Ready(Ok(Some(note_path("chosen.md"))))
++                        Poll::Ready(Ok(Some(vec![note_path("chosen.md")])))
 +                    );
 +                }
 +            }
@@ -3291,7 +3298,7 @@ index f7b1e56..492af79 100644
 +            ticket
 +                .start(&backend, || {})
 +                .unwrap()
-+                .finish(Ok(Some(note_path("chosen.md"))));
++                .finish(Ok(Some(vec![note_path("chosen.md")])));
 +            deliver(&mut c, &rx, id);
 +            assert!(WAITING.take().is_none());
 +        }
@@ -3328,17 +3335,17 @@ index f7b1e56..492af79 100644
 +            ticket
 +                .start(&backend, || panic!())
 +                .unwrap()
-+                .finish(Ok(Some(note_path("first.md"))));
++                .finish(Ok(Some(vec![note_path("first.md")])));
 +            deliver(&mut c, &rx, id);
 +            assert_eq!(
 +                poll_once(&mut first),
-+                Poll::Ready(Ok(Some(note_path("first.md"))))
++                Poll::Ready(Ok(Some(vec![note_path("first.md")])))
 +            );
 +            let (mut second, id, ticket) = ask(&mut c, &window);
 +            ticket
 +                .start(&backend, || panic!())
 +                .unwrap()
-+                .finish(Ok(Some(note_path("stale.md"))));
++                .finish(Ok(Some(vec![note_path("stale.md")])));
 +            deliver(&mut c, &rx, id);
 +            c.detach_id(ticket.owner());
 +            c.commit();
@@ -3377,13 +3384,13 @@ index f7b1e56..492af79 100644
 +            });
 +            let waiter = {
 +                let _entered = c.components.runtime.enter();
-+                crate::element::stored(None::<OwnedPath>)
++                crate::element::stored(None::<OwnedPaths>)
 +            };
 +            c.mount_root(&Root::of::<PickerWindow>());
 +            c.commit().unwrap();
 +            let control = {
 +                let _entered = c.components.runtime.enter();
-+                let pick = pick_path_for(&WINDOW.take().unwrap(), OpenDialog::files());
++                let pick = pick_paths_for(&WINDOW.take().unwrap(), OpenDialog::files());
 +                let control = pick.control();
 +                waiter.replace(Some(pick));
 +                control
@@ -3399,7 +3406,7 @@ index f7b1e56..492af79 100644
 +            let (_backend, rx) = enable(&mut c);
 +            let mut pick = {
 +                let _entered = c.components.runtime.enter();
-+                pick_path_for(&window, OpenDialog::files())
++                pick_paths_for(&window, OpenDialog::files())
 +            };
 +            let id = c.components.next_file_request;
 +            let root = c.slots.remove(ROOT_ID as usize).unwrap();
@@ -3422,7 +3429,7 @@ index f7b1e56..492af79 100644
 +            ticket
 +                .start(&backend, || panic!())
 +                .unwrap()
-+                .finish(Ok(Some(note_path("stale.md"))));
++                .finish(Ok(Some(vec![note_path("stale.md")])));
 +            deliver(&mut c, &rx, id);
 +            {
 +                let _entered = c.components.runtime.enter();
@@ -3453,10 +3460,10 @@ index f7b1e56..492af79 100644
 +            assert!(ticket.start(&backend, || panic!()).is_none());
 +        }
 +
-+        type Picked = Poll<Result<Option<std::path::PathBuf>, String>>;
++        type Picked = Poll<Result<Option<Vec<std::path::PathBuf>>, String>>;
 +
 +        thread_local! {
-+            static HELD: std::cell::RefCell<Option<OwnedPath>> = const { std::cell::RefCell::new(None) };
++            static HELD: std::cell::RefCell<Option<OwnedPaths>> = const { std::cell::RefCell::new(None) };
 +            static SEEN: std::cell::RefCell<Option<Picked>> = const { std::cell::RefCell::new(None) };
 +        }
 +
@@ -3490,7 +3497,7 @@ index f7b1e56..492af79 100644
 +            ticket
 +                .start(&backend, || panic!())
 +                .unwrap()
-+                .finish(Ok(Some(note_path("secret.md"))));
++                .finish(Ok(Some(vec![note_path("secret.md")])));
 +            deliver(&mut c, &rx, id);
 +            HELD.set(Some(pick));
 +            {
@@ -3553,7 +3560,7 @@ index f7b1e56..492af79 100644
 +                ticket
 +                    .start(&backend, || panic!())
 +                    .unwrap()
-+                    .finish(Ok(Some(note_path("secret.md"))));
++                    .finish(Ok(Some(vec![note_path("secret.md")])));
 +                deliver(&mut c, &rx, id);
 +                HELD.set(Some(pick));
 +                {
@@ -3627,7 +3634,7 @@ index f7b1e56..492af79 100644
 +            {
 +                let _entered = c.components.runtime.enter();
 +                let asked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-+                    drop(pick_path_for(&window, OpenDialog::files()));
++                    drop(pick_paths_for(&window, OpenDialog::files()));
 +                }));
 +                assert!(asked.is_err());
 +            }
@@ -3641,7 +3648,7 @@ index f7b1e56..492af79 100644
      #[test]
      fn the_platform_answers_file_requests() {
          use crate::file_dialog::{FileFilter, FileRequest, OpenDialog};
-@@ -33492,6 +34858,119 @@ mod views {
+@@ -33492,6 +34865,119 @@ mod views {
          assert!(shown.contains(&"log in out in out".into()), "{shown:?}");
      }
  
@@ -3761,7 +3768,7 @@ index f7b1e56..492af79 100644
      #[derive(Clone, PartialEq, Props)]
      struct AnchoredCornerProps {
          corner: crate::element::Prop<Option<Slot>>,
-@@ -35533,6 +37012,222 @@ mod rust_windows {
+@@ -35533,6 +37019,222 @@ mod rust_windows {
          ));
      }
  
@@ -3984,7 +3991,7 @@ index f7b1e56..492af79 100644
      #[component]
      fn SetsOwnTitle() -> impl IntoElement {
          view().child(window().id("settings").title("Static title").content(|| {
-@@ -43503,11 +45198,12 @@ fn a_click_into_a_field_shows_its_focus_but_leaves_its_tooltip_to_the_pointer()
+@@ -43503,11 +45205,12 @@ fn a_click_into_a_field_shows_its_focus_but_leaves_its_tooltip_to_the_pointer()
  }
  
  #[test]
@@ -4000,7 +4007,7 @@ index f7b1e56..492af79 100644
      for os in [crate::platform::Os::Windows, crate::platform::Os::Linux] {
          let mut c = core_on(os);
          add(
-@@ -43521,11 +45217,47 @@ fn a_focus_before_any_input_shows_its_ring_but_no_tooltip() {
+@@ -43521,11 +45224,47 @@ fn a_focus_before_any_input_shows_its_ring_but_no_tooltip() {
          c.commit();
          c.set_states(2, FOCUSED);
          c.commit();
@@ -4049,7 +4056,7 @@ index f7b1e56..492af79 100644
  #[test]
  fn the_keyboard_focus_shows_no_tooltip_on_macos_and_ios() {
      use StyleValue::Number;
-@@ -48674,6 +50406,130 @@ fn content_culling_turned_back_on_gives_up_far_rows() {
+@@ -48674,6 +50413,130 @@ fn content_culling_turned_back_on_gives_up_far_rows() {
      assert!(made.contains(&(10 + 2 * 39)), "{made:?}");
  }
  
@@ -4180,7 +4187,7 @@ index f7b1e56..492af79 100644
  /// A scroll view of height 100 holding `rows` rows of `height` points in a
  /// wrapper (id 4), the rows' ids `10 + 2 * i`, committed (and what waits
  /// made) at the top.
-@@ -49416,6 +51272,70 @@ fn a_culled_view_reports_its_layout_and_is_made_for_a_command() {
+@@ -49416,6 +51279,70 @@ fn a_culled_view_reports_its_layout_and_is_made_for_a_command() {
      assert_eq!(frame_of(&batch, 6), Some(rect(0.0, 1000.0, 320.0, 50.0)));
  }
  
@@ -4251,7 +4258,7 @@ index f7b1e56..492af79 100644
  /// Rows of 50 in a 100-high scroll view (2) holding a wrapper (4), each
  /// row (`10 + 2 * i`) moved along y by animation node `100 + i` when
  /// `moved`, else made to fade by it.
-@@ -59104,6 +61024,63 @@ fn a_scroll_view_keeps_what_it_shows_through_a_resize() {
+@@ -59104,6 +61031,63 @@ fn a_scroll_view_keeps_what_it_shows_through_a_resize() {
      assert_eq!(scrolled(&batch), 0.0);
  }
  
@@ -4315,7 +4322,7 @@ index f7b1e56..492af79 100644
  /// A text whose lines change just ahead of its width stops being measured
  /// ahead: it would be typeset twice per width.
  #[test]
-@@ -69215,6 +71192,108 @@ fn a_focus_ring_in_a_scroll_view_fits_its_content_not_its_viewport() {
+@@ -69215,6 +71199,108 @@ fn a_focus_ring_in_a_scroll_view_fits_its_content_not_its_viewport() {
      assert_eq!(style.outline.offset, px(-2.0));
  }
  
@@ -4424,7 +4431,7 @@ index f7b1e56..492af79 100644
  /// A bubble sized by its content in a 200pt column, holding wrapping text
  /// above a horizontal scroll (or a plain view) of `wide` points: the frames
  /// of the bubble and of the text (#4182).
-@@ -76545,3 +78624,320 @@ fn canvas_current_color_paints_with_the_text_color() {
+@@ -76545,3 +78631,320 @@ fn canvas_current_color_paints_with_the_text_color() {
          CanvasOp::FillStyle(Paint::Color(Color(0xff00_00ff)))
      );
  }
@@ -10314,7 +10321,7 @@ index 37ec9a9..91dc2ae 100644
      fn filters_lose_dots_case_and_empty_extensions() {
          let filter = FileFilter::new("Markdown", [".MD", "*.markdown", "", "md", " txt "]);
 diff --git a/src/element/ambient.rs b/src/element/ambient.rs
-index f27865e..9e65902 100644
+index f27865e..3f84c7e 100644
 --- a/src/element/ambient.rs
 +++ b/src/element/ambient.rs
 @@ -1,3 +1,4 @@
@@ -10333,7 +10340,7 @@ index f27865e..9e65902 100644
 @@ -703,6 +705,13 @@ pub fn dialog(dialog: AlertDialogRequest) -> DialogAnswer {
      answer
  }
-
+ 
 +/// Run the last fallback once if this commit removed focus and nothing else took it.
 +/// The callback must check that its destination still lives.
 +#[doc(hidden)]
@@ -10348,15 +10355,15 @@ index f27865e..9e65902 100644
      )
  }
  
-+/// A single file choice. Dropping the future before transfer revokes the request.
++/// One choice of files. Dropping the future before transfer revokes the request.
 +#[must_use]
-+pub struct OwnedPath {
++pub struct OwnedPaths {
 +    control: PickControl,
 +    wake: Answer<()>,
 +    origin: Option<std::rc::Weak<super::desktop::WindowPicks>>,
 +}
 +
-+impl OwnedPath {
++impl OwnedPaths {
 +    /// Keep this outside the waiting task to revoke and observe retirement.
 +    pub fn control(&self) -> PickControl {
 +        self.control.clone()
@@ -10370,7 +10377,7 @@ index f27865e..9e65902 100644
 +    }
 +}
 +
-+impl Drop for OwnedPath {
++impl Drop for OwnedPaths {
 +    fn drop(&mut self) {
 +        if self.origin.is_some() {
 +            self.unwatch();
@@ -10379,8 +10386,8 @@ index f27865e..9e65902 100644
 +    }
 +}
 +
-+impl Future for OwnedPath {
-+    type Output = Result<Option<PathBuf>, String>;
++impl Future for OwnedPaths {
++    type Output = Result<Option<Vec<PathBuf>>, String>;
 +
 +    fn poll(
 +        mut self: std::pin::Pin<&mut Self>,
@@ -10395,19 +10402,19 @@ index f27865e..9e65902 100644
 +    }
 +}
 +
-+/// Request one file, with `dialog`'s title and file types, from the live window captured by
-+/// `current_window` during render. Ordinary file-dialog support does not opt a platform into this
-+/// operation.
-+pub fn pick_path_for(
++/// Request files, with `dialog`'s title, file types and whether it takes several, from the live
++/// window captured by `current_window` during render. Ordinary file-dialog support does not opt a
++/// platform into this operation.
++pub fn pick_paths_for(
 +    window: &super::desktop::WindowRef,
 +    dialog: crate::file_dialog::OpenDialog,
-+) -> OwnedPath {
++) -> OwnedPaths {
 +    let control = PickControl::new();
 +    let (wake, slot) = Answer::new();
 +    let Some((node, picks)) = window.pick_origin() else {
 +        control.refuse("file selection needs a mounted window");
 +        slot.borrow_mut().deliver(());
-+        return OwnedPath {
++        return OwnedPaths {
 +            control,
 +            wake,
 +            origin: None,
@@ -10416,7 +10423,7 @@ index f27865e..9e65902 100644
 +    picks.watch(control.clone());
 +    let origin = Rc::downgrade(&picks);
 +    // Armed before the host is notified, so an unwinding notifier still revokes the request.
-+    let pick = OwnedPath {
++    let pick = OwnedPaths {
 +        control: control.clone(),
 +        wake,
 +        origin: Some(origin.clone()),
@@ -10478,10 +10485,10 @@ index 49e4d2d..50d0a36 100644
      /// for JS's timers.
 diff --git a/src/file_dialog/owned.rs b/src/file_dialog/owned.rs
 new file mode 100644
-index 0000000..ac7675b
+index 0000000..5c52ce7
 --- /dev/null
 +++ b/src/file_dialog/owned.rs
-@@ -0,0 +1,277 @@
+@@ -0,0 +1,278 @@
 +use std::{
 +    fmt,
 +    path::PathBuf,
@@ -10494,7 +10501,7 @@ index 0000000..ac7675b
 +/// One engine's opt-in route back to its root, never the surface's current engine.
 +pub type PickBackend = Arc<dyn Fn(EventPayload) + Send + Sync>;
 +
-+type Reply = Result<Option<PathBuf>, String>;
++type Reply = Result<Option<Vec<PathBuf>>, String>;
 +type Close = Box<dyn FnOnce() + Send>;
 +
 +enum Phase {
@@ -10508,7 +10515,7 @@ index 0000000..ac7675b
 +    phase: Phase,
 +    revoked: bool,
 +    wake: Option<(PickBackend, u32)>,
-+    reply: Option<Result<Option<PathBuf>, &'static str>>,
++    reply: Option<Result<Option<Vec<PathBuf>>, &'static str>>,
 +}
 +
 +/// Revokes the choice, independently of whether the presentation has retired.
@@ -10665,11 +10672,10 @@ index 0000000..ac7675b
 +impl Eq for PickTicket {}
 +
 +impl PickTicket {
-+    /// Whatever `dialog` asks for, one file: a choice holds one path.
++    /// Whatever `dialog` asks for, files alone.
 +    pub(crate) fn new(owner: NodeId, dialog: OpenDialog, control: PickControl) -> Self {
 +        let dialog = OpenDialog {
 +            kind: OpenDialogKind::Files,
-+            multiple: false,
 +            ..dialog
 +        };
 +        Self(Arc::new(Queued {
@@ -10684,7 +10690,7 @@ index 0000000..ac7675b
 +        self.0.owner
 +    }
 +
-+    /// The dialog to show: its title and file types.
++    /// The dialog to show: its title, its file types and whether it takes several.
 +    pub fn dialog(&self) -> &OpenDialog {
 +        &self.0.dialog
 +    }
@@ -10725,7 +10731,9 @@ index 0000000..ac7675b
 +    /// Call only after native cleanup. Dismissal is `Ok(None)`, not a failed conversion.
 +    pub fn finish(mut self, result: Reply) {
 +        let result = match result {
-+            Ok(Some(path)) if !path.is_absolute() => Err("invalid file selection"),
++            Ok(Some(paths)) if paths.is_empty() || !paths.iter().all(|p| p.is_absolute()) => {
++                Err("invalid file selection")
++            }
 +            other => other.map_err(|_| "file selection failed"),
 +        };
 +        let control = self.0.take().expect("one completion right");
