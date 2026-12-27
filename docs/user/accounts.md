@@ -230,7 +230,9 @@ beside **Try again**.
 
 A profile made by an older version of Kumochi can't use Delete everything. Every copy of that
 profile's folder holds the same records of its saved sign-ins, so Kumochi can't tell this copy's
-sign-ins from another copy's. It deletes nothing and says the profile is too old to erase.
+sign-ins from another copy's. It deletes nothing and says the profile is too old to erase. Uninstalling
+can't remove those saved sign-ins either and lists them as left, but it does remove Kumochi's Claude Code
+sign-in folder.
 
 To start over, start a fresh profile:
 
@@ -253,7 +255,7 @@ be one an older version saved, one left from before this profile's data was lost
 one that belongs to another Kumochi profile on this computer. Kumochi can't tell which,
 so it can't tell you whose it is either.
 
-If another Kumochi profile on this computer, for example a copy in another folder, still
+If another saved Kumochi profile on this computer, for example one you renamed to start over, still
 has connections you want to keep, leave the entries as they are: Delete everything still finishes
 and says how many it left, and nothing of the other profile's is lost. That count covers only
 saved connections whose names start with `Kumochi/gen/`; the other names below are never counted.

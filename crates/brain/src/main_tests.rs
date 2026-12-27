@@ -2,7 +2,7 @@ use std::{fs, io};
 
 use kumochi_brain::ipc::IpcError;
 
-use kumochi_brain::ParentBoundError;
+use kumochi_brain::{ParentBoundError, Scope};
 
 use super::{
     BrainError, DevCheck, Route, StartMode, constants, detached_exit, log_brain_stopped,
@@ -116,6 +116,17 @@ fn only_the_first_flag_selects_a_route() {
         (&["--svg-worker", "a.svg"], Route::BadArguments),
         (&["--forget-containers"], Route::ForgetContainers),
         (&["--forget-containers", "Other"], Route::BadArguments),
+        (
+            &["--uninstall", "keep"],
+            Route::Uninstall(Scope::Connections),
+        ),
+        (
+            &["--uninstall", "delete"],
+            Route::Uninstall(Scope::Everything),
+        ),
+        (&["--uninstall"], Route::BadArguments),
+        (&["--uninstall", "Other"], Route::BadArguments),
+        (&["--uninstall", "delete", "Other"], Route::BadArguments),
         (&["--mcp-bridge"], Route::Bridge(String::new())),
         (
             &["--mcp-bridge", "--parent-bound"],

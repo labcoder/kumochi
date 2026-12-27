@@ -6,7 +6,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use kumochi_protocol::constants;
-use kumochi_storage::{Today, local_app_data, roaming_app_data};
+use kumochi_storage::{Today, account_roaming_app_data, local_app_data, roaming_app_data};
 
 /// The per-user folder for local data (logs, the store): this product's folder in the local
 /// application data root. None when the resolver refuses, so a bad value never puts data under
@@ -33,6 +33,12 @@ pub fn session_lock_path() -> Option<PathBuf> {
 #[must_use]
 pub fn config_dir() -> Option<PathBuf> {
     Some(roaming_app_data().ok()?.join(constants::DATA_DIR))
+}
+
+/// [`config_dir`], or none unless it's in this account's own roaming folder: for an uninstall, which
+/// deletes it.
+pub(crate) fn account_config_dir() -> Option<PathBuf> {
+    Some(account_roaming_app_data().ok()?.join(constants::DATA_DIR))
 }
 
 /// Creates the product folder at `path` owner-only when it's missing, and checks an existing one

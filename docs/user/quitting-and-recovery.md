@@ -31,6 +31,30 @@ older Setup: an older Kumochi may not open chats a newer one has saved.
 To uninstall Kumochi, open **Settings > Apps > Installed apps** in Windows, find Kumochi and choose
 **Uninstall**. If you removed Kumochi from the Start menu, an update won't put it back.
 
+Uninstalling always removes the connections saved on this computer: your keys, your sign-ins and
+Kumochi's Claude Code sign-in folder. It doesn't end your sessions with the providers or revoke your
+keys. Do that with each provider.
+
+Your settings, chats, tasks, drawings, logs and voice models stay, so a later install finds them. To
+delete them too, tick **Also delete my settings, chats, tasks, logs and voice models**. That can't be
+undone. The voice models can take up more than 2 GB.
+
+- If Kumochi is open, quit it from its tray icon, then choose **Retry**.
+- If something can't be removed, the uninstaller lists it. **Retry** tries again, **Ignore** removes the
+  app and leaves those things, and **Abort** keeps the app. While a connection is left, your chats and
+  settings aren't deleted.
+- If an uninstall with the box ticked is stopped partway, uninstall again and tick the box again to finish
+  it. If you leave the box empty, your connections and the app go, and the uninstaller says the rest isn't
+  finished. Once deleting your chats and settings has begun, Kumochi finishes it the next time it opens,
+  also after a new install.
+- If the uninstaller stops after Kumochi has left Installed apps, run `Uninstall.exe` in Kumochi's folder.
+  If it's gone too, run Setup again on the same folder, then uninstall.
+- Two copies of Kumochi on one Windows account share the same chats, settings and connections, so
+  uninstalling either one removes the connections of both.
+- If the uninstaller says sign-ins it has no record of are left, see
+  [what to do about them](accounts.md#if-delete-everything-leaves-connections-behind). A profile that's
+  [too old to erase](accounts.md#if-a-profile-is-too-old-to-erase) keeps its connections.
+
 ## Crash records
 
 Kumochi can save a crash record only when it notices the failure itself. Not every crash

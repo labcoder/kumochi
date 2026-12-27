@@ -424,6 +424,9 @@ pub(super) use connected_shell::{Registration, register_shell};
 pub(crate) const DATA_ROOT_ERROR: &str = "the local application data folder is unavailable";
 #[cfg(target_os = "macos")]
 pub(crate) const DATA_ROOT_ERROR: &str = "macOS Application Support folder is unavailable";
+/// Where the settings are for an uninstall: only Windows' folder needs a check of its own first.
+#[cfg(not(windows))]
+pub(crate) use config_dir as account_config_dir;
 #[cfg(unix)]
 pub use unix::fs::{STORE_SWAP, free_space, links_unsupported, model_free_space, replace_file};
 #[cfg(all(unix, not(any(windows, target_os = "macos"))))]
@@ -435,6 +438,8 @@ pub(crate) use unix::fs::{
 };
 #[cfg(unix)]
 pub use unix::product_folder;
+#[cfg(windows)]
+pub(crate) use windows::account_config_dir;
 #[cfg(windows)]
 pub(crate) use windows::{
     confirm_file, create_new_file, entry_is_file, flush_file, len, link_file, publish_file,

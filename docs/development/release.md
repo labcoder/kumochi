@@ -113,7 +113,9 @@ have suggested instead: the one Installed apps names, or the default.
 Setup also updates or repairs its own copy, and refuses any other folder that isn't empty. A folder is its
 own when `Kumochi.install.ini` there names exactly that folder; a copy from a Setup before this
 record held the account's data folder counts as someone else's. If that data folder isn't the
-current account's, Setup and Uninstall both refuse. Browse adds `\Kumochi` to a chosen folder, which a
+current account's, Setup and Uninstall both refuse. Setup also refuses a folder that is one of the
+profile's two (`Kumochi` in `%LOCALAPPDATA%` and `%APPDATA%`), is inside one or holds one, so that deleting
+a profile never reaches the program. Browse adds `\Kumochi` to a chosen folder, which a
 new install needs; if that folder is itself a copy, Setup updates it instead.
 
 1. A new install writes its record first, so Setup can finish one that was stopped.
@@ -122,26 +124,66 @@ new install needs; if that folder is itself a copy, Setup updates it instead.
    that still holds something else.
 3. An update asks to close Kumochi if `kumochi.exe` or `kumochid.exe` can't be opened for writing. This is
    a check, not a lock: starting Kumochi right after it can still stop step 4.
-4. Each new file replaces the old one with a rename.
+4. Each new file replaces the old one with a rename: `Uninstall.exe` first, then the shell, the notices
+   and the brain.
 
 If anything fails before step 4, such as a full disk, the old copy is untouched, and a new install takes
 its record and folder away; the record stays while something holds a staged file, so the next Setup can
 finish. If step 4 stops
 partway, the shell and brain can be of two builds, which refuse each other at the handshake: running
-Setup again on the same folder repairs that. Setup never runs `Uninstall.exe`, and neither may an
+Setup again on the same folder repairs that. The uninstaller goes first because an old one with a new
+brain could remove the app and say nothing of the connections. Setup never runs `Uninstall.exe`, and neither may an
 updater: moving to a new version must not remove what an uninstall removes.
 
 Run `Uninstall.exe` from the installation directory to remove
-the files Setup owns. The uninstaller refuses an absent or mismatched install
-record and leaves unrelated files in place. Before it removes the brain it runs
+the files Setup owns and the profile's connections. The uninstaller refuses an absent or mismatched
+install record and leaves unrelated files in place.
+
+Before it removes a file it runs `kumochid.exe --uninstall keep`, or `--uninstall delete` if the person
+ticked the box to delete the rest of the profile too. That mode shows no window, starts no engine and
+uses no network. It works for the installed names only (Gate builds have it for the hosted check), takes
+no path and logs nothing.
+
+1. It checks where the profile's folders are, before it makes or deletes anything. `delete` refuses an
+   `APPDATA` that isn't this account's own roaming folder; `keep` doesn't use that folder.
+2. It takes the profile's lock and checks the shells' own locks. If either is held, or a shell's can't be
+   read, Kumochi counts as open and nothing is removed.
+3. It deletes the Claude Code folder under its own lock and the marker of a Disconnect that didn't finish,
+   then the instance capabilities left in Credential Manager, which it lists again, then the saved
+   credentials, which it proves gone. One that stays doesn't stop the others. `credentials.db` stays:
+   it holds no secret, and lets a later install recognise a deleted entry that Windows brings back.
+4. With `delete`, and only if step 3 just proved the connections gone, it records the same erase Delete
+   everything does, with that proof, and runs it, voice models included. An older proof isn't enough, since
+   Windows can bring a deleted entry back; if `credentials.db` is gone by then, saved names that are still
+   listed count as connections left, and nobody guesses whose they are. Then the host anchor and its own
+   unfinished files go unless other connections remain, and the lock files and folders that are left empty.
+5. With `keep`, an erase that an earlier uninstall or Delete everything recorded stays owed, and the code
+   says so. The next start finishes it, or an uninstall with the box ticked.
+
+Its exit code is `UNINSTALL_OPEN`, or `UNINSTALL_DONE` plus a bit for each thing left, for sign-ins this
+profile has no record of (`UNINSTALL_OTHERS`) and for an owed erase (`UNINSTALL_OWED`). It ends itself after
+60 seconds. Uninstall treats that, a missing brain and any other code as not knowing what's left. That
+includes 0: an older brain ignores the argument, starts as usual and ends with 0 after 30 seconds without a
+shell, and no start of any brain ends as high as `UNINSTALL_DONE`. When something is left or isn't known, the
+person chooses: try again, remove the app anyway, or keep it. The box is never ticked for the person, and no
+switch ticks it.
+
+A silent uninstall (`/S`) never deletes the rest of the profile. It ends with:
+
+- 0 when it's done, also when sign-ins this profile has no record of are left;
+- 2 when it kept the app, because Kumochi is open or something is left or isn't known;
+- 2 with the app removed when an earlier erase is still owed or the workers' containers stayed.
+
+Unless step 4 already did, Uninstall then runs
 `kumochid.exe --forget-containers`, which deletes this edition's worker containers
 (voice, sealing and drawing) and exits without opening a profile. Windows keeps each
 as a record and a folder under `LocalAppData\Packages`, outside the installation; they
 hold no user data, and the next worker to start makes its own again, so a second
-installed copy loses nothing. If that fails, or the brain is missing, the files still
-go, and Uninstall says so and exits with 2. That is the code of the copy of itself that `Uninstall.exe`
-starts and doesn't wait for, so whoever starts `Uninstall.exe` sees 0. Neither command
-opens Kumochi or changes a user's chats or credentials.
+installed copy loses nothing. If that fails, the files still go, and Uninstall says so and exits with 2.
+That is the code of the copy of itself that `Uninstall.exe`
+starts and doesn't wait for, so whoever starts `Uninstall.exe` sees 0. If the brain is missing, the files go
+only when the person chose Ignore. Setup never changes a user's chats
+or credentials.
 
 A new install adds Kumochi to the Start menu and to Windows' Installed apps, both for the current account
 only. The shortcut carries the app ID the shell gives its windows (`ProductIdentity::shell_app_id`).
@@ -149,9 +191,14 @@ Installed apps shows the workspace's version and the installed core's size, and 
 `Uninstall.exe`. Its `InstallLocation` is the folder Setup suggests next time, and says which copy owns
 both entries: a new install takes them over, an update refreshes only its own copy's and never brings back
 a removed shortcut, and Uninstall removes only its own copy's. If Windows refuses one, the install still
-succeeds. Uninstall removes the entry in Installed apps once the program's files are gone and before
-`Uninstall.exe`, so its button never outlives the uninstaller. If Windows refuses that, `Uninstall.exe`
-and the install record stay for a second try.
+succeeds.
+
+Uninstall removes the shell and the notices, the shortcut, the entry in Installed apps, `kumochid.exe`,
+`Uninstall.exe` and the install record, in that order. So a second try from Installed apps always finds the
+brain, and asks it again with the box as it is then. Before the shortcut and the entry go, Uninstall checks
+that Windows would let it delete the three files that come after them, and stops there if not. If something
+takes hold of one right after that, run `Uninstall.exe` in the installation folder to finish. If it's gone
+too, run Setup again on the same folder, then uninstall.
 
 **Open when Windows starts** is a value of the user's `Run` key, the setting's only record. A new install
 adds it, exactly as the switch in Settings does. If Windows refuses it, or Startup apps has Kumochi turned
@@ -168,7 +215,7 @@ System calls Windows to claim the new directory atomically, compare the installe
 path exactly before replacing or deleting files, and replace each one. The compiler itself does not ship. This is not an invitation
 package: the [voice DLL license and native checks](voice-natives.md) must be closed
 before those DLLs can be added, and model weights are never bundled. Profile
-provisioning, uninstall data choices, signing and updates are separate work.
+provisioning, signing and updates are separate work.
 
 ## Source-package notices
 

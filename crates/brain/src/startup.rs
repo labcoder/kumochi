@@ -6,7 +6,8 @@ use std::sync::{Arc, atomic::AtomicBool};
 
 use kumochi_protocol::BUILD_ID;
 use kumochi_protocol::constants::{
-    CREDENTIAL_SERVICE, SCOPED_GATE, SESSION_LOCK, SHELL_EXE, STORE_FILE,
+    CREDENTIAL_SERVICE, SCOPED_GATE, SESSION_LOCK, SHELL_EXE, STORE_FILE, UNINSTALL_DONE,
+    UNINSTALL_OPEN, UNINSTALL_OTHERS, UNINSTALL_OWED,
 };
 use kumochi_protocol::message::{
     CAPABILITY_LEN, Capability, Category, EraseState, Incarnation, Remaining, RunId, ThreadId,
@@ -18,7 +19,7 @@ use crate::connections::authority::{Authority, BoundOpen};
 use crate::connections::model::budget::{Budget, HostedBudgets};
 #[cfg(draw_replay)]
 use crate::connections::model::text_observation::Observation;
-use crate::erase;
+use crate::erase::{self, uninstall::Scope};
 use crate::ipc::{self, Identity, Maintained, Pipes};
 use crate::platform::{self, Job, Mode, SessionLock, native_workers};
 use crate::runtime::{Brain, Quit, Selected, Shutdown, Stage, account::Accounts};
@@ -622,6 +623,82 @@ fn erase_profile(
             Err(remaining)
         }
     }
+}
+
+/// Uninstalls the profile at its own place: the exit code for how that ended, or none when what the
+/// profile holds isn't known.
+pub(crate) fn uninstall(scope: Scope) -> Option<i32> {
+    use erase::uninstall::{Stopped, run};
+
+    if SCOPED_GATE {
+        return None;
+    }
+    // Every folder is settled before the lock's file is made in one of them.
+    let store = store::default_path().ok()?;
+    let profile = uninstall_profile(
+        store.parent()?,
+        scope,
+        native_workers::claude_base()?,
+        platform::account_config_dir(),
+    )?;
+    let ran = super::profile_lock(&store.with_file_name(SESSION_LOCK))
+        .map_err(|error| match error {
+            BrainError::ProfileBusy => Stopped::Open,
+            _ => Stopped::Unknown,
+        })
+        .and_then(|lock| {
+            run(
+                &lock,
+                &profile,
+                scope,
+                || {
+                    let store = platform::credential::admitted_store()?;
+                    Ok((store, platform::credential::admitted_stage()))
+                },
+                CREDENTIAL_SERVICE,
+                || erase::forget_containers(platform::Container::delete),
+            )
+        });
+    uninstall_code(ran)
+}
+
+/// The folders an uninstall of `local` may touch. Only deleting the rest needs the settings folder,
+/// so only that is refused without this account's own.
+fn uninstall_profile(
+    local: &Path,
+    scope: Scope,
+    claude: PathBuf,
+    settings: Option<PathBuf>,
+) -> Option<erase::Profile> {
+    let settings = match scope {
+        Scope::Connections => erase::Settings::Local,
+        Scope::Everything => erase::Settings::of(settings?, local),
+    };
+    let profile = erase::Profile { settings, claude };
+    profile.fits(local).then_some(profile)
+}
+
+fn uninstall_code(ran: Result<erase::uninstall::Left, erase::uninstall::Stopped>) -> Option<i32> {
+    use erase::uninstall::Stopped;
+
+    let left = match ran {
+        Ok(left) => left,
+        Err(Stopped::Open) => return Some(UNINSTALL_OPEN),
+        Err(Stopped::Unknown) => return None,
+    };
+    let mut code = UNINSTALL_DONE;
+    for (nth, category) in Category::ALL.into_iter().enumerate() {
+        if left.remaining.contains(category) {
+            code |= 1 << nth;
+        }
+    }
+    if left.others > 0 {
+        code |= UNINSTALL_OTHERS;
+    }
+    if left.owed {
+        code |= UNINSTALL_OWED;
+    }
+    Some(code)
 }
 
 /// The folders an erase of `local` empties besides it, the one check a live request and a

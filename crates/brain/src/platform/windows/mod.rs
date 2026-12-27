@@ -37,6 +37,7 @@ pub(crate) use fault::call_throwing_export;
 pub use fault::quiet_failures;
 #[cfg(debug_assertions)]
 pub use fault::raise_access_violation;
+pub(crate) use folders::account_config_dir;
 pub use folders::{config_dir, data_dir, product_folder, session_lock_path};
 pub use fs::{STORE_SWAP, free_space, links_unsupported, model_free_space, replace_file};
 pub(crate) use fs::{

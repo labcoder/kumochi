@@ -2,6 +2,7 @@ Unicode true
 !include "FileFunc.nsh"
 !include "Win\COM.nsh"
 !include "Win\Propkey.nsh"
+!include "WinMessages.nsh"
 Name "${PRODUCT_NAME}"
 OutFile "${SETUP_EXE}"
 !define ENTRY_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCT_NAME}"
@@ -13,33 +14,44 @@ SetCompressor /FINAL /SOLID bzip2
 
 Page directory
 Page instfiles
-UninstPage uninstConfirm
+UninstPage uninstConfirm "" un.ShowBox un.ReadBox
 UninstPage instfiles
 
 LoadLanguageFile "${NSISDIR}\Contrib\Language files\English.nlf"
 !include "${__FILEDIR__}\..\..\locales\en\installer.nsh"
 DirText "$(InstallFolder)"
+UninstallText "$(UninstallPage)"
 !define UNINSTALL_EXE "Uninstall.exe"
 !define INSTALL_RECORD "${PRODUCT_NAME}.install.ini"
 !define STAGED "${PRODUCT_NAME}.update"
 !define SHORTCUT "$SMPROGRAMS\${PRODUCT_NAME}.lnk"
 !define /math PAYLOAD_KB ${PAYLOAD_BYTES} / 1024
+; The brain's highest answer: every bit it can add.
+!define /math UNINSTALL_MOST ${UNINSTALL_DONE} + 511
 !define RUN_KEY "Software\Microsoft\Windows\CurrentVersion\Run"
 
 ; 1 once the staging folder is this Setup's to clean up.
 Var Staging
 ; 1 for an install that isn't finished, also when an earlier Setup began it.
 Var New
+; The uninstaller's box, and whether it was ticked. A silent uninstall has neither.
+Var DeleteBox
+Var DeleteData
 
-!macro Payload operation
+; Every file but the brain, which Uninstall keeps until last.
+!macro PayloadButBrain operation
   !insertmacro ${operation} "${SHELL_EXE}"
-  !insertmacro ${operation} "${BRAIN_EXE}"
   !insertmacro ${operation} "LICENSE.txt"
   !insertmacro ${operation} "third-party.txt"
   !insertmacro ${operation} "parakeet-license.txt"
   !insertmacro ${operation} "phonon-license.txt"
   !insertmacro ${operation} "supertonic-license.txt"
   !insertmacro ${operation} "lfm3-audio-license.txt"
+!macroend
+
+!macro Payload operation
+  !insertmacro PayloadButBrain ${operation}
+  !insertmacro ${operation} "${BRAIN_EXE}"
 !macroend
 
 !macro InstallFile name
@@ -114,6 +126,16 @@ Var New
   StrCmp $1 2 0 ${other}
 !macroend
 
+; Goes to `inside` if `path` is `folder` or in it.
+; shortcut: it compares spellings, so a link or a short (8.3) name isn't seen through; resolve both
+; paths first if anyone installs that way.
+!macro RefuseInside path folder inside
+  StrLen $4 "${folder}\"
+  StrCpy $3 "${path}\" $4
+  !insertmacro SamePath "${folder}\" +2
+    Goto ${inside}
+!macroend
+
 ; Goes to `link` if `path` is a junction or a link: what's behind it isn't Setup's.
 !macro RefuseLink path link
   System::Call 'kernel32::GetFileAttributesW(w "${path}") i .r1'
@@ -139,7 +161,35 @@ Var New
   "${name}_closed:"
 !macroend
 
+; Goes to `held` if something keeps the file from being deleted. A file can be open to others for
+; writing and still not for that.
+!macro RequireDeletable name held
+  IfFileExists "$INSTDIR\${name}" 0 "${name}_deletable"
+    System::Call 'kernel32::CreateFileW(w "$INSTDIR\${name}", i 0x10000, i 7, p 0, i 3, i 0, p 0) p .r0'
+    StrCmp $0 -1 ${held}
+    System::Call 'kernel32::CloseHandle(p r0)'
+  "${name}_deletable:"
+!macroend
+
+; Leaves 1 in $1 if the install folder and one of the profile's two folders are the same or one holds
+; the other: deleting a profile would take the program with it.
+Function OverlapsProfile
+  Push $3
+  !insertmacro RefuseInside "$INSTDIR" "$LOCALAPPDATA\${PRODUCT_NAME}" overlaps
+  !insertmacro RefuseInside "$LOCALAPPDATA\${PRODUCT_NAME}" "$INSTDIR" overlaps
+  !insertmacro RefuseInside "$INSTDIR" "$APPDATA\${PRODUCT_NAME}" overlaps
+  !insertmacro RefuseInside "$APPDATA\${PRODUCT_NAME}" "$INSTDIR" overlaps
+  StrCpy $1 0
+  Goto compared
+  overlaps:
+  StrCpy $1 1
+  compared:
+  Pop $3
+FunctionEnd
+
 Function .onVerifyInstDir
+  Call OverlapsProfile
+  StrCmp $1 1 invalid
   IfFileExists "$INSTDIR" 0 valid
     ${DirState} "$INSTDIR" $0
     StrCmp $0 0 valid
@@ -151,8 +201,8 @@ Function .onVerifyInstDir
 FunctionEnd
 
 ; Also runs where NSIS itself stops the section, as it does on a full disk. A new install that put no
-; program in place takes its record and folder away; the shell is the first file placed. While
-; something still holds a staged file, the record stays, so the next Setup can finish.
+; program in place takes its record and folder away; only the uninstaller is placed before the shell.
+; While something still holds a staged file, the record stays, so the next Setup can finish.
 Function .onInstFailed
   StrCmp $Staging 1 0 untouched
     !insertmacro RefuseStaged untouched
@@ -160,6 +210,7 @@ Function .onInstFailed
     StrCmp $New 1 0 untouched
     IfFileExists "$INSTDIR\${STAGED}" untouched
     IfFileExists "$INSTDIR\${SHELL_EXE}" untouched
+    Delete "$INSTDIR\${UNINSTALL_EXE}"
     Delete "$INSTDIR\${INSTALL_RECORD}"
     RMDir "$INSTDIR"
   untouched:
@@ -174,6 +225,8 @@ Section
   !insertmacro ReadRecord "$3" create
     StrCpy $INSTDIR $3
   create:
+  Call OverlapsProfile
+  StrCmp $1 1 unavailable
   ClearErrors
   CreateDirectory "$3"
   IfErrors failed
@@ -223,8 +276,10 @@ Section
   closed:
   !insertmacro RequireClosed "${SHELL_EXE}"
   !insertmacro RequireClosed "${BRAIN_EXE}"
-  !insertmacro Payload ReplaceFile
+  ; The uninstaller goes first. If Setup stops partway, a new one with an old brain says it can't tell
+  ; what's left; an old one with a new brain could remove the app and say nothing of the connections.
   !insertmacro ReplaceFile "${UNINSTALL_EXE}"
+  !insertmacro Payload ReplaceFile
   !insertmacro RemoveStaged
   ; Two copies share the entry in Installed apps and the shortcut, and the entry says whose both are. A
   ; new install takes them; an update leaves another copy's alone. The shortcut names only the shell, so
@@ -273,9 +328,98 @@ Section
   done:
 SectionEnd
 
+; Turns a place on the page $0, in dialog units, into pixels in $2 to $5.
+!macro PagePixels x y width height
+  System::Call '*(i ${x}, i ${y}, i ${width}, i ${height}) p .r1'
+  System::Call 'user32::MapDialogRect(p r0, p r1)'
+  System::Call '*$1(i .r2, i .r3, i .r4, i .r5)'
+  System::Free $1
+!macroend
+
+!macro MoveControl id x y width height
+  !insertmacro PagePixels ${x} ${y} ${width} ${height}
+  GetDlgItem $1 $0 ${id}
+  System::Call 'user32::SetWindowPos(p r1, p 0, i r2, i r3, i r4, i r5, i 0x14)'
+!macroend
+
+; Makes room for the page's text (1006) above the folder (1029 and 1000), and adds the box below it: a
+; visible child (0x50000000) that Tab reaches (0x10000) and that ticks itself (3).
+Function un.ShowBox
+  FindWindow $0 "#32770" "" $HWNDPARENT
+  !insertmacro MoveControl 1006 25 0 241 56
+  !insertmacro MoveControl 1029 0 66 55 8
+  !insertmacro MoveControl 1000 56 64 209 12
+  !insertmacro PagePixels 25 86 241 12
+  StrCpy $6 "$(DeleteData)"
+  System::Call 'user32::CreateWindowExW(i 0, w "BUTTON", w r6, i 0x50010003, i r2, i r3, i r4, i r5, p r0, p 0, p 0, p 0) p .r1'
+  StrCpy $DeleteBox $1
+  SendMessage $0 ${WM_GETFONT} 0 0 $2
+  SendMessage $DeleteBox ${WM_SETFONT} $2 1
+FunctionEnd
+
+Function un.ReadBox
+  SendMessage $DeleteBox ${BM_GETCHECK} 0 0 $DeleteData
+  closed:
+  !insertmacro RequireClosed "${SHELL_EXE}"
+  !insertmacro RequireClosed "${BRAIN_EXE}"
+  Return
+  open:
+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(StillOpen)" IDRETRY closed
+    Abort
+FunctionEnd
+
+; Adds `name` to the message in $1 if the brain's exit code in $5 has `bit`.
+!macro Remaining bit name
+  IntOp $0 $5 & ${bit}
+  StrCmp $0 0 +2
+    StrCpy $1 "$1$\r$\n- ${name}"
+!macroend
+
 Section "Uninstall"
   !insertmacro ReadRecord "$INSTDIR" refuse
   StrCmp $0 $LOCALAPPDATA 0 other_account
+  StrCpy $2 0
+  connections:
+  !insertmacro RequireClosed "${SHELL_EXE}"
+  !insertmacro RequireClosed "${BRAIN_EXE}"
+  ; Only the brain knows what a profile holds, so this comes before any file goes. The brain checks
+  ; again that Kumochi is closed, under the profile's lock.
+  StrCpy $3 ${UNINSTALL_KEEP}
+  StrCmp $DeleteData ${BST_CHECKED} 0 +2
+    StrCpy $3 ${UNINSTALL_DELETE}
+  ClearErrors
+  ExecWait '"$INSTDIR\${BRAIN_EXE}" ${UNINSTALL_ARG} $3' $5
+  IfErrors unknown
+  StrCmp $5 ${UNINSTALL_OPEN} open
+  ; An older brain takes the argument for a normal start, which can end with 0 and never this high.
+  IntCmp $5 ${UNINSTALL_DONE} 0 unknown
+  IntCmp $5 ${UNINSTALL_MOST} 0 0 unknown
+  IntOp $0 $5 & 127
+  StrCmp $0 0 0 left
+    ; Deleting the whole profile has taken the workers' containers too.
+    StrCmp $3 ${UNINSTALL_DELETE} forgotten remove
+  left:
+    StrCpy $1 "$(UninstallLeft)"
+    !insertmacro Remaining 1 "$(LeftHistory)"
+    !insertmacro Remaining 2 "$(LeftConnections)"
+    !insertmacro Remaining 4 "$(LeftClaudeSignIn)"
+    !insertmacro Remaining 8 "$(LeftSettings)"
+    !insertmacro Remaining 16 "$(LeftLogs)"
+    !insertmacro Remaining 32 "$(LeftModels)"
+    !insertmacro Remaining 64 "$(LeftOther)"
+    Goto ask
+  unknown:
+    StrCpy $5 0
+    StrCpy $1 "$(UninstallUnknown)"
+  ask:
+    MessageBox MB_ABORTRETRYIGNORE|MB_ICONEXCLAMATION "$1$\r$\n$\r$\n$(UninstallChoices)" /SD IDABORT IDRETRY connections IDIGNORE remove
+    Goto keep
+  open:
+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(StillOpen)" /SD IDCANCEL IDRETRY connections
+  keep:
+    SetErrorLevel 2
+    Abort
+  remove:
   ; The workers' containers are outside $INSTDIR, and only the brain knows their names.
   ExecWait '"$INSTDIR\${BRAIN_EXE}" ${FORGET_CONTAINERS_ARG}' $2
   IfErrors 0 forgotten
@@ -286,10 +430,14 @@ Section "Uninstall"
   !insertmacro RemoveStaged
   staged_kept:
   ClearErrors
-  !insertmacro Payload RemoveFile
+  !insertmacro PayloadButBrain RemoveFile
   IfErrors failed
-  ; As in Setup, the entry says whose it and the shortcut are. It goes before the uninstaller it runs:
-  ; one Windows won't remove still works, and nothing after it can leave one that doesn't.
+  ; These three go after the entry in Installed apps, so a second try from there always has them.
+  ; Something holding one is found now, while there still is an entry.
+  !insertmacro RequireDeletable "${BRAIN_EXE}" failed
+  !insertmacro RequireDeletable "${UNINSTALL_EXE}" failed
+  !insertmacro RequireDeletable "${INSTALL_RECORD}" failed
+  ; As in Setup, the entry says whose it and the shortcut are.
   ReadRegStr $3 HKCU "${ENTRY_KEY}" "InstallLocation"
   !insertmacro SamePath "$INSTDIR" entry_kept
     Delete "${SHORTCUT}"
@@ -298,6 +446,8 @@ Section "Uninstall"
     IfErrors failed
   entry_kept:
   ClearErrors
+  !insertmacro RemoveFile "${BRAIN_EXE}"
+  IfErrors failed
   Delete "$INSTDIR\${UNINSTALL_EXE}"
   IfErrors failed
   Delete "$INSTDIR\${INSTALL_RECORD}"
@@ -311,6 +461,13 @@ Section "Uninstall"
   ClearErrors
   SetOutPath "$TEMP"
   RMDir "$INSTDIR"
+  IntOp $0 $5 & ${UNINSTALL_OTHERS}
+  StrCmp $0 0 +2
+    MessageBox MB_OK|MB_ICONINFORMATION "$(UnrecordedSignIns)" /SD IDOK
+  IntOp $0 $5 & ${UNINSTALL_OWED}
+  StrCmp $0 0 +3
+    MessageBox MB_OK|MB_ICONINFORMATION "$(EraseOwed)" /SD IDOK
+    SetErrorLevel 2
   StrCmp $2 0 done
     MessageBox MB_OK|MB_ICONEXCLAMATION "$(WorkerFoldersRemain)" /SD IDOK
     SetErrorLevel 2

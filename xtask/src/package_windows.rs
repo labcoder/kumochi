@@ -6,7 +6,8 @@ use crate::notices::SHIPPED_PACKAGES;
 use anyhow::{Context as _, Result, bail, ensure};
 use kumochi_protocol::constants::{
     BRAIN_EXE, DISPLAY_NAME, DOCUMENTS, FORGET_CONTAINERS_ARG, GATE_EDITION, NSH_SHELL_EXE,
-    ProductIdentity, SHELL_EXE,
+    ProductIdentity, SHELL_EXE, UNINSTALL_ARG, UNINSTALL_DELETE, UNINSTALL_DONE, UNINSTALL_KEEP,
+    UNINSTALL_OPEN, UNINSTALL_OTHERS, UNINSTALL_OWED,
 };
 use kumochi_protocol::voice::{NATIVE_FILES, VoicePart};
 
@@ -115,6 +116,13 @@ fn package(root: &Path, output: &Path) -> Result<Sizes> {
         .arg(format!("/DSHELL_EXE={SHELL_EXE}"))
         .arg(format!("/DBRAIN_EXE={BRAIN_EXE}"))
         .arg(format!("/DFORGET_CONTAINERS_ARG={FORGET_CONTAINERS_ARG}"))
+        .arg(format!("/DUNINSTALL_ARG={UNINSTALL_ARG}"))
+        .arg(format!("/DUNINSTALL_KEEP={UNINSTALL_KEEP}"))
+        .arg(format!("/DUNINSTALL_DELETE={UNINSTALL_DELETE}"))
+        .arg(format!("/DUNINSTALL_OPEN={UNINSTALL_OPEN}"))
+        .arg(format!("/DUNINSTALL_OTHERS={UNINSTALL_OTHERS}"))
+        .arg(format!("/DUNINSTALL_OWED={UNINSTALL_OWED}"))
+        .arg(format!("/DUNINSTALL_DONE={UNINSTALL_DONE}"))
         .arg(format!("/DPAYLOAD_BYTES={staged}"))
         .arg(format!("/DVERSION={}", env!("CARGO_PKG_VERSION")))
         .arg(format!(
@@ -234,6 +242,8 @@ fn is_release(bytes: &[u8]) -> bool {
 mod tests {
     use std::path::PathBuf;
 
+    use kumochi_protocol::message::Category;
+
     use super::{BRAIN_EXE, DOCUMENTS, NSH_SHELL_EXE, SHELL_EXE, is_release, parse, stage};
 
     #[test]
@@ -274,7 +284,7 @@ mod tests {
         let define = format!("!define RUN_KEY \"{key}\"");
         assert!(script.lines().any(|line| line == define));
         let steps = [
-            "!insertmacro Payload RemoveFile",
+            "!insertmacro PayloadButBrain RemoveFile",
             "ReadRegStr $3 HKCU \"${RUN_KEY}\" \"${PRODUCT_NAME}\"",
             "!insertmacro SamePath '\"$INSTDIR\\${SHELL_EXE}\"' kept",
             "DeleteRegValue HKCU \"${RUN_KEY}\" \"${PRODUCT_NAME}\"",
@@ -288,8 +298,53 @@ mod tests {
         assert_eq!(script.matches("DeleteRegValue").count(), 1);
     }
 
-    /// The button in Installed apps runs Uninstall.exe, so it goes once the program has and before
-    /// that does.
+    /// Uninstall asks the brain to remove the connections while a failure can still keep the app, and
+    /// reads what's left in the order the brain numbers it.
+    #[test]
+    fn uninstall_removes_connections_before_any_file_and_names_what_is_left() {
+        let script = include_str!("../windows/installer.nsi");
+        let (_, uninstall) = script
+            .split_once("Section \"Uninstall\"")
+            .expect("the uninstaller's section");
+        let at = |step: &str| uninstall.find(step).unwrap_or_else(|| panic!("no {step}"));
+        let ask = at("ExecWait '\"$INSTDIR\\${BRAIN_EXE}\" ${UNINSTALL_ARG} $3' $5");
+        assert!(at("RequireClosed \"${BRAIN_EXE}\"") < ask);
+        assert!(ask < at("RemoveStaged") && ask < at("RemoveFile") && ask < at("Delete "));
+        let mut last = ask;
+        for (nth, category) in Category::ALL.into_iter().enumerate() {
+            let line = at(&format!(
+                "!insertmacro Remaining {} \"$(Left{category:?})\"",
+                1 << nth
+            ));
+            assert!(last < line, "{category:?} is out of order");
+            last = line;
+        }
+    }
+
+    /// Only the box itself, as it stands when the person continues, can delete chats and settings.
+    #[test]
+    fn nothing_but_the_box_asks_to_delete_the_rest() {
+        let script = include_str!("../windows/installer.nsi");
+        let uses: Vec<_> = script
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.contains("DeleteData") && !line.contains("$(DeleteData)"))
+            .collect();
+        assert_eq!(
+            uses,
+            [
+                "Var DeleteData",
+                "SendMessage $DeleteBox ${BM_GETCHECK} 0 0 $DeleteData",
+                "StrCmp $DeleteData ${BST_CHECKED} 0 +2",
+            ]
+        );
+        for reads in ["GetParameters", "GetOptions", "$CMDLINE", "BM_SETCHECK"] {
+            assert!(!script.contains(reads), "the script uses {reads}");
+        }
+    }
+
+    /// The button in Installed apps runs Uninstall.exe, which asks the brain what's left, so both go
+    /// after it: a second try from there always has them.
     #[test]
     fn uninstall_removes_its_entry_before_the_uninstaller_it_runs() {
         let script = include_str!("../windows/installer.nsi");
@@ -297,12 +352,29 @@ mod tests {
             .split_once("Section \"Uninstall\"")
             .expect("the uninstaller's section");
         let found = [
-            "!insertmacro Payload RemoveFile",
+            "!insertmacro PayloadButBrain RemoveFile",
+            "!insertmacro RequireDeletable \"${BRAIN_EXE}\" failed",
+            "!insertmacro RequireDeletable \"${UNINSTALL_EXE}\" failed",
+            "!insertmacro RequireDeletable \"${INSTALL_RECORD}\" failed",
             "DeleteRegKey HKCU \"${ENTRY_KEY}\"",
+            "!insertmacro RemoveFile \"${BRAIN_EXE}\"",
             r#"Delete "$INSTDIR\${UNINSTALL_EXE}""#,
             r#"Delete "$INSTDIR\${INSTALL_RECORD}""#,
         ]
         .map(|step| uninstall.find(step).unwrap_or_else(|| panic!("no {step}")));
+        assert!(found.is_sorted(), "{found:?}");
+    }
+
+    /// An update that stops partway must not leave an old uninstaller with a new brain: it wouldn't
+    /// ask for the connections, or say they're left.
+    #[test]
+    fn an_update_replaces_the_uninstaller_before_the_program() {
+        let script = include_str!("../windows/installer.nsi");
+        let found = [
+            "!insertmacro ReplaceFile \"${UNINSTALL_EXE}\"",
+            "!insertmacro Payload ReplaceFile",
+        ]
+        .map(|step| script.find(step).unwrap_or_else(|| panic!("no {step}")));
         assert!(found.is_sorted(), "{found:?}");
     }
 
