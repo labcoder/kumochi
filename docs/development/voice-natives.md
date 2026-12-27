@@ -86,12 +86,15 @@ slots, ONNX Runtime then sherpa-onnx: final signed size and raw SHA-256, no path
 on the speech wire. The codec alone doesn't authenticate files.
 
 The [signed package check](mac-dev-bundle.md#dormant-speech-leaf-check) requires arm64
-macOS 14 or later. The worker resolves its executable path once, so a linked parent,
+macOS 14 or later. The worker resolves its executable path before each signing check, so a linked parent,
 different case or a renamed outer `.app` need not change the path used for export
-checks. The helper layout stays fixed. On the first `Unload` or fixed `Load` the seated
-worker opens the record and two dylibs without following links. Each must be a regular,
-single-link file on the app's
-own local volume. It refuses placeholders before opening them. Security checks the
+checks. The helper layout stays fixed. Before checking the parent at admission, even for
+the empty control, the worker checks the folders and files for the helper's `Info.plist`,
+`_CodeSignature/CodeResources` and `embedded.provisionprofile`. On the first `Unload` or
+fixed `Load` the seated library worker repeats those checks and opens the record and two
+dylibs before asking Security about either process. All these files must be regular and
+single-link on the app's own local volume. The worker refuses links and online-only
+placeholders before opening them. Security checks the
 nested helper seal strictly and offline.
 The helper must have the Dev brain identifier, Apple development signing, hardened
 runtime and exactly the three expected grants. Dynamic validity binds **both** running
