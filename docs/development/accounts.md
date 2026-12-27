@@ -306,7 +306,18 @@ Failure wipes the buffer and ends the pair, never falling back to plaintext.
 This keeps the key out of plaintext pipe traffic. It does **not** exclude another program
 in the same Windows logon and does not authenticate the bytes. Peer checks still matter;
 the brain checks the session, request, target and format before using an opened key.
-macOS has a separate encrypted transport; this Windows adapter does not admit a Mac pair.
+
+On macOS, [the signed Dev first-light bundle](mac-dev-bundle.md) admits a verified
+submission only when built with `--key-submission`, not `--key-paste`.
+The shell and brain each require their own
+`key-submission-acceptance` feature, first light, debug assertions and the Dev identity.
+Only the live control leg after `BindAck` qualifies. The brain checks the bound pair
+after both greetings; a process handle, clipboard permission or a saved-key check
+doesn't admit a submission. Private-store and role checks still precede provider work.
+The existing [encrypted records](ipc.md#dormant-private-submission-layout) protect the
+frame. This is limited to the two local signed processes, with hardened runtime,
+core dumps disabled and fresh session keys. It doesn't enable remote pairing, grant
+Keychain access or turn on verified entry.
 
 The worker mints one pending write-once plan for a validated 16–2048-byte
 length without changing the saved key. One protocol helper owns its lowercase

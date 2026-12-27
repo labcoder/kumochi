@@ -1134,6 +1134,7 @@ async fn a_refused_write_after_link_loss_keeps_the_old_revision_without_a_receip
     account.connections.replacement.bind(2, RENEWED).unwrap();
     release.send(()).unwrap();
     assert_eq!(account.next_replacement().await, None);
+    assert!(private.0.lock().unwrap().fault.is_none());
     assert_eq!(account.connections.anthropic(), KeyView::Unconfirmed);
     assert_eq!(account.connections.anthropic_revision(), Some(1));
     assert!(private.snapshot() == before && !account.connections.granted());

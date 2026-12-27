@@ -87,7 +87,7 @@ fn every_input_is_named_once_and_the_identity_is_an_exact_hash() {
         Args {
             mode: Mode::Dev,
             first_light: false,
-            key_paste: false,
+            key: None,
             speech_leaf_fixture: false,
             speech_libraries: None,
             live_budget: None,
@@ -821,8 +821,8 @@ fn key_paste_adds_its_feature_only_to_a_first_light_build_given_at_most_once() {
     ] {
         let parsed = args(&list).expect("key paste");
         assert_eq!(
-            (parsed.mode, parsed.first_light, parsed.key_paste),
-            (Mode::Dev, true, true)
+            (parsed.mode, parsed.first_light, &parsed.key),
+            (Mode::Dev, true, &Some(KeyAcceptance::Paste))
         );
         assert_eq!(
             parsed.features(),
@@ -878,12 +878,18 @@ fn speech_leaf_fixture_build_selects_only_its_feature_and_excludes_other_modes()
             .windows(2)
             .any(|args| args == ["--features", "kumochi-brain/speech-leaf-fixture"])
     );
-    for incompatible in ["--beta", "--first-light", "--key-paste", "--live-budget=1"] {
+    for incompatible in [
+        "--beta",
+        "--first-light",
+        "--key-paste",
+        "--key-submission",
+        "--live-budget=1",
+    ] {
         let error = args(&[required.as_slice(), selected.as_slice(), &[incompatible]].concat())
             .unwrap_err();
         assert_eq!(
             error.to_string(),
-            "--speech-leaf-fixture excludes --beta, --first-light, --key-paste and --live-budget"
+            "--speech-leaf-fixture excludes --beta, --first-light, --key-paste, --key-submission and --live-budget"
         );
     }
     let repeated = args(
@@ -924,7 +930,13 @@ fn signed_speech_inputs_are_opt_in_only_on_the_dev_fixture() {
     assert_eq!(dev.speech_libraries.as_deref(), Some(Path::new("local")));
     for flags in [libraries.as_slice(), selected.as_slice()] {
         assert!(parse(&[flags, &libraries].concat()).is_err());
-        for flag in ["--beta", "--first-light", "--key-paste", "--live-budget=1"] {
+        for flag in [
+            "--beta",
+            "--first-light",
+            "--key-paste",
+            "--key-submission",
+            "--live-budget=1",
+        ] {
             assert!(parse(&[flags, &[flag]].concat()).is_err());
         }
     }
@@ -1614,10 +1626,48 @@ fn the_shell_alone_reads_the_microphone_and_asks_for_it_in_its_plist() {
 }
 
 #[test]
+fn submission_builds_both_adapters_only_in_first_light_without_paste() {
+    let full = [
+        "--identity",
+        SHA1,
+        "--shell-profile",
+        "s",
+        "--brain-profile",
+        "b",
+        "--out",
+        "o",
+        "--key-submission",
+    ];
+    let first_light = [&full[..], &["--first-light"]].concat();
+    let parsed = args(&first_light).unwrap();
+    assert_eq!(
+        parsed.features(),
+        Some(
+            "kumochi-brain/first-light,kumochi-shell-nsh/first-light,\
+              kumochi-brain/key-submission-acceptance,kumochi-shell-nsh/key-submission-acceptance"
+        )
+    );
+    assert_eq!(
+        first_light_paste_summary(parsed.features()),
+        Some("first-light API-key paste: disabled")
+    );
+    assert!(args(&full).is_err());
+    for other in [
+        "--beta",
+        "--key-paste",
+        "--key-submission",
+        "--speech-leaf-fixture",
+    ] {
+        assert!(args(&[&[other][..], &first_light].concat()).is_err());
+    }
+}
+
+#[test]
 fn every_first_light_feature_is_one_its_package_declares() {
     for feature in FIRST_LIGHT
         .split(',')
         .chain(FIRST_LIGHT_KEY_PASTE.split(','))
+        .chain(FIRST_LIGHT_KEY_SUBMISSION.split(','))
     {
         let (package, name) = feature.split_once('/').expect("a package's feature");
         let manifest = match package {

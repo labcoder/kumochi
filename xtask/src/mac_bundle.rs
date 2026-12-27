@@ -57,6 +57,7 @@ const MAX_CERTIFICATES: usize = 64;
 const FIRST_LIGHT: &str = "kumochi-brain/first-light,kumochi-shell-nsh/first-light";
 /// First light's features and the key row's Paste, for the owner's key paste acceptance run.
 const FIRST_LIGHT_KEY_PASTE: &str = "kumochi-brain/first-light,kumochi-shell-nsh/first-light,kumochi-shell-nsh/key-paste-acceptance";
+const FIRST_LIGHT_KEY_SUBMISSION: &str = "kumochi-brain/first-light,kumochi-shell-nsh/first-light,kumochi-brain/key-submission-acceptance,kumochi-shell-nsh/key-submission-acceptance";
 const SPEECH_LEAF_FIXTURE: &str = "kumochi-brain/speech-leaf-fixture";
 /// The shell's package.
 const SHELL_PACKAGE: &str = "kumochi-shell-nsh";
@@ -65,13 +66,14 @@ const SHELL_PACKAGE: &str = "kumochi-shell-nsh";
 const NSH_BIN: &str = NSH_SHELL_EXE.split_at(NSH_SHELL_EXE.len() - ".exe".len()).0;
 
 pub(crate) const USAGE: &str =
-    "  mac-bundle [--beta | --first-light [--key-paste] | --speech-leaf-fixture] [--speech-libraries <dir>] [--live-budget=<count>] --identity <sha1> --shell-profile <file> --brain-profile <file> --out <new-dir>
+    "  mac-bundle [--beta | --first-light [--key-paste | --key-submission] | --speech-leaf-fixture] [--speech-libraries <dir>] [--live-budget=<count>] --identity <sha1> --shell-profile <file> --brain-profile <file> --out <new-dir>
                     --speech-libraries signs the two pinned arm64 dylibs locally, without loading them.
                     Use it in plain Dev or with --speech-leaf-fixture, never with --live-budget.
                     for an Anthropic API key check, use --first-light --key-paste
                     and confirm 'first-light API-key paste: enabled'. Without --key-paste
                     you can't add or replace a key. --first-light adds the drawing replay;
                     it excludes --beta. Neither connects a Claude subscription.
+                    --key-submission builds both dormant adapters, not Paste or key entry.
                     --live-budget (not with --beta) prints the argument for a
                     separately approved capped shell launch. It does not launch the shell.
                     Build the Dev shell (--beta: Release), nest the
@@ -139,10 +141,16 @@ enum Ui {
 }
 
 #[derive(Debug, PartialEq, Eq)]
+enum KeyAcceptance {
+    Paste,
+    Submission,
+}
+
+#[derive(Debug, PartialEq, Eq)]
 struct Args {
     mode: Mode,
     first_light: bool,
-    key_paste: bool,
+    key: Option<KeyAcceptance>,
     speech_leaf_fixture: bool,
     speech_libraries: Option<PathBuf>,
     live_budget: Option<u32>,
@@ -286,6 +294,9 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
     if let Some(summary) = first_light_paste_summary(features) {
         println!("{summary}");
     }
+    if features == Some(FIRST_LIGHT_KEY_SUBMISSION) {
+        println!("first-light API-key submission adapters: built, entry disabled");
+    }
     println!("signed and verified the bundle; the detached brain refused launch as expected");
     if notarizing {
         notarize::notarize(&shell_app, &args.out, &notary)?;
@@ -327,7 +338,7 @@ fn roles(ids: &AppleIds, shell: Profile, brain: Profile) -> [Role<'static>; 2] {
 fn parse(mut args: impl Iterator<Item = String>) -> Result<Args> {
     let (mut identity, mut shell, mut brain, mut out) = (None, None, None, None);
     let mut mode = Mode::Dev;
-    let (mut first_light, mut key_paste, mut speech_leaf_fixture) = (false, false, false);
+    let (mut first_light, mut key, mut speech_leaf_fixture) = (false, None, false);
     let (mut live_budget, mut speech_libraries) = (None, None);
     while let Some(flag) = args.next() {
         if let Some(value) = flag.strip_prefix(LIVE_BUDGET_ARG) {
@@ -349,9 +360,15 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args> {
             first_light = true;
             continue;
         }
-        if flag == "--key-paste" {
-            ensure!(!key_paste, "--key-paste given twice");
-            key_paste = true;
+        if matches!(flag.as_str(), "--key-paste" | "--key-submission") {
+            let acceptance = if flag == "--key-paste" {
+                KeyAcceptance::Paste
+            } else {
+                KeyAcceptance::Submission
+            };
+            ensure!(key.as_ref() != Some(&acceptance), "{flag} given twice");
+            ensure!(key.is_none(), "--key-submission excludes --key-paste");
+            key = Some(acceptance);
             continue;
         }
         if flag == "--speech-leaf-fixture" {
@@ -374,21 +391,25 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args> {
                 .with_context(|| format!("{name} needs a value"))?,
         );
     }
-    let plain_dev = mode == Mode::Dev && !first_light && !key_paste && live_budget.is_none();
+    let plain_dev = mode == Mode::Dev && !first_light && key.is_none() && live_budget.is_none();
     ensure!(
         !speech_leaf_fixture || plain_dev,
-        "--speech-leaf-fixture excludes --beta, --first-light, --key-paste and --live-budget"
+        "--speech-leaf-fixture excludes --beta, --first-light, --key-paste, --key-submission and --live-budget"
     );
     ensure!(
         speech_libraries.is_none() || plain_dev,
-        "--speech-libraries excludes --beta, --first-light, --key-paste and --live-budget"
+        "--speech-libraries excludes --beta, --first-light, --key-paste, --key-submission and --live-budget"
     );
     ensure!(
         !(first_light && mode == Mode::Beta),
         "--first-light builds a Dev bundle only, so it can't be given with --beta"
     );
     ensure!(
-        !key_paste || first_light,
+        key != Some(KeyAcceptance::Submission) || first_light,
+        "--key-submission needs --first-light"
+    );
+    ensure!(
+        key != Some(KeyAcceptance::Paste) || first_light,
         "--key-paste needs --first-light: only the acceptance build offers the key row's Paste"
     );
     ensure!(
@@ -398,7 +419,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args> {
     Ok(Args {
         mode,
         first_light,
-        key_paste,
+        key,
         speech_leaf_fixture,
         speech_libraries: speech_libraries.map(PathBuf::from),
         live_budget,
@@ -429,9 +450,10 @@ impl Args {
                 SPEECH_LEAF_FIXTURE
             });
         }
-        match (self.first_light, self.key_paste) {
-            (true, true) => Some(FIRST_LIGHT_KEY_PASTE),
-            (true, false) => Some(FIRST_LIGHT),
+        match (self.first_light, &self.key) {
+            (true, Some(KeyAcceptance::Paste)) => Some(FIRST_LIGHT_KEY_PASTE),
+            (true, Some(KeyAcceptance::Submission)) => Some(FIRST_LIGHT_KEY_SUBMISSION),
+            (true, None) => Some(FIRST_LIGHT),
             (false, _) => None,
         }
     }
@@ -440,7 +462,9 @@ impl Args {
 fn first_light_paste_summary(features: Option<&str>) -> Option<&'static str> {
     match features {
         Some(FIRST_LIGHT_KEY_PASTE) => Some("first-light API-key paste: enabled"),
-        Some(FIRST_LIGHT) => Some("first-light API-key paste: disabled"),
+        Some(FIRST_LIGHT | FIRST_LIGHT_KEY_SUBMISSION) => {
+            Some("first-light API-key paste: disabled")
+        }
         _ => None,
     }
 }
