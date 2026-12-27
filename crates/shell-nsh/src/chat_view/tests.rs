@@ -6596,8 +6596,9 @@ fn a_repeated_message_keeps_its_line_says_it_was_asked_again_below_and_offers_no
     }
 }
 
-const SCREEN_SENT: &str =
-    "A screenshot of your screen was sent in this message. Kumochi keeps no copy.";
+const SCREEN_SENT: &str = "A screenshot of your screen may have been sent with this message. Kumochi does not save the image in chat history.";
+
+const WINDOW_SENT: &str = "A screenshot of the window under your pointer may have been sent with this message. Kumochi does not save the image in chat history.";
 
 const IMAGE_SENT: &str = "An image you attached may have been sent with this message. Kumochi does not save the image in chat history.";
 
@@ -6634,15 +6635,20 @@ fn marks_named(m: &Mounted, note: &str) -> Vec<(NodeId, f32, bool)> {
     marks
 }
 
+/// History restores a picture that may have left, so the mark's note and name say "may have been
+/// sent", in the words the turn's kind has. Mutation: say it was sent.
 #[test]
 fn a_message_whose_screenshot_left_has_a_mark_always_shown_and_named_by_its_note() {
-    for screen in [HeldScreen::Screen, HeldScreen::Attached] {
+    for (screen, note) in [
+        (HeldScreen::Screen, SCREEN_SENT),
+        (HeldScreen::Attached, WINDOW_SENT),
+    ] {
         let mut m = stored(&[
             (PageEventKind::HeldTurn { screen }, MINE),
             (PageEventKind::AssistantText, ANSWER),
         ]);
         assert_eq!(
-            screen_marks(&m)
+            marks_named(&m, note)
                 .iter()
                 .map(|&(_, o, p)| (o, p))
                 .collect::<Vec<_>>(),
@@ -6667,10 +6673,14 @@ fn a_message_whose_screenshot_left_has_a_mark_always_shown_and_named_by_its_note
         stops.sort_unstable();
         assert_eq!(
             stops,
-            [SCREEN_SENT, "Conversation with Kumo", COPY_MINE],
+            [note, "Conversation with Kumo", COPY_MINE],
             "Tab from the list reaches the cursor's Copy and mark"
         );
-        assert_eq!(screen_marks(&m)[0].1, 1.0, "the cursor doesn't fade it");
+        assert_eq!(
+            marks_named(&m, note)[0].1,
+            1.0,
+            "the cursor doesn't fade it"
+        );
     }
 }
 

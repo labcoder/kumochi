@@ -4,6 +4,7 @@
 use std::fmt;
 use std::path::PathBuf;
 
+use kumochi_protocol::geometry::{DisplayId, ReleasePointer};
 use kumochi_shell_core::attach::{
     self, AttachId, Attachment, FileLabel, NoPick, Press, SealAsk, SealError, Shown,
 };
@@ -91,6 +92,7 @@ impl ImageShown {
             id: self.chip.as_ref().map(|(id, _)| *id),
             press: self.press,
             screen: None,
+            aim: None,
         }
     }
 }
@@ -102,6 +104,10 @@ pub(crate) struct Seen {
     pub(super) id: Option<AttachId>,
     pub(super) press: Press,
     pub(super) screen: Option<ScreenCheck>,
+    /// The input counter, then the pointer and its display, as a press with the screen ticked
+    /// was posted ([`BoxInput::aimed`](super::boxed::BoxInput::aimed)); none before that, or when
+    /// either couldn't be read.
+    pub(super) aim: Option<(u64, ReleasePointer, Option<DisplayId>)>,
 }
 
 /// A box that shows no picture.
@@ -111,6 +117,7 @@ impl Default for Seen {
             id: None,
             press: Press::Plain,
             screen: None,
+            aim: None,
         }
     }
 }
@@ -121,7 +128,7 @@ impl Seen {
     pub(super) fn holds(self, now: Self) -> Press {
         match (self.press, now.press) {
             (Press::Kept(why), _) | (_, Press::Kept(why)) => Press::Kept(why),
-            _ if self == now => now.press,
+            _ if (Self { aim: None, ..self }) == now => now.press,
             _ if self.screen != now.screen => Press::Kept(Text::TypedScreenOther),
             _ => Press::Kept(Text::AttachOther),
         }
@@ -212,6 +219,14 @@ impl Shell {
     ) {
         let mut m = self.chat.0.borrow_mut();
         m.compose.attached.sealed(id, sealed);
+    }
+}
+
+#[cfg(test)]
+impl Seen {
+    /// The counter, pointer and display its press read as it was posted.
+    pub(crate) fn aim_for_tests(self) -> Option<(u64, ReleasePointer, Option<DisplayId>)> {
+        self.aim
     }
 }
 

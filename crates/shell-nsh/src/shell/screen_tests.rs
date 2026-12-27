@@ -57,9 +57,15 @@ const BASE: i64 = 1_000;
 /// The slots this shell has windows in.
 const COVERED: [Slot; 3] = [Slot::Dock, Slot::Proxy, Slot::Text];
 
+/// What a box's press reads of the pointer.
+type Pointed = fn() -> Option<(ReleasePointer, Option<DisplayId>)>;
+
 thread_local! {
     /// The input counter, which the test steps as the cover is answered.
     static COUNTER: Cell<i64> = const { Cell::new(BASE) };
+    /// The pointer a box's press reads as it is posted: none until [`typed_ready`] puts it at
+    /// [`ACROSS`], then as [`pointed_by`] says.
+    static POINTED: Cell<Pointed> = const { Cell::new(|| None) };
 }
 
 fn counter() -> i64 {
@@ -426,7 +432,6 @@ fn unread_with(
     let (painter, stage) = fixture::painter();
     let mut drawings = Drawings::new(staged(), painter, spawn, system_dark);
     drawings.cursor = Box::new(|| None);
-    drawings.pointed = || None;
     drawings.lists_monitors = false;
     drawings.display_at = |_| None;
     drawings.primary = || Some((PRIMARY_BOUNDS, 1.0));
@@ -3880,7 +3885,7 @@ fn typed_ready(now: Instant) -> Typed {
         unreachable!("the shell draws");
     };
     drawings.cursor = Box::new(move || Some((ACROSS, now)));
-    drawings.pointed = || Some((ReleasePointer(ACROSS), NAMED));
+    pointed_by(|| Some((ReleasePointer(ACROSS), NAMED)));
     drawings.open();
     let asked: Vec<_> = (stage.controls().into_iter())
         .filter(|asked| !matches!(asked, Asked::Tick))
@@ -3905,7 +3910,14 @@ fn typed_ready(now: Instant) -> Typed {
 }
 
 impl Typed {
+    /// `input` posted as the box's mount posts it, then taken by the pump.
     fn ask(&mut self, input: chat::compose::Input, now: Instant) {
+        let input = posted(&self.shell, input);
+        self.take(input, now);
+    }
+
+    /// The pump takes `input` from its queue.
+    fn take(&mut self, input: chat::compose::Input, now: Instant) {
         let next = (self.shell).native(NativeEvent::Compose(self.visit.clone(), input), now);
         assert!(next.is_none());
     }
@@ -5346,15 +5358,13 @@ fn a_pictured_press_that_waits_keeps_the_display_it_was_pressed_on() {
             registering(&typed.shell, Some(1));
         }
         if meanwhile == ReadLate {
-            pointed_by(&mut typed.shell, || None);
+            pointed_by(|| None);
         }
         typed.press(WORDS, now);
         assert!(typed.told_box(now).is_empty(), "{state}: the press waits");
         COUNTER.set(BASE + 500);
         if meanwhile == Moved || meanwhile == ReadLate {
-            pointed_by(&mut typed.shell, || {
-                Some((ReleasePointer(PhysicalPoint([5, 6])), DisplayId::new(6)))
-            });
+            pointed_by(|| Some((ReleasePointer(PhysicalPoint([5, 6])), DisplayId::new(6))));
         } else {
             displays.set();
         }
@@ -5418,7 +5428,7 @@ fn a_pictured_press_that_waits_keeps_the_display_it_was_pressed_on() {
 fn a_pictured_press_is_stamped_before_its_pointer_is_read() {
     let now = Instant::now();
     let mut typed = typed_ready(now);
-    pointed_by(&mut typed.shell, || {
+    pointed_by(|| {
         COUNTER.set(COUNTER.get() + 1_000);
         Some((ReleasePointer(ACROSS), NAMED))
     });
@@ -5438,12 +5448,82 @@ fn a_pictured_press_is_stamped_before_its_pointer_is_read() {
     assert_eq!(release.t_qpc, u64::try_from(BASE).expect("positive"));
 }
 
-/// The shell reads its pointer as `read` from now on.
-fn pointed_by(shell: &mut Shell, read: fn() -> Option<(ReleasePointer, Option<DisplayId>)>) {
-    let Scenes::Drawn(drawings) = &mut shell.scenes else {
-        unreachable!("the shell draws");
+/// H1: a pictured press is stamped and aimed as its box posts it, on the engine's thread, so one
+/// that waits in the pump's queue while the pointer moves to another display still names the
+/// display it was posted on, at the time it was posted, and the brain can refuse it for its age.
+/// Nothing it carries prints where the pointer was. Mutations: stamp it as the pump takes it; aim an unticked press.
+#[test]
+fn a_pictured_press_names_the_display_it_was_made_on_however_long_it_queues() {
+    use chat::boxed::BoxInput;
+    use kumochi_shell_core::custody::Source;
+
+    const MADE: PhysicalPoint = PhysicalPoint([73_519, 73_523]);
+    let now = Instant::now();
+    let mut typed = typed_ready(now);
+    let at = typed.field(now);
+    let source = Source {
+        edits: at.edits + 1,
+        ..at
     };
-    drawings.pointed = read;
+    typed.at = Some(source);
+    pointed_by(|| Some((ReleasePointer(MADE), NAMED)));
+    let press = |shell: &Shell| {
+        let press = BoxInput::Press {
+            seen: shell.seen_for_tests(),
+            source,
+            words: WORDS.into(),
+        };
+        posted(shell, chat::compose::Input::Box(press))
+    };
+    let plain = format!("{:?}", press(&typed.shell));
+    assert!(
+        plain.contains("aim: None"),
+        "an unticked press reads nothing"
+    );
+    typed.tick(now);
+    let press = press(&typed.shell);
+    let printed = format!("{press:?}");
+    assert!(printed.contains("aim: Some"), "{printed}");
+    assert!(!printed.contains("73519") && !printed.contains("73523"));
+
+    pointed_by(|| Some((ReleasePointer(PhysicalPoint([5, 6])), DisplayId::new(6))));
+    COUNTER.set(BASE + 500);
+    typed.take(press, now);
+    let lease = typed.covered(now);
+    watch_started(&mut typed.shell, lease, now);
+    let turns = typed.turns();
+    let [
+        DataToBrain::TextSubmit {
+            screen: ScreenChoice::Screen(release),
+            ..
+        },
+    ] = &turns[..]
+    else {
+        panic!("one pictured turn: {turns:?}");
+    };
+    assert_eq!(
+        (release.pointer, release.display, release.t_qpc),
+        (
+            ReleasePointer(MADE),
+            NAMED,
+            u64::try_from(BASE).expect("positive")
+        ),
+    );
+}
+
+/// `input` as the box's mount posts it: a ticked press reads the test's counter and pointer.
+fn posted(shell: &Shell, input: chat::compose::Input) -> chat::compose::Input {
+    match input {
+        chat::compose::Input::Box(input) => {
+            chat::compose::Input::Box(input.aimed(shell.counter, POINTED.get()))
+        }
+        input => input,
+    }
+}
+
+/// A box's press reads the pointer as `read` from now on.
+fn pointed_by(read: Pointed) {
+    POINTED.set(read);
 }
 
 /// Words too long for a pictured frame are refused before anything is covered. Mutation: read

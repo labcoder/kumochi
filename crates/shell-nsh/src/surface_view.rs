@@ -5,6 +5,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use async_channel::Sender;
+use kumochi_protocol::geometry::{DisplayId, ReleasePointer};
 use kumochi_protocol::message::ThreadId;
 use kumochi_shell_core::attach::AttachId;
 use kumochi_shell_core::custody::{Field, SlotKey};
@@ -35,6 +36,7 @@ use crate::platform::shell::chat::boxed::BoxInput;
 use crate::platform::shell::chat::compose::{self, Composer, Told};
 use crate::platform::shell::chat::tasks::{Cards, Opened};
 use crate::platform::shell::{NativeEvent, SettingsPress, chat, connections};
+use crate::platform::{Os, Watch};
 use crate::ui::button::{Kind, compact, compact_height, compact_icon};
 use crate::ui::focus;
 use crate::ui::kumo::view::{HeaderKumo, header_face};
@@ -374,10 +376,14 @@ impl ChatMount {
         }
     }
 
-    /// The box's asks for the visit this host shows, as `editing` routes them.
+    /// The box's asks for the visit this host shows, as `editing` routes them. A press with the
+    /// screen ticked reads `counter`, then `pointed`, here on the engine's thread, before it
+    /// queues for the pump ([`BoxInput::aimed`]).
     fn composing(
         mount: Option<&Self>,
         editors: Editors,
+        counter: Option<fn() -> i64>,
+        pointed: fn() -> Option<(ReleasePointer, Option<DisplayId>)>,
     ) -> impl Fn(compose::Input) + Clone + 'static {
         fn boxed(input: &compose::Input) -> Option<&BoxInput> {
             match input {
@@ -395,6 +401,9 @@ impl ChatMount {
                 {
                     presses.with(|p| compose::press_stop(stop, p.fence.as_ref(), &route));
                 }
+            }
+            compose::Input::Box(input) => {
+                route(compose::Input::Box(input.aimed(counter, pointed)));
             }
             input => route(input),
         }
@@ -843,7 +852,8 @@ impl Mount {
                 .is_some_and(|s| tasks::wide(s.content_bounds.size.width.0))
         });
         let (move_host, mount) = (press.clone(), chat.as_ref());
-        let compose = ChatMount::composing(mount, state.editors());
+        let compose =
+            ChatMount::composing(mount, state.editors(), Os::RELEASE_COUNTER, Os::pointed);
         let boxed = state.box_state(admitted, editor);
         // A box whose last entry was refused enters again as its host's visit begins.
         let visit = mount.map(|m| m.visit);

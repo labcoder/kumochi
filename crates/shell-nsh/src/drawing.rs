@@ -15,9 +15,7 @@ use async_channel::{RecvError, Sender, TryRecvError};
 use atomic_waker::AtomicWaker;
 use concurrent_queue::{ConcurrentQueue, PopError, PushError};
 use kumochi_protocol::constants::StartMode;
-use kumochi_protocol::geometry::{
-    DisplayId, PhysicalPoint, PhysicalRect, ReleasePointer, TrailSample, WindowRef,
-};
+use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect, TrailSample, WindowRef};
 use kumochi_protocol::message::{GestureId, Look};
 use kumochi_render::limits::{PICTURES, ROUND_POINTS, SINK_EVENTS};
 use kumochi_render::{Event, EventSink, HostId, Painter, Report, RequestId, Stack, Stager};
@@ -284,8 +282,6 @@ pub(crate) struct Drawings {
     pub(crate) cursor: Box<dyn Fn() -> Option<(PhysicalPoint, Instant)>>,
     pub(crate) primary: fn() -> Option<(PhysicalRect, f32)>,
     pub(crate) display_at: fn(PhysicalPoint) -> Option<(PhysicalRect, f32)>,
-    /// The pointer a typed release names, with its display.
-    pub(crate) pointed: fn() -> Option<(ReleasePointer, Option<DisplayId>)>,
     /// Whether a hold lists the monitors as it starts, to name the one its release points at.
     pub(crate) lists_monitors: bool,
     /// Reads the frontmost window of another app, where the system tells of no other window of
@@ -363,7 +359,6 @@ impl Drawings {
             cursor: Box::new(|| Os::cursor().map(|point| (point, Instant::now()))),
             primary: Os::primary_display,
             display_at: Os::display_at,
-            pointed: Os::pointed,
             lists_monitors: Os::MONITORS.is_some(),
             // A test reads no real desktop; one that needs the read scripts it.
             front_window: Os::FRONT_WINDOW.filter(|_| !cfg!(test)),

@@ -210,9 +210,18 @@ session on the reference machine.
 
 NativeShell covers a typed send that asks for the screen the way it covers a hold's release
 (`shell/chat/screen_send.rs`). The send is numbered under the pictured limit before anything is
-covered. The press reads the input counter, then the pointer and its display. A send that first waits
+covered. The press reads the input counter, then the pointer and its display, as its box posts it
+(`BoxInput::aimed`, from `ChatMount::composing` on NativeShell's engine thread), and carries both to the pump in
+what the box showed. The pointer is read when the app hears the press, so a pointer that crosses
+displays before that names the later one: the system's own thread queues the key or click for the
+engine first. The pump reads neither: by the time it takes the press, the pointer may be on
+another display. It reads only the display marker it holds as it takes the press, which a change of
+displays from when the press was queued has set. A change between the press's read and its queueing
+doesn't set that marker; the worker still refuses unless the display named is the one under the point.
+The brain refuses a stamp older than its limit, and the age limit counts from the press unless the
+send then waits: a send that first waits
 for its pair or for speech to end keeps the pointer and is stamped again as it goes on. It is never aimed
-again: one whose press couldn't read the pointer, or whose displays changed while it waited, is
+again: one whose press couldn't read the pointer, or whose displays changed after it was queued, is
 refused. Its lease is taken for
 `CaptureFor::Turn(turn)`, and the counter is read again once the last surface is excluded. One
 `TextSubmit { Screen }` carries both readings and is written only after the screen watch starts;
@@ -608,9 +617,10 @@ lists them on the blocking pool as it starts, and the release takes the name of 
 that holds its pointer. A release whose list isn't ready waits for it, up to 250 ms. A list that
 can't be read or doesn't come leaves the release without a name, not without its picture. Any change
 of layout from the hold's start leaves the picture out: the shell's display-change marker is taken
-with the list. A typed press reads the monitors on the pump, before and after its pointer, and is
-refused when the two reads differ. It sends the fuller of the two names. The pump shares its thread with the peek's layout; one read of a
-few milliseconds at a press is accepted there, rather than a second path for it.
+with the list. A typed press with the screen ticked reads the monitors as its box posts it, before and after its pointer, and is
+refused when the two reads differ. It sends the fuller of the two names. That is NativeShell's engine
+thread, which the pump and the peek's layout share, so the read stays on the thread the pump made it on; one read of a
+few milliseconds at a ticked press is accepted there, rather than a second path for it.
 
 One change isn't seen: a monitor that is swapped for another and put back within one hold, before the
 shell hears of it. The picture is then of the original monitor.
