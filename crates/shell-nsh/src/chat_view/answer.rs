@@ -533,13 +533,14 @@ pub(super) fn writing(
     source: Memo<Open>,
     top: f32,
     indent: Option<f32>,
+    caret: impl IntoElement,
 ) -> nsh_core::element::View {
     styles(indent);
     view().mt(px(top)).child(
         text_view()
             .document(move || Some(source.get().0))
             .selectable(true)
-            .streaming_caret(super::row::caret())
+            .streaming_caret(caret)
             .classes(TextViewClasses {
                 underline: Some("text-info".into()),
                 ..TextViewClasses::default()

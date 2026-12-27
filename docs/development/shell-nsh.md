@@ -2487,7 +2487,8 @@ Plain prose uses `append_text` with the caret. Inline marks switch the open rang
 2,048 UTF-8 source bytes the open block goes back to plain text until it closes.
 Showing link addresses again can push a paused line down several lines; closing the
 paragraph moves it back up. A selection keeps the formatted words in place and adds
-the excess as plain text until release.
+the excess as plain text. After the limit, the next paragraph or sibling starts a
+separate append cursor in the same selection area and takes the one writing caret.
 The open block draws link labels and addresses as styled words, with no press, menu,
 Tab stop or preview. Only closing the block gives them actions. The repair never changes
 the source. A heading takes the pin's type and top margin, including across ranges.
@@ -2508,7 +2509,7 @@ Above it, the append cursor keeps the bullet or running number. The next step
 starts with a fresh limit.
 Recognize a table by its delimiter row, including after prose. Keep the open block
 literal until it ends. Selecting holds the split and the formatting
-already drawn, not arriving words. Releasing the selection catches up with the source.
+already drawn, not arriving words. Clearing the selection catches up with the source.
 Both open renderers hide their changing words from screen readers and report focus
 to the row. The row exposes one answer name on the 500 ms clock, not another per word.
 Retirement still clears it immediately.
@@ -2558,6 +2559,8 @@ comparison replace `--profile bundle` with `--release` and these three Cargo arg
 Use `--release` alone in place of `--profile bundle` on macOS. This times the
 answer in a 520 × 600 core, from synthetic delivery through publication and commit, not the
 GPU or screen reader. Compare the retained plain and split paths at the same scale, including
+growth after mouse-up with words still selected. Without a block boundary, one long
+unbroken paragraph still lays out its entire selected text on each update. Include
 the 16–32 KiB growth case, after 24 warm frames over 120 changes (p95 target 0.37 ms).
 For list comparisons use the same test file on both revisions. Compare `loose steps live`
 (12 items with four fences) and `tight steps live` (40 short items) between builds, not

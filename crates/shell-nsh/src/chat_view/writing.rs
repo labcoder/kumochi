@@ -344,6 +344,27 @@ impl Scan {
         self.tail
     }
 
+    fn held_boundary(&mut self, body: &str) -> Option<usize> {
+        let boundary = |scan: &Self| {
+            let at = scan.sibling.unwrap_or(scan.tail).start;
+            (at > OPEN_BLOCK_BYTES).then_some(at)
+        };
+        if let Some(at) = boundary(self) {
+            return Some(at);
+        }
+        for (i, _) in body[self.seen..].match_indices('\n') {
+            let at = self.seen + i;
+            self.inspect(&body[..at], Some(at + 1));
+            self.line = at + 1;
+            if let Some(at) = boundary(self) {
+                return Some(at);
+            }
+        }
+        self.inspect(body, None);
+        self.seen = body.len();
+        boundary(self)
+    }
+
     fn extent(&mut self, source: &str, selection: Selection) -> (Tail, bool, usize, usize) {
         let block = self.update(source, selection);
         (
@@ -551,6 +572,60 @@ impl Tail {
         }
     }
 
+    fn formatted(
+        self,
+        live: LiveText,
+        extent: Memo<(Tail, bool, usize, usize)>,
+    ) -> nsh_core::element::View {
+        let scanner = stored(Scan::default());
+        let range = computed(move || {
+            let (_, _, seen, len) = extent.get();
+            let split = if len > seen && len > self.start + OPEN_BLOCK_BYTES {
+                live.with_part(|s| {
+                    let body = s.get(self.start..)?;
+                    let at = scanner.with(|scan| scan.held_boundary(body))?;
+                    let gap = if body[..at].ends_with("\n\n") { 2 } else { 1 };
+                    Some((self.start + at, gap))
+                })
+            } else {
+                None
+            };
+            (seen, split.map_or(len, |(at, gap)| at - gap), split)
+        });
+        let markdown = computed(move || {
+            let (seen, end, _) = range.get();
+            let document = live.with_part(|s| {
+                self.markdown(
+                    s.get(self.start..end).unwrap_or_default(),
+                    seen.saturating_sub(self.start),
+                )
+            });
+            answer::Open::new(document, &live.c.strings.get())
+        });
+        let indent = (self.kind == Kind::List).then_some(ITEM_INDENT);
+        let overflow = computed(move || range.get().2);
+        let caret = when(move || overflow.get().is_none(), caret);
+        answer::writing(markdown, self.margin(live), indent, caret).child(when(
+            move || overflow.get().is_some(),
+            move || {
+                let (start, gap) = overflow.get_untracked().unwrap_or_default();
+                Tail {
+                    start,
+                    ..Tail::default()
+                }
+                .text(live)
+                .mt(move || {
+                    px(if gap == 2 {
+                        length(Size::LeadingBody, 20.0)
+                    } else {
+                        0.0
+                    })
+                })
+                .ps(px(indent.unwrap_or_default()))
+            },
+        ))
+    }
+
     fn markdown(self, body: &str, seen: usize) -> Document {
         let (visible, added) = body.split_at(seen.min(body.len()));
         let parser = Parser::new().options(answer::streaming());
@@ -754,15 +829,8 @@ pub(super) fn show(
         .child(dynamic(move || {
             let block = tail.get();
             if rich.get() {
-                let markdown = computed(move || {
-                    let seen = extent.get().2.saturating_sub(block.start);
-                    let document = live.with_part(|s| {
-                        block.markdown(s.get(block.start..).unwrap_or_default(), seen)
-                    });
-                    answer::Open::new(document, &live.c.strings.get())
-                });
-                let indent = (block.kind == Kind::List).then_some(ITEM_INDENT);
-                return answer::writing(markdown, block.margin(live), indent)
+                return block
+                    .formatted(live, extent)
                     .accessibility_elements_hidden(true)
                     .label(move || name.get())
                     .on_focus(move |(): &()| focus.update(|n| *n = n.wrapping_add(1)))

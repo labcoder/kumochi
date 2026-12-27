@@ -1558,6 +1558,104 @@ fn selecting_a_finished_answer_omits_its_loaded_preview() {
 
 #[cfg(windows)]
 #[test]
+fn a_selection_keeps_its_words_when_new_blocks_move_to_the_append_cursor() {
+    use nsh_core::keymap::Key;
+
+    for (lead, shown, gap) in [("", "", "\n\n"), ("- ", "• ", "\n")] {
+        let mut m = streaming(&format!("{lead}**warm** tea"));
+        let native = m.selection.as_ref().unwrap();
+        let x = m.left("warm").0;
+        let y = m.top("warm") + 9.0;
+        native.down(x + 1.0, y);
+        native.drag(x + 175.0, y);
+        native.up();
+        let before = native.selected();
+        assert_eq!(before, format!("{shown}warm tea"));
+        let id = m.text_of("warm").unwrap();
+        let area = std::iter::successors(Some(id), |n| m.parents.get(n).copied())
+            .filter(|n| m.props.get(n).is_some_and(|p| p.selectable_view))
+            .last()
+            .unwrap();
+        let select = |m: &mut Mounted<nsh_platform_windows::DWriteTextEngine>, words: &str| {
+            assert!(m.core.component_event(
+                area,
+                EventKind::SelectionChange,
+                &EventPayload::Map(vec![
+                    ("text", PayloadValue::Str(words.into())),
+                    ("dragging", PayloadValue::Bool(false)),
+                ])
+            ));
+            m.settle();
+        };
+        let append = |m: &mut Mounted<nsh_platform_windows::DWriteTextEngine>, delta: &str| {
+            m.shell.chat.fixture_update(|_, runs| {
+                runs.apply_data(
+                    DataToShell::AssistantText {
+                        run: RunId(7),
+                        delta: delta.into(),
+                    },
+                    1,
+                );
+            });
+            m.tell(|conversation, _| conversation.changed());
+        };
+        select(&mut m, &before);
+        let fill = "more ".repeat(420);
+        append(&mut m, &format!(" {fill}end{gap}{lead}**fresh**"));
+        let tail = m.text_of("fresh").unwrap();
+        assert_ne!(id, tail, "new blocks have their own append cursor");
+        assert!(
+            m.props[&tail]
+                .native_id
+                .as_deref()
+                .unwrap()
+                .starts_with("nsh:append:")
+        );
+        assert!(
+            std::iter::successors(Some(tail), |n| m.parents.get(n).copied()).any(|n| n == area)
+        );
+        let frozen = m.text[&id].clone();
+        append(&mut m, " water");
+        assert_eq!(m.text_of("warm"), Some(id));
+        assert_eq!(m.text_of("fresh"), Some(tail));
+        assert_eq!(frozen, format!("{before} {fill}end"));
+        assert_eq!(m.text[&id], frozen);
+        assert_eq!(m.text[&tail], format!("{lead}**fresh** water\u{fffc}"));
+        let native = m.selection.as_ref().unwrap();
+        assert_eq!(native.selected(), before);
+        assert!(native.shift(Key::End, true));
+        let all = format!("{frozen}{gap}{lead}**fresh** water");
+        assert_eq!(native.selected(), all);
+        assert!(native.shift(Key::Left, false));
+        assert_ne!(native.selected(), all);
+        native.mount(&nsh_core::MountBatch {
+            items: vec![MountItem::Command {
+                id,
+                command: Command::SelectAll,
+            }],
+        });
+        assert_eq!(native.selected(), all);
+        select(&mut m, "");
+        assert_eq!(
+            m.text[&m.text_of("fresh").unwrap()],
+            format!("{shown}fresh water\u{fffc}")
+        );
+        let caught = m
+            .text
+            .iter()
+            .filter(|(n, _)| {
+                std::iter::successors(Some(**n), |n| m.parents.get(n).copied()).any(|n| n == area)
+            })
+            .map(|(_, s)| s.as_str())
+            .collect::<String>();
+        for part in ["warm", "end", "fresh", "water", "\u{fffc}"] {
+            assert_eq!(caught.matches(part).count(), 1, "{part}");
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
 fn a_selected_bold_run_never_turns_into_other_words_at_done() {
     for closer in ["**", ""] {
         let mut m = streaming("**kettle 🫖 kettle");
