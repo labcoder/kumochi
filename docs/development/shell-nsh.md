@@ -2890,11 +2890,14 @@ field's sibling, so an image never makes the field again. Nothing shows while th
   view as it's added and once it's ready, unless another one's × has the focus. Tab goes
   through each × in order and then the words, and the whole chip of the one it reaches comes into view,
   not only the × the platform would show.
+- **An image being prepared** says so when it's the only one. Beside others its chip shows the file's
+  name by the spinner, so each × tells which one it stops.
 - **A file's name** is one line that loses its middle at the width there is, so its extension shows; a
   screen reader hears all of it, its place among several, and in each × what it removes. It hears who the
   images go to only while they could go.
 - **One status text is announced** (`status`), never the chips or the failure's line. It stays mounted and
-  draws nothing, and tells each image once: that it's ready, that it failed, or that they all went.
+  draws nothing, and tells each image once: that it's ready, that it failed, or that they all went. Those
+  that end in one projection are told together, in their order.
 - **Files that didn't fit** are said in the notice line above the box (`Said::ImagesCut`), after a
   refusal, words that came back and a lost drawing. It's announced once, and stands until the set changes.
 - **One failure at a time** takes the row's place. Of several, it names the file and says the rest

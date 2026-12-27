@@ -3270,8 +3270,8 @@ next"
     }
 
     /// The window is told how many files there's room for, and those it gives are sealed by one job, in
-    /// order. Mutations: tell it five each time; a job for each file;
-    /// drop the count.
+    /// order, each file for the chip that names it. Mutations: tell it five each time; a job for each
+    /// file; seal the last files under the first chips; drop the count.
     #[test]
     fn files_chosen_together_are_sealed_by_one_job_as_far_as_there_is_room() {
         let mut opened = attaching();
@@ -3292,7 +3292,8 @@ next"
             let jobs: Vec<Vec<_>> = (opened.shell.owed.iter())
                 .filter_map(|owed| match owed {
                     Owed::Next(Next::SealImages(seals)) => {
-                        Some(seals.iter().map(SealImage::id_for_tests).collect())
+                        let each = |seal: &SealImage| (seal.id_for_tests(), seal.file_for_tests());
+                        Some(seals.iter().map(each).collect())
                     }
                     _ => None,
                 })
@@ -3301,13 +3302,14 @@ next"
             let [job] = &jobs[..] else {
                 panic!("one job, got {}", jobs.len());
             };
-            assert!(
-                (image_of(opened).chips.iter())
-                    .filter(|(_, chip)| matches!(chip, Chip::Preparing(_)))
-                    .map(|(id, _)| id)
-                    .eq(job)
-            );
-            for id in job {
+            let chips: Vec<_> = (image_of(opened).chips.into_iter())
+                .filter_map(|(id, chip)| match chip {
+                    Chip::Preparing(name) => Some((id, name.as_str().to_owned())),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(chips, *job);
+            for (id, _) in job {
                 assert_eq!(image_of(opened).off, Some(NoPick::Preparing));
                 sealed(opened, *id);
             }

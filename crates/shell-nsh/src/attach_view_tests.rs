@@ -741,6 +741,102 @@ fn each_image_is_told_once_as_it_ends_and_the_others_say_nothing() {
     assert_eq!(hears(more), nothing, "told before that");
 }
 
+/// Several images being prepared each show their file, and each × stops its own; one alone still says
+/// it's being prepared. Mutations: say the same of each; name one that's alone; stop the first.
+#[test]
+fn images_prepared_together_show_which_is_which() {
+    let mut image = several(2);
+    let names = image.chips.iter_mut().map(|(_, chip)| {
+        let Chip::Ready(name) = chip.clone() else {
+            panic!("{chip:?}");
+        };
+        *chip = Chip::Preparing(name.clone());
+        name.as_str().to_owned()
+    });
+    let names: Vec<_> = names.collect();
+    image.press = NOT_READY;
+    let id = image.chips[1].0;
+    let preparing = catalog().get(Text::AttachPreparing);
+
+    let mut mounted = Mounted::new(None, "look");
+    mounted.show(image.clone());
+    assert!(!mounted.reads(&preparing));
+    for name in &names {
+        assert!(mounted.reads(name));
+        let said = format!("{name}: {preparing}");
+        assert!(mounted.named(&said).is_some(), "{said}");
+    }
+    let slot = SlotKey::Kumo;
+    let stop = catalog().with_file(Text::AttachStop, &names[1]);
+    assert_eq!(mounted.press(&stop), [AttachInput::Remove { slot, id }]);
+
+    image.chips.pop();
+    let mut alone = Mounted::new(None, "look");
+    alone.show(image);
+    assert!(alone.reads(&preparing) && !alone.reads(&names[0]));
+}
+
+/// Images prepared together are each told as they're ready, in one line when they end at once, also
+/// beside one that failed, and not again. Mutations: tell the newest alone; tell only the first of a
+/// projection; forget what was told; drop what was ready as another failed.
+#[test]
+fn images_prepared_together_are_each_told_as_they_end() {
+    let ready = several(2);
+    let named = |at: usize| match &ready.chips[at].1 {
+        Chip::Ready(name) => name.clone(),
+        chip => panic!("{chip:?}"),
+    };
+    let line = |at: usize, model| catalog().attached(named(at).as_str(), [at + 1, 2], model);
+    let with = |[a, b]: [fn(FileLabel) -> Chip; 2]| {
+        let mut image = ready.clone();
+        image.press = NOT_READY;
+        (image.chips[0].1, image.chips[1].1) = (a(named(0)), b(named(1)));
+        image
+    };
+    let failed = |file| Chip::Blocked {
+        why: Text::AttachDamaged,
+        file: Some(file),
+        several: false,
+    };
+    let hears = |shows: &[ImageShown]| {
+        let mut mounted = Mounted::new(None, "look");
+        (shows.iter())
+            .map(|image| {
+                let from = mounted.items.len();
+                mounted.show(image.clone());
+                mounted.told(from)
+            })
+            .collect::<Vec<_>>()
+    };
+    let both = with([Chip::Preparing, Chip::Preparing]);
+    let first = with([Chip::Ready, Chip::Preparing]);
+    let told = hears(&[both.clone(), first, ready.clone(), ready.clone()]);
+    let nothing = Vec::new;
+    let one = |line| vec![line];
+    assert_eq!(
+        told,
+        [
+            nothing(),
+            one(line(0, None)),
+            one(line(1, Some("Luna"))),
+            nothing()
+        ]
+    );
+    let together = format!("{} {}", line(0, Some("Luna")), line(1, Some("Luna")));
+    assert_eq!(
+        hears(&[both.clone(), ready.clone()]),
+        [nothing(), one(together)]
+    );
+
+    let why = catalog().file_why(named(1).as_str(), Text::AttachDamaged);
+    let rest = catalog().get(Text::AttachOthersKept);
+    let beside = format!("{} {why} {rest}", line(0, None));
+    assert_eq!(
+        hears(&[both, with([Chip::Ready, failed])]),
+        [nothing(), one(beside)]
+    );
+}
+
 /// That some of the files chosen didn't fit stands beside the box until the set changes. It's told as
 /// it comes up, and not again as the box comes back to its conversation; a refusal goes before it.
 /// Mutations: leave the count out of the notice; announce it on each return; put it first.

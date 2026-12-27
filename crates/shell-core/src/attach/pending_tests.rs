@@ -264,7 +264,8 @@ fn one_failed_image_keeps_the_others_and_holds_the_send() {
 
 /// Files chosen together join in order as far as there's room, the first in the failed one's place,
 /// each sealed for itself. Those that didn't fit are said until the set changes. Mutations: add the
-/// first alone; add them all; add in front; replace every image; share one cancel; say nothing.
+/// first alone; add them all; add in front; replace every image; share one cancel; say nothing; keep one
+/// count for all conversations.
 #[test]
 fn files_chosen_together_join_in_order_as_far_as_there_is_room() {
     let slot = SlotKey::Kumo;
@@ -306,8 +307,21 @@ fn files_chosen_together_join_in_order_as_far_as_there_is_room() {
     }
     assert_eq!(a.press(slot, &now()), Press::Attached);
     assert_eq!((a.cut(slot), a.cut(TASK)), (Some(3), None));
+
+    let task = at(TASK, model("a"));
+    let id = a.pick(TASK, None, &task).expect("a window");
+    let six = ["1", "2", "3", "4", "5", "6"].map(PathBuf::from);
+    assert_eq!(a.picked(id, Picked::Files(&six), &task).len(), 5);
+    assert_eq!(
+        (a.cut(slot), a.cut(TASK)),
+        (Some(3), Some(5)),
+        "each its own"
+    );
+    let refused = a.send(slot, &now(), |_, images| Err::<(), _>(((), images)));
+    assert_eq!(refused, Some(Err(())));
+    assert_eq!(a.cut(slot), Some(3), "given back as it was");
     assert!(a.remove(slot, asks[0].id));
-    assert_eq!(a.cut(slot), None, "there's room again");
+    assert_eq!((a.cut(slot), a.cut(TASK)), (None, Some(5)), "room again");
 }
 
 /// A change takes the whole set off with one line that says there were several, and so does a send

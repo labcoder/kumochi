@@ -286,7 +286,12 @@ struct Image {
 #[derive(Debug)]
 enum Set {
     /// In the order they were added, at least one.
-    Images { bound: Bound, images: Vec<Image> },
+    Images {
+        bound: Bound,
+        images: Vec<Image>,
+        /// How many of the files last chosen were added, when not all fitted.
+        cut: Option<usize>,
+    },
     /// They're gone, and only the user clears the line that says so.
     Gone { why: Removed, several: bool },
 }
@@ -372,10 +377,6 @@ pub struct Attachments {
     held: Vec<Held>,
     picking: Option<Picking>,
     next: u64,
-    /// The set the newest cut choice left full, and how many of its files were added.
-    // shortcut: a cut choice in another conversation takes this one's line away; keep one for each
-    // if that bites.
-    cut: Option<(AttachId, usize)>,
     /// Whether the newest send took several: a pair has one attached send at a time.
     sent_several: bool,
     #[cfg(any(test, feature = "test-support"))]
@@ -455,8 +456,10 @@ impl Attachments {
     /// How many of the files last chosen for `slot` were added, when that was the most it could
     /// hold and not all. None once any image came or went since.
     pub fn cut(&self, slot: SlotKey) -> Option<usize> {
-        let (set, added) = self.cut?;
-        (self.stamp(slot) == Some(set)).then_some(added)
+        match self.at(slot)?.set {
+            Set::Images { cut, .. } => cut,
+            Set::Gone { .. } => None,
+        }
     }
 
     fn images(&self) -> impl Iterator<Item = &Image> {
@@ -539,6 +542,7 @@ impl Attachments {
                 Set::Images {
                     bound: theirs,
                     images,
+                    ..
                 },
             )) => {
                 let failed = |id| {
@@ -585,6 +589,7 @@ impl Attachments {
             .map_or_else(|| bound.stands(slot, now), Stands::No);
         let fit = bound.fit();
         let mut asks = Vec::new();
+        let cut = matches!(picked, Picked::Files(files) if files.len() > room).then_some(room);
         let added: Vec<Image> = match picked {
             Picked::Cancelled | Picked::Files([]) => return asks,
             Picked::Failed => {
@@ -602,9 +607,6 @@ impl Attachments {
                     return asks;
                 }
                 Stands::Yes | Stands::Unsure => {
-                    if files.len() > room {
-                        self.cut = Some((id, room));
-                    }
                     (files.iter().take(room).enumerate())
                         .map(|(at, path)| {
                             // The first is the window's own, whose id the set takes too.
@@ -622,10 +624,15 @@ impl Attachments {
         match self.held.iter_mut().find(|held| held.slot == slot) {
             Some(Held {
                 stamp,
-                set: Set::Images { images, .. },
+                set:
+                    Set::Images {
+                        images,
+                        cut: before,
+                        ..
+                    },
                 ..
             }) => {
-                *stamp = id;
+                (*stamp, *before) = (id, cut);
                 let mut added = added.into_iter();
                 if let Some(failed) = (images.iter_mut()).find(|held| Some(held.id) == picking.over)
                     && let Some(first) = added.next()
@@ -640,6 +647,7 @@ impl Attachments {
                 Set::Images {
                     bound,
                     images: added,
+                    cut,
                 },
             ),
         }
@@ -685,10 +693,14 @@ impl Attachments {
         let held = &mut self.held[at];
         let (removed, empty) = match &mut held.set {
             Set::Gone { .. } => (held.stamp == id, held.stamp == id),
-            Set::Images { images, .. } => {
+            Set::Images { images, cut, .. } => {
                 let before = images.len();
                 images.retain(|image| image.id != id);
-                (images.len() < before, images.is_empty())
+                let removed = images.len() < before;
+                if removed {
+                    *cut = None;
+                }
+                (removed, images.is_empty())
             }
         };
         if removed {
@@ -709,7 +721,7 @@ impl Attachments {
         let Some(held) = self.at(slot) else {
             return Press::Plain;
         };
-        let Set::Images { bound, images } = &held.set else {
+        let Set::Images { bound, images, .. } = &held.set else {
             return Press::Kept(Text::AttachChoose);
         };
         if (images.iter()).any(|image| matches!(image.state, State::Failed(_))) {
@@ -739,7 +751,7 @@ impl Attachments {
         }
         let at = self.held.iter().position(|held| held.slot == slot)?;
         let Held { stamp, set, .. } = self.held.swap_remove(at);
-        let Set::Images { bound, images } = set else {
+        let Set::Images { bound, images, cut } = set else {
             unreachable!("only ready images go")
         };
         let (names, sealed): (Vec<_>, Vec<_>) = (images.into_iter())
@@ -757,7 +769,7 @@ impl Attachments {
                     state: State::Ready(sealed),
                 })
                 .collect();
-            let set = Set::Images { bound, images };
+            let set = Set::Images { bound, images, cut };
             self.held.push(Held { slot, stamp, set });
             why
         });
@@ -806,7 +818,7 @@ impl Attachments {
         }
         let mut wiped = Vec::new();
         for held in &mut self.held {
-            let Set::Images { bound, images } = &held.set else {
+            let Set::Images { bound, images, .. } = &held.set else {
                 continue;
             };
             if let Stands::No(why) = bound.stands(held.slot, now) {

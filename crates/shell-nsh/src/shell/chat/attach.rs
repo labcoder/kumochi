@@ -70,6 +70,12 @@ impl SealImage {
     }
 
     #[cfg(test)]
+    pub(crate) fn file_for_tests(&self) -> String {
+        let name = self.path.file_name().expect("a file");
+        name.to_string_lossy().into_owned()
+    }
+
+    #[cfg(test)]
     pub(crate) fn cancel_for_tests(&self) -> attach::SealCancel {
         self.ask.cancel.clone()
     }

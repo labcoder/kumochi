@@ -26326,20 +26326,20 @@ mod components {
             deliver(&mut c, &rx, id);
         }
 
-        /// Mutation: pass the caller's dialog on as it is.
+        /// Mutations: pass the caller's dialog on as it is; hand over the first file alone.
         #[test]
         fn a_ticket_carries_its_title_types_and_count_and_asks_only_for_files() {
             let (mut c, window) = mounted();
-            let (_backend, _rx) = enable(&mut c);
+            let (backend, rx) = enable(&mut c);
             let images = FileFilter::new("Images", ["png", "jpg"]);
             let asked = OpenDialog::folders()
                 .multiple(true)
                 .title("Choose an image")
                 .filter(images.clone());
             let _entered = c.components.runtime.enter();
-            let pick = pick_paths_for(&window, asked);
+            let mut pick = pick_paths_for(&window, asked);
             c.apply_actions();
-            let (_, request) = file_requests(c.commit().unwrap().items).pop().unwrap();
+            let (id, request) = file_requests(c.commit().unwrap().items).pop().unwrap();
             let FileRequest::OwnedOpen(ticket) = request else {
                 panic!()
             };
@@ -26348,7 +26348,10 @@ mod components {
                 .title("Choose an image")
                 .filter(images);
             assert_eq!(ticket.dialog(), &files);
-            drop(pick);
+            let chosen = vec![note_path("one.png"), note_path("two.png")];
+            (ticket.start(&backend, || panic!()).unwrap()).finish(Ok(Some(chosen.clone())));
+            deliver(&mut c, &rx, id);
+            assert_eq!(poll_once(&mut pick), Poll::Ready(Ok(Some(chosen))));
         }
 
         #[test]
