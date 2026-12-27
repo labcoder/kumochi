@@ -413,7 +413,7 @@ pub(super) fn configure(
     if config.editable && !disabling {
         field.ivars().draft.borrow_mut().taken = false;
     }
-    if !config.editable && !field.holds_submission() {
+    if !config.editable && !(field.holds_submission() && field.allows(Access::Field)) {
         input.cx.unfocus();
         if disabling {
             field.clear();
@@ -564,9 +564,7 @@ define_class!(
         #[unsafe(method(keyDown:))]
         fn key_down(&self, event: &NSEvent) {
             let input = self.editable().or_else(|| {
-                if self.holds_submission()
-                    && matches!(crate::keyboard::named_name(event.keyCode()), Some("Tab" | "Escape"))
-                {
+                if self.submission_key(event.keyCode()) && self.allows(Access::Field) {
                     return self.ivars().cx.input.upgrade();
                 }
                 None
@@ -754,7 +752,11 @@ impl Field {
             && self.ivars().cx.input.upgrade().is_some_and(
                 |input| matches!(input.config.try_borrow(), Ok(config) if !config.editable),
             )
-            && self.allows(Access::Field)
+    }
+
+    fn submission_key(&self, code: u16) -> bool {
+        self.holds_submission()
+            && matches!(crate::keyboard::named_name(code), Some("Tab" | "Escape"))
     }
 
     pub(super) fn editable(&self) -> Option<Rc<InputState>> {
