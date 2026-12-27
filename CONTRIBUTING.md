@@ -44,6 +44,7 @@ The one source in another language is `crates/shell-core/src/platform/macos/clip
 
 The commands are in `AGENTS.md`. CI (`.github/workflows/ci.yml`, Windows) runs fmt, clippy and tests; all must pass.
 - Windows release pair and installer: `cargo xtask package-windows <new-output-dir>` ([prerequisites and outputs](docs/development/release.md#windows-installer)).
+- Mac disk image from an app bundle: `cargo xtask mac-disk-image <Name.app> <new-file.dmg>` ([what it holds and how it's checked](docs/development/mac-disk-image.md)).
 - Cloud runs: `cloud-ci` PRs into main, `batch/**` pushes, manual dispatch, daily main checks.
 - For a labelled PR, changes confined to `crates/shell-nsh/{src,tests}/`, its `theme.json` and `docs/development/shell-nsh.md` run clippy and tests for that crate alone. Formatting and the workspace policy checks still run.
 - CI checks both the PR's diff from the merge base and what the tested merge changes on main. Both old and new paths count on a rename. Shared code, manifests, the lockfile, workflow edits and any other path select the full suite, as do batches, scheduled and manual runs. A failed comparison fails CI rather than skipping checks.
