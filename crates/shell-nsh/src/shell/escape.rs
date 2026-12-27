@@ -212,8 +212,15 @@ impl Shell {
 
     /// The held plain Esc's press: the typing panel's own Esc when it was in front, else the
     /// pop-out's, which never dismisses. After a pending hold, a press on speech from outside
-    /// Kumochi only stops that speech, and one on a pair that's gone does nothing.
+    /// Kumochi only stops that speech, and one on a pair that's gone does nothing. So does one from
+    /// outside that is handled once nothing holds plain Esc any more: it was for what has ended.
     pub(super) fn key_escape(&mut self, owner: SpeechEscapeOwner, now: Instant) {
+        if owner == SpeechEscapeOwner::Outside
+            && !self.hold_takes_escape()
+            && !self.escape_wanted(now)
+        {
+            return;
+        }
         let press = SpeechPress::capture(self.speech.lease, now, owner)
             .filter(|_| !self.hold_takes_escape());
         if let Some(press) = press {
@@ -485,8 +492,9 @@ impl Shell {
             .is_some_and(|open| open.generation() == session.generation())
     }
 
-    /// Asks for plain Esc while a drawing is shown, as D1 holds it, or while Kumo speaks: what the
-    /// presenter shows, or the runs' drawing while the typing panel is open.
+    /// Asks for plain Esc while a question let go waits for its answer, while a drawing is shown, as
+    /// D1 holds it, or while Kumo speaks: what the presenter shows, or the runs' drawing while the
+    /// typing panel is open.
     pub(super) fn escape_settle(&mut self) {
         let ask = if self.escape_wanted(Instant::now()) && !self.plain_escape.failed {
             EscapeAsk::Hold
@@ -499,13 +507,20 @@ impl Shell {
         }
     }
 
-    /// Whether a drawing or Kumo's speech wants plain Esc, held or not.
+    /// Whether a hold whose keys are up still waits for its answer. Until they come up, its own talk
+    /// Esc ends it. Read from the hold each time, so no end of it can forget to give Esc back.
+    pub(super) fn question_waits(&self) -> bool {
+        (self.hold.state.pending.as_ref())
+            .is_some_and(|hold| hold.terminal().is_none() && hold.released().is_some())
+    }
+
+    /// Whether a waiting question, a drawing or Kumo's speech wants plain Esc, held or not.
     fn escape_wanted(&self, now: Instant) -> bool {
-        let speaking = self.speaking(now).is_some();
+        let voice = self.question_waits() || self.speaking(now).is_some();
         let Scenes::Drawn(drawings) = &self.scenes else {
-            return speaking;
+            return voice;
         };
-        speaking
+        voice
             || self.preview_up()
             || drawings.presenter().drawn()
             || (self.chat.runs().drawing() && self.panel().is_some())
@@ -517,16 +532,20 @@ impl Shell {
         self.escape_wanted(now) && !(self.plain_escape.refused || self.plain_escape.failed)
     }
 
-    /// The peek's Esc control while the plain Esc speech or a drawing wants isn't held, because
-    /// plain Esc failed or the system refused it: what a press of it does, `Stop` or `Clear`, as
-    /// [`Self::escape`] decides it for the key, and the connection it is for.
+    /// The peek's Esc control while the plain Esc a waiting question, speech or a drawing wants isn't
+    /// held, because plain Esc failed or the system refused it: what a press of it does, `Stop` or
+    /// `Clear`, as [`Self::escape`] decides it for the key, and the connection it is for.
     /// None while the press would go to something else first.
     pub(super) fn escape_control(&self, now: Instant) -> Option<(Escape, u64)> {
+        if !(self.plain_escape.refused || self.plain_escape.failed) || !self.escape_wanted(now) {
+            return None;
+        }
+        // A waiting question takes the press before anything else.
+        if self.question_waits() {
+            return Some((Escape::Stop, self.pair()));
+        }
         // A stored drawing takes the press, and its row offers Cancel or Hide instead.
-        if !(self.plain_escape.refused || self.plain_escape.failed)
-            || !self.escape_wanted(now)
-            || self.preview_up()
-        {
+        if self.preview_up() {
             return None;
         }
         let EscapeTaker::Panel(_) = self.escape_taker(Panel::Closed, EscapeFrom::Host) else {
@@ -534,6 +553,17 @@ impl Shell {
         };
         Some((self.escape_decision(Panel::Closed, now), self.pair()))
             .filter(|(decision, _)| matches!(decision, Escape::Stop | Escape::Clear))
+    }
+
+    /// The peek's Esc control, or else the working task a hold's warning names: the warning says Esc
+    /// cancels, so the control takes its place where Esc isn't held.
+    pub(super) fn control_or_warning(
+        &self,
+        now: Instant,
+    ) -> (Option<(Escape, u64)>, Option<String>) {
+        let control = self.escape_control(now);
+        let stops = (self.chat.hold_stops()).filter(|_| control.is_none());
+        (control, stops)
     }
 
     /// The connection an Esc control shown now is for, 0 with none.

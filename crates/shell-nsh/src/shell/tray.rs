@@ -428,7 +428,12 @@ impl Shell {
                     self.drain_hold_gave_way(now);
                     let held = self.hold.state.escape_owner();
                     if let Some(held) = held.filter(|held| self.link.hold_stopped(*held)) {
+                        let question = self.question_waits();
                         self.retire_selected_hold(held);
+                        // The Stop shown was that question's, so what else moves stays.
+                        if question {
+                            return None;
+                        }
                     }
                 }
                 if (self.escape_control(now)).is_some_and(|(control, _)| control == shown) {

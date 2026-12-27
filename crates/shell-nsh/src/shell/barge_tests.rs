@@ -252,7 +252,7 @@ fn esc_ends_a_waiting_hold_before_it_closes_an_enlarged_video() {
         speaking.pair(TurnBlock::Open);
         speaking.tick(due + RECHECK);
         assert_eq!(speaking.key_downs(), [], "{owner:?}");
-        speaking.shell.key_escape(owner, due + RECHECK);
+        speaking.shell.key_escape(Panel, due + RECHECK);
         assert_eq!(speaking.shell.chat.expanded(), None, "{owner:?}");
     }
 }
