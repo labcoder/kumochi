@@ -457,15 +457,17 @@ pub(super) fn welcome_connections(
 }
 
 /// Voice reads its own inventory on entry, on a change to the microphone grant and on return
-/// from System Settings. A grant alone says nothing about the device.
+/// from System Settings. A grant alone says nothing about the device. While it shows, focused or
+/// not, a start that opens the saved microphone or fails to has it read again.
 fn refresh_microphone(
     screen: Signal<Screen>,
     shown: impl Fn() -> Option<u64> + 'static,
     refresh: impl Fn(u64) + 'static,
 ) {
     let window = current_window();
+    let shown = computed(shown);
     let watch = computed(move || {
-        let generation = shown()?;
+        let generation = shown.get()?;
         let grant = screen.with(|s| {
             s.grants
                 .rows
@@ -478,8 +480,24 @@ fn refresh_microphone(
         }
         Some((generation, grant))
     });
+    let refresh = Rc::new(refresh);
+    let entered = refresh.clone();
     effect(move || {
         if let Some((generation, _)) = watch.get() {
+            entered(generation);
+        }
+    });
+    let opens = computed(move || {
+        let opens = screen.with(|s| s.voice.as_ref().map(|v| v.microphone.opens));
+        shown.get().zip(opens)
+    });
+    let last = std::cell::Cell::new(None);
+    effect(move || {
+        let now = opens.get();
+        if let (Some((was, before)), Some((generation, opens))) = (last.replace(now), now)
+            && was == generation
+            && before != opens
+        {
             refresh(generation);
         }
     });

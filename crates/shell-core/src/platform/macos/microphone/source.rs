@@ -50,8 +50,10 @@ pub(super) trait Hal {
     fn permission(&self) -> Permission;
     /// The system default input; `Unavailable` when there is none.
     fn default_input(&self) -> Result<AudioObjectID, MicError>;
-    /// The connected input whose UID is `saved`, by the same rule as the Voice settings' list.
-    fn find(&self, saved: &MicrophoneId) -> Result<Option<AudioObjectID>, MicError>;
+    /// The device with this UID; `None` only when Core Audio says there is none.
+    fn translate(&self, uid: &MicrophoneId) -> Result<Option<AudioObjectID>, MicError>;
+    /// Live, not hidden, and with an input stream, as the Voice settings' list requires.
+    fn connected(&self, device: AudioObjectID) -> Result<bool, MicError>;
     fn read(&self, device: AudioObjectID) -> Result<Device, MicError>;
     fn create(&self, device: AudioObjectID, block: &IoBlock) -> Result<Self::Proc, MicError>;
     /// Turns every output stream off and the one input stream on for `proc`, and reads it back.
@@ -90,6 +92,19 @@ fn pin(device: &Device) -> Result<(Pin, Format), MicError> {
         cycle_frames: device.cycle_frames,
     };
     Ok((pin, format))
+}
+
+/// The connected input whose UID is `saved`. A failed read is absence only once Core Audio no
+/// longer knows the UID.
+fn find<H: Hal>(hal: &H, saved: &MicrophoneId) -> Result<Option<AudioObjectID>, MicError> {
+    let Some(device) = hal.translate(saved)? else {
+        return Ok(None);
+    };
+    match hal.connected(device) {
+        Ok(connected) => Ok(connected.then_some(device)),
+        Err(_) if hal.translate(saved)?.is_none() => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 /// Whether the hold may keep opening: neither released nor failed.
@@ -135,7 +150,7 @@ impl<'h, H: Hal> Source<'h, H> {
         admit(hal.permission(), || {
             stream::open_saved(
                 saved,
-                |id| hal.find(id),
+                |id| find(hal, id),
                 || hal.default_input(),
                 |device| Self::open_device(hal, device, token, session),
             )

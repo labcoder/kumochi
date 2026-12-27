@@ -71,6 +71,7 @@ pub(super) struct Fake {
     /// The connected saved input's UID.
     saved: Mutex<Option<&'static str>>,
     unplug_on: Mutex<Option<&'static str>>,
+    fail_after: Mutex<Option<(&'static str, &'static str)>>,
     /// Every device a block was registered on, in order.
     created: Mutex<Vec<AudioObjectID>>,
     token: Generation,
@@ -92,6 +93,7 @@ impl Fake {
             revoke_on: Mutex::new(None),
             saved: Mutex::new(None),
             unplug_on: Mutex::new(None),
+            fail_after: Mutex::new(None),
             created: Mutex::new(Vec::new()),
             token: token.clone(),
             calls: Mutex::new(Vec::new()),
@@ -110,6 +112,11 @@ impl Fake {
     /// Makes every later call named `name` fail `Unavailable`.
     pub(super) fn fail(&self, name: &'static str) {
         lock(&self.failing).push(name);
+    }
+
+    /// Makes every call named `name` fail once one named `earlier` was made.
+    pub(super) fn fail_after(&self, earlier: &'static str, name: &'static str) {
+        *lock(&self.fail_after) = Some((earlier, name));
     }
 
     /// Cancels the hold as the call named `name` returns.
@@ -151,6 +158,11 @@ impl Fake {
         }
         if lock(&self.failing).contains(&name) {
             return Err(MicError::Unavailable);
+        }
+        if let Some((earlier, later)) = *lock(&self.fail_after)
+            && earlier == name
+        {
+            self.fail(later);
         }
         Ok(())
     }
@@ -245,9 +257,13 @@ impl Hal for Fake {
         self.call("default").map(|()| DEVICE)
     }
 
-    fn find(&self, saved: &MicrophoneId) -> Result<Option<AudioObjectID>, MicError> {
-        self.call("find")?;
-        Ok((*lock(&self.saved) == Some(saved.as_str())).then_some(SAVED))
+    fn translate(&self, uid: &MicrophoneId) -> Result<Option<AudioObjectID>, MicError> {
+        self.call("translate")?;
+        Ok((*lock(&self.saved) == Some(uid.as_str())).then_some(SAVED))
+    }
+
+    fn connected(&self, device: AudioObjectID) -> Result<bool, MicError> {
+        self.call_on(device, "connected").map(|()| true)
     }
 
     fn read(&self, device: AudioObjectID) -> Result<Device, MicError> {

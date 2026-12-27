@@ -15,10 +15,10 @@ use objc2_core_audio::{
     kAudioDevicePropertyIOProcStreamUsage, kAudioDevicePropertyIsHidden,
     kAudioDevicePropertyNominalSampleRate, kAudioDevicePropertyStreams,
     kAudioDevicePropertyUsesVariableBufferFrameSizes, kAudioHardwarePropertyDefaultInputDevice,
-    kAudioHardwarePropertyDevices, kAudioObjectPropertyElementMain, kAudioObjectPropertyName,
-    kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyScopeInput,
-    kAudioObjectPropertyScopeOutput, kAudioObjectSystemObject, kAudioObjectUnknown,
-    kAudioStreamPropertyIsActive, kAudioStreamPropertyVirtualFormat,
+    kAudioHardwarePropertyDevices, kAudioHardwarePropertyTranslateUIDToDevice,
+    kAudioObjectPropertyElementMain, kAudioObjectPropertyName, kAudioObjectPropertyScopeGlobal,
+    kAudioObjectPropertyScopeInput, kAudioObjectPropertyScopeOutput, kAudioObjectSystemObject,
+    kAudioObjectUnknown, kAudioStreamPropertyIsActive, kAudioStreamPropertyVirtualFormat,
 };
 use objc2_core_audio_types::AudioStreamBasicDescription;
 use objc2_core_foundation::{CFRetained, CFString};
@@ -72,17 +72,34 @@ fn ok(status: i32) -> Result<(), MicError> {
 
 /// One fixed-size property; a short or failed read is `Unavailable`.
 fn read<T: Plain>(object: AudioObjectID, selector: u32, scope: u32) -> Result<T, MicError> {
+    read_for(object, selector, scope, None)
+}
+
+/// `read`, asked about `uid` for a property that takes one.
+fn read_for<T: Plain>(
+    object: AudioObjectID,
+    selector: u32,
+    scope: u32,
+    uid: Option<&CFString>,
+) -> Result<T, MicError> {
     let address = address(selector, scope);
     let expected = u32::try_from(size_of::<T>()).map_err(|_| MicError::Unavailable)?;
     let mut size = expected;
     let mut value = MaybeUninit::<T>::uninit();
-    // SAFETY: the address and size outlive the call, and `value` has `size` writable bytes.
+    let uid = uid.map(ptr::from_ref);
+    let qualifier = uid
+        .as_ref()
+        .map_or(ptr::null(), |uid| ptr::from_ref(uid).cast());
+    let qualifier_size =
+        u32::try_from(uid.as_ref().map_or(0, size_of_val)).map_err(|_| MicError::Unavailable)?;
+    // SAFETY: the address, size and any qualifier, a pointer to a live string, outlive the call,
+    // and `value` has `size` writable bytes.
     let status = unsafe {
         AudioObjectGetPropertyData(
             object,
             NonNull::from(&address),
-            0,
-            ptr::null(),
+            qualifier_size,
+            qualifier,
             NonNull::from(&mut size),
             NonNull::from(&mut value).cast(),
         )
@@ -265,10 +282,8 @@ impl Hal for CoreAudio {
     }
 
     fn default_input(&self) -> Result<AudioObjectID, MicError> {
-        let system =
-            AudioObjectID::try_from(kAudioObjectSystemObject).map_err(|_| MicError::Unavailable)?;
         let device = read::<u32>(
-            system,
+            system()?,
             kAudioHardwarePropertyDefaultInputDevice,
             kAudioObjectPropertyScopeGlobal,
         )?;
@@ -278,11 +293,19 @@ impl Hal for CoreAudio {
         Ok(device)
     }
 
-    fn find(&self, saved: &MicrophoneId) -> Result<Option<AudioObjectID>, MicError> {
-        Ok(devices()?.into_iter().find(|&device| {
-            string(device, kAudioDevicePropertyDeviceUID).as_deref() == Some(saved.as_str())
-                && connected(device) == Ok(true)
-        }))
+    fn translate(&self, uid: &MicrophoneId) -> Result<Option<AudioObjectID>, MicError> {
+        let uid = CFString::from_str(uid.as_str());
+        let device = read_for::<u32>(
+            system()?,
+            kAudioHardwarePropertyTranslateUIDToDevice,
+            kAudioObjectPropertyScopeGlobal,
+            Some(&uid),
+        )?;
+        Ok((device != kAudioObjectUnknown).then_some(device))
+    }
+
+    fn connected(&self, device: AudioObjectID) -> Result<bool, MicError> {
+        connected(device)
     }
 
     fn read(&self, device: AudioObjectID) -> Result<Device, MicError> {
@@ -359,23 +382,17 @@ impl Hal for CoreAudio {
 /// permission and opens nothing. None when the system's list can't be read; a device that can't
 /// be read, as one unplugged meanwhile, is left out.
 pub(super) fn input_devices() -> Option<Vec<InputDevice>> {
-    Some(
-        devices()
-            .ok()?
-            .into_iter()
-            .filter_map(input_device)
-            .collect(),
-    )
-}
-
-fn devices() -> Result<Vec<AudioObjectID>, MicError> {
-    let system =
-        AudioObjectID::try_from(kAudioObjectSystemObject).map_err(|_| MicError::Unavailable)?;
-    ids(
-        system,
+    let devices = ids(
+        system().ok()?,
         kAudioHardwarePropertyDevices,
         kAudioObjectPropertyScopeGlobal,
     )
+    .ok()?;
+    Some(devices.into_iter().filter_map(input_device).collect())
+}
+
+fn system() -> Result<AudioObjectID, MicError> {
+    AudioObjectID::try_from(kAudioObjectSystemObject).map_err(|_| MicError::Unavailable)
 }
 
 /// Live, not hidden, and with an input stream.
@@ -429,9 +446,10 @@ mod tests {
     use std::thread;
     use std::time::{Duration, Instant};
 
-    use kumochi_protocol::message::GestureId;
+    use kumochi_protocol::message::{GestureId, MicrophoneId};
 
-    use super::{MAX_STREAMS, OFF, ON, Usage, hogged_by_other, stream_count};
+    use super::super::source::Hal as _;
+    use super::{CoreAudio, MAX_STREAMS, OFF, ON, Usage, hogged_by_other, stream_count};
     use crate::platform::microphone::{
         CollectionGate, Finalization, MicError, MicOwner, StopReason, StopReceipt,
     };
@@ -505,7 +523,15 @@ mod tests {
         assert!(!inputs.is_empty(), "this Mac lists an input");
         for input in &inputs {
             assert!(!input.uid.is_empty() && !input.name.trim().is_empty());
+            let uid = MicrophoneId::new(&input.uid).unwrap();
+            let device = CoreAudio.translate(&uid).expect("the lookup reads");
+            assert_eq!(
+                CoreAudio.connected(device.expect("a listed input")),
+                Ok(true)
+            );
         }
+        let absent = MicrophoneId::new("kumochi-test-no-such-input").unwrap();
+        assert_eq!(CoreAudio.translate(&absent), Ok(None));
     }
 
     /// N1 in the Mac voice design: a one-second hold on the real default input.

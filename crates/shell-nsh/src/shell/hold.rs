@@ -838,6 +838,7 @@ impl Shell {
         };
         #[cfg(not(test))]
         let started = MicOwner::start_reserved(reserved, session.alive());
+        self.microphone_opened();
         let mic = match started {
             Ok(mic) => mic,
             Err(reason) => return self.hold_source(SourceEvent::Started(Err(reason)), now),
@@ -874,7 +875,10 @@ impl Shell {
                         self.hold.mic = Some(started);
                         self.hold_collect(now);
                     }
-                    None => self.hold_join(started),
+                    None => {
+                        self.microphone_opened();
+                        self.hold_join(started);
+                    }
                 }
             }
             MicEvent::NearLimit(watch, alive, stamp) => {

@@ -61,6 +61,8 @@ pub(crate) struct MicrophoneView {
     pub(crate) failed: bool,
     /// This system's capture can run a check; listing a microphone doesn't prove it.
     pub(crate) captures: bool,
+    /// Grows as a start opens a saved microphone or fails to, for the row to list them again.
+    pub(crate) opens: u64,
 }
 
 impl MicrophoneView {
@@ -163,6 +165,7 @@ pub(super) struct Devices {
     launching: Option<(u64, Admission)>,
     failed: bool,
     captures: bool,
+    opens: u64,
 }
 
 impl Devices {
@@ -443,6 +446,14 @@ impl Shell {
             refused: self.prefs.microphone_error().cloned(),
             failed: self.devices.failed,
             captures: self.devices.captures,
+            opens: self.devices.opens,
+        }
+    }
+
+    /// A start opened the saved microphone or failed to: a row on show may be out of date.
+    pub(super) fn microphone_opened(&mut self) {
+        if self.saved_microphone().is_some() {
+            self.devices.opens += 1;
         }
     }
 

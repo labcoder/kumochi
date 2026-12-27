@@ -252,6 +252,33 @@ fn a_hold_opens_the_microphone_saved_when_it_starts() {
     }
 }
 
+/// A hold has the Voice row read its list again as it starts a saved microphone and when that never
+/// runs, and never for the system default. Mutations: skip either; count whatever the choice.
+#[test]
+fn a_hold_asks_for_a_fresh_list_only_with_a_saved_microphone() {
+    for (microphone, starts, fails) in [(Some("usb"), 1, 2), (None, 0, 0)] {
+        let now = Instant::now();
+        let (mut shell, _heard) = ready(now, saved(microphone));
+        warm(&mut shell, G1, now);
+        recognize(&mut shell, G1, None, now);
+        assert_eq!(shell.microphone_view().opens, 0, "not before it opens");
+        shell.hold.start = Some(Box::new(|reserved, alive| {
+            MicOwner::start_reserved_with_for_tests(reserved, alive, |_, _, _, _| {
+                Err(MicError::Unavailable)
+            })
+        }));
+        shell.apply(LinkEvent::VoiceHold {
+            generation: 1,
+            gesture: G1,
+            status: HoldStatus::Admitted,
+        });
+        shell.native(NativeEvent::Tick, now);
+        assert_eq!(shell.microphone_view().opens, starts);
+        shell.native(NativeEvent::Mic(MicEvent::Running(G1, None)), now);
+        assert_eq!(shell.microphone_view().opens, fails);
+    }
+}
+
 /// The brain admits the hold, and its microphone can't start: the Esc goes back, the gate and
 /// inhibit retire, and the brain hears the hold stopped. Mutation: leave the refused start's steps
 /// unapplied.

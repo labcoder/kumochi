@@ -36,14 +36,20 @@ flowchart TD
 ```
 
 - **Connected** means what the Voice row lists: on Windows an endpoint `GetDevice` knows by ID and
-  reports active, on the Mac a live, visible input with that UID. The row says when the saved one
-  isn't connected, as of the last time it read the list.
+  reports active, on the Mac a live, visible input that Core Audio's UID translation finds. The row
+  says when the saved one isn't connected, as of the last time it read the list: as Voice opens, and
+  while it shows, each time a start opens a saved microphone or fails to (`MicrophoneView::opens`).
+- **A failed read isn't absence.** On the Mac, a device whose state can't be read is asked for by UID
+  once more, and only Core Audio's unknown object means it left. The row leaves such a device out,
+  so it can say "Not connected" of one whose hold then ends.
 - **System default** is the default communications input on Windows and the system default input on
   the Mac.
 - **A connected microphone that won't open ends the hold,** whether it's busy, in an unsupported
-  format or refused. So does a list that can't be read, a cancel or an unconfirmed teardown.
-- One start opens at most two devices, and the first is closed before the second opens. Once a
-  stream is open, losing its device ends the hold.
+  format or refused. So does a lookup that fails, a cancel or an unconfirmed teardown.
+- One start opens at most two devices, and the first is closed before the second opens. A device
+  lost after it was opened, even before sound starts, ends that hold, and the next one falls back.
+- The row shows the choice for the next start; changing it during a hold or a check doesn't move the
+  open one.
 
 ## Handoff
 

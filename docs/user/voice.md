@@ -48,7 +48,8 @@ Windows reports a privacy block, the page links to Windows microphone settings.
 
 Holding to talk and **Check microphone** use the microphone you chose. If it isn't connected, Kumo
 uses the system default and the row says so. If it's connected but can't be opened, the recording
-ends rather than switch to another microphone.
+ends rather than switch to another microphone. The row shows the choice for the next start: changing
+it while Kumo listens leaves the open microphone as it is.
 
 For speech input, **Free memory when idle** lets you keep its model warm or unload it after 15 idle minutes or
 an idle hour. The policy takes effect only after

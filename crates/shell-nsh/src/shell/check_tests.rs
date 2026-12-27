@@ -13,20 +13,24 @@ use kumochi_shell_core::onboarding::Welcome;
 use kumochi_shell_core::platform::microphone::{
     Finalization, Generation, MicError, MicOwner, Mode, Running,
 };
+use kumochi_shell_core::settings::{MicrophoneAccess, MicrophoneDevice};
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::voice::Stamp;
+use nsh_core::desktop::WindowState;
+use nsh_core::element::{Component, Environment, IntoElement, NoEvent, Root, Scope, signal};
+use nsh_core::{ApproxTextEngine, Core, MountItem, Points, Size};
 
 use super::super::capture_tests::connected;
 use super::super::erase_tests::microphone_check_ticket;
 use super::super::hold::Start;
 use super::super::hold::tests::{asked, saved};
 use super::super::tests::settings_at;
-use super::super::voice_settings::Observation;
+use super::super::voice_settings::{Observation, Work};
 use super::super::{HoldKey, NativeEvent, Next, Owed, Page, Shell};
 use super::{CheckEvent, CheckView};
 use crate::platform::check_source::CheckAsk;
-use crate::platform::erase::Press;
-use crate::platform::settings_view::VoicePress;
+use crate::platform::erase::{Press, Screen};
+use crate::platform::settings_view::{self, VoicePress};
 use crate::platform::welcome_view::WelcomeInput;
 
 /// A connected shell on Welcome's Voice step, its microphone available.
@@ -311,6 +315,183 @@ fn the_check_opens_the_saved_microphone() {
         let opened = asked.try_recv().expect("the microphone started");
         assert_eq!(opened.as_ref().map(MicrophoneId::as_str), microphone);
     }
+}
+
+/// Welcome's Voice page over a live shell: the shell's screens go in, the row's presses come back,
+/// and each list it asks for is answered with `connected`.
+struct Row {
+    core: Core<ApproxTextEngine>,
+    screens: async_channel::Sender<Screen>,
+    presses: async_channel::Receiver<VoicePress>,
+    items: Vec<MountItem>,
+    connected: bool,
+    reads: usize,
+}
+
+impl Row {
+    fn mount(shell: &mut Shell, connected: bool) -> Self {
+        shell.erase_screen();
+        let (screens, shown) = async_channel::unbounded();
+        let (pressed, presses) = async_channel::unbounded();
+        PAGE.set(Some((shell.screen.clone(), shown, pressed)));
+        let mut core = Core::new(ApproxTextEngine, Size::new(Points(440.0), Points(660.0)));
+        let mut focused = WindowState::default();
+        focused.visible = true;
+        focused.focused = true;
+        core.set_environment(Environment {
+            window_state: Some(focused),
+            ..Environment::default()
+        });
+        core.mount_root(&Root::new::<VoicePage>(|| ()));
+        let items = core.commit().expect("the page mounted").items;
+        Self {
+            core,
+            screens,
+            presses,
+            items,
+            connected,
+            reads: 0,
+        }
+    }
+
+    /// Runs the page and the shell until neither asks for more: the saved row's line.
+    fn settle(&mut self, shell: &mut Shell, now: Instant) -> String {
+        loop {
+            shell.erase_screen();
+            self.screens.try_send(shell.screen.clone()).expect("open");
+            self.core.run_component_tasks();
+            self.items
+                .extend(self.core.commit().into_iter().flat_map(|batch| batch.items));
+            while let Ok(voice) = self.presses.try_recv() {
+                press(shell, voice, now);
+            }
+            let ticket = shell.owed.iter().find_map(|owed| match owed {
+                Owed::Next(Next::Microphone(Work::Observe(ticket))) => Some(*ticket),
+                _ => None,
+            });
+            let Some(ticket) = ticket else { break };
+            shell
+                .owed
+                .retain(|owed| !matches!(owed, Owed::Next(Next::Microphone(_))));
+            self.reads += 1;
+            shell.microphone_observed(ticket, listed(self.connected));
+        }
+        let lines = [
+            Text::VoiceMicrophoneHelp,
+            Text::VoiceMicrophoneSelectedUnavailable,
+        ]
+        .map(|line| crate::words::catalog().get(line));
+        let shown = self.items.iter().rev().find_map(|item| match item {
+            MountItem::Text { text, .. } => lines.iter().find(|line| text.text == **line).cloned(),
+            _ => None,
+        });
+        shown.expect("the row has a line").to_string()
+    }
+}
+
+type Wires = (
+    Screen,
+    async_channel::Receiver<Screen>,
+    async_channel::Sender<VoicePress>,
+);
+
+thread_local! {
+    static PAGE: Cell<Option<Wires>> = const { Cell::new(None) };
+}
+
+struct VoicePage;
+
+impl Component for VoicePage {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        let (first, shown, pressed) = PAGE.take().expect("a page");
+        let screen = signal(first);
+        nsh_core::element::spawn(async move {
+            while let Ok(next) = shown.recv().await {
+                screen.set(next);
+            }
+        });
+        settings_view::welcome_voice(
+            screen,
+            || true,
+            move |press| pressed.try_send(press).expect("open"),
+        )
+    }
+}
+
+/// The devices listed, the saved one among them or not.
+fn listed(connected: bool) -> Observation {
+    let device = |id: &str| MicrophoneDevice {
+        id: MicrophoneId::new(id).expect("a valid id"),
+        name: id.to_owned(),
+    };
+    let devices = if connected {
+        vec![device("built-in"), device("usb")]
+    } else {
+        vec![device("built-in")]
+    };
+    Observation::Available {
+        devices: devices.into(),
+        access: MicrophoneAccess::Allowed,
+    }
+}
+
+/// With the Voice page open, a check brings the row's line up to date as the saved microphone
+/// starts to open and again when that fails, both ways; the system default reads no list.
+/// Mutations: ask at neither moment, or at one; ask whatever the choice.
+#[test]
+fn a_check_brings_the_saved_microphone_s_line_up_to_date() {
+    let line = |connected| {
+        crate::words::catalog()
+            .get(if connected {
+                Text::VoiceMicrophoneHelp
+            } else {
+                Text::VoiceMicrophoneSelectedUnavailable
+            })
+            .to_string()
+    };
+    let choose = |shell: &mut Shell, microphone| {
+        let mut settings = saved(microphone);
+        let LinkEvent::Settings { view, .. } = &mut settings else {
+            unreachable!("the fixture sends settings")
+        };
+        view.onboarded = false;
+        shell.apply(settings);
+    };
+    for before in [true, false] {
+        let now = Instant::now();
+        let mut shell = welcome_voice(now);
+        choose(&mut shell, Some("usb"));
+        let mut row = Row::mount(&mut shell, before);
+        assert_eq!(row.settle(&mut shell, now), line(before));
+
+        row.connected = !before;
+        assert_eq!(row.settle(&mut shell, now), line(before), "nothing watches");
+        shell.check.start = Some(scripted());
+        press(&mut shell, VoicePress::CheckMicrophone, now);
+        assert_eq!(row.settle(&mut shell, now), line(!before), "as it opens");
+
+        row.connected = before;
+        let gesture = shell.check.check.gesture().expect("the check opens");
+        shell.native(NativeEvent::Check(CheckEvent::Running(gesture, None)), now);
+        assert_eq!(row.settle(&mut shell, now), line(before), "as it fails");
+    }
+
+    let now = Instant::now();
+    let mut shell = welcome_voice(now);
+    choose(&mut shell, None);
+    let mut row = Row::mount(&mut shell, true);
+    row.settle(&mut shell, now);
+    assert_eq!(row.reads, 1, "as the page opens");
+    shell.check.start = Some(scripted());
+    press(&mut shell, VoicePress::CheckMicrophone, now);
+    row.settle(&mut shell, now);
+    let gesture = shell.check.check.gesture().expect("the check opens");
+    shell.native(NativeEvent::Check(CheckEvent::Running(gesture, None)), now);
+    row.settle(&mut shell, now);
+    assert_eq!(row.reads, 1, "the system default asks for none");
 }
 
 /// Opening the check stops the sample, so Kumo's light never follows Kumo's own voice, and

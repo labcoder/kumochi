@@ -312,7 +312,10 @@ fn a_connected_saved_input_is_the_one_opened_and_the_default_is_never_asked_for(
     hal.connect("usb");
     let source = Source::open(&hal, Some(&usb()), &token, &session).unwrap();
     assert_eq!(hal.created(), [SAVED]);
-    assert_eq!(hal.calls(), ["find", "read", "create", "usage"]);
+    assert_eq!(
+        hal.calls(),
+        ["translate", "connected", "read", "create", "usage"]
+    );
     assert_eq!(source.check(), Ok(()));
 }
 
@@ -325,7 +328,7 @@ fn a_saved_input_that_is_gone_or_leaves_while_opening_takes_the_default() {
     hal.connect("another");
     let source = Source::open(&hal, Some(&usb()), &token, &session).unwrap();
     assert_eq!(hal.created(), [DEVICE]);
-    assert_eq!(hal.calls(), [&["find"], &OPENED[..]].concat());
+    assert_eq!(hal.calls(), [&["translate"], &OPENED[..]].concat());
     assert_eq!(source.check(), Ok(()));
 
     let (_gate, token, session) = hold();
@@ -334,7 +337,15 @@ fn a_saved_input_that_is_gone_or_leaves_while_opening_takes_the_default() {
     hal.unplug_on("usage");
     let source = Source::open(&hal, Some(&usb()), &token, &session).unwrap();
     assert_eq!(hal.created(), [SAVED, DEVICE]);
-    let left = ["find", "read", "create", "usage", "destroy", "find"];
+    let left = [
+        "translate",
+        "connected",
+        "read",
+        "create",
+        "usage",
+        "destroy",
+        "translate",
+    ];
     assert_eq!(hal.calls(), [&left[..], &OPENED[..]].concat());
     assert_eq!(source.check(), Ok(()));
 }
@@ -375,4 +386,46 @@ fn a_connected_saved_input_that_fails_to_open_never_takes_the_default() {
         );
         assert!(!hal.calls().contains(&"default"), "{why}");
     }
+}
+
+/// Only Core Audio not knowing the UID proves a saved input gone. Mutations: take a failed read for
+/// absence, at the first look or the one after a busy open; end the hold of one that did leave.
+#[test]
+fn a_saved_input_that_cannot_be_read_never_takes_the_default_unless_it_left() {
+    for failing in ["translate", "connected"] {
+        let (_gate, token, session) = hold();
+        let hal = Fake::new(&token);
+        hal.connect("usb");
+        hal.fail(failing);
+        assert_eq!(
+            Source::open(&hal, Some(&usb()), &token, &session).err(),
+            Some(MicError::Unavailable),
+            "{failing} at first"
+        );
+        let calls = hal.calls();
+        assert!(!calls.contains(&"read") && !calls.contains(&"default"));
+
+        let (_gate, token, session) = hold();
+        let hal = Fake::new(&token);
+        hal.connect("usb");
+        hal.change(|device| device.hogged = true);
+        hal.fail_after("read", failing);
+        assert_eq!(
+            Source::open(&hal, Some(&usb()), &token, &session).err(),
+            Some(MicError::Unavailable),
+            "{failing} after a busy open"
+        );
+        let calls = hal.calls();
+        assert_eq!(calls.iter().filter(|call| **call == failing).count(), 2);
+        assert!(!calls.contains(&"default"), "{failing}");
+    }
+
+    let (_gate, token, session) = hold();
+    let hal = Fake::new(&token);
+    hal.connect("usb");
+    hal.unplug_on("connected");
+    let source = Source::open(&hal, Some(&usb()), &token, &session).unwrap();
+    let left = ["translate", "connected", "translate"];
+    assert_eq!(hal.calls(), [&left[..], &OPENED[..]].concat());
+    assert_eq!(source.check(), Ok(()));
 }
