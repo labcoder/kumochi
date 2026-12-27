@@ -3033,7 +3033,7 @@ impl Saving {
         self.show_local();
     }
 
-    fn list_ollama(&mut self, installed: bool) {
+    fn list_ollama(&mut self, state: kumochi_protocol::message::OllamaFile) {
         use kumochi_protocol::message::{
             LocalModelList, LocalModelRow, OllamaCatalog, OllamaFile, OllamaModel, OllamaReply,
         };
@@ -3049,15 +3049,11 @@ impl Saving {
             remote: false,
             tier: Some(file.tier()),
         };
+        let installed = state != OllamaFile::Missing;
         let list = LocalModelList {
             rows: installed.then_some(row).into_iter().collect(),
             more: false,
             memory: Memory::Unknown,
-        };
-        let state = if installed {
-            OllamaFile::Known
-        } else {
-            OllamaFile::Missing
         };
         let files = OllamaCatalog::Ready([state, OllamaFile::Missing]);
         self.prefs
@@ -3092,7 +3088,7 @@ impl Saving {
 
 #[test]
 fn a_finished_ollama_download_passes_focus_to_its_radio_only_from_its_button() {
-    use kumochi_protocol::message::{ModelInfo, OllamaModel, PullState};
+    use kumochi_protocol::message::{ModelInfo, OllamaFile, OllamaModel, PullState};
 
     for focused in [true, false] {
         let mut page = Saving::open(Section::Models, 520.0, 2.0);
@@ -3105,7 +3101,7 @@ fn a_finished_ollama_download_passes_focus_to_its_radio_only_from_its_button() {
             }],
         );
         page.send_local(LocalPress::Discover);
-        page.list_ollama(false);
+        page.list_ollama(OllamaFile::Missing);
         let name = "LFM3-VL 2B · Recommended";
         let button = page
             .named(AccessibilityRole::Button, &format!("{name}, Download"))
@@ -3117,7 +3113,7 @@ fn a_finished_ollama_download_passes_focus_to_its_radio_only_from_its_button() {
         page.progress(PullState::Finished);
         assert_eq!(page.page.takes_focus(button), focused);
         assert_eq!(page.press_local(button), []);
-        page.list_ollama(true);
+        page.list_ollama(OllamaFile::Known);
         page.page.core.run_frame(nsh_core::time::now());
         page.page.settle();
         let radio = page.named(AccessibilityRole::Radio, name).0;
@@ -3136,13 +3132,13 @@ fn a_finished_ollama_download_passes_focus_to_its_radio_only_from_its_button() {
 
 #[test]
 fn the_ollama_download_keeps_its_keyboard_control_through_progress_and_retry() {
-    use kumochi_protocol::message::{OllamaModel, PullState};
+    use kumochi_protocol::message::{OllamaFile, OllamaModel, PullState};
 
     let model = OllamaModel::Light;
     for scale in [1.0, 2.0] {
         let mut page = Saving::open(Section::Models, 520.0, scale);
         page.send_local(LocalPress::Discover);
-        page.list_ollama(false);
+        page.list_ollama(OllamaFile::Missing);
         let name = |verb: &str| format!("LFM3-VL 2B · Recommended, {verb}");
         let button = page.named(AccessibilityRole::Button, &name("Download")).0;
         let check = |page: &Saving, verb: &str| {
@@ -3184,7 +3180,7 @@ fn the_ollama_download_keeps_its_keyboard_control_through_progress_and_retry() {
         page.send_local(LocalPress::Download(model));
         page.progress(PullState::Finished);
         check(&page, "Cancel");
-        page.list_ollama(true);
+        page.list_ollama(OllamaFile::Known);
         check(&page, "Use for Chat");
         let faults = page.page.faults();
         assert!(faults.is_empty(), "{faults:?}");
@@ -3210,7 +3206,7 @@ fn check_chat_retry(page: &mut Saving, button: NodeId) {
     page.prefs.error(ErrorKey::SettingsRefused.into());
     page.prefs.set_view(page.kept.clone(), Update::Answer);
     page.show_local();
-    assert_eq!(page.press_local(button), [press.clone()]);
+    assert_eq!(page.press_local(button), std::slice::from_ref(&press));
     page.send_local(press.clone());
     waiting(page);
     let server = LocalServer {
@@ -3233,7 +3229,7 @@ fn check_chat_retry(page: &mut Saving, button: NodeId) {
         LocalServerState::Unavailable(ErrorKey::LocalNotAnswering.into()),
     );
     assert!(page.words().contains(&catalog().get(Text::Retry)));
-    assert_eq!(page.press_local(button), [press.clone()]);
+    assert_eq!(page.press_local(button), std::slice::from_ref(&press));
     page.send_local(press);
     waiting(page);
     let slug = ModelSlug::new("local").unwrap();

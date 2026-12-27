@@ -454,7 +454,7 @@ fn announcement(read: impl Fn() -> Option<Text> + 'static) -> impl IntoElement {
     view()
         .accessibility_live_region(|| LiveRegion::Polite)
         .child(caption(move || {
-            text.get().map(|t| catalog().get(t)).unwrap_or_default()
+            text.get().map_or_default(|t| catalog().get(t))
         }))
 }
 
