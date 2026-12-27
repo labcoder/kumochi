@@ -383,7 +383,7 @@ impl Coordinator {
                     crate::connections::model::error::Failure::Withheld
                 ) | crate::engines::EngineFailure::Anthropic(
                     crate::connections::anthropic::error::Failure::Withheld
-                )
+                ) | EngineFailure::Local(Local::Withheld)
             )
         );
         if withheld

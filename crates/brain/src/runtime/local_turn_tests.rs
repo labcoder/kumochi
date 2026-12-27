@@ -225,6 +225,8 @@ async fn stopping_a_model_that_is_still_loading_lets_an_erase_go_ahead() {
 struct Ollama {
     /// What `/v1/models` and `/api/tags` say of its one model.
     entries: [Mutex<String>; 2],
+    shown: Mutex<String>,
+    refuse: Mutex<bool>,
     /// The next turn's answer, and what `/api/tags` says from then on.
     calls: Mutex<Option<[String; 2]>>,
     /// Every turn that offers the drawing tool is answered with a call that draws nothing.
@@ -261,6 +263,8 @@ fn ollama(listener: TcpListener, loaded: u32, entries: [&str; 2]) -> Arc<Ollama>
     let model = listed_id(entries[0]);
     let server = Arc::new(Ollama {
         entries: entries.map(|entry| Mutex::new(entry.to_owned())),
+        shown: Mutex::new(r#"{"thinking":{"values":[false,true],"default":true}}"#.into()),
+        refuse: Mutex::default(),
         calls: Mutex::default(),
         insists: Mutex::default(),
         loaded: Mutex::new(loaded),
@@ -282,7 +286,12 @@ fn ollama(listener: TcpListener, loaded: u32, entries: [&str; 2]) -> Arc<Ollama>
                 .map(|entry| entry.lock().expect("kept").clone());
             let here = format!(r#""model":"{model}:local""#);
             let gone = request.contains(&here) && tagged.contains("remote_");
-            let status = if gone { "404 Not Found" } else { "200 OK" };
+            let refused = request.starts_with("POST /v1/") && *kept.refuse.lock().expect("kept");
+            let status = if gone || refused {
+                "404 Not Found"
+            } else {
+                "200 OK"
+            };
             let (kind, body) = if request.starts_with("GET /v1/models ") {
                 ("application/json", format!(r#"{{"data":[{listed}]}}"#))
             } else if request.starts_with("GET /api/tags ") {
@@ -295,8 +304,7 @@ fn ollama(listener: TcpListener, loaded: u32, entries: [&str; 2]) -> Arc<Ollama>
             } else if request.starts_with("GET /api/version ") {
                 ("application/json", r#"{"version":"0.40.19"}"#.to_owned())
             } else if request.starts_with("POST /api/show ") {
-                let shown = r#"{"thinking":{"values":[false,true],"default":true}}"#;
-                ("application/json", shown.to_owned())
+                ("application/json", kept.shown.lock().expect("kept").clone())
             } else if request.starts_with("POST /api/chat ") {
                 if let Some(loading) = kept.loading.lock().expect("kept").take() {
                     kept.asked.lock().expect("kept").push(request);
@@ -333,6 +341,257 @@ fn turns(server: &Ollama) -> Vec<String> {
         .iter()
         .filter(|request| request.starts_with("POST /v1/"));
     turns.cloned().collect()
+}
+
+const SCREEN: &[u8] = b"\xff\xd8\xfflocal-hold-picture-93\xff\xd9";
+const VISION: &str = r#"{"capabilities":["completion","vision"]}"#;
+
+async fn screen_turn(brain: &mut Brain) -> bool {
+    use crate::context::{Origin, Screen, ScreenClass};
+    use crate::coordinator::{Effect, HoldKey};
+    use crate::runtime::screen_gate::{Consent, picture_gate};
+    use kumochi_protocol::message::{GestureId, ScreenHolds, ScreenOff};
+
+    let key = HoldKey {
+        epoch: 0,
+        gesture: GestureId(1),
+    };
+    let read = brain
+        .coordinator
+        .prepare_hold(
+            key,
+            Some(TASK),
+            1,
+            brain.snapshot(Origin::Kumo),
+            Arc::default(),
+        )
+        .expect("admit");
+    brain.apply(vec![Effect::Store(read)], None).expect("read");
+    let Some(Input::HoldPrepared {
+        result: Ok(hold), ..
+    }) = timeout(PATIENCE, brain.inputs.recv())
+        .await
+        .expect("snapshot")
+    else {
+        panic!("held turn not prepared");
+    };
+    let choice = hold.defaults.choice.as_ref().expect("pinned");
+    let offer = picture_gate(
+        &brain.coordinator,
+        Some((choice.connection, &choice.model)),
+        true,
+        Consent::Standing,
+    );
+    let screen = match offer {
+        ScreenHolds::On { .. } => {
+            let image = crate::screen::ScreenContext::fixture(SCREEN);
+            let geometry = image.geometry();
+            Screen::Picture(image.into_jpeg(), None, geometry)
+        }
+        ScreenHolds::Off(ScreenOff::ModelCantSee) => {
+            Screen::PictureNotIncluded(ScreenClass::ModelCantSee)
+        }
+        other => panic!("unexpected offer: {other:?}"),
+    };
+    let offered = screen.is_picture();
+    let effects = brain
+        .coordinator
+        .submit_hold(hold, "read this".into(), Some(screen))
+        .expect("submit");
+    brain.apply(effects, None).expect("start");
+    offered
+}
+
+async fn ask_again_without_the_screen(
+    brain: &mut Brain,
+    scratch: &Scratch,
+    server: &Ollama,
+    case: &str,
+) {
+    use kumochi_protocol::message::{HeldScreen, PageEventKind};
+
+    let (rows, _) = Store::open(&scratch.db())
+        .unwrap()
+        .pages()
+        .events_page(TASK, None, 9)
+        .unwrap();
+    let first = rows.iter().find(|row| row.text == "read this").unwrap();
+    assert_eq!(
+        first.kind,
+        PageEventKind::FailedHeldTurn {
+            screen: HeldScreen::Screen
+        }
+    );
+    assert_eq!(
+        rows.iter()
+            .any(|row| row.kind == PageEventKind::AssistantText && row.text == "half"),
+        case == "cut"
+    );
+    let again = Input::Repeat {
+        turn: 2,
+        thread: TASK,
+        event: first.id,
+        how: RepeatHow::AskAgain,
+        working: None,
+        sent_on: None,
+    };
+    *server.refuse.lock().unwrap() = false;
+    taken(brain, scratch, again).await;
+    let asked = turns(server);
+    assert_eq!(asked.len(), 2);
+    assert!(asked[1].contains("read this") && !asked[1].contains("image_url"));
+}
+
+async fn screenshot_server(
+    scratch: &Scratch,
+    case: &str,
+    shown: &str,
+) -> (Brain, Arc<Ollama>, LoopbackEndpoint, TcpListener) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let other = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("old listener");
+    let address = listener.local_addr().expect("address");
+    let endpoint = LoopbackEndpoint::for_tests(&address.to_string());
+    let yes = if case == "other-port" {
+        other.local_addr().expect("old")
+    } else {
+        address
+    };
+    let model = if case == "other-model" {
+        "previous"
+    } else {
+        "m"
+    };
+    let grant = format!(r#"pictures = {{ endpoint = "{yes}", model = "{model}" }}"#);
+    let [listed, tagged] = &entries("m");
+    let server = ollama(listener, 32_768, [listed, tagged]);
+    *server.shown.lock().unwrap() = shown.into();
+    let mut brain = started(
+        scratch,
+        endpoint,
+        ["m", "m"],
+        if case == "no" { "" } else { &grant },
+    );
+    checked(&mut brain).await;
+    (brain, server, endpoint, other)
+}
+
+#[tokio::test]
+async fn a_local_model_that_turns_remote_after_consent_gets_neither_words_nor_screenshot() {
+    let scratch = Scratch::new("local-screen-remote");
+    let (mut brain, server, _, _) = screenshot_server(&scratch, "allowed", VISION).await;
+    *server.entries[1].lock().unwrap() = r#"{"model":"m","remote_model":"remote"}"#.into();
+    assert!(screen_turn(&mut brain).await);
+    ends(&mut brain, &scratch, "failed", 1).await;
+    assert_eq!(turns(&server), Vec::<String>::new());
+    assert_eq!(
+        count(
+            &scratch,
+            "SELECT count(*) FROM runs WHERE screen = 'unsent'"
+        ),
+        1
+    );
+    let asked = server.asked.lock().unwrap().clone();
+    assert!(asked.last().unwrap().starts_with("GET /api/tags "));
+    assert!(!asked.iter().any(|request| request.contains("read this")
+        || test_support::has_picture_marker(request.as_bytes(), SCREEN)));
+    brain.close().await;
+}
+
+#[tokio::test]
+async fn a_local_screenshot_requires_a_matching_yes_and_two_positive_vision_checks() {
+    for (case, shown, recheck, offered, sent) in [
+        ("allowed", VISION, VISION, true, true),
+        ("no", VISION, VISION, false, false),
+        ("other-model", VISION, VISION, false, false),
+        ("other-port", VISION, VISION, false, false),
+        ("silent", "{}", VISION, false, false),
+        ("malformed", r#"[null,["vision"]]"#, VISION, false, false),
+        (
+            "duplicate",
+            r#"{"capabilities":["vision"],"capabilities":[]}"#,
+            VISION,
+            false,
+            false,
+        ),
+        (
+            "text",
+            r#"{"capabilities":["completion"]}"#,
+            VISION,
+            false,
+            false,
+        ),
+        ("lost", VISION, "{}", true, false),
+        ("unreadable", VISION, "{", true, false),
+        ("refused", VISION, VISION, true, true),
+        ("cut", VISION, VISION, true, true),
+    ] {
+        let scratch = Scratch::new(&format!("local-screen-{case}"));
+        let (mut brain, server, endpoint, other) = screenshot_server(&scratch, case, shown).await;
+        *server.shown.lock().unwrap() = recheck.into();
+        *server.refuse.lock().unwrap() = case == "refused";
+        if case == "cut" {
+            let partial =
+                "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"half\"}}]}\n\n";
+            *server.calls.lock().unwrap() = Some([partial.into(), entries("m")[1].clone()]);
+        }
+        assert_eq!(screen_turn(&mut brain).await, offered, "{case}");
+        let failure = matches!(case, "refused" | "cut");
+        ends(
+            &mut brain,
+            &scratch,
+            if failure { "failed" } else { "done" },
+            1,
+        )
+        .await;
+        let asked = turns(&server);
+        assert_eq!(asked.len(), 1, "{case}");
+        assert_eq!(
+            asked[0].matches("data:image/jpeg;base64,").count(),
+            usize::from(sent),
+            "{case}"
+        );
+        assert!(asked[0].contains(r#""model":"m:local""#) && asked[0].contains("read this"));
+        assert_eq!(
+            test_support::has_picture_marker(asked[0].as_bytes(), SCREEN),
+            sent,
+            "{case}"
+        );
+        assert_eq!(
+            asked[0].contains("The screen was not included"),
+            !sent,
+            "{case}"
+        );
+        let kept = if sent { "screen" } else { "model_cant_see" };
+        assert_eq!(
+            count(
+                &scratch,
+                &format!("SELECT count(*) FROM runs WHERE screen = '{kept}'")
+            ),
+            1,
+            "{case}"
+        );
+        if case == "other-port" {
+            assert!(timeout(QUIET, other.accept()).await.is_err());
+        }
+        if failure {
+            ask_again_without_the_screen(&mut brain, &scratch, &server, case).await;
+        }
+        if offered && !sent {
+            let model = named(endpoint, &id("m")).slug;
+            assert!(
+                !brain
+                    .coordinator
+                    .takes_pictures(ConnectionKind::LocalChat, &model)
+            );
+        }
+        brain.close().await;
+        assert!(!test_support::fixture_has_picture_marker(
+            scratch.dir(),
+            SCREEN
+        ));
+    }
 }
 
 /// A brain whose task's server, [`ollama`], has been checked.
@@ -449,7 +708,9 @@ async fn the_first_turn_already_fits_the_context_the_model_is_loaded_with() {
         answered(&mut brain, &scratch, 1, &"x".repeat(length)).await;
         answered(&mut brain, &scratch, 2, "second").await;
         let order = asked.asked.lock().expect("kept").clone();
-        let load = order.iter().find(|asked| asked.starts_with("POST /api/"));
+        let load = order
+            .iter()
+            .find(|asked| asked.starts_with("POST /api/chat "));
         let (_, load) = load
             .expect("a load")
             .split_once("\r\n\r\n")
@@ -465,6 +726,8 @@ async fn the_first_turn_already_fits_the_context_the_model_is_loaded_with() {
             [
                 "GET /v1/models HTTP/1.1",
                 "GET /api/version HTTP/1.1",
+                "GET /api/tags HTTP/1.1",
+                "POST /api/show HTTP/1.1",
                 "GET /api/tags HTTP/1.1",
                 "GET /api/ps HTTP/1.1",
                 "POST /api/chat HTTP/1.1",
@@ -595,8 +858,8 @@ async fn a_listed_size_is_the_one_a_turn_is_fitted_to() {
     let posts = asked.iter().filter(|request| request.starts_with("POST "));
     assert_eq!(
         posts.count(),
-        2,
-        "only the question on thinking and the turn"
+        3,
+        "the capability check, the question on thinking and the turn"
     );
     let turn = turns(&server).pop().expect("a turn");
     assert!(turn.contains(r#""max_tokens":2048"#), "{turn}");
@@ -620,6 +883,8 @@ async fn a_server_that_reports_its_size_once_loaded_may_answer_at_length_from_th
         [
             "GET /v1/models HTTP/1.1",
             "GET /api/version HTTP/1.1",
+            "GET /api/tags HTTP/1.1",
+            "POST /api/show HTTP/1.1",
             "GET /api/tags HTTP/1.1",
             "GET /api/ps HTTP/1.1",
             "POST /api/chat HTTP/1.1",
@@ -750,8 +1015,8 @@ async fn a_model_that_turns_remote_is_refused_at_the_next_turn() {
     };
     assert_eq!(
         posts(),
-        3,
-        "the load, the question on thinking and the turn"
+        4,
+        "the capability check, load, question on thinking and turn"
     );
     *server.entries[1].lock().expect("kept") = r#"{"model":"m","remote_model":"big"}"#.to_owned();
     brain.offline(Input::Turn {
@@ -767,7 +1032,7 @@ async fn a_model_that_turns_remote_is_refused_at_the_next_turn() {
     })
     .await
     .expect("the second turn fails");
-    assert_eq!(posts(), 3, "nothing of the second is sent");
+    assert_eq!(posts(), 4, "nothing of the second is sent");
     brain.close().await;
 }
 
@@ -797,8 +1062,8 @@ async fn a_model_that_turns_remote_between_two_rounds_is_never_passed_on() {
         let posts: Vec<_> = posts.collect();
         assert_eq!(
             posts.len(),
-            4,
-            "the load, the question on thinking and two rounds"
+            5,
+            "the capability check, load, question on thinking and two rounds"
         );
         for post in posts {
             assert!(post.contains(r#""model":"gemma4:12b:local""#), "{post}");
@@ -938,6 +1203,13 @@ async fn a_question_about_the_context_size_ends_with_its_turn_and_its_server() {
                     .starts_with(b"GET /api/version ")
             );
             let unknown = b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n";
+            stream.write_all(unknown).await.expect("write");
+            let (mut stream, _) = listener.accept().await.expect("accept");
+            assert!(
+                read_request(&mut stream)
+                    .await
+                    .starts_with(b"GET /api/tags ")
+            );
             stream.write_all(unknown).await.expect("write");
         };
         tokio::join!(listing, checked(&mut brain));
