@@ -16,7 +16,7 @@ use kumochi_protocol::message::{GestureId, ShortcutChord};
 use kumochi_shell_core::escape::TalkEscape;
 use kumochi_shell_core::input::hold::{Delivery, Fence, HoldPresses, Intent};
 use kumochi_shell_core::input::shortcut::{self, Live, Wants};
-use kumochi_shell_core::input::{Effect, Event, Key, NativeKeys, TalkHeld};
+use kumochi_shell_core::input::{Edge, Effect, Event, Key, NativeKeys, TalkHeld};
 use kumochi_shell_core::link::LinkHandle;
 use kumochi_shell_core::platform::delivery::EventTime;
 use kumochi_shell_core::voice::barge::{self, Entered};
@@ -326,8 +326,14 @@ impl<K: ChordKeys> Hold<K> {
         let admitted = live.admit(event, Instant::now());
         let lost_release = match event {
             shortcut::Event::Deadline { .. } => live.awaiting_release(),
-            shortcut::Event::Key { id, .. } => {
-                admitted != event && live.held().0.contains(&Some(id))
+            shortcut::Event::Key { id, edge, held, .. } => {
+                let before = live.held().0;
+                let missing = edge == Edge::Up
+                    && before
+                        .into_iter()
+                        .flatten()
+                        .any(|other| other != id && !held.0.contains(&Some(other)));
+                before.contains(&Some(id)) && (admitted != event || missing)
             }
             _ => false,
         };
@@ -1125,7 +1131,11 @@ pub(crate) mod tests {
             }
         }
         CUSTOM.set(None);
-        told(&heard)
+        ended(&heard)
+    }
+
+    fn ended(heard: &Receiver<NativeEvent>) -> HoldKey {
+        told(heard)
             .into_iter()
             .find_map(|event| match event {
                 NativeEvent::Hold {
@@ -1135,6 +1145,35 @@ pub(crate) mod tests {
                 _ => None,
             })
             .expect("the hold ended")
+    }
+
+    #[test]
+    fn a_saved_chord_distinguishes_a_missing_release_from_one_still_queued() {
+        let ctrl = custom::Key::Modifier(Modifier::LeftControl);
+        let f6 = custom::Key::Function(6);
+        for (id, key, queued, expected) in [
+            (CTRL, ctrl, F6, HoldEnd::Released),
+            (F6, f6, CTRL, HoldEnd::Released),
+            (F6, f6, None, HoldEnd::LostRelease),
+        ] {
+            let at = Instant::now();
+            let (hold, heard) = following(ready(), at);
+            custom_chord(&hold, Edge::Down, at);
+            let due = at + Duration::from_millis(300);
+            hear(&hold, proof(due), due);
+            let release = custom::Event::Key {
+                id: id.unwrap(),
+                key,
+                edge: Edge::Up,
+                held: TalkHeld([queued, None, None, None]),
+            };
+            hear(&hold, release, due);
+            CUSTOM.set(None);
+            let HoldKey::End { reason, .. } = ended(&heard) else {
+                unreachable!();
+            };
+            assert_eq!(reason, expected);
+        }
     }
 
     /// The keys' effects told so far, and whether each hold's end was cancelled.
