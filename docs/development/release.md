@@ -50,8 +50,22 @@ shaders and the drawing renderer, compile with Windows' FXC (`d3dcompiler_47.dll
 
 Setup is unsigned and needs no elevation. It installs into a new directory under
 the current user's `LocalAppData\Programs` by default; choose another new directory
-for a rehearsal. If Setup fails after creating the directory, it can leave an
-incomplete installation there; use a new directory to retry.
+for a rehearsal.
+
+Setup also updates or repairs its own copy, and refuses any other existing folder. A folder is its
+own when `Kumochi.install.ini` there names exactly that folder; a copy from a Setup before this
+record held the account's data folder counts as someone else's. If that data folder isn't the
+current account's, Setup and Uninstall both refuse.
+
+1. Every new file goes into an `Update` subfolder, and their total size must match what was packaged.
+2. An update refuses while `kumochi.exe` or `kumochid.exe` runs.
+3. Each new file replaces the old one with a rename.
+
+If anything fails before step 3, such as a full disk, the old copy is untouched. If step 3 stops
+partway, the shell and brain can be of two builds, which refuse each other at the handshake: running
+Setup again on the same folder repairs that. Setup never runs `Uninstall.exe`, and neither may an
+updater: moving to a new version must not remove what an uninstall removes.
+
 Run `Uninstall.exe` from the installation directory to remove
 the files Setup owns. The uninstaller refuses an absent or mismatched install
 record and leaves unrelated files in place. Before it removes the brain it runs
@@ -61,17 +75,20 @@ as a record and a folder under `LocalAppData\Packages`, outside the installation
 hold no user data, and the next worker to start makes its own again, so a second
 installed copy loses nothing. If that fails, or the brain is missing, the files still
 go, and Uninstall says so and exits with 2. Neither command opens Kumochi, registers a
-shortcut, or changes a user's settings, chats or credentials.
+shortcut, or changes a user's chats or credentials.
 
-**Open when Windows starts** in Settings adds a value to the user's `Run` key. Once the files are gone,
-Uninstall deletes that value only if it names this copy's `kumochi.exe`, so another copy keeps its own.
+**Open when Windows starts** is a value of the user's `Run` key, the setting's only record. A new install
+adds it, exactly as the switch in Settings does; an update or repair never reads or changes it, so it
+keeps the user's choice. An uninstall loses that choice, so installing again turns it on. Once the
+files are gone, Uninstall deletes the value only if it names this copy's `kumochi.exe`, so another copy
+keeps its own. Neither touches Task Manager's record of the user's choice (`StartupApproved`).
 
 The installer uses NSIS's [Zlib-licensed core and System plug-in, and its bzip2 compressor](https://nsis.sourceforge.io/License)
 under the bzip2 license; their notice is the `nsis` entry in `third-party.txt`, and `cargo xtask notices`
 fails if Setup's compressor changes without a new license review. NSIS's LZMA compressor is
 CPL-1.0, which Kumochi doesn't ship.
-System calls Windows to claim the new directory atomically and compare the installed
-path exactly before deleting files. The compiler itself does not ship. This is not an invitation
+System calls Windows to claim the new directory atomically, compare the installed
+path exactly before replacing or deleting files, and replace each one. The compiler itself does not ship. This is not an invitation
 package: the [voice DLL license and native checks](voice-natives.md) must be closed
 before those DLLs can be added, and model weights are never bundled. Profile
 provisioning, uninstall data choices, signing and updates are separate work.

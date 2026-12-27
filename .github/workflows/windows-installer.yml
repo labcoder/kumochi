@@ -40,32 +40,60 @@ jobs:
           $userData = "$env:LOCALAPPDATA\Kumochi"
           $run = 'HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run'
 
+          # Every claim is checked before the job fails, so one run shows all that's wrong.
+          $script:failed = 0
           function Assert($holds, $claim) {
-            if (-not $holds) { throw "failed: $claim" }
-            Write-Host "ok: $claim"
+            if ($holds) { Write-Host "ok: $claim" } else { Write-Host "::error::failed: $claim"; $script:failed++ }
           }
           function Exit-Code($file, $arguments) {
             (Start-Process $file $arguments -Wait -PassThru).ExitCode
           }
           # NSIS takes the rest of the line as the folder, so its space needs no quotes.
-          function Install { Exit-Code "$package\Kumochi-Setup.exe" "/S /D=$installed" }
+          function Install($folder = $installed) { Exit-Code "$package\Kumochi-Setup.exe" "/S /D=$folder" }
           function Files($folder, $except) {
             (Get-ChildItem $folder -Recurse -File | Where-Object Name -NotIn $except | Sort-Object FullName |
               ForEach-Object { "$($_.FullName.Substring($folder.Length)) $((Get-FileHash $_.FullName).Hash)" }) -join "`n"
           }
-          function Assert-Installed($when) {
+          function Assert-Installed($when, $folder = $installed) {
             $added = 'Uninstall.exe', 'Kumochi.install.ini'
-            foreach ($name in $added) { Assert (Test-Path "$installed\$name") "$name is there $when" }
-            Assert ((Files $installed $added) -eq (Files $package 'Kumochi-Setup.exe')) "the other files are exactly the staged ones $when"
+            foreach ($name in $added) { Assert (Test-Path "$folder\$name") "$name is there $when" }
+            Assert ((Files $folder $added) -eq (Files $package 'Kumochi-Setup.exe')) "the other files are exactly the staged ones $when"
+            Assert (-not (Test-Path "$folder\Update")) "no staged file is left $when"
           }
+          function Startup { [Microsoft.Win32.Registry]::GetValue($run, 'Kumochi', $null) }
+          function Set-Startup($command) { [Microsoft.Win32.Registry]::SetValue($run, 'Kumochi', $command) }
+          $own = "`"$installed\kumochi.exe`""
+          $other = "`"$env:RUNNER_TEMP\Other Kumochi\kumochi.exe`""
 
           Assert (-not (Test-Path $userData)) 'this computer has no Kumochi profile'
+          # Task Manager's record of an entry the user allows. Nothing here may change it.
+          $approved = 'HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run'
+          [Microsoft.Win32.Registry]::SetValue($approved, 'Kumochi', [byte[]](2, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8))
           Assert ((Install) -eq 0) 'Setup installs into a new folder'
           Assert-Installed 'after installing'
-          Assert ((Install) -eq 2) 'Setup refuses a folder that exists'
-          Assert-Installed 'after the refusal'
+          Assert ((Startup) -ceq $own) 'a new install opens when Windows starts'
+          $key = Get-Item 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+          Assert ($key.GetValueKind('Kumochi') -eq 'String') 'the startup entry is the plain string the app reads'
+
+          $foreign = New-Item "$env:RUNNER_TEMP\Not Kumochi\Update\kumochi.exe" -Force -Value 'mine'
+          Assert ((Install "$env:RUNNER_TEMP\Not Kumochi") -eq 2) "Setup refuses a folder that isn't its own"
+          Assert ((Get-Content $foreign) -eq 'mine') 'a refused folder is left alone'
+
+          Remove-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' Kumochi
+          Set-Content "$installed\kumochi.exe" 'an older copy'
+          Remove-Item "$installed\LICENSE.txt"
+          Assert ((Install) -eq 0) 'Setup updates its own folder'
+          Assert-Installed 'after updating'
+          Assert ($null -eq (Startup)) 'an update leaves start-up off'
+          Set-Startup $other
+          Assert ((Install) -eq 0) 'Setup updates again'
+          Assert ((Startup) -ceq $other) 'an update leaves a startup entry as it is'
+          Set-Startup $own
 
           $app = Start-Process "$installed\kumochi.exe" '--quit-after-ms=30000' -PassThru
+          Start-Sleep 5
+          Assert (-not $app.HasExited) 'the app is open'
+          Assert ((Install) -eq 2) "Setup doesn't update an open Kumochi"
           if (-not $app.WaitForExit(90000)) { $app.Kill(); throw 'failed: the app still ran after 90 s' }
           Assert ($app.ExitCode -eq 0) "the app quits by itself with 0 (it was $($app.ExitCode))"
           $log = Get-Content "$userData\logs\kumochi-shell.*.log" -Raw
@@ -73,28 +101,47 @@ jobs:
           Assert ($log -notmatch "couldn't tell the brain about Quit|the brain didn't close the pipe after Quit|panic") 'the app and its brain ended cleanly'
           Wait-Process -Name kumochid -Timeout 15 -ErrorAction SilentlyContinue
           Assert (-not (Get-Process kumochi, kumochid -ErrorAction SilentlyContinue)) 'no Kumochi process is left'
+          Assert-Installed 'after refusing to update an open Kumochi'
 
-          # The startup entry as the app writes it. Only NativeShell writes one, so only its
-          # uninstaller removes it.
-          [Microsoft.Win32.Registry]::SetValue($run, 'Kumochi', "`"$installed\kumochi.exe`"")
+          $record = "$installed\Kumochi.install.ini"
+          $mine = [IO.File]::ReadAllBytes($record)
+          (Get-Content $record -Raw) -replace '(?m)^Data=.*$', 'Data=C:\Users\Someone else\AppData\Local' | Set-Content $record -Encoding unicode
+          Copy-Item "$installed\Uninstall.exe" "$env:RUNNER_TEMP\Uninstall-copy.exe"
+          Assert ((Install) -eq 2) "Setup refuses another account's copy"
+          # An uninstaller starts a copy of itself and reports 0. Starting the copy here shows its own code.
+          Assert ((Exit-Code "$env:RUNNER_TEMP\Uninstall-copy.exe" "/S _?=$installed") -eq 2) "the uninstaller refuses another account's copy"
+          Assert-Installed 'after both refusals'
+          [IO.File]::WriteAllBytes($record, $mine)
+
           $null = Exit-Code "$installed\Uninstall.exe" '/S'
           Assert (-not (Test-Path $installed)) 'uninstalling removes the program folder'
-          if (Test-Path target\package-windows-build\x86_64-pc-windows-msvc\release\kumochi-nsh.exe) {
-            Assert ($null -eq [Microsoft.Win32.Registry]::GetValue($run, 'Kumochi', $null)) "uninstalling removes this copy's startup entry"
-          } else {
-            Write-Host "::notice::Skipped: this Setup carries the GPUI app, which has no startup entry to remove"
-          }
+          Assert ($null -eq (Startup)) "uninstalling removes this copy's startup entry"
 
+          Set-Startup $other
           Assert ((Install) -eq 0) 'Setup installs again after an uninstall'
           Assert-Installed 'after installing again'
-          $other = "`"$env:RUNNER_TEMP\Other Kumochi\kumochi.exe`""
-          [Microsoft.Win32.Registry]::SetValue($run, 'Kumochi', $other)
-          # An uninstaller starts a copy of itself and reports 0. Starting the copy here shows its own code.
-          Copy-Item "$installed\Uninstall.exe" "$env:RUNNER_TEMP\Uninstall-copy.exe"
+          Assert ((Startup) -ceq $own) "a new install takes over another copy's startup entry"
+          Set-Startup $other
+          Copy-Item "$installed\Uninstall.exe" "$env:RUNNER_TEMP\Uninstall-copy.exe" -Force
           Assert ((Exit-Code "$env:RUNNER_TEMP\Uninstall-copy.exe" "/S _?=$installed") -eq 0) 'the uninstaller reports success'
           Assert (-not (Test-Path $installed)) 'uninstalling again removes the program folder'
-          Assert ([Microsoft.Win32.Registry]::GetValue($run, 'Kumochi', $null) -eq $other) "another copy's startup entry survives"
+          Assert ((Startup) -ceq $other) "another copy's startup entry survives"
           Assert (Test-Path "$userData\logs") 'the profile folder survives'
+
+          # A small disk of its own, with less room left than the new files need.
+          $small = "$env:RUNNER_TEMP\small.vhd"
+          "create vdisk file=`"$small`" maximum=200", "select vdisk file=`"$small`"", 'attach vdisk',
+            'create partition primary', 'format fs=ntfs quick', 'assign letter=K' |
+            Set-Content "$env:RUNNER_TEMP\small.txt" -Encoding ascii
+          diskpart /s "$env:RUNNER_TEMP\small.txt"
+          Assert ((Install 'K:\Kumochi') -eq 0) 'Setup installs on the small disk'
+          fsutil file createnew K:\filler ([IO.DriveInfo]::new('K').AvailableFreeSpace - 20MB)
+          Assert ((Install 'K:\Kumochi') -eq 2) "Setup reports a full disk"
+          Assert-Installed 'after a full disk' 'K:\Kumochi'
+
+          $record = [Microsoft.Win32.Registry]::GetValue($approved, 'Kumochi', $null)
+          Assert (($record -join ',') -eq '2,0,0,0,1,2,3,4,5,6,7,8') "Task Manager's record is untouched"
+          if ($script:failed) { throw "$($script:failed) checks failed" }
       - name: Show what stopped it
         if: failure()
         run: |
