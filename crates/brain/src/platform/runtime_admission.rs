@@ -28,12 +28,14 @@ pub fn admits_parent_bound(identity: ProductIdentity) -> bool {
     supports(Mode::ParentBound) && AppleIds::admitted(identity).is_some()
 }
 
-/// The ordinary parent-bound speech worker, independent of the signed fixture.
+/// The ordinary parent-bound speech workers, independent of the signed fixture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SpeechMode {
     /// No speech worker.
     Off,
-    /// Start and serve a speech leaf.
+    /// Only the worker for spoken replies in the languages Phonon doesn't speak.
+    Replies,
+    /// Every speech leaf: speech input's and that one.
     Leaf,
 }
 
@@ -97,13 +99,11 @@ mod tests {
     #[test]
     fn ordinary_speech_requires_an_enabled_dev_without_fixtures() {
         use super::{
-            SpeechMode::{Leaf, Off},
+            SpeechMode::{Leaf, Off, Replies},
             speech,
         };
 
         assert_eq!(speech(Off, ProductIdentity::DEV), Off);
-        assert_eq!(speech(Leaf, ProductIdentity::GATE), Off);
-        assert_eq!(speech(Leaf, ProductIdentity::RELEASE), Off);
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
         let eligible = objc2::available!(macos = 14.0)
             && cfg!(debug_assertions)
@@ -114,7 +114,12 @@ mod tests {
             ));
         #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
         let eligible = false;
-        assert_eq!(speech(Leaf, ProductIdentity::DEV) == Leaf, eligible);
+        for on in [Replies, Leaf] {
+            assert_eq!(speech(on, ProductIdentity::GATE), Off);
+            assert_eq!(speech(on, ProductIdentity::RELEASE), Off);
+            let dev = speech(on, ProductIdentity::DEV);
+            assert_eq!(dev, if eligible { on } else { Off });
+        }
     }
 
     #[test]

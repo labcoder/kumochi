@@ -310,7 +310,8 @@ unavailable, not that a leaf is alive.
   (`Brain::screen_seat`); the connection's loop attaches it and sends the screen offer again,
   since the first offer can go out before the gate opens.
   An enabled speech start registers only after ordinary admission, never during erase
-  maintenance or drawing replay. It uses the job's own admitted image. The gate hands its result to the
+  maintenance or drawing replay. It uses the job's own admitted image, and `platform::MAC_SPEECH`
+  says which speech workers it brings. The gate hands its result to the
   [existing brain](voice.md#the-installer), not to the connection that happened to be open.
 - **Teardown.** Settlement stops the gate, waiting for no lock but the gate's own: the job
   refuses new workers, so a start already running can start none, and no new start is claimed.

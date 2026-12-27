@@ -67,7 +67,8 @@ impl std::fmt::Debug for Voice {
 /// One owner's handle, if it started, and its own reports.
 pub(crate) type Started<T> = (Option<T>, UnboundedReceiver<LoadReport>);
 
-pub(crate) type Speech = Started<SttHandle>;
+/// What a late start brings: speech input and Supertonic.
+pub(crate) type Speech = (Started<SttHandle>, Started<Supertonic>);
 
 pub(crate) fn absent<T>() -> Started<T> {
     (None, crate::voice::Reports::new().1)

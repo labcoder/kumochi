@@ -49,7 +49,7 @@ pub(super) use runtime_voice::absent;
 pub(crate) fn test_speech(held: std_mpsc::Receiver<()>) -> runtime_voice::Speech {
     let (reports, heard) = Reports::new();
     let (stt, _) = crate::voice::stt::held_for_runtime(reports, held);
-    (Some(stt), heard)
+    ((Some(stt), heard), absent())
 }
 
 async fn connect<T>(

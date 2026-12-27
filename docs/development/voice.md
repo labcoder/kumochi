@@ -519,9 +519,9 @@ pending reports into the same installer before the opening view. Mac speech is o
 
 In a parent-bound start with speech enabled, the [helpers gate](processes.md#the-helpers-lock) can open after
 chat starts. One channel belongs to the brain for that start. Its connected loop takes
-the speech handle and reports, which may be absent, and adds English spoken replies through
-the same `start_replies` as Windows. The GPU and multilingual voices stay absent. A closed
-channel leaves voice absent.
+speech input and Supertonic's owner, each with its reports and either of them absent, and adds
+English spoken replies through the same `start_replies` as Windows. The GPU voice stays absent. A
+closed channel leaves voice absent.
 The brain sends the current removal list and a profile lock loan to the blocking pool. It derives
 the models folder once from that loan for deletion, inspection, downloads and loads. It keeps
 serving while the checks run. A failed profile folder check or
@@ -1381,9 +1381,10 @@ The Linux test host builds the shared protocol and parent-side supervisor, but h
 speech worker, recognizer or voice runtime. Its native entry refuses before dispatching
 `--speech`.
 
-On macOS the ordinary worker is off (`platform::MAC_SPEECH`). Enabling it admits only
-arm64 macOS 14 or later, debug Dev, without first light or the speech fixtures. A
-normal start offers speech input; drawing replay doesn't even open the helpers gate.
+On macOS the ordinary workers are off (`platform::MAC_SPEECH`). `SpeechMode::Replies` starts only
+Supertonic's owner, and `SpeechMode::Leaf` speech input as well. Either admits only
+arm64 macOS 14 or later, debug Dev, without first light or the speech fixtures. Only a
+normal start offers them; drawing replay doesn't even open the helpers gate.
 The exact `--speech` entry [earns its seat](processes.md#the-helpers-lock) before it
 serves. No request or setting can supply a path. The parent sends both path fields
 empty and the leaf refuses anything else. On the first valid load, before opening the
@@ -1399,9 +1400,9 @@ load binds a leaf to that kind, even if the model fails. The same kind can retry
 reload after `Unload`; trying to switch ends the leaf. The first load checks and opens
 the [signed library pair](voice-natives.md#signed-mac-speech-package) once for the life
 of the process. The Windows and Mac loops share warm-up, decode and synthesis. Unload
-drains work and drops the model and its files before replying. The Mac's helpers' job can run
-[Supertonic's owner](#spanish-french-and-brazilian-portuguese) beside speech input, but no Mac start
-makes one yet, or enables Hold to talk.
+drains work and drops the model and its files before replying.
+[Supertonic's owner](#spanish-french-and-brazilian-portuguese) starts its worker only to load the
+voice. Neither mode enables Hold to talk.
 
 The separate opt-in
 [Dev fixture](mac-dev-bundle.md#dormant-speech-leaf-check) still accepts one `Unload`
@@ -1445,7 +1446,8 @@ flowchart LR
   Speak is while Parakeet is loaded. Text is 1 to 1,024 bytes with no NUL; speech is at most 30 s,
   at no more than 48 kHz, and every sample is finite. Speaks run one at a time and can't be
   interrupted: a caller that gives up leaves the worker to finish the text it began.
-  Only Windows starts [Supertonic's owner](#spanish-french-and-brazilian-portuguese) today.
+  Only Windows starts [Supertonic's owner](#spanish-french-and-brazilian-portuguese) while the Mac's
+  workers are off.
 - **Concurrency:** at most two scoped native decode calls borrow one recognizer. Each has its
   own waveform, stream, result and text; the owner creates/prewarms the recognizer and joins all
   calls before destroying it, then its libraries, on Load, Unload, EOF or framing error. The
