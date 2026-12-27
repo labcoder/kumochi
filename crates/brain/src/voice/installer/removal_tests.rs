@@ -649,50 +649,52 @@ fn completions_held_during_a_refused_intent_apply_in_arrival_order() {
 
 #[test]
 fn a_newer_unload_ack_doesnt_release_an_older_cancelled_load() {
-    for newer in [false, true] {
-        let mut installer = loading();
-        assert_eq!(installer.cancel(), [unload(SpeechInput, 5)]);
+    for part in [SpeechInput, SpokenReplies] {
+        let (mut installer, _) = Installer::start(
+            [Durable::Absent; VoicePart::COUNT],
+            [Ok(false); VoicePart::COUNT],
+            [true; VoicePart::COUNT],
+            &[],
+            true,
+        );
+        assert_eq!(installer.install(part), [Effect::Fetch { part, token: 5 }]);
+        assert_eq!(
+            installer.fetched(part, 5, Ok(())),
+            [Effect::Load { part, ask: 5 }]
+        );
+        assert_eq!(installer.cancel(), [unload(part, 5)]);
+        let newer = part == SpokenReplies;
         let token = if newer {
+            assert_eq!(installer.install(part), [Effect::Fetch { part, token: 7 }]);
             assert_eq!(
-                installer.install(SpeechInput),
-                [Effect::Fetch {
-                    part: SpeechInput,
-                    token: 7
-                }]
-            );
-            assert_eq!(
-                installer.fetched(SpeechInput, 7, Ok(())),
-                [Effect::Load {
-                    part: SpeechInput,
-                    ask: 7
-                }]
+                installer.fetched(part, 7, Ok(())),
+                [Effect::Load { part, ask: 7 }]
             );
             8
         } else {
             7
         };
-        intent(&mut installer, token);
-        let mut expected = vec![unload(SpeechInput, 5)];
-        if newer {
-            expected.push(unload(SpeechInput, 7));
-        }
-        assert_eq!(installer.intended(SpeechInput, token, Ok(())), expected);
-        if newer {
-            assert_eq!(
-                installer.reported(SpeechInput, report(7, LoadEvent::Unloaded)),
-                []
-            );
-        }
+        let before = installer.view();
         assert_eq!(
-            installer.reported(SpeechInput, report(5, LoadEvent::Loaded)),
-            []
+            installer.remove(part, Folder::Present),
+            (RemoveAnswer::Intent { token }, vec![])
+        );
+        assert_eq!(installer.view(), before);
+        let mut expected = vec![unload(part, 5)];
+        if newer {
+            expected.push(unload(part, 7));
+        }
+        assert_eq!(installer.intended(part, token, Ok(())), expected);
+        if newer {
+            assert_eq!(installer.reported(part, report(7, LoadEvent::Unloaded)), []);
+        }
+        assert_eq!(installer.reported(part, report(5, LoadEvent::Loaded)), []);
+        assert_eq!(
+            installer.reported(part, report(5, LoadEvent::Discarded)),
+            [delete(part, token)]
         );
         assert_eq!(
-            installer.reported(SpeechInput, report(5, LoadEvent::Discarded)),
-            [delete(SpeechInput, token)]
-        );
-        assert_eq!(
-            installer.reported(SpeechInput, report(5, LoadEvent::Unloaded)),
+            installer.reported(part, report(5, LoadEvent::Unloaded)),
             [],
             "a duplicate terminal report cannot issue a second delete"
         );
