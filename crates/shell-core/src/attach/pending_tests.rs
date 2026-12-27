@@ -30,6 +30,78 @@ fn now() -> Context {
     at(SlotKey::Kumo, model("a"))
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn the_jpeg_sealed_from_a_single_read_is_exactly_the_one_sent() {
+    use std::time::Instant;
+
+    use kumochi_attach_seal::worker::{read_reply_in, serve, write_request};
+    use kumochi_protocol::message::{DataToBrain, Incarnation, ScreenChoice};
+
+    use crate::attach::{SEAL_TIME, intake, worker::excluded};
+    use crate::link::{LinkHandle, Session};
+    use crate::worker::Stop;
+
+    let dir = crate::scratch::dir("picked-gif");
+    let path = dir.canonicalize().unwrap().join("picture.gif");
+    let gif =
+        b"GIF89a\x01\0\x01\0\x80\0\0\0\0\0\xff\xff\xff,\0\0\0\0\x01\0\x01\0\0\x02\x02D\x01\0;";
+    std::fs::write(&path, gif).unwrap();
+    let mut images = Attachments::default();
+    let slot = SlotKey::Kumo;
+    let id = images.pick(slot, None, &now()).unwrap();
+    let ask = images.picked(id, Picked::File(&path), &now()).unwrap();
+    let stop = Stop {
+        deadline: Instant::now() + SEAL_TIME,
+        cancel: ask.cancel,
+    };
+    let input = intake::load(&path, &stop).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(&*input, gif);
+
+    let mut request = Vec::new();
+    write_request(&mut request, ask.fit, &input).unwrap();
+    let mut reply = Vec::new();
+    serve(&mut request.as_slice(), &mut reply).unwrap();
+    let sealed = read_reply_in(&mut reply.as_slice(), ask.fit, excluded)
+        .unwrap()
+        .unwrap();
+    let jpeg = sealed.jpeg().to_vec();
+    assert!(jpeg.starts_with(&[0xff, 0xd8]));
+    images.sealed(id, Ok(sealed));
+
+    let (link, wire) = LinkHandle::recording();
+    let session = Session::detached(1, Incarnation(1));
+    let submit = |to| DataToBrain::TextSubmit {
+        turn: 7,
+        screen: ScreenChoice::Attached(to),
+        thread: None,
+        text: "look".into(),
+    };
+    images
+        .send(slot, &now(), |to, images| {
+            link.send_attached(&session, submit(to), images)
+        })
+        .unwrap()
+        .unwrap();
+    let sent: Vec<_> = std::iter::from_fn(|| wire.try_recv().ok()).collect();
+    let [
+        DataToBrain::ImageBegin { turn: 7, lens },
+        DataToBrain::ImageChunk { turn: 7, bytes },
+        last,
+    ] = sent.as_slice()
+    else {
+        panic!("one small JPEG and its submit");
+    };
+    assert_eq!(lens, &[u32::try_from(jpeg.len()).unwrap()]);
+    assert_eq!(bytes.0.as_slice(), jpeg);
+    let Recipient::Known(to) = now().to else {
+        unreachable!();
+    };
+    assert_eq!(*last, submit(to));
+    assert!(images.shown(slot).is_empty());
+}
+
 /// Mutation: images are offered whatever the system can cap.
 #[test]
 fn images_are_offered_only_where_the_sealing_worker_can_be_capped() {

@@ -74,7 +74,7 @@ pub enum Unread {
     InUse,
     /// This user can't read it.
     Denied,
-    /// It changed length while it was read.
+    /// It changed while it was read.
     Changed,
     /// Opening or reading it failed for another reason.
     Failed,

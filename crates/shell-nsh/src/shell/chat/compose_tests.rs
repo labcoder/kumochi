@@ -3088,6 +3088,37 @@ next"
         FilePicked::File("plans/chart.png".into())
     }
 
+    #[test]
+    fn quit_discards_a_late_image_sheet_answer() {
+        let mut picking = attaching();
+        let id = choose(&mut picking).unwrap();
+        assert!(picking.shell.ask_quit().is_some());
+        assert_eq!(answered(&mut picking, id, a_file()), None);
+    }
+
+    #[test]
+    fn quit_cancels_the_image_sheet_seal_and_discards_its_answer() {
+        let mut sealing = attaching();
+        let id = choose(&mut sealing).unwrap();
+        let pick = NativeEvent::ImagePicked(id, a_file());
+        assert!(sealing.shell.native(pick, Instant::now()).is_none());
+        let cancel = sealing
+            .shell
+            .owed
+            .iter()
+            .find_map(|owed| match owed {
+                Owed::Next(Next::SealImage(seal)) => Some(seal.cancel_for_tests()),
+                _ => None,
+            })
+            .unwrap();
+        drop(sealing.step());
+        assert!(!cancel.cancelled());
+        assert!(sealing.shell.ask_quit().is_some());
+        assert!(cancel.cancelled());
+        sealed(&mut sealing, id);
+        assert_eq!(kumo_press(&mut sealing), Press::Plain);
+    }
+
     /// From the button to a sent image: one file window, one seal, and the chip and Send's press at
     /// each step. Mutations: open a second window; make the chip before the file; drop the seal's
     /// answer.

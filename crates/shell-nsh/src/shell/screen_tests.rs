@@ -4505,6 +4505,133 @@ fn a_pictured_send_whose_turn_moved_while_covered_is_refused() {
     );
 }
 
+fn images_ready(now: Instant) -> Typed {
+    use kumochi_protocol::message::{AccountView, PlanState};
+
+    let mut typed = typed_ready(now);
+    typed.shell.offer_images_for_tests();
+    let [_, mut catalog] = defaulted(1, &luna());
+    let LinkEvent::Data {
+        message: DataToShell::Models { images, .. },
+        ..
+    } = &mut catalog
+    else {
+        unreachable!("defaulted gives the catalog");
+    };
+    *images = Some(vec![luna().slug]);
+    let account = LinkEvent::Account {
+        generation: 1,
+        view: AccountView::SignedIn {
+            email: None,
+            plan: PlanState::Enabled,
+            recovery: None,
+        },
+    };
+    batch(&mut typed.shell, [catalog, account]);
+    let _ = typed.field(now);
+    typed.shell.chat_settle(now);
+    let image = typed
+        .shell
+        .composer_for_tests()
+        .and_then(|box_| box_.image)
+        .expect("image offered");
+    assert_eq!(image.off, None);
+    typed
+}
+
+fn ask_image_sheet(typed: &mut Typed, now: Instant) -> bool {
+    let input = chat::attach::AttachInput::Choose {
+        slot: kumochi_shell_core::custody::SlotKey::Kumo,
+        over: None,
+    };
+    typed.ask(chat::compose::Input::Attach(input), now);
+    typed.shell.picking_image()
+}
+
+fn open_image_sheet(typed: &mut Typed, now: Instant) -> kumochi_shell_core::attach::AttachId {
+    assert!(ask_image_sheet(typed, now));
+    typed
+        .shell
+        .owed
+        .iter()
+        .rev()
+        .find_map(|owed| match owed {
+            Owed::Next(Next::PickImage(id)) => Some(*id),
+            _ => None,
+        })
+        .expect("the open sheet")
+}
+
+#[test]
+fn an_image_sheet_blocks_a_hold_capture_until_its_answer() {
+    let now = Instant::now();
+    let mut typed = images_ready(now);
+    let stale = open_image_sheet(&mut typed, now);
+    typed
+        .shell
+        .image_picked(stale, chat::attach::FilePicked::Cancelled);
+    let id = open_image_sheet(&mut typed, now);
+    typed
+        .shell
+        .image_picked(stale, chat::attach::FilePicked::Cancelled);
+    let held = Admission::Screen(TalkHeld::default(), None);
+    let input = CaptureFor::Gesture(G1);
+    assert_eq!(
+        typed.shell.request_capture(input, held, now),
+        Err(Refusal::Busy)
+    );
+    typed
+        .shell
+        .image_picked(id, chat::attach::FilePicked::Cancelled);
+    assert_eq!(typed.shell.request_capture(input, held, now), Ok(()));
+}
+
+#[test]
+fn an_unretired_image_sheet_ends_capture_but_not_chat() {
+    let now = Instant::now();
+    let mut typed = images_ready(now);
+    let id = open_image_sheet(&mut typed, now);
+    typed.shell.image_picked(id, chat::attach::FilePicked::Lost);
+    assert!(!typed.shell.picking_image());
+    typed
+        .shell
+        .remove_attached_for_tests(kumochi_shell_core::custody::SlotKey::Kumo);
+    let held = Admission::Screen(TalkHeld::default(), None);
+    assert_eq!(
+        typed
+            .shell
+            .request_capture(CaptureFor::Gesture(G1), held, now),
+        Err(Refusal::RouteLost)
+    );
+    typed.press(WORDS, now);
+    assert_eq!(typed.turns().len(), 1);
+}
+
+#[test]
+fn an_image_sheet_waits_for_pending_and_revoked_but_published_capture() {
+    let now = Instant::now();
+    let mut typed = images_ready(now);
+    let input = CaptureFor::Gesture(G1);
+    let held = Admission::Screen(TalkHeld::default(), None);
+    typed
+        .shell
+        .request_capture(input, held, now)
+        .expect("acquire");
+    typed.shell.chat_settle(now);
+    assert_eq!(
+        typed.shell.composer_for_tests().unwrap().image.unwrap().off,
+        Some(kumochi_shell_core::attach::NoPick::Preparing)
+    );
+    assert!(!ask_image_sheet(&mut typed, now));
+    let lease = typed.covered(now);
+    assert!(!ask_image_sheet(&mut typed, now));
+    typed.shell.capture.publish(lease, 1, input);
+    typed.shell.capture.revoke();
+    assert!(!ask_image_sheet(&mut typed, now));
+    typed.shell.capture.finished(1, input);
+    assert!(ask_image_sheet(&mut typed, now));
+}
+
 /// A pictured send's capture holds the one lease until the brain answers it; once its
 /// `CaptureFailed` comes, the marks its watch was told of go and a hold's release may cover.
 /// Mutations: publish the lease for another turn; release the marks for no origin; drop the

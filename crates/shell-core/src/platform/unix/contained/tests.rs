@@ -26,6 +26,21 @@ impl Ender {
     }
 }
 
+#[test]
+fn ending_disconnected_picture_pipes_is_not_an_error() {
+    let (end, _) = Ender::pending();
+    let logs = crate::scratch::dir("picture-end");
+    let subscriber = crate::logging::file_subscriber(&logs, "picture").expect("a test log");
+    tracing::subscriber::with_default(subscriber, || {
+        end.end();
+        end.end();
+    });
+    for entry in std::fs::read_dir(&logs).expect("test logs") {
+        let log = std::fs::read_to_string(entry.expect("a log").path()).expect("log text");
+        assert!(!log.contains("ERROR"), "{log}");
+    }
+}
+
 fn reaped(pid: libc::pid_t) {
     assert!(pid > 1, "the fixture actually started");
     // SAFETY: the test checks just the observed pid and requests no status or blocking.

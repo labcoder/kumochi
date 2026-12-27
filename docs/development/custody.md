@@ -487,12 +487,14 @@ press and write checks it against a fresh `Context`:
   box asks for an image again.
 - **Picking takes three steps, each named by the image's id** (`shell-nsh/src/shell/chat/attach.rs`). The
   picture button asks (`AttachInput::Choose`), and the pump opens at most one file window in the app
-  (`Next::PickImage`), and none while an image is being prepared in any conversation. Its answer comes back
-  as `NativeEvent::ImagePicked`: a cancelled one changes nothing, and a file joins the others, or takes the
-  failed one's place, and is read and sealed off the pump's thread (`Next::SealImage`, then `ImageSealed`). A file isn't read if the
-  connection, account or model changed while its window was open, even if it changed back. An answer for an
-  image that has gone does nothing. A replaced, removed or wiped image cancels its seal, which ends the
-  reader and the worker.
+  (`Next::PickImage`), and none while an image is being prepared in any conversation or a screen capture
+  can still run. Its answer comes back as `NativeEvent::ImagePicked`: a cancellation changes nothing, and a
+  file joins the others, or takes the failed one's place, and is read and sealed off the pump's thread
+  (`Next::SealImage`, then `ImageSealed`). A file isn't read if the connection, account or model changed
+  while its window was open, even if it changed back. An answer for an image that has gone does nothing.
+  Replacing, removing or wiping an image cancels its seal.
+  Quit and restart drop all picks and images, cancelling any seal and discarding late answers.
+  [The reader](processes.md) can outlive cancellation but can't pass on its bytes.
 - **What the box draws is `ImageShown`** in the pump's `Composer`: the chips, whether a file window is open,
   why the button is off (`NoPick`) and what a press of Send would be. It is none unless
   `Attachments::offered`, which needs `ATTACH_IMAGES` and a system that caps the sealing worker's memory
@@ -509,7 +511,8 @@ press and write checks it against a fresh `Context`:
   (`Custody::recalled`), so a send waiting for speech to end or for its cover goes back unsent and its
   words stay in the field.
 - **The write takes the images last.** `Attachments::send` offers them all to the write, and they leave their
-  conversation only once the link has queued them with its words (`LinkHandle::send_attached`). A send the
+  conversation only once the link has queued them with its words (`LinkHandle::send_attached`).
+  That write takes the sealed JPEGs themselves, never a path to read again. A send the
   runs or the link refuse leaves both where they were.
 - **One attached send a pair.** The brain holds one turn's images until its run takes them and refuses another's, so
   another attached press on that pair is `Kept(Busy)`, in any conversation, until the first is named.

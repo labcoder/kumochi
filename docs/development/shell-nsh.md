@@ -3953,6 +3953,11 @@ and goes on, so that one picture doesn't go; the words still do.
 - A typing open that is only `Asked`, or a close awaiting its hidden receipt, refuses a capture;
   a shown panel is covered with the rest,
   and a shown panel the UI thread can't find fails the lease. The quit refuses every capture.
+- A file window has no exclusion slot. The pump refuses capture from the picture button's
+  accepted press until the matching answer. If the native request can't prove retirement,
+  the pick fails and capture stays off for the session, not Chat. In the other direction,
+  the button and the pump refuse a pick during acquisition, a grant or a still-published
+  capture, even after revocation. Restoration alone doesn't hold the button off.
 - Kumo's own window is covered while he sits in it. [His puffs' sheet](kumo.md#the-puff-trail)
   has no slot, so a capture and [his pull](kumo.md#the-pull) refuse each other.
 - Typing and host handoffs do not open a new surface while a published capture can still take a
@@ -5271,9 +5276,11 @@ check where AppKit remembers the last folder and cover any app-owned record in D
 
 Switching apps doesn't dismiss Chat while it has a sheet. Hiding or closing the owner, stopping
 the surface or revoking the pick asks the main thread to end the sheet with Cancel. A late choice
-is discarded. The entry stays until completion so another close can try again. AppKit can call
-the handler while the sheet is still visible: it orders the sheet out and checks it has detached
-before hiding or closing the owner. Showing the owner again cancels a pending hide, not a close.
+is discarded. The handler reads a valid choice before ordering the sheet out. If the sheet is
+still attached, the request stays live and the main queue checks again on its next turn.
+Another close can try again. A close that finds the sheet already gone, even without a reply
+from AppKit, retires the pick as cancelled and runs the pending window action. Showing the
+owner again cancels a pending hide, not a close.
 If AppKit ignores the request, Chat stays on screen so the person can dismiss the sheet and
 reopen Chat; Quit doesn't wait for completion.
 

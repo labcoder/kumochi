@@ -167,14 +167,18 @@ impl ViewState {
         drop(spawn(async move {
             let answer = match picked {
                 None => FilePicked::Failed,
-                Some(picked) => match picked.await {
-                    Ok(Some(path)) => FilePicked::File(path),
-                    Ok(None) => FilePicked::Cancelled,
-                    Err(error) => {
-                        tracing::warn!(error, "the image file window didn't open");
-                        FilePicked::Failed
+                Some(picked) => {
+                    let control = picked.control();
+                    match picked.await {
+                        _ if !control.retired() => FilePicked::Lost,
+                        Ok(Some(path)) => FilePicked::File(path),
+                        Ok(None) => FilePicked::Cancelled,
+                        Err(_) => {
+                            tracing::warn!("the image file window didn't open");
+                            FilePicked::Failed
+                        }
                     }
-                },
+                }
             };
             natives
                 .send(NativeEvent::ImagePicked(id, answer))
