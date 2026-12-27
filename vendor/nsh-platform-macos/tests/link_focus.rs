@@ -1,4 +1,4 @@
-// Added for Kumochi: link focus and selection through a text replacement
+// Added for Kumochi: link focus, scrolling and selection through a text replacement
 // (docs/development/shell-nsh.md).
 //! The keyboard on a text's links, read from the window's own focus: Tab and
 //! Shift+Tab stop at each in text order, Return presses the one with the focus
@@ -31,10 +31,12 @@ mod macos {
     };
     use nsh_platform_macos::{
         AppOptions, AppView,
-        objc2::{MainThreadMarker, MainThreadOnly, msg_send, rc::Retained, runtime::AnyObject},
+        objc2::{
+            MainThreadMarker, MainThreadOnly, msg_send, rc::Retained, runtime::AnyObject, sel,
+        },
         objc2_app_kit::{
             NSApplication, NSBackingStoreType, NSEvent, NSEventModifierFlags, NSEventType,
-            NSWindow, NSWindowStyleMask,
+            NSMenuItem, NSWindow, NSWindowStyleMask,
         },
         objc2_foundation::{NSArray, NSDate, NSPoint, NSRect, NSRunLoop, NSSize, NSString},
     };
@@ -142,6 +144,45 @@ mod macos {
                     )
                 },
             ))
+    }
+
+    static EDGE: AtomicU8 = AtomicU8::new(TOP);
+    const TOP: u8 = 0;
+    const BOTTOM: u8 = 1;
+
+    #[component]
+    fn Answer() -> impl IntoElement {
+        scroll()
+            .size_full()
+            .on_scroll(|e: &ScrollEvent| {
+                let edge = if e.offset.y.0 <= 0.5 {
+                    TOP
+                } else if e.offset.y.0 + e.size.height.0 >= e.content_size.height.0 - 0.5 {
+                    BOTTOM
+                } else {
+                    2
+                };
+                EDGE.store(edge, Ordering::SeqCst);
+            })
+            .child(
+                text("")
+                    .child(link("guide"))
+                    .child(text("\nmore".repeat(20)))
+                    .flex_shrink_0(),
+            )
+            .child(
+                text("Read these words then ")
+                    .w(px(80.0))
+                    .number_of_lines(1)
+                    .child(link("cut")),
+            )
+            .child(
+                view()
+                    .role(nsh_core::AccessibilityRole::Link)
+                    .label("picture")
+                    .size(px(32.0))
+                    .on_press(|_: &PressEvent| heard("press", "picture")),
+            )
     }
 
     fn until(what: &str, mut done: impl FnMut() -> bool) {
@@ -364,6 +405,20 @@ mod macos {
             );
         }
         let right = || key(&window, 124, "\u{f703}", NSEventModifierFlags::Shift);
+        // SAFETY: the standard Copy action, validated without using the pasteboard.
+        let copy = unsafe {
+            NSMenuItem::initWithTitle_action_keyEquivalent(
+                NSMenuItem::alloc(mtm),
+                &NSString::from_str("Copy"),
+                Some(sel!(copy:)),
+                &NSString::from_str("c"),
+            )
+        };
+        let can_copy = || -> bool {
+            // SAFETY: the app's root view answers validateMenuItem: with a BOOL.
+            unsafe { msg_send![&*page, validateMenuItem: &*copy] }
+        };
+        assert!(can_copy());
         SHOWN.store(SETTINGS, Ordering::SeqCst);
         until("Settings to take the focus", || {
             tab();
@@ -372,11 +427,15 @@ mod macos {
         settle();
         take();
         right();
+        let enabled = can_copy();
+        key(&window, 0, "a", NSEventModifierFlags::Command);
+        settle();
+        key(&window, 53, "\u{1b}", NSEventModifierFlags::empty());
         settle();
         let events = take();
         assert!(
-            !events.iter().any(|e| e.starts_with("selection ")),
-            "Chat is hidden: {events:?}"
+            !enabled && !events.iter().any(|e| e.starts_with("selection ")),
+            "Chat is hidden: Copy enabled={enabled}, {events:?}"
         );
         SHOWN.store(REPLACE, Ordering::SeqCst);
         settle();
@@ -386,6 +445,71 @@ mod macos {
             HEARD.lock().expect("the events").last().map(String::as_str)
                 == Some("selection Warm tea.")
         });
+        assert!(can_copy());
+        app.stop();
+        let app = AppView::new(
+            mtm,
+            AppOptions {
+                size: (320, 160),
+                ..AppOptions::default()
+            },
+        );
+        let root = app.view();
+        window.setContentView(Some(&root));
+        app.load(Root::of::<Answer>().into());
+        window.makeFirstResponder(Some(&root.subviews().objectAtIndex(0)));
+        until("Tab to the first link", || {
+            tab();
+            focused(&window) == "guide"
+        });
+        key(&window, 119, "\u{f72b}", NSEventModifierFlags::empty());
+        let at_bottom = || EDGE.load(Ordering::SeqCst) == BOTTOM;
+        let at_top = || EDGE.load(Ordering::SeqCst) == TOP;
+        until("End to scroll past the link", at_bottom);
+        settle();
+        assert_eq!(focused(&window), "guide");
+        take();
+        let guide = element(&window, "guide");
+        // SAFETY: NSAccessibility's press action on the link returned by this window.
+        let pressed: bool = unsafe { msg_send![&*guide, accessibilityPerformPress] };
+        assert!(pressed);
+        until("the accessibility press", || {
+            !HEARD.lock().expect("the events").is_empty()
+        });
+        assert_eq!(take(), ["press guide"]);
+        assert!(at_bottom());
+        let enter = || key(&window, 36, "\r", NSEventModifierFlags::empty());
+        enter();
+        settle();
+        assert!(take().is_empty(), "the first Return only reveals");
+        until("the link to come back", at_top);
+        enter();
+        until("the second Return to press", || {
+            !HEARD.lock().expect("the events").is_empty()
+        });
+        assert_eq!(take(), ["press guide"]);
+        tab();
+        assert_eq!(focused(&window), "picture", "no stop past the ellipsis");
+        until("Tab to reveal the picture", at_bottom);
+        key(&window, 115, "\u{f729}", NSEventModifierFlags::empty());
+        until("Home to scroll the picture away", at_top);
+        settle();
+        take();
+        enter();
+        settle();
+        assert!(take().is_empty(), "first reveal the picture");
+        until("the picture to come back", at_bottom);
+        enter();
+        until("the picture press", || {
+            !HEARD.lock().expect("the events").is_empty()
+        });
+        assert_eq!(take(), ["press picture"]);
+        back();
+        assert_eq!(
+            focused(&window),
+            "guide",
+            "Tab still reaches offscreen links"
+        );
         app.stop();
         window.close();
         println!("link_focus: ok");
