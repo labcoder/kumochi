@@ -676,7 +676,8 @@ Settings is drawn as Paper lays it out, from five more:
   takes the focus from a disabled control, so one that is disabled while it has the focus only dims,
   takes no press and adds "unavailable" to its name until the focus leaves. It is scrolled to when it
   changes place in its list while it has the focus. The model list leaves the reach of that
-  row's focus ring below each heading.
+  row's focus ring below each heading and below the sentence that replaces the first heading
+  when the computer's memory is unknown.
   `ui::tab::section_tab` is the section list's row.
 
 The sections are listed in Paper's order: General, Appearance, Connections, Models, Voice,

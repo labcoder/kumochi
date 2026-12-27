@@ -2820,26 +2820,32 @@ fn a_model_focus_ring_clears_the_other_models_heading() {
                 tier: LocalTier::Light,
                 best: false,
                 memory: Memory::Unknown,
-                row: None,
+                row: Some(local.rows.remove(1)),
             });
             s.local = Some(Arc::new(local));
         });
-        let (radio, _) = page.named(AccessibilityRole::Radio, "gemma4:12b");
         page.page
             .core
             .set_input_modality(nsh_core::platform::InputModality::Keyboard);
-        page.focus(radio);
-        let (_, heading, _) = page
-            .page
-            .texts()
-            .into_iter()
-            .find(|(_, _, text)| text == "Other models")
-            .unwrap();
-        let ring = page.page.bounds(radio).unwrap().top() - px(RING_REACH);
-        assert!(
-            ring >= heading.bottom(),
-            "{scale}×: {ring:?} over {heading:?}"
-        );
+        let unknown = catalog().with_app(Text::LocalMemoryUnknown);
+        for (name, above) in [
+            ("LFM3-VL 2B · Lighter", unknown.as_str()),
+            ("gemma4:12b", "Other models"),
+        ] {
+            let (radio, _) = page.named(AccessibilityRole::Radio, name);
+            page.focus(radio);
+            let (_, heading, _) = page
+                .page
+                .texts()
+                .into_iter()
+                .find(|(_, _, text)| text == above)
+                .unwrap();
+            let ring = page.page.bounds(radio).unwrap().top() - px(RING_REACH);
+            assert!(
+                ring >= heading.bottom(),
+                "{scale}×: {ring:?} over {heading:?}"
+            );
+        }
     }
 }
 
