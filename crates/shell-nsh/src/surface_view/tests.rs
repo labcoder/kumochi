@@ -414,6 +414,52 @@ fn a_sent_press_clears_the_last_refusal() {
     assert_eq!(field.draft.get_untracked(), "");
 }
 
+/// What a box with the screen ticked shows, as its press carries it.
+fn ticked() -> Seen {
+    use kumochi_protocol::message::NoticeRevision;
+    use kumochi_shell_core::presence::typing::ScreenCheck;
+
+    use crate::platform::shell::chat::screen_send::ScreenShown;
+
+    let check = ScreenCheck {
+        target: 1,
+        clears: 2,
+        pair: 3,
+        choice: 4,
+        notice: NoticeRevision::FIRST,
+    };
+    let shown = ScreenShown {
+        offer: Ok(check),
+        included: Some(check),
+        gone: None,
+    };
+    Composer {
+        screen: Some(shown),
+        ..Composer::default()
+    }
+    .seen()
+}
+
+/// A press that would go to a cloud model on an open pair.
+fn to_the_cloud() -> kumochi_shell_core::custody::Facts<'static> {
+    use kumochi_protocol::message::{ConnectionKind, ModelSlug, ScreenRecipient};
+    use kumochi_shell_core::custody::{Facts, Reader};
+    use kumochi_shell_core::presence::typing::Admission;
+
+    Facts {
+        pair: Some(1),
+        admission: Admission::Proceed,
+        main: Some(ThreadId(1)),
+        turn: 1,
+        working: None,
+        needs_you: &[],
+        to: Reader::Cloud(ScreenRecipient {
+            connection: ConnectionKind::ChatGpt,
+            slug: ModelSlug::new("luna").expect("a slug"),
+        }),
+    }
+}
+
 /// A press with the screen ticked leaves the mount stamped and aimed, by the counter and the
 /// pointer read the mount was given, whether it is the first press or the one under the line
 /// that says whose the words were. Mutations: route a press as the box posted it; aim only a
@@ -421,14 +467,9 @@ fn a_sent_press_clears_the_last_refusal() {
 #[test]
 fn the_mount_aims_a_ticked_press_and_a_ticked_press_under_the_line() {
     use kumochi_protocol::geometry::{DisplayId, PhysicalPoint, ReleasePointer};
-    use kumochi_protocol::message::{ConnectionKind, ModelSlug, NoticeRevision, ScreenRecipient};
-    use kumochi_shell_core::custody::{
-        Custody, Facts, Field, Host, Kind, Pressed, Reader, SlotKey,
-    };
-    use kumochi_shell_core::presence::typing::{Admission, ScreenCheck};
+    use kumochi_shell_core::custody::{Custody, Field, Host, Kind, Pressed, Reader, SlotKey};
 
     use crate::platform::shell::chat::boxed::BoxTold;
-    use crate::platform::shell::chat::screen_send::ScreenShown;
 
     const AT: PhysicalPoint = PhysicalPoint([7, 9]);
     let runtime = Runtime::default();
@@ -465,7 +506,7 @@ fn the_mount_aims_a_ticked_press_and_a_ticked_press_under_the_line() {
     assert_eq!(parked, None);
     editor.follow(Some((SlotKey::Kumo, custody.pane())));
     let mut pressed = Vec::new();
-    let mut settle = |custody: &mut Custody, pressed: &mut Vec<BoxInput>| {
+    let settle = |custody: &mut Custody, pressed: &mut Vec<BoxInput>| {
         while let Ok(event) = reports.try_recv() {
             let NativeEvent::Compose(_, compose::Input::Box(input)) = event else {
                 continue;
@@ -491,22 +532,7 @@ fn the_mount_aims_a_ticked_press_and_a_ticked_press_under_the_line() {
     settle(&mut custody, &mut pressed);
     assert_eq!(editor.draft.get_untracked(), "mine");
 
-    let check = ScreenCheck {
-        target: 1,
-        clears: 2,
-        pair: 3,
-        choice: 4,
-        notice: NoticeRevision::FIRST,
-    };
-    let ticked = Composer {
-        screen: Some(ScreenShown {
-            offer: Ok(check),
-            included: Some(check),
-            gone: None,
-        }),
-        ..Composer::default()
-    }
-    .seen();
+    let ticked = ticked();
     let aimed = Some((41, ReleasePointer(AT), DisplayId::new(3)));
     assert_eq!(ticked.aim_for_tests(), None, "the box reads nothing itself");
     editor.press(ticked);
@@ -515,19 +541,7 @@ fn the_mount_aims_a_ticked_press_and_a_ticked_press_under_the_line() {
         panic!("the box pressed");
     };
     assert_eq!(seen.aim_for_tests(), aimed, "a first press");
-    let facts = Facts {
-        pair: Some(1),
-        admission: Admission::Proceed,
-        main: Some(ThreadId(1)),
-        turn: 1,
-        working: None,
-        needs_you: &[],
-        to: Reader::Cloud(ScreenRecipient {
-            connection: ConnectionKind::ChatGpt,
-            slug: ModelSlug::new("luna").expect("a slug"),
-        }),
-    };
-    let Pressed::Reminded(line) = custody.press(source, Kind::Plain, &facts) else {
+    let Pressed::Reminded(line) = custody.press(source, Kind::Plain, &to_the_cloud()) else {
         panic!("local words wait under the line");
     };
     let told = BoxTold::Remind {
