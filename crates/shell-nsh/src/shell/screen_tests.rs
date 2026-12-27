@@ -4833,9 +4833,12 @@ fn the_pump_reads_screen_recording_once_as_the_box_starts_to_show_the_button() {
 
 /// The box's look reads Screen Recording without asking, and only a read that says off turns the
 /// button off with its line; Input Monitoring's line comes second, and neither is said while the
-/// model or the setting keeps the screen out. Mutations: read while nothing is offered; turn the
-/// button off on a failed read; name Input Monitoring first; name a permission whatever the
-/// model and the setting say.
+/// model or the setting keeps the screen out. While the keys are lost for want of Input
+/// Monitoring the same look reads that too, after Screen Recording, so a grant made in System
+/// Settings changes the line to the reopen one without its row ever being drawn. Mutations: read
+/// while nothing is offered; turn the button off on a failed read; name Input Monitoring first;
+/// name a permission whatever the model and the setting say; read Screen Recording alone; read
+/// Input Monitoring whatever the keys.
 #[test]
 fn a_look_reads_screen_recording_and_the_button_says_which_permission_is_missing() {
     use chat::compose::Input;
@@ -4859,46 +4862,56 @@ fn a_look_reads_screen_recording_and_the_button_says_which_permission_is_missing
             })
             .collect()
     };
-    let read = |typed: &mut Typed, access: Option<Access>| {
-        let [Effect::Read(Grant::Screen, read)] = looked(typed)[..] else {
-            panic!("one read of Screen Recording, and nothing asked");
+    // A look's reads, answered: Screen Recording as `access`, and Input Monitoring as `keys`
+    // where the keys are lost for want of it.
+    let read = |typed: &mut Typed, access: Option<Access>, keys: Access| {
+        let lost = typed.shell.keys.state == KeysState::Lost(KeysLoss::NotGranted);
+        let asked = looked(typed);
+        let (screen, input) = match asked[..] {
+            [Effect::Read(Grant::Screen, screen)] if !lost => (screen, None),
+            [
+                Effect::Read(Grant::Screen, screen),
+                Effect::Read(Grant::Keys, input),
+            ] if lost => (screen, Some(input)),
+            _ => panic!("Screen Recording, then Input Monitoring if the keys want it: {asked:?}"),
         };
         let offer = Offer::Prompt;
         let seen = access.map(|access| Seen { access, offer });
-        (typed.shell).grant_told(GrantReport::Read(Grant::Screen, read, seen));
+        (typed.shell).grant_told(GrantReport::Read(Grant::Screen, screen, seen));
+        if let Some(input) = input {
+            let seen = Some(Seen {
+                access: keys,
+                offer,
+            });
+            (typed.shell).grant_told(GrantReport::Read(Grant::Keys, input, seen));
+        }
     };
     let offer = |typed: &mut Typed| typed.screen(now).map(|shown| shown.offer);
 
     assert!(matches!(offer(&mut typed), Some(Ok(_))), "unread");
-    read(&mut typed, Some(Access::Off));
+    read(&mut typed, Some(Access::Off), Access::Off);
     assert_eq!(offer(&mut typed), Some(Err(ScreenWhy::Recording)));
     typed.shell.keys.state = KeysState::Lost(KeysLoss::NotGranted);
     assert_eq!(offer(&mut typed), Some(Err(ScreenWhy::Recording)));
-    read(&mut typed, None);
+    read(&mut typed, None, Access::Off);
     assert_eq!(
         offer(&mut typed),
         Some(Err(ScreenWhy::Keys)),
         "a failed read leaves the worker to decide"
     );
-    read(&mut typed, Some(Access::Off));
+    read(&mut typed, Some(Access::Off), Access::Off);
     typed.shell.keys.state = KeysState::Armed;
-    read(&mut typed, Some(Access::On));
+    read(&mut typed, Some(Access::On), Access::Off);
     assert!(matches!(offer(&mut typed), Some(Ok(_))));
     typed.shell.keys.state = KeysState::Lost(KeysLoss::NotGranted);
     assert_eq!(offer(&mut typed), Some(Err(ScreenWhy::Keys)));
-    // Input Monitoring's row already reads on: only a reopen brings the keys back.
-    let [Effect::Read(Grant::Keys, keys)] = typed.shell.grants.refresh(&[Grant::Keys])[..] else {
-        panic!("one read of Input Monitoring");
-    };
-    let allowed = Seen {
-        access: Access::On,
-        offer: Offer::Prompt,
-    };
-    (typed.shell).grant_told(GrantReport::Read(Grant::Keys, keys, Some(allowed)));
+    // Input Monitoring was allowed in System Settings since: the next look reads it on, and only
+    // a reopen brings the keys back.
+    read(&mut typed, Some(Access::On), Access::On);
     assert_eq!(offer(&mut typed), Some(Err(ScreenWhy::Reopen)));
 
     // Granting a permission wouldn't help while the model or the setting keeps the screen out.
-    read(&mut typed, Some(Access::Off));
+    read(&mut typed, Some(Access::Off), Access::On);
     for (state, why) in [
         (
             ScreenHolds::TypedOff(ScreenOff::ModelCantSee),

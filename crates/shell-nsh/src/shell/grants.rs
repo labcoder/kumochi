@@ -300,11 +300,16 @@ impl Shell {
     }
 
     /// The box started to show its screen button, or that button's window took focus: reads
-    /// Screen Recording, which the button waits on, while typed messages offer the screen. A read
-    /// never asks.
+    /// Screen Recording, which the button waits on, while typed messages offer the screen. While
+    /// the keys are lost for want of Input Monitoring it reads that next, since the button's
+    /// reason then depends on that row and Chat draws no row that would read it. A read never
+    /// asks.
     pub(super) fn screen_looked(&mut self) {
         if self.screen_offered().is_some() {
-            let effects = self.grants.refresh(&[Grant::Screen]);
+            let mut effects = self.grants.refresh(&[Grant::Screen]);
+            if self.keys.state == KeysState::Lost(KeysLoss::NotGranted) {
+                effects.extend(self.grants.refresh(&[Grant::Keys]));
+            }
             self.grant_effects(effects);
         }
     }

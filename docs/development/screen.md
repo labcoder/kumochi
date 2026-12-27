@@ -363,9 +363,13 @@ never cross the pipe**. Only the hold's seal exports one image (below).
   ScreenCaptureKit's user-declined error, matched on its domain and code, refuses
   `NotPermitted`; no error text is kept. The capture thread waits in slices of at most 20 ms,
   checking the deadline, whose stamp keeps counting through sleep, after each slice and on
-  every result. At expiry it moves `Live` to `Stopped` if nothing is committed, then waits up to
+  every result. At expiry it ends the job's phase if nothing is committed, then waits up to
   200 ms on the continuous clock for the chain to finish, and takes a result only while that
-  clock still reads inside the grace. Otherwise it answers `Retire`. After the image arrives,
+  clock still reads inside the grace. The phase is the job's own (`JobPhase`: live, committed or
+  ended), and the worker's loop holds it too: a Drop or a Retire it takes while the job is still
+  out ends it the same way, so the content callback and the commit submit nothing after an Esc, a
+  Stop or a lapsed lease either, without waiting for the deadline. A screenshot already committed
+  is not called back; its image is discarded when it arrives. Otherwise it answers `Retire`. After the image arrives,
   the same display must still be under the point with the same bounds, or it refuses
   `DisplayChanged`, and the deadline is checked once more right before drawing. The image is checked for size and format, then the frame is cleared and the
   image copied over all of it as premultiplied BGRA. Drawing reports no failure, so only those
@@ -426,7 +430,9 @@ its consent rules are that machine's:
   never per frame and never from a page that doesn't draw it. The message box's screen button
   waits on this row, so the pump reads it once as the box starts to show that button, with its
   visit or as the offer appears in one, and again as the button's window takes focus, never as
-  the box is typed in.
+  the box is typed in. While the keys are lost for want of Input Monitoring, the same look reads
+  that row next, with `IOHIDCheckAccess`, which doesn't prompt either: the button's reason then
+  depends on it, and Chat draws no row that would read it.
 - **Off says so.** A hold the worker refuses for want of the grant ends `NotPermitted`, and its
   line says Kumochi isn't allowed to record the screen. A typed message can't tick the screen
   while the row read off: the button's reason names Screen Recording, or Input Monitoring when
@@ -563,7 +569,9 @@ one completion slot until taken; their nonblocking wakes may coalesce in the bou
 The actor checks the slots after every event and nearest-expiry/deadline wake.
 
 The Display stream emits only acquisition metadata and completion. Worker-local Drop,
-Retire and expiry revoke publication before clearing the frame and mask state. A returning image
+Retire and expiry revoke publication before clearing the frame and mask state. A Drop or Retire
+that matches a capture still out also ends that job's phase, which the Mac's capturer commits on
+before it submits a screenshot; Windows waits on no callback and doesn't read it. A returning image
 is scrubbed/freed rather than published, and a late element tree is taken and discarded. Disposal
 acknowledgement waits for both native jobs to finish; stuck or retiring native work cannot
 acknowledge. At most 16 controls may wait for disposal, matching the inbox cap; the seventeenth
@@ -573,7 +581,9 @@ turn's number, ordered in that order within each kind only. The worker keeps one
 retirement fence per kind and refuses any request at or below its kind's fence, so a hold with no
 thread yet still has an identity, one Retire covers every earlier owner of its kind, and a retired
 typed turn never stales a hold, nor the reverse. A typed screen turn's capture owns its turn's
-number.
+number. A typed turn's read doesn't hold Delete everything back, so the brain checks the erase's
+fence when the read comes back and again at hand-over (`typed_recipient`): under it the turn is
+refused in its order and the worker is asked for nothing.
 
 The current allocation is zeroized before growing, releasing or dropping a RawFrame. The tests
 observe synthetic bytes immediately after scrubbing and before freeing; a plain-fill replacement
