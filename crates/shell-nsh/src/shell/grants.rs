@@ -298,8 +298,9 @@ impl Shell {
         }
     }
 
-    /// The box's screen button showed, or its window took focus: reads Screen Recording, which
-    /// that button waits on, while typed messages offer the screen. A read never asks.
+    /// The box started to show its screen button, or that button's window took focus: reads
+    /// Screen Recording, which the button waits on, while typed messages offer the screen. A read
+    /// never asks.
     pub(super) fn screen_looked(&mut self) {
         if self.screen_offered().is_some() {
             let effects = self.grants.refresh(&[Grant::Screen]);

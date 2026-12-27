@@ -10,7 +10,7 @@ use nsh_base::theme;
 use nsh_core::element::desktop::current_window;
 use nsh_core::element::{
     Accessible, Element, Interactive, IntoElement, ParentElement, SharedString, Styled, View,
-    canvas, computed, dynamic, element_ref, px, untracked, view, when,
+    canvas, computed, dynamic, element_ref, px, view, when,
 };
 
 use crate::platform::attach_view::{Attaching, GLYPH, chip_pill, glyph_button};
@@ -55,15 +55,14 @@ pub(crate) fn screen_button(attaching: &Attaching) -> impl IntoElement {
     when(
         move || drawn.with(Option::is_some),
         move || {
-            // The pump reads Screen Recording as the button shows and as its window takes focus,
-            // never as the box is typed in.
-            let (shown, focused) = (Rc::clone(&look), Rc::clone(&look));
+            // The pump reads Screen Recording as the box starts to show this button; the view
+            // adds only its window taking focus, never the box being typed in.
+            let look = Rc::clone(&look);
             current_window().on_focus_change(move |now| {
                 if now {
-                    focused(compose::Input::Looked);
+                    look(compose::Input::Looked);
                 }
             });
-            untracked(|| shown(compose::Input::Looked));
             view().element_ref(&part).child(dynamic(button.clone()))
         },
     )

@@ -41,7 +41,7 @@ pub(crate) enum Input {
     Pick(PickInput),
     /// The screen button and its chip.
     Screen(ScreenInput),
-    /// The screen button showed, or its window took focus.
+    /// The screen button's window took focus.
     Looked,
     /// The picture button and the image's chip.
     Attach(AttachInput),
@@ -859,8 +859,14 @@ impl Shell {
         // Told again on each visit, so no box shows what was true before it was hidden.
         let shown = m.visit.is_some().then_some(shown);
         let changed = shown.is_some() && m.compose.shown != shown;
+        // The box starts to show the screen button, with its visit or as the offer appears in one.
+        let screens = |shown: &Option<Composer>| shown.as_ref().is_some_and(|c| c.screen.is_some());
+        let looks = screens(&shown) && !screens(&m.compose.shown);
         m.compose.shown.clone_from(&shown);
         drop(m);
+        if looks {
+            self.screen_looked();
+        }
         self.carry_out(now);
         self.owed
             .extend(told.into_iter().map(|told| Owed::Next(Next::Compose(told))));

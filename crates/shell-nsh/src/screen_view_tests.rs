@@ -47,14 +47,15 @@ fn opacity(mounted: &Mounted, node: NodeId) -> f32 {
         .product()
 }
 
-/// The button asks the pump for a look as it shows and as its window takes focus, and at no other
-/// time. Mutations: never look as it shows; never look on focus; look as the focus leaves.
+/// The button asks the pump for a look as its window takes focus and at no other time: the pump
+/// reads on its own as the box starts to show it. Mutations: look as it shows; never look on
+/// focus; look as the focus leaves.
 #[test]
-fn the_screen_button_asks_for_a_look_as_it_shows_and_as_its_window_takes_focus() {
+fn the_screen_button_asks_for_a_look_only_as_its_window_takes_focus() {
     use nsh_core::desktop::WindowState;
 
     let mut mounted = mounted(boxed(Ok(OFFERED), None, None));
-    assert_eq!(LOOKED.take(), 1, "as it shows");
+    assert_eq!(LOOKED.take(), 0, "showing is the pump's to see");
     mounted.project(boxed(Err(ScreenWhy::Recording), None, None));
     assert_eq!(LOOKED.take(), 0, "a redraw is no new showing");
     for (focused, looks) in [(false, 0), (true, 1), (false, 0)] {

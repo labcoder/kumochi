@@ -252,6 +252,7 @@ typed-screen-window = Your screen can't be included while Chat is open as a wind
 typed-screen-image = Remove the image first to include your screen.
 typed-screen-recording = Your screen can't be included until you allow Screen Recording in Settings.
 typed-screen-keys = Your screen can't be included until you allow Input Monitoring in Settings.
+typed-screen-reopen = Your screen can't be included until you quit and reopen { $app }.
 typed-screen-other = Your screen was added or removed as you sent. Check it, then send again. Nothing was sent.
 typed-screen-removed = Your screen was removed from this message. To send it, include it again.
 # The screen button by what it does, and its chip. Its note and a screen reader say the -ready line.

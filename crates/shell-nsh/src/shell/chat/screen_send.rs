@@ -50,6 +50,8 @@ pub(crate) enum ScreenWhy {
     Recording,
     /// The keys are lost for want of Input Monitoring, and no screen watch starts without them.
     Keys,
+    /// As `Keys`, where Input Monitoring's row already reads on: only a reopen brings them back.
+    Reopen,
 }
 
 impl ScreenWhy {
@@ -62,6 +64,7 @@ impl ScreenWhy {
             Self::Image => Text::TypedScreenImage,
             Self::Recording => Text::TypedScreenRecording,
             Self::Keys => Text::TypedScreenKeys,
+            Self::Reopen => Text::TypedScreenReopen,
         }
     }
 }
@@ -238,7 +241,13 @@ impl Shell {
                 return Some(Err(ScreenWhy::Recording));
             }
             if self.keys.state == KeysState::Lost(KeysLoss::NotGranted) {
-                return Some(Err(ScreenWhy::Keys));
+                let allowed = self.grants.row(Grant::Keys);
+                let allowed = allowed.is_some_and(|row| row.seen.access == Access::On);
+                return Some(Err(if allowed {
+                    ScreenWhy::Reopen
+                } else {
+                    ScreenWhy::Keys
+                }));
             }
         }
         Some(self.screen_now().ok_or(why))

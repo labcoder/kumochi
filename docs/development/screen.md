@@ -424,8 +424,9 @@ its consent rules are that machine's:
 - **Reads never prompt.** The row is read with `CGPreflightScreenCaptureAccess` when its page
   shows, when its window takes focus again and while the helper sits beside System Settings,
   never per frame and never from a page that doesn't draw it. The message box's screen button
-  waits on this row, so it reads it the same way, as the button shows and as its window takes
-  focus, never as the box is typed in.
+  waits on this row, so the pump reads it once as the box starts to show that button, with its
+  visit or as the offer appears in one, and again as the button's window takes focus, never as
+  the box is typed in.
 - **Off says so.** A hold the worker refuses for want of the grant ends `NotPermitted`, and its
   line says Kumochi isn't allowed to record the screen. A typed message can't tick the screen
   while the row read off: the button's reason names Screen Recording, or Input Monitoring when

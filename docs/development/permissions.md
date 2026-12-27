@@ -358,8 +358,8 @@ description at the normal text size.
 Every section that draws rows holds a `Visit` from `grants_view::visit`, the shortcut editor
 too. Showing it, or its window taking focus again, sends `Check` with the rows it draws, and the
 pump reads those with `refresh`. The message box's screen button waits on Screen Recording, so
-while typed messages offer the screen it has the pump read that one row the same way
-(`compose::Input::Looked`). The rule: a page reads only the rows it draws or whose control it
+while typed messages offer the screen the pump reads that one row as the box starts to show the
+button, and again as the button's window takes focus (`compose::Input::Looked`). The rule: a page reads only the rows it draws or whose control it
 draws; nothing else reads, and a read never asks. Privacy mounts its rows only while
 Settings shows, so leaving it ends the visit. Privacy's other parts each redraw from the screen
 on their own, so a screen that changes something else leaves the rows mounted and reads

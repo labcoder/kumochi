@@ -4763,6 +4763,74 @@ fn a_brain_that_cannot_capture_leaves_no_screen_button() {
     assert_eq!(shell.screen_offered(), None);
 }
 
+impl Shell {
+    /// A pump whose box offers the screen and has no chat visit, for a view's own route to enter
+    /// on `Host::Panel(1)`. The second value keeps its link and stage open.
+    pub(crate) fn screen_unvisited() -> (Self, impl Sized) {
+        use kumochi_shell_core::grants::{Grant, Grants};
+
+        let now = Instant::now();
+        let Typed {
+            mut shell,
+            stage,
+            sent,
+            heard,
+            visit,
+            ..
+        } = typed_ready(now);
+        shell.grants = Grants::new(&[Grant::Keys, Grant::Screen]);
+        let left = NativeEvent::Chat(visit, chat::Input::Leave);
+        assert!(shell.native(left, now).is_none());
+        assert_eq!(shell.settled_grant_asks(), []);
+        (shell, (stage, sent, heard))
+    }
+
+    /// Settles the box; what the pump then asked of the system's permissions.
+    pub(crate) fn settled_grant_asks(&mut self) -> Vec<kumochi_shell_core::grants::Effect> {
+        self.chat_settle(Instant::now());
+        (std::mem::take(&mut self.owed).into_iter())
+            .filter_map(|owed| match owed {
+                Owed::Next(Next::Grant(effect)) => Some(effect),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+/// The pump reads Screen Recording once as the box starts to show the screen button, with its
+/// visit or as the offer appears in one, and not while it goes on showing it. Mutations: read at
+/// every settle; read only as a visit starts.
+#[test]
+fn the_pump_reads_screen_recording_once_as_the_box_starts_to_show_the_button() {
+    use kumochi_shell_core::grants::{Access, Effect, Grant, Offer, Seen};
+
+    use crate::platform::GrantReport;
+
+    let now = Instant::now();
+    let (mut shell, _kept) = Shell::screen_unvisited();
+    let visit = chat::Visit::new(chat::Host::Panel(1));
+    let read = |shell: &mut Shell| {
+        let [Effect::Read(Grant::Screen, read)] = shell.settled_grant_asks()[..] else {
+            panic!("one read of Screen Recording, and nothing asked");
+        };
+        let seen = Seen {
+            access: Access::On,
+            offer: Offer::Prompt,
+        };
+        shell.grant_told(GrantReport::Read(Grant::Screen, read, Some(seen)));
+    };
+    let enter = NativeEvent::Chat(visit.clone(), chat::Input::Enter);
+    assert!(shell.native(enter, now).is_none());
+    read(&mut shell);
+    let edited = NativeEvent::Compose(visit, chat::compose::Input::Edited);
+    assert!(shell.native(edited, now).is_none());
+    assert_eq!(shell.settled_grant_asks(), [], "it shows still");
+    shell.offer_typed_screen_for_tests(false);
+    assert_eq!(shell.settled_grant_asks(), [], "no button");
+    shell.offer_typed_screen_for_tests(true);
+    read(&mut shell);
+}
+
 /// The box's look reads Screen Recording without asking, and only a read that says off turns the
 /// button off with its line; Input Monitoring's line comes second, and neither is said while the
 /// model or the setting keeps the screen out. Mutations: read while nothing is offered; turn the
@@ -4818,6 +4886,16 @@ fn a_look_reads_screen_recording_and_the_button_says_which_permission_is_missing
     assert!(matches!(offer(&mut typed), Some(Ok(_))));
     typed.shell.keys.state = KeysState::Lost(KeysLoss::NotGranted);
     assert_eq!(offer(&mut typed), Some(Err(ScreenWhy::Keys)));
+    // Input Monitoring's row already reads on: only a reopen brings the keys back.
+    let [Effect::Read(Grant::Keys, keys)] = typed.shell.grants.refresh(&[Grant::Keys])[..] else {
+        panic!("one read of Input Monitoring");
+    };
+    let allowed = Seen {
+        access: Access::On,
+        offer: Offer::Prompt,
+    };
+    (typed.shell).grant_told(GrantReport::Read(Grant::Keys, keys, Some(allowed)));
+    assert_eq!(offer(&mut typed), Some(Err(ScreenWhy::Reopen)));
 
     // Granting a permission wouldn't help while the model or the setting keeps the screen out.
     read(&mut typed, Some(Access::Off));

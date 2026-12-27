@@ -280,6 +280,7 @@ texts! {
     TypedScreenImage => "typed-screen-image",
     TypedScreenRecording => "typed-screen-recording",
     TypedScreenKeys => "typed-screen-keys",
+    TypedScreenReopen => "typed-screen-reopen",
     TypedScreenOther => "typed-screen-other",
     TypedScreenRemoved => "typed-screen-removed",
     TypedScreenInclude => "typed-screen-include",
@@ -2379,6 +2380,13 @@ mod tests {
         assert_eq!(
             strings.get(Text::TypedScreenKeys),
             "Your screen can't be included until you allow Input Monitoring in Settings."
+        );
+        assert_eq!(
+            strings.get(Text::TypedScreenReopen),
+            format!(
+                "Your screen can't be included until you quit and reopen {}.",
+                kumochi_protocol::constants::DISPLAY_NAME
+            )
         );
         assert_eq!(
             strings.get(Text::ScreenNoteCant),
