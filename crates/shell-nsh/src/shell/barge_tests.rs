@@ -252,7 +252,7 @@ fn esc_ends_a_waiting_hold_before_it_closes_an_enlarged_video() {
         speaking.pair(TurnBlock::Open);
         speaking.tick(due + RECHECK);
         assert_eq!(speaking.key_downs(), [], "{owner:?}");
-        speaking.shell.key_escape(owner, due + RECHECK);
+        speaking.shell.key_escape(Panel, due + RECHECK);
         assert_eq!(speaking.shell.chat.expanded(), None, "{owner:?}");
     }
 }
@@ -434,31 +434,37 @@ fn a_cut_hold_stale_by_the_pump_s_turn_ends_silently() {
 /// it, and the quiet never lets it on. Mutation: leave a waiting hold to the owner at its end.
 #[test]
 fn a_waiting_hold_s_end_ends_it_whatever_the_keys_did_first() {
-    let mut speaking = Speaking::new();
-    let (due, _) = speaking.hold();
-    let end = HoldKey::End {
-        gesture: G1,
-        reason: HoldEnd::Released,
-        released_at: due,
-        qpc: STAMP,
-        pointer: None,
-        display: None,
-        held: TalkHeld::default(),
-        continuous: true,
-    };
-    let stamp = Stamp {
-        target: (None, 0),
-        session: 1,
-        choice: speaking.shell.link.choice_revision(),
-    };
-    speaking
-        .shell
-        .native(NativeEvent::Hold { stamp, key: end }, due);
-    assert_eq!(speaking.shell.hold.state.status, Some(Text::HoldCancelled));
-    speaking.present(None);
-    speaking.pair(TurnBlock::Open);
-    speaking.tick(due + RECHECK);
-    assert_eq!(speaking.key_downs(), []);
+    for reason in [HoldEnd::Released, HoldEnd::Cancelled, HoldEnd::LostRelease] {
+        let mut speaking = Speaking::new();
+        let (due, _) = speaking.hold();
+        let end = HoldKey::End {
+            gesture: G1,
+            reason,
+            released_at: due,
+            qpc: STAMP,
+            pointer: None,
+            display: None,
+            held: TalkHeld::default(),
+            continuous: true,
+        };
+        let stamp = Stamp {
+            target: (None, 0),
+            session: 1,
+            choice: speaking.shell.link.choice_revision(),
+        };
+        speaking
+            .shell
+            .native(NativeEvent::Hold { stamp, key: end }, due);
+        assert_eq!(speaking.shell.hold.state.status, Some(Text::HoldCancelled));
+        assert_eq!(
+            speaking.shell.hold.failed(due),
+            (reason == HoldEnd::LostRelease).then_some((due, Text::HoldCancelled))
+        );
+        speaking.present(None);
+        speaking.pair(TurnBlock::Open);
+        speaking.tick(due + RECHECK);
+        assert_eq!(speaking.key_downs(), []);
+    }
 }
 
 /// Kumo's own run speaks and works while a hold recognized over that speech waits on

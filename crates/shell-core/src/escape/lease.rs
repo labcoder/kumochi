@@ -13,7 +13,7 @@ use super::EscapeHold;
 /// What the pump asks of the dock's plain Esc.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum EscapeAsk {
-    /// A drawing is shown: hold it.
+    /// A drawing, speech or a waiting question wants it: hold it.
     Hold,
     /// Give it back.
     #[default]

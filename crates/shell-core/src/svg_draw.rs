@@ -13,7 +13,7 @@ use kumochi_protocol::constants::{SVG_CONTAINER, SVG_WORKER_ARG};
 use kumochi_svg_draw::exchange::{read_reply, write_request};
 pub use kumochi_svg_draw::{Fit, MAX_PIXELS, MAX_SIDE, Picture, Refusal};
 
-use crate::platform::{ContainedChild, ContainedWorker, contained};
+use crate::platform::{ContainedChild, ContainedWorker, Unreaped, contained};
 use crate::svg_check::CheckedSvg;
 pub use crate::worker::Cancel;
 use crate::worker::{Cut, End, Stop, Stopped, converse};
@@ -85,6 +85,13 @@ impl Slot {
 
     fn free(&self) {
         self.0.store(false, Ordering::Release);
+    }
+
+    fn failed_start(&'static self, error: io::Error) {
+        match error.downcast::<Unreaped>() {
+            Ok(Unreaped(end)) => retire(self, end),
+            Err(_) => self.free(),
+        }
     }
 }
 
@@ -168,8 +175,9 @@ pub fn draw_in_worker(
         match contained::start(&worker.contained(), &|| stop.left()) {
             Ok(child) => child,
             Err(error) => {
-                worker.slot.free();
-                return Err(unstarted(&error, &stop));
+                let why = unstarted(&error, &stop);
+                worker.slot.failed_start(error);
+                return Err(why);
             }
         };
     let drawn = exchange(stdin, stdout, &end, svg.source(), fit, &stop);
@@ -199,15 +207,14 @@ pub fn draw_unsent(worker: SvgWorker<'_>, fit: Fit) -> Result<Picture, DrawError
         return Err(DrawError::Busy);
     }
     let started = contained::start(&worker.contained(), &|| Some(Duration::MAX));
-    let Ok(ContainedChild {
+    let ContainedChild {
         stdin: _unsent,
         stdout,
         end,
-    }) = started
-    else {
-        worker.slot.free();
-        return Err(DrawError::Unavailable);
-    };
+    } = started.map_err(|error| {
+        worker.slot.failed_start(error);
+        DrawError::Unavailable
+    })?;
     let stop = Stop {
         deadline: Instant::now() + worker.time,
         cancel: Cancel::new(),

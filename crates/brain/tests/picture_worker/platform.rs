@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use rustix::process::{Pid, Signal, WaitOptions, kill_process, waitpid};
 
 pub(super) const CHECK: &str = "--test-picture-restrictions";
+pub(super) const BUSY: &str = "--test-busy-drawing";
 
 pub(super) fn access(folder: &Path, port: u16) -> io::Result<BTreeMap<&'static str, i32>> {
     let private = folder.join("private");
