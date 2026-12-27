@@ -15,6 +15,20 @@ use crate::runtime::connections::replacement::KeyEntryMode;
 use crate::runtime::connections::{TYPED_KEY, verified_accounts};
 use crate::runtime::key_intercept::KeyOpener;
 
+#[cfg(unix)]
+impl Brain {
+    pub(crate) async fn verified_submission_for_test(
+        scratch: &Scratch,
+        wire: IssueSession,
+    ) -> (Self, [u8; FRAME_LEN]) {
+        let (accounts, _, _) = verified_accounts(scratch).await;
+        (
+            test_support::brain_with(scratch, "", accounts),
+            typed_frame(wire),
+        )
+    }
+}
+
 #[tokio::test]
 async fn only_a_verified_pair_with_an_opener_binds_the_key_slot() {
     let unavailable = KeyCheckOutcome::Failed(KeyCheckFailure::Unavailable);
@@ -121,14 +135,19 @@ async fn begin(shell: &mut Shell<DuplexStream>, revision: u64) {
     .await;
 }
 
-/// Sends `request`'s marker, and straight after it the frame request 1 types against revision 1.
-async fn submit(shell: &mut Shell<DuplexStream>, request: u64, wire: IssueSession) {
+fn typed_frame(wire: IssueSession) -> [u8; FRAME_LEN] {
     let mut frame = [0; FRAME_LEN];
     draft_region(&mut frame)[..TYPED_KEY.len()].copy_from_slice(TYPED_KEY);
     Binding::new(wire, 1, Some(1))
         .unwrap()
         .pack_draft(&mut frame, TYPED_KEY.len())
         .unwrap();
+    frame
+}
+
+/// Sends `request`'s marker, and straight after it the frame request 1 types against revision 1.
+async fn submit(shell: &mut Shell<DuplexStream>, request: u64, wire: IssueSession) {
+    let frame = typed_frame(wire);
     op(shell, ConnectionOp::SubmitAnthropicKey { request }).await;
     shell.control_out.write_all(&frame).await.unwrap();
 }

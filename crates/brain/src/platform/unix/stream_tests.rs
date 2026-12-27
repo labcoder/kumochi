@@ -132,6 +132,29 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for InterruptOnce<T> {
 }
 
 #[tokio::test]
+async fn a_private_frame_is_wiped_as_delivered_and_refusal_clears_the_remainder() {
+    use kumochi_protocol::key_submission::FRAME_LEN;
+
+    let (mut shell, brain) = established();
+    let plaintext = frame(FRAME_LEN);
+    let wire = records(&mut shell.control.sealer, &plaintext);
+    let (pair, _) = cell();
+    let mut reader = RecordReader::new(&wire[..], brain.control.opener, pair.clone());
+    let mut received = [0; FRAME_LEN];
+    let mut start = 0;
+    for end in [HEADER_LEN, HEADER_LEN + 17, FRAME_LEN - 1] {
+        reader.read_exact(&mut received[start..end]).await.unwrap();
+        assert_eq!(&received[..end], &plaintext[..end]);
+        assert!(reader.record[..end].iter().all(|byte| *byte == 0));
+        assert_eq!(&reader.record[end..FRAME_LEN], &plaintext[end..]);
+        start = end;
+    }
+    pair.send_replace(true);
+    assert!(reader.read(&mut received[start..]).await.is_err());
+    assert!(reader.record[..FRAME_LEN].iter().all(|byte| *byte == 0));
+}
+
+#[tokio::test]
 async fn fragmented_frames_cross_short_reads_and_writes_whole() {
     let (shell, brain) = established();
     let (pair, refused) = cell();

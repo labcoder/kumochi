@@ -208,6 +208,36 @@ mod tests {
     }
 
     #[test]
+    fn a_thread_token_refuses_admission_and_both_operations_even_for_self() {
+        use windows_sys::Win32::Security::{ImpersonateSelf, RevertToSelf, SecurityImpersonation};
+
+        std::thread::spawn(|| {
+            let peer = super::super::open_process(
+                std::process::id(),
+                windows_sys::Win32::System::Threading::PROCESS_QUERY_LIMITED_INFORMATION,
+            )
+            .unwrap();
+            let proof = SameLogon::admit(peer.as_handle()).unwrap();
+            let mut sealed = [1; 16];
+            proof.seal(&mut sealed).unwrap();
+            let mut plain = [2; 16];
+            // SAFETY: only this dedicated thread takes its own process's identity.
+            assert_ne!(unsafe { ImpersonateSelf(SecurityImpersonation) }, 0);
+            let refused = SameLogon::admit(peer.as_handle()).is_none();
+            let seal = proof.seal(&mut plain);
+            let open = proof.open(&mut sealed);
+            // SAFETY: this thread just impersonated itself and had no prior thread token.
+            assert_ne!(unsafe { RevertToSelf() }, 0);
+            assert!(refused && seal.is_err() && open.is_err());
+            assert_eq!(plain, [0; 16]);
+            assert_eq!(sealed, [0; 16]);
+            assert!(SameLogon::admit(peer.as_handle()).is_some());
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
     fn impersonation_skips_the_operation_and_a_failed_operation_wipes_its_output() {
         let mut body = [1; 16];
         assert!(transform(&mut body, || false, |_, _| panic!("impersonation")).is_err());

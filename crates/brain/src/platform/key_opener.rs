@@ -6,6 +6,8 @@ use super::ShellOwner;
 pub(crate) enum KeyOpener {
     #[cfg(windows)]
     Windows(kumochi_process::SameLogon),
+    #[cfg(unix)]
+    Mac(super::unix::pair::Submission),
     #[cfg(test)]
     Plain,
     #[cfg(test)]
@@ -15,7 +17,7 @@ pub(crate) enum KeyOpener {
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum OpenError {
     #[cfg_attr(
-        not(any(windows, test)),
+        not(any(windows, unix, test)),
         expect(dead_code, reason = "no opener on this platform")
     )]
     #[error("the key frame didn't open")]
@@ -38,6 +40,15 @@ impl KeyOpener {
         match *self {
             #[cfg(windows)]
             Self::Windows(proof) => proof.open(body).map_err(|_| OpenError::Refused),
+            #[cfg(unix)]
+            Self::Mac(ref submission) => {
+                if submission.live() {
+                    Ok(())
+                } else {
+                    zeroize::Zeroize::zeroize(body);
+                    Err(OpenError::Refused)
+                }
+            }
             #[cfg(test)]
             Self::Plain => Ok(()),
             #[cfg(test)]

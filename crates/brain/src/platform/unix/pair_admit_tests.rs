@@ -204,8 +204,12 @@ impl Greeter {
 
     pub(super) async fn send_control(&mut self, message: &ControlToBrain) {
         let bytes = frame::encode(message, Pipe::Control).expect("encodes");
+        self.send_frame(&bytes).await;
+    }
+
+    pub(super) async fn send_frame(&mut self, bytes: &[u8]) {
         self.control
-            .write_frame(&bytes)
+            .write_frame(bytes)
             .await
             .expect("a control frame");
     }

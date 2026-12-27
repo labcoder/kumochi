@@ -182,6 +182,7 @@ test-support = []
 first-light = []
 # The Mac key row's Paste, for the owner's acceptance run with `first-light`. Debug builds only.
 key-paste-acceptance = []
+key-submission-acceptance = []
 
 [[test]]
 name = "mac_full_screen"

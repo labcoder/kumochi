@@ -496,7 +496,7 @@ generation-tagged KeyStage events for the separate Accounts paste consumer.
 ### Dormant private submission layout
 
 `protocol::key_submission` defines a fixed, 2,096-byte body, which is not a pipe message,
-tap record or encryption scheme. No current sender or receiver uses it. The first 48
+tap record or encryption scheme. No shipping pair uses it while verified entry is off. The first 48
 bytes are `ANTHSUB` and version byte 1, the negotiated `IssueSession` incarnation
 and epoch, request number (three little-endian `u64`s), target byte and little-endian
 `u64` revision (0/zero for missing, 1/nonzero for present), little-endian `u16` key
@@ -514,8 +514,8 @@ keep the whole frame in one guarded buffer and write it once. `draft_region` is 
 typed draft goes, and `Binding::pack_draft` turns it into a frame in place: it trims the
 draft as `validate_anthropic_key` does (the only trimming anywhere on this path), writes
 the length, binding and key length, and zeroes the rest. Any refusal leaves the whole
-frame zeroed. A body's first byte (`A`) is not a `ControlToBrain` tag, so a body read as
-a control frame fails to decode.
+frame zeroed. The first byte of the packed, unsealed body is `A`. It is not a
+`ControlToBrain` tag, so that body read as a control frame fails to decode.
 
 The dormant shell control writer accepts a submission marker only with one matching
 private frame in that connection's outbox. The public control senders reject bare markers.
@@ -528,6 +528,13 @@ The [Windows adapter](accounts.md) is dormant. It protects only the 2,096-byte b
 not the four-byte length. The reader must receive the entire body before opening it.
 An incomplete body ends the pair. A complete body for a different request fails the
 binding check and can't start a provider check.
+
+On macOS the bound control writer seals the whole guarded frame in one encrypted
+record, immediately after the marker. There is no second cipher, handshake or
+plaintext fallback. The opener wipes its delivery scratch on drop. The record
+reader wipes each range as it hands it out and clears any remainder on refusal or
+drop. These are application buffers, not a guarantee of erasure of system or
+compiler copies. Both processes check [submission admission](accounts.md) independently.
 
 ### Dormant key check controls
 

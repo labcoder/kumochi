@@ -28,6 +28,7 @@ use super::stream::{self, RecordReader, RecordWriter};
 use crate::ParentBoundError;
 use crate::erase::Models;
 use crate::ipc;
+use crate::platform::key_opener::KeyOpener;
 use crate::runtime::{Brain, Ended, Terminal};
 use crate::shell_process::ShellProcess;
 use crate::shell_process::Verdict;
@@ -477,12 +478,13 @@ async fn serve(
     if tune(pair, shell, by, &tuning).await.is_err() {
         return terminal.fatal().map_or(Ended::Lost, Ended::Fatal);
     }
+    let opener = pair.key_opener();
     let Ok((control, data)) = pair.legs() else {
         return Ended::Broken("the greeted pair isn't greeted");
     };
     brain.install_issue_session(admitted.session);
     let _shell_identity = admitted.peer.register();
-    brain.connected_shell(admitted.peer.clone());
+    brain.connected_shell_with(admitted.peer.clone(), |_| opener);
     brain
         .serve_split(
             control,
@@ -611,7 +613,28 @@ pub(crate) struct AuthenticatedPair {
     stage: Stage,
 }
 
+#[derive(Debug)]
+pub(crate) struct Submission(watch::Receiver<bool>);
+
+impl Submission {
+    pub(in crate::platform) fn live(&self) -> bool {
+        self.0.has_changed().is_ok() && !*self.0.borrow()
+    }
+}
+
 impl AuthenticatedPair {
+    fn key_opener(&self) -> Option<KeyOpener> {
+        (cfg!(all(
+            target_os = "macos",
+            debug_assertions,
+            feature = "first-light",
+            feature = "key-submission-acceptance"
+        )) && ProductIdentity::ACTIVE == ProductIdentity::DEV
+            && self.stage == Stage::Greeted
+            && !*self.pair.borrow())
+        .then(|| KeyOpener::Mac(Submission(self.pair.subscribe())))
+    }
+
     /// Whether the shell closed either leg, seen without reading it.
     fn closed(&self) -> bool {
         self.control.peer_closed() || self.data.peer_closed()
