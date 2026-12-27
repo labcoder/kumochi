@@ -1871,6 +1871,18 @@ mod picker {
         default_pictures(opened, takes_pictures("gpt-b", "Terra", ChatGpt));
     }
 
+    /// The local model becomes the default again, no longer allowed pictures: no line names a model
+    /// until its refusal.
+    fn here_refuses(opened: &mut Opened) {
+        use kumochi_protocol::message::ScreenOff;
+
+        let local = ConnectionKind::LocalChat;
+        let _ = opened.shell.apply(defaulting(choice("here", Low, local)));
+        settle(&mut opened.shell, &mut drop, &mut drop);
+        assert_eq!(screen_line(opened), None, "it hasn't answered yet");
+        default_pictures(opened, ScreenHolds::Off(ScreenOff::ModelCantSee));
+    }
+
     /// `thread` open and following the default, its history read: Kumo's chat, or else a task.
     fn following(thread: ThreadId) -> (Opened, Visit, impl Sized) {
         let mut opened = offered(choice("gpt-a", High, ChatGpt));
@@ -1939,7 +1951,9 @@ mod picker {
     }
 
     /// With the conversation open meanwhile, Settings in the pop-out, the newest line moves to the
-    /// new default, before its own answer comes too. Mutation: keep the name of a placed line.
+    /// new default, before its own answer comes too. One that then turns out to take no pictures
+    /// says so, each time. Mutations: keep the name of a placed line; take a refusal after a line
+    /// taken back for a repeat.
     #[test]
     fn the_newest_line_never_names_a_model_that_is_no_longer_the_default() {
         for thread in [ThreadId(1), STOPPED.0] {
@@ -1953,10 +1967,43 @@ mod picker {
             let _ = opened.shell.apply(picked);
             settle(&mut opened.shell, &mut drop, &mut drop);
             assert_eq!(screen_line(&opened), None, "Terra hasn't answered yet");
+            for round in 1..=2 {
+                terra(&mut opened);
+                history_read(&mut opened, thread);
+                let now = Some((Text::ScreenNoteCan, "Terra".into()));
+                assert_eq!(screen_line(&opened), now, "{thread:?}, round {round}");
+
+                here_refuses(&mut opened);
+                history_read(&mut opened, thread);
+                let now = Some((Text::ScreenNoteCant, "Here".into()));
+                assert_eq!(screen_line(&opened), now, "{thread:?}, round {round}");
+            }
+        }
+    }
+
+    /// A line taken back is still owed when the one that stands for it was never seen: Settings
+    /// covers Kumo's chat, or its history is out, while two more models are picked. Mutation: let
+    /// a line still waiting for its place settle what was owed.
+    #[test]
+    fn a_refusal_is_said_after_a_line_nobody_saw() {
+        for left in [true, false] {
+            let kumo = ThreadId(1);
+            let (mut opened, visit, _stage) = following(kumo);
+            allowed_here(&mut opened);
+            history_read(&mut opened, kumo);
+            let chat = |opened: &mut Opened, input| {
+                if left {
+                    let event = NativeEvent::Chat(visit.clone(), input);
+                    let _ = opened.shell.native(event, Instant::now());
+                }
+            };
+            chat(&mut opened, chat::Input::Leave);
             terra(&mut opened);
-            history_read(&mut opened, thread);
-            let now = Some((Text::ScreenNoteCan, "Terra".into()));
-            assert_eq!(screen_line(&opened), now, "{thread:?}");
+            here_refuses(&mut opened);
+            chat(&mut opened, chat::Input::Enter);
+            history_read(&mut opened, kumo);
+            let line = Some((Text::ScreenNoteCant, "Here".into()));
+            assert_eq!(screen_line(&opened), line, "left {left}");
         }
     }
 

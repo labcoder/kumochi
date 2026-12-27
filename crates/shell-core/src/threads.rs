@@ -283,6 +283,8 @@ pub struct Threads {
     /// The note for what the default model last did with a hold's picture; none until it has
     /// said.
     pub sees: Option<Text>,
+    /// A line someone could see was taken back: the next answer is said even if it's no change.
+    screen_owed: bool,
     #[cfg(debug_assertions)]
     pub fixture_engine: bool,
     /// The scenes on screen now, so their stored steps say so.
@@ -515,7 +517,9 @@ impl Threads {
     /// that conversation's first page has landed, leaves none and drops the old one: a note
     /// placed before its messages are known would sit above all of them.
     pub fn screen_sees(&mut self, thread: Option<ThreadId>, text: Text, model: &ModelName) -> bool {
-        if self.sees.replace(text).is_none_or(|was| was == text) {
+        let changed = self.sees.replace(text).is_some_and(|was| was != text);
+        let waits = (self.window.as_ref()).is_some_and(|window| window.note.is_some());
+        if !changed && (!self.screen_owed || waits) {
             return false;
         }
         let note = thread
@@ -530,6 +534,8 @@ impl Threads {
                 text,
                 model: model.clone(),
             });
+        // Still owed until it is placed.
+        self.screen_owed &= note.is_some() && self.window.is_some();
         if let Some(window) = &mut self.window {
             let changed = self.screen_note.take().is_some() || note.is_some();
             window.note = note.map(|note| PendingNote {
@@ -546,7 +552,7 @@ impl Threads {
     /// [`Self::screen_sees`] for a shell that follows its default: `now` is the default's answer,
     /// none while it has none, and `default` its name meanwhile. The newest line never names
     /// another model: one still waiting for its place, or with nothing stored after it, is taken
-    /// back, and its change is said again once the default's own answer is known.
+    /// back. The default's own answer is said in its place, whichever it is.
     pub fn screen_default(
         &mut self,
         thread: Option<ThreadId>,
@@ -572,9 +578,10 @@ impl Threads {
                 && !(open == Some(note.thread) && followed)
         });
         // A line of a conversation that isn't open just goes: nothing changed in the one that is.
-        let last = |note: &ScreenNote| open == Some(note.thread) && newest == note.after;
+        self.screen_owed |=
+            (placed.as_ref()).is_some_and(|note| open == Some(note.thread) && newest == note.after);
         let unsaid = waiting.map(|waiting| waiting.note.text);
-        if let Some(text) = unsaid.or(placed.as_ref().filter(|note| last(note)).map(|n| n.text)) {
+        if let Some(text) = unsaid {
             self.sees = Some(match text {
                 Text::ScreenNoteCan => Text::ScreenNoteCant,
                 _ => Text::ScreenNoteCan,
@@ -914,6 +921,7 @@ impl Threads {
         if let Some(window) = &mut self.window {
             *window = HistoryWindow::default();
         }
+        self.screen_owed = false;
         self.loaded = thread.is_some() && self.cleared_main == thread;
         self.event_revision = self.event_revision.wrapping_add(1);
         self.event_needed = thread.map(|_| Read::First);
@@ -1507,6 +1515,7 @@ impl Threads {
                     {
                         note.after = events.first().map(|event| event.id);
                         self.screen_note = Some(note);
+                        self.screen_owed = false;
                     }
                     return;
                 }
