@@ -527,7 +527,7 @@ Only offline tests admit a pair. No production protection adapter is installed.
 
 ### Dormant key check controls
 
-These tags let a typed key be checked before anything is saved (OSC-1755). No shell
+These tags let a typed key be checked before anything is saved (OSC-1755). No production shell
 sends them yet. Each carries metadata only; the tap records just the op name, with no
 length or payload.
 

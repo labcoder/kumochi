@@ -3,8 +3,7 @@ use crate::connections::{Action, ActionKind, Surface};
 use crate::link::LinkEvent;
 use crate::strings::Text;
 use kumochi_protocol::message::{
-    ClaudeCodeView, ConnectionsView, ControlToShell, Incarnation, KeyRecoveryRead,
-    KeyRemovalFailure, KeyView,
+    ClaudeCodeView, ConnectionsView, ControlToShell, Incarnation, KeyRecoveryRead, KeyView,
 };
 
 const DUMMY: &[u8] = b"sk-ant-api123456";
@@ -43,8 +42,7 @@ impl Row {
         };
         row.model.set_session(Some(1));
         row.model.open(Surface::Settings, |_| false);
-        row.model.entry.enabled = true;
-        row.model.entry.admitted = Some(1);
+        row.model.admit_key_entry_for_test();
         row.snapshot(Some(4));
         row
     }
@@ -151,20 +149,17 @@ impl Row {
             .unwrap()
     }
 
-    fn remove(&mut self) -> u64 {
-        let action = self.action(ActionKind::Disconnect);
-        assert!(
-            self.model
-                .disconnect_confirmed(&action, |m| self.link.send_control(&self.session, m))
-        );
-        let Op::RemoveAnthropicKey {
-            request,
-            revision: 4,
-        } = self.sent()
-        else {
-            panic!("wrong revision")
-        };
-        request
+    fn disconnect(&mut self, action: &Action) -> bool {
+        self.model
+            .disconnect_confirmed(action, |m| self.link.send_control(&self.session, m))
+    }
+
+    fn reconnect(&mut self) {
+        self.model.set_session(None);
+        self.session = Session::detached(2, Incarnation(9));
+        self.model.set_session(Some(2));
+        self.model.admit_key_entry_for_test();
+        self.key_view(KeyView::Unconfirmed, None);
     }
 }
 
@@ -334,20 +329,46 @@ fn a_busy_worker_is_temporary_but_an_unsupported_pair_cannot_retry() {
 
 #[test]
 fn losing_the_commit_answer_requires_reconciliation_not_another_commit() {
-    for lost in [true, false] {
-        let mut row = Row::new();
-        row.commit();
-        if lost {
-            row.model.set_session(None);
-            row.session = Session::detached(2, Incarnation(9));
-            row.model.set_session(Some(2));
-            row.snapshot(Some(5));
-        } else {
-            assert!(row.model.expire_key(row.now + TIMEOUT));
+    for cause in ["deadline", "lost link", "unknown"] {
+        for revision in [None, Some(4), Some(5)] {
+            let mut row = Row::new();
+            row.commit();
+            row.key_view(KeyView::Checking, None);
+            match cause {
+                "lost link" => row.reconnect(),
+                "deadline" => assert!(row.model.expire_key(row.now + TIMEOUT)),
+                _ => row.outcome(Outcome::Failed(KeyCheckFailure::Unknown)),
+            }
+            let Op::ReconcileAnthropicKey { request } = row.sent() else {
+                panic!("local read")
+            };
+            row.outcome(Outcome::Checked);
+            assert!(row.controls.is_empty() && row.lend().is_none());
+            let read = revision.map_or(KeyRecoveryRead::Missing, |revision| {
+                KeyRecoveryRead::Present {
+                    revision,
+                    rejection: None,
+                }
+            });
+            row.reply(ControlToShell::AnthropicKeyReconciled {
+                request: request + 1,
+                read: Some(read),
+            });
+            assert_eq!(
+                row.model.key_entry().outcome,
+                Some((1, Outcome::Failed(KeyCheckFailure::Unknown))),
+                "{cause}"
+            );
+            row.reply(ControlToShell::AnthropicKeyReconciled {
+                request,
+                read: Some(read),
+            });
+            assert_eq!(
+                row.model.key_entry().outcome,
+                (revision != Some(5)).then_some((1, Outcome::Unverified)),
+                "{cause} {revision:?}"
+            );
         }
-        assert!(matches!(row.sent(), Op::ReconcileAnthropicKey { .. }));
-        row.outcome(Outcome::Checked);
-        assert!(row.controls.is_empty() && row.lend().is_none());
     }
 }
 
@@ -390,49 +411,97 @@ fn no_late_commit_can_cover_a_subsequent_replacement_or_removal() {
 }
 
 #[test]
-fn a_confirmed_removal_beats_a_receipt_in_either_order_but_never_retargets_consent() {
-    for first in [true, false] {
+fn a_disconnect_during_commit_cannot_discard_recovery_or_retarget_consent() {
+    for lost in [true, false] {
         let mut row = Row::new();
+        let action = row.action(ActionKind::Disconnect);
         row.commit();
-        let request = row.remove();
-        if first {
-            row.outcome(Outcome::Committed(5));
+        assert!(!row.disconnect(&action));
+        if lost {
+            row.reconnect();
+        } else {
+            row.key_view(KeyView::Checking, None);
+            row.outcome(Outcome::Failed(KeyCheckFailure::Unknown));
+            row.key_view(KeyView::Unconfirmed, None);
         }
-        row.reply(ControlToShell::AnthropicKeyRemoved {
+        let Op::ReconcileAnthropicKey { request } = row.sent() else {
+            panic!("local read");
+        };
+        row.reply(ControlToShell::AnthropicKeyReconciled {
             request,
-            result: Ok(()),
+            read: Some(KeyRecoveryRead::Present {
+                revision: 5,
+                rejection: None,
+            }),
         });
-        if !first {
+        row.key_view(KeyView::Unconfirmed, Some(5));
+        assert!(!row.disconnect(&action));
+        assert!(row.disconnect(&row.action(ActionKind::Disconnect)));
+        assert!(matches!(
+            row.sent(),
+            Op::RemoveAnthropicKey { revision: 5, .. }
+        ));
+        assert!(row.controls.is_empty());
+    }
+}
+
+#[test]
+fn check_and_disconnect_wait_for_the_save_without_consuming_unchanged_consent() {
+    for committed in [false, true] {
+        let mut row = Row::new();
+        let action = row.action(ActionKind::Disconnect);
+        let check = row.action(ActionKind::Check);
+        row.commit();
+        if committed {
             row.outcome(Outcome::Committed(5));
         }
-        assert_eq!(row.model.saved_key(), SavedKey::Missing);
-        assert_eq!(row.model.key_entry().outcome, None);
-        assert!(row.lend().is_some());
+        assert!(!row.model.check(&check, |_| true));
+        assert!(!row.disconnect(&action));
+        assert!(
+            row.model.rows(row.now)[Provider::ClaudeKey.index()]
+                .actions
+                .is_empty()
+        );
+        if committed {
+            row.snapshot(Some(5));
+            assert!(!row.disconnect(&action));
+        } else {
+            row.outcome(Outcome::Unverified);
+            assert!(row.disconnect(&action));
+            assert!(matches!(
+                row.sent(),
+                Op::RemoveAnthropicKey { revision: 4, .. }
+            ));
+        }
+        assert!(row.controls.is_empty());
     }
+}
+
+#[test]
+fn unknown_at_begin_reports_the_discarded_draft_even_if_the_old_key_is_ready() {
     let mut row = Row::new();
-    row.commit();
-    let request = row.remove();
-    row.reply(ControlToShell::AnthropicKeyRemoved {
-        request,
-        result: Err(KeyRemovalFailure::Changed),
-    });
-    row.snapshot(Some(5));
-    row.outcome(Outcome::Committed(5));
+    row.begin();
+    row.outcome(Outcome::Failed(KeyCheckFailure::Unknown));
     assert_eq!(
-        row.model.key_paste().notice(),
-        Some(Text::AnthropicRemoveChanged)
+        row.model.key_entry().outcome,
+        Some((1, Outcome::Unverified))
     );
-    assert!(row.controls.is_empty());
-    assert_eq!(row.model.key_entry().deadline, None);
-    let action = row.action(ActionKind::Disconnect);
-    assert!(
-        row.model
-            .disconnect_confirmed(&action, |m| row.link.send_control(&row.session, m))
+    let Op::ReconcileAnthropicKey { request } = row.sent() else {
+        panic!("local read")
+    };
+    row.reply(ControlToShell::AnthropicKeyReconciled {
+        request,
+        read: Some(KeyRecoveryRead::Present {
+            revision: 4,
+            rejection: None,
+        }),
+    });
+    row.snapshot(Some(4));
+    assert_eq!(
+        row.model.key_entry().outcome,
+        Some((1, Outcome::Unverified))
     );
-    assert!(matches!(
-        row.sent(),
-        Op::RemoveAnthropicKey { revision: 5, .. }
-    ));
+    assert_eq!(row.model.saved_key(), SavedKey::At(4));
 }
 
 #[test]
@@ -535,16 +604,13 @@ fn unknown_reads_once_then_only_on_press_or_reconnect_and_never_resubmits() {
             row.model.key_paste().status_text(),
             Text::AnthropicSaveUnconfirmed
         );
+        assert_eq!(row.model.key_entry().outcome, None);
         assert!(row.lend().is_none());
         row.model.expire_key(row.now + Duration::from_secs(200));
         row.snapshot(Some(4));
         assert!(row.controls.is_empty());
         if reconnect {
-            row.model.set_session(None);
-            row.session = Session::detached(2, Incarnation(8));
-            row.model.set_session(Some(2));
-            row.model.entry.admitted = Some(2);
-            row.snapshot(Some(4));
+            row.reconnect();
         } else {
             let action = row.action(ActionKind::Check);
             assert_eq!(action.label(), Text::AnthropicCheck);
@@ -556,11 +622,19 @@ fn unknown_reads_once_then_only_on_press_or_reconnect_and_never_resubmits() {
         let Op::ReconcileAnthropicKey { request } = row.sent() else {
             panic!("local retry")
         };
+        assert_eq!(
+            row.model.key_entry().outcome,
+            Some((1, Outcome::Failed(KeyCheckFailure::Unknown)))
+        );
         row.reply(ControlToShell::AnthropicKeyReconciled {
             request,
             read: Some(KeyRecoveryRead::Missing),
         });
         assert_eq!(row.model.saved_key(), SavedKey::Missing);
+        assert_eq!(
+            row.model.key_entry().outcome,
+            Some((1, Outcome::Unverified))
+        );
         assert!(row.lend().is_some());
         assert!(row.controls.is_empty());
     }

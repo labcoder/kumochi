@@ -135,6 +135,7 @@ pub(super) struct KeyEntry {
     admitted: Option<u64>,
     check: Option<Box<Check>>,
     outcome: Option<(u64, Outcome)>,
+    recovery: Option<(u64, Option<u64>)>,
     reconnect: bool,
 }
 
@@ -145,18 +146,30 @@ impl Default for KeyEntry {
             admitted: None,
             check: None,
             outcome: None,
+            recovery: None,
             reconnect: false,
         }
     }
 }
 
 impl Connections {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn admit_key_entry_for_test(&mut self) {
+        self.entry.enabled = true;
+        self.entry.admitted = self.session;
+    }
+
     pub fn key_entry(&self) -> EntryView {
         let entry = &self.entry;
+        let recovering = entry
+            .recovery
+            .filter(|_| entry.reconnect || self.key.reconciling());
         EntryView {
             available: entry.enabled && self.session.is_some() && entry.admitted == self.session,
             deadline: entry.check.as_ref().map(|c| c.by),
-            outcome: entry.outcome,
+            outcome: recovering
+                .map(|(request, _)| (request, Outcome::Failed(KeyCheckFailure::Unknown)))
+                .or(entry.outcome),
         }
     }
 
@@ -230,24 +243,30 @@ impl Connections {
         }
     }
 
-    pub(super) fn retire_key(&mut self) {
+    pub fn retire_key(&mut self) {
         if let Some(c) = self.entry.check.take_if(|c| !c.saving()) {
             c.cancel();
             self.entry.outcome = None;
         }
     }
 
-    pub(super) fn entry_settled(&mut self) {
+    pub(super) fn entry_saving(&self) -> bool {
+        self.entry.check.as_deref().is_some_and(Check::saving)
+    }
+
+    fn entry_settled(&mut self) {
         self.entry.check = None;
         self.entry.outcome = None;
     }
 
     pub(super) fn entry_disconnected(&mut self) {
         self.entry.admitted = None;
-        self.entry.outcome = None;
+        if !self.entry_retry() {
+            self.entry.outcome = None;
+        }
         if let Some(c) = self.entry.check.take() {
             if c.saving() {
-                self.key.unknown_save();
+                self.recover_entry(&c);
             } else if c.origin.strong_count() != 0 {
                 self.entry.outcome = Some((c.request, Outcome::Unverified));
             }
@@ -257,6 +276,21 @@ impl Connections {
 
     pub(super) fn entry_retry(&self) -> bool {
         self.entry.enabled && self.key.failure() == Some(PasteFailure::Unconfirmed)
+    }
+
+    fn recover_entry(&mut self, check: &Check) {
+        self.key.unknown_save();
+        self.entry.recovery = check.saving().then_some((check.request, check.target));
+        self.entry.outcome = (!check.saving()).then_some((check.request, Outcome::Unverified));
+    }
+
+    pub(super) fn entry_recovered(&mut self) {
+        if !self.entry_retry()
+            && let Some((request, target)) = self.entry.recovery.take()
+        {
+            let newer = matches!(self.saved_key(), SavedKey::At(n) if Some(n) > target);
+            self.entry.outcome = (!newer).then_some((request, Outcome::Unverified));
+        }
     }
 
     pub(super) fn entry_snapshot(
@@ -301,8 +335,7 @@ impl Connections {
         let Some(c) = self.entry.check.take() else {
             return;
         };
-        self.entry.outcome = None;
-        self.key.unknown_save();
+        self.recover_entry(&c);
         self.key.check(|op| c.send(op));
         self.invalidate(Provider::ClaudeKey);
     }

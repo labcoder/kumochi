@@ -604,6 +604,7 @@ impl Connections {
         let pending = self.key.pending_reply();
         let result = complete(&mut self.key);
         if self.key.pending_reply() != pending {
+            self.entry_recovered();
             self.invalidate(Provider::ClaudeKey);
         }
         result
@@ -675,9 +676,6 @@ impl Connections {
                 };
                 if let Intent::RemoveKey(confirmation) = intent {
                     self.key.remove(confirmation, record);
-                    if queued {
-                        self.entry_settled();
-                    }
                 } else if matches!(intent, Intent::RetryKeyRemoval) || self.entry_retry() {
                     self.key.check(record);
                 } else {
@@ -841,6 +839,7 @@ impl Connections {
                 };
                 self.claude.allows(op).then_some(Intent::Claude(op))?
             }
+            (Provider::ClaudeKey, _) if self.entry_saving() => return None,
             (Provider::ClaudeKey, ActionKind::Check) if self.key.can_check_connection() => {
                 Intent::CheckKey
             }

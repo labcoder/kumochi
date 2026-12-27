@@ -351,6 +351,36 @@ mod tests {
     }
 
     #[test]
+    fn a_blocked_private_frame_uses_its_own_deadline() {
+        let (_server, client) = test_pair(&format!(
+            r"\\.\pipe\{}-private-wait-{}",
+            kumochi_protocol::constants::OBJECT_PREFIX,
+            std::process::id()
+        ))
+        .unwrap();
+        client.set_timeout(Some(Duration::from_secs(10)));
+        (&client).write_all(&vec![0; 64 * 1024]).unwrap();
+        let frame = crate::connections::Lent::prepared();
+        let client = &client;
+        std::thread::scope(|scope| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            scope.spawn(move || {
+                let started = Instant::now();
+                let deadline = Instant::now() + Duration::from_millis(137);
+                let result = client.write_by(frame.bytes(), Some(deadline));
+                tx.send((started.elapsed(), result)).unwrap();
+            });
+            let result = rx.recv_timeout(Duration::from_secs(3));
+            client.abort();
+            let (elapsed, result) = result.unwrap();
+            assert!(elapsed >= Duration::from_millis(50));
+            let error = result.unwrap_err();
+            let expected: io::Error = windows::core::Error::from(ERROR_TIMEOUT.to_hresult()).into();
+            assert_eq!(error.raw_os_error(), expected.raw_os_error());
+        });
+    }
+
+    #[test]
     fn a_private_deadline_does_not_change_an_ordinary_write_or_its_timeout_error() {
         let (_server, client) = test_pair(&format!(
             r"\\.\pipe\{}-write-wait-{}",

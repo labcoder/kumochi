@@ -923,6 +923,69 @@ fn settle_expires_a_paste_at_its_deadline() {
     assert!(controls.is_empty(), "an expired read sends nothing");
 }
 
+#[test]
+fn a_refused_erase_cannot_revive_a_checked_draft() {
+    use kumochi_protocol::message::{EraseState, KeyCheckOutcome};
+    use kumochi_shell_core::connections::Taken;
+
+    let now = Instant::now();
+    let (mut shell, controls) = with_panel(now);
+    shell.apply(settings_at(1, DockPosition::Center));
+    shell.apply(key_row(KeyView::Missing));
+    shell.connections_input(PANEL, Input::Enter(Visit::default()), now);
+    let model = &mut shell.connections.model;
+    model.admit_key_entry_for_test();
+    let host = Arc::new(());
+    let (ticket, mut frame) = model
+        .lend_key(
+            &shell.link,
+            shell.session.as_ref().unwrap(),
+            Arc::downgrade(&host),
+            now,
+        )
+        .unwrap();
+    frame.as_mut()[..MARKER.len()].copy_from_slice(MARKER.as_bytes());
+    model.key_returned(&ticket, Taken::Draft(frame, MARKER.len()), now);
+    let reply = |outcome| LinkEvent::KeyStage {
+        generation: 1,
+        reply: ControlToShell::AnthropicKeyCheck {
+            request: 1,
+            outcome,
+        },
+    };
+    shell.apply(reply(KeyCheckOutcome::ReadyToSubmit));
+    assert!(matches!(
+        sent(&controls).last(),
+        Some(ControlToBrain::Connection(
+            ConnectionOp::SubmitAnthropicKey { request: 1 }
+        ))
+    ));
+    shell.confirm_erase(shell.opening.unwrap(), Models::Keep);
+    let queued = sent(&controls);
+    shell.apply(LinkEvent::ProfileErase {
+        generation: 1,
+        request: Some(1),
+        state: EraseState::Busy,
+        maintenance: false,
+    });
+    assert_eq!(
+        shell.erase_status(),
+        EraseStatus::Refused(kumochi_shell_core::runs::Refusal::Busy)
+    );
+    shell.apply(reply(KeyCheckOutcome::Checked));
+    assert_eq!(sent(&controls), []);
+    assert_eq!(
+        queued,
+        [
+            ControlToBrain::Connection(ConnectionOp::CancelAnthropicKeyCheck { request: 1 }),
+            ControlToBrain::EraseProfile {
+                request: 1,
+                remove_models: false
+            },
+        ]
+    );
+}
+
 /// While a pasted key's write holds its permit, Delete everything reads in use and its final
 /// button sends nothing; once the write returns, fresh consent sends the erase.
 #[test]
