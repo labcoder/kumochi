@@ -573,6 +573,7 @@ fn a_held_screens_outcome_appends_a_redacted_control_tag() {
         ScreenClass::Changed,
         ScreenClass::ModelCantSee,
         ScreenClass::Mirrored,
+        ScreenClass::NotPermitted,
     ]
     .into_iter()
     .enumerate()

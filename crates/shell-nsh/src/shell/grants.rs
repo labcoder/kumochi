@@ -298,6 +298,15 @@ impl Shell {
         }
     }
 
+    /// The box's screen button showed, or its window took focus: reads Screen Recording, which
+    /// that button waits on, while typed messages offer the screen. A read never asks.
+    pub(super) fn screen_looked(&mut self) {
+        if self.screen_offered().is_some() {
+            let effects = self.grants.refresh(&[Grant::Screen]);
+            self.grant_effects(effects);
+        }
+    }
+
     /// The backend's report. A check read is admitted against the pressing page and its section's
     /// claim: the press already matched the row's revision, and only the machine moves it since.
     pub(super) fn grant_told(&mut self, report: GrantReport) {

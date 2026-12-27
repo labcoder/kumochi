@@ -4743,6 +4743,63 @@ fn a_brain_that_cannot_capture_leaves_no_screen_button() {
     assert_eq!(shell.screen_offered(), None);
 }
 
+/// The box's look reads Screen Recording without asking, and only a read that says off turns the
+/// button off with its line; Input Monitoring's line comes second. Mutations: read while nothing
+/// is offered; ask instead of reading; turn the button off on a failed read; name Input Monitoring
+/// first.
+#[test]
+fn a_look_reads_screen_recording_and_the_button_says_which_permission_is_missing() {
+    use chat::compose::Input;
+    use chat::screen_send::ScreenWhy;
+    use kumochi_shell_core::grants::{Access, Effect, Grant, Grants, Offer, Seen};
+
+    use crate::platform::GrantReport;
+
+    let now = Instant::now();
+    let mut typed = typed_ready(now);
+    let _ = typed.field(now);
+    typed.shell.grants = Grants::new(&[Grant::Keys, Grant::Screen]);
+    let looked = |typed: &mut Typed| -> Vec<Effect> {
+        typed.shell.owed.clear();
+        let visit = typed.visit.clone();
+        typed.shell.compose(&visit, Input::Looked, now);
+        (typed.shell.owed.drain(..))
+            .filter_map(|owed| match owed {
+                Owed::Next(Next::Grant(effect)) => Some(effect),
+                _ => None,
+            })
+            .collect()
+    };
+    let read = |typed: &mut Typed, access: Option<Access>| {
+        let [Effect::Read(Grant::Screen, read)] = looked(typed)[..] else {
+            panic!("one read of Screen Recording, and nothing asked");
+        };
+        let offer = Offer::Prompt;
+        let seen = access.map(|access| Seen { access, offer });
+        (typed.shell).grant_told(GrantReport::Read(Grant::Screen, read, seen));
+    };
+    let offer = |typed: &mut Typed| typed.screen(now).map(|shown| shown.offer);
+
+    assert!(matches!(offer(&mut typed), Some(Ok(_))), "unread");
+    read(&mut typed, Some(Access::Off));
+    assert_eq!(offer(&mut typed), Some(Err(ScreenWhy::Recording)));
+    typed.shell.keys.state = KeysState::Lost(KeysLoss::NotGranted);
+    assert_eq!(offer(&mut typed), Some(Err(ScreenWhy::Recording)));
+    read(&mut typed, None);
+    assert_eq!(
+        offer(&mut typed),
+        Some(Err(ScreenWhy::Keys)),
+        "a failed read leaves the worker to decide"
+    );
+    read(&mut typed, Some(Access::Off));
+    typed.shell.keys.state = KeysState::Armed;
+    read(&mut typed, Some(Access::On));
+    assert!(matches!(offer(&mut typed), Some(Ok(_))));
+
+    typed.shell.offer_typed_screen_for_tests(false);
+    assert_eq!(looked(&mut typed), [], "no button, no read");
+}
+
 /// With "Kumo can see what you see" off, the button says what stops this message, never that the
 /// switch is off, and a switch not known to be saved off says so. Mutations: give the model as the
 /// reason for the switch; give the switch as the reason for the model.

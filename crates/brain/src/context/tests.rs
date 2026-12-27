@@ -2873,6 +2873,13 @@ fn a_screen_picture_tells_the_model_what_it_is_and_where_the_line_lies() {
             ScreenClass::ModelCantSee,
             "The screen was not included: this model can't be sent images.",
         ),
+        (
+            ScreenClass::NotPermitted,
+            &format!(
+                "The screen was not included: {} isn't allowed to record the screen.",
+                kumochi_protocol::constants::DISPLAY_NAME
+            ),
+        ),
     ] {
         let mut closed = request();
         assert_eq!(

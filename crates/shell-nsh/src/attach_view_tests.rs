@@ -30,6 +30,7 @@ thread_local! {
     static REFUSED: Cell<Option<Text>> = const { Cell::new(None) };
     static ASKED: RefCell<Vec<AttachInput>> = const { RefCell::new(Vec::new()) };
     static SCREENED: RefCell<Vec<ScreenInput>> = const { RefCell::new(Vec::new()) };
+    static LOOKED: Cell<u32> = const { Cell::new(0) };
     static UNLINKED: Cell<Option<SlotKey>> = const { Cell::new(None) };
     static BOXED: RefCell<Vec<BoxInput>> = const { RefCell::new(Vec::new()) };
     static WRITES_AT: Cell<Option<Source>> = const { Cell::new(None) };
@@ -64,6 +65,7 @@ impl Component for Boxed {
         let compose = |input| match input {
             compose::Input::Attach(asked) => ASKED.with_borrow_mut(|all| all.push(asked)),
             compose::Input::Screen(asked) => SCREENED.with_borrow_mut(|all| all.push(asked)),
+            compose::Input::Looked => LOOKED.set(LOOKED.get() + 1),
             compose::Input::Unlink(slot) => UNLINKED.set(Some(slot)),
             compose::Input::Box(asked) => BOXED.with_borrow_mut(|all| all.push(asked)),
             _ => {}
@@ -126,6 +128,7 @@ impl Mounted {
     fn sized(shown: Composer, draft: &'static str, [w, h]: [f32; 2], font_scale: f32) -> Self {
         ASKED.with_borrow_mut(Vec::clear);
         SCREENED.with_borrow_mut(Vec::clear);
+        LOOKED.set(0);
         SHOWN.set(shown);
         DRAFT.set(draft);
         let window = Extent::new(Points(w), Points(h));

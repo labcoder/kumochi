@@ -11,13 +11,14 @@ use kumochi_protocol::constants::TYPED_SCREEN;
 use kumochi_protocol::geometry::{DisplayId, ReleasePointer};
 use kumochi_protocol::message::{CaptureFor, LeaseGeneration, RunOrigin, ThreadId};
 use kumochi_shell_core::custody::{EditorId, SlotKey, Source};
+use kumochi_shell_core::grants::{Access, Grant};
 use kumochi_shell_core::link::Outgoing;
 use kumochi_shell_core::platform::screen_watch::Changed;
 use kumochi_shell_core::presence::typing::{Decision, ScreenCheck, Ticked, Unpictured};
 use kumochi_shell_core::runs::{Claimed, ScreenNotice};
 use kumochi_shell_core::strings::Text;
 
-use super::super::{Admission, Scenes, Shell};
+use super::super::{Admission, KeysLoss, KeysState, Scenes, Shell};
 use super::boxed::{BoxTold, Covering, OwedPermit, Route, refusal};
 use super::{Model, Visit};
 
@@ -45,6 +46,10 @@ pub(crate) enum ScreenWhy {
     Window,
     /// The message has an image, or one is being chosen, and carries at most one picture.
     Image,
+    /// The system's Screen Recording permission read as off.
+    Recording,
+    /// The keys are lost for want of Input Monitoring, and no screen watch starts without them.
+    Keys,
 }
 
 impl ScreenWhy {
@@ -55,6 +60,8 @@ impl ScreenWhy {
             Self::Setting => Text::TypedScreenSetting,
             Self::Window => Text::TypedScreenWindow,
             Self::Image => Text::TypedScreenImage,
+            Self::Recording => Text::TypedScreenRecording,
+            Self::Keys => Text::TypedScreenKeys,
         }
     }
 }
@@ -220,6 +227,15 @@ impl Shell {
         };
         if self.popout().is_some() {
             return Some(Err(ScreenWhy::Window));
+        }
+        // Only a read that said off turns the button off: unread or failed, the worker's own
+        // check decides at the send.
+        let recording = self.grants.row(Grant::Screen);
+        if recording.is_some_and(|row| !row.failed && row.seen.access == Access::Off) {
+            return Some(Err(ScreenWhy::Recording));
+        }
+        if self.keys.state == KeysState::Lost(KeysLoss::NotGranted) {
+            return Some(Err(ScreenWhy::Keys));
         }
         Some(self.screen_now().ok_or(why))
     }

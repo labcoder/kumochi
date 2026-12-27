@@ -1259,6 +1259,8 @@ pub enum ScreenClass {
     ModelCantSee,
     /// The display under the pointer is mirrored, and one can't be captured yet. Appended.
     Mirrored,
+    /// The system hasn't allowed Kumochi to record the screen. Appended.
+    NotPermitted,
 }
 
 /// The image gate's state, for the standing notice and for which hold message the shell sends.

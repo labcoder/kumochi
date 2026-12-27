@@ -32,7 +32,7 @@ impl UnsentScreen {
 }
 
 /// Every value the `screen` column takes; `read` knows only these.
-const ALL: [HeldScreen; 13] = [
+const ALL: [HeldScreen; 14] = [
     HeldScreen::Attached,
     HeldScreen::NotIncluded(ScreenClass::NotReady),
     HeldScreen::NotIncluded(ScreenClass::NothingThere),
@@ -42,6 +42,7 @@ const ALL: [HeldScreen; 13] = [
     HeldScreen::NotIncluded(ScreenClass::Changed),
     HeldScreen::NotIncluded(ScreenClass::ModelCantSee),
     HeldScreen::NotIncluded(ScreenClass::Mirrored),
+    HeldScreen::NotIncluded(ScreenClass::NotPermitted),
     HeldScreen::Withdrawn,
     HeldScreen::Screen,
     HeldScreen::Unsent,
@@ -60,6 +61,7 @@ pub(super) fn column(screen: HeldScreen) -> &'static str {
         HeldScreen::NotIncluded(ScreenClass::Changed) => "changed",
         HeldScreen::NotIncluded(ScreenClass::ModelCantSee) => "model_cant_see",
         HeldScreen::NotIncluded(ScreenClass::Mirrored) => "mirrored",
+        HeldScreen::NotIncluded(ScreenClass::NotPermitted) => "not_permitted",
         HeldScreen::Withdrawn => "withdrawn",
         HeldScreen::Screen => "screen",
         HeldScreen::Unsent => "unsent",

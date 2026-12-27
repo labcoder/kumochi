@@ -278,6 +278,8 @@ texts! {
     TypedScreenNotReady => "typed-screen-not-ready",
     TypedScreenWindow => "typed-screen-window",
     TypedScreenImage => "typed-screen-image",
+    TypedScreenRecording => "typed-screen-recording",
+    TypedScreenKeys => "typed-screen-keys",
     TypedScreenOther => "typed-screen-other",
     TypedScreenRemoved => "typed-screen-removed",
     TypedScreenInclude => "typed-screen-include",
@@ -745,6 +747,7 @@ texts! {
     ScreenNotIncludedTooLarge => "screen-not-included-too-large",
     ScreenNotIncludedChanged => "screen-not-included-changed",
     ScreenNotIncludedMirrored => "screen-not-included-mirrored",
+    ScreenNotIncludedNotPermitted => "screen-not-included-not-permitted",
     ScreenNotIncludedTurnedOff => "screen-not-included-turned-off",
     ScreenHistoryAttached => "screen-history-attached",
     ShowScreenHistory => "show-screen-history",
@@ -1199,6 +1202,7 @@ impl Text {
             ScreenClass::Changed => Self::ScreenNotIncludedChanged,
             ScreenClass::ModelCantSee => Self::ScreenNotIncludedModel,
             ScreenClass::Mirrored => Self::ScreenNotIncludedMirrored,
+            ScreenClass::NotPermitted => Self::ScreenNotIncludedNotPermitted,
         }
     }
 
@@ -1353,11 +1357,9 @@ impl Strings {
         self.format(Text::OnboardingProgress.id(), Some(&args))
     }
 
-    /// A text that names the product, with the name from the constants file.
+    /// A text that names the product. Every text gets the name from the constants file.
     pub fn with_app(&self, text: Text) -> String {
-        let mut args = FluentArgs::new();
-        args.set("app", kumochi_protocol::constants::DISPLAY_NAME);
-        self.format(text.id(), Some(&args))
+        self.format(text.id(), None)
     }
 
     /// About's line with this build's `version`.
@@ -1716,6 +1718,7 @@ impl Strings {
             return id.to_owned();
         };
         let mut all = FluentArgs::new();
+        all.set("app", kumochi_protocol::constants::DISPLAY_NAME);
         all.set("store", self.store.as_str());
         all.set("tray", self.tray.as_str());
         for (name, value) in args.into_iter().flat_map(FluentArgs::iter) {
@@ -2346,12 +2349,27 @@ mod tests {
                 ScreenClass::Mirrored,
                 "screenshots don't work on a mirrored display yet",
             ),
+            (
+                ScreenClass::NotPermitted,
+                &format!(
+                    "{} isn't allowed to record the screen",
+                    kumochi_protocol::constants::DISPLAY_NAME
+                ),
+            ),
         ] {
             assert_eq!(
                 strings.get(Text::screen_not_included(class)),
                 format!("Screen not included: {reason}"),
             );
         }
+        assert_eq!(
+            strings.get(Text::TypedScreenRecording),
+            "Your screen can't be included until you allow Screen Recording in Settings."
+        );
+        assert_eq!(
+            strings.get(Text::TypedScreenKeys),
+            "Your screen can't be included until you allow Input Monitoring in Settings."
+        );
         assert_eq!(
             strings.get(Text::ScreenNoteCant),
             "Hold to talk can't include a screenshot right now."

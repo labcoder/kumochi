@@ -4123,7 +4123,11 @@ show-screen switch off the reason is still the model's (`ScreenHolds::TypedOff`)
 only while the switch isn't known to be saved off. `ScreenInput::Include`
 hands back the offer the button was drawn for, and the pump ticks it only while that is still the
 offer. A message carries at most one picture, so no screen is offered beside an image or while one is
-being chosen; nor is it while Chat is open as a window, which no capture covers yet.
+being chosen; nor is it while Chat is open as a window, which no capture covers yet. Where the
+system gates the screen, the button is off while Screen Recording read off, and then while the
+keys are lost for want of Input Monitoring, each with its own line. The button asks the pump to
+read Screen Recording as it shows and as its window takes focus (`Input::Looked`), never as the box
+is typed in, and that read never asks ([permissions.md](permissions.md)).
 
 A settle drops the check once the offer it was ticked under is no longer the offer, a new revision for the
 same model included. One line says so, whatever the cause; its text stays mounted, so a screen reader

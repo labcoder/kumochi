@@ -249,9 +249,10 @@ binaries.
 The appended `HoldScreen { gesture, outcome }` says what a screen hold, or a voice hold whose model
 can't be sent images, carried into its turn, once: `Attached` for the window's image when a send carrying it settles after attempting a
 write, or, when its
-run's first request starts, `NotIncluded` with one of eight fixed classes. The last two are appended: `ModelCantSee` for a hold whose
-thread is pinned to a model that can't be sent images, and `Mirrored` for a display under the pointer
-that is mirrored. Nothing in it names a window. A history
+run's first request starts, `NotIncluded` with one of nine fixed classes. The last three are appended: `ModelCantSee` for a hold whose
+thread is pinned to a model that can't be sent images, `Mirrored` for a display under the pointer
+that is mirrored, and `NotPermitted` for a system that hasn't allowed Kumochi to record the screen,
+which only the Mac's worker answers. Nothing in it names a window. A history
 page carries the same value on the turn's user event as the appended
 `PageEventKind::HeldTurn { screen }` (tag 6), read from the run's stored `screen`
 ([store](store.md#tables)). The value is stored with the turn, before any request exists. A

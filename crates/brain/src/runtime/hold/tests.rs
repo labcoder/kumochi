@@ -2114,7 +2114,7 @@ fn closers(thread: ThreadId) -> Vec<Closer> {
 #[test]
 fn every_worker_answer_closes_a_part_with_its_class() {
     use crate::context::ScreenClass::{
-        CantShare, Changed, Mirrored, NotReady, NothingThere, TooLarge, Unreadable,
+        CantShare, Changed, Mirrored, NotPermitted, NotReady, NothingThere, TooLarge, Unreadable,
     };
     use crate::screen::{Closed, Refusal, WorkerLost};
     let refused = Closed::Refused;
@@ -2124,7 +2124,7 @@ fn every_worker_answer_closes_a_part_with_its_class() {
         (Closed::Lost(WorkerLost::Lost), NotReady),
         (refused(Refusal::Expired), NotReady),
         (refused(Refusal::Unsupported), NotReady),
-        (refused(Refusal::NotPermitted), NotReady),
+        (refused(Refusal::NotPermitted), NotPermitted),
         (refused(Refusal::Layout), NotReady),
         (refused(Refusal::Mirrored), Mirrored),
         (refused(Refusal::NoWindow), NothingThere),
