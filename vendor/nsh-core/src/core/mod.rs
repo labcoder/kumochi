@@ -14598,10 +14598,14 @@ impl<M: TextEngine> Core<M> {
         }
         let row = self.nodes[cell as usize].frame;
         top += row.origin.y.0;
-        (row.origin.y.0 + row.size.height.0 > offset
-            && top + old.height.0.min(new.height) <= 0.0
-            && top + old.height.0 < list.viewport)
-            .then_some(new.height - old.height.0)
+        if row.origin.y.0 + row.size.height.0 <= offset || top + old.height.0.min(new.height) > 0.0 {
+            return None;
+        }
+        Some(if top + old.height.0 < list.viewport {
+            new.height - old.height.0
+        } else {
+            top
+        })
     }
 
     /// [`Core::update_lists`] for list `key`; `outer`: where a list in its

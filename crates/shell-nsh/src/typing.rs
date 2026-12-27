@@ -363,11 +363,18 @@ pub(crate) fn header(
         HeaderEnd,
     ),
 ) -> impl IntoElement {
-    // The word lies over the status's space, so it has no width of its own: it is cut, down to
-    // nothing, before anything wraps, and it wraps only with the host's button.
+    // The longest state fits in eight em. Reserve it even when quiet so a change of state
+    // never moves the button. A short dock keeps that room for the draft and its notices.
+    let short = short_for_text();
     let status = status
         .flex_1()
-        .min_w(px(0.0))
+        .min_w(move || {
+            if !end.worded && font_scale() > 1.0 && !short.get() {
+                px(8.0 * 12.0 * font_scale())
+            } else {
+                px(0.0)
+            }
+        })
         .self_stretch()
         .relative()
         .child(

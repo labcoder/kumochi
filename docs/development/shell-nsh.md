@@ -675,7 +675,8 @@ Settings is drawn as Paper lays it out, from five more:
   `ui::radio::row` is a choice on a line of its own, with notes that can change under it. The system
   takes the focus from a disabled control, so one that is disabled while it has the focus only dims,
   takes no press and adds "unavailable" to its name until the focus leaves. It is scrolled to when it
-  changes place in its list while it has the focus.
+  changes place in its list while it has the focus. The model list leaves the reach of that
+  row's focus ring below each heading.
   `ui::tab::section_tab` is the section list's row.
 
 The sections are listed in Paper's order: General, Appearance, Connections, Models, Voice,
@@ -1945,7 +1946,9 @@ surface present, not when the window system first composed the panel and drawing
 
 A 60-point header sits over the glass: Kumo's place (the overlay draws him there), the Chat,
 Tasks and Settings tabs as one nsh-base `Tabs` switch, and Kumo's state word, which says nothing
-while he is ready. Short of room, the state word gives way first: it is cut to one line with an
+while he is ready. Above default text a full-height dock (`short_for_text` is false) reserves
+eight em for the longest state, even when empty, taking the second row with the button if needed.
+A short dock keeps the room for the box and its notices. Beyond that the state gives way first: it is cut to one line with an
 ellipsis, down to nothing if need be, while the host's button keeps its width. The panel's is an
 icon wherever it shows (`AS_WINDOW`, a window with an arrow out of it, through `compact_icon`),
 with the quiet look of Dismiss one…'s icon beside it: a screen reader and its tooltip say Open as
@@ -2673,7 +2676,8 @@ flowchart LR
   whole rows above the viewport. Within the first visible row, the card asks the local NativeShell
   core (`ElementRef::keep_below`) to include its measured height change in the same `ScrollBy`
   if it was wholly above the viewport or shrinks past the top while the passage shows.
-  A card that still spans the top keeps its own top edge in place.
+  If the code filled the viewport and the picture would disappear above it, the picture
+  starts at the top instead. A card that still spans the top keeps its own top edge in place.
   The adjustment carries a gesture along, and Chat remembers the new depth in the answer.
   Following Latest and showing a pressed button keep their own rules.
 - **Show code** is an ordinary button Tab reaches. It turns the card back to its code block, with
