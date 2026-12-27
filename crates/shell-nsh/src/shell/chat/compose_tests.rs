@@ -2037,18 +2037,33 @@ mod picker {
     }
 
     /// A line with a message after it says what was true there: it keeps its name, and moving
-    /// between two models that take pictures adds none. Mutation: rename or drop any line.
+    /// between two models that take pictures adds none, even when it took the place of another line.
+    /// Mutations: rename or drop any line; leave a line owed once it has its place.
     #[test]
     fn a_line_with_a_message_after_it_keeps_its_name() {
-        for thread in [ThreadId(1), STOPPED.0] {
+        for (thread, replaced) in [ThreadId(1), STOPPED.0]
+            .into_iter()
+            .flat_map(|thread| [(thread, false), (thread, true)])
+        {
             let (mut opened, _, _stage) = following(thread);
             allowed_here(&mut opened);
             history_read(&mut opened, thread);
+            if replaced {
+                terra(&mut opened);
+                history_read(&mut opened, thread);
+            }
             let _ = opened.shell.apply(events_changed(thread));
             history_to(&mut opened, thread, 2);
-            terra(&mut opened);
-            let here = Some((Text::ScreenNoteCan, "Here".into()));
-            assert_eq!(screen_line(&opened), here, "{thread:?}");
+            if replaced {
+                let local = ConnectionKind::LocalChat;
+                let _ = opened.shell.apply(defaulting(choice("here", Low, local)));
+                default_pictures(&mut opened, takes_pictures("here", "Here", local));
+            } else {
+                terra(&mut opened);
+            }
+            let name = if replaced { "Terra" } else { "Here" };
+            let line = Some((Text::ScreenNoteCan, name.into()));
+            assert_eq!(screen_line(&opened), line, "{thread:?}");
             opened.shell.chat.read(|threads, _, _| {
                 let after = threads.visible_screen_note().and_then(|note| note.after);
                 assert_eq!(after, Some(EventId(1)), "{thread:?}");
