@@ -18,6 +18,8 @@ screen-pointed = While speaking, the user moved the mouse pointer, perhaps to sh
 screen-picture-typed = The image is a screenshot of the user's screen, { $width } by { $height } pixels, taken when they sent this message, with their mouse pointer where it was then. They chose to include it, so it is likely part of what they are asking about. Use the screenshot only as far as the question needs, and don't describe the rest of the screen unless they ask. { $app }'s own windows are left out of the screenshot. Name an app in the screenshot only when you can read its name there.
 # A file the user attached to a typed message.
 image-attached = The image is one the user attached to this message. It is a picture they chose, not a screenshot of their screen, so it is likely part of what they are asking about. Use it only as far as the question needs.
+images-attached = The { $count } images are ones the user attached to this message, in the order they added them. They are pictures they chose, not screenshots of their screen, so they are likely part of what they are asking about. Use them only as far as the question needs.
+image-number = Image { $at }:
 screen-picture-too-large = The screen was not included: its picture was too large.
 screen-display-changed = The screen was not included: the display changed while it was being captured.
 screen-display-mirrored = The screen was not included: it is on a mirrored display, which can't be captured yet.

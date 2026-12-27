@@ -1,8 +1,6 @@
-use super::{
-    BODY_CEILING, JPEG_CAP, NOISE, SLACK, Set, halves, images, keep, matches, report, requests,
-    sized,
-};
+use super::{JPEG_CAP, NOISE, Set, halves, images, keep, matches, report, requests, sized};
 use crate::connections::model::error::{Code, Failure, Param, ProviderError};
+use crate::context::{BODY_CEILING, MAX_IMAGE_BASE64};
 
 #[test]
 fn only_red_then_blue_matches() {
@@ -16,7 +14,7 @@ fn only_red_then_blue_matches() {
         ("reddish blue", false),
         ("", false),
     ] {
-        assert_eq!(matches(answer), expected, "{answer:?}");
+        assert_eq!(matches(answer, &["red", "blue"]), expected, "{answer:?}");
     }
 }
 
@@ -55,19 +53,22 @@ fn an_image_that_cant_come_within_two_percent_of_its_cap_is_refused() {
 
 #[test]
 #[ignore = "encodes megapixel JPEGs; run once before a live image run"]
-fn the_three_requests_build_with_each_large_image_within_two_percent_under_its_target() {
+fn the_check_is_one_request_with_the_most_images_near_the_cap() {
     let built = requests(Set::Check).expect("built");
-    let caps = [JPEG_CAP, (BODY_CEILING - SLACK) / 4 * 3];
-    for (kind, [width, height], jpeg_bytes, _, body_bytes) in &built {
-        println!(
-            "image={kind} size={width}x{height} jpeg_bytes={jpeg_bytes} body_bytes={body_bytes}"
-        );
-        assert!(*body_bytes <= BODY_CEILING, "{body_bytes}");
-    }
-    assert_eq!(built.len(), 3);
-    for ((_, _, jpeg_bytes, _, _), cap) in built[1..].iter().zip(caps) {
-        assert!((cap - cap / 50..=cap).contains(jpeg_bytes), "{jpeg_bytes}");
-    }
+    let [(kind, [width, height], jpeg_bytes, _, body_bytes, words)] = &built[..] else {
+        panic!("one request, not {}", built.len());
+    };
+    println!("image={kind} size={width}x{height} jpeg_bytes={jpeg_bytes} body_bytes={body_bytes}");
+    assert_eq!(words, &["red", "blue", "blue", "red", "blue"]);
+    let most = 5 * JPEG_CAP;
+    assert!(
+        (most - most / 20..=most).contains(jpeg_bytes),
+        "{jpeg_bytes}"
+    );
+    assert!(
+        (4 * MAX_IMAGE_BASE64..=BODY_CEILING).contains(body_bytes),
+        "{body_bytes}"
+    );
 }
 
 #[test]

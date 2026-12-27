@@ -62,6 +62,8 @@ longer. Checking an API key keeps its built-in waits.
 [tuning.model]
 # 3–10 seconds: connecting and sending one request.
 send_s = 10
+# 3–9 seconds: added to send_s for each more large image a request carries.
+send_image_s = 9
 # 15–240 seconds: the longest pause between parts of a reply. At most content_idle_s.
 idle_s = 60
 # 3–40 seconds: reading the explanation when a service refuses a request.
@@ -95,6 +97,7 @@ wall_clock_s = 120
 # How long a message to Claude Code waits while Kumochi is still looking for it, and how long
 # spoken words wait for ChatGPT's model list: 8–60 seconds.
 finding_wait_s = 30
+# Kumochi adds 9 seconds to this for each image after the first.
 # 11–15 seconds: how long a direct model send has to settle after being granted.
 send_lease_s = 15
 # 60–150 seconds: the maximum lifetime of a Claude Code launch, including warm-up.

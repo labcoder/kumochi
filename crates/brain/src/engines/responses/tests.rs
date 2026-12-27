@@ -213,7 +213,32 @@ fn an_image_is_a_high_detail_data_url_in_a_user_message_of_its_own() {
     );
 }
 
-/// An image's whole item and its comma are charged against the 4 MiB ceiling, not the 512 KiB
+/// The most and largest images go in order, each after its label, in a body the transport takes.
+/// Mutation: keep the old 4 MiB ceiling.
+#[test]
+fn the_most_and_largest_images_go_in_order_after_their_labels() {
+    let count = kumochi_protocol::message::MAX_IMAGES;
+    let mut input = asked_with(jpeg(3));
+    input.pop();
+    for at in 0..count {
+        input.push(InputItem::ImageLabel(format!("Image {}:", at + 1)));
+        input.push(InputItem::Image(jpeg(crate::screen::JPEG_CAP - at * 3)));
+    }
+    let sent = body(&request("", input)).expect("under the ceiling");
+    let items = sent["input"].as_array().expect("items");
+    assert_eq!(items.len(), 1 + 2 * count);
+    for at in 0..count {
+        let label =
+            json!({ "type": "message", "role": "user", "content": format!("Image {}:", at + 1) });
+        assert_eq!(items[1 + 2 * at], label);
+        let url = items[2 + 2 * at]["content"][0]["image_url"].as_str();
+        let whole = jpeg(crate::screen::JPEG_CAP - at * 3).data_url();
+        assert!(url == Some(whole.as_str()), "image {at}");
+    }
+    assert!(crate::connections::model::ResponsesBody::new(&sent).is_ok());
+}
+
+/// An image's whole item and its comma are charged against the body's ceiling, not the 512 KiB
 /// bound, which still holds everything else exactly.
 #[test]
 fn with_an_image_the_rest_still_fits_the_bound_exactly() {

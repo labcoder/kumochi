@@ -2703,6 +2703,10 @@ impl Coordinator {
             effects.push(Effect::Revoke { run: run.id });
         }
         run.held.clear();
+        // Settling needs what the turn carried, never its bytes, and the store may take a while.
+        if let Some(screen) = &mut run.screen {
+            screen.screen.drop_bytes();
+        }
         let quieting = notify == Notify::Shell
             && outcome != RunEnd::Done
             && run.reply.as_ref().is_some_and(|reply| !reply.is_final());

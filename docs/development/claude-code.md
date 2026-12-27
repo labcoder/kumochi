@@ -483,11 +483,12 @@ one at a time. A run whose choice names Claude Code starts one through `Claude::
   launch's pump lets go.
 - **Picture path.** Every build turns the Claude Code route's picture fact on, and every alias
   takes pictures on every version; a CLI that refuses a picture fails that question. The seed
-  encoder budgets one validated capture's
+  encoder budgets each validated capture's
   JPEG and dimensions together (2 MiB and 1280×720), the encoded text-only line including LF
   (512 KiB), and the pictured line
-  (4 MiB). A borrowed size precheck rejects oversized input before constructing text blocks.
-  The image goes after the newest user text, directly into exact-sized zeroing storage; the
+  (`MAX_SEED`, 16 MiB). A borrowed size precheck rejects oversized input before constructing text blocks.
+  The images go after the newest user text in their order, each after a block naming it when there are
+  several, directly into exact-sized zeroing storage; the
   ordinary prompt and tool text copies made while formatting are not zeroed. Only a foreground
   build with the held picture grant can queue that seed. The stdin pump reserves the grant for
   one pipe call, then checks Stop, observed stdout EOF and the deadline before marking the held

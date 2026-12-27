@@ -7,7 +7,7 @@ use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use kumochi_protocol::message::{ConnectionKind, Effort, ModelSlug};
+use kumochi_protocol::message::{ConnectionKind, Effort, MAX_IMAGES, ModelSlug};
 use serde_json::{Map, Value, json};
 use zeroize::Zeroizing;
 
@@ -16,7 +16,7 @@ use crate::connections::anthropic::messages::MessagesBody;
 use crate::connections::anthropic::request::MAX_TOKENS;
 use crate::connections::anthropic::sse_map::Capture;
 use crate::connections::model::MAX_REQUEST_BYTES;
-use crate::context::{BOUND, ConnectionTag, InputItem, Jpeg, ModelRequest, Role};
+use crate::context::{BOUND, ConnectionTag, InputItem, Jpeg, MAX_IMAGE_BASE64, ModelRequest, Role};
 use crate::coordinator::PictureRoutes;
 use crate::engines::responses::effort;
 use crate::engines::{CallId, DRAW, Opaque};
@@ -34,10 +34,11 @@ const MAX_TOOL_INPUT_DEPTH: usize = 96;
 const IMAGE_START: &[u8] =
     br#"{"type":"image","source":{"type":"base64","media_type":"image/jpeg","data":""#;
 const IMAGE_END: &[u8] = br#""}}"#;
-// A body at its bound with the largest picture still fits the transport's request cap.
+// A body at its bound with the most and largest pictures still fits the transport's request cap.
 const _: () = assert!(
-    BOUND + 1 + IMAGE_START.len() + JPEG_CAP.div_ceil(3) * 4 + IMAGE_END.len() <= MAX_REQUEST_BYTES,
-    "a bound body with the largest picture is over the request cap"
+    BOUND + MAX_IMAGES * (1 + IMAGE_START.len() + MAX_IMAGE_BASE64 + IMAGE_END.len())
+        <= MAX_REQUEST_BYTES,
+    "a bound body with the largest pictures is over the request cap"
 );
 
 /// Why no body was built.
@@ -66,8 +67,8 @@ pub(crate) enum BodyError {
     #[error("a call and its result aren't paired")]
     Pairing,
     /// An image this body can't carry: pictures are off for this route, the image isn't one
-    /// sealed capture within its cap, it's a second one, or a result would follow it in its
-    /// message.
+    /// sealed capture within its cap, another one is in an earlier message or right before it,
+    /// or a result would follow it in its message.
     #[error("this body can't carry the image")]
     Image,
     /// The serialised body is over the request's bound.
@@ -94,10 +95,10 @@ pub(crate) struct Conversation {
     messages: Vec<String>,
     tag: ConnectionTag,
     prefix: Prefix,
-    picture: Option<Picture>,
+    pictures: Vec<Picture>,
 }
 
-/// The one picture a body carries, kept out of `messages` so no plain string ever holds it: the
+/// A picture a body carries, kept out of `messages` so no plain string ever holds it: the
 /// sealed JPEG, and where in its message, and between which commas, its block goes.
 struct Picture {
     jpeg: Jpeg,
@@ -117,35 +118,32 @@ impl Picture {
     }
 
     /// Writes the block into `out`, exactly [`Self::len`] bytes.
-    fn write(&self, jpeg: &[u8], out: &mut [u8]) -> Result<(), BodyError> {
+    fn write(&self, jpeg: &[u8], out: &mut [u8]) -> Option<()> {
         let (head, rest) = out.split_at_mut(self.before.len() + IMAGE_START.len());
         let (data, end) = rest.split_at_mut(rest.len() - IMAGE_END.len() - self.after.len());
         head[..self.before.len()].copy_from_slice(self.before);
         head[self.before.len()..].copy_from_slice(IMAGE_START);
-        STANDARD
-            .encode_slice(jpeg, data)
-            .map_err(|_| BodyError::Image)?;
+        STANDARD.encode_slice(jpeg, data).ok()?;
         end[..IMAGE_END.len()].copy_from_slice(IMAGE_END);
         end[IMAGE_END.len()..].copy_from_slice(self.after);
-        Ok(())
+        Some(())
     }
 }
 
 impl Conversation {
     /// The body's JSON: the head's fields, then the messages as they were written, and where in
-    /// it the picture goes.
-    fn wire(&self) -> Result<(Vec<u8>, Option<usize>), BodyError> {
+    /// it each picture goes.
+    fn wire(&self) -> Result<(Vec<u8>, Vec<usize>), BodyError> {
         let mut bytes = serde_json::to_vec(&self.head).map_err(|_| BodyError::Envelope)?;
         bytes.pop();
         bytes.extend_from_slice(b",\"messages\":[");
-        let mut at = None;
+        let mut at = Vec::with_capacity(self.pictures.len());
         for (index, message) in self.messages.iter().enumerate() {
             if index > 0 {
                 bytes.push(b',');
             }
-            if let Some(picture) = self.picture.as_ref().filter(|p| p.message == index) {
-                at = Some(bytes.len() + picture.at);
-            }
+            let here = self.pictures.iter().filter(|p| p.message == index);
+            at.extend(here.map(|picture| bytes.len() + picture.at));
             bytes.extend_from_slice(message.as_bytes());
         }
         bytes.extend_from_slice(b"]}");
@@ -159,7 +157,7 @@ impl fmt::Debug for Conversation {
             .field("messages", &self.messages.len())
             .field("tag", &self.tag)
             .field("prefix", &self.prefix)
-            .field("pictured", &self.picture.is_some())
+            .field("pictures", &self.pictures.len())
             .finish_non_exhaustive()
     }
 }
@@ -217,12 +215,12 @@ pub(super) fn admitted_body(
     routes: PictureRoutes,
     allowed_effort: Option<Effort>,
 ) -> Result<(MessagesBody, Conversation), BodyError> {
-    let (Value::Object(mut head), messages, picture) = json(request, routes, allowed_effort)?
+    let (Value::Object(mut head), messages, pictures) = json(request, routes, allowed_effort)?
     else {
         return Err(BodyError::Envelope);
     };
     head.remove("messages");
-    sealed(head, messages, tag, picture, allowed_effort)
+    sealed(head, messages, tag, pictures, allowed_effort)
 }
 
 /// The next request of a tool loop: `conversation` unchanged, then `reply` as the assistant's
@@ -245,7 +243,7 @@ pub(crate) fn next(
     )
 }
 
-/// [`next`], a retained picture going again only while `routes` lets this route carry it.
+/// [`next`], retained pictures going again only while `routes` lets this route carry it.
 fn next_under(
     conversation: Conversation,
     tag: ConnectionTag,
@@ -260,9 +258,9 @@ fn next_under(
         mut messages,
         tag: built,
         prefix,
-        picture,
+        pictures,
     } = conversation;
-    if picture.is_some() && !routes.allows(ConnectionKind::AnthropicKey) {
+    if !pictures.is_empty() && !routes.allows(ConnectionKind::AnthropicKey) {
         return Err(BodyError::Image);
     }
     let Reply {
@@ -292,7 +290,7 @@ fn next_under(
         .map(|(call, output)| Ok(tool_result(id(call)?, output)))
         .collect::<Result<Vec<_>, BodyError>>()?;
     messages.push(written(&json!({ "role": "user", "content": results }))?);
-    sealed(head, messages, tag, picture, effort)
+    sealed(head, messages, tag, pictures, effort)
 }
 
 fn written(value: &Value) -> Result<String, BodyError> {
@@ -300,13 +298,13 @@ fn written(value: &Value) -> Result<String, BodyError> {
 }
 
 /// Checks a whole body and hands its exact bytes to the transport's envelope. The envelope and
-/// the bound see the body without its picture, whose block is then spliced in: fixed JSON and
-/// base64, so it needs no escaping and no reparse.
+/// the bound see the body without its pictures, whose blocks are then spliced in: fixed JSON and
+/// base64, so they need no escaping and no reparse.
 fn sealed(
     head: Map<String, Value>,
     messages: Vec<String>,
     tag: ConnectionTag,
-    picture: Option<Picture>,
+    pictures: Vec<Picture>,
     effort: Option<Effort>,
 ) -> Result<(MessagesBody, Conversation), BodyError> {
     // Read back only to check pairs and roles; what's sent is `messages` as written.
@@ -324,7 +322,7 @@ fn sealed(
         messages,
         tag,
         prefix: Prefix(PREFIXES.fetch_add(1, Ordering::Relaxed)),
-        picture,
+        pictures,
     };
     let (bytes, at) = conversation.wire()?;
     if bytes.len() > BOUND {
@@ -332,10 +330,19 @@ fn sealed(
     }
     let mut sent =
         MessagesBody::from_json(Zeroizing::new(bytes)).map_err(|_| BodyError::Envelope)?;
-    if let (Some(picture), Some(at)) = (&conversation.picture, at) {
-        let (jpeg, _) = picture.jpeg.capture().ok_or(BodyError::Image)?;
+    if !conversation.pictures.is_empty() {
+        let jpegs = (conversation.pictures.iter())
+            .map(|picture| Some((picture, picture.jpeg.capture()?.0)))
+            .collect::<Option<Vec<_>>>()
+            .ok_or(BodyError::Image)?;
+        let pieces: Vec<_> = (at.into_iter().zip(&jpegs))
+            .map(|(at, (picture, jpeg))| (at, picture.len(jpeg)))
+            .collect();
         sent = sent
-            .spliced(at, picture.len(jpeg), |out| picture.write(jpeg, out))
+            .spliced(&pieces, |index, out| {
+                let (picture, jpeg) = jpegs[index];
+                picture.write(jpeg, out)
+            })
             .map_err(|_| BodyError::Image)?;
     }
     Ok((sent, conversation))
@@ -348,7 +355,7 @@ fn json(
     request: &ModelRequest,
     routes: PictureRoutes,
     allowed_effort: Option<Effort>,
-) -> Result<(Value, Vec<String>, Option<Picture>), BodyError> {
+) -> Result<(Value, Vec<String>, Vec<Picture>), BodyError> {
     let choice = request.choice.as_ref().ok_or(BodyError::NoModel)?;
     if choice.connection != ConnectionKind::AnthropicKey {
         return Err(BodyError::Route);
@@ -357,7 +364,7 @@ fn json(
         return Err(BodyError::NoInstructions);
     }
     let mut messages: Vec<(Role, Vec<String>)> = Vec::new();
-    let mut placed: Option<(&Jpeg, usize, usize)> = None;
+    let mut placed: Vec<(&Jpeg, usize, usize)> = Vec::new();
     for item in &request.input {
         let (role, block) = match item {
             InputItem::Message { text, .. } if text.is_empty() => continue,
@@ -379,8 +386,8 @@ fn json(
                 (Role::Assistant, written(&block)?)
             }
             InputItem::FunctionOutput { call, output } => {
-                // A result joining the picture's message would follow it, and results lead.
-                if placed.is_some_and(|(_, message, _)| message + 1 == messages.len()) {
+                // A result joining a picture's message would follow it, and results lead.
+                if (placed.last()).is_some_and(|&(_, message, _)| message + 1 == messages.len()) {
                     return Err(BodyError::Image);
                 }
                 (Role::User, written(&tool_result(id(call)?, output))?)
@@ -388,18 +395,24 @@ fn json(
             // Only this connection's own items reach here; the build filters the rest.
             InputItem::Native(item) => (Role::Assistant, native(item)?),
             InputItem::ScreenDraw(_) => return Err(BodyError::Native),
+            InputItem::ImageLabel(label) => (Role::User, written(&text_block(label))?),
             InputItem::Image(image) => {
                 let sealed = image
                     .capture()
                     .is_some_and(|(jpeg, _)| jpeg.len() <= JPEG_CAP);
-                if !routes.allows(ConnectionKind::AnthropicKey) || !sealed || placed.is_some() {
+                if !routes.allows(ConnectionKind::AnthropicKey) || !sealed {
                     return Err(BodyError::Image);
                 }
                 if messages.last().is_none_or(|(role, _)| *role != Role::User) {
                     messages.push((Role::User, Vec::new()));
                 }
                 let blocks = messages.last().map_or(0, |(_, blocks)| blocks.len());
-                placed = Some((image, messages.len() - 1, blocks));
+                let message = messages.len() - 1;
+                // Several sit in one message, each after a label of its own.
+                if (placed.last()).is_some_and(|&(_, last, at)| last != message || at == blocks) {
+                    return Err(BodyError::Image);
+                }
+                placed.push((image, message, blocks));
                 continue;
             }
         };
@@ -408,7 +421,7 @@ fn json(
             _ => messages.push((role, vec![block])),
         }
     }
-    let (written, picture) = messages_written(messages, placed);
+    let (written, pictures) = messages_written(messages, &placed);
     let mut body = json!({
         "model": choice.model.as_str(),
         "max_tokens": MAX_TOKENS,
@@ -436,16 +449,16 @@ fn json(
             })
             .collect();
     }
-    Ok((body, written, picture))
+    Ok((body, written, pictures))
 }
 
-/// The messages as written, neighbouring blocks already merged, and where among them the placed
+/// The messages as written, neighbouring blocks already merged, and where among them each placed
 /// picture's block goes: its message, and how many blocks precede it there.
 fn messages_written(
     messages: Vec<(Role, Vec<String>)>,
-    placed: Option<(&Jpeg, usize, usize)>,
-) -> (Vec<String>, Option<Picture>) {
-    let mut picture = None;
+    placed: &[(&Jpeg, usize, usize)],
+) -> (Vec<String>, Vec<Picture>) {
+    let mut pictures = Vec::with_capacity(placed.len());
     let mut written = Vec::with_capacity(messages.len());
     for (index, (role, content)) in messages.into_iter().enumerate() {
         let role = if role == Role::Assistant {
@@ -454,8 +467,8 @@ fn messages_written(
             "user"
         };
         let head = format!(r#"{{"role":"{role}","content":["#);
-        if let Some((jpeg, _, block)) = placed.filter(|(_, message, _)| *message == index) {
-            picture = Some(Picture {
+        for &(jpeg, _, block) in placed.iter().filter(|&&(_, message, _)| message == index) {
+            pictures.push(Picture {
                 jpeg: jpeg.clone(),
                 message: index,
                 at: head.len() + content[..block].join(",").len(),
@@ -469,7 +482,7 @@ fn messages_written(
         }
         written.push(format!("{head}{}]}}", content.join(",")));
     }
-    (written, picture)
+    (written, pictures)
 }
 
 fn text_block(text: &str) -> Value {
