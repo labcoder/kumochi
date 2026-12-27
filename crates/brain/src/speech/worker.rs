@@ -5,14 +5,16 @@ use std::sync::{Mutex, mpsc};
 use std::thread::{Scope, ScopedJoinHandle};
 
 use kumochi_protocol::frame::FrameError;
-#[cfg(all(test, windows))]
+#[cfg(not(speech_leaf_fixture))]
 use kumochi_protocol::message::SpokenLanguage;
 
 use super::reply;
 #[cfg(all(test, windows))]
-use super::staged::{loaded, voiced};
+use super::staged::loaded;
 use super::supervisor::Speech;
 use super::wire::{SpeechReply, SpeechRequest, check_audio};
+#[cfg(not(speech_leaf_fixture))]
+use crate::platform::sherpa::Voice;
 use crate::platform::sherpa::{Models, NativeError, Recognizer, Sherpa};
 #[cfg(all(test, windows))]
 use crate::supervise::write_message;
@@ -22,7 +24,11 @@ use crate::supervise::{Kind as _, read_request};
 const PREWARM_RATE: u32 = 16_000;
 static PREWARM: [i16; 16_000] = [0; 16_000];
 
-pub(super) type Next = Option<(u64, SpeechRequest)>;
+#[cfg(not(speech_leaf_fixture))]
+/// What a voice speaks at load, unheard, so its first real words don't wait for that.
+const VOICE_WARM_UP: &str = "Hola.";
+
+pub(crate) type Next = Option<(u64, SpeechRequest)>;
 
 /// Every native call runs inside one fail-stop boundary. sherpa-onnx's functions are declared
 /// `C-unwind`, so a C++ exception that escapes one unwinds into Rust in a defined way; a release
@@ -52,7 +58,7 @@ pub(super) fn freed(
     }
 }
 
-pub(super) fn loaded_with<W: io::Write + Send, S: Borrow<Sherpa>>(
+pub(crate) fn loaded_with<W: io::Write + Send, S: Borrow<Sherpa>>(
     input: &mut impl io::Read,
     output: &Mutex<W>,
     id: u64,
@@ -125,6 +131,69 @@ pub(super) fn loaded_with<W: io::Write + Send, S: Borrow<Sherpa>>(
     freed(input, output, next?)
 }
 
+#[cfg(not(speech_leaf_fixture))]
+/// [`loaded_with`] for a voice. It speaks one request at a time, on this thread.
+pub(crate) fn voiced<W: io::Write, S: Borrow<Sherpa>>(
+    input: &mut impl io::Read,
+    output: &Mutex<W>,
+    id: u64,
+    models: &std::path::Path,
+    load: impl FnOnce() -> Result<S, NativeError>,
+) -> Result<Next, FrameError> {
+    let sherpa = match load() {
+        Ok(sherpa) => sherpa,
+        Err(error) => {
+            send(output, id, &SpeechReply::Failed(error))?;
+            return read(input);
+        }
+    };
+    let warm = sherpa.borrow().voice(models).and_then(|voice| {
+        voice
+            .speak(VOICE_WARM_UP, SpokenLanguage::Spanish)
+            .map(|_| voice)
+    });
+    if warm.is_err() {
+        let error = warm.map(drop).expect_err("the voice failed");
+        drop(sherpa);
+        send(output, id, &SpeechReply::Failed(error))?;
+        return read(input);
+    }
+    let voice = warm.expect("the voice is warm");
+    send(output, id, &SpeechReply::Loaded)?;
+    let next = loop {
+        match read(input)? {
+            Some((id, SpeechRequest::Speak { text, language })) => {
+                send(output, id, &spoken(&voice, &text, language))?;
+            }
+            Some((id, SpeechRequest::Decode { .. })) => {
+                send(output, id, &SpeechReply::NotLoaded)?;
+            }
+            #[cfg(all(windows, debug_assertions))]
+            Some((id, SpeechRequest::Fault(fault))) => {
+                super::staged::inject(fault, &mut *output.lock().expect("worker output"), id)?;
+            }
+            next => break next,
+        }
+    };
+    drop(voice);
+    drop(sherpa);
+    freed(input, output, next)
+}
+
+#[cfg(not(speech_leaf_fixture))]
+fn spoken(voice: &Voice<'_>, text: &str, language: SpokenLanguage) -> SpeechReply {
+    match voice.speak(text, language) {
+        Ok((rate, samples)) => SpeechReply::Spoken {
+            rate,
+            pcm: samples
+                .iter()
+                .flat_map(|sample| sample.to_le_bytes())
+                .collect(),
+        },
+        Err(error) => SpeechReply::Failed(error),
+    }
+}
+
 struct Slots<'scope, 'env> {
     scope: &'scope Scope<'scope, 'env>,
     running: [Option<ScopedJoinHandle<'scope, ()>>; 2],
@@ -190,7 +259,7 @@ impl<'scope, 'env> Slots<'scope, 'env> {
     }
 }
 
-pub(super) fn send(
+pub(crate) fn send(
     output: &Mutex<impl io::Write>,
     id: u64,
     value: &SpeechReply,
@@ -216,6 +285,6 @@ fn decode(recognizer: &Recognizer<'_>, rate: u32, pcm: &[u8]) -> SpeechReply {
     }
 }
 
-pub(super) fn read(input: &mut impl io::Read) -> Result<Next, FrameError> {
+pub(crate) fn read(input: &mut impl io::Read) -> Result<Next, FrameError> {
     read_request(input, Speech::MAX_REQUEST)
 }

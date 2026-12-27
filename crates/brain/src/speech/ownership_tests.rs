@@ -26,6 +26,7 @@ async fn late_valid_owner(cut: Cut) {
         let mut exits = rig.handle.exits();
         let budget = Duration::from_secs(1);
         let speech = SpeechHandle {
+            fixed: None,
             inner: rig.handle.clone(),
             deadlines: Deadlines {
                 load: budget,
@@ -210,6 +211,7 @@ async fn the_load_wrapper_retires_unusable_replies_without_an_stt_cleanup_reques
     ] {
         let mut rig = fixture::start::<Speech>();
         let speech = SpeechHandle {
+            fixed: None,
             inner: rig.handle.clone(),
             deadlines: DEADLINES,
         };
@@ -241,6 +243,7 @@ async fn invalid_load_terminals_cause_real_retirement_and_one_delete_only_after_
         for confirmed in [false, true] {
             let mut rig = fixture::start::<Speech>();
             let speech = SpeechHandle {
+                fixed: None,
                 inner: rig.handle.clone(),
                 deadlines: DEADLINES,
             };
@@ -342,6 +345,7 @@ async fn rejected_owned_unload_causes_retirement_without_another_request() {
     ] {
         let mut rig = fixture::start::<Speech>();
         let speech = SpeechHandle {
+            fixed: None,
             inner: rig.handle.clone(),
             deadlines: DEADLINES,
         };
@@ -375,6 +379,7 @@ async fn queue_refusal_and_cancellation_before_poll_keep_the_known_unload_owner(
     for fill in [false, true] {
         let mut rig = fixture::start::<Speech>();
         let speech = SpeechHandle {
+            fixed: None,
             inner: rig.handle.clone(),
             deadlines: DEADLINES,
         };
@@ -407,6 +412,7 @@ async fn queue_refusal_and_cancellation_before_poll_keep_the_known_unload_owner(
 async fn timely_valid_load_and_owned_unload_do_not_retire_the_worker() {
     let mut rig = fixture::start::<Speech>();
     let speech = SpeechHandle {
+        fixed: None,
         inner: rig.handle.clone(),
         deadlines: DEADLINES,
     };

@@ -14,7 +14,7 @@ pub(crate) type RawExport = unsafe extern "C" fn() -> isize;
 /// A loaded library. Only speech handles stay resident until exit. Neither `Send` nor `Sync`.
 pub(crate) struct Library {
     handle: NonNull<c_void>,
-    #[cfg(speech_leaf_fixture)]
+    #[cfg(target_os = "macos")]
     origin: Option<CString>,
     _not_send: PhantomData<*const ()>,
 }
@@ -26,7 +26,7 @@ impl Library {
         Self::open(path, 0)
     }
 
-    #[cfg(speech_leaf_fixture)]
+    #[cfg(target_os = "macos")]
     pub(in crate::platform) fn speech(path: &Path) -> io::Result<Self> {
         Self::open(path, libc::RTLD_FIRST)
     }
@@ -49,13 +49,13 @@ impl Library {
         };
         Ok(Self {
             handle,
-            #[cfg(speech_leaf_fixture)]
+            #[cfg(target_os = "macos")]
             origin: (extra == libc::RTLD_FIRST).then_some(name),
             _not_send: PhantomData,
         })
     }
 
-    #[cfg(speech_leaf_fixture)]
+    #[cfg(target_os = "macos")]
     pub(in crate::platform) fn preloaded(path: &Path) -> io::Result<bool> {
         if !path.is_absolute() {
             return Err(io::ErrorKind::InvalidInput.into());
@@ -79,7 +79,7 @@ impl Library {
         // SAFETY: `handle` stays open while `self` lives and `name` is NUL-terminated.
         let address = unsafe { libc::dlsym(self.handle.as_ptr(), name.as_ptr()) };
         let address = NonNull::new(address)?;
-        #[cfg(speech_leaf_fixture)]
+        #[cfg(target_os = "macos")]
         if let Some(origin) = &self.origin {
             let mut info = mem::MaybeUninit::uninit();
             // SAFETY: the live handle owns the export and info can hold one Dl_info.
@@ -101,7 +101,7 @@ impl Library {
 
 impl Drop for Library {
     fn drop(&mut self) {
-        #[cfg(speech_leaf_fixture)]
+        #[cfg(target_os = "macos")]
         if self.origin.is_some() {
             return;
         }
@@ -119,7 +119,7 @@ impl std::fmt::Debug for Library {
 }
 
 #[cfg(test)]
-#[cfg(speech_leaf_fixture)]
+#[cfg(target_os = "macos")]
 pub(in crate::platform) mod tests {
     use std::time::{Duration, Instant};
 

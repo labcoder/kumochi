@@ -193,6 +193,58 @@ fn a_leaf_can_acknowledge_and_then_observe_framing_eof() {
     assert_eq!((helper.exit_code().unwrap(), sent.as_str()), (0, "eof"));
 }
 
+#[tokio::test]
+async fn the_gate_starts_input_and_reaping_a_voice_leaves_input_alive() {
+    use crate::platform::{native_workers::late_input, speech_wire::SpeechUse};
+    use crate::speech::{DEADLINES, SpeechError, SpeechSupervisor};
+
+    let idle = format!("[ \"$1\" = '{SPEECH}' ] || exit 1\n{ADMIT}exec /bin/sleep 30\n");
+    for (leaf, admitted) in [(idle.as_str(), true), ("exit 1\n", false)] {
+        let (_scratch, path, image) = fixture("helpers-input", leaf);
+        let gate = HelpersGate::open(
+            admitting(open(&path), image.clone(), LeafLaunch::fixture()),
+            RETRY,
+        )
+        .unwrap();
+        let (send, started) = tokio::sync::oneshot::channel();
+        gate.when_open(Box::new(move |job| {
+            let input = late_input(Arc::clone(&job));
+            drop(send.send((job, input)));
+        }));
+        let (job, (input, mut reports)) =
+            tokio::time::timeout(BOUND, started).await.unwrap().unwrap();
+        assert_eq!(input.is_some(), admitted);
+        if admitted {
+            assert!(matches!(
+                reports.try_recv(),
+                Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+            ));
+            let voice =
+                SpeechSupervisor::start_for(image, Arc::clone(&job), DEADLINES, SpeechUse::Voice)
+                    .unwrap();
+            let wrong = tokio::time::timeout(BOUND, voice.load(PathBuf::new(), PathBuf::new()))
+                .await
+                .unwrap();
+            assert_eq!(wrong, Err(SpeechError::Input));
+            let ending = voice.ending();
+            drop(voice);
+            assert!(
+                tokio::time::timeout(BOUND, ending.confirmed())
+                    .await
+                    .unwrap()
+            );
+            assert_eq!(job.all_reaped().unwrap_err().kind(), ErrorKind::TimedOut);
+        } else {
+            job.all_reaped().unwrap();
+        }
+        let retire = gate.stop().unwrap();
+        let retiring =
+            tokio::task::spawn_blocking(move || retire.retire_by(Instant::now() + BOUND));
+        assert_eq!(joined(job, retiring).await, Stage::Confirmed);
+        drop(input);
+    }
+}
+
 #[cfg(speech_leaf_fixture)]
 #[tokio::test]
 async fn speech_fixture_confirms_loss_without_launching_a_replacement() {

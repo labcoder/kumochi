@@ -65,9 +65,9 @@ const SHELL_PACKAGE: &str = "kumochi-shell-nsh";
 const NSH_BIN: &str = NSH_SHELL_EXE.split_at(NSH_SHELL_EXE.len() - ".exe".len()).0;
 
 pub(crate) const USAGE: &str =
-    "  mac-bundle [--beta | --first-light [--key-paste] | --speech-leaf-fixture [--speech-libraries <dir>]] [--live-budget=<count>] --identity <sha1> --shell-profile <file> --brain-profile <file> --out <new-dir>
-                    --speech-libraries needs the Dev speech fixture.
-                    It signs the two pinned arm64 dylibs locally, without loading them.
+    "  mac-bundle [--beta | --first-light [--key-paste] | --speech-leaf-fixture] [--speech-libraries <dir>] [--live-budget=<count>] --identity <sha1> --shell-profile <file> --brain-profile <file> --out <new-dir>
+                    --speech-libraries signs the two pinned arm64 dylibs locally, without loading them.
+                    Use it in plain Dev or with --speech-leaf-fixture, never with --live-budget.
                     for an Anthropic API key check, use --first-light --key-paste
                     and confirm 'first-light API-key paste: enabled'. Without --key-paste
                     you can't add or replace a key. --first-light adds the drawing replay;
@@ -374,10 +374,14 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args> {
                 .with_context(|| format!("{name} needs a value"))?,
         );
     }
+    let plain_dev = mode == Mode::Dev && !first_light && !key_paste && live_budget.is_none();
     ensure!(
-        !speech_leaf_fixture
-            || (mode == Mode::Dev && !first_light && !key_paste && live_budget.is_none()),
+        !speech_leaf_fixture || plain_dev,
         "--speech-leaf-fixture excludes --beta, --first-light, --key-paste and --live-budget"
+    );
+    ensure!(
+        speech_libraries.is_none() || plain_dev,
+        "--speech-libraries excludes --beta, --first-light, --key-paste and --live-budget"
     );
     ensure!(
         !(first_light && mode == Mode::Beta),
@@ -390,10 +394,6 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args> {
     ensure!(
         live_budget.is_none() || mode == Mode::Dev,
         "--live-budget excludes --beta"
-    );
-    ensure!(
-        speech_libraries.is_none() || speech_leaf_fixture,
-        "--speech-libraries needs --speech-leaf-fixture"
     );
     Ok(Args {
         mode,
@@ -422,11 +422,12 @@ fn signing_identity(value: Option<String>) -> Result<String> {
 impl Args {
     /// The default-off features the Dev build turns on, if any.
     fn features(&self) -> Option<&'static str> {
-        if self.speech_libraries.is_some() {
-            return Some("kumochi-brain/speech-leaf-libraries");
-        }
         if self.speech_leaf_fixture {
-            return Some(SPEECH_LEAF_FIXTURE);
+            return Some(if self.speech_libraries.is_some() {
+                "kumochi-brain/speech-leaf-libraries"
+            } else {
+                SPEECH_LEAF_FIXTURE
+            });
         }
         match (self.first_light, self.key_paste) {
             (true, true) => Some(FIRST_LIGHT_KEY_PASTE),

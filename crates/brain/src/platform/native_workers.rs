@@ -97,6 +97,13 @@ pub(crate) fn start(
     drop(claude);
 }
 
+pub(crate) fn late_input(job: Arc<super::HelpersJob>) -> Started<SttHandle> {
+    let Ok((exe, jobs)) = super::helpers_start(job) else {
+        return crate::runtime::voice::absent();
+    };
+    start_speech(&tokio::runtime::Handle::current(), &exe, &jobs)
+}
+
 fn start_speech(
     runtime: &tokio::runtime::Handle,
     exe: &Path,

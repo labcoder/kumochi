@@ -126,6 +126,7 @@ fn wait_for_fixture(
 
 #[test]
 fn native_executable_modes_refuse_without_touching_app_data() {
+    use kumochi_brain::platform::{SpeechMode, speech_mode};
     use kumochi_protocol::constants::ProductIdentity;
 
     // Only a macOS Dev or Release build is admitted, and it gets as far as its missing descriptors
@@ -138,8 +139,9 @@ fn native_executable_modes_refuse_without_touching_app_data() {
             69
         };
     let dir = scratch::dir("unsupported-entry");
-    let speech = if cfg!(speech_leaf_fixture) { bare } else { 69 };
-    let extra = if cfg!(speech_leaf_fixture) { 64 } else { 69 };
+    let leaf = cfg!(speech_leaf_fixture) || speech_mode() == SpeechMode::Leaf;
+    let speech = if leaf { bare } else { 69 };
+    let extra = if leaf { 64 } else { 69 };
     for (args, code) in [
         (&[][..], 69),
         (&[MCP_BRIDGE, "0123456789abcdef0123456789abcdef"], 69),

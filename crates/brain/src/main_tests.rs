@@ -78,6 +78,14 @@ fn a_scoped_gate_brain_runs_only_its_shell_or_that_shells_contained_workers() {
 }
 
 #[test]
+fn the_speech_leaf_takes_no_other_argument() {
+    use super::SpeechMode::{Leaf, Off};
+    assert!(super::speech_route(Leaf, std::iter::empty()) == Route::Speech);
+    assert!(super::speech_route(Leaf, ["extra".into()].into_iter()) == Route::BadArguments);
+    assert!(super::speech_route(Off, ["extra".into()].into_iter()) == Route::Speech);
+}
+
+#[test]
 fn only_the_first_flag_selects_a_route() {
     const LAUNCH: &str = "0123456789abcdef0123456789abcdef";
     let diagnostics = [
@@ -95,7 +103,7 @@ fn only_the_first_flag_selects_a_route() {
         (&["--speech"], Route::Speech),
         (
             &["--speech", "--parent-bound"],
-            if cfg!(speech_leaf_fixture) {
+            if super::platform::speech_mode() == super::SpeechMode::Leaf {
                 Route::BadArguments
             } else {
                 Route::Speech
@@ -255,7 +263,7 @@ fn non_unicode_arguments_follow_the_same_position_rules_without_panicking() {
         (vec!["--svg-worker".into(), invalid()], Route::BadArguments),
         (
             vec!["--speech".into(), invalid()],
-            if cfg!(speech_leaf_fixture) {
+            if super::platform::speech_mode() == super::SpeechMode::Leaf {
                 Route::BadArguments
             } else {
                 Route::Speech

@@ -3,7 +3,7 @@
 
 use std::{ffi::OsString, io, process::ExitCode};
 
-use kumochi_brain::platform::{Mode, admits_parent_bound, supports};
+use kumochi_brain::platform::{Mode, SpeechMode, admits_parent_bound, supports};
 use kumochi_brain::{
     BrainError, MCP_BRIDGE, PARENT_BOUND, ParentBoundError, Restart, SCREEN_WORKER, SPEECH_WORKER,
     StartMode, VOICE_WORKER, logging,
@@ -72,6 +72,14 @@ fn serve_screen(serve: fn() -> Result<(), kumochi_protocol::frame::FrameError>) 
     ExitCode::SUCCESS
 }
 
+fn speech_route(mode: SpeechMode, mut args: impl Iterator<Item = OsString>) -> Route {
+    if mode == SpeechMode::Leaf && args.next().is_some() {
+        Route::BadArguments
+    } else {
+        Route::Speech
+    }
+}
+
 fn route(mut args: impl Iterator<Item = OsString>) -> Route {
     match args.next().as_deref() {
         Some(arg) if arg == PARENT_BOUND => {
@@ -85,13 +93,7 @@ fn route(mut args: impl Iterator<Item = OsString>) -> Route {
         Some(arg) if arg == SCREEN_WORKER => Route::Screen,
         #[cfg(draw_replay)]
         Some(arg) if arg == kumochi_brain::SCREEN_MARKS_WORKER => Route::ScreenMarks,
-        Some(arg) if arg == SPEECH_WORKER => {
-            if cfg!(speech_leaf_fixture) && args.next().is_some() {
-                Route::BadArguments
-            } else {
-                Route::Speech
-            }
-        }
+        Some(arg) if arg == SPEECH_WORKER => speech_route(platform::speech_mode(), args),
         #[cfg(speech_leaf_fixture)]
         Some(arg) if arg == kumochi_brain::platform::speech_fixture::CHECK_ARG => {
             use kumochi_brain::platform::speech_fixture::DECODE_ARG;
@@ -234,12 +236,11 @@ fn main() -> ExitCode {
     };
     match route {
         Route::BadArguments => ExitCode::from(BAD_ARGUMENTS),
-        #[cfg(speech_leaf_fixture)]
-        Route::Speech => ExitCode::from(platform::speech_leaf()),
+        Route::Speech if platform::PARENT_BOUND_LEAVES => ExitCode::from(platform::speech_leaf()),
         #[cfg(speech_leaf_fixture)]
         Route::SpeechLeafCheck(path, check) => ExitCode::from(speech_leaf_check(&path, check)),
         // A Mac's screen worker is a leaf: it earns its seat before it serves.
-        Route::Screen if platform::SCREEN_LEAF => ExitCode::from(platform::screen_leaf()),
+        Route::Screen if platform::PARENT_BOUND_LEAVES => ExitCode::from(platform::screen_leaf()),
         _ if !supports(mode) => ExitCode::from(UNAVAILABLE),
         Route::ParentBound(start) => ExitCode::from(parent_bound(start)),
         Route::Detached => run_detached(),
@@ -253,7 +254,6 @@ fn main() -> ExitCode {
         Route::Screen => serve_screen(kumochi_brain::screen::serve),
         #[cfg(draw_replay)]
         Route::ScreenMarks => serve_screen(kumochi_brain::screen::serve_marks),
-        #[cfg(not(speech_leaf_fixture))]
         Route::Speech => {
             if logging::init(constants::SPEECH_LOG).is_err() {
                 return ExitCode::FAILURE;

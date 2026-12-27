@@ -3,17 +3,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use kumochi_protocol::frame::FrameError;
-use kumochi_protocol::message::SpokenLanguage;
 
 #[cfg(debug_assertions)]
 use super::reply;
 use super::reply_unloaded;
 use super::wire::{SpeechReply, SpeechRequest};
-use super::worker::{Next, fail_stop, freed, loaded_with, read, send};
-use crate::platform::sherpa::{NativeError, Sherpa, Voice, c_path, staging_root};
-
-/// What a voice speaks at load, unheard, so its first real words don't wait for that.
-const VOICE_WARM_UP: &str = "Hola.";
+use super::worker::{Next, fail_stop, loaded_with, read, send, voiced};
+use crate::platform::sherpa::{NativeError, Sherpa, c_path, staging_root};
 
 /// Serves stdin/stdout after the caller initializes content-free logging.
 ///
@@ -80,67 +76,6 @@ fn natives_for(
 ) -> Result<Sherpa, NativeError> {
     c_path(models)?;
     Sherpa::load(natives, &root()?)
-}
-
-/// [`loaded`] for a voice. It speaks one request at a time, on this thread.
-pub(super) fn voiced<W: io::Write>(
-    input: &mut impl io::Read,
-    output: &Mutex<W>,
-    id: u64,
-    models: &Path,
-    load: impl FnOnce() -> Result<Sherpa, NativeError>,
-) -> Result<Next, FrameError> {
-    let sherpa = match load() {
-        Ok(sherpa) => sherpa,
-        Err(error) => {
-            send(output, id, &SpeechReply::Failed(error))?;
-            return read(input);
-        }
-    };
-    let warm = sherpa.voice(models).and_then(|voice| {
-        voice
-            .speak(VOICE_WARM_UP, SpokenLanguage::Spanish)
-            .map(|_| voice)
-    });
-    if warm.is_err() {
-        let error = warm.map(drop).expect_err("the voice failed");
-        drop(sherpa);
-        send(output, id, &SpeechReply::Failed(error))?;
-        return read(input);
-    }
-    let voice = warm.expect("the voice is warm");
-    send(output, id, &SpeechReply::Loaded)?;
-    let next = loop {
-        match read(input)? {
-            Some((id, SpeechRequest::Speak { text, language })) => {
-                send(output, id, &spoken(&voice, &text, language))?;
-            }
-            Some((id, SpeechRequest::Decode { .. })) => {
-                send(output, id, &SpeechReply::NotLoaded)?;
-            }
-            #[cfg(debug_assertions)]
-            Some((id, SpeechRequest::Fault(fault))) => {
-                inject(fault, &mut *output.lock().expect("worker output"), id)?;
-            }
-            next => break next,
-        }
-    };
-    drop(voice);
-    drop(sherpa);
-    freed(input, output, next)
-}
-
-fn spoken(voice: &Voice<'_>, text: &str, language: SpokenLanguage) -> SpeechReply {
-    match voice.speak(text, language) {
-        Ok((rate, samples)) => SpeechReply::Spoken {
-            rate,
-            pcm: samples
-                .iter()
-                .flat_map(|sample| sample.to_le_bytes())
-                .collect(),
-        },
-        Err(error) => SpeechReply::Failed(error),
-    }
 }
 
 #[cfg(debug_assertions)]

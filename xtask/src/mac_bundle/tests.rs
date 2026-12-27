@@ -918,10 +918,15 @@ fn signed_speech_inputs_are_opt_in_only_on_the_dev_fixture() {
         parse(&selected).unwrap().features(),
         Some("kumochi-brain/speech-leaf-libraries")
     );
-    assert!(parse(&libraries).is_err());
-    assert!(parse(&[selected.as_slice(), &libraries].concat()).is_err());
-    for flag in ["--beta", "--first-light", "--key-paste", "--live-budget=1"] {
-        assert!(parse(&[selected.as_slice(), &[flag]].concat()).is_err());
+    assert!(parse(&[]).unwrap().speech_libraries.is_none());
+    let dev = parse(&libraries).unwrap();
+    assert_eq!(dev.features(), None);
+    assert_eq!(dev.speech_libraries.as_deref(), Some(Path::new("local")));
+    for flags in [libraries.as_slice(), selected.as_slice()] {
+        assert!(parse(&[flags, &libraries].concat()).is_err());
+        for flag in ["--beta", "--first-light", "--key-paste", "--live-budget=1"] {
+            assert!(parse(&[flags, &[flag]].concat()).is_err());
+        }
     }
 }
 

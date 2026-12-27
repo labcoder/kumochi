@@ -83,7 +83,7 @@ impl InstanceLock {
     /// A chain that no longer passes, as `PermissionDenied`, or an unsafe object at the name.
     pub(crate) fn helpers_lock(&self) -> std::io::Result<std::fs::File> {
         self.lock
-            .open_edition_lock(&format!("{}.helpers.lock", self.data_dir))
+            .open_edition_lock(&helpers_name(self.data_dir))
             .map_err(|_| std::io::ErrorKind::PermissionDenied.into())
     }
 
@@ -150,6 +150,10 @@ impl InstanceLock {
 /// Custody in the OS-resolved Application Support folder. Only a normal start may reopen a root.
 pub(crate) fn instance_custody(mode: StartMode) -> Result<InstanceLock, CustodyError> {
     custody_in(ProductIdentity::ACTIVE, mode, application_support_dir)
+}
+
+pub(super) fn helpers_name(data_dir: &str) -> String {
+    format!("{data_dir}.helpers.lock")
 }
 
 /// Refuses another edition before `support` resolves any folder, then locks in that folder.

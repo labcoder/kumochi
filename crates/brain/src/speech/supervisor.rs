@@ -9,7 +9,7 @@ use tokio::time::Instant;
 
 use super::wire::{
     MAX_PCM_BYTES, MAX_SPOKEN_BYTES, NativeError, SpeechError, SpeechReply, SpeechRequest,
-    check_audio, check_speech, check_text,
+    SpeechUse, check_audio, check_speech, check_text,
 };
 use crate::platform::Job;
 use crate::supervise::{
@@ -43,7 +43,7 @@ pub struct Deadlines {
     pub decode_per_mille: u32,
     /// Speaking one piece of text, after the one before it.
     pub speak: Duration,
-    /// Freeing the model and the natives.
+    /// Freeing the model and, on Windows, the natives.
     pub unload: Duration,
 }
 
@@ -78,6 +78,7 @@ impl SpeechSupervisor {
     ) -> Result<SpeechHandle, SpawnFailure> {
         Ok(SpeechHandle {
             inner: supervise::start_with_limit::<Speech>(exe, jobs, None, Some(limit))?,
+            fixed: SpeechUse::Voice.fixed(),
             deadlines: DEADLINES,
         })
     }
@@ -86,6 +87,7 @@ impl SpeechSupervisor {
     pub(crate) fn start_once(exe: PathBuf, job: Arc<Job>) -> io::Result<SpeechHandle> {
         Ok(SpeechHandle {
             inner: supervise::start_once::<Speech>(exe, job)?,
+            fixed: SpeechUse::Input.fixed(),
             deadlines: DEADLINES,
         })
     }
@@ -99,8 +101,18 @@ impl SpeechSupervisor {
         jobs: Arc<Job>,
         deadlines: Deadlines,
     ) -> io::Result<SpeechHandle> {
+        Self::start_for(exe, jobs, deadlines, SpeechUse::Input)
+    }
+
+    pub(crate) fn start_for(
+        exe: PathBuf,
+        jobs: Arc<Job>,
+        deadlines: Deadlines,
+        purpose: SpeechUse,
+    ) -> io::Result<SpeechHandle> {
         Ok(SpeechHandle {
             inner: supervise::start::<Speech>(exe, jobs, None)?,
+            fixed: purpose.fixed(),
             deadlines,
         })
     }
@@ -111,6 +123,7 @@ impl SpeechSupervisor {
 #[derive(Clone, Debug)]
 pub struct SpeechHandle {
     inner: Handle<Speech>,
+    fixed: Option<SpeechUse>,
     deadlines: Deadlines,
 }
 
@@ -125,22 +138,25 @@ impl SpeechHandle {
     pub(crate) fn detached_at(generation: Generation) -> (Self, supervise::Played<Speech>) {
         let (inner, requests) = supervise::detached_at(generation);
         let deadlines = DEADLINES;
-        (Self { inner, deadlines }, requests)
+        (
+            Self {
+                inner,
+                deadlines,
+                fixed: None,
+            },
+            requests,
+        )
     }
 
-    /// Stages the natives from `natives` and loads Parakeet from `models`, replacing any model.
+    /// Loads Parakeet. Only Windows stages the natives and uses the supplied paths.
     /// Returns the generation of the worker that holds the model, which its loss names.
     ///
     /// # Errors
-    /// Returns `WorkerLost`, `ExitUnconfirmed`, or the native failure.
+    /// Returns `Input` for the wrong kind of worker, `WorkerLost`, `ExitUnconfirmed`,
+    /// or the native failure.
     pub async fn load(&self, natives: PathBuf, models: PathBuf) -> Result<Generation, SpeechError> {
-        let until = Instant::now() + self.deadlines.load;
-        loaded(
-            self.inner
-                .request_resource(SpeechRequest::Load { natives, models }, until, None, None)
-                .await
-                .map_err(SpeechError::from)?,
-        )
+        self.load_model(SpeechUse::Input, natives, models, None)
+            .await
     }
 
     pub(crate) async fn load_tracked(
@@ -149,15 +165,30 @@ impl SpeechHandle {
         models: PathBuf,
         dispatch: watch::Sender<Dispatch>,
     ) -> Result<Generation, SpeechError> {
+        self.load_model(SpeechUse::Input, natives, models, Some(dispatch))
+            .await
+    }
+
+    async fn load_model(
+        &self,
+        purpose: SpeechUse,
+        natives: PathBuf,
+        models: PathBuf,
+        dispatch: Option<watch::Sender<Dispatch>>,
+    ) -> Result<Generation, SpeechError> {
+        let (natives, models) = match self.fixed {
+            Some(bound) if bound != purpose => return Err(SpeechError::Input),
+            Some(_) => (PathBuf::new(), PathBuf::new()),
+            None => (natives, models),
+        };
+        let request = match purpose {
+            SpeechUse::Input => SpeechRequest::Load { natives, models },
+            SpeechUse::Voice => SpeechRequest::LoadVoice { natives, models },
+        };
         let until = Instant::now() + self.deadlines.load;
         loaded(
             self.inner
-                .request_resource(
-                    SpeechRequest::Load { natives, models },
-                    until,
-                    None,
-                    Some(dispatch),
-                )
+                .request_resource(request, until, None, dispatch)
                 .await
                 .map_err(SpeechError::from)?,
         )
@@ -188,7 +219,7 @@ impl SpeechHandle {
         }
     }
 
-    /// Loads Supertonic's voice from `models` in place of any model, as [`Self::load`] does.
+    /// Loads Supertonic's voice. A fixed input worker refuses this even before its first load.
     ///
     /// # Errors
     /// As [`Self::load`].
@@ -197,18 +228,8 @@ impl SpeechHandle {
         natives: PathBuf,
         models: PathBuf,
     ) -> Result<Generation, SpeechError> {
-        let until = Instant::now() + self.deadlines.load;
-        loaded(
-            self.inner
-                .request_resource(
-                    SpeechRequest::LoadVoice { natives, models },
-                    until,
-                    None,
-                    None,
-                )
-                .await
-                .map_err(SpeechError::from)?,
-        )
+        self.load_model(SpeechUse::Voice, natives, models, None)
+            .await
     }
 
     /// Speaks `text` whole: mono 16-bit PCM and its rate. The text is checked, and the request

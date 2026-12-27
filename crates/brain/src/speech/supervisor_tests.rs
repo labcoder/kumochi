@@ -12,6 +12,57 @@ use crate::voice::{LoadEvent, LoadReport, Reports};
 #[path = "ownership_tests.rs"]
 mod ownership;
 
+#[tokio::test]
+async fn a_fixed_handle_rejects_the_other_first_load_and_never_sends_paths() {
+    use SpeechUse::{Input, Voice};
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        for purpose in [Input, Voice] {
+            let (mut speech, mut requests) = SpeechHandle::detached();
+            speech.fixed = Some(purpose);
+            let input = || speech.load("natives".into(), "models".into());
+            let voice = || speech.load_voice("natives".into(), "models".into());
+            let run = async {
+                let (send, _dispatched) = watch::channel(Dispatch::Pending);
+                match purpose {
+                    Input => {
+                        assert_eq!(voice().await, Err(SpeechError::Input));
+                        speech
+                            .load_tracked("natives".into(), "models".into(), send)
+                            .await
+                    }
+                    Voice => {
+                        assert_eq!(input().await, Err(SpeechError::Input));
+                        assert_eq!(
+                            speech
+                                .load_tracked("natives".into(), "models".into(), send)
+                                .await,
+                            Err(SpeechError::Input)
+                        );
+                        voice().await
+                    }
+                }
+            };
+            let answer = async {
+                let (request, answer) = requests.recv().await.unwrap();
+                let ((Input, SpeechRequest::Load { natives, models })
+                | (Voice, SpeechRequest::LoadVoice { natives, models })) = (purpose, request)
+                else {
+                    panic!("wrong load reached the worker");
+                };
+                assert_eq!((natives, models), (PathBuf::new(), PathBuf::new()));
+                answer
+                    .send(Ok((SpeechReply::Loaded, Generation(0))))
+                    .unwrap();
+            };
+            let (result, ()) = tokio::join!(run, answer);
+            assert_eq!(result, Ok(Generation(0)));
+        }
+    })
+    .await
+    .expect("the matching request and only that request");
+}
+
 struct End(broadcast::Sender<Exit>);
 
 impl Drop for End {
@@ -55,6 +106,7 @@ async fn a_failed_load_request_cannot_delete_or_reinstall_until_its_worker_exit_
     let exits = inner.test_exits();
     let _end = End(exits.clone());
     let speech = SpeechHandle {
+        fixed: None,
         inner,
         deadlines: DEADLINES,
     };
@@ -140,6 +192,7 @@ async fn a_failed_load_request_cannot_delete_or_reinstall_until_its_worker_exit_
 async fn a_speak_answers_its_pcm_and_refuses_bad_text_and_bad_audio() {
     let (inner, mut requests) = supervise::detached::<Speech>();
     let speech = SpeechHandle {
+        fixed: None,
         inner,
         deadlines: DEADLINES,
     };
@@ -233,6 +286,7 @@ async fn a_load_refused_by_a_fatal_supervisor_reports_speech_input_unavailable()
     let (inner, _requests) = supervise::detached::<Speech>();
     inner.test_fatal();
     let speech = SpeechHandle {
+        fixed: None,
         inner,
         deadlines: DEADLINES,
     };
@@ -260,6 +314,7 @@ async fn an_unload_reply_from_another_generation_does_not_release_the_loaded_mod
     let exits = inner.test_exits();
     let _end = End(exits.clone());
     let speech = SpeechHandle {
+        fixed: None,
         inner,
         deadlines: DEADLINES,
     };
@@ -310,6 +365,7 @@ async fn a_matching_unload_reply_releases_without_waiting_for_process_exit() {
     let (inner, mut requests) = supervise::detached::<Speech>();
     let _end = End(inner.test_exits());
     let speech = SpeechHandle {
+        fixed: None,
         inner,
         deadlines: DEADLINES,
     };
@@ -353,6 +409,7 @@ async fn a_native_failed_load_reply_releases_without_waiting_for_process_exit() 
     let (inner, mut requests) = supervise::detached::<Speech>();
     let _end = End(inner.test_exits());
     let speech = SpeechHandle {
+        fixed: None,
         inner,
         deadlines: DEADLINES,
     };

@@ -16,10 +16,10 @@ Both carry the [shell](shell-nsh.md), which starts the brain nested in its own b
 `key-paste-acceptance`.
 
 ```text
-cargo xtask mac-bundle [--beta | --first-light [--key-paste] | --speech-leaf-fixture [--speech-libraries <dir>]] [--live-budget=<count>] --identity <sha1> --shell-profile <file> --brain-profile <file> --out <new-dir>
+cargo xtask mac-bundle [--beta | --first-light [--key-paste] | --speech-leaf-fixture] [--speech-libraries <dir>] [--live-budget=<count>] --identity <sha1> --shell-profile <file> --brain-profile <file> --out <new-dir>
 ```
 
-For an approved live check, `--live-budget=<count>` is accepted without `--beta`. It prints the explicit shell launch argument after staging; it doesn't embed the cap
+For an approved live check, `--live-budget=<count>` is accepted without `--beta` or either speech option. It prints the explicit shell launch argument after staging; it doesn't embed the cap
 in the bundle or launch the shell. Pass the printed argument for the approved launch as shown
 in [Engines](engines.md).
 
@@ -63,6 +63,10 @@ reach both until one of them is changed. The menu bar item's tooltip names its e
 
 ## Dormant speech leaf check
 
+In plain Dev, `--speech-libraries <dir>` stages the pinned pair without selecting a fixture
+feature or enabling speech. Omit it to stage no libraries. Like the fixture, the pair excludes
+`--beta`, `--first-light`, `--key-paste` and `--live-budget`.
+
 `--speech-leaf-fixture` alone selects the brain's default-off `speech-leaf-fixture` feature
 in a debug Dev bundle. It excludes `--beta`, `--first-light`, `--key-paste` and
 `--live-budget`. It does not change provisioning, bundle identity, hardened runtime or the
@@ -79,7 +83,8 @@ The task signs both libraries, then signs the nested brain with a
 [library constraint](https://developer.apple.com/documentation/security/defining-launch-environment-and-library-constraints),
 then signs the shell. It checks the signed constraint and both sealed file pins before the
 usual bare launch. No download, speech request or library load is part of packaging.
-This selects the brain's `speech-leaf-libraries` feature, which requires the pair. Omit
+Only the combination of both speech options selects the brain's `speech-leaf-libraries`
+feature, which requires the pair. With `--speech-leaf-fixture`, omit
 `--speech-libraries` for the original empty control. Only the explicitly run signed
 package and model tests load the libraries, on the first valid `Unload` or `Load`.
 Run the empty control when you change worker admission or shutdown; it needs no libraries.

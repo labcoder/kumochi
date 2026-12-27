@@ -33,7 +33,6 @@ pub(in crate::platform) struct Seat {
     launch: u64,
 }
 
-#[cfg(speech_leaf_fixture)]
 impl Seat {
     pub(super) fn parent_code(
         &self,
@@ -111,21 +110,12 @@ fn claim(role: LeafRole, socket: OwnedFd) -> Result<Seat, Refusal> {
         }
         let mut nonce = Nonce::default();
         getrandom::fill(&mut nonce).map_err(|_| Refusal::Unverified)?;
-        #[cfg(speech_leaf_fixture)]
-        let code_matches = |token: &AuditToken| {
-            if role != LeafRole::Speech {
-                return code_matches(token);
-            }
-            std::env::current_exe().is_ok_and(|image| {
-                super::speech_package::parent_matches(&image, || code_matches(token))
-            })
-        };
         exchange(
             Channel::new(socket, by),
-            parent,
-            role,
+            (parent, role),
             nonce,
             peer,
+            std::env::current_exe,
             code_matches,
             terminal,
         )
@@ -145,16 +135,26 @@ fn parent_ended(decision: &DecisionWatch) -> Result<bool, Refusal> {
 
 fn exchange(
     channel: Channel,
-    parent: u32,
-    role: LeafRole,
+    (parent, role): (u32, LeafRole),
     nonce: Nonce,
     mut peer: impl FnMut(&UnixStream) -> io::Result<AuditToken>,
+    image: impl FnOnce() -> io::Result<std::path::PathBuf>,
     code_matches: impl FnOnce(&AuditToken) -> bool,
     terminal: impl FnOnce() -> Result<bool, Refusal>,
 ) -> Result<Seat, Refusal> {
     let record = channel.challenge(nonce).map_err(|_| Refusal::Unverified)?;
     let seen = peer(channel.socket()).map_err(|_| Refusal::Unverified)?;
-    if seen.pid() != parent || !code_matches(&seen) {
+    if seen.pid() != parent {
+        return Err(Refusal::Unverified);
+    }
+    let signed = || code_matches(&seen);
+    let verified = match role {
+        LeafRole::Speech => {
+            image().is_ok_and(|path| super::speech_package::parent_matches(&path, signed))
+        }
+        LeafRole::Screen => signed(),
+    };
+    if !verified {
         return Err(Refusal::Unverified);
     }
     let launch = channel::agreed(nonce, role, record).ok_or(Refusal::Unverified)?;
