@@ -99,8 +99,9 @@ Installed files live in `<local root>\<DATA_DIR>\models\<part>\<file>`. The loca
 Folder and not a way to isolate a run, and the override pair's local half or the Known Folder in
 Gate and debug builds (see [architecture](architecture.md)). The part folders
 are `speech-input`, `spoken-replies`, `spoken-replies-gpu` and `spoken-replies-multilingual`.
-Speech input's native libraries ship beside `kumochid.exe`, and nothing downloads them. The GPU part's libraries sit in its own
-folder beside its weights, and start-up counts them as part of its files.
+Setup includes no voice libraries. The CPU workers still need a developer copy beside
+`kumochid.exe`. The GPU part's libraries sit in its own folder beside its weights, and
+start-up counts them as part of its files.
 
 ## Download path
 

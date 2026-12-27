@@ -115,7 +115,12 @@ impl Policy {
                     || matches!(
                         (name, req.to_string().as_str()),
                         ("parakeet", "CC-BY-4.0")
-                            | ("voice-native-runtime", "MPL-2.0")
+                            | (
+                                "voice-native-runtime",
+                                "MPL-2.0"
+                                    | "LicenseRef-utf8proc-Unicode-1991-2007"
+                                    | "LicenseRef-MurmurHash3-Public-Domain"
+                            )
                             | ("voice-native-runtime" | "llama-cpp-vulkan", "BSL-1.0")
                             | ("lfm3-audio", "LicenseRef-LFM-Open-License-1.0")
                             | ("supertonic", "LicenseRef-BigScience-Open-RAIL-M")

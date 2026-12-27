@@ -241,14 +241,15 @@ Kumochi downloads these only when the user installs voice. Pins and provenance a
   revenue of 10 million US dollars, and qualified non-profits are exempt for non-commercial or
   research purposes. Kumochi downloads it only when the user installs it.
 
-## Voice native runtime (shipped beside `kumochid.exe`)
+## Windows speech libraries (not in Setup)
 
 - **sherpa-onnx** 2.0.1 (`sherpa-onnx-c-api.dll`), Apache-2.0, from
   [k2-fsa/sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx). It includes kaldi-native-fbank,
   kaldi-decoder, kaldifst, OpenFst and simple-sentencepiece, each Apache-2.0, KISS FFT
   (BSD-3-Clause), Eigen 5.0.1 (MPL-2.0; source at
-  [libeigen/eigen 5.0.1](https://gitlab.com/libeigen/eigen/-/tree/5.0.1)), utf8proc (MIT, with the
-  Unicode data notice), hclust-cpp (BSD-2-Clause), nlohmann/json (MIT), and simple-sentencepiece's
+  [libeigen/eigen 5.0.1](https://gitlab.com/libeigen/eigen/-/tree/5.0.1)), utf8proc (MIT; it
+  transforms [Unicode data](https://github.com/JuliaStrings/utf8proc/blob/v2.12.0/LICENSE.md#unicode-data-license)
+  into its own tables under the 1991–2007 terms), hclust-cpp (BSD-2-Clause), nlohmann/json (MIT), and simple-sentencepiece's
   vendored Darts-clone (BSD-2-Clause) and ThreadPool (Zlib).
 - **ONNX Runtime** 1.28.2 (`onnxruntime.dll`), MIT, built from
   [microsoft/onnxruntime v1.28.2](https://github.com/microsoft/onnxruntime/tree/v1.28.2) by
@@ -256,9 +257,13 @@ Kumochi downloads these only when the user installs voice. Pins and provenance a
   and shipped in sherpa-onnx's archive. It includes protobuf, re2, abseil, flatbuffers, cpuinfo,
   ONNX, Eigen (MPL-2.0; source at
   [eigen-mirror/eigen@1d8b82b0](https://github.com/eigen-mirror/eigen/tree/1d8b82b0740839c0de7f1242a3585e3390ff5f33)
-  with ONNX Runtime's two s390x patches) and Boost (BSL-1.0), among the components its
-  `ThirdPartyNotices.txt` lists. This is a summary: that file and the other upstream license and
-  NOTICE texts ship beside the DLLs.
+  with ONNX Runtime's two s390x patches) and Boost mp11 (BSL-1.0).
+  [MurmurHash3](https://github.com/microsoft/onnxruntime/blob/v1.28.2/onnxruntime/contrib_ops/cpu/murmur_hash3.cc#L1-L8)
+  is Austin Appleby's public-domain code, with scikit-learn code (BSD-3-Clause) and Microsoft changes.
+
+The [runtime notice](assets/licenses/voice-native-runtime.txt) identifies the sources and patches.
+The full license and NOTICE texts are in `third-party.txt`, including ONNX Runtime's broader
+inventory and ONNX's Python wheel credits. Not every component they mention is in these DLLs.
 
 ## Voice GPU runtime (downloaded on request, not in the repo)
 

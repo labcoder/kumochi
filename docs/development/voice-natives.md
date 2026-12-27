@@ -10,21 +10,22 @@ what this page records.
 - **Source:** `sherpa-onnx-v2.0.1-win-x64-shared-MD-Release-lib.tar.bz2` from
   [sherpa-onnx v2.0.1](https://github.com/k2-fsa/sherpa-onnx/releases/tag/v2.0.1), SHA-256
   `c3c78220db8bebf97d5f932496165bb3897b163410427d7c021013439c80f183` as the release page
-  lists it. It's the CPU build against the dynamic VC runtime (`/MD`).
-- **Shipped:** `sherpa-onnx-c-api.dll` and `onnxruntime.dll`, pinned by size and SHA-256 in
+  lists it. The [Windows workflow](https://github.com/k2-fsa/sherpa-onnx/blob/v2.0.1/.github/workflows/windows-x64.yaml)
+  names this build: shared, TTS on, Release, dynamic VC runtime (`/MD`).
+- **Required:** `sherpa-onnx-c-api.dll` and `onnxruntime.dll`, pinned by size and SHA-256 in
   `kumochi_protocol::voice::NATIVE_FILES`. The brain checks the hash before it loads either one.
 - **ONNX Runtime's provenance:** the archive's `onnxruntime.dll` is ORT 1.28.2 built from
   Microsoft's source by csukuangfj/onnxruntime-libs, not Microsoft's own binary. sherpa-onnx
-  v2.0.1's `cmake/onnxruntime-win-x64.cmake` takes it from
+  v2.0.1's [CMake pin](https://github.com/k2-fsa/sherpa-onnx/blob/v2.0.1/cmake/onnxruntime-win-x64.cmake) takes it from
   [onnxruntime-libs v1.28.2](https://github.com/csukuangfj/onnxruntime-libs/releases/tag/v1.28.2)'s
   `onnxruntime-win-x64-MD-Release-1.28.2.tar.bz2`, SHA-256
   `cdb3c68e317db991f85504e0f0ce5959528fba2c240b6c22e93366e80b3d2d58` (GitHub's digest), whose
-  `onnxruntime.dll` is byte-identical to the pin. That repo's `windows-x64.yaml` checks out
+  `onnxruntime.dll` is byte-identical to the pin. The [build workflow](https://github.com/csukuangfj/onnxruntime-libs/blob/v1.28.2/.github/workflows/windows-x64.yaml) checks out
   microsoft/onnxruntime at tag `v1.28.2` (commit `33ca9628233dc8f002435e868d4c2e9f82766ca1`, the
   tarball's `GIT_COMMIT_ID`) and runs `build.py --build_shared_lib` in Release, with the
-  dependencies `cmake/deps.txt` pins and no extra execution providers. The workflow was read at
-  `5cc3d2e8`, the commit the release's tag points to; `master` has since added only
-  `onnxruntime_BUILD_UNIT_TESTS=OFF` and a post-build test step. Kumochi keeps this build over
+  [pinned dependencies](https://github.com/microsoft/onnxruntime/blob/v1.28.2/cmake/deps.txt)
+  and no extra execution providers. It copies `GIT_COMMIT_ID` and notices from Microsoft's
+  release, not from the compiler output. Kumochi keeps this build over
   Microsoft's `onnxruntime-win-x64-1.28.2.zip` for telemetry (below); both serve C API version 28
   and export `OrtGetApiBase` at ordinal 1. sherpa-onnx imports it by ordinal 1 alone: `objdump -p`
   of the two pinned DLLs (2026-12-13) shows ordinal base 1 with ordinal 1 = `OrtGetApiBase` in
@@ -202,13 +203,13 @@ must never be captured or routed anywhere.
 |---|---|---|---|
 | sherpa-onnx 2.0.1 | Apache-2.0 | its `LICENSE` | yes |
 | kaldi-native-fbank, kaldi-decoder, kaldifst, OpenFst, simple-sentencepiece | Apache-2.0 | linked, by symbol strings | yes |
-| utf8proc 2.12.0 | MIT; its `utf8proc_data.c` carries the 1991–2007 Unicode, Inc. "COPYRIGHT AND PERMISSION NOTICE" | sherpa-onnx v2.0.1's `cmake/utf8proc.cmake` and link line | MIT yes; the Unicode data notice isn't the Unicode-3.0 text the list names, an open owner decision |
+| utf8proc 2.12.0 | MIT; `utf8proc_data.c` is derived from Unicode data under the [1991–2007 terms](https://github.com/JuliaStrings/utf8proc/blob/v2.12.0/LICENSE.md#unicode-data-license), not Unicode-3.0 | [CMake pin](https://github.com/k2-fsa/sherpa-onnx/blob/v2.0.1/cmake/utf8proc.cmake) and link line | MIT plus a named data exception for this runtime only |
 | hclust-cpp 2026-02-25 (fastcluster) | BSD-2-Clause | seen: `fastclustercpp` | yes |
 | nlohmann/json 3.12.0, with Björn Hoehrmann's UTF-8 decoder and Florian Loitsch's Grisu2 (MIT) and Hedley (CC0-1.0) | MIT | seen: `json_abi_v3_12_0` | MIT yes; Hedley's CC0-1.0 is header macros only |
 | KISS FFT `febd4cae`, through kaldi-native-fbank's `cmake/kissfft.cmake` | BSD-3-Clause | kaldi-native-fbank's link line (`kissfft-float`) | yes |
 | Darts-clone 0.32 (Susumu Yata), vendored in simple-sentencepiece's `csrc/darts.h` | BSD-2-Clause | seen: `Darts::DoubleArrayImpl` and `darts.h` messages | yes |
 | ThreadPool (Jakob Progsch, Václav Zeman), vendored in simple-sentencepiece's `csrc/threadpool.h` | Zlib | built on Windows; sherpa-onnx stubs it only for Android and WASM | yes |
-| **Eigen** 5.0.1, unmodified, from sherpa-onnx's `cmake/eigen.cmake` | **MPL-2.0** | header-only, through kaldi-decoder | **no**: the same named MPL-2.0 exception |
+| **Eigen** 5.0.1, unmodified, from sherpa-onnx's `cmake/eigen.cmake` | **MPL-2.0** | header-only, through kaldi-decoder | named runtime exception |
 
 The link graph behind this table is sherpa-onnx v2.0.1's `cmake/*.cmake`, each archive checked
 against the SHA-256 it pins: sherpa-onnx-core links kaldi-native-fbank 1.22.4 (which links KISS
@@ -244,10 +245,10 @@ unchanged and Kumochi retains.
 | pytorch/cpuinfo `4628dc06` | BSD-2-Clause | seen | yes |
 | nlohmann/json v3.11.3 | MIT | seen: `json_abi_v3_11_3` | yes |
 | Microsoft GSL v4.2.1, wil v1.0.250325.1, SafeInt 3.0.28 | MIT | header-only | yes |
-| HowardHinnant/date v3.0.1 | MIT | header-only | yes |
+| HowardHinnant/date v3.0.1 | MIT | [logging fallback](https://github.com/microsoft/onnxruntime/blob/v1.28.2/onnxruntime/core/common/logging/logging.cc) when the standard library lacks the C++20 time formatter; not confirmed linked | yes |
 | DLPack `5c210da4` | Apache-2.0 | header-only | yes |
-| MurmurHash3, in ORT's own `contrib_ops/cpu/murmur_hash3.cc` | public domain (ORT's notice heads it MIT) | seen | **no**: public domain isn't on the list |
-| **Eigen** `1d8b82b0` from eigen-mirror/eigen, with ORT's `cmake/patches/eigen/s390x-build.patch` and `s390x-build-werror.patch` | **MPL-2.0** | yes, header-only (the CPU thread pool and kernels) | **no**: a named MPL-2.0 exception in `xtask/src/notices/licenses.rs` |
+| [MurmurHash3](https://github.com/microsoft/onnxruntime/blob/v1.28.2/onnxruntime/contrib_ops/cpu/murmur_hash3.cc#L1-L8) | Appleby's public-domain dedication, scikit-learn BSD-3-Clause and Microsoft changes. The MIT heading in ORT's notice refers to SMHasher. | seen | named exception for this dedication only |
+| **Eigen** `1d8b82b0` from eigen-mirror/eigen, with [both s390x patches](https://github.com/microsoft/onnxruntime/blob/v1.28.2/cmake/external/eigen.cmake) | **MPL-2.0** | yes, header-only (the CPU thread pool and kernels) | named runtime exception |
 | **Boost** mp11 `boost-1.82.0` | **BSL-1.0** | header-only | allowed for third-party native binaries (owner, 2026-12-14) and listed in the notices; `xtask/src/notices/licenses.rs` admits it for native-binary assets only |
 | mimalloc v2.1.1 | MIT | no: ORT's mimalloc option is off and no mimalloc string appears | yes |
 | FP16, FXdiv, psimd, pthreadpool, XNNPACK, KleidiAI, dnnl, MKL | various | no: XNNPACK-EP and other provider dependencies, off in this build; only provider names appear | n/a |
@@ -266,24 +267,22 @@ in `xtask/src/notices/licenses.rs` and this page do.
 - **ORT's retained `ThirdPartyNotices.txt`**, identical to the one in the rebuild's tarball. It's a
   broad inventory, so a name there doesn't prove a component is compiled into this CPU build.
 
-**What that doesn't prove:** an import table and the absence of recognizable strings don't
-establish that no other library is statically linked, and header-only components leave few
-strings. These checks found no GPL or LGPL code, but they aren't a complete license closure for
-the two DLLs.
+The `voice-native-runtime` entry in `assets/licenses/inventory.json` carries the texts for
+both DLLs, including [ONNX's NOTICE](https://github.com/onnx/onnx/blob/v1.22.0/NOTICE).
+Its wheel versions are not ORT's dependency pins. ORT's notice omits the names on
+[date.h](https://github.com/HowardHinnant/date/blob/v3.0.1/include/date/date.h); the
+runtime notice includes them and points to both Eigen sources and the exact patches.
 
-**Owed before these DLLs ship** (slice 10's installer):
-- exact-build upstream dependency evidence for this release, or a matching SBOM: the tables
-  above come from the pinned build scripts and string searches, not from the builds' own records;
-- a check that the notice bundle beside the DLLs is complete against that evidence: ORT's full
-  `ThirdPartyNotices.txt` and every other required upstream license and NOTICE text;
-- the owner's decisions on utf8proc's Unicode data notice and MurmurHash3's public-domain
-  dedication;
-- the module-list check after load, warm-up and decode, and the clean-machine prerequisite check.
+**Limits:** use the tagged workflows and dependency pins together with the DLL hashes,
+imports and strings. Those checks found no GPL or LGPL code. They cannot establish that
+the recipes produced these bytes, or enumerate every statically linked object or header.
+Recheck the evidence and full notices on every pin change. Before distribution, verify
+the modules after load, warm-up and inference and test prerequisites on a clean machine.
 
 ## The GPU runtime
 
-The GPU voice part runs LFM3-Audio through llama.cpp's multimodal library. Unlike the
-CPU runtime it doesn't ship: the brain downloads it with the part's weights (see voice.md, "The
+The GPU voice part runs LFM3-Audio through llama.cpp's multimodal library. The brain
+downloads it with the part's weights (see voice.md, "The
 natives archive").
 
 - **Source:** `llama-b12774-bin-win-vulkan-x64.zip` from

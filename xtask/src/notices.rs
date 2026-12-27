@@ -192,6 +192,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_speech_runtime_names_its_two_exceptions_and_keeps_the_full_notices() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let policy = Policy::read(root).unwrap();
+        let output = assets(root, &policy).unwrap();
+        let (_, speech) = output.split_once("\n## voice-native-runtime\n\n").unwrap();
+        let license = speech.lines().next().unwrap();
+        let speech = speech.split("\n\nLicense: ").next().unwrap();
+        for exception in [
+            "LicenseRef-utf8proc-Unicode-1991-2007",
+            "LicenseRef-MurmurHash3-Public-Domain",
+        ] {
+            assert!(license.split(" AND ").any(|id| id == exception), "{license}");
+            for other in ["llama-cpp-vulkan", "parakeet", "other"] {
+                assert!(policy.asset(other, exception).is_err(), "{other}");
+            }
+        }
+        for file in [
+            "utf8proc-LICENSE.txt",
+            "onnxruntime-ThirdPartyNotices.txt",
+            "onnx-NOTICE.txt",
+        ] {
+            let text = fs::read_to_string(root.join("assets/licenses").join(file)).unwrap();
+            assert!(
+                speech.contains(text.replace("\r\n", "\n").trim_end()),
+                "{file}"
+            );
+        }
+    }
+
+    #[test]
     fn gradium_model_blocks_carry_the_publishers_attribution_not_gpuis() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         let policy = Policy::read(root).unwrap();

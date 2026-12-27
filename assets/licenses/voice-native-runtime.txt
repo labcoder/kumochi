@@ -1,24 +1,48 @@
 sherpa-onnx 2.0.1 C API (Apache-2.0) and ONNX Runtime 1.28.2 (MIT).
-Only sherpa-onnx-c-api.dll and onnxruntime.dll from the pinned sherpa-onnx archive ship.
-That archive's onnxruntime.dll is ONNX Runtime 1.28.2 built from Microsoft's source
+These notices cover only sherpa-onnx-c-api.dll and onnxruntime.dll from the Windows
+x64 shared MD Release library archive. Its onnxruntime.dll is built from Microsoft's source
 (microsoft/onnxruntime v1.28.2, commit 33ca9628233dc8f002435e868d4c2e9f82766ca1) by
-csukuangfj/onnxruntime-libs, byte-identical to onnxruntime-win-x64-MD-Release-1.28.2.tar.bz2
+csukuangfj/onnxruntime-libs. The DLL matches the one in onnxruntime-win-x64-MD-Release-1.28.2.tar.bz2
 (SHA-256 cdb3c68e317db991f85504e0f0ce5959528fba2c240b6c22e93366e80b3d2d58); it is not
-Microsoft's own binary. The license texts of sherpa-onnx's bundled utf8proc (with its
-Unicode data notice), hclust-cpp, nlohmann/json (with the credits its documentation
-adds), KISS FFT, and simple-sentencepiece's vendored Darts-clone (BSD-2-Clause) and
-ThreadPool (Zlib) follow, then ONNX Runtime's license and its full retained notice,
-which also covers optional components not compiled into this CPU build. Neither is an
-exact-build SBOM; docs/development/voice-natives.md lists what the builds compile in.
+Microsoft's own binary. The license texts below include ONNX Runtime's full notice and
+ONNX v1.22.0's NOTICE. The latter describes Python wheels, not this DLL. Their optional
+components and versions are not a list of what was linked here.
+
+LicenseRef-utf8proc-Unicode-1991-2007: sherpa-onnx uses utf8proc v2.12.0, which
+processed and changed the original Unicode data to produce utf8proc_data.c. The
+1991-2007 Unicode copyright and permission notice is in the utf8proc license below.
+https://github.com/JuliaStrings/utf8proc/blob/v2.12.0/LICENSE.md#unicode-data-license
+
+LicenseRef-MurmurHash3-Public-Domain: ONNX Runtime's MurmurHash3 was written by
+Austin Appleby, who placed it in the public domain and disclaimed copyright.
+The MIT label in the retained notice refers to SMHasher. The same source file uses
+scikit-learn code (BSD-3-Clause, full notice below). Modifications Copyright (c) Microsoft.
+https://github.com/microsoft/onnxruntime/blob/v1.28.2/onnxruntime/contrib_ops/cpu/murmur_hash3.cc#L1-L8
+
+The HowardHinnant/date notice below gives the MIT terms without the per-file credits.
+For ONNX Runtime's fallback date header, https://github.com/HowardHinnant/date/blob/v3.0.1/include/date/date.h:
+Copyright (c) 2015, 2016, 2017 Howard Hinnant
+Copyright (c) 2016 Adrian Colomitchi
+Copyright (c) 2017 Florian Dang
+Copyright (c) 2017 Paul Thompson
+Copyright (c) 2018, 2019 Tomasz Kamiński
+Copyright (c) 2019 Jiangang Zhuang
+
 MPL-2.0 applies to Eigen, compiled into both DLLs. sherpa-onnx-c-api.dll takes Eigen
 5.0.1 unmodified from
 https://gitlab.com/libeigen/eigen/-/archive/5.0.1/eigen-5.0.1.tar.gz (SHA-256
 e9c326dc8c05cd1e044c71f30f1b2e34a6161a3b6ecf445d56b53ff1669e3dec). onnxruntime.dll
 takes it from
 https://github.com/eigen-mirror/eigen/tree/1d8b82b0740839c0de7f1242a3585e3390ff5f33
-with ONNX Runtime v1.28.2's cmake/patches/eigen/s390x-build.patch and
-s390x-build-werror.patch applied. Boost's header-only mp11 (BSL-1.0) is compiled into
-onnxruntime.dll. Neither admits GPL-family code.
+with these two patches applied in order:
+https://github.com/microsoft/onnxruntime/blob/v1.28.2/cmake/patches/eigen/s390x-build.patch
+https://github.com/microsoft/onnxruntime/blob/v1.28.2/cmake/patches/eigen/s390x-build-werror.patch
+
+ONNX Runtime's build uses Boost mp11 (BSL-1.0), protobuf, ONNX, abseil-cpp,
+re2, flatbuffers, cpuinfo, nlohmann/json, Microsoft GSL, WIL, SafeInt and DLPack.
+Their texts are in the retained notice below. The build scripts, imports and strings
+do not prove the complete list of linked objects or how the DLLs were produced.
+
 The Apache-2.0 parts of sherpa-onnx-c-api.dll (sherpa-onnx, kaldi-native-fbank 1.22.4,
 kaldi-decoder 0.3.0, kaldifst 1.8.0, OpenFst 1.8.5 from csukuangfj/openfst
 v1.8.5-2026-07-09, Copyright 2005-2026 Google LLC, and simple-sentencepiece 0.7's own code) share
