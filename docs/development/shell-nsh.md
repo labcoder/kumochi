@@ -4337,8 +4337,11 @@ applies each call's steps at once.
   state's place, below. A newer hold takes the turn over without ending it. While Listening, Kumo
   listens and line one says so over the glance row. A notice whose turn ends `Failed` (`owner::ending`) opens the peek for
   the failure's linger (`PeekEvent::Failed`); until it passes, or a newer hold begins, Kumo's run
-  is failed and line one is the notice's sentence in the destructive colour. A cancel, or a hold
-  refused because hold-to-talk is off, shows nothing more.
+  is failed and line one is the notice's sentence in the destructive colour. A lost release
+  on either shortcut carries `HoldEnd::LostRelease` to the pump. It cancels like any other
+  lost input, but the peek shows `HoldCancelled` for the same linger, even if the microphone's
+  cancellation receipt arrived before the key event. Other cancellations
+  and holds refused because hold-to-talk is off show nothing more.
 - **An unspoken reply.** The card writes out the words after the run's last tool work, without
   their Markdown, and shows the newest two lines, or one where large text leaves room for no
   more. Once lines have rolled off, "Click for the rest in Chat" shows under them where it fits.

@@ -16,14 +16,14 @@ use kumochi_protocol::message::{GestureId, ShortcutChord};
 use kumochi_shell_core::escape::TalkEscape;
 use kumochi_shell_core::input::hold::{Delivery, Fence, HoldPresses, Intent};
 use kumochi_shell_core::input::shortcut::{self, Live, Wants};
-use kumochi_shell_core::input::{Effect, Event, NativeKeys, TalkHeld};
+use kumochi_shell_core::input::{Effect, Event, Key, NativeKeys, TalkHeld};
 use kumochi_shell_core::link::LinkHandle;
 use kumochi_shell_core::platform::delivery::EventTime;
 use kumochi_shell_core::voice::barge::{self, Entered};
 use kumochi_shell_core::voice::gates::CutView;
 use kumochi_shell_core::voice::{Offer, Stamp};
 
-use crate::platform::shell::{HoldKey, KeyEffect, NativeEvent};
+use crate::platform::shell::{HoldEnd, HoldKey, KeyEffect, NativeEvent};
 use crate::platform::shortcut::Lease;
 
 /// The default route's talk shortcut as the keys see an event.
@@ -48,6 +48,9 @@ pub(crate) trait ChordKeys {
     fn escape_trusted(&self) -> bool;
     /// The live route's talk shortcut.
     fn legacy() -> Legacy;
+    fn cancelled_check(&self, _sample: Option<[bool; 2]>) -> Option<[bool; 2]> {
+        None
+    }
     /// Where the pointer is as the keys see an event; none when it can't be read.
     fn pointer() -> Option<ReleasePointer>;
     /// The same at a release, with the display it's on where the system names one.
@@ -69,6 +72,7 @@ pub(crate) struct Delivered {
 
 /// One reduction of either chord, as the pump is told of it.
 struct Told {
+    lost_release: bool,
     stamp: u64,
     session: u64,
     delivery: Delivery,
@@ -241,6 +245,12 @@ impl<K: ChordKeys> Hold<K> {
         if !event.breaks_continuity() && state.live.chord() != shortcut::DEFAULT {
             state.live = Live::new(shortcut::DEFAULT);
         }
+        let before = state.live;
+        let checked = match event {
+            Event::Deadline => true,
+            Event::Key { key, .. } => matches!(key, Key::ChordFirst | Key::ChordSecond),
+            _ => false,
+        };
         let session = self.link.link_generation();
         // Warm leaves in this reduction. A cut keeps the same read in Entered until recognition.
         let warm_offer = Cell::new(None);
@@ -263,8 +273,17 @@ impl<K: ChordKeys> Hold<K> {
         };
         let qpc = K::input_stamp();
         self.fence_input(event, &delivery.intents, hold, at.instant, qpc, told);
+        if before.chord() == shortcut::DEFAULT
+            && before.checking()
+            && state.live.wants() == Wants::Neutral
+            && let Some(down) = keys.cancelled_check(at.default_down)
+        {
+            state.forget_released(down);
+            self.gesture.set(state);
+        }
         let open_input = self.tell(
             Told {
+                lost_release: checked && before.awaiting_release(),
                 stamp,
                 session,
                 delivery,
@@ -304,7 +323,15 @@ impl<K: ChordKeys> Hold<K> {
             Legacy::Custom(permit) => Some(permit),
             Legacy::Unwired | Legacy::Suspended | Legacy::Active(_) => None,
         };
-        let event = live.admit(event, Instant::now());
+        let admitted = live.admit(event, Instant::now());
+        let lost_release = match event {
+            shortcut::Event::Deadline { .. } => live.awaiting_release(),
+            shortcut::Event::Key { id, .. } => {
+                admitted != event && live.held().0.contains(&Some(id))
+            }
+            _ => false,
+        };
+        let event = admitted;
         let reduced = live.observe(event, at.instant, at.queued_press);
         state.live = live;
         self.gesture.set(state);
@@ -330,6 +357,7 @@ impl<K: ChordKeys> Hold<K> {
         let stamp = self.stamp.get();
         let open_input = self.tell(
             Told {
+                lost_release,
                 stamp,
                 session,
                 delivery,
@@ -391,6 +419,7 @@ impl<K: ChordKeys> Hold<K> {
         take_talk: impl Fn(&mut TalkEscape<K::Talk>) -> bool,
     ) -> Option<KeyEffect> {
         let Told {
+            lost_release,
             stamp,
             session,
             delivery,
@@ -458,7 +487,11 @@ impl<K: ChordKeys> Hold<K> {
                     let pointed = K::pointed();
                     hold(HoldKey::End {
                         gesture,
-                        cancelled,
+                        reason: match (cancelled, lost_release) {
+                            (false, _) => HoldEnd::Released,
+                            (true, false) => HoldEnd::Cancelled,
+                            (true, true) => HoldEnd::LostRelease,
+                        },
                         released_at: at.instant,
                         qpc,
                         pointer: pointed.map(|(pointer, _)| pointer),
@@ -519,7 +552,7 @@ impl<K: ChordKeys> Hold<K> {
         {
             hold(HoldKey::End {
                 gesture,
-                cancelled: true,
+                reason: HoldEnd::Cancelled,
                 released_at: at,
                 qpc,
                 pointer: None,
@@ -594,7 +627,7 @@ pub(crate) mod tests {
     use kumochi_shell_core::voice::gates::CutView;
 
     use super::{ChordKeys, Delivered, Hold, Legacy};
-    use crate::platform::shell::{HoldKey, KeyEffect, NativeEvent};
+    use crate::platform::shell::{HoldEnd, HoldKey, KeyEffect, NativeEvent};
     use crate::platform::shortcut::Lease;
 
     const POINTER: Option<ReleasePointer> = Some(ReleasePointer(PhysicalPoint([3, 4])));
@@ -628,6 +661,10 @@ pub(crate) mod tests {
 
         fn escape_trusted(&self) -> bool {
             true
+        }
+
+        fn cancelled_check(&self, sample: Option<[bool; 2]>) -> Option<[bool; 2]> {
+            Some(sample.unwrap_or([true, false]))
         }
 
         fn legacy() -> Legacy {
@@ -707,10 +744,10 @@ pub(crate) mod tests {
                     NativeEvent::Hold {
                         key:
                             HoldKey::End {
-                                gesture, cancelled, ..
+                                gesture, reason, ..
                             },
                         ..
-                    } => Some((gesture, cancelled)),
+                    } => Some((gesture, reason != HoldEnd::Released)),
                     _ => None,
                 })
                 .collect();
@@ -755,7 +792,7 @@ pub(crate) mod tests {
                         NativeEvent::Hold {
                             key: HoldKey::End {
                                 gesture: GestureId(1),
-                                cancelled: true,
+                                reason: HoldEnd::Cancelled,
                                 ..
                             },
                             ..
@@ -794,7 +831,7 @@ pub(crate) mod tests {
                             told,
                             NativeEvent::Hold {
                                 key: HoldKey::End {
-                                    cancelled: true,
+                                    reason: HoldEnd::Cancelled,
                                     ..
                                 },
                                 ..
@@ -1024,6 +1061,82 @@ pub(crate) mod tests {
         }
     }
 
+    #[derive(Clone, Copy, Debug)]
+    pub(crate) enum Binding {
+        Default,
+        Custom,
+    }
+
+    fn missing(binding: Binding) -> (Hold<Fake>, Receiver<NativeEvent>, Instant) {
+        let at = Instant::now();
+        let due = at + Duration::from_millis(300);
+        let check = due + Duration::from_millis(250);
+        let keys = Fake { refuse: false };
+        match binding {
+            Binding::Default => {
+                let (hold, heard) = wired(ready());
+                chord(&hold, &keys, Edge::Down, at);
+                for now in [due, check] {
+                    let mut time = EventTime::new(now);
+                    time.default_down = Some([true, now == due]);
+                    hold.deliver(1, &keys, Event::Deadline, time, || None);
+                }
+                (hold, heard, check)
+            }
+            Binding::Custom => {
+                let (hold, heard) = following(ready(), at);
+                custom_chord(&hold, Edge::Down, at);
+                hear(&hold, proof(due), due);
+                let up = TalkHeld([None, F6, None, None]);
+                hear(
+                    &hold,
+                    custom::Event::Deadline {
+                        due: check,
+                        held: up,
+                    },
+                    check,
+                );
+                (hold, heard, check)
+            }
+        }
+    }
+
+    pub(crate) fn after_missing_release(binding: Binding, interrupt: Option<Event>) -> HoldKey {
+        let (hold, heard, check) = missing(binding);
+        let due = check + Duration::from_millis(250);
+        let keys = Fake { refuse: false };
+        match (binding, interrupt) {
+            (Binding::Default, None) => {
+                let mut time = EventTime::new(due);
+                time.default_down = Some([true, false]);
+                hold.deliver(1, &keys, Event::Deadline, time, || None);
+            }
+            (Binding::Custom, None) => {
+                hear(&hold, proof(due), due);
+            }
+            (Binding::Custom, Some(Event::Key { edge: Edge::Up, .. })) => {
+                custom_chord(&hold, Edge::Up, check);
+            }
+            (Binding::Custom, Some(Event::Key { .. })) => {
+                hear(&hold, custom::Event::Uncertain, check);
+            }
+            (_, Some(event)) => {
+                deliver(&hold, &keys, event, check);
+            }
+        }
+        CUSTOM.set(None);
+        told(&heard)
+            .into_iter()
+            .find_map(|event| match event {
+                NativeEvent::Hold {
+                    key: end @ HoldKey::End { .. },
+                    ..
+                } => Some(end),
+                _ => None,
+            })
+            .expect("the hold ended")
+    }
+
     /// The keys' effects told so far, and whether each hold's end was cancelled.
     fn outcome(heard: &Receiver<NativeEvent>) -> (Vec<KeyEffect>, Vec<bool>) {
         let (mut effects, mut ends) = (Vec::new(), Vec::new());
@@ -1031,9 +1144,9 @@ pub(crate) mod tests {
             match told {
                 NativeEvent::Keys { effect, .. } => effects.push(effect),
                 NativeEvent::Hold {
-                    key: HoldKey::End { cancelled, .. },
+                    key: HoldKey::End { reason, .. },
                     ..
-                } => ends.push(cancelled),
+                } => ends.push(reason != HoldEnd::Released),
                 _ => {}
             }
         }
@@ -1186,6 +1299,24 @@ pub(crate) mod tests {
             }
             assert_eq!(outcome(&heard).1, [!release]);
         }
+    }
+
+    #[test]
+    fn another_key_ends_the_check_without_stranding_a_missing_modifier() {
+        let (hold, heard, check) = missing(Binding::Default);
+        let keys = Fake { refuse: false };
+        let other = Key::Other(PhysicalKey::new(7).unwrap());
+        for (key, edge) in [
+            (other, Edge::Down),
+            (other, Edge::Up),
+            (Key::ChordFirst, Edge::Up),
+        ] {
+            deliver(&hold, &keys, Event::Key { key, edge }, check);
+        }
+        assert_eq!(outcome(&heard).1, [true]);
+        let due = chord(&hold, &keys, Edge::Down, check).expect("a fresh chord");
+        deliver(&hold, &keys, Event::Deadline, due);
+        assert_eq!(outcome(&heard).0, [KeyEffect::Recognized(GestureId(2))]);
     }
 
     #[test]

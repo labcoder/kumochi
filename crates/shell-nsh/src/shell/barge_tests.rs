@@ -26,7 +26,7 @@ use crate::platform::shell::chat::compose::{self, StopFor};
 use crate::platform::shell::chat::{self, Host, Visit};
 use crate::platform::shell::tests::{active, open, settings_at};
 use crate::platform::shell::tray::{Ask, Reply};
-use crate::platform::shell::{HoldKey, NativeEvent, Next, Owed, Pick, Shell};
+use crate::platform::shell::{HoldEnd, HoldKey, NativeEvent, Next, Owed, Pick, Shell};
 use crate::platform::tray_menu::picked;
 
 const R7: RunId = RunId(7);
@@ -145,7 +145,9 @@ impl Speaking {
                         let cut = cut.map(|(run, classified, _)| (run, classified));
                         format!("recognized {cut:?} armed {}", generation.is_ok())
                     }
-                    HoldKey::End { cancelled, .. } => format!("end cancelled {cancelled}"),
+                    HoldKey::End { reason, .. } => {
+                        format!("end cancelled {}", *reason != HoldEnd::Released)
+                    }
                     HoldKey::Disengaged => "disengaged".to_owned(),
                 });
             }
@@ -436,7 +438,7 @@ fn a_waiting_hold_s_end_ends_it_whatever_the_keys_did_first() {
     let (due, _) = speaking.hold();
     let end = HoldKey::End {
         gesture: G1,
-        cancelled: false,
+        reason: HoldEnd::Released,
         released_at: due,
         qpc: STAMP,
         pointer: None,

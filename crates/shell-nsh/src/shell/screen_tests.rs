@@ -615,7 +615,7 @@ fn release(shell: &mut Shell, at: PhysicalPoint, now: Instant) {
 fn end(at: PhysicalPoint, released_at: Instant) -> HoldKey {
     HoldKey::End {
         gesture: G1,
-        cancelled: false,
+        reason: HoldEnd::Released,
         released_at,
         qpc: 3,
         pointer: Some(ReleasePointer(at)),
@@ -1321,7 +1321,7 @@ fn a_fenced_end_while_starting_stops_the_watch_and_sends_nothing() {
     let (mut shell, heard, _join, lease) = starting(now);
     let fenced = HoldKey::End {
         gesture: G1,
-        cancelled: true,
+        reason: HoldEnd::Cancelled,
         released_at: now,
         qpc: 4,
         pointer: None,
@@ -2358,7 +2358,7 @@ fn a_release_the_keys_read_discontinuous_sends_no_screen() {
     shell.link.microphone_gate().release(G1);
     let discontinuous = HoldKey::End {
         gesture: G1,
-        cancelled: false,
+        reason: HoldEnd::Released,
         released_at: now,
         qpc: 3,
         pointer: Some(ReleasePointer(ACROSS)),
