@@ -457,10 +457,9 @@ fn check_and_disconnect_wait_for_the_save_without_consuming_unchanged_consent() 
         }
         assert!(!row.model.check(&check, |_| true));
         assert!(!row.disconnect(&action));
-        assert!(
-            row.model.rows(row.now)[Provider::ClaudeKey.index()]
-                .actions
-                .is_empty()
+        assert_eq!(
+            row.model.rows(row.now)[Provider::ClaudeKey.index()].actions,
+            []
         );
         if committed {
             row.snapshot(Some(5));
