@@ -109,6 +109,11 @@ impl Ready {
         self.trusted_draw
     }
 
+    /// `ChatGPT`'s sign-in is proved and its model list hasn't been read.
+    pub(super) fn unread(&self) -> bool {
+        self.models.is_empty() && self.images.is_none()
+    }
+
     /// Whether `choice`'s model is one this kind lists. The dev fixture answers any.
     pub(super) fn lists(&self, choice: Option<&ModelChoice>) -> bool {
         self.trusted()

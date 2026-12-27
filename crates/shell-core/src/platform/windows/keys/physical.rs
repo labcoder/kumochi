@@ -41,6 +41,7 @@ impl Device {
 pub struct Physical {
     devices: [Device; 2],
     excess: [Excess; 2],
+    pub(super) revision: u64,
 }
 
 #[derive(Default, PartialEq, Eq, Clone, Copy)]
@@ -169,6 +170,7 @@ impl Physical {
                 ..Device::default()
             };
         }
+        self.revision += 1;
         let repeated = device.apply(slot, edge);
         if let (Some(index), Edge::Up) = (modifier, edge) {
             device.needs_break[index] = false;
@@ -199,6 +201,22 @@ impl Physical {
             modifier.map(|_| id),
             modifier.is_some() && repeated && edge == Edge::Down,
         ))
+    }
+
+    pub(super) fn forget_released(&mut self, revision: u64, up: impl Fn(PhysicalKey, u16) -> bool) {
+        if self.revision != revision {
+            return;
+        }
+        let Some(held) = self.shortcut_held() else {
+            return;
+        };
+        for (id, slot) in held.into_iter().flatten() {
+            for (bank, device) in self.devices.iter_mut().enumerate() {
+                if identity(bank, slot) == id && up(id, slot) {
+                    device.apply(slot, Edge::Up);
+                }
+            }
+        }
     }
 
     pub(super) fn lost_release(&mut self, down: [bool; 2]) {

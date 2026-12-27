@@ -6676,6 +6676,7 @@ fn turning_sharing_off_mid_hold_says_so_on_the_peek() {
 fn a_reason_too_long_for_the_peek_stays_off_it() {
     let (mut shell, _heard, _, _) = marks_released(Instant::now());
     esc_held(&mut shell);
+    shell.native(NativeEvent::Tick, Instant::now());
     shell.owed.clear();
     shell.apply(LinkEvent::HoldScreen {
         generation: 1,

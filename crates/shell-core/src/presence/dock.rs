@@ -18,6 +18,12 @@ pub enum Shown {
     Uncertain,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Deferred {
+    Expired(Request),
+    Ready(Op),
+}
+
 /// The dock's placements, owned by the presence owner beside its binding.
 #[derive(Debug)]
 pub struct Dock {
@@ -27,6 +33,8 @@ pub struct Dock {
     want: Option<Op>,
     /// The one request out, and when it's due: a `Hide`, an undo, is never due.
     out: Option<(Request, Option<Instant>)>,
+    /// Readiness and expiry may arrive in either order. Together they allow one fresh move.
+    deferred: Option<Deferred>,
     shown: Shown,
     /// The person's newest pick, until a move to it is answered.
     picked: Option<Position>,
@@ -44,6 +52,7 @@ impl Dock {
             answer,
             want: None,
             out: None,
+            deferred: None,
             shown: Shown::Hidden,
             picked: None,
             failed: false,
@@ -83,8 +92,37 @@ impl Dock {
         binding: &mut Binding,
         now: Instant,
     ) -> Option<Request> {
+        self.deferred = None;
         self.want = Some(Op::Place(position));
         self.send(binding, now)
+    }
+
+    /// The adapter deferred `request` before moving anything. Keep its deadline unless it
+    /// has already failed. Then only a fresh placement, behind the undo, may show the dock.
+    pub fn resume(
+        &mut self,
+        request: Request,
+        binding: &mut Binding,
+        now: Instant,
+    ) -> Option<Request> {
+        let mut next = None;
+        if let Some((out, Some(due))) = self.out
+            && out == request
+        {
+            if now < due {
+                self.out = None;
+                self.want.get_or_insert(out.op);
+                let resumed = self.send_by(binding, Some(due))?;
+                self.deferred = Some(Deferred::Ready(resumed.op));
+                return Some(resumed);
+            }
+            next = self.overdue(binding, now);
+        }
+        if self.deferred == Some(Deferred::Expired(request)) {
+            self.deferred = Some(Deferred::Ready(request.op));
+            return next.or_else(|| self.send(binding, now));
+        }
+        next
     }
 
     /// Takes `receipt` at `now`, after failing a `Place` due by then. Only the answer to the
@@ -105,6 +143,7 @@ impl Dock {
         {
             self.out = None;
             if let Op::Place(position) = request.op {
+                self.deferred = None;
                 if receipt.outcome == Outcome::Done {
                     self.failed = false;
                     self.picked.take_if(|picked| *picked == position);
@@ -136,7 +175,7 @@ impl Dock {
             return None;
         }
         if let Some((
-            Request {
+            request @ Request {
                 op: Op::Place(position),
                 ..
             },
@@ -144,6 +183,9 @@ impl Dock {
         )) = self.out.take()
         {
             self.missed(position);
+            if self.want.is_none() {
+                self.deferred.get_or_insert(Deferred::Expired(request));
+            }
         }
         self.shown = Shown::Uncertain;
         self.want.get_or_insert(Op::Hide);
@@ -156,6 +198,7 @@ impl Dock {
         self.stopped = true;
         self.want = None;
         self.out = None;
+        self.deferred = None;
     }
 
     /// When the `Place` out is due.
@@ -212,8 +255,18 @@ impl Dock {
     /// The newest want, unless a request is out or the dock is already there; one the binding
     /// can't ask yet waits for the bind's answer.
     fn send(&mut self, binding: &mut Binding, now: Instant) -> Option<Request> {
+        self.send_by(binding, now.checked_add(self.answer))
+    }
+
+    fn send_by(&mut self, binding: &mut Binding, deadline: Option<Instant>) -> Option<Request> {
         if self.stopped || self.held || self.out.is_some() {
             return None;
+        }
+        if self.want.is_none()
+            && let Some(Deferred::Ready(op)) = self.deferred
+        {
+            self.deferred = None;
+            self.want = Some(op);
         }
         let op = self.want?;
         let there = match (op, self.shown) {
@@ -230,7 +283,7 @@ impl Dock {
         }
         let due = match op {
             Op::Hide => None,
-            _ => Some(now.checked_add(self.answer)?),
+            _ => Some(deadline?),
         };
         let request = binding.ask(op)?;
         self.out = Some((request, due));

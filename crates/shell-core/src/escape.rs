@@ -2,7 +2,8 @@
 //!
 //! The order is fixed: cancel a live pull first, stop moving work second, clear an idle drawing
 //! third, otherwise dismiss the topmost local panel. Esc is held system-wide only while Kumochi
-//! speaks, shows a drawing or has Kumo pulled out, so an app in front keeps it otherwise.
+//! speaks, shows a drawing, has Kumo pulled out or has a question let go that waits for its answer,
+//! so an app in front keeps it otherwise.
 
 use std::time::Instant;
 
@@ -165,8 +166,8 @@ pub struct Activity {
 }
 
 impl Activity {
-    /// Esc is held system-wide only for speech, a drawing or a pull, never for Listening or
-    /// hover.
+    /// Whether speech, a drawing or a pull holds Esc system-wide. The shell adds a held question,
+    /// from its keys coming up until its answer begins.
     pub fn holds_global_escape(self) -> bool {
         self.speaking || self.drawing || self.pulling
     }

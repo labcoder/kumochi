@@ -149,18 +149,25 @@ mod macos {
     static EDGE: AtomicU8 = AtomicU8::new(TOP);
     const TOP: u8 = 0;
     const BOTTOM: u8 = 1;
+    const CLEAR: u8 = 2;
 
     #[component]
     fn Answer() -> impl IntoElement {
         scroll()
             .size_full()
+            .scrollbar_inset(EdgeInsets {
+                bottom: px(40.0),
+                ..EdgeInsets::default()
+            })
             .on_scroll(|e: &ScrollEvent| {
                 let edge = if e.offset.y.0 <= 0.5 {
                     TOP
                 } else if e.offset.y.0 + e.size.height.0 >= e.content_size.height.0 - 0.5 {
                     BOTTOM
+                } else if e.offset.y.0 + e.size.height.0 - 40.0 > 128.0 {
+                    CLEAR
                 } else {
-                    2
+                    3
                 };
                 EDGE.store(edge, Ordering::SeqCst);
             })
@@ -169,6 +176,13 @@ mod macos {
                     .child(link("guide"))
                     .child(text("\nmore".repeat(20)))
                     .flex_shrink_0(),
+            )
+            .child(
+                text("")
+                    .absolute()
+                    .top(px(128.0))
+                    .left(px(100.0))
+                    .child(link("covered")),
             )
             .child(
                 text("Read these words then ")
@@ -183,6 +197,7 @@ mod macos {
                     .size(px(32.0))
                     .on_press(|_: &PressEvent| heard("press", "picture")),
             )
+            .child(view().h(px(40.0)).flex_shrink_0())
     }
 
     fn until(what: &str, mut done: impl FnMut() -> bool) {
@@ -489,6 +504,24 @@ mod macos {
         });
         assert_eq!(take(), ["press guide"]);
         tab();
+        assert_eq!(focused(&window), "covered");
+        let clear = || EDGE.load(Ordering::SeqCst) == CLEAR;
+        until("Tab to bring the link above the bar", clear);
+        settle();
+        key(&window, 115, "\u{f729}", NSEventModifierFlags::empty());
+        until("Home to put the link under the bar", at_top);
+        settle();
+        take();
+        enter();
+        settle();
+        assert!(take().is_empty(), "the link is under the bar");
+        until("Return to bring the link above the bar", clear);
+        enter();
+        until("the uncovered press", || {
+            !HEARD.lock().expect("the events").is_empty()
+        });
+        assert_eq!(take(), ["press covered"]);
+        tab();
         assert_eq!(focused(&window), "picture", "no stop past the ellipsis");
         until("Tab to reveal the picture", at_bottom);
         key(&window, 115, "\u{f729}", NSEventModifierFlags::empty());
@@ -504,6 +537,20 @@ mod macos {
             !HEARD.lock().expect("the events").is_empty()
         });
         assert_eq!(take(), ["press picture"]);
+        key(&window, 115, "\u{f729}", NSEventModifierFlags::empty());
+        until("Home to scroll the picture away again", at_top);
+        let space = || key(&window, 49, " ", NSEventModifierFlags::empty());
+        space();
+        settle();
+        assert!(take().is_empty(), "Space reveals the picture");
+        until("Space to bring the picture back", at_bottom);
+        space();
+        until("Space to press the picture", || {
+            !HEARD.lock().expect("the events").is_empty()
+        });
+        assert_eq!(take(), ["press picture"]);
+        back();
+        assert_eq!(focused(&window), "covered");
         back();
         assert_eq!(
             focused(&window),

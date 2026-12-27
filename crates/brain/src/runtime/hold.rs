@@ -223,6 +223,9 @@ struct Hold {
     snapshot: Option<HoldSnapshot>,
     audio: Option<audio::Audio>,
     ask: Option<u64>,
+    /// It records from before `ChatGPT`'s model list was read, so whatever the list says, only a
+    /// cancel, its thread's delete or a change of sign-in ends it before its words are back.
+    early: bool,
     released: bool,
     deadline: Instant,
     decode: Option<oneshot::Receiver<SttResult>>,
@@ -231,7 +234,7 @@ struct Hold {
     screen_recipient: Option<(ConnectionKind, ModelSlug)>,
     /// The offer revision an armed screen part was armed under; its release must carry it.
     armed_notice: Option<NoticeRevision>,
-    /// The transcript, while it waits for a screen hold's picture.
+    /// The transcript, while it waits for a screen hold's picture or `ChatGPT`'s model list.
     words: Option<String>,
     /// The app named for its new task, which can come before its snapshot does.
     app: Option<AppName>,
@@ -590,11 +593,13 @@ impl Brain {
                 Some(HoldStatus::Failed(HoldFailure::ChoiceChanged))
             }
             Input::Engines(kind, now)
-                if self.coordinator.hold_availability_changes(
-                    *kind,
-                    now,
-                    hold.snapshot.as_ref(),
-                ) =>
+                if match &hold.snapshot {
+                    Some(snapshot) if hold.early => snapshot.sign_in_moves(*kind, now),
+                    snapshot => {
+                        self.coordinator
+                            .hold_availability_changes(*kind, now, snapshot.as_ref())
+                    }
+                } =>
             {
                 Some(HoldStatus::Failed(HoldFailure::ChoiceChanged))
             }
@@ -804,7 +809,7 @@ impl Brain {
             }
             ControlToBrain::ExclusionLapsed { lease } => {
                 if self.holds.lease_lapsed(*lease) {
-                    self.hold_screen_settled(link)?;
+                    self.hold_words_settled(link)?;
                     self.hold_publication_due(link)?;
                     return Ok(true);
                 }
@@ -920,6 +925,7 @@ impl Brain {
             snapshot: None,
             audio: None,
             ask: None,
+            early: false,
             released: false,
             deadline: Instant::now() + crate::recall::control::READ_TIME,
             decode: None,
@@ -996,13 +1002,14 @@ impl Brain {
         }
         // Its words are in, so the voice part no longer matters; the run's admission still does.
         if hold.words.is_some() {
-            return Ok(());
+            return self.hold_words_settled(link);
         }
         if Instant::now() >= hold.deadline {
             return self.hold_end(HoldStatus::Failed(HoldFailure::TimedOut), link);
         }
         if let Some(snapshot) = &hold.snapshot
-            && !self.coordinator.admits_hold(snapshot)
+            && !(self.coordinator.keeps_hold(snapshot)
+                || hold.early && self.coordinator.stands(snapshot))
         {
             let choice = snapshot.defaults.choice.as_ref();
             let local = snapshot.kind() == ConnectionKind::LocalChat;
@@ -1084,6 +1091,8 @@ impl Brain {
         }
         let hold = self.holds.pending.as_mut().expect("pending admission");
         hold.ask = Some(ask);
+        hold.early =
+            (hold.snapshot.as_ref()).is_some_and(|hold| !self.coordinator.admits_hold(hold));
         hold.audio = Some(audio);
         hold.deadline = deadline;
         self.holds.debt = Some(hold.key);
@@ -1236,18 +1245,7 @@ impl Brain {
                         words: text.as_str().into(),
                     })?;
                 }
-                // A screen hold's words wait for the picture it's still capturing, until the
-                // ticket's deadline.
-                if let Some(hold) = self.holds.pending.as_mut()
-                    && let ScreenPart::Capturing { until, .. } = hold.screen
-                {
-                    hold.deadline = until;
-                    hold.words = Some(text);
-                    #[cfg(test)]
-                    self.observer.send(super::Seen::WordsWaiting).ok();
-                    return Ok(());
-                }
-                self.hold_submit(text, link)
+                self.hold_transcribed(text, link)
             }
             Event::Decoded(_, SttResult::NotLoaded | SttResult::Stale) => {
                 self.hold_end(HoldStatus::Failed(HoldFailure::NotLoaded), link)
@@ -1259,11 +1257,41 @@ impl Brain {
             Event::Screen(event) => self.hold_screen_event(event, link),
             Event::PublicationDue => {
                 self.hold_publication_due(link)?;
-                self.hold_screen_settled(link)
+                self.hold_words_settled(link)
             }
             // The loop hands a typed capture's events to `typed_event`.
             Event::Typed(_) => Ok(()),
         }
+    }
+
+    /// Submits the pending hold's words, or keeps them: for the picture a screen hold is still
+    /// capturing, until the ticket's deadline, or for `ChatGPT`'s model list.
+    fn hold_transcribed(&mut self, text: String, link: &mut Link<'_, '_>) -> Result<(), Full> {
+        let list = (self.hold_awaits_list())
+            .then(|| Instant::now() + self.coordinator.tuning.finding_wait);
+        if let Some(hold) = self.holds.pending.as_mut()
+            && let Some(until) = match hold.screen {
+                ScreenPart::Capturing { until, .. } => Some(until),
+                _ => list,
+            }
+        {
+            hold.deadline = until;
+            hold.words = Some(text);
+            #[cfg(test)]
+            self.observer.send(super::Seen::WordsWaiting).ok();
+            return Ok(());
+        }
+        self.hold_submit(text, link)
+    }
+
+    /// `ChatGPT`'s model list is still being read, and the pending hold can't answer before it.
+    fn hold_awaits_list(&self) -> bool {
+        self.account.catalog_read_pending()
+            && (self.holds.pending.as_ref())
+                .and_then(|hold| hold.snapshot.as_ref())
+                .is_some_and(|snapshot| {
+                    self.coordinator.keeps_hold(snapshot) && !self.coordinator.admits_hold(snapshot)
+                })
     }
 
     /// Hands the pending hold's transcript and screen to its run.
@@ -1477,7 +1505,7 @@ impl Brain {
         if unsupported {
             self.screen_holds_changed(link)?;
         }
-        self.hold_screen_settled(link)
+        self.hold_words_settled(link)
     }
 
     fn hold_publication_due(&mut self, link: &mut Link<'_, '_>) -> Result<(), Full> {
@@ -1487,7 +1515,11 @@ impl Brain {
         Ok(())
     }
 
-    fn hold_screen_settled(&mut self, link: &mut Link<'_, '_>) -> Result<(), Full> {
+    /// Words that wait for nothing any more go on: their picture is settled, and so is the list.
+    fn hold_words_settled(&mut self, link: &mut Link<'_, '_>) -> Result<(), Full> {
+        if self.hold_awaits_list() {
+            return Ok(());
+        }
         let waited = self
             .holds
             .pending
