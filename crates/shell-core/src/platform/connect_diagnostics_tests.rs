@@ -99,6 +99,38 @@ fn build_mismatch_log_does_not_include_the_peer_build() {
 
 #[cfg(all(not(target_os = "macos"), debug_assertions))]
 #[test]
+fn a_startup_exit_is_logged_once_even_if_the_handshake_retries() {
+    use std::time::{Duration, Instant};
+
+    let dir = crate::scratch::dir("startup-exit");
+    let subscriber =
+        crate::logging::file_subscriber(&dir, kumochi_protocol::constants::SHELL_LOG).unwrap();
+    let mut outcomes = std::iter::repeat_with(|| LinkError::NoBrain)
+        .take(3)
+        .chain([LinkError::NotOurBrain]);
+    let result = tracing::subscriber::with_default(subscriber, || {
+        super::detached::connect_with(
+            Instant::now() + Duration::from_secs(5),
+            || false,
+            |_| panic!("not quitting"),
+            |_| Err(outcomes.next().unwrap()),
+            || Ok(|| Some(0xc000_0005_u32.cast_signed())),
+        )
+    });
+    assert!(matches!(result, Err(LinkError::NotOurBrain)));
+    let log: String = fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| fs::read_to_string(entry.unwrap().path()).unwrap())
+        .collect();
+    assert_eq!(
+        log.matches("brain exited during startup code=0xc0000005")
+            .count(),
+        1
+    );
+}
+
+#[cfg(all(not(target_os = "macos"), debug_assertions))]
+#[test]
 fn retry_log_keeps_frame_io_kind_without_error_text() {
     use std::time::{Duration, Instant};
 
