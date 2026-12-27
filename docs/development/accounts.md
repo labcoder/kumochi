@@ -10,7 +10,7 @@ that can retry a previously authorized removal.
 NativeShell shows the Anthropic API key row in Settings → Connections and Welcome. On macOS,
 use the [signed first-light key check](mac-dev-bundle.md#first-light-anthropic-api-key-check)
 to add or replace a key.
-In the GPUI row, at the explicit Paste click, the UI thread samples the clipboard sequence number
+At the explicit Paste press, the UI thread samples the clipboard sequence number
 as metadata. A row-only Windows adapter reads the payload off the UI thread:
 it takes only Unicode text when present, never queries, reads or names any
 other format, and never writes to the clipboard. The adapter strictly decodes
@@ -84,12 +84,10 @@ credential, never another app's key.
 In `shell-nsh` the row's Paste is the shared model's `ActionKind::PasteKey`, offered only while
 `platform::clipboard::key_paste_admitted()` holds. That one predicate reads the build's system,
 profile, features and identity, and a table test covers it: every Windows build admits Paste,
-release included, since its bounded reader and Credential Manager stage writer are the ones the
-GPUI row used. On the Mac only a Dev debug build with `first-light` and
+release included, since its reader is bounded and its stage writer uses Credential Manager. On the Mac only a Dev debug build with `first-light` and
 `key-paste-acceptance`, a feature that doesn't compile in release, admits it, until the signed
-paste checks (OSC-1131) pass; no other system does. The GPUI shell's own Paste doesn't ask. The
-Mac reader and writer also refuse at runtime unless the gate holds, but never build the GPUI
-shell with `key-paste-acceptance`. Even where admitted, the row offers Paste only once the live
+paste checks (OSC-1131) pass; no other system does. The
+Mac reader and writer also refuse at runtime unless the gate holds. Even where admitted, the row offers Paste only once the live
 link has told what the vault holds, never while that read is out or the link is down, and after
 a save whose end went unheard only that link's Check reading the vault unlocks it again. Welcome
 shows the same row and notes as Settings, so the replace note always comes with Paste. If the build
@@ -113,9 +111,9 @@ until verify-before-save is integrated. It shares the rejection reasons, not the
 to paste again. `clippy.toml` disallows
 NativeShell's `clipboard_text`: it reads the whole pasteboard unbounded, with no change-count or
 item check, so it must never carry a key. The row keeps the billing and per-failure notes and its
-saved line, as well as the GPUI row's paste disclosure and replace warning when applicable.
+saved line, and the paste disclosure and replace warning when applicable.
 On Windows the app samples the clipboard sequence when it handles the press's `ReadKey`, on the
-UI thread, rather than inside the click handler as the GPUI row does; a change in between is read
+UI thread; a change between the press and that is read
 as the newer text, which is validated as a key like any paste.
 
 The key-chat transport gives each verified authority a nonzero random tag.

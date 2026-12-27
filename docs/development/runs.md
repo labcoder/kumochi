@@ -104,12 +104,6 @@ Chat keeps the notice but omits actions that have no route or whose run lost its
 A valid Retry can still be temporarily disabled by a newer draft, pending account work, or
 the connection state.
 
-`shell-core/chat_notice.rs` retains the typed error and its run, account or settings-field owner.
-Presence pushes that notice into the composer. Its render reads Settings, so GPUI tracks
-that dependency and invalidates the window on settings-only enabled-state changes without
-an explicit Settings observer. Input observation notifies the composer only when draft
-emptiness changes; typing within a nonempty draft and caret blinking emit no extra composer
-notification. Input still invalidates its window; this does not cache the window's render tree.
 Recovery controls apply only to the still-current notice they rendered from. Replacing,
 clearing or dismissing the notice invalidates its callbacks, even if the same error returns.
 Dispatch then checks the declared action and uses the existing run, account or settings
@@ -145,7 +139,7 @@ unknown, Hold-origin and origin-less states cannot take pending text or Focus au
 ordinary unowned runs still show output, release held data credit and remain stoppable.
 Later origin-less phases can finish an already-bound run and its recovery normally.
 
-The link retains its reader generation on both control events. Presence rejects old-session
+The link retains its reader generation on both control events. The shell rejects old-session
 events before restoring text, reporting errors, sending Stop or credit, refreshing histories
 or synchronizing deletes, including when turn numbers restart on reconnect. Run fences reset
 only for a new brain incarnation. Removing a keyed pending entry decrements each Esc or
@@ -1049,7 +1043,7 @@ hold, and that refusal is final: nothing builds the hold's release later, even i
 `On` again. `releases_screen` asks the same question, with the same finality, without building
 anything, so the shell can ask before it takes the lease. The model is never told that a hold
 is listening: the shell cancels a hold released before then, and a cancelled hold is no longer
-the current one. `Presence::recognize_voice` and the hold owner's `released` are their callers. Both
+the current one. The hold owner's recognition and `released` are their callers. Both
 messages carry, as `notice`, the offer revision the gesture's first input was seen under, which
 the caller passes to `begin_screen_hold`; a hold begun with none is a voice hold. It is
 eligibility under the user's standing setting, not proof that a notice was seen
@@ -1064,8 +1058,7 @@ in words that are true of either.
 
 ### Screen offers
 
-NativeShell sends [an offer request](ipc.md#screen-holds) from its pump; GPUI never does, so it
-keeps the standing `ScreenHolds`. A shell asking for per-chat offers uses
+NativeShell sends [an offer request](ipc.md#screen-holds) from its pump, with
 `screen_request_target` for observations, asks and replies. Unlike the standing hold path, it
 looks up a different model by route and slug even for the first ask. Resolve it only when
 something that can move it changed (`Runs::screen_epoch`), never on every frame or tick: a

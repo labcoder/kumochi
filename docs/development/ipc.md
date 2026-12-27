@@ -298,8 +298,7 @@ brain to shell), even when nothing changed. Plain `ScreenHolds` never answers an
 after that the offer follows that model's route: its sign-in, its catalog or Claude Code's
 generation. The ask authorizes nothing: a picture goes only to the offered model when the hold's
 own thread reads as that model ([notice revision](#notice-revision)). It fits the shell's 64-byte
-control slot, and the tap records its op and length only. The GPUI shell never sends it, so it
-gets the default's offer as before; a scoped Gate admits only `ScreenOfferFor(None)`, so a
+control slot, and the tap records its op and length only. A scoped Gate admits only `ScreenOfferFor(None)`, so a
 shell on one never asks about an own model. The answer's payload is also redacted.
 
 The authenticated control stream has one writer in each direction. Each queued ask is read
@@ -313,12 +312,12 @@ A debug brain using the fixture engine sends the fieldless `FixtureEngineActive`
 once after the pair opens. It doesn't change the handshake. A debug shell shows the Chat marker
 only for the current connection and clears it when the link changes.
 
-`ScreenHolds` speaks for the default model unless a shell asks about another: NativeShell asks
-about the shown chat's own model, while the GPUI shell never asks and keeps the default's offer.
+`ScreenHolds` speaks for the default model unless a shell asks about another: the app asks
+about the shown chat's own model.
 A turn's image goes to its run's model, which is the thread's own when it has one. So
 the shell sends `ScreenHoldRecognized` only when three
 things hold at recognition, and a hold's line and the conversation's screen note
-([presence](presence.md#the-line-and-hit-testing)) read the same check
+([shell-nsh](shell-nsh.md#chat)) read the same check
 (`Runs::screen_notice` for `Runs::screen_target`), so neither names a model the image won't
 reach:
 
@@ -337,9 +336,7 @@ reach:
    change the shell sent and the brain's next `ScreenHolds`, the stored `On` still names the old
    model and counts as not ready.
 
-The frozen GPUI shell builds its target from the thread list's row instead
-(`ScreenTarget::from_list_row`), so a row not read on this connection counts as the default
-there; the brain proves the recipient before any capture ([notice revision](#notice-revision)).
+The brain proves the recipient before any capture ([notice revision](#notice-revision)).
 
 The positive conversation note describes the offer at that point in the conversation,
 not the next hold. It can stay after the default model changes or screen sharing is turned
@@ -377,10 +374,8 @@ connection, choice and target. Recognition sends it only while it is still the p
 else the hold is voice-only; release sends it only while it still is, else the hold goes on
 without the picture. A later offer never upgrades a gesture seen under none.
 
-A target with no committed answer on this connection is `Unsettled`, so NativeShell publishes no
-offer for it. Only the frozen GPUI shell offers a conditional candidate, for a thread whose row it
-didn't read (`ScreenTarget::from_list_row`): not shell proof of the recipient or its
-capability. The brain arms a screen hold only for the revision it last sent while that offer
+A target with no committed answer on this connection is `Unsettled`, so the app publishes no
+offer for it. The brain arms a screen hold only for the revision it last sent while that offer
 still says what it would send now (route, slug and sign-in), and keeps that revision and that
 offer's route and slug as the hold's recipient, whichever model the offer was asked about. When
 the hold's thread is read, a different choice whose gate is open closes an armed part `NotReady`.
@@ -909,7 +904,7 @@ goes with the old connection, its read slot is freed, and Browse reads its first
   platform capability. These settings messages are redacted to names and lengths in the tap;
   neither the recorded payload format nor the mixed-build control bootstrap changes.
   `SettingsOp::SetKumoRate` appends tag 20 and its value follows Look and Backdrop in the
-  same snapshot. It is independent of the GPUI shell's numeric `MaxFrameRate`.
+  same snapshot. It is independent of the numeric `MaxFrameRate`.
   `SettingsOp::SetMicrophone` appends tag 21. Its optional, bounded endpoint ID follows
   Appearance in both settings snapshots and never enters the tap payload or diagnostics.
   `SettingsOp::SetWarnOnWorkingQuit` appends tag 22. The confirmed preference follows the saved
@@ -965,9 +960,7 @@ goes with the old connection, its read slot is freed, and Browse reads its first
   shell's Fluent catalog, at most 4 typed arguments (`Seconds`, `Count`; never text) and at most
   3 actions. Both limits are checked when one is built and when it's decoded, so a frame over
   them breaks the connection like any malformed frame. The settings model retains the brain
-  error and its setting attribution; Presence caches its localized presentation for the typing
-  panel and tasks panel, with a short **Check settings** dock label for settings keys and
-  **Needs attention** for any other brain error.
+  error and its setting attribution.
   It clears when a turn is successfully sent or a successful answer settles a retry of the
   setting kind that produced it. An unsolicited view, reconnect, or another setting's success
   cannot clear it. Only `SettingsRefused` and `ConfigUnreadable` are attributed to the settings
@@ -1024,7 +1017,7 @@ reply or speech. The next non-note frame for the run ends the note.
 Work waits first behind the drawing write's attempt-keyed queue, then behind any pending
 step acknowledgement, like reply text. Adjacent note fragments share a waiting queue entry.
 Claude Code's MCP calls and stdout text have no shared upstream order; the brain keeps the order
-it observed. The pipe accounts for work bytes normally; GPUI credits work and drops it.
+it observed. The pipe accounts for work bytes normally.
 History pages add `Note` and `ToolCall` kinds. The changes append tags, do not change the
 control bootstrap, and add nothing to the pipe tap's recorded payloads.
 
@@ -1055,8 +1048,8 @@ the answer a model on this computer gave it ([runs.md](runs.md#falling-back)). `
 `FallbackReason`, `from` the connection that was to answer and `model` the local model's display name.
 `without_screen` says a spoken message went on without its screenshot, which the cloud model may or may
 not have had. It is false for a turn that never had one, whose `HeldTurn` already says why.
-A failed turn that fell back reads as `FailedLocal`. NativeShell draws the line under its turn
-([shell-nsh.md](shell-nsh.md#chat)); the GPUI shell reads it and shows nothing.
+A failed turn that fell back reads as `FailedLocal`. The app draws the line under its turn
+([shell-nsh.md](shell-nsh.md#chat)).
 
 ### Reply speech hints
 
@@ -1093,8 +1086,8 @@ is appended, carries no text and stores no payload in the tap.
 `ReplySpeech { spoken: false, .. }` ends hints when synthesis stops, the segment cap is reached,
 speech is revoked, or a range cannot be placed in the delivered text. A terminal can purge pending
 run data, including the off hint; a pacing consumer must handle Stop or revoke without waiting
-for it. Audio ingress does not read these display hints. The GPUI shell credits and ignores them.
-NativeShell drops pacing for that run if a segment is out of order or its end is past the text
+for it. Audio ingress does not read these display hints.
+The app drops pacing for that run if a segment is out of order or its end is past the text
 received. The original speech hints remain tags 26 and 27; audio tags are unchanged.
 
 ### Reply expression
@@ -1282,8 +1275,7 @@ database row or a pending shell turn.
   `MODEL_READ_RETRY`, and a read unanswered for `MODEL_READ_TIME` is asked again, its late answer
   dropped. `Runs::model_due` names the next of those instants. NativeShell's pump sends
   `Runs::model_read` on every settle and wakes itself at `model_due`
-  ([shell-nsh](shell-nsh.md#the-link-and-the-pump)); nothing writes a choice yet. GPUI forwards both
-  answers to `Runs` and sends no read. A hold's screen target follows that answer
+  ([shell-nsh](shell-nsh.md#the-link-and-the-pump)); nothing writes a choice yet. A hold's screen target follows that answer
   ([screen holds](#screen-holds)).
 - **The main thread's name isn't a title.** Generic `Rename` of the main thread is gone: the
   brain refuses it with no write, and logs that it did, never the title. The shell renames Kumo

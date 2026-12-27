@@ -1,12 +1,11 @@
 # The drawing renderer
 
-`crates/render` (package `kumochi-render`) is the renderer the NativeShell shell will draw
-drawings with, in place of the GPUI overlay's painter. It builds each view's geometry into a
+`crates/render` (package `kumochi-render`) is the renderer the shell draws drawings with. It builds each view's geometry into a
 mesh once and writes each frame as a list of small records, so a frame that animates uploads
 records and never tessellates. It draws those records with wgpu on Direct3D 12 into an image or
 presents them to a compositor surface from its own stage thread and host window, and rasters
 label text into a page whose used part each geometry's upload copies into a texture its labels
-are drawn from. No shell uses it, and nothing ships it.
+are drawn from.
 
 ## Two sides
 
@@ -265,7 +264,7 @@ platform module names (`platform::BACKEND`). Only the stage side names wgpu.
   as above; one from another device is handed back unreleased, so its own device can still take
   it. A `Built` dropped instead keeps both for the device's life.
 - **Targets.** A `Target` is a 4x multisampled `Bgra8Unorm` texture resolved into a
-  single-sampled one, as GPUI's Windows renderer draws paths. It charges both: 20 bytes a pixel.
+  single-sampled one. It charges both: 20 bytes a pixel.
   It is provisional, as a `Built` is, and a draw of a frame with no records stages no write
   that could notice a loss.
   `Gpu::release_target` gives the charge back as above, at once when no draw used it; one from
@@ -804,12 +803,13 @@ instead.
   `Shaper::system_family`: Windows' message font (`SPI_GETNONCLIENTMETRICS`), Segoe UI under an
   English UI, and on the Mac `CTFontCreateUIFontForLanguage`'s system font, whose family Core
   Text names `.AppleSystemUIFont`. A system without a shaper names none.
-- **The rule.** GPUI's: a line is the face's ascent plus descent at the size, with no line gap;
+- **The rule.** A line is the face's ascent plus descent at the size, with no line gap;
   the width is the widest line unwrapped, trailing spaces included, and at most the wrap; the
   height is the wrapped lines. The breaks are DirectWrite's, inside a word only when it can't fit
-  a line, where GPUI's wrapper may break elsewhere. A recorded label that takes more lines here
-  than the brain's charge is a stop, read in the text engine measurement.
-- **Bounds.** As the GPUI measure's: a size or wrap that isn't finite, positive and at most
+  a line. The brain charges a label by a rule of its own ([scene.md](scene.md#the-brains-count));
+  `the_brain_never_counts_fewer_lines_than_the_shell` checks that the rule never gives fewer
+  lines than this.
+- **Bounds.** A size or wrap that isn't finite, positive and at most
   `MAX_COORD` is refused, and so is a line past it.
 - **Fit.** One policy, `Fit` in `stage/platform/mod.rs`, which both shapers call, so the
   systems can't drift: a line past `LABEL_LINE` is refused, text wider than
@@ -831,7 +831,7 @@ instead.
   taller than `LABEL_HEIGHT`, at a size past about 240 px, is kept whole and clipped: the measure
   is 318 and the cell shows the line's top 318 rows. Past about 295 px its baseline falls below
   the cell, so the letters lose their lower part and the cell holds mostly the blank above them.
-- **Breaks.** Only `\n` breaks a line, as in the brain's measure and GPUI. CR, VT, FF, NEL,
+- **Breaks.** Only `\n` breaks a line, as in the brain's measure. CR, VT, FF, NEL,
   U+2028 and U+2029, where DirectWrite would break, and the tab, which it would take to a stop
   past the brain's charge, are measured as spaces. The map is `stage::units`, the one copy the
   label raster uses too, so both lay out the same text. The coverage check in the text profile
@@ -850,21 +850,18 @@ instead.
   Segoe UI at 14 px, a fallback line is no taller than the face's anyway, so the call guards a
   fallback font whose line is taller. It costs the measure a `SetLineSpacing` and a
   `SetTextAlignment` call a label and, with no wrap, a `SetMaxWidth` and a second
-  `GetMetrics`; the measure isn't on a live path yet. The kept
+  `GetMetrics`. The kept
   layout's box is the wrap, or the text's own width when nothing wraps it, and the label's
   alignment moves its lines inside that box, as the scene defines it; `left` is where its
   leftmost ink starts in the box.
 - **The text profile.** `Measure` is also shell-core's `text_profile::Shaper`, so a shell
   samples its profile with `text_profile::sample(&mut measure, deadline)`, at the caller's
   deadline. A shaped line is this measure's, unwrapped, so the profile bounds exactly what it
-  answers: a line is the family's ascent plus descent, where GPUI's also counts taller fallback
-  faces. A glyph is missing, and the sample ends with none, where the system's fallback maps no
-  font to a character (`IDWriteFontFallback::MapCharacters`): the check that stands for GPUI's
-  glyph id 0. Its COM text source (`stage/platform/windows/source.rs`) holds its own copy of the
-  text, every pointer it answers borrows that copy, and the copy is zeroed when it goes. Nothing
-  samples with it yet, and its duration against the GPUI shell's 250 ms budget isn't measured.
-
-Not checked: agreement with GPUI's widths on real labels, which the measurement reads.
+  answers: a line is the family's ascent plus descent. A glyph is missing, and the sample ends with none, where the system's fallback maps no
+  font to a character (`IDWriteFontFallback::MapCharacters`). Its COM text source (`stage/platform/windows/source.rs`) holds its own copy of the
+  text, every pointer it answers borrows that copy, and the copy is zeroed when it goes. The
+  shell samples it on a thread of its own with a budget of 250 ms
+  ([shell-nsh.md](shell-nsh.md#the-drawing-owners-port)).
 
 ### The Mac's measure
 
@@ -1001,8 +998,8 @@ unsatisfiable, and its 1 s open, retire and present deadlines.
 
 The stage thread's side of the system is in `stage/platform`, and on Windows in
 `platform/windows/host.rs`. The stage thread's turn calls it.
-It is Win32, not GPUI, because the stage thread needs a message queue and a wait of its own.
-GPUI's windows and their loop belong to the shell's UI thread, while the stage thread makes, uses
+It is plain Win32, because the stage thread needs a message queue and a wait of its own.
+The UI framework's windows and their loop belong to the shell's UI thread, while the stage thread makes, uses
 and destroys its compositor target and host window itself, on its own queue.
 
 - **The wake and the wait.** `Signal` is an auto-reset event any thread may raise; one wait
@@ -1602,7 +1599,7 @@ has its own, below; on any other system there is no raster, so every label fails
   the halo and never recolours it. A label with colour glyphs gets the halo composited under its
   ink instead. The page's lock is therefore a mutable lend, and a haloed cell takes up to four
   more pixels in each direction, so free text packs less densely on the page; the scene's
-  `fit_label_page` charges the same cells. D1 shows no text halo (GPUI is frozen).
+  `fit_label_page` charges the same cells.
   For explicitly colored, static free text on a built-in overlay, the scene opts the label
   into `LabelHalo::Contrast`. Only a recolourable label can switch: at upload, if the full
   ring fails 4.5:1 against opaque ink on black or white, use the other built-in surface
@@ -1637,8 +1634,6 @@ Core Text and keeps every rule above but COM and the pass, which Core Graphics d
 - **Label text.** Copied through `stage::units` and zeroed on every path, as on Windows. The
   shaped lines are released when the plan is refused or its paint completes. Wipe and drop
   clear the page with `CGContextClearRect`.
-
-Not checked: where the drawn ink falls against GPUI's text for the same label.
 
 ## Drawing labels
 

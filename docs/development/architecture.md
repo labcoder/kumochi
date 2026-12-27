@@ -398,10 +398,9 @@ flowchart TD
   protocol --> scene
 ```
 
-`scene` has no GPUI and no tokio. The shell gives it text measurement through a small trait.
+`scene` has no UI framework and no tokio. The shell gives it text measurement through a small trait.
 
 `shell-nsh` (bin `kumochi-nsh`) is the app, installed as `kumochi.exe`: [shell-nsh.md](shell-nsh.md).
-`shell` is the old GPUI app. It no longer ships, so the diagram leaves it out.
 
 `render` (`kumochi-render`) is the drawing renderer the shell hosts: it builds a view's
 mesh once, writes each frame as records and draws them with wgpu on Direct3D 12 into an image.
@@ -414,7 +413,7 @@ spellings, so it catches a slip and proves nothing.
 
 `shell-core` holds what the shell knows and decides, apart from how it is drawn. No UI
 framework is in its dependency tree, dev-dependencies included, so nothing in it can name
-GPUI; the shell is the crate that does. `cargo xtask check-core` holds that in CI: the core's
+one; the shell is the crate that does. `cargo xtask check-core` holds that in CI: the core's
 direct dependencies are a list in `xtask/src/check_core.rs`, so a new one is a reviewed line,
 and the whole tree is searched for a framework's name.
 
@@ -660,8 +659,7 @@ Single-card dismissal ends that overlay scene, not its run. The brain checks the
 scene's commit and cut revisions before retiring it and releasing its paint charges. History keeps
 the original drawing; further work can start a visible card with a fresh scene name.
 
-**3D** uses a CPU depth-buffered raster; the planned shell host paints its BGRA image because
-GPUI on Windows has no depth buffer for element content. Opaque solids write per-sample depth;
+**3D** uses a CPU depth-buffered raster into a BGRA image. No shell host paints it yet. Opaque solids write per-sample depth;
 translucent polygons follow in centroid order without writing depth, which can blend intersecting
 translucent geometry in the wrong order (OSC-242). Rest frames supersample edges. The scene frame
 stage transforms indexed source geometry at the sampled, attachment-composed pose, culls back

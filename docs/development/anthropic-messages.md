@@ -286,7 +286,7 @@ bytes the reply sends back: the fragments, or the start's `input` as written whe
 role checks, and `MessagesBody::from_json`, which only the encoder can call, checks the envelope
 and then sends those bytes. The literal reader refuses a member name repeated in any object, and
 reads every name as a plain string, so it never takes an object for serde_json's embedded raw
-value. That holds in a workspace build too, where gpui turns serde_json's `raw_value` feature
+value. That holds in a workspace build too, where another crate turns serde_json's `raw_value` feature
 on; the brain doesn't ask for it. The 512 KiB bound applies to the final bytes. A 30-digit integer or a long
 decimal goes back as the model wrote it. Whitespace between members and the escapes in streamed
 text may differ from the stream, since the provider's prefix check compares parsed JSON. An

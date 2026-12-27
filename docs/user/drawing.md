@@ -122,7 +122,7 @@ when its canvas leaves none. With too little room for both, as with the chat ope
 display, the new one is drawn smaller, down to 60% of its usual size. If it would have to be
 smaller still, or its words too small to read, it's centered at its usual size and can overlap.
 Opening the chat over two drawings makes the newer one smaller the same way, and closing it leaves
-both as they are. Moving the dock, opening a typing, Threads or Settings panel, or changing the display
+both as they are. Moving the dock, opening the panel, or changing the display
 re-places the drawing immediately, without redrawing its steps. When there is room, the free
 area stays clear of the open panel and reserves room for the smaller status peek even when
 it is hidden. On a display too small for both, an open panel can cover a drawing and its
