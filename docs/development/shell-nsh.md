@@ -5709,9 +5709,11 @@ A menu or move/size loop entered while another field key is held ends at once (`
 `WM_CANCELMODE`), so a repeat can't reach the loop's own translation. The loop count resets in
 the outer message loop, so a missed exit notification can't keep it open. Binding a field
 refuses on a thread without the hook. Copy and cut stay off even when shown.
-The inline row shows a refusal even when it precedes `ReadyToSubmit`, including
-loss of the link while preparing the key. An unknown save isn't a refusal: the
-same attempt can still report one after the saved key is read back. Replaying a request
+The inline row shows a refusal even before `ReadyToSubmit`. If the link drops before
+Commit, the row says it can't accept a key while offline. Once entry is usable again
+on that visit, it says “Couldn’t verify this key. Try again.” once, without resending.
+After Commit the saved state decides: an unknown save isn't a refusal, but the same
+attempt can still report one after the saved key is read back. Replaying a request
 doesn't restore a refusal that editing dismissed.
 An alert or action sheet owns its window's keys and blocks covered sensitive menu actions.
 Otherwise the focused sensitive field takes fresh Ctrl+V, Shift+Insert and plain Return

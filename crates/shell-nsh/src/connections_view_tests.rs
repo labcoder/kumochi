@@ -760,6 +760,42 @@ fn verified_is_announced_only_on_the_transition_from_checking_to_ready() {
 }
 
 #[test]
+fn a_lost_replacement_reports_once_when_the_saved_key_is_usable_again() {
+    use crate::platform::shell::connections::KeyAccess::{Checking, Editable, Locked, Unavailable};
+    use kumochi_protocol::message::KeyCheckOutcome::{ReadyToSubmit, Unverified};
+    let (mut core, whole, _) = live_rows();
+    let mut show = |access, view, outcome| {
+        let mut next = saved_key_projection(Some((1, outcome)));
+        let key = next.inline.as_mut().unwrap();
+        key.access = access;
+        key.view = view;
+        if view == KeyView::Missing {
+            key.revision = None;
+        }
+        NEXT.set(Some(next));
+        press(&mut core, whole)
+    };
+    let retry = "Couldn’t verify this key. Try again.";
+    assert!(says(
+        &show(Checking, KeyView::Ready, ReadyToSubmit),
+        "Checking key"
+    ));
+    let offline = show(Unavailable, KeyView::Missing, Unverified);
+    assert!(says(&offline, "Kumochi can't accept a key right now."));
+    assert!(!says(&offline, retry));
+    assert!(!says(&show(Locked, KeyView::Missing, Unverified), retry));
+    assert!(!says(&show(Locked, KeyView::Checking, Unverified), retry));
+    let back = show(Editable, KeyView::Ready, Unverified);
+    assert!(says(&back, retry));
+    assert!(!says(&back, "Verified"));
+    show(Unavailable, KeyView::Missing, Unverified);
+    assert!(says(
+        &show(Editable, KeyView::Ready, Unverified),
+        "Verified"
+    ));
+}
+
+#[test]
 fn a_failed_replacement_keeps_the_reason_instead_of_restoring_the_saved_placeholder() {
     use kumochi_protocol::message::{
         KeyCheckFailure,
