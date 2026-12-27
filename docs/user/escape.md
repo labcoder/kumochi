@@ -37,11 +37,13 @@ closes by itself, and Esc stays with your app.
 Switching to another window also hides the panel and keeps your draft, without bringing the previous
 app back. Esc returns focus to the previous app only if the panel still has it.
 
+From letting go of the talk keys until the answer begins, Esc cancels your question from any app.
 Kumochi takes Esc from other apps while held speech is active or while a drawing is on screen,
 including steps shown while Chat is open. It also takes Esc while a spoken reply is playing, and
 that press stops the speech, with the rest of the answer if it's still being written, leaving
 annotations in place. Cancelling held speech consumes that press without also closing the
 panel. With a few [shortcuts of your own](shortcut.md#your-own-shortcut), the app in front gets
 that press too.
-If Windows won't give Kumochi the Esc key while a drawing is on screen, hover over the dock: its card
-shows **Stop** or **Clear** in place of its second line, and so does the tray menu.
+If the system won't give Kumochi the Esc key while your question waits or a drawing is on screen,
+hover over the dock: its card shows **Stop** or **Clear** in place of its second line, and so does
+the tray menu.

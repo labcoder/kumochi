@@ -292,12 +292,12 @@ the preview, ignoring the pointer, until the pump's replay ends it: its Place, a
 does, or `Dock::settle` for its own stamp when no Place was needed. A release the pump can't hear
 settles at once. Another button pressed over the panels, a press whose release went unseen, a
 presentation with no peek, or a Hide cancels the drag, as on Windows. `admit_panel` refuses a
-panel while a preview shows. While the bar is held or a drawing wants Esc (one is shown, or a
-drawing run goes on while the typing panel is open), the pointer holds plain Esc system-wide
-through the one shared lease, as a Carbon hot key (`MacEscape` in shell-core's
+panel while a preview shows. While the bar is held or the pump asks for Esc (a drawing is
+shown, or a drawing run goes on while the typing panel is open, Kumo speaks or a question waits),
+the pointer holds plain Esc system-wide through the one shared lease, as a Carbon hot key (`MacEscape` in shell-core's
 `platform::macos::escape`), which needs no permission. Each hold registers under a fresh serial,
 so a press queued before Esc went back, or for an earlier hold, is dropped. A press
-ends the drag and its preview; with no drag holding Esc it is the drawing's, told to the pump as
+ends the drag and its preview; with no drag holding Esc it is the pump's, told to the pump as
 `NativeEvent::PlainEscape` (the typing panel's own while that panel is the key window), and so is
 each change in the drawing's refusal. The Mac's dock keys never hold plain Esc, so `Keys::escape`
 is the pointer's `draw`. The hot key is exclusive and takes Esc before the key window sees it, so, as on
@@ -2972,10 +2972,17 @@ answer), or with `TYPED_SCREEN` off.
   `Runs::cancel_through` cancels those turns. A cancelled turn named late owns its stop, so
   its late commits are cancelled too. Later turns keep their words, and new holds, waiting
   sends and covers stay. Esc keeps its own order and stops whatever moves.
-- **Held Esc.** While a drawing is shown (the presenter's, or the runs' while the panel is open)
-  or Kumo speaks, the pump asks the dock's keys to hold plain Esc system-wide, as D1 does. The
+- **Held Esc.** While a drawing is shown (the presenter's, or the runs' while the panel is open),
+  Kumo speaks, or a question waits, the pump asks the dock's keys to hold plain Esc system-wide,
+  as D1 does. A question waits (`Shell::question_waits`) from its keys coming up until its answer
+  begins or it ends any other way; while they are down, its own talk Esc ends it. The pump reads
+  this from the hold at each settle and stores nothing, so every end gives Esc back, and a press
+  gives it back in its own turn without waiting for the brain. A hung brain that keeps its
+  connection has no time limit here: the first Esc ends the question. The
   ask follows that one yes or no, even while drawings are refused, so speech holds Esc in a build
-  with no drawing owner. The keys own one
+  with no drawing owner. A press from another app that is handled once nothing wants Esc any more
+  does nothing, so one made as speech ends doesn't stop an answer still being written.
+  The keys own one
   registration on the proxy, which the dock's drag shares while it lasts, so neither refuses the
   other, and a held drag takes the press first. Any other press reaches the same order as the
   pop-out's, or the panel's own when the panel is in front, whatever the talk shortcut's route.
@@ -3032,18 +3039,20 @@ answer), or with `TYPED_SCREEN` off.
   change or drag end.
 - **Esc that isn't held.** D1 shows Stop in its status panel when Windows refuses the held Esc;
   NativeShell has no status panel, so the peek offers it. The lease tells each change of the
-  drawing's refusal, which the keys send as `KeyEffect::EscapeRefused`. While a drawing wants Esc
-  and it isn't held, because its last answer was a refusal or it can't be held (`Role::Escape`
-  unwired, or `KeysLost` where plain Esc is the keys' own), the peek's second line becomes a Stop
-  or Clear button, worded by the same decision a press takes with the panel closed; it takes a
+  drawing's refusal, which the keys send as `KeyEffect::EscapeRefused`. While a drawing, speech or
+  a waiting question wants Esc and it isn't held, because its last answer was a refusal or it
+  can't be held (`Role::Escape` unwired, or `KeysLost` where plain Esc is the keys' own), the
+  peek's second line becomes a Stop or Clear button, worded by the same decision a press takes with the panel closed; it takes a
   Retry link's place, since Retry stays in the tray.
   Its press is `Pick::Escape` with the word and connection it showed, which runs `Shell::escape(Panel::Closed)` as
   the key would, only while the control still shows that word; once nothing is left to stop or
-  clear, the button goes. It also goes while a pending hold, an open question or a playing voice
-  sample would take the press first. The control carries the connection it is for, so a Stop marks
-  the holds recognized by its press as the box's Stop does (`Pick::escape`, through the link's
-  `InputFence::stop_holds`), and its delivery ends those holds first, then whatever the control still
-  offers. A Stop shown for another connection, as in a tray menu left open over a reconnect, does
+  clear, the button goes. It also goes while a hold whose keys are down, an open question or a
+  playing voice sample would take the press first. For a waiting question it is Stop, in place of the
+  warning that the question stops a working task. The control carries the connection it is for, so
+  a Stop marks the holds recognized by its press as the box's Stop does (`Pick::escape`, through
+  the link's `InputFence::stop_holds`), and its delivery ends those holds first, then whatever the control still
+  offers, unless it ended a waiting question, which is all that Stop was for. A Stop shown
+  for another connection, as in a tray menu left open over a reconnect, does
   nothing at all. A Clear ends no hold and still clears, since a drawing outlives its connection.
   The tray menu
   mirrors it for keyboard and screen-reader users, and the peek's hint points there
