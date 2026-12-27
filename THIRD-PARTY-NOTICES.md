@@ -270,7 +270,10 @@ Kumochi downloads these only when the user installs voice. Pins and provenance a
 
 The [runtime notice](assets/licenses/voice-native-runtime.txt) identifies the sources and patches,
 including the Microsoft STL adaptation (Apache-2.0 WITH LLVM-exception), WIL's libc++ credit
-(MIT), the Pillow reference (HPND) and cppreference's `bit_cast` example (CC BY-SA 3.0).
+(MIT) and the Pillow reference (HPND). The cppreference contributors are credited for `bit_cast`.
+The Stack Overflow credits cover Galik's trim functions, njuffa's error function and Payne–Hanek
+reduction, and the division discussion cited by Abseil. The generated notices include the
+CC BY-SA 3.0 and 4.0 texts.
 The full license and NOTICE texts are in `third-party.txt`, including ONNX Runtime's broader
 inventory and ONNX's Python wheel credits. Not every component they mention is in these DLLs.
 

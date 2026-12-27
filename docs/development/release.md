@@ -156,8 +156,9 @@ Parakeet's CC-BY-4.0 model attribution includes its ONNX/int8 conversion.
 Phonon and Juniper notices use the retained Gradium Phonon Apache-2.0 grant. For the two pinned
 Windows speech DLLs only, `voice-native-runtime` names Eigen (MPL-2.0), utf8proc's older Unicode
 notice alongside Unicode-3.0, MurmurHash3 (public domain), Lucent's RE2 code, the SemVer pattern
-(CC BY 3.0), g3log (Unlicense), Pillow (HPND) and cppreference's `bit_cast` example (CC BY-SA 3.0).
-Resolve the scope of the last adaptation and its share-alike terms before distributing the DLLs.
+(CC BY 3.0), g3log (Unlicense) and Pillow (HPND). The notices also credit Stack Overflow and
+cppreference for string trimming, math routines and `bit_cast` helpers (CC BY-SA 3.0 and 4.0).
+Whether share-alike applies to pieces this small is unsettled.
 These exceptions, BSL-1.0 and Apache-2.0 WITH LLVM-exception for the named native runtimes and
 the `nsis` exception for Setup's bzip2 module do not broaden crate policy.
 The `nsis` notice is NSIS 3.13's COPYING without upstream's LZMA/CPL-1.0 section, since Setup doesn't use LZMA.

@@ -206,6 +206,7 @@ must never be captured or routed anywhere.
 | utf8proc 2.12.0 | MIT; `utf8proc_data.c` transforms [Unicode 18.0.0](https://github.com/JuliaStrings/utf8proc/blob/v2.12.0/data/Makefile) data ([Unicode-3.0](https://www.unicode.org/license.txt)). Its license also prints the [1991–2007 notice](https://github.com/JuliaStrings/utf8proc/blob/v2.12.0/LICENSE.md#unicode-data-license). | [CMake pin](https://github.com/k2-fsa/sherpa-onnx/blob/v2.0.1/cmake/utf8proc.cmake) and link line | named exception for the older notice only |
 | [Supertonic code](https://github.com/k2-fsa/sherpa-onnx/blob/v2.0.1/sherpa-onnx/csrc/offline-tts-supertonic-impl.cc#L1-L7) | MIT, Supertone Inc., distinct from the weights | TTS sources and DLL strings | yes |
 | OpenAI Whisper and whisper.cpp | MIT | offline Whisper alignment and kaldi-native-fbank's `whisper-feature.cc` | yes |
+| [Galik's string trimming](https://stackoverflow.com/a/25385766) | CC BY-SA 4.0 | `symbol-table.cc` changes references to pointers when trimming token strings | only these functions |
 | hclust-cpp 2026-02-25 (fastcluster) | BSD-2-Clause | seen: `fastclustercpp` | yes |
 | nlohmann/json 3.12.0, with Björn Hoehrmann's UTF-8 decoder and Florian Loitsch's Grisu2 (MIT) and Hedley (CC0-1.0) | MIT | seen: `json_abi_v3_12_0` | MIT yes; Hedley's CC0-1.0 is header macros only |
 | KISS FFT `febd4cae`, through kaldi-native-fbank's `cmake/kissfft.cmake` | BSD-3-Clause | kaldi-native-fbank's link line (`kissfft-float`) | yes |
@@ -253,16 +254,19 @@ file, but also check the source headers: not all credits appear in the upstream 
 | [Semantic Versioning 2.0.0](https://github.com/semver/semver/blob/d58db1686379c8c6d52e32d42d3a530a964264e5/semver.md#L357-L373) | CC BY 3.0 | unchanged 179-byte version pattern in `semver.cc` and DLL, omitted from ORT's notices | only that pattern, no added restrictions |
 | [g3log](https://github.com/microsoft/onnxruntime/blob/v1.28.2/onnxruntime/core/common/logging/capture.cc#L20-L25) | Unlicense | `ProcessPrintf` and both its error and truncation strings | only this logging routine |
 | [Pillow](https://github.com/microsoft/onnxruntime/blob/v1.28.2/onnxruntime/core/providers/cpu/tensor/upsamplebase.h#L739-L745) | HPND | ORT cites the lookup and computes its own table; not evidence of copied bytes | only this lookup |
-| [cppreference `bit_cast`](https://en.cppreference.com/w/cpp/numeric/bit_cast) | [CC BY-SA 3.0](https://en.cppreference.com/w/Cppreference:FAQ.html) | `math_cpu.cc` cites the example; `tree_ensemble_common.h` has a close match. Inline code not individually identifiable. | only these possible adaptations; see below |
+| [njuffa's error function](https://stackoverflow.com/a/35148199) | CC BY-SA 3.0 (2016 revision) | `erf.cpp` uses its method and coefficients; the table is in the DLL. `compute.cpp` credits it for the starting exponential polynomials. | only these routines |
+| [njuffa's Payne–Hanek reduction](https://stackoverflow.com/a/30465751) | CC BY-SA 3.0 in 2015, 4.0 in 2019 | Eigen's `trig_reduce_huge` says “inspired by” and optimizes the calculation; its table is in the DLL | only this routine |
+| [cppreference `bit_cast`](https://en.cppreference.com/w/cpp/numeric/bit_cast) | [CC BY-SA 3.0](https://en.cppreference.com/w/Cppreference:FAQ.html) | `math_cpu.cc` cites the example; `tree_ensemble_common.h` matches it apart from `static` and spacing. Inline helpers not individually identifiable. | only these helpers |
 | **Eigen** `1d8b82b0` from eigen-mirror/eigen, with [both s390x patches](https://github.com/microsoft/onnxruntime/blob/v1.28.2/cmake/external/eigen.cmake) | **MPL-2.0** | yes, header-only (the CPU thread pool and kernels) | named runtime exception |
 | **Boost** mp11 `boost-1.82.0` | **BSL-1.0** | header-only | allowed for third-party native binaries (owner, 2026-12-14) and listed in the notices; `xtask/src/notices/licenses.rs` admits it for native-binary assets only |
 | mimalloc v2.1.1 | MIT | no: ORT's mimalloc option is off and no mimalloc string appears | yes |
 | FP16, FXdiv, psimd, pthreadpool, XNNPACK, KleidiAI, dnnl, MKL | various | no: XNNPACK-EP and other provider dependencies, off in this build; only provider names appear | n/a |
 
 `cargo deny` checks crates. The asset policy in `xtask/src/notices/licenses.rs` checks the
-declared terms, not their completeness or whether a particular license applies. Before distribution
-resolve whether the `bit_cast` adaptations are covered and can be shared on equivalent terms
-without added restrictions. A credit alone cannot establish that.
+declared terms, not their completeness or whether a particular license applies. The notices credit
+the Stack Overflow and cppreference sources above, including the [division discussion](https://stackoverflow.com/questions/5386377/)
+that Abseil's `int128.cc` cites for its shift-subtract method. It identifies no particular answer.
+Whether share-alike applies to pieces this small is unsettled.
 
 **What was checked:**
 - **Direct imports** of both DLLs, with `dumpbin /dependents` on the reference machine,

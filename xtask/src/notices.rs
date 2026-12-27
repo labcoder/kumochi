@@ -212,6 +212,7 @@ mod tests {
             "HPND",
             "Unlicense",
             "CC-BY-SA-3.0",
+            "CC-BY-SA-4.0",
         ] {
             assert!(
                 license.split(" AND ").any(|id| id == exception),
@@ -235,6 +236,7 @@ mod tests {
             "ort-float16.txt",
             "CC-BY-3.0.txt",
             "CC-BY-SA-3.0.txt",
+            "CC-BY-SA-4.0.txt",
             "onnxruntime-ThirdPartyNotices.txt",
             "onnx-NOTICE.txt",
         ] {

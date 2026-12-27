@@ -51,16 +51,51 @@ https://github.com/semver/semver/blob/d58db1686379c8c6d52e32d42d3a530a964264e5/s
 https://creativecommons.org/licenses/by/3.0/
 https://github.com/microsoft/onnxruntime/blob/v1.28.2/onnxruntime/core/common/semver.cc#L15-L18
 
-std::bit_cast, "Possible implementation", by the cppreference contributors.
+Stack Overflow and cppreference credits
+
+Galik, answer to "How can I trim a std::string?" (CC BY-SA 4.0).
+sherpa-onnx renamed the three functions TrimRight, TrimLeft and Trim and
+changed them to take string pointers instead of references.
+https://stackoverflow.com/a/25385766
+https://github.com/k2-fsa/sherpa-onnx/blob/v2.0.1/sherpa-onnx/csrc/symbol-table.cc#L35-L53
+
+njuffa, answer to "Efficient faithfully-rounded implementation of error
+function erff()" (revision 3, February 2016, CC BY-SA 3.0).
+ONNX Runtime's MLAS uses the method and polynomial coefficients in versions
+for different instruction sets. Its vector exponential routine also started
+from those polynomials and uses further refinements.
+https://stackoverflow.com/a/35148199
+https://stackoverflow.com/posts/35148199/timeline
+https://github.com/microsoft/onnxruntime/blob/v1.28.2/onnxruntime/core/mlas/lib/erf.cpp#L15-L20
+https://github.com/microsoft/onnxruntime/blob/v1.28.2/onnxruntime/core/mlas/lib/compute.cpp#L95-L112
+
+njuffa, answer to "Payne Hanek algorithm implementation in C" (2015 revisions
+CC BY-SA 3.0; 2019 revision CC BY-SA 4.0). Eigen's trig_reduce_huge says it
+was "inspired by" the answer. It bypasses frexp, aligns loads of the bits of
+2/pi and avoids a branch when rounding. Eigen does not name a revision.
+https://stackoverflow.com/a/30465751
+https://stackoverflow.com/posts/30465751/timeline
+https://github.com/eigen-mirror/eigen/blob/1d8b82b0740839c0de7f1242a3585e3390ff5f33/Eigen/src/Core/arch/Default/GenericPacketMathFunctions.h#L632-L686
+
+Abseil's int128.cc cites a Stack Overflow discussion for its adaptation of
+shift-subtract division to uint128 quotient and remainder. It names no
+particular answer or author.
+https://stackoverflow.com/questions/5386377/division-without-using
+https://github.com/abseil/abseil-cpp/blob/20250814.0/absl/numeric/int128.cc#L50-L89
+
+The cppreference contributors, std::bit_cast, "Possible implementation"
+(CC BY-SA 3.0).
 ONNX Runtime's math_cpu.cc cites this example, changes the names and moves
 the construction check into the template constraints. tree_ensemble_common.h
-has a similar static helper. For any covered adaptation of this example, the
-terms are CC BY-SA 3.0, without additional restrictions. This attribution
-does not establish which inline helpers survive compilation.
+contains the same text as the example apart from static and spacing.
 https://en.cppreference.com/w/cpp/numeric/bit_cast
-https://creativecommons.org/licenses/by-sa/3.0/
 https://github.com/microsoft/onnxruntime/blob/v1.28.2/onnxruntime/core/util/math_cpu.cc#L1005-L1027
 https://github.com/microsoft/onnxruntime/blob/v1.28.2/onnxruntime/core/providers/cpu/ml/tree_ensemble_common.h#L128-L145
+
+Whether share-alike applies to pieces this small is unsettled. For any covered
+adaptations, the corresponding terms apply without additional restrictions:
+https://creativecommons.org/licenses/by-sa/3.0/
+https://creativecommons.org/licenses/by-sa/4.0/
 
 ONNX Runtime credits Pillow for the clipping table in upsamplebase.h; it
 generates entries with a loop. See the PIL/Pillow HPND notice below. No claim
@@ -134,8 +169,7 @@ Additional source credits (including headers, not necessarily linked code):
   (MIT, Copyright (c) 2015-2022 Melissa E. O'Neill).
   https://gist.github.com/imneme/540829265469e673d045
   Its time-zone header says tzfile.h is in the public domain, as clarified
-  1996-06-05 by Arthur David Olson. Its int128.cc credits the shift-subtract
-  algorithm discussed at https://stackoverflow.com/questions/5386377/
+  1996-06-05 by Arthur David Olson.
 - nlohmann/json's helper headers credit the Abseil Authors (2018, Apache-2.0),
   range-v3 (BSL-1.0) and Xiang Fan for is_complete_type.
 

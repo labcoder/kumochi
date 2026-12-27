@@ -125,6 +125,7 @@ impl Policy {
                                     | "HPND"
                                     | "Unlicense"
                                     | "CC-BY-SA-3.0"
+                                    | "CC-BY-SA-4.0"
                             )
                             | (
                                 "voice-native-runtime" | "llama-cpp-vulkan",
