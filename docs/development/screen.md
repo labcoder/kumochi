@@ -599,7 +599,8 @@ typed turn never stales a hold, nor the reverse. A typed screen turn's capture o
 number. A typed turn's read doesn't hold Delete everything back, so the brain checks the erase's
 fence when the read comes back and again at hand-over (`typed_recipient`): under it a read that
 comes back is refused in its order and the worker is asked for nothing, and a capture already
-started is refused at hand-over, its sealed picture dropped.
+started is refused at hand-over, its sealed picture dropped. A hold's release checks the same fence
+before it starts its capture.
 
 The current allocation is zeroized before growing, releasing or dropping a RawFrame. The tests
 observe synthetic bytes immediately after scrubbing and before freeing; a plain-fill replacement
