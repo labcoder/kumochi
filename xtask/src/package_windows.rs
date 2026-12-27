@@ -112,6 +112,7 @@ fn package(root: &Path, output: &Path) -> Result<Sizes> {
         .arg(format!("/DSHELL_EXE={SHELL_EXE}"))
         .arg(format!("/DBRAIN_EXE={BRAIN_EXE}"))
         .arg(format!("/DFORGET_CONTAINERS_ARG={FORGET_CONTAINERS_ARG}"))
+        .arg(format!("/DPAYLOAD_BYTES={staged}"))
         .arg(root.join("xtask/windows/installer.nsi"))
         .status()
         .context("running the NSIS compiler")?;
@@ -257,7 +258,9 @@ mod tests {
         let steps = [
             "!insertmacro Payload RemoveFile",
             "ReadRegStr $3 HKCU \"${RUN_KEY}\" \"${PRODUCT_NAME}\"",
-            "StrCmpS $3 '\"$INSTDIR\\${SHELL_EXE}\"' 0 kept",
+            "StrCpy $4 '\"$INSTDIR\\${SHELL_EXE}\"'",
+            "System::Call 'kernel32::CompareStringOrdinal(w r3, i -1, w r4, i -1, i 1) i .r1'",
+            "StrCmp $1 2 0 kept",
             "DeleteRegValue HKCU \"${RUN_KEY}\" \"${PRODUCT_NAME}\"",
             "kept:",
         ];
@@ -267,6 +270,22 @@ mod tests {
         });
         assert!(found.is_sorted(), "{found:?}");
         assert_eq!(script.matches("DeleteReg").count(), 1);
+    }
+
+    /// Setup writes only the startup entry, as the shell writes it, and starts no program: an
+    /// uninstaller it ran would take the user's connections with it.
+    #[test]
+    fn setup_writes_only_the_startup_entry_and_starts_no_program() {
+        let script = include_str!("../windows/installer.nsi");
+        let entry =
+            "WriteRegStr HKCU \"${RUN_KEY}\" \"${PRODUCT_NAME}\" '\"$INSTDIR\\${SHELL_EXE}\"'";
+        assert!(script.lines().any(|line| line.trim() == entry));
+        assert_eq!(script.matches("WriteReg").count(), 1);
+        let (setup, _) = script
+            .split_once("Section \"Uninstall\"")
+            .expect("the uninstaller's section");
+        let starts = |line: &str| line.trim().starts_with("Exec");
+        assert!(!setup.lines().any(starts), "Setup starts a program");
     }
 
     /// Installed core counts every staged file once: both images and each document. The shell is

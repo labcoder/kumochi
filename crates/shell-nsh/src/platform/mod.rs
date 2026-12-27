@@ -709,7 +709,7 @@ pub(crate) trait Login {
 
 /// The state a Run value `run` gives, with `approved`, the first byte of Startup apps' record of
 /// it: odd once the user turned it off there. A value that isn't `command`, this executable's
-/// quoted path, opens another copy, so it isn't this one's entry.
+/// quoted path in any letter case, opens another copy, so it isn't this one's entry.
 // shortcut: Startup apps' record isn't documented; Task Manager marks a disabled entry with an odd
 // first byte, as Windows 10 and 11 do; read it through an API once Windows offers one.
 #[cfg_attr(
@@ -719,7 +719,7 @@ pub(crate) trait Login {
 pub(crate) fn login_state(run: Option<&str>, command: &str, approved: Option<u8>) -> LoginState {
     match (run, approved) {
         (Some(_), Some(flag)) if flag & 1 == 1 => LoginState::OffInStartupApps,
-        (Some(value), _) if value == command => LoginState::On,
+        (Some(value), _) if value.to_lowercase() == command.to_lowercase() => LoginState::On,
         _ => LoginState::Off,
     }
 }
@@ -949,6 +949,12 @@ mod login_tests {
             ("no value", None, None, LoginState::Off),
             ("a stale disabled record", None, Some(3), LoginState::Off),
             ("this executable", Some(command), None, LoginState::On),
+            (
+                "this executable in another letter case",
+                Some(r#""c:\users\ME\AppData\Local\Programs\Kumochi\Kumochi.exe""#),
+                None,
+                LoginState::On,
+            ),
             (
                 "enabled in Startup apps",
                 Some(command),
