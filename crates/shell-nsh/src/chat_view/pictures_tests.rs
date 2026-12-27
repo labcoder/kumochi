@@ -1723,6 +1723,24 @@ pub(in super::super) fn bring(m: &mut Mounted, at: f32, words: &str, down: f32) 
 }
 
 #[test]
+fn a_short_picture_stays_in_sight_when_its_code_filled_the_viewport() {
+    let source = format!("flowchart LR\n{}", "A --> B\n".repeat(40));
+    let answer = [charted(source.trim()), lines(0, 30)].join("\n\n");
+    let mut m = Mounted::new(&[&answer]);
+    m.scroll_to(0.0);
+    bring(&mut m, 0.0, "Line 0 of it.", 320.0);
+    let request = m.next();
+    m.answer(request, picture([410, 69], None));
+    let image = m.core.measure(*m.images.keys().next().unwrap()).unwrap();
+    let list = m.core.measure(m.list()).unwrap();
+    let top = image.page.y - list.page.y;
+    assert!(
+        top >= Points::ZERO && top + image.frame.size.height <= list.frame.size.height,
+        "{top:?}"
+    );
+}
+
+#[test]
 fn scrolling_up_to_a_shorter_picture_keeps_the_passage_below_it() {
     let source = format!("flowchart LR\n{}", "A --> B\n".repeat(10));
     let answer = [

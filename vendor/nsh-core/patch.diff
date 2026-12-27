@@ -1858,7 +1858,7 @@ index 6c63e63..5ecfe54 100644
              }
          }
          let attached = self.nodes[key as usize]
-@@ -14373,6 +14566,44 @@ impl<M: TextEngine> Core<M> {
+@@ -14373,6 +14566,48 @@ impl<M: TextEngine> Core<M> {
          self.mount.push(MountItem::ViewProps { id, props });
      }
  
@@ -1894,10 +1894,14 @@ index 6c63e63..5ecfe54 100644
 +        }
 +        let row = self.nodes[cell as usize].frame;
 +        top += row.origin.y.0;
-+        (row.origin.y.0 + row.size.height.0 > offset
-+            && top + old.height.0.min(new.height) <= 0.0
-+            && top + old.height.0 < list.viewport)
-+            .then_some(new.height - old.height.0)
++        if row.origin.y.0 + row.size.height.0 <= offset || top + old.height.0.min(new.height) > 0.0 {
++            return None;
++        }
++        Some(if top + old.height.0 < list.viewport {
++            new.height - old.height.0
++        } else {
++            top
++        })
 +    }
 +
      /// [`Core::update_lists`] for list `key`; `outer`: where a list in its
