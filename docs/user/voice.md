@@ -257,7 +257,7 @@ another recognized event or the deadline. Moving the pointer alone does not clea
 If marks are skipped, the peek says "Marks skipped: your screen changed"; separate pipe
 ordering can also cause that skip before a run is named. A lock cannot retract a picture
 already sent to the model. On a Mac, a pinch, Mission Control, Show Desktop or a lock without sleep
-can also leave marks up until the next key, click, scroll or app switch, or their time limit.
+can also leave marks up until the next key, scroll or app switch, or their time limit.
 
 Not checked yet: displays at different scales, multiple monitors, HDR and exclusive fullscreen.
 

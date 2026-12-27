@@ -257,7 +257,7 @@ checks above refused:
   step. One that arrives between the release and the frame is in the picture, as a notification
   is on either system. A step can then wait a few seconds for its picture or its voice, and
   nothing reads again in that wait: one that arrives in it is under the marks when they show.
-  One that arrives while marks are up leaves them until the next key, press, scroll or switch,
+  One that arrives while marks are up leaves them until the next key, scroll or switch,
   or their time limit.
 - **A window in front that can't be read.** At the release, no picture goes. At a later read
   no marks show, and the picture may already have gone.
