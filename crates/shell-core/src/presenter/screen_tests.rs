@@ -1852,7 +1852,6 @@ fn a_switch_takes_a_frozen_picture_and_its_unshown_successor_shows_over_the_new_
 
 #[test]
 fn a_switch_drops_the_retained_overlay_but_not_the_screen_successors_first_paint_guard() {
-    use crate::app_switch::{AppSwitch, Hook};
     use kumochi_scene::record::Start;
 
     let survivor = SceneId(21);
@@ -1911,8 +1910,6 @@ fn a_switch_drops_the_retained_overlay_but_not_the_screen_successors_first_paint
             presenter.overlays(),
             "the stage can still retain the overlay"
         );
-        let mut switch = AppSwitch::new(40);
-        assert_eq!(switch.update(&presenter), Some(Hook::Start));
         let first = deferred.expect("first epoch");
         if paint_first {
             assert!(frames.borrow().presented(first));
@@ -1922,7 +1919,7 @@ fn a_switch_drops_the_retained_overlay_but_not_the_screen_successors_first_paint
             presenter.sample_at(next).expect("second sample");
             assert_eq!(super::activated(&presenter, MARKS), 2);
             assert_eq!(frames.borrow().swap(), None);
-            assert_eq!(switch.update(&presenter), Some(Hook::Stop));
+            assert!(!presenter.overlays());
             begin(&mut presenter, SECOND, next);
             let late = presenter
                 .app_switched(Instant::now(), next)

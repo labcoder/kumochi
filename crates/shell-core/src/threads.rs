@@ -580,11 +580,6 @@ impl Threads {
             .any(|kind| reads.slot_of(request, self.view, kind).is_some())
     }
 
-    pub(crate) fn selected_index(&self) -> Option<usize> {
-        self.open
-            .and_then(|thread| self.rows.iter().position(|row| row.id == thread))
-    }
-
     pub fn can_rename(&self, thread: ThreadId) -> bool {
         self.connected && !self.deleting.contains(&thread)
     }
