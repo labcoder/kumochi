@@ -2572,7 +2572,10 @@ async fn a_hold_before_the_model_list_keeps_its_words_until_the_list_arrives() {
             Vec::new()
         };
         assert_eq!(users(&scratch), expected, "{case:?}");
-        let asked = std::iter::from_fn(|| requests.try_recv().ok()).count();
+        // The finished run's title job may reach the engine before the brain closes.
+        let asked = std::iter::from_fn(|| requests.try_recv().ok())
+            .filter(|request| matches!(request.key, crate::coordinator::SendKey::Build(_)))
+            .count();
         assert_eq!(asked, usize::from(goes), "{case:?}: sent once");
     }
 }
