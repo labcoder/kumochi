@@ -709,14 +709,31 @@ mod drawing {
     }
 
     /// A send asks before it stops another task's run, so the Stop shown for a drawing beside it
-    /// never does. Mutation: name the working task's run in the press.
+    /// never does, though its turn went before the press. Mutations: name the working task's run in
+    /// the press; name the newest turn sent.
     #[test]
     fn a_stop_for_a_drawing_leaves_another_tasks_run() {
+        const TASK: ThreadId = ThreadId(2);
         let jobs = Jobs::default();
         let mut chat = Opened::drawing(&jobs);
         chat.outlasted(OLD);
         prepare(&mut chat.shell, &jobs);
-        chat.shell.apply(run_state(2, NEW.0.0, Phase::Thinking));
+        let audio = chat.shell.link.audio_session();
+        {
+            let mut runs = chat.shell.chat.runs_mut();
+            assert!(runs.select_thread(Some(TASK)));
+            let sent = runs.submit_with_audio("Price it", audio, |_| Ok(()));
+            assert_eq!(sent, Ok(()));
+            runs.back_to_kumo();
+        }
+        chat.shell.apply(LinkEvent::RunState {
+            generation: 1,
+            run: NEW.0,
+            thread: TASK,
+            phase: Phase::Thinking,
+            error: None,
+            origin: Some(RunOrigin::Typed { turn: 1 }),
+        });
         let stop = chat.stop_press();
         chat.ask(stop);
         assert_eq!(chat.stopped(), [(OLD.0, true)]);
