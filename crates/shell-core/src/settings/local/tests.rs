@@ -314,6 +314,8 @@ fn ollama_retries_have_new_jobs_and_only_a_relisted_local_file_can_be_used_for_c
     host.settings
         .set_models(ConnectionKind::LocalChat, vec![model]);
     assert_eq!(host.section().chat_ready, Some(file));
+    host.told(server(file.tag(), false), LocalServerState::Checking);
+    assert_eq!(host.section().use_for_chat, None);
 }
 
 fn retry_the_saved_model(host: &mut Host, saved: &LocalServer, file: OllamaModel) {

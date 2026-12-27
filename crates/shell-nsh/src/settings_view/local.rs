@@ -434,7 +434,12 @@ fn transfer_row(
     let finished = computed(move || row.with(|m| m.row.is_some()));
     let use_it = shown(screen, move |local| local.use_for_chat == Some(file));
     let buttoned = move || !finished.get() || use_it.get() == Some(true);
-    crate::ui::focus::keep_focus(button, buttoned, move || radio.focus());
+    let opening = shown(screen, move |local| local.chat_ready == Some(file));
+    crate::ui::focus::keep_focus(button, buttoned, move || {
+        if opening.get() == Some(false) {
+            radio.focus();
+        }
+    });
     let pick = press.clone();
     view()
         .child(when(buttoned, move || {
@@ -544,30 +549,29 @@ fn download(
                 Text::OllamaDownload
             })
         };
-        let button = action_button(verb, Kind::Secondary, move || {
-            if relisting() {
-                !held.get()
-            } else if active() {
+        let waiting = move || {
+            if active() {
                 current().is_some_and(|d| d.cancelling)
             } else {
                 unavailable(screen) || screen.with(|s| s.local.as_ref().is_none_or(|l| l.busy))
             }
-        })
-        .element_ref(&button)
-        .accessibility_label(move || Some(format!("{label}, {}", verb()).into()))
-        .accessibility_description(move || SharedString::from(row.with(|m| m.notes.join(" "))))
-        .on_press(move || {
-            if relisting() {
-                return;
-            }
-            press(if ready() {
-                LocalPress::UseForChat(file)
-            } else if let Some(job) = current().filter(|job| job.active()) {
-                LocalPress::Cancel(job.job)
-            } else {
-                LocalPress::Download(file)
+        };
+        let button = action_button(verb, Kind::Secondary, move || waiting() && !held.get())
+            .element_ref(&button)
+            .accessibility_label(move || Some(format!("{label}, {}", verb()).into()))
+            .accessibility_description(move || SharedString::from(row.with(|m| m.notes.join(" "))))
+            .on_press(move || {
+                if waiting() {
+                    return;
+                }
+                press(if ready() {
+                    LocalPress::UseForChat(file)
+                } else if let Some(job) = current().filter(|job| job.active()) {
+                    LocalPress::Cancel(job.job)
+                } else {
+                    LocalPress::Download(file)
+                });
             });
-        });
         action_strip().child(button).child(when(
             move || file == OllamaModel::Light && !ready(),
             move || {

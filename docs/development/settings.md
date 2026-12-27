@@ -757,6 +757,7 @@ stateDiagram-v2
   While a job runs, the address and model can't change. Closing the page doesn't cancel it.
   A fresh list after success makes the model selectable. With no Chat choice or other catalog,
   **Use for Chat** saves that exact model with screenshots off. The ordinary implied default applies.
+  After that default is ready, a later server check doesn't bring back the first-use button.
 - **A list counts only for the address it was read at.** One that arrives after the user typed another
   address, or for a server no longer saved, isn't shown. The brain answers `ListLocalModels` before
   it sends that list, and from then on never sends an older one. So a list that arrives while a

@@ -319,6 +319,8 @@ fn suggest(memory: Memory, rows: &mut Vec<LocalRow>) -> Vec<LocalSuggestion> {
 impl Settings {
     /// Keeps the server the brain has saved. One that's gone takes its address and list with it.
     pub fn set_local_server(&mut self, saved: Option<LocalServerView>) {
+        let opened = self.local.download.and_then(|d| self.chat_ready(d));
+        self.local.starting_chat &= opened.is_none();
         if saved.is_none() && self.local.saved.is_some() {
             self.local = Local {
                 entry: Entry::Manual,

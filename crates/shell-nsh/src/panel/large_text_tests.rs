@@ -3084,6 +3084,26 @@ impl Saving {
                 && props.accessibility.live_region == nsh_core::LiveRegion::Polite)
         })
     }
+
+    fn check_model_focus(&mut self, button: NodeId, step: &str) {
+        if !self.page.takes_focus(button) {
+            self.blur(button);
+        }
+        let ring = self.page.items.iter().rev().find_map(|item| match item {
+            MountItem::ViewStyle { id, style } if *id == button => Some(style.outline),
+            _ => None,
+        });
+        if !ring.is_some_and(|ring| ring.is_visible()) {
+            self.faults.push(format!("lost keyboard focus at {step}"));
+        }
+    }
+
+    fn check_inert_model_button(&mut self, button: NodeId, step: &str) {
+        self.check_model_focus(button, step);
+        if !self.press_local(button).is_empty() {
+            self.faults.push(format!("repeat press accepted at {step}"));
+        }
+    }
 }
 
 #[test]
@@ -3158,6 +3178,9 @@ fn the_ollama_download_keeps_its_keyboard_control_through_progress_and_retry() {
                 .iter()
                 .any(|line| line.contains("About 1.5 GB"))
         );
+        page.page
+            .core
+            .set_input_modality(nsh_core::platform::InputModality::Keyboard);
         page.focus(button);
         assert_eq!(page.press_local(button), [LocalPress::Download(model)]);
         page.send_local(LocalPress::Download(model));
@@ -3172,7 +3195,9 @@ fn the_ollama_download_keeps_its_keyboard_control_through_progress_and_retry() {
         assert!(faults.is_empty(), "{faults:?}");
         assert_eq!(page.press_local(button), [LocalPress::Cancel(1)]);
         page.send_local(LocalPress::Cancel(1));
+        page.check_inert_model_button(button, "cancelling");
         page.progress(PullState::Cancelled);
+        page.check_model_focus(button, "cancelled");
         check(&page, "Retry");
         assert_eq!(page.press_local(button), [LocalPress::Download(model)]);
         let faults = page.page.faults();
@@ -3185,8 +3210,10 @@ fn the_ollama_download_keeps_its_keyboard_control_through_progress_and_retry() {
         let faults = page.page.faults();
         assert!(faults.is_empty(), "{faults:?}");
         assert!(page.live("Downloaded"));
+        page.focus(button);
         assert_eq!(page.press_local(button), [LocalPress::UseForChat(model)]);
         check_chat_retry(&mut page, button);
+        assert!(page.faults.is_empty(), "{:?}", page.faults);
     }
 }
 
@@ -3197,15 +3224,16 @@ fn check_chat_retry(page: &mut Saving, button: NodeId) {
 
     let model = OllamaModel::Light;
     let press = LocalPress::UseForChat(model);
-    let waiting = |page: &Saving| {
+    let waiting = |page: &mut Saving| {
         assert!(page.page.bounds(button).is_some(), "wait for Ready");
-        assert!(!page.page.takes_focus(button));
+        page.check_inert_model_button(button, "waiting for Chat");
     };
     page.send_local(press.clone());
     waiting(page);
     page.prefs.error(ErrorKey::SettingsRefused.into());
     page.prefs.set_view(page.kept.clone(), Update::Answer);
     page.show_local();
+    page.check_model_focus(button, "refused save");
     assert_eq!(page.press_local(button), std::slice::from_ref(&press));
     page.send_local(press.clone());
     waiting(page);
@@ -3229,6 +3257,7 @@ fn check_chat_retry(page: &mut Saving, button: NodeId) {
         LocalServerState::Unavailable(ErrorKey::LocalNotAnswering.into()),
     );
     assert!(page.words().contains(&catalog().get(Text::Retry)));
+    page.check_model_focus(button, "failed check");
     assert_eq!(page.press_local(button), std::slice::from_ref(&press));
     page.send_local(press);
     waiting(page);
@@ -3250,8 +3279,16 @@ fn check_chat_retry(page: &mut Saving, button: NodeId) {
     );
     page.show_local();
     waiting(page);
+    let before = page.page.items.len();
     tell(page, LocalServerState::Ready { pictures: false });
+    page.page.core.run_frame(nsh_core::time::now());
+    page.page.settle();
     assert!(page.page.bounds(button).is_none(), "left Settings");
+    let radio = page
+        .named(AccessibilityRole::Radio, "LFM3-VL 2B · Recommended")
+        .0;
+    assert!(!page.page.items[before..].iter().any(|item| matches!(item,
+        MountItem::Command { id, command: Command::Focus } if *id == radio)));
     let chat = tab_node(&page.page.items, "Chat");
     assert!(page.page.items.iter().rev().any(|item| matches!(item,
         MountItem::ViewProps { id, props } if *id == chat && props.accessibility.state.selected)));

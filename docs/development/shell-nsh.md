@@ -682,7 +682,8 @@ Settings is drawn as Paper lays it out, from five more:
 
 The sections are listed in Paper's order: General, Appearance, Connections, Models, Voice,
 Shortcut, Privacy, About. Opening Models shows [On this computer](settings.md#the-model-server-on-this-computer).
-An Ollama download keeps the same button through progress, cancellation and retry. Only phase
+An Ollama download keeps the same button through progress, cancellation and retry. While it waits
+the button ignores presses, but stays focusable until the keyboard leaves it. Only phase
 changes are announced, not each percent. When the fresh list shows the download, the row says
 **Downloaded**. If another model is already set up, the radio takes focus only from its own
 button. Otherwise **Use for Chat** waits for the same connection's saved model, Ready and default
