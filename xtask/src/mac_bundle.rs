@@ -66,9 +66,13 @@ const SHELL_PACKAGE: &str = "kumochi-shell-nsh";
 const NSH_BIN: &str = NSH_SHELL_EXE.split_at(NSH_SHELL_EXE.len() - ".exe".len()).0;
 
 pub(crate) const USAGE: &str =
-    "  mac-bundle [--beta | --first-light [--key-paste | --key-submission] | --speech-leaf-fixture] [--speech-libraries <dir>] [--live-budget=<count>] --identity <sha1> --shell-profile <file> --brain-profile <file> --out <new-dir>
+    "  mac-bundle [--beta
+              | [--first-light [--key-paste | --key-submission]] [--live-budget=<count>]
+              | [--speech-leaf-fixture] [--speech-libraries <dir>]]
+             --identity <sha1> --shell-profile <file> --brain-profile <file> --out <new-dir>
                     --speech-libraries signs the two pinned arm64 dylibs locally, without loading them.
-                    Use it in plain Dev or with --speech-leaf-fixture, never with --live-budget.
+                    Use it in plain Dev or with --speech-leaf-fixture. Neither speech option
+                    accepts --beta, --first-light, either key option or --live-budget.
                     for an Anthropic API key check, use --first-light --key-paste
                     and confirm 'first-light API-key paste: enabled'. Without --key-paste
                     you can't add or replace a key. --first-light adds the drawing replay;

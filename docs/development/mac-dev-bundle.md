@@ -17,7 +17,10 @@ Both carry the [shell](shell-nsh.md), which starts the brain nested in its own b
 [verified-key adapters](accounts.md) in both processes. It enables neither Paste nor key entry.
 
 ```text
-cargo xtask mac-bundle [--beta | --first-light [--key-paste | --key-submission] | --speech-leaf-fixture] [--speech-libraries <dir>] [--live-budget=<count>] --identity <sha1> --shell-profile <file> --brain-profile <file> --out <new-dir>
+cargo xtask mac-bundle [--beta
+                        | [--first-light [--key-paste | --key-submission]] [--live-budget=<count>]
+                        | [--speech-leaf-fixture] [--speech-libraries <dir>]]
+                       --identity <sha1> --shell-profile <file> --brain-profile <file> --out <new-dir>
 ```
 
 For an approved live check, `--live-budget=<count>` is accepted without `--beta` or either speech option. It prints the explicit shell launch argument after staging; it doesn't embed the cap
