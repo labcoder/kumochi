@@ -2542,9 +2542,10 @@ async fn a_screen_worker_that_cant_start_leaves_screen_holds_unsupported() {
 async fn unavailable_containment_leaves_screen_holds_unsupported() {
     let scratch = Scratch::new("screen-worker-no-containment");
     let mut brain = test_support::brain(&scratch, "");
-    assert!(
-        !brain.holds.display_capture,
-        "native capture is unavailable"
+    assert_eq!(
+        brain.holds.display_capture,
+        crate::platform::DISPLAY_CAPTURE,
+        "the platform says whether its worker captures"
     );
     brain.holds.display_capture = true;
     // What product builds' `Job::new` returns here; macOS test builds can make a Job.

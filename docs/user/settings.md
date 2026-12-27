@@ -134,7 +134,8 @@ leaves it and that Kumochi does no tracking, and **Open folder** shows the files
 history waiting to be cleaned up, **Your data** says so: the old copies stay on this computer
 until cleanup can run.
 
-On a Mac, **Privacy** also shows **Input Monitoring**, which lets Kumochi hear the talk shortcut
+On a Mac, **Privacy** also shows **Screen Recording**, which lets Kumochi take the screenshot a
+hold or a message includes, and **Input Monitoring**, which lets Kumochi hear the talk shortcut
 while you're in another app. In the installed Mac app, **Allow** and **Open Settings** both open
 Input Monitoring in System Settings. If Kumochi isn't listed, drag the **Drag Kumochi** tile from
 the small panel into the list, or use **+** to add the app. Turn on the switch yourself; a drag

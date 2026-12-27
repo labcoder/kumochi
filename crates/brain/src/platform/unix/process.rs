@@ -829,4 +829,4 @@ mod tests;
 
 #[cfg(test)]
 #[path = "helpers_tests.rs"]
-mod helpers_tests;
+pub(super) mod helpers_tests;

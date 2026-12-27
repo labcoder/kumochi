@@ -7,7 +7,7 @@ resumes a saved `permissions` at Voice. A save at Voice or later never moves bac
 
 Some features need the system's permission first: Input Monitoring for the talk shortcut on the
 Mac, Screen Recording for the screenshot a hold or a typed message can include ("Screen
-Recording" below, built but not shown yet), and Microphone for Welcome's local check. The Mac's permission to
+Recording" below), and Microphone for Welcome's local check. The Mac's permission to
 read and use other apps has a row too, though nothing uses it yet ("Other apps" below). One machine in shell-core,
 `grants.rs`, owns every ask. It is plain state with no I/O, no text and no timers. The pump owns
 the one instance and carries out its effects, and a platform backend, `platform::Grants`, does
@@ -204,11 +204,10 @@ come before the person decides, so it's no refusal. How a press is admitted, and
 does and doesn't mean for capture, is in [screen.md](screen.md), "macOS Screen Recording
 consent".
 
-The row exists only while the build captures displays (`CAPTURES_DISPLAYS` in shell-core), which
-the Mac's doesn't yet, so nothing reads or asks for Screen Recording today. **None of this has
-been run on a Mac**: that the alert shows from the signed bundle, whether a running Kumochi sees
-a grant without a reopen, and whether macOS charges the brain's worker to Kumochi, so that the
-row speaks for the process that captures, are steps of the signed check before the switch.
+The row exists only while the build captures displays (`CAPTURES_DISPLAYS` in shell-core), as
+the Mac's does. **Not measured yet**: that the alert shows from the signed bundle, whether a
+running Kumochi sees a grant without a reopen, and whether macOS charges the brain's worker to
+Kumochi, so that the row speaks for the process that captures, are steps of the signed check.
 
 ### Other apps
 
@@ -337,8 +336,7 @@ a drag; native pointer movement does. The helper adds no animation for the tile.
 Settings › Privacy and `WELCOME` in Welcome › Permissions.
 `WELCOME` leaves out the other apps' row, which nothing uses yet, and the pump enables the Welcome
 page when the backend exposes at least one wired grant row that Welcome draws, not when a
-particular grant is off. Today the Mac shows Microphone and Input Monitoring, and Other apps in Settings only;
-Screen Recording's row joins both pages when the Mac's build captures displays;
+particular grant is off. The Mac shows Microphone, Input Monitoring and Screen Recording, and Other apps in Settings only;
 Windows gates neither, has no separate Permissions page and keeps microphone privacy in Voice. A read never asks and no grant blocks
 Continue.
 

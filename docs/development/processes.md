@@ -194,7 +194,9 @@ argument naming a leaf role (`LeafRole`); anything else returns `Unsupported`. W
 asks each mode's tier whether it holds what the worker needs (`ContainmentTier::holds`): Kernel
 holds Group, Group holds only Group. The detached startup still needs Kernel. The Mac's
 parent-bound screen and speech starts need Group and use the helpers' gate below.
-Both `platform::DISPLAY_CAPTURE` and `platform::MAC_SPEECH` are off. A
+`platform::DISPLAY_CAPTURE` is on, so the screen worker starts; `platform::MAC_SPEECH` is off.
+A drawing replay opens no gate, so no screen worker starts under it: its pictures are
+generated, and a real worker there would capture the real screen. A
 spawn takes `platform::spawn_lock` and the job's lock, refuses once the job refuses workers or
 unless SIGCHLD has its default disposition without `SA_NOCLDWAIT`, then `posix_spawn`s
 `[exe, arg]`. The worker gets the two pipes on 0 and 1, `/dev/null` on 2, an empty
@@ -300,7 +302,7 @@ unavailable, not that a leaf is alive.
   unavailable, and the log says the lock is held. Only a busy lock is retried: any other failure
   to take or keep it closes the file, which frees the lock, leaves helpers unavailable for this
   start, and drops every registered start unrun. Drawing replay opens no gate.
-  When enabled, `HoldClient::start_when_open` hands the screen worker's client to the brain's seat
+  `HoldClient::start_when_open`, behind `DISPLAY_CAPTURE`, hands the screen worker's client to the brain's seat
   (`Brain::screen_seat`); the connection's loop attaches it and sends the screen offer again,
   since the first offer can go out before the gate opens.
   An enabled speech start registers only after ordinary admission, never during erase

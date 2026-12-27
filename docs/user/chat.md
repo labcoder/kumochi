@@ -175,7 +175,7 @@ safely stays code, and so do all diagrams on a Mac.
 
 ## Include your screen
 
-On Windows, the screen button beside the model's name sends one screenshot with your next typed
+The screen button beside the model's name sends one screenshot with your next typed
 message. Press it, and a **Your screen** tag shows above your words; hover over the tag to see which
 model the screenshot goes to. Press the button again, or **×** on the tag, to take it off. The button
 itself takes no picture. Kumochi takes one when you send, of the display your pointer is on.
@@ -199,10 +199,13 @@ If the model or account changes before you send, your screen comes off the messa
 Send then sends the words alone. Clearing Kumo's chat does the same to a message you're writing there.
 It leaves your screen on a message in any other chat; press **×** on the tag to take it off. If
 Kumochi can't take a screenshot, it sends nothing and keeps your words. Unless you stopped the
-message yourself, a message tells you when Kumochi detects that the display changed. If you press Esc
+message yourself, a message tells you when Kumochi detects that the display changed or, on a Mac,
+that it is mirrored. If you press Esc
 before the message goes, nothing is sent, and your words and the tag stay. If you typed something else,
 attached an image or moved to another chat before the words came back, the tag comes off and a line
 says so. If another task is working, stop it first; the tag stays then too.
 
 The button is off, and hovering over it says why, while an image is attached, the model can't take
 screenshots, Chat is open as a window, Kumochi isn't ready yet, or your screen setting isn't saved.
+On a Mac, it's also off until you allow Screen Recording and Input Monitoring in System Settings; if
+you allowed Input Monitoring while Kumochi was open, quit and reopen Kumochi.

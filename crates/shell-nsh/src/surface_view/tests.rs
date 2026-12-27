@@ -743,9 +743,6 @@ fn a_cards_route_answers_every_entry_and_outlives_its_content() {
     ));
 }
 
-/// H1: the box's Stop resolves its route first. With no visit to go with it does nothing: its
-/// hold keeps its input and nothing is posted. Control: once a visit shows, the same press revokes
-/// the hold's input and is posted with that visit. Mutation: revoke before the route is resolved.
 /// A reused panel can take focus before its host is admitted: the button's look has no visit to
 /// go with and is dropped, and the visit that follows mounts nothing and moves no focus. So the
 /// pump reads Screen Recording as that visit starts to show the button, once, without asking.
@@ -792,6 +789,9 @@ fn a_visit_that_starts_after_its_panel_took_focus_reads_screen_recording_once() 
     ));
 }
 
+/// H1: the box's Stop resolves its route first. With no visit to go with it does nothing: its
+/// hold keeps its input and nothing is posted. Control: once a visit shows, the same press revokes
+/// the hold's input and is posted with that visit. Mutation: revoke before the route is resolved.
 #[test]
 fn a_stop_with_no_visit_revokes_nothing_and_posts_nothing() {
     use kumochi_protocol::message::GestureId;

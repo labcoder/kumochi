@@ -134,12 +134,16 @@ pub(crate) fn quit_keeps_windows(defaults: &NSUserDefaults) -> bool {
 impl Host for Mac {
     const DELETE_EVERYTHING: bool = !constants::SCOPED_GATE;
 
-    /// The dock's window, plain Esc, drawings and the dock's keys, which only an edition `start`
-    /// admits reaches. Keys whose tap is refused, as without Input Monitoring, tell the pump
-    /// `KeysLost`. The pump fails the screen watch until the Pointer role is wired,
-    /// with the capture's switches.
-    const REPORT: Report =
-        Report::wired(&[Role::Surfaces, Role::Escape, Role::Drawing, Role::Keys]);
+    /// The dock's window, plain Esc, drawings, the dock's keys and the pointer with the screen
+    /// watch's sources, which only an edition `start` admits reaches. Keys whose tap is refused,
+    /// as without Input Monitoring, tell the pump `KeysLost`.
+    const REPORT: Report = Report::wired(&[
+        Role::Surfaces,
+        Role::Escape,
+        Role::Drawing,
+        Role::Keys,
+        Role::Pointer,
+    ]);
 
     /// The slot, which first touch fills later.
     type Held = Hold;
@@ -612,7 +616,7 @@ mod tests {
     }
 
     #[test]
-    fn the_docks_window_plain_escape_drawings_and_keys_are_wired_and_nothing_else() {
+    fn the_docks_window_plain_escape_drawings_keys_and_pointer_are_wired_and_nothing_else() {
         use kumochi_shell_core::presence::role::{Capability, Reason};
         let roles = [
             Role::Surfaces,
@@ -628,7 +632,7 @@ mod tests {
             Capability::Available,
             Capability::Unavailable(Reason::NoBackend),
         );
-        assert_eq!(roles, [wired, wired, wired, wired, none, none, none]);
+        assert_eq!(roles, [wired, wired, wired, wired, wired, none, none]);
     }
 
     #[test]

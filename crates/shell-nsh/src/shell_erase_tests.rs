@@ -199,10 +199,8 @@ fn welcome_and_privacy_agree_on_whether_a_talk_hold_can_share_the_screen() {
         (false, Some(true), save_only),
         (true, Some(false), save_only),
         (true, Some(true), capable),
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         (true, None, capable),
-        #[cfg(target_os = "macos")]
-        (true, None, save_only),
     ] {
         let (link, heard) = recording();
         let mut shell = if drawing {
@@ -763,7 +761,7 @@ fn welcome_with_grant_rows_records_permissions_without_waiting_for_access() {
 
     let (link, heard) = recording();
     let mut shell = Shell::new(link);
-    shell.grants = Grants::new(&[Grant::Keys]);
+    shell.grants = Grants::new(&[Grant::Keys, Grant::Screen]);
     connect(&mut shell, 1);
     let LinkEvent::Settings { mut view, .. } = fresh(1) else {
         unreachable!("fixture settings");

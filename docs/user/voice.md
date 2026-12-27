@@ -168,7 +168,7 @@ doesn't if you opened Chat, a task or the window first.
 
 ## Showing your screen
 
-On Windows, while **Kumo can see what you see** is on in **Settings → Privacy** (the switch carries your
+While **Kumo can see what you see** is on in **Settings → Privacy** (the switch carries your
 assistant's name), a hold to talk also sends your model one screenshot: the screen your pointer
 is on, as it is at the moment you let go of the shortcut, shrunk to fit 1280 by 720 before it
 goes. Everything visible on that screen is in the screenshot, including passwords,
@@ -178,8 +178,15 @@ The setting is only for holds: with it off, you can still
 [include your screen](chat.md#include-your-screen) in a message you type.
 The setting starts on, unless you had turned off the earlier setting that shared one window.
 
+On a Mac, macOS must also allow Kumochi under **Screen Recording**. Its row is in
+**Settings → Privacy** and in Welcome, and only pressing **Allow** there asks macOS: a hold or a
+message never does. Until it's allowed, a hold still sends your words, and the peek says
+"Screen not included: Kumochi isn't allowed to record the screen". The Mac also needs
+[Input Monitoring](shortcut.md), which the talk shortcut already uses.
+
 Three things are left out: Kumochi's own dock and panels; windows of apps that ask Windows to
-keep them out of screenshots, which show blank; and some videos, which show black.
+keep them out of screenshots, which show blank; and some videos, which show black. On a Mac,
+Kumochi's own windows are left out. Don't count on anything else being left out.
 
 If you move the pointer while you hold, Kumochi draws its path on your screen as a pink line,
 and the model gets the same line on its screenshot. A pointer that stays put draws nothing. The
@@ -210,7 +217,7 @@ setting off, or in a task that uses its own model, is noticed later and may leav
 
 A hold says nothing more about the screenshot while you hold, unless the model doesn't support
 screenshots: then the peek says so from the start. If the screenshot couldn't be included, the peek says why: the screen wasn't ready, the display changed, the
-display is mirrored and can't be captured yet, the screenshot was too large, the model doesn't support screenshots, or you turned the setting off
+display is mirrored and can't be captured yet, the screenshot was too large, Kumochi isn't allowed to record the screen, the model doesn't support screenshots, or you turned the setting off
 during the hold. Turning the setting off while a screenshot is waiting to be sent withdraws it.
 
 In chat history, a small screen icon under your message means a screenshot may have gone with it.

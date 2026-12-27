@@ -7,8 +7,9 @@ names are optional; press Enter or leave the field to save an edit. **Connect** 
 sign in with ChatGPT or Claude Code, or continue without one; a sign-in you start there keeps
 running when you continue; **Finish later** cancels it only while the page is still **Connect**.
 On Mac, **Permissions** shows whether Input Monitoring is allowed so the talk shortcut can
-work while you're in another app. You can **Continue** without allowing it and come back to
-the grant in Settings. On Windows, microphone privacy stays on **Voice**.
+work while you're in another app, and whether Screen Recording is allowed so a hold or a message
+can include a screenshot. You can **Continue** without allowing either and come back to
+them in Settings. On Windows, microphone privacy stays on **Voice**.
 **Voice** lets you choose how
 you talk with Kumo: **Use voice**, the microphone, **Speak answers aloud**, a sample (once
 spoken replies are installed) and when to free memory. Press **Check microphone** to see Kumo's

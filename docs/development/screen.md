@@ -412,9 +412,9 @@ sequenceDiagram
 
 ## macOS Screen Recording consent
 
-Built but not shown: the Screen Recording row in Settings › Privacy and Welcome › Permissions
-exists only while the shell's build captures displays (`CAPTURES_DISPLAYS`), which the Mac's
-doesn't yet. It is a row of the permissions machine ([permissions.md](permissions.md)), and
+The Screen Recording row in Settings › Privacy and Welcome › Permissions exists only while the
+shell's build captures displays (`CAPTURES_DISPLAYS`), as the Mac's does. It is a row of the
+permissions machine ([permissions.md](permissions.md)), and
 its consent rules are that machine's:
 
 - **Kumochi says why first, in its own window.** The row names the permission and what it's for.
@@ -788,7 +788,7 @@ a real page is measured.
 
 `screen/client.rs` is the brain's side of the worker's loop, for one frame: a hold's, or a typed
 message's. On Windows the brain starts its one screen worker with `HoldClient::start` as it
-starts, and gives the client to screen holds. A Mac build that captures displays registers the
+starts, and gives the client to screen holds. The Mac registers the
 start with the helpers' gate instead (`HoldClient::start_when_open`), so the client can arrive
 after the brain is serving: it comes through the brain's seat, and the offer is sent again
 then. A
