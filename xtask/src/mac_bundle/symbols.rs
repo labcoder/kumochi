@@ -3,7 +3,7 @@ use std::process::Command;
 
 use anyhow::{Context as _, Result, ensure};
 
-use super::{BRAIN_EXE, SIGN_WAIT, bounded, command};
+use super::{BRAIN_EXE, SHELL_EXE, SIGN_WAIT, bounded, command};
 
 pub(super) fn archive(
     dir: &Path,
@@ -11,6 +11,11 @@ pub(super) fn archive(
     shell: &Path,
     brain: &Path,
 ) -> Result<()> {
+    crate::release_paths::check(
+        &shell.join("Contents/MacOS").join(SHELL_EXE),
+        &brain.join("Contents/MacOS").join(BRAIN_EXE),
+        &shell.join("Contents/Resources"),
+    )?;
     let images = built.into_iter().map(|(name, path)| {
         let app = if name == BRAIN_EXE { brain } else { shell };
         (path, app.join("Contents/MacOS").join(name))

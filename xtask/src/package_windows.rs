@@ -83,6 +83,8 @@ fn package(root: &Path, output: &Path) -> Result<Sizes> {
         .current_dir(root)
         .args(shipped.args())
         .args(crate::symbols::PROFILE)
+        .arg("--config")
+        .arg(crate::release_paths::config(root)?)
         .arg("--target-dir")
         .arg(&cache)
         .status()
@@ -90,6 +92,7 @@ fn package(root: &Path, output: &Path) -> Result<Sizes> {
     ensure!(status.success(), "Windows release build failed: {status}");
     let images = cache.join(TARGET).join("release");
     let staged = stage(&images, root, output)?;
+    crate::release_paths::check(&output.join(SHELL_EXE), &output.join(BRAIN_EXE), output)?;
     let dumpbin = dumpbin()?;
     for (_, name) in IMAGES {
         let listing = Command::new(&dumpbin)
@@ -122,6 +125,7 @@ fn package(root: &Path, output: &Path) -> Result<Sizes> {
         .status()
         .context("running the NSIS compiler")?;
     ensure!(status.success(), "NSIS compiler failed: {status}");
+    crate::release_paths::check_file(&output.join(&installer))?;
     Ok(Sizes {
         setup: fs::metadata(output.join(installer))?.len(),
         installed: staged,

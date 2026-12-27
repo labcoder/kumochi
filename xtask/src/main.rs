@@ -31,6 +31,8 @@ mod notices;
 mod package_windows;
 #[cfg(windows)]
 mod platform;
+#[cfg(any(windows, target_os = "macos"))]
+mod release_paths;
 #[cfg(test)]
 mod scratch;
 #[cfg(windows)]
