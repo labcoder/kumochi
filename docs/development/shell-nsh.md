@@ -5235,9 +5235,11 @@ check where AppKit remembers the last folder and cover any app-owned record in D
 
 Switching apps doesn't dismiss Chat while it has a sheet. Hiding or closing the owner, stopping
 the surface or revoking the pick asks the main thread to end the sheet with Cancel. A late choice
-is discarded. The entry stays until completion so another close can try again. AppKit can call
-the handler while the sheet is still visible: it orders the sheet out and checks it has detached
-before hiding or closing the owner. Showing the owner again cancels a pending hide, not a close.
+is discarded. The handler reads a valid choice before ordering the sheet out. If the sheet is
+still attached, the request stays live and the main queue checks again on its next turn.
+Another close can try again. A close that finds the sheet already gone, even without a reply
+from AppKit, retires the pick as cancelled and runs the pending window action. Showing the
+owner again cancels a pending hide, not a close.
 If AppKit ignores the request, Chat stays on screen so the person can dismiss the sheet and
 reopen Chat; Quit doesn't wait for completion.
 

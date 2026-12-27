@@ -33,7 +33,7 @@ use objc2::{
 use objc2_app_kit::{NSApplication, NSWindow, NSWorkspace};
 use objc2_foundation::{NSArray, NSError, NSString, NSURL};
 
-use crate::surface::Surface;
+use crate::{panels, surface::Surface};
 
 /// Carries out request `id`.
 pub(crate) fn request(surface: &Rc<Surface>, id: u32, request: &FileRequest) {
@@ -218,31 +218,47 @@ fn pick_owned(surface: &Surface, ticket: &PickTicket) {
     if control.revoked() {
         return running.finish(Ok(None));
     }
-    let Ok(chosen) = panel.clone().downcast::<NSWindow>() else {
+    if panel.downcast_ref::<NSWindow>().is_none() {
         return running.finish(Err(String::new()));
-    };
-    let once = Cell::new(Some(running));
+    }
+    let answered = Cell::new(false);
     let pick = control.clone();
     let handler = RcBlock::new(move |response: isize| {
-        let Some(running) = once.take() else { return };
-        chosen.orderOut(None);
-        if chosen.sheetParent().is_some() {
+        if answered.replace(true) {
             return;
         }
-        let ours = crate::panels::finished(&chosen) && !pick.revoked();
-        let answer = owned_answer(ours, response, || {
-            // SAFETY: this single-file NSOpenPanel completed on the main thread.
-            unsafe { msg_send![&chosen, URL] }
-        });
-        running.finish(answer);
+        let Some((chosen, ours)) = panels::current(&pick) else {
+            return;
+        };
+        let answer = sheet_reply(
+            response,
+            ours && !pick.revoked(),
+            || {
+                // SAFETY: this single-file NSOpenPanel completed on the main thread.
+                unsafe { msg_send![&chosen, URL] }
+            },
+            || chosen.orderOut(None),
+        );
+        panels::answered(&pick, answer);
     });
-    crate::panels::track(surface, &panel, Some((control, owner.clone())));
+    panels::track(surface, &panel, Some((control, owner.clone(), running)));
     // SAFETY: the originating window and panel are live on the main thread; AppKit copies the block.
     unsafe {
         let _: () =
             msg_send![&panel, beginSheetModalForWindow: &*owner, completionHandler: &*handler];
     }
-    crate::panels::presented(&panel);
+    panels::presented(&panel);
+}
+
+fn sheet_reply(
+    response: isize,
+    ours: bool,
+    selected: impl FnOnce() -> Option<Retained<NSURL>>,
+    order_out: impl FnOnce(),
+) -> panels::Reply {
+    let answer = owned_answer(ours, response, selected);
+    order_out();
+    answer
 }
 
 fn owned_answer(
@@ -462,6 +478,24 @@ pub(crate) fn web_open_panel(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_chosen_url_is_read_before_ordering_the_panel_out() {
+        let visible = Cell::new(true);
+        let answer = sheet_reply(
+            1,
+            true,
+            || {
+                visible
+                    .get()
+                    .then(|| NSURL::URLWithString(&NSString::from_str("file:///chosen.png")))
+                    .flatten()
+            },
+            || visible.set(false),
+        );
+        assert_eq!(answer, Ok(Some(PathBuf::from("/chosen.png"))));
+        assert!(!visible.get());
+    }
 
     #[test]
     fn dismissal_or_owner_loss_never_asks_for_the_selection() {
