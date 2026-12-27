@@ -446,8 +446,8 @@ impl Coordinator {
     }
 
     pub(super) fn carry_reply_text(current: &mut Run, delta: &str, effects: &mut Vec<Effect>) {
-        answering(current, effects);
         if !delta.is_empty() {
+            answering(current, effects);
             super::speech::first_reply_text(current, effects);
             current.progress.delivered_bytes += delta.len();
         }
