@@ -232,8 +232,8 @@ fn the_most_and_largest_images_go_in_order_after_their_labels() {
             json!({ "type": "message", "role": "user", "content": format!("Image {}:", at + 1) });
         assert_eq!(items[1 + 2 * at], label);
         let url = items[2 + 2 * at]["content"][0]["image_url"].as_str();
-        let len = "data:image/jpeg;base64,".len() + crate::context::MAX_IMAGE_BASE64 - at * 4;
-        assert_eq!(url.map(str::len), Some(len), "{at}");
+        let whole = jpeg(crate::screen::JPEG_CAP - at * 3).data_url();
+        assert!(url == Some(whole.as_str()), "image {at}");
     }
     assert!(crate::connections::model::ResponsesBody::new(&sent).is_ok());
 }

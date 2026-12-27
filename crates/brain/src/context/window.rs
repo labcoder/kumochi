@@ -139,6 +139,16 @@ mod tests {
                 "{reported} {pictures}"
             );
         }
+        let draw = Window::of(None).limits().draw.expect("compact draw");
+        let least = tool_bytes(&draw) * 2 + 2 * 768 * 3;
+        for (bound, draws) in [(least - 1, false), (least, true)] {
+            let limits = Limits {
+                bound,
+                pictures: 2,
+                ..Window::of(None).limits()
+            };
+            assert_eq!(limits.beside_pictures().draw.is_some(), draws, "{bound}");
+        }
     }
 
     #[test]

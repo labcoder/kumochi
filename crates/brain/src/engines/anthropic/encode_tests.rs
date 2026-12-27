@@ -1393,8 +1393,8 @@ fn a_tool_round_keeps_its_picture_once_and_only_while_pictures_are_on() {
 #[test]
 fn several_pictures_go_in_order_each_after_its_label_and_go_again() {
     let images = [64, 65, 66].map(sealed);
-    let mut input = vec![message(Role::User, "look")];
-    let mut content = vec![json!({"type": "text", "text": "look"})];
+    let mut input = vec![message(Role::User, "lóók 👀")];
+    let mut content = vec![json!({"type": "text", "text": "lóók 👀"})];
     for (at, image) in images.iter().enumerate() {
         let label = format!("Image {}:", at + 1);
         content.push(json!({"type": "text", "text": label}));

@@ -32,9 +32,12 @@ use crate::store::StoreError;
 
 /// The request's hard size bound [guess]. With images, it bounds everything but their bytes.
 pub(crate) const BOUND: usize = 512 * 1024;
-/// What a build may fill of it: the rest is for the lines about the turn's screen or images, which
-/// are added once the request is built.
-pub(crate) const BUILD_BOUND: usize = BOUND - 1024;
+/// What a build may fill of it for a turn with `pictures`: several leave 1 KiB for their labels and
+/// line, which are added once the request is built. One leaves nothing, so that no message is refused
+/// for it.
+pub(crate) const fn build_bound(pictures: usize) -> usize {
+    if pictures > 1 { BOUND - 1024 } else { BOUND }
+}
 /// The whole body's ceiling, images included: the transport's.
 pub(crate) const BODY_CEILING: usize = MAX_REQUEST_BYTES;
 /// The largest image's base64, on every route.

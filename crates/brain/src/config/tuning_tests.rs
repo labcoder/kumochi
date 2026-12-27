@@ -118,6 +118,7 @@ fn a_send_gets_more_time_only_for_what_is_over_one_largest_image() {
     for (bytes, seconds) in [
         (0, 10),
         (one, 10),
+        (one + MAX_IMAGE_BASE64 / 3, 13),
         (one + MAX_IMAGE_BASE64, 19),
         (one + 4 * MAX_IMAGE_BASE64, 46),
     ] {
@@ -169,6 +170,11 @@ fn model_and_run_values_default_to_the_built_in_constants_and_keep_their_rules()
     assert_eq!(
         ModelTuning::from_table(&table(further)).send_image,
         Duration::from_secs(9)
+    );
+    let shorter = "[tuning.model]\nsend_image_s = 4";
+    assert_eq!(
+        ModelTuning::from_table(&table(shorter)).send_image,
+        Duration::from_secs(4)
     );
     let quiet = "[tuning.model]\nidle_s = 200\ncontent_idle_s = 150";
     assert_eq!(

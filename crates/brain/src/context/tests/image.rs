@@ -4,8 +4,8 @@ use kumochi_protocol::message::{ConnectionKind, Effort, ModelChoice, ModelSlug, 
 
 use crate::context::bound::request_bytes;
 use crate::context::{
-    Attached, BUILD_BOUND, Geometry, ImageRefused, InputItem, Jpeg, ModelRequest, NoCanvas, Role,
-    Screen,
+    Attached, Geometry, ImageRefused, InputItem, Jpeg, ModelRequest, NoCanvas, Role, Screen,
+    build_bound,
 };
 use crate::test_support::SENTINEL;
 
@@ -35,31 +35,21 @@ fn request(connection: Option<ConnectionKind>, input: Vec<InputItem>) -> ModelRe
     }
 }
 
-/// The fullest request the builder makes still goes once the lines about its pictures are added, for
-/// the most and largest images and for a screenshot. Mutation: let a build fill the whole bound.
+/// The fullest request the builder makes for several images still goes once their labels and line are
+/// added. Mutation: let that build fill the whole bound.
 #[test]
-fn the_fullest_build_has_room_for_the_lines_about_its_pictures() {
+fn the_fullest_build_has_room_for_the_lines_about_several_images() {
     let mut bytes = SOI.to_vec();
     bytes.resize(crate::screen::JPEG_CAP, 0x42);
     let largest = jpeg(&bytes);
-    let ink = crate::screen::InkBounds {
-        left: 1000,
-        top: 1000,
-        right: 1200,
-        bottom: 1200,
-        focus: [1100, 1100],
-    };
-    let most = kumochi_protocol::message::MAX_IMAGES;
-    for screen in [
-        Screen::Images(vec![largest.clone(); most]),
-        Screen::Picture(largest, Some(ink), Geometry::FIXTURE),
-    ] {
+    for count in [2, kumochi_protocol::message::MAX_IMAGES] {
+        let screen = Screen::Images(vec![largest.clone(); count]);
         let mut full = request(Some(ConnectionKind::ChatGpt), vec![message(Role::User, "")]);
-        let room = BUILD_BOUND - request_bytes(&full);
+        let room = build_bound(count) - request_bytes(&full);
         full.input = vec![message(Role::User, &"a".repeat(room))];
-        assert_eq!(request_bytes(&full), BUILD_BOUND);
+        assert_eq!(request_bytes(&full), build_bound(count));
         (full.add_screen(&screen, true, Attached::Typed)).expect("added");
-        assert!(crate::engines::responses::body(&full).is_ok(), "{screen:?}");
+        assert!(crate::engines::responses::body(&full).is_ok(), "{count}");
     }
 }
 
@@ -119,7 +109,7 @@ fn an_image_goes_right_after_the_newest_user_message() {
 /// Mutations: insert the images last first; number them from the end; give them the one-image line.
 #[test]
 fn attached_images_keep_their_order_and_numbers_between_the_message_and_their_line() {
-    let images = [1, 2, 3].map(|at| jpeg(&[0xFF, 0xD8, 0xFF, at]));
+    let images = [1, 2, 3, 4, 5].map(|at| jpeg(&[0xFF, 0xD8, 0xFF, at]));
     let mut request = request(
         Some(ConnectionKind::ChatGpt),
         vec![message(Role::User, "now"), message(Role::Developer, "note")],
@@ -128,7 +118,7 @@ fn attached_images_keep_their_order_and_numbers_between_the_message_and_their_li
         .add_screen(&Screen::Images(images.to_vec()), true, Attached::Typed)
         .expect("added");
     let [said, shown @ .., line, note] = &request.input[..] else {
-        panic!("three images and a line: {:?}", request.input);
+        panic!("the images and a line: {:?}", request.input);
     };
     assert_eq!(said, &message(Role::User, "now"));
     let expected: Vec<_> = (images.into_iter().zip(1..))
@@ -143,7 +133,7 @@ fn attached_images_keep_their_order_and_numbers_between_the_message_and_their_li
     };
     assert_eq!(*role, Role::Developer);
     assert!(
-        text.starts_with("The 3 images are ones the user attached"),
+        text.starts_with("The 5 images are ones the user attached"),
         "{text}"
     );
     assert_eq!(note, &message(Role::Developer, "note"));

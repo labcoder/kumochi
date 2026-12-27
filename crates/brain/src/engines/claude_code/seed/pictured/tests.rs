@@ -102,7 +102,8 @@ fn several_images_go_in_order_each_after_its_label() {
             shown("/9j/AAEC"),
         ]
     );
-    assert_eq!(blocks.len(), 7);
+    let note = blocks[6]["text"].as_str().expect("the note");
+    assert!(blocks.len() == 7 && note.contains("Two."), "{note}");
 }
 
 #[test]

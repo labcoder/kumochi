@@ -282,7 +282,9 @@ sequenceDiagram
 - **Held deletes.** A delete whose thread an unsettled lease carries waits in `deleting` with no
   writer op. It goes out once, in the order accepted, when no lease carries it.
 - **Deadline.** A lease that hasn't settled within `send_lease_s` (default 15 s) after its grant,
-  and `SEND_IMAGE` (9 s) more for each picture after the first, fails closed: its held deletes are refused with `NotHidden`, and so is any later delete of its sources; its run fails
+  and `SEND_IMAGE` (9 s) more for each picture its own request carries after the first, in every
+  round, fails closed: its held deletes are refused with `NotHidden`, and so is any later delete of
+  its sources; its run fails
   as `failed(engine)`; and nothing is granted again until the brain restarts. A late settlement
   settles only the picture its lease carried, and every fence stays. A delete is never released
   because time ran out.
@@ -429,9 +431,9 @@ second one:
 ## The bound
 
 A request is held to 512 KiB [guess], counted as its JSON body would be: every string escaped,
-plus a fixed allowance for each item's and the body's own fields. A cloud build fills 1 KiB less
-(`BUILD_BOUND`), which leaves room for the lines about the turn's screen or images, added once the
-request is built. 13a checks the serialised body again. The current run, the summary, the instructions and the tools must fit. If they don't, the
+plus a fixed allowance for each item's and the body's own fields. A cloud build for a turn with
+several images fills 1 KiB less (`build_bound`), which leaves room for their labels and line, added
+once the request is built. 13a checks the serialised body again. The current run, the summary, the instructions and the tools must fit. If they don't, the
 build ends with `BuildError::TooLarge`. When the current run fits without the summary, the run
 rewrites the summary inline once ([Compaction](#compaction)); otherwise, or when that doesn't
 help, the run ends as `failed(budget)` rather than send (shortcut: the shell shows the generic
@@ -533,6 +535,8 @@ the turn's. Known limits:
   comes from the body's size (`ModelTuning::send_time`): 10 s covers the fullest text and one largest
   image, and what's over that adds 9 s for each largest image's worth. Stop ends an upload at any
   point.
+- **The line about a screen or one image isn't counted in the 512 KiB bound.** A request built within
+  its few hundred bytes of the bound is refused at send, which fails the run rather than sending more.
 - **A held run has no Retry.** The shell retries a failed run by resending its text as a new
   typed turn, which the brain can't tell from a fresh one, so it offers Retry only for typed runs.
   A Retry for a held run would have to name the run it retries and fail with `ScreenUnavailable`

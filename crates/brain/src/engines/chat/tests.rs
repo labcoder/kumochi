@@ -154,12 +154,13 @@ fn a_screens_lines_join_their_user_message_as_notes() {
 #[test]
 fn several_pictures_join_their_user_message_each_after_its_label() {
     let label = |at| InputItem::ImageLabel(format!("Image {at}:"));
+    let other = Jpeg::sealed(Zeroizing::new(vec![0xFF, 0xD8, 0xFF, 1]), [8, 8], None);
     let pictured = encoded(vec![
         said(Role::User, "Look"),
         label(1),
         InputItem::Image(picture()),
         label(2),
-        InputItem::Image(picture()),
+        InputItem::Image(other),
         said(Role::Developer, "Two."),
     ]);
     assert_eq!(
@@ -168,7 +169,7 @@ fn several_pictures_join_their_user_message_each_after_its_label() {
             r#"{"model":"local-model","messages":[{"role":"system","content":"Be brief."},"#,
             r#"{"role":"user","content":[{"type":"text","text":"Look\n\nKumochi note:\nTwo."},"#,
             r#"{"type":"text","text":"Image 1:"},{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,/9j/"}},"#,
-            r#"{"type":"text","text":"Image 2:"},{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,/9j/"}}]}],"max_tokens":4096,"stream":true}"#,
+            r#"{"type":"text","text":"Image 2:"},{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,/9j/AQ=="}}]}],"max_tokens":4096,"stream":true}"#,
         ))
     );
 }

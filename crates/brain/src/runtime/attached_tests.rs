@@ -251,12 +251,17 @@ async fn an_attached_turn_reaches_its_model_with_its_images() {
     let scratch = Scratch::new("attached-served");
     let (seen, mut requests) = tokio::sync::mpsc::unbounded_channel();
     let mut brain = seeing(&scratch, super::holds::Requested(seen));
-    let images = [(40, 30), (24, 56)].map(|(w, h)| test_support::sealed_jpeg(w, h));
+    let sizes = [[40, 30], [24, 56], [8, 16], [16, 8], [32, 32]];
+    let images = sizes.map(|[w, h]| test_support::sealed_jpeg(w, h));
     let ((control, data), mut shell) = duplex();
     let mut tap = Tap::from_env();
     let client = async {
         assert_eq!(shell.scenes().await, []);
-        send(&mut shell, attached_turn(&[&images[0], &images[1]])).await;
+        send(
+            &mut shell,
+            attached_turn(&images.each_ref().map(Vec::as_slice)),
+        )
+        .await;
         run_ends(&mut shell).await;
         drop(shell);
     };
@@ -278,12 +283,10 @@ async fn an_attached_turn_reaches_its_model_with_its_images() {
             _ => None,
         })
         .collect();
-    assert_eq!(
-        got,
-        [(&images[0][..], [40, 30]), (&images[1][..], [24, 56])]
-    );
+    let whole: Vec<_> = images.iter().map(Vec::as_slice).zip(sizes).collect();
+    assert_eq!(got, whole);
     let mut args = fluent_bundle::FluentArgs::new();
-    args.set("count", 2);
+    args.set("count", images.len());
     let line = crate::context::localized_line("images-attached", Some(&args)).unwrap();
     let lines: Vec<_> = request
         .request

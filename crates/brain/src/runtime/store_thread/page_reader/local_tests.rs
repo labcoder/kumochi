@@ -8,7 +8,8 @@ use kumochi_protocol::message::{
 };
 
 use crate::config::tuning::ContextTuning;
-use crate::context::{ConnectionTag, InputItem, Origin, Role, Route, RunSnapshot};
+use crate::context::bound::request_bytes;
+use crate::context::{BOUND, ConnectionTag, InputItem, Origin, Role, Route, RunSnapshot};
 use crate::coordinator::{
     BuildContext, BuildKey, CompactContext, JobKey, JobKind, ReadJob, Unbuilt,
 };
@@ -206,6 +207,57 @@ fn the_same_task_on_a_cloud_route_builds_as_usual() {
         built.request.input.last(),
         Some(&message(Role::User, "second ask"))
     );
+}
+
+/// A cloud message may fill the whole bound with no picture or with one, as before several could go,
+/// and only several keep 1 KiB of it for the lines added once the request is built. Mutations:
+/// reserve it for every build; reserve it for one picture; reserve it for none.
+#[test]
+fn only_several_pictures_take_room_from_a_cloud_message() {
+    const HELD: usize = 1024;
+    for connection in [
+        ConnectionKind::ChatGpt,
+        ConnectionKind::AnthropicKey,
+        ConnectionKind::ClaudeCode,
+    ] {
+        let built = |words: usize, counts: &[usize]| -> Vec<_> {
+            let scratch = Scratch::new("page-cloud-pictures");
+            let mut store = Store::open(&scratch.db()).expect("store");
+            store.recover().expect("recovered");
+            store
+                .begin_turn(TASK, Some("task"), RunId(2), &"a".repeat(words))
+                .expect("turn");
+            store.set_model(TASK, Some(&on(connection))).expect("saved");
+            let side = store.side();
+            let read = |&pictures| {
+                let mut asked = build(control(), connection);
+                asked.pictures = pictures;
+                let built =
+                    super::context::read(Some(&side), asked, ContextTuning::default(), || ());
+                match built.result {
+                    Ok(built) => Some(request_bytes(&built.request)),
+                    Err(Unbuilt::TooLarge { room: None }) => None,
+                    Err(other) => panic!("{connection:?} {pictures}: {other:?}"),
+                }
+            };
+            counts.iter().map(read).collect()
+        };
+        let around = built(1, &[0])[0].expect("built") - 1;
+        let most = BOUND - around;
+        for (words, fits) in [
+            (most + 1, [false, false, false, false]),
+            (most, [true, true, false, false]),
+            (most - HELD + 1, [true, true, false, false]),
+            (most - HELD, [true, true, true, true]),
+        ] {
+            assert_eq!(
+                built(words, &[0, 1, 2, 5]),
+                fits.map(|fits| fits.then_some(around + words)),
+                "{connection:?} {}",
+                words + around
+            );
+        }
+    }
 }
 
 #[test]

@@ -394,7 +394,7 @@ impl Coordinator {
             });
         match sources {
             Some(sources) if !self.transport_failed => {
-                self.grant(SendKey::Job(key), sources, hold, None, effects);
+                self.grant(SendKey::Job(key), sources, hold, None, 0, effects);
             }
             _ => {
                 effects.push(Effect::Rebuild(SendKey::Job(key)));

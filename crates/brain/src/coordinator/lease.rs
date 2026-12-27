@@ -614,7 +614,8 @@ impl Coordinator {
             return;
         }
         // The request handed to the engine is judged, never the run's account of its screen.
-        let pictured = build.pictured();
+        let count = build.pictures();
+        let pictured = count > 0;
         if let Some(reason) = self.written_picture_lost() {
             effects.push(Effect::Rebuild(SendKey::Build(key)));
             self.fail_with(key.run, Failure::Engine, reason, effects)
@@ -726,7 +727,7 @@ impl Coordinator {
         {
             screen.told = true;
         }
-        self.grant(SendKey::Build(key), sources, hold, screen, effects);
+        self.grant(SendKey::Build(key), sources, hold, screen, count, effects);
         let lease = self.leases.last_mut().expect("just granted");
         lease.words = words;
         if revocable {
@@ -822,19 +823,19 @@ impl Coordinator {
         }
     }
 
-    /// Records a lease for `key` carrying `sources` and `screen`, grants it and arms its deadline:
-    /// the original held deadline or the configured send lease.
+    /// Records a lease for `key` carrying `sources`, grants it and arms its deadline: the original
+    /// held deadline, or the send lease for a body with `pictures`. `screen` is the picture history
+    /// is still to be told of, so a later round has `pictures` and no `screen`.
     pub(super) fn grant(
         &mut self,
         key: SendKey,
         sources: Vec<ThreadId>,
         hold: Option<Instant>,
         screen: Option<Carried>,
+        pictures: usize,
         effects: &mut Vec<Effect>,
     ) {
         let id = self.next_send(key);
-        let pictures = (screen.and_then(|_| self.current.live()?.screen()))
-            .map_or(0, crate::context::Screen::pictures);
         self.leases.push(Lease {
             id,
             sources,

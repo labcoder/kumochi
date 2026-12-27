@@ -316,6 +316,14 @@ fn before_any_grant_only_a_send_that_never_started_proves_not_sent() {
             EngineFailure::Stream(Responses::Request),
             Some(DeliveryProof::NotSent),
         ),
+        (
+            EngineFailure::Anthropic(crate::connections::anthropic::error::Failure::Request),
+            Some(DeliveryProof::NotSent),
+        ),
+        (
+            EngineFailure::Local(LocalFailure::Request),
+            Some(DeliveryProof::NotSent),
+        ),
         (responses(429, RejectionOrigin::Whole), None),
         (EngineFailure::Stream(Responses::Transport), None),
     ] {

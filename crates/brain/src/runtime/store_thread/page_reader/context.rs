@@ -6,7 +6,7 @@ use crate::context::build::{Turn, build};
 use crate::context::compact::{compaction, rewrite};
 use crate::context::local::build_local;
 use crate::context::window::Limits;
-use crate::context::{BUILD_BOUND, BuildError, Built, PictureRecipient, Route, Supplied};
+use crate::context::{BuildError, Built, PictureRecipient, Route, Supplied, build_bound};
 use crate::coordinator::{
     BuildContext, CompactBuilt, CompactContext, ContextBuilt, JobAsk, JobBuilt, JobKind, ReadJob,
     Unbuilt,
@@ -294,7 +294,13 @@ pub(super) fn read(
                         items: Vec::new(),
                         drawings,
                     };
-                    Ok(build(read, &snapshot, turn, supplied, BUILD_BOUND))
+                    Ok(build(
+                        read,
+                        &snapshot,
+                        turn,
+                        supplied,
+                        build_bound(pictures),
+                    ))
                 })
                 .map_err(StoreError::from)?
         })

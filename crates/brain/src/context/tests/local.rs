@@ -670,11 +670,13 @@ fn pictures_push_out_older_turns_then_the_message_itself() {
     };
     let whole = beside(BOUND, 0).expect("built").request;
     let need = crate::context::bound::request_bytes(&whole);
-    let room = need + 5 * 768 * 3;
-    let fits = beside(room, 5).expect("fits");
-    assert_eq!((fits.request.input.len(), fits.left_out), (3, false));
-    let tight = beside(room - 1, 5).expect("the message fits");
-    assert_eq!((tight.request.input.len(), tight.left_out), (1, true));
+    for pictures in [1, 5] {
+        let room = need + pictures * 768 * 3;
+        let fits = beside(room, pictures).expect("fits");
+        assert_eq!((fits.request.input.len(), fits.left_out), (3, false));
+        let tight = beside(room - 1, pictures).expect("the message fits");
+        assert_eq!((tight.request.input.len(), tight.left_out), (1, true));
+    }
     assert!(matches!(
         beside(need, 5),
         Err(BuildError::TooLarge { room: None })
