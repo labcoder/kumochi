@@ -93,6 +93,9 @@ tag 23, and its optional text follows `warn_on_working_quit` in `SettingsView`. 
 ends the connection on the unknown tag rather than misreading it, and the matched-build
 handshake already refuses a mixed pair.
 
+NativeShell checks `Settings::help_error` to distinguish invalid or unsent instructions from a
+brain refusal. Only an unsent draft is retried when current settings arrive.
+
 The brain reads it with the names when a run starts, and `context::build` appends it to the
 instructions of every conversation request, as the person's own block, framed under the app's
 rules and closed before any rule the app appends after it. Every engine carries it because each

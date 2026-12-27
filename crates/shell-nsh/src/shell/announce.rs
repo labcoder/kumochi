@@ -11,7 +11,7 @@ use kumochi_shell_core::strings::Text;
 use super::{DockGeometry, Shell, copy};
 use crate::words::with_catalog;
 
-/// The status, never the task or connection detail, with a screen or unsaved-name notice; or
+/// The status, never the task or connection detail, with a screen or unsaved-settings notice; or
 /// a hold's reply. The weak witness is revoked
 /// as soon as the pump stops serving this opening or reply, including on quit before native
 /// teardown catches up.
@@ -176,7 +176,7 @@ impl PeekVoice {
         })
     }
 
-    /// A screen reason speaks once per hold, an unsaved name once per opening.
+    /// A screen reason speaks once per hold, a settings warning once per opening.
     pub(super) fn announce(
         &mut self,
         key: &copy::Key<'_>,
