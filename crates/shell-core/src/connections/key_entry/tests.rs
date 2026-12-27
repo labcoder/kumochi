@@ -449,6 +449,8 @@ fn a_disconnect_during_commit_cannot_discard_recovery_or_retarget_consent() {
 fn check_and_disconnect_wait_for_the_save_without_consuming_unchanged_consent() {
     for committed in [false, true] {
         let mut row = Row::new();
+        row.model.admit_key_paste();
+        let paste = row.action(ActionKind::PasteKey);
         let action = row.action(ActionKind::Disconnect);
         let check = row.action(ActionKind::Check);
         row.commit();
@@ -461,6 +463,7 @@ fn check_and_disconnect_wait_for_the_save_without_consuming_unchanged_consent() 
             row.model.rows(row.now)[Provider::ClaudeKey.index()].actions,
             []
         );
+        assert!(row.model.paste(&paste, row.now).is_none());
         if committed {
             row.snapshot(Some(5));
             assert!(!row.disconnect(&action));

@@ -280,7 +280,8 @@ Returning a valid draft starts Begin. Only its Ready can hand off the frame; onl
 can queue Commit. Changing the saved target, leaving the visit or cancelling retires work
 before Commit. Blur does not. Confirming Erase retires the draft before sending Erase, even
 if the brain then refuses it. After Commit is queued, closing the row can't undo the save.
-Check, Disconnect and removal retry wait for the save to settle or reach its deadline.
+Paste (including typed entry), Check, Disconnect and removal retry wait for the save to
+settle or reach its deadline.
 Disconnect still targets exactly the revision shown. A changed revision needs new consent.
 The model forgets a commit receipt as soon as its revision has been seen, even when a later
 snapshot already shows a different key or no key. Only snapshots establish Ready.

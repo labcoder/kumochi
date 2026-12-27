@@ -687,7 +687,7 @@ impl Connections {
     }
 
     fn pastes(&self) -> bool {
-        self.paste == PasteAdmission::Admitted && self.key.can_paste()
+        self.paste == PasteAdmission::Admitted && !self.entry_saving() && self.key.can_paste()
     }
 
     /// The row's current Paste, the one authority for both a paste and a typed key.
