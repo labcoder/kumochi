@@ -20,7 +20,7 @@ use kumochi_render::system_family;
 use kumochi_scene::theme::Theme;
 use kumochi_shell_core::grants::Effect;
 use kumochi_shell_core::input::shortcut::binding::Action;
-use kumochi_shell_core::link::LinkHandle;
+use kumochi_shell_core::link::{LinkHandle, LinkState};
 use kumochi_shell_core::platform::clipboard::KeyClipboardRead;
 use kumochi_shell_core::presence::kumo::{Mood, Motion};
 use kumochi_shell_core::presence::surface::{Failure, Op, Outcome};
@@ -41,13 +41,14 @@ use nsh_core::element::{
     Scope, Signal, blocking, computed, dark, effect, element_ref, global, native, open_path, px,
     reduce_motion, run_on_main_thread, signal, spawn, timer, timer_until,
 };
+use nsh_core::file_dialog::PickControl;
 use nsh_core::storage::Storage;
 
 use crate::drawing::{Drawings, text_profiles};
 use crate::launch::Launch;
 use crate::platform::backstop::{Backstop, Order};
 use crate::platform::capture::{Answer, Ask, Held, Reply};
-use crate::platform::chat_view::LINK_SCHEMES;
+use crate::platform::chat_view::{Conversation, LINK_SCHEMES};
 use crate::platform::erase::{self as erase_view, Page, Press, Screen};
 use crate::platform::grant_helper::Helper as GrantHelper;
 use crate::platform::grants_view;
@@ -515,12 +516,7 @@ impl Component for EmptyApp {
                     conversation.hush();
                 }
                 Next::Screen(next) => {
-                    if super::erase::inert(next.status)
-                        && let Some(control) = picker.take()
-                    {
-                        control.cancel();
-                    }
-                    conversation.erase_status(next.status);
+                    picture_screen(&next, &mut picker, conversation);
                     show(next);
                 }
                 Next::Connections(next) => {
@@ -702,6 +698,21 @@ impl AppWindow {
             self.admitted.set(true);
         }
         self.admitted.get().then(|| (state, self.window.clone()))
+    }
+}
+
+pub(super) fn picture_screen(
+    screen: &Screen,
+    picker: &mut Option<PickControl>,
+    conversation: Conversation,
+) {
+    if erase_view::inert(screen.status)
+        && let Some(control) = picker.take()
+    {
+        control.cancel();
+    }
+    if screen.link != LinkState::Restarting {
+        conversation.erase_status(screen.status);
     }
 }
 

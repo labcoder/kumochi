@@ -112,10 +112,11 @@ impl SessionLock {
     }
 
     pub(super) fn check_pictures(&self) -> Result<(), super::Untrusted> {
-        if let Guard::Erasing(lock, pictures) = &self.guard {
-            lock.check_pictures(pictures)?;
+        match &self.guard {
+            Guard::File(_) => Ok(()),
+            Guard::Lent(_) => Err(super::Untrusted::Unsafe),
+            Guard::Erasing(lock, pictures) => lock.check_pictures(pictures),
         }
-        Ok(())
     }
 
     #[cfg_attr(

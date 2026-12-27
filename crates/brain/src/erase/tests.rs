@@ -398,7 +398,7 @@ fn resume_held_keep(lock: &Arc<SessionLock>, part: VoicePart) {
     files.mark_len(KEEP_PROVED, 1).expect("fixture erase proof");
     assert_eq!(
         run(
-            lock,
+            &Arc::clone(lock).for_erase().expect("exclusive erase loan"),
             &Profile {
                 settings: Settings::Local,
                 claude: local.to_owned(),
@@ -446,7 +446,7 @@ fn a_product_move_mid_sweep_leaves_the_replacement_untouched_and_erase_owed() {
         }),
     );
     let result = super::run(
-        &profile,
+        &profile.for_erase().unwrap(),
         &Profile {
             settings: Settings::Local,
             claude: local.clone(),
@@ -479,6 +479,7 @@ fn the_picture_lock_guards_even_marker_only_retries_and_rejects_replacement() {
     let custody = crate::startup::custody::SessionCustody::bootstrap_at(support).unwrap();
     let profile = custody.lend_fixture().unwrap();
     EraseFiles(&profile).mark_len(REMOVE_PROVED, 8).unwrap();
+    assert!(EraseFiles(&profile).unmark(REMOVE_PROVED).is_err());
     let mut finalization = Finalization(Some((Models::Remove, 7)));
     let anchor = kumochi_storage::admit_support(support).unwrap();
     let share = || anchor.share_pictures(DATA_DIR);
@@ -529,7 +530,7 @@ fn maintenance_never_completes_with_content_in_its_held_session_lock() {
     mark_profile(&profile, Models::Remove).expect("record the erase");
     assert_eq!(
         super::run(
-            &profile,
+            &Arc::clone(&profile).for_erase().unwrap(),
             &Profile {
                 settings: Settings::Local,
                 claude: local.to_owned(),

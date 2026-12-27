@@ -3093,7 +3093,7 @@ next"
         use kumochi_protocol::message::EraseState;
         use kumochi_shell_core::runs::Models;
 
-        for picked in [false, true] {
+        for (picked, ready) in [(true, false), (true, true), (false, false)] {
             let mut opened = attaching();
             let id = choose(&mut opened).unwrap();
             let cancel = picked.then(|| {
@@ -3116,11 +3116,18 @@ next"
             shell.confirm_erase(opening + 1, Models::Keep);
             assert!(!shell.inert());
             assert!(cancel.as_ref().is_none_or(|cancel| !cancel.cancelled()));
+            if ready {
+                sealed(&mut opened, id);
+                assert_eq!(kumo_press(&mut opened), Press::Attached);
+            }
+            let shell = &mut opened.shell;
             shell.confirm_erase(opening, Models::Keep);
             assert!(shell.inert());
             shell.erase_screen();
             assert!(shell.owed.iter().any(|owed| matches!(owed, Owed::Next(Next::Screen(screen)) if crate::platform::erase::inert(screen.status))));
+            drop(opened.step());
             assert!(cancel.as_ref().is_none_or(attach::SealCancel::cancelled));
+            let shell = &mut opened.shell;
             assert_eq!(shell.picking_image(), !picked);
             let _ = shell.apply(LinkEvent::ProfileErase {
                 generation: 1,
@@ -3129,13 +3136,28 @@ next"
                 maintenance: false,
             });
             assert!(!shell.inert());
-            if picked {
-                sealed(&mut opened, id);
-            } else {
+            let back = NativeEvent::Chat(opened.visit.clone(), chat::Input::Enter);
+            assert!(shell.native(back, Instant::now()).is_none());
+            drop(opened.step());
+            if !picked {
                 assert_eq!(choose(&mut opened), None);
                 assert_eq!(answered(&mut opened, id, a_file()), None);
+            } else if !ready {
+                sealed(&mut opened, id);
             }
-            assert_eq!(kumo_press(&mut opened), Press::Plain);
+            assert_eq!(kumo_press(&mut opened), CHOOSE);
+            assert!(matches!(
+                image_of(&opened).blocked(),
+                Some((
+                    _,
+                    Chip::Blocked {
+                        why: Text::AttachRemovedChanged,
+                        ..
+                    }
+                ))
+            ));
+            assert_eq!(kept(&opened.send("look")), [Text::AttachChoose]);
+            assert_eq!(opened.turns(), []);
             assert_ne!(choose(&mut opened).unwrap(), id);
         }
     }

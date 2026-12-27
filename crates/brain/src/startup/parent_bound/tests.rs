@@ -1546,7 +1546,7 @@ mod ordinary {
         erase::mark_profile(&profile, Models::Remove).expect("an owed erase");
         let moved = support.join("moved");
         let result = erase::run(
-            &profile,
+            &Arc::clone(&profile).for_erase().unwrap(),
             &Profile {
                 settings: Settings::Local,
                 claude: local.to_owned(),
@@ -1617,7 +1617,7 @@ mod ordinary {
         erase::mark_profile(&profile, Models::Remove).expect("an owed erase");
         assert_eq!(
             erase::run(
-                &profile,
+                &Arc::clone(&profile).for_erase().unwrap(),
                 &Profile {
                     settings: Settings::Local,
                     claude: profile.data_dir().to_owned(),

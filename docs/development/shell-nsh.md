@@ -4668,9 +4668,11 @@ line under the row until the next press or Settings visit.
 - The final **Delete everything** takes its press before anything re-renders and tells the pump its opening and the checkbox in `SettingsPress::ConfirmErase`. The pump admits it only from a host it admits now, under the current erase opening: the panel under its own activated opening, the pop-out while its window is admitted.
 - The pump issues each opening (`Screen::opening`): one when the profile opens, one at each host visit (the panel's activation, the pop-out's shown report, a restore from minimized included), and a new one after every press. A new connection ends it, and the view closes a dialog made under an older one. So a press made before the profile opened, in an earlier visit, repeated, from a host that has closed, or carried across a reconnect sends nothing. Only a press for the current visit's opening, while the profile is open, reaches `Runs::confirm_erase` (`Shell::confirm_erase`).
 - After it the profile is inert, and the host that asked stays up: its row reads "Requesting deletion…" under its title, and its controls, Delete… included, are disabled. A refusal reads in that same row. If the user closed the host meanwhile, the erase goes on, and a refusal opens the app window's refused page (`Page::Refused`) once, until its Close or until the status moves on, as on a reconnect. A lost connection is not a refusal: its outcome shows only in the next Settings visit. Only a maintenance status withdraws the panel and the pop-out and opens the maintenance page.
-- As soon as the confirmation is sent, the shell revokes an open image picker, drops draft
-  images and cancels reads, seals and diagram drawings. Capture stays blocked until the native
-  picker retires. Late answers can't restore anything, even after the brain refuses the erase.
+- As soon as the confirmation is sent, the account check cancels reads and seals and replaces
+  draft images with the Image removed line. If the brain refuses, Send still waits for a choice.
+  The shell revokes the picker and keeps capture blocked until it retires. On Windows an already
+  open dialog stays up and a later choice is silently discarded. Diagram drawings pause through
+  the restart. Late answers can't restore the images.
 - Opening, the checkbox, Cancel, Escape and closing the window send nothing.
 - The brain's `SettingsUnreadable` refusal (models to keep, settings unreadable) reads as its own line, `erase-settings-unreadable`, which says to reopen Kumochi and tick the voice-models checkbox; the shell's `Models` type carries the checkbox from the dialog and from Try again to the frame.
 - The too-old refusal (in Settings or on the refused page) and the maintenance page's remaining

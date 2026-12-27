@@ -254,7 +254,6 @@ impl Shell {
             .confirm_erase(models, connections.key_paste(), send)
             .is_ok()
         {
-            self.erase_images();
             self.grant_end_open(kumochi_shell_core::grants::End::Invalid);
         }
         self.issue_opening();
