@@ -5089,6 +5089,31 @@ so the machine chose the compiler, and one that loaded but failed stopped Direct
 starting. FXC needs nothing installed beside the app; DXC's NCSA licence is outside `deny.toml`'s list. Other back ends
 ignore the setting. The drawing renderer pins the same compiler ([render.md](render.md#drawing-with-the-gpu)).
 
+The engine's patch also makes the shader device's request smaller on Direct3D 12
+(`Renderer::request_device`). The reference machine's driver charges every Direct3D 12 heap to the
+process's private bytes in full, however little the heap holds, so two of the request's sizes cost
+more than the data behind them:
+
+- **Memory blocks.** wgpu places small buffers and textures in shared blocks. Upstream asks for
+  `MemoryHints::MemoryUsage`, whose device-memory blocks start at 8 MiB, and the device's first
+  512 KiB buffer took one. The patch asks for 4 MiB blocks (`MemoryHints::Manual`, still growing to
+  64 MiB), the smallest wgpu accepts. Host-memory blocks are 4 MiB either way.
+- **Descriptor heap.** `max_non_sampler_bindings` is 4,096 where upstream asks for 65,536.
+  Direct3D 12 makes a shader-visible heap that deep when the device opens. A shader view holds one
+  bind group, which takes at most 7 of its entries (two uniform buffers, four pictures and the
+  sampler's index buffer; Kumo's shader has no pictures and takes 2), and Kumochi mounts fewer
+  than ten shader views at a time. wgpu treats a full heap as out of memory and the device is
+  lost, so a change that mounts shader views by the hundred raises this first.
+
+With both, the release Gate shell's private bytes on the reference machine went from 155.4 to
+147.8 MB with the peek open and from 161.4 to about 153 MB with Chat open (27 December 2026, one
+40-second run per state). About 10 MB of the device's cost remains that its data doesn't explain:
+that 512 KiB buffer still takes a whole 4 MiB device block and 64 KiB of staging a whole 4 MiB
+host block, and going lower would mean carrying wgpu-hal too. The memory limits on the reference
+machine are set with that in mind: 160 MB of private bytes with the peek open and 165 MB with
+Chat open, over the shell, the brain and both workers (OSC-2098). A machine whose driver charges
+only what a heap uses needs neither change and loses nothing by them.
+
 On Windows the shader renderer is built with Direct3D 12 and OpenGL only. It asks Direct3D 12
 alone first, then Direct3D 12 and OpenGL together (`backend_order`). That second request picks
 one adapter, and a non-CPU OpenGL adapter ranks ahead of WARP, so a machine whose only Direct3D
