@@ -688,9 +688,11 @@ pub(super) fn row(
     let inline = computed(move || projection.with(|p| p.inline));
     let status = computed(move || inline.get().map(indication));
     effect(move || {
-        if let Some(key) = inline.get() {
-            feedback.outcome(key.attempt);
-            if status.get().is_some_and(|s| s.disabled && s.note.is_some())
+        if let (Some(key), Some(status)) = (inline.get(), status.get()) {
+            if !status.disabled || !matches!(key.attempt, Some((_, KeyCheckOutcome::Unverified))) {
+                feedback.outcome(key.attempt);
+            }
+            if status.disabled && status.note.is_some()
                 || matches!(
                     key.failure,
                     Some(PasteFailure::Offline | PasteFailure::RemovalChanged)
