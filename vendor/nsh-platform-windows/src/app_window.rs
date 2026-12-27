@@ -1,4 +1,4 @@
-// Modified for Kumochi: Windows shader recovery, partial frames of composing windows, shader views on visuals and sensitive inputs (docs/development/shell-nsh.md).
+// Modified for Kumochi: first show after graphics startup, Windows shader recovery, partial frames of composing windows, shader views on visuals and sensitive inputs (docs/development/shell-nsh.md).
 //! The app's own windows besides its main one (`<Window>`, `window()`,
 //! `Window.open`): each shows a dialog root (a `modal` node, anywhere in
 //! the tree) of the same engine in a top-level window of its own instead of
@@ -80,6 +80,8 @@ const STATE_WAIT_MS: u32 = 150;
 enum ShowState {
     /// Waiting for its first frame; `focus` records a deferred `Focus` request.
     Waiting { focus: bool },
+    /// The first frame is due, but graphics startup still owns the device.
+    AwaitingGfx { focus: bool },
     /// Inside `first_show` draining queued batches before painting; prevents
     /// re-entry while keeping `Show` / `Focus` deferred until `paint` completes.
     Opening { focus: bool },
@@ -149,6 +151,7 @@ impl AppWindow {
     fn set_deferred_focus(&self, focus: bool) {
         let next = match self.show_state.get() {
             ShowState::Waiting { .. } => ShowState::Waiting { focus },
+            ShowState::AwaitingGfx { .. } => ShowState::AwaitingGfx { focus },
             ShowState::Opening { .. } => ShowState::Opening { focus },
             ShowState::Opened => ShowState::Opened,
         };
@@ -717,6 +720,18 @@ fn release_owner(surface: &Surface, window: &AppWindow) {
     }
 }
 
+pub(crate) fn resume_first_shows(surface: &Rc<Surface>) {
+    let windows = surface.windows.borrow().clone();
+    for window in windows {
+        if let ShowState::AwaitingGfx { focus } = window.show_state.get()
+            && get(surface, window.id).is_some_and(|current| Rc::ptr_eq(&current, &window))
+        {
+            window.show_state.set(ShowState::Waiting { focus });
+            first_show(surface, &window);
+        }
+    }
+}
+
 /// The first frame was drawn (or did not come in time): the window shows,
 /// in the mode it opens in.
 fn first_show(surface: &Rc<Surface>, window: &Rc<AppWindow>) {
@@ -750,6 +765,12 @@ fn first_show(surface: &Rc<Surface>, window: &Rc<AppWindow>) {
     if window.hidden.get() {
         window.show_state.set(ShowState::Opened);
         report_now(surface, window);
+        return;
+    }
+    if crate::gfx::starting()
+        && let ShowState::Opening { focus } = window.show_state.get()
+    {
+        window.show_state.set(ShowState::AwaitingGfx { focus });
         return;
     }
     paint(surface, window);
@@ -2365,6 +2386,60 @@ mod tests {
         }
         m.end_batch(surface);
         hwnd_of(surface, id).unwrap()
+    }
+
+    #[test]
+    fn startup_waits_to_show_only_windows_that_need_a_first_frame() {
+        for success in [true, false] {
+            crate::window::run_in_background();
+            let app = crate::app::AppView::new(None, Default::default()).unwrap();
+            let surface = app.surface();
+            let finish = crate::gfx::startup_tests::pending_device(success);
+            let dock = open_test_panel(surface, 7);
+            command(
+                surface,
+                7,
+                None,
+                &DesktopCommand::Request(WindowRequest::Hide),
+            );
+            first_show(surface, &get(surface, 7).unwrap());
+            assert!(get(surface, 7).unwrap().is_opened());
+            let welcome = open_test_panel(surface, 8);
+            let window = get(surface, 8).unwrap();
+            first_show(surface, &window);
+            assert!(!window.is_opened());
+            assert!(!crate::window::is_paintable(welcome));
+            open_test_panel(surface, 9);
+            finish();
+            assert!(crate::window::is_paintable(welcome));
+            assert!(
+                window
+                    .swap
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|s| s.shows_a_frame())
+            );
+            assert!(!crate::window::is_paintable(dock));
+            assert!(!get(surface, 9).unwrap().is_opened());
+            close_all(surface);
+            // SAFETY: the test app host window.
+            unsafe { DestroyWindow(app.hwnd()) }.unwrap();
+        }
+    }
+
+    #[test]
+    fn startup_repeats_a_missed_paint_on_a_visible_surface() {
+        crate::window::run_in_background();
+        let app = crate::app::AppView::new(None, Default::default()).unwrap();
+        let finish = crate::gfx::startup_tests::pending_device(true);
+        app.show();
+        assert!(crate::window::is_paintable(app.hwnd()));
+        assert!(crate::gfx::get().is_err());
+        let before = app.surface().whole_change();
+        finish();
+        assert_ne!(app.surface().whole_change(), before);
+        // SAFETY: the test app host window.
+        unsafe { DestroyWindow(app.hwnd()) }.unwrap();
     }
 
     #[test]

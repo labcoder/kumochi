@@ -12,6 +12,7 @@
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 use std::sync::OnceLock;
+use std::task::Poll;
 use std::thread::LocalKey;
 
 use async_channel::Sender;
@@ -914,6 +915,13 @@ impl crate::platform::Surfaces for super::Windows {
         watch(route);
     }
 
+    fn prepare_place(surface: SurfaceId, ready: impl FnOnce(bool) + 'static) -> Poll<Outcome> {
+        if super::dock::busy() {
+            return Poll::Ready(Outcome::Done);
+        }
+        super::dock::prepare_place(surface, nsh_platform_windows::graphics_ready(ready))
+    }
+
     fn answer(request: Request, node: Option<NodeId>) -> Option<Receipt> {
         run(request, node)
     }
@@ -1759,6 +1767,33 @@ pub(super) mod tests {
         assert_eq!(inside(bind.surface, parent.0, refused, || {}), refused);
         assert!(!alive(proxy), "a proxy that may take clicks goes");
         drop(marker);
+    }
+
+    #[test]
+    fn waiting_for_graphics_keeps_the_tray_but_cannot_place_even_on_a_display_change() {
+        use super::super::dock;
+
+        let _turn = dock::tests::turn();
+        let parent = Window::top_level();
+        let _marker = adopted(parent.0);
+        let (bind, retire) = requests();
+        assert_eq!(outcome(bind), Outcome::Done);
+        assert_eq!(
+            dock::prepare_place(bind.surface, Poll::Pending),
+            Poll::Pending
+        );
+        let proxy = dock::proxy_window().expect("hidden proxy");
+        assert_eq!(dock::offer(Some(1)), Some(true), "reachable tray");
+        dock::display_changed(bind.surface, parent.0);
+        assert!(!presence::shown(parent.0) && !presence::shown(proxy));
+        assert_eq!(
+            dock::prepare_place(bind.surface, Poll::Ready(false)),
+            Poll::Ready(Outcome::Failed(Failure::Os))
+        );
+        assert_eq!(dock::proxy_window(), Some(proxy));
+        assert_eq!(dock::offer(None), Some(true));
+        assert_eq!(outcome(retire), Outcome::Done);
+        assert!(!alive(proxy));
     }
 
     #[test]

@@ -17,6 +17,7 @@ use kumochi_shell_core::platform::microphone::{
 };
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::Visibility;
+use kumochi_shell_core::presence::navigation::{Row, SettingsTarget};
 use kumochi_shell_core::presence::wanted::FAILED_LINGER;
 use kumochi_shell_core::settings::VoiceModels;
 use kumochi_shell_core::speaker::{Command, Frontier};
@@ -30,7 +31,7 @@ use super::super::capture_tests::connected;
 use super::super::tests::{escape, settings_at};
 use super::super::{
     Act, DockGeometry, HoldEnd, HoldKey, Join, MicEvent, NativeEvent, Next, Owed, Page, PeekCopy,
-    Shell,
+    Shell, SurfaceEvent,
 };
 
 #[path = "stop_voice_tests.rs"]
@@ -427,6 +428,37 @@ fn a_host_that_cannot_hear_refuses_a_hold_and_says_so_for_the_failure_s_linger()
     assert!(
         copy.last().is_some_and(|line| !line.destructive),
         "the failure left line one"
+    );
+}
+
+/// A hold refused because no speech model is installed leaves an open Settings window as it was.
+/// Mutation: hide the window when a hold is refused.
+#[test]
+fn a_hold_refused_for_no_speech_model_leaves_settings_open() {
+    let now = Instant::now();
+    let (mut shell, _heard) = placed_ready(now);
+    let row = SettingsTarget::Row(Row::ShowScreen);
+    shell.surface(SurfaceEvent::OpenSettings(row), now);
+    let settings = shell.popout().expect("Settings is open");
+    shell.apply(LinkEvent::Voice {
+        generation: 1,
+        view: VoiceView {
+            speech_input: PartState::NotInstalled,
+            spoken_replies: PartState::Ready,
+            multilingual: None,
+            gpu: None,
+        },
+    });
+    shell.owed.clear();
+    warm(&mut shell, G1, now);
+    recognize(&mut shell, G1, None, now);
+    shell.native(NativeEvent::Tick, now);
+    assert_eq!(shell.hold.state.status, Some(Text::VoiceNotInstalled));
+    assert!(shell.hold.state.pending.is_none(), "no hold was begun");
+    assert_eq!(shell.popout(), Some(settings), "Settings stays open");
+    assert!(
+        !(shell.owed.iter()).any(|owed| matches!(owed, Owed::Next(Next::Window(_)))),
+        "its window is asked nothing"
     );
 }
 

@@ -155,8 +155,6 @@ impl KeyEntryMode {
 
 pub(in crate::runtime) struct Replacement {
     pub(in crate::runtime) mode: KeyEntryMode,
-    /// This pair has an opener, so a key check can run on it.
-    opener: bool,
     epoch: Option<u64>,
     last: u64,
     slot: Option<Box<Slot>>,
@@ -169,7 +167,6 @@ impl Default for Replacement {
     fn default() -> Self {
         Self {
             mode: KeyEntryMode::from_build(),
-            opener: false,
             epoch: None,
             last: 0,
             slot: None,
@@ -195,9 +192,14 @@ impl Replacement {
         epoch: u64,
         keyed: Option<IssueSession>,
     ) -> bool {
-        self.opener = self.mode == KeyEntryMode::Verified
-            && keyed.is_some_and(|wire| self.bind(epoch, wire).is_ok());
-        self.opener
+        self.mode == KeyEntryMode::Verified
+            && keyed.is_some_and(|wire| self.bind(epoch, wire).is_ok())
+    }
+
+    /// Pair `epoch`'s wire session while the slot is bound to it; no other pair can check a key.
+    fn bound(&self, epoch: u64) -> Option<IssueSession> {
+        let (bound, wire) = self.slot.as_ref()?.pair?;
+        (bound == epoch).then_some(wire)
     }
 
     /// Under `Verified`, the slot has an attempt, save, read or notice still to report. A legacy
@@ -327,24 +329,20 @@ impl Accounts {
         target: Target,
     ) -> Result<(), Outcome> {
         let replacement = &mut self.connections.replacement;
-        let (_, wire) = replacement
-            .slot
-            .as_ref()
-            .and_then(|slot| slot.pair)
-            .filter(|(epoch, _)| *epoch == id.epoch)
+        let wire = replacement
+            .bound(id.epoch)
             .ok_or(Outcome::Failed(Failure::Changed))?;
         replacement.claim(id)?;
         let by = started
             .checked_add(Duration::from_secs(30))
             .ok_or(Outcome::Unverified)?;
         let c = &self.connections;
+        let slot = c.replacement.slot.as_ref().ok_or(Outcome::Unverified)?;
         if started > Instant::now()
             || Instant::now() >= by
             || self.gate().fenced()
-            || c.replacement
-                .slot
-                .as_ref()
-                .is_none_or(|slot| !matches!(slot.state, State::Idle) || slot.superseded.is_some())
+            || !matches!(slot.state, State::Idle | State::Unknown)
+            || slot.superseded.is_some()
             || c.loading
             || c.read.is_some()
             || c.removing.is_some()
@@ -355,10 +353,11 @@ impl Accounts {
         {
             return Err(Outcome::Unverified);
         }
-        let expected = match (c.view.anthropic, c.view.anthropic_revision) {
-            (KeyView::Missing, None) => Target::Missing,
-            (_, Some(revision)) => Target::Revision(revision),
-            _ => return Err(Outcome::Unverified),
+        let expected = match (&slot.state, c.view.anthropic, c.view.anthropic_revision) {
+            (State::Idle, KeyView::Missing, None) => Target::Missing,
+            (State::Idle, _, Some(revision)) => Target::Revision(revision),
+            // Only a local read can say what is saved, so the answer asks for one.
+            _ => return Err(Outcome::Failed(Failure::Unknown)),
         };
         if target != expected {
             return Err(Outcome::Failed(Failure::Changed));
@@ -617,10 +616,8 @@ impl Accounts {
         epoch: u64,
         op: ConnectionOp,
     ) -> Vec<ControlToShell> {
-        let (mode, opener) = (
-            self.connections.replacement.mode,
-            self.connections.replacement.opener,
-        );
+        let replacement = &self.connections.replacement;
+        let (mode, bound) = (replacement.mode, replacement.bound(epoch).is_some());
         let (request, result) = match op {
             // A legacy brain refuses a check and hears no other step, as before key entry.
             ConnectionOp::BeginAnthropicKeyCheck { request, .. }
@@ -629,7 +626,7 @@ impl Accounts {
                 (request, Err(Outcome::Failed(Failure::Unavailable)))
             }
             _ if mode == KeyEntryMode::Legacy => return Vec::new(),
-            ConnectionOp::BeginAnthropicKeyCheck { request, .. } if !opener => {
+            ConnectionOp::BeginAnthropicKeyCheck { request, .. } if !bound => {
                 return vec![ControlToShell::AnthropicKeyCheck {
                     request,
                     outcome: KeyCheckOutcome::PairUnsupported,
@@ -705,7 +702,7 @@ impl Connections {
             unreachable!()
         };
         let live = self.replacement.epoch == Some(job.id.epoch);
-        if !live || matches!(result, Err(Failure::Unknown)) {
+        if matches!(result, Err(Failure::Unknown)) {
             slot.state = State::Unknown;
         }
         let current = self.generation == job.generation;

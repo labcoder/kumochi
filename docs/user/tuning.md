@@ -92,7 +92,8 @@ rounds_count = 8
 calls_count = 16
 # 30–240 seconds: the time available to process an answer, separate from discovery.
 wall_clock_s = 120
-# 8–60 seconds: how long a message to Claude Code waits while Kumochi is still looking for it.
+# How long a message to Claude Code waits while Kumochi is still looking for it, and how long
+# spoken words wait for ChatGPT's model list: 8–60 seconds.
 finding_wait_s = 30
 # 11–15 seconds: how long a direct model send has to settle after being granted.
 send_lease_s = 15

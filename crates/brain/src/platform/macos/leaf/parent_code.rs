@@ -77,7 +77,7 @@ pub(in crate::platform::macos) fn code_matches(token: &AuditToken) -> bool {
     })
 }
 
-pub(super) fn guest(token: &AuditToken) -> Option<SecCode> {
+pub(in crate::platform::macos) fn guest(token: &AuditToken) -> Option<SecCode> {
     let token = CFData::from_buffer(&token.0);
     let mut guest = GuestAttributes::new();
     guest.set_audit_token(token.as_concrete_TypeRef());

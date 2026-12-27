@@ -2864,6 +2864,13 @@ pub fn clear_of_bars(
     )
 }
 
+/// The part of the viewport a focused link can show in, as for reveal.
+pub fn clear_viewport(behavior: &ScrollBehavior, size: Size<Points>) -> Bounds<Points> {
+    let (x, width) = clear_of_bars(behavior, size.width, true);
+    let (y, height) = clear_of_bars(behavior, size.height, false);
+    Bounds::new(point(x, y), Size { width, height })
+}
+
 /// How far a scroll view must move along an axis so that the span
 /// `[start, end)` (viewport coordinates) shows in `[0, viewport)`, with
 /// a margin; the start wins when the span does not fit.

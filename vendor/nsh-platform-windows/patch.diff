@@ -84,11 +84,11 @@ index 7a12838..b3a14f8 100644
  features = ["agent"]
  optional = true
 diff --git a/src/access/uia.rs b/src/access/uia.rs
-index e3ad235..35479ca 100644
+index e3ad235..903717e 100644
 --- a/src/access/uia.rs
 +++ b/src/access/uia.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
++// Modified for Kumochi: sensitive inputs and link focusability (docs/development/shell-nsh.md).
  //! The UI Automation providers: [`Root`] for the window's content (the
  //! fragment root, hosted by the window's own provider) and [`Element`] for
  //! each exposed view, with the control patterns.
@@ -355,7 +355,7 @@ index e3ad235..35479ca 100644
          Ok(BSTR::from(v.text))
      }
  
-@@ -1655,10 +1709,263 @@ fn control_type(c: Control) -> UIA_CONTROLTYPE_ID {
+@@ -1655,10 +1709,265 @@ fn control_type(c: Control) -> UIA_CONTROLTYPE_ID {
      }
  }
  
@@ -494,7 +494,9 @@ index e3ad235..35479ca 100644
 +            UIA_IsEnabledPropertyId => {
 +                Var::bool(!t.view.state().props.accessibility.state.disabled)
 +            }
-+            UIA_IsKeyboardFocusablePropertyId => Var::bool(link.focus_stop),
++            UIA_IsKeyboardFocusablePropertyId => {
++                Var::bool(crate::keyboard::link_stop(&t.view, self.node).is_some())
++            }
 +            UIA_HasKeyboardFocusPropertyId => Var::bool(
 +                crate::keyboard::focused_link(&t.surface, window)
 +                    .is_some_and(|(view, l)| view == t.view && l.node == self.node),
@@ -848,16 +850,67 @@ index af2d434..98c5153 100644
      /// `visibility: hidden` takes the view and its subtree out of the tree,
      /// as a browser does, and showing it again brings them back.
      #[test]
+diff --git a/src/app.rs b/src/app.rs
+index 2008d0c..584511e 100644
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: opt in to creating Direct3D during startup.
+ //! `AppView` (one surface in a window, for embedding) and the standalone
+ //! app ([`run_app`]: one `AppView` in a top-level window and the message
+ //! loop).
+@@ -138,6 +139,8 @@ impl AppSource {
+ /// Options of an [`AppView`] and [`run_app`].
+ #[derive(Debug, Clone)]
+ pub struct AppOptions {
++    /// Start the standalone app's Direct3D device before loading its root.
++    pub prepare_graphics: bool,
+     /// Log per-commit timings.
+     pub trace: bool,
+     /// Logs the performance monitor's readings once a second (target
+@@ -246,6 +249,7 @@ pub struct AppOptions {
+ impl Default for AppOptions {
+     fn default() -> Self {
+         AppOptions {
++            prepare_graphics: false,
+             trace: false,
+             fps: false,
+             asset_base: None,
+@@ -779,6 +783,9 @@ fn run_on_this_thread(source: AppSource, options: AppOptions) -> std::process::E
+     ) {
+         return std::process::ExitCode::SUCCESS;
+     }
++    if options.prepare_graphics {
++        crate::gfx::prepare();
++    }
+     // The app to run, when it is known now (a dev server's comes later).
+     let dev_host = source.is_dev_server();
+     let app = match &source {
 diff --git a/src/app_window.rs b/src/app_window.rs
-index dd30890..9390f82 100644
+index dd30890..bf8ec95 100644
 --- a/src/app_window.rs
 +++ b/src/app_window.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: Windows shader recovery, partial frames of composing windows, shader views on visuals and sensitive inputs (docs/development/shell-nsh.md).
++// Modified for Kumochi: first show after graphics startup, Windows shader recovery, partial frames of composing windows, shader views on visuals and sensitive inputs (docs/development/shell-nsh.md).
  //! The app's own windows besides its main one (`<Window>`, `window()`,
  //! `Window.open`): each shows a dialog root (a `modal` node, anywhere in
  //! the tree) of the same engine in a top-level window of its own instead of
-@@ -153,6 +154,74 @@ impl AppWindow {
+@@ -79,6 +80,8 @@ const STATE_WAIT_MS: u32 = 150;
+ enum ShowState {
+     /// Waiting for its first frame; `focus` records a deferred `Focus` request.
+     Waiting { focus: bool },
++    /// The first frame is due, but graphics startup still owns the device.
++    AwaitingGfx { focus: bool },
+     /// Inside `first_show` draining queued batches before painting; prevents
+     /// re-entry while keeping `Show` / `Focus` deferred until `paint` completes.
+     Opening { focus: bool },
+@@ -148,11 +151,80 @@ impl AppWindow {
+     fn set_deferred_focus(&self, focus: bool) {
+         let next = match self.show_state.get() {
+             ShowState::Waiting { .. } => ShowState::Waiting { focus },
++            ShowState::AwaitingGfx { .. } => ShowState::AwaitingGfx { focus },
+             ShowState::Opening { .. } => ShowState::Opening { focus },
+             ShowState::Opened => ShowState::Opened,
          };
          self.show_state.set(next);
      }
@@ -932,7 +985,7 @@ index dd30890..9390f82 100644
  }
  
  /// The window showing dialog root `id`.
-@@ -355,6 +424,37 @@ pub(crate) fn compose(
+@@ -355,6 +427,37 @@ pub(crate) fn compose(
      Ok((window.hwnd, c))
  }
  
@@ -970,7 +1023,7 @@ index dd30890..9390f82 100644
  /// The native window of window `id` (`ROOT_ID`: the main one).
  fn window_hwnd(surface: &Surface, id: NodeId) -> Option<HWND> {
      if id == ROOT_ID {
-@@ -393,7 +493,7 @@ pub(crate) fn command(
+@@ -393,7 +496,7 @@ pub(crate) fn command(
              WindowRequest::Close => closed(surface, id, WindowCloseCause::ClosePress),
              WindowRequest::Hide => {
                  // Asked before its first show: it opens hidden.
@@ -979,7 +1032,7 @@ index dd30890..9390f82 100644
                  window.set_deferred_focus(false);
                  release_owner(surface, &window);
                  // SAFETY: a plain call on the window, alive while listed.
-@@ -482,32 +582,13 @@ fn open(surface: &Rc<Surface>, view: &NshView, open: &OpenWindow) {
+@@ -482,32 +585,13 @@ fn open(surface: &Rc<Surface>, view: &NshView, open: &OpenWindow) {
      } else {
          None
      };
@@ -1016,7 +1069,39 @@ index dd30890..9390f82 100644
      let weak = Rc::downgrade(&window);
      view.set_invalidate(Rc::new(move |target| {
          if let Some(window) = weak.upgrade() {
-@@ -803,6 +884,15 @@ pub(crate) fn sync_visibility(surface: &Surface) {
+@@ -636,6 +720,18 @@ fn release_owner(surface: &Surface, window: &AppWindow) {
+     }
+ }
+ 
++pub(crate) fn resume_first_shows(surface: &Rc<Surface>) {
++    let windows = surface.windows.borrow().clone();
++    for window in windows {
++        if let ShowState::AwaitingGfx { focus } = window.show_state.get()
++            && get(surface, window.id).is_some_and(|current| Rc::ptr_eq(&current, &window))
++        {
++            window.show_state.set(ShowState::Waiting { focus });
++            first_show(surface, &window);
++        }
++    }
++}
++
+ /// The first frame was drawn (or did not come in time): the window shows,
+ /// in the mode it opens in.
+ fn first_show(surface: &Rc<Surface>, window: &Rc<AppWindow>) {
+@@ -671,6 +767,12 @@ fn first_show(surface: &Rc<Surface>, window: &Rc<AppWindow>) {
+         report_now(surface, window);
+         return;
+     }
++    if crate::gfx::starting()
++        && let ShowState::Opening { focus } = window.show_state.get()
++    {
++        window.show_state.set(ShowState::AwaitingGfx { focus });
++        return;
++    }
+     paint(surface, window);
+     let focus = matches!(
+         window.show_state.replace(ShowState::Opened),
+@@ -803,6 +905,15 @@ pub(crate) fn sync_visibility(surface: &Surface) {
      }
  }
  
@@ -1032,7 +1117,7 @@ index dd30890..9390f82 100644
  /// Drops `window`'s swap chain and detaches its composition surfaces while it
  /// is hidden or minimized. Defers transactionally when a frame currently owns
  /// the swap chain.
-@@ -817,6 +907,7 @@ fn release_surface(window: &AppWindow) {
+@@ -817,6 +928,7 @@ fn release_surface(window: &AppWindow) {
      };
      swap.take();
      drop(swap);
@@ -1040,7 +1125,7 @@ index dd30890..9390f82 100644
      if let Some(c) = window.composition.as_ref() {
          c.release_surfaces();
      }
-@@ -993,6 +1084,7 @@ fn paint(surface: &Rc<Surface>, window: &AppWindow) {
+@@ -993,6 +1105,7 @@ fn paint(surface: &Rc<Surface>, window: &AppWindow) {
      if window.painting.get() {
          return;
      }
@@ -1048,7 +1133,7 @@ index dd30890..9390f82 100644
      window.invalid.set(false);
      let deferred = {
          window.painting.set(true);
-@@ -1077,6 +1169,7 @@ pub(crate) fn closed(surface: &Surface, id: NodeId, cause: WindowCloseCause) {
+@@ -1077,6 +1190,7 @@ pub(crate) fn closed(surface: &Surface, id: NodeId, cause: WindowCloseCause) {
      if window.closed.replace(true) {
          return;
      }
@@ -1056,7 +1141,7 @@ index dd30890..9390f82 100644
      release_children(surface, window.hwnd, true);
      release_owner(surface, &window);
      // SAFETY: a plain call on the window, alive while listed.
-@@ -1200,6 +1293,7 @@ fn report_now(surface: &Surface, window: &AppWindow) {
+@@ -1200,6 +1314,7 @@ fn report_now(surface: &Surface, window: &AppWindow) {
          return;
      };
      if window.state.replace(Some(state)) != Some(state) {
@@ -1064,7 +1149,7 @@ index dd30890..9390f82 100644
          report(surface, window.id, WindowEvent::State(Box::new(state)));
      }
  }
-@@ -1376,7 +1470,7 @@ pub(crate) fn handle(
+@@ -1376,7 +1491,7 @@ pub(crate) fn handle(
          WM_GETOBJECT => Some(crate::access::get_object(surface, id, hwnd, wparam, lparam)),
          // A context menu this window asked for (`Menu.popup` in it).
          crate::window::WM_NSH_MENU => {
@@ -1073,7 +1158,7 @@ index dd30890..9390f82 100644
              Some(Some(LRESULT(0)))
          }
          // Its menu bar (the application menu's): drawn dark with the app,
-@@ -1408,11 +1502,25 @@ pub(crate) fn handle(
+@@ -1408,11 +1523,25 @@ pub(crate) fn handle(
  /// While the window showing dialog root `id` handles input, the surface's
  /// input picks views in its root.
  pub(crate) fn enter(surface: &Surface, id: NodeId) -> Option<InputRoot<'_>> {
@@ -1101,7 +1186,7 @@ index dd30890..9390f82 100644
  /// Restores the surface's input root when dropped ([`enter`]).
  pub(crate) struct InputRoot<'a> {
      surface: &'a Surface,
-@@ -1467,6 +1575,7 @@ pub(crate) fn close_all(surface: &Surface) {
+@@ -1467,6 +1596,7 @@ pub(crate) fn close_all(surface: &Surface) {
  
  fn destroy(surface: &Surface, window: &AppWindow) {
      window.closed.set(true);
@@ -1109,7 +1194,7 @@ index dd30890..9390f82 100644
      release_owner(surface, window);
      // SAFETY: cancelling any pending timers on the window being destroyed.
      unsafe {
-@@ -1483,6 +1592,7 @@ fn destroy(surface: &Surface, window: &AppWindow) {
+@@ -1483,6 +1613,7 @@ fn destroy(surface: &Surface, window: &AppWindow) {
      // components' windows go back to the main window, hidden.
      crate::native::window_closing(surface, window.hwnd);
      window.placed.borrow_mut().clear();
@@ -1117,7 +1202,7 @@ index dd30890..9390f82 100644
      window.composed.borrow_mut().clear();
      release_surface(window);
      crate::file_drop::window_closing(surface, window.hwnd);
-@@ -1496,6 +1606,9 @@ fn destroy(surface: &Surface, window: &AppWindow) {
+@@ -1496,6 +1627,9 @@ fn destroy(surface: &Surface, window: &AppWindow) {
      }
  }
  
@@ -1127,7 +1212,68 @@ index dd30890..9390f82 100644
  #[cfg(test)]
  mod tests {
      use nsh_core::{
-@@ -2670,7 +2783,11 @@ mod tests {
+@@ -2254,6 +2388,60 @@ mod tests {
+         hwnd_of(surface, id).unwrap()
+     }
+ 
++    #[test]
++    fn startup_waits_to_show_only_windows_that_need_a_first_frame() {
++        for success in [true, false] {
++            crate::window::run_in_background();
++            let app = crate::app::AppView::new(None, Default::default()).unwrap();
++            let surface = app.surface();
++            let finish = crate::gfx::startup_tests::pending_device(success);
++            let dock = open_test_panel(surface, 7);
++            command(
++                surface,
++                7,
++                None,
++                &DesktopCommand::Request(WindowRequest::Hide),
++            );
++            first_show(surface, &get(surface, 7).unwrap());
++            assert!(get(surface, 7).unwrap().is_opened());
++            let welcome = open_test_panel(surface, 8);
++            let window = get(surface, 8).unwrap();
++            first_show(surface, &window);
++            assert!(!window.is_opened());
++            assert!(!crate::window::is_paintable(welcome));
++            open_test_panel(surface, 9);
++            finish();
++            assert!(crate::window::is_paintable(welcome));
++            assert!(
++                window
++                    .swap
++                    .borrow()
++                    .as_ref()
++                    .is_some_and(|s| s.shows_a_frame())
++            );
++            assert!(!crate::window::is_paintable(dock));
++            assert!(!get(surface, 9).unwrap().is_opened());
++            close_all(surface);
++            // SAFETY: the test app host window.
++            unsafe { DestroyWindow(app.hwnd()) }.unwrap();
++        }
++    }
++
++    #[test]
++    fn startup_repeats_a_missed_paint_on_a_visible_surface() {
++        crate::window::run_in_background();
++        let app = crate::app::AppView::new(None, Default::default()).unwrap();
++        let finish = crate::gfx::startup_tests::pending_device(true);
++        app.show();
++        assert!(crate::window::is_paintable(app.hwnd()));
++        assert!(crate::gfx::get().is_err());
++        let before = app.surface().whole_change();
++        finish();
++        assert_ne!(app.surface().whole_change(), before);
++        // SAFETY: the test app host window.
++        unsafe { DestroyWindow(app.hwnd()) }.unwrap();
++    }
++
+     #[test]
+     fn focus_before_first_show_defers_until_first_frame() {
+         use nsh_engine::MountSink as _;
+@@ -2670,7 +2858,11 @@ mod tests {
                  translated: false,
                  time: None,
              };
@@ -1140,7 +1286,7 @@ index dd30890..9390f82 100644
          }
          assert!(
              close_posted(first),
-@@ -2756,6 +2873,210 @@ mod tests {
+@@ -2756,6 +2948,210 @@ mod tests {
          assert_eq!(parent, window, "the dialog is in the window's tree");
      }
  
@@ -1351,7 +1497,7 @@ index dd30890..9390f82 100644
      /// The keys scroll the scroll view under the pointer in a window of the
      /// app's own, whose tree a pick from the surface's root does not reach.
      #[test]
-@@ -3090,4 +3411,270 @@ mod tests {
+@@ -3090,4 +3486,270 @@ mod tests {
          // SAFETY: destroying the test app host window.
          let _ = unsafe { DestroyWindow(app.hwnd()) };
      }
@@ -3299,6 +3445,445 @@ index 0016a9c..0fdd690 100644
                      // Drawn again with its new label.
                      ui.invoke(move || {
                          if let Some(ui) = session(key) {
+diff --git a/src/gfx.rs b/src/gfx.rs
+index bed24bf..1836a45 100644
+--- a/src/gfx.rs
++++ b/src/gfx.rs
+@@ -1,3 +1,4 @@
++// Modified for Kumochi: prepare Direct3D while the UI thread loads the app.
+ //! The graphics devices of the main thread and each window's swap chain.
+ //!
+ //! One Direct3D 11 device (hardware, else WARP) and the Direct2D device and
+@@ -22,7 +23,9 @@ use std::{
+     sync::{
+         Arc,
+         atomic::{AtomicBool, Ordering},
++        mpsc::{self, TryRecvError},
+     },
++    task::Poll,
+ };
+ 
+ use windows::{
+@@ -40,7 +43,7 @@ use windows::{
+             },
+             Direct3D::{D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP},
+             Direct3D11::{
+-                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
++                D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_FLAG,
+                 D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS,
+                 D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice,
+                 ID3D11Device,
+@@ -81,6 +84,8 @@ pub(crate) struct Gfx {
+ }
+ 
+ thread_local! {
++    static START: RefCell<Option<Starting>> = const { RefCell::new(None) };
++    static FAILED: Cell<bool> = const { Cell::new(false) };
+     static GFX: RefCell<Option<std::rc::Rc<Gfx>>> = const { RefCell::new(None) };
+     static GENERATION: Cell<u64> = const { Cell::new(1) };
+     /// True once [`trim`] ran while no window on this thread is paintable;
+@@ -89,13 +94,120 @@ thread_local! {
+     static TRIMMED: Cell<bool> = const { Cell::new(false) };
+ }
+ 
++struct Starting {
++    generation: u64,
++    result: Option<mpsc::Receiver<Option<ID3D11Device>>>,
++    waiter: Option<Box<dyn FnOnce(bool)>>,
++    missed_paint: bool,
++}
++
++fn begin() -> mpsc::Sender<Option<ID3D11Device>> {
++    let (send, result) = mpsc::channel();
++    START.set(Some(Starting {
++        generation: generation(),
++        result: Some(result),
++        waiter: None,
++        missed_paint: false,
++    }));
++    send
++}
++
++pub(crate) fn prepare() {
++    let ui = crate::window::UiThread::current();
++    let send = begin();
++    let worker = std::thread::Builder::new().spawn(move || {
++        if send.send(choose_device(create_d3d).ok()).is_ok() {
++            ui.invoke(finish);
++        }
++    });
++    if worker.is_err() {
++        finish();
++    }
++}
++
++/// On the UI thread, when the first window wants to show. A pending result
++/// calls the latest waiter once. A failed start is reported once; a later
++/// request may use the normal lazy creation path.
++pub fn graphics_ready(waiter: impl FnOnce(bool) + 'static) -> Poll<bool> {
++    finish();
++    START.with(|slot| {
++        let mut slot = slot.borrow_mut();
++        let Some(start) = slot.as_mut() else {
++            return Poll::Ready(!FAILED.replace(false));
++        };
++        let replaced = start.waiter.replace(Box::new(waiter));
++        drop(slot);
++        drop(replaced);
++        Poll::Pending
++    })
++}
++
++pub(crate) fn starting() -> bool {
++    START.with_borrow(Option::is_some)
++}
++
++fn finish() {
++    finish_with(Gfx::from_device);
++}
++
++fn finish_with(adopt: impl FnOnce(ID3D11Device) -> Result<Gfx>) {
++    let result = START.with_borrow_mut(|start| {
++        let start = start.as_mut()?;
++        let device = match start.result.as_ref()?.try_recv() {
++            Err(TryRecvError::Empty) => return None,
++            Err(TryRecvError::Disconnected) => None,
++            Ok(device) => device,
++        };
++        start.result = None;
++        Some((start.generation, device))
++    });
++    let Some((epoch, device)) = result else {
++        return;
++    };
++    let gfx = device.filter(|_| generation() == epoch).and_then(|device| {
++        // SAFETY: the worker handed over this device, not a device context.
++        unsafe { device.GetDeviceRemovedReason() }.ok()?;
++        adopt(device).ok()
++    });
++    let Some(start) = START.take() else { return };
++    let ready = if let Some(gfx) = gfx.filter(|_| generation() == epoch) {
++        GFX.set(Some(std::rc::Rc::new(gfx)));
++        true
++    } else {
++        false
++    };
++    if let Some(waiter) = start.waiter {
++        waiter(ready);
++    } else {
++        FAILED.set(!ready);
++    }
++    for surface in crate::surface::Surface::all() {
++        if start.missed_paint && surface.has_paintable_window() {
++            surface.invalidate();
++        }
++        crate::app_window::resume_first_shows(&surface);
++    }
++}
++
+ /// The thread's devices, made on first use.
+ pub(crate) fn get() -> Result<std::rc::Rc<Gfx>> {
+     TRIMMED.with(|t| t.set(false));
+     if let Some(g) = GFX.with(|g| g.borrow().clone()) {
+         return Ok(g);
+     }
+-    let g = std::rc::Rc::new(Gfx::new()?);
++    let pending = START.with_borrow_mut(|start| {
++        if let Some(start) = start {
++            start.missed_paint = true;
++        }
++        start.is_some()
++    });
++    if pending {
++        return Err(windows::core::Error::from_hresult(
++            windows::Win32::Foundation::E_FAIL,
++        ));
++    }
++    let g = std::rc::Rc::new(Gfx::from_device(choose_device(create_d3d)?)?);
++    FAILED.set(false);
+     GFX.with(|cell| *cell.borrow_mut() = Some(g.clone()));
+     Ok(g)
+ }
+@@ -153,6 +265,8 @@ pub(crate) fn lost() {
+ /// surface closes, so main-thread callers never release COM devices inside
+ /// `ExitProcess` TLS destructors or after `OleUninitialize`.
+ pub(crate) fn release_thread_resources() {
++    START.take();
++    FAILED.set(false);
+     clear_device_caches();
+     crate::native::clear_thread_cache();
+     let _ = GFX.try_with(|g| g.borrow_mut().take());
+@@ -177,11 +291,7 @@ pub(crate) fn is_cached() -> bool {
+ }
+ 
+ impl Gfx {
+-    fn new() -> Result<Gfx> {
+-        let d3d = create_d3d(D3D_DRIVER_TYPE_HARDWARE).or_else(|err| {
+-            log::warn!("no hardware Direct3D device ({err}); drawing with WARP");
+-            create_d3d(D3D_DRIVER_TYPE_WARP)
+-        })?;
++    fn from_device(d3d: ID3D11Device) -> Result<Gfx> {
+         let options = D2D1_FACTORY_OPTIONS {
+             debugLevel: D2D1_DEBUG_LEVEL_NONE,
+         };
+@@ -212,21 +322,25 @@ impl Gfx {
+     }
+ }
+ 
+-fn create_d3d(driver: D3D_DRIVER_TYPE) -> Result<ID3D11Device> {
+-    let mut device = None;
+-    // NSH draws with a device from the thread that made it (video decoding,
+-    // which also uses it, takes Direct3D's multithread lock). The worker
+-    // threads drivers otherwise start for each device (about 28 on NVIDIA,
+-    // 15 on AMD) take that submission off the drawing thread, but here they
+-    // only contend with the UI threads, costing CPU and, with a device per
+-    // thread, frames (docs/dev/windows.md "Devices"). The flag changes no
+-    // thread safety: calls stay valid from any thread, the driver just does
+-    // its work on the calling one.
++fn choose_device<T>(
++    mut create: impl FnMut(D3D_DRIVER_TYPE, D3D11_CREATE_DEVICE_FLAG) -> Result<T>,
++) -> Result<T> {
++    // Prevent extra driver threads, not access from another thread.
+     let base = D3D11_CREATE_DEVICE_BGRA_SUPPORT
+         | D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS;
+-    let flags = base | D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
++    let mut attempt = |driver| {
++        create(driver, base | D3D11_CREATE_DEVICE_VIDEO_SUPPORT).or_else(|_| create(driver, base))
++    };
++    attempt(D3D_DRIVER_TYPE_HARDWARE).or_else(|err| {
++        log::warn!("no hardware Direct3D device ({err}); drawing with WARP");
++        attempt(D3D_DRIVER_TYPE_WARP)
++    })
++}
++
++fn create_d3d(driver: D3D_DRIVER_TYPE, flags: D3D11_CREATE_DEVICE_FLAG) -> Result<ID3D11Device> {
++    let mut device = None;
+     // SAFETY: out pointer to a local; default feature levels.
+-    let video = unsafe {
++    unsafe {
+         D3D11CreateDevice(
+             None,
+             driver,
+@@ -237,28 +351,201 @@ fn create_d3d(driver: D3D_DRIVER_TYPE) -> Result<ID3D11Device> {
+             Some(&mut device),
+             None,
+             None,
+-        )
+-    };
+-    if video.is_err() {
+-        // Some drivers (and WARP on old systems) lack video support.
+-        // SAFETY: as above.
+-        unsafe {
+-            D3D11CreateDevice(
+-                None,
+-                driver,
+-                Default::default(),
+-                base,
+-                None,
+-                D3D11_SDK_VERSION,
+-                Some(&mut device),
+-                None,
+-                None,
+-            )?
+-        };
++        )?
+     }
+     device.ok_or_else(|| windows::core::Error::from_hresult(windows::Win32::Foundation::E_FAIL))
+ }
+ 
++#[cfg(test)]
++pub(crate) mod startup_tests {
++    use super::*;
++    use std::task::Poll;
++    use windows::Win32::Graphics::Direct3D11::D3D11_CREATE_DEVICE_SINGLETHREADED;
++
++    fn deliver(worker: mpsc::Sender<Option<ID3D11Device>>) {
++        std::thread::spawn(move || {
++            let device = create_d3d(D3D_DRIVER_TYPE_WARP, D3D11_CREATE_DEVICE_BGRA_SUPPORT)
++                .expect("software Direct3D");
++            worker.send(Some(device)).unwrap();
++        })
++        .join()
++        .unwrap();
++    }
++
++    pub(crate) fn pending_device(success: bool) -> impl FnOnce() {
++        let worker = begin();
++        move || {
++            if success {
++                deliver(worker);
++            } else {
++                worker.send(None).unwrap();
++            }
++            finish();
++        }
++    }
++
++    #[test]
++    fn dropping_the_replaced_waiter_can_reenter_graphics() {
++        struct Reenter;
++        impl Drop for Reenter {
++            fn drop(&mut self) {
++                assert!(get().is_err());
++            }
++        }
++
++        let worker = begin();
++        let old = Reenter;
++        assert_eq!(graphics_ready(move |_| drop(old)), Poll::Pending);
++        assert_eq!(graphics_ready(|ok| assert!(!ok)), Poll::Pending);
++        drop(worker);
++        finish();
++    }
++
++    #[test]
++    fn an_early_device_survives_a_missing_wake_and_is_shared_until_loss() {
++        deliver(begin());
++        assert_eq!(
++            graphics_ready(|_| panic!("already ready")),
++            Poll::Ready(true)
++        );
++        let first = get().unwrap();
++        assert!(std::rc::Rc::ptr_eq(&first, &get().unwrap()));
++        lost();
++        assert!(!is_cached());
++    }
++
++    #[test]
++    fn a_late_device_wakes_only_the_current_waiter_after_adoption() {
++        let worker = begin();
++        assert_eq!(graphics_ready(|_| panic!("expired")), Poll::Pending);
++        let (send, answer) = mpsc::channel();
++        assert_eq!(
++            graphics_ready(move |ok| send.send((ok, is_cached())).unwrap()),
++            Poll::Pending
++        );
++        deliver(worker);
++        finish();
++        assert_eq!(answer.try_recv(), Ok((true, true)));
++        release_thread_resources();
++        assert!(!is_cached());
++    }
++
++    #[test]
++    fn a_stale_or_unusable_device_never_enters_the_cache() {
++        for stale in [false, true] {
++            let worker = begin();
++            let (send, answer) = mpsc::channel();
++            assert_eq!(
++                graphics_ready(move |ok| send.send(ok).unwrap()),
++                Poll::Pending
++            );
++            if stale {
++                lost();
++                assert!(get().is_err());
++            }
++            deliver(worker);
++            finish_with(|_| {
++                assert!(!stale, "a lost generation cannot start Direct2D");
++                Err(windows::core::Error::from_hresult(
++                    windows::Win32::Foundation::E_FAIL,
++                ))
++            });
++            assert_eq!(answer.try_recv(), Ok(false));
++            assert!(!is_cached());
++        }
++    }
++
++    #[test]
++    fn creation_keeps_the_video_and_warp_fallbacks_and_a_transferable_device() {
++        let base = D3D11_CREATE_DEVICE_BGRA_SUPPORT
++            | D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS;
++        let video = base | D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
++        let order = [
++            (D3D_DRIVER_TYPE_HARDWARE, video),
++            (D3D_DRIVER_TYPE_HARDWARE, base),
++            (D3D_DRIVER_TYPE_WARP, video),
++            (D3D_DRIVER_TYPE_WARP, base),
++        ];
++        for first_success in 0..=order.len() {
++            let mut calls = Vec::new();
++            let device = choose_device(|driver, flags| {
++                assert!(!flags.contains(D3D11_CREATE_DEVICE_SINGLETHREADED));
++                calls.push((driver, flags));
++                if calls.len() == first_success + 1 {
++                    Ok(())
++                } else {
++                    Err(windows::core::Error::from_hresult(
++                        windows::Win32::Foundation::E_FAIL,
++                    ))
++                }
++            });
++            assert_eq!(device.is_ok(), first_success < order.len());
++            assert_eq!(calls, &order[..(first_success + 1).min(order.len())]);
++        }
++    }
++
++    #[test]
++    fn an_unstarted_worker_fails_the_first_placement_but_allows_a_retry() {
++        drop(begin());
++        assert_eq!(
++            graphics_ready(|_| panic!("already failed")),
++            Poll::Ready(false)
++        );
++        assert_eq!(graphics_ready(|_| panic!("no worker")), Poll::Ready(true));
++        assert!(!is_cached());
++    }
++
++    #[test]
++    fn a_window_drawn_without_the_dock_can_retry_after_startup_failure() {
++        let worker = begin();
++        assert!(get().is_err());
++        worker.send(None).unwrap();
++        finish();
++        let gfx = get().expect("hardware or software Direct3D");
++        assert_eq!(
++            graphics_ready(|_| panic!("already ready")),
++            Poll::Ready(true)
++        );
++        assert!(std::rc::Rc::ptr_eq(&gfx, &get().unwrap()));
++        release_thread_resources();
++    }
++
++    #[test]
++    fn a_pending_device_cannot_be_created_again_and_failure_wakes_the_waiter_once() {
++        let worker = begin();
++        assert!(get().is_err());
++        let (send, answer) = std::sync::mpsc::channel();
++        assert_eq!(
++            graphics_ready(move |ok| send.send(ok).unwrap()),
++            Poll::Pending
++        );
++        assert!(answer.try_recv().is_err());
++        worker.send(None).unwrap();
++        finish();
++        finish();
++        assert_eq!(answer.try_iter().collect::<Vec<_>>(), [false]);
++        assert!(!is_cached());
++    }
++
++    #[test]
++    fn retiring_the_thread_drops_the_waiter_and_the_destination_of_a_late_device() {
++        let worker = begin();
++        let (send, answer) = std::sync::mpsc::channel();
++        assert_eq!(
++            graphics_ready(move |ok| send.send(ok).unwrap()),
++            Poll::Pending
++        );
++        release_thread_resources();
++        assert!(worker.send(None).is_err());
++        finish();
++        assert_eq!(
++            answer.try_recv(),
++            Err(std::sync::mpsc::TryRecvError::Disconnected)
++        );
++        assert!(!is_cached());
++    }
++}
++
+ /// DirectWrite's shared factory (free-threaded: any thread may use it).
+ pub(crate) fn dwrite() -> IDWriteFactory2 {
+     static DWRITE: std::sync::OnceLock<IDWriteFactory2> = std::sync::OnceLock::new();
 diff --git a/src/image.rs b/src/image.rs
 index 0227bf3..5f14fee 100644
 --- a/src/image.rs
@@ -4118,11 +4703,11 @@ index e57039c..2429a9b 100644
      fn removing_pressed_view_clears_capture_and_pressed_state() {
          let surface = Surface::new(Default::default());
 diff --git a/src/keyboard.rs b/src/keyboard.rs
-index ae0306f..c23b033 100644
+index ae0306f..be9ed1b 100644
 --- a/src/keyboard.rs
 +++ b/src/keyboard.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: sensitive inputs, early window focus and focused link menus (docs/development/shell-nsh.md).
++// Modified for Kumochi: sensitive inputs, early window focus and keyboard links (docs/development/shell-nsh.md).
  //! Keyboard focus for custom views, and the hardware key events they hear.
  //!
  //! Windows gives the keyboard to a text field NSH hosts or to a web view's
@@ -4160,7 +4745,7 @@ index ae0306f..c23b033 100644
  }
  
  /// Whether Tab stops at `view`: it takes presses or is `focusable`, it has
-@@ -97,6 +102,28 @@ pub(crate) fn is_stop(view: &NshView) -> bool {
+@@ -97,6 +102,38 @@ pub(crate) fn is_stop(view: &NshView) -> bool {
      has_area(view) && targetable(view)
  }
  
@@ -4168,7 +4753,11 @@ index ae0306f..c23b033 100644
 +/// order ([`nsh_core::TextLink::focus_stop`]), while the view has an area
 +/// and the pointer could reach it.
 +pub(crate) fn link_stops(view: &NshView) -> Vec<TextLink> {
-+    let links = {
++    rendered_links(view, None)
++}
++
++fn rendered_links(view: &NshView, node: Option<NodeId>) -> Vec<TextLink> {
++    let mut links = {
 +        let state = view.state();
 +        match &state.text {
 +            Some(drawn) if !state.props.accessibility.state.disabled => drawn.text.focus_links(),
@@ -4178,18 +4767,24 @@ index ae0306f..c23b033 100644
 +    if links.is_empty() || !has_area(view) || !targetable(view) {
 +        return Vec::new();
 +    }
++    let state = view.state();
++    links.retain(|link| {
++        node.is_none_or(|n| n == link.node)
++            && crate::text::range_bounds(&state, link.start, link.end)
++                .is_some_and(|r| !r.is_empty())
++    });
 +    links
 +}
 +
 +/// The link of `view`'s text with span `node`, while Tab stops at it.
 +pub(crate) fn link_stop(view: &NshView, node: NodeId) -> Option<TextLink> {
-+    link_stops(view).into_iter().find(|link| link.node == node)
++    rendered_links(view, Some(node)).pop()
 +}
 +
  /// Whether `view` has an area. `display: none` lays out each view it holds
  /// at no size and hides none of them, so without this Tab would stop at
  /// them and a focused one that hides would keep taking keys (as on macOS,
-@@ -129,21 +156,34 @@ pub(crate) fn seen(view: &NshView) -> bool {
+@@ -129,21 +166,34 @@ pub(crate) fn seen(view: &NshView) -> bool {
  /// field, that the batch hid (`display: none` around it lays it out at no
  /// size, or `visibility: hidden`), and its blur is reported, as on macOS
  /// (`release_hidden_focus`). Neither hides a window, so the keys would
@@ -4233,7 +4828,7 @@ index ae0306f..c23b033 100644
      for window in hidden {
          clear(surface, window);
      }
-@@ -290,11 +330,22 @@ pub(crate) fn key_target(surface: &Surface, window: NodeId) -> Option<NshView> {
+@@ -290,11 +340,22 @@ pub(crate) fn key_target(surface: &Surface, window: NodeId) -> Option<NshView> {
      }
  }
  
@@ -4260,7 +4855,7 @@ index ae0306f..c23b033 100644
          return false;
      }
      let Some(field) = crate::text_input::focused(surface) else {
-@@ -341,6 +392,7 @@ pub(crate) fn focus_pointer(surface: &std::rc::Rc<Surface>, view: &NshView) {
+@@ -341,6 +402,7 @@ pub(crate) fn focus_pointer(surface: &std::rc::Rc<Surface>, view: &NshView) {
  /// Moves the keyboard focus to `view` in its window, reporting the blur of
  /// the view that had it and the focus of the new one.
  fn focus_view(surface: &std::rc::Rc<Surface>, view: &NshView, reveal: bool) {
@@ -4268,7 +4863,7 @@ index ae0306f..c23b033 100644
      let window = window_of(surface, view);
      if surface
          .keyboard
-@@ -348,6 +400,7 @@ fn focus_view(surface: &std::rc::Rc<Surface>, view: &NshView, reveal: bool) {
+@@ -348,6 +410,7 @@ fn focus_view(surface: &std::rc::Rc<Surface>, view: &NshView, reveal: bool) {
          .borrow()
          .get(&window)
          .is_some_and(|held| held == view)
@@ -4276,7 +4871,7 @@ index ae0306f..c23b033 100644
      {
          return;
      }
-@@ -358,13 +411,7 @@ fn focus_view(surface: &std::rc::Rc<Surface>, view: &NshView, reveal: bool) {
+@@ -358,13 +421,7 @@ fn focus_view(surface: &std::rc::Rc<Surface>, view: &NshView, reveal: bool) {
      {
          crate::text_input::blur(&field);
      }
@@ -4291,7 +4886,7 @@ index ae0306f..c23b033 100644
      crate::input::set_state(surface, view, nsh_core::tailwind::state::FOCUSED, true);
      surface.event(view.id(), EventKind::Focus, EventPayload::None);
      // Focused stops report it to assistive technologies, as fields do.
-@@ -375,6 +422,62 @@ fn focus_view(surface: &std::rc::Rc<Surface>, view: &NshView, reveal: bool) {
+@@ -375,6 +432,62 @@ fn focus_view(surface: &std::rc::Rc<Surface>, view: &NshView, reveal: bool) {
      view.changed();
  }
  
@@ -4354,7 +4949,7 @@ index ae0306f..c23b033 100644
  /// Gives the window showing `view` the keyboard focus, so the next
  /// `WM_KEY*` message comes to it rather than to a child a page took it
  /// from.
-@@ -401,8 +504,7 @@ pub(crate) fn blur(surface: &Surface, view: &NshView) {
+@@ -401,8 +514,7 @@ pub(crate) fn blur(surface: &Surface, view: &NshView) {
          .get(&window)
          .is_some_and(|held| held == view);
      if holds {
@@ -4364,7 +4959,7 @@ index ae0306f..c23b033 100644
      }
  }
  
-@@ -422,9 +524,8 @@ pub(crate) fn blur_within(surface: &Surface, ancestor: &NshView) {
+@@ -422,9 +534,8 @@ pub(crate) fn blur_within(surface: &Surface, ancestor: &NshView) {
              .map(|(window, view)| (*window, view.clone()))
              .collect()
      };
@@ -4376,7 +4971,7 @@ index ae0306f..c23b033 100644
      }
  }
  
-@@ -436,11 +537,18 @@ pub(crate) fn forget(surface: &Surface, view: &NshView) {
+@@ -436,11 +547,18 @@ pub(crate) fn forget(surface: &Surface, view: &NshView) {
          .focus
          .borrow_mut()
          .retain(|_, focused| &*focused != view && !within(focused, view));
@@ -4395,7 +4990,7 @@ index ae0306f..c23b033 100644
  }
  
  /// Whether `view` is `ancestor` or inside it.
-@@ -458,16 +566,26 @@ fn within(view: &NshView, ancestor: &NshView) -> bool {
+@@ -458,16 +576,26 @@ fn within(view: &NshView, ancestor: &NshView) -> bool {
  /// Reports the blur of `view`: its `focus:` state goes off and a `Blur`
  /// event follows.
  fn blur_view(surface: &Surface, view: &NshView) {
@@ -4425,7 +5020,7 @@ index ae0306f..c23b033 100644
      }
  }
  
-@@ -485,7 +603,28 @@ fn key_name(event: &KeyEvent) -> SharedString {
+@@ -485,7 +613,28 @@ fn key_name(event: &KeyEvent) -> SharedString {
      {
          return SharedString::new_static(name);
      }
@@ -4455,7 +5050,7 @@ index ae0306f..c23b033 100644
          0x03 => Some("Cancel"),
          0x08 => Some("Backspace"),
          0x09 => Some("Tab"),
-@@ -544,17 +683,6 @@ fn key_name(event: &KeyEvent) -> SharedString {
+@@ -544,17 +693,6 @@ fn key_name(event: &KeyEvent) -> SharedString {
          0xB7 => Some("LaunchApplication2"),
          0xFA => Some("MediaPlay"),
          _ => None,
@@ -4473,7 +5068,7 @@ index ae0306f..c23b033 100644
      }
  }
  
-@@ -607,26 +735,45 @@ fn alt_graph(event: &KeyEvent) -> bool {
+@@ -607,26 +745,45 @@ fn alt_graph(event: &KeyEvent) -> bool {
  /// read without being stored: the layout's pending dead key, ligatures and
  /// Alt+numpad entry are left as `TranslateMessage` left them.
  fn translated(event: &KeyEvent, state: &[u8; 256]) -> Option<char> {
@@ -4533,7 +5128,7 @@ index ae0306f..c23b033 100644
  /// The keyboard state as the message found it: what the character is with
  /// every modifier and lock the user holds (AltGr's `@`, Shift's `A`).
  fn actual_state() -> [u8; 256] {
-@@ -925,15 +1072,29 @@ pub(crate) fn press(surface: &std::rc::Rc<Surface>, event: &KeyEvent) -> bool {
+@@ -925,15 +1082,53 @@ pub(crate) fn press(surface: &std::rc::Rc<Surface>, event: &KeyEvent) -> bool {
      captured
  }
  
@@ -4546,8 +5141,8 @@ index ae0306f..c23b033 100644
 +/// presses that one too).
 +pub(crate) fn focused_control(surface: &Surface) -> Option<Pressed> {
 +    let window = surface.input_root().id();
-+    if let Some((_, link)) = focused_link(surface, window) {
-+        return Some(Pressed::Link(link.node));
++    if let Some((view, link)) = focused_link(surface, window) {
++        return Some(Pressed::Link(view, link));
 +    }
 +    let view = focused_in(surface, window)?;
      let takes_presses = {
@@ -4555,20 +5150,44 @@ index ae0306f..c23b033 100644
          state.events.contains(EventKind::Press) && !state.props.accessibility.state.disabled
      };
 -    takes_presses.then_some(view)
-+    takes_presses.then(|| Pressed::Control(view.id()))
++    takes_presses.then_some(Pressed::Control(view))
 +}
 +
 +/// The focus a key presses.
-+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 +pub(crate) enum Pressed {
 +    /// A view that takes presses: Return and Space.
-+    Control(NodeId),
++    Control(NshView),
 +    /// A link span: Return only, as browsers do (Space scrolls).
-+    Link(NodeId),
++    Link(NshView, TextLink),
++}
++
++fn link_ready(surface: &std::rc::Rc<Surface>, view: &NshView, link: TextLink) -> bool {
++    let mut rects = Vec::new();
++    crate::text::each_range_rect(&view.state(), link.start, link.end, |r| {
++        if !r.is_empty() {
++            rects.push(r);
++        }
++    });
++    let clip = view.link_bounds();
++    nsh_core::input::link_ready(
++        &rects,
++        |r| !clip.intersect(r).is_empty(),
++        |r| crate::scroll::reveal_area(surface, view, r),
++    )
++}
++
++fn reveal_link_view(surface: &std::rc::Rc<Surface>, view: &NshView) -> bool {
++    if view.state().props.accessibility.role != nsh_core::AccessibilityRole::Link
++        || !view.link_bounds().is_empty()
++    {
++        return false;
++    }
++    crate::scroll::reveal(surface, view);
++    true
  }
  
  /// Return or Space press the focused control
-@@ -942,6 +1103,8 @@ pub(crate) fn focused_control(surface: &Surface) -> Option<NshView> {
+@@ -942,6 +1137,8 @@ pub(crate) fn focused_control(surface: &Surface) -> Option<NshView> {
  /// passed on them. True when handled.
  pub(crate) fn activate(surface: &std::rc::Rc<Surface>, event: &KeyEvent) -> bool {
      use nsh_core::keymap::{Key, Modifiers};
@@ -4577,28 +5196,36 @@ index ae0306f..c23b033 100644
      let key = match event.vk {
          0x0D => Key::Enter,
          0x20 => Key::Char(' '),
-@@ -958,20 +1121,26 @@ pub(crate) fn activate(surface: &std::rc::Rc<Surface>, event: &KeyEvent) -> bool
+@@ -958,20 +1155,31 @@ pub(crate) fn activate(surface: &std::rc::Rc<Surface>, event: &KeyEvent) -> bool
      if !event.down || !nsh_core::input::presses_focused_control(key, held) {
          return false;
      }
 -    let Some(view) = focused_control(surface) else {
 -        return false;
 +    let node = match focused_control(surface) {
-+        Some(Pressed::Control(node)) => node,
-+        Some(Pressed::Link(node)) if key == Key::Enter => node,
++        Some(Pressed::Control(view)) => {
++            if event.repeat
++                || reveal_link_view(surface, &view)
++                || activate_button(surface, &view, None) != Activation::Press
++            {
++                return true;
++            }
++            view.id()
++        }
++        Some(Pressed::Link(view, link)) if key == Key::Enter => {
++            if event.repeat || !link_ready(surface, &view, link) {
++                return true;
++            }
++            link.node
++        }
 +        _ => return false,
      };
-     // A held key presses once: its auto-repeats stay the control's without
-     // pressing it again, as on macOS and Linux.
+-    // A held key presses once: its auto-repeats stay the control's without
+-    // pressing it again, as on macOS and Linux.
 -    if !event.repeat {
 -        surface.event(view.id(), EventKind::Press, EventPayload::None);
-+    if !event.repeat
-+        && surface
-+            .view(node)
-+            .is_none_or(|view| activate_button(surface, &view, None) == Activation::Press)
-+    {
-+        surface.event(node, EventKind::Press, EventPayload::None);
-     }
+-    }
++    surface.event(node, EventKind::Press, EventPayload::None);
      true
  }
  
@@ -4609,26 +5236,28 @@ index ae0306f..c23b033 100644
  /// around it that listens to `onContextMenu` ([`crate::input::show_context_menu`]);
  /// a focused text field shows its edit menu at its bottom-start corner
  /// unless it listens itself.
-@@ -980,10 +1149,16 @@ pub(crate) fn context_menu(surface: &std::rc::Rc<Surface>, event: &KeyEvent) ->
+@@ -980,10 +1188,17 @@ pub(crate) fn context_menu(surface: &std::rc::Rc<Surface>, event: &KeyEvent) ->
      if !opens_context_menu(event) {
          return false;
      }
 -    if let Some(view) = focused_in(surface, surface.input_root().id()) {
+-        return crate::input::show_context_menu(surface, &view);
 +    let window = surface.input_root().id();
 +    if let Some((view, link)) = focused_link(surface, window)
 +        && link.events.contains(EventKind::ContextMenu)
 +    {
-+        return crate::input::show_context_menu_for(surface, &view, Some(link));
-+    }
-+    if let Some(view) = focused_in(surface, window) {
-         return crate::input::show_context_menu(surface, &view);
++        return !link_ready(surface, &view, link)
++            || crate::input::show_context_menu_for(surface, &view, Some(link));
      }
 -    let Some(field) = crate::text_input::focused(surface) else {
++    if let Some(view) = focused_in(surface, window) {
++        return reveal_link_view(surface, &view) || crate::input::show_context_menu(surface, &view);
++    }
 +    let Some(field) = crate::text_input::receiving(surface) else {
          return false;
      };
      if !crate::input::show_context_menu(surface, &field) {
-@@ -1070,19 +1245,24 @@ pub(crate) fn release(surface: &std::rc::Rc<Surface>, event: &KeyEvent) {
+@@ -1070,19 +1285,24 @@ pub(crate) fn release(surface: &std::rc::Rc<Surface>, event: &KeyEvent) {
      surface.event(view.id(), EventKind::KeyUp, EventPayload::Key(key));
  }
  
@@ -4662,7 +5291,7 @@ index ae0306f..c23b033 100644
      let sys = msg.message == WM_SYSKEYDOWN;
      if !sys && msg.message != WM_KEYDOWN {
          return false;
-@@ -1445,6 +1625,56 @@ mod tests {
+@@ -1445,6 +1665,56 @@ mod tests {
          assert!(!crate::input::keyboard_context_menu_opened(&surface));
      }
  
@@ -4719,7 +5348,7 @@ index ae0306f..c23b033 100644
      #[test]
      fn return_and_space_press_the_focused_control() {
          let surface = surface();
-@@ -1885,4 +2115,200 @@ mod tests {
+@@ -1885,4 +2155,364 @@ mod tests {
          apply(&surface, &[MountItem::Delete { id: 4 }]);
          assert!(focused_in(&surface, ROOT_ID).is_none());
      }
@@ -4787,6 +5416,170 @@ index ae0306f..c23b033 100644
 +            &layout,
 +            nsh_core::Bounds::new(nsh_core::Point::default(), size),
 +        );
++    }
++
++    #[test]
++    fn return_and_menu_keys_reveal_a_scrolled_out_link_before_acting() {
++        let surface = surface();
++        let scroll = NshView::new(3, ViewKind::Scroll);
++        scroll.state_mut().frame = rect(0.0, 0.0, 300.0, 60.0);
++        scroll.insert_before(&surface.root, None);
++        let words = "guide\none\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine";
++        let text = linked_text(&surface, 2, words, &[(0, 5, 10, true)]);
++        {
++            let mut state = text.state_mut();
++            let drawn = state.text.as_mut().unwrap();
++            std::sync::Arc::make_mut(&mut drawn.text).links[0]
++                .events
++                .set(EventKind::ContextMenu, true);
++        }
++        text.insert_before(&scroll, None);
++        let frame = rect(0.0, 0.0, 300.0, 180.0);
++        text.state_mut().frame = frame;
++        crate::scroll::content(&surface, &scroll, frame.size);
++        let link = crate::text::range_bounds(&text.state(), 0, 5).unwrap();
++        let visible = || text.visible_bounds().intersects(&link);
++        let settle = || surface.step_frame_clients_at(surface.clock() + 1.0);
++        crate::scroll::scroll_by(&surface, &scroll, 0.0, 120.0);
++        assert!(!visible());
++        assert!(crate::input::key(&surface, key(0x09)));
++        settle();
++        assert!(visible(), "Tab reaches the link offscreen");
++        crate::scroll::scroll_by(&surface, &scroll, 0.0, 120.0);
++        assert!(!visible());
++        surface.record_events();
++        let enter = || {
++            assert!(crate::input::key(&surface, key(0x0D)));
++            surface.take_events()
++        };
++        assert!(enter().is_empty(), "the first Return only reveals");
++        settle();
++        assert!(visible());
++        assert!(crate::input::key(
++            &surface,
++            KeyEvent {
++                repeat: true,
++                ..key(0x0D)
++            }
++        ));
++        assert!(
++            surface.take_events().is_empty(),
++            "holding Return never opens it"
++        );
++        let press = [(10, EventKind::Press, EventPayload::None)];
++        assert_eq!(enter(), press);
++        crate::scroll::scroll_by(&surface, &scroll, 0.0, link.size.height.0 / 2.0);
++        assert!(visible() && text.visible_bounds().top() > link.top());
++        assert_eq!(enter(), press, "a partly visible link opens at once");
++        let mut shift_f10 = key(0x79);
++        shift_f10.modifiers.shift = true;
++        for event in [key(crate::input::VK_APPS), shift_f10] {
++            crate::scroll::scroll_by(&surface, &scroll, 0.0, 120.0);
++            assert!(!visible());
++            assert!(crate::input::key(&surface, event));
++            assert!(
++                surface.take_events().is_empty(),
++                "the first menu key only reveals"
++            );
++            settle();
++            assert!(visible());
++            assert!(crate::input::key(&surface, event));
++            assert!(matches!(
++                surface.take_events().as_slice(),
++                [(10, EventKind::ContextMenu, _)]
++            ));
++        }
++        scroll
++            .state_mut()
++            .scroll
++            .as_mut()
++            .unwrap()
++            .behavior
++            .scrollbar_inset
++            .bottom = nsh_core::Points(24.0);
++        text.state_mut().frame.origin.y = nsh_core::Points(38.0);
++        for (event, kind) in [
++            (key(0x0D), EventKind::Press),
++            (key(crate::input::VK_APPS), EventKind::ContextMenu),
++            (shift_f10, EventKind::ContextMenu),
++        ] {
++            let y = scroll.state().scroll.as_ref().unwrap().origin().y.0;
++            crate::scroll::scroll_by(&surface, &scroll, 0.0, -y);
++            assert!(visible() && link.top().0 >= text.visible_bounds().bottom().0 - 24.0);
++            assert!(crate::input::key(&surface, event));
++            assert!(
++                surface.take_events().is_empty(),
++                "the link is under the bar"
++            );
++            settle();
++            assert!(link.bottom().0 <= text.visible_bounds().bottom().0 - 24.0);
++            assert!(crate::input::key(&surface, event));
++            assert!(matches!(surface.take_events().as_slice(), [(10, k, _)] if *k == kind));
++        }
++    }
++
++    #[test]
++    fn return_reveals_a_scrolled_out_linked_picture_too() {
++        let surface = surface();
++        let scroll = NshView::new(3, ViewKind::Scroll);
++        scroll.state_mut().frame = rect(0.0, 0.0, 300.0, 60.0);
++        scroll.insert_before(&surface.root, None);
++        let picture = focusable(&surface, 2);
++        picture.state_mut().props.accessibility.role = nsh_core::AccessibilityRole::Link;
++        picture.state_mut().events.set(EventKind::Press, true);
++        picture.insert_before(&scroll, None);
++        crate::scroll::content(&surface, &scroll, rect(0.0, 0.0, 300.0, 180.0).size);
++        assert!(crate::input::key(&surface, key(0x09)));
++        crate::scroll::scroll_by(&surface, &scroll, 0.0, 120.0);
++        assert!(picture.visible_bounds().is_empty());
++        surface.record_events();
++        assert!(crate::input::key(&surface, key(0x0D)));
++        assert!(surface.take_events().is_empty(), "first reveal the picture");
++        surface.step_frame_clients_at(surface.clock() + 1.0);
++        assert!(!picture.visible_bounds().is_empty());
++        assert!(crate::input::key(&surface, key(0x0D)));
++        assert_eq!(
++            surface.take_events(),
++            [(2, EventKind::Press, EventPayload::None)]
++        );
++        crate::scroll::scroll_by(&surface, &scroll, 0.0, 120.0);
++        assert!(picture.visible_bounds().is_empty());
++        assert!(crate::input::key(&surface, key(0x20)));
++        assert!(
++            surface.take_events().is_empty(),
++            "Space reveals the picture"
++        );
++        surface.step_frame_clients_at(surface.clock() + 1.0);
++        assert!(!picture.visible_bounds().is_empty());
++        assert!(crate::input::key(&surface, key(0x20)));
++        assert_eq!(
++            surface.take_events(),
++            [(2, EventKind::Press, EventPayload::None)]
++        );
++    }
++
++    #[test]
++    fn tab_skips_a_link_past_the_ellipsis() {
++        use nsh_core::TextEngine as _;
++
++        let surface = surface();
++        let view = linked_text(
++            &surface,
++            2,
++            "Read these words then guide",
++            &[(22, 27, 10, true)],
++        );
++        let mut text = view.state().text.as_ref().unwrap().text.clone();
++        let t = std::sync::Arc::make_mut(&mut text);
++        t.max_lines = 1;
++        t.ellipsize = nsh_core::EllipsizeMode::Tail;
++        let frame = rect(0.0, 0.0, 80.0, 30.0);
++        let engine = crate::DWriteTextEngine::default();
++        let layout = engine.layout(&engine.prepare(&text), frame.size);
++        crate::text::set(&view, &text, &layout, frame);
++        assert!(crate::text::range_bounds(&view.state(), 22, 27).is_none());
++        assert!(!focus_link(&surface, &view, 10));
++        assert!(!crate::input::key(&surface, key(0x09)));
 +    }
 +
 +    #[test]
@@ -4921,11 +5714,11 @@ index ae0306f..c23b033 100644
 +    }
  }
 diff --git a/src/lib.rs b/src/lib.rs
-index 56c93f5..b641637 100644
+index 56c93f5..c8b0cc1 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: test hooks kept out of release builds (docs/development/shell-nsh.md).
++// Modified for Kumochi: graphics readiness and test hooks (docs/development/shell-nsh.md).
  //! Windows backend for nsh: a Win32 window per surface, the views drawn
  //! with Direct2D, text laid out with DirectWrite.
  //!
@@ -4953,7 +5746,15 @@ index 56c93f5..b641637 100644
  #[cfg(feature = "dev")]
  pub use crate::app::set_root;
  pub use crate::{
-@@ -103,4 +114,5 @@ pub use crate::{
+@@ -96,6 +107,7 @@ pub use crate::{
+         set_ui_sets,
+     },
+     compose::Placement,
++    gfx::graphics_ready,
+     image::AssetBase,
+     native::{
+         ComponentContext, ComponentFactory, Components, NativeComponent, Pointer, PointerKind,
+@@ -103,4 +115,5 @@ pub use crate::{
      },
      presenting::{ElementBounds, element_bounds, presenting_window},
      text::DWriteTextEngine,
@@ -9305,11 +10106,11 @@ index 0d6d907..879013a 100644
      fn an_ending_session_puts_the_app_in_the_background() {
          assert_eq!(lifecycle_of(true, true, false, || true), Lifecycle::Active);
 diff --git a/src/text.rs b/src/text.rs
-index 6a2f9f8..d493f34 100644
+index 6a2f9f8..c671872 100644
 --- a/src/text.rs
 +++ b/src/text.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: retained text preparation for appends (docs/development/shell-nsh.md).
++// Modified for Kumochi: retained text preparation and visible link ranges (docs/development/shell-nsh.md).
  //! DirectWrite text engine (engine thread) and text drawing (main thread).
  //!
  //! Text is typeset once, on the engine thread, with DirectWrite's shared
@@ -9374,7 +10175,7 @@ index 6a2f9f8..d493f34 100644
 +    before: DWRITE_BREAK_CONDITION,
 +    after: DWRITE_BREAK_CONDITION,
  }
-
+ 
  impl IDWriteInlineObject_Impl for Placeholder_Impl {
 @@ -976,8 +998,8 @@ impl IDWriteInlineObject_Impl for Placeholder_Impl {
      ) -> windows::core::Result<()> {
@@ -10051,7 +10852,42 @@ index 6a2f9f8..d493f34 100644
                  );
                  let ended = res.recorder.EndDraw(None, None);
                  res.recorder.SetTarget(None);
-@@ -3845,6 +3963,31 @@ const SELECT_SLOP: f32 = 3.0;
+@@ -3808,17 +3926,29 @@ pub(crate) fn range_rect(state: &ViewState, start: u32, end: u32) -> Option<(f32
+ /// `start..end` of the text view with `state` cover (a selectable view's
+ /// selection).
+ pub(crate) fn range_bounds(state: &ViewState, start: u32, end: u32) -> Option<Bounds<Points>> {
+-    let drawn = state.text.as_ref()?;
+-    let layout = drawn.layout.downcast::<WinLayout>()?;
+-    let (cx, cy) = (drawn.content.origin.x.0, drawn.content.origin.y.0);
+     let mut out: Option<Bounds<Points>> = None;
+-    layout.range_rects((start, end), |x, y, w, h| {
+-        let line = crate::geom::rect(cx + x, cy + y, w, h);
++    each_range_rect(state, start, end, |line| {
+         out = Some(out.map_or(line, |b| b.union(&line)));
+     });
+     out
+ }
+ 
++pub(crate) fn each_range_rect(
++    state: &ViewState,
++    start: u32,
++    end: u32,
++    mut visit: impl FnMut(Bounds<Points>),
++) {
++    let Some(drawn) = &state.text else { return };
++    let Some(layout) = drawn.layout.downcast::<WinLayout>() else {
++        return;
++    };
++    let (cx, cy) = (drawn.content.origin.x.0, drawn.content.origin.y.0);
++    layout.range_rects((start, end), |x, y, w, h| {
++        visit(crate::geom::rect(cx + x, cy + y, w, h));
++    });
++}
++
+ /// The UTF-16 offset of the character at `(x, y)` (view coordinates), if
+ /// any (presses on nested text links).
+ pub(crate) fn char_at(state: &ViewState, x: f32, y: f32) -> Option<u32> {
+@@ -3845,6 +3975,31 @@ const SELECT_SLOP: f32 = 3.0;
  /// The same over a press target.
  const SELECT_SLOP_PRESS: f32 = 10.0;
  
@@ -10083,7 +10919,7 @@ index 6a2f9f8..d493f34 100644
  /// What a drag extends the selection by.
  #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
  enum Unit {
-@@ -3875,6 +4018,57 @@ pub(crate) struct Selection {
+@@ -3875,6 +4030,57 @@ pub(crate) struct Selection {
      over_press: Cell<bool>,
  }
  
@@ -10141,7 +10977,7 @@ index 6a2f9f8..d493f34 100644
  thread_local! {
      /// The view whose text has a selection, with its surface's key: one
      /// at a time, as on desktops.
-@@ -3900,7 +4094,7 @@ fn select(surface: u64, view: &NshView, range: Option<(u32, u32)>) {
+@@ -3900,7 +4106,7 @@ fn select(surface: u64, view: &NshView, range: Option<(u32, u32)>) {
      let Some(s) = view_selection(view) else {
          return;
      };
@@ -10150,7 +10986,7 @@ index 6a2f9f8..d493f34 100644
      if s.range.replace(range) == range {
          return;
      }
-@@ -3996,6 +4190,9 @@ pub(crate) fn pointer(
+@@ -3996,6 +4202,9 @@ pub(crate) fn pointer(
      event: &crate::view::ItemPointer,
  ) -> bool {
      use crate::input::PointerKind;
@@ -10160,7 +10996,7 @@ index 6a2f9f8..d493f34 100644
      let Some(s) = view_selection(view) else {
          return false;
      };
-@@ -4129,7 +4326,7 @@ pub(crate) fn context_menu(surface: &Rc<crate::surface::Surface>, view: &NshView
+@@ -4129,7 +4338,7 @@ pub(crate) fn context_menu(surface: &Rc<crate::surface::Surface>, view: &NshView
      use nsh_core::desktop::MenuRole;
  
      use crate::chrome::LocalItem;
@@ -10169,7 +11005,7 @@ index 6a2f9f8..d493f34 100644
      let (copy, all) = (view.clone(), view.clone());
      crate::chrome::popup_actions(
          surface,
-@@ -4138,9 +4335,12 @@ pub(crate) fn context_menu(surface: &Rc<crate::surface::Surface>, view: &NshView
+@@ -4138,9 +4347,12 @@ pub(crate) fn context_menu(surface: &Rc<crate::surface::Surface>, view: &NshView
                  role: Some(MenuRole::Copy),
                  label: String::new(),
                  enabled: selected,
@@ -10185,7 +11021,7 @@ index 6a2f9f8..d493f34 100644
                      }
                  }),
              },
-@@ -4149,6 +4349,9 @@ pub(crate) fn context_menu(surface: &Rc<crate::surface::Surface>, view: &NshView
+@@ -4149,6 +4361,9 @@ pub(crate) fn context_menu(surface: &Rc<crate::surface::Surface>, view: &NshView
                  label: String::new(),
                  enabled: true,
                  action: Rc::new(move |s| {
@@ -10195,7 +11031,7 @@ index 6a2f9f8..d493f34 100644
                      let len = all.state().text.as_ref().map_or(0, |t| t.text.len_utf16());
                      select(s.key(), &all, Some((0, len)));
                  }),
-@@ -4159,7 +4362,10 @@ pub(crate) fn context_menu(surface: &Rc<crate::surface::Surface>, view: &NshView
+@@ -4159,7 +4374,10 @@ pub(crate) fn context_menu(surface: &Rc<crate::surface::Surface>, view: &NshView
  
  /// The selected text of `view` as a copy gives it
  /// ([`nsh_core::AttributedText::copied_text`]).
@@ -10207,7 +11043,7 @@ index 6a2f9f8..d493f34 100644
      let (a, b) = view_selection(view)?.range.get()?;
      let state = view.state();
      Some(state.text.as_ref()?.text.copied_text(a..b)).filter(|t| !t.is_empty())
-@@ -4167,9 +4373,25 @@ fn selected_text(view: &NshView) -> Option<String> {
+@@ -4167,9 +4385,25 @@ fn selected_text(view: &NshView) -> Option<String> {
  
  /// True when a text of `surface` has a selection, which [`key`] copies.
  pub(crate) fn has_selection(surface: &crate::surface::Surface) -> bool {
@@ -10234,7 +11070,7 @@ index 6a2f9f8..d493f34 100644
      })
  }
  
-@@ -4178,6 +4400,17 @@ pub(crate) fn has_selection(surface: &crate::surface::Surface) -> bool {
+@@ -4178,6 +4412,17 @@ pub(crate) fn has_selection(surface: &crate::surface::Surface) -> bool {
  pub(crate) fn key(
      surface: &std::rc::Rc<crate::surface::Surface>,
      event: &crate::input::KeyEvent,
@@ -10252,7 +11088,7 @@ index 6a2f9f8..d493f34 100644
  ) -> bool {
      const VK_A: u16 = 0x41;
      const VK_C: u16 = 0x43;
-@@ -4186,18 +4419,14 @@ pub(crate) fn key(
+@@ -4186,18 +4431,14 @@ pub(crate) fn key(
      if !event.down {
          return false;
      }
@@ -10274,7 +11110,7 @@ index 6a2f9f8..d493f34 100644
              }
          }
          VK_A if ctrl => {
-@@ -4299,28 +4528,44 @@ fn unit_at(text: &str, index: u32, unit: Unit) -> (u32, u32) {
+@@ -4299,28 +4540,44 @@ fn unit_at(text: &str, index: u32, unit: Unit) -> (u32, u32) {
  }
  
  impl WinLayout {
@@ -10336,7 +11172,7 @@ index 6a2f9f8..d493f34 100644
          let (start, end) = (line.info.start, line.info.end);
          let objects = self
              .inline
-@@ -4333,21 +4578,20 @@ impl WinLayout {
+@@ -4333,21 +4590,20 @@ impl WinLayout {
                  rtl: false,
                  sign: false,
              });
@@ -10364,7 +11200,7 @@ index 6a2f9f8..d493f34 100644
              .find(|s| x >= s.x && x < s.x + s.width)
              .map(|s| s.index)
      }
-@@ -4357,20 +4601,20 @@ impl WinLayout {
+@@ -4357,20 +4613,20 @@ impl WinLayout {
      /// the last below it), at the cluster edge nearest x. A hit that ends
      /// a soft-wrapped line is its end, [`Affinity::Upstream`].
      fn hit_test(&self, x: f32, y: f32) -> TextPosition {
@@ -10395,7 +11231,7 @@ index 6a2f9f8..d493f34 100644
              for (edge, right) in [(s.x, false), (s.x + s.width, true)] {
                  let d = (x - edge).abs();
                  if best.is_none_or(|b| d < b.0) {
-@@ -4382,7 +4626,7 @@ impl WinLayout {
+@@ -4382,7 +4638,7 @@ impl WinLayout {
              None => line.info.start,
              Some((_, index, false)) => index,
              Some((_, index, true)) => self
@@ -10404,7 +11240,7 @@ index 6a2f9f8..d493f34 100644
                  .map(|s| s.index)
                  .filter(|&i| i > index)
                  .min()
-@@ -4390,11 +4634,8 @@ impl WinLayout {
+@@ -4390,11 +4646,8 @@ impl WinLayout {
          };
          // A hard break leaves a gap before the next line's start: only a
          // soft wrap has the offset on both lines.
@@ -10418,7 +11254,7 @@ index 6a2f9f8..d493f34 100644
          let affinity = if wrapped {
              Affinity::Upstream
          } else {
-@@ -4405,28 +4646,28 @@ impl WinLayout {
+@@ -4405,28 +4658,28 @@ impl WinLayout {
  
      /// The line a caret at `position` is on (the rule of
      /// [`TextPosition::line`], without copying the lines out).
@@ -10454,7 +11290,7 @@ index 6a2f9f8..d493f34 100644
              let right = trailing != s.rtl;
              let e = if right { s.x + s.width } else { s.x };
              edge = Some(edge.map_or(e, |p| if right { p.max(e) } else { p.min(e) }));
-@@ -4437,9 +4678,9 @@ impl WinLayout {
+@@ -4437,9 +4690,9 @@ impl WinLayout {
      /// The caret at `position` (content coordinates): zero wide, as high as
      /// its line. `None` when there are no lines.
      fn caret_rect(&self, position: TextPosition) -> Option<Bounds<Points>> {
@@ -10466,7 +11302,7 @@ index 6a2f9f8..d493f34 100644
              nsh_core::geometry::size(Points(0.0), line.info.height),
          ))
      }
-@@ -4452,8 +4693,7 @@ impl WinLayout {
+@@ -4452,8 +4705,7 @@ impl WinLayout {
          mut f: impl FnMut(f32, f32, f32, f32, f32, Color),
      ) {
          let mut pieces = Vec::new();
@@ -10476,7 +11312,7 @@ index 6a2f9f8..d493f34 100644
              let Some(baseline) = runs.first().map(|r| r.baseline) else {
                  continue;
              };
-@@ -4504,10 +4744,10 @@ impl WinLayout {
+@@ -4504,10 +4756,10 @@ impl WinLayout {
      /// trimming ellipsis is never selected.
      fn range_rects(&self, (a, b): (u32, u32), mut f: impl FnMut(f32, f32, f32, f32)) {
          let mut spans: Vec<(f32, f32)> = Vec::new();
@@ -10489,7 +11325,7 @@ index 6a2f9f8..d493f34 100644
                  if !s.sign && s.index >= a && s.index < b {
                      spans.push((s.x, s.x + s.width));
                  }
-@@ -4560,7 +4800,7 @@ fn font_family_names<'a>(font: &skrifa::FontRef<'a>) -> impl Iterator<Item = Str
+@@ -4560,7 +4812,7 @@ fn font_family_names<'a>(font: &skrifa::FontRef<'a>) -> impl Iterator<Item = Str
  }
  
  #[cfg(test)]
@@ -10498,7 +11334,7 @@ index 6a2f9f8..d493f34 100644
      use super::*;
  
      fn text(parts: &[(&str, ResolvedTextStyle)]) -> AttributedText {
-@@ -4777,7 +5017,7 @@ mod tests {
+@@ -4777,7 +5029,7 @@ mod tests {
              );
              for width in (40..400).step_by(7) {
                  let size = engine.measure(&prepared, Some(px(width as f32)));
@@ -10507,7 +11343,7 @@ index 6a2f9f8..d493f34 100644
                  let lines = engine.lines(&engine.layout(&prepared, size));
                  assert_eq!(lines.len(), measured_lines, "{:?} at {width}", t.text);
                  let bottom = lines.last().map_or(0.0, |l| (l.y + l.height).0);
-@@ -5372,8 +5612,14 @@ mod tests {
+@@ -5372,8 +5624,14 @@ mod tests {
          assert!(size.width.0 > 0.0);
      }
  
@@ -10522,7 +11358,7 @@ index 6a2f9f8..d493f34 100644
          let engine = engine();
          let data = include_bytes!("../../../examples/gallery/fonts/Pacifico-Regular.ttf");
          let style = ResolvedTextStyle {
-@@ -5537,6 +5783,8 @@ mod tests {
+@@ -5537,6 +5795,8 @@ mod tests {
              Arc::new(t)
          };
          let view = NshView::new(7, nsh_core::ViewKind::Text);
@@ -10531,7 +11367,7 @@ index 6a2f9f8..d493f34 100644
          let show = |t: &Arc<AttributedText>| {
              let (size, layout) = layout_of(&engine, t, None);
              set(
-@@ -5565,6 +5813,248 @@ mod tests {
+@@ -5565,6 +5825,248 @@ mod tests {
          assert!(selected().is_none());
      }
  
@@ -10780,7 +11616,7 @@ index 6a2f9f8..d493f34 100644
      #[test]
      fn carets_and_highlights() {
          let engine = engine();
-@@ -5584,7 +6074,9 @@ mod tests {
+@@ -5584,7 +6086,9 @@ mod tests {
          let mid = at((size.width / 2.0).0, 2.0);
          assert!(mid > 3 && mid < 12, "{mid}");
          // Nearest glyph edge: just right of a glyph's start is before it.
@@ -10791,7 +11627,7 @@ index 6a2f9f8..d493f34 100644
          assert_eq!(at(g.x + g.width * 0.2, 2.0), g.index);
          assert_eq!(at(g.x + g.width * 0.8, 2.0), g.index + 1);
          assert_eq!(l.char_at(g.x + g.width * 0.5, 2.0), Some(g.index));
-@@ -5702,6 +6194,107 @@ mod tests {
+@@ -5702,6 +6206,107 @@ mod tests {
          assert_ne!(params.as_raw(), rebuilt.as_raw());
      }
  
@@ -10899,7 +11735,7 @@ index 6a2f9f8..d493f34 100644
      #[test]
      fn baseline_snap_aligns_device_rows_across_fractional_offsets() {
          let Ok(gfx) = crate::gfx::get() else {
-@@ -5825,7 +6418,7 @@ mod tests {
+@@ -5825,7 +6430,7 @@ mod tests {
                          scale,
                          px: 1.0 / scale,
                      };
@@ -10908,7 +11744,7 @@ index 6a2f9f8..d493f34 100644
                      gfx.dc.EndDraw(None, None).unwrap();
                      gfx.dc.SetTarget(None);
                      let read = gfx
-@@ -6188,6 +6781,9 @@ mod tests {
+@@ -6188,6 +6793,9 @@ mod tests {
  
              let make_text = |id| {
                  let view = NshView::new(id, nsh_core::ViewKind::Text);
@@ -11554,11 +12390,11 @@ index 0000000..52fdf7b
 +    }
 +}
 diff --git a/src/text_input.rs b/src/text_input.rs
-index d0da5e7..28e69f8 100644
+index d0da5e7..2eb62ed 100644
 --- a/src/text_input.rs
 +++ b/src/text_input.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: input write stamps; what an edit replaced; sensitive inputs; a held return submits once; text size changes at fixed DPI; Tab keeps a multiline field's selection; a closed dialog's opener gets the focus as its window does (docs/development/shell-nsh.md).
++// Modified for Kumochi: input write stamps; what an edit replaced; sensitive inputs; a held return submits once; text size changes at fixed DPI; Tab keeps a multiline field's selection; only a plain Escape is reported; a closed dialog's opener gets the focus as its window does (docs/development/shell-nsh.md).
  //! Text inputs: Windows' own text box, a windowless RichEdit control
  //! ([`crate::richedit`]), hosted in the input's view at the content box the
  //! core laid out (inside padding and border) and drawn with Direct2D into
@@ -13062,9 +13898,12 @@ index d0da5e7..28e69f8 100644
                  Some(blur) => submit(surface, &view, &input, blur),
              }
              true
-@@ -3149,9 +3710,21 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
+@@ -3147,11 +3708,23 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
+                 notify_composition(surface, CPS_CANCEL);
+                 return true;
              }
-             if !m.ctrl && !m.alt && !event.repeat {
+-            if !m.ctrl && !m.alt && !event.repeat {
++            if m == Modifiers::default() && !event.repeat {
                  key_press(surface, &view, "Escape");
 +                if input.is_sensitive() {
 +                    input.empty();
@@ -14513,11 +15352,11 @@ index d0da5e7..28e69f8 100644
          assert_eq!(lcid_at(&input, 0), 0x0804);
          assert_eq!(lcid_at(&input, 1), 0x0804);
 diff --git a/src/view.rs b/src/view.rs
-index 5303d08..8df53ed 100644
+index 5303d08..5b56ae3 100644
 --- a/src/view.rs
 +++ b/src/view.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: shader views on visuals and sensitive inputs (docs/development/shell-nsh.md).
++// Modified for Kumochi: shader views on visuals, sensitive inputs and visible links (docs/development/shell-nsh.md).
  //! `NshView`: the retained view of one node.
  //!
  //! The core lays everything out, so a view never measures itself: it sits
@@ -14564,6 +15403,48 @@ index 5303d08..8df53ed 100644
              natives: Vec::new(),
              overflow: None,
              live: None,
+@@ -1195,6 +1204,14 @@ impl NshView {
+     /// ([`ScrollState::thumb_within`]), so its bar stays in view. Its own
+     /// bounds when nothing clips it.
+     pub(crate) fn visible_bounds(&self) -> Bounds<Points> {
++        self.clipped_bounds(false)
++    }
++
++    pub(crate) fn link_bounds(&self) -> Bounds<Points> {
++        self.clipped_bounds(true)
++    }
++
++    fn clipped_bounds(&self, clear_bars: bool) -> Bounds<Points> {
+         let size = self.state().frame.size;
+         let full = Bounds::new(Default::default(), size);
+         let (mut left, mut top) = (0.0f32, 0.0f32);
+@@ -1210,14 +1227,21 @@ impl NshView {
+             }
+             let clip = {
+                 let p = parent.state();
+-                p.clips()
+-                    .then_some((p.frame.size.width.0, p.frame.size.height.0))
++                p.clips().then(|| match &p.scroll {
++                    Some(s) if clear_bars => {
++                        nsh_core::scroll::clear_viewport(&s.behavior, p.frame.size)
++                    }
++                    _ => Bounds::new(Default::default(), p.frame.size),
++                })
+             };
+-            if let Some((w, h)) = clip {
++            if let Some(r) = clip {
++                if clear_bars && r.is_empty() {
++                    return Bounds::default();
++                }
+                 let mut min = (f32::MAX, f32::MAX);
+                 let mut max = (f32::MIN, f32::MIN);
+-                for (cx, cy) in [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)] {
+-                    let Some((x, y)) = m.unproject(cx, cy) else {
++                for c in [r.origin, r.top_right(), r.bottom_left(), r.bottom_right()] {
++                    let Some((x, y)) = m.unproject(c.x.0, c.y.0) else {
+                         return full;
+                     };
+                     min = (min.0.min(x), min.1.min(y));
 diff --git a/src/window.rs b/src/window.rs
 index 92c5669..cf7a414 100644
 --- a/src/window.rs
@@ -16901,14 +17782,14 @@ index 0000000..64ecfb9
 +}
 diff --git a/src/text_input/sensitive/tests.rs b/src/text_input/sensitive/tests.rs
 new file mode 100644
-index 0000000..360e035
+index 0000000..6a8b3fd
 --- /dev/null
 +++ b/src/text_input/sensitive/tests.rs
-@@ -0,0 +1,2689 @@
+@@ -0,0 +1,2724 @@
 +// Added for Kumochi: sensitive inputs (docs/development/shell-nsh.md).
 +use nsh_core::{
-+    Command, EventMask, EventPayload, InputConfig, MountItem, NodeId, PasteBehavior, ROOT_ID,
-+    ViewKind,
++    Command, EventMask, EventPayload, InputConfig, MountItem, NodeId, PasteBehavior, PayloadValue,
++    ROOT_ID, ViewKind,
 +    geometry::{Bounds, Point, Points, Size},
 +};
 +use windows::Win32::UI::{
@@ -17603,6 +18484,41 @@ index 0000000..360e035
 +        text(WindowsEditors.take(ticket(53, state))),
 +        Ok(String::new())
 +    );
++}
++
++#[test]
++fn a_field_leaves_escape_with_shift_or_the_windows_key_alone() {
++    let surface = Surface::new(Default::default());
++    surface.record_events();
++    for (id, config) in [(54, InputConfig::default()), (55, sensitive_config(None))] {
++        let (view, _input) = mount_input(&surface, id, ROOT_ID, config);
++        focus(&view);
++        let escape = |modifiers| {
++            surface.take_events();
++            let event = KeyEvent {
++                modifiers,
++                ..key(VK_ESCAPE.0, true)
++            };
++            let used = crate::input::key(&surface, event);
++            let told = surface.take_events().iter().any(|(node, kind, payload)| {
++                let escape = PayloadValue::Str("Escape".into());
++                (*node, *kind) == (id, EventKind::KeyPress)
++                    && *payload == EventPayload::Map(vec![("key", escape)])
++            });
++            (used, told, focused(&surface).is_some())
++        };
++        let none = Modifiers::default();
++        for held in [
++            Modifiers {
++                shift: true,
++                ..none
++            },
++            Modifiers { meta: true, ..none },
++        ] {
++            assert_eq!(escape(held), (false, false, true), "field {id}, {held:?}");
++        }
++        assert_eq!(escape(none), (true, true, false), "field {id}");
++    }
 +}
 +
 +#[test]

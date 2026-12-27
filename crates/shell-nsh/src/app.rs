@@ -10,6 +10,7 @@ use std::process::ExitCode;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
+use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use async_channel::{Receiver, Sender};
@@ -22,7 +23,7 @@ use kumochi_shell_core::input::shortcut::binding::Action;
 use kumochi_shell_core::link::LinkHandle;
 use kumochi_shell_core::platform::clipboard::KeyClipboardRead;
 use kumochi_shell_core::presence::kumo::{Mood, Motion};
-use kumochi_shell_core::presence::surface::{Failure, Outcome};
+use kumochi_shell_core::presence::surface::{Failure, Op, Outcome};
 use kumochi_shell_core::presence::wanted::PeekEvent;
 use kumochi_shell_core::settings::TaskbarApplication;
 use kumochi_shell_core::voice::gates::CutView;
@@ -878,18 +879,43 @@ async fn record_cleanups<T, F: Future<Output = ()>>(
 /// or `Due` if its deadline comes first.
 fn post(next: &Post, natives: &Sender<NativeEvent>, root: Owner, marker: ElementRef) {
     let request = next.request;
+    let due = next.due;
     let node = marker.node();
+    let route = natives.clone();
     let natives = natives.clone();
     ask(
-        move || Os::answer(request, node),
-        next.due,
+        move || {
+            if let Op::Place(_) = request.op {
+                let state = Os::prepare_place(request.surface, move |ready| {
+                    let event = if ready {
+                        NativeEvent::PlaceReady(request)
+                    } else {
+                        NativeEvent::Receipt(request.answer(Outcome::Failed(Failure::Os)))
+                    };
+                    route.try_send(event).ok();
+                });
+                if state != Poll::Ready(Outcome::Done) {
+                    return Some(state.map(|outcome| request.answer(outcome)));
+                }
+            }
+            Os::answer(request, node).map(Poll::Ready)
+        },
+        due,
         root,
         move |answered| {
-            let event = answered.map_or(NativeEvent::Due, |answered| {
-                NativeEvent::Receipt(
-                    answered.unwrap_or_else(|| request.answer(Outcome::Failed(Failure::Lost))),
-                )
-            });
+            let event = match answered {
+                None => NativeEvent::Due,
+                Some(Some(Poll::Ready(receipt))) => NativeEvent::Receipt(receipt),
+                Some(Some(Poll::Pending)) => {
+                    let at = due.expect("a placement has a deadline");
+                    spawn(async move {
+                        timer_until(at).await;
+                        natives.try_send(NativeEvent::Due).ok();
+                    });
+                    return;
+                }
+                Some(None) => NativeEvent::Receipt(request.answer(Outcome::Failed(Failure::Lost))),
+            };
             // A pump that has ended needs no answer.
             natives.try_send(event).ok();
         },

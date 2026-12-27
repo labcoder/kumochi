@@ -114,17 +114,19 @@ record audio or take a screenshot.
 
 ## Privacy
 
-**Kumo can see what you see** is a switch, named for your assistant. While
+**Kumo can see what you see** is a switch, named for your assistant. On Windows, while
 it's on, a hold to talk also sends the model you're using one screenshot of the screen your
 pointer is on, taken when you let go. It's only for holds: a message you type sends your screen only
-when you [include it](chat.md#include-your-screen). A hold's screenshot goes to the model service you
-connected and nowhere else, and Kumochi keeps no copy once the answer is done. With Claude Code it goes through
+when you [include it](chat.md#include-your-screen). A [model on your own server](local-chat.md#what-a-local-model-can-do)
+needs a separate yes in Models. Privacy names the server, which may keep or forward screenshots.
+Kumochi keeps no copy once the answer is done. With Claude Code it goes through
 Claude Code's own process, which may keep a copy for a while
 ([Pictures with Claude Code](accounts.md#pictures-with-claude-code)). The setting starts on, unless
 you had turned off the earlier setting that shared one window.
 [Voice](voice.md#showing-your-screen) says what is in the screenshot and what is left out.
 If shortcut screenshots are unavailable in this session, the switch still saves your choice, which may
-apply after a restart. The page goes on to say what stays on this computer, what
+apply after a restart. On Mac it only saves your choice: even after a restart, Kumochi
+can't take screenshots yet. The page goes on to say what stays on this computer, what
 leaves it and that Kumochi does no tracking, and **Open folder** shows the files Kumochi saved.
 
 **Your data** has **Clear Kumo's chat** and **Delete everything**

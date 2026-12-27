@@ -424,6 +424,47 @@ fn each_link_is_a_tab_stop_that_shows_its_focus_and_opens_on_return() {
 }
 
 #[test]
+fn a_linked_picture_has_one_named_stop_not_an_empty_span_too() {
+    let mut m = Mounted::new("See [![cat](https://img.example/c)](https://example.org/page) here.");
+    let picture = m.named(AccessibilityRole::Link, "cat");
+    assert!(m.props[&picture].focus_stop(true));
+    assert!(m.text.values().all(|t| t.focus_links().is_empty()));
+    m.press(picture, 0);
+    assert_eq!(m.opened(), ["https://example.org/page"]);
+}
+
+#[test]
+fn a_focused_code_link_reads_on_its_own_fill_in_both_looks() {
+    use crate::ui::theme::{Look, appearance, tests::contrast};
+    use nsh_core::color::Rgba;
+
+    for look in [Look::Day, Look::Dusk] {
+        let mut m = Mounted::new("[`guide`](https://example.org/page)");
+        m.core.set_appearance(appearance(look));
+        m.core.set_input_modality(InputModality::Keyboard);
+        m.core
+            .set_states(m.links()["https://example.org/page"], state::FOCUSED);
+        m.settle();
+        let text = m.text.values().find(|t| t.text.contains("guide")).unwrap();
+        let at = text
+            .text
+            .encode_utf16()
+            .position(|u| u == u16::from(b'g'))
+            .unwrap();
+        let style = text.span_at(u32::try_from(at).unwrap()).unwrap().style;
+        let background = m.core.tokens().color("background").unwrap();
+        let ground = Rgba::from(if look == Look::Day {
+            background.light
+        } else {
+            background.dark
+        });
+        let fill = ground.blend(Rgba::from(style.background.unwrap().color));
+        let ratio = contrast(fill.blend(Rgba::from(style.color)), fill);
+        assert!(ratio >= 4.5, "{look:?}: focused code link {ratio}:1");
+    }
+}
+
+#[test]
 fn copy_code_reports_what_the_clipboard_did() {
     let mut m = Mounted::new("```zzlang\nlet x = 1;\n```\n\nAfter.");
     let code = m

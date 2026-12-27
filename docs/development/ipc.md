@@ -910,7 +910,8 @@ goes with the old connection, its read slot is freed, and Browse reads its first
   mixed pair first. The settings exchanges still carry only name and length in a recording.
   `SettingsOp::SetLocalServer` appends tag 24 and `CheckLocalServer` tag 25, and
   `ControlToShell::LocalServer` (50) answers with the saved server and where its check stands
-  ([engines](engines.md#the-local-servers-check)). `SettingsView` doesn't change.
+  ([engines](engines.md#the-local-servers-check)). The saved `pictures` is consent; the `Ready`
+  bit now means confirmed support alone. Neither the shape nor the content-free tap changes.
   `SettingsOp::ListLocalModels` appends tag 26, and `ControlToShell::LocalModels` (52) answers the last
   one with what the server at its address lists, or why that wasn't read.
   `SettingsOp::SetSpokenLanguage` appends tag 27, and `SettingsView.spoken_language` follows the help
@@ -1623,6 +1624,11 @@ other refusals before the fence, both record and change nothing. `SettingsUnread
 is the last `EraseState` tag, appended after `TooOld` (6); Hello's exact-build check means no
 older shell ever reads either. A `Failed` lets the fence go and the shell carries on. `Restarting` follows a marker made
 and flushed, or one whose write failed but may still exist; either way the next start decides.
+
+The fence also covers messages not yet started: a hold still decoding, and a spoken or typed
+message waiting for a screenshot. None starts a run while the store checks the erase. If it
+refuses, new messages can start again and [unsent words](custody.md#a-sent-turns-outcomes)
+come back as for any other refused turn.
 
 From the fence on, the brain refuses unapplied every control that reaches a provider or makes
 credentials outside the coordinator (account, connection, GitHub and issue ops), live or drained

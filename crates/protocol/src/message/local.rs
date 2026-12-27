@@ -100,8 +100,7 @@ pub enum LocalServerState {
     Checking,
     /// It listed the model, so it can answer.
     Ready {
-        /// Whether pictures go to it: the user's yes, unless its list says the model reads text
-        /// alone.
+        /// The server confirmed image input for this model, independently of the user's yes.
         pictures: bool,
     },
     /// It can't answer, and why.

@@ -8,11 +8,13 @@ use super::Untrusted;
 mod job;
 #[cfg(windows)]
 pub(crate) use super::Job as Membership;
-#[cfg(not(windows))]
+#[cfg(not(any(windows, all(test, target_os = "macos"))))]
 pub(crate) struct Membership;
 
 #[cfg(all(test, target_os = "macos"))]
-pub(crate) use super::macos::claude_group::{Run, tests::wait_for};
+pub(crate) use super::macos::claude_group::{Run, bridge, bridge::Membership, tests::wait_for};
+#[cfg(not(all(test, target_os = "macos")))]
+pub(crate) mod bridge;
 #[cfg(windows)]
 pub(crate) use job::Run;
 #[cfg(all(windows, test))]

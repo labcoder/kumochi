@@ -112,8 +112,8 @@ async fn op(shell: &mut Shell<DuplexStream>, op: ConnectionOp) {
     shell.send(&ControlToBrain::Connection(op)).await;
 }
 
-async fn begin(shell: &mut Shell<DuplexStream>) {
-    let (request, target) = (1, Some(1));
+async fn begin(shell: &mut Shell<DuplexStream>, revision: u64) {
+    let (request, target) = (1, Some(revision));
     op(
         shell,
         ConnectionOp::BeginAnthropicKeyCheck { request, target },
@@ -208,7 +208,7 @@ async fn a_typed_key_sent_after_ready_is_checked_saved_and_published() {
     let ((control, data), mut shell) = duplex();
     let mut tap = Tap::from_env();
     let client = async {
-        begin(&mut shell).await;
+        begin(&mut shell, 1).await;
         assert_eq!(
             heard(&mut shell).await,
             Some(KeyCheckOutcome::ReadyToSubmit)
@@ -265,7 +265,7 @@ async fn a_failed_check_keeps_the_saved_key_and_its_route() {
         let mut tap = Tap::from_env();
         let client = async {
             shell.scenes().await;
-            begin(&mut shell).await;
+            begin(&mut shell, 1).await;
             if waits {
                 assert_eq!(
                     heard(&mut shell).await,
@@ -311,7 +311,7 @@ async fn a_checked_key_that_is_cancelled_is_never_saved() {
     let ((control, data), mut shell) = duplex();
     let mut tap = Tap::from_env();
     let client = async {
-        begin(&mut shell).await;
+        begin(&mut shell, 1).await;
         assert_eq!(
             heard(&mut shell).await,
             Some(KeyCheckOutcome::ReadyToSubmit)
@@ -332,7 +332,8 @@ async fn a_checked_key_that_is_cancelled_is_never_saved() {
 }
 
 /// A save that settles after its connection left changed the key for the whole brain, so the next
-/// connection hears the key and its models, but not the outcome it never asked for.
+/// connection hears the key and its models, but not the outcome it never asked for, and can check
+/// another key at once.
 #[tokio::test]
 async fn a_save_that_outlives_its_connection_is_published_to_the_next_without_its_outcome() {
     let scratch = Scratch::new("key-entry-reconnect");
@@ -346,7 +347,7 @@ async fn a_save_that_outlives_its_connection_is_published_to_the_next_without_it
     let mut tap = Tap::from_env();
     let ((control, data), mut shell) = duplex();
     let client = async {
-        begin(&mut shell).await;
+        begin(&mut shell, 1).await;
         assert_eq!(
             heard(&mut shell).await,
             Some(KeyCheckOutcome::ReadyToSubmit)
@@ -360,12 +361,19 @@ async fn a_save_that_outlives_its_connection_is_published_to_the_next_without_it
     let (ended, ()) = tokio::join!(brain.serve(control, data, &mut tap), client);
     assert_eq!(ended, Ended::Lost);
 
+    brain.prepare_issue_session(Incarnation(5));
+    brain.key_opener = Some(KeyOpener::Plain);
     let ((control, data), mut shell) = duplex();
     let client = async {
         shell.scenes().await;
         release.send(()).unwrap();
         assert_eq!(ready(&mut shell).await, Some(2));
         models_until(&mut shell, "claude-sonnet-5-5").await;
+        begin(&mut shell, 2).await;
+        assert_eq!(
+            heard(&mut shell).await,
+            Some(KeyCheckOutcome::ReadyToSubmit)
+        );
         drop(shell);
     };
     let (ended, ()) = tokio::join!(brain.serve(control, data, &mut tap), client);

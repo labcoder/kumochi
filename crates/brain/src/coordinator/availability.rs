@@ -109,6 +109,11 @@ impl Ready {
         self.trusted_draw
     }
 
+    /// `ChatGPT`'s sign-in is proved and its model list hasn't been read.
+    pub(super) fn unread(&self) -> bool {
+        self.models.is_empty() && self.images.is_none()
+    }
+
     /// Whether `choice`'s model is one this kind lists. The dev fixture answers any.
     pub(super) fn lists(&self, choice: Option<&ModelChoice>) -> bool {
         self.trusted()
@@ -165,17 +170,6 @@ impl PictureRoutes {
             claude_code,
             local_chat: false,
         }
-    }
-
-    /// `self` with the local server's switch set to `on`.
-    #[cfg(test)]
-    #[expect(
-        clippy::fn_params_excessive_bools,
-        reason = "the local server's switch"
-    )]
-    pub(crate) const fn local(mut self, on: bool) -> Self {
-        self.local_chat = on;
-        self
     }
 
     /// Whether a request on `kind` may carry a picture at all.

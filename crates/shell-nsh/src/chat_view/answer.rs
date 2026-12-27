@@ -495,10 +495,14 @@ fn styles() {
                         let t = theme();
                         t.color(Tone::Code.token()).unwrap_or(t.secondary)
                     })
+                    .group_focus_visible_named("link", |s| s.bg(link_ink))
             })
             // A link and its underline read in `info`, apart from the accent the controls use.
             .part(TextViewPart::Link, |style| {
-                style.text_color(link_ink).text_decoration_color(link_ink)
+                style
+                    .group_named("link")
+                    .text_color(link_ink)
+                    .text_decoration_color(link_ink)
             })
             // The library's places for a list's number, its indent of 21 points and its box of 45,
             // grow with the text. A task's box shares the marker's style and keeps its own width.
@@ -581,9 +585,8 @@ where
     body
         .selectable(true)
         .links(TextViewLinks::Report)
-        // A part's styles have no hover or focus state, its classes do. A link tints under
-        // the pointer, deepens while pressed and fills when Tab reaches it. Copy code shows
-        // quietly at rest and in full under the pointer or with the focus.
+        // A link tints under the pointer, deepens while pressed and fills when Tab reaches it.
+        // Copy code shows quietly at rest and in full under the pointer or with the focus.
         // shortcut: the pinned Copy code button draws no focus ring of its own, and a ring on
         // its header would also follow a click, until the pin rings the action (OSC-1477).
         .classes(TextViewClasses {

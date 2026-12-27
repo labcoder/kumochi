@@ -58,10 +58,7 @@ async fn only_the_ordered_arrival_can_release_one_exact_frame() {
     let mut framed = frame();
     framed.push(77);
     let mut input = framed.as_slice();
-    receiver
-        .receive(ID, &mut input, open_fixture)
-        .await
-        .unwrap();
+    receiver.receive(&mut input, open_fixture).await.unwrap();
     assert_eq!(input.len(), 1);
     assert_eq!(input[0], 77);
     assert_eq!(progress_now(&mut account).await, None);
@@ -73,7 +70,7 @@ async fn only_the_ordered_arrival_can_release_one_exact_frame() {
     );
     checked_get(&script);
     assert_eq!(
-        receiver.receive(ID, &mut input, open_fixture).await,
+        receiver.receive(&mut input, open_fixture).await,
         Err(Ended::Lost)
     );
     assert_eq!(input.len(), 1);
@@ -94,10 +91,7 @@ async fn a_queued_frame_cannot_bypass_cancellation_or_reach_a_new_attempt() {
     let mut receiver = ready(&mut account, ID).await;
     let bytes = frame();
     let mut input = bytes.as_slice();
-    receiver
-        .receive(ID, &mut input, open_fixture)
-        .await
-        .unwrap();
+    receiver.receive(&mut input, open_fixture).await.unwrap();
     account.connections.replacement.cancel(ID);
     let _new = ready(&mut account, request(2)).await;
     assert_eq!(
@@ -122,12 +116,12 @@ async fn a_second_marker_refuses_the_pair_before_a_queued_arrival_can_start_work
     let mut receiver = ready(&mut account, ID).await;
     let bytes = frame();
     receiver
-        .receive(ID, &mut bytes.as_slice(), open_fixture)
+        .receive(&mut bytes.as_slice(), open_fixture)
         .await
         .unwrap();
     let mut replay = bytes.as_slice();
     assert_eq!(
-        receiver.receive(ID, &mut replay, open_fixture).await,
+        receiver.receive(&mut replay, open_fixture).await,
         Err(Ended::Broken("unexpected key delivery"))
     );
     assert_eq!(replay.len(), bytes.len());
@@ -156,15 +150,13 @@ async fn truncated_wrong_sized_and_unopenable_frames_end_before_delivery() {
         let mut receiver = ready(&mut account, id).await;
         assert_eq!(
             receiver
-                .receive(id, &mut &bytes[..cut], |_| panic!(
-                    "incomplete frame opened"
-                ))
+                .receive(&mut &bytes[..cut], |_| panic!("incomplete frame opened"))
                 .await,
             Err(Ended::Lost)
         );
         let mut retry = bytes.as_slice();
         assert_eq!(
-            receiver.receive(id, &mut retry, open_fixture).await,
+            receiver.receive(&mut retry, open_fixture).await,
             Err(Ended::Lost)
         );
         assert_eq!(retry.len(), bytes.len());
@@ -175,7 +167,7 @@ async fn truncated_wrong_sized_and_unopenable_frames_end_before_delivery() {
     let mut receiver = ready(&mut account, id).await;
     assert_eq!(
         receiver
-            .receive(id, &mut bytes.as_slice(), |_| Err(OpenError::Refused))
+            .receive(&mut bytes.as_slice(), |_| Err(OpenError::Refused))
             .await,
         Err(Ended::Lost)
     );
@@ -186,7 +178,7 @@ async fn truncated_wrong_sized_and_unopenable_frames_end_before_delivery() {
         bytes[..HEADER_LEN].copy_from_slice(&len.to_le_bytes());
         let mut input = bytes.as_slice();
         assert_eq!(
-            receiver.receive(id, &mut input, open_fixture).await,
+            receiver.receive(&mut input, open_fixture).await,
             Err(Ended::Broken("invalid key frame size"))
         );
         assert_eq!(input.len(), BODY_LEN);
@@ -218,7 +210,7 @@ async fn a_partial_frame_stops_on_cancellation_or_the_original_deadline() {
         tokio::time::pause();
         tokio::time::advance(start + Duration::from_secs(25) - Instant::now()).await;
         let mut read =
-            std::pin::pin!(receiver.receive(id, &mut input, |_| panic!("partial body opened")));
+            std::pin::pin!(receiver.receive(&mut input, |_| panic!("partial body opened")));
         tokio::select! {
             biased;
             _ = &mut read => panic!("expected a pending body"),
@@ -293,7 +285,7 @@ async fn an_old_fence_closed_between_short_reads_stops_the_next_read() {
     };
     assert_eq!(
         receiver
-            .receive(ID, &mut input, |_| panic!("revoked body opened"))
+            .receive(&mut input, |_| panic!("revoked body opened"))
             .await,
         Err(Ended::Lost)
     );
@@ -324,7 +316,7 @@ async fn a_fence_closed_with_the_last_bytes_is_refused_before_opening() {
     };
     assert_eq!(
         receiver
-            .receive(ID, &mut input, |_| panic!("revoked body opened"))
+            .receive(&mut input, |_| panic!("revoked body opened"))
             .await,
         Err(Ended::Lost)
     );
@@ -347,7 +339,7 @@ async fn an_opener_that_outlives_the_old_fence_releases_nothing() {
     let bytes = frame();
     assert_eq!(
         receiver
-            .receive(ID, &mut bytes.as_slice(), |opened| {
+            .receive(&mut bytes.as_slice(), |opened| {
                 old.fence.revoke();
                 open_fixture(opened)
             })
@@ -363,17 +355,15 @@ async fn an_opener_that_outlives_the_old_fence_releases_nothing() {
 async fn a_marker_for_another_attempt_reads_nothing() {
     let scratch = Scratch::new("private-key-other-marker");
     let (mut account, _, _) = seeded(&scratch).await;
-    let mut receiver = ready(&mut account, ID).await;
+    let intercept = Intercept::new(KeyOpener::Plain);
+    intercept.arm(ready(&mut account, ID).await);
     let bytes = frame();
     let mut input = bytes.as_slice();
     assert_eq!(
-        receiver
-            .receive(request(2), &mut input, |_| panic!("foreign marker opened"))
-            .await,
-        Err(Ended::Broken("unexpected key delivery"))
+        intercept.receive(2, &mut input).await,
+        Err(Ended::Broken("unexpected key submission"))
     );
     assert_eq!(input.len(), bytes.len());
-    assert!(account.connections.replacement.receiver(ID).is_none());
     account.close(Instant::now(), Instant::now()).await;
 }
 
@@ -388,7 +378,7 @@ async fn a_closed_old_fence_refuses_before_any_read() {
     let mut input = bytes.as_slice();
     assert_eq!(
         receiver
-            .receive(ID, &mut input, |_| panic!("denied frame opened"))
+            .receive(&mut input, |_| panic!("denied frame opened"))
             .await,
         Err(Ended::Lost)
     );
@@ -410,14 +400,14 @@ async fn a_frame_with_another_binding_retires_its_attempt() {
     wrong[HEADER_LEN..].copy_from_slice(body(WIRE, 2, Some(1)).expose());
     wrong[HEADER_LEN + 43] = 1;
     receiver
-        .receive(ID, &mut wrong.as_slice(), open_fixture)
+        .receive(&mut wrong.as_slice(), open_fixture)
         .await
         .unwrap();
     let refused = account.consume_key(ID);
     assert!(account.connections.replacement.receiver(ID).is_none());
     let correct = frame();
     let mut input = correct.as_slice();
-    let replay = receiver.receive(ID, &mut input, open_fixture).await;
+    let replay = receiver.receive(&mut input, open_fixture).await;
     assert_eq!(input.len(), correct.len());
     assert!(replay.is_err());
     assert_eq!(refused, Err(Outcome::Unverified));
@@ -439,7 +429,7 @@ async fn a_parked_receive_wakes_at_the_deadline() {
     tokio::time::pause();
     let result = tokio::time::timeout(
         Duration::from_secs(60),
-        receiver.receive(ID, &mut input, |_| panic!("partial body opened")),
+        receiver.receive(&mut input, |_| panic!("partial body opened")),
     )
     .await;
     let at = Instant::now();
@@ -473,7 +463,7 @@ async fn parked_receive_wakes(event: Wake) {
         .run_until(async {
             let parked = tokio::task::spawn_local(async move {
                 let result = receiver
-                    .receive(ID, &mut input, |_| panic!("partial body opened"))
+                    .receive(&mut input, |_| panic!("partial body opened"))
                     .await;
                 (result, Instant::now())
             });
@@ -520,7 +510,7 @@ async fn dropping_a_receive_mid_frame_retires_the_attempt() {
     writer.write_u32_le(2096).await.unwrap();
     {
         let mut read =
-            std::pin::pin!(receiver.receive(ID, &mut input, |_| panic!("partial body opened")));
+            std::pin::pin!(receiver.receive(&mut input, |_| panic!("partial body opened")));
         tokio::select! {
             biased;
             _ = &mut read => panic!("expected a pending body"),
@@ -530,9 +520,7 @@ async fn dropping_a_receive_mid_frame_retires_the_attempt() {
     assert!(account.connections.replacement.receiver(ID).is_none());
     let bytes = frame();
     assert_eq!(
-        receiver
-            .receive(ID, &mut bytes.as_slice(), open_fixture)
-            .await,
+        receiver.receive(&mut bytes.as_slice(), open_fixture).await,
         Err(Ended::Lost)
     );
     assert_eq!(

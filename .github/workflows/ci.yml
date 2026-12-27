@@ -242,7 +242,7 @@ jobs:
       # stamps its edits report (OSC-939), and the reuse of a see-through frame's backdrop
       # placement list (OSC-1380), a video's open file, and the focus a closing dialog gives
       # back (OSC-1988).
-      - name: Test (the Windows backend's reader rows, file requests, color scheme, animation cadence, text input, backdrop reuse, open video files and dialog focus)
+      - name: Test (the Windows backend's graphics startup, reader rows, file requests, color scheme, animation cadence, text input, backdrop reuse, open video files and dialog focus)
         if: matrix.lane != 'workspace' && steps.select.outputs.full == 'true'
         shell: bash
         run: |
@@ -251,10 +251,14 @@ jobs:
           [[ ${#fonts[@]} -eq 1 && -d "${fonts[0]}" ]] || { echo "want one NativeShell checkout: ${fonts[*]}"; exit 1; }
           mkdir -p examples/gallery
           cp -R "${fonts[0]}" examples/gallery/
-          cargo test -p nsh-platform-windows --locked --lib -- scroll::tests:: \
+          cargo test -p nsh-platform-windows --locked --lib -- gfx::startup_tests:: \
+            app_window::tests::startup_ scroll::tests:: \
             input::tests::removing_a_button_inside_a_selection_area_still_cancels_its_press \
             input::tests::a_right_click_on_an_inline_link_opens_its_menu_not_the_paragraphs \
             keyboard::tests::menu_and_shift_f10_open_the_focused_links_menu \
+            keyboard::tests::return_and_menu_keys_reveal_a_scrolled_out_link_before_acting \
+            keyboard::tests::return_reveals_a_scrolled_out_linked_picture_too \
+            keyboard::tests::tab_skips_a_link_past_the_ellipsis \
             file_requests::tests \
             system::tests::the_environment_keeps_the_systems_scheme_under_the_apps_appearance \
             text_input::sensitive text_input::tests::rich_text_ \

@@ -2786,16 +2786,15 @@ async fn a_provider_step_is_laid_out_on_the_preparation_thread_before_its_write(
     ));
 }
 
-/// On a Conducted pair, only an English reply's step waits for its sentence.
 #[tokio::test]
-async fn a_step_waits_for_its_sentence_only_in_english() {
+async fn conducted_steps_wait_for_their_sentences_in_each_spoken_language() {
     use kumochi_protocol::message::SpokenLanguage;
 
-    for (language, start) in [
-        (SpokenLanguage::English, SegmentStart::Speech),
-        (SpokenLanguage::Spanish, SegmentStart::Plain),
-        (SpokenLanguage::French, SegmentStart::Plain),
-        (SpokenLanguage::BrazilianPortuguese, SegmentStart::Plain),
+    for language in [
+        SpokenLanguage::English,
+        SpokenLanguage::Spanish,
+        SpokenLanguage::French,
+        SpokenLanguage::BrazilianPortuguese,
     ] {
         let scratch = Scratch::new("step-timing-language");
         let mut brain = brain(&scratch);
@@ -2828,10 +2827,9 @@ async fn a_step_waits_for_its_sentence_only_in_english() {
                 _ => {}
             }
         }
-        let promised = start == SegmentStart::Speech;
         assert_eq!(
             heard,
-            [(None, promised), (Some(start), false)],
+            [(None, true), (Some(SegmentStart::Speech), false)],
             "{language:?}"
         );
         brain.close().await;

@@ -759,6 +759,7 @@ pub(in crate::runtime) fn recording(brain: &mut Brain) {
         snapshot: Some(read.snapshot),
         audio: Some(audio::Audio::new()),
         ask: Some(1),
+        early: false,
         released: false,
         deadline: Instant::now() + Duration::from_secs(70),
         decode: None,
@@ -1987,6 +1988,60 @@ async fn a_ready_part_is_only_paired_with_its_armed_recipient() {
 }
 
 #[tokio::test]
+async fn a_fenced_erase_returns_decoded_words_without_starting_a_run() {
+    use kumochi_protocol::frame;
+
+    for pictured in [true, false] {
+        let scratch = Scratch::new("erase-decoded-hold");
+        let mut brain = test_support::brain(&scratch, "");
+        let (_rig, _, _) = sees_on_sol(&mut brain);
+        let (out, mut output) = mpsc::channel(16);
+        let queue = RefCell::new(DataQueue::new(super::super::window()));
+        let notify = Notify::new();
+        let mut tap = Tap::from_env();
+        let mut link = Link::new(&out, &queue, &notify, &mut tap);
+        link.recovery = Some(crate::runtime::Recovery::new(&[], 1024));
+        if pictured {
+            screen_hold(&mut brain, KEY, ready());
+        } else {
+            recording(&mut brain);
+        }
+        let erase = crate::coordinator::EraseKey {
+            epoch: brain.epoch,
+            request: 1,
+            models: crate::erase::Models::Keep,
+        };
+        assert!(brain.coordinator.fence_erase(erase));
+        assert!(brain.account.fence_issuing());
+        let decoded = Event::Decoded(KEY, SttResult::Text("words".into()));
+        brain.hold_event(decoded, &mut link).unwrap();
+        assert_eq!(
+            brain.coordinator.current_run(),
+            None,
+            "pictured: {pictured}"
+        );
+        assert_eq!(
+            status(&mut output),
+            HoldStatus::Failed(HoldFailure::ChoiceChanged)
+        );
+        let bytes = queue.borrow_mut().pop(std::time::Instant::now()).unwrap();
+        assert_eq!(
+            frame::decode::<DataToShell>(&bytes[frame::HEADER_LEN..]).unwrap(),
+            DataToShell::HoldWords {
+                gesture: KEY.gesture,
+                words: "words".into()
+            }
+        );
+        assert!(brain.erase_checked(erase, Some(false)).is_some());
+        recording(&mut brain);
+        let decoded = Event::Decoded(KEY, SttResult::Text("next".into()));
+        brain.hold_event(decoded, &mut link).unwrap();
+        assert!(brain.coordinator.current_run().is_some());
+        brain.close().await;
+    }
+}
+
+#[tokio::test]
 async fn the_transcript_hands_a_ready_image_to_its_run() {
     let scratch = Scratch::new("hold-screen-run");
     let mut brain = test_support::brain(&scratch, "");
@@ -2024,6 +2079,7 @@ fn a_hold_dropped_with_a_live_screen_part_fails_in_tests() {
         snapshot: None,
         audio: None,
         ask: None,
+        early: false,
         released: false,
         deadline: Instant::now(),
         decode: None,
@@ -3311,6 +3367,69 @@ async fn a_pending_hold_on_another_kind_ends_only_on_its_own_kinds_change() {
     );
     brain.holds.lost();
     brain.close().await;
+}
+
+/// Only `ChatGPT`'s first list leaves a hold that waits to record, and one recording from before
+/// that list also outlives a refusal or a list without its model, but not another sign-in.
+#[tokio::test]
+async fn a_first_model_list_ends_no_chatgpt_hold_and_another_sign_in_does() {
+    use crate::context::ConnectionTag;
+    use crate::coordinator::Ready;
+    use kumochi_protocol::message::{
+        ConnectionKind, Effort, EffortSet, ErrorKey, ModelChoice, ModelInfo, ModelName, ModelSlug,
+    };
+    let unread = || Ready {
+        images: None,
+        trusted_draw: false,
+        ..Ready::fixture()
+    };
+    let on = |tag| {
+        Availability::Ready(Ready {
+            connection: ConnectionTag(tag),
+            models: vec![ModelInfo {
+                slug: ModelSlug::new("fixture-model").unwrap(),
+                display_name: ModelName::new("Fixture").unwrap(),
+                supported_efforts: EffortSet::new([Effort::High]),
+            }],
+            images: Some(Vec::new()),
+            trusted_draw: false,
+        })
+    };
+    let refused = || Availability::Unavailable(ErrorKey::PlanUnavailable.into());
+    let (listed, away) = (|| on(0), || on(21));
+    let (chatgpt, key) = (ConnectionKind::ChatGpt, ConnectionKind::AnthropicKey);
+    for (case, kind, model, early, now, ends) in [
+        ("listed", chatgpt, "fixture-model", false, listed(), false),
+        ("a key's list", key, "fixture-model", false, listed(), true),
+        (
+            "refused first",
+            chatgpt,
+            "fixture-model",
+            false,
+            refused(),
+            true,
+        ),
+        ("missing", chatgpt, "gone", true, listed(), false),
+        ("refused", chatgpt, "fixture-model", true, refused(), false),
+        ("moved", chatgpt, "fixture-model", true, away(), true),
+    ] {
+        let scratch = Scratch::new("hold-first-list");
+        let mut brain = test_support::brain(&scratch, "");
+        brain.offline(Input::Engines(kind, Availability::Ready(unread())));
+        recording(&mut brain);
+        let hold = brain.holds.pending.as_mut().unwrap();
+        hold.early = early;
+        hold.snapshot.as_mut().unwrap().defaults.choice = Some(ModelChoice {
+            model: ModelSlug::new(model).unwrap(),
+            effort: Effort::High,
+            connection: kind,
+        });
+        let flag = Arc::clone(&hold.cancel);
+        brain.hold_fence(&Input::Engines(kind, now));
+        assert_eq!(flag.load(Ordering::SeqCst), ends, "{case}");
+        brain.holds.lost();
+        brain.close().await;
+    }
 }
 
 #[tokio::test]

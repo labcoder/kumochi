@@ -5968,15 +5968,38 @@ index be4adbc..90aa994 100644
      /// once (a card or chart appearing in the last row) is followed by an
      /// animated scroll whose target keeps up with the end, rather than a
 diff --git a/src/input.rs b/src/input.rs
-index ffd12f8..c80ed89 100644
+index ffd12f8..7ca29c1 100644
 --- a/src/input.rs
 +++ b/src/input.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: inline context menus (docs/development/shell-nsh.md).
++// Modified for Kumochi: inline context menus and keyboard links (docs/development/shell-nsh.md).
  //! The decisions of pointer input the desktop backends share, over plain
  //! data: what a pointer going down may start along the views under it
  //! ([`Grab`]: touch listeners, pans, scroll drags, a pinch, `PRESSED`
-@@ -1276,6 +1277,18 @@ pub enum ContextMenuTarget {
+@@ -1238,6 +1239,22 @@ pub fn presses_focused_control(
+         )
+ }
+ 
++/// A keyboard action on a link needs some of its text in sight. Otherwise
++/// this key only reveals the first stretch; it never goes to another control.
++pub fn link_ready<R: Copy>(
++    stretches: &[R],
++    visible: impl FnMut(&R) -> bool,
++    reveal: impl FnOnce(R),
++) -> bool {
++    if stretches.iter().any(visible) {
++        return true;
++    }
++    if let Some(&first) = stretches.first() {
++        reveal(first);
++    }
++    false
++}
++
+ /// What a view on the way out from a secondary click is to its context
+ /// menu ([`context_menu_target`]).
+ #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+@@ -1276,6 +1293,18 @@ pub enum ContextMenuTarget {
      Dismiss(usize),
  }
  
@@ -5995,7 +6018,7 @@ index ffd12f8..c80ed89 100644
  /// Who answers a secondary click on the first of `hops` (innermost first:
  /// the view under the pointer, then the views around it), the same on
  /// every desktop: the nearest view that listens to `onContextMenu`, unless
-@@ -1352,6 +1365,30 @@ mod tests {
+@@ -1352,6 +1381,30 @@ mod tests {
          context_menu_target(&hops)
      }
  
@@ -6881,7 +6904,7 @@ index 3548b43..a67fbe1 100644
 +    dispose(Test, reader);
 +}
 diff --git a/src/scroll.rs b/src/scroll.rs
-index 63aed7a..63405c5 100644
+index 63aed7a..db84ed9 100644
 --- a/src/scroll.rs
 +++ b/src/scroll.rs
 @@ -1,3 +1,4 @@
@@ -7574,7 +7597,7 @@ index 63aed7a..63405c5 100644
      // A list follows its real end from here on (rows never rendered are
      // only estimated), and the other keys leave it. The key's own move,
      // as the backends with a key scroll of their own report it.
-@@ -2511,6 +2844,26 @@ pub fn key_scroll(host: &impl ScrollHost, m: KeyMove, flip: bool) {
+@@ -2511,6 +2844,33 @@ pub fn key_scroll(host: &impl ScrollHost, m: KeyMove, flip: bool) {
  /// Room kept around a view scrolled into view.
  const REVEAL_MARGIN: f32 = 16.0;
  
@@ -7598,10 +7621,17 @@ index 63aed7a..63405c5 100644
 +    )
 +}
 +
++/// The part of the viewport a focused link can show in, as for reveal.
++pub fn clear_viewport(behavior: &ScrollBehavior, size: Size<Points>) -> Bounds<Points> {
++    let (x, width) = clear_of_bars(behavior, size.width, true);
++    let (y, height) = clear_of_bars(behavior, size.height, false);
++    Bounds::new(point(x, y), Size { width, height })
++}
++
  /// How far a scroll view must move along an axis so that the span
  /// `[start, end)` (viewport coordinates) shows in `[0, viewport)`, with
  /// a margin; the start wins when the span does not fit.
-@@ -2548,34 +2901,94 @@ fn reveal_focus_by(start: f32, end: f32, viewport: f32) -> f32 {
+@@ -2548,34 +2908,94 @@ fn reveal_focus_by(start: f32, end: f32, viewport: f32) -> f32 {
  
  /// Scrolls the view (animated) so that the span of `len` points at
  /// `start` along its main axis (viewport coordinates, as measured now)
@@ -7706,7 +7736,7 @@ index 63aed7a..63405c5 100644
  }
  
  #[cfg(test)]
-@@ -2854,8 +3267,10 @@ mod tests {
+@@ -2854,8 +3274,10 @@ mod tests {
              to: y(100.0),
              start: 1.0,
              duration: 300.0,
@@ -7717,7 +7747,7 @@ index 63aed7a..63405c5 100644
          };
          let Phase::Animate { from, to, .. } = shifted(anim, y(-20.0)) else {
              panic!()
-@@ -3279,6 +3694,10 @@ mod tests {
+@@ -3279,6 +3701,10 @@ mod tests {
          /// The key moves it was told of, in order.
          key_moves: std::cell::RefCell<Vec<KeyMove>>,
          events: std::cell::RefCell<Vec<EventKind>>,
@@ -7728,7 +7758,7 @@ index 63aed7a..63405c5 100644
      }
  
      impl TestHost {
-@@ -3294,9 +3713,25 @@ mod tests {
+@@ -3294,9 +3720,25 @@ mod tests {
                  reports: Default::default(),
                  key_moves: Default::default(),
                  events: Default::default(),
@@ -7754,7 +7784,7 @@ index 63aed7a..63405c5 100644
          fn tick(&self, now: f64) -> bool {
              self.clock.set(now);
              frame(self, now)
-@@ -3329,7 +3764,13 @@ mod tests {
+@@ -3329,7 +3771,13 @@ mod tests {
          fn key_scrolled(&self, key_move: KeyMove) {
              self.key_moves.borrow_mut().push(key_move);
          }
@@ -7768,7 +7798,7 @@ index 63aed7a..63405c5 100644
          fn pulled(&self, _: Points) {}
          fn relayout(&self) {}
          fn redraw(&self) {
-@@ -3456,6 +3897,96 @@ mod tests {
+@@ -3456,6 +3904,96 @@ mod tests {
          assert_eq!(host.ticks_started.get(), starts);
      }
  
@@ -7865,7 +7895,7 @@ index 63aed7a..63405c5 100644
      #[test]
      fn a_reveal_leaves_a_grabbed_indicator_alone() {
          // nsh#3976: pointing at a menu row beside the thumb focuses it;
-@@ -3477,6 +4008,17 @@ mod tests {
+@@ -3477,6 +4015,17 @@ mod tests {
          assert!(host.state.borrow().goal() > y);
      }
  
@@ -7883,7 +7913,7 @@ index 63aed7a..63405c5 100644
      #[test]
      fn the_thumb_stays_under_the_pointer_when_the_content_grows_mid_drag() {
          // A list measures the rows a thumb drag reaches taller than it
-@@ -3504,6 +4046,22 @@ mod tests {
+@@ -3504,6 +4053,22 @@ mod tests {
          thumb_end(&host);
      }
  
@@ -7906,7 +7936,7 @@ index 63aed7a..63405c5 100644
      #[test]
      fn a_key_scroll_tells_the_host_every_key_move() {
          let host = TestHost::new(scroll_state((300.0, 100_000.0), false));
-@@ -3668,8 +4226,10 @@ mod tests {
+@@ -3668,8 +4233,10 @@ mod tests {
                  to: Offset::new(0.0, 400.0),
                  start: 0.0,
                  duration: ANIMATION,
@@ -7918,7 +7948,7 @@ index 63aed7a..63405c5 100644
          ] {
              host.state.borrow_mut().y = Points(0.0);
 diff --git a/src/text.rs b/src/text.rs
-index f07061d..a074ad6 100644
+index f07061d..002bdf9 100644
 --- a/src/text.rs
 +++ b/src/text.rs
 @@ -1,3 +1,4 @@
@@ -7993,27 +8023,44 @@ index f07061d..a074ad6 100644
              return text.layout_hash();
          }
          use std::hash::{Hash, Hasher};
-@@ -1162,6 +1207,19 @@ impl AttributedText {
+@@ -1162,6 +1207,36 @@ impl AttributedText {
              .min_by_key(|l| l.end - l.start)
      }
  
 +    /// The links Tab stops at ([`TextLink::focus_stop`]), in text order: a
-+    /// link around another comes before it.
++    /// link around another comes before it. A picture has its own stop;
++    /// a span containing only its placeholder has no text to focus.
 +    pub fn focus_links(&self) -> Vec<TextLink> {
 +        let mut links: Vec<TextLink> = self
 +            .links
 +            .iter()
-+            .filter(|link| link.focus_stop && link.start < link.end)
++            .filter(|link| link.focus_stop && self.has_link_text(link.start..link.end))
 +            .copied()
 +            .collect();
 +        links.sort_by_key(|link| (link.start, std::cmp::Reverse(link.end)));
 +        links
 +    }
 +
++    fn has_link_text(&self, range: Range<u32>) -> bool {
++        if range.is_empty() {
++            return false;
++        }
++        let first = self.attachments.partition_point(|a| a.index < range.start);
++        let end = self.attachments.partition_point(|a| a.index < range.end);
++        if end - first < range.len() {
++            return true;
++        }
++        // Emoji and formula attachments can stand for text of their own.
++        let copy = self.copy_texts.partition_point(|a| a.index < range.start);
++        self.copy_texts
++            .get(copy)
++            .is_some_and(|a| a.index < range.end)
++    }
++
      /// Where link `link` (its index in [`Self::links`]) goes, when its
      /// span has an `href` (`link_hrefs`). Hidden, as that field is.
      #[doc(hidden)]
-@@ -1528,6 +1586,22 @@ pub trait TextEngine {
+@@ -1528,6 +1603,22 @@ pub trait TextEngine {
          self.prepare_aligned(text, alignments)
      }
  
@@ -8036,7 +8083,7 @@ index f07061d..a074ad6 100644
      /// Size of the prepared text with an optional maximum width.
      fn measure(&self, prepared: &Self::Prepared, max_width: Option<Points>) -> Size<Points>;
  
-@@ -1642,6 +1716,7 @@ pub trait TextEngine {
+@@ -1642,6 +1733,7 @@ pub trait TextEngine {
  
  /// A shared engine, e.g. one the core lays text out with and canvas
  /// `measureText` measures with.
@@ -8044,7 +8091,7 @@ index f07061d..a074ad6 100644
  impl<T: TextEngine> TextEngine for std::rc::Rc<T> {
      type Prepared = T::Prepared;
  
-@@ -1666,6 +1741,17 @@ impl<T: TextEngine> TextEngine for std::rc::Rc<T> {
+@@ -1666,6 +1758,17 @@ impl<T: TextEngine> TextEngine for std::rc::Rc<T> {
          (**self).prepare_with(text, alignments, options)
      }
  
@@ -8062,7 +8109,7 @@ index f07061d..a074ad6 100644
      fn breaks_lines_greedily(&self) -> bool {
          (**self).breaks_lines_greedily()
      }
-@@ -2548,6 +2634,23 @@ fn font_name(font: &skrifa::FontRef<'_>, id: skrifa::raw::types::NameId) -> Opti
+@@ -2548,6 +2651,23 @@ fn font_name(font: &skrifa::FontRef<'_>, id: skrifa::raw::types::NameId) -> Opti
  mod tests {
      use super::*;
  
