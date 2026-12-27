@@ -393,6 +393,18 @@ jobs:
           Assert (-not (Test-Path 'K:\New')) 'a failed new install leaves nothing'
           Assert ((Startup) -ceq $other) 'a failed new install leaves the startup entry'
           Remove-Item K:\filler
+          # The first page lets nobody continue without room, so the disk fills up behind it.
+          $window = Start-Process "$package\Kumochi-Setup.exe" '/D=K:\New' -PassThru
+          $null = Find 'Install'
+          Start-Sleep 2
+          fsutil file createnew K:\filler ([IO.DriveInfo]::new('K').AvailableFreeSpace - 20MB)
+          Press 'Install'
+          Press 'OK'
+          $null = Find 'This disk is full. Free up some space, then run Setup again.'
+          Press 'Close'
+          Assert ($window.WaitForExit(30000) -and $window.ExitCode -eq 2) 'the last page says that the disk is full'
+          Assert (-not (Test-Path 'K:\New')) 'and closing it leaves nothing'
+          Remove-Item K:\filler
           Assert ((Install 'K:\Kumochi') -eq 0) 'Setup repairs it once there is room'
           Assert-Installed 'after the repair' 'K:\Kumochi'
 

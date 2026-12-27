@@ -232,6 +232,22 @@ Function ShowInstall
   Call ShowWork
 FunctionEnd
 
+; Gives a full disk as the reason, if nothing else is known and what's still missing doesn't fit there.
+; NSIS itself stops Setup on a failed write, and says only which file. The staged files are still there.
+Function FindFullDisk
+  StrCmp $Reason "" 0 known
+  StrCmp $Staging 1 0 known
+  ${GetSize} "$INSTDIR\${STAGED}" "/S=0B" $0 $1 $2
+  IntOp $0 ${PAYLOAD_BYTES} - $0
+  System::Call 'kernel32::GetDiskFreeSpaceExW(w "$INSTDIR", *l .r1, p 0, p 0) i .r2'
+  StrCmp $2 0 known
+  System::Int64Op $0 > $1
+  Pop $0
+  StrCmp $0 1 0 known
+    StrCpy $Reason "$(DiskFull)"
+  known:
+FunctionEnd
+
 Function ShowInstalled
   IfAbort stopped
     StrCpy $6 "$(OpenApp)"
@@ -242,6 +258,7 @@ Function ShowInstalled
     Push "done"
     Goto show
   stopped:
+    Call FindFullDisk
     Push "$(StoppedHeading)"
     Push "failed"
   show:
