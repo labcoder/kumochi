@@ -4824,6 +4824,36 @@ fn a_press_sends_only_the_screen_its_box_showed() {
     ));
 }
 
+/// Privacy says a hold could send a screenshot to a named model only while Screen Recording's
+/// row didn't read off; the hold itself still asks, so its own line can name the permission.
+/// Mutation: name the recipient whatever the row read.
+#[test]
+fn privacy_names_no_screen_recipient_while_screen_recording_reads_off() {
+    use kumochi_shell_core::grants::{Access, Effect, Grant, Grants, Offer, Seen};
+
+    use crate::platform::GrantReport;
+
+    let now = Instant::now();
+    let (mut shell, _stage, _heard) = screen_ready(now);
+    let dock = DockGeometry::new(Position::Center, [0, 0, 2560, 1440], 1.0, None).unwrap();
+    shell.native(NativeEvent::DockPlaced(Some(dock)), now);
+    shell.native(NativeEvent::OpenTyping, now);
+    shell.grants = Grants::new(&[Grant::Screen]);
+    let strings = crate::words::catalog();
+    for (access, named) in [(Access::Off, false), (Access::On, true)] {
+        let [Effect::Read(_, read)] = shell.grants.refresh(&[Grant::Screen])[..] else {
+            panic!("one read");
+        };
+        let offer = Offer::Prompt;
+        let seen = Some(Seen { access, offer });
+        shell.grant_told(GrantReport::Read(Grant::Screen, read, seen));
+        shell.erase_screen();
+        let help = shell.screen.privacy.screen_help(&strings);
+        assert_eq!(help.contains("Luna"), named, "{access:?}: {help}");
+        assert!(shell.current_offer().is_some(), "the hold still asks");
+    }
+}
+
 /// The button ticks only the offer it was drawn for, and is off with its reason otherwise; with
 /// typed screen switched off there is no button and a tick does nothing. Mutations: tick whatever
 /// is offered now; offer the screen over an image, or while Chat is a window; ignore the switch.

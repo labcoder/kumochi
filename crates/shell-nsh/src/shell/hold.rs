@@ -1164,7 +1164,13 @@ impl Shell {
     fn screen_stamp(&self) -> (u64, u64, bool) {
         let epoch = self.chat.runs().screen_epoch();
         let choice = self.link.choice_revision();
-        (epoch, choice, self.screen_hold_lasts())
+        (epoch, choice, self.screen_hold_shows())
+    }
+
+    /// [`Self::screen_hold_lasts`], and Screen Recording's row didn't read off. Only what is said
+    /// waits on it: the hold itself still asks, so its line can name the permission.
+    fn screen_hold_shows(&self) -> bool {
+        self.screen_hold_lasts() && !self.recording_off()
     }
 
     /// [`Self::screen_moved`] for a change outside `Runs`, such as a default or catalog update.
@@ -1182,7 +1188,7 @@ impl Shell {
         self.chat.runs_mut().observe_screen_target(target);
         let runs = self.chat.screen_runs();
         let target = runs
-            .filter(|_| self.screen_hold_lasts())
+            .filter(|_| self.screen_hold_shows())
             .map_or(ScreenTarget::Unsettled, |runs| {
                 runs.screen_target(&self.prefs)
             });

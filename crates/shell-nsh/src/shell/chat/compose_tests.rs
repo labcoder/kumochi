@@ -1712,6 +1712,54 @@ mod picker {
         );
     }
 
+    /// The chat's line that a hold could send a screenshot waits while Screen Recording's row
+    /// read off, and shows once it reads on. Mutation: say it by the model and the setting alone.
+    #[test]
+    fn the_could_send_line_waits_while_screen_recording_reads_off() {
+        use kumochi_protocol::message::ScreenOff;
+        use kumochi_shell_core::grants::{Access, Effect, Grant, Grants, Offer, Seen};
+
+        use crate::platform::GrantReport;
+
+        let mut opened = offered(choice("gpt-a", High, ChatGpt));
+        let _stage = screen_wired(&mut opened);
+        opened.noted();
+        opened.shell.grants = Grants::new(&[Grant::Screen]);
+        let reads = |opened: &mut Opened, access| {
+            let [Effect::Read(_, read)] = opened.shell.grants.refresh(&[Grant::Screen])[..] else {
+                panic!("one read");
+            };
+            let offer = Offer::Prompt;
+            let seen = Some(Seen { access, offer });
+            (opened.shell).grant_told(GrantReport::Read(Grant::Screen, read, seen));
+            settle(&mut opened.shell, &mut drop, &mut drop);
+        };
+        let local = ConnectionKind::LocalChat;
+        default_pictures(&mut opened, takes_pictures("gpt-a", "Luna", ChatGpt));
+        let _ = opened
+            .shell
+            .apply(catalog_seeing(local, &[("here", "Here", &[])], Some(&[])));
+        let _ = opened.shell.apply(defaulting(choice("here", Low, local)));
+        default_pictures(&mut opened, ScreenHolds::Off(ScreenOff::ModelCantSee));
+        history_read(&mut opened, ThreadId(1));
+        let cant = Some((Text::ScreenNoteCant, "Here".into()));
+        assert_eq!(screen_line(&opened), cant);
+        let revisit = |opened: &mut Opened| {
+            for input in [chat::Input::Leave, chat::Input::Enter] {
+                let event = NativeEvent::Chat(opened.visit.clone(), input);
+                let _ = opened.shell.native(event, Instant::now());
+            }
+            history_read(opened, ThreadId(1));
+        };
+        reads(&mut opened, Access::Off);
+        default_pictures(&mut opened, takes_pictures("here", "Here", local));
+        assert_eq!(screen_line(&opened), cant, "no hold could send one");
+        reads(&mut opened, Access::On);
+        revisit(&mut opened);
+        let can = Some((Text::ScreenNoteCan, "Here".into()));
+        assert_eq!(screen_line(&opened), can, "allowing it says so");
+    }
+
     /// Moving to a task whose own model can't see and back is no change of the default. Mutation:
     /// follow an `own` target's answer too.
     #[test]

@@ -358,6 +358,7 @@ impl Shell {
             screen_hold_wired: self.screen_hold_wired(),
             screen_recipient: self
                 .current_offer()
+                .filter(|_| !self.recording_off())
                 .and_then(|_| Some(runs.screen_holds()?.for_hold().ok()?.model.clone())),
             folder_failed: self.folder_failed,
             ..PrivacyDisplay::new(&self.prefs, &runs, self.clear_said)
