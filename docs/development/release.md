@@ -17,8 +17,11 @@ cargo xtask package-windows target/package
 
 Use a new directory with an existing parent. The task builds the locked x64 MSVC
 release shell and brain together, checks their release identity without running
-them, then writes `kumochi.exe`, `kumochid.exe`, the license files in `constants::DOCUMENTS` and
-`Kumochi-Setup.exe`. The Cargo build cache is `target/package-windows-build`. A
+them, then stages `kumochi.exe`, `kumochid.exe` and the license files in `constants::DOCUMENTS`.
+Before making `Kumochi-Setup.exe`, it uses Visual Studio Installer's `vswhere` to find
+`dumpbin /imports` and lists each program's normal and delay-loaded DLLs. Packaging refuses
+imports of VCRUNTIME, MSVCP, UCRT or its `api-ms-win-crt-*` forwarders.
+The Cargo build cache is `target/package-windows-build`. A
 failed command can leave an incomplete output directory; it never reuses one.
 
 It prints three sizes in bytes, which track how lean Kumochi stays: the Setup download, the
