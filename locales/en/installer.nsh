@@ -1,4 +1,4 @@
-LangString InstallFolder ${LANG_ENGLISH} "${PRODUCT_NAME} installs for your Windows account. A new install opens when Windows starts; you can turn that off in Settings. To update or repair ${PRODUCT_NAME}, choose the folder it's already in."
+LangString InstallFolder ${LANG_ENGLISH} "${PRODUCT_NAME} installs for your Windows account and adds itself to the Start menu. A new install opens when Windows starts; you can turn that off in Settings. To update or repair ${PRODUCT_NAME}, choose the folder it's already in."
 LangString InstallDirectoryExists ${LANG_ENGLISH} "Choose a new folder you can write to, or the folder ${PRODUCT_NAME} is already in."
 LangString StillOpen ${LANG_ENGLISH} "${PRODUCT_NAME} is open, or its files can't be changed. Quit it from its tray icon, then choose Retry."
 LangString OtherAccount ${LANG_ENGLISH} "Another Windows account installed this copy. Use that account to update or uninstall it. Nothing was changed."

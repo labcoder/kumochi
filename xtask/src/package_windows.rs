@@ -113,6 +113,11 @@ fn package(root: &Path, output: &Path) -> Result<Sizes> {
         .arg(format!("/DBRAIN_EXE={BRAIN_EXE}"))
         .arg(format!("/DFORGET_CONTAINERS_ARG={FORGET_CONTAINERS_ARG}"))
         .arg(format!("/DPAYLOAD_BYTES={staged}"))
+        .arg(format!("/DVERSION={}", env!("CARGO_PKG_VERSION")))
+        .arg(format!(
+            "/DAPP_ID={}",
+            ProductIdentity::RELEASE.shell_app_id
+        ))
         .arg(root.join("xtask/windows/installer.nsi"))
         .status()
         .context("running the NSIS compiler")?;
@@ -258,9 +263,7 @@ mod tests {
         let steps = [
             "!insertmacro Payload RemoveFile",
             "ReadRegStr $3 HKCU \"${RUN_KEY}\" \"${PRODUCT_NAME}\"",
-            "StrCpy $4 '\"$INSTDIR\\${SHELL_EXE}\"'",
-            "System::Call 'kernel32::CompareStringOrdinal(w r3, i -1, w r4, i -1, i 1) i .r1'",
-            "StrCmp $1 2 0 kept",
+            "!insertmacro SamePath '\"$INSTDIR\\${SHELL_EXE}\"' kept",
             "DeleteRegValue HKCU \"${RUN_KEY}\" \"${PRODUCT_NAME}\"",
             "kept:",
         ];
@@ -269,18 +272,43 @@ mod tests {
             line.unwrap_or_else(|| panic!("no {step}"))
         });
         assert!(found.is_sorted(), "{found:?}");
-        assert_eq!(script.matches("DeleteReg").count(), 1);
+        assert_eq!(script.matches("DeleteRegValue").count(), 1);
     }
 
-    /// Setup writes only the startup entry, as the shell writes it, and starts no program: an
-    /// uninstaller it ran would take the user's connections with it.
+    /// The button in Installed apps runs Uninstall.exe, so it goes once the program has and before
+    /// that does.
     #[test]
-    fn setup_writes_only_the_startup_entry_and_starts_no_program() {
+    fn uninstall_removes_its_entry_before_the_uninstaller_it_runs() {
+        let script = include_str!("../windows/installer.nsi");
+        let (_, uninstall) = script
+            .split_once("Section \"Uninstall\"")
+            .expect("the uninstaller's section");
+        let found = [
+            "!insertmacro Payload RemoveFile",
+            "DeleteRegKey HKCU \"${ENTRY_KEY}\"",
+            r#"Delete "$INSTDIR\${UNINSTALL_EXE}""#,
+            r#"Delete "$INSTDIR\${INSTALL_RECORD}""#,
+        ]
+        .map(|step| uninstall.find(step).unwrap_or_else(|| panic!("no {step}")));
+        assert!(found.is_sorted(), "{found:?}");
+    }
+
+    /// Setup writes the startup entry as the shell writes it and nothing else but its own entry in
+    /// Installed apps, and starts no program: an uninstaller it ran would take the user's
+    /// connections with it.
+    #[test]
+    fn setup_writes_only_its_two_entries_and_starts_no_program() {
         let script = include_str!("../windows/installer.nsi");
         let entry =
             "WriteRegStr HKCU \"${RUN_KEY}\" \"${PRODUCT_NAME}\" '\"$INSTDIR\\${SHELL_EXE}\"'";
         assert!(script.lines().any(|line| line.trim() == entry));
-        assert_eq!(script.matches("WriteReg").count(), 1);
+        assert!(
+            script
+                .lines()
+                .map(str::trim)
+                .filter(|line| line.starts_with("WriteReg") || line.starts_with("DeleteRegKey"))
+                .all(|line| line == entry || line.contains(" HKCU \"${ENTRY_KEY}\""))
+        );
         let (setup, _) = script
             .split_once("Section \"Uninstall\"")
             .expect("the uninstaller's section");

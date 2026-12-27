@@ -92,7 +92,8 @@ shaders and the drawing renderer, compile with Windows' FXC (`d3dcompiler_47.dll
 Setup is unsigned and needs no elevation. It installs into a new directory under
 the current user's `LocalAppData\Programs` by default; choose another new directory
 for a rehearsal. A silent install takes another folder with `/D=`, last on the line and without
-quotes: it must be a full path on a drive that exists, or NSIS uses the default folder instead.
+quotes: it must be a full path on a drive that exists, or NSIS uses the folder it would
+have suggested instead: the one Installed apps names, or the default.
 
 Setup also updates or repairs its own copy, and refuses any other folder that isn't empty. A folder is its
 own when `Kumochi.install.ini` there names exactly that folder; a copy from a Setup before this
@@ -109,7 +110,8 @@ new install needs; if that folder is itself a copy, Setup updates it instead.
 4. Each new file replaces the old one with a rename.
 
 If anything fails before step 4, such as a full disk, the old copy is untouched, and a new install takes
-its record and folder away. If step 4 stops
+its record and folder away; the record stays while something holds a staged file, so the next Setup can
+finish. If step 4 stops
 partway, the shell and brain can be of two builds, which refuse each other at the handshake: running
 Setup again on the same folder repairs that. Setup never runs `Uninstall.exe`, and neither may an
 updater: moving to a new version must not remove what an uninstall removes.
@@ -123,8 +125,18 @@ as a record and a folder under `LocalAppData\Packages`, outside the installation
 hold no user data, and the next worker to start makes its own again, so a second
 installed copy loses nothing. If that fails, or the brain is missing, the files still
 go, and Uninstall says so and exits with 2. That is the code of the copy of itself that `Uninstall.exe`
-starts and doesn't wait for, so whoever starts `Uninstall.exe` sees 0. Neither command opens Kumochi, registers a
-shortcut, or changes a user's chats or credentials.
+starts and doesn't wait for, so whoever starts `Uninstall.exe` sees 0. Neither command
+opens Kumochi or changes a user's chats or credentials.
+
+A new install adds Kumochi to the Start menu and to Windows' Installed apps, both for the current account
+only. The shortcut carries the app ID the shell gives its windows (`ProductIdentity::shell_app_id`).
+Installed apps shows the workspace's version and the installed core's size, and its **Uninstall** runs
+`Uninstall.exe`. Its `InstallLocation` is the folder Setup suggests next time, and says which copy owns
+both entries: a new install takes them over, an update refreshes only its own copy's and never brings back
+a removed shortcut, and Uninstall removes only its own copy's. If Windows refuses one, the install still
+succeeds. Uninstall removes the entry in Installed apps once the program's files are gone and before
+`Uninstall.exe`, so its button never outlives the uninstaller. If Windows refuses that, `Uninstall.exe`
+and the install record stay for a second try.
 
 **Open when Windows starts** is a value of the user's `Run` key, the setting's only record. A new install
 adds it, exactly as the switch in Settings does. If Windows refuses it, or Startup apps has Kumochi turned

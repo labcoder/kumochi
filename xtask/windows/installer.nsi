@@ -1,8 +1,13 @@
 Unicode true
 !include "FileFunc.nsh"
+!include "Win\COM.nsh"
+!include "Win\Propkey.nsh"
 Name "${PRODUCT_NAME}"
 OutFile "${SETUP_EXE}"
+!define ENTRY_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCT_NAME}"
 InstallDir "$LOCALAPPDATA\Programs\${PRODUCT_NAME}"
+; The last copy installed, so an update needs no browsing.
+InstallDirRegKey HKCU "${ENTRY_KEY}" "InstallLocation"
 RequestExecutionLevel user
 SetCompressor /FINAL /SOLID bzip2
 
@@ -17,6 +22,8 @@ DirText "$(InstallFolder)"
 !define UNINSTALL_EXE "Uninstall.exe"
 !define INSTALL_RECORD "${PRODUCT_NAME}.install.ini"
 !define STAGED "${PRODUCT_NAME}.update"
+!define SHORTCUT "$SMPROGRAMS\${PRODUCT_NAME}.lnk"
+!define /math PAYLOAD_KB ${PAYLOAD_BYTES} / 1024
 !define RUN_KEY "Software\Microsoft\Windows\CurrentVersion\Run"
 
 ; 1 once the staging folder is this Setup's to clean up.
@@ -41,6 +48,33 @@ Var New
 
 !macro RemoveFile name
   Delete "$INSTDIR\${name}"
+!macroend
+
+; The Start menu shortcut, with the app ID the shell gives its windows, so Windows knows them as one
+; app. NSIS's own CreateShortcut can't set that.
+!macro CreateShortcutWithAppId
+  !insertmacro ComHlpr_CreateInProcInstance ${CLSID_ShellLink} ${IID_IShellLink} r0 ""
+  StrCmp $0 0 no_shortcut
+  ${IShellLink::SetPath} $0 '("$INSTDIR\${SHELL_EXE}")'
+  ${IUnknown::QueryInterface} $0 '("${IID_IPropertyStore}",.r1)'
+  StrCmp $1 0 save_shortcut
+    System::Call '*${SYSSTRUCT_PROPERTYKEY}(${PKEY_AppUserModel_ID})p.r2'
+    System::Call '*(&w${NSIS_MAX_STRLEN} "${APP_ID}")p.r4'
+    System::Call '*(&i2 ${VT_LPWSTR},&i6,p r4,p)p.r3'
+    ${IPropertyStore::SetValue} $1 '($2,$3)'
+    ${IPropertyStore::Commit} $1 ""
+    ${IUnknown::Release} $1 ""
+    System::Free $2
+    System::Free $3
+    System::Free $4
+  save_shortcut:
+  ${IUnknown::QueryInterface} $0 '("${IID_IPersistFile}",.r1)'
+  StrCmp $1 0 release_shortcut
+    ${IPersistFile::Save} $1 '("${SHORTCUT}",1)'
+    ${IUnknown::Release} $1 ""
+  release_shortcut:
+  ${IUnknown::Release} $0 ""
+  no_shortcut:
 !macroend
 
 ; Puts a staged file in its place, over the old one.
@@ -71,6 +105,13 @@ Var New
   StrCmp $1 2 0 ${other}
   ReadINIStr $0 "${folder}\${INSTALL_RECORD}" "Install" "Data"
   IfErrors ${other}
+!macroend
+
+; Goes to `other` unless $3 is `text` in any letter case, as Windows compares paths.
+!macro SamePath text other
+  StrCpy $4 '${text}'
+  System::Call 'kernel32::CompareStringOrdinal(w r3, i -1, w r4, i -1, i 1) i .r1'
+  StrCmp $1 2 0 ${other}
 !macroend
 
 ; Goes to `link` if `path` is a junction or a link: what's behind it isn't Setup's.
@@ -185,6 +226,27 @@ Section
   !insertmacro Payload ReplaceFile
   !insertmacro ReplaceFile "${UNINSTALL_EXE}"
   !insertmacro RemoveStaged
+  ; Two copies share the entry in Installed apps and the shortcut, and the entry says whose both are. A
+  ; new install takes them; an update leaves another copy's alone. The shortcut names only the shell, so
+  ; an update has nothing to change in it, and one the user removed stays away. An install Windows
+  ; refuses either for still works.
+  StrCmp $New 1 entry
+  ReadRegStr $3 HKCU "${ENTRY_KEY}" "InstallLocation"
+  StrCmp $3 "" entry
+  !insertmacro SamePath "$INSTDIR" startup
+  entry:
+    WriteRegStr HKCU "${ENTRY_KEY}" "InstallLocation" "$INSTDIR"
+    WriteRegStr HKCU "${ENTRY_KEY}" "DisplayName" "${PRODUCT_NAME}"
+    WriteRegStr HKCU "${ENTRY_KEY}" "DisplayIcon" "$INSTDIR\${SHELL_EXE}"
+    WriteRegStr HKCU "${ENTRY_KEY}" "DisplayVersion" "${VERSION}"
+    WriteRegStr HKCU "${ENTRY_KEY}" "Publisher" "${PRODUCT_NAME}"
+    WriteRegStr HKCU "${ENTRY_KEY}" "UninstallString" '"$INSTDIR\${UNINSTALL_EXE}"'
+    WriteRegDWORD HKCU "${ENTRY_KEY}" "EstimatedSize" ${PAYLOAD_KB}
+    WriteRegDWORD HKCU "${ENTRY_KEY}" "NoModify" 1
+    WriteRegDWORD HKCU "${ENTRY_KEY}" "NoRepair" 1
+  StrCmp $New 1 0 startup
+    !insertmacro CreateShortcutWithAppId
+  startup:
   ; Open when Windows starts is on for a new install, as its switch in Settings writes it. The entry
   ; is that choice's only record, so an update leaves it alone, and New goes first: a stop between the
   ; two leaves start-up off, and no later update writes over the user's choice.
@@ -226,6 +288,16 @@ Section "Uninstall"
   ClearErrors
   !insertmacro Payload RemoveFile
   IfErrors failed
+  ; As in Setup, the entry says whose it and the shortcut are. It goes before the uninstaller it runs:
+  ; one Windows won't remove still works, and nothing after it can leave one that doesn't.
+  ReadRegStr $3 HKCU "${ENTRY_KEY}" "InstallLocation"
+  !insertmacro SamePath "$INSTDIR" entry_kept
+    Delete "${SHORTCUT}"
+    ClearErrors
+    DeleteRegKey HKCU "${ENTRY_KEY}"
+    IfErrors failed
+  entry_kept:
+  ClearErrors
   Delete "$INSTDIR\${UNINSTALL_EXE}"
   IfErrors failed
   Delete "$INSTDIR\${INSTALL_RECORD}"
@@ -233,9 +305,7 @@ Section "Uninstall"
   ; Open when Windows starts is this copy's only if it names this copy's shell. Windows skips an
   ; entry whose file is gone, so one that can't be removed is no failure.
   ReadRegStr $3 HKCU "${RUN_KEY}" "${PRODUCT_NAME}"
-  StrCpy $4 '"$INSTDIR\${SHELL_EXE}"'
-  System::Call 'kernel32::CompareStringOrdinal(w r3, i -1, w r4, i -1, i 1) i .r1'
-  StrCmp $1 2 0 kept
+  !insertmacro SamePath '"$INSTDIR\${SHELL_EXE}"' kept
     DeleteRegValue HKCU "${RUN_KEY}" "${PRODUCT_NAME}"
   kept:
   ClearErrors

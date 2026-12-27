@@ -65,6 +65,27 @@ jobs:
             foreach ($name in $names) { Set-Content "$folder\$name" "an older $name" }
             Files $folder
           }
+          # Windows' two entries for a copy. Their app ID is the one the shell gives its windows.
+          $apps = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall'
+          $start = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs"
+          $appId = (Select-String crates\protocol\src\constants.rs -Pattern 'RELEASE: Self = identity!\("Kumochi", "kumochi", "([^"]+)"').Matches[0].Groups[1].Value
+          $version = (Select-String Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          function Assert-Entries($when, $folder = $installed) {
+            $entry = Get-ItemProperty "$apps\Kumochi"
+            Assert ($entry.DisplayName -eq 'Kumochi' -and $entry.Publisher -eq 'Kumochi') "Installed apps names Kumochi $when"
+            Assert ($entry.DisplayVersion -eq $version) "Installed apps shows version $version $when"
+            Assert ($entry.DisplayIcon -eq "$folder\kumochi.exe") "Installed apps shows the app's icon $when"
+            $bytes = (Get-ChildItem $package -Exclude 'Kumochi-Setup.exe' | Measure-Object Length -Sum).Sum
+            Assert ($entry.EstimatedSize -eq [Math]::Floor($bytes / 1KB)) "Installed apps shows the installed size $when"
+            Assert ($entry.InstallLocation -eq $folder) "Installed apps names the folder $when"
+            Assert ($entry.UninstallString -eq "`"$folder\Uninstall.exe`"") "Uninstall runs Uninstall.exe $when"
+          }
+          function Assert-Shortcut($when, $folder = $installed) {
+            $target = (New-Object -ComObject WScript.Shell).CreateShortcut("$start\Kumochi.lnk").TargetPath
+            Assert ($target -eq "$folder\kumochi.exe") "the Start menu opens this copy $when"
+            $item = (New-Object -ComObject Shell.Application).Namespace($start).ParseName('Kumochi.lnk')
+            Assert ($item.ExtendedProperty('System.AppUserModel.ID') -ceq $appId) "the shortcut has the shell's app ID $when"
+          }
           function Startup { [Microsoft.Win32.Registry]::GetValue($run, 'Kumochi', $null) }
           function Set-Startup($command) { [Microsoft.Win32.Registry]::SetValue($run, 'Kumochi', $command) }
           $own = "`"$installed\kumochi.exe`""
@@ -74,8 +95,16 @@ jobs:
           # Task Manager's record of an entry the user turned off. Nothing here may change it.
           $approved = 'HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run'
           [Microsoft.Win32.Registry]::SetValue($approved, 'Kumochi', [byte[]](3, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8))
+          $null = New-Item $start -ItemType Directory -Force
+          # Another edition's entries, which nothing here may touch.
+          foreach ($edition in 'Kumochi Dev', 'Kumochi Gate') {
+            $null = New-Item "$apps\$edition" -Force -Value 'mine'
+            Set-Content "$start\$edition.lnk" 'mine'
+          }
           Assert ((Install) -eq 0) 'Setup installs into a new folder'
           Assert-Installed 'after installing'
+          Assert-Entries 'after installing'
+          Assert-Shortcut 'after installing'
           Assert ((Startup) -ceq $own) 'a new install opens when Windows starts'
           $key = Get-Item 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
           Assert ($key.GetValueKind('Kumochi') -eq 'String') 'the startup entry is the plain string the app reads'
@@ -101,7 +130,15 @@ jobs:
           Assert-Installed 'after updating from inside'
           Assert ($null -eq (Startup)) 'that update leaves start-up off'
           Set-Startup $other
-          Assert ((Install) -eq 0) 'Setup updates again'
+          $null = Age $installed
+          Set-ItemProperty "$apps\Kumochi" DisplayVersion '0.0.1'
+          Assert ((Exit-Code "$package\Kumochi-Setup.exe" '/S') -eq 0) 'Setup updates again, in the folder it suggests'
+          Assert-Installed 'after updating the suggested folder'
+          Assert-Entries 'after updating'
+          Assert-Shortcut 'after updating'
+          Remove-Item "$start\Kumochi.lnk"
+          Assert ((Install) -eq 0) 'Setup updates without a shortcut'
+          Assert (-not (Test-Path "$start\Kumochi.lnk")) 'an update leaves a removed shortcut away'
           Assert ((Startup) -ceq $other) 'an update leaves a startup entry as it is'
           Set-Startup $own
 
@@ -135,6 +172,7 @@ jobs:
           $null = Exit-Code "$installed\Uninstall.exe" '/S'
           Assert (-not (Test-Path $installed)) 'uninstalling removes the program folder'
           Assert ($null -eq (Startup)) "uninstalling removes this copy's startup entry"
+          Assert (-not (Test-Path "$apps\Kumochi")) "uninstalling removes this copy from Installed apps"
 
           Set-Startup $other
           $null = New-Item $installed -ItemType Directory
@@ -145,8 +183,31 @@ jobs:
           Copy-Item "$installed\Uninstall.exe" "$env:RUNNER_TEMP\Uninstall-copy.exe" -Force
           Assert ((Exit-Code "$env:RUNNER_TEMP\Uninstall-copy.exe" "/S _?=$installed") -eq 0) 'the uninstaller reports success'
           Assert (-not (Test-Path $installed)) 'uninstalling again removes the program folder'
+          Assert (-not (Test-Path "$start\Kumochi.lnk")) 'uninstalling removes the shortcut'
           Assert ((Startup) -ceq $other) "another copy's startup entry survives"
           Assert (Test-Path "$userData\logs") 'the profile folder survives'
+
+          # Windows refuses to remove the entry, then something holds the install record.
+          Assert ((Install) -eq 0) 'Setup installs once more'
+          $rule = [Security.AccessControl.RegistryAccessRule]::new([Security.Principal.WindowsIdentity]::GetCurrent().User, 'Delete', 'Deny')
+          $acl = Get-Acl "$apps\Kumochi"
+          $acl.AddAccessRule($rule)
+          Set-Acl "$apps\Kumochi" $acl
+          Assert ((Exit-Code "$env:RUNNER_TEMP\Uninstall-copy.exe" "/S _?=$installed") -eq 2) 'the uninstaller reports an entry it cannot remove'
+          Assert (-not (Test-Path "$installed\kumochi.exe")) 'the program is gone by then'
+          Assert ((Test-Path "$installed\Uninstall.exe") -and (Test-Path "$installed\Kumochi.install.ini")) 'its button in Installed apps still works'
+          $null = $acl.RemoveAccessRule($rule)
+          Set-Acl "$apps\Kumochi" $acl
+          $null = Exit-Code "$installed\Uninstall.exe" '/S'
+          Assert (-not (Test-Path "$apps\Kumochi")) 'a second try removes the entry'
+          Assert (-not (Test-Path $installed)) 'and the folder'
+          Assert ((Install) -eq 0) 'Setup installs after that'
+          $held = [IO.File]::Open("$installed\Kumochi.install.ini", 'Open', 'Read', 'Read')
+          Assert ((Exit-Code "$env:RUNNER_TEMP\Uninstall-copy.exe" "/S _?=$installed") -eq 2) 'the uninstaller reports a record it cannot remove'
+          Assert (-not (Test-Path "$apps\Kumochi")) 'no dead button is left in Installed apps'
+          $held.Dispose()
+          Remove-Item $installed -Recurse
+          Set-Startup $other
 
           # A new install stopped while it unpacked: its record, and part of the new files.
           $null = New-Item "$installed\Kumochi.update\kumochi.exe" -Force -Value 'half a file'
@@ -181,6 +242,13 @@ jobs:
             Set-Content "$env:RUNNER_TEMP\small.txt" -Encoding ascii
           diskpart /s "$env:RUNNER_TEMP\small.txt"
           Assert ((Install 'K:\Kumochi') -eq 0) 'Setup installs on the small disk'
+          Assert ((Install) -eq 0) 'Setup updates the first copy'
+          Assert-Entries 'for the newest install' 'K:\Kumochi'
+          Assert-Shortcut 'for the newest install' 'K:\Kumochi'
+          Copy-Item "$installed\Uninstall.exe" "$env:RUNNER_TEMP\Uninstall-copy.exe" -Force
+          Assert ((Exit-Code "$env:RUNNER_TEMP\Uninstall-copy.exe" "/S _?=$installed") -eq 0) 'the first copy uninstalls'
+          Assert-Entries 'after uninstalling the first copy' 'K:\Kumochi'
+          Assert-Shortcut 'after uninstalling the first copy' 'K:\Kumochi'
           $old = Age 'K:\Kumochi' ('kumochi.exe', 'kumochid.exe', 'LICENSE.txt')
           Set-Startup $other
           fsutil file createnew K:\filler ([IO.DriveInfo]::new('K').AvailableFreeSpace - 20MB)
@@ -208,6 +276,10 @@ jobs:
 
           $record = [Microsoft.Win32.Registry]::GetValue($approved, 'Kumochi', $null)
           Assert (($record -join ',') -eq '3,0,0,0,1,2,3,4,5,6,7,8') "Task Manager's record is untouched"
+          foreach ($edition in 'Kumochi Dev', 'Kumochi Gate') {
+            $kept = (Get-Item "$apps\$edition").GetValue('') -eq 'mine' -and (Get-Content "$start\$edition.lnk") -eq 'mine'
+            Assert $kept "$edition keeps its entries"
+          }
           if ($script:failed) { throw "$($script:failed) checks failed" }
       - name: Show what stopped it
         if: failure()
