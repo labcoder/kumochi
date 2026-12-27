@@ -1291,18 +1291,21 @@ fn a_paused_line_in_one_open_paragraph_stays_put_at_done() {
             m.scroll_to(line(&m).0 - 5.0);
             let before = line(&m);
             assert!((before.0 - 5.0).abs() < 1.0, "{before:?}");
+            let append = |m: &mut Mounted<TextEngine>, delta: &str| {
+                m.shell.chat.fixture_update(|_, runs| {
+                    runs.apply_data(
+                        DataToShell::AssistantText {
+                            run: RunId(7),
+                            delta: delta.into(),
+                        },
+                        1,
+                    );
+                });
+                m.tell(|conversation, _| conversation.changed());
+            };
             if matches!(kind, "switch" | "bullet" | "numbered") {
                 for delta in [" and **bo", "ld** then `code`", " and `a | b`"] {
-                    m.shell.chat.fixture_update(|_, runs| {
-                        runs.apply_data(
-                            DataToShell::AssistantText {
-                                run: RunId(7),
-                                delta: delta.into(),
-                            },
-                            1,
-                        );
-                    });
-                    m.tell(|conversation, _| conversation.changed());
+                    append(&mut m, delta);
                     assert!(!m.says("**"));
                     let now = line(&m);
                     assert!(
@@ -1311,18 +1314,27 @@ fn a_paused_line_in_one_open_paragraph_stays_put_at_done() {
                     );
                 }
             }
+            let before = if matches!(kind, "bullet" | "numbered") {
+                append(
+                    &mut m,
+                    if kind == "bullet" {
+                        "\n- Next"
+                    } else {
+                        "\n3. Next"
+                    },
+                );
+                let closed = line(&m);
+                assert!(
+                    (before.0 - closed.0).abs() <= before.1 + 1.0,
+                    "{kind}, {width}: {before:?} to {closed:?}"
+                );
+                closed
+            } else {
+                before
+            };
             if kind == "dense" {
                 assert!(!m.says("**"));
-                m.shell.chat.fixture_update(|_, runs| {
-                    runs.apply_data(
-                        DataToShell::AssistantText {
-                            run: RunId(7),
-                            delta: "t".into(),
-                        },
-                        1,
-                    );
-                });
-                m.tell(|conversation, _| conversation.changed());
+                append(&mut m, "t");
                 assert!(m.says("**"));
             }
             m.shell.chat.fixture_update(|_, runs| {
