@@ -172,17 +172,6 @@ impl PictureRoutes {
         }
     }
 
-    /// `self` with the local server's switch set to `on`.
-    #[cfg(test)]
-    #[expect(
-        clippy::fn_params_excessive_bools,
-        reason = "the local server's switch"
-    )]
-    pub(crate) const fn local(mut self, on: bool) -> Self {
-        self.local_chat = on;
-        self
-    }
-
     /// Whether a request on `kind` may carry a picture at all.
     pub(crate) const fn allows(self, kind: ConnectionKind) -> bool {
         match kind {

@@ -345,7 +345,7 @@ pub(crate) mod tests {
     }
 
     /// WCAG's contrast ratio of two opaque colours.
-    fn contrast(a: Rgba, b: Rgba) -> f32 {
+    pub(crate) fn contrast(a: Rgba, b: Rgba) -> f32 {
         let lum = |c: Rgba| {
             let ch = |v: f32| {
                 if v <= 0.039_28 {

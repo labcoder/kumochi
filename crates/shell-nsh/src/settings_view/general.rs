@@ -950,6 +950,47 @@ mod tests {
         }
     }
 
+    struct FrameRateRow;
+
+    impl Component for FrameRateRow {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            max_frame_rate(signal(Screen::default()), |_| {})
+        }
+    }
+
+    /// The rate under Max frame rate follows the display's refresh rate when nothing else changes.
+    /// Mutation: read the refresh rate untracked.
+    #[test]
+    fn the_shown_frame_rate_follows_the_display_s_refresh_rate() {
+        let display = |hertz| {
+            let mut primary = nsh_core::desktop::Display::default();
+            primary.primary = true;
+            primary.refresh_rate = Some(hertz);
+            vec![primary].into()
+        };
+        let mut core = Core::new(ApproxTextEngine, Size::new(px(600.0), px(200.0)));
+        core.set_tokens(crate::ui::theme::tokens().expect("the product theme"));
+        core.set_displays(display(60.0));
+        core.mount_root(&Root::new::<FrameRateRow>(|| ()));
+        for (hertz, line) in [
+            (60.0, "Drawing at 60 frames a second on this display."),
+            (144.0, "Drawing at 72 frames a second on this display."),
+        ] {
+            core.set_displays(display(hertz));
+            core.run_component_tasks();
+            let items = core.commit().map_or_default(|batch| batch.items);
+            assert!(
+                items
+                    .iter()
+                    .any(|item| matches!(item, MountItem::Text { text, .. } if text.text == line)),
+                "{hertz} Hz"
+            );
+        }
+    }
+
     #[test]
     fn general_s_debug_never_prints_a_name() {
         const MARK: &str = "Zebra-7731";

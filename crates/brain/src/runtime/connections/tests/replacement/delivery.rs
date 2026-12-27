@@ -1,7 +1,9 @@
 use super::*;
 use crate::runtime::Ended;
 use crate::runtime::connections::replacement::delivery::Receiver;
+use crate::runtime::key_intercept::{Intercept, KeyOpener, OpenError};
 use kumochi_protocol::frame::HEADER_LEN;
+use kumochi_protocol::message::{ConnectionOp, ControlToBrain};
 use std::pin::Pin;
 use std::task::{Context, Poll};
 use tokio::io::{AsyncRead, ReadBuf};
@@ -14,9 +16,9 @@ fn frame() -> Zeroizing<Vec<u8>> {
     frame
 }
 
-fn open_fixture(bytes: &mut [u8; BODY_LEN]) -> Result<(), ()> {
+fn open_fixture(bytes: &mut [u8; BODY_LEN]) -> Result<(), OpenError> {
     if bytes[43] != 1 {
-        return Err(());
+        return Err(OpenError::Refused);
     }
     bytes[43] = 0;
     Ok(())
@@ -56,7 +58,7 @@ async fn only_the_ordered_arrival_can_release_one_exact_frame() {
     let mut framed = frame();
     framed.push(77);
     let mut input = framed.as_slice();
-    let arrival = receiver
+    receiver
         .receive(ID, &mut input, open_fixture)
         .await
         .unwrap();
@@ -64,7 +66,7 @@ async fn only_the_ordered_arrival_can_release_one_exact_frame() {
     assert_eq!(input[0], 77);
     assert_eq!(progress_now(&mut account).await, None);
     assert_eq!(starts(&script), 0);
-    account.consume_key(arrival).unwrap();
+    account.consume_key(ID).unwrap();
     assert_eq!(
         account.next_replacement().await,
         Some((ID, Outcome::Checked))
@@ -92,14 +94,14 @@ async fn a_queued_frame_cannot_bypass_cancellation_or_reach_a_new_attempt() {
     let mut receiver = ready(&mut account, ID).await;
     let bytes = frame();
     let mut input = bytes.as_slice();
-    let arrival = receiver
+    receiver
         .receive(ID, &mut input, open_fixture)
         .await
         .unwrap();
     account.connections.replacement.cancel(ID);
     let _new = ready(&mut account, request(2)).await;
     assert_eq!(
-        account.consume_key(arrival),
+        account.consume_key(ID),
         Err(Outcome::Failed(Failure::Changed))
     );
     assert_eq!(progress_now(&mut account).await, None);
@@ -119,7 +121,7 @@ async fn a_second_marker_refuses_the_pair_before_a_queued_arrival_can_start_work
         .use_test_transport(Transport::offline(script.clone(), 1, 0));
     let mut receiver = ready(&mut account, ID).await;
     let bytes = frame();
-    let arrival = receiver
+    receiver
         .receive(ID, &mut bytes.as_slice(), open_fixture)
         .await
         .unwrap();
@@ -129,7 +131,7 @@ async fn a_second_marker_refuses_the_pair_before_a_queued_arrival_can_start_work
         Err(Ended::Broken("unexpected key delivery"))
     );
     assert_eq!(replay.len(), bytes.len());
-    assert_eq!(account.consume_key(arrival), Err(Outcome::Unverified));
+    assert_eq!(account.consume_key(ID), Err(Outcome::Unverified));
     assert_eq!(progress_now(&mut account).await, None);
     assert_eq!(starts(&script), 0);
     assert_eq!(private.activity(), before);
@@ -173,7 +175,7 @@ async fn truncated_wrong_sized_and_unopenable_frames_end_before_delivery() {
     let mut receiver = ready(&mut account, id).await;
     assert_eq!(
         receiver
-            .receive(id, &mut bytes.as_slice(), |_| Err(()))
+            .receive(id, &mut bytes.as_slice(), |_| Err(OpenError::Refused))
             .await,
         Err(Ended::Lost)
     );
@@ -407,11 +409,11 @@ async fn a_frame_with_another_binding_retires_its_attempt() {
     let mut wrong = frame();
     wrong[HEADER_LEN..].copy_from_slice(body(WIRE, 2, Some(1)).expose());
     wrong[HEADER_LEN + 43] = 1;
-    let arrival = receiver
+    receiver
         .receive(ID, &mut wrong.as_slice(), open_fixture)
         .await
         .unwrap();
-    let refused = account.consume_key(arrival);
+    let refused = account.consume_key(ID);
     assert!(account.connections.replacement.receiver(ID).is_none());
     let correct = frame();
     let mut input = correct.as_slice();
@@ -541,5 +543,104 @@ async fn dropping_a_receive_mid_frame_retires_the_attempt() {
     assert_eq!(starts(&script), 0);
     assert_eq!(private.activity(), before);
     assert_eq!(stage.activity(), (0, 0));
+    account.close(Instant::now(), Instant::now()).await;
+}
+
+fn marked(request: u64) -> (ControlToBrain, Vec<u8>) {
+    let marker = ControlToBrain::Connection(ConnectionOp::SubmitAnthropicKey { request });
+    let bytes =
+        kumochi_protocol::frame::encode(&marker, kumochi_protocol::frame::Pipe::Control).unwrap();
+    (marker, bytes)
+}
+
+async fn read(bytes: &[u8], intercept: &Intercept) -> (Ended, Vec<ControlToBrain>) {
+    let (frames, mut forwarded) = tokio::sync::mpsc::channel(4);
+    let mut input = bytes;
+    let ended = crate::runtime::controls::read_control::<false>(
+        &mut input,
+        &frames,
+        &std::cell::Cell::new(None),
+        None,
+        Some(intercept),
+    )
+    .await;
+    let seen = std::iter::from_fn(|| forwarded.try_recv().ok().map(|(message, _)| message));
+    (ended, seen.collect())
+}
+
+#[tokio::test]
+async fn the_reader_takes_the_armed_frame_after_its_marker_and_reads_on() {
+    let scratch = Scratch::new("private-key-reader");
+    let (mut account, _, _) = seeded(&scratch).await;
+    let script = peer(CATALOG);
+    account
+        .connections
+        .use_test_transport(Transport::offline(script.clone(), 1, 0));
+    let intercept = Intercept::new(KeyOpener::Plain);
+    intercept.arm(ready(&mut account, ID).await);
+    let (marker, marker_bytes) = marked(ID.request);
+    let mut private = frame();
+    private[HEADER_LEN + 43] = 0;
+    let after = ControlToBrain::Connection(ConnectionOp::CheckAnthropicKey);
+    let after_bytes =
+        kumochi_protocol::frame::encode(&after, kumochi_protocol::frame::Pipe::Control).unwrap();
+    let bytes = [marker_bytes.clone(), private.to_vec(), after_bytes].concat();
+    assert_eq!(
+        read(&bytes, &intercept).await,
+        (Ended::Lost, vec![marker, after])
+    );
+    account.consume_key(ID).unwrap();
+    assert_eq!(
+        account.next_replacement().await,
+        Some((ID, Outcome::Checked))
+    );
+    checked_get(&script);
+    let replay = [marker_bytes, private.to_vec()].concat();
+    assert_eq!(
+        read(&replay, &intercept).await,
+        (Ended::Broken("unexpected key submission"), Vec::new())
+    );
+    account.close(Instant::now(), Instant::now()).await;
+}
+
+#[tokio::test]
+async fn a_marker_for_another_attempt_or_a_failed_open_ends_the_pair_before_any_check() {
+    let scratch = Scratch::new("private-key-reader-refused");
+    let (mut account, private_store, _) = seeded(&scratch).await;
+    let before = private_store.activity();
+    let script = peer(CATALOG);
+    account
+        .connections
+        .use_test_transport(Transport::offline(script.clone(), 1, 0));
+    let mut private = frame();
+    private[HEADER_LEN + 43] = 0;
+
+    let intercept = Intercept::new(KeyOpener::Plain);
+    intercept.arm(ready(&mut account, ID).await);
+    let other = [marked(2).1, private.to_vec()].concat();
+    assert_eq!(
+        read(&other, &intercept).await,
+        (Ended::Broken("unexpected key submission"), Vec::new())
+    );
+
+    account.connections.replacement.cancel(ID);
+    let refusing = Intercept::new(KeyOpener::Refusing);
+    refusing.arm(ready(&mut account, request(2)).await);
+    let refused = [marked(2).1, private.to_vec()].concat();
+    assert_eq!(read(&refused, &refusing).await, (Ended::Lost, Vec::new()));
+    assert!(
+        account
+            .connections
+            .replacement
+            .receiver(request(2))
+            .is_none()
+    );
+    assert_eq!(progress_now(&mut account).await, None);
+    // The pair's teardown ends the attempt the failed open left behind, with no one to tell.
+    account.connections.replacement.session(None);
+    assert_eq!(progress_now(&mut account).await, None);
+    assert!(account.commit_key(request(2)).is_err());
+    assert_eq!(starts(&script), 0);
+    assert_eq!(private_store.activity(), before);
     account.close(Instant::now(), Instant::now()).await;
 }

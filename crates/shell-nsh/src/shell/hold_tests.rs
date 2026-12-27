@@ -17,6 +17,7 @@ use kumochi_shell_core::platform::microphone::{
 };
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::Visibility;
+use kumochi_shell_core::presence::navigation::{Row, SettingsTarget};
 use kumochi_shell_core::presence::wanted::FAILED_LINGER;
 use kumochi_shell_core::settings::VoiceModels;
 use kumochi_shell_core::speaker::{Command, Frontier};
@@ -29,7 +30,8 @@ use kumochi_shell_core::voice::owner::Step;
 use super::super::capture_tests::connected;
 use super::super::tests::{escape, settings_at};
 use super::super::{
-    Act, DockGeometry, HoldKey, Join, MicEvent, NativeEvent, Next, Owed, Page, PeekCopy, Shell,
+    Act, DockGeometry, HoldEnd, HoldKey, Join, MicEvent, NativeEvent, Next, Owed, Page, PeekCopy,
+    Shell, SurfaceEvent,
 };
 
 #[path = "stop_voice_tests.rs"]
@@ -429,6 +431,37 @@ fn a_host_that_cannot_hear_refuses_a_hold_and_says_so_for_the_failure_s_linger()
     );
 }
 
+/// A hold refused because no speech model is installed leaves an open Settings window as it was.
+/// Mutation: hide the window when a hold is refused.
+#[test]
+fn a_hold_refused_for_no_speech_model_leaves_settings_open() {
+    let now = Instant::now();
+    let (mut shell, _heard) = placed_ready(now);
+    let row = SettingsTarget::Row(Row::ShowScreen);
+    shell.surface(SurfaceEvent::OpenSettings(row), now);
+    let settings = shell.popout().expect("Settings is open");
+    shell.apply(LinkEvent::Voice {
+        generation: 1,
+        view: VoiceView {
+            speech_input: PartState::NotInstalled,
+            spoken_replies: PartState::Ready,
+            multilingual: None,
+            gpu: None,
+        },
+    });
+    shell.owed.clear();
+    warm(&mut shell, G1, now);
+    recognize(&mut shell, G1, None, now);
+    shell.native(NativeEvent::Tick, now);
+    assert_eq!(shell.hold.state.status, Some(Text::VoiceNotInstalled));
+    assert!(shell.hold.state.pending.is_none(), "no hold was begun");
+    assert_eq!(shell.popout(), Some(settings), "Settings stays open");
+    assert!(
+        !(shell.owed.iter()).any(|owed| matches!(owed, Owed::Next(Next::Window(_)))),
+        "its window is asked nothing"
+    );
+}
+
 /// `gesture`'s hold, recognized and admitted, with a fake microphone that holds until the hold
 /// stops collecting; returns its worker's running receipt as the root would watch it. The shell is
 /// connected on session 1 with hold-to-talk on.
@@ -535,11 +568,10 @@ pub(super) fn listening_from(
 /// `join`'s keys cancel its hold, and the root joins its microphone: its receipt, as the root
 /// tells it, ends the hold.
 pub(in crate::platform::shell) fn cancel(shell: &mut Shell, join: Join, now: Instant) {
-    let Join { mut mic, token, .. } = join;
-    let gesture = token.gesture();
+    let gesture = join.token.gesture();
     let end = HoldKey::End {
         gesture,
-        cancelled: true,
+        reason: HoldEnd::Cancelled,
         released_at: now,
         qpc: 3,
         pointer: None,
@@ -548,6 +580,12 @@ pub(in crate::platform::shell) fn cancel(shell: &mut Shell, join: Join, now: Ins
         continuous: false,
     };
     key(shell, end, now);
+    finish_cancel(shell, join, now);
+}
+
+fn finish_cancel(shell: &mut Shell, join: Join, now: Instant) {
+    let Join { mut mic, token, .. } = join;
+    let gesture = token.gesture();
     let receipt = joined(&mut mic);
     shell.native(NativeEvent::Mic(MicEvent::Received(token)), now);
     let receipt = MicEvent::Receipt {
@@ -557,6 +595,79 @@ pub(in crate::platform::shell) fn cancel(shell: &mut Shell, join: Join, now: Ins
         stopped: None,
     };
     shell.native(NativeEvent::Mic(receipt), now);
+}
+
+#[test]
+fn only_a_lost_release_tells_the_speaker_the_hold_was_cancelled() {
+    use crate::platform::keys::tests::{
+        Binding::{Custom, Default},
+        after_missing_release,
+    };
+    use kumochi_shell_core::input::{Edge, Event, Key, PhysicalKey};
+
+    let up = Event::Key {
+        key: Key::ChordFirst,
+        edge: Edge::Up,
+    };
+    let other = Event::Key {
+        key: Key::Other(PhysicalKey::new(7).unwrap()),
+        edge: Edge::Down,
+    };
+    for (binding, interrupt, notice) in [
+        (Default, None, true),
+        (Custom, None, true),
+        (Default, Some(up), true),
+        (Custom, Some(up), true),
+        (Default, Some(other), false),
+        (Custom, Some(other), false),
+        (Default, Some(Event::Escape), false),
+        (Custom, Some(Event::Reset), false),
+    ] {
+        let now = Instant::now();
+        let (mut shell, heard) = placed_ready(now);
+        let join = listening(&mut shell, G1, now);
+        shell.owed.clear();
+        key(&mut shell, after_missing_release(binding, interrupt), now);
+        finish_cancel(&mut shell, join, now);
+        shell.native(NativeEvent::Tick, now);
+        assert_eq!(shell.hold.state.status, Some(Text::HoldCancelled));
+        assert!(!shell.link.input_is(G1));
+        assert_eq!(gesture_cancels(&heard), [G1]);
+        let (_, copy, _) = drained(&mut shell);
+        let shown = copy
+            .last()
+            .is_some_and(|line| line.first == "Speech input cancelled." && line.destructive);
+        assert_eq!(shown, notice, "{binding:?}, interrupt={interrupt:?}");
+        if notice {
+            shell.native(NativeEvent::Tick, now + FAILED_LINGER);
+            assert_eq!(drained(&mut shell).2, [Some(Visibility::Rest)]);
+        }
+    }
+}
+
+#[test]
+fn a_cancelled_microphones_receipt_can_beat_the_lost_release_to_the_pump() {
+    use crate::platform::keys::tests::{Binding::Default, after_missing_release};
+
+    let now = Instant::now();
+    let (mut shell, _heard) = placed_ready(now);
+    let join = listening(&mut shell, G1, now);
+    shell.link.microphone_gate().cancel(G1);
+    finish_cancel(&mut shell, join, now);
+    assert!(shell.hold.state.pending.is_none());
+    assert!(shell.hold.failed.is_none());
+    key(&mut shell, after_missing_release(Default, None), now);
+    assert_eq!(shell.hold.failed, Some((now, Text::HoldCancelled)));
+    let later = now + FAILED_LINGER;
+    key(&mut shell, after_missing_release(Default, None), later);
+    assert_eq!(shell.hold.failed(later), None);
+    let now = Instant::now();
+    let (mut shell, _heard) = placed_ready(now);
+    let join = listening(&mut shell, G2, now);
+    key(&mut shell, after_missing_release(Default, None), now);
+    assert!(shell.hold.state.live(G2));
+    assert_eq!(shell.hold.failed(now), None);
+    cancel(&mut shell, join, now);
 }
 
 /// `mic`'s receipt once its worker is joined; one that doesn't come in 5 s fails the test.
@@ -592,7 +703,7 @@ fn a_refused_newer_hold_leaves_the_older_hold_s_tail() {
     shell.link.microphone_gate().release(G1);
     let end = HoldKey::End {
         gesture: G1,
-        cancelled: false,
+        reason: HoldEnd::Released,
         released_at: now,
         qpc: 3,
         pointer: None,
@@ -804,7 +915,7 @@ pub(in crate::platform::shell) fn released_on(
     shell.link.microphone_gate().release(G1);
     let end = HoldKey::End {
         gesture: G1,
-        cancelled: false,
+        reason: HoldEnd::Released,
         released_at: now,
         qpc: 3,
         pointer: None,
@@ -853,7 +964,7 @@ pub(in crate::platform::shell) fn keys_up(shell: &mut Shell, now: Instant) {
         shell,
         HoldKey::End {
             gesture: G1,
-            cancelled: false,
+            reason: HoldEnd::Released,
             released_at: now,
             qpc: 3,
             pointer: None,
@@ -1239,7 +1350,7 @@ fn no_debug_output_carries_a_hold_s_pointer() {
     };
     let end = HoldKey::End {
         gesture: G1,
-        cancelled: false,
+        reason: HoldEnd::Released,
         released_at: Instant::now(),
         qpc: 3,
         pointer,
@@ -1305,7 +1416,7 @@ fn a_listening_hold_is_cancelled_once_when_its_conversation_is_left() {
     shell.link.microphone_gate().release(G1);
     let end = HoldKey::End {
         gesture: G1,
-        cancelled: false,
+        reason: HoldEnd::Released,
         released_at: now,
         qpc: 3,
         pointer: None,

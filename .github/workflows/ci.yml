@@ -255,6 +255,9 @@ jobs:
             input::tests::removing_a_button_inside_a_selection_area_still_cancels_its_press \
             input::tests::a_right_click_on_an_inline_link_opens_its_menu_not_the_paragraphs \
             keyboard::tests::menu_and_shift_f10_open_the_focused_links_menu \
+            keyboard::tests::return_and_menu_keys_reveal_a_scrolled_out_link_before_acting \
+            keyboard::tests::return_reveals_a_scrolled_out_linked_picture_too \
+            keyboard::tests::tab_skips_a_link_past_the_ellipsis \
             file_requests::tests \
             system::tests::the_environment_keeps_the_systems_scheme_under_the_apps_appearance \
             text_input::sensitive text_input::tests::rich_text_ \

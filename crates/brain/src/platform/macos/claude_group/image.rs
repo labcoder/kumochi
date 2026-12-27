@@ -4,7 +4,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::ptr;
 
-use core_foundation::base::{CFType, TCFType as _};
+use core_foundation::base::{CFType, TCFType};
 use core_foundation::data::CFData;
 use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
 use core_foundation::string::CFStringRef;
@@ -14,6 +14,8 @@ use rustix::process::Pid;
 use security_framework::os::macos::code_signing::{
     Flags, GuestAttributes, SecCode, SecRequirement, SecStaticCode,
 };
+
+use super::super::leaf::parent_code::{AuditToken, guest};
 
 pub(super) const VENDOR: &str = r#"anchor apple generic and identifier "com.anthropic.claude-code"
     and certificate 1[field.1.2.840.113635.100.6.2.6] exists
@@ -53,8 +55,32 @@ impl Image {
         let code = SecStaticCode::from_path(&url, Flags::NONE).ok()?;
         code.check_validity(Flags::NO_NETWORK_ACCESS, &requirement.parse().ok()?)
             .ok()?;
+        let pin = Self::pin(&code)?;
+        (stamp(path).ok()? == file).then_some(Self {
+            path: path.to_owned(),
+            file,
+            pin,
+        })
+    }
+
+    pub(super) fn same_build(token: &AuditToken) -> bool {
+        let Ok(own) = SecCode::for_self(Flags::NONE) else {
+            return false;
+        };
+        let Some(pin) = Self::pin(&own) else {
+            return false;
+        };
+        own.check_validity(Flags::NO_NETWORK_ACCESS, &pin).is_ok()
+            && guest(token)
+                .is_some_and(|peer| peer.check_validity(Flags::NO_NETWORK_ACCESS, &pin).is_ok())
+    }
+
+    fn pin(code: &impl TCFType) -> Option<SecRequirement> {
+        if !code.instance_of::<SecCode>() && !code.instance_of::<SecStaticCode>() {
+            return None;
+        }
         let mut dict = ptr::null();
-        // SAFETY: code has passed validity and dict holds one returned CFDictionaryRef.
+        // SAFETY: code is a live SecCode or SecStaticCode; dict receives one CFDictionaryRef.
         if unsafe { SecCodeCopySigningInformation(code.as_CFTypeRef(), 0, &raw mut dict) } != 0
             || dict.is_null()
         {
@@ -70,11 +96,7 @@ impl Image {
             write!(clause, "{byte:02x}").ok()?;
         }
         clause.push('"');
-        (stamp(path).ok()? == file).then_some(Self {
-            path: path.to_owned(),
-            file,
-            pin: clause.parse().ok()?,
-        })
+        clause.parse().ok()
     }
 
     pub(super) fn matches(&self, child: Pid) -> bool {

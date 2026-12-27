@@ -21,7 +21,7 @@ use super::*;
 use crate::bridge::id::{JsonRpcId, MAX_STRING_ID};
 use crate::bridge::wire::CHUNK;
 #[cfg(windows)]
-use crate::platform::{Job, Launch, Spawned, Stdio, create_owner_only, spawn};
+use crate::platform::{Instance, Job, Launch, Spawned, Stdio, create_owner_only, spawn};
 
 const LAUNCH: LaunchId = LaunchId(0x0123_4567_89ab_cdef_0123_4567_89ab_cdef);
 const BUILD: BuildKey = BuildKey {

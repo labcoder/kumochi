@@ -105,7 +105,7 @@ async fn each_recorded_server_lists_its_exact_ids_from_the_exact_request() {
         ids,
         Ok(vec![Entry {
             id: "local-model".to_owned(),
-            text_only: true,
+            vision: Listed::TextOnly,
             context: Some(256),
         }])
     );
@@ -132,7 +132,7 @@ async fn each_recorded_server_lists_its_exact_ids_from_the_exact_request() {
 fn not_text_only(id: &str, context: Option<u32>) -> Entry {
     Entry {
         id: id.to_owned(),
-        text_only: false,
+        vision: Listed::Unknown,
         context,
     }
 }
@@ -144,7 +144,10 @@ fn not_text_only(id: &str, context: Option<u32>) -> Entry {
 async fn each_recorded_vision_server_lists_its_vision_model_as_not_text_only() {
     assert_eq!(
         listing(LLAMA_VISION.to_vec()).await,
-        Ok(vec![not_text_only("local-model", Some(16_384))])
+        Ok(vec![Entry {
+            vision: Listed::Yes,
+            ..not_text_only("local-model", Some(16_384))
+        }])
     );
     assert_eq!(
         listing(OLLAMA_VISION.to_vec()).await,
@@ -159,21 +162,42 @@ async fn each_recorded_vision_server_lists_its_vision_model_as_not_text_only() {
     );
     assert_eq!(
         listed_as(OLLAMA_VISION.to_vec(), "local-model:latest").await,
-        Ok(Listed::Yes)
+        Ok(Listed::Unknown)
     );
+}
+
+#[tokio::test]
+async fn missing_modalities_are_not_proof_of_screenshot_support() {
+    for data in [
+        r#"{"id":"m"}"#,
+        r#"{"id":"m","architecture":{"input_modalities":null}}"#,
+        r#"{"id":"m"},{"id":"other","architecture":{"input_modalities":["image"]}}"#,
+        r#"{"id":"m","architecture":{"input_modalities":["image"]}},{"id":"m","architecture":{"input_modalities":["text"]}}"#,
+    ] {
+        let answer = ok(&format!(r#"{{"data":[{data}]}}"#));
+        assert_ne!(listed_as(answer, "m").await.unwrap(), Listed::Yes, "{data}");
+    }
 }
 
 /// Only the exact id counts: Ollama's `:latest` spelling isn't the bare name.
 #[tokio::test]
 async fn a_model_is_listed_only_by_its_exact_id() {
     for (model, expected) in [
-        ("local-model:latest", Listed::Yes),
+        ("local-model:latest", Listed::Unknown),
         ("local-model", Listed::No),
         ("openbmb/minicpm5-2b", Listed::No),
     ] {
         let (listener, endpoint) = listener().await;
         let server = serve(listener, OLLAMA.to_vec());
-        let found = lists(endpoint, &Fence::default(), &Budget::default(), &id(model)).await;
+        let by = Instant::now() + CATALOG_DEADLINE;
+        let found = lists(
+            endpoint,
+            &Fence::default(),
+            &Budget::default(),
+            by,
+            &id(model),
+        )
+        .await;
         assert_eq!(found, Ok((expected, None)), "{model}");
         timeout(BOUND, server)
             .await
@@ -247,7 +271,15 @@ async fn listed_as(response: Vec<u8>, model: &str) -> Result<Listed, Failure> {
 async fn sized_as(response: Vec<u8>, model: &str) -> Result<(Listed, Option<u32>), Failure> {
     let (listener, endpoint) = listener().await;
     let server = serve(listener, response);
-    let found = lists(endpoint, &Fence::default(), &Budget::default(), &id(model)).await;
+    let by = Instant::now() + CATALOG_DEADLINE;
+    let found = lists(
+        endpoint,
+        &Fence::default(),
+        &Budget::default(),
+        by,
+        &id(model),
+    )
+    .await;
     timeout(BOUND, server)
         .await
         .expect("served")
@@ -295,7 +327,7 @@ async fn a_model_is_sized_by_its_own_meta() {
         (r#"{"id":"m","meta":[8192]}"#, None),
     ] {
         let found = sized_as(ok(&format!(r#"{{"data":[{data}]}}"#)), "m").await;
-        assert_eq!(found, Ok((Listed::Yes, expected)), "{data}");
+        assert_eq!(found, Ok((Listed::Unknown, expected)), "{data}");
     }
 }
 
@@ -363,9 +395,9 @@ async fn named_for(
 ) {
     let (endpoint, server) = answering_with(answers, Some(shown)).await;
     let (fence, budget) = (Fence::default(), Budget::default());
-    let found = sized(endpoint, &fence, &budget, &id(model), listed).await;
+    let found = sized(endpoint, &fence, &budget, &id(model), listed, false).await;
     let asked = timeout(BOUND, server).await.expect("served");
-    let found = found.map(|(name, size, thinking)| (name.as_str().to_owned(), size, thinking));
+    let found = found.map(|(name, size, thinking, _)| (name.as_str().to_owned(), size, thinking));
     (found, asked.expect("server"))
 }
 
@@ -383,6 +415,91 @@ fn tags(model: &str, more: &str) -> Vec<u8> {
 fn starts(asked: &[String]) -> Vec<&str> {
     let starts = asked.iter().filter_map(|asked| asked.split(" HTTP").next());
     starts.collect()
+}
+
+#[tokio::test]
+async fn a_server_without_ollama_must_still_confirm_the_exact_model_before_a_picture() {
+    for (answer, vision) in [
+        (LLAMA_VISION.to_vec(), true),
+        (LLAMA.to_vec(), false),
+        (ok(r#"{"data":[{"id":"local-model"}]}"#), false),
+        (
+            ok(r#"{"data":[{"id":"other","architecture":{"input_modalities":["image"]}}]}"#),
+            false,
+        ),
+        (status(503), false),
+    ] {
+        let (endpoint, server) = answering(vec![status(404), status(404), answer]).await;
+        let model = id("local-model");
+        let found = sized(
+            endpoint,
+            &Fence::default(),
+            &Budget::default(),
+            &model,
+            Some(8192),
+            true,
+        )
+        .await;
+        assert_eq!(found, Ok((model, Some(8192), Thinking::Unsaid, vision)));
+        let asked = timeout(BOUND, server)
+            .await
+            .expect("served")
+            .expect("server");
+        assert_eq!(
+            starts(&asked),
+            ["GET /api/tags", "GET /api/ps", "GET /v1/models"]
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_vision_probe_can_expire_or_end_early_but_never_outlive_its_server() {
+    for end in ["deadline", "closed", "removed"] {
+        let (listener, endpoint) = listener().await;
+        let fence = Fence::default();
+        let stop = fence.clone();
+        let server = tokio::spawn(async move {
+            for answer in [tags("m", ""), ok(r#"{"models":[]}"#)] {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                read_request(&mut stream).await;
+                stream.write_all(&answer).await.unwrap();
+            }
+            let (mut stream, _) = listener.accept().await.unwrap();
+            assert!(
+                read_request(&mut stream)
+                    .await
+                    .starts_with(b"POST /api/show ")
+            );
+            match end {
+                "deadline" => {
+                    tokio::time::pause();
+                    tokio::time::advance(CATALOG_DEADLINE).await;
+                    tokio::time::resume();
+                }
+                "removed" => stop.revoke(),
+                _ => return,
+            }
+            assert!(matches!(stream.read(&mut [0; 1]).await, Ok(0) | Err(_)));
+        });
+        let (budget, model) = (Budget::default(), id("m"));
+        let checking = sized(endpoint, &fence, &budget, &model, Some(8192), true);
+        let result = timeout(BOUND, checking)
+            .await
+            .expect("not the model load deadline");
+        if end == "removed" {
+            assert_eq!(result, Err(Failure::Retired));
+        } else {
+            assert_eq!(
+                result,
+                Ok((id("m:local"), Some(8192), Thinking::Unsaid, false)),
+                "{end}"
+            );
+        }
+        timeout(BOUND, server)
+            .await
+            .expect("connection closed")
+            .expect("server");
+    }
 }
 
 /// Ollama's `/api/ps` in its documented shape: the loaded model's own size, with nothing to load. A
@@ -645,18 +762,27 @@ async fn modalities_without_image_list_a_model_as_text_only() {
     );
     let text = r#""architecture":{"input_modalities":["text"]}"#;
     for (data, expected) in [
-        (r#"{"id":"m"}"#.to_owned(), Listed::Yes),
-        (r#"{"id":"m","architecture":null}"#.to_owned(), Listed::Yes),
-        (r#"{"id":"m","architecture":{}}"#.to_owned(), Listed::Yes),
+        (r#"{"id":"m"}"#.to_owned(), Listed::Unknown),
+        (
+            r#"{"id":"m","architecture":null}"#.to_owned(),
+            Listed::Unknown,
+        ),
+        (
+            r#"{"id":"m","architecture":{}}"#.to_owned(),
+            Listed::Unknown,
+        ),
         (
             r#"{"id":"m","architecture":{"input_modalities":null}}"#.to_owned(),
-            Listed::Yes,
+            Listed::Unknown,
         ),
         (
             r#"{"architecture":{"input_modalities":["text","image"]},"id":"m"}"#.to_owned(),
             Listed::Yes,
         ),
-        (format!(r#"{{"id":"x",{text}}},{{"id":"m"}}"#), Listed::Yes),
+        (
+            format!(r#"{{"id":"x",{text}}},{{"id":"m"}}"#),
+            Listed::Unknown,
+        ),
         (format!(r#"{{"id":"m",{text}}}"#), Listed::TextOnly),
         (
             format!(r#"{{"id":"m",{text}}},{{"id":"m"}}"#),
@@ -708,11 +834,11 @@ async fn modalities_that_break_their_shape_narrow_only_their_own_model() {
             (format!(r#"{{{architecture},"id":"m"}}"#), Listed::TextOnly),
             (
                 format!(r#"{{"id":"x",{architecture}}},{{"id":"m"}}"#),
-                Listed::Yes,
+                Listed::Unknown,
             ),
             (
                 format!(r#"{{"id":"m"}},{{"id":"x",{architecture}}}"#),
-                Listed::Yes,
+                Listed::Unknown,
             ),
             (
                 format!(r#"{{"id":"m",{architecture}}},{{"id":"m"}}"#),
@@ -754,7 +880,7 @@ async fn the_list_may_hold_its_cap_of_entries_counted_before_any_is_skipped() {
 async fn an_ollama_too_old_to_answer_is_refused() {
     let about = |version: &str| ok(&format!(r#"{{"version":"{version}"}}"#));
     let entry = |id: &str| ok(&format!(r#"{{"data":[{{"id":"{id}"}}]}}"#));
-    let yes = Ok((Listed::Yes, None));
+    let yes = Ok((Listed::Unknown, None));
     for old in ["0.17.7", "0.9.99", "0.17.8-rc1"] {
         for greeting in [ok("<html>Another server</html>"), status(404)] {
             let (found, asked) = listed_by(vec![entry("m"), about(old), greeting]).await;
@@ -807,7 +933,7 @@ async fn an_ollama_too_old_to_answer_is_refused() {
     }
     let sized = ok(r#"{"data":[{"id":"m","meta":{"n_ctx":8192}}]}"#);
     let (found, asked) = listed_by(vec![sized]).await;
-    assert_eq!(found, Ok((Listed::Yes, Some(8_192))));
+    assert_eq!(found, Ok((Listed::Unknown, Some(8_192))));
     assert_eq!(starts(&asked), ["GET /v1/models"]);
     let (found, asked) = listed_by(vec![entry("other")]).await;
     assert_eq!(found, Ok((Listed::No, None)));
@@ -830,7 +956,8 @@ async fn a_server_removed_while_its_version_is_asked_is_retired() {
         fence.revoke();
     };
     let model = id("m");
-    let (found, ()) = tokio::join!(lists(endpoint, &fence, &budget, &model), removing);
+    let by = Instant::now() + CATALOG_DEADLINE;
+    let (found, ()) = tokio::join!(lists(endpoint, &fence, &budget, by, &model), removing);
     assert_eq!(found, Err(Failure::Retired));
 }
 
@@ -838,7 +965,8 @@ async fn a_server_removed_while_its_version_is_asked_is_retired() {
 async fn listed_by(answers: Vec<Vec<u8>>) -> (Result<(Listed, Option<u32>), Failure>, Vec<String>) {
     let (endpoint, server) = answering(answers).await;
     let (fence, budget) = (Fence::default(), Budget::default());
-    let found = lists(endpoint, &fence, &budget, &id("m")).await;
+    let by = Instant::now() + CATALOG_DEADLINE;
+    let found = lists(endpoint, &fence, &budget, by, &id("m")).await;
     let asked = timeout(BOUND, server).await.expect("served");
     (found, asked.expect("server"))
 }
@@ -1082,6 +1210,6 @@ fn a_listed_model_prints_no_id() {
     let entry = not_text_only("/home/Zebra-7731/m.gguf", None);
     assert_eq!(
         format!("{entry:?}"),
-        "Entry { id: 23, text_only: false, context: None }"
+        "Entry { id: 23, vision: Unknown, context: None }"
     );
 }

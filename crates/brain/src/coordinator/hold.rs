@@ -583,6 +583,7 @@ impl Coordinator {
     /// Whether nothing ended `snapshot`'s hold: a cancel, its thread's delete or a repeat.
     pub(crate) fn stands(&self, snapshot: &HoldSnapshot) -> bool {
         !(snapshot.cancel.load(Ordering::SeqCst)
+            || self.erasing.is_some()
             || snapshot.thread.is_some() != snapshot.generation.is_some()
             || snapshot
                 .thread

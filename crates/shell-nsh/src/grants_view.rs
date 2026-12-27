@@ -196,6 +196,11 @@ fn said(display: &GrantsDisplay, grant: Grant) -> Option<Text> {
     })
 }
 
+/// The name `grant`'s row shows, which also titles its helper's window.
+pub(crate) fn name(grant: Grant) -> Option<Text> {
+    words(grant, ControlPane::default()).map(|words| words.name)
+}
+
 impl Button {
     fn label(self) -> Text {
         match self {

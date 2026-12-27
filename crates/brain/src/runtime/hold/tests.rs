@@ -1988,6 +1988,60 @@ async fn a_ready_part_is_only_paired_with_its_armed_recipient() {
 }
 
 #[tokio::test]
+async fn a_fenced_erase_returns_decoded_words_without_starting_a_run() {
+    use kumochi_protocol::frame;
+
+    for pictured in [true, false] {
+        let scratch = Scratch::new("erase-decoded-hold");
+        let mut brain = test_support::brain(&scratch, "");
+        let (_rig, _, _) = sees_on_sol(&mut brain);
+        let (out, mut output) = mpsc::channel(16);
+        let queue = RefCell::new(DataQueue::new(super::super::window()));
+        let notify = Notify::new();
+        let mut tap = Tap::from_env();
+        let mut link = Link::new(&out, &queue, &notify, &mut tap);
+        link.recovery = Some(crate::runtime::Recovery::new(&[], 1024));
+        if pictured {
+            screen_hold(&mut brain, KEY, ready());
+        } else {
+            recording(&mut brain);
+        }
+        let erase = crate::coordinator::EraseKey {
+            epoch: brain.epoch,
+            request: 1,
+            models: crate::erase::Models::Keep,
+        };
+        assert!(brain.coordinator.fence_erase(erase));
+        assert!(brain.account.fence_issuing());
+        let decoded = Event::Decoded(KEY, SttResult::Text("words".into()));
+        brain.hold_event(decoded, &mut link).unwrap();
+        assert_eq!(
+            brain.coordinator.current_run(),
+            None,
+            "pictured: {pictured}"
+        );
+        assert_eq!(
+            status(&mut output),
+            HoldStatus::Failed(HoldFailure::ChoiceChanged)
+        );
+        let bytes = queue.borrow_mut().pop(std::time::Instant::now()).unwrap();
+        assert_eq!(
+            frame::decode::<DataToShell>(&bytes[frame::HEADER_LEN..]).unwrap(),
+            DataToShell::HoldWords {
+                gesture: KEY.gesture,
+                words: "words".into()
+            }
+        );
+        assert!(brain.erase_checked(erase, Some(false)).is_some());
+        recording(&mut brain);
+        let decoded = Event::Decoded(KEY, SttResult::Text("next".into()));
+        brain.hold_event(decoded, &mut link).unwrap();
+        assert!(brain.coordinator.current_run().is_some());
+        brain.close().await;
+    }
+}
+
+#[tokio::test]
 async fn the_transcript_hands_a_ready_image_to_its_run() {
     let scratch = Scratch::new("hold-screen-run");
     let mut brain = test_support::brain(&scratch, "");

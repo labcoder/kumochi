@@ -23,6 +23,7 @@ use nsh_core::element::{
     effect, native, point, px, signal, signal_with, size, untracked, view,
 };
 
+use crate::platform::grants_view;
 use crate::platform::shell::NativeEvent;
 use crate::platform::{GRANT_TILE, GRANT_TILE_ENDED, GrantReport};
 use crate::ui::button::{Kind, action};
@@ -36,6 +37,8 @@ pub(crate) const SIZE: [f32; 2] = [340.0, 116.0];
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Wanted {
     attempt: AttemptId,
+    /// The row that was pressed, whose name titles the window.
+    grant: Grant,
     guide: Guide,
     /// Where System Settings' window is, still and in front; none while it isn't.
     anchor: Option<Area>,
@@ -73,10 +76,11 @@ fn target(wanted: Option<Wanted>, displays: &[Area]) -> Target {
     }
 }
 
-/// The panel's frame: never focused or activating, above System Settings on its Space only.
-pub(crate) fn attributes() -> WindowAttributes {
+/// The panel's frame for a handoff of `grant`'s row, titled with that row's name: never focused
+/// or activating, above System Settings on its Space only.
+pub(crate) fn attributes(grant: Grant) -> WindowAttributes {
     let mut attributes = WindowAttributes::default();
-    attributes.title = Some(catalog().get(Text::GrantKeys));
+    attributes.title = grants_view::name(grant).map(|name| catalog().get(name));
     attributes.frame = Some(WindowFrameStyle::None);
     for off in [
         &mut attributes.focusable,
@@ -149,8 +153,9 @@ impl Helper {
 
     /// The machine's helper for an attempt, or none once the handoff ends.
     pub(crate) fn set(&self, helper: Option<(AttemptId, Grant, Guide)>) {
-        let next = helper.map(|(attempt, _, guide)| Wanted {
+        let next = helper.map(|(attempt, grant, guide)| Wanted {
             attempt,
+            grant,
             guide,
             anchor: None,
         });
@@ -215,7 +220,7 @@ impl Helper {
             window()
                 .id("grant-helper")
                 .kind(WindowKind::Panel)
-                .attributes(attributes())
+                .attributes(attributes(wanted.grant))
                 .default_size(size(px(width), px(height)))
                 .default_position(WindowPosition::At(point(px(x), px(y))))
                 .content(move || content(wanted, natives.clone())),
