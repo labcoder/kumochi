@@ -5152,9 +5152,9 @@ This hardens diagnostics before delivery; it does not enable a picker or change 
 `nsh-core` also has a dormant, single-file `element::pick_path_for` request, with a title and
 file types of its own. It requires
 the render-captured window and a separate, per-engine backend (`Core::set_pick_backend`, which a
-platform reaches through `EngineControl::set_pick_backend`). Windows registers one as its engine
-starts; macOS registers none, so it refuses there. The
-shell asks only for an attached image ("The box's image").
+platform reaches through `EngineControl::set_pick_backend`). Windows and macOS register one as
+each engine starts. The shell asks only for an attached image ("The box's image"); attaching is
+still off on Mac.
 Ordinary file-dialog support does not opt in, and refusal never opens a fallback.
 Copies of `FileRequest::OwnedOpen` share one start right. Cancellation before claim rules
 out a start even if a batch is lost. After claim it requests closure; only the running
@@ -5185,6 +5185,19 @@ while it waits. Quitting doesn't wait for the thread. The picked file isn't adde
 only: `with_com` turns an error into its code before the apartment closes, since the error can hold a
 COM object. COM is uninitialized by a guard, so a panic can't skip it, and the ticket is acknowledged
 only after the dialog is released.
+
+On macOS `file_requests::pick_owned` shows a single-file `NSOpenPanel` sheet on the requesting
+window only. A missing or hidden owner or an existing sheet means refusal, not another window.
+It disables alias resolution, automatic iCloud downloads and conflict resolution. Only a local
+file URL can give a path. Revocation queues cancellation on the main thread; stopping the surface
+also closes its panels. AppKit may call the completion handler while the sheet is still visible,
+so it calls `orderOut:` before retiring the pick. Kumochi's picker code doesn't read the file.
+With NativeShell's pinned gallery font under `examples/gallery/fonts/`,
+`cargo test -p nsh-platform-macos --lib file_requests::tests` checks dismissal, a discarded
+answer and URL conversion without showing a panel.
+
+Kumochi reads the file at the chosen path when it opens it, so a file replaced between the
+click and that moment is the one attached.
 
 In the runs on Windows Server 2025 and with OneDrive on Windows 11, the file window fetched an
 online-only file itself and answered once it was on the device; in the former a stopped or failed
