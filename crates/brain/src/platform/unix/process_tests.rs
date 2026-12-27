@@ -22,7 +22,7 @@ fn spawn(job: &Job, script: &Path) -> (Helper, crate::platform::process::ChildPi
 }
 
 /// Whether a process with this pid exists, a zombie included.
-fn exists(pid: u32) -> bool {
+pub(super) fn exists(pid: u32) -> bool {
     let pid = libc::pid_t::try_from(pid).expect("a pid fits");
     // SAFETY: signal 0 only checks that the pid exists.
     unsafe { libc::kill(pid, 0) == 0 }
@@ -63,7 +63,7 @@ pub(super) fn exited_within(pid: u32, bound: Duration) -> bool {
     false
 }
 
-fn gone_within(pid: u32, bound: Duration) -> bool {
+pub(super) fn gone_within(pid: u32, bound: Duration) -> bool {
     let by = Instant::now() + bound;
     while exists(pid) {
         if Instant::now() >= by {

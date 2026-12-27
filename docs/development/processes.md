@@ -188,15 +188,19 @@ restarts. The same limit applies if both brain and guard die, or the guard dies 
 it can send the token.
 
 The macOS `Job` keeps custody of leaf workers, the speech and screen workers, which start no
-descendants. It isn't a kernel tier. Outside test builds the only job is the helpers' job, made
-under the edition's helpers lock (below), and it starts only the brain's own image with one
-argument naming a leaf role (`LeafRole`); anything else returns `Unsupported`. Worker assembly
+descendants. It isn't a kernel tier. Outside test builds only the helpers' job, made
+under the edition's helpers lock (below), starts workers, and only the brain's own image with one
+argument naming a leaf role (`LeafRole`); anything else returns `Unsupported`. A voice worker also
+gets a job of its own (`Job::own`): both jobs hold the same child, so either can end it, and ending
+the voice's leaves the other workers alone. macOS can't cap how many processes run in a job, so
+unlike Windows' one-process job this one only ends its worker and confirms the exit. `Job::limited`
+still refuses on the Mac. Worker assembly
 asks each mode's tier whether it holds what the worker needs (`ContainmentTier::holds`): Kernel
 holds Group, Group holds only Group. The detached startup still needs Kernel. The Mac's
 parent-bound screen and speech starts need Group and use the helpers' gate below.
 Both `platform::DISPLAY_CAPTURE` and `platform::MAC_SPEECH` are off. A
-spawn takes `platform::spawn_lock` and the job's lock, refuses once the job refuses workers or
-unless SIGCHLD has its default disposition without `SA_NOCLDWAIT`, then `posix_spawn`s
+spawn takes `platform::spawn_lock` and the locks of its jobs, refuses once one of them refuses
+workers or unless SIGCHLD has its default disposition without `SA_NOCLDWAIT`, then `posix_spawn`s
 `[exe, arg]`. The worker gets the two pipes on 0 and 1, `/dev/null` on 2, an empty
 environment, `/` as its folder and the brain's process group. A test's job passes no other
 descriptor; the helpers' job also passes an admission socket on 3 and the helpers lock on 4.
@@ -219,9 +223,11 @@ reaped or lost, so one child that survives its kill never holds up another's rea
 first reaps children that exited after their `Helper` was dropped. Exact-pid custody holds
 only while nothing else in the brain waits on these children or changes SIGCHLD.
 `retire_by` kills every running child and waits for their reaps until a deadline; `terminate`
-and `shut_down` refuse new workers for good, then are it with five seconds, and report any child
-that couldn't be killed or wasn't reaped, never an empty job. `all_reaped` takes one fresh look and succeeds only once every
-registered child has been seen reaped.
+refuses new workers for good, then is it with five seconds, and reports any child
+that couldn't be killed or wasn't reaped, never an empty job. `shut_down`, which ends a voice's own
+job, also waits for a start under way inside those five seconds: once it succeeds, nothing appears
+after it. If it fails, that start may still make a worker, which is ended as it registers.
+`all_reaped` takes one fresh look and succeeds only once every registered child has been seen reaped.
 
 A Mac leaf must earn a `Seat` before it serves (`platform/macos/leaf.rs`). It checks the
 descriptor set and the watched parent's session and process group, sends a fresh random nonce,
@@ -389,7 +395,8 @@ and are `Interrupted` after.
   worker's process to exit before it reports the loss, and replaces it only when the exit was seen.
 - **The speech worker** sits there too, under the same supervisor. It's the only process that
   loads sherpa-onnx (see [voice.md](voice.md), "The speech worker"). A second one, for Supertonic's
-  voice, runs in a one-process job of its own nested in the brain job.
+  voice, runs in a one-process job of its own nested in the brain job. The Mac's job for it has no
+  such limit.
 - **The GPU voice worker**, `kumochid --voice`, is the only process that loads llama.cpp. It
   runs only once the user installs that voice. A kind can set a process limit, and this one's is 1:
   the supervisor starts it in its own job, nested in the brain job, with an active-process limit of 1, so nothing it starts can

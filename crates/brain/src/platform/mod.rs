@@ -552,7 +552,7 @@ pub use process::{
     ChildPipes, Container, Containment, ContainmentTier, Helper, Job, Launch, Spawned, Stdio,
     containment, launch_detached, spawn, system_env,
 };
-pub(crate) use process::{HelpersJob, LeafLaunch, admit_helpers, helpers_start};
+pub(crate) use process::{HelpersJob, LeafLaunch, admit_helpers, helpers_start, voice_job};
 #[cfg(not(target_os = "macos"))]
 pub(crate) use protected::private_dir;
 pub(crate) use protected::{

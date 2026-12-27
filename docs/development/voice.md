@@ -270,7 +270,8 @@ language with its right to speak, before its first words. For the other three it
 Supertonic 3, which Settings offers on Windows x64.
 
 `voice::supertonic` keeps the voice in a [speech worker](#the-speech-worker) of its own, beside
-speech input's, in a one-process job. `voice::resident` owns that worker and the GPU voice's in the
+speech input's, in a job of its own (`platform::voice_job`), which Windows limits to one process and
+[the Mac can't](processes.md). `voice::resident` owns that worker and the GPU voice's in the
 same way: one task loads the voice, shows it while it can speak, and reports it gone only once its
 job is empty and the worker was seen to exit. Windows stops counting a process in a job before it closes
 the files the process holds, so an empty job alone let a removal start too early and fail. An exit
@@ -1398,8 +1399,9 @@ load binds a leaf to that kind, even if the model fails. The same kind can retry
 reload after `Unload`; trying to switch ends the leaf. The first load checks and opens
 the [signed library pair](voice-natives.md#signed-mac-speech-package) once for the life
 of the process. The Windows and Mac loops share warm-up, decode and synthesis. Unload
-drains work and drops the model and its files before replying. The Mac start does not
-start a Supertonic owner or enable Hold to talk.
+drains work and drops the model and its files before replying. The Mac's helpers' job can run
+[Supertonic's owner](#spanish-french-and-brazilian-portuguese) beside speech input, but no Mac start
+makes one yet, or enables Hold to talk.
 
 The separate opt-in
 [Dev fixture](mac-dev-bundle.md#dormant-speech-leaf-check) still accepts one `Unload`

@@ -75,6 +75,25 @@ pub(crate) fn helpers_start(
     Ok((image, job))
 }
 
+/// A job of one voice worker's own, beside the brain's, so the voice can be ended and seen to exit
+/// alone. macOS can't cap how many processes run in it.
+///
+/// # Errors
+/// As [`Job`]'s constructors.
+#[cfg(target_os = "macos")]
+pub(crate) fn voice_job() -> std::io::Result<Job> {
+    Job::own()
+}
+
+/// A job of one voice worker's own, nested in the brain's, which refuses a second process.
+///
+/// # Errors
+/// As [`Job::limited`].
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn voice_job() -> std::io::Result<Job> {
+    Job::limited(1)
+}
+
 /// The helpers' job, which only macOS makes.
 #[cfg(not(target_os = "macos"))]
 pub(crate) enum HelpersJob {}
