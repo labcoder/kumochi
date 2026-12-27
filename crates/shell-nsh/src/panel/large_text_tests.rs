@@ -2791,6 +2791,39 @@ fn privacys_buttons_stay_while_their_rows_say_something_else() {
     }
 }
 
+#[test]
+fn a_model_focus_ring_clears_the_other_models_heading() {
+    for scale in [1.0, 1.25, 1.5, 1.75, 2.0, 2.25] {
+        let mut page = Saving::open(Section::Models, 520.0, scale);
+        page.show(|s| {
+            let mut local = local_server(None);
+            local.suggested.push(LocalSuggestion {
+                tier: LocalTier::Light,
+                best: false,
+                memory: Memory::Unknown,
+                row: None,
+            });
+            s.local = Some(Arc::new(local));
+        });
+        let (radio, _) = page.named(AccessibilityRole::Radio, "gemma4:12b");
+        page.page
+            .core
+            .set_input_modality(nsh_core::platform::InputModality::Keyboard);
+        page.focus(radio);
+        let (_, heading, _) = page
+            .page
+            .texts()
+            .into_iter()
+            .find(|(_, _, text)| text == "Other models")
+            .unwrap();
+        let ring = page.page.bounds(radio).unwrap().top() - px(RING_REACH);
+        assert!(
+            ring >= heading.bottom(),
+            "{scale}×: {ring:?} over {heading:?}"
+        );
+    }
+}
+
 /// The suggested models come first by their own names, the best one marked, and each says what is
 /// written under it. One the server doesn't list can't be picked, and a pick keeps every radio.
 #[test]

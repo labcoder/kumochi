@@ -654,11 +654,13 @@ fn a_stop_with_no_visit_revokes_nothing_and_posts_nothing() {
 }
 
 /// The header with a status, in the pop-out when `WINDOW`, else in the panel.
-struct Worded<const WINDOW: bool>;
+struct Worded<const WINDOW: bool, const FAILED: bool = false>;
 
 const STATUS: &str = "Waiting for your answer";
 
-impl<const WINDOW: bool> nsh_core::element::Component for Worded<WINDOW> {
+impl<const WINDOW: bool, const FAILED: bool> nsh_core::element::Component
+    for Worded<WINDOW, FAILED>
+{
     type Props = ();
     type Event = nsh_core::element::NoEvent;
 
@@ -680,11 +682,52 @@ impl<const WINDOW: bool> nsh_core::element::Component for Worded<WINDOW> {
             header.navigation,
             header.admitted,
             std::array::from_fn(|_| nsh_core::element::element_ref()),
-            || Some(STATUS.into()),
+            || {
+                Some(if FAILED {
+                    catalog().get(Mood::Failed.word())
+                } else {
+                    STATUS.into()
+                })
+            },
             (|| false, || 0),
             |_, _| {},
             host_controls(host, header, ViewState::new(), |_| {}, None, (None, end)),
         )
+    }
+}
+
+#[test]
+fn a_failure_fits_a_full_height_dock() {
+    use nsh_core::{Core, MountItem, Points, Size as Extent, TextEngine as _};
+    let engine = crate::platform::TextEngine::default();
+    for (width, scale) in [(520.0, 1.75), (520.0, 2.0), (683.0, 2.25)] {
+        let extent = Extent::new(Points(width), Points(600.0 * scale));
+        let mut core = Core::new(crate::platform::TextEngine::default(), extent);
+        core.set_tokens(crate::ui::theme::tokens().unwrap());
+        core.set_font_scale(scale);
+        core.set_environment(nsh_core::element::Environment {
+            window: extent,
+            font_scale: scale,
+            window_state: Some(nsh_core::desktop::WindowState::new(
+                nsh_core::Bounds::new(nsh_core::Point::default(), extent),
+                nsh_core::desktop::WindowPlacement::default(),
+            )),
+            ..Default::default()
+        });
+        core.mount_root(&nsh_core::element::Root::new::<Worded<false, true>>(|| ()));
+        let items = core.commit().unwrap().items;
+        let (id, text) = items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::Text { id, text, .. } if text.text == "Something failed" => {
+                    Some((*id, text))
+                }
+                _ => None,
+            })
+            .unwrap();
+        let need = engine.measure(&engine.prepare(text), None).width.0;
+        let have = core.measure(id).unwrap().frame.size.width.0;
+        assert!(have + 0.5 >= need, "{width} at {scale}×: {have} of {need}");
     }
 }
 

@@ -16,7 +16,7 @@ use nsh_core::geometry::relative;
 use super::super::erase::Screen;
 use super::line;
 use crate::ui::button::{Kind, action};
-use crate::ui::control::focus_ring;
+use crate::ui::control::{RING_REACH, focus_ring};
 use crate::ui::radio;
 use crate::ui::setting::{Notes, action_strip, field_height, row, saving_notes, wrapping_row};
 use crate::ui::switch::switch;
@@ -309,6 +309,7 @@ fn models(
                             let title = catalog().get(text);
                             view()
                                 .pt(px(gap))
+                                .pb(px(RING_REACH))
                                 .child(heading(title, Size::TextCaption, Size::LeadingCaption))
                                 .into_element()
                         }
