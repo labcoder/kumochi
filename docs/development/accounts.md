@@ -231,8 +231,8 @@ before key entry. Each request hears at most one terminal outcome; a Commit for 
 checked attempt is refused without a reply. An accepted Commit and every settled save or read publish
 through the same step as the legacy paths: the coordinator hears the refused key and the route,
 then the connected shell gets its Connections frame and models. A save that settles after its pair
-left still publishes to the next pair; only its receipt is dropped. No production admission mints
-an opener yet. A bound pair binds the negotiated
+left still publishes to the next pair; only its receipt is dropped. With the switch off,
+neither process admits an inline key. A bound pair binds the negotiated
 `IssueSession` once to the local connection epoch; their counters need not agree. Begin takes
 metadata only. A matching FIFO preflight installs the exact base and private body binding before
 `ReadyToSubmit` is reported. That notice is neither a verified route nor permission to save.
@@ -290,8 +290,23 @@ If Begin reports an earlier save is uncertain, the draft is immediately `Unverif
 After Commit, a lost or ambiguous answer stays `Failed(Unknown)` during recovery. Both
 cases ask for a local read, never a second save. Only a revision newer than the target
 clears the uncertain Commit; an older or unchanged revision or no key gives `Unverified`.
-A failed read leaves Check again available; reconnect also tries once, never on a timer.
+A busy save can outlive a link. A read refused while it is busy or a failed vault read
+doesn't mean the key is missing. The save stays unconfirmed and Check again asks for
+another local read. Reconnect also tries once, never on a timer. A definite write refusal
+keeps the old revision but doesn't restore the old verified route.
 Neither the switch nor a pair without explicit admission can enable entry on its own.
+
+On Windows, verified entry requires both processes to prove the same user SID and the
+same full logon ID on the already checked peer handles. A missing proof disables that
+direction; the shell won't take a draft without its proof, and a brain without one refuses
+Begin. The shell protects the body in place with `CryptProtectMemory` for the same logon.
+The brain opens it with `CryptUnprotectMemory`. Neither runs on an impersonating thread.
+Failure wipes the buffer and ends the pair, never falling back to plaintext.
+
+This keeps the key out of plaintext pipe traffic. It does **not** exclude another program
+in the same Windows logon and does not authenticate the bytes. Peer checks still matter;
+the brain checks the session, request, target and format before using an opened key.
+macOS has a separate encrypted transport; this Windows adapter does not admit a Mac pair.
 
 The worker mints one pending write-once plan for a validated 16–2048-byte
 length without changing the saved key. One protocol helper owns its lowercase

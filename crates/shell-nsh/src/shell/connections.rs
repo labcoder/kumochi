@@ -257,7 +257,8 @@ impl Shell {
         mounted.set_session(session.map(Session::generation));
         if matches!(
             event,
-            LinkEvent::Account { .. }
+            LinkEvent::Connected(_)
+                | LinkEvent::Account { .. }
                 | LinkEvent::Error { .. }
                 | LinkEvent::Connections { .. }
                 | LinkEvent::KeyStage { .. }

@@ -1118,6 +1118,31 @@ async fn rejected_write_does_not_reopen_a_cut_tag_or_recheck_the_old_key() {
 }
 
 #[tokio::test]
+async fn a_refused_write_after_link_loss_keeps_the_old_revision_without_a_receipt() {
+    let scratch = Scratch::new("verify-first-lost-write");
+    let (mut account, private, _) = seeded(&scratch).await;
+    let before = private.snapshot();
+    let script = checked(&mut account, CATALOG).await;
+    let (release, resume) = std::sync::mpsc::channel();
+    private.arm(0, Fault::Refuse);
+    private.0.lock().unwrap().before_mutation = Some(Box::new(move || {
+        resume.recv_timeout(Duration::from_secs(10)).unwrap();
+    }));
+    account.commit_key(ID).unwrap();
+    account.connections.stage_session(None);
+    account.connections.stage_session(Some(2));
+    account.connections.replacement.bind(2, RENEWED).unwrap();
+    release.send(()).unwrap();
+    assert_eq!(account.next_replacement().await, None);
+    assert_eq!(account.connections.anthropic(), KeyView::Unconfirmed);
+    assert_eq!(account.connections.anthropic_revision(), Some(1));
+    assert!(private.snapshot() == before && !account.connections.granted());
+    assert!(account.fence_issuing());
+    checked_get(&script);
+    account.close(Instant::now(), Instant::now()).await;
+}
+
+#[tokio::test]
 async fn losing_the_link_drops_a_held_get_before_the_legacy_session_drains() {
     let scratch = Scratch::new("verify-first-pre-grace");
     let (mut account, private, _) = seeded(&scratch).await;

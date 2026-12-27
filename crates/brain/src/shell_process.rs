@@ -150,6 +150,14 @@ impl ShellProcess {
         }
     }
 
+    pub(crate) fn key_opener(&self) -> Option<platform::key_opener::KeyOpener> {
+        match self.owner.as_ref() {
+            Owner::Native(owner) => platform::key_opener::KeyOpener::admit(owner),
+            #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+            _ => None,
+        }
+    }
+
     /// Watches this process's original parent as the shell.
     ///
     /// # Errors

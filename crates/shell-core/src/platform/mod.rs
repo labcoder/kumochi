@@ -13,6 +13,7 @@ pub mod credential;
 pub mod delivery;
 pub mod host;
 pub mod input;
+pub(crate) mod key_sealer;
 #[cfg(test)]
 #[path = "keys_conformance_tests.rs"]
 mod keys_conformance_tests;

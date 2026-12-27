@@ -447,6 +447,7 @@ pub fn batch(first: LinkEvent, rest: &Receiver<LinkEvent>) -> Batch {
 /// reaches the next.
 #[derive(Clone, Debug)]
 pub struct Session {
+    pub(crate) key_sealer: Option<platform::key_sealer::KeySealer>,
     alive: Arc<AtomicBool>,
     /// Set once its end is under way elsewhere: nothing more is sent on it.
     closing: Arc<AtomicBool>,
@@ -2478,6 +2479,7 @@ impl Session {
     pub fn detached(generation: u64, incarnation: Incarnation) -> Self {
         let (wake, _sleeping) = async_channel::bounded::<DataOut>(1);
         Self {
+            key_sealer: Some(platform::key_sealer::KeySealer::Detached),
             alive: Arc::new(AtomicBool::new(true)),
             closing: Arc::default(),
             generation,
@@ -3282,6 +3284,7 @@ impl Link {
             None
         };
         let connected = LinkEvent::Connected(Session {
+            key_sealer: platform::key_sealer::KeySealer::admitted(&control),
             alive: Arc::clone(&ended.alive),
             closing: Arc::clone(&closing),
             generation,

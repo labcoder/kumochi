@@ -328,6 +328,7 @@ mod connected_shell;
 #[cfg(any(windows, target_os = "macos", test))]
 mod counter;
 mod erase_files;
+pub(crate) mod key_opener;
 #[cfg_attr(
     not(any(windows, test, speech_leaf_fixture)),
     expect(

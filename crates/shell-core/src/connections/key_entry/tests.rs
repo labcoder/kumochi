@@ -11,6 +11,7 @@ const DUMMY: &[u8] = b"sk-ant-api123456";
 impl Lent {
     pub(crate) fn prepared() -> Self {
         let mut row = Row::new();
+        row.session.key_sealer = Some(KeySealer::Plain);
         row.begin();
         let Phase::Preparing(frame) = row.model.entry.check.unwrap().phase else {
             panic!("one prepared frame")
@@ -171,6 +172,72 @@ fn neither_switch_nor_pair_admission_alone_authorizes_a_take() {
     row.model.entry.enabled = true;
     row.model.entry.admitted = None;
     assert!(row.lend().is_none());
+    assert!(row.controls.is_empty());
+}
+
+#[cfg(windows)]
+#[test]
+fn the_checked_control_server_protects_only_the_body_before_begin() {
+    use crate::platform::test_pair;
+    use kumochi_protocol::frame::HEADER_LEN;
+    use kumochi_protocol::key_submission::BODY_LEN;
+
+    let (_server, mut client) = test_pair(&format!(
+        r"\\.\pipe\{}-key-sealer-{}",
+        kumochi_protocol::constants::OBJECT_PREFIX,
+        std::process::id()
+    ))
+    .unwrap();
+    assert!(KeySealer::admitted(&client).is_none());
+    assert_eq!(
+        client.key_server_image().unwrap(),
+        std::env::current_exe().unwrap()
+    );
+    let mut row = Row::new();
+    row.session.key_sealer = KeySealer::admitted(&client);
+    row.begin();
+    let Phase::Preparing(mut frame) = row.model.entry.check.unwrap().phase else {
+        panic!("expected a protected draft");
+    };
+    let (header, body) = frame.0.split_at_mut(HEADER_LEN);
+    assert_eq!(header, u32::try_from(BODY_LEN).unwrap().to_le_bytes());
+    let binding = Binding::new(row.session.issue_session(), 1, Some(4)).unwrap();
+    assert!(binding.check(body).is_err());
+    let Some(KeySealer::Windows(proof)) = row.session.key_sealer else {
+        panic!("expected same-logon protection");
+    };
+    proof.open(body).unwrap();
+    assert!(binding.check(body).unwrap().expose().as_bytes() == DUMMY);
+}
+
+#[test]
+fn a_pair_without_protection_never_takes_a_draft() {
+    let mut row = Row::new();
+    row.model.entry.admitted = None;
+    let mut unprotected = row.session.clone();
+    unprotected.key_sealer = None;
+    row.event(&LinkEvent::Connected(unprotected.clone()));
+    assert!(!row.model.key_entry().available);
+    assert!(row.lend().is_none());
+    row.event(&LinkEvent::Connected(row.session.clone()));
+    assert!(row.model.key_entry().available);
+    row.session = unprotected;
+    assert!(row.lend().is_none());
+    assert!(row.controls.is_empty());
+}
+
+#[test]
+fn a_failed_seal_ends_the_pair_without_sending_begin() {
+    let mut row = Row::new();
+    row.session.key_sealer = Some(KeySealer::Refusing);
+    let (ticket, frame) = row.take();
+    row.model.key_returned(&ticket, frame, row.now);
+    assert!(!row.session.open());
+    assert!(!ticket.live());
+    assert_eq!(
+        row.model.key_entry().outcome,
+        Some((1, Outcome::Unverified))
+    );
     assert!(row.controls.is_empty());
 }
 
