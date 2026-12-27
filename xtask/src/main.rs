@@ -74,7 +74,7 @@ const _: () = {
 #[expect(clippy::too_many_lines, reason = "the task list is one string")]
 fn usage() -> String {
     #[cfg(target_os = "macos")]
-    let mac = format!("{}\n", mac_bundle::USAGE);
+    let mac = format!("{}\n{}\n", mac_bundle::USAGE, mac_bundle::disk_image::USAGE);
     #[cfg(not(target_os = "macos"))]
     let mac = String::new();
     format!(
@@ -204,6 +204,8 @@ fn main() -> Result<()> {
         ),
         #[cfg(target_os = "macos")]
         Some("mac-bundle") => mac_bundle::run(args),
+        #[cfg(target_os = "macos")]
+        Some("mac-disk-image") => mac_bundle::disk_image::run(args),
         #[cfg(windows)]
         Some("bench") => bench::run(args),
         #[cfg(windows)]

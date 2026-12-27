@@ -21,7 +21,9 @@ use serde_json::{Value, json};
 use plist::{catalog_line, plist};
 use process::{bounded, command, pipe, wait_for};
 
+pub(crate) mod disk_image;
 mod icon;
+mod layout;
 mod notarize;
 mod plist;
 mod process;
