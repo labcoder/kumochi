@@ -3,6 +3,33 @@ use core_foundation::string::CFString;
 use super::*;
 
 #[test]
+fn dynamic_status_is_not_a_signature_flag_and_debugging_invalidates_a_live_pair() {
+    const VALID: i64 = 1;
+    const DEBUGGED: i64 = 0x1000_0000;
+    const RUNTIME: i64 = 0x10000;
+    assert!(SigningInfo::valid_status(VALID));
+    for status in [0, RUNTIME, DEBUGGED, VALID | DEBUGGED] {
+        assert!(!SigningInfo::valid_status(status));
+    }
+}
+
+#[test]
+fn only_an_explicit_sandbox_without_inheritance_or_other_grants_is_admitted() {
+    let sandbox = (CFString::new(APP_SANDBOX), CFBoolean::true_value());
+    let valid = |pairs: &[_]| sandbox_only(&CFDictionary::from_CFType_pairs(pairs).into_untyped());
+    assert!(valid(std::slice::from_ref(&sandbox)));
+    assert!(!valid(&[]));
+    assert!(!valid(&[(
+        CFString::new(APP_SANDBOX),
+        CFBoolean::false_value()
+    )]));
+    for extra in ["inherit", "network.client", "files.user-selected.read-only"] {
+        let name = CFString::new(&format!("com.apple.security.{extra}"));
+        assert!(!valid(&[sandbox.clone(), (name, CFBoolean::true_value())]));
+    }
+}
+
+#[test]
 fn only_a_team_and_one_identifier_can_enter_the_live_requirement() {
     use security_framework::os::macos::code_signing::SecRequirement;
 

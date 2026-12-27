@@ -115,6 +115,8 @@ pub(crate) trait End: Sync {
     /// Whether the worker exited within `wait`.
     fn ended_within(&self, wait: Duration) -> bool;
 
+    /// Whether a complete seal may be published. Windows keeps it and ends a lingering
+    /// job. Mac requires a timely clean exit; on refusal the caller ends the worker.
     fn accept_seal(&self, _: &Stop, grace: Duration) -> bool {
         if !self.ended_within(grace) {
             self.end();

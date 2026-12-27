@@ -10,6 +10,22 @@ use crate::worker::{Cancel, Cut, End as _, Stop, converse};
 
 const BY: Duration = Duration::from_secs(5);
 
+impl Ender {
+    pub(crate) fn pending() -> (Self, Arc<OnceLock<bool>>) {
+        let (stop, _) = mpsc::sync_channel(1);
+        let (pipes, _) = pair::pairs().expect("stand-in sockets");
+        let reaped = Arc::new(OnceLock::new());
+        (
+            Self {
+                stop,
+                pipes,
+                reaped: Arc::clone(&reaped),
+            },
+            reaped,
+        )
+    }
+}
+
 fn reaped(pid: libc::pid_t) {
     assert!(pid > 1, "the fixture actually started");
     // SAFETY: the test checks just the observed pid and requests no status or blocking.
@@ -29,8 +45,7 @@ fn a_live_refusal_reaps_the_exact_child_before_returning_no_pipes() {
         &|| Some(BY),
         |child| {
             pid = child;
-            let ids = AppleIds::DEV;
-            SigningInfo::development_child(child, ids.shell, ids.picture).is_some()
+            false
         },
     );
     assert_eq!(
@@ -217,7 +232,7 @@ fn a_live_process_over_budget_is_ended_without_a_pipe_deadline() {
     let (stop, receiver) = mpsc::sync_channel(1);
     let (done, exited) = mpsc::channel();
     thread::spawn(move || {
-        owner.watch(&receiver);
+        owner.watch(&receiver, Owner::within_budget);
         drop(owner);
         done.send(()).expect("test waiting");
     });
@@ -227,6 +242,79 @@ fn a_live_process_over_budget_is_ended_without_a_pipe_deadline() {
     drop(stop);
     assert_eq!(reaped_status.get(), Some(&false));
     reaped(pid);
+}
+
+#[test]
+fn zero_footprint_waits_for_a_late_clean_exit_without_sampling_again() {
+    let spawn = kumochi_process::spawn_lock();
+    let (pipes, ends) = pair::pairs().expect("socket pairs");
+    let mut child = Darwin::new(Path::new("/bin/cat"), &[], ends).expect("stand-in");
+    let pid = child.spawn_picture().expect("child");
+    drop(spawn);
+    let status = Arc::new(OnceLock::new());
+    let mut owner = Owner {
+        child,
+        pid,
+        memory: usize::MAX,
+        reaped: Arc::clone(&status),
+        detached: false,
+    };
+    let (stop, requested) = mpsc::sync_channel(1);
+    let (sampled, zero) = mpsc::channel();
+    let (done, exited) = mpsc::channel();
+    let watcher = thread::spawn(move || {
+        owner.watch(&requested, |_| {
+            sampled.send(()).expect("waiting for a sample");
+            Some(0)
+        });
+        drop(owner);
+        done.send(()).expect("test waiting");
+    });
+    zero.recv_timeout(BY).expect("footprint reached zero");
+    let early = exited.recv_timeout(Duration::from_millis(50));
+    assert_eq!(early, Err(RecvTimeoutError::Timeout), "child still running");
+    drop(pipes.control);
+    exited.recv_timeout(BY).expect("cat exits on EOF");
+    watcher.join().expect("owner");
+    assert_eq!(zero.try_iter().count(), 0, "don't sample a dying process");
+    assert_eq!(status.get(), Some(&true));
+    reaped(pid);
+    drop(stop);
+}
+
+#[test]
+fn ending_wakes_the_exchange_even_when_the_child_holds_both_sockets_open() {
+    let (pipes, ends) = pair::pairs().expect("socket pairs");
+    pipes.control.shutdown(Shutdown::Read).unwrap();
+    pipes.data.shutdown(Shutdown::Write).unwrap();
+    let stdin = std::fs::File::from(OwnedFd::from(pipes.control.try_clone().unwrap()));
+    let stdout = std::fs::File::from(OwnedFd::from(pipes.data.try_clone().unwrap()));
+    let (stop, _no_kill) = mpsc::sync_channel(1);
+    let end = Ender {
+        stop,
+        pipes,
+        reaped: Arc::default(),
+    };
+    let (done, result) = mpsc::channel();
+    let exchange = thread::spawn(move || {
+        let stop = Stop {
+            deadline: Instant::now() + Duration::from_millis(100),
+            cancel: Cancel::new(),
+        };
+        let reply = converse(
+            stdin,
+            stdout,
+            &end,
+            &stop,
+            |stdin| stdin.write_all(&vec![0; 2 * 1024 * 1024]),
+            |stdout| stdout.read_exact(&mut [0; 1]),
+        );
+        done.send(reply).expect("test waiting");
+    });
+    let before_exit = result.recv_timeout(BY);
+    drop(ends);
+    exchange.join().expect("exchange");
+    assert_eq!(before_exit, Ok(Err(Cut::Stopped)));
 }
 
 #[test]

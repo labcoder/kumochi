@@ -315,6 +315,22 @@ fn a_slot_is_freed_only_once_its_process_is_gone() {
 }
 
 #[test]
+#[cfg(target_os = "macos")]
+fn an_unconfirmed_start_keeps_the_slot_until_the_late_reap() {
+    static SLOT: Slot = Slot::new();
+    assert!(SLOT.take());
+    let (end, reaped) = super::contained::Ender::pending();
+    SLOT.failed_start(std::io::Error::other(super::Unreaped(end)));
+    assert!(!SLOT.take(), "an end request isn't a reap");
+    reaped.set(false).unwrap();
+    let by = Instant::now() + Duration::from_secs(5);
+    while !SLOT.take() {
+        assert!(Instant::now() < by, "the late reap didn't free the slot");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
 fn a_worker_that_doesnt_start_frees_its_slot_and_one_out_of_time_takes_none() {
     static SLOT: Slot = Slot::new();
     let profile = format!("KumochiTest.{}.svg.never-started", std::process::id());

@@ -142,6 +142,10 @@ pub(crate) struct ContainedChild {
     pub(crate) end: contained::Ender,
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("picture worker exit unconfirmed")]
+pub(crate) struct Unreaped(pub(crate) contained::Ender);
+
 impl crate::worker::End for contained::Ender {
     fn end(&self) {
         self.end();

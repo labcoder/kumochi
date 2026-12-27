@@ -573,10 +573,13 @@ own soft and hard `RLIMIT_NPROC` to zero and reads both back (78 on any failure)
 the user's process count against the caller's limit when it forks or spawns. This doesn't
 lower the limit for other apps. It also sets and verifies both `RLIMIT_CPU` limits: 2 CPU
 seconds for a drawing, 15 for sealing. It requires the default, unblocked `SIGXCPU` (79 on
-failure). CPU time doesn't cover a blocked pipe.
+failure). This ended a busy decoder computing in user mode. On macOS 26.5.1 it didn't
+stop code that ignored the signal or stayed in system calls. It can't time a blocked pipe.
+The shell's deadline bounds the exchange.
 
 It registers `NOTE_EXIT` for `getppid()` and checks again. PID 1, a changed parent or a failed
-watch means refusal (80). Parent exit ends the helper (81), even mid-decode.
+watch means refusal (80). A watch error can also end a request in progress (80).
+Parent exit ends the helper (81), even mid-decode.
 
 On refusal the helper exits without reading or replying. Otherwise it serves one existing
 pipe exchange: `--svg-worker` with system Helvetica and Menlo, or `--seal-worker`.
@@ -584,11 +587,11 @@ pipe exchange: `--svg-worker` with system Helvetica and Menlo, or `--seal-worker
 Each supplies its own checks and fonts. If fonts are missing, Windows can still draw
 shapes; the Mac helper refuses the drawing.
 
-The disabled shell adapter starts the fixed nested helper in a new session with an empty
-environment, two one-way sockets and null stderr. It checks the live edition IDs, common Apple
-Development team, hardened runtime, exact grants and footprint before handing out either socket.
-A refusal needs a confirmed reap. A suspended start risks stranding the child if the shell dies
-before resume. Instead, the program at that path has already run without picture data at refusal.
+The disabled shell adapter refuses Release. It starts the fixed nested Dev helper in a new
+session with an empty environment, two one-way sockets and null stderr. It checks the live
+IDs, common Apple Development team, hardened runtime, exact grants and footprint before
+handing out either socket. A refusal needs a confirmed reap. Suspending the child could strand
+it if the shell died before resume. Instead, that program has run without picture data at refusal.
 Checking the live image can't prove no earlier program passed on a pipe if the install was replaced.
 
 The `picture_worker` test in `macos.yml` needs a fresh GitHub-hosted Mac: launching the ad-hoc
@@ -602,7 +605,9 @@ nonzero physical footprint during a partial seal request. The test kills only th
 keeps the request writer open and checks the exact helper's exit and release of an inherited
 read-only shared lock. Repeated real drawings must end with `SIGXCPU`.
 
-**The Mac boundary is weaker than the Windows job.** Windows also blocks clipboard and
+**The Mac boundary is weaker than the Windows job.** The CPU limit and parent watch run
+inside the helper. Code that takes it over can outlive the shell, still sandboxed and
+holding any inherited lock. Windows ends the job from outside and also blocks clipboard and
 desktop access. Mac App Sandbox lets the helper find the clipboard, Services, window server
 and settings services. Finding a service doesn't establish what it will let the caller do.
 We found no supported way to deny these lookups. Some decoder dependencies use unsafe Rust.
@@ -624,8 +629,9 @@ reading and writing the Trash.
 
 After format limits, one owner watches physical footprint about every millisecond, killing on a
 failed sample or above 256 MiB for drawing or 512 MiB for sealing. This is a watch, not a hard
-cap. Zero during teardown requires a reap at the next poll. Only a timely reply and clean exit
-count. Ending wakes both sockets. Erase needs an edition lock and must stay incomplete while a worker
+cap. Zero during teardown stops sampling, not polling for exit. The caller's deadline and exit
+grace still apply. Only a timely reply and clean exit count. Ending wakes both sockets.
+Erase needs an edition lock and must stay incomplete while a worker
 holds it, even a stopped orphan. See [container removal](mac-dev-bundle.md#picture-helper-container).
 
 ### Resource command receipts

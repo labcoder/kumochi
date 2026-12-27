@@ -14,6 +14,9 @@ mod tests;
 const SIGNING: u32 = 1 << 1;
 const DYNAMIC: u32 = 1 << 3;
 
+/// Entitlement required on both the task and the signed image.
+pub const APP_SANDBOX: &str = "com.apple.security.app-sandbox";
+
 /// Apple Development certificate chain, independent of team and product.
 pub const APPLE_DEVELOPMENT: &str = "anchor apple generic and \
     certificate 1[field.1.2.840.113635.100.6.2.1] exists and \
@@ -149,9 +152,7 @@ fn development_requirement(team: &str, id: &str) -> Option<String> {
 /// The complete grants must consist of just the App Sandbox boolean.
 #[must_use]
 pub fn sandbox_only(grants: &CFDictionary) -> bool {
-    let expected = CFDictionary::from_CFType_pairs(&[(
-        CFString::new("com.apple.security.app-sandbox"),
-        CFBoolean::true_value(),
-    )]);
+    let expected =
+        CFDictionary::from_CFType_pairs(&[(CFString::new(APP_SANDBOX), CFBoolean::true_value())]);
     expected.as_CFType() == grants.as_CFType()
 }

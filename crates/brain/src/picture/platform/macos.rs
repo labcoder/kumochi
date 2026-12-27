@@ -4,7 +4,7 @@ use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
 use std::process::ExitCode;
 use std::ptr;
 
-use kumochi_process::{SigningInfo, sandbox_only};
+use kumochi_process::{APP_SANDBOX, SigningInfo, sandbox_only};
 use kumochi_protocol::constants::{AppleIds, ProductIdentity};
 use kumochi_svg_draw::Fonts;
 use objc2_security::SecTask;
@@ -24,7 +24,6 @@ const WRONG_PROCESS_LIMIT: u8 = 78;
 const WRONG_CPU_LIMIT: u8 = 79;
 const NO_WATCH: u8 = 80;
 const PARENT_EXIT: i32 = 81;
-const SANDBOX: &str = "com.apple.security.app-sandbox";
 
 fn signed(id: &str) -> Option<SecCode> {
     let own = SecCode::for_self(Flags::NONE).ok()?;
@@ -37,7 +36,7 @@ fn signed(id: &str) -> Option<SecCode> {
 fn restricted(own: &SecCode) -> Option<()> {
     // SAFETY: create an owned task for this process using the default allocator.
     let task = unsafe { SecTask::from_self(None) }?;
-    let key = objc2_core_foundation::CFString::from_static_str(SANDBOX);
+    let key = objc2_core_foundation::CFString::from_static_str(APP_SANDBOX);
     // SAFETY: this is our live task, the key is retained and no error object is requested.
     let active = unsafe { task.value_for_entitlement(&key, std::ptr::null_mut()) }?;
     if !active
@@ -230,29 +229,10 @@ fn check(
 
 #[cfg(test)]
 mod tests {
-    use core_foundation::{boolean::CFBoolean, dictionary::CFDictionary, string::CFString};
-
     use super::*;
 
     #[test]
     fn an_ordinary_process_is_not_confined() {
         assert!(!confined());
-    }
-
-    #[test]
-    fn only_an_explicit_sandbox_without_inheritance_or_other_grants_is_admitted() {
-        let sandbox = (CFString::new(SANDBOX), CFBoolean::true_value());
-        let valid =
-            |pairs: &[_]| sandbox_only(&CFDictionary::from_CFType_pairs(pairs).into_untyped());
-        assert!(valid(std::slice::from_ref(&sandbox)));
-        assert!(!valid(&[]));
-        assert!(!valid(&[(
-            CFString::new(SANDBOX),
-            CFBoolean::false_value()
-        )]));
-        for extra in ["inherit", "network.client", "files.user-selected.read-only"] {
-            let name = CFString::new(&format!("com.apple.security.{extra}"));
-            assert!(!valid(&[sandbox.clone(), (name, CFBoolean::true_value())]));
-        }
     }
 }

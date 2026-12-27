@@ -14,7 +14,7 @@ use kumochi_protocol::constants::{AppleIds, PICTURE_EXE, ProductIdentity};
 use super::child::Darwin;
 use super::pair::{self, ShellEnds};
 use crate::platform::child::{Exit, Observation, Os};
-use crate::platform::{ContainedChild, ContainedWorker, macos::bundle_contents};
+use crate::platform::{ContainedChild, ContainedWorker, Unreaped, macos::bundle_contents};
 
 mod footprint;
 
@@ -32,10 +32,11 @@ pub(crate) struct Ender {
 impl Ender {
     pub(crate) fn end(&self) {
         let _already_ending = self.stop.try_send(());
-        for pipe in [&self.pipes.control, &self.pipes.data] {
-            if let Err(error) = pipe.shutdown(Shutdown::Both)
-                && error.kind() != io::ErrorKind::NotConnected
-            {
+        for (pipe, open) in [
+            (&self.pipes.control, Shutdown::Write),
+            (&self.pipes.data, Shutdown::Read),
+        ] {
+            if let Err(error) = pipe.shutdown(open) {
                 tracing::error!(kind = ?error.kind(), "picture pipe shutdown failed");
             }
         }
@@ -58,7 +59,7 @@ pub(crate) fn start(
     worker: &ContainedWorker<'_>,
     remaining: &dyn Fn() -> Option<Duration>,
 ) -> io::Result<ContainedChild> {
-    if !ENABLED {
+    if !ENABLED || ProductIdentity::ACTIVE != ProductIdentity::DEV {
         return Err(io::ErrorKind::Unsupported.into());
     }
     let ids = AppleIds::admitted(ProductIdentity::ACTIVE).ok_or(io::ErrorKind::Unsupported)?;
@@ -110,16 +111,17 @@ fn start_with(
         pipes,
         reaped: Arc::clone(&owner.reaped),
     };
-    thread::Builder::new()
+    let started = thread::Builder::new()
         .name("picture worker".into())
-        .spawn(move || owner.watch(&requested))?;
-    if admitted && remaining().is_some() {
+        .spawn(move || owner.watch(&requested, Owner::within_budget));
+    if started.is_ok() && admitted && remaining().is_some() {
         return Ok(ContainedChild { stdin, stdout, end });
     }
     end.end();
     if !end.ended_within(REAP) {
-        return Err(io::Error::other("picture worker exit unconfirmed"));
+        return Err(io::Error::other(Unreaped(end)));
     }
+    started?;
     if admitted {
         return Err(io::ErrorKind::Interrupted.into());
     }
@@ -139,7 +141,7 @@ impl Owner {
         footprint::read(self.pid).ok().filter(|&n| n <= self.memory)
     }
 
-    fn watch(&mut self, requested: &Receiver<()>) {
+    fn watch(&mut self, requested: &Receiver<()>, mut sample: impl FnMut(&Self) -> Option<usize>) {
         self.detached = true;
         let mut exiting = false;
         loop {
@@ -148,7 +150,8 @@ impl Owner {
                     self.reaped.set(exit == Exit::Code(0)).expect("sole reaper");
                     return;
                 }
-                Observation::Running if !exiting => match self.within_budget() {
+                Observation::Running if exiting => {}
+                Observation::Running => match sample(self) {
                     Some(n) => exiting = n == 0,
                     None => return,
                 },

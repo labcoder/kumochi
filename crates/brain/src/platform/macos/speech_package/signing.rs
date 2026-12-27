@@ -33,8 +33,7 @@ pub(super) fn validate(parent: &SecCode, app: &Path) -> Option<()> {
     let own = SecCode::for_self(Flags::NONE).ok()?;
     for code in [&own, parent] {
         code.check_validity(Flags::NO_NETWORK_ACCESS, &exact).ok()?;
-        let status = SigningInfo::status(code)?;
-        if !live(status) {
+        if !SigningInfo::valid_status(SigningInfo::status(code)?) {
             return None;
         }
     }
@@ -52,10 +51,6 @@ fn sealed(app: &Path, requirement: &SecRequirement) -> Option<SigningInfo> {
     let info = SigningInfo::sealed(&code)?;
     let flags = info.flags()?;
     (flags == RUNTIME).then_some(info)
-}
-
-fn live(status: i64) -> bool {
-    SigningInfo::valid_status(status)
 }
 
 fn helper_team(info: &SigningInfo, ids: AppleIds) -> Option<String> {
@@ -109,16 +104,6 @@ mod tests {
     use core_foundation::boolean::CFBoolean;
 
     use super::*;
-
-    #[test]
-    fn dynamic_status_is_not_a_signature_flag_and_debugging_invalidates_a_live_pair() {
-        const VALID: i64 = 1;
-        const DEBUGGED: i64 = 0x1000_0000;
-        assert!(live(VALID));
-        for status in [0, RUNTIME, DEBUGGED, VALID | DEBUGGED] {
-            assert!(!live(status));
-        }
-    }
 
     #[test]
     fn the_helper_needs_exact_dev_grants_even_when_the_prefix_differs_from_the_team() {
