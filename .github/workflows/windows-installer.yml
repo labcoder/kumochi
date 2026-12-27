@@ -2,7 +2,7 @@ name: Windows installer (manual)
 
 # Setup and the release app use the real profile, so they're tried here, on a throwaway Windows
 # Server, and not on a computer someone uses. Nothing is signed in to or asked of a model, and only
-# pictures of the uninstaller's window are uploaded.
+# pictures of Setup's and the uninstaller's windows are uploaded.
 on: workflow_dispatch
 
 permissions:
@@ -393,6 +393,18 @@ jobs:
           Assert (-not (Test-Path 'K:\New')) 'a failed new install leaves nothing'
           Assert ((Startup) -ceq $other) 'a failed new install leaves the startup entry'
           Remove-Item K:\filler
+          # The first page lets nobody continue without room, so the disk fills up behind it.
+          $window = Start-Process "$package\Kumochi-Setup.exe" '/D=K:\New' -PassThru
+          $null = Find 'Install'
+          Start-Sleep 2
+          fsutil file createnew K:\filler ([IO.DriveInfo]::new('K').AvailableFreeSpace - 20MB)
+          Press 'Install'
+          Press 'OK'
+          $null = Find 'This disk is full. Free up some space, then run Setup again.'
+          Press 'Close'
+          Assert ($window.WaitForExit(30000) -and $window.ExitCode -eq 2) 'the last page says that the disk is full'
+          Assert (-not (Test-Path 'K:\New')) 'and closing it leaves nothing'
+          Remove-Item K:\filler
           Assert ((Install 'K:\Kumochi') -eq 0) 'Setup repairs it once there is room'
           Assert-Installed 'after the repair' 'K:\Kumochi'
 
@@ -436,12 +448,27 @@ jobs:
           Press 'Retry'
           for ($try = 0; (Test-Path $installed) -and $try -lt 120; $try++) { Start-Sleep -Milliseconds 500 }
           Assert (-not (Test-Path $installed)) 'Retry finishes the uninstall'
+          $null = Find 'Kumochi was removed'
           Press 'Close'
           Assert ($window.WaitForExit(30000) -and $window.ExitCode -eq 0) 'the window closes with success'
           foreach ($folder in $userData, "$env:APPDATA\Kumochi", "$env:LOCALAPPDATA\Kumochi Host Anchor") {
             Assert (-not (Test-Path $folder)) "with the box ticked $(Split-Path $folder -Leaf) is gone"
           }
           foreach ($name in $others -ne $unrecorded) { Assert (Saved $name) "$name is still there" }
+
+          # Setup's own window, in the folder it's given, then the app from the last page's box.
+          $window = Start-Process "$package\Kumochi-Setup.exe" "/D=$installed" -PassThru
+          Save-Picture (Find 'Install') 'setup-start'
+          Press 'Install'
+          $box = Find 'Open Kumochi'
+          Save-Picture $box 'setup-done'
+          Assert ([Ui]::SendMessageW($box, 0xF0, [IntPtr]::Zero, [IntPtr]::Zero) -eq 1) 'the last page offers to open Kumochi'
+          Assert (-not (Get-Process kumochi -ErrorAction SilentlyContinue)) 'and opens nothing by itself'
+          Press 'Finish'
+          Assert ($window.WaitForExit(30000) -and $window.ExitCode -eq 0) "Setup's window closes with success"
+          for ($try = 0; -not (Get-Process kumochi -ErrorAction SilentlyContinue) -and $try -lt 60; $try++) { Start-Sleep -Milliseconds 500 }
+          Assert ((Get-Process kumochi -ErrorAction SilentlyContinue).Path -eq "$installed\kumochi.exe") 'Finish opens the installed app'
+          Get-Process kumochi, kumochid -ErrorAction SilentlyContinue | Stop-Process -Force
 
           $record = [Microsoft.Win32.Registry]::GetValue($approved, 'Kumochi', $null)
           Assert (($record -join ',') -eq '3,0,0,0,1,2,3,4,5,6,7,8') "Task Manager's record is untouched"
@@ -455,6 +482,8 @@ jobs:
         with:
           name: uninstall-pictures
           path: |
+            ${{ runner.temp }}/setup-start.png
+            ${{ runner.temp }}/setup-done.png
             ${{ runner.temp }}/uninstall-page.png
             ${{ runner.temp }}/uninstall-something-left.png
       - name: Remove a real saved key
