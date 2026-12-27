@@ -1,5 +1,5 @@
 //! The models behind the presence: what the dock wants, the dock's placements, the drag owner, the drawing host, the
-//! capture exclusion's lease, Kumo, the frame pacing, the dock line's machine, the perch rules, the pull, the layout, the roles, the surface
+//! capture exclusion's lease, Kumo, the frame pacing, the hit mask's spans, the perch rules, the layout, the roles, the surface
 //! bindings, the thread selection and the tray menu.
 
 pub mod carry;
@@ -38,13 +38,6 @@ pub mod messages {
 }
 pub mod navigation;
 pub mod perch;
-pub mod pull_dock {
-    pub mod machine;
-}
-pub mod pull_picture {
-    pub mod machine;
-}
-pub mod pulling;
 pub mod role;
 pub mod stage {
     pub mod admission;

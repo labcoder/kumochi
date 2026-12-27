@@ -1,4 +1,4 @@
-//! What the rasteriser draws in one frame: the body's squash and lift, the two eyes and the
+//! What one frame of Kumo shows: the body's squash and lift, the two eyes and the
 //! inner light. The animator produces these; `FrameState::IDLE` is the still pose at rest.
 
 use super::math::{Rgb, Vec2, hex, v2};
