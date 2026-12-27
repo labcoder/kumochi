@@ -87,7 +87,8 @@ enum NoScreen {
     OtherModel,
     /// A typed turn whose thread or sign-in couldn't be read.
     NotRead,
-    /// A typed turn whose read or picture came while Delete everything was fenced.
+    /// A typed turn whose read or picture came, or a hold whose release came, while Delete
+    /// everything was fenced.
     Erasing,
     /// A typed turn while a hold's capture may hold the worker's one frame.
     Busy,
