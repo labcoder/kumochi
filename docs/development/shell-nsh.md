@@ -365,7 +365,11 @@ shows that it does.
 - **Hide** stops serving the opening. The keyboard goes back to the app in front as the panel orders
   out after its fade; until then keys reach the blurred panel.
 
-The pop-out's shortcut restore and the quit question still answer dormant.
+The pop-out's shortcut restore and the quit question's front still answer dormant. Its hide is
+proved: the question's marker names the window it sits in under the question's ticket
+(`binding::quit_hidden`), and only that window, gone or not visible, says the question is hidden.
+A question whose window was never found stays unproved, which keeps
+[capture fenced](screen.md#local-shell-exclusion) until Kumochi restarts.
 
 **The menu bar item.** `macos/tray.rs` shows the tray through NativeShell's `set_tray`. It's set by
 `Dock::tooltip`, which the root's status effect calls on the engine thread, so the item exists
