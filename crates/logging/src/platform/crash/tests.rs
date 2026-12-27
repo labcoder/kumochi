@@ -10,27 +10,48 @@ fn locations_strip_checkout_and_dependency_paths_on_either_system() {
     use crate::platform::source;
 
     for (path, expected) in [
+        ("src/crates/brain/src/main.rs", "brain/src/main.rs"),
         (
-            "/Users/private/src/crates/brain/src/main.rs",
-            "crates/brain/src/main.rs",
+            "vendor/nsh-core/src/core/mod.rs",
+            "nsh-core/src/core/mod.rs",
         ),
         (
-            r"C:\private\crates\shell-nsh\src\ui\card.rs",
-            r"crates\shell-nsh\src\ui\card.rs",
+            ".cargo/registry/src/index/windows-0.61.2/src/x.rs",
+            "windows-0.61.2/src/x.rs",
         ),
         (
-            "/Users/private/.cargo/registry/src/index/id/src/lib.rs",
-            "lib.rs",
+            ".cargo/git/checkouts/repo-abc/123/lib/src/a.rs",
+            "lib/src/a.rs",
         ),
-        (r"D:\private\vendor\src\parser.rs", "parser.rs"),
-        ("crates/brain/build.rs", "crates/brain/build.rs"),
-        ("crates/brain/src/crates.rs", "crates/brain/src/crates.rs"),
-        ("/private/notcrates/other/src/main.rs", "main.rs"),
+        (
+            ".rustup/toolchains/rust/library/core/src/option.rs",
+            "core/src/option.rs",
+        ),
+        ("crates/brain/build.rs", "brain/build.rs"),
+        ("crates/brain/tests/fixture.rs", "brain/tests/fixture.rs"),
+        ("src/lib.rs", "lib.rs"),
+        ("unrelated/mod.rs", "mod.rs"),
+    ] {
+        let home = format!("/Users/private/{path}");
+        assert_eq!(source(&home), expected);
+        let windows = format!("C:{}", home.replace('/', "\\"));
+        assert_eq!(source(&windows), expected.replace('/', "\\"));
+    }
+    for (path, expected) in [
+        ("src/main.rs", "main.rs"),
+        ("../src/lib.rs", "lib.rs"),
+        ("home dir/src/lib.rs", "lib.rs"),
+        ("crates/brain/src/crates.rs", "brain/src/crates.rs"),
         ("crates/brain/src/../../private/file.rs", "file.rs"),
         ("private\ntext.rs", "unknown"),
     ] {
         assert_eq!(source(path), expected, "{path}");
     }
+    assert_eq!(
+        source(&format!("{}/src/main.rs", "a".repeat(192))),
+        "main.rs"
+    );
+    assert_eq!(source(&"a".repeat(193)), "unknown");
 }
 
 #[test]

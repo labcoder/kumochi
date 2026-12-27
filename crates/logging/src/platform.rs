@@ -56,30 +56,25 @@ pub(crate) fn location(at: Option<&Location<'_>>) -> String {
 }
 
 fn source(path: &str) -> &str {
-    let leaf = path.rsplit(['/', '\\']).next().unwrap_or_default();
-    let valid = |part: &str| {
-        !matches!(part, "" | "." | "..")
-            && part
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+    let sep = ['/', '\\'];
+    let valid = |s: &str| {
+        s.len() <= 192
+            && !s.split(sep).any(|p| matches!(p, "" | "." | ".."))
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_./\\".contains(&b))
     };
-    if !valid(leaf) || leaf.len() > 192 {
-        return "unknown";
+    let mut rest = path;
+    while let Some((dir, name)) = rest.rsplit_once(sep) {
+        if matches!(name, "src" | "tests" | "build.rs") {
+            let relative = &path[dir.rfind(sep).map_or(0, |i| i + 1)..];
+            let parent = dir.rsplit(sep).nth(1).unwrap_or_default();
+            if parent != "home" && !parent.eq_ignore_ascii_case("users") && valid(relative) {
+                return relative;
+            }
+            break;
+        }
+        rest = dir;
     }
-    let Some((start, _)) = path.rmatch_indices("crates").find(|&(i, _)| {
-        (i == 0 || path[..i].ends_with(['/', '\\'])) && path[i + 6..].starts_with(['/', '\\'])
-    }) else {
-        return leaf;
-    };
-    let relative = &path[start..];
-    let mut parts = relative.split(['/', '\\']).skip(1);
-    if parts.next().is_some_and(valid)
-        && matches!(parts.next(), Some("src" | "tests" | "build.rs"))
-        && parts.all(valid)
-        && relative.len() <= 192
-    {
-        relative
-    } else {
-        leaf
-    }
+    let leaf = path.rsplit(sep).next().unwrap_or_default();
+    if valid(leaf) { leaf } else { "unknown" }
 }

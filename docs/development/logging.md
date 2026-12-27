@@ -7,8 +7,9 @@ loggers. Only abort builds arm it. A worker, a caught panic in an unwind build, 
 a nonzero exit or an ordinary quit creates no record. Nothing reads system crash reports.
 
 The first panic writes synchronously, before the ordinary location line. Only the source
-location crosses the hook boundary, never the payload. Both files use the workspace path
-from `crates/` or just the file name. The record adds the role, UTC Unix milliseconds,
+location crosses the hook boundary, never the payload. Both files use the crate directory
+and path from `src`, `tests` or `build.rs` (for example `core/src/option.rs`), falling back
+to the file name when there is no safe crate path. The record adds the role, UTC Unix milliseconds,
 build, system version, architecture and up to 32 hexadecimal return offsets relative to
 the executable. Windows captures addresses in the recorder's executable region; macOS
 asks for image offsets and keeps the recorder's image UUID only. Neither writes absolute
