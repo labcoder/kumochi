@@ -729,9 +729,10 @@ sequenceDiagram
 - **The line says only what's known.** `Unreachable` means no connection to the provider could be
   opened. The errors that read as offline also cover replies nobody could use, so a failed model
   list, sign-in renewal or summary, with nothing sent for the turn, is `Unavailable` unless its
-  cause is certain. `Outage` means the message itself was turned away. `SignedOut` is a sign-in or
-  saved key that can't be used, whatever the cause: the account may still show as signed in. A saved
-  key that changed, or whose check never ran, gives no reason, so its message doesn't move.
+  cause is certain. `Outage` means the message itself was turned away. `SignedOut` includes a
+  confirmed missing key, at startup or after Disconnect. An unreadable key, an expired read or
+  an unconfirmed change leaves the route `Unavailable` if no verified key remains. Both reasons
+  allow a move when the cloud never received the words.
 - **A spoken message goes on as words alone.** A hold's screenshot is attached by itself, so the
   message can do without it, whether or not the cloud model had it. The run drops its copy, the local
   model is told no picture came even if it has screenshot permission, and the line says "without your screenshot". A message that had only a
