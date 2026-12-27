@@ -11780,11 +11780,11 @@ index 0000000..5db79ef
 +    }
 +}
 diff --git a/src/file_requests.rs b/src/file_requests.rs
-index 9dd14ad..3c14163 100644
+index 9dd14ad..285ecc6 100644
 --- a/src/file_requests.rs
 +++ b/src/file_requests.rs
 @@ -1,3 +1,4 @@
-+// Modified for Kumochi: owned single-file sheets and private diagnostics (docs/development/shell-nsh.md).
++// Modified for Kumochi: owned file sheets and private diagnostics (docs/development/shell-nsh.md).
  //! Local paths ([`nsh_core::file_dialog`]): an open or save panel
  //! (`NSOpenPanel`, `NSSavePanel`), opening a file in its app (`NSWorkspace
  //! openURL:`), showing it selected in Finder
@@ -11802,10 +11802,10 @@ index 9dd14ad..3c14163 100644
  //! ([`crate::window::panel_window`]). `Picker.pickFiles` shows the same
  //! open panel; `Picker.pickImages` (`picker.rs`) shows one of its own the
  //! same way.
-
+ 
 -use std::{path::PathBuf, rc::Rc};
 +use std::{cell::Cell, path::PathBuf, rc::Rc};
-
+ 
  use block2::RcBlock;
  use nsh_core::{
      EventKind, EventPayload, ROOT_ID,
@@ -11821,10 +11821,10 @@ index 9dd14ad..3c14163 100644
 -use objc2_app_kit::NSWorkspace;
 +use objc2_app_kit::{NSApplication, NSWindow, NSWorkspace};
  use objc2_foundation::{NSArray, NSError, NSString, NSURL};
-
+ 
 -use crate::surface::Surface;
 +use crate::{panels, surface::Surface};
-
+ 
  /// Carries out request `id`.
  pub(crate) fn request(surface: &Rc<Surface>, id: u32, request: &FileRequest) {
      let answer = match request {
@@ -11852,10 +11852,10 @@ index 9dd14ad..3c14163 100644
      // SAFETY: AppKit's documented NSSavePanel API, as the caller promises.
      unsafe {
          match crate::window::panel_window(surface) {
-@@ -183,6 +186,106 @@ unsafe fn present(surface: &Surface, panel: &AnyObject, handler: impl Fn(isize)
+@@ -183,6 +186,119 @@ unsafe fn present(surface: &Surface, panel: &AnyObject, handler: impl Fn(isize)
      }
  }
-
+ 
 +fn pick_owned(surface: &Surface, ticket: &PickTicket) {
 +    let Some(backend) = surface.pick_backend.borrow().clone() else {
 +        return;
@@ -11904,8 +11904,9 @@ index 9dd14ad..3c14163 100644
 +            response,
 +            ours && !pick.revoked(),
 +            || {
-+                // SAFETY: this single-file NSOpenPanel completed on the main thread.
-+                unsafe { msg_send![&chosen, URL] }
++                // SAFETY: this NSOpenPanel completed on the main thread.
++                let urls: Retained<NSArray<NSURL>> = unsafe { msg_send![&chosen, URLs] };
++                urls.to_vec()
 +            },
 +            || chosen.orderOut(None),
 +        );
@@ -11923,7 +11924,7 @@ index 9dd14ad..3c14163 100644
 +fn sheet_reply(
 +    response: isize,
 +    ours: bool,
-+    selected: impl FnOnce() -> Option<Retained<NSURL>>,
++    selected: impl FnOnce() -> Vec<Retained<NSURL>>,
 +    order_out: impl FnOnce(),
 +) -> panels::Reply {
 +    let answer = owned_answer(ours, response, selected);
@@ -11934,15 +11935,27 @@ index 9dd14ad..3c14163 100644
 +fn owned_answer(
 +    ours: bool,
 +    response: isize,
-+    selected: impl FnOnce() -> Option<Retained<NSURL>>,
-+) -> Result<Option<PathBuf>, String> {
++    selected: impl FnOnce() -> Vec<Retained<NSURL>>,
++) -> panels::Reply {
 +    if !ours || response == 0 {
 +        return Ok(None);
 +    }
 +    if response != 1 {
 +        return Err(String::new());
 +    }
-+    let url = selected().ok_or_else(String::new)?;
++    let urls = selected();
++    if urls.is_empty() {
++        return Err(String::new());
++    }
++    // One that gives no path fails the choice, rather than leaving it out unsaid.
++    (urls.iter().map(|url| local_path(url)))
++        .collect::<Option<_>>()
++        .map(Some)
++        .ok_or_else(String::new)
++}
++
++/// The path of a plain file URL on this computer.
++fn local_path(url: &NSURL) -> Option<PathBuf> {
 +    if !url.isFileURL()
 +        || url.baseURL().is_some()
 +        || url.isFileReferenceURL()
@@ -11951,15 +11964,15 @@ index 9dd14ad..3c14163 100644
 +            !host.is_empty() && !host.eq_ignore_ascii_case("localhost")
 +        })
 +    {
-+        return Err(String::new());
++        return None;
 +    }
-+    url.to_file_path().map(Some).ok_or_else(String::new)
++    url.to_file_path()
 +}
 +
  fn pick_paths(surface: &Rc<Surface>, id: u32, request: &OpenDialog) {
      let Some(control) = control(surface) else {
          return;
-@@ -238,9 +341,28 @@ fn open_panel(
+@@ -238,9 +354,28 @@ fn open_panel(
      request: &OpenDialog,
      picked: impl Fn(Vec<PathBuf>) + 'static,
  ) -> bool {
@@ -11989,7 +12002,7 @@ index 9dd14ad..3c14163 100644
      let filters: &[FileFilter] = if request.picks_files() {
          &request.filters
      } else {
-@@ -260,19 +382,8 @@ fn open_panel(
+@@ -260,19 +395,8 @@ fn open_panel(
              request.directory.as_ref(),
              filters,
          );
@@ -12008,9 +12021,9 @@ index 9dd14ad..3c14163 100644
      }
 -    true
  }
-
+ 
  fn pick_save_path(surface: &Rc<Surface>, id: u32, request: &SaveDialog) {
-@@ -363,3 +474,60 @@ pub(crate) fn web_open_panel(
+@@ -363,3 +487,68 @@ pub(crate) fn web_open_panel(
          });
      }
  }
@@ -12026,14 +12039,15 @@ index 9dd14ad..3c14163 100644
 +            1,
 +            true,
 +            || {
-+                visible
-+                    .get()
-+                    .then(|| NSURL::URLWithString(&NSString::from_str("file:///chosen.png")))
-+                    .flatten()
++                let chosen = ["file:///chosen.png", "file:///another.png"];
++                (chosen.iter().filter(|_| visible.get()))
++                    .filter_map(|url| NSURL::URLWithString(&NSString::from_str(url)))
++                    .collect()
 +            },
 +            || visible.set(false),
 +        );
-+        assert_eq!(answer, Ok(Some(PathBuf::from("/chosen.png"))));
++        let paths = ["/chosen.png", "/another.png"].map(PathBuf::from);
++        assert_eq!(answer, Ok(Some(paths.to_vec())));
 +        assert!(!visible.get());
 +    }
 +
@@ -12050,12 +12064,19 @@ index 9dd14ad..3c14163 100644
 +
 +    #[test]
 +    fn an_accepted_sheet_needs_a_local_file_url_but_does_not_read_it() {
-+        let pick = |s| owned_answer(true, 1, || NSURL::URLWithString(&NSString::from_str(s)));
++        let good = "file:///synthetic/my%20image.png";
++        let url = |s| NSURL::URLWithString(&NSString::from_str(s));
++        let one = |s| owned_answer(true, 1, || url(s).into_iter().collect());
 +        assert_eq!(
-+            pick("file:///synthetic/my%20image.png"),
-+            Ok(Some(PathBuf::from("/synthetic/my image.png")))
++            one(good),
++            Ok(Some(vec![PathBuf::from("/synthetic/my image.png")]))
 +        );
-+        assert!(owned_answer(true, 1, || None).is_err());
++        assert!(owned_answer(true, 1, Vec::new).is_err());
++        let pick = |s| {
++            let beside = owned_answer(true, 1, || [good, s].into_iter().filter_map(url).collect());
++            assert!(beside.is_err(), "one bad file among good ones");
++            one(s)
++        };
 +        assert!(pick("file://elsewhere/synthetic.png").is_err());
 +        assert!(pick("file:relative.png").is_err());
 +        assert!(pick("file:///synthetic/example%00.png").is_err());
@@ -12068,7 +12089,7 @@ index 9dd14ad..3c14163 100644
 +        let relative =
 +            NSURL::URLWithString_relativeToURL(&NSString::from_str("image.png"), Some(&base))
 +                .unwrap();
-+        assert!(owned_answer(true, 1, || Some(relative)).is_err());
++        assert!(owned_answer(true, 1, || vec![relative]).is_err());
 +    }
 +}
 diff --git a/src/keymap.rs b/src/keymap.rs
@@ -13059,7 +13080,7 @@ index ebd9749..1c01f01 100644
      drop(slot);
      report(surface);
 diff --git a/src/panels.rs b/src/panels.rs
-index f1e1737..0d399af 100644
+index f1e1737..02e41c4 100644
 --- a/src/panels.rs
 +++ b/src/panels.rs
 @@ -1,3 +1,4 @@
@@ -13070,16 +13091,16 @@ index f1e1737..0d399af 100644
 @@ -6,9 +7,11 @@
  //! takes the panels away with the app, as [`crate::system::clear`] does the
  //! alerts.
-
+ 
 -use std::cell::RefCell;
 +use std::{cell::RefCell, path::PathBuf};
-
+ 
 +use nsh_core::file_dialog::{PickControl, RunningPick};
  use objc2::{Message, msg_send, rc::Retained, runtime::AnyObject};
 +use objc2_app_kit::{NSModalResponseCancel, NSWindow};
-
+ 
  use crate::surface::Surface;
-
+ 
 @@ -17,18 +20,99 @@ struct Open {
      surface: u64,
      /// An `NSSavePanel` (or an `NSOpenPanel`).
@@ -13088,7 +13109,7 @@ index f1e1737..0d399af 100644
 +    ending: Ending,
 +}
 +
-+pub(crate) type Reply = Result<Option<PathBuf>, String>;
++pub(crate) type Reply = Result<Option<Vec<PathBuf>>, String>;
 +
 +struct Pick {
 +    control: PickControl,
@@ -13156,11 +13177,11 @@ index f1e1737..0d399af 100644
 +        self.answer.filter(|_| !self.closing).unwrap_or(Ok(None))
 +    }
  }
-
+ 
  thread_local! {
      static OPEN: RefCell<Vec<Open>> = const { RefCell::new(Vec::new()) };
  }
-
+ 
 -/// `panel` shows for `surface` until [`finished`] or [`close`]. `try_with`
 -/// throughout: a surface also drops as the thread ends.
 -pub(crate) fn track(surface: &Surface, panel: &AnyObject) {
@@ -13275,7 +13296,7 @@ index f1e1737..0d399af 100644
      })
 -    .unwrap_or(true)
  }
-
+ 
 -/// The app stopped, or the surface went: its panels close, unanswered.
 -/// `cancel:` ends the panel with `NSModalResponseCancel`; its completion
 -/// handler then finds the panel no longer tracked ([`finished`]) and does
@@ -13358,7 +13379,7 @@ index f1e1737..0d399af 100644
 +    #[test]
 +    fn debug_omits_the_waiting_path_and_error() {
 +        for answer in [
-+            Ok(Some(PathBuf::from("private.png"))),
++            Ok(Some(vec![PathBuf::from("private.png")])),
 +            Err("private".into()),
 +        ] {
 +            let ending = Ending {
@@ -13371,7 +13392,7 @@ index f1e1737..0d399af 100644
 +
 +    #[test]
 +    fn a_close_cancels_a_waiting_choice_even_if_the_callback_never_ran() {
-+        for answer in [None, Some(Ok(Some(PathBuf::from("/choice.png"))))] {
++        for answer in [None, Some(Ok(Some(vec![PathBuf::from("/choice.png")])))] {
 +            let mut ending = Ending {
 +                answer,
 +                ..Ending::default()
@@ -13385,7 +13406,7 @@ index f1e1737..0d399af 100644
 +    #[test]
 +    fn a_sheet_still_attached_after_order_out_retains_its_answer_until_the_next_check() {
 +        let panel = NSObject::new().into_super();
-+        let answer = Ok(Some(PathBuf::from("/chosen.png")));
++        let answer = Ok(Some(vec![PathBuf::from("/chosen.png")]));
 +        OPEN.with_borrow_mut(|open| {
 +            open.push(Open {
 +                surface: 1,

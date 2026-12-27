@@ -230,18 +230,23 @@ pub(crate) fn image_row(attaching: &Attaching) -> View {
 
 /// What a screen reader is told as an image is ready, fails or goes, once each. It draws nothing, and
 /// its text stays mounted, since a platform announces a text's change and never a new text.
-// shortcut: it remembers the newest image told, so one that ends in another conversation after a newer
-// one was told says nothing; keep one for each conversation if that bites.
 fn status(composer: Signal<Composer>) -> View {
-    let shown = composer.with_untracked(|c| ended(c).map(|(id, _)| id));
-    let told = stored((shown, String::new()));
+    let ids = |ended: &[(AttachId, String)]| ended.iter().map(|(id, _)| *id).collect::<Vec<_>>();
+    // Every image told, never forgotten since no id comes back, then the last ones and their words.
+    let shown = ids(&composer.with_untracked(ended));
+    let told = stored((shown, Vec::new(), String::new()));
     let news = computed(move || {
         let ended = composer.with(ended);
-        told.with(|(last, words)| {
-            match ended {
-                Some((id, now)) if Some(id) > *last => (*last, *words) = (Some(id), now),
-                Some((id, _)) if Some(id) == *last => {}
-                _ => words.clear(),
+        told.with(|(told, last, words)| {
+            let here = ids(&ended);
+            let (now, said): (Vec<_>, Vec<_>) = (ended.into_iter())
+                .filter(|(id, _)| !told.contains(id))
+                .unzip();
+            if !now.is_empty() {
+                told.extend(&now);
+                (*last, *words) = (now, said.join(" "));
+            } else if !last.iter().all(|id| here.contains(id)) {
+                words.clear();
             }
             SharedString::from(words.clone())
         })
@@ -252,20 +257,22 @@ fn status(composer: Signal<Composer>) -> View {
         .child(text(move || news.get()).accessibility_live_region(|| LiveRegion::Polite))
 }
 
-/// The image that failed or went, else the newest once it's ready, and what is said of it.
-fn ended(c: &Composer) -> Option<(AttachId, String)> {
-    let image = c.image.as_ref()?;
-    if let Some((id, _)) = image.blocked() {
-        return Some((*id, failure(image)?));
-    }
-    let newest = (image.chips.iter().enumerate()).max_by_key(|(_, (id, _))| *id);
-    match newest? {
-        (at, (id, Chip::Ready(file))) => {
-            let place = [at + 1, image.chips.len()];
-            Some((*id, attached(c, file.as_str(), place)))
-        }
-        _ => None,
-    }
+/// The images that are ready and the one that failed or went, in their order, with what is said of each.
+fn ended(c: &Composer) -> Vec<(AttachId, String)> {
+    let Some(image) = &c.image else {
+        return Vec::new();
+    };
+    let failed = image.blocked().map(|(id, _)| *id);
+    (image.chips.iter().enumerate())
+        .filter_map(|(at, (id, chip))| {
+            let said = match chip {
+                Chip::Ready(file) => attached(c, file.as_str(), [at + 1, image.chips.len()]),
+                Chip::Blocked { .. } if failed == Some(*id) => failure(image)?,
+                Chip::Blocked { .. } | Chip::Preparing(_) => return None,
+            };
+            Some((*id, said))
+        })
+        .collect()
 }
 
 /// That `file` is attached, its place among them, and who it goes to.
@@ -398,8 +405,10 @@ fn image_chip(
             Chip::Blocked { .. } => String::new(),
         })
     };
+    // Beside others, a name tells which one its button stops.
+    let alone = move || chips.with(Vec::len) == 1;
     let words = move || {
-        SharedString::from(if preparing() {
+        SharedString::from(if preparing() && alone() {
             catalog().get(Text::AttachPreparing)
         } else {
             file()
@@ -415,7 +424,11 @@ fn image_chip(
     };
     let said = move || {
         if preparing() {
-            return catalog().get(Text::AttachPreparing);
+            return if alone() {
+                catalog().get(Text::AttachPreparing)
+            } else {
+                catalog().file_why(&file(), Text::AttachPreparing)
+            };
         }
         composer.with(|c| attached(c, &file(), place()))
     };

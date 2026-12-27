@@ -1,4 +1,4 @@
-// Modified for Kumochi: owned single-file sheets and private diagnostics (docs/development/shell-nsh.md).
+// Modified for Kumochi: owned file sheets and private diagnostics (docs/development/shell-nsh.md).
 //! Local paths ([`nsh_core::file_dialog`]): an open or save panel
 //! (`NSOpenPanel`, `NSSavePanel`), opening a file in its app (`NSWorkspace
 //! openURL:`), showing it selected in Finder
@@ -234,8 +234,9 @@ fn pick_owned(surface: &Surface, ticket: &PickTicket) {
             response,
             ours && !pick.revoked(),
             || {
-                // SAFETY: this single-file NSOpenPanel completed on the main thread.
-                unsafe { msg_send![&chosen, URL] }
+                // SAFETY: this NSOpenPanel completed on the main thread.
+                let urls: Retained<NSArray<NSURL>> = unsafe { msg_send![&chosen, URLs] };
+                urls.to_vec()
             },
             || chosen.orderOut(None),
         );
@@ -253,7 +254,7 @@ fn pick_owned(surface: &Surface, ticket: &PickTicket) {
 fn sheet_reply(
     response: isize,
     ours: bool,
-    selected: impl FnOnce() -> Option<Retained<NSURL>>,
+    selected: impl FnOnce() -> Vec<Retained<NSURL>>,
     order_out: impl FnOnce(),
 ) -> panels::Reply {
     let answer = owned_answer(ours, response, selected);
@@ -264,15 +265,27 @@ fn sheet_reply(
 fn owned_answer(
     ours: bool,
     response: isize,
-    selected: impl FnOnce() -> Option<Retained<NSURL>>,
-) -> Result<Option<PathBuf>, String> {
+    selected: impl FnOnce() -> Vec<Retained<NSURL>>,
+) -> panels::Reply {
     if !ours || response == 0 {
         return Ok(None);
     }
     if response != 1 {
         return Err(String::new());
     }
-    let url = selected().ok_or_else(String::new)?;
+    let urls = selected();
+    if urls.is_empty() {
+        return Err(String::new());
+    }
+    // One that gives no path fails the choice, rather than leaving it out unsaid.
+    (urls.iter().map(|url| local_path(url)))
+        .collect::<Option<_>>()
+        .map(Some)
+        .ok_or_else(String::new)
+}
+
+/// The path of a plain file URL on this computer.
+fn local_path(url: &NSURL) -> Option<PathBuf> {
     if !url.isFileURL()
         || url.baseURL().is_some()
         || url.isFileReferenceURL()
@@ -281,9 +294,9 @@ fn owned_answer(
             !host.is_empty() && !host.eq_ignore_ascii_case("localhost")
         })
     {
-        return Err(String::new());
+        return None;
     }
-    url.to_file_path().map(Some).ok_or_else(String::new)
+    url.to_file_path()
 }
 
 fn pick_paths(surface: &Rc<Surface>, id: u32, request: &OpenDialog) {
@@ -486,14 +499,15 @@ mod tests {
             1,
             true,
             || {
-                visible
-                    .get()
-                    .then(|| NSURL::URLWithString(&NSString::from_str("file:///chosen.png")))
-                    .flatten()
+                let chosen = ["file:///chosen.png", "file:///another.png"];
+                (chosen.iter().filter(|_| visible.get()))
+                    .filter_map(|url| NSURL::URLWithString(&NSString::from_str(url)))
+                    .collect()
             },
             || visible.set(false),
         );
-        assert_eq!(answer, Ok(Some(PathBuf::from("/chosen.png"))));
+        let paths = ["/chosen.png", "/another.png"].map(PathBuf::from);
+        assert_eq!(answer, Ok(Some(paths.to_vec())));
         assert!(!visible.get());
     }
 
@@ -510,12 +524,19 @@ mod tests {
 
     #[test]
     fn an_accepted_sheet_needs_a_local_file_url_but_does_not_read_it() {
-        let pick = |s| owned_answer(true, 1, || NSURL::URLWithString(&NSString::from_str(s)));
+        let good = "file:///synthetic/my%20image.png";
+        let url = |s| NSURL::URLWithString(&NSString::from_str(s));
+        let one = |s| owned_answer(true, 1, || url(s).into_iter().collect());
         assert_eq!(
-            pick("file:///synthetic/my%20image.png"),
-            Ok(Some(PathBuf::from("/synthetic/my image.png")))
+            one(good),
+            Ok(Some(vec![PathBuf::from("/synthetic/my image.png")]))
         );
-        assert!(owned_answer(true, 1, || None).is_err());
+        assert!(owned_answer(true, 1, Vec::new).is_err());
+        let pick = |s| {
+            let beside = owned_answer(true, 1, || [good, s].into_iter().filter_map(url).collect());
+            assert!(beside.is_err(), "one bad file among good ones");
+            one(s)
+        };
         assert!(pick("file://elsewhere/synthetic.png").is_err());
         assert!(pick("file:relative.png").is_err());
         assert!(pick("file:///synthetic/example%00.png").is_err());
@@ -528,6 +549,6 @@ mod tests {
         let relative =
             NSURL::URLWithString_relativeToURL(&NSString::from_str("image.png"), Some(&base))
                 .unwrap();
-        assert!(owned_answer(true, 1, || Some(relative)).is_err());
+        assert!(owned_answer(true, 1, || vec![relative]).is_err());
     }
 }

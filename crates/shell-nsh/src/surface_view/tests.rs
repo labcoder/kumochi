@@ -10,9 +10,9 @@ use crate::platform::shell::chat::attach::Seen;
 fn the_file_picker_reply_needs_retirement_and_logs_a_loss_without_the_choice() {
     use kumochi_shell_core::presenter::fixture::logged_at;
 
-    let path = PathBuf::from("private-picture.png");
-    let chosen = || Ok(Some(path.clone()));
-    assert!(matches!(file_picker_reply(true, chosen()), FilePicked::File(p) if p == path));
+    let paths = ["private-picture.png", "private-chart.png"].map(PathBuf::from);
+    let chosen = || Ok(Some(paths.to_vec()));
+    assert!(matches!(file_picker_reply(true, chosen()), FilePicked::Files(p) if p == paths));
     assert!(matches!(
         file_picker_reply(true, Ok(None)),
         FilePicked::Cancelled

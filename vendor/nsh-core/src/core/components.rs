@@ -2218,7 +2218,7 @@ impl<M: TextEngine> Core<M> {
         self.apply_environment(environment);
     }
 
-    /// The platform shows `pick_path_for`'s dialogs and answers them through `backend`. Without
+    /// The platform shows `pick_paths_for`'s dialogs and answers them through `backend`. Without
     /// one they are refused.
     pub fn set_pick_backend(&mut self, backend: crate::file_dialog::PickBackend) {
         self.components.pick_backend = Some(backend);

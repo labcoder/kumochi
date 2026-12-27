@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::PathBuf;
 
 use kumochi_protocol::message::{ConnectionKind, ModelSlug, ScreenRecipient, ThreadId};
 
@@ -50,7 +50,9 @@ fn the_jpeg_sealed_from_a_single_read_is_exactly_the_one_sent() {
     let mut images = Attachments::default();
     let slot = SlotKey::Kumo;
     let id = images.pick(slot, None, &now()).unwrap();
-    let ask = images.picked(id, Picked::File(&path), &now()).unwrap();
+    let ask = images
+        .picked(id, Picked::Files(std::slice::from_ref(&path)), &now())
+        .remove(0);
     let stop = Stop {
         deadline: Instant::now() + SEAL_TIME,
         cancel: ask.cancel,
@@ -124,16 +126,19 @@ fn images_are_offered_only_where_the_sealing_worker_can_be_capped() {
     );
 }
 
+/// How the first file of an answer is to be sealed.
+fn fit(asks: Vec<SealAsk>) -> Option<Fit> {
+    asks.into_iter().next().map(|ask| ask.fit)
+}
+
 /// Picks a file for `now`'s conversation, as the button would: one more, or in place of what failed
 /// or went. It is being prepared.
 fn picked(a: &mut Attachments, now: &Context) -> AttachId {
     let slot = now.shown.expect("a box");
     let id = a.pick(slot, failed(a, slot), now).expect("a file window");
-    let file = Picked::File(Path::new("/home/me/secret-plans/chart.png"));
-    assert_eq!(
-        a.picked(id, file, now).map(|ask| ask.fit),
-        Some(Fit::Default)
-    );
+    let file = [PathBuf::from("/home/me/secret-plans/chart.png")];
+    let file = Picked::Files(&file);
+    assert_eq!(fit(a.picked(id, file, now)), Some(Fit::Default));
     id
 }
 
@@ -173,7 +178,7 @@ fn names(a: &Attachments, slot: SlotKey) -> Vec<(String, bool)> {
 fn add(a: &mut Attachments, now: &Context, name: &str, result: Result<Attachment, SealError>) {
     let slot = now.shown.expect("a box");
     let id = a.pick(slot, failed(a, slot), now).expect("a file window");
-    assert!(a.picked(id, Picked::File(Path::new(name)), now).is_some());
+    assert!(fit(a.picked(id, Picked::Files(&[PathBuf::from(name)]), now)).is_some());
     a.sealed(id, result);
 }
 
@@ -232,10 +237,7 @@ fn one_failed_image_keeps_the_others_and_holds_the_send() {
             // Added beside the failed one, which the button would replace.
             let id = a.pick(SlotKey::Kumo, None, &now()).expect("a window");
             let name = format!("{at}.png");
-            assert!(
-                a.picked(id, Picked::File(Path::new(&name)), &now())
-                    .is_some()
-            );
+            assert!(fit(a.picked(id, Picked::Files(&[PathBuf::from(&name)]), &now())).is_some());
             a.sealed(id, result);
         }
         assert_eq!(a.press(SlotKey::Kumo, &now()), GONE);
@@ -258,6 +260,68 @@ fn one_failed_image_keeps_the_others_and_holds_the_send() {
         );
         assert_eq!(a.press(SlotKey::Kumo, &now()), Press::Attached);
     }
+}
+
+/// Files chosen together join in order as far as there's room, the first in the failed one's place,
+/// each sealed for itself. Those that didn't fit are said until the set changes. Mutations: add the
+/// first alone; add them all; add in front; replace every image; share one cancel; say nothing; keep one
+/// count for all conversations.
+#[test]
+fn files_chosen_together_join_in_order_as_far_as_there_is_room() {
+    let slot = SlotKey::Kumo;
+    let choose = |a: &mut Attachments, room, files: &[&str]| {
+        let id = a.pick(slot, failed(a, slot), &now()).expect("a window");
+        assert_eq!(a.room(), room);
+        let files: Vec<_> = files.iter().map(PathBuf::from).collect();
+        let asks = a.picked(id, Picked::Files(&files), &now());
+        assert_eq!(asks[0].id, id);
+        assert_eq!(a.room(), 0, "the window closed");
+        asks
+    };
+    let shown = |a: &Attachments| names(a, slot).into_iter().map(|(name, _)| name);
+    let mut a = Attachments::default();
+    add(&mut a, &now(), "bad.png", Err(SealError::Lost));
+    let id = a.pick(slot, None, &now()).expect("a window beside it");
+    let file = [PathBuf::from("a.png")];
+    let ask = a.picked(id, Picked::Files(&file), &now());
+    assert_eq!(ask.len(), 1);
+    a.sealed(id, Ok(sealed_for_tests()));
+
+    let asks = choose(&mut a, 4, &["b.png", "c.png"]);
+    assert!(shown(&a).eq(["b.png", "a.png", "c.png"]));
+    assert_eq!(a.cut(slot), None, "they all fitted");
+    let [first, second] = &asks[..] else {
+        panic!("a seal for each");
+    };
+    assert!(a.remove(slot, first.id));
+    assert!(first.cancel.cancelled() && !second.cancel.cancelled());
+    assert_eq!(a.press(slot, &now()), WAITS, "the other isn't ready");
+    a.sealed(second.id, Ok(sealed_for_tests()));
+    assert_eq!(a.press(slot, &now()), Press::Attached);
+
+    let asks = choose(&mut a, 3, &["d.png", "e.png", "f.png", "g.png"]);
+    assert_eq!(asks.len(), 3);
+    assert!(shown(&a).eq(["a.png", "c.png", "d.png", "e.png", "f.png"]));
+    for ask in &asks {
+        a.sealed(ask.id, Ok(sealed_for_tests()));
+    }
+    assert_eq!(a.press(slot, &now()), Press::Attached);
+    assert_eq!((a.cut(slot), a.cut(TASK)), (Some(3), None));
+
+    let task = at(TASK, model("a"));
+    let id = a.pick(TASK, None, &task).expect("a window");
+    let six = ["1", "2", "3", "4", "5", "6"].map(PathBuf::from);
+    assert_eq!(a.picked(id, Picked::Files(&six), &task).len(), 5);
+    assert_eq!(
+        (a.cut(slot), a.cut(TASK)),
+        (Some(3), Some(5)),
+        "each its own"
+    );
+    let refused = a.send(slot, &now(), |_, images| Err::<(), _>(((), images)));
+    assert_eq!(refused, Some(Err(())));
+    assert_eq!(a.cut(slot), Some(3), "given back as it was");
+    assert!(a.remove(slot, asks[0].id));
+    assert_eq!((a.cut(slot), a.cut(TASK)), (None, Some(5)), "room again");
 }
 
 /// A change takes the whole set off with one line that says there were several, and so does a send
@@ -522,17 +586,11 @@ fn a_file_window_changes_nothing_until_it_gives_a_file() {
     assert_eq!(a.press(SlotKey::Kumo, &now()), CHOOSING);
     let task = at(TASK, model("a"));
     assert_eq!(a.press(TASK, &task), Press::Plain, "another's words go");
-    assert_eq!(
-        a.picked(id, Picked::Cancelled, &now()).map(|ask| ask.fit),
-        None
-    );
+    assert_eq!(fit(a.picked(id, Picked::Cancelled, &now())), None);
     assert_eq!(a.press(SlotKey::Kumo, &now()), Press::Attached);
 
     let id = a.pick(SlotKey::Kumo, None, &now()).expect("a window");
-    assert_eq!(
-        a.picked(id, Picked::Failed, &now()).map(|ask| ask.fit),
-        None
-    );
+    assert_eq!(fit(a.picked(id, Picked::Failed, &now())), None);
     assert_eq!(blocked(&a, SlotKey::Kumo), Some(Blocked::Window));
     for to in [Recipient::Unknown, Recipient::Missing, Recipient::TextOnly] {
         let mut a = Attachments::default();
@@ -545,7 +603,8 @@ fn a_file_window_changes_nothing_until_it_gives_a_file() {
 /// window; forget a change once it's past; take an unknown model for a change.
 #[test]
 fn a_file_picked_for_a_model_or_conversation_that_went_is_not_read() {
-    let file = Picked::File(Path::new("chart.png"));
+    let file = [PathBuf::from("chart.png")];
+    let file = Picked::Files(&file);
     let (unknown, back) = (at(SlotKey::Kumo, Recipient::Unknown), now());
     let changed = [
         at(SlotKey::Kumo, model("b")),
@@ -560,20 +619,19 @@ fn a_file_picked_for_a_model_or_conversation_that_went_is_not_read() {
         assert_eq!(a.settle(between, |_| true), []);
         assert_eq!(a.settle(answered, |_| true), []);
         assert!(a.picking(), "the window stays until its answer");
-        assert_eq!(a.picked(id, file, answered).map(|ask| ask.fit), None);
+        assert_eq!(fit(a.picked(id, file, answered)), None);
         assert_eq!(blocked(&a, SlotKey::Kumo), Some(gone(Removed::Changed)));
     }
     let mut a = Attachments::default();
     let id = a.pick(SlotKey::Kumo, None, &now()).expect("a window");
     assert_eq!(a.settle(&unknown, |_| true), []);
-    let fit = a.picked(id, file, &now()).map(|ask| ask.fit);
-    assert_eq!(fit, Some(Fit::Default));
+    let fits = fit(a.picked(id, file, &now()));
+    assert_eq!(fits, Some(Fit::Default));
 
     let mut a = Attachments::default();
     let id = a.pick(SlotKey::Kumo, None, &now()).expect("a window");
     assert_eq!(
-        a.picked(id, file, &at(SlotKey::Kumo, model("b")))
-            .map(|ask| ask.fit),
+        fit(a.picked(id, file, &at(SlotKey::Kumo, model("b")))),
         None
     );
     assert_eq!(blocked(&a, SlotKey::Kumo), Some(gone(Removed::Changed)));
@@ -581,7 +639,7 @@ fn a_file_picked_for_a_model_or_conversation_that_went_is_not_read() {
     let mut a = Attachments::default();
     let id = a.pick(SlotKey::Kumo, None, &now()).expect("a window");
     assert_eq!(a.settle(&now(), |_| false), []);
-    assert_eq!(a.picked(id, file, &now()).map(|ask| ask.fit), None);
+    assert_eq!(fit(a.picked(id, file, &now())), None);
     assert_eq!(a.shown(SlotKey::Kumo), []);
 }
 
@@ -600,11 +658,10 @@ fn an_image_follows_its_draft_to_its_task_and_ends_with_it() {
         CHOOSING,
         "its window too"
     );
-    let file = Picked::File(Path::new("other.png"));
-    let fit = a
-        .picked(id.expect("a window"), file, &at(TASK, model("a")))
-        .map(|ask| ask.fit);
-    assert_eq!(fit, Some(Fit::Default));
+    let file = [PathBuf::from("other.png")];
+    let file = Picked::Files(&file);
+    let fits = fit(a.picked(id.expect("a window"), file, &at(TASK, model("a"))));
+    assert_eq!(fits, Some(Fit::Default));
     assert_eq!(a.press(TASK, &at(TASK, model("a"))), WAITS, "it moved too");
     a.moved(TASK, new);
     assert_eq!(a.shown(new).len(), 2);
@@ -634,11 +691,9 @@ fn claude_code_gets_its_own_fit() {
     let now = at(SlotKey::Kumo, to);
     let mut a = Attachments::default();
     let id = a.pick(SlotKey::Kumo, None, &now).expect("a window");
-    let file = Picked::File(Path::new("chart.png"));
-    assert_eq!(
-        a.picked(id, file, &now).map(|ask| ask.fit),
-        Some(Fit::ClaudeCode)
-    );
+    let file = [PathBuf::from("chart.png")];
+    let file = Picked::Files(&file);
+    assert_eq!(fit(a.picked(id, file, &now)), Some(Fit::ClaudeCode));
 }
 
 #[test]
@@ -738,8 +793,9 @@ fn no_debug_prints_a_name_a_path_or_an_images_bytes() {
 fn an_image_that_goes_while_it_is_sealed_cancels_its_seal() {
     let sealing = |a: &mut Attachments| {
         let id = a.pick(SlotKey::Kumo, None, &now()).expect("a window");
-        let file = Picked::File(Path::new("chart.png"));
-        let ask = a.picked(id, file, &now()).expect("a file to seal");
+        let file = [PathBuf::from("chart.png")];
+        let file = Picked::Files(&file);
+        let ask = a.picked(id, file, &now()).pop().expect("a file to seal");
         (id, ask.cancel)
     };
     let signed_out = Context {

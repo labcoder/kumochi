@@ -26211,9 +26211,9 @@ mod components {
         use super::*;
         use crate::{
             element::{
-                OwnedPath, Root,
+                OwnedPaths, Root,
                 desktop::{WindowRef, current_window, main_window, window},
-                pick_path_for,
+                pick_paths_for,
             },
             file_dialog::{FileFilter, FileRequest, OpenDialog, PickBackend, PickTicket},
         };
@@ -26253,9 +26253,9 @@ mod components {
             (backend, rx)
         }
 
-        fn ask(c: &mut Core<FakeEngine>, window: &WindowRef) -> (OwnedPath, u32, PickTicket) {
+        fn ask(c: &mut Core<FakeEngine>, window: &WindowRef) -> (OwnedPaths, u32, PickTicket) {
             let _entered = c.components.runtime.enter();
-            let pick = pick_path_for(window, OpenDialog::files());
+            let pick = pick_paths_for(window, OpenDialog::files());
             c.apply_actions();
             let mut items = file_requests(c.commit().unwrap().items);
             assert_eq!(items.len(), 1);
@@ -26279,7 +26279,7 @@ mod components {
         fn refuses_without_a_backend_or_the_original_mounted_window() {
             let (mut c, window) = mounted();
             let _entered = c.components.runtime.enter();
-            let mut unsupported = pick_path_for(&window, OpenDialog::files());
+            let mut unsupported = pick_paths_for(&window, OpenDialog::files());
             c.apply_actions();
             assert_eq!(
                 poll_once(&mut unsupported),
@@ -26289,7 +26289,7 @@ mod components {
             let (_backend, _rx) = enable(&mut c);
             let (_other, foreign) = mounted();
             let refuse = |invalid: WindowRef| {
-                let mut choice = pick_path_for(&invalid, OpenDialog::files());
+                let mut choice = pick_paths_for(&invalid, OpenDialog::files());
                 assert_eq!(
                     poll_once(&mut choice),
                     Poll::Ready(Err("file selection needs a mounted window".into()))
@@ -26311,7 +26311,7 @@ mod components {
             let (backend, rx) = enable(&mut c);
             {
                 let _entered = c.components.runtime.enter();
-                drop(pick_path_for(&window, OpenDialog::files()));
+                drop(pick_paths_for(&window, OpenDialog::files()));
             }
             c.apply_actions();
             assert!(file_requests(c.commit().map(|b| b.items).unwrap_or_default()).is_empty());
@@ -26326,26 +26326,32 @@ mod components {
             deliver(&mut c, &rx, id);
         }
 
-        /// Mutation: pass the caller's dialog on as it is.
+        /// Mutations: pass the caller's dialog on as it is; hand over the first file alone.
         #[test]
-        fn a_ticket_carries_its_title_and_types_and_asks_for_one_file() {
+        fn a_ticket_carries_its_title_types_and_count_and_asks_only_for_files() {
             let (mut c, window) = mounted();
-            let (_backend, _rx) = enable(&mut c);
+            let (backend, rx) = enable(&mut c);
             let images = FileFilter::new("Images", ["png", "jpg"]);
             let asked = OpenDialog::folders()
                 .multiple(true)
                 .title("Choose an image")
                 .filter(images.clone());
             let _entered = c.components.runtime.enter();
-            let pick = pick_path_for(&window, asked);
+            let mut pick = pick_paths_for(&window, asked);
             c.apply_actions();
-            let (_, request) = file_requests(c.commit().unwrap().items).pop().unwrap();
+            let (id, request) = file_requests(c.commit().unwrap().items).pop().unwrap();
             let FileRequest::OwnedOpen(ticket) = request else {
                 panic!()
             };
-            let one = OpenDialog::files().title("Choose an image").filter(images);
-            assert_eq!(ticket.dialog(), &one);
-            drop(pick);
+            let files = OpenDialog::files()
+                .multiple(true)
+                .title("Choose an image")
+                .filter(images);
+            assert_eq!(ticket.dialog(), &files);
+            let chosen = vec![note_path("one.png"), note_path("two.png")];
+            (ticket.start(&backend, || panic!()).unwrap()).finish(Ok(Some(chosen.clone())));
+            deliver(&mut c, &rx, id);
+            assert_eq!(poll_once(&mut pick), Poll::Ready(Ok(Some(chosen))));
         }
 
         #[test]
@@ -26388,7 +26394,11 @@ mod components {
                     Err("file selection failed".into()),
                 ),
                 (
-                    Ok(Some("relative".into())),
+                    Ok(Some(vec![note_path("chosen.md"), "relative".into()])),
+                    Err("invalid file selection".into()),
+                ),
+                (
+                    Ok(Some(Vec::new())),
                     Err("invalid file selection".into()),
                 ),
             ] {
@@ -26408,7 +26418,7 @@ mod components {
                 let control = pick.control();
                 let running = ticket.start(&backend, || panic!()).unwrap();
                 assert!(ticket.clone().start(&backend, || panic!()).is_none());
-                running.finish(Ok(Some(note_path("secret.md"))));
+                running.finish(Ok(Some(vec![note_path("secret.md")])));
                 assert!(control.retired());
                 let mut shown = format!("{ticket:?} {control:?}");
                 assert!(!shown.contains("secret.md"));
@@ -26458,7 +26468,7 @@ mod components {
                 drop(spawn(async move { tx.send(choice.await).unwrap() }));
             }
             b.run_component_tasks();
-            running.finish(Ok(Some(note_path("late.md"))));
+            running.finish(Ok(Some(vec![note_path("late.md")])));
             control.cancel();
             assert!(control.retired());
             assert_eq!(
@@ -26476,12 +26486,12 @@ mod components {
             b.run_component_tasks();
             assert_eq!(selected.try_recv(), Err(mpsc::TryRecvError::Empty));
             assert!(!new.control().revoked());
-            second.finish(Ok(Some(note_path("chosen.md"))));
+            second.finish(Ok(Some(vec![note_path("chosen.md")])));
             deliver(&mut b, &rx_b, again);
             b.run_component_tasks();
             assert_eq!(
                 selected.try_recv().unwrap(),
-                Ok(Some(note_path("chosen.md")))
+                Ok(Some(vec![note_path("chosen.md")]))
             );
             assert!(!new.control().revoked());
         }
@@ -26502,7 +26512,7 @@ mod components {
             std::thread::spawn(move || control.cancel()).join().unwrap();
             assert!(!ticket.control().retired());
             assert_eq!(poll_once(&mut pick), Poll::Pending);
-            running.finish(Ok(Some(note_path("late.md"))));
+            running.finish(Ok(Some(vec![note_path("late.md")])));
             deliver(&mut c, &rx, id);
             assert!(ticket.control().retired());
             assert_eq!(poll_once(&mut pick), Poll::Ready(Ok(None)));
@@ -26533,7 +26543,7 @@ mod components {
             c.detach_id(c.nodes[host as usize].id);
             c.commit();
             assert!(!c.in_tree(key));
-            let mut pick = pick_path_for(&window, OpenDialog::files());
+            let mut pick = pick_paths_for(&window, OpenDialog::files());
             c.apply_actions();
             assert_eq!(
                 poll_once(&mut pick),
@@ -26557,7 +26567,7 @@ mod components {
             deliver(&mut c, &rx, id);
             assert_eq!(poll_once(&mut held), Poll::Ready(Ok(None)));
             let _entered = c.components.runtime.enter();
-            let mut fresh = pick_path_for(&window, OpenDialog::files());
+            let mut fresh = pick_paths_for(&window, OpenDialog::files());
             c.apply_actions();
             assert_eq!(
                 poll_once(&mut fresh),
@@ -26592,7 +26602,7 @@ mod components {
         #[test]
         fn a_waker_can_take_the_choice_synchronously() {
             thread_local! {
-                static WAITING: Cell<Option<OwnedPath>> = const { Cell::new(None) };
+                static WAITING: Cell<Option<OwnedPaths>> = const { Cell::new(None) };
             }
             struct Repoll;
             impl std::task::Wake for Repoll {
@@ -26600,7 +26610,7 @@ mod components {
                     let mut choice = WAITING.take().unwrap();
                     assert_eq!(
                         poll_once(&mut choice),
-                        Poll::Ready(Ok(Some(note_path("chosen.md"))))
+                        Poll::Ready(Ok(Some(vec![note_path("chosen.md")])))
                     );
                 }
             }
@@ -26617,7 +26627,7 @@ mod components {
             ticket
                 .start(&backend, || {})
                 .unwrap()
-                .finish(Ok(Some(note_path("chosen.md"))));
+                .finish(Ok(Some(vec![note_path("chosen.md")])));
             deliver(&mut c, &rx, id);
             assert!(WAITING.take().is_none());
         }
@@ -26654,17 +26664,17 @@ mod components {
             ticket
                 .start(&backend, || panic!())
                 .unwrap()
-                .finish(Ok(Some(note_path("first.md"))));
+                .finish(Ok(Some(vec![note_path("first.md")])));
             deliver(&mut c, &rx, id);
             assert_eq!(
                 poll_once(&mut first),
-                Poll::Ready(Ok(Some(note_path("first.md"))))
+                Poll::Ready(Ok(Some(vec![note_path("first.md")])))
             );
             let (mut second, id, ticket) = ask(&mut c, &window);
             ticket
                 .start(&backend, || panic!())
                 .unwrap()
-                .finish(Ok(Some(note_path("stale.md"))));
+                .finish(Ok(Some(vec![note_path("stale.md")])));
             deliver(&mut c, &rx, id);
             c.detach_id(ticket.owner());
             c.commit();
@@ -26703,13 +26713,13 @@ mod components {
             });
             let waiter = {
                 let _entered = c.components.runtime.enter();
-                crate::element::stored(None::<OwnedPath>)
+                crate::element::stored(None::<OwnedPaths>)
             };
             c.mount_root(&Root::of::<PickerWindow>());
             c.commit().unwrap();
             let control = {
                 let _entered = c.components.runtime.enter();
-                let pick = pick_path_for(&WINDOW.take().unwrap(), OpenDialog::files());
+                let pick = pick_paths_for(&WINDOW.take().unwrap(), OpenDialog::files());
                 let control = pick.control();
                 waiter.replace(Some(pick));
                 control
@@ -26725,7 +26735,7 @@ mod components {
             let (_backend, rx) = enable(&mut c);
             let mut pick = {
                 let _entered = c.components.runtime.enter();
-                pick_path_for(&window, OpenDialog::files())
+                pick_paths_for(&window, OpenDialog::files())
             };
             let id = c.components.next_file_request;
             let root = c.slots.remove(ROOT_ID as usize).unwrap();
@@ -26748,7 +26758,7 @@ mod components {
             ticket
                 .start(&backend, || panic!())
                 .unwrap()
-                .finish(Ok(Some(note_path("stale.md"))));
+                .finish(Ok(Some(vec![note_path("stale.md")])));
             deliver(&mut c, &rx, id);
             {
                 let _entered = c.components.runtime.enter();
@@ -26779,10 +26789,10 @@ mod components {
             assert!(ticket.start(&backend, || panic!()).is_none());
         }
 
-        type Picked = Poll<Result<Option<std::path::PathBuf>, String>>;
+        type Picked = Poll<Result<Option<Vec<std::path::PathBuf>>, String>>;
 
         thread_local! {
-            static HELD: std::cell::RefCell<Option<OwnedPath>> = const { std::cell::RefCell::new(None) };
+            static HELD: std::cell::RefCell<Option<OwnedPaths>> = const { std::cell::RefCell::new(None) };
             static SEEN: std::cell::RefCell<Option<Picked>> = const { std::cell::RefCell::new(None) };
         }
 
@@ -26816,7 +26826,7 @@ mod components {
             ticket
                 .start(&backend, || panic!())
                 .unwrap()
-                .finish(Ok(Some(note_path("secret.md"))));
+                .finish(Ok(Some(vec![note_path("secret.md")])));
             deliver(&mut c, &rx, id);
             HELD.set(Some(pick));
             {
@@ -26879,7 +26889,7 @@ mod components {
                 ticket
                     .start(&backend, || panic!())
                     .unwrap()
-                    .finish(Ok(Some(note_path("secret.md"))));
+                    .finish(Ok(Some(vec![note_path("secret.md")])));
                 deliver(&mut c, &rx, id);
                 HELD.set(Some(pick));
                 {
@@ -26953,7 +26963,7 @@ mod components {
             {
                 let _entered = c.components.runtime.enter();
                 let asked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    drop(pick_path_for(&window, OpenDialog::files()));
+                    drop(pick_paths_for(&window, OpenDialog::files()));
                 }));
                 assert!(asked.is_err());
             }

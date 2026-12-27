@@ -323,7 +323,9 @@ texts! {
     AttachOffPicking => "attach-off-picking",
     AttachOffScreen => "attach-off-screen",
     AttachOffFull => "attach-off-full",
+    AttachCut => "attach-cut",
     AttachWindowTitle => "attach-window-title",
+    AttachWindowTitleSeveral => "attach-window-title-several",
     AttachWindowTypes => "attach-window-types",
     AttachPreparing => "attach-preparing",
     AttachRemove => "attach-remove",
@@ -1772,6 +1774,14 @@ impl Strings {
         let mut args = FluentArgs::new();
         args.set("count", kumochi_protocol::message::MAX_IMAGES);
         self.format(Text::AttachOffFull.id(), Some(&args))
+    }
+
+    /// That only the first `added` of the chosen images fitted on the message.
+    pub fn images_cut(&self, added: usize) -> String {
+        let mut args = FluentArgs::new();
+        args.set("max", kumochi_protocol::message::MAX_IMAGES);
+        args.set("count", added);
+        self.format(Text::AttachCut.id(), Some(&args))
     }
 
     /// A text that names the service behind a connection.

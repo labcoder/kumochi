@@ -24,7 +24,7 @@ struct Open {
     ending: Ending,
 }
 
-pub(crate) type Reply = Result<Option<PathBuf>, String>;
+pub(crate) type Reply = Result<Option<Vec<PathBuf>>, String>;
 
 struct Pick {
     control: PickControl,
@@ -277,7 +277,7 @@ mod tests {
     #[test]
     fn debug_omits_the_waiting_path_and_error() {
         for answer in [
-            Ok(Some(PathBuf::from("private.png"))),
+            Ok(Some(vec![PathBuf::from("private.png")])),
             Err("private".into()),
         ] {
             let ending = Ending {
@@ -290,7 +290,7 @@ mod tests {
 
     #[test]
     fn a_close_cancels_a_waiting_choice_even_if_the_callback_never_ran() {
-        for answer in [None, Some(Ok(Some(PathBuf::from("/choice.png"))))] {
+        for answer in [None, Some(Ok(Some(vec![PathBuf::from("/choice.png")])))] {
             let mut ending = Ending {
                 answer,
                 ..Ending::default()
@@ -304,7 +304,7 @@ mod tests {
     #[test]
     fn a_sheet_still_attached_after_order_out_retains_its_answer_until_the_next_check() {
         let panel = NSObject::new().into_super();
-        let answer = Ok(Some(PathBuf::from("/chosen.png")));
+        let answer = Ok(Some(vec![PathBuf::from("/chosen.png")]));
         OPEN.with_borrow_mut(|open| {
             open.push(Open {
                 surface: 1,
