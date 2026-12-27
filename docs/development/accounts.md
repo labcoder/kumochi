@@ -279,9 +279,10 @@ A confirmed removal still targets exactly the revision shown. A changed revision
 confirmation. The model forgets a commit receipt as soon as its revision has been seen, even
 when a later snapshot already shows a different key or no key. Only snapshots establish Ready.
 
-If the save answer is lost or ambiguous, the shell asks for a local read, never a second
-save. A failed read leaves Check again available; reconnect also tries once, never on a
-timer. Neither the switch nor a pair without explicit admission can enable entry on its own.
+If the save answer is lost or ambiguous, or Begin reports an earlier save is still
+uncertain, the shell asks for a local read, never a second save. A failed read leaves
+Check again available; reconnect also tries once, never on a timer. Neither the switch
+nor a pair without explicit admission can enable entry on its own.
 
 The worker mints one pending write-once plan for a validated 16–2048-byte
 length without changing the saved key. One protocol helper owns its lowercase

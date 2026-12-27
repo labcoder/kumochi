@@ -344,7 +344,7 @@ impl Connections {
             }
             (Phase::Taking | Phase::Awaiting(_), _)
             | (_, Outcome::ReadyToSubmit | Outcome::Checked | Outcome::Committed(_)) => return,
-            (Phase::Saving(_), Outcome::Failed(KeyCheckFailure::Unknown)) => {
+            (Phase::Preparing(_) | Phase::Saving(_), Outcome::Failed(KeyCheckFailure::Unknown)) => {
                 self.unclear();
                 return;
             }

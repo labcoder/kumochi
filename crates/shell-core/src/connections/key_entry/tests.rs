@@ -55,14 +55,19 @@ impl Row {
     }
 
     fn snapshot(&mut self, revision: Option<u64>) {
+        let view = if revision.is_some() {
+            KeyView::Ready
+        } else {
+            KeyView::Missing
+        };
+        self.key_view(view, revision);
+    }
+
+    fn key_view(&mut self, anthropic: KeyView, revision: Option<u64>) {
         self.event(&LinkEvent::Connections {
             generation: self.session.generation(),
             view: ConnectionsView {
-                anthropic: if revision.is_some() {
-                    KeyView::Ready
-                } else {
-                    KeyView::Missing
-                },
+                anthropic,
                 anthropic_revision: revision,
                 claude_code: ClaudeCodeView::NotFound,
             },
@@ -428,6 +433,62 @@ fn a_confirmed_removal_beats_a_receipt_in_either_order_but_never_retargets_conse
         row.sent(),
         Op::RemoveAnthropicKey { revision: 5, .. }
     ));
+}
+
+#[test]
+fn unknown_at_begin_retires_the_draft_and_requests_one_local_read() {
+    let mut row = Row::new();
+    let ticket = row.begin();
+    row.outcome(Outcome::Failed(KeyCheckFailure::Unknown));
+    assert_eq!(row.sent(), Op::ReconcileAnthropicKey { request: 2 });
+    assert!(!ticket.live() && row.lend().is_none());
+    row.outcome(Outcome::ReadyToSubmit);
+    assert!(row.controls.is_empty());
+    row.reply(ControlToShell::AnthropicKeyReconciled {
+        request: 2,
+        read: Some(KeyRecoveryRead::Missing),
+    });
+    assert_eq!(row.model.saved_key(), SavedKey::Missing);
+    assert!(row.lend().is_some() && row.controls.is_empty());
+}
+
+#[test]
+fn present_recovery_uses_the_read_revision_without_a_false_notice_in_either_order() {
+    for read_first in [true, false] {
+        let mut row = Row::new();
+        row.commit();
+        row.outcome(Outcome::Failed(KeyCheckFailure::Unknown));
+        let Op::ReconcileAnthropicKey { request } = row.sent() else {
+            panic!("local read");
+        };
+        row.key_view(KeyView::Unconfirmed, None);
+        let read = || ControlToShell::AnthropicKeyReconciled {
+            request,
+            read: Some(KeyRecoveryRead::Present {
+                revision: 5,
+                rejection: None,
+            }),
+        };
+        if read_first {
+            row.reply(read());
+            assert_eq!(row.model.saved_key(), SavedKey::At(5));
+        } else {
+            row.key_view(KeyView::Checking, Some(5));
+        }
+        let key = &row.model.rows(row.now)[Provider::ClaudeKey.index()];
+        assert_eq!((key.notice, key.saved), (None, None));
+        if read_first {
+            row.key_view(KeyView::Unconfirmed, Some(5));
+        } else {
+            row.reply(read());
+        }
+        assert_eq!(row.model.saved_key(), SavedKey::At(5));
+        assert_eq!(
+            row.model.rows(row.now)[Provider::ClaudeKey.index()].notice,
+            read_first.then_some(Text::AnthropicUnconfirmed)
+        );
+        assert!(row.lend().is_some() && row.controls.is_empty());
+    }
 }
 
 #[test]
