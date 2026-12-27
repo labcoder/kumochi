@@ -2858,8 +2858,9 @@ field's sibling, so an image never makes the field again. Nothing shows while th
 - **One row, whatever the count.** The chips sit in a sideways scroll view as tall as one chip, so the
   box's least heights don't depend on how many there are. Several are at most `CHIP_WIDEST` wide each,
   and always leave `NEXT_SHOWS` of the row, so the next one shows at any text size. The newest comes into
-  view as it's added and once it's ready. Tab goes through each × in order and then the words, and the
-  whole chip of the one it reaches comes into view, not only the × the platform would show.
+  view as it's added and once it's ready, unless another one's × has the focus. Tab goes
+  through each × in order and then the words, and the whole chip of the one it reaches comes into view,
+  not only the × the platform would show.
 - **A file's name** is one line that loses its middle at the width there is, so its extension shows; a
   screen reader hears all of it, its place among several, and in each × what it removes. It hears who the
   images go to only while they could go.

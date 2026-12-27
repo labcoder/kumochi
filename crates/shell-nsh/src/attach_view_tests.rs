@@ -362,6 +362,17 @@ impl Mounted {
         Some(row)
     }
 
+    /// The keyboard takes the focus to `button`.
+    fn reach(&mut self, button: NodeId) {
+        let keyboard = nsh_core::platform::InputModality::Keyboard;
+        self.core.set_input_modality(keyboard);
+        self.core
+            .set_states(button, nsh_core::tailwind::state::FOCUSED);
+        self.core
+            .component_event(button, EventKind::Focus, &EventPayload::None);
+        self.settle();
+    }
+
     fn scrolled(&mut self, row: NodeId, to: f32) {
         self.offsets += 1;
         let to = nsh_core::Point::new(Points(to), Points(0.0));
@@ -565,7 +576,6 @@ fn several_images_are_reached_in_order_and_each_is_named() {
 /// only the button; leave the row where it was; let one take the whole row.
 #[test]
 fn a_chip_comes_into_view_whole_as_its_added_and_as_its_button_is_reached() {
-    use nsh_core::platform::InputModality;
     for font_scale in [1.0, 2.25] {
         let mut mounted = Mounted::sized(composer(None), "look", [360.0, 600.0], font_scale);
         mounted.show(several(4));
@@ -597,20 +607,47 @@ fn a_chip_comes_into_view_whole_as_its_added_and_as_its_button_is_reached() {
         mounted.scrolled(row, right - 40.0 - first);
         assert!(!whole(chip(&mounted, 2).1), "only its button shows");
         let from = mounted.items.len();
-        mounted.core.set_input_modality(InputModality::Keyboard);
-        mounted
-            .core
-            .set_states(button, nsh_core::tailwind::state::FOCUSED);
-        mounted
-            .core
-            .component_event(button, EventKind::Focus, &EventPayload::None);
-        mounted.settle();
+        mounted.reach(button);
         mounted.scrolls(from);
         let (_, reached) = chip(&mounted, 2);
         assert!(whole(reached), "at {font_scale}: {reached:?}");
         let (_, next) = chip(&mounted, 3);
         assert!(next[0] + 24.0 <= end, "at {font_scale}: {next:?}");
     }
+}
+
+/// An image that gets ready while the keyboard is on another one's button leaves that one in view, so
+/// Enter never removes an image nobody sees. Mutation: show the newest whatever has the focus.
+#[test]
+fn an_image_getting_ready_leaves_the_chip_with_the_focus_in_view() {
+    let five = several(5);
+    let files: Vec<_> = (five.chips.iter())
+        .map(|(_, chip)| match chip {
+            Chip::Ready(name) => name.clone(),
+            chip => panic!("{chip:?}"),
+        })
+        .collect();
+    let mut preparing = five.clone();
+    preparing.chips[4].1 = Chip::Preparing(files[4].clone());
+    preparing.press = NOT_READY;
+    let mut mounted = Mounted::sized(composer(None), "look", [360.0, 600.0], 1.0);
+    let from = mounted.items.len();
+    mounted.show(preparing);
+    let row = mounted.scrolls(from).expect("the new one is off the row");
+    let remove = catalog().with_file(Text::AttachRemove, files[2].as_str());
+    let button = mounted.named(&remove).expect("its button");
+    let from = mounted.items.len();
+    mounted.reach(button);
+    mounted.scrolls(from);
+
+    let from = mounted.items.len();
+    mounted.show(five);
+    assert_eq!(mounted.scrolls(from), None);
+    let said = catalog().attached(files[2].as_str(), [3, 5], Some("Luna"));
+    let name = mounted.named(&said).expect("its name");
+    let [left, _, right, _] = mounted.edges(mounted.around(name, button));
+    let [start, _, end, _] = mounted.edges(row);
+    assert!(left >= start && right <= end, "{left} {right}");
 }
 
 /// One text, mounted all along, tells a screen reader that an image is ready, that one failed or that

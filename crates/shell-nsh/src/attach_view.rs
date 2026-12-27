@@ -308,6 +308,8 @@ fn image_chips(
     width: Signal<Option<Points>>,
 ) -> View {
     let attaching = attaching.clone();
+    // The image whose button has the focus. One removed with it stays here, and is on no chip.
+    let focused = stored(None);
     // The whole row for one image; less for each of several, so the next one shows at any text size.
     let widest = move || {
         let row = width.get().map_or(px(CHIP_WIDEST), |row| row - px(16.0));
@@ -341,7 +343,12 @@ fn image_chips(
                                     let nearest = ScrollAlignment::Nearest;
                                     me.reveal(RevealOptions::default().vertical(nearest));
                                 };
+                                let id = chip.with_untracked(|(id, _)| *id);
+                                me.on_focus_out(move || {
+                                    focused.with(|at| at.take_if(|at| *at == id));
+                                });
                                 me.on_focus_in(move || {
+                                    focused.replace(Some(id));
                                     // A pointer's press keeps what it is on under it.
                                     if input_modality() == Some(InputModality::Keyboard) {
                                         reveal();
@@ -352,10 +359,18 @@ fn image_chips(
                                 });
                                 effect(move || {
                                     ready.get();
-                                    let id = chip.with_untracked(|(id, _)| *id);
                                     if chips.with_untracked(|all| all.iter().all(|c| c.0 <= id)) {
-                                        // Once it's laid out at its own width.
-                                        drop(request_animation_frame(move |_| reveal()));
+                                        // Once it's laid out at its own width, and never over the
+                                        // one whose button has the focus: Enter would remove it.
+                                        drop(request_animation_frame(move |_| {
+                                            let other = focused.get().filter(|at| *at != id);
+                                            let held = |all: &Vec<(AttachId, Chip)>| {
+                                                all.iter().any(|c| Some(c.0) == other)
+                                            };
+                                            if !chips.with_untracked(held) {
+                                                reveal();
+                                            }
+                                        }));
                                     }
                                 });
                                 view()
