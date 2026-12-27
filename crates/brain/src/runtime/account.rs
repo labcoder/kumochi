@@ -762,7 +762,7 @@ impl Accounts {
         })
     }
 
-    #[cfg(test)]
+    /// A model list is being read.
     pub(super) fn catalog_read_pending(&self) -> bool {
         self.catalog.read.is_some()
     }

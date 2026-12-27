@@ -30,8 +30,9 @@ Hold Shift and press an arrow key to move the end you dragged. On Windows, Shift
 and tells you if the clipboard refused it. Only web and email links open, in your browser or
 mail app; Kumochi never opens a file, a folder or another app from an answer, and says so.
 Tab reaches each link of an answer in reading order, and Enter opens it. If the link has scrolled
-out of sight, the first Enter brings it back into view and the next one opens it. Screen readers
-name it as a link. A link's menu (right-click, or the menu key) offers **Load preview**: only that click
+out of sight, the first Enter brings it back into view and the next one opens it.
+On Windows the menu key does the same. Screen readers name it as a link.
+A link's menu (right-click, or the menu key) offers **Load preview**: only that click
 contacts the linked site, from your machine and following its redirects, and the answer then
 shows that page's title and description under the text, with the site it came from. Nothing is
 fetched until you ask, and no image or other file from the page is requested.
@@ -124,9 +125,9 @@ The image's name shows above your words, with **×** to remove it. Write a messa
 then send as usual. Closing the panel or pressing Esc keeps the image; quitting Kumochi doesn't.
 
 Kumochi makes a new JPEG from the image, smaller if it's large and without hidden details such as
-where a photo was taken. That copy goes with your words to the model the chat shows, through the
-account or key it uses, and nowhere else. If the reply uses tools, Kumochi includes the image in
-each follow-up round it sends, so it can count towards your usage again. Your own file isn't
+where a photo was taken. That copy goes with your words to the model the chat shows, through its
+service or [your own server](local-chat.md#what-stays-on-this-computer). If the reply uses tools,
+Kumochi includes the image in each follow-up round, so it can count towards your usage again. Your own file isn't
 changed. Kumochi keeps no copy in the chat, which says only that an image may have been sent, and
 trying or asking again sends the words without it.
 
@@ -183,8 +184,9 @@ Everything visible on that display is in the screenshot, including passwords and
 Kumochi's own dock and panels, and what other apps keep out of screenshots, are left out
 ([Voice](voice.md#showing-your-screen)).
 
-The screenshot goes to the model the chat shows, through the account or key it uses, and nowhere
-else. Kumochi never saves it to a file. It stays with the whole reply: if Kumo uses tools, the
+The screenshot goes to the model the chat shows. [Your own server](local-chat.md#what-a-local-model-can-do)
+needs separate permission and can keep or forward it. Kumochi never saves it to a file.
+It stays with the whole reply: if Kumo uses tools, the
 follow-up requests for that reply can send it again, and Claude Code keeps it in the session it runs
 for that reply ([Pictures with Claude Code](accounts.md#pictures-with-claude-code)). Later messages
 never carry it.

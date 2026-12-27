@@ -23,12 +23,13 @@ use self::image::Image;
 use self::recovery::{Recovery, Token};
 use super::clock::{qpc_at, qpc_left};
 use super::leaf::parent_code::{code_matches, peer};
-use super::parent::DecisionWatch;
+use super::parent::{DecisionWatch, RunWatch};
 use crate::platform::claude::{Membership, StandardPipes, StartFailed};
 use crate::platform::unix::process::claude::{Role, spawn};
 use crate::platform::unix::process::{EMPTY_TIMEOUT, POLL};
-use crate::platform::{Job, Launch, Stdio, claude};
+use crate::platform::{Job, Launch, Stdio, claude, spawn_lock_until};
 
+pub(crate) mod bridge;
 mod image;
 mod recovery;
 pub(in crate::platform) mod tests;
@@ -94,7 +95,7 @@ impl Run {
     )]
     pub(crate) fn new(lock: Arc<claude::Lock>) -> io::Result<Self> {
         Ok(Self {
-            membership: Arc::new(Membership),
+            membership: Arc::new(Membership::new()),
             guard: None,
             lock,
         })
@@ -111,7 +112,12 @@ impl Run {
         let guard = self.guard.insert(guard);
         guard
             .suspended(remaining)
-            .and_then(|root| guard.resume(root, &image, remaining))
+            .and_then(|root| {
+                let watch = RunWatch::arm([guard.pid, root], remaining)?;
+                guard.resume(root, &image, remaining)?;
+                self.membership.admit(root, watch);
+                Ok(())
+            })
             .map_err(|_| StartFailed { needs_end: true })?;
         Ok(pipes)
     }
@@ -127,9 +133,16 @@ impl Run {
     }
 
     pub(crate) fn end(&self, _: fn(&Job) -> io::Result<()>, _: Duration) -> io::Result<()> {
+        self.membership.end();
         self.guard
             .as_ref()
             .map_or(Ok(()), |guard| guard.end().map(drop))
+    }
+}
+
+impl Drop for Run {
+    fn drop(&mut self) {
+        self.membership.end();
     }
 }
 
@@ -161,9 +174,10 @@ impl Guard {
             args: &args,
             ..*launch
         };
-        let (input, stdin) = io::pipe()?;
-        let (stdout, output) = io::pipe()?;
-        let (stderr, error) = io::pipe()?;
+        let [(input, stdin), (stdout, output), (stderr, error)] = {
+            let _spawn = spawn_lock_until(remaining)?;
+            [io::pipe()?, io::pipe()?, io::pipe()?]
+        };
         let files = [
             OwnedFd::from(input),
             OwnedFd::from(output),
@@ -183,7 +197,10 @@ impl Guard {
         if guard.exe != std::env::current_exe()? || !guard.env.is_empty() {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
-        let (control, child) = UnixStream::pair()?;
+        let (control, child) = {
+            let _spawn = spawn_lock_until(left)?;
+            UnixStream::pair()?
+        };
         for socket in [&control, &child] {
             socket.set_nonblocking(true)?;
             rustix::net::sockopt::set_socket_nosigpipe(socket, true)?;

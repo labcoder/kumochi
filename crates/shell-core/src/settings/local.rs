@@ -17,6 +17,7 @@ use crate::strings::Text;
 #[derive(Default)]
 pub(super) struct Local {
     saved: Option<LocalServerView>,
+    keep_switch: bool,
     typed: String,
     /// Find was pressed on text that isn't an address.
     wrong: bool,
@@ -55,10 +56,29 @@ impl Local {
         rows.find(|row| row.model == saved.server.model)
     }
 
-    /// The saved model's list says it reads text alone.
-    fn text_only(&self, saved: &LocalServerView) -> bool {
-        self.listed(saved).is_some_and(|row| row.text_only)
-            || saved.server.pictures && saved.state == LocalServerState::Ready { pictures: false }
+    fn offers_switch(&self, saved: &LocalServerView) -> bool {
+        LOCAL_PICTURES
+            && crate::platform::CAPTURES_DISPLAYS
+            && (self.keep_switch || saved.state == LocalServerState::Ready { pictures: true })
+            && (self.found().is_none_or(Result::is_err)
+                || self
+                    .listed(saved)
+                    .is_some_and(|row| !row.text_only && !row.remote))
+    }
+
+    fn picture_note(&self, saved: &LocalServerView) -> Option<Text> {
+        if self.listed(saved).is_some_and(|row| row.text_only) {
+            Some(Text::LocalPicturesTextOnly)
+        } else if saved.server.pictures && !crate::platform::CAPTURES_DISPLAYS {
+            Some(Text::ScreenNoteCant)
+        } else if crate::platform::CAPTURES_DISPLAYS
+            && !self.reading()
+            && saved.state == (LocalServerState::Ready { pictures: false })
+        {
+            Some(Text::LocalPicturesUnknown)
+        } else {
+            None
+        }
     }
 }
 
@@ -97,10 +117,6 @@ impl fmt::Debug for LocalPress {
 
 /// What the section shows.
 #[derive(Clone, Default, PartialEq, Eq)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "each is its own fact, shown in its own place"
-)]
 pub struct LocalSection {
     /// The saved server; the address field shows while there's none.
     pub saved: Option<LocalServer>,
@@ -114,10 +130,10 @@ pub struct LocalSection {
     pub rows: Vec<LocalRow>,
     /// The server lists models that `rows` leaves out.
     pub more: bool,
-    /// This build can send the server pictures, so it asks for a yes to screenshots.
+    /// Keep a confirmed model's switch mounted during a recheck, without accepting a new yes.
     pub pictures: bool,
-    /// The saved model reads text alone, so a yes to screenshots can be taken back but not given.
-    pub text_only: bool,
+    /// Why the server isn't offered screenshots, even if a saved yes can still be taken back.
+    pub picture_note: Option<Text>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -206,7 +222,7 @@ impl fmt::Debug for LocalSection {
             .field("rows", &self.rows.len())
             .field("more", &self.more)
             .field("pictures", &self.pictures)
-            .field("text_only", &self.text_only)
+            .field("picture_note", &self.picture_note)
             .finish()
     }
 }
@@ -239,6 +255,14 @@ impl Settings {
         if saved.is_none() && self.local.saved.is_some() {
             self.local = Local::default();
         }
+        self.local.keep_switch = saved.as_ref().is_some_and(|next| {
+            next.state == LocalServerState::Checking
+                && self.local.saved.as_ref().is_some_and(|old| {
+                    old.server.address == next.server.address
+                        && old.server.model == next.server.model
+                        && self.local.offers_switch(old)
+                })
+        });
         self.local.untold = false;
         self.local.saved = saved;
     }
@@ -377,8 +401,8 @@ impl Settings {
             suggested,
             rows,
             more: list.is_some_and(|list| list.more),
-            pictures: LOCAL_PICTURES,
-            text_only: saved.is_some_and(|saved| local.text_only(saved)),
+            pictures: saved.is_some_and(|it| it.server.pictures || local.offers_switch(it)),
+            picture_note: saved.and_then(|it| local.picture_note(it)),
         }
     }
 
@@ -444,8 +468,11 @@ impl Settings {
                     let pictures = server.pictures;
                     saved.pictures != pictures && LocalServer { pictures, ..saved } == server
                 });
-                let blind = (self.local.saved.as_ref()).is_some_and(|it| self.local.text_only(it));
-                same && !(server.pictures && blind) && self.save_local(Some(server), send)
+                let allowed = self.local.saved.as_ref().is_some_and(|it| {
+                    it.state == LocalServerState::Ready { pictures: true }
+                        && self.local.offers_switch(it)
+                });
+                same && (!server.pictures || allowed) && self.save_local(Some(server), send)
             }
             LocalPress::Remove => saved.is_some() && self.save_local(None, send),
         }

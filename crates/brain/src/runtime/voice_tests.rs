@@ -1018,20 +1018,41 @@ async fn a_language_changed_before_a_replys_first_words_waits_for_the_next_reply
 /// the language it speaks, however ready the English one is.
 #[tokio::test]
 async fn a_loaded_voice_waits_for_its_install_before_a_reply_or_play_uses_it() {
-    use crate::voice::installer::{Durable, Installer};
-    use crate::voice::supertonic::Supertonic;
-    use crate::voice::supertonic::tests::{Command, resident};
-
     let part = VoicePart::SpokenRepliesMultilingual;
     let scratch = Scratch::new("voice-uncommitted");
     seed_voice_settings(&scratch, "spoken_language = \"es\"");
     let mut brain = test_support::brain(&scratch, "");
+    let (_requests, ask) = loading_voices(&mut brain).await;
+    let ready = |brain: &Brain| {
+        let voice = brain.voice.as_ref().expect("attached");
+        voice.supertonic_ready().is_some()
+    };
+    assert!(!ready(&brain), "loaded, with its install still open");
+    assert_eq!(brain.preview_sentence(), None);
+
+    let event = LoadEvent::Loaded;
+    brain
+        .voice_event(Event::Report(part, LoadReport { ask, event }), None)
+        .expect("reported");
+    assert!(ready(&brain));
+    let line = "Hola, así sueno cuando hablo.".to_owned();
+    let play = brain.preview_sentence();
+    assert_eq!(play, Some((line, SpokenLanguage::Spanish)));
+}
+
+async fn loading_voices(
+    brain: &mut Brain,
+) -> (crate::supervise::Played<crate::speech::Speech>, u64) {
+    use crate::voice::installer::{Durable, Installer};
+    use crate::voice::supertonic::Supertonic;
+    use crate::voice::supertonic::tests::{Command, resident};
+
     let (reports, heard) = Reports::new();
     let tts = TtsHandle::spawn_with(tokio::runtime::Handle::current(), reports, |_: &Path| {
         Ok(Silence)
     })
     .expect("the owner thread starts");
-    let (voice, _requests, commands, mut asked) = resident();
+    let (voice, requests, commands, mut asked) = resident();
     brain.attach_voice(
         PathBuf::new(),
         &[],
@@ -1064,24 +1085,164 @@ async fn a_loaded_voice_waits_for_its_install_before_a_reply_or_play_uses_it() {
         .await
         .expect("the English voice loads");
     brain.voice_event(english, None).expect("reported");
-    let ready = |brain: &Brain| {
-        let voice = brain.voice.as_ref().expect("attached");
-        voice.supertonic_ready().is_some()
-    };
-    assert!(!ready(&brain), "loaded, with its install still open");
-    assert_eq!(brain.preview_sentence(), None);
-
     let Ok(Command::Load(_, ask)) = asked.try_recv() else {
         panic!("the other languages' voice is asked to load");
     };
+    (requests, ask)
+}
+
+#[derive(Clone, Copy)]
+enum Reload {
+    BeforePrepare,
+    BetweenVoices,
+    AtDeadline,
+    WhilePrivate,
+    AtAllow,
+    AfterExpiry,
+}
+
+#[tokio::test]
+async fn prepare_uses_the_voice_reloaded_since_the_last_sentence() {
+    reloaded_sentence(Reload::BeforePrepare).await;
+}
+
+#[tokio::test]
+async fn preparing_between_voices_waits_for_allow_instead_of_failing_the_reply() {
+    reloaded_sentence(Reload::BetweenVoices).await;
+}
+
+#[tokio::test]
+async fn a_retired_private_voice_cannot_time_out_the_reply_before_its_first_sample() {
+    reloaded_sentence(Reload::AtDeadline).await;
+}
+
+#[tokio::test]
+async fn a_voice_lost_while_private_restarts_only_on_allow() {
+    reloaded_sentence(Reload::WhilePrivate).await;
+    reloaded_sentence(Reload::AtAllow).await;
+}
+
+#[tokio::test]
+async fn an_expired_sentence_restarts_on_the_reloaded_voice() {
+    reloaded_sentence(Reload::AfterExpiry).await;
+}
+
+async fn reloaded_sentence(when: Reload) {
+    use crate::coordinator::Effect;
+    use crate::platform::speech_wire::SpeechRequest;
+    use crate::supervise::Generation;
+    use crate::voice::pump::OutputMode;
+    use crate::voice::supertonic::tests::{resident, spoken};
+    use kumochi_protocol::message::{RunId, SegmentId, SpeechDispatch};
+    use tokio::time::{Duration, timeout};
+
+    let scratch = Scratch::new("reloaded-step");
+    let mut brain = test_support::brain(&scratch, "");
+    let (mut next, ask) = loading_voices(&mut brain).await;
+    let part = VoicePart::SpokenRepliesMultilingual;
     let event = LoadEvent::Loaded;
     brain
         .voice_event(Event::Report(part, LoadReport { ask, event }), None)
-        .expect("reported");
-    assert!(ready(&brain));
-    let line = "Hola, así sueno cuando hablo.".to_owned();
-    let play = brain.preview_sentence();
-    assert_eq!(play, Some((line, SpokenLanguage::Spanish)));
+        .unwrap();
+
+    let (old, mut previous, _owner, _commands) = resident();
+    let key = SpeechDispatch {
+        run: RunId(1),
+        output: OutputGeneration(1),
+        segment: SegmentId(1),
+    };
+    let rate = 44_100;
+    let wait = Duration::from_secs(5);
+    let poll = Duration::from_millis(10);
+    let pump = brain.pump.as_mut().unwrap();
+    pump.set_output(OutputMode::Conducted);
+    pump.set_supertonic(Some(&old));
+    pump.speak(
+        key.run,
+        SegmentId(0),
+        rate,
+        "Uno.".into(),
+        SpokenLanguage::Spanish,
+        None,
+    );
+    pump.credit(key.run, 1000);
+    let (_, answer) = timeout(wait, previous.recv()).await.unwrap().unwrap();
+    assert!(answer.send(Ok((spoken(rate, 10), Generation(0)))).is_ok());
+    sentence_audio(pump, 0, 10).await;
+
+    if matches!(when, Reload::BeforePrepare) {
+        old.lost();
+        brain.speech(Effect::PrepareSpeech(key, rate, "Dos.".into()));
+    } else if matches!(when, Reload::BetweenVoices) {
+        old.lost();
+        pump.set_supertonic(None);
+        pump.prepare(key, rate, "Dos.".into());
+        assert!(pump.first_pcm_deadline().is_none());
+        assert!(timeout(poll, pump.next()).await.is_err());
+    } else if matches!(when, Reload::AtDeadline) {
+        pump.prepare(key, rate, "Dos.".into());
+        let (_, _unanswered) = timeout(wait, previous.recv()).await.unwrap().unwrap();
+        old.lost();
+        let deadline = pump.first_pcm_deadline().unwrap();
+        tokio::time::pause();
+        tokio::time::advance(wait).await;
+        assert_eq!(pump.expire_first_pcm(deadline), None);
+        tokio::time::resume();
+    } else {
+        pump.prepare(key, rate, "Dos.".into());
+        let (_, answer) = timeout(wait, previous.recv()).await.unwrap().unwrap();
+        assert!(answer.send(Ok((spoken(rate, 20), Generation(0)))).is_ok());
+        timeout(wait, async {
+            while pump.first_pcm_deadline().is_some() {
+                assert!(timeout(poll, pump.next()).await.is_err());
+            }
+        })
+        .await
+        .unwrap();
+        if matches!(when, Reload::AfterExpiry) {
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(30)).await;
+            assert!(timeout(poll, pump.next()).await.is_err());
+            tokio::time::resume();
+        }
+        old.lost();
+        if !matches!(when, Reload::AtAllow) {
+            assert!(timeout(poll, pump.next()).await.is_err());
+        }
+    }
+    if !matches!(when, Reload::BeforePrepare) {
+        assert!(next.try_recv().is_err());
+        brain.speech(Effect::ReleaseSpeech(key));
+    }
+    let (request, answer) = timeout(wait, next.recv())
+        .await
+        .expect("speak on the new voice")
+        .unwrap();
+    assert!(matches!(request,
+        SpeechRequest::Speak { text, language: SpokenLanguage::Spanish } if text == "Dos."
+    ));
+    assert!(answer.send(Ok((spoken(rate, 30), Generation(0)))).is_ok());
+    if matches!(when, Reload::BeforePrepare) {
+        brain.speech(Effect::ReleaseSpeech(key));
+    }
+    sentence_audio(brain.pump.as_mut().unwrap(), 1, 30).await;
+}
+
+async fn sentence_audio(pump: &mut crate::voice::pump::Pump, segment: u32, total: u32) {
+    use crate::voice::tts::TtsEvent;
+    use tokio::time::timeout;
+
+    assert_eq!(
+        timeout(super::PATIENCE, pump.next()).await.unwrap().1,
+        TtsEvent::Pcm {
+            segment,
+            samples: vec![2_048; total.try_into().unwrap()],
+        }
+    );
+    assert_eq!(
+        timeout(super::PATIENCE, pump.next()).await.unwrap().1,
+        TtsEvent::Done { segment, total }
+    );
 }
 
 async fn installed_gpu_loading(

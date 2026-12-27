@@ -3,7 +3,7 @@
 //! run.
 //!
 //! The checks refuse stray and unrelated connections. They aren't a defence against code running
-//! as the user, which the pipe's DACL admits anyway: the pipe reports its opener's pid, and that
+//! as the user. On Windows the DACL admits that account: the pipe reports its opener's pid, and that
 //! number can name another process once the opener exits.
 
 use std::future::{pending, poll_fn};
@@ -29,8 +29,8 @@ use crate::context::ToolSchema;
 use crate::coordinator::BuildKey;
 use crate::engines::ToolName;
 use crate::engines::claude_code::audit::AuditGate;
-use crate::platform::claude::Membership;
-use crate::platform::{self, ClientRefused, Instance, PipeServer};
+use crate::platform::claude::{Membership, bridge};
+use crate::platform::{self, ClientRefused};
 
 /// The MCP versions this server speaks; a client asking for another gets the first.
 const PROTOCOL_VERSIONS: [&str; 4] = ["2025-06-18", "2025-11-25", "2025-03-26", "2024-11-05"];
@@ -41,22 +41,22 @@ const UNAVAILABLE: &str = "This tool isn't available over MCP yet.";
 /// What the model reads when its call ended before the brain answered it.
 const ENDED: &str = "This call ended before it finished.";
 
-/// The launch's one pipe instance, created before its name is published.
+/// The launch's single-use endpoint, created before its name is published.
 pub(crate) struct Listener {
     launch: LaunchId,
     #[cfg(all(test, windows))]
     name: String,
-    server: PipeServer,
+    server: bridge::Server,
 }
 
 impl Listener {
-    /// Creates the pipe as the only instance of its name, owner-only and local.
+    /// Binds the name exclusively, owner-only and local.
     ///
     /// # Errors
-    /// Fails when the name is taken, so a squatter fails the launch, or the OS refuses the pipe.
+    /// Fails when the name is taken, so a squatter fails the launch, or the OS refuses the bind.
     pub(crate) fn create(launch: LaunchId) -> io::Result<Self> {
-        let name = super::pipe_name(platform::session_id()?, &launch.hex());
-        let server = platform::create_owner_only(&name, Instance::Only)?;
+        let name = bridge::name(&launch.hex())?;
+        let server = bridge::bind(&name)?;
         Ok(Self {
             launch,
             #[cfg(all(test, windows))]
@@ -78,19 +78,15 @@ impl Listener {
         brain_exe: &Path,
         launch: LaunchContext<'_>,
     ) -> SessionEnd {
-        if !matches!(
-            tokio::time::timeout_at(launch.deadline, self.server.connect()).await,
-            Ok(Ok(()))
-        ) {
+        let accept = bridge::accept(&mut self.server, membership);
+        let Ok(Ok(stream)) = tokio::time::timeout_at(launch.deadline, accept).await else {
             return SessionEnd::NoClient;
-        }
-        let end = match platform::bridge_peer(&self.server, membership, brain_exe) {
-            Ok(_client) => session(&mut self.server, self.launch, &launch).await,
+        };
+        let end = match platform::bridge_peer(stream, membership, brain_exe) {
+            Ok(_client) => session(stream, self.launch, &launch).await,
             Err(refused) => SessionEnd::Refused(refused),
         };
-        // Dropping alone can leave the client waiting: the runtime may hold the handle for a
-        // read it started. Disconnecting ends the client's end now; an error means it's gone.
-        self.server.disconnect().unwrap_or_default();
+        bridge::disconnect(&mut self.server);
         end
     }
 }

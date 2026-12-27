@@ -1,3 +1,4 @@
+// Modified for Kumochi: opt in to creating Direct3D during startup.
 //! `AppView` (one surface in a window, for embedding) and the standalone
 //! app ([`run_app`]: one `AppView` in a top-level window and the message
 //! loop).
@@ -138,6 +139,8 @@ impl AppSource {
 /// Options of an [`AppView`] and [`run_app`].
 #[derive(Debug, Clone)]
 pub struct AppOptions {
+    /// Start the standalone app's Direct3D device before loading its root.
+    pub prepare_graphics: bool,
     /// Log per-commit timings.
     pub trace: bool,
     /// Logs the performance monitor's readings once a second (target
@@ -246,6 +249,7 @@ pub struct AppOptions {
 impl Default for AppOptions {
     fn default() -> Self {
         AppOptions {
+            prepare_graphics: false,
             trace: false,
             fps: false,
             asset_base: None,
@@ -778,6 +782,9 @@ fn run_on_this_thread(source: AppSource, options: AppOptions) -> std::process::E
         options.single_instance,
     ) {
         return std::process::ExitCode::SUCCESS;
+    }
+    if options.prepare_graphics {
+        crate::gfx::prepare();
     }
     // The app to run, when it is known now (a dev server's comes later).
     let dev_host = source.is_dev_server();

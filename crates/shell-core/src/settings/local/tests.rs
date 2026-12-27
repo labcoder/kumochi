@@ -94,11 +94,11 @@ impl Host {
         self.settings.local_section()
     }
 
-    /// The saved yes to screenshots, and whether one can be given.
+    /// The saved yes to screenshots, and whether the switch is visible.
     fn pictures(&self) -> (bool, bool) {
         let section = self.section();
         let saved = section.saved.expect("saved");
-        (saved.pictures, !section.text_only)
+        (saved.pictures, section.pictures)
     }
 
     fn status(&self) -> Option<LocalStatus> {
@@ -172,7 +172,7 @@ fn a_server_is_found_and_saved_by_picking_its_model() {
     let section = host.section();
     assert_eq!(section.status, Some(says(Text::LocalReady)));
     assert_eq!(section.saved, Some(server("gemma4:12b", false)));
-    assert!(!section.text_only);
+    assert_ne!(section.picture_note, Some(Text::LocalPicturesTextOnly));
     assert!(section.rows[0].chosen && !section.rows[1].chosen);
 }
 
@@ -234,21 +234,94 @@ fn a_saved_server_shows_its_model_and_reads_its_list_once() {
     );
 }
 
+#[test]
+fn only_the_confirmed_pair_keeps_its_switch_during_a_recheck() {
+    let mut host = Host::new();
+    let off = server("eyes", false);
+    let mut elsewhere = off.clone();
+    elsewhere.address = address("127.0.0.1:8080");
+    for next in [server("other", false), elsewhere] {
+        host.told(off.clone(), LocalServerState::Ready { pictures: true });
+        for _ in 0..2 {
+            host.told(off.clone(), LocalServerState::Checking);
+            assert_eq!(host.section().pictures, crate::platform::CAPTURES_DISPLAYS);
+            assert_eq!(host.press(LocalPress::Pictures(server("eyes", true))), []);
+        }
+        host.told(next, LocalServerState::Checking);
+        assert!(!host.section().pictures);
+    }
+}
+
+#[test]
+fn a_pending_list_never_flashes_the_unknown_screenshot_note() {
+    let mut host = Host::new();
+    host.told(server("words", false), LocalServerState::Checking);
+    host.press(LocalPress::Shown);
+    host.answered();
+    host.told(
+        server("words", false),
+        LocalServerState::Ready { pictures: false },
+    );
+    assert_eq!(host.section().picture_note, None);
+    host.settings
+        .set_local_models(address(AT), Ok(list(&["words"])));
+    assert_eq!(
+        host.section().picture_note,
+        Some(Text::LocalPicturesTextOnly)
+    );
+}
+
+#[test]
+fn only_a_confirmed_model_on_a_capture_host_can_gain_screenshot_access() {
+    let mut host = Host::new();
+    let yes = LocalPress::Pictures(server("m", true));
+    for state in [
+        LocalServerState::Checking,
+        LocalServerState::Ready { pictures: false },
+    ] {
+        host.told(server("m", false), state.clone());
+        assert!(!host.section().pictures);
+        assert_eq!(host.press(yes.clone()), [], "stale press");
+        host.told(server("m", true), state);
+        assert!(host.section().pictures);
+        if !crate::platform::CAPTURES_DISPLAYS {
+            assert_eq!(host.section().picture_note, Some(Text::ScreenNoteCant));
+        }
+        let off = server("m", false);
+        assert_eq!(
+            host.press(LocalPress::Pictures(off.clone())),
+            [SettingsOp::SetLocalServer(Some(off))]
+        );
+        host.answered();
+    }
+    host.told(
+        server("m", false),
+        LocalServerState::Ready { pictures: true },
+    );
+    let capture = crate::platform::CAPTURES_DISPLAYS;
+    assert_eq!(host.section().pictures, capture);
+    assert_eq!(!host.press(yes).is_empty(), capture);
+}
+
 /// The yes to screenshots is its own save, belongs to one model, and isn't offered where the list
 /// says the model reads text alone.
 #[test]
 fn screenshots_are_a_separate_yes_that_another_model_does_not_inherit() {
     let mut host = Host::new();
     let ready = |pictures| LocalServerState::Ready { pictures };
-    host.told(server("eyes", false), ready(false));
+    host.told(server("eyes", false), ready(true));
     host.press(LocalPress::Shown);
     host.answered();
     (host.settings).set_local_models(address(AT), Ok(list(&["eyes", "words"])));
     let yes = |model| LocalPress::Pictures(server(model, true));
     let save = SettingsOp::SetLocalServer(Some(server("eyes", true)));
     assert_eq!(host.press(yes("words")), [], "not the model saved");
-    assert_eq!(host.press(yes("eyes")), [save]);
-    host.answered();
+    if crate::platform::CAPTURES_DISPLAYS {
+        assert_eq!(host.press(yes("eyes")), [save]);
+        host.answered();
+    } else {
+        assert_eq!(host.press(yes("eyes")), []);
+    }
     host.told(server("eyes", true), ready(true));
     assert_eq!(host.pictures(), (true, true));
     let other = SettingsOp::SetLocalServer(Some(server("words", false)));
@@ -262,6 +335,10 @@ fn screenshots_are_a_separate_yes_that_another_model_does_not_inherit() {
     assert_eq!(host.press(yes("words")), []);
     assert_eq!(host.press(yes("eyes")), [], "a yes to the model before it");
     host.told(server("words", true), ready(false));
+    assert_eq!(
+        host.section().picture_note,
+        Some(Text::LocalPicturesTextOnly)
+    );
     let no = SettingsOp::SetLocalServer(Some(server("words", false)));
     let off = LocalPress::Pictures(server("words", false));
     assert_eq!(host.press(off), [no], "a no is never refused");
@@ -269,22 +346,31 @@ fn screenshots_are_a_separate_yes_that_another_model_does_not_inherit() {
     host.settings
         .receive(Some(2), 2, view("Kumo", None), Update::Unsolicited);
     host.told(server("words", true), ready(false));
-    assert_eq!(host.pictures(), (true, false), "its check found text alone");
+    assert_eq!(host.pictures(), (true, true), "a no stays available");
     host.told(server("words", false), ready(false));
-    assert_eq!(host.pictures(), (false, true), "nothing says so yet");
+    assert_eq!(host.pictures(), (false, false), "no confirmation");
+    assert_eq!(
+        host.section().picture_note,
+        crate::platform::CAPTURES_DISPLAYS.then_some(Text::LocalPicturesUnknown)
+    );
 }
 
 /// A saved name can since have been given to a model on Ollama's servers, which no turn is sent to.
 #[test]
 fn a_saved_model_that_runs_elsewhere_is_not_ready() {
     let mut host = Host::new();
-    let ready = LocalServerState::Ready { pictures: false };
+    let ready = LocalServerState::Ready { pictures: true };
     host.told(server("far:cloud", false), ready);
     assert_eq!(host.status(), Some(says(Text::LocalReady)));
     host.press(LocalPress::Shown);
     host.answered();
     (host.settings).set_local_models(address(AT), Ok(list(&["far:cloud"])));
     assert_eq!(host.status(), Some(says(Text::LocalRemote)));
+    assert!(!host.section().pictures);
+    assert_eq!(
+        host.press(LocalPress::Pictures(server("far:cloud", true))),
+        []
+    );
 }
 
 /// The answer to a save comes before the server it left, and nothing is saved over it in between.
@@ -340,18 +426,26 @@ fn a_refused_save_is_said_and_a_removed_server_leaves_nothing() {
     host.answered();
     (host.settings).set_local_models(address(AT), Ok(list(&["eyes"])));
     host.told(
-        server("eyes", false),
+        server("eyes", true),
         LocalServerState::Ready { pictures: false },
     );
     for key in [ErrorKey::LocalOff, ErrorKey::SettingsRefused] {
-        host.press(LocalPress::Pictures(server("eyes", true)));
+        host.press(LocalPress::Pictures(server("eyes", false)));
         let refused = UserError::from(key);
         host.settings.error(refused.clone());
         host.answered();
         assert_eq!(host.status(), Some(LocalStatus::Error(refused)));
         assert!(!host.section().busy, "nothing more is told");
+        for state in [
+            LocalServerState::Checking,
+            LocalServerState::Ready { pictures: true },
+        ] {
+            host.told(server("eyes", true), state);
+            assert_eq!(host.status(), Some(LocalStatus::Error(key.into())));
+            assert_eq!(host.pictures(), (true, true));
+        }
     }
-    assert_eq!(host.pictures(), (false, true));
+    assert_eq!(host.pictures(), (true, true));
     assert_eq!(
         host.press(LocalPress::Remove),
         [SettingsOp::SetLocalServer(None)]

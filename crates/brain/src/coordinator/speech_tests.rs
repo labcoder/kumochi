@@ -371,6 +371,68 @@ fn queue_drawing(core: &mut Coordinator, index: u32) {
 }
 
 #[test]
+fn a_prepared_step_waits_out_drain_and_only_its_own_allow_releases_it() {
+    for end in ["allow", "stop", "speech", "output", "lost"] {
+        let mut core = queued();
+        queue_drawing(&mut core, 0);
+        queue_drawing(&mut core, 1);
+        core.handle(Input::SpeechDecision(dispatch(0), SpeechDecision::Allow))
+            .unwrap();
+        core.handle(tts(Synthesized::Audio(vec![3; 240]))).unwrap();
+        let closing = finish(&mut core);
+        assert!(closing.contains(&written()));
+        let arming = closing
+            .into_iter()
+            .find_map(|effect| match effect {
+                Effect::ArmDrain { epoch, .. } => Some(epoch),
+                _ => None,
+            })
+            .unwrap();
+        let made = core.handle(tts(Synthesized::Done)).unwrap();
+        let key = dispatch(1);
+        assert!(made.contains(&Effect::PrepareSpeech(key, RATE, "line".into())));
+        assert_eq!(
+            core.handle(Input::DrainTimeout {
+                run: R,
+                epoch: arming
+            }),
+            Err(Stale)
+        );
+        if end == "allow" {
+            let allowed = core
+                .handle(Input::SpeechDecision(key, SpeechDecision::Allow))
+                .unwrap();
+            assert!(allowed.contains(&Effect::ReleaseSpeech(key)));
+            assert!(allowed.iter().any(|e| matches!(e, Effect::ArmDrain { .. })));
+            continue;
+        }
+        let cancelled = match end {
+            "stop" => core.handle(Input::Stop {
+                run: R,
+                revealed: Vec::new(),
+            }),
+            "speech" => core.handle(Input::StopSpeech { run: R }),
+            "output" => {
+                core.register_queued_output(RATE, OutputGeneration(2), Narration::Conducted)
+            }
+            _ => core.handle(Input::ShellLost),
+        }
+        .unwrap();
+        assert!(
+            cancelled.contains(&Effect::RevokeSpeech { run: R }),
+            "{end}"
+        );
+        if let Ok(late) = core.handle(Input::SpeechDecision(key, SpeechDecision::Allow)) {
+            assert!(
+                !late
+                    .iter()
+                    .any(|e| matches!(e, Effect::ReleaseSpeech(_) | Effect::Speak { .. }))
+            );
+        }
+    }
+}
+
+#[test]
 fn closed_queued_reply_ignores_old_drain_until_its_speech_decision() {
     let mut core = queued();
     say(&mut core, "Plain. ");

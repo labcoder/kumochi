@@ -761,6 +761,8 @@ pub enum Effect {
         /// A bounded result, checked again before queueing.
         reply: Result<Vec<CardRead>, ()>,
     },
+    /// Stop offering screenshots until the saved server confirms support again.
+    LocalVisionLost,
     /// Ask a local server whether its model runs on this computer and how large its context is; it
     /// reports `LocalSized`. `CancelEngine` ends it.
     SizeLocal {
@@ -884,6 +886,10 @@ pub enum Effect {
         /// The language the run was admitted to speak.
         language: SpokenLanguage,
     },
+    /// Make the next committed sentence, without forwarding its samples.
+    PrepareSpeech(SpeechDispatch, u32, Content),
+    /// Let the pump forward that sentence on credit.
+    ReleaseSpeech(SpeechDispatch),
     /// Let the pump forward `samples` more of `run`'s audio.
     Credit {
         /// The run.

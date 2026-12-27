@@ -643,12 +643,14 @@ after every op and wake; while it's being found that's `Finding`, which reads as
   that queues deadlines must add a generation. On discovery release, the new first build and
   the runtime timer share one absolute deadline, set from `wall_clock_s` (120 s by default)
   at release. Existing cancellation still applies, and the previous build stays cancelled.
-  Turns from a capture hold don't wait.
+  Turns from a capture hold don't wait for Claude Code. A hold on `ChatGPT` waits for its first
+  model list before it becomes a turn ([voice](voice.md)).
 - **Holds and jobs.** A hold records the same arrival when it's prepared and answers on its
   choice's route, checked when its read returns and again before each send. A change to another
   kind leaves it, a change to its own kind ends it, and while its read is still out a change to
-  any kind ends it. A title or summary job answers on the route of the run that started it: one
-  whose read names another connection ends unsent and frees the slot
+  any kind ends it. `ChatGPT`'s first model list ends neither ([voice](voice.md)). A title or
+  summary job answers on the route of the run that started it: one whose read names another
+  connection ends unsent and frees the slot
   ([engines](engines.md#background-jobs)).
 - **The engine follows the connection.** A request on `ChatGPT`'s choice, or on none, starts the
   `ChatGPT` engine. One on Claude Code's choice takes a one-launch engine from
@@ -732,7 +734,7 @@ sequenceDiagram
   key that changed, or whose check never ran, gives no reason, so its message doesn't move.
 - **A spoken message goes on as words alone.** A hold's screenshot is attached by itself, so the
   message can do without it, whether or not the cloud model had it. The run drops its copy, the local
-  model is told no picture came, and the line says "without your screenshot". A message that had only a
+  model is told no picture came even if it has screenshot permission, and the line says "without your screenshot". A message that had only a
   reason for having no picture keeps that reason under its words, and the line doesn't repeat it. Two gaps are
   accepted: if the model on this computer then fails too, Chat drops that reason and says only that the
   message failed, and a picture the move leaves out is said in Chat but not on the live peek, whose
@@ -783,7 +785,7 @@ These classifications have no typed reader yet, so they stay here rather than in
 | `ChatGPT` | account sign-in and recovery | native Responses | switched on in its row; per model by its catalog | Kumochi's OAuth sign-in | fixed OpenAI HTTPS routes |
 | Anthropic key | the checked key and its catalog | native Messages | switched on in its row | the key in Credential Manager | fixed Anthropic HTTPS routes |
 | Claude Code | discovery, sign-in and policy | launch-scoped MCP | switched on in its row; every model on every version | Claude Code's own sign-in in Kumochi's folder | the contained child, bound to its provider |
-| Local server | nothing yet: always unavailable, and its dispatched engine is a refusal | Chat Completions calls; `draw` alone is offered | off in its row, which only tests turn on; then per model by its saver and its model list | none | none yet; the [local engine](engines.md#the-local-engine) is built only in tests |
+| Local server | checked model on the saved server | Chat Completions calls; `draw` alone is offered | consent for that exact address and model plus confirmed support | none | [local engine](engines.md#the-local-engine), numeric loopback only |
 
 The tools column is a ceiling, never an offer: each request's offer is built and admitted as in
 [the tool loop](#the-tool-loop). A picture switch never makes a model take pictures or skips its

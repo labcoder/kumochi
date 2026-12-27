@@ -79,9 +79,8 @@ too:
 **Voice language** changes the voice, not the words, so pick the language your answers are in. It
 applies from the next answer. Until the voice for the chosen language is installed, answers stay as
 text: English needs **Talking back**, and the other three need this one. This voice takes longer to
-start than the English one, so an answer's words often show before you hear them. Drawing
-steps don't wait for it, so a step can show before its sentence. In English, each step shows as
-Kumo says its sentence.
+start than the English one, so an answer's words often show before you hear them.
+On Windows, each drawing step shows as Kumo says its sentence, in every voice language.
 
 Supertonic 3's license doesn't allow some uses, such as giving medical advice or impersonating
 someone without their consent. Read it under **Settings → About → Licenses and notices**.
@@ -127,6 +126,10 @@ is not recording permission: Kumochi enables audio collection after it sets the 
 sends nonblank words once through normal chat, using the captured target, model and connection.
 An installed but idle-unloaded speech model can reload while the same hold is still down.
 Missing models, an unavailable connection or an already-busy turn are refused before recording.
+Right after Kumochi starts, ChatGPT's model list can still be loading. You can speak then too: your
+words are sent once the list arrives. If it can't be loaded, a model on this computer may answer
+instead, as for any message. Otherwise, or if your model isn't on the list, the dock says "Not
+sent. Your words are in the box." and you can send them from there.
 If normal turn capacity closes while speech is being transcribed, the hold ends as Busy
 without saving the words or calling a model; it is not queued for a later retry.
 
@@ -161,7 +164,7 @@ doesn't if you opened Chat, a task or the window first.
 
 ## Showing your screen
 
-While **Kumo can see what you see** is on in **Settings → Privacy** (the switch carries your
+On Windows, while **Kumo can see what you see** is on in **Settings → Privacy** (the switch carries your
 assistant's name), a hold to talk also sends your model one screenshot: the screen your pointer
 is on, as it is at the moment you let go of the shortcut, shrunk to fit 1280 by 720 before it
 goes. Everything visible on that screen is in the screenshot, including passwords,
@@ -207,8 +210,8 @@ during the hold. Turning the setting off while a screenshot is waiting to be sen
 
 In chat history, a small screen icon under your message means a screenshot may have gone with it.
 Point at the icon to read that. When no screenshot was included, a line under the message says
-why instead. The screenshot goes to the model service you connected, for the model you chose,
-and nowhere else. With Claude Code it goes through Claude Code's own process first, which may keep
+why instead. Kumochi sends the screenshot only to the model you chose. [Your own server](local-chat.md#what-a-local-model-can-do)
+needs separate permission and can keep or forward it. With Claude Code it goes through Claude Code's own process first, which may keep
 a copy for a while ([Pictures with Claude Code](accounts.md#pictures-with-claude-code)). Kumochi keeps no copy: it holds the screenshot in memory until the reply ends
 and never saves it to a file. The screenshot stays with the whole reply: if Kumo uses tools, the
 follow-up requests for that reply can send it again, and Claude Code keeps it in the session it runs

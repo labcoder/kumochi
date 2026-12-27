@@ -4,6 +4,7 @@
 use std::cell::{Cell, RefCell};
 use std::num::NonZeroU64;
 use std::rc::Rc;
+use std::task::Poll;
 
 use async_channel::Sender;
 use kumochi_protocol::geometry::WindowRef;
@@ -283,23 +284,47 @@ pub(super) fn place(surface: SurfaceId, position: Position) -> Outcome {
     }
 }
 
+pub(super) fn prepare_place(surface: SurfaceId, start: Poll<bool>) -> Poll<Outcome> {
+    if start == Poll::Ready(true) {
+        return Poll::Ready(Outcome::Done);
+    }
+    let Some(window) = binding::window(surface) else {
+        return Poll::Ready(Outcome::Failed(Failure::Gone));
+    };
+    let outcome = with_dock(surface, window, |held| match prepare_ui(held, surface) {
+        Ok(ui) if start.is_ready() => ui.failed(window),
+        Ok(_) => Outcome::Done,
+        Err(failure) => Outcome::Failed(failure),
+    });
+    match outcome {
+        Outcome::Done => Poll::Pending,
+        failed @ Outcome::Failed(_) => Poll::Ready(failed),
+    }
+}
+
+fn prepare_ui(held: &mut Option<DockUi>, surface: SurfaceId) -> Result<&mut DockUi, Failure> {
+    if held.as_ref().is_none_or(|ui| ui.surface != surface) {
+        *held = DockUi::new(surface, [1, 1]).ok();
+        // Armed once the dock it replaced has dropped and disarmed.
+        if let Some(ui) = held.as_ref()
+            && let Some(keys) = &ui.keys
+        {
+            keys.arm(ui.proxy.hwnd());
+        }
+    }
+    let ui = held.as_mut().ok_or(Failure::Os)?;
+    if ui.destroyed.get() {
+        return Err(Failure::Gone);
+    }
+    Ok(ui)
+}
+
 fn place_in(window: HWND, surface: SurfaceId, position: Position) -> Outcome {
     with_dock(surface, window, |held| {
-        if held.as_ref().is_none_or(|ui| ui.surface != surface) {
-            *held = DockUi::new(surface, [1, 1]).ok();
-            // Armed once the dock it replaced has dropped and disarmed.
-            if let Some(ui) = held.as_ref()
-                && let Some(keys) = &ui.keys
-            {
-                keys.arm(ui.proxy.hwnd());
-            }
-        }
-        let Some(ui) = held.as_mut() else {
-            return Outcome::Failed(Failure::Os);
+        let ui = match prepare_ui(held, surface) {
+            Ok(ui) => ui,
+            Err(failure) => return Outcome::Failed(failure),
         };
-        if ui.destroyed.get() {
-            return Outcome::Failed(Failure::Gone);
-        }
         ui.wanted = Some(position);
         ui.pointer.cancel();
         refresh(held, window)

@@ -11,7 +11,7 @@ use kumochi_protocol::message::{
 };
 use kumochi_scene::text::Bounded;
 use kumochi_shell_core::connections::{Connections, Provider, Status, Surface};
-use kumochi_shell_core::link::LinkHandle;
+use kumochi_shell_core::link::{LinkHandle, LinkState};
 use kumochi_shell_core::onboarding::Welcome;
 use kumochi_shell_core::presence::navigation::{Navigation, Section};
 use kumochi_shell_core::presence::wanted::Front;
@@ -544,6 +544,37 @@ fn connections_mount_disconnect_requires_its_own_cancel_first_consent() {
         Ok(ControlToBrain::GitHub(GitHubOp::SignOut))
     );
     assert!(app.controls.is_empty());
+}
+
+/// An open Disconnect question closes, sending nothing, once its connection drops or a new one takes
+/// over. Mutation: keep it open once no row offers its action.
+#[test]
+fn a_lost_or_replaced_connection_closes_the_disconnect_question() {
+    for change in [
+        LinkEvent::State(LinkState::Reconnecting),
+        LinkEvent::Connected(Session::detached(2, Incarnation(2))),
+    ] {
+        let (mut app, first) = Mounted::new();
+        app.press(named(&first, AccessibilityRole::Tab, "Connections"));
+        let rows = app.event(listed());
+        let question = app.press(named(
+            &rows,
+            AccessibilityRole::Button,
+            "GitHub, Disconnect",
+        ));
+        let consent = named(&question, AccessibilityRole::Button, "Disconnect");
+        assert!(app.core.listens(consent, EventKind::Press), "it is open");
+        app.event(change);
+        assert!(
+            !app.core.listens(consent, EventKind::Press),
+            "the question closed"
+        );
+        assert!(
+            !std::iter::from_fn(|| app.controls.try_recv().ok())
+                .any(|told| told == ControlToBrain::GitHub(GitHubOp::SignOut)),
+            "nothing was disconnected"
+        );
+    }
 }
 
 #[test]
