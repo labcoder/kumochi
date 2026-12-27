@@ -14,7 +14,9 @@ use tokio::sync::mpsc::UnboundedReceiver;
 
 use super::super::mac_group::Group;
 use super::tests::{exists, exited_within, gone_within};
-use super::{HelpersLock, Job, KillRefused, LeafLaunch, admit_helpers, faults};
+use super::{
+    Child, Custody, HelpersLock, Job, KillRefused, LeafLaunch, admit_helpers, faults, lock,
+};
 use crate::runtime::Stage;
 use crate::screen::HoldClient;
 use crate::speech::SpeechError;
@@ -305,8 +307,9 @@ async fn refusal_on_each_load_spends_one_retry_then_shows_the_load_failure() {
 
 const WORDS: &str = "Hola.";
 
-/// A leaf that records its pid in `pids`, takes a voice's load and then runs `rest`, with the
-/// lengths of the requests the brain sends it and the replies it can `cat`.
+/// A leaf that takes a voice's load and then runs `rest`, with the lengths of the requests the brain
+/// sends it and the replies it can `cat`. It records its pid in `pids` before it's admitted, so the
+/// pids are in the order the workers started.
 fn voice_leaf(label: &str, rest: &str) -> (Scratch, PathBuf, PathBuf) {
     use crate::platform::speech_wire::{SpeechReply, SpeechRequest};
     use crate::speech::Speech;
@@ -328,7 +331,7 @@ fn voice_leaf(label: &str, rest: &str) -> (Scratch, PathBuf, PathBuf) {
     let leaf = fixture(
         label,
         &format!(
-            "{ADMIT}cd \"${{0%/*}}\"\necho $$ >>pids\n{}{}",
+            "cd \"${{0%/*}}\"\necho $$ >>pids\n{ADMIT}{}{}",
             take(load.len()),
             rest.replace("TAKE_SPEAK\n", &take(speak.len())),
         ),
@@ -353,6 +356,23 @@ const SPEAKS_ONCE: &str = "/bin/cat loaded\nTAKE_SPEAK\n/bin/cat spoken\nexec /b
 fn pids(image: &Path) -> Vec<u32> {
     let pids = std::fs::read_to_string(image.with_file_name("pids")).unwrap_or_default();
     pids.lines().map(|pid| pid.parse().unwrap()).collect()
+}
+
+/// The one worker `job` holds. Its own [`Child::kill`] signals it only while it isn't reaped.
+fn only_worker(job: &Job) -> Arc<Child> {
+    let state = lock(&job.shared.state);
+    let [child] = &state.children[..] else {
+        panic!("one worker");
+    };
+    Arc::clone(child)
+}
+
+/// Whether the job has already seen every worker reaped. It only reads what the job recorded:
+/// [`Job::all_reaped`] looks again, and could reap one itself.
+fn seen_reaped(job: &Job) -> bool {
+    let state = lock(&job.shared.state);
+    let reaped = |child: &Arc<Child>| matches!(*lock(&child.status), Custody::Reaped(_));
+    state.launching == 0 && state.children.iter().all(reaped)
 }
 
 async fn report(heard: &mut UnboundedReceiver<LoadReport>) -> (u64, LoadEvent) {
@@ -403,25 +423,38 @@ async fn a_voice_and_speech_input_each_end_without_the_other() {
     assert!(voice.usable() && exists(pids(&image)[2]));
 }
 
-/// Mutation: report the loss before the worker and its replacement are reaped.
+/// The second voice closes its output when it's asked to speak, and then can't be ended, so it's never
+/// reported lost. Mutation: report the loss before the worker is known to be gone.
 #[tokio::test]
 async fn a_killed_voice_is_lost_once_nothing_of_it_runs_and_loads_again() {
-    let (_scratch, path, image) = voice_leaf("helpers-voice-killed", SPEAKS_ONCE);
+    let leaf = "/bin/cat loaded\nTAKE_SPEAK\nexec /bin/sleep 30 >&-\n";
+    let (_scratch, path, image) = voice_leaf("helpers-voice-killed", leaf);
     let job = Arc::new(Job::admitted(held(&path), image.clone(), LeafLaunch::fixture()).unwrap());
     let (reports, mut heard) = Reports::new();
     let owner = Supertonic::start(image.clone(), Arc::clone(&job), reports, None);
     owner.load(PathBuf::new(), 7);
     assert_eq!(report(&mut heard).await, (7, LoadEvent::Loaded));
-    let first = libc::pid_t::try_from(pids(&image)[0]).unwrap();
-    // SAFETY: the job holds this child unreaped, so the pid is still its own.
-    assert_eq!(unsafe { libc::kill(first, libc::SIGKILL) }, 0);
+    only_worker(&job).kill().expect("a signal");
     assert_eq!(report(&mut heard).await, (7, LoadEvent::Lost));
-    job.all_reaped().expect("nothing of it runs");
+    assert!(seen_reaped(&job), "nothing of it runs");
     assert!(owner.voice().ready().is_none());
 
     owner.load(PathBuf::new(), 8);
     assert_eq!(report(&mut heard).await, (8, LoadEvent::Loaded));
     assert_eq!(job.all_reaped().unwrap_err().kind(), ErrorKind::TimedOut);
+
+    let stuck = only_worker(&job);
+    let _refused = KillRefused::new(u32::try_from(stuck.pid).unwrap());
+    let voice = owner.voice().ready().expect("a loaded voice");
+    let sound = voice.speak(WORDS.to_owned(), Spanish).await;
+    assert_eq!(sound, Err(SpeechError::WorkerLost));
+    assert_eq!(report(&mut heard).await, (8, LoadEvent::Unavailable));
+    owner.load(PathBuf::new(), 9);
+    assert_eq!(report(&mut heard).await, (9, LoadEvent::Unavailable));
+    assert!(
+        Arc::ptr_eq(&stuck, &only_worker(&job)),
+        "nothing replaced it"
+    );
 }
 
 /// Mutation: the helpers' job doesn't hold the voice's worker.
@@ -460,9 +493,10 @@ fn a_workers_own_job_ends_a_start_under_way() {
     let job = Job::admitted(held(&path), image.clone(), LeafLaunch::fixture()).unwrap();
     let own = Job::own().unwrap();
     let (entered_tx, entered) = mpsc::channel();
-    let (release, released) = mpsc::channel();
     let (sent, ended) = mpsc::channel();
     let (started, early, late) = std::thread::scope(|scope| {
+        // Dropped if this fails, before the scope waits for the paused start.
+        let (release, released) = mpsc::channel();
         let start = scope.spawn(|| {
             faults::SPAWN_PAUSE.set(Some((entered_tx, released)));
             let started = Job::spawn_piped(&image, SPEECH, &[&job, &own]);
