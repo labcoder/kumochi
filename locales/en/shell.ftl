@@ -261,13 +261,13 @@ typed-screen-chip = Your screen
 typed-screen-remove = Don't include your screen
 typed-screen-ready = When you send this message, one screenshot of your screen goes to { $model } with it.
 typed-screen-ready-unsure = When you send this message, one screenshot of your screen goes with it.
-# A press while the box holds an attached image that can't go with it.
-attach-not-ready = The image isn't ready to send yet. Nothing was sent.
+# A press while the box holds attached images that can't go with it.
+attach-not-ready = What you attached isn't ready to send yet. Nothing was sent.
 attach-picking = Finish choosing an image first. Nothing was sent.
-attach-choose = Choose an image, or continue without it. Nothing was sent.
-attach-other = The image changed as you sent. Check it, then send again. Nothing was sent.
-attach-in-task = An image is waiting in this task. Open the task to send or remove it.
-attach-working = Stop the task first to send your image.
+attach-choose = Choose an image, or continue without what's missing. Nothing was sent.
+attach-other = What you attached changed as you sent. Check it, then send again. Nothing was sent.
+attach-in-task = What you attached is waiting in this task. Open the task to send or remove it.
+attach-working = Stop the task first to send what you attached.
 # Why the box holds no image though one was attached. It stays until the user chooses.
 attach-too-large = That image is over 25 MB. Choose a smaller one.
 attach-not-an-image = That file isn't an image I can use. Choose a PNG, JPEG, GIF or WebP.
@@ -287,7 +287,7 @@ attach-several-removed-reconnected = Images removed: the background process disc
 attach-several-removed-came-back = The images aren't attached any more. Choose them again to send them.
 # Which of several images couldn't be attached.
 attach-file-why = { $file }: { $why }
-attach-others-kept = Your other images are still attached.
+attach-others-kept = The rest stayed attached.
 # The picture button, by what it does or why it's off.
 attach-open = Attach an image…
 attach-another = Attach another image…
@@ -319,7 +319,7 @@ message-send = Send
 message-send-asking = Send, unavailable until you answer the question above
 message-send-picking = Send, unavailable while you choose an image
 message-send-preparing = Send, unavailable until the image is ready
-message-send-choose = Send, unavailable until you choose an image or continue without it
+message-send-choose = Send, unavailable until you choose an image or continue without what's missing
 message-send-model-unknown = Send, unavailable until this chat's model is known
 message-send-no-words = Send, unavailable until you write a message
 message-send-offline = Send, unavailable while the background process isn't connected

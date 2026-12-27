@@ -18,8 +18,8 @@ use crate::settings::Settings;
 use crate::strings::Text;
 
 /// One attached image, or one state of a conversation's set, never reused: a press or a result that
-/// names another one does nothing.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// names another one does nothing. A newer one is greater.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct AttachId(u64);
 
 /// Which model the shown conversation's next message goes to.

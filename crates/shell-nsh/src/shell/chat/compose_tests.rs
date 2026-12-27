@@ -2998,13 +2998,27 @@ next"
     #[test]
     fn several_images_go_as_one_turn_and_only_as_they_were_shown() {
         let mut opened = kumo_with_image();
+        opened.shell.offer_images_for_tests();
         drop(opened.step());
         let one = opened.shell.seen_for_tests();
         let second = attach::sealed_of(&[7, 8]);
         (opened.shell).attach_for_tests(SlotKey::Kumo, &on("gpt-a"), Some(Ok(second)));
         drop(opened.step());
-        assert_ne!(opened.shell.seen_for_tests(), one);
+        let two = opened.shell.seen_for_tests();
         while opened.sent.try_recv().is_ok() {}
+        opened.press_on("look", one, Instant::now());
+        assert_eq!(kept(&opened.box_told()), [Text::AttachOther], "one more");
+        assert!(opened.sent.try_recv().is_err());
+        let third = attach::sealed_of(&[9]);
+        (opened.shell).attach_for_tests(SlotKey::Kumo, &on("gpt-a"), Some(Ok(third)));
+        drop(opened.step());
+        let slot = SlotKey::Kumo;
+        let (id, _) = image_of(&opened).chips[2].clone();
+        opened.ask(Input::Attach(AttachInput::Remove { slot, id }));
+        drop(opened.step());
+        opened.press_on("look", two, Instant::now());
+        assert_eq!(kept(&opened.box_told()), [Text::AttachOther], "one gone");
+        assert!(opened.sent.try_recv().is_err());
         assert_eq!(cleared(&opened.send("look")), ["look"]);
         let sent: Vec<_> = std::iter::from_fn(|| opened.sent.try_recv().ok()).collect();
         let [

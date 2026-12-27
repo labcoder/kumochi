@@ -276,12 +276,15 @@ fn goes(a: &mut Attachments, now: &Context) -> bool {
         .is_some()
 }
 
-/// Mutations: drop the image a write gives back; give it a new id.
+/// Mutations: drop the images a write gives back; give them new ids; put their bytes back in another
+/// order.
 #[test]
-fn an_image_its_write_gives_back_stays_as_it_was() {
+fn images_their_write_gives_back_stay_as_they_were() {
     let mut a = Attachments::default();
-    ready(&mut a, &now());
-    ready(&mut a, &now());
+    for bytes in [[1, 2], [3, 4]] {
+        let id = picked(&mut a, &now());
+        a.sealed(id, Ok(sealed_of(&bytes)));
+    }
     let held = |a: &Attachments| {
         let ids = a
             .shown(SlotKey::Kumo)
@@ -296,7 +299,11 @@ fn an_image_its_write_gives_back_stays_as_it_was() {
     });
     assert_eq!(refused, Some(Err("busy")));
     assert_eq!(held(&a), before);
-    assert!(goes(&mut a, &now()));
+    let sent = a.send(SlotKey::Kumo, &now(), |_, images| {
+        let bytes: Vec<_> = images.iter().map(|image| image.jpeg().to_vec()).collect();
+        Ok::<_, ((), _)>(bytes)
+    });
+    assert_eq!(sent, Some(Ok(vec![vec![1, 2], vec![3, 4]])));
 }
 
 /// Mutations: compare the connection kind only; leave the pair or the account out of the binding.

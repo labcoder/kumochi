@@ -93,6 +93,7 @@ impl Component for Boxed {
 pub(in crate::platform) struct Mounted {
     core: Core<TextEngine>,
     items: Vec<MountItem>,
+    offsets: u32,
 }
 
 impl Mounted {
@@ -146,6 +147,7 @@ impl Mounted {
         let mut mounted = Self {
             core,
             items: Vec::new(),
+            offsets: 0,
         };
         mounted.settle();
         mounted
@@ -311,6 +313,62 @@ impl Mounted {
             .count()
     }
 
+    /// What a screen reader is told of the changes since `from`, as Windows tells it: the new words of
+    /// a text or name that was mounted before, in a live region.
+    fn told(&self, from: usize) -> Vec<String> {
+        let words = |item: &MountItem| match item {
+            MountItem::Text { id, text, .. } => Some((*id, true, text.text.to_string())),
+            MountItem::AccessibilityLabel { id, label } => {
+                Some((*id, false, label.as_deref().unwrap_or_default().to_owned()))
+            }
+            MountItem::ViewProps { id, props } => {
+                let label = props.accessibility.label.as_deref();
+                Some((*id, false, label.unwrap_or_default().to_owned()))
+            }
+            _ => None,
+        };
+        let live = |node| {
+            let props = self.items.iter().rev().find_map(|item| match item {
+                MountItem::ViewProps { id, props } if *id == node => Some(props),
+                _ => None,
+            });
+            props.is_some_and(|props| props.accessibility.live_region != LiveRegion::None)
+        };
+        let mut told = Vec::new();
+        for (at, (id, text, now)) in (self.items.iter().enumerate().skip(from))
+            .filter_map(|(at, item)| words(item).map(|words| (at, words)))
+        {
+            let before = (self.items[..at].iter().rev().filter_map(words))
+                .find(|(was, kind, _)| (*was, *kind) == (id, text));
+            if before.is_some_and(|(.., before)| before != now) && !now.is_empty() && live(id) {
+                told.push(now);
+            }
+        }
+        told
+    }
+
+    /// The row's newest scroll since `from`, done as far as the row goes: the row, if it scrolled.
+    fn scrolls(&mut self, from: usize) -> Option<NodeId> {
+        self.core.run_frame(nsh_core::time::now());
+        self.settle();
+        let (row, to) = (self.items[from..].iter().rev()).find_map(|item| match item {
+            MountItem::Command {
+                id,
+                command: nsh_core::Command::ScrollTo { x, .. },
+            } if x.0 > 0.0 => Some((*id, *x)),
+            _ => None,
+        })?;
+        self.scrolled(row, to.0);
+        Some(row)
+    }
+
+    fn scrolled(&mut self, row: NodeId, to: f32) {
+        self.offsets += 1;
+        let to = nsh_core::Point::new(Points(to), Points(0.0));
+        self.core.set_scroll_offset(row, to, self.offsets);
+        self.settle();
+    }
+
     fn press(&mut self, name: &str) -> Vec<AttachInput> {
         let id = (self.named(name).or_else(|| self.button_reading(name)))
             .unwrap_or_else(|| panic!("no {name:?}"));
@@ -459,8 +517,8 @@ fn five_images_take_one_row_as_tall_as_one() {
 }
 
 /// Tab goes through each image's button in order and then the words, a screen reader hears the group,
-/// each one's place, file and model, and each button names its file; only the newest is told as it
-/// changes. Taking one off gives the words the focus. Mutations: name every button alike; leave out the
+/// each one's place, file and model, and each button names its file. Taking one off gives the words the
+/// focus. Mutations: name every button alike; leave out the
 /// place; draw them newest first.
 #[test]
 fn several_images_are_reached_in_order_and_each_is_named() {
@@ -502,6 +560,150 @@ fn several_images_are_reached_in_order_and_each_is_named() {
     assert_eq!(mounted.focuses(), before + 1);
 }
 
+/// An image comes into view whole as it's added, and again as its button takes the focus, whichever
+/// way the user came to it; the next one shows beside a whole one at any text size. Mutations: show
+/// only the button; leave the row where it was; let one take the whole row.
+#[test]
+fn a_chip_comes_into_view_whole_as_its_added_and_as_its_button_is_reached() {
+    use nsh_core::platform::InputModality;
+    const ROW: f32 = 360.0;
+    for font_scale in [1.0, 2.25] {
+        let mut mounted = Mounted::sized(composer(None), "look", [ROW, 600.0], font_scale);
+        mounted.show(several(4));
+        let from = mounted.items.len();
+        let five = several(5);
+        let files: Vec<_> = (five.chips.iter())
+            .map(|(_, chip)| match chip {
+                Chip::Ready(name) => name.as_str().to_owned(),
+                chip => panic!("{chip:?}"),
+            })
+            .collect();
+        mounted.show(five);
+        let chip = |mounted: &Mounted, at: usize| {
+            let said = catalog().attached(&files[at], [at + 1, 5], Some("Luna"));
+            let button = mounted.named(&catalog().with_file(Text::AttachRemove, &files[at]));
+            let button = button.expect("its button");
+            let name = mounted.named(&said).expect("its name");
+            (button, mounted.edges(mounted.around(name, button)))
+        };
+        let whole = |[left, _, right, _]: [f32; 4]| left >= 0.0 && right <= ROW;
+        let row = mounted.scrolls(from).expect("the new one is off the row");
+        let (_, added) = chip(&mounted, 4);
+        assert!(whole(added), "at {font_scale}: {added:?}");
+
+        // Back along the row, where the system shows only the button.
+        let (button, [_, _, right, _]) = chip(&mounted, 2);
+        let offset = mounted.edges(row)[0] + right - 40.0;
+        let at = chip(&mounted, 0).1[0] - 8.0;
+        mounted.scrolled(row, offset - at);
+        assert!(!whole(chip(&mounted, 2).1), "only its button shows");
+        let from = mounted.items.len();
+        mounted.core.set_input_modality(InputModality::Keyboard);
+        mounted
+            .core
+            .set_states(button, nsh_core::tailwind::state::FOCUSED);
+        mounted
+            .core
+            .component_event(button, EventKind::Focus, &EventPayload::None);
+        mounted.settle();
+        mounted.scrolls(from);
+        let (_, reached) = chip(&mounted, 2);
+        assert!(whole(reached), "at {font_scale}: {reached:?}");
+        let (_, next) = chip(&mounted, 3);
+        assert!(next[0] + 24.0 <= ROW, "at {font_scale}: {next:?}");
+    }
+}
+
+/// One text, mounted all along, tells a screen reader that an image is ready, that one failed or that
+/// all are gone, each once, and nothing else is news: not the file window, the one being prepared,
+/// what the images already there now read, or the box coming back to a conversation. Mutations: make the
+/// chips live; mount the failure with its words; read the press into what was told; forget what was told.
+#[test]
+fn each_image_is_told_once_as_it_ends_and_the_others_say_nothing() {
+    let strings = catalog();
+    let mut mounted = Mounted::new(Some(shown(None, None, Press::Plain)), "look");
+    let mut hears = |image: ImageShown| {
+        let from = mounted.items.len();
+        mounted.show(image);
+        mounted.told(from)
+    };
+    let two = several(2);
+    let file = |at: usize| match &two.chips[at].1 {
+        Chip::Ready(name) => name.clone(),
+        chip => panic!("{chip:?}"),
+    };
+    let one = || ImageShown {
+        chips: two.chips[..1].to_vec(),
+        stamp: Some(two.chips[0].0),
+        ..two.clone()
+    };
+    let with_second = |chip| {
+        let mut image = two.clone();
+        image.chips[1].1 = chip;
+        image
+    };
+    let first = strings.attached(file(0).as_str(), [1, 1], Some("Luna"));
+    assert_eq!(hears(one()), [first]);
+    let choosing = ImageShown {
+        picking: true,
+        press: Press::Kept(Text::AttachPicking),
+        ..one()
+    };
+    let nothing: [String; 0] = [];
+    assert_eq!(hears(choosing), nothing, "the file window opens");
+    assert_eq!(hears(one()), nothing, "and closes");
+    let preparing = ImageShown {
+        press: NOT_READY,
+        ..with_second(Chip::Preparing(file(1)))
+    };
+    assert_eq!(hears(preparing.clone()), nothing);
+    let failed = ImageShown {
+        press: Press::Kept(Text::AttachChoose),
+        ..with_second(Chip::Blocked {
+            why: Text::AttachTooLarge,
+            file: Some(file(1)),
+            several: false,
+        })
+    };
+    let line = strings.file_why(file(1).as_str(), Text::AttachTooLarge);
+    let kept = strings.get(Text::AttachOthersKept);
+    assert_eq!(hears(failed), [format!("{line} {kept}")]);
+    let left = ImageShown {
+        stamp: None,
+        ..one()
+    };
+    assert_eq!(hears(left), nothing, "went on without it");
+
+    let more = several(3);
+    let [.., (gone, _)] = more.chips[..] else {
+        panic!("three")
+    };
+    let third = match &more.chips[2].1 {
+        Chip::Ready(name) => strings.attached(name.as_str(), [3, 3], Some("Luna")),
+        chip => panic!("{chip:?}"),
+    };
+    assert_eq!(hears(more.clone()), [third]);
+    let four = several(4).chips[3].0;
+    let away = ImageShown {
+        chips: Vec::new(),
+        stamp: None,
+        ..one()
+    };
+    let all = Chip::Blocked {
+        why: Text::AttachSeveralRemovedChanged,
+        file: None,
+        several: true,
+    };
+    let all = shown(Some((four, all)), None, Press::Kept(Text::AttachChoose));
+    let line = strings.get(Text::AttachSeveralRemovedChanged);
+    assert_ne!(four, gone);
+    assert_eq!(hears(all.clone()), [line]);
+    assert_eq!(hears(away.clone()), nothing);
+    assert_eq!(hears(all), nothing, "told already");
+    assert_eq!(hears(away), nothing);
+    assert_eq!(hears(more), nothing, "told before that");
+}
+
 /// A message with five says so on its button. One that failed among them takes the row's place, says
 /// which and that the rest are there, and both ways on are for that one; when all went, one line says
 /// so. Mutations: leave the button on; ask about the first image; leave out the others.
@@ -520,7 +722,7 @@ fn a_full_message_and_one_that_failed_say_so() {
         panic!("a ready image");
     };
     let line = format!(
-        "{}: That image is over 25 MB. Choose a smaller one. Your other images are still attached.",
+        "{}: That image is over 25 MB. Choose a smaller one. The rest stayed attached.",
         file.as_str()
     );
     image.chips[1].1 = Chip::Blocked {

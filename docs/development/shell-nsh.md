@@ -2856,14 +2856,17 @@ field's sibling, so an image never makes the field again. Nothing shows while th
   double tap, the tray and the peek leave the hosts as they are (`moves_host`), and then the field takes
   the focus.
 - **One row, whatever the count.** The chips sit in a sideways scroll view as tall as one chip, so the
-  box's least heights don't depend on how many there are. Several are at most `CHIP_WIDEST` wide each, so
-  the next one shows. Tab goes through each × in order and then the words, and the platform scrolls a
-  focused one into view.
+  box's least heights don't depend on how many there are. Several are at most `CHIP_WIDEST` wide each,
+  and always leave `NEXT_SHOWS` of the row, so the next one shows at any text size. The newest comes into
+  view as it's added and once it's ready. Tab goes through each × in order and then the words, and the
+  whole chip of the one it reaches comes into view, not only the × the platform would show.
 - **A file's name** is one line that loses its middle at the width there is, so its extension shows; a
   screen reader hears all of it, its place among several, and in each × what it removes. It hears who the
-  images go to only while they could go. Only the newest chip is announced as it changes.
-- **One failure at a time** takes the row's place. Of several, it names the file and says the others are
-  still attached.
+  images go to only while they could go.
+- **One status text is announced** (`status`), never the chips or the failure's line. It stays mounted and
+  draws nothing, and tells each image once: that it's ready, that it failed, or that they all went.
+- **One failure at a time** takes the row's place. Of several, it names the file and says the rest
+  stayed attached.
 - **Room.** The model's name gives way to row two's right end, losing its middle, which keeps its level.
   The card's least height grows by the image's row (`BoxState::composer_min`), and so does the room a
   dock needs before the chat's recovery card scrolls apart from the box.

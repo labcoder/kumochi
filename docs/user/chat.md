@@ -148,7 +148,7 @@ reached the model.
 
 If the model, account or connection changes before you send, the images are removed and the box says
 so. If your words come back after you sent the message, the images don't come back with them.
-Either way, choose them again, or press **Continue without them**; your words never go alone
+Either way, choose again or continue without attaching anything; your words never go alone
 unless you say so. If Send is refused before the message leaves the box, everything stays there.
 
 ## Send and stop
