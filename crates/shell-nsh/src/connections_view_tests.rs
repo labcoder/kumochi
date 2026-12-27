@@ -68,7 +68,10 @@ impl Component for ProviderRows {
             inline: INLINE.take(),
             ..Projection::default()
         });
-        let rows = Mount::new(|| true, |_| {}).section(settings, || true, |_| {}, mode);
+        let mount = Mount::new(|| true, |_| {});
+        let rows = view()
+            .child(mount.section(settings, || true, |_| {}, mode))
+            .child(mount.confirmation(settings.connections, || true, |_| {}));
         if SESSION.take().is_some() {
             return view()
                 .on_press(move |(): &()| {
@@ -94,6 +97,7 @@ fn reconnect_remounts_an_empty_editor_on_the_same_connections_visit() {
     SESSION.set(Some(Admission(Arc::downgrade(&first))));
     GIVEN.set(Some((Mode::Settings, KeyView::Ready)));
     INLINE.set(Some(Inline {
+        access: crate::platform::shell::connections::KeyAccess::Editable,
         removal: Removal::None,
         failure: None,
         view: KeyView::Missing,
@@ -136,6 +140,26 @@ fn reconnect_remounts_an_empty_editor_on_the_same_connections_visit() {
 }
 
 #[test]
+fn welcome_names_disconnect_not_chatgpts_retry_for_an_unconfirmed_key_removal() {
+    use crate::platform::shell::connections::{Inline, KeyAccess};
+    let mut core = Core::new(TextEngine::default(), Size::new(Points(332.), Points(900.)));
+    core.set_tokens(crate::ui::theme::tokens().unwrap());
+    GIVEN.set(Some((Mode::Welcome, KeyView::Ready)));
+    INLINE.set(Some(Inline {
+        access: KeyAccess::Locked,
+        removal: Removal::Retry,
+        failure: None,
+        view: KeyView::Ready,
+        revision: Some(1),
+        attempt: None,
+    }));
+    core.mount_root(&Root::new::<ProviderRows>(|| ()));
+    let items = core.commit().unwrap().items;
+    assert!(says(&items, "Disconnect again in Settings → Connections."));
+    assert!(!says(&items, "Retry is in Settings → Connections."));
+}
+
+#[test]
 fn inline_entry_replaces_only_the_key_actions_and_never_prefills_a_saved_key() {
     use crate::platform::shell::connections::Inline;
     for (mode, width) in [(Mode::Settings, 332.0), (Mode::Welcome, 304.0)] {
@@ -147,6 +171,7 @@ fn inline_entry_replaces_only_the_key_actions_and_never_prefills_a_saved_key() {
             core.set_tokens(crate::ui::theme::tokens().expect("product theme"));
             GIVEN.set(Some((mode, KeyView::Ready)));
             INLINE.set(Some(Inline {
+                access: crate::platform::shell::connections::KeyAccess::Editable,
                 removal: Removal::None,
                 failure: None,
                 view: KeyView::Ready,
@@ -219,7 +244,7 @@ fn inline_entry_replaces_only_the_key_actions_and_never_prefills_a_saved_key() {
             assert!(!words.contains(&"Only verified keys are saved."));
             assert!(!words.contains(&"Kumochi checks saved keys with Anthropic at startup."));
             assert!(items.iter().any(|item| matches!(item, MountItem::ViewProps { id, props }
-                if id == node && props.accessibility.hint.as_deref() == Some(config.placeholder.as_str()))));
+                if id == node && props.accessibility.hint.as_deref() == Some(if verified { "Key saved" } else { config.placeholder.as_str() }))));
             assert_eq!(words.contains(&"Verified"), verified);
         }
     }
@@ -233,6 +258,7 @@ fn native_observations_update_the_eye_without_replacing_the_field_or_rolling_bac
     core.set_tokens(crate::ui::theme::tokens().expect("product theme"));
     GIVEN.set(Some((Mode::Welcome, KeyView::Ready)));
     INLINE.set(Some(Inline {
+        access: crate::platform::shell::connections::KeyAccess::Editable,
         removal: Removal::None,
         failure: None,
         view: KeyView::Ready,
@@ -329,18 +355,31 @@ fn native_observations_update_the_eye_without_replacing_the_field_or_rolling_bac
 #[test]
 fn disconnect_consent_retires_the_field_but_keeps_the_originating_button() {
     use crate::platform::shell::connections::Inline;
+    use kumochi_protocol::message::KeyCheckOutcome;
+    let clock = nsh_core::time::Clock::manual(std::time::SystemTime::UNIX_EPOCH);
+    let _entered = clock.enter();
     let mut core = Core::new(TextEngine::default(), Size::new(Points(332.), Points(900.)));
     core.set_tokens(crate::ui::theme::tokens().expect("product theme"));
     GIVEN.set(Some((Mode::Settings, KeyView::Ready)));
     INLINE.set(Some(Inline {
+        access: crate::platform::shell::connections::KeyAccess::Editable,
         removal: Removal::None,
         failure: None,
         view: KeyView::Ready,
         revision: Some(1),
-        attempt: None,
+        attempt: Some((1, KeyCheckOutcome::Unverified)),
     }));
     core.mount_root(&Root::new::<ProviderRows>(|| ()));
     let items = core.commit().expect("mounted connections").items;
+    let refusal = "Couldn’t verify this key. Try again.";
+    assert!(says(&items, refusal));
+    core.run_component_tasks();
+    clock.advance_to(clock.now() + std::time::Duration::from_secs(10));
+    core.run_component_tasks();
+    assert!(!says(
+        &core.commit().map_or_default(|batch| batch.items),
+        "Verified"
+    ));
     let field = items
         .iter()
         .find_map(|item| match item {
@@ -365,9 +404,26 @@ fn disconnect_consent_retires_the_field_but_keeps_the_originating_button() {
         EventKind::Press,
         &nsh_core::EventPayload::Press(nsh_core::PressEvent::default())
     ));
-    core.commit().expect("dialog coverage");
+    let dialog = core.commit().expect("dialog coverage").items;
     assert!(!core.listens(field, EventKind::PasteRequest));
     assert!(core.listens(remove, EventKind::Press));
+    let cancel = dialog
+        .iter()
+        .find_map(|item| match item {
+            MountItem::ViewProps { id, props }
+                if props.accessibility.label.as_deref() == Some("Cancel") =>
+            {
+                Some(*id)
+            }
+            _ => None,
+        })
+        .expect("cancel");
+    assert!(core.component_event(
+        cancel,
+        EventKind::Press,
+        &nsh_core::EventPayload::Press(nsh_core::PressEvent::default())
+    ));
+    assert!(says(&core.commit().unwrap().items, refusal));
 }
 
 #[test]
@@ -471,18 +527,23 @@ impl Component for LiveRows {
 
     fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
         let settings = Settings::new(crate::platform::shortcut_section);
+        if let Some(initial) = NEXT.take() {
+            settings.connections.set(initial);
+        }
         let send = |input| {
-            if let Input::Press(_, action) = input {
+            if let Input::Press(_, action) | Input::ConfirmDisconnect(_, action) = input {
                 PRESSED.with_borrow_mut(|pressed| pressed.push(action));
             }
         };
+        let mount = Mount::new(|| true, |_| {});
         view()
             .on_press(move |(): &()| {
                 settings
                     .connections
                     .set(NEXT.take().expect("the next rows"));
             })
-            .child(Mount::new(|| true, |_| {}).section(settings, || true, send, Mode::Settings))
+            .child(mount.section(settings, || true, send, Mode::Settings))
+            .child(mount.confirmation(settings.connections, || true, send))
     }
 }
 
@@ -493,6 +554,7 @@ fn saved_key_projection(
     Projection {
         admission: SESSION.take(),
         inline: Some(Inline {
+            access: crate::platform::shell::connections::KeyAccess::Editable,
             removal: Removal::None,
             failure: None,
             view: KeyView::Ready,
@@ -503,8 +565,202 @@ fn saved_key_projection(
     }
 }
 
+fn live_rows() -> (Core<TextEngine>, nsh_core::NodeId, Vec<MountItem>) {
+    let mut core = Core::new(TextEngine::default(), Size::new(Points(332.), Points(900.)));
+    core.set_tokens(crate::ui::theme::tokens().unwrap());
+    core.mount_root(&Root::new::<LiveRows>(|| ()));
+    let items = core.commit().unwrap().items;
+    let whole = items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Create { id, .. } if core.listens(*id, EventKind::Press) => Some(*id),
+            _ => None,
+        })
+        .unwrap();
+    (core, whole, items)
+}
+
+fn press(core: &mut Core<TextEngine>, id: nsh_core::NodeId) -> Vec<MountItem> {
+    assert!(core.component_event(
+        id,
+        EventKind::Press,
+        &nsh_core::EventPayload::Press(nsh_core::PressEvent::default())
+    ));
+    core.commit().map_or_default(|b| b.items)
+}
+
 #[test]
-fn a_failed_replacement_restores_the_saved_placeholder_ten_seconds_after_the_last_failure() {
+fn checking_after_a_refused_entry_shows_checking_then_verified() {
+    after_refusal(ActionKind::Check);
+}
+
+#[test]
+fn only_confirming_disconnect_replaces_a_refusal_with_the_removal_result() {
+    after_refusal(ActionKind::Disconnect);
+}
+
+fn after_refusal(kind: ActionKind) {
+    use kumochi_protocol::message::KeyCheckOutcome;
+    let now = Instant::now();
+    let mut model = Connections::default();
+    model.set_session(Some(1));
+    model.open(Surface::Settings, |_| false);
+    model.admit_key_entry_for_test();
+    let check = kind == ActionKind::Check;
+    let initial = if check {
+        KeyView::Unconfirmed
+    } else {
+        KeyView::Ready
+    };
+    model.receive(
+        &LinkEvent::Connections {
+            generation: 1,
+            view: ConnectionsView {
+                anthropic: initial,
+                anthropic_revision: Some(4),
+                claude_code: ClaudeCodeView::NotFound,
+            },
+        },
+        now,
+        |_| true,
+    );
+    let (mut core, whole, _) = live_rows();
+    let show = |core: &mut Core<TextEngine>, view, removal, attempt| {
+        let mut next = saved_key_projection(attempt);
+        let key = next.inline.as_mut().unwrap();
+        key.view = view;
+        key.removal = removal;
+        next.rows = model.rows(now);
+        NEXT.set(Some(next));
+        press(core, whole)
+    };
+    let button = |items: &[MountItem], name: &str| {
+        items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::ViewProps { id, props }
+                    if props.accessibility.label.as_deref() == Some(name) =>
+                {
+                    Some(*id)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing {name}"))
+    };
+    let refusal = "Couldn’t verify this key. Try again.";
+    let items = show(
+        &mut core,
+        initial,
+        Removal::None,
+        Some((1, KeyCheckOutcome::Unverified)),
+    );
+    assert!(says(&items, refusal));
+    if check {
+        press(
+            &mut core,
+            button(&items, "Anthropic API key, Check connection"),
+        );
+    } else {
+        let disconnect = button(&items, "Anthropic API key, Disconnect");
+        let question = press(&mut core, disconnect);
+        assert!(says(
+            &press(&mut core, button(&question, "Cancel")),
+            refusal
+        ));
+        assert_eq!(PRESSED.take(), []);
+        let question = press(&mut core, disconnect);
+        press(&mut core, button(&question, "Disconnect"));
+    }
+    assert!(matches!(PRESSED.take().as_slice(), [a] if a.kind() == kind));
+    let steps = if check {
+        [
+            (KeyView::Checking, Removal::None, "Checking key"),
+            (KeyView::Ready, Removal::None, "Verified"),
+        ]
+    } else {
+        [
+            (KeyView::Checking, Removal::Waiting, "Removing key"),
+            (
+                KeyView::Checking,
+                Removal::Retry,
+                "Couldn't confirm the disconnect. Try again.",
+            ),
+        ]
+    };
+    for (view, removal, expected) in steps {
+        let items = show(&mut core, view, removal, None);
+        assert!(says(&items, expected), "{expected}");
+        assert!(!says(&items, refusal));
+    }
+}
+
+#[test]
+fn verified_is_announced_only_on_the_transition_from_checking_to_ready() {
+    use crate::platform::shell::connections::KeyAccess;
+    use kumochi_protocol::message::KeyCheckOutcome;
+    NEXT.set(Some(saved_key_projection(None)));
+    let (mut core, whole, items) = live_rows();
+    let polite = |node| {
+        items.iter().any(|item| matches!(item,
+        MountItem::ViewProps { id, props }
+            if *id == node && props.accessibility.live_region == nsh_core::LiveRegion::Polite
+    ))
+    };
+    let node = items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Text { id, text, .. } if text.text.is_empty() && polite(*id) => Some(*id),
+            _ => None,
+        })
+        .expect("the key row mounts its empty announcement text before checking");
+    let mut show = |view, revision, attempt| {
+        let mut next = saved_key_projection(attempt);
+        let key = next.inline.as_mut().unwrap();
+        key.view = view;
+        key.revision = Some(revision);
+        if matches!(
+            attempt,
+            Some((_, KeyCheckOutcome::Checked | KeyCheckOutcome::ReadyToSubmit))
+        ) {
+            key.access = KeyAccess::Checking;
+        }
+        NEXT.set(Some(next));
+        press(&mut core, whole)
+            .into_iter()
+            .filter_map(|item| match item {
+                MountItem::Text { id, text, .. } if id == node && !text.text.is_empty() => {
+                    Some(text.text.clone())
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let silent: [&str; 0] = [];
+    assert_eq!(show(KeyView::Ready, 4, None), silent);
+    assert_eq!(show(KeyView::Checking, 4, None), ["Checking key"]);
+    assert_eq!(show(KeyView::Checking, 4, None), silent);
+    assert_eq!(show(KeyView::Ready, 4, None), ["Verified"]);
+    assert_eq!(show(KeyView::Ready, 4, None), silent);
+    assert_eq!(
+        show(KeyView::Ready, 4, Some((1, KeyCheckOutcome::ReadyToSubmit))),
+        ["Checking key"]
+    );
+    assert_eq!(show(KeyView::Ready, 4, None), silent);
+    let saving = Some((2, KeyCheckOutcome::Checked));
+    assert_eq!(show(KeyView::Checking, 4, saving), ["Checking key"]);
+    assert_eq!(show(KeyView::Ready, 5, saving), silent);
+    assert_eq!(show(KeyView::Ready, 5, None), ["Verified"]);
+    assert_eq!(show(KeyView::Ready, 5, None), silent);
+    let refused = Some((3, KeyCheckOutcome::Unverified));
+    assert_eq!(
+        show(KeyView::Ready, 5, refused),
+        ["Couldn’t verify this key. Try again."]
+    );
+    assert_eq!(show(KeyView::Ready, 5, refused), silent);
+}
+
+#[test]
+fn a_failed_replacement_keeps_the_reason_instead_of_restoring_the_saved_placeholder() {
     use kumochi_protocol::message::{
         KeyCheckFailure,
         KeyCheckOutcome::{Failed, ReadyToSubmit, Rejected, Unverified},
@@ -512,17 +768,7 @@ fn a_failed_replacement_restores_the_saved_placeholder_ten_seconds_after_the_las
     use std::time::{Duration, SystemTime};
     let clock = nsh_core::time::Clock::manual(SystemTime::UNIX_EPOCH);
     let _entered = clock.enter();
-    let mut core = Core::new(TextEngine::default(), Size::new(Points(332.), Points(900.)));
-    core.set_tokens(crate::ui::theme::tokens().unwrap());
-    core.mount_root(&Root::new::<LiveRows>(|| ()));
-    let initial = core.commit().unwrap().items;
-    let whole = initial
-        .iter()
-        .find_map(|item| match item {
-            MountItem::Create { id, .. } if core.listens(*id, EventKind::Press) => Some(*id),
-            _ => None,
-        })
-        .unwrap();
+    let (mut core, whole, _) = live_rows();
     let publish = |core: &mut Core<TextEngine>, attempt| {
         NEXT.set(Some(saved_key_projection(attempt)));
         assert!(core.component_event(
@@ -566,7 +812,7 @@ fn a_failed_replacement_restores_the_saved_placeholder_ten_seconds_after_the_las
     }
     clock.advance_to(clock.now() + Duration::from_secs(1));
     core.run_component_tasks();
-    assert!(dots(&core.commit().unwrap().items));
+    assert!(!dots(&core.commit().map_or_default(|batch| batch.items)));
     let retry = "Couldn’t verify this key. Try again.";
     for (id, outcome, expected) in [
         (
@@ -587,12 +833,26 @@ fn a_failed_replacement_restores_the_saved_placeholder_ten_seconds_after_the_las
         core.run_component_tasks();
         clock.advance_to(clock.now() + Duration::from_secs(10));
         core.run_component_tasks();
-        assert!(dots(&core.commit().unwrap().items));
+        assert!(!dots(&core.commit().map_or_default(|batch| batch.items)));
         publish(&mut core, None);
         let admission = std::sync::Arc::new(());
         SESSION.set(Some(Admission(std::sync::Arc::downgrade(&admission))));
-        assert!(!says(&publish(&mut core, Some((id, outcome))), expected));
+        assert!(says(&publish(&mut core, Some((id, outcome))), expected));
     }
+    let mut offline = saved_key_projection(Some((6, Unverified)));
+    offline.inline.as_mut().unwrap().access =
+        crate::platform::shell::connections::KeyAccess::Unavailable;
+    NEXT.set(Some(offline));
+    assert!(core.component_event(
+        whole,
+        EventKind::Press,
+        &nsh_core::EventPayload::Press(nsh_core::PressEvent::default())
+    ));
+    assert!(says(
+        &core.commit().unwrap().items,
+        "Kumochi can't accept a key right now."
+    ));
+    assert!(says(&publish(&mut core, None), "Verified"));
 }
 
 #[test]
@@ -603,6 +863,7 @@ fn a_failed_native_clear_replaces_the_dead_input_and_explains_the_loss() {
     core.set_tokens(crate::ui::theme::tokens().unwrap());
     GIVEN.set(Some((Mode::Settings, KeyView::Ready)));
     INLINE.set(Some(Inline {
+        access: crate::platform::shell::connections::KeyAccess::Editable,
         removal: Removal::None,
         failure: None,
         view: KeyView::Ready,
@@ -689,10 +950,14 @@ fn removal_and_retry_override_the_saved_key_even_while_the_model_says_checking()
             _ => None,
         })
         .unwrap();
-    for notice in ["Removing key", "Removal not confirmed — retry"] {
+    for notice in [
+        "Removing key",
+        "Couldn't confirm the disconnect. Try again.",
+    ] {
         NEXT.set(Some(Projection {
             rows: model.rows(now),
             inline: Some(Inline {
+                access: crate::platform::shell::connections::KeyAccess::Editable,
                 removal: model.key_paste().removal(),
                 failure: model.key_paste().failure(),
                 view: model.key_paste().view().unwrap(),
@@ -735,6 +1000,7 @@ fn removal_and_retry_override_the_saved_key_even_while_the_model_says_checking()
 fn a_rows_buttons_stay_while_the_row_says_something_else() {
     use crate::platform::shell::connections::Inline;
     let typed = Inline {
+        access: crate::platform::shell::connections::KeyAccess::Editable,
         removal: Removal::None,
         failure: None,
         view: KeyView::Missing,
@@ -1041,6 +1307,7 @@ fn checked_rows() -> [CheckedRow; 4] {
     };
     let refused = || key(KeyView::Rejected(KeyRejection::Credit));
     let typed = Inline {
+        access: crate::platform::shell::connections::KeyAccess::Editable,
         removal: Removal::None,
         failure: None,
         view: KeyView::Missing,

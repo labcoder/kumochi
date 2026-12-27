@@ -3,9 +3,6 @@
 //! The library holds everything; `main.rs` only starts it, so integration tests can reach the
 //! platform code.
 
-#[cfg(all(feature = "key-submission-acceptance", not(debug_assertions)))]
-compile_error!("key submission acceptance is a debug-only route");
-
 pub mod bridge;
 mod config;
 pub mod connections;

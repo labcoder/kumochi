@@ -289,6 +289,13 @@ impl KeyPaste {
     pub(crate) fn unknown_save(&mut self) {
         self.failure = Some(PasteFailure::Unconfirmed);
     }
+
+    pub(crate) fn clear_offline(&mut self) {
+        if self.failure == Some(PasteFailure::Offline) {
+            self.failure = None;
+        }
+    }
+
     pub fn removal(&self) -> Removal {
         match self.removal {
             None => Removal::None,

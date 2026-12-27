@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use kumochi_protocol::key_submission::{Binding, Error, FRAME_LEN, draft_region};
 use kumochi_protocol::message::{
     ConnectionOp as Op, ControlToBrain, KeyCheckFailure, KeyCheckOutcome as Outcome, KeyRejection,
+    KeyView,
 };
 use zeroize::Zeroizing;
 
@@ -35,12 +36,17 @@ impl fmt::Debug for Lent {
     }
 }
 
-#[derive(Debug)]
 pub enum Taken {
     Draft(Lent, usize),
     TooLong(Lent),
     Refused(Lent),
     Lost,
+}
+
+impl fmt::Debug for Taken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Taken(***)")
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -57,7 +63,10 @@ impl Ticket {
 
 #[derive(Clone, Copy, Debug)]
 pub struct EntryView {
+    pub enabled: bool,
     pub available: bool,
+    pub cancellable: bool,
+    pub failure: Option<PasteFailure>,
     pub deadline: Option<Instant>,
     pub outcome: Option<(u64, Outcome)>,
 }
@@ -140,10 +149,12 @@ impl Check {
 }
 
 pub(super) struct KeyEntry {
-    enabled: bool,
+    pub(super) enabled: bool,
+    pub(super) check_offline: bool,
     admitted: Option<u64>,
     check: Option<Box<Check>>,
     outcome: Option<(u64, Outcome)>,
+    interrupted: Option<u64>,
     recovery: Option<(u64, Option<u64>)>,
     reconnect: bool,
 }
@@ -152,9 +163,11 @@ impl Default for KeyEntry {
     fn default() -> Self {
         Self {
             enabled: KeySealer::ENABLED,
+            check_offline: false,
             admitted: None,
             check: None,
             outcome: None,
+            interrupted: None,
             recovery: None,
             reconnect: false,
         }
@@ -180,7 +193,13 @@ impl Connections {
             .recovery
             .filter(|_| entry.reconnect || self.key.reconciling());
         EntryView {
+            enabled: entry.enabled,
             available: entry.enabled && self.session.is_some() && entry.admitted == self.session,
+            cancellable: entry.check.as_ref().is_some_and(|c| !c.saving()),
+            failure: entry
+                .check_offline
+                .then_some(PasteFailure::Offline)
+                .or(self.key.failure()),
             deadline: entry.check.as_ref().map(|c| c.by),
             outcome: recovering
                 .map(|(request, _)| (request, Outcome::Failed(KeyCheckFailure::Unknown)))
@@ -212,7 +231,10 @@ impl Connections {
             SavedKey::Unknown => return None,
         };
         let request = self.key.next_request()?;
+        self.key.clear_offline();
         let entry = &mut self.entry;
+        entry.check_offline = false;
+        entry.interrupted = None;
         let permit = Arc::new(());
         let ticket = Ticket {
             attempt: Arc::downgrade(&permit),
@@ -259,7 +281,31 @@ impl Connections {
         }
     }
 
+    pub fn interrupt_key(&mut self, ticket: &Ticket) {
+        if let Some(c) = self
+            .entry
+            .check
+            .as_ref()
+            .filter(|c| c.owns(ticket) && !c.saving())
+        {
+            self.entry.interrupted = Some(c.request);
+            self.retire_entry_check();
+        }
+    }
+
+    pub(super) fn resume_key_notice(&mut self) {
+        if let Some(request) = self.entry.interrupted.take() {
+            self.entry.outcome = Some((request, Outcome::Unverified));
+        }
+    }
+
     pub fn retire_key(&mut self) {
+        self.entry.interrupted = None;
+        self.retire_entry_check();
+    }
+
+    pub(super) fn retire_entry_check(&mut self) {
+        self.entry.check_offline = false;
         if let Some(c) = self.entry.check.take_if(|c| !c.saving()) {
             c.cancel();
         }
@@ -280,6 +326,7 @@ impl Connections {
     }
 
     pub(super) fn entry_disconnected(&mut self) {
+        self.entry.check_offline = false;
         self.entry.admitted = None;
         if !matches!(
             self.entry.outcome,
@@ -322,9 +369,14 @@ impl Connections {
     pub(super) fn entry_snapshot(
         &mut self,
         revision: Option<u64>,
+        previous: Option<KeyView>,
         send: impl FnOnce(ControlToBrain) -> bool,
     ) {
-        if std::mem::take(&mut self.entry.reconnect) && self.entry_retry() {
+        self.entry.check_offline = false;
+        let settled = previous == Some(KeyView::Checking) && self.key.view() != previous;
+        if (std::mem::take(&mut self.entry.reconnect) || settled && self.entry.recovery.is_some())
+            && self.entry_retry()
+        {
             self.key.check(|op| send(ControlToBrain::Connection(op)));
         }
         if let Some(c) = self.entry.check.as_mut() {

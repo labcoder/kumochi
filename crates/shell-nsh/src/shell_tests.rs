@@ -1067,8 +1067,6 @@ pub(super) fn owed(shell: &mut Shell) -> Vec<String> {
             Owed::Next(Next::PickImage { .. }) => "pick image".to_owned(),
             Owed::Next(Next::SealImages(_)) => "seal images".to_owned(),
             Owed::Next(Next::CopyConnectionCode(_)) => "copy connection code".to_owned(),
-            Owed::Next(Next::ReadKey(_)) => "read key".to_owned(),
-            Owed::Next(Next::WriteKey(_)) => "write key".to_owned(),
             Owed::Next(Next::Microphone(_)) => "microphone settings".to_owned(),
             Owed::Next(Next::Document(document)) => format!("open {document:?}"),
             Owed::Next(Next::Login(change)) => format!("login {change:?}"),

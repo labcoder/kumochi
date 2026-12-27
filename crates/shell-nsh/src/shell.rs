@@ -602,6 +602,7 @@ impl Shell {
     }
 
     fn end(&mut self, act: Act) -> Option<Act> {
+        self.connections.retire_key();
         self.voice.quit();
         self.images_quit();
         self.hold_quit();

@@ -309,6 +309,7 @@ async fn keyed(scratch: &Scratch) -> (Accounts, FakeStore, Scripted) {
         requests.clone(),
         8,
     );
+    account.connections.replacement.mode = super::super::replacement::KeyEntryMode::Legacy;
     settle(&mut account).await;
     account.connections.stage_session(Some(1));
     (account, store, requests)
@@ -504,6 +505,7 @@ async fn failed_first_paste_updates_the_reconnected_shell_without_an_old_receipt
         peer.clone(),
         1,
     );
+    account.connections.replacement.mode = super::super::replacement::KeyEntryMode::Legacy;
     account.connections.stage_session(Some(1));
     assert_eq!(
         account.connections.connected(),
@@ -621,6 +623,15 @@ async fn a_silent_local_read_releases_recovery_and_its_late_key_cannot_win() {
     );
     assert!(account.connections.granted());
     assert_eq!(account.connections.unread(), None);
+    assert_eq!(
+        account.connection_event(ConnectionEvent::Loaded {
+            generation: account.connections.generation,
+            result: (None, Ok(None)),
+        }),
+        [],
+        "expiry alone must retire the read, even before retry advances the generation"
+    );
+    assert!(account.connections.granted());
     assert_eq!(account.connection_event(check(3)), [checking()]);
     assert_eq!(account.handle(late), []);
     assert!(account.connections.read.is_none());
@@ -854,6 +865,7 @@ async fn removal_confirmed_on_the_next_link_cannot_delete_an_earlier_links_adopt
         peer(EMPTY_CATALOG),
         8,
     );
+    account.connections.replacement.mode = super::super::replacement::KeyEntryMode::Legacy;
     settle(&mut account).await;
     account.connections.stage_session(Some(1));
     let replacement = "sk-ant-api123456";

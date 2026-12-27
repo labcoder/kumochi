@@ -496,10 +496,10 @@ Admission and failure preserve the working key and catalog; only a committed
 replacement starts its catalog check. The shell link emits both replies as
 generation-tagged KeyStage events for the separate Accounts paste consumer.
 
-### Dormant private submission layout
+### Private submission layout
 
 `protocol::key_submission` defines a fixed, 2,096-byte body, which is not a pipe message,
-tap record or encryption scheme. No shipping pair uses it while verified entry is off. The first 48
+tap record or encryption scheme. The first 48
 bytes are `ANTHSUB` and version byte 1, the negotiated `IssueSession` incarnation
 and epoch, request number (three little-endian `u64`s), target byte and little-endian
 `u64` revision (0/zero for missing, 1/nonzero for present), little-endian `u16` key
@@ -520,14 +520,14 @@ the length, binding and key length, and zeroes the rest. Any refusal leaves the 
 frame zeroed. The first byte of the packed, unsealed body is `A`. It is not a
 `ControlToBrain` tag, so that body read as a control frame fails to decode.
 
-The dormant shell control writer accepts a submission marker only with one matching
+The shell control writer accepts a submission marker only with one matching
 private frame in that connection's outbox. The public control senders reject bare markers.
 Queue refusal drops the frame. The writer takes it out of the slot before I/O, then writes
 the marker and the whole frame in order, without reading another command between them.
 Cancel follows both. Each write uses the same absolute deadline, 30 seconds from queuing
 Begin; it does not change the reader's timeout. A missing frame, short write, error or
 expiry breaks the connection. The frame is wiped on drop, including on teardown.
-The [Windows adapter](accounts.md) is dormant. It protects only the 2,096-byte body,
+The [Windows adapter](accounts.md) protects only the 2,096-byte body,
 not the four-byte length. The reader must receive the entire body before opening it.
 An incomplete body ends the pair. A complete body for a different request fails the
 binding check and can't start a provider check.
@@ -539,10 +539,10 @@ reader wipes each range as it hands it out and clears any remainder on refusal o
 drop. These are application buffers, not a guarantee of erasure of system or
 compiler copies. Both processes check [submission admission](accounts.md) independently.
 
-### Dormant key check controls
+### Key check controls
 
-These tags let a typed key be checked before anything is saved (OSC-1755). No production shell
-sends them yet. Each carries metadata only; the tap records just the op name, with no
+NativeShell uses these controls to check a key before saving it.
+Each carries metadata only; the tap records just the op name, with no
 length or payload.
 
 - `BeginAnthropicKeyCheck { request, target }` starts an attempt against the saved
@@ -562,8 +562,8 @@ length or payload.
   `PairUnsupported` is standing: the connection can't carry a key, and retrying on it
   can't help. Each `Failed` kind can pass.
 
-The shipped build keeps key entry `Legacy`: the brain answers every Begin with
-`Failed(Unavailable)`, and Commit and Cancel find no attempt.
+The shipped build uses `Verified`. No eligible pair means no submission, never a staging
+fallback. In `Legacy` tests the brain answers Begin with `Failed(Unavailable)`.
 
 ## Transport
 
@@ -1351,16 +1351,14 @@ database row or a pending shell turn.
 | `AnthropicKeyStage` | Control, brain to shell | the request number and a one-use plan or closed refusal |
 | `AnthropicKeyStageDone` | Control, brain to shell | the plan id and committed-adoption outcome; success does not imply the key is still current after a later Remove |
 
-- No key, token or anything Claude Code printed crosses the pipe. The shell stages a pasted key
-  in Credential Manager using a brain-issued plan, then sends its id in
-  `AnthropicKeyStaged`; the brain validates and adopts it at fresh names.
+- No key appears in an ordinary control message. Verified entry uses the
+  [protected private frame](#private-submission-layout); the old shell stages a pasted key
+  in Credential Manager and sends its plan id. No Claude Code token or output crosses the pipe.
 - Every reason is a closed enum: a refused key's `KeyRejection`, an `Unsupported` install. A
   launch that didn't start correctly is the one `ClaudeCodeView::Failed`, with no detail. A `ClaudeVersion` is three 16-bit numbers.
 - `Warm`, `Connections` and the fieldless connection ops are on the tap's
   content-free list. Staging ops and both paste replies redact their payloads.
 - A `ModelChoice` names its `ConnectionKind`; one saved before Claude existed reads as `ChatGpt`.
-- The staging writer and link reply seam are available; the Settings paste
-  caller and its clipboard lifecycle land separately.
 
 ## Scenes and recovery
 

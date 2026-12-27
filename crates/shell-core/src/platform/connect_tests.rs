@@ -5,6 +5,33 @@ use super::gate::gate_server;
 use super::*;
 
 #[test]
+fn only_the_checked_control_connector_admits_a_same_logon_key() {
+    use super::detached::{Server, open_for};
+    use crate::platform::key_sealer::KeySealer;
+    let pid = std::process::id();
+    let name = format!(
+        r"\\.\pipe\{}-test-key-control-{pid}",
+        kumochi_protocol::constants::OBJECT_PREFIX
+    );
+    let brain = std::env::current_exe().unwrap();
+    for (server, expected) in [
+        (Server::Ordinary, false),
+        (Server::Gate(pid), false),
+        (
+            Server::Control,
+            kumochi_protocol::constants::VERIFIED_KEY_ENTRY,
+        ),
+    ] {
+        let _server = crate::platform::windows::pipe::test_server(&name).unwrap();
+        let client = open_for(&name, &brain, None, server).unwrap();
+        assert_eq!(
+            KeySealer::admitted(&std::sync::Arc::new(client)).is_some(),
+            expected
+        );
+    }
+}
+
+#[test]
 fn scoped_gate_rejects_a_different_server_even_with_the_right_image() {
     let pid = std::process::id();
     for (_server, client) in probe_legs("scoped-gate") {

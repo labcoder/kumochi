@@ -201,10 +201,10 @@ fn only_the_live_bound_control_leg_can_protect_a_submission() {
         let sealer = KeySealer::admitted(&control);
         assert_eq!(
             sealer.is_some(),
-            cfg!(debug_assertions)
-                && cfg!(feature = "first-light")
-                && cfg!(feature = "key-submission-acceptance")
-                && ProductIdentity::ACTIVE == ProductIdentity::DEV
+            matches!(
+                ProductIdentity::ACTIVE,
+                ProductIdentity::DEV | ProductIdentity::RELEASE
+            )
         );
         let mut body = [1; kumochi_protocol::key_submission::BODY_LEN];
         if let Some(ref sealer) = sealer {

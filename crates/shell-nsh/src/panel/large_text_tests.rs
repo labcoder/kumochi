@@ -190,6 +190,7 @@ fn settings() -> Settings {
     settings.connections.set(Projection {
         rows: rows(),
         inline: other.then_some(Inline {
+            access: crate::platform::shell::connections::KeyAccess::Editable,
             removal: kumochi_shell_core::key_paste::Removal::None,
             failure: None,
             view: KeyView::Missing,
