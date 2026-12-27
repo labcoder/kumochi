@@ -2997,6 +2997,95 @@ fn a_model_focus_ring_clears_the_other_models_heading() {
 /// The suggested models come first by their own names, the best one marked, and each says what is
 /// written under it. One the server doesn't list can't be picked, and a pick keeps every radio.
 #[test]
+fn the_ollama_download_keeps_its_keyboard_control_through_progress_and_retry() {
+    use kumochi_protocol::message::{OllamaCatalog, OllamaFile, OllamaModel, PullState};
+    use kumochi_shell_core::settings::Download;
+
+    let model = OllamaModel::Light;
+    for scale in [1.0, 2.0] {
+        let mut page = Saving::open(Section::Models, 520.0, scale);
+        let show = |page: &mut Saving, state: Option<PullState>| {
+            let local = LocalSection {
+                typed: LoopbackAddress::OLLAMA.to_string(),
+                suggested: vec![LocalSuggestion {
+                    tier: LocalTier::Light,
+                    best: true,
+                    memory: Memory::Unknown,
+                    row: None,
+                }],
+                ollama: Some(OllamaCatalog::Ready([OllamaFile::Missing; 2])),
+                download: state.map(|state| Download {
+                    model,
+                    job: 7,
+                    state,
+                    cancelling: false,
+                }),
+                ..LocalSection::default()
+            };
+            page.show(move |s| s.local = Some(Arc::new(local)));
+        };
+        show(&mut page, None);
+        let name = |verb: &str| format!("LFM3-VL 2B · Recommended, {verb}");
+        let button = page.named(AccessibilityRole::Button, &name("Download")).0;
+        let check = |page: &Saving, verb: &str| {
+            let said = page.page.items.iter().rev().find_map(|item| match item {
+                MountItem::AccessibilityLabel { id, label } if *id == button => {
+                    Some(label.as_deref())
+                }
+                MountItem::ViewProps { id, props } if *id == button => {
+                    Some(props.accessibility.label.as_deref())
+                }
+                _ => None,
+            });
+            assert_eq!(said.flatten(), Some(name(verb).as_str()));
+        };
+        assert!(
+            page.words()
+                .iter()
+                .any(|line| line.contains("About 1.5 GB"))
+        );
+        page.focus(button);
+        assert_eq!(page.press_local(button), [LocalPress::Download(model)]);
+        show(&mut page, Some(PullState::Downloading(750_000_000)));
+        check(&page, "Cancel");
+        let words = page.words();
+        assert!(words.iter().any(|line| line.contains("50%")), "{words:?}");
+        assert!(words.contains(&catalog().with_app(Text::OllamaKeepOpen)));
+        assert_eq!(page.press_local(button), [LocalPress::Cancel(7)]);
+        show(&mut page, Some(PullState::Cancelled));
+        check(&page, "Retry");
+        assert_eq!(page.press_local(button), [LocalPress::Download(model)]);
+        let faults = page.page.faults();
+        assert!(faults.is_empty(), "{faults:?}");
+        show(&mut page, Some(PullState::Finished));
+        page.show(move |s| {
+            let local = Arc::make_mut(s.local.as_mut().unwrap());
+            local.use_for_chat = Some(model);
+            local.ollama = Some(OllamaCatalog::Ready([
+                OllamaFile::Known,
+                OllamaFile::Missing,
+            ]));
+            let id = LocalModelId::new(model.tag()).unwrap();
+            local.suggested[0].row = Some(LocalRow {
+                address: LoopbackAddress::OLLAMA,
+                name: id.shown(),
+                model: id,
+                chosen: false,
+                blocked: false,
+                missing: false,
+                tier: Some(model.tier()),
+                notes: vec![],
+            });
+        });
+        check(&page, "Use for Chat");
+        assert_eq!(page.press_local(button), [LocalPress::UseForChat(model)]);
+        assert!(page.page.bounds(button).is_some(), "wait for Ready");
+        page.show(move |s| Arc::make_mut(s.local.as_mut().unwrap()).chat_ready = Some(model));
+        assert!(page.page.bounds(button).is_none(), "left Settings");
+    }
+}
+
+#[test]
 fn the_suggested_models_are_picked_by_name() {
     let row = |chosen| {
         let mut rows = local_rows(chosen);

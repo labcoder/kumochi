@@ -11,7 +11,7 @@ use kumochi_shell_core::strings::Text;
 use nsh_base::collapsible;
 use nsh_core::element::{
     Accessible, Element as _, ElementRef, IntoElement, ParentElement, SharedString, Signal, Styled,
-    computed, element_ref, open_url, px, reduce_motion, signal, spawn, view, when,
+    computed, element_ref, px, reduce_motion, signal, view, when,
 };
 use nsh_core::{LiveRegion, RevealOptions, ScrollAlignment};
 
@@ -114,14 +114,7 @@ pub(super) fn content(
     });
     let failed = computed(move || screen.with(|screen| screen.about.failed));
     let link_failed = signal(false);
-    let web = move |label: Text, url: &'static str| {
-        action(
-            catalog().get(label),
-            Kind::Link,
-            || false,
-            move || launch(url, link_failed),
-        )
-    };
+    let web = move |label, url| super::web(label, url, link_failed);
     let open = press.clone();
     view()
         .items_center()
@@ -168,16 +161,6 @@ pub(super) fn content(
                 })
             })
         }))
-}
-
-fn launch(url: impl Into<String>, failed: Signal<bool>) {
-    failed.set(false);
-    let opened = open_url(url);
-    drop(spawn(async move {
-        if !opened.await {
-            failed.set(true);
-        }
-    }));
 }
 
 fn draft(details: &str) -> String {
@@ -228,7 +211,7 @@ fn report(
                 send.clone(),
                 Kind::Secondary,
                 || false,
-                move || launch(url.clone(), failed),
+                move || super::launch(url.clone(), failed),
             )
             .element_ref(&target)
             .accessibility_label(send)

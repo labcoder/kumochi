@@ -22,6 +22,7 @@ mod error;
 mod github;
 mod issues;
 mod local;
+mod ollama;
 mod pages;
 mod scenes;
 #[macro_use]
@@ -61,6 +62,7 @@ pub use local::{
     LocalModelList, LocalModelRow, LocalServer, LocalServerState, LocalServerView, LoopbackAddress,
     LoopbackError,
 };
+pub use ollama::{OllamaCatalog, OllamaFile, OllamaModel, OllamaReply, OllamaRequest, PullState};
 pub use pages::{
     DeliveryProof, EventId, FallbackReason, HistoryFailure, HistoryFailureCause,
     MAX_LAST_LINE_BYTES, PageEvent, PageEventKind, PageOf, RepeatHow, TaskCounts, TaskEdge,
@@ -795,6 +797,8 @@ pub enum ControlToBrain {
         /// The run.
         run: RunId,
     },
+    /// A download at Ollama's usual address. Appended.
+    Ollama(OllamaRequest),
 }
 
 /// The requested change to the local Settings audition.
@@ -1204,6 +1208,8 @@ pub enum ControlToShell {
         /// The run, still live when this was sent.
         run: RunId,
     },
+    /// What the local Ollama lists, or progress of one download. Appended.
+    Ollama(OllamaReply),
 }
 
 /// What a screen hold carried into its turn. A picture (`Attached`, `Screen`) is told only once a

@@ -67,10 +67,14 @@ impl Host {
     /// Presses, and gives what was sent for it.
     fn press(&mut self, press: LocalPress) -> Vec<SettingsOp> {
         let sent = &self.sent;
-        self.settings.press_local(press, |op| {
-            sent.borrow_mut().push(op);
-            true
-        });
+        self.settings.press_local(
+            press,
+            |op| {
+                sent.borrow_mut().push(op);
+                true
+            },
+            |_| panic!("unexpected download"),
+        );
         self.sent.take()
     }
 
@@ -115,6 +119,139 @@ impl Host {
 
 const fn says(text: Text) -> LocalStatus {
     LocalStatus::Text(text)
+}
+
+#[test]
+fn ollama_discovery_happens_once_and_never_replaces_an_edit_or_saved_server() {
+    let mut host = Host::new();
+    assert_eq!(
+        host.press(LocalPress::Discover),
+        [SettingsOp::ListLocalModels(address(AT))]
+    );
+    assert_eq!(host.status(), Some(says(Text::OllamaLooking)));
+    host.answered();
+    host.settings
+        .set_local_models(address(AT), Err(ErrorKey::LocalNotAnswering.into()));
+    assert_eq!(host.status(), Some(says(Text::OllamaInstall)));
+    assert_eq!(host.press(LocalPress::Discover), []);
+    host.typed("");
+    assert_eq!(host.press(LocalPress::Discover), []);
+    assert_eq!(host.section().typed, "");
+    let mut saved = Host::new();
+    saved.told(server("mine", true), LocalServerState::Checking);
+    assert_eq!(saved.press(LocalPress::Discover), []);
+}
+
+#[test]
+fn ollama_retries_have_new_jobs_and_only_a_relisted_local_file_can_be_used_for_chat() {
+    use OllamaFile::{Missing, Untried};
+    use kumochi_protocol::message::{ConnectionKind, Effort, ModelChoice, ModelInfo, ModelSlug};
+
+    let mut host = Host::new();
+    let file = OllamaModel::Light;
+    let request = |host: &mut Host, press| {
+        let message = std::cell::Cell::new(None);
+        host.settings.press_local(
+            press,
+            |_| panic!("unexpected save"),
+            |sent| {
+                message.set(Some(sent));
+                true
+            },
+        );
+        message.get()
+    };
+    let answer = |host: &mut Host, reply| {
+        host.settings.ollama_reply(reply, |op| {
+            host.sent.borrow_mut().push(op);
+            true
+        });
+        host.sent.take()
+    };
+    let pull = LocalPress::Download(file);
+    let read = SettingsOp::ListLocalModels(address(AT));
+    assert_eq!(
+        host.press(LocalPress::Discover),
+        std::slice::from_ref(&read)
+    );
+    assert_eq!(request(&mut host, pull.clone()), None);
+    host.answered();
+    let empty = OllamaReply::List(list(&[]), OllamaCatalog::Ready([Missing; 2]));
+    assert_eq!(answer(&mut host, empty), []);
+    assert_eq!(
+        request(&mut host, LocalPress::Download(OllamaModel::Balanced)),
+        None
+    );
+    assert_eq!(
+        request(&mut host, pull.clone()),
+        Some(OllamaRequest::Pull(1, file))
+    );
+    assert_eq!(request(&mut host, pull.clone()), None);
+    assert_eq!(host.press(LocalPress::Find), []);
+    assert_eq!(request(&mut host, LocalPress::Cancel(2)), None);
+    assert_eq!(
+        request(&mut host, LocalPress::Cancel(1)),
+        Some(OllamaRequest::Cancel(1))
+    );
+    assert_eq!(
+        answer(&mut host, OllamaReply::Progress(1, PullState::Cancelled)),
+        []
+    );
+    assert_eq!(request(&mut host, pull), Some(OllamaRequest::Pull(2, file)));
+    assert_eq!(
+        answer(&mut host, OllamaReply::Progress(1, PullState::Finished)),
+        []
+    );
+    assert!(host.section().downloading());
+    assert_eq!(
+        answer(&mut host, OllamaReply::Progress(2, PullState::Finished)),
+        [read]
+    );
+    let use_it = LocalPress::UseForChat(file);
+    assert_eq!(host.press(use_it.clone()), []);
+    host.answered();
+    let mut models = list(&[file.tag()]);
+    models.rows[0].tier = Some(Light);
+    let files = OllamaCatalog::Ready([Untried, Missing]);
+    models.rows[0].remote = true;
+    answer(&mut host, OllamaReply::List(models.clone(), files));
+    assert_eq!(host.press(use_it.clone()), []);
+    host.press(LocalPress::Find);
+    host.answered();
+    models.rows[0].remote = false;
+    answer(&mut host, OllamaReply::List(models, files));
+    assert!(
+        host.section().suggested[0]
+            .notes()
+            .any(|t| t == Text::OllamaUntried)
+    );
+    let model = ModelInfo {
+        slug: ModelSlug::new("local").unwrap(),
+        display_name: id(file.tag()).shown(),
+        supported_efforts: None,
+    };
+    host.settings
+        .set_models(ConnectionKind::ChatGpt, vec![model.clone()]);
+    assert_eq!(host.press(use_it.clone()), []);
+    host.settings.set_models(ConnectionKind::ChatGpt, vec![]);
+    let saved = server(file.tag(), false);
+    assert_eq!(
+        host.press(use_it),
+        [SettingsOp::SetLocalServer(Some(saved.clone()))]
+    );
+    host.answered();
+    host.told(saved, LocalServerState::Ready { pictures: true });
+    let mut view = view("Kumo", None);
+    view.default_model = Some(ModelChoice {
+        model: model.slug.clone(),
+        connection: ConnectionKind::LocalChat,
+        effort: Effort::Low,
+    });
+    host.settings.receive(Some(1), 1, view, Update::Unsolicited);
+    assert_eq!(host.section().chat_ready, None);
+    host.settings
+        .set_models(ConnectionKind::LocalChat, vec![model]);
+    assert_eq!(host.section().chat_ready, Some(file));
 }
 
 /// Typing an address, finding its models and picking one saves that address and model, with no yes

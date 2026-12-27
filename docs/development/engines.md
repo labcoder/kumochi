@@ -826,19 +826,49 @@ along, for the shell to call `fitting` with. Settings › Models shows them
   model has run on a smaller one.
 - **The unified sizes** are guesses. No tier has run on a Mac.
 - **A server's model is one of the three by its exact name** (`LocalTier::named`), in any case: the
-  measured file's, its Hugging Face name, or a tag Ollama lists the same quantization under
-  (`gemma4:12b`, `lfm3-vl:2b`). That's the whole name, not the shortened one that's shown. The file
-  itself isn't compared. Ollama's own `inkling-2-mini` is a larger build, so it isn't Strong.
+  measured file's, its Hugging Face name, an explicit tag below or a short name
+  (`gemma4:12b`, `lfm3-vl:2b`). That's the whole name, not the shortened one that's shown. A tier
+  doesn't check the file. Ollama's own `inkling-2-mini` is a larger build, so it isn't Strong.
 - **Installed memory counts, not free memory**, so the offer doesn't change while another app uses
   some. With several cards the largest counts, never their sum. Memory that can't be read offers
   Light alone. Windows gives each card's dedicated memory through DXGI, and Apple silicon its one
   memory as `hw.memsize`. An Intel Mac's isn't read.
 
+### Downloads through Ollama
+
+`catalog::pull` only talks to `127.0.0.1:11434`. It needs both lists described below, the exact
+`Ollama is running` greeting at `/` and a release at `/api/version`. These identify an API, not
+a program. With an empty library [0.40.13](https://github.com/ollama/ollama/blob/v0.40.13/openai/openai.go#L509)
+can return `{"object":"list","data":null}`. Accept that for discovery only with an empty
+`/api/tags` list. The minimum for downloads, 0.40.13, is the higher of the two published `requires`
+values, not a tested minimum. The [pull API](https://docs.ollama.com/api/pull) takes a name, not
+a manifest digest. Only these two names can be requested:
+
+| Tag | Requires | Config and layers (bytes) | Manifest SHA-256 |
+|---|---|---:|---|
+| `lfm3-vl:2b-q4_K_M` | 0.40.13 | 1,478,634,721 | `00ca45bf65a5c626104a906ec9b5f4cd2f576387dbcdefdb150e88d0b3bd7b2e` |
+| `gemma4:12b-it-q4_K_M` | 0.30.9 | 8,021,618,941 | `6114515d63c17436a7c0417d82820ac65ad643e2806c5a3c89cb62846436ed0b` |
+
+The sizes and digests come from registry metadata. A changed or unknown digest says untried;
+it never prevents a local pick. The ordinary remote check and `:local` rule still apply.
+On a press, the brain checks fit, identity and absence again before `POST /api/pull` with
+`stream: true`. It never contacts the registry itself. Each NDJSON line has the catalog byte
+bound. For each layer count only increases in `completed`; the denominator is the catalog size.
+Coalesce updates, require final `success` and clean HTTP completion, then ask for the list again.
+Tests use a synthetic stream, not a recording.
+
+Closing Settings leaves the job in the brain. Cancel, loss of the connection, shutdown, an idle
+read or the whole-job deadline ends the request. Ollama owns partial files and other clients
+may share a transfer. Retry starts the same checks again. Error wording is best effort; neither
+server errors nor paths are sent to the shell.
+
 ### Which local models draw
 
 A local model is offered drawing only once it has passed the drawing test, because one that hasn't can
 leave out what it was asked for, or change a picture nobody asked it to. `DRAWS` in
-`crates/protocol/src/local_tier.rs` lists the ones that passed. Today that's `gemma4:12b` alone.
+`crates/protocol/src/local_tier.rs` lists `gemma4:12b` and `gemma4:12b-it-q4_K_M`. The explicit
+tag's whole manifest matches the scored Windows GGUF below. The short name is kept for existing
+setups; on Apple silicon it can instead select an untested MLX file (`c7597fc90b86…`).
 
 - **The name is matched exactly**, letter case included, against the id the server lists. Another tag
   or file of the same model isn't on the list, even one the table above counts as the same tier.
@@ -1245,7 +1275,8 @@ sequenceDiagram
   `/api/tags` for the address in Settings, saved or not, both within one 5 s deadline
   (`catalog::offers`). It saves nothing and leaves the saved server and its check alone. It's refused
   as `LocalOff` while `LOCAL_CHAT` is off. A newer request closes the one before it, and only the last
-  is answered, in `ControlToShell::LocalModels`, to the connection that asked.
+  is answered to the connection that asked. At Ollama's default address the same deadline includes
+  the extra identity checks above. A match gets `OllamaReply::List`, otherwise `ControlToShell::LocalModels`.
   - Each row has the server's exact id, the name to show for it, whether the list says it reads text
     alone, whether it runs on Ollama's servers, and which suggested model it is
     ([The local tiers](#the-local-tiers)). An id or a name prints only its length.
@@ -1254,8 +1285,8 @@ sequenceDiagram
     that answers `/api/tags`; one that refuses it with a 4xx, or whose answer isn't that list, marks
     no model. This is what was true when it was read, and each run still asks again.
   - At most 64 rows are sent, and fewer when long ids would fill the control pipe's 64 KiB frame. When
-    some are left out, `more` says so and the saved model comes first, then the suggested ones from the
-    strongest down.
+    some are left out, `more` says so and the saved model comes first, then the two download names
+    at Ollama's default address, then the suggested ones from the strongest down.
 - **Before each run.** A run's first build finds its server unasked (`Unbuilt::Unsized`) and builds
   nothing. The coordinator, once it has accepted that build, has the runtime ask
   (`Effect::SizeLocal`), and the answer (`LocalSized`) builds the run's request. Nothing keeps it past

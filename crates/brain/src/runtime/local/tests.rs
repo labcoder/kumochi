@@ -1383,6 +1383,71 @@ async fn read_out(brain: &mut Brain, link: &mut crate::runtime::Link<'_, '_>) {
 /// Settings reads a server's models without saving anything. A newer request closes the one before
 /// it, and only the last is answered, to the connection that made it. While the switch is off nothing is contacted.
 #[tokio::test]
+async fn only_the_matching_ollama_cancel_or_connection_loss_stops_a_stalled_job() {
+    use std::cell::{Cell, RefCell};
+
+    use kumochi_protocol::message::{
+        ControlToShell, LoopbackAddress, OllamaModel, OllamaReply, OllamaRequest, PullState,
+    };
+    use tokio::sync::{Notify, mpsc};
+
+    use crate::runtime::Link;
+    use crate::runtime::data::DataQueue;
+
+    thread_local! {
+        static PEER: Cell<Option<LoopbackEndpoint>> = const { Cell::new(None) };
+    }
+    let (listener, endpoint) = bound().await;
+    PEER.set(Some(endpoint));
+    let scratch = Scratch::new("local-pull");
+    let mut brain = test_support::brain(&scratch, "");
+    brain.local.endpoint = |address| {
+        assert_eq!(address, LoopbackAddress::OLLAMA);
+        Ok(PEER.get().unwrap())
+    };
+    let (out, mut frames) = mpsc::channel(32);
+    let queue = RefCell::new(DataQueue::new(crate::runtime::window()));
+    let ready = Notify::new();
+    let mut tap = crate::tap::Tap::from_env();
+    let mut link = Link::new(&out, &queue, &ready, &mut tap);
+    let pull = |id| OllamaRequest::Pull(id, OllamaModel::Light);
+    for job in [1, 3] {
+        brain.ollama(pull(job), &mut link).unwrap();
+        let (mut socket, _) = timeout(BOUND, listener.accept()).await.unwrap().unwrap();
+        crate::connections::local::tests::read_request(&mut socket).await;
+        brain.ollama(pull(2), &mut link).unwrap();
+        brain.ollama(OllamaRequest::Cancel(2), &mut link).unwrap();
+        assert_eq!(
+            told(&mut frames),
+            [ControlToShell::Ollama(OllamaReply::Progress(
+                2,
+                PullState::Failed
+            ))]
+        );
+        assert!(timeout(QUIET, socket.read(&mut [0])).await.is_err());
+        if job == 1 {
+            brain.ollama(OllamaRequest::Cancel(job), &mut link).unwrap();
+            assert_eq!(
+                told(&mut frames),
+                [ControlToShell::Ollama(OllamaReply::Progress(
+                    job,
+                    PullState::Cancelled
+                ))]
+            );
+        } else {
+            brain.local.stop_pull();
+        }
+        assert_eq!(
+            timeout(BOUND, socket.read(&mut [0]))
+                .await
+                .unwrap()
+                .unwrap_or(0),
+            0
+        );
+    }
+}
+
+#[tokio::test]
 async fn settings_lists_a_servers_models_and_saves_nothing() {
     use std::cell::RefCell;
 

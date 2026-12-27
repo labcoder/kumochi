@@ -10,13 +10,13 @@ use kumochi_shell_core::runs::Models;
 use kumochi_shell_core::settings::{AppearanceChange, AppearanceFields, LocalPress};
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::voice::level::VoiceLevel;
-use nsh_base::{radio_group, tabs};
+use nsh_base::{progress, radio_group, tabs, theme};
 use nsh_core::LiveRegion;
 use nsh_core::element::desktop::current_window;
 use nsh_core::element::{
     Accessible, AnyElement, Element, ElementRef, ElementTarget, IntoElement, IntoReactive,
-    ParentElement, Signal, Stored, Styled, View, computed, dynamic, effect, element_ref, px,
-    scroll, signal, view, when,
+    ParentElement, Signal, Stored, Styled, View, computed, dynamic, effect, element_ref, open_url,
+    px, scroll, signal, spawn, view, when,
 };
 use nsh_core::geometry::Axis;
 use nsh_core::{RevealOptions, ScrollAlignment};
@@ -122,7 +122,7 @@ impl Settings {
 
 fn claim_panics(shown: Signal<bool>) {
     use kumochi_shell_core::{logging, platform};
-    use nsh_core::element::{blocking, spawn};
+    use nsh_core::element::blocking;
 
     if !cfg!(test) {
         drop(spawn(async move {
@@ -375,7 +375,7 @@ pub(super) fn content(
                             .into_element(),
                         Section::Models => models::content(
                             screen,
-                            visible,
+                            move || visible() && section() == Section::Models,
                             displayed_generation.get(),
                             preference.clone(),
                         )
@@ -637,6 +637,36 @@ fn not_saved(screen: Signal<Screen>, mine: fn(AppearanceFields) -> bool) -> impl
                 .child(body(catalog().get(Text::AppearanceNotSaved)))
         },
     )
+}
+
+fn launch(url: impl Into<String>, failed: Signal<bool>) {
+    failed.set(false);
+    let opened = open_url(url);
+    drop(spawn(async move {
+        if !opened.await {
+            failed.set(true);
+        }
+    }));
+}
+
+fn web(label: Text, url: &'static str, failed: Signal<bool>) -> impl IntoElement {
+    use crate::ui::button::{Kind, action};
+
+    action(
+        catalog().get(label),
+        Kind::Link,
+        || false,
+        move || launch(url, failed),
+    )
+}
+
+fn download_bar(label: String, percent: impl Fn() -> f32 + 'static) -> impl IntoElement {
+    progress()
+        .accessibility_label(Some(label.into()))
+        .mt(px(4.0))
+        .value(percent)
+        .track_style(|s| s.h(px(4.0)).bg(|| theme().muted))
+        .indicator_style(|s| s.h(px(4.0)).bg(|| theme().primary))
 }
 
 /// A muted caption line that shows only while `read` has one.

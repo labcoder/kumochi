@@ -260,6 +260,7 @@ impl Presence {
                 | LinkEvent::LocalSlow { .. }
                 | LinkEvent::LocalServer { .. }
                 | LinkEvent::LocalModels { .. }
+                | LinkEvent::Ollama { .. }
                 | LinkEvent::VoicePreview { .. }
                 | LinkEvent::VoicePreviewReady { .. } => {}
                 LinkEvent::TurnRefused {

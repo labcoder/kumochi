@@ -177,6 +177,10 @@ pub enum LinkEvent {
         address: LoopbackAddress,
         result: Result<LocalModelList, UserError>,
     },
+    Ollama {
+        generation: u64,
+        reply: kumochi_protocol::message::OllamaReply,
+    },
     HistoryCleanupPending {
         generation: u64,
         pending: bool,
@@ -4297,6 +4301,14 @@ fn watch<const SCOPED: bool>(
                         address,
                         result,
                     })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            Ok(Some(ControlToShell::Ollama(reply))) => {
+                if events
+                    .send_blocking(LinkEvent::Ollama { generation, reply })
                     .is_err()
                 {
                     return;

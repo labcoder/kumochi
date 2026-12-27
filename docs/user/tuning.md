@@ -76,6 +76,8 @@ pool_idle_s = 50
 backpressure_s = 60
 # 150–2400 seconds: Anthropic: the longest a reply may go without a recognized reply event.
 content_idle_s = 600
+# 600–86400 seconds: the maximum wait for one Ollama model download.
+ollama_download_s = 14400
 ```
 
 ## Runs

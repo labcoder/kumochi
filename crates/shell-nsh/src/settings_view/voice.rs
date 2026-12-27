@@ -8,7 +8,6 @@ use kumochi_shell_core::settings::{
     VoicePreference, VoiceSection,
 };
 use kumochi_shell_core::strings::Text;
-use nsh_base::{progress, theme};
 use nsh_core::element::{
     Accessible as _, Element, ElementRef, ElementTarget, IntoElement, ParentElement, Signal,
     Styled, computed, dynamic, element_ref, font_scale, px, view, when,
@@ -744,12 +743,9 @@ fn model(
         .child(when(
             move || downloading.get(),
             move || {
-                progress()
-                    .accessibility_label(Some(local(label).into()))
-                    .mt(px(4.0))
-                    .value(move || percent(read_model().and_then(|m| m.state)))
-                    .track_style(|s| s.h(px(4.0)).bg(|| theme().muted))
-                    .indicator_style(|s| s.h(px(4.0)).bg(|| theme().primary))
+                super::download_bar(local(label), move || {
+                    percent(read_model().and_then(|m| m.state))
+                })
             },
         ))
         .child(line(move || {

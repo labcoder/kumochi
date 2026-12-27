@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use async_channel::Sender;
 use kumochi_protocol::geometry::{DisplayId, ReleasePointer};
-use kumochi_protocol::message::ThreadId;
+use kumochi_protocol::message::{OllamaModel, ThreadId};
 use kumochi_shell_core::attach::AttachId;
 use kumochi_shell_core::custody::{Field, SlotKey};
 use kumochi_shell_core::link::InputFence;
@@ -17,6 +17,7 @@ use kumochi_shell_core::presence::navigation::{
 };
 use kumochi_shell_core::presence::wanted::{Landing, Tab};
 use kumochi_shell_core::runs::{Models, Target};
+use kumochi_shell_core::settings::{LocalPress, LocalStatus};
 use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::tasks::{self, Open};
 use nsh_core::element::desktop::WindowRef;
@@ -1053,6 +1054,30 @@ impl Mount {
         let settings_panel = settings.map(|settings| {
             let (save, delete, connect) = (press.clone(), press.clone(), press);
             let accepts = move || admitted.get() && !inactive(Tab::Settings);
+            let start = signal(None::<(u64, OllamaModel)>);
+            effect(move || {
+                let Some((generation, model)) = start.get() else {
+                    return;
+                };
+                let ready = settings.screen.with(|s| {
+                    let local = s.local.as_ref()?;
+                    if s.appearance_generation != Some(generation)
+                        || !accepts()
+                        || navigation.get().section() != Section::Models
+                        || matches!(local.status, Some(LocalStatus::Error(_)))
+                        || local.download.is_none_or(|d| d.model != model)
+                    {
+                        return None;
+                    }
+                    Some(local.chat_ready == Some(model))
+                });
+                if ready != Some(false) {
+                    start.set(None);
+                    if ready == Some(true) {
+                        untracked(|| choose(Tab::Chat, Intent::Activated));
+                    }
+                }
+            });
             body(move || inactive(Tab::Settings))
                 .p(px(16.0))
                 .child(settings_view::content(
@@ -1070,6 +1095,15 @@ impl Mount {
                     },
                     move |generation, press| {
                         if accepts() {
+                            if let settings_view::PreferencePress::Local(local) = &press {
+                                match local {
+                                    LocalPress::UseForChat(model) => {
+                                        start.set(Some((generation, *model)));
+                                    }
+                                    LocalPress::Shown | LocalPress::Discover => (),
+                                    _ => start.set(None),
+                                }
+                            }
                             save(preference(generation, press));
                         }
                     },

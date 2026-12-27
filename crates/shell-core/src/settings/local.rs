@@ -7,7 +7,8 @@ use kumochi_protocol::constants::LOCAL_PICTURES;
 use kumochi_protocol::local_tier::{LocalTier, Memory, fitting};
 use kumochi_protocol::message::{
     ErrorKey, LocalModelId, LocalModelList, LocalModelRow, LocalServer, LocalServerState,
-    LocalServerView, LoopbackAddress, ModelName, UserError,
+    LocalServerView, LoopbackAddress, ModelName, OllamaCatalog, OllamaFile, OllamaModel,
+    OllamaReply, OllamaRequest, PullState, UserError,
 };
 
 use super::{Pending, Settings, SettingsOp, Slot};
@@ -19,14 +20,38 @@ pub(super) struct Local {
     saved: Option<LocalServerView>,
     keep_switch: bool,
     typed: String,
-    /// Find was pressed on text that isn't an address.
-    wrong: bool,
+    entry: Entry,
     /// The address whose list hasn't arrived.
     asked: Option<LoopbackAddress>,
     /// The last list read, and where.
     found: Option<(LoopbackAddress, Result<LocalModelList, UserError>)>,
     /// A save was taken, and the brain hasn't told the server it left yet.
     pub(super) untold: bool,
+    ollama: Option<OllamaCatalog>,
+    download: Option<Download>,
+}
+
+#[derive(Default, PartialEq)]
+enum Entry {
+    #[default]
+    Automatic,
+    Manual,
+    Invalid,
+    Interrupted,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Download {
+    pub job: u64,
+    pub model: OllamaModel,
+    pub state: PullState,
+    pub cancelling: bool,
+}
+
+impl Download {
+    pub fn active(self) -> bool {
+        matches!(self.state, PullState::Downloading(_) | PullState::Checking)
+    }
 }
 
 impl Local {
@@ -85,6 +110,10 @@ impl Local {
 /// A press in the server's part of Settings › Models.
 #[derive(Clone, PartialEq, Eq)]
 pub enum LocalPress {
+    Discover,
+    Download(OllamaModel),
+    Cancel(u64),
+    UseForChat(OllamaModel),
     /// The section shows: read the saved server's list if it hasn't been.
     Shown,
     /// The address field's whole new text.
@@ -104,6 +133,10 @@ pub enum LocalPress {
 impl fmt::Debug for LocalPress {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Discover => f.write_str("Discover"),
+            Self::Download(_) => f.write_str("Download"),
+            Self::Cancel(_) => f.write_str("Cancel"),
+            Self::UseForChat(_) => f.write_str("UseForChat"),
             Self::Shown => f.write_str("Shown"),
             Self::Address(text) => write!(f, "Address(len {})", text.len()),
             Self::Find => f.write_str("Find"),
@@ -118,6 +151,10 @@ impl fmt::Debug for LocalPress {
 /// What the section shows.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct LocalSection {
+    pub ollama: Option<OllamaCatalog>,
+    pub download: Option<Download>,
+    pub use_for_chat: Option<OllamaModel>,
+    pub chat_ready: Option<OllamaModel>,
     /// The saved server; the address field shows while there's none.
     pub saved: Option<LocalServer>,
     pub typed: String,
@@ -202,6 +239,24 @@ fn above(memory: Memory, tier: Option<LocalTier>) -> bool {
 }
 
 impl LocalSection {
+    pub fn downloading(&self) -> bool {
+        self.download.is_some_and(Download::active)
+    }
+
+    pub fn missing(&self, tier: LocalTier) -> Option<OllamaModel> {
+        let OllamaCatalog::Ready(files) = self.ollama? else {
+            return None;
+        };
+        OllamaModel::ALL.into_iter().find(|model| {
+            model.tier() == tier
+                && model.file(files) == OllamaFile::Missing
+                && self
+                    .suggested
+                    .iter()
+                    .any(|it| it.tier == tier && it.row.is_none())
+        })
+    }
+
     /// The memory couldn't be read, so only the lightest model is suggested.
     #[must_use]
     pub fn memory_unknown(&self) -> bool {
@@ -214,6 +269,10 @@ impl LocalSection {
 impl fmt::Debug for LocalSection {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("LocalSection")
+            .field("ollama", &self.ollama.is_some())
+            .field("download", &self.download.map(|d| d.state))
+            .field("use_for_chat", &self.use_for_chat.is_some())
+            .field("chat_ready", &self.chat_ready.is_some())
             .field("saved", &self.saved.is_some())
             .field("typed_len", &self.typed.len())
             .field("busy", &self.busy)
@@ -253,7 +312,10 @@ impl Settings {
     /// Keeps the server the brain has saved. One that's gone takes its address and list with it.
     pub fn set_local_server(&mut self, saved: Option<LocalServerView>) {
         if saved.is_none() && self.local.saved.is_some() {
-            self.local = Local::default();
+            self.local = Local {
+                entry: Entry::Manual,
+                ..Local::default()
+            };
         }
         self.local.keep_switch = saved.as_ref().is_some_and(|next| {
             next.state == LocalServerState::Checking
@@ -274,13 +336,58 @@ impl Settings {
         address: LoopbackAddress,
         result: Result<LocalModelList, UserError>,
     ) {
+        self.local_list(address, result, None);
+    }
+
+    fn local_list(
+        &mut self,
+        address: LoopbackAddress,
+        result: Result<LocalModelList, UserError>,
+        ollama: Option<OllamaCatalog>,
+    ) {
         let mut pending = self.pending.iter();
         if !pending.any(|pending| pending.slot == Slot::LocalRead)
             && (self.local.asked)
                 .take_if(|asked| *asked == address)
                 .is_some()
         {
+            if let Some(d) = self.local.download.as_mut()
+                && d.state == PullState::Finished
+                && result.as_ref().is_ok_and(|list| {
+                    !list
+                        .rows
+                        .iter()
+                        .any(|row| row.model.as_str() == d.model.tag())
+                })
+            {
+                d.state = PullState::Interrupted;
+            }
+            self.local.ollama = ollama;
             self.local.found = Some((address, result));
+        }
+    }
+
+    pub fn ollama_reply(&mut self, reply: OllamaReply, send: impl Fn(SettingsOp) -> bool) {
+        match reply {
+            OllamaReply::List(list, catalog) => {
+                self.local_list(LoopbackAddress::OLLAMA, Ok(list), Some(catalog));
+            }
+            OllamaReply::Progress(job, state) => {
+                let Some(download) = self
+                    .local
+                    .download
+                    .as_mut()
+                    .filter(|d| d.job == job && d.active())
+                else {
+                    return;
+                };
+                download.state = state;
+                if state == PullState::Finished && !self.read_local(LoopbackAddress::OLLAMA, send) {
+                    self.local.entry = Entry::Interrupted;
+                    self.local.ollama = None;
+                    self.local.found = None;
+                }
+            }
         }
     }
 
@@ -288,11 +395,16 @@ impl Settings {
     pub(super) fn local_disconnected(&mut self) {
         (self.local.saved, self.local.asked, self.local.found) = (None, None, None);
         self.local.untold = false;
+        self.local.ollama = None;
+        if self.local.download.take().is_some_and(Download::active) {
+            self.local.entry = Entry::Interrupted;
+        }
     }
 
     /// A list request the brain refused, so none will arrive.
     pub(super) fn local_unread(&mut self, error: UserError) {
         if let Some(address) = self.local.asked.take() {
+            self.local.ollama = None;
             self.local.found = Some((address, Err(error)));
         }
     }
@@ -303,19 +415,21 @@ impl Settings {
         self.local.untold || pending.any(|pending| pending.slot == Slot::LocalServer)
     }
 
-    /// What the server's part of Settings › Models shows now.
-    pub fn local_section(&self) -> LocalSection {
+    fn local_status(&self, ollama: Option<OllamaCatalog>) -> Option<LocalStatus> {
         let local = &self.local;
-        let saved = local.saved.as_ref();
-        let saving = self.local_saving();
-        let refused =
-            (self.notice.as_ref()).filter(|_| self.notice_slot == Some(Slot::LocalServer));
-        let list = local.found().and_then(|found| found.as_ref().ok());
-        let status = if saving {
+        let usual = local.address() == Some(LoopbackAddress::OLLAMA);
+        let automatic = usual && local.entry == Entry::Automatic;
+        let refused = self
+            .notice
+            .as_ref()
+            .filter(|_| self.notice_slot == Some(Slot::LocalServer));
+        if self.local_saving() {
             Some(LocalStatus::Text(Text::SettingsSaving))
         } else if let Some(error) = refused {
             Some(LocalStatus::Error(error.clone()))
-        } else if let Some(saved) = saved {
+        } else if local.entry == Entry::Interrupted {
+            Some(LocalStatus::Text(Text::OllamaLost))
+        } else if let Some(saved) = local.saved.as_ref() {
             Some(match &saved.state {
                 LocalServerState::Checking => LocalStatus::Text(Text::LocalChecking),
                 // The check doesn't ask where a model runs, and one passed on is never answered with.
@@ -332,16 +446,52 @@ impl Settings {
                 LocalServerState::Unavailable(error) => LocalStatus::Error(error.clone()),
             })
         } else if local.reading() {
-            Some(LocalStatus::Text(Text::LocalFinding))
-        } else if local.wrong {
+            Some(LocalStatus::Text(if automatic {
+                Text::OllamaLooking
+            } else {
+                Text::LocalFinding
+            }))
+        } else if local.entry == Entry::Invalid {
             Some(LocalStatus::Text(Text::LocalAddressWrong))
         } else {
             local.found().map(|found| match found {
+                Ok(_) if automatic && ollama.is_none() => LocalStatus::Text(Text::OllamaUnknown),
+                Ok(_) if ollama == Some(OllamaCatalog::Old) => {
+                    LocalStatus::Text(Text::OllamaUpdate)
+                }
+                Ok(list) if list.rows.is_empty() && ollama.is_some() => {
+                    LocalStatus::Text(Text::OllamaStores)
+                }
                 Ok(list) if list.rows.is_empty() => LocalStatus::Text(Text::LocalNoModels),
                 Ok(_) => LocalStatus::Text(Text::LocalPick),
+                Err(error) if automatic && error.key() == ErrorKey::LocalNotAnswering => {
+                    LocalStatus::Text(Text::OllamaInstall)
+                }
                 Err(error) => LocalStatus::Error(error.clone()),
             })
-        };
+        }
+    }
+
+    fn chat_ready(&self, download: Download) -> Option<OllamaModel> {
+        let saved = self.local.saved.as_ref()?;
+        (matches!(saved.state, LocalServerState::Ready { .. })
+            && !saved.server.pictures
+            && saved.server.model.as_str() == download.model.tag()
+            && self.local.listed(saved).is_some_and(|row| !row.remote)
+            && self.default_model_choice()?.connection
+                == kumochi_protocol::message::ConnectionKind::LocalChat
+            && self.default_model_name().is_some())
+        .then_some(download.model)
+    }
+
+    /// What the server's part of Settings › Models shows now.
+    pub fn local_section(&self) -> LocalSection {
+        let local = &self.local;
+        let saved = local.saved.as_ref();
+        let saving = self.local_saving();
+        let list = local.found().and_then(|found| found.as_ref().ok());
+        let usual = local.address() == Some(LoopbackAddress::OLLAMA);
+        let ollama = local.ollama.filter(|_| usual && list.is_some());
         let chosen = saved.map(|saved| &saved.server.model);
         let memory = list.map(|list| list.memory);
         let too_big = |tier| memory.is_some_and(|memory| above(memory, tier));
@@ -363,6 +513,9 @@ impl Settings {
                     }),
                     row.remote.then_some(Text::LocalRemote),
                     row.text_only.then_some(Text::LocalTextOnly),
+                    matches!(ollama, Some(OllamaCatalog::Ready(files)) if OllamaModel::ALL.iter().any(|m| {
+                        m.tag() == row.model.as_str() && m.file(files) == OllamaFile::Untried
+                    })).then_some(Text::OllamaUntried),
                 ]
                 .into_iter()
                 .flatten()
@@ -393,11 +546,34 @@ impl Settings {
             rows.insert(0, row);
         }
         let suggested = memory.map_or_else(Vec::new, |memory| suggest(memory, &mut rows));
+        let download = local.download.filter(|_| usual);
+        let use_for_chat = download
+            .filter(|d| {
+                d.state == PullState::Finished
+                    && matches!(ollama, Some(OllamaCatalog::Ready(_)))
+                    && !local.reading()
+                    && !saving
+                    && self.model_choices().next().is_none()
+                    && self.default_model_choice().is_none()
+                    && suggested.iter().any(|it| {
+                        it.row.as_ref().is_some_and(|row| {
+                            !row.missing
+                                && !row.blocked
+                                && !row.chosen
+                                && row.model.as_str() == d.model.tag()
+                        })
+                    })
+            })
+            .map(|d| d.model);
         LocalSection {
+            ollama,
+            download,
+            use_for_chat,
+            chat_ready: download.and_then(|d| self.chat_ready(d)),
             saved: saved.map(|saved| saved.server.clone()),
             typed: local.typed.clone(),
             busy: saving || local.reading(),
-            status,
+            status: self.local_status(ollama),
             suggested,
             rows,
             more: list.is_some_and(|list| list.more),
@@ -406,20 +582,88 @@ impl Settings {
         }
     }
 
+    fn start_download(
+        &mut self,
+        model: OllamaModel,
+        transfer: impl Fn(OllamaRequest) -> bool,
+    ) -> bool {
+        let section = self.local_section();
+        if section.busy || section.missing(model.tier()) != Some(model) {
+            return false;
+        }
+        self.next_download += 1;
+        let job = self.next_download;
+        let state = if transfer(OllamaRequest::Pull(job, model)) {
+            PullState::Downloading(0)
+        } else {
+            PullState::Failed
+        };
+        self.local.download = Some(Download {
+            job,
+            model,
+            state,
+            cancelling: false,
+        });
+        true
+    }
+
     /// Applies `press`, sending what it asks of the brain; false when it changes nothing.
     pub(super) fn press_local(
         &mut self,
         press: LocalPress,
         send: impl Fn(SettingsOp) -> bool,
+        transfer: impl Fn(OllamaRequest) -> bool,
     ) -> bool {
+        if self.local.download.is_some_and(Download::active)
+            && !matches!(press, LocalPress::Pictures(_) | LocalPress::Cancel(_))
+        {
+            return false;
+        }
         let saved = self.local.saved.as_ref().map(|saved| saved.server.clone());
         // Another press answers a refused save's reason.
-        if press != LocalPress::Shown && self.notice_slot == Some(Slot::LocalServer) {
+        if !matches!(press, LocalPress::Shown | LocalPress::Discover)
+            && self.notice_slot == Some(Slot::LocalServer)
+        {
             self.clear_primary_notice();
         }
         match press {
+            LocalPress::Discover => {
+                if self.local.entry != Entry::Automatic
+                    || saved.is_some()
+                    || !self.local.typed.is_empty()
+                    || self.view.is_none()
+                {
+                    return false;
+                }
+                self.local.typed = LoopbackAddress::OLLAMA.to_string();
+                self.read_local(LoopbackAddress::OLLAMA, send)
+            }
+            LocalPress::Download(model) => self.start_download(model, transfer),
+            LocalPress::Cancel(job) => {
+                let Some(download) = self
+                    .local
+                    .download
+                    .as_mut()
+                    .filter(|d| d.job == job && d.active() && !d.cancelling)
+                else {
+                    return false;
+                };
+                download.cancelling = transfer(OllamaRequest::Cancel(job));
+                download.cancelling
+            }
+            LocalPress::UseForChat(model) => {
+                if self.local_section().use_for_chat != Some(model) {
+                    return false;
+                }
+                self.pick_local(
+                    LoopbackAddress::OLLAMA,
+                    LocalModelId::new(model.tag()).expect("catalog tag"),
+                    send,
+                )
+            }
             LocalPress::Address(text) => {
-                self.local.wrong = false;
+                self.local.entry = Entry::Manual;
+                self.local.download = None;
                 self.local.typed = text;
                 true
             }
@@ -427,7 +671,9 @@ impl Settings {
             LocalPress::Find if self.local_saving() => false,
             LocalPress::Find => {
                 let address = self.local.address();
-                self.local.wrong = address.is_none();
+                if address.is_none() {
+                    self.local.entry = Entry::Invalid;
+                }
                 address.is_none_or(|address| self.read_local(address, send))
             }
             LocalPress::Shown => {
@@ -439,29 +685,7 @@ impl Settings {
                     && self.send_local(SettingsOp::CheckLocalServer, Slot::LocalRead, &send)
                     && self.read_local(saved.address, send)
             }),
-            LocalPress::Pick(address, model) => {
-                let listed = |list: &LocalModelList| {
-                    let mut rows = list.rows.iter();
-                    rows.any(|row| {
-                        row.model == model && !row.remote && !above(list.memory, row.tier)
-                    })
-                };
-                let found = self.local.found().and_then(|found| found.as_ref().ok());
-                // Another address can list the same model, and only the one the user saw is saved.
-                if self.local.address() != Some(address) || !found.is_some_and(listed) {
-                    return false;
-                }
-                if saved.is_some_and(|saved| saved.model == model) {
-                    return false;
-                }
-                // The yes to screenshots is given to one model, so another starts without it.
-                let server = LocalServer {
-                    address,
-                    model,
-                    pictures: false,
-                };
-                self.save_local(Some(server), send)
-            }
+            LocalPress::Pick(address, model) => self.pick_local(address, model, send),
             LocalPress::Pictures(server) => {
                 // The yes is to the server and model the user saw, so to no other.
                 let same = saved.is_some_and(|saved| {
@@ -478,12 +702,47 @@ impl Settings {
         }
     }
 
+    fn pick_local(
+        &mut self,
+        address: LoopbackAddress,
+        model: LocalModelId,
+        send: impl Fn(SettingsOp) -> bool,
+    ) -> bool {
+        let found = self.local.found().and_then(|found| found.as_ref().ok());
+        let listed = found.is_some_and(|list| {
+            list.rows
+                .iter()
+                .any(|row| row.model == model && !row.remote && !above(list.memory, row.tier))
+        });
+        if self.local.address() != Some(address)
+            || !listed
+            || self
+                .local
+                .saved
+                .as_ref()
+                .is_some_and(|saved| saved.server.model == model)
+        {
+            return false;
+        }
+        self.save_local(
+            Some(LocalServer {
+                address,
+                model,
+                pictures: false,
+            }),
+            send,
+        )
+    }
+
     fn read_local(&mut self, address: LoopbackAddress, send: impl Fn(SettingsOp) -> bool) -> bool {
         if self.local.asked == Some(address) {
             return false;
         }
         let asked = self.send_local(SettingsOp::ListLocalModels(address), Slot::LocalRead, &send);
         if asked {
+            if self.local.entry == Entry::Interrupted {
+                self.local.entry = Entry::Manual;
+            }
             self.local.asked = Some(address);
         }
         asked
