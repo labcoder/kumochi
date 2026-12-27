@@ -157,7 +157,6 @@ impl Fake {
 
     /// A call on one of the two inputs, which fails on a saved one that isn't connected.
     fn call_on(&self, device: AudioObjectID, name: &'static str) -> Result<(), MicError> {
-        assert!([DEVICE, SAVED].contains(&device));
         if *lock(&self.unplug_on) == Some(name) {
             *lock(&self.saved) = None;
         }

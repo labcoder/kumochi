@@ -18,7 +18,7 @@ fn hold() -> (CollectionGate, Generation, Arc<AtomicBool>) {
 
 /// A device change open must refuse, and the error it refuses with.
 type Shape = (&'static str, fn(&mut Device), MicError);
-/// A change after open that check must fail on, and the error.
+/// A change that open, or a check after it, must fail on, and the error.
 type Change = (&'static str, fn(&Fake), MicError);
 
 const OPENED: [&str; 4] = ["default", "read", "create", "usage"];
@@ -342,9 +342,12 @@ fn a_saved_input_that_is_gone_or_leaves_while_opening_takes_the_default() {
 /// Mutation: fall back on any failed open.
 #[test]
 fn a_connected_saved_input_that_fails_to_open_never_takes_the_default() {
-    let hogged: fn(&Fake) = |hal| hal.change(|device| device.hogged = true);
-    let cases: [(&str, fn(&Fake), MicError); 4] = [
-        ("busy", hogged, MicError::Unavailable),
+    let cases: [Change; 4] = [
+        (
+            "busy",
+            |hal| hal.change(|device| device.hogged = true),
+            MicError::Unavailable,
+        ),
         (
             "unsupported",
             |hal| hal.change(|device| device.variable_cycle = true),
