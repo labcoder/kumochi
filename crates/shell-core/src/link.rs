@@ -459,6 +459,10 @@ pub struct Session {
 }
 
 impl Session {
+    pub(crate) fn key_sealer(&self) -> Option<&platform::key_sealer::KeySealer> {
+        self.io.key_sealer.as_ref()
+    }
+
     /// The snapshot authenticated for this connection, never a later connection's values.
     pub fn shell_tuning(&self) -> ShellTuning {
         self.io.tuning
@@ -621,6 +625,7 @@ impl SessionIo {
 /// One connection's send endpoints, weak so a session the UI holds keeps no writer alive.
 #[derive(Debug)]
 struct SessionIo {
+    key_sealer: Option<platform::key_sealer::KeySealer>,
     link: Weak<Shared>,
     tuning: ShellTuning,
     queued: bool,
@@ -2476,12 +2481,25 @@ impl LinkHandle {
 impl Session {
     /// A session with no connection behind it: its grants only add up here.
     pub fn detached(generation: u64, incarnation: Incarnation) -> Self {
+        Self::detached_with_sealer(
+            generation,
+            incarnation,
+            Some(platform::key_sealer::KeySealer::Detached(Ok(()))),
+        )
+    }
+
+    pub(crate) fn detached_with_sealer(
+        generation: u64,
+        incarnation: Incarnation,
+        key_sealer: Option<platform::key_sealer::KeySealer>,
+    ) -> Self {
         let (wake, _sleeping) = async_channel::bounded::<DataOut>(1);
         Self {
             alive: Arc::new(AtomicBool::new(true)),
             closing: Arc::default(),
             generation,
             io: Arc::new(SessionIo {
+                key_sealer,
                 link: Weak::new(),
                 tuning: ShellTuning::default(),
                 queued: false,
@@ -3207,6 +3225,7 @@ impl Link {
         let narrated =
             (queued && self.shared.narrated).then(|| Arc::new(narrated::Narrated::new()));
         let credit = Arc::new(SessionIo {
+            key_sealer: platform::key_sealer::KeySealer::admitted(&control),
             link: Arc::downgrade(&self.shared),
             tuning,
             queued,
@@ -4320,6 +4339,7 @@ pub mod credit_fixture {
     pub fn counted_legacy_fixture(data: impl Read) -> Vec<LinkEvent> {
         let (events, received) = async_channel::unbounded();
         let credit = SessionIo {
+            key_sealer: None,
             link: Weak::new(),
             tuning: ShellTuning::default(),
             queued: false,

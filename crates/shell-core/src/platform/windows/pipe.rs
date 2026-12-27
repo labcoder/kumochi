@@ -5,7 +5,7 @@
 use std::ffi::OsString;
 use std::io::{self, Read, Write};
 use std::os::windows::ffi::OsStringExt as _;
-use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
+use std::os::windows::io::{AsHandle as _, AsRawHandle as _, FromRawHandle as _, OwnedHandle};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
@@ -34,6 +34,7 @@ use super::os_code;
 #[derive(Debug)]
 pub(crate) struct PipeClient {
     handle: OwnedHandle,
+    pub(in crate::platform) same_logon: Option<kumochi_process::SameLogon>,
     /// Milliseconds each read or write may take; `INFINITE` by default.
     timeout_ms: AtomicU32,
     /// Set by [`PipeClient::abort`]: every transfer fails from then on.
@@ -67,6 +68,7 @@ impl PipeClient {
         let handle = unsafe { OwnedHandle::from_raw_handle(handle.0) };
         Ok(Self {
             handle,
+            same_logon: None,
             timeout_ms: AtomicU32::new(INFINITE),
             aborted: AtomicBool::new(false),
         })
@@ -94,6 +96,13 @@ impl PipeClient {
     /// Fails when the server's process can't be queried.
     pub(crate) fn server_image(&self) -> io::Result<PathBuf> {
         image_of(&open_process(self.server_pid()?)?, PROCESS_NAME_WIN32)
+    }
+
+    pub(crate) fn key_server_image(&mut self) -> io::Result<PathBuf> {
+        let process = open_process(self.server_pid()?)?;
+        let image = image_of(&process, PROCESS_NAME_WIN32)?;
+        self.same_logon = kumochi_process::SameLogon::admit(process.as_handle());
+        Ok(image)
     }
 
     pub(crate) fn server_pid(&self) -> io::Result<u32> {
@@ -282,6 +291,7 @@ pub(crate) fn test_pair(name: &str) -> io::Result<(PipeClient, PipeClient)> {
     let server = unsafe { OwnedHandle::from_raw_handle(server.0) };
     let client = PipeClient::open(name)?;
     let server = PipeClient {
+        same_logon: None,
         handle: server,
         timeout_ms: AtomicU32::new(INFINITE),
         aborted: AtomicBool::new(false),

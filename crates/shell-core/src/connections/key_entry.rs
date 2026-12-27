@@ -2,7 +2,6 @@ use std::fmt;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
-use kumochi_protocol::constants::VERIFIED_KEY_ENTRY;
 use kumochi_protocol::key_submission::{Binding, Error, FRAME_LEN, draft_region};
 use kumochi_protocol::message::{
     ConnectionOp as Op, ControlToBrain, KeyCheckFailure, KeyCheckOutcome as Outcome, KeyRejection,
@@ -12,6 +11,7 @@ use zeroize::Zeroizing;
 use super::{Connections, Provider, SavedKey};
 use crate::key_paste::PasteFailure;
 use crate::link::{LinkHandle, Session};
+use crate::platform::key_sealer::KeySealer;
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -118,6 +118,15 @@ impl Check {
                 Error::Rejected(why) => Outcome::Rejected(why),
                 _ => Outcome::Unverified,
             })?;
+        let sealer = self.session.key_sealer().ok_or(Outcome::Unverified)?;
+        let body = &mut frame.0[kumochi_protocol::frame::HEADER_LEN..];
+        if sealer
+            .seal(body.try_into().expect("the packed body"))
+            .is_err()
+        {
+            self.link.end(&self.session);
+            return Err(Outcome::Unverified);
+        }
         self.by = now + TIMEOUT;
         if !self.send(Op::BeginAnthropicKeyCheck {
             request: self.request,
@@ -142,7 +151,7 @@ pub(super) struct KeyEntry {
 impl Default for KeyEntry {
     fn default() -> Self {
         Self {
-            enabled: VERIFIED_KEY_ENTRY,
+            enabled: KeySealer::ENABLED,
             admitted: None,
             check: None,
             outcome: None,
@@ -153,6 +162,12 @@ impl Default for KeyEntry {
 }
 
 impl Connections {
+    pub(super) fn admit_key_entry(&mut self, session: &Session) {
+        if self.entry.enabled && session.key_sealer().is_some() && session.open() {
+            self.entry.admitted = Some(session.generation());
+        }
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub fn admit_key_entry_for_test(&mut self) {
         self.entry.enabled = true;
@@ -183,6 +198,7 @@ impl Connections {
         if !self.open
             || !self.key_entry().available
             || self.entry.check.is_some()
+            || session.key_sealer().is_none()
             || self.session != Some(session.generation())
             || !link.key_open(session)
             || !self.key.can_paste()

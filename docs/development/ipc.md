@@ -524,7 +524,10 @@ the marker and the whole frame in order, without reading another command between
 Cancel follows both. Each write uses the same absolute deadline, 30 seconds from queuing
 Begin; it does not change the reader's timeout. A missing frame, short write, error or
 expiry breaks the connection. The frame is wiped on drop, including on teardown.
-Only offline tests admit a pair. No production protection adapter is installed.
+The [Windows adapter](accounts.md) is dormant. It protects only the 2,096-byte body,
+not the four-byte length. The reader must receive the entire body before opening it.
+An incomplete body ends the pair. A complete body for a different request fails the
+binding check and can't start a provider check.
 
 ### Dormant key check controls
 
