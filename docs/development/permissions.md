@@ -424,7 +424,7 @@ no room or its open is refused, and that it shows only once placed and the syste
 window on screen (`WindowRef::state`: visible, not minimized), so a window still waiting for its
 first frame, or one the system keeps hidden, reads nothing.
 
-It's a NativeShell panel, set explicitly to never take the keyboard (`focusable` off; NativeShell's
-panels are focusable by default) or bring Kumochi forward (`activate` off), at the floating level
-on the Space it opened on. It takes the app's sixth window slot. A refused open means no helper:
-the row has every control.
+It's a NativeShell panel, titled with the name of the row that was pressed, and set explicitly to
+never take the keyboard (`focusable` off; NativeShell's panels are focusable by default) or bring
+Kumochi forward (`activate` off), at the floating level on the Space it opened on. It takes the
+app's sixth window slot. A refused open means no helper: the row has every control.
