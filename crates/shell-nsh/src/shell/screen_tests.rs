@@ -4744,9 +4744,10 @@ fn a_brain_that_cannot_capture_leaves_no_screen_button() {
 }
 
 /// The box's look reads Screen Recording without asking, and only a read that says off turns the
-/// button off with its line; Input Monitoring's line comes second. Mutations: read while nothing
-/// is offered; ask instead of reading; turn the button off on a failed read; name Input Monitoring
-/// first.
+/// button off with its line; Input Monitoring's line comes second, and neither is said while the
+/// model or the setting keeps the screen out. Mutations: read while nothing is offered; turn the
+/// button off on a failed read; name Input Monitoring first; name a permission whatever the
+/// model and the setting say.
 #[test]
 fn a_look_reads_screen_recording_and_the_button_says_which_permission_is_missing() {
     use chat::compose::Input;
@@ -4795,6 +4796,22 @@ fn a_look_reads_screen_recording_and_the_button_says_which_permission_is_missing
     typed.shell.keys.state = KeysState::Armed;
     read(&mut typed, Some(Access::On));
     assert!(matches!(offer(&mut typed), Some(Ok(_))));
+    typed.shell.keys.state = KeysState::Lost(KeysLoss::NotGranted);
+    assert_eq!(offer(&mut typed), Some(Err(ScreenWhy::Keys)));
+
+    // Granting a permission wouldn't help while the model or the setting keeps the screen out.
+    read(&mut typed, Some(Access::Off));
+    for (state, why) in [
+        (
+            ScreenHolds::TypedOff(ScreenOff::ModelCantSee),
+            ScreenWhy::Model,
+        ),
+        (ScreenHolds::Off(ScreenOff::TurnedOff), ScreenWhy::Setting),
+    ] {
+        let generation = 1;
+        (typed.shell).apply(LinkEvent::ScreenHolds { generation, state });
+        assert_eq!(offer(&mut typed), Some(Err(why)));
+    }
 
     typed.shell.offer_typed_screen_for_tests(false);
     assert_eq!(looked(&mut typed), [], "no button, no read");

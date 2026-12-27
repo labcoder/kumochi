@@ -216,26 +216,30 @@ impl Shell {
         if !on {
             return None;
         }
-        let why = match self.chat.screen_runs() {
-            None => ScreenWhy::NotReady,
+        // `takes`: the model takes pictures and the setting is saved.
+        let (why, takes) = match self.chat.screen_runs() {
+            None => (ScreenWhy::NotReady, false),
             Some(runs) => match runs.typed_screen_notice(runs.screen_target(&self.prefs)) {
                 ScreenNotice::Hidden => return None,
-                ScreenNotice::ModelCantSee(_) | ScreenNotice::OwnModel => ScreenWhy::Model,
-                ScreenNotice::TurnedOff => ScreenWhy::Setting,
-                ScreenNotice::On(_) | ScreenNotice::NotReady => ScreenWhy::NotReady,
+                ScreenNotice::ModelCantSee(_) | ScreenNotice::OwnModel => (ScreenWhy::Model, false),
+                ScreenNotice::TurnedOff => (ScreenWhy::Setting, false),
+                ScreenNotice::On(_) => (ScreenWhy::NotReady, true),
+                ScreenNotice::NotReady => (ScreenWhy::NotReady, false),
             },
         };
         if self.popout().is_some() {
             return Some(Err(ScreenWhy::Window));
         }
-        // Only a read that said off turns the button off: unread or failed, the worker's own
-        // check decides at the send.
-        let recording = self.grants.row(Grant::Screen);
-        if recording.is_some_and(|row| !row.failed && row.seen.access == Access::Off) {
-            return Some(Err(ScreenWhy::Recording));
-        }
-        if self.keys.state == KeysState::Lost(KeysLoss::NotGranted) {
-            return Some(Err(ScreenWhy::Keys));
+        // A permission is named only where granting it would help, and only by a read that said
+        // off: unread or failed, the worker's own check decides at the send.
+        if takes {
+            let recording = self.grants.row(Grant::Screen);
+            if recording.is_some_and(|row| !row.failed && row.seen.access == Access::Off) {
+                return Some(Err(ScreenWhy::Recording));
+            }
+            if self.keys.state == KeysState::Lost(KeysLoss::NotGranted) {
+                return Some(Err(ScreenWhy::Keys));
+            }
         }
         Some(self.screen_now().ok_or(why))
     }

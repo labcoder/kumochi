@@ -430,7 +430,8 @@ its consent rules are that machine's:
   line says Kumochi isn't allowed to record the screen. A typed message can't tick the screen
   while the row read off: the button's reason names Screen Recording, or Input Monitoring when
   that is what's missing, since no screen watch starts without the keys. Screen Recording is
-  named first. An unread or failed row offers the screen as before, and the worker's check at
+  named first, and neither is named while the model or the setting keeps the screen out. An
+  unread or failed row offers the screen as before, and the worker's check at
   the capture still decides.
 - **The link is best effort.** It opens only when pressed, and a link that opened proves only
   that something handled it, so the path in words, **System Settings › Privacy & Security ›

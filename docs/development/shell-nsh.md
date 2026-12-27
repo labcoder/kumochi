@@ -4127,7 +4127,8 @@ hands back the offer the button was drawn for, and the pump ticks it only while 
 offer. A message carries at most one picture, so no screen is offered beside an image or while one is
 being chosen; nor is it while Chat is open as a window, which no capture covers yet. Where the
 system gates the screen, the button is off while Screen Recording read off, and then while the
-keys are lost for want of Input Monitoring, each with its own line. The button asks the pump to
+keys are lost for want of Input Monitoring, each with its own line. Either is named only while
+the model takes pictures and the setting is saved, so nobody is sent to grant what wouldn't help. The button asks the pump to
 read Screen Recording as it shows and as its window takes focus (`Input::Looked`), never as the box
 is typed in, and that read never asks ([permissions.md](permissions.md)).
 
