@@ -24,7 +24,6 @@ crates/attach-seal/ attachment sealing: untrusted image bytes to a bounded JPEG,
 crates/svg-draw/   SVG drawing: a checked SVG to bounded pixels, and the drawing worker's exchange
 crates/shell-core/ what the shell knows and decides; no UI framework in its tree
 crates/render/     the drawing renderer: mesh, frame records, wgpu draw into an image; no UI crate
-crates/shell/      the old GPUI app, no longer shipped
 crates/shell-nsh/  the app: Kumochi's shell, built on NativeShell (package kumochi-shell-nsh)
 crates/session/    the Mac shell-brain session: Noise handshake and records, no I/O
 crates/audio/      shared signal processing for speech and capture: the streaming resampler
@@ -51,7 +50,7 @@ The commands are in `AGENTS.md`. CI (`.github/workflows/ci.yml`, Windows) runs f
 - A pull request that changes a file listed in `.github/workflows/windows-11-video.yml` also plays crafted MP4s on Windows 11 and checks that none opens another file or address.
 - `.github/workflows/windows-installer.yml` runs only when started by hand. On a throwaway Windows Server it builds Setup, installs it, checks that the app connects to its brain and quits cleanly, and uninstalls it. Run it when the installer, the uninstaller or the release start-up changes.
 - A change under `vendor/` also selects the pinned NativeShell core and engine library tests in the Windows variants lane. The tests and their separate build cache are skipped when no compared path is under `vendor/`.
-- The full suite checks NativeShell and first light in parallel with the workspace and GPUI vsync tests. Runs on `main` execute the same tests in one job to warm the shared test cache; other refs only restore it. Deny runs for dependency, toolchain, Cargo and CI configuration changes, and on every scheduled or manual run.
+- The full suite checks NativeShell and first light in parallel with the workspace tests. Runs on `main` execute the same tests in one job to warm the shared test cache; other refs only restore it. Deny runs for dependency, toolchain, Cargo and CI configuration changes, and on every scheduled or manual run.
 
 ## Commits and pull requests
 

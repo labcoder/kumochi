@@ -162,7 +162,7 @@ tasks:
   check-platform-cfg [--list | --base <commit>]
                     refuse new plain OS cfg gates outside product platform modules
   check-vendor      fail unless every crate in vendor/ is what Cargo.lock builds;
-                    CI runs it so a GPUI bump can't silently drop a vendored patch
+                    CI runs it so a dependency bump can't silently drop a vendored patch
   notices [--check] generate or check the third-party notices for the shipped Windows build
   package-windows <new-output-dir>
                     build the Windows x64 release pair and unsigned installer with NSIS

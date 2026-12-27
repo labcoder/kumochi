@@ -540,7 +540,7 @@ mod tests {
     fn expression_selection_obeys_or_and_named_exceptions_and_asset_decisions() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         let policy = Policy::read(root).unwrap();
-        let available = ["MIT", "Apache-2.0", "BSD-2-Clause", "0BSD"].map(str::to_owned);
+        let available = ["MIT", "Apache-2.0", "BSD-2-Clause", "CC0-1.0"].map(str::to_owned);
         let choose = |name, expression| policy.choose(name, expression, Some(&available));
         let either = choose("dual", "MIT OR Apache-2.0").unwrap();
         assert!(
@@ -550,8 +550,8 @@ mod tests {
         let mut both = choose("both", "MIT AND BSD-2-Clause").unwrap();
         both.sort_unstable();
         assert_eq!(both, ["BSD-2-Clause", "MIT"]);
-        assert_eq!(choose("enum-iterator", "0BSD").unwrap(), vec!["0BSD"]);
-        for expression in ["0BSD", "MIT AND GPL-3.0-only", "", "MIT OR"] {
+        assert_eq!(choose("hexf-parse", "CC0-1.0").unwrap(), vec!["CC0-1.0"]);
+        for expression in ["CC0-1.0", "MIT AND GPL-3.0-only", "", "MIT OR"] {
             assert!(choose("other", expression).is_err(), "{expression:?}");
         }
         assert!(policy.asset("parakeet", "CC-BY-4.0").is_ok());

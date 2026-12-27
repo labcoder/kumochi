@@ -74,16 +74,11 @@ jobs:
           Wait-Process -Name kumochid -Timeout 15 -ErrorAction SilentlyContinue
           Assert (-not (Get-Process kumochi, kumochid -ErrorAction SilentlyContinue)) 'no Kumochi process is left'
 
-          # The startup entry as the app writes it. Only NativeShell writes one, so only its
-          # uninstaller removes it.
+          # The startup entry as the app writes it.
           [Microsoft.Win32.Registry]::SetValue($run, 'Kumochi', "`"$installed\kumochi.exe`"")
           $null = Exit-Code "$installed\Uninstall.exe" '/S'
           Assert (-not (Test-Path $installed)) 'uninstalling removes the program folder'
-          if (Test-Path target\package-windows-build\x86_64-pc-windows-msvc\release\kumochi-nsh.exe) {
-            Assert ($null -eq [Microsoft.Win32.Registry]::GetValue($run, 'Kumochi', $null)) "uninstalling removes this copy's startup entry"
-          } else {
-            Write-Host "::notice::Skipped: this Setup carries the GPUI app, which has no startup entry to remove"
-          }
+          Assert ($null -eq [Microsoft.Win32.Registry]::GetValue($run, 'Kumochi', $null)) "uninstalling removes this copy's startup entry"
 
           Assert ((Install) -eq 0) 'Setup installs again after an uninstall'
           Assert-Installed 'after installing again'

@@ -19,7 +19,7 @@ Every crate and folder: `CONTRIBUTING.md`. `shell-core` and `render` name no UI 
 - No `unwrap()` outside tests. `thiserror` between modules; `anyhow` only in `xtask`.
 - tokio runs in the brain only. Kumochi's shell code never uses it; a UI framework's own internal runtime is allowed. The shell's UI thread never blocks.
 - Workspace lints live in `Cargo.toml`; silence one with `#[expect(..., reason = "...")]`.
-- gpui-kit is pinned to a git revision in `[patch.crates-io]`; upgrading it is its own change.
+- NativeShell is pinned to a git revision in `Cargo.toml`; upgrading it is its own change.
 - A module's `docs/development/` page changes in the same pull request as the module.
 - A hot-path change (rendering, the pipe, stream parsing, audio) carries a before-and-after measurement from the reference machine.
 - Wire: keep the control bootstrap readable for mismatch diagnosis and tags append-only by default;
