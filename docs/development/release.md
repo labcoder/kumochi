@@ -138,9 +138,9 @@ no path and logs nothing.
 
 1. It takes the profile's lock and checks the shells' own locks. If either is held, Kumochi is open and
    nothing is removed.
-2. It deletes the saved credentials and proves them gone, then leftover instance capabilities and the
-   Claude Code folder under its own lock. `credentials.db` stays: it holds no secret, and lets a later
-   install recognise a deleted entry that Windows brings back.
+2. It deletes leftover instance capabilities, then the saved credentials, which it proves gone, then the
+   Claude Code folder under its own lock. One that stays doesn't stop the others. `credentials.db` stays:
+   it holds no secret, and lets a later install recognise a deleted entry that Windows brings back.
 3. With `delete`, and only once step 2 is proved, it records the same erase Delete everything does and
    runs it, voice models included. One that's cut short is finished by the next uninstall or start. Then
    the empty folders and lock files go, and the host anchor unless another profile's connections remain.
