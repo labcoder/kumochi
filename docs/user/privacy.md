@@ -1,0 +1,64 @@
+# Privacy
+
+Kumochi keeps your data on your computer and sends no analytics or telemetry about you. This page
+says what stays, what leaves and when it goes online.
+
+## What stays on your computer
+
+- Your chat, tasks, drawings, logs and downloaded voice models: in `%LOCALAPPDATA%\Kumochi`, which
+  **Settings → Privacy → Open folder** shows. Your settings are in `config.toml` in
+  `%APPDATA%\Kumochi`. On a Mac, both are in `Kumochi` under Application Support.
+- Sign-ins and keys: in Windows Credential Manager (the Keychain on a Mac), never in the settings
+  file. Claude Code keeps its sign-in in Kumochi's own Claude Code folder, or for some versions in
+  Credential Manager.
+- Screenshots, attached images and recorded audio aren't saved with your chat. Claude Code may
+  [keep its own copy](accounts.md#pictures-with-claude-code) of a picture for a while.
+
+## What leaves your computer
+
+- **To the model you chose:** your messages and the conversation they're part of, the names and
+  **How Kumo should help** text you set, and any [screenshot](screen.md#what-happens-to-a-screenshot)
+  or [image](chat.md#attach-images) you send. The provider keeps it under its own terms. Speech is
+  turned into text on this computer first.
+- **To your providers:** sign-ins, checks of saved accounts and of API keys you enter or saved, and
+  requests for their model lists. A ChatGPT sign-in includes a random ID for this profile.
+- **To GitHub**, when you connect it and file an issue.
+
+Kumochi uses only the connections you set up in it. It never reads the sign-ins or settings of
+other apps.
+
+## When Kumochi goes online
+
+- **When it starts,** it can check your connected accounts, load their model lists and finish signing
+  out earlier sessions. On Windows it also runs an installed Claude Code to check its version and
+  sign-in, unless you [turn that off](accounts.md#turning-off-claude-code).
+- **Sitting idle,** once it has started and finished what you asked for, Kumochi sends nothing.
+- **Downloads you ask for:** voice models come from Hugging Face and its download servers, and the
+  graphics card voice's libraries from GitHub's release servers. When you press **Download** for a
+  [local model](local-chat.md), Ollama gets it from the internet.
+- **A model on this computer:** opening **Settings → Models** looks for Ollama here, and Kumochi talks
+  to your model server only within this computer. Use a server you trust: it can
+  [keep or forward](local-chat.md#what-stays-on-this-computer) what you send it.
+- **Link previews:** only when you choose **Load preview** on a link. Kumochi contacts that site, may
+  follow redirects to other public addresses, and reads only the page's title and description.
+- **To connect by name,** your computer looks the name up. On a Mac, the system may also contact
+  certificate services to check the connection.
+
+Links, sign-in pages, your mail app and the file window belong to you and your system, and can go
+online on their own when you use them.
+
+## Logs and crash records
+
+Logs and crash records stay on your computer, in `logs` under the folder **Open folder** shows.
+Kumochi doesn't write your conversations or screenshots to them. If Kumochi notices a crash, it may leave
+`shell-panic.txt` or `brain-panic.txt` with the time, versions and where the code failed. Kumochi
+sends neither.
+
+## Delete your data
+
+- [One task](tasks.md#delete-a-task), or [Kumo's chat](accounts.md#clear-kumos-chat).
+- [Everything](accounts.md#delete-everything) in your profile.
+- [Uninstall](README.md#uninstall).
+
+Deleting here doesn't remove what you already sent to a provider, issues you filed, or your
+accounts and keys with providers.
