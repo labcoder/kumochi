@@ -93,9 +93,8 @@ The environment switch applies on the first request of every respawn, and `exit`
 release worker. Windows UI Automation supplies the element operation; OCR is not connected.
 
 On macOS the screen worker is a leaf (`kumochid --screen`) that the root starts through the
-helpers' gate and that ends with its group ([processes.md](processes.md#the-helpers-lock)). That
-start, its late offer and its end at Quit are tested with a scripted leaf; a real leaf under the
-signed app is not verified yet.
+helpers' gate ([processes.md](processes.md#the-helpers-lock)). That start, its late offer and its
+end at Quit are tested with a scripted leaf; a real leaf under the signed app is not verified yet.
 
 ## Local shell exclusion
 
