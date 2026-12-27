@@ -275,6 +275,24 @@ mod profile_tests {
 
     use super::*;
 
+    #[test]
+    fn the_shell_claims_a_private_panic_once_in_the_admitted_profile() {
+        let parent = std::env::temp_dir().canonicalize().unwrap();
+        let support = crate::scratch::Scratch::under(&parent, "panic-claim");
+        let check = || crate::logging::claim_panics(profile_folder_in(&support));
+        assert!(!check());
+        let storage = kumochi_storage::open_shell_storage(&support, constants::DATA_DIR).unwrap();
+        let log = storage.append_log("shell.2000-01-01.log").unwrap();
+        let record = format!(
+            "panic-v1 shell unix-ms=1\nbuild=0.1.0+123456789abc macos unknown {}\nstack\n",
+            std::env::consts::ARCH
+        );
+        log.save_panic(kumochi_storage::PanicFile::Shell, record.as_bytes())
+            .unwrap();
+        assert!(check());
+        assert!(!check());
+    }
+
     /// Only an existing, admitted product folder is the profile's: a missing one isn't made, and a
     /// file or a link in its place opens nothing. Mutations: open a missing folder's path; follow
     /// the link out.

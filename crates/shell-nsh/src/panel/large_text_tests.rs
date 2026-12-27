@@ -1014,8 +1014,13 @@ fn ignoring_or_dismissing_the_offer_ends_it_even_on_returning_to_chat() {
         };
         assert!(offered(&page));
         if dismiss {
+            let field = super::tests::labelled(&page.items, "Message Kumo");
+            let before = page.items.len();
             page.press("Dismiss");
             assert!(!offered(&page));
+            assert!(page.items[before..].iter().any(|item| matches!(item,
+                MountItem::Command { id, command: Command::Focus } if *id == field
+            )));
         }
         for tab in ["Settings", "Chat"] {
             activate_tab(&mut page.core, tab_node(&page.items, tab));
