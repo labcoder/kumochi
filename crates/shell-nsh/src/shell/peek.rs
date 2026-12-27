@@ -561,9 +561,6 @@ impl Shell {
                 self.surface(Event::Window(generation, report), now);
                 if shown && self.window_admitted(generation) {
                     self.host_visited();
-                    // A send from the window may follow: its run's first ink shouldn't wait for
-                    // the device.
-                    self.wake_stage();
                 }
                 return None;
             }
@@ -793,9 +790,6 @@ impl Shell {
                     .is_some_and(|p| p.activated && p.opening.id() == id)
             {
                 self.host_visited();
-                // The field has the focus, so a typed send may follow: its run's first ink
-                // shouldn't wait for the device.
-                self.wake_stage();
             }
         }
         None
