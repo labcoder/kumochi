@@ -18,6 +18,12 @@ pub enum Shown {
     Uncertain,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Deferred {
+    Expired(Request),
+    Ready(Op),
+}
+
 /// The dock's placements, owned by the presence owner beside its binding.
 #[derive(Debug)]
 pub struct Dock {
@@ -27,8 +33,8 @@ pub struct Dock {
     want: Option<Op>,
     /// The one request out, and when it's due: a `Hide`, an undo, is never due.
     out: Option<(Request, Option<Instant>)>,
-    /// A timed-out placement still wanted if its deferred start becomes ready.
-    expired: Option<Request>,
+    /// Readiness and expiry may arrive in either order. Together they allow one fresh move.
+    deferred: Option<Deferred>,
     shown: Shown,
     /// The person's newest pick, until a move to it is answered.
     picked: Option<Position>,
@@ -46,7 +52,7 @@ impl Dock {
             answer,
             want: None,
             out: None,
-            expired: None,
+            deferred: None,
             shown: Shown::Hidden,
             picked: None,
             failed: false,
@@ -86,7 +92,7 @@ impl Dock {
         binding: &mut Binding,
         now: Instant,
     ) -> Option<Request> {
-        self.expired = None;
+        self.deferred = None;
         self.want = Some(Op::Place(position));
         self.send(binding, now)
     }
@@ -106,13 +112,14 @@ impl Dock {
             if now < due {
                 self.out = None;
                 self.want.get_or_insert(out.op);
-                return self.send_by(binding, Some(due));
+                let resumed = self.send_by(binding, Some(due))?;
+                self.deferred = Some(Deferred::Ready(resumed.op));
+                return Some(resumed);
             }
             next = self.overdue(binding, now);
         }
-        if self.expired == Some(request) {
-            self.expired = None;
-            self.want = Some(request.op);
+        if self.deferred == Some(Deferred::Expired(request)) {
+            self.deferred = Some(Deferred::Ready(request.op));
             return next.or_else(|| self.send(binding, now));
         }
         next
@@ -136,6 +143,7 @@ impl Dock {
         {
             self.out = None;
             if let Op::Place(position) = request.op {
+                self.deferred = None;
                 if receipt.outcome == Outcome::Done {
                     self.failed = false;
                     self.picked.take_if(|picked| *picked == position);
@@ -175,7 +183,9 @@ impl Dock {
         )) = self.out.take()
         {
             self.missed(position);
-            self.expired = self.want.is_none().then_some(request);
+            if self.want.is_none() {
+                self.deferred.get_or_insert(Deferred::Expired(request));
+            }
         }
         self.shown = Shown::Uncertain;
         self.want.get_or_insert(Op::Hide);
@@ -188,7 +198,7 @@ impl Dock {
         self.stopped = true;
         self.want = None;
         self.out = None;
-        self.expired = None;
+        self.deferred = None;
     }
 
     /// When the `Place` out is due.
@@ -251,6 +261,12 @@ impl Dock {
     fn send_by(&mut self, binding: &mut Binding, deadline: Option<Instant>) -> Option<Request> {
         if self.stopped || self.held || self.out.is_some() {
             return None;
+        }
+        if self.want.is_none()
+            && let Some(Deferred::Ready(op)) = self.deferred
+        {
+            self.deferred = None;
+            self.want = Some(op);
         }
         let op = self.want?;
         let there = match (op, self.shown) {

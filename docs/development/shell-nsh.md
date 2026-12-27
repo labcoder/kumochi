@@ -1661,8 +1661,9 @@ the pump ask for the newest wanted position. Neither readiness nor a settings ch
 shows a window. The only default position is still the cold link failure's Retry route.
 
 A placement that misses its deadline has failed, and a `Hide` goes out behind it unless a newer
-position is wanted. The one second includes waiting for graphics. A device that arrives later
-can start one fresh placement behind that undo, never answer the expired request. A failed
+position is wanted. The one second includes waiting for graphics. If the device arrives after
+the deadline, or arrives in time but the resumed move then expires, readiness allows one fresh
+placement behind that undo. It never answers the expired request. A failed
 graphics start answers `Os` and leaves the tray available. A `Hide` is an undo, so it has
 no deadline: it stays out until it is answered
 or the surface is gone, its answer counts whenever it comes, and a newer position waits behind it.
@@ -5066,7 +5067,9 @@ to a channel owned by the UI thread and posts a wake. Only that thread creates D
 window resources. It never waits for or races the worker with another creation. An early quit
 drops the receiver, a stale generation or removed device is rejected, and loss after adoption
 uses the usual cache invalidation. A paint missed while waiting is requested again for visible
-windows; startup doesn't force a dock frame.
+windows. Welcome and Settings wait to paint before showing; if preparation fails, their first
+paint uses the usual lazy creation path. A window opening hidden doesn't wait for the device
+or force a dock frame.
 
 Both native Tab walkers use mounted views. A bounded scrolling form must keep its offscreen
 controls mounted so Tab or Shift+Tab can reach them before native focus scrolls them into view.
@@ -5674,7 +5677,8 @@ motion-cache text tests assert no colour fringes; upstream's versions skip that 
 host. A file request whose worker thread can't start is answered failed at once
 (`file_requests::answer_unstarted`); upstream only logs it, so Open folder's caller waited for
 good and never showed its failure line. Of the vendored tests, CI runs this backend's graphics
-startup (`gfx::startup_tests`, including software device handoff), reader
+startup (`gfx::startup_tests` and `app_window::tests::startup_`, including software device
+handoff, first show and missed paints), reader
 rows (`scroll::tests::reader`, below), its file requests, the focus a closing dialog gives back
 (`a_dialog_the_app_closes`, `keyboard::tests::a_modal_`), the release of a closed window's text field
 (`a_closed_windows_`), its backdrop placement reuse

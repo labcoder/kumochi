@@ -702,6 +702,20 @@ fn graphics_cannot_rescue_a_retry_whose_placement_already_failed() {
 }
 
 #[test]
+fn a_resumed_cold_retry_that_expires_quits_instead_of_placing_after_the_undo() {
+    let (mut shell, waiting) = cold_stopped(LinkState::StoreFull, Instant::now());
+    let due = waiting.due.expect("a deadline");
+    let ready = NativeEvent::PlaceReady(waiting.request);
+    let resumed = shell
+        .native(ready, due - Duration::from_nanos(1))
+        .expect("ready");
+    let hide = shell.native(answered(&resumed), due).expect("undo");
+    assert_eq!(hide.request.op, Op::Hide);
+    assert_eq!(owed(&mut shell), ["quit"]);
+    assert!(shell.native(answered(&hide), due).is_none());
+}
+
+#[test]
 fn quitting_while_an_undo_is_out_cancels_the_graphics_retry_behind_it() {
     let now = Instant::now();
     let mut shell = Shell::new(LinkHandle::detached());
