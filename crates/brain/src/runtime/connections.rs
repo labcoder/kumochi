@@ -613,6 +613,7 @@ impl Accounts {
     }
     pub(super) fn start_key(&mut self, result: KeyResult) {
         if matches!(result.1, Ok(None)) {
+            self.connections.unlisted = Some(FallbackReason::SignedOut);
             return;
         }
         let generation = self.connections.advance();
