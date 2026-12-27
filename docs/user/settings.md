@@ -45,7 +45,7 @@ still running.
 On Windows, **Open when Windows starts**
 adds Kumochi to the apps Windows opens when you sign in, or takes it off. The switch shows what
 Windows has: if you turned Kumochi off in Task Manager's **Startup apps**, it says so, and you turn
-it back on there. It starts on when you install Kumochi, and updating keeps your choice.
+it back on there. A new install turns it on, unless **Startup apps** has Kumochi off, and updating keeps your choice.
 
 **Kumo’s frame rate** offers **Balanced**
 (every refresh when Kumo has your attention, and slower when it's small beside other things) or **Uncapped** (the display's refresh rate everywhere while Kumo is animating).

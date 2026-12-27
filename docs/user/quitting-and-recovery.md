@@ -20,10 +20,11 @@ Kumochi runs as two processes: the window you see and a background process that 
 
 ## Updating or repairing on Windows
 
-Quit Kumochi, run the new `Kumochi-Setup.exe` and choose the folder Kumochi is already in. Your chats,
-settings and connections stay. If Setup says some files couldn't be replaced, or Kumochi doesn't open
-afterwards, run Setup again on the same folder. Don't go back to an older Setup: an older Kumochi may
-not open chats a newer one has saved.
+Quit Kumochi, run the new `Kumochi-Setup.exe` and choose the folder Kumochi is already in. If Setup
+adds `\Kumochi` to it, leave that: Setup finds the copy there. Your chats, settings and connections
+stay. If Setup says some files couldn't be replaced, or Kumochi doesn't open afterwards, run Setup
+again on the same folder. Don't go back to an older Setup: an older Kumochi may not open chats a newer
+one has saved.
 
 ## Crash records
 

@@ -16,11 +16,13 @@ LoadLanguageFile "${NSISDIR}\Contrib\Language files\English.nlf"
 DirText "$(InstallFolder)"
 !define UNINSTALL_EXE "Uninstall.exe"
 !define INSTALL_RECORD "${PRODUCT_NAME}.install.ini"
-!define STAGED "Update"
+!define STAGED "${PRODUCT_NAME}.update"
 !define RUN_KEY "Software\Microsoft\Windows\CurrentVersion\Run"
 
-; 1 once the folder is this Setup's to clean up.
+; 1 once the staging folder is this Setup's to clean up.
 Var Staging
+; 1 for an install that isn't finished, also when an earlier Setup began it.
+Var New
 
 !macro Payload operation
   !insertmacro ${operation} "${SHELL_EXE}"
@@ -58,20 +60,35 @@ Var Staging
   RMDir "$INSTDIR\${STAGED}"
 !macroend
 
-; Goes to `other` unless the install record names exactly this folder. Leaves the data folder of
-; the Windows account that installed it in $0.
-!macro ReadRecord other
+; Goes to `other` unless the install record in `folder` names exactly that folder. Leaves the data
+; folder of the Windows account that installed it in $0.
+!macro ReadRecord folder other
   ClearErrors
-  ReadINIStr $0 "$INSTDIR\${INSTALL_RECORD}" "Install" "Directory"
+  ReadINIStr $0 "${folder}\${INSTALL_RECORD}" "Install" "Directory"
   IfErrors ${other}
-  System::Call 'kernel32::CompareStringOrdinal(w r0, i -1, w "$INSTDIR", i -1, i 0) i .r1'
+  System::Call 'kernel32::CompareStringOrdinal(w r0, i -1, w "${folder}", i -1, i 0) i .r1'
   IfErrors ${other}
   StrCmp $1 2 0 ${other}
-  ReadINIStr $0 "$INSTDIR\${INSTALL_RECORD}" "Install" "Data"
+  ReadINIStr $0 "${folder}\${INSTALL_RECORD}" "Install" "Data"
   IfErrors ${other}
 !macroend
 
-; Goes to `open` while the program runs: Windows then lets no one open its file to write.
+; Goes to `link` if `path` is a junction or a link: what's behind it isn't Setup's.
+!macro RefuseLink path link
+  System::Call 'kernel32::GetFileAttributesW(w "${path}") i .r1'
+  StrCmp $1 -1 +3
+    IntOp $1 $1 & 0x400
+    StrCmp $1 0 0 ${link}
+!macroend
+
+; Goes to `other` if the staging folder is a link or a copy of its own.
+!macro RefuseStaged other
+  !insertmacro RefuseLink "$INSTDIR\${STAGED}" ${other}
+  IfFileExists "$INSTDIR\${STAGED}\${INSTALL_RECORD}" ${other}
+!macroend
+
+; Goes to `open` while the program runs or its file can't be changed: Windows then lets no one open
+; it to write.
 !macro RequireClosed name
   IfFileExists "$INSTDIR\${name}" 0 "${name}_closed"
     ClearErrors
@@ -83,52 +100,58 @@ Var Staging
 
 Function .onVerifyInstDir
   IfFileExists "$INSTDIR" 0 valid
-    !insertmacro ReadRecord invalid
+    ${DirState} "$INSTDIR" $0
+    StrCmp $0 0 valid
+    !insertmacro ReadRecord "$INSTDIR" invalid
     Goto valid
   invalid:
     Abort
   valid:
 FunctionEnd
 
-; Also runs where NSIS itself stops the section, as it does on a full disk. A new install's folder
-; goes if nothing was put in it, so Setup can use it again.
+; Also runs where NSIS itself stops the section, as it does on a full disk. A new install that put no
+; program in place takes its record and folder away; the shell is the first file placed.
 Function .onInstFailed
   StrCmp $Staging 1 0 untouched
     !insertmacro RemoveStaged
+    StrCmp $New 1 0 untouched
+    IfFileExists "$INSTDIR\${SHELL_EXE}" untouched
+    Delete "$INSTDIR\${INSTALL_RECORD}"
     RMDir "$INSTDIR"
   untouched:
 FunctionEnd
 
 Section
-  ${GetParent} "$INSTDIR" $0
-  StrCmp $0 "" failed
-  CreateDirectory "$0"
+  ${GetParent} "$INSTDIR" $3
+  StrCmp $3 "" failed
+  ; Browse adds the product's name to a chosen folder. If that folder is itself a copy, it's the one
+  ; to update.
+  IfFileExists "$INSTDIR\${INSTALL_RECORD}" create
+  !insertmacro ReadRecord "$3" create
+    StrCpy $INSTDIR $3
+  create:
+  ClearErrors
+  CreateDirectory "$3"
   IfErrors failed
-  ; $2 isn't 0 when Setup made the folder: a new install. Otherwise it updates its own copy.
+  ; $2 isn't 0 when Setup made the folder: a new install.
   System::Call 'kernel32::CreateDirectoryW(w "$INSTDIR", p 0) i .r2'
   IfErrors failed
-  StrCmp $2 0 0 stage
-  !insertmacro ReadRecord unavailable
-  StrCmp $0 $LOCALAPPDATA 0 other_account
-  stage:
-  StrCpy $Staging 1
-  ; Every new file is whole beside the old ones before any of them is replaced.
-  !insertmacro RemoveStaged
-  ClearErrors
-  SetOutPath "$INSTDIR\${STAGED}"
-  IfErrors failed
-  !insertmacro Payload InstallFile
-  IfErrors failed
-  ${GetSize} "$INSTDIR\${STAGED}" "/S=0B" $0 $1 $3
-  StrCmp $0 "${PAYLOAD_BYTES}" 0 failed
-  WriteUninstaller "$INSTDIR\${STAGED}\${UNINSTALL_EXE}"
-  IfErrors failed
   StrCmp $2 0 0 record
-  closed:
-  !insertmacro RequireClosed "${SHELL_EXE}"
-  !insertmacro RequireClosed "${BRAIN_EXE}"
-  Goto replace
+  !insertmacro ReadRecord "$INSTDIR" empty
+  StrCmp $0 $LOCALAPPDATA 0 other_account
+  ReadINIStr $New "$INSTDIR\${INSTALL_RECORD}" "Install" "New"
+  Goto stage
+  empty:
+  ; An empty folder becomes Setup's by being made again. Removing a link would remove the link itself.
+  !insertmacro RefuseLink "$INSTDIR" unavailable
+  RMDir "$INSTDIR"
+  System::Call 'kernel32::CreateDirectoryW(w "$INSTDIR", p 0) i .r2'
+  StrCmp $2 0 unavailable
   record:
+  ; First, so Setup knows the folder again if it's stopped at any point after this.
+  StrCpy $New 1
+  StrCpy $Staging 1
+  ClearErrors
   FileOpen $0 "$INSTDIR\${INSTALL_RECORD}" w
   IfErrors failed
   FileWriteUTF16LE /BOM $0 ""
@@ -138,17 +161,35 @@ Section
   WriteINIStr "$INSTDIR\${INSTALL_RECORD}" "Install" "New" "1"
   WriteINIStr "$INSTDIR\${INSTALL_RECORD}" "Install" "Directory" "$INSTDIR"
   IfErrors failed
-  replace:
+  stage:
+  ; Every new file is whole beside the old ones before any of them is replaced.
+  !insertmacro RefuseStaged unavailable
+  !insertmacro RemoveStaged
+  IfFileExists "$INSTDIR\${STAGED}" unavailable
+  StrCpy $Staging 1
+  ClearErrors
+  SetOutPath "$INSTDIR\${STAGED}"
+  IfErrors failed
+  !insertmacro Payload InstallFile
+  IfErrors failed
+  ${GetSize} "$INSTDIR\${STAGED}" "/S=0B" $0 $1 $3
+  StrCmp $0 "${PAYLOAD_BYTES}" 0 failed
+  WriteUninstaller "$INSTDIR\${STAGED}\${UNINSTALL_EXE}"
+  IfErrors failed
+  closed:
+  !insertmacro RequireClosed "${SHELL_EXE}"
+  !insertmacro RequireClosed "${BRAIN_EXE}"
   !insertmacro Payload ReplaceFile
   !insertmacro ReplaceFile "${UNINSTALL_EXE}"
   !insertmacro RemoveStaged
   ; Open when Windows starts is on for a new install, as its switch in Settings writes it. The entry
-  ; is that choice's only record, so an update leaves it alone. An install that stopped halfway is
-  ; still new when Setup runs again. If Windows refuses the entry, the switch reads off.
-  ReadINIStr $0 "$INSTDIR\${INSTALL_RECORD}" "Install" "New"
-  StrCmp $0 1 0 done
-    WriteRegStr HKCU "${RUN_KEY}" "${PRODUCT_NAME}" '"$INSTDIR\${SHELL_EXE}"'
+  ; is that choice's only record, so an update leaves it alone, and New goes first: a stop between the
+  ; two leaves start-up off, and no later update writes over the user's choice.
+  StrCmp $New 1 0 done
+    ClearErrors
     DeleteINIStr "$INSTDIR\${INSTALL_RECORD}" "Install" "New"
+    IfErrors done
+    WriteRegStr HKCU "${RUN_KEY}" "${PRODUCT_NAME}" '"$INSTDIR\${SHELL_EXE}"'
     Goto done
   open:
     MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(StillOpen)" /SD IDCANCEL IDRETRY closed
@@ -168,7 +209,7 @@ Section
 SectionEnd
 
 Section "Uninstall"
-  !insertmacro ReadRecord refuse
+  !insertmacro ReadRecord "$INSTDIR" refuse
   StrCmp $0 $LOCALAPPDATA 0 other_account
   ; The workers' containers are outside $INSTDIR, and only the brain knows their names.
   ExecWait '"$INSTDIR\${BRAIN_EXE}" ${FORGET_CONTAINERS_ARG}' $2
@@ -176,7 +217,9 @@ Section "Uninstall"
     StrCpy $2 1
     ClearErrors
   forgotten:
+  !insertmacro RefuseStaged staged_kept
   !insertmacro RemoveStaged
+  staged_kept:
   ClearErrors
   !insertmacro Payload RemoveFile
   IfErrors failed
@@ -187,7 +230,9 @@ Section "Uninstall"
   ; Open when Windows starts is this copy's only if it names this copy's shell. Windows skips an
   ; entry whose file is gone, so one that can't be removed is no failure.
   ReadRegStr $3 HKCU "${RUN_KEY}" "${PRODUCT_NAME}"
-  StrCmp $3 '"$INSTDIR\${SHELL_EXE}"' 0 kept
+  StrCpy $4 '"$INSTDIR\${SHELL_EXE}"'
+  System::Call 'kernel32::CompareStringOrdinal(w r3, i -1, w r4, i -1, i 1) i .r1'
+  StrCmp $1 2 0 kept
     DeleteRegValue HKCU "${RUN_KEY}" "${PRODUCT_NAME}"
   kept:
   ClearErrors

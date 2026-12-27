@@ -50,18 +50,25 @@ shaders and the drawing renderer, compile with Windows' FXC (`d3dcompiler_47.dll
 
 Setup is unsigned and needs no elevation. It installs into a new directory under
 the current user's `LocalAppData\Programs` by default; choose another new directory
-for a rehearsal.
+for a rehearsal. A silent install takes another folder with `/D=`, last on the line and without
+quotes: it must be a full path on a drive that exists, or NSIS uses the default folder instead.
 
-Setup also updates or repairs its own copy, and refuses any other existing folder. A folder is its
+Setup also updates or repairs its own copy, and refuses any other folder that isn't empty. A folder is its
 own when `Kumochi.install.ini` there names exactly that folder; a copy from a Setup before this
 record held the account's data folder counts as someone else's. If that data folder isn't the
-current account's, Setup and Uninstall both refuse.
+current account's, Setup and Uninstall both refuse. Browse adds `\Kumochi` to a chosen folder, which a
+new install needs; if that folder is itself a copy, Setup updates it instead.
 
-1. Every new file goes into an `Update` subfolder, and their total size must match what was packaged.
-2. An update refuses while `kumochi.exe` or `kumochid.exe` runs.
-3. Each new file replaces the old one with a rename.
+1. A new install writes its record first, so Setup can finish one that was stopped.
+2. Every new file goes into a `Kumochi.update` subfolder, and their total size must match what was
+   packaged. Setup removes only its own file names there, and refuses a link, another copy or a folder
+   that still holds something else.
+3. An update asks to close Kumochi if `kumochi.exe` or `kumochid.exe` can't be opened for writing. This is
+   a check, not a lock: starting Kumochi right after it can still stop step 4.
+4. Each new file replaces the old one with a rename.
 
-If anything fails before step 3, such as a full disk, the old copy is untouched. If step 3 stops
+If anything fails before step 4, such as a full disk, the old copy is untouched, and a new install takes
+its record and folder away. If step 4 stops
 partway, the shell and brain can be of two builds, which refuse each other at the handshake: running
 Setup again on the same folder repairs that. Setup never runs `Uninstall.exe`, and neither may an
 updater: moving to a new version must not remove what an uninstall removes.
@@ -74,11 +81,13 @@ record and leaves unrelated files in place. Before it removes the brain it runs
 as a record and a folder under `LocalAppData\Packages`, outside the installation; they
 hold no user data, and the next worker to start makes its own again, so a second
 installed copy loses nothing. If that fails, or the brain is missing, the files still
-go, and Uninstall says so and exits with 2. Neither command opens Kumochi, registers a
+go, and Uninstall says so and exits with 2. That is the code of the copy of itself that `Uninstall.exe`
+starts and doesn't wait for, so whoever starts `Uninstall.exe` sees 0. Neither command opens Kumochi, registers a
 shortcut, or changes a user's chats or credentials.
 
 **Open when Windows starts** is a value of the user's `Run` key, the setting's only record. A new install
-adds it, exactly as the switch in Settings does; an update or repair never reads or changes it, so it
+adds it, exactly as the switch in Settings does. If Windows refuses it, or Startup apps has Kumochi turned
+off, Kumochi doesn't open and the switch says so. An update or repair never reads or changes it, so it
 keeps the user's choice. An uninstall loses that choice, so installing again turns it on. Once the
 files are gone, Uninstall deletes the value only if it names this copy's `kumochi.exe`, so another copy
 keeps its own. Neither touches Task Manager's record of the user's choice (`StartupApproved`).

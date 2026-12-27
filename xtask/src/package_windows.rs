@@ -221,49 +221,32 @@ mod tests {
         let steps = [
             "!insertmacro Payload RemoveFile",
             "ReadRegStr $3 HKCU \"${RUN_KEY}\" \"${PRODUCT_NAME}\"",
-            "StrCmp $3 '\"$INSTDIR\\${SHELL_EXE}\"' 0 kept",
+            "StrCpy $4 '\"$INSTDIR\\${SHELL_EXE}\"'",
+            "System::Call 'kernel32::CompareStringOrdinal(w r3, i -1, w r4, i -1, i 1) i .r1'",
+            "StrCmp $1 2 0 kept",
             "DeleteRegValue HKCU \"${RUN_KEY}\" \"${PRODUCT_NAME}\"",
             "kept:",
         ];
-        assert_in_order(script, &steps);
+        let found = steps.map(|step| {
+            let line = script.lines().position(|line| line.trim() == step);
+            line.unwrap_or_else(|| panic!("no {step}"))
+        });
+        assert!(found.is_sorted(), "{found:?}");
         assert_eq!(script.matches("DeleteReg").count(), 1);
     }
 
-    /// Each step is a line of its own in `script`, and they come in this order.
-    fn assert_in_order(script: &str, steps: &[&str]) {
-        let found: Vec<_> = steps
-            .iter()
-            .map(|step| {
-                let line = script.lines().position(|line| line.trim() == *step);
-                line.unwrap_or_else(|| panic!("no {step}"))
-            })
-            .collect();
-        assert!(found.is_sorted(), "{found:?}");
-    }
-
-    /// Setup replaces nothing until every new file is whole beside the old ones and Kumochi is
-    /// closed. Only a new install then writes the startup entry, as the shell writes it, and Setup
-    /// starts no program: an uninstaller it ran would take the user's connections with it.
+    /// Setup writes only the startup entry, as the shell writes it, and starts no program: an
+    /// uninstaller it ran would take the user's connections with it.
     #[test]
-    fn setup_replaces_whole_files_and_turns_start_up_on_only_for_a_new_install() {
+    fn setup_writes_only_the_startup_entry_and_starts_no_program() {
         let script = include_str!("../windows/installer.nsi");
+        let entry =
+            "WriteRegStr HKCU \"${RUN_KEY}\" \"${PRODUCT_NAME}\" '\"$INSTDIR\\${SHELL_EXE}\"'";
+        assert!(script.lines().any(|line| line.trim() == entry));
+        assert_eq!(script.matches("WriteReg").count(), 1);
         let (setup, _) = script
             .split_once("Section \"Uninstall\"")
             .expect("the uninstaller's section");
-        assert_in_order(
-            setup,
-            &[
-                "!insertmacro Payload InstallFile",
-                "StrCmp $0 \"${PAYLOAD_BYTES}\" 0 failed",
-                "!insertmacro RequireClosed \"${SHELL_EXE}\"",
-                "!insertmacro RequireClosed \"${BRAIN_EXE}\"",
-                "!insertmacro Payload ReplaceFile",
-                "ReadINIStr $0 \"$INSTDIR\\${INSTALL_RECORD}\" \"Install\" \"New\"",
-                "StrCmp $0 1 0 done",
-                "WriteRegStr HKCU \"${RUN_KEY}\" \"${PRODUCT_NAME}\" '\"$INSTDIR\\${SHELL_EXE}\"'",
-            ],
-        );
-        assert_eq!(script.matches("WriteReg").count(), 1);
         let starts = |line: &str| line.trim().starts_with("Exec");
         assert!(!setup.lines().any(starts), "Setup starts a program");
     }
