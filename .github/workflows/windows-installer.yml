@@ -187,6 +187,28 @@ jobs:
           Assert ((Startup) -ceq $other) "another copy's startup entry survives"
           Assert (Test-Path "$userData\logs") 'the profile folder survives'
 
+          # Windows refuses to remove the entry, then something holds the install record.
+          Assert ((Install) -eq 0) 'Setup installs once more'
+          $rule = [Security.AccessControl.RegistryAccessRule]::new([Security.Principal.WindowsIdentity]::GetCurrent().User, 'Delete', 'Deny')
+          $acl = Get-Acl "$apps\Kumochi"
+          $acl.AddAccessRule($rule)
+          Set-Acl "$apps\Kumochi" $acl
+          Assert ((Exit-Code "$env:RUNNER_TEMP\Uninstall-copy.exe" "/S _?=$installed") -eq 2) 'the uninstaller reports an entry it cannot remove'
+          Assert (-not (Test-Path "$installed\kumochi.exe")) 'the program is gone by then'
+          Assert ((Test-Path "$installed\Uninstall.exe") -and (Test-Path "$installed\Kumochi.install.ini")) 'its button in Installed apps still works'
+          $null = $acl.RemoveAccessRule($rule)
+          Set-Acl "$apps\Kumochi" $acl
+          $null = Exit-Code "$installed\Uninstall.exe" '/S'
+          Assert (-not (Test-Path "$apps\Kumochi")) 'a second try removes the entry'
+          Assert (-not (Test-Path $installed)) 'and the folder'
+          Assert ((Install) -eq 0) 'Setup installs after that'
+          $held = [IO.File]::Open("$installed\Kumochi.install.ini", 'Open', 'Read', 'Read')
+          Assert ((Exit-Code "$env:RUNNER_TEMP\Uninstall-copy.exe" "/S _?=$installed") -eq 2) 'the uninstaller reports a record it cannot remove'
+          Assert (-not (Test-Path "$apps\Kumochi")) 'no dead button is left in Installed apps'
+          $held.Dispose()
+          Remove-Item $installed -Recurse
+          Set-Startup $other
+
           # A new install stopped while it unpacked: its record, and part of the new files.
           $null = New-Item "$installed\Kumochi.update\kumochi.exe" -Force -Value 'half a file'
           "[Install]", "Data=$env:LOCALAPPDATA", 'New=1', "Directory=$installed" |

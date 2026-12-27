@@ -134,7 +134,9 @@ Installed apps shows the workspace's version and the installed core's size, and 
 `Uninstall.exe`. Its `InstallLocation` is the folder Setup suggests next time, and says which copy owns
 both entries: a new install takes them over, an update refreshes only its own copy's and never brings back
 a removed shortcut, and Uninstall removes only its own copy's. If Windows refuses one, the install still
-succeeds.
+succeeds. Uninstall removes the entry in Installed apps once the program's files are gone and before
+`Uninstall.exe`, so its button never outlives the uninstaller. If Windows refuses that, `Uninstall.exe`
+and the install record stay for a second try.
 
 **Open when Windows starts** is a value of the user's `Run` key, the setting's only record. A new install
 adds it, exactly as the switch in Settings does. If Windows refuses it, or Startup apps has Kumochi turned

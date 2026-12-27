@@ -275,6 +275,24 @@ mod tests {
         assert_eq!(script.matches("DeleteRegValue").count(), 1);
     }
 
+    /// The button in Installed apps runs Uninstall.exe, so it goes once the program has and before
+    /// that does.
+    #[test]
+    fn uninstall_removes_its_entry_before_the_uninstaller_it_runs() {
+        let script = include_str!("../windows/installer.nsi");
+        let (_, uninstall) = script
+            .split_once("Section \"Uninstall\"")
+            .expect("the uninstaller's section");
+        let found = [
+            "!insertmacro Payload RemoveFile",
+            "DeleteRegKey HKCU \"${ENTRY_KEY}\"",
+            r#"Delete "$INSTDIR\${UNINSTALL_EXE}""#,
+            r#"Delete "$INSTDIR\${INSTALL_RECORD}""#,
+        ]
+        .map(|step| uninstall.find(step).unwrap_or_else(|| panic!("no {step}")));
+        assert!(found.is_sorted(), "{found:?}");
+    }
+
     /// Setup writes the startup entry as the shell writes it and nothing else but its own entry in
     /// Installed apps, and starts no program: an uninstaller it ran would take the user's
     /// connections with it.

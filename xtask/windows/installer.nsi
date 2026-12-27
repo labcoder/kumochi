@@ -288,16 +288,20 @@ Section "Uninstall"
   ClearErrors
   !insertmacro Payload RemoveFile
   IfErrors failed
+  ; As in Setup, the entry says whose it and the shortcut are. It goes before the uninstaller it runs:
+  ; one Windows won't remove still works, and nothing after it can leave one that doesn't.
+  ReadRegStr $3 HKCU "${ENTRY_KEY}" "InstallLocation"
+  !insertmacro SamePath "$INSTDIR" entry_kept
+    Delete "${SHORTCUT}"
+    ClearErrors
+    DeleteRegKey HKCU "${ENTRY_KEY}"
+    IfErrors failed
+  entry_kept:
+  ClearErrors
   Delete "$INSTDIR\${UNINSTALL_EXE}"
   IfErrors failed
   Delete "$INSTDIR\${INSTALL_RECORD}"
   IfErrors failed
-  ; As in Setup, the entry says whose it and the shortcut are.
-  ReadRegStr $3 HKCU "${ENTRY_KEY}" "InstallLocation"
-  !insertmacro SamePath "$INSTDIR" entry_kept
-    DeleteRegKey HKCU "${ENTRY_KEY}"
-    Delete "${SHORTCUT}"
-  entry_kept:
   ; Open when Windows starts is this copy's only if it names this copy's shell. Windows skips an
   ; entry whose file is gone, so one that can't be removed is no failure.
   ReadRegStr $3 HKCU "${RUN_KEY}" "${PRODUCT_NAME}"
