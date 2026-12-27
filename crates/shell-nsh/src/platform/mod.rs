@@ -586,8 +586,8 @@ pub(crate) enum GrantReport {
     Read(Grant, ReadId, Option<Seen>),
     /// Where a press led, or why nothing was asked.
     Asked(AttemptId, Result<GrantRoute, Refused>),
-    /// The system answered a permission prompt.
-    Answered(AttemptId, Access),
+    /// The system answered the microphone prompt.
+    MicrophoneAnswered(AttemptId, Access),
     /// Where System Settings' window is now, or that the helper has nowhere to show.
     Anchor(AttemptId, Option<Area>),
     /// System Settings' window is gone, told once.
@@ -617,7 +617,7 @@ pub(crate) trait Grants {
     fn read(_tell: impl Fn(GrantReport) + Clone + Send + 'static, _grant: Grant, _id: ReadId) {}
 
     /// Carries out one press the pump admitted, reading the system afresh first, and tells
-    /// `Asked`. A prompt also tells `Answered`, possibly straight away.
+    /// `Asked`. The microphone prompt also tells `MicrophoneAnswered`, possibly straight away.
     fn ask(
         _tell: impl Fn(GrantReport) + Clone + Send + Sync + 'static,
         _id: AttemptId,

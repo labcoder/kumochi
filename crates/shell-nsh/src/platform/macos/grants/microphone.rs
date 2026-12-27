@@ -60,14 +60,14 @@ pub(super) fn press<Prompt: FnOnce()>(
             Err(Refused::Unopened)
         }),
         Ok(Permission::Granted) => {
-            tell(GrantReport::Answered(id, Access::On));
+            tell(GrantReport::MicrophoneAnswered(id, Access::On));
             None
         }
         Ok(Permission::Undetermined) => {
             let answer = tell.clone();
             let Some(ask) = prompt(Box::new(move |granted| {
                 let access = if granted { Access::On } else { Access::Off };
-                answer(GrantReport::Answered(id, access));
+                answer(GrantReport::MicrophoneAnswered(id, access));
             })) else {
                 return Some(Err(Refused::Unprepared));
             };
