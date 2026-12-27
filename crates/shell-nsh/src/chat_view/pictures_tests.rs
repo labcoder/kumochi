@@ -1204,7 +1204,6 @@ fn selecting(answer: &str) -> Mounted<nsh_platform_windows::DWriteTextEngine> {
 #[test]
 fn a_paused_line_in_one_open_paragraph_stays_put_at_done() {
     use crate::platform::TextEngine;
-    use nsh_core::TextEngine as _;
 
     let words = "still boiling with the lid on ".repeat(17);
     let ordinary = "Start by **warming the cup** with hot water, then empty it. For a lighter brew, use **fresh water** and change `steep_minutes` to three. Check the [tea guide](https://example.org) for the amount of leaf. ";
@@ -1272,83 +1271,90 @@ fn a_paused_line_in_one_open_paragraph_stays_put_at_done() {
             });
             m.tell(|conversation, _| conversation.changed());
             m.look();
-            let line = |m: &Mounted<TextEngine>| {
-                let id = m.text_of("Kettle").expect("the paragraph");
-                let text = &m.text[&id];
-                let utf =
-                    u32::try_from(text[..text.find("Kettle").unwrap()].encode_utf16().count())
-                        .unwrap();
-                let lines = TextEngine::default().lines(&m.layouts[&id]);
-                let i = lines
-                    .iter()
-                    .position(|l| l.start <= utf && l.end > utf)
-                    .expect("the line");
-                let view = m.core.measure(id).unwrap();
-                let top = view.page.y.0 - m.core.measure(m.list()).unwrap().page.y.0;
-                (top + lines[i].y.0, lines[i + 1].y.0 - lines[i].y.0)
-            };
-            m.scroll_to(0.0);
-            m.scroll_to(line(&m).0 - 5.0);
-            let before = line(&m);
-            assert!((before.0 - 5.0).abs() < 1.0, "{before:?}");
-            let append = |m: &mut Mounted<TextEngine>, delta: &str| {
-                m.shell.chat.fixture_update(|_, runs| {
-                    runs.apply_data(
-                        DataToShell::AssistantText {
-                            run: RunId(7),
-                            delta: delta.into(),
-                        },
-                        1,
-                    );
-                });
-                m.tell(|conversation, _| conversation.changed());
-            };
-            if matches!(kind, "switch" | "bullet" | "numbered") {
-                for delta in [" and **bo", "ld** then `code`", " and `a | b`"] {
-                    append(&mut m, delta);
-                    assert!(!m.says("**"));
-                    let now = line(&m);
-                    assert!(
-                        (before.0 - now.0).abs() < 1.0,
-                        "{kind}, {width}: {before:?} to {now:?}"
-                    );
-                }
-            }
-            let before = if matches!(kind, "bullet" | "numbered") {
-                append(
-                    &mut m,
-                    if kind == "bullet" {
-                        "\n- Next"
-                    } else {
-                        "\n3. Next"
-                    },
-                );
-                let closed = line(&m);
-                assert!(
-                    (before.0 - closed.0).abs() <= before.1 + 1.0,
-                    "{kind}, {width}: {before:?} to {closed:?}"
-                );
-                closed
-            } else {
-                before
-            };
-            if kind == "dense" {
-                assert!(!m.says("**"));
-                append(&mut m, "t");
-                assert!(m.says("**"));
-            }
-            m.shell.chat.fixture_update(|_, runs| {
-                runs.apply_state(RunId(7), MAIN, Phase::Done, None);
-            });
-            m.tell(|conversation, _| conversation.changed());
-            let after = line(&m);
-            let allowed = if kind == "unfinished" { before.1 } else { 0.0 };
+            check_paused_line(&mut m, kind, width);
+        }
+    }
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn check_paused_line(m: &mut Mounted<crate::platform::TextEngine>, kind: &str, width: f32) {
+    use crate::platform::TextEngine;
+    use nsh_core::TextEngine as _;
+
+    let line = |m: &Mounted<TextEngine>| {
+        let id = m.text_of("Kettle").expect("the paragraph");
+        let text = &m.text[&id];
+        let utf =
+            u32::try_from(text[..text.find("Kettle").unwrap()].encode_utf16().count()).unwrap();
+        let lines = TextEngine::default().lines(&m.layouts[&id]);
+        let i = lines
+            .iter()
+            .position(|l| l.start <= utf && l.end > utf)
+            .expect("the line");
+        let view = m.core.measure(id).unwrap();
+        let top = view.page.y.0 - m.core.measure(m.list()).unwrap().page.y.0;
+        (top + lines[i].y.0, lines[i + 1].y.0 - lines[i].y.0)
+    };
+    m.scroll_to(0.0);
+    m.scroll_to(line(m).0 - 5.0);
+    let before = line(m);
+    assert!((before.0 - 5.0).abs() < 1.0, "{before:?}");
+    let append = |m: &mut Mounted<TextEngine>, delta: &str| {
+        m.shell.chat.fixture_update(|_, runs| {
+            runs.apply_data(
+                DataToShell::AssistantText {
+                    run: RunId(7),
+                    delta: delta.into(),
+                },
+                1,
+            );
+        });
+        m.tell(|conversation, _| conversation.changed());
+    };
+    if matches!(kind, "switch" | "bullet" | "numbered") {
+        for delta in [" and **bo", "ld** then `code`", " and `a | b`"] {
+            append(m, delta);
+            assert!(!m.says("**"));
+            let now = line(m);
             assert!(
-                (before.0 - after.0).abs() <= allowed + 1.0,
-                "{kind}, {width}: {before:?} to {after:?}"
+                (before.0 - now.0).abs() < 1.0,
+                "{kind}, {width}: {before:?} to {now:?}"
             );
         }
     }
+    let before = if matches!(kind, "bullet" | "numbered") {
+        append(
+            m,
+            if kind == "bullet" {
+                "\n- Next"
+            } else {
+                "\n3. Next"
+            },
+        );
+        let closed = line(m);
+        assert!(
+            (before.0 - closed.0).abs() <= before.1 + 1.0,
+            "{kind}, {width}: {before:?} to {closed:?}"
+        );
+        closed
+    } else {
+        before
+    };
+    if kind == "dense" {
+        assert!(!m.says("**"));
+        append(m, "t");
+        assert!(m.says("**"));
+    }
+    m.shell.chat.fixture_update(|_, runs| {
+        runs.apply_state(RunId(7), MAIN, Phase::Done, None);
+    });
+    m.tell(|conversation, _| conversation.changed());
+    let after = line(m);
+    let allowed = if kind == "unfinished" { before.1 } else { 0.0 };
+    assert!(
+        (before.0 - after.0).abs() <= allowed + 1.0,
+        "{kind}, {width}: {before:?} to {after:?}"
+    );
 }
 
 #[cfg(windows)]

@@ -542,6 +542,14 @@ fn list_update(
 }
 
 impl Tail {
+    fn margin(self, live: LiveText) -> f32 {
+        if self.step.is_some() {
+            answer::item_margin()
+        } else {
+            live.with_part(|s| Heading::margin(s, self.start))
+        }
+    }
+
     fn markdown(self, body: &str, seen: usize) -> Document {
         let (visible, added) = body.split_at(seen.min(body.len()));
         let parser = Parser::new().options(answer::streaming());
@@ -643,7 +651,7 @@ impl Tail {
                 .line_height(|| px(length(Size::LeadingBody, 20.0))),
             Kind::Heading(level) => {
                 let h = Heading::new(level);
-                let margin = live.with_part(|s| Heading::margin(s, self.start));
+                let margin = self.margin(live);
                 words
                     .mt(px(margin))
                     .font_weight(FontWeight::SEMIBOLD)
@@ -752,12 +760,7 @@ pub(super) fn show(
                     });
                     answer::Open::new(document, &live.c.strings.get())
                 });
-                let margin = if block.step.is_some() {
-                    answer::item_margin()
-                } else {
-                    live.with_part(|s| Heading::margin(s, block.start))
-                };
-                return answer::writing(markdown, margin)
+                return answer::writing(markdown, block.margin(live))
                     .ps(px(if block.kind == Kind::List { 10.0 } else { 0.0 }))
                     .accessibility_elements_hidden(true)
                     .label(move || name.get())

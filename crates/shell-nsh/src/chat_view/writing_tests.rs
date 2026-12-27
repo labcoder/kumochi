@@ -439,7 +439,7 @@ fn marks_format_before_the_paragraph_ends_but_links_wait_for_the_close() {
     )));
     let complete = m.frame("org) now");
     assert!(style_at(&complete, "water").decoration.underline);
-    assert!(links(&complete).is_empty());
+    assert_eq!(links(&complete), Vec::<&str>::new());
     let closed = m.frame("\n\nNext");
     assert_eq!(links(&closed), ["https://example.org"]);
     assert_eq!(
@@ -518,10 +518,10 @@ fn a_held_selection_does_not_turn_part_of_an_email_into_a_link() {
     m.frame("Write **to** f");
     m.select("Write");
     let suffix = m.frame("irst.last@example.org.uk now");
-    assert!(links(&suffix).is_empty());
+    assert_eq!(links(&suffix), Vec::<&str>::new());
     m.select("");
     if let Some(released) = m.core.commit() {
-        assert!(links(&released).is_empty());
+        assert_eq!(links(&released), Vec::<&str>::new());
     }
     assert_eq!(
         links(&m.frame("\n\nNext")),
