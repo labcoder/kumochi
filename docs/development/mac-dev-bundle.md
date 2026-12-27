@@ -37,7 +37,7 @@ under from its own row in `crates/protocol/src/constants.rs`:
 | Shell and brain bundle ids | `ai.kumochi.dev.shell`, `ai.kumochi.dev.brain` | `ai.kumochi.shell`, `ai.kumochi.brain` |
 | Application Support folder, with the store, credentials file, settings, logs and models | `Kumochi Dev` | `Kumochi` |
 | Host anchor folder | `Kumochi Dev Host Anchor` | `Kumochi Host Anchor` |
-| Locks beside that folder | `Kumochi Dev.instance.lock`, `Kumochi Dev.helpers.lock` | `Kumochi.instance.lock`, `Kumochi.helpers.lock` |
+| Locks beside that folder | `Kumochi Dev.instance.lock`, `Kumochi Dev.helpers.lock`, `Kumochi Dev.pictures.lock` | `Kumochi.instance.lock`, `Kumochi.helpers.lock`, `Kumochi.pictures.lock` |
 | Shell's lock inside it | `kumochi-dev-shell.lock` | `kumochi-shell.lock` |
 | Keychain group the shell and brain share | `ai.kumochi.dev.instance` | `ai.kumochi.instance` |
 
@@ -214,9 +214,11 @@ flowchart LR
   P[two profiles: Dev development, or Release Developer ID with --beta] --> C{checked}
   C --> B[build shell and brain: bundle profile for Dev, release profile for beta]
   B --> S[stage the bundle]
-  S --> SB[sign the brain helper] --> SS[sign the shell app]
+  S -->|Dev| SP[stage, sign and check the dormant picture helper] --> SB[sign the brain helper]
+  S -->|beta| SB
+  SB --> SS[sign the shell app]
   SS --> V[verify signatures]
-  V --> K[K-8 checks on each signed app]
+  V --> K[K-8 checks on the shell and brain]
   K --> L[launch the brain once: exit 69]
   L --> N{--beta with the kumochi-notary profile?}
   N -- yes --> NS[notarize, staple, validate]
@@ -251,7 +253,7 @@ flowchart LR
   `cargo build --profile release`. The task selects a protocol feature for the expected edition;
   protocol compares it with its compiled `ProductIdentity::ACTIVE`, including any per-package
   overrides, and refuses mismatches before staging. Cargo must also report the expected
-  debug assertions setting for both executables.
+  debug assertions setting for every bundled executable.
 - **Beta symbols.** After signature verification and before notarization, the task
   keeps the signed executables and matching dSYMs in a new private sibling of
   `--out`, with `.symbols` added to its name. It also checks the signed programs
@@ -263,7 +265,7 @@ flowchart LR
   `Contents/Helpers/kumochid.app` as a background-only app (`LSBackgroundOnly`). The
   shell's executable is `kumochi-shell-nsh`'s `kumochi-nsh`, carried under the name
   `kumochi`, and its `Info.plist` sets `LSUIElement`. Dev launches as a menu bar app,
-  then [joins the Dock](shell-nsh.md#the-mac) only while a normal window is open. Each app embeds
+  then [joins the Dock](shell-nsh.md#the-mac) only while a normal window is open. Each of these two apps embeds
   its own profile at `Contents/embedded.provisionprofile`. The shell carries the app icon at
   `Contents/Resources/AppIcon.icns`, named by `CFBundleIconFile`, next to
   the license files in `constants::DOCUMENTS`, which the About page opens. The
@@ -274,18 +276,18 @@ flowchart LR
   so 256 pt at 2x and 512 pt are left for macOS to scale up. The shell's `Info.plist` carries
   `NSMicrophoneUsageDescription`, the text macOS shows when Kumochi first asks for microphone
   access: `mac-microphone-usage` from `locales/en/shell.ftl`, which must stay one plain line.
-- **Version.** Both `Info.plist`s carry the crate version as `CFBundleShortVersionString` and the
+- **Version.** All `Info.plist`s carry the crate version as `CFBundleShortVersionString` and the
   build's Unix time in seconds as `CFBundleVersion`. Copies of each edition share that edition's
   identifier, and LaunchServices opens the highest `CFBundleVersion` registered for it, so the
   newest build wins over older copies of that edition left in other folders. Before this, every copy carried the same
   version and LaunchServices could open a stale one (OSC-1741). A build time is used rather than
   a git count, because two builds of one commit must still differ.
-- **Signing.** The brain helper is signed first, then the shell, each with hardened runtime, no
+- **Signing.** After the [Dev-only picture helper](#picture-helper-container), the task signs the brain, then the shell, each with hardened runtime, no
   timestamp (a beta being notarized gets Apple's secure timestamp), and exactly three entitlements: its App ID, its team, and two keychain groups (its
   App ID and the instance group). The App ID and both groups start with the profile's prefix; the
   team entitlement is the bare team. The shell, which will capture the microphone, also gets the
   hardened runtime's `com.apple.security.device.audio-input`; it needs no profile grant.
-- **K-8 checks.** After signing, each app is checked as it will ship, reading back its own
+- **K-8 checks.** After signing, the shell and brain are each checked as they will ship, reading back their own
   signature and the profile embedded in it rather than what the task asked for. `codesign -d
   --entitlements` must show no `com.apple.security.get-task-allow`, with any value, so no
   debugger can take the task port. `codesign -dvvv` must describe a thin, single-architecture
@@ -335,9 +337,12 @@ flowchart LR
 
 ## Picture helper container
 
-The [dormant picture helper](processes.md#the-dormant-mac-picture-helper) isn't installed by
-this task. Its only entitlement is App Sandbox, never the brain's Keychain grants or sandbox
-inheritance. Its edition's `AppleIds::picture` names a separate, writable
+Only Dev builds the [dormant picture helper](processes.md#the-dormant-mac-picture-helper)
+(`kumochi-brain/picture-helper`). It stages `Contents/Helpers/kumochi-picture.app` beside the
+brain, background-only and without a provisioning profile. It signs with the supplied Dev
+identity and checks the signed identifier, single code directory and hardened runtime. The
+only entitlement is App Sandbox, never the brain's Keychain grants or sandbox inheritance.
+Neither packaging nor the shell launches it. Once launched, its `AppleIds::picture` names a separate, writable
 `~/Library/Containers/<identifier>` even if the worker writes no files itself.
 
 Removal (OSC-2037) must wait for exclusive use and remove only this edition's verified

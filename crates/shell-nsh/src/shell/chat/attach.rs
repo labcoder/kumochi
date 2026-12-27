@@ -214,6 +214,9 @@ impl Shell {
     }
 
     pub(super) fn attach_input(&mut self, input: AttachInput, at: Instant) {
+        if self.inert() {
+            return;
+        }
         let mut m = self.chat.0.borrow_mut();
         if !m.compose.attached.offered() {
             return;

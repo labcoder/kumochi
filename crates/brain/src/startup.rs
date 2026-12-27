@@ -550,7 +550,7 @@ enum Checkpoint {
 }
 
 /// Each erase attempt maintenance runs, off the runtime, with Try again's models choice.
-fn attempts(
+pub(crate) fn attempts(
     profile: &Arc<SessionLock>,
     erase_profile: impl Fn(
         &Arc<SessionLock>,
@@ -568,11 +568,14 @@ fn attempts(
         let erase_profile = erase_profile.clone();
         let finalization = Arc::clone(&finalization);
         tokio::task::spawn_blocking(move || {
-            if lock.custody().is_some_and(|custody| !custody.intact()) {
+            let Ok(lock) = lock.for_erase() else {
                 let mut remaining = Remaining::default();
                 remaining.add(Category::Other);
+                if models == erase::Models::Remove {
+                    remaining.add(Category::Models);
+                }
                 return EraseState::Incomplete { remaining };
-            }
+            };
             let mut finalization = finalization
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);

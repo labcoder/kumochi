@@ -3089,6 +3089,93 @@ next"
     }
 
     #[test]
+    fn erase_cancels_the_image_sheet_and_seal_even_when_the_brain_refuses() {
+        use kumochi_protocol::message::EraseState;
+        use kumochi_shell_core::runs::Models;
+
+        for (picked, ready) in [(true, false), (true, true), (false, false)] {
+            let mut opened = attaching();
+            let id = choose(&mut opened).unwrap();
+            let cancel = picked.then(|| {
+                let answer = NativeEvent::ImagePicked(id, a_file());
+                let _ = opened.shell.native(answer, Instant::now());
+                let cancel = opened
+                    .shell
+                    .owed
+                    .iter()
+                    .find_map(|owed| match owed {
+                        Owed::Next(Next::SealImage(seal)) => Some(seal.cancel_for_tests()),
+                        _ => None,
+                    })
+                    .unwrap();
+                drop(opened.step());
+                cancel
+            });
+            let shell = &mut opened.shell;
+            let opening = shell.opening.unwrap();
+            shell.confirm_erase(opening + 1, Models::Keep);
+            assert!(!shell.inert());
+            assert!(cancel.as_ref().is_none_or(|cancel| !cancel.cancelled()));
+            if ready {
+                sealed(&mut opened, id);
+                assert_eq!(kumo_press(&mut opened), Press::Attached);
+            }
+            let shell = &mut opened.shell;
+            shell.confirm_erase(opening, Models::Keep);
+            assert!(shell.inert());
+            shell.erase_screen();
+            assert!(shell.owed.iter().any(|owed| matches!(owed, Owed::Next(Next::Screen(screen)) if crate::platform::erase::inert(screen.status))));
+            drop(opened.step());
+            assert!(cancel.as_ref().is_none_or(attach::SealCancel::cancelled));
+            let shell = &mut opened.shell;
+            assert_eq!(shell.picking_image(), !picked);
+            let _ = shell.apply(LinkEvent::ProfileErase {
+                generation: 1,
+                request: Some(1),
+                state: EraseState::Busy,
+                maintenance: false,
+            });
+            assert!(!shell.inert());
+            let back = NativeEvent::Chat(opened.visit.clone(), chat::Input::Enter);
+            assert!(shell.native(back, Instant::now()).is_none());
+            drop(opened.step());
+            if !picked {
+                assert_eq!(choose(&mut opened), None);
+                assert_eq!(answered(&mut opened, id, a_file()), None);
+            } else if !ready {
+                sealed(&mut opened, id);
+            }
+            assert_eq!(kumo_press(&mut opened), CHOOSE);
+            assert!(matches!(
+                image_of(&opened).blocked(),
+                Some((
+                    _,
+                    Chip::Blocked {
+                        why: Text::AttachRemovedChanged,
+                        ..
+                    }
+                ))
+            ));
+            assert_eq!(kept(&opened.send("look")), [Text::AttachChoose]);
+            assert_eq!(opened.turns(), []);
+            assert_ne!(choose(&mut opened).unwrap(), id);
+        }
+    }
+
+    #[test]
+    fn an_unsent_erase_keeps_the_current_image_sheet() {
+        use kumochi_shell_core::runs::Models;
+
+        let mut opened = attaching();
+        opened.shell.link = LinkHandle::detached();
+        let id = choose(&mut opened).unwrap();
+        let shell = &mut opened.shell;
+        shell.confirm_erase(shell.opening.unwrap(), Models::Keep);
+        assert!(!shell.inert());
+        assert_eq!(answered(&mut opened, id, a_file()), Some(id));
+    }
+
+    #[test]
     fn quit_discards_a_late_image_sheet_answer() {
         let mut picking = attaching();
         let id = choose(&mut picking).unwrap();

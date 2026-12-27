@@ -997,6 +997,67 @@ fn an_erase_keeps_no_picture_even_while_hidden() {
 }
 
 #[test]
+fn erase_drops_a_late_drawing_and_starts_nothing_until_refused() {
+    use kumochi_shell_core::runs::{EraseStatus, Refusal};
+
+    let mut m = Mounted::new(&[&fenced(SVG)]);
+    let out = m.next();
+    m.tell(|conversation, _| conversation.erase_status(EraseStatus::Requesting));
+    assert!(out.cancel.cancelled());
+    m.answer(out, picture([40, 20], None));
+    assert!(m.images.is_empty());
+    m.asks_nothing();
+    m.tell(|conversation, _| conversation.erase_status(EraseStatus::Refused(Refusal::Busy)));
+    let again = m.next();
+    m.answer(again, picture([40, 20], None));
+    assert_eq!(m.images.len(), 1);
+}
+
+#[test]
+fn erase_keeps_drawings_paused_through_the_restart_screen() {
+    use crate::platform::app::picture_screen;
+    use crate::platform::erase::Screen;
+    use kumochi_shell_core::link::LinkState;
+    use kumochi_shell_core::runs::EraseStatus;
+    use nsh_core::element::desktop::{open_window, window};
+    use nsh_core::element::{Environment, pick_path_for};
+    use nsh_core::file_dialog::OpenDialog;
+
+    let mut m = Mounted::new(&[&fenced(SVG)]);
+    m.core.set_environment(Environment {
+        os: Os::MacOs,
+        file_requests: true,
+        ..Environment::default()
+    });
+    m.core.mount_opened_windows();
+    let host = m.ask(|_| open_window(window().content(view)).unwrap());
+    let out = m.next();
+    m.tell(move |conversation, _| {
+        let pick = pick_path_for(&host, OpenDialog::files());
+        let control = pick.control();
+        assert!(!control.retired());
+        let requesting = Screen {
+            status: EraseStatus::Requesting,
+            link: LinkState::Connected,
+            ..Screen::default()
+        };
+        picture_screen(&requesting, &mut Some(control.clone()), conversation);
+        assert!(control.revoked() && control.retired());
+    });
+    assert!(out.cancel.cancelled());
+    m.answer(out, picture([40, 20], None));
+    m.tell(|conversation, _| {
+        let restarting = Screen {
+            status: EraseStatus::Offline,
+            link: LinkState::Restarting,
+            ..Screen::default()
+        };
+        picture_screen(&restarting, &mut None, conversation);
+    });
+    m.asks_nothing();
+}
+
+#[test]
 fn a_drawing_cancelled_by_leaving_never_lands_on_coming_back() {
     let mut m = Mounted::new(&[&fenced(SVG)]);
     let out = m.next();

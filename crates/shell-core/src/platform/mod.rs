@@ -76,7 +76,7 @@ pub use macos::session_id;
 #[cfg(target_os = "macos")]
 pub(crate) use macos::{picked, picked::read as read_picked, picture_path};
 #[cfg(target_os = "macos")]
-pub(crate) use unix::contained;
+pub(crate) use unix::contained::{self, picture_lock};
 #[cfg(target_os = "macos")]
 pub(crate) use unix::instance::{try_acquire_existing_lock, try_acquire_instance_lock};
 #[cfg(target_os = "macos")]
@@ -133,6 +133,15 @@ pub(crate) const CAPS_WORKERS: bool = cfg!(windows);
 
 #[cfg(not(target_os = "macos"))]
 pub(crate) use brain_path as picture_path;
+
+#[cfg(not(target_os = "macos"))]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "only the Mac reader needs an edition lock"
+)]
+pub(crate) fn picture_lock() -> std::io::Result<()> {
+    Ok(())
+}
 
 #[cfg(not(target_os = "macos"))]
 pub(crate) fn read_picked<T>(

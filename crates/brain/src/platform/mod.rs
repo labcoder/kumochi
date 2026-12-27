@@ -204,6 +204,14 @@ impl InstanceLock {
     pub(crate) fn helpers_lock(&self) -> std::io::Result<std::fs::File> {
         match *self {}
     }
+
+    pub(crate) fn exclude_pictures(&self) -> Result<std::fs::File, Untrusted> {
+        match *self {}
+    }
+
+    pub(crate) fn check_pictures(&self, _: &std::fs::File) -> Result<(), Untrusted> {
+        match *self {}
+    }
 }
 
 /// A log's blocking start, owned, so it runs off the dispatcher. It returns the started logger,

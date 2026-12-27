@@ -13,8 +13,8 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail, ensure};
 use kumochi_protocol::constants::{
-    AppleIds, BRAIN_EXE, DOCUMENTS, LIVE_BUDGET_ARG, NSH_SHELL_EXE, ProductIdentity, SHELL_EXE,
-    live_budget_arg, live_budget_count,
+    AppleIds, BRAIN_EXE, DOCUMENTS, LIVE_BUDGET_ARG, NSH_SHELL_EXE, PICTURE_EXE, ProductIdentity,
+    SHELL_EXE, live_budget_arg, live_budget_count,
 };
 use serde_json::{Value, json};
 
@@ -213,17 +213,18 @@ pub(crate) fn private_output(out: &Path) -> Result<()> {
     Ok(())
 }
 
+fn load_profile(file: &Path, name: &str) -> Result<Profile> {
+    let bytes = std::fs::read(file).with_context(|| format!("reading the {name} profile"))?;
+    decode(bytes).with_context(|| format!("decoding the {name} profile"))
+}
+
 pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
     let args = parse(args)?;
     let (product, ids) = args.mode.edition();
-    let read = |file: &Path, name| {
-        let bytes = std::fs::read(file).with_context(|| format!("reading the {name} profile"))?;
-        decode(bytes).with_context(|| format!("decoding the {name} profile"))
-    };
     let [shell, brain] = roles(
         &ids,
-        read(&args.shell_profile, "shell")?,
-        read(&args.brain_profile, "brain")?,
+        load_profile(&args.shell_profile, "shell")?,
+        load_profile(&args.brain_profile, "brain")?,
     );
     let checked = || check_pair([&shell, &brain], &args, ids.instance_group);
     checked()?;
@@ -256,6 +257,10 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
     }
     // The build can be long, so a profile that expired meanwhile is refused before signing.
     checked()?;
+    if args.mode == Mode::Dev {
+        stage_picture(&shell_app, &built, version, &args.out, &args.identity)
+            .context("staging and signing the picture helper")?;
+    }
     let constraint = args
         .speech_libraries
         .as_deref()
@@ -743,15 +748,7 @@ fn audited(
         signed.get(GET_TASK_ALLOW).is_none(),
         "it's signed with get-task-allow"
     );
-    ensure!(thin(display), "it isn't a single-architecture app");
-    ensure!(
-        one_digest(display),
-        "it isn't signed with exactly one code directory"
-    );
-    ensure!(
-        hardened(display),
-        "it isn't signed with the hardened runtime"
-    );
+    check_runtime(display)?;
     let app_id = format!("{prefix}.{id}");
     let granted = |key| profile.entitlements.get(key).and_then(Value::as_str);
     ensure!(
@@ -762,14 +759,7 @@ fn audited(
         signed.get(APP_ID).and_then(Value::as_str) == Some(app_id.as_str()),
         "its App ID isn't its profile's prefix and {id}"
     );
-    let text = String::from_utf8_lossy(display);
-    let mut identifiers = text
-        .lines()
-        .filter_map(|line| line.strip_prefix("Identifier="));
-    ensure!(
-        identifiers.next() == Some(id) && identifiers.next().is_none(),
-        "its signed bundle identifier isn't {id}"
-    );
+    check_identifier(display, id)?;
     ensure!(
         granted(TEAM_ID) == Some(profile.team.as_str())
             && signed.get(TEAM_ID).and_then(Value::as_str) == Some(profile.team.as_str()),
@@ -784,6 +774,31 @@ fn audited(
     ensure!(
         *signed == entitlements(prefix, &profile.team, id, group, microphone),
         "it carries entitlements beyond its App ID, team and groups"
+    );
+    Ok(())
+}
+
+fn check_runtime(display: &[u8]) -> Result<()> {
+    ensure!(thin(display), "it isn't a single-architecture app");
+    ensure!(
+        one_digest(display),
+        "it isn't signed with exactly one code directory"
+    );
+    ensure!(
+        hardened(display),
+        "it isn't signed with the hardened runtime"
+    );
+    Ok(())
+}
+
+fn check_identifier(display: &[u8], id: &str) -> Result<()> {
+    let text = String::from_utf8_lossy(display);
+    let mut identifiers = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("Identifier="));
+    ensure!(
+        identifiers.next() == Some(id) && identifiers.next().is_none(),
+        "its signed bundle identifier isn't {id}"
     );
     Ok(())
 }
@@ -867,14 +882,18 @@ fn build_version() -> Result<u64> {
         .as_secs())
 }
 
-fn info(role: &Role<'_>, version: u64) -> Result<Value> {
-    let mut info = json!({
-        "CFBundleIdentifier": role.id,
-        "CFBundleExecutable": role.exe,
+fn app_info(id: &str, exe: &str, version: u64) -> Value {
+    json!({
+        "CFBundleIdentifier": id,
+        "CFBundleExecutable": exe,
         "CFBundlePackageType": "APPL",
         "CFBundleVersion": version.to_string(),
         "CFBundleShortVersionString": env!("CARGO_PKG_VERSION"),
-    });
+    })
+}
+
+fn info(role: &Role<'_>, version: u64) -> Result<Value> {
+    let mut info = app_info(role.id, role.exe, version);
     match role.ui {
         Ui::MenuBar => info["LSUIElement"] = Value::Bool(true),
         Ui::Background => info["LSBackgroundOnly"] = Value::Bool(true),
@@ -909,10 +928,13 @@ fn build_args(features: Option<&'static str>, mode: Mode) -> Vec<&'static str> {
         args.extend(["--features", features]);
     }
     args.extend(["--features", mode.identity_feature()]);
+    if mode == Mode::Dev {
+        args.extend(["--features", "kumochi-brain/picture-helper"]);
+    }
     args
 }
 
-/// The shell and brain binaries Cargo builds now, by executable name.
+/// The binaries Cargo builds now, by executable name.
 fn build(features: Option<&'static str>, mode: Mode) -> Result<Vec<(String, PathBuf)>> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -932,14 +954,16 @@ fn build(features: Option<&'static str>, mode: Mode) -> Result<Vec<(String, Path
             .arg("--config")
             .arg(crate::release_paths::config(root)?);
     }
-    let shown = features.map_or_default(|list| format!(" --features {list}"));
-    let profile = mode.build_profile();
-    let identity = mode.identity_feature();
     // Cargo's diagnostics name local paths, so `bounded` withholds them.
     let stdout = bounded("cargo build", &mut command, None, BUILD_WAIT).with_context(|| {
-        format!(
-            "the bundle build failed; `cargo build --profile {profile} -p {SHELL_PACKAGE} -p kumochi-brain --features {identity}{shown}` shows why"
-        )
+        let args = shipped
+            .args()
+            .iter()
+            .copied()
+            .filter(|arg| !arg.starts_with("--message-format"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        format!("the bundle build failed; `cargo {args}` shows why")
     })?;
     artifacts(&stdout, &members(&metadata)?, mode)
 }
@@ -964,7 +988,7 @@ fn members(metadata: &Value) -> Result<Vec<(String, String)>> {
         .collect())
 }
 
-/// Exactly one `compiler-artifact` of the shell's and the brain's binary targets, matched by each
+/// Exactly one `compiler-artifact` per bundled binary target, matched by each
 /// package's exact ID, by the executable name the bundle carries it as.
 fn artifacts(
     stdout: &[u8],
@@ -972,10 +996,12 @@ fn artifacts(
     mode: Mode,
 ) -> Result<Vec<(String, PathBuf)>> {
     let mut built = Vec::new();
-    for (package, exe, staged) in [
+    let pair = [
         (SHELL_PACKAGE, NSH_BIN, SHELL_EXE),
         ("kumochi-brain", BRAIN_EXE, BRAIN_EXE),
-    ] {
+    ];
+    let picture = (mode == Mode::Dev).then_some(("kumochi-brain", PICTURE_EXE, PICTURE_EXE));
+    for (package, exe, staged) in pair.into_iter().chain(picture) {
         let id = members
             .iter()
             .find(|(name, _)| name == package)
@@ -1010,15 +1036,46 @@ fn artifacts(
     Ok(built)
 }
 
-fn stage(role: &Role<'_>, app: &Path, built: &[(String, PathBuf)], version: u64) -> Result<()> {
+fn stage_exe(name: &str, app: &Path, built: &[(String, PathBuf)]) -> Result<PathBuf> {
     let exe = built
         .iter()
-        .find(|(name, _)| name == role.exe)
+        .find(|(target, _)| target == name)
         .map(|(_, path)| path)
-        .with_context(|| format!("Cargo built no {}", role.exe))?;
+        .with_context(|| format!("Cargo built no {name}"))?;
     let contents = app.join("Contents");
     std::fs::create_dir_all(contents.join("MacOS"))?;
-    std::fs::copy(exe, contents.join("MacOS").join(role.exe))?;
+    std::fs::copy(exe, contents.join("MacOS").join(name))?;
+    Ok(contents)
+}
+
+fn stage_picture(
+    shell: &Path,
+    built: &[(String, PathBuf)],
+    version: u64,
+    out: &Path,
+    identity: &str,
+) -> Result<()> {
+    let app = shell.join(format!("Contents/Helpers/{PICTURE_EXE}.app"));
+    let contents = stage_exe(PICTURE_EXE, &app, built)?;
+    let id = AppleIds::DEV.picture;
+    let mut info = app_info(id, PICTURE_EXE, version);
+    info["LSBackgroundOnly"] = Value::Bool(true);
+    std::fs::write(contents.join("Info.plist"), plist(&info)?)?;
+    let sandbox = json!({"com.apple.security.app-sandbox": true});
+    let file = out.join(format!("{PICTURE_EXE}.entitlements"));
+    std::fs::write(&file, plist(&sandbox)?)?;
+    sign(&app, &file, identity, Timestamp::Omitted, None)?;
+    let (signed, display) = signature(&app)?;
+    ensure!(
+        signed == sandbox,
+        "the picture helper needs only App Sandbox"
+    );
+    check_runtime(&display)?;
+    check_identifier(&display, id)
+}
+
+fn stage(role: &Role<'_>, app: &Path, built: &[(String, PathBuf)], version: u64) -> Result<()> {
+    let contents = stage_exe(role.exe, app, built)?;
     std::fs::write(
         contents.join("embedded.provisionprofile"),
         &role.profile.bytes,
