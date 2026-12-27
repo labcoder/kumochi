@@ -1,4 +1,4 @@
-// Modified for Kumochi: omit unsupported file-request details from logs (docs/development/shell-nsh.md).
+// Modified for Kumochi: owned single-file sheets and private diagnostics (docs/development/shell-nsh.md).
 //! Local paths ([`nsh_core::file_dialog`]): an open or save panel
 //! (`NSOpenPanel`, `NSSavePanel`), opening a file in its app (`NSWorkspace
 //! openURL:`), showing it selected in Finder
@@ -15,12 +15,12 @@
 //! open panel; `Picker.pickImages` (`picker.rs`) shows one of its own the
 //! same way.
 
-use std::{path::PathBuf, rc::Rc};
+use std::{cell::Cell, path::PathBuf, rc::Rc};
 
 use block2::RcBlock;
 use nsh_core::{
     EventKind, EventPayload, ROOT_ID,
-    file_dialog::{self, FileFilter, FileRequest, OpenDialog, SaveDialog},
+    file_dialog::{self, FileFilter, FileRequest, OpenDialog, PickTicket, SaveDialog},
     picker::{FilePickRequest, read_picked_files},
 };
 use nsh_engine::EngineControl;
@@ -29,7 +29,7 @@ use objc2::{
     rc::Retained,
     runtime::{AnyClass, AnyObject},
 };
-use objc2_app_kit::NSWorkspace;
+use objc2_app_kit::{NSApplication, NSWorkspace};
 use objc2_foundation::{NSArray, NSError, NSString, NSURL};
 
 use crate::surface::Surface;
@@ -37,6 +37,7 @@ use crate::surface::Surface;
 /// Carries out request `id`.
 pub(crate) fn request(surface: &Rc<Surface>, id: u32, request: &FileRequest) {
     let answer = match request {
+        FileRequest::OwnedOpen(ticket) => return pick_owned(surface, ticket),
         FileRequest::OpenDialog(dialog) => return pick_paths(surface, id, dialog),
         FileRequest::SaveDialog(dialog) => return pick_save_path(surface, id, dialog),
         FileRequest::OpenPath(path) => {
@@ -170,7 +171,7 @@ pub(crate) unsafe fn begin(
 /// `panel` is an `NSSavePanel` (or an `NSOpenPanel`), on the main thread.
 unsafe fn present(surface: &Surface, panel: &AnyObject, handler: impl Fn(isize) + 'static) {
     let handler = RcBlock::new(handler);
-    crate::panels::track(surface, panel);
+    crate::panels::track(surface, panel, None);
     // SAFETY: AppKit's documented NSSavePanel API, as the caller promises.
     unsafe {
         match crate::window::panel_window(surface) {
@@ -182,6 +183,85 @@ unsafe fn present(surface: &Surface, panel: &AnyObject, handler: impl Fn(isize) 
             }
         }
     }
+}
+
+fn pick_owned(surface: &Surface, ticket: &PickTicket) {
+    let Some(backend) = surface.pick_backend.borrow().clone() else {
+        return;
+    };
+    let Some(running) = ticket.start(&backend, || {
+        dispatch2::DispatchQueue::main().exec_async(crate::panels::close_revoked);
+    }) else {
+        return;
+    };
+    let Some(panel) = configured_open_panel(ticket.dialog()) else {
+        return running.finish(Err(String::new()));
+    };
+    // SAFETY: this is a new NSOpenPanel on the main thread.
+    let _: () = unsafe { msg_send![&panel, setCanDownloadUbiquitousContents: false] };
+    // SAFETY: the same panel must not present conflict resolution.
+    let _: () = unsafe { msg_send![&panel, setCanResolveUbiquitousConflicts: false] };
+    // SAFETY: the same panel must hand back the selection, not an alias target.
+    let _: () = unsafe { msg_send![&panel, setResolvesAliases: false] };
+    let Some(owner) = crate::window::window_of(surface, ticket.owner()).filter(|window| {
+        window.isVisible()
+            && !NSApplication::sharedApplication(surface.mtm).isHidden()
+            && !window.isMiniaturized()
+            && window.isOnActiveSpace()
+            && window.screen().is_some()
+            && window.attachedSheet().is_none()
+    }) else {
+        return running.finish(Err(String::new()));
+    };
+    let control = ticket.control();
+    if control.revoked() {
+        return running.finish(Ok(None));
+    }
+    let chosen = panel.clone();
+    let once = Cell::new(Some(running));
+    let pick = control.clone();
+    let handler = RcBlock::new(move |response: isize| {
+        let Some(running) = once.take() else { return };
+        let ours = crate::panels::finished(&chosen) && !pick.revoked();
+        let answer = owned_answer(ours, response, || {
+            // SAFETY: this single-file NSOpenPanel completed on the main thread.
+            unsafe { msg_send![&chosen, URL] }
+        });
+        // SAFETY: AppKit can call this completion while the sheet is still visible.
+        let _: () = unsafe { msg_send![&chosen, orderOut: std::ptr::null::<AnyObject>()] };
+        running.finish(answer);
+    });
+    crate::panels::track(surface, &panel, Some(control));
+    // SAFETY: the originating window and panel are live on the main thread; AppKit copies the block.
+    unsafe {
+        let _: () =
+            msg_send![&panel, beginSheetModalForWindow: &*owner, completionHandler: &*handler];
+    }
+}
+
+fn owned_answer(
+    ours: bool,
+    response: isize,
+    selected: impl FnOnce() -> Option<Retained<NSURL>>,
+) -> Result<Option<PathBuf>, String> {
+    if !ours || response == 0 {
+        return Ok(None);
+    }
+    if response != 1 {
+        return Err(String::new());
+    }
+    let url = selected().ok_or_else(String::new)?;
+    if !url.isFileURL()
+        || url.baseURL().is_some()
+        || url.isFileReferenceURL()
+        || url.host().is_some_and(|host| {
+            let host = host.to_string();
+            !host.is_empty() && !host.eq_ignore_ascii_case("localhost")
+        })
+    {
+        return Err(String::new());
+    }
+    url.to_file_path().map(Some).ok_or_else(String::new)
 }
 
 fn pick_paths(surface: &Rc<Surface>, id: u32, request: &OpenDialog) {
@@ -239,9 +319,28 @@ fn open_panel(
     request: &OpenDialog,
     picked: impl Fn(Vec<PathBuf>) + 'static,
 ) -> bool {
-    let Some(class) = AnyClass::get(c"NSOpenPanel") else {
+    let Some(panel) = configured_open_panel(request) else {
         return false;
     };
+    let chosen = panel.clone();
+    // SAFETY: the configured NSOpenPanel and its completion both run on the main thread.
+    unsafe {
+        begin(surface, &panel, move |response| {
+            // NSModalResponseOK = 1.
+            let paths = if response == 1 {
+                let urls: Retained<NSArray<NSURL>> = msg_send![&chosen, URLs];
+                urls.iter().filter_map(|url| url_path(&url)).collect()
+            } else {
+                Vec::new()
+            };
+            picked(paths);
+        });
+    }
+    true
+}
+
+fn configured_open_panel(request: &OpenDialog) -> Option<Retained<AnyObject>> {
+    let class = AnyClass::get(c"NSOpenPanel")?;
     let filters: &[FileFilter] = if request.picks_files() {
         &request.filters
     } else {
@@ -261,19 +360,8 @@ fn open_panel(
             request.directory.as_ref(),
             filters,
         );
-        let chosen = panel.clone();
-        begin(surface, &panel, move |response| {
-            // NSModalResponseOK = 1.
-            let paths = if response == 1 {
-                let urls: Retained<NSArray<NSURL>> = msg_send![&chosen, URLs];
-                urls.iter().filter_map(|url| url_path(&url)).collect()
-            } else {
-                Vec::new()
-            };
-            picked(paths);
-        });
+        Some(panel)
     }
-    true
 }
 
 fn pick_save_path(surface: &Rc<Surface>, id: u32, request: &SaveDialog) {
@@ -362,5 +450,44 @@ pub(crate) fn web_open_panel(
                 .map_or(std::ptr::null_mut(), |u| Retained::as_ptr(u).cast_mut());
             complete.call((urls,));
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dismissal_or_owner_loss_never_asks_for_the_selection() {
+        for (ours, response) in [(true, 0), (false, 1)] {
+            assert_eq!(
+                owned_answer(ours, response, || panic!("selection")),
+                Ok(None)
+            );
+        }
+        assert!(owned_answer(true, -1, || panic!("selection")).is_err());
+    }
+
+    #[test]
+    fn an_accepted_sheet_needs_a_local_file_url_but_does_not_read_it() {
+        let pick = |s| owned_answer(true, 1, || NSURL::URLWithString(&NSString::from_str(s)));
+        assert_eq!(
+            pick("file:///synthetic/my%20image.png"),
+            Ok(Some(PathBuf::from("/synthetic/my image.png")))
+        );
+        assert!(owned_answer(true, 1, || None).is_err());
+        assert!(pick("file://elsewhere/synthetic.png").is_err());
+        assert!(pick("file:relative.png").is_err());
+        assert!(pick("file:///synthetic/example%00.png").is_err());
+        assert!(pick("data:,image").is_err());
+    }
+
+    #[test]
+    fn a_relative_choice_must_not_take_its_path_from_a_base_url() {
+        let base = NSURL::URLWithString(&NSString::from_str("file:///synthetic/")).unwrap();
+        let relative =
+            NSURL::URLWithString_relativeToURL(&NSString::from_str("image.png"), Some(&base))
+                .unwrap();
+        assert!(owned_answer(true, 1, || Some(relative)).is_err());
     }
 }

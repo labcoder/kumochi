@@ -1,3 +1,4 @@
+// Modified for Kumochi: close revoked owned sheets on the main thread (docs/development/shell-nsh.md).
 //! The open and save panels an app has up (`file_requests.rs`: `pick_paths`,
 //! `pick_save_path`, `Picker.pickFiles`; `picker.rs`: `Picker.pickImages`),
 //! by surface. The user closes a panel by answering it. If the app stops or
@@ -8,6 +9,7 @@
 
 use std::cell::RefCell;
 
+use nsh_core::file_dialog::PickControl;
 use objc2::{Message, msg_send, rc::Retained, runtime::AnyObject};
 
 use crate::surface::Surface;
@@ -17,6 +19,7 @@ struct Open {
     surface: u64,
     /// An `NSSavePanel` (or an `NSOpenPanel`).
     panel: Retained<AnyObject>,
+    pick: Option<PickControl>,
 }
 
 thread_local! {
@@ -25,10 +28,11 @@ thread_local! {
 
 /// `panel` shows for `surface` until [`finished`] or [`close`]. `try_with`
 /// throughout: a surface also drops as the thread ends.
-pub(crate) fn track(surface: &Surface, panel: &AnyObject) {
+pub(crate) fn track(surface: &Surface, panel: &AnyObject, pick: Option<PickControl>) {
     let open = Open {
         surface: surface.key(),
         panel: panel.retain(),
+        pick,
     };
     let _ = OPEN.try_with(|o| o.borrow_mut().push(open));
 }
@@ -46,19 +50,22 @@ pub(crate) fn finished(panel: &AnyObject) -> bool {
     .unwrap_or(true)
 }
 
-/// The app stopped, or the surface went: its panels close, unanswered.
-/// `cancel:` ends the panel with `NSModalResponseCancel`; its completion
-/// handler then finds the panel no longer tracked ([`finished`]) and does
-/// nothing.
+/// The app stopped, or the surface went: close its panels and discard their choices.
 pub(crate) fn close(surface: &Surface) {
-    let key = surface.key();
+    close_where(|p| p.surface == surface.key());
+}
+
+pub(crate) fn close_revoked() {
+    close_where(|p| p.pick.as_ref().is_some_and(PickControl::revoked));
+}
+
+fn close_where(close: impl Fn(&Open) -> bool) {
     let taken = OPEN.try_with(|o| {
         let Ok(mut open) = o.try_borrow_mut() else {
             return Vec::new();
         };
-        let (ours, rest): (Vec<Open>, Vec<Open>) = std::mem::take(&mut *open)
-            .into_iter()
-            .partition(|p| p.surface == key);
+        let (ours, rest): (Vec<Open>, Vec<Open>) =
+            std::mem::take(&mut *open).into_iter().partition(close);
         *open = rest;
         ours
     });
