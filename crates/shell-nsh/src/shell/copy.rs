@@ -27,6 +27,9 @@ pub(crate) struct PeekCopy {
     pub first: String,
     /// Line one is a hold's reply, being written over two lines, and how much of it is.
     pub reply: Option<Written>,
+    /// While Kumo still has some of the reply to speak: the state, which takes its place on a card
+    /// with no room for both.
+    pub state: Option<String>,
     pub state_end: Option<usize>,
     /// At rest, the shortcut hint that takes the state's place.
     pub hint: Option<Hint>,
@@ -88,15 +91,13 @@ impl PeekCopy {
         self.destructive && self.second.is_empty()
     }
 
-    /// The card with its second line, that Kumo is speaking, in the reply's place.
-    pub(crate) fn state_alone(&self) -> Self {
-        Self {
-            first: self.second.clone(),
-            second: String::new(),
+    /// The card with the state in the place of a reply still being spoken.
+    pub(crate) fn state_alone(&self) -> Option<Self> {
+        self.state.clone().map(|first| Self {
+            first,
             reply: None,
-            speaking: false,
             ..self.clone()
-        }
+        })
     }
 
     pub(crate) fn first_parts(&self) -> (&str, &str) {
@@ -212,6 +213,8 @@ pub(super) struct Key<'a> {
     first: Text,
     /// A hold's unspoken reply, in the state's place.
     reply: Option<(Cow<'a, str>, Written)>,
+    /// Kumo still has some of the reply to speak.
+    unsaid: bool,
     hint: Option<(Text, ShortcutChord)>,
     second: Option<Text>,
     detail: Cow<'a, str>,
@@ -243,6 +246,7 @@ impl<'a> Key<'a> {
         Self {
             first: mood.word(),
             reply: None,
+            unsaid: false,
             hint: None,
             second: None,
             detail: Cow::Borrowed(""),
@@ -407,6 +411,7 @@ impl<'a> Key<'a> {
         Self {
             first: word.unwrap_or(self.first),
             reply,
+            unsaid: answered.is_some_and(Answered::unsaid),
             hint: None,
             second: speaking.then_some(self.first),
             detail: Cow::Borrowed(""),
@@ -541,6 +546,7 @@ impl<'a> Key<'a> {
             PeekCopy {
                 first,
                 reply: (self.reply.as_ref()).map(|(_, written)| *written),
+                state: self.unsaid.then(|| self.status_in(words)),
                 state_end,
                 hint,
                 second: match self.stops.as_deref() {

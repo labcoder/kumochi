@@ -252,11 +252,12 @@ fn first_line(copy: Memo<PeekCopy>, grown: Memo<f32>) -> AnyElement {
     let reply = computed(move || copy.with(|c| c.reply.is_some()));
     let alone = computed(move || copy.with(PeekCopy::failed_alone));
     let notice = computed(move || copy.with(|c| c.notice));
-    // That Kumo is speaking, and how to stop it, where the reply's words leave it no room.
-    let speaking = computed(move || {
-        copy.with(|c| (c.speaking && !written::fit(c, grown.get()).1).then(|| c.state_alone()))
+    // The state of a reply being spoken, where its words leave the state no room under them.
+    let state = computed(move || {
+        let cramped = !written::room(1, grown.get()).1;
+        copy.with(|c| c.state_alone().filter(|_| cramped))
     });
-    let cramped = computed(move || speaking.with(Option::is_some));
+    let cramped = computed(move || state.with(Option::is_some));
     let sized = |line: nsh_core::element::Text| {
         if font_scale() > 1.0 {
             // Down to its size at 100%, where a narrow desktop stops the card growing.
@@ -267,7 +268,10 @@ fn first_line(copy: Memo<PeekCopy>, grown: Memo<f32>) -> AnyElement {
     };
     dynamic(move || {
         if cramped.get() {
-            let state = computed(move || speaking.get().unwrap_or_default());
+            let state = computed(move || state.get().unwrap_or_default());
+            if notice.get() {
+                return noticed(state, grown).into_element();
+            }
             return sized(state_line(state)).into_element();
         }
         if reply.get() {
@@ -900,6 +904,7 @@ pub(crate) mod tests {
             let copy = PeekCopy {
                 first: "It rains until six.".into(),
                 reply: Some(Written::default()),
+                state: Some(speaking.clone()),
                 second: speaking.clone(),
                 speaking: true,
                 ..PeekCopy::default()
@@ -1014,6 +1019,22 @@ pub(crate) mod tests {
                 }
             }
         }
+    }
+
+    /// The words on the card, from the top, of a peek whose room doesn't grow with its text.
+    pub(crate) fn texts(copy: PeekCopy, scale: f32) -> Vec<String> {
+        let mut core = mounted(copy, scale);
+        let mut texts = settled(&mut core)
+            .into_iter()
+            .filter_map(|item| match item {
+                MountItem::Text { id, text, .. } if !text.text.is_empty() => {
+                    Some((core.measure(id)?.page.y.0, text.text.clone()))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        texts.sort_by(|(a, _), (b, _)| a.total_cmp(b));
+        texts.into_iter().map(|(_, text)| text).collect()
     }
 
     pub(crate) fn mounted_glance(copy: PeekCopy, expected: &str) -> nsh_core::Bounds<Points> {

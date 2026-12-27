@@ -46,7 +46,7 @@ pub struct Writing {
     /// The last step while words wait to be written.
     stepped: Option<Instant>,
     due: Option<Instant>,
-    /// Where the sentence being spoken begins, in a reply Kumo speaks.
+    /// Where the sentence being spoken begins, in a reply Kumo speaks, or ends once it was.
     said: Option<usize>,
 }
 
@@ -114,7 +114,8 @@ fn revealed(mut words: String, written: usize) -> String {
 
 impl Writing {
     /// Writes on in a reply Kumo speaks, whose text ends with the sentence begun at `said`: what
-    /// comes before that sentence is written at once, and the sentence at the voice's pace.
+    /// comes before that sentence is written at once, and the sentence at the voice's pace. With
+    /// `said` at the text's end no sentence is being spoken, and none of it waits.
     pub fn say(
         &mut self,
         reply: Reply<'_>,
@@ -158,10 +159,11 @@ impl Writing {
             self.from += end;
             self.before = gone;
         }
+        let over = self.said == Some(text.len());
         let rest = &text[self.from..];
         let mut read = rest.floor_char_boundary(READ);
         let mut words = plain(&rest[..read]);
-        while read < rest.len() && self.before + letters(&words) <= self.letters() {
+        while read < rest.len() && (over || self.before + letters(&words) <= self.letters()) {
             read = rest.floor_char_boundary(read * 2);
             words = plain(&rest[..read]);
         }
@@ -172,7 +174,12 @@ impl Writing {
         if whole {
             due = *self.due.get_or_insert(due);
         }
-        self.step(here, rest.len() - read, due, now);
+        if over {
+            self.thousandths = here * 1000;
+            self.stepped = None;
+        } else {
+            self.step(here, rest.len() - read, due, now);
+        }
         let written = Written {
             before: self.before,
             whole: whole && self.stepped.is_none(),

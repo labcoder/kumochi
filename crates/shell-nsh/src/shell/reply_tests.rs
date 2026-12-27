@@ -9,6 +9,7 @@ use kumochi_shell_core::link::{LinkEvent, LinkState};
 use kumochi_shell_core::presence::geometry::peek::Visibility;
 use kumochi_shell_core::presence::wanted::{Front, PeekEvent, Primary};
 use kumochi_shell_core::speaker::{Frontier, SEGMENT_WORDS};
+use kumochi_shell_core::strings::Text;
 use kumochi_shell_core::voice::owner::Step;
 
 use super::super::hold::tests::{
@@ -500,6 +501,10 @@ fn heard() -> Frontier {
 
 impl Spoken {
     fn new() -> Self {
+        Self::of(&[FIRST, SECOND])
+    }
+
+    fn of(sentences: &[&str]) -> Self {
         let now = Instant::now();
         let (mut shell, heard) = answering(now);
         let reached = (shell.session.as_ref().expect("connected")).speak_for_tests(ANSWER);
@@ -508,15 +513,14 @@ impl Spoken {
         lease(&shell, Some(now + Duration::from_secs(3600)));
         let run = ANSWER;
         tell(&mut shell, DataToShell::ReplySpeech { run, spoken: true });
-        for (id, sentence, end) in [
-            (0, FIRST, FIRST.len()),
-            (1, SECOND, FIRST.len() + SECOND.len()),
-        ] {
+        let mut end = 0;
+        for (id, sentence) in (0..).zip(sentences) {
             text(&mut shell, sentence);
+            end += u32::try_from(sentence.len()).expect("short");
             let segment = DataToShell::ReplySegment {
                 run,
                 segment: SegmentId(id),
-                text_end: u32::try_from(end).expect("short"),
+                text_end: end,
             };
             tell(&mut shell, segment);
         }
@@ -628,6 +632,62 @@ fn a_sentence_s_words_are_all_there_when_its_sound_ends() {
     let words = format!("{FIRST}After");
     assert_eq!(next.lines(), Some((&*words, SPEAKING, Some(false))));
     assert_eq!(spoken.writes(&next), 1, "and it goes on");
+}
+
+/// So it is when dropping the text's old start makes the rest read longer: a link's definition gone,
+/// its link shows its marks. Mutation: count the letters to write only before that.
+#[test]
+fn a_sentence_that_grows_as_old_text_goes_is_still_all_there() {
+    let sentence = format!(
+        "[ref]: /guide\n\n[this page][ref] {}.",
+        "readable ".repeat(24)
+    );
+    let mut spoken = Spoken::of(&[&sentence]);
+    let _ = spoken.reaches(level(Some(0), None), 0);
+    let _ = spoken.after(200);
+    for _ in 0..3 {
+        let gap = spoken.reaches(level(Some(0), Some(0)), 100);
+        assert_eq!(spoken.writes(&gap), 0, "nothing left to write");
+        let words = spoken.words().expect("the sentence");
+        assert!(words.ends_with("readable ."), "{words}");
+    }
+}
+
+/// On a card with no room for the words and the way to stop them, the state has the card alone
+/// until the answer is over, through a pause that outlasts the voice's lease, and with the Stop
+/// button where plain Esc isn't held. Then the last words show. Mutations: show the words in the
+/// pause; say Kumo is speaking in it; drop the button, or a notice; hide the words over a button
+/// with room for both; keep the state through the linger.
+#[test]
+fn a_cramped_card_keeps_the_state_until_a_spoken_answer_is_over() {
+    let cramped = |spoken: &Spoken| crate::ui::card::tests::texts(spoken.card.clone(), 1.5);
+    let mut spoken = Spoken::new();
+    let _ = spoken.reaches(level(Some(0), None), 0);
+    assert_eq!(cramped(&spoken), [SPEAKING]);
+    lease(&spoken.shell, None);
+    let _ = spoken.reaches(level(Some(0), Some(0)), 600);
+    assert_eq!(cramped(&spoken), ["Ready"], "the pause");
+    let second = crate::words::catalog().get(Text::SettingsNotSaved);
+    let notice = PeekCopy {
+        second: second.clone(),
+        notice: true,
+        ..spoken.card.clone()
+    };
+    let noticed = crate::ui::card::tests::texts(notice, 1.15);
+    assert_eq!(noticed, ["Ready", &*second], "a notice stays under it");
+    lease(&spoken.shell, Some(spoken.now + Duration::from_secs(3600)));
+    spoken.shell.plain_escape.failed = true;
+    let _ = spoken.reaches(level(Some(1), Some(0)), 50);
+    assert_eq!(cramped(&spoken), ["Speaking", "Stop"]);
+    let roomy = crate::ui::card::tests::texts(spoken.card.clone(), 1.0);
+    assert!(roomy[0].starts_with(FIRST.trim()), "{roomy:?}");
+    assert_eq!(roomy[1..], ["Stop"], "room for both");
+    lease(&spoken.shell, None);
+    let _ = spoken.reaches(heard(), 50);
+    end(&mut spoken.shell);
+    spoken.now = Instant::now();
+    let _ = spoken.after(1);
+    assert_eq!(cramped(&spoken), [&*format!("{FIRST}{SECOND}")]);
 }
 
 /// A voice that fails inside a sentence withdraws the reply's speech, and every sample it did make

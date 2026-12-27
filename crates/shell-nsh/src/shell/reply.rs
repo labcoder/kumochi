@@ -68,6 +68,11 @@ impl Answered {
         self.speaks == Some(true)
     }
 
+    /// Whether Kumo still has some of it to speak, also in a pause between its sentences.
+    pub(super) fn unsaid(&self) -> bool {
+        self.spoken() && self.outcome.is_none()
+    }
+
     /// The wake to ask for while words wait to be written, unless one is still to come.
     fn wakes(&mut self, now: Instant) -> Option<Instant> {
         let at = self.writing.next().filter(|_| self.outcome.is_none())?;
