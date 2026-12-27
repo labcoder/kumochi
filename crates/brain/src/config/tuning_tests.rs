@@ -108,6 +108,28 @@ fn logs_name_owned_keys_and_only_count_unknown_ones() {
     crate::test_support::assert_no_preview(&logs, "SENTINEL");
 }
 
+/// A small body, however many images it has, keeps today's time, and the most a request may hold
+/// stays under what the coordinator allows it. Mutations: charge the first image; charge by count.
+#[test]
+fn a_send_gets_more_time_only_for_what_is_over_one_largest_image() {
+    use crate::context::{BOUND, MAX_IMAGE_BASE64};
+    let model = ModelTuning::default();
+    let one = BOUND + MAX_IMAGE_BASE64;
+    for (bytes, seconds) in [
+        (0, 10),
+        (one, 10),
+        (one + MAX_IMAGE_BASE64 / 3, 13),
+        (one + MAX_IMAGE_BASE64, 19),
+        (one + 4 * MAX_IMAGE_BASE64, 46),
+    ] {
+        assert_eq!(
+            model.send_time(bytes),
+            Duration::from_secs(seconds),
+            "{bytes}"
+        );
+    }
+}
+
 #[test]
 fn model_and_run_values_default_to_the_built_in_constants_and_keep_their_rules() {
     let model = ModelTuning::default();
@@ -143,6 +165,16 @@ fn model_and_run_values_default_to_the_built_in_constants_and_keep_their_rules()
     assert_eq!(
         ModelTuning::from_table(&table(widened)).send,
         Duration::from_secs(10)
+    );
+    let further = "[tuning.model]\nsend_image_s = 10";
+    assert_eq!(
+        ModelTuning::from_table(&table(further)).send_image,
+        Duration::from_secs(9)
+    );
+    let shorter = "[tuning.model]\nsend_image_s = 4";
+    assert_eq!(
+        ModelTuning::from_table(&table(shorter)).send_image,
+        Duration::from_secs(4)
     );
     let quiet = "[tuning.model]\nidle_s = 200\ncontent_idle_s = 150";
     assert_eq!(

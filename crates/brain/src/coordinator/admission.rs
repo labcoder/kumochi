@@ -50,6 +50,8 @@ pub struct BuildContext {
     pub(crate) key_results: Vec<(CallId, crate::dispatch::ToolOutput)>,
     /// The run's stored rounds that held a refused compact drawing.
     pub(crate) refused_draws: u32,
+    /// How many pictures the run carries, which a local model's context must hold beside the words.
+    pub(crate) pictures: usize,
 }
 
 impl PartialEq for BuildContext {
@@ -64,6 +66,7 @@ impl PartialEq for BuildContext {
             && self.picture_models == other.picture_models
             && self.key_results == other.key_results
             && self.refused_draws == other.refused_draws
+            && self.pictures == other.pictures
     }
 }
 impl Eq for BuildContext {}
@@ -115,10 +118,6 @@ pub enum Unbuilt {
 
 /// The current run's build.
 #[derive(Debug)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "each flag is its own fact about the build, not one state spread over flags"
-)]
 pub(super) struct Build {
     pub(super) control: crate::recall::control::CancelOnDrop,
     key: BuildKey,
@@ -133,8 +132,8 @@ pub(super) struct Build {
     pub(super) provider_failed: bool,
     /// The admitted request offered the draw tool, or the dev fixture answers (D13-H2).
     draw: Option<DrawOffer>,
-    /// The admitted request carries the hold's image.
-    pictured: bool,
+    /// How many pictures the admitted request carries.
+    pictures: usize,
     /// The admitted request replays a stored screen draw.
     pub(super) screen_replay: bool,
     pub(super) screen_digests: Vec<PictureRecipient>,
@@ -182,7 +181,7 @@ impl Build {
             admitted: false,
             provider_failed: false,
             draw: None,
-            pictured: false,
+            pictures: 0,
             screen_replay: false,
             screen_digests: Vec::new(),
             drawings: crate::drawing::Digest::default(),
@@ -203,8 +202,8 @@ impl Build {
         self.admitted
     }
 
-    pub(super) fn pictured(&self) -> bool {
-        self.pictured
+    pub(super) fn pictures(&self) -> usize {
+        self.pictures
     }
 
     pub(super) fn offers_draw(&self) -> bool {
@@ -340,6 +339,7 @@ impl Coordinator {
             current.tools.key_results.clone()
         };
         let refused_draws = current.refused_draws;
+        let pictures = (current.screen()).map_or(0, crate::context::Screen::pictures);
         let (drawings, picture_models) = (self.drawing.digest(thread), self.picture_models());
         let mut build = Build::new(key, exposed, None, control.clone());
         build.screen_digests = drawings
@@ -373,6 +373,7 @@ impl Coordinator {
             picture_models,
             key_results,
             refused_draws,
+            pictures,
         })));
     }
 
@@ -619,8 +620,8 @@ impl Coordinator {
             return Ok(());
         }
         let current = self.current(key.run)?;
-        // shortcut: the screen's developer line isn't counted in BOUND, so a request built within
-        // about 60 bytes of it is refused at send (failing safe); count it if that's ever hit.
+        // shortcut: the line about a screen or one image isn't counted in BOUND, so a request built
+        // within its few hundred bytes is refused at send (failing safe); count it if that's ever hit.
         if current.screen.as_ref().is_some_and(|screen| {
             let attached = match screen.origin {
                 super::PictureOrigin::Hold(_) => crate::context::Attached::Hold,
@@ -653,13 +654,11 @@ impl Coordinator {
         {
             return self.fail(key.run, Failure::Engine, effects);
         }
-        let image = pictured
-            && current
-                .screen()
-                .is_some_and(crate::context::Screen::is_picture);
+        let count =
+            (current.screen().filter(|_| pictured)).map_or(0, crate::context::Screen::pictures);
         let build = current.build.as_mut().expect("the build was just matched");
         build.draw = draw;
-        build.pictured = image;
+        build.pictures = count;
         build.screen_replay = request
             .input
             .iter()

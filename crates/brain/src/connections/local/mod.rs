@@ -379,7 +379,7 @@ async fn open<L: Lease>(
         conn: None,
         lease: Some(lease),
     };
-    let send_by = (Instant::now() + tuning.send).min(by);
+    let send_by = (Instant::now() + tuning.send_time(request.len())).min(by);
     timeout_at(send_by, async {
         let connect_by = Instant::now() + CONNECT_DEADLINE;
         let mut opening = pin!(endpoint.connect());

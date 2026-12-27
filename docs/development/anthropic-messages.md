@@ -218,7 +218,7 @@ since Messages wants roles to alternate:
 | a stored call | an assistant `tool_use` block whose `input` is the parsed arguments |
 | a result | a user `tool_result` block |
 | a native item | rebuilt from its known fields on the assistant side: a `text` block with its text, or a `tool_use` block with its id, name and object input; the build passes only this connection's |
-| an image | a user `image` block holding the JPEG as base64, in its place among the user's blocks; only while the key's picture switch is on |
+| an image | a user `image` block holding the JPEG as base64, in its place among the user's blocks, after a `text` block naming it when there are several; only while the key's picture switch is on |
 
 Empty messages are skipped. The `Kumochi note:` label tells the model where a line came from;
 it carries no authority, and a user who types it is still the user. Nothing is built for:
@@ -232,19 +232,19 @@ it carries no authority, and a user who types it is still the user. Nothing is b
 - a call that isn't answered exactly once by the results that open the next user message, a
   result anywhere else, or an id called twice. Nothing is moved to make a pair;
 - an image while the key's picture switch is off; an image that isn't
-  one sealed capture of at most 2 MiB; a second image; or an image a result would follow in its
-  message, since results lead it;
-- a serialised body over the 512 KiB bound, counted without its picture.
+  one sealed capture of at most 2 MiB; an image in another message than the first, or right after one
+  with no label between them; or an image a result would follow in its message, since results lead it;
+- a serialised body over the 512 KiB bound, counted without its pictures.
 
 The key's picture switch ships on. A screen hold can only build a pictured request when the
 current verified key's fresh catalog explicitly reports image input support for the exact
 offered model. An unavailable picture doesn't prevent a text-only request.
 
-The picture never sits in a `Value` or a plain string. The bound and the envelope check see the
-body without it. Then its block, fixed JSON and base64 that need no escaping, is written into one
+A picture never sits in a `Value` or a plain string. The bound and the envelope check see the
+body without any. Then their blocks, fixed JSON and base64 that need no escaping, are written into one
 zeroing buffer of the final length (`MessagesBody::spliced`), and the body is marked as pictured.
 The 16 MiB request cap still holds, and a compile-time check shows a body at its bound with the
-largest picture fits under it. These checks cover the bodies the encoder writes: the bound and the
+most and largest pictures fits under it. These checks cover the bodies the encoder writes: the bound and the
 envelope see its skeleton, and only a body it marked as pictured meets the transport's grant
 check. The raw constructors aren't a way around that: `MessagesBody::new` exists only in tests,
 and `from_json` only for the encoder.

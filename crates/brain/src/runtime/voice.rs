@@ -264,6 +264,8 @@ pub(super) fn sweep(
     removing: Vec<VoicePart>,
     profile: &Arc<platform::SessionLock>,
 ) -> Vec<(VoicePart, Folder)> {
+    #[cfg(all(test, target_os = "macos"))]
+    platform::paused(models);
     removing
         .into_iter()
         .map(|part| (part, delete(models, part, Arc::clone(profile))))

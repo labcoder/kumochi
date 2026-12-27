@@ -19,7 +19,7 @@ pub(super) fn escaped(text: &str) -> usize {
 pub(super) fn item_bytes(item: &InputItem) -> usize {
     ITEM_OVERHEAD
         + match item {
-            InputItem::Message { text, .. } => escaped(text),
+            InputItem::Message { text, .. } | InputItem::ImageLabel(text) => escaped(text),
             InputItem::FunctionCall {
                 call,
                 name,

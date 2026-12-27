@@ -70,6 +70,7 @@ fn build(control: Control) -> BuildContext {
         picture_models: Vec::new(),
         key_results: Vec::new(),
         refused_draws: 0,
+        pictures: 0,
     }
 }
 

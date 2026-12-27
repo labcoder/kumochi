@@ -281,8 +281,10 @@ sequenceDiagram
   deleted.
 - **Held deletes.** A delete whose thread an unsettled lease carries waits in `deleting` with no
   writer op. It goes out once, in the order accepted, when no lease carries it.
-- **Deadline.** A lease that hasn't settled within `send_lease_s` (default 15 s) after its grant
-  fails closed: its held deletes are refused with `NotHidden`, and so is any later delete of its sources; its run fails
+- **Deadline.** A lease that hasn't settled within `send_lease_s` (default 15 s) after its grant,
+  and `SEND_IMAGE` (9 s) more for each picture its own request carries after the first, in every
+  round, fails closed: its held deletes are refused with `NotHidden`, and so is any later delete of
+  its sources; its run fails
   as `failed(engine)`; and nothing is granted again until the brain restarts. A late settlement
   settles only the picture its lease carried, and every fence stays. A delete is never released
   because time ran out.
@@ -429,8 +431,9 @@ second one:
 ## The bound
 
 A request is held to 512 KiB [guess], counted as its JSON body would be: every string escaped,
-plus a fixed allowance for each item's and the body's own fields. 13a checks the serialised body
-again. The current run, the summary, the instructions and the tools must fit. If they don't, the
+plus a fixed allowance for each item's and the body's own fields. A cloud build for a turn with
+several images fills 1 KiB less (`build_bound`), which leaves room for their labels and line, added
+once the request is built. 13a checks the serialised body again. The current run, the summary, the instructions and the tools must fit. If they don't, the
 build ends with `BuildError::TooLarge`. When the current run fits without the summary, the run
 rewrites the summary inline once ([Compaction](#compaction)); otherwise, or when that doesn't
 help, the run ends as `failed(budget)` rather than send (shortcut: the shell shows the generic
@@ -442,8 +445,12 @@ after the newest user message, only when the request's model is on the `ChatGPT`
 any other route refuses with `ImageRefused::Route`, so no adapter ever has an image to drop, and
 a request with no user message refuses with `NoTurn`. An image isn't charged against the
 512 KiB bound: its whole input item (`Jpeg::item_len`: the wrapper and the base64 data URL) and
-the comma before it are charged against the whole body's 4 MiB ceiling [guess], so a turn with an
-image keeps exactly the text room it had. A `Jpeg` holds only bytes that start with a JPEG's SOI
+the comma before it are charged against the whole body's ceiling, the transport's 16 MiB, so a turn
+with images keeps exactly the text room it had. A turn's attached images (`Screen::Images`, up to
+`MAX_IMAGES`) go in their order, each after an `InputItem::ImageLabel` ("Image 2:") when there are
+several, since `llama.cpp` before August 2026 dropped the second of two same-sized images with nothing
+between them. A compile-time check on each route shows that the most and largest images fit beside the
+fullest text. ChatGPT's own limit isn't documented; `cargo xtask live image` asks it. A `Jpeg` holds only bytes that start with a JPEG's SOI
 marker, zeroes them when its last copy drops, and shows only its length in `Debug`. Its data
 URL is built in one zeroing string of exactly its length. Whether a model takes images is the catalog's own fact (accounts.md, "Model
 catalog").
@@ -524,9 +531,12 @@ the turn's. Known limits:
 - **Every round resends the image.** Each tool round is a new stateless request, so the image's
   input tokens are charged again every round against the plan's usage, bounded by the round cap,
   and the body is uploaded again. At the 2 MiB image cap that's about 2.8 MB a round under the
-  10 s send deadline [arithmetic, not measured].
-- **The developer line isn't counted in the 512 KiB bound.** A request built within about 60 bytes
-  of it is refused at send, which fails the run rather than sending more.
+  10 s send deadline, and 14 MB for five under about 45 s [arithmetic, not measured]. The deadline
+  comes from the body's size (`ModelTuning::send_time`): 10 s covers the fullest text and one largest
+  image, and what's over that adds 9 s for each largest image's worth. Stop ends an upload at any
+  point.
+- **The line about a screen or one image isn't counted in the 512 KiB bound.** A request built within
+  its few hundred bytes of the bound is refused at send, which fails the run rather than sending more.
 - **A held run has no Retry.** The shell retries a failed run by resending its text as a new
   typed turn, which the brain can't tell from a fresh one, so it offers Retry only for typed runs.
   A Retry for a held run would have to name the run it retries and fail with `ScreenUnavailable`
@@ -559,7 +569,7 @@ round on the account.
 message of its own whose content is one `input_image` with a `data:image/jpeg;base64,` URL and
 `detail: "high"`. The image item is built by hand, with the URL moved in rather than copied, and
 the input list is moved into the body. The serialised body less its image items is checked
-against the 512 KiB bound again, and the whole body against the 4 MiB ceiling, both counted
+against the 512 KiB bound again, and the whole body against the 16 MiB ceiling, both counted
 without building a copy; a stored native item that isn't JSON builds nothing. `ResponsesBody`
 sizes the body first and serialises it into one zeroing buffer of that size. The engine then
 zeroes each image URL in the JSON value and drops it before anything is sent. A text-only body
@@ -1016,6 +1026,10 @@ its answer. Every round of a run uses one size: the list's, frozen on the turn a
   the request would carry.
 - A turn that had a screen, or a reason for none, keeps 192 bytes free (`SCREEN_LINE`) for the line
   that says why no picture is there, which is added once the request is filled.
+- Each picture a run carries keeps 768 tokens (`PICTURE_TOKENS`, what Ollama takes one to use [guess]) out
+  of the request. One picture only pushes out older turns: a message that doesn't fit beside it is built as if
+  it had none, so the longest can still overflow the server's context. Two or more must fit, and take the
+  drawing tool once it's over half of what they leave.
 - A message that doesn't fit alone fails the run as `LocalTooLong` with nothing sent. A later round
   that no longer fits, because of the run's own calls, ends as `LocalIncomplete`.
 

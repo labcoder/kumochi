@@ -8,13 +8,13 @@ use std::time::{Duration, Instant, SystemTime};
 
 use kumochi_protocol::message::{
     ConnectionKind, DataToShell, DraftId, EventId, GestureId, HistoryFailureCause, ModelInfo,
-    PageEventKind, Phase, RepeatHow, RunId, SceneId, ScreenRecipient, SettingsView, TaskRun,
-    TaskRunOutcome, ThreadId, ThreadRow, WorkingTask,
+    ModelName, PageEventKind, Phase, RepeatHow, RunId, SceneId, ScreenRecipient, SettingsView,
+    TaskRun, TaskRunOutcome, ThreadId, ThreadRow, WorkingTask,
 };
 use kumochi_shell_core::custody::{Heard, Veto};
 use kumochi_shell_core::link::{LinkEvent, PageSend, Session, policy};
 use kumochi_shell_core::presence::wanted::{Generation, Tab};
-use kumochi_shell_core::runs::{Applied, Runs, ScreenTarget, Shown, Target};
+use kumochi_shell_core::runs::{Applied, Runs, ScreenNotice, ScreenTarget, Shown, Target};
 use kumochi_shell_core::settings::Settings;
 use kumochi_shell_core::speaker::SEGMENT_WORDS;
 use kumochi_shell_core::strings::{Strings, Text};
@@ -809,6 +809,26 @@ impl Chat {
 
     pub(super) fn screen_request_target<'a>(&self, settings: &'a Settings) -> ScreenTarget<'a> {
         self.0.borrow().screen_request_target(settings)
+    }
+
+    /// Says once in the conversation shown when the default model starts or stops taking a hold's
+    /// picture; `target` is what a hold runs on, unsettled while none can show the screen. A chat's
+    /// own model has no say: moving between chats isn't a change of the default.
+    pub(super) fn default_sees(&self, target: ScreenTarget<'_>, default: Option<&ModelName>) {
+        let mut m = self.0.borrow_mut();
+        let m = &mut *m;
+        let now = match (target, m.runs.screen_notice(target)) {
+            (ScreenTarget::Model { own: true, .. }, _) => None,
+            (_, ScreenNotice::On(model)) => Some((Text::ScreenNoteCan, model)),
+            (_, ScreenNotice::ModelCantSee(model)) => Some((Text::ScreenNoteCant, model)),
+            _ => None,
+        };
+        let thread = m.runs.thread();
+        // Both hear it, so neither later takes an answer the other had for a change.
+        let kumo = m.threads.screen_default(thread, now, default);
+        if m.browse.screen_default(thread, now, default) || kumo {
+            m.refresh();
+        }
     }
 
     /// The working task a hold stops once its words are sent, by name; empty when unnamed.

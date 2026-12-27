@@ -507,6 +507,7 @@ fn build(thread: u64, attempt: u64, choice: Option<ModelChoice>) -> StoreOp {
         picture_models: Vec::new(),
         key_results: Vec::new(),
         refused_draws: 0,
+        pictures: 0,
     })
 }
 

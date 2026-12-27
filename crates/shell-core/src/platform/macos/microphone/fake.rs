@@ -4,6 +4,7 @@
 use std::ptr::NonNull;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use kumochi_protocol::message::MicrophoneId;
 use objc2_core_audio::AudioObjectID;
 use objc2_core_audio_types::{
     AudioBuffer, AudioBufferList, AudioStreamBasicDescription, AudioTimeStamp, AudioTimeStampFlags,
@@ -17,6 +18,8 @@ use crate::platform::macos::permission::Permission;
 use crate::platform::microphone::{Generation, MicError};
 
 pub(super) const DEVICE: AudioObjectID = 41;
+/// The input a test saved, beside the default one.
+pub(super) const SAVED: AudioObjectID = 51;
 pub(super) const STREAM: AudioObjectID = 42;
 pub(super) const PROC: u32 = 7;
 /// Frames per IO cycle of [`device`].
@@ -65,6 +68,12 @@ pub(super) struct Fake {
     failing: Mutex<Vec<&'static str>>,
     cancel_on: Mutex<Option<&'static str>>,
     revoke_on: Mutex<Option<&'static str>>,
+    /// The connected saved input's UID.
+    saved: Mutex<Option<&'static str>>,
+    unplug_on: Mutex<Option<&'static str>>,
+    fail_after: Mutex<Option<(&'static str, &'static str)>>,
+    /// Every device a block was registered on, in order.
+    created: Mutex<Vec<AudioObjectID>>,
     token: Generation,
     calls: Mutex<Vec<&'static str>>,
     registered: Mutex<Option<Registered>>,
@@ -82,6 +91,10 @@ impl Fake {
             failing: Mutex::new(Vec::new()),
             cancel_on: Mutex::new(None),
             revoke_on: Mutex::new(None),
+            saved: Mutex::new(None),
+            unplug_on: Mutex::new(None),
+            fail_after: Mutex::new(None),
+            created: Mutex::new(Vec::new()),
             token: token.clone(),
             calls: Mutex::new(Vec::new()),
             registered: Mutex::new(None),
@@ -101,6 +114,11 @@ impl Fake {
         lock(&self.failing).push(name);
     }
 
+    /// Makes every call named `name` fail once one named `earlier` was made.
+    pub(super) fn fail_after(&self, earlier: &'static str, name: &'static str) {
+        *lock(&self.fail_after) = Some((earlier, name));
+    }
+
     /// Cancels the hold as the call named `name` returns.
     pub(super) fn cancel_on(&self, name: &'static str) {
         *lock(&self.cancel_on) = Some(name);
@@ -109,6 +127,21 @@ impl Fake {
     /// Denies the permission as the call named `name` returns.
     pub(super) fn revoke_on(&self, name: &'static str) {
         *lock(&self.revoke_on) = Some(name);
+    }
+
+    /// Connects the saved input as `uid`.
+    pub(super) fn connect(&self, uid: &'static str) {
+        *lock(&self.saved) = Some(uid);
+    }
+
+    /// Takes the saved input away as the call named `name` is made, which then fails.
+    pub(super) fn unplug_on(&self, name: &'static str) {
+        *lock(&self.unplug_on) = Some(name);
+    }
+
+    /// The devices a block was registered on, in order.
+    pub(super) fn created(&self) -> Vec<AudioObjectID> {
+        lock(&self.created).clone()
     }
 
     pub(super) fn calls(&self) -> Vec<&'static str> {
@@ -126,7 +159,29 @@ impl Fake {
         if lock(&self.failing).contains(&name) {
             return Err(MicError::Unavailable);
         }
+        if let Some((earlier, later)) = *lock(&self.fail_after)
+            && earlier == name
+        {
+            self.fail(later);
+        }
         Ok(())
+    }
+
+    /// A call on one of the two inputs, which fails on a saved one that isn't connected.
+    fn call_on(&self, device: AudioObjectID, name: &'static str) -> Result<(), MicError> {
+        if *lock(&self.unplug_on) == Some(name) {
+            *lock(&self.saved) = None;
+        }
+        self.call(name)?;
+        if device == SAVED && lock(&self.saved).is_none() {
+            return Err(MicError::Unavailable);
+        }
+        Ok(())
+    }
+
+    /// Asserts the one registration is `device`'s.
+    fn owns(&self, device: AudioObjectID, proc: u32) {
+        assert_eq!((lock(&self.created).last(), proc), (Some(&device), PROC));
     }
 
     /// One IO cycle of `value` in every frame through the registered block, stamped with both
@@ -202,36 +257,46 @@ impl Hal for Fake {
         self.call("default").map(|()| DEVICE)
     }
 
+    fn translate(&self, uid: &MicrophoneId) -> Result<Option<AudioObjectID>, MicError> {
+        self.call("translate")?;
+        Ok((*lock(&self.saved) == Some(uid.as_str())).then_some(SAVED))
+    }
+
+    fn connected(&self, device: AudioObjectID) -> Result<bool, MicError> {
+        self.call_on(device, "connected").map(|()| true)
+    }
+
     fn read(&self, device: AudioObjectID) -> Result<Device, MicError> {
-        assert_eq!(device, DEVICE);
-        self.call("read").map(|()| lock(&self.device).clone())
+        self.call_on(device, "read")
+            .map(|()| lock(&self.device).clone())
     }
 
     fn create(&self, device: AudioObjectID, block: &IoBlock) -> Result<u32, MicError> {
-        assert_eq!(device, DEVICE);
-        self.call("create")?;
-        *lock(&self.registered) = Some(Registered(block.clone()));
+        self.call_on(device, "create")?;
+        let earlier = lock(&self.registered).replace(Registered(block.clone()));
+        assert!(earlier.is_none(), "one registration at a time");
+        lock(&self.created).push(device);
         Ok(PROC)
     }
 
     fn use_input_only(&self, device: AudioObjectID, proc: u32) -> Result<(), MicError> {
-        assert_eq!((device, proc), (DEVICE, PROC));
-        self.call("usage")
+        self.owns(device, proc);
+        self.call_on(device, "usage")
     }
 
     fn start(&self, device: AudioObjectID, proc: u32) -> Result<(), MicError> {
-        assert_eq!((device, proc), (DEVICE, PROC));
+        self.owns(device, proc);
         self.call("start")
     }
 
     fn stop(&self, device: AudioObjectID, proc: u32) -> Result<(), MicError> {
-        assert_eq!((device, proc), (DEVICE, PROC));
+        self.owns(device, proc);
         self.call("stop")
     }
 
     /// A destroyed registration drops the fake's block reference; a failed one keeps it.
     fn destroy(&self, device: AudioObjectID, proc: u32) -> Result<(), MicError> {
-        assert_eq!((device, proc), (DEVICE, PROC));
+        self.owns(device, proc);
         self.call("destroy")?;
         *lock(&self.registered) = None;
         Ok(())

@@ -111,7 +111,7 @@ fn an_attached_turn_is_its_image_in_chunks_then_its_submit() {
 /// Mutations: chunk the images as one run of bytes; begin an upload for each.
 #[test]
 fn several_images_go_in_order_after_all_their_lengths() {
-    let images = [jpeg(MAX_IMAGE_CHUNK + 1), vec![9; 3], jpeg(2)];
+    let images = [vec![9; 3], jpeg(MAX_IMAGE_CHUNK + 1), jpeg(2)];
     let mut wire = Vec::new();
     let turn = items(submit(7, "look"), &images.each_ref().map(Vec::as_slice));
     assert_eq!(written(&mut wire, vec![turn]), DataEnd::Drained);
@@ -127,9 +127,9 @@ fn several_images_go_in_order_after_all_their_lengths() {
                 .map(|image| u32::try_from(image.len()).unwrap())
                 .to_vec(),
         },
-        chunk(&images[0][..MAX_IMAGE_CHUNK]),
-        chunk(&images[0][MAX_IMAGE_CHUNK..]),
-        chunk(&images[1]),
+        chunk(&images[0]),
+        chunk(&images[1][..MAX_IMAGE_CHUNK]),
+        chunk(&images[1][MAX_IMAGE_CHUNK..]),
         chunk(&images[2]),
         submit(7, "look"),
     ];

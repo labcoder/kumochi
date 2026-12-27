@@ -12,18 +12,19 @@ use super::anthropic::encode::NOTE;
 use super::{CallId, Opaque, ToolName, TurnEvent};
 use crate::connections::chat::reader::{Broken, End, Piece};
 use crate::connections::chat::request::{
-    Call, ChatBody, Message, Refused, StoredCall, Thinking, object_arguments,
+    Call, ChatBody, Message, Refused, Shown, StoredCall, Thinking, object_arguments,
 };
-use crate::context::{InputItem, Jpeg, ModelRequest, Role};
+use crate::context::{InputItem, ModelRequest, Role};
 
 /// `request` as a Chat Completions body for `model`: the instructions as `system`, then each
 /// message, each stored call joined to the assistant text before it, each result as a `tool`
-/// message, and a picture and each developer line joined to the user message they follow, the
+/// message, and pictures and each developer line joined to the user message they follow, the
 /// line as a `Kumochi note:`, since the servers' chat templates don't all take a developer role.
 ///
 /// # Errors
 /// [`Refused`] for a history call, a screen draw, a native item that isn't a stored chat call, a
-/// picture or developer line that doesn't follow a user message, or a body [`ChatBody::new`]
+/// picture or developer line that doesn't follow a user message, a picture right after another
+/// with no label between them, or a body [`ChatBody::new`]
 /// refuses.
 pub(crate) fn encode(
     model: &LocalModelId,
@@ -32,12 +33,13 @@ pub(crate) fn encode(
     thinking: Thinking,
 ) -> Result<ChatBody, Refused> {
     let mut parts: Vec<Part<'_>> = Vec::with_capacity(request.input.len());
+    let mut label = None;
     for item in &request.input {
         match item {
             InputItem::Message {
                 role: Role::User,
                 text,
-            } => parts.push(Part::User(Cow::Borrowed(text), None)),
+            } => parts.push(Part::User(Cow::Borrowed(text), Vec::new())),
             InputItem::Message {
                 role: Role::Assistant,
                 text,
@@ -57,8 +59,12 @@ pub(crate) fn encode(
             InputItem::FunctionOutput { call, output } => {
                 parts.push(Part::Tool(call.as_str(), output));
             }
-            InputItem::Image(jpeg) => match parts.last_mut() {
-                Some(Part::User(_, picture @ None)) => *picture = Some(jpeg),
+            InputItem::ImageLabel(text) => label = Some(text.as_str()),
+            InputItem::Image(picture) => match parts.last_mut() {
+                Some(Part::User(_, pictures)) if pictures.is_empty() || label.is_some() => {
+                    let label = label.take();
+                    pictures.push(Shown { label, picture });
+                }
                 _ => return Err(Refused),
             },
             InputItem::Message {
@@ -87,10 +93,7 @@ pub(crate) fn encode(
     messages.push(Message::System(&request.instructions));
     for (part, calls) in parts.iter().zip(&calls) {
         messages.push(match part {
-            Part::User(text, picture) => Message::User {
-                text,
-                picture: *picture,
-            },
+            Part::User(text, pictures) => Message::User { text, pictures },
             Part::Assistant(text, _) => Message::Assistant { text, calls },
             Part::Tool(call, output) => Message::Tool { call, output },
         });
@@ -100,7 +103,7 @@ pub(crate) fn encode(
 
 /// A message being gathered from the request's items.
 enum Part<'a> {
-    User(Cow<'a, str>, Option<&'a Jpeg>),
+    User(Cow<'a, str>, Vec<Shown<'a>>),
     Assistant(Cow<'a, str>, Vec<StoredCall>),
     Tool(&'a str, &'a str),
 }

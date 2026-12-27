@@ -111,6 +111,15 @@ fn claim(role: LeafRole, socket: OwnedFd) -> Result<Seat, Refusal> {
         }
         let mut nonce = Nonce::default();
         getrandom::fill(&mut nonce).map_err(|_| Refusal::Unverified)?;
+        #[cfg(speech_leaf_fixture)]
+        let code_matches = |token: &AuditToken| {
+            if role != LeafRole::Speech {
+                return code_matches(token);
+            }
+            std::env::current_exe().is_ok_and(|image| {
+                super::speech_package::parent_matches(&image, || code_matches(token))
+            })
+        };
         exchange(
             Channel::new(socket, by),
             parent,

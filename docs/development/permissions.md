@@ -99,9 +99,9 @@ The rules, each held by a test in `grants/tests.rs`:
   a main press goes out as `How::Settings` and Ask macOS instead is refused.
 - **Cancel is state first.** `RowState::open` carries the attempt's `AttemptId` from the press
   on, so Not now can end it while its check is still out. `end` clears the attempt and retires
-  its row's read and any read wanted meanwhile, then releases it. A late read for that row and
-  every callback for the dead id do nothing, so they can't change the row, read again, ask, show a
-  helper or announce. Gone then reads the row afresh.
+  its row's read and any read wanted meanwhile, then releases it. A late read or callback for
+  the dead id can't change the row, ask, show a helper or announce. Gone and a late microphone
+  answer each trigger a fresh read of that row, not a new attempt.
 - **The microphone is never guided to the list.** Its pane has no Add button, so a `List` guide
   becomes `Switch`.
 
@@ -120,7 +120,8 @@ no rows and never calls it. Each call returns at once:
   grant, with none when it failed; a read a newer one replaced tells nothing;
 - `ask` carries out one press the pump admitted, reading the system afresh first. It tells
   `Asked` with the route or why nothing was asked, unless the attempt was retired first.
-  A microphone dialog also tells `Answered`; a fresh grant that beat the request tells only `Answered`;
+  A microphone dialog also tells `MicrophoneAnswered`; a fresh grant that beat the request
+  tells only that answer;
 - `follow` follows the System Settings window the attempt opened and tells `Anchor` when where
   the helper can show changes, `Gone` once when the window or System Settings is gone, and `Due`
   when the grant is due a read while the helper shows;
@@ -158,6 +159,7 @@ of the row that was pressed again: it asks nothing and reports nothing.
 
 ### Microphone
 
+Launch the signed Dev app bundle with `open`, not its executable from a terminal.
 Only the shell asks. On macOS 14 and later `AVAudioApplication.recordPermission` reads
 granted, denied or undetermined. Only undetermined offers **Allow**. An absent class or
 unknown value fails the read; neither stands for a denial. Before requesting, the worker

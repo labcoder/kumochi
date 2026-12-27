@@ -6,6 +6,8 @@ touches an install).
 The shell shows them and asks for changes; it never reads the file.
 
 The optional `[voice] microphone` is the profile's last confirmed capture-endpoint ID.
+Each start opens it while it is connected
+([microphone.md](microphone.md#which-microphone-a-start-opens)).
 An absent key follows the system default; removing the override leaves other Voice
 preferences intact. Endpoint inventory, permission state and playback are not saved.
 
@@ -92,6 +94,9 @@ instructions: the key is removed, and requests carry nothing. `SetHelpInstructio
 tag 23, and its optional text follows `warn_on_working_quit` in `SettingsView`. An older brain
 ends the connection on the unknown tag rather than misreading it, and the matched-build
 handshake already refuses a mixed pair.
+
+NativeShell checks `Settings::help_error` to distinguish invalid or unsent instructions from a
+brain refusal. Only an unsent draft is retried when current settings arrive.
 
 The brain reads it with the names when a run starts, and `context::build` appends it to the
 instructions of every conversation request, as the person's own block, framed under the app's
@@ -711,13 +716,14 @@ handles it with `ms-settings:privacy-microphone`, the Mac with System Settings' 
 (`privacy::open_microphone` in shell-core), each after reading access afresh. Both hosts fill the
 row through shell-nsh's `platform/microphones.rs`, which maps a non-prompting access read and the
 device list onto one `Observation`: only a denial blocks, only an allowed read verifies access,
-and a list that fails is unknown, never absent. A permission never asked for (the Mac's
+and a list that fails is unknown, never absent. On both systems the row leaves out a device whose
+ID saving would refuse or change, and one it can't read; if that leaves none, it's unknown. A permission never asked for (the Mac's
 undetermined) lists the devices and says Kumochi hasn't asked for microphone access yet; only
 a failed check says access couldn't be checked. On the Mac, a permission macOS can't read (before
 macOS 14, or an undocumented value) is unsupported, not blocked. The dispatcher runs this work only
 where `Aids::MICROPHONES` is on, and each backend names its Blocked button (`MICROPHONE_SETTINGS`).
-Welcome's Check microphone needs a listed microphone and a system whose capture runs
-(`MicOwner::CAPTURES`), so the Mac lists microphones but offers no check until its capture lands. Choosing a microphone is a local host action. Play requests a sample from the host only when the saved language's voice is
+Welcome's Check microphone needs a listed microphone, a system whose capture runs
+(`MicOwner::CAPTURES`) and, on the Mac, access already allowed. Choosing a microphone is a local host action. Play requests a sample from the host only when the saved language's voice is
 ready and playback is available, independently of Speak answers aloud. These typed host
 actions do not prompt, enumerate devices, open Settings or play audio in `shell-core`.
 The NativeShell mount owns those adapters, including keeping device work and playback off
@@ -845,7 +851,8 @@ needs `filing_requests_count >= listing_requests_count + 4` and `listing_s <= fi
 `[tuning.model]` rides on `ModelClient` (`with_tuning`), so the ChatGPT engine and each Anthropic
 Messages post use it; image and marks checks and API-key checks keep the built-in waits.
 `send_s` can only shorten the existing upload timeout so it stays below the coordinator's
-shortest send-grant deadline. A group with `content_idle_s` below `idle_s` takes its defaults.
+shortest send-grant deadline. `send_image_s` can only shorten what a further image's worth of body adds,
+since the coordinator adds the built-in 9 s for each. A group with `content_idle_s` below `idle_s` takes its defaults.
 `[tuning.runs]` supplies the coordinator and Claude Code lane: the round and call counts only
 lower the compile-time ceilings `MAX_ROUNDS` and
 `MAX_CALLS` (the engine's attempt budget is sized from `MAX_ROUNDS`), and `wall_clock_s` and

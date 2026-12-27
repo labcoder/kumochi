@@ -764,13 +764,13 @@ impl Settings {
         self.help.saving
     }
 
+    pub fn help_error(&self) -> Option<&Error> {
+        self.help.error.as_ref()
+    }
+
     /// Saving and error lines under the help box, as [`Self::field_status`] for a name.
     pub fn help_status(&self, strings: &Strings) -> (Option<String>, Option<String>) {
-        let error = self
-            .help
-            .error
-            .as_ref()
-            .map(|error| error.field_text(strings));
+        let error = self.help_error().map(|error| error.field_text(strings));
         (
             self.help.saving.then(|| strings.get(Text::SettingsSaving)),
             error,

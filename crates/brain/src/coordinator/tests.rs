@@ -210,6 +210,7 @@ fn build_context(run: RunId, thread: ThreadId, attempt: u64) -> Effect {
         picture_models: Vec::new(),
         key_results: Vec::new(),
         refused_draws: 0,
+        pictures: 0,
     }))
 }
 
@@ -441,6 +442,20 @@ fn a_turn_is_stored_before_the_engine_starts() {
         core.handle(built(R, 1, &[T])).expect("current"),
         vec![start_engine(R, T, 1)]
     );
+}
+
+/// A provider can open its reply with an empty piece. Announcing the answer then would give Esc
+/// back to other apps before any words. Mutation: announce it for an empty piece too.
+#[test]
+fn an_empty_first_piece_of_a_reply_does_not_announce_the_answer() {
+    let mut core = started();
+    let mut say = |piece: &str| {
+        let event = TurnEvent::TextDelta(piece.to_owned());
+        let input = engine(engine_key(&core, R), event);
+        core.handle(input).expect("current")
+    };
+    assert_eq!(say(""), []);
+    assert_eq!(say("a cat"), [state(R, T, Phase::Answering), text("a cat")]);
 }
 
 #[test]

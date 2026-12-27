@@ -330,7 +330,13 @@ impl Shell {
                 self.grants.read(grant, id, seen, page)
             }
             GrantReport::Asked(id, route) => self.grants.asked(id, route),
-            GrantReport::Answered(id, access) => self.grants.answered(id, access),
+            GrantReport::MicrophoneAnswered(id, access) => {
+                if self.grants.open() == Some(id) {
+                    self.grants.answered(id, access)
+                } else {
+                    self.grants.refresh(&[Grant::Microphone])
+                }
+            }
             GrantReport::Anchor(id, anchor) => {
                 if self.grants.open() == Some(id) {
                     self.owed.push(Owed::Next(Next::GrantAnchor(id, anchor)));
@@ -536,10 +542,11 @@ mod tests {
     fn microphone_answers_only_finish_the_live_question_and_never_open_settings() {
         use crate::platform::welcome_view::WelcomeInput;
 
-        for (leave, access) in [
-            (false, Access::Off),
-            (false, Access::On),
-            (true, Access::On),
+        for (end, access) in [
+            (None, Access::Off),
+            (None, Access::On),
+            (Some(End::Dismissed), Access::On),
+            (Some(End::NotNow), Access::Off),
         ] {
             let (mut shell, _) = shell();
             shell.grants = Grants::new(&[Grant::Microphone]);
@@ -572,14 +579,29 @@ mod tests {
                 shell.grants.row(Grant::Microphone).unwrap().open,
                 Some((id, Open::Question))
             );
-            if leave {
-                shell.welcome_pressed(window, 1, step, WelcomeInput::Continue);
-                assert_eq!(effects(&mut shell), [Effect::Release(id, End::Dismissed)]);
+            if let Some(end) = end {
+                if end == End::Dismissed {
+                    shell.welcome_pressed(window, 1, step, WelcomeInput::Continue);
+                } else {
+                    shell.grant_pressed(page, GrantPress::NotNow(id));
+                }
+                assert_eq!(effects(&mut shell), [Effect::Release(id, end)]);
             }
             let before = shell.grants_display();
-            shell.grant_told(GrantReport::Answered(id, access));
-            if leave {
+            shell.grant_told(GrantReport::MicrophoneAnswered(id, access));
+            if end.is_some() {
                 assert_eq!(shell.grants_display(), before);
+                let [Effect::Read(Grant::Microphone, fresh)] = effects(&mut shell)[..] else {
+                    panic!("only a fresh read after the question ended");
+                };
+                assert_ne!(fresh, read);
+                let now = Seen {
+                    access: Access::On,
+                    offer: Offer::Settings,
+                };
+                shell.grant_told(GrantReport::Read(Grant::Microphone, fresh, Some(now)));
+                assert_eq!(shell.grants.row(Grant::Microphone).unwrap().seen, now);
+                assert_eq!(shell.allowed.1, None);
                 assert_eq!(effects(&mut shell), []);
             } else {
                 let end = if access == Access::On {

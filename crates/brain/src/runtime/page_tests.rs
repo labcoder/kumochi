@@ -485,6 +485,7 @@ fn page_forwarding_leaves_the_current_run_and_its_pending_writes_alone() {
                 picture_models: Vec::new(),
                 key_results: Vec::new(),
                 refused_draws: 0,
+                pictures: 0,
             }))
         ])
     );

@@ -11,6 +11,7 @@ use kumochi_protocol::message::{HOLD_DRAIN_TIMEOUT_MS, HOLD_START_TIMEOUT_MS, Sh
 use toml::{Table, Value};
 
 use crate::connections::{anthropic::messages, model, oauth};
+use crate::context::{BOUND, MAX_IMAGE_BASE64};
 use crate::coordinator;
 use crate::engines::claude_code::supervisor::MAX_LAUNCH;
 
@@ -57,12 +58,18 @@ pub(crate) const GITHUB: [Limit; 4] = [
 
 /// `[tuning.model]`: waits on a model service's reply, defaulting to the built-in constants. The
 /// pool only shortens, because a longer one would reuse connections the service may have closed.
-pub(crate) const MODEL: [Limit; 7] = [
+pub(crate) const MODEL: [Limit; 8] = [
     limit(
         "send_s",
         model::SEND_DEADLINE.as_secs(),
         3,
         model::SEND_DEADLINE.as_secs(),
+    ),
+    limit(
+        "send_image_s",
+        model::SEND_IMAGE.as_secs(),
+        3,
+        model::SEND_IMAGE.as_secs(),
     ),
     limit("idle_s", model::IDLE.as_secs(), 15, 240),
     limit("error_body_s", model::ERROR_BODY_DEADLINE.as_secs(), 3, 40),
@@ -206,8 +213,10 @@ impl GitHubTuning {
 /// How long a model request may wait at each step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ModelTuning {
-    /// Connecting and uploading one request.
+    /// Connecting and uploading one request with at most one image.
     pub(crate) send: Duration,
+    /// Uploading each further largest image.
+    pub(crate) send_image: Duration,
     /// Each read of the reply.
     pub(crate) idle: Duration,
     /// Reading a refusal's body.
@@ -228,29 +237,39 @@ impl Default for ModelTuning {
 }
 
 impl ModelTuning {
+    /// What connecting and uploading a request of `bytes` may take: [`Self::send`] for the fullest
+    /// text and one largest image, and [`Self::send_image`] in proportion for what's over that.
+    pub(crate) fn send_time(&self, bytes: usize) -> Duration {
+        let over = bytes.saturating_sub(BOUND + MAX_IMAGE_BASE64);
+        let share = |bytes: usize| u32::try_from(bytes).unwrap_or(u32::MAX);
+        self.send + self.send_image * share(over) / share(MAX_IMAGE_BASE64)
+    }
+
     /// `[tuning.model]` from the settings table, or the defaults.
     pub(crate) fn from_table(table: &Table) -> Self {
         Self::from_values(read(
             table,
             "model",
             &MODEL,
-            |[_, idle_s, .., content_idle_s]| content_idle_s >= idle_s,
+            |[_, _, idle_s, .., content_idle_s]| content_idle_s >= idle_s,
         ))
     }
 
     fn from_values(
         [
             send_s,
+            send_image_s,
             idle_s,
             error_body_s,
             drain_ms,
             pool_idle_s,
             backpressure_s,
             content_idle_s,
-        ]: [u64; 7],
+        ]: [u64; 8],
     ) -> Self {
         Self {
             send: Duration::from_secs(send_s),
+            send_image: Duration::from_secs(send_image_s),
             idle: Duration::from_secs(idle_s),
             error_body: Duration::from_secs(error_body_s),
             drain: Duration::from_millis(drain_ms),

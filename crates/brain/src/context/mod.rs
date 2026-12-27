@@ -20,21 +20,38 @@ use std::sync::Arc;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use kumochi_protocol::message::{
-    AssistantName, ConnectionKind, EventId, ModelChoice, ModelSlug, RunId, ThreadId, UserName,
+    AssistantName, ConnectionKind, EventId, MAX_IMAGES, ModelChoice, ModelSlug, RunId, ThreadId,
+    UserName,
 };
 use zeroize::Zeroizing;
 
+use crate::connections::model::MAX_REQUEST_BYTES;
 use crate::engines::{CallId, Opaque};
+use crate::screen::JPEG_CAP;
 use crate::store::StoreError;
 
 /// The request's hard size bound [guess]. With images, it bounds everything but their bytes.
 pub(crate) const BOUND: usize = 512 * 1024;
-/// The whole body's ceiling, images included [guess].
-pub(crate) const BODY_CEILING: usize = 4 * 1024 * 1024;
+/// What a build may fill of it for a turn with `pictures`: several leave 1 KiB for their labels and
+/// line, which are added once the request is built. One leaves nothing, so that no message is refused
+/// for it.
+pub(crate) const fn build_bound(pictures: usize) -> usize {
+    if pictures > 1 { BOUND - 1024 } else { BOUND }
+}
+/// The whole body's ceiling, images included: the transport's.
+pub(crate) const BODY_CEILING: usize = MAX_REQUEST_BYTES;
+/// The largest image's base64, on every route.
+pub(crate) const MAX_IMAGE_BASE64: usize = JPEG_CAP.div_ceil(3) * 4;
 /// How an image's bytes start in the body, before their base64.
 const JPEG_DATA_URL: &str = "data:image/jpeg;base64,";
 /// An image's Responses input item with an empty URL. The keys' order doesn't change its length.
 const EMPTY_IMAGE_ITEM: &str = r#"{"type":"message","role":"user","content":[{"type":"input_image","image_url":"","detail":"high"}]}"#;
+// A body at its bound with the most and largest images still fits.
+const _: () = assert!(
+    BOUND + MAX_IMAGES * (1 + EMPTY_IMAGE_ITEM.len() + JPEG_DATA_URL.len() + MAX_IMAGE_BASE64)
+        <= BODY_CEILING,
+    "a bound body with the largest images is over the ceiling"
+);
 /// The newest runs kept raw, the current one included, when they fit [guess].
 #[cfg(test)]
 pub(crate) const RAW_RUNS: usize = 8;
@@ -323,6 +340,15 @@ impl Jpeg {
         }))
     }
 
+    /// What stands for an image whose bytes are no longer needed.
+    fn dropped() -> Self {
+        Self(Arc::new(Image {
+            _dump: None,
+            bytes: Zeroizing::default(),
+            capture_size: None,
+        }))
+    }
+
     /// `bytes` when they start with a JPEG's SOI marker, else nothing; refused bytes are zeroed.
     #[cfg_attr(
         not(any(test, debug_assertions)),
@@ -394,6 +420,9 @@ pub(crate) enum InputItem {
     ScreenDraw(Opaque),
     /// An image from the user, right after the message it belongs to.
     Image(Jpeg),
+    /// Which of several images the next one is: `llama.cpp` before August 2026 dropped the second
+    /// of two same-sized images with nothing between them.
+    ImageLabel(String),
 }
 
 impl fmt::Debug for InputItem {
@@ -415,6 +444,7 @@ impl fmt::Debug for InputItem {
             Self::Native(item) => f.debug_tuple("Native").field(item).finish(),
             Self::ScreenDraw(item) => f.debug_tuple("ScreenDraw").field(item).finish(),
             Self::Image(image) => f.debug_tuple("Image").field(image).finish(),
+            Self::ImageLabel(label) => f.debug_tuple("ImageLabel").field(&label.len()).finish(),
         }
     }
 }
@@ -540,6 +570,11 @@ impl ModelRequest {
             Screen::PictureNotIncluded(ScreenClass::ModelCantSee) => {
                 localized_line("screen-model-cant-see", None)
             }
+            Screen::Images(images) if images.len() > 1 => {
+                let mut args = fluent_bundle::FluentArgs::new();
+                args.set("count", images.len());
+                localized_line("images-attached", Some(&args))
+            }
             Screen::Images(_) => localized_line("image-attached", None),
             Screen::Withdrawn => return Err(ImageRefused::Withdrawn),
         };
@@ -566,10 +601,18 @@ impl ModelRequest {
                 2
             }
             Screen::Images(images) => {
-                for image in images.iter().rev() {
+                let several = images.len() > 1;
+                for (index, image) in images.iter().enumerate().rev() {
                     self.insert_image(image.clone(), pictured)?;
+                    if several {
+                        let mut args = fluent_bundle::FluentArgs::new();
+                        args.set("at", index + 1);
+                        let label = localized_line("image-number", Some(&args));
+                        let label = label.ok_or(ImageRefused::Unbundled)?;
+                        (self.input).insert(self.turn()? + 1, InputItem::ImageLabel(label));
+                    }
                 }
-                images.len() + 1
+                1 + images.len() * (1 + usize::from(several))
             }
             Screen::PictureNotIncluded(_) | Screen::Withdrawn => 1,
         };
@@ -668,12 +711,26 @@ pub(crate) enum Screen {
 }
 
 impl Screen {
-    /// Whether the run carries a picture, of the screen or of files. Exhaustive, so a new kind is
-    /// classified before it compiles.
+    /// Whether the run carries a picture, of the screen or of files.
     pub(crate) fn is_picture(&self) -> bool {
+        self.pictures() > 0
+    }
+
+    /// How many pictures the run carries. Exhaustive, so a new kind is classified before it compiles.
+    pub(crate) fn pictures(&self) -> usize {
         match self {
-            Self::Picture(..) | Self::Images(_) => true,
-            Self::PictureNotIncluded(_) | Self::Withdrawn => false,
+            Self::Picture(..) => 1,
+            Self::Images(images) => images.len(),
+            Self::PictureNotIncluded(_) | Self::Withdrawn => 0,
+        }
+    }
+
+    /// Drops the pictures' bytes and keeps the rest, which says what the turn carried.
+    pub(crate) fn drop_bytes(&mut self) {
+        match self {
+            Self::Picture(image, ..) => *image = Jpeg::dropped(),
+            Self::Images(images) => images.fill(Jpeg::dropped()),
+            Self::PictureNotIncluded(_) | Self::Withdrawn => {}
         }
     }
 

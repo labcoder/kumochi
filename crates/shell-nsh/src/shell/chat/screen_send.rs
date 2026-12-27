@@ -18,7 +18,8 @@ use kumochi_shell_core::presence::typing::{Decision, ScreenCheck, Ticked, Unpict
 use kumochi_shell_core::runs::{Claimed, ScreenNotice};
 use kumochi_shell_core::strings::Text;
 
-use super::super::{Admission, KeysLoss, KeysState, Scenes, Shell};
+use super::super::{Admission, KeysLoss, KeysState, Shell};
+use super::attach::Seen;
 use super::boxed::{BoxTold, Covering, OwedPermit, Route, refusal};
 use super::{Model, Visit};
 
@@ -288,15 +289,13 @@ impl Shell {
         self.chat.0.borrow().compose.covering.is_some()
     }
 
-    /// What a press now points at; none while it can't be read. The stamp comes before the pointer,
-    /// so a slow read can't make an old aim look fresh.
-    pub(super) fn aim(&self) -> Option<Aim> {
-        let Scenes::Drawn(drawings) = &self.scenes else {
-            return None;
-        };
+    /// What `seen`'s press pointed at as its box posted it; none when the press couldn't read it.
+    /// Only the display marker is read here, the one the pump holds as it takes the press: a
+    /// change of displays from when the press was queued has set it, which refuses the send. The
+    /// brain refuses a stamp that is too old.
+    pub(super) fn aim(&self, seen: Seen) -> Option<Aim> {
         let displays = self.display.clone()?;
-        let t_qpc = self.input_count()?;
-        let (pointer, display) = (drawings.pointed)()?;
+        let (t_qpc, pointer, display) = seen.aim?;
         Some(Aim {
             displays,
             t_qpc,

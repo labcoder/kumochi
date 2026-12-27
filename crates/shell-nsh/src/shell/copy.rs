@@ -9,6 +9,7 @@ use kumochi_shell_core::input::shortcut;
 use kumochi_shell_core::link::Refusal;
 use kumochi_shell_core::presence::geometry::peek::Action;
 use kumochi_shell_core::presence::kumo::Mood;
+use kumochi_shell_core::settings::Error;
 use kumochi_shell_core::strings::{Strings, Text};
 use kumochi_shell_core::voice::reply::Written;
 
@@ -156,7 +157,8 @@ impl<'a> Glance<'a> {
     pub(super) fn read(session: Option<&Session>, prefs: &'a Settings) -> Self {
         let unread = Self {
             chord: prefs.shortcut.named(),
-            unsaved: prefs.dock_notice() == Some(Text::SettingsNotSaved),
+            unsaved: prefs.dock_notice() == Some(Text::SettingsNotSaved)
+                || matches!(prefs.help_error(), Some(Error::Help(_) | Error::Offline)),
             ..Self::default()
         };
         let Some(generation) = session.filter(|pair| pair.open()).map(Session::generation) else {

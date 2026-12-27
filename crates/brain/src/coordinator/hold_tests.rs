@@ -2548,6 +2548,50 @@ fn attached_image() -> crate::context::Screen {
     )])
 }
 
+/// A stopped run waiting for the store no longer holds its pictures' bytes, and still says what its
+/// turn carried, and so does one that failed. Mutations: drop them only when the run is let go;
+/// drop them only on Stop.
+#[test]
+fn a_stopped_run_drops_its_pictures_before_the_store_settles() {
+    use crate::context::{PictureRecipient, Route, Screen};
+    let Screen::Images(one) = attached_image() else {
+        unreachable!("an attached image")
+    };
+    let shot = Screen::Picture(one[0].clone(), None, crate::context::Geometry::FIXTURE);
+    for (how, screen) in [
+        (1, Screen::Images(vec![one[0].clone(); 2])),
+        (3, Screen::Images(vec![one[0].clone(); 2])),
+        (1, shot),
+    ] {
+        let mut core = ready_for("captured");
+        let recipient = PictureRecipient {
+            route: Route::chatgpt(0),
+            model: ModelSlug::new("captured").unwrap(),
+        };
+        let carried = screen.held();
+        core.submit_typed_picture(3, Some(T), screen, recipient);
+        core.handle(Input::TurnStored { run: R }).unwrap();
+        core.handle(typed_build(&core)).unwrap();
+        ended(&mut core, how);
+        let ended = core
+            .ending
+            .iter()
+            .find(|run| run.id == R)
+            .expect("unsettled");
+        let kept = ended.screen().expect("what it carried");
+        assert_eq!(kept.held(), carried);
+        let images = match kept {
+            Screen::Picture(image, ..) => std::slice::from_ref(image),
+            Screen::Images(images) => images,
+            _ => unreachable!("a picture"),
+        };
+        assert!(
+            !images.is_empty() && !images.contains(&one[0]),
+            "{carried:?}"
+        );
+    }
+}
+
 /// Whether `effects` fail run `R` with `ImageUnavailable`.
 fn image_unavailable(effects: &[Effect]) -> bool {
     effects.iter().any(|effect| {
@@ -2557,6 +2601,114 @@ fn image_unavailable(effects: &[Effect]) -> bool {
                 if error.key() == kumochi_protocol::message::ErrorKey::ImageUnavailable
         )
     })
+}
+
+/// Run `R`'s build on `kind`'s "captured", with the snapshot a first build reads.
+fn typed_build_on(core: &Coordinator, kind: ConnectionKind) -> Input {
+    let Input::ContextBuilt(mut done) = typed_build(core) else {
+        unreachable!()
+    };
+    let on = Some(ModelChoice {
+        connection: kind,
+        ..choice("captured", Effort::High)
+    });
+    done.snapshot.as_mut().unwrap().choice.clone_from(&on);
+    done.result.as_mut().unwrap().request.choice = on;
+    Input::ContextBuilt(done)
+}
+
+/// How many images the build among `effects` is told of.
+fn images_told(effects: &[Effect]) -> Option<usize> {
+    effects.iter().find_map(|effect| match effect {
+        Effect::Store(StoreOp::BuildContext(build)) => Some(build.pictures),
+        _ => None,
+    })
+}
+
+/// The lease `effects` grant and how long it has.
+fn granted_for(effects: &[Effect]) -> Option<(crate::coordinator::LeaseId, u64)> {
+    let lease = effects.iter().find_map(|effect| match effect {
+        Effect::Grant(lease) => Some(*lease),
+        _ => None,
+    })?;
+    effects.iter().find_map(|effect| match effect {
+        Effect::ArmSendDeadline {
+            lease: armed,
+            after,
+        } if *armed == lease => Some((lease, after.as_secs())),
+        _ => None,
+    })
+}
+
+/// A run's builds are told how many images it holds, and each send that carries them gets the
+/// transport's time for each after the first, a tool round's too, though history hears of them
+/// once. Mutations: count a run's images as one; arm every grant alike; count them only while
+/// history is still to be told.
+#[test]
+fn several_attached_images_are_counted_for_every_build_and_send() {
+    use crate::context::{PictureRecipient, Route, Screen};
+    use crate::engines::anthropic::encode::ToolUse;
+    let Screen::Images(one) = attached_image() else {
+        unreachable!("an attached image")
+    };
+    for kind in [
+        ConnectionKind::ChatGpt,
+        ConnectionKind::AnthropicKey,
+        ConnectionKind::LocalChat,
+    ] {
+        for (count, seconds) in [(1, 15), (5, 51)] {
+            let case = format!("{kind:?} {count}");
+            let mut core = fresh();
+            let Input::Engines(_, listed) = held_catalog("captured", Effort::High) else {
+                unreachable!()
+            };
+            core.handle(Input::Engines(kind, listed)).unwrap();
+            if kind == ConnectionKind::LocalChat {
+                local_arrived(&mut core, 0);
+            }
+            let recipient = PictureRecipient {
+                route: Route {
+                    kind,
+                    tag: ConnectionTag(0),
+                },
+                model: ModelSlug::new("captured").unwrap(),
+            };
+            let images = Screen::Images(vec![one[0].clone(); count]);
+            core.submit_typed_picture(3, Some(T), images, recipient);
+            let stored = core.handle(Input::TurnStored { run: R }).unwrap();
+            assert_eq!(images_told(&stored), Some(count), "{case}");
+            core.handle(typed_build_on(&core, kind)).unwrap();
+            let sent = sending(&mut core);
+            let (lease, first) = granted_for(&sent).unwrap_or_else(|| panic!("{case}: {sent:?}"));
+            assert_eq!(first, seconds, "{case}");
+            let settled = core.handle(Input::SendSettled { lease }).unwrap();
+            assert!(settled.contains(&Effect::Store(StoreOp::SentScreen { run: R })));
+
+            let mut events = super::tools::called(1).to_vec();
+            if kind == ConnectionKind::AnthropicKey {
+                let call = r#"{"type":"tool_use","id":"tool-1","name":"lookup","input":{}}"#;
+                let call = ToolUse::projected(call).expect("a tool call");
+                events.push(TurnEvent::KeyCall { index: 0, call });
+            }
+            for event in events {
+                core.handle(engine(engine_key(&core, R), event)).unwrap();
+            }
+            core.handle(super::tools::completed(&core)).unwrap();
+            let next = core
+                .handle(Input::RoundStored { run: R, round: 1 })
+                .unwrap();
+            assert_eq!(images_told(&next), Some(count), "{case}");
+            core.handle(typed_build_on(&core, kind)).unwrap();
+            let again = core
+                .handle(Input::SendReady {
+                    key: SendKey::Build(engine_key(&core, R)),
+                    hold: None,
+                })
+                .unwrap();
+            let (_, second) = granted_for(&again).expect("granted with no history write first");
+            assert_eq!(second, seconds, "{case}: the round after a tool call");
+        }
+    }
 }
 
 /// An attached image's first request carries it with its own line, never the screen's, and the

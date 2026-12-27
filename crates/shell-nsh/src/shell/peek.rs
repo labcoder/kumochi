@@ -14,7 +14,7 @@ use kumochi_shell_core::presence::wanted::{
 use kumochi_shell_core::settings::Save;
 
 use super::escape::EscapeFrom;
-use super::general::NAMES;
+use super::general::FIELDS;
 use super::pull::PULL_ENABLED;
 use super::voice_settings::SettingsHost;
 use super::{
@@ -731,7 +731,7 @@ impl Shell {
             self.owed.push(Owed::Next(Next::Wake(at)));
         }
         if host.is_some() && host != peek.settings_host() {
-            self.save_edited_names(NAMES);
+            self.save_edited_fields(FIELDS);
         }
         if cancel_wait {
             self.cancel_panel_placement();

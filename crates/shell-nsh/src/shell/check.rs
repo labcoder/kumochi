@@ -82,6 +82,7 @@ impl Shell {
                 return;
             }
         };
+        let reserved = reserved.on(self.saved_microphone());
         #[cfg(test)]
         let started = match self.check.start.take() {
             Some(start) => start(reserved, alive),
@@ -89,6 +90,7 @@ impl Shell {
         };
         #[cfg(not(test))]
         let started = MicOwner::start_reserved(reserved, alive);
+        self.microphone_opened();
         self.check.view.notice = self
             .check
             .check
@@ -113,6 +115,9 @@ impl Shell {
                 let Some((_, mic)) = self.check.mic.take_if(|(mine, _)| *mine == gesture) else {
                     return;
                 };
+                if running.is_none() {
+                    self.microphone_opened();
+                }
                 if let (OnRunning::Accept, Some(running)) =
                     (self.check.check.running(gesture, running), running)
                 {
