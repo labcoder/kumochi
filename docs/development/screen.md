@@ -423,7 +423,17 @@ its consent rules are that machine's:
   handoff open, with **Show System Settings** and **Not now**.
 - **Reads never prompt.** The row is read with `CGPreflightScreenCaptureAccess` when its page
   shows, when its window takes focus again and while the helper sits beside System Settings,
-  never per frame and never from a page that doesn't draw it.
+  never per frame and never from a page that doesn't draw it. The message box's screen button
+  waits on this row, so the pump reads it once as the box starts to show that button, with its
+  visit or as the offer appears in one, and again as the button's window takes focus, never as
+  the box is typed in.
+- **Off says so.** A hold the worker refuses for want of the grant ends `NotPermitted`, and its
+  line says Kumochi isn't allowed to record the screen. A typed message can't tick the screen
+  while the row read off: the button's reason names Screen Recording, or Input Monitoring when
+  that is what's missing, since no screen watch starts without the keys. Screen Recording is
+  named first, and neither is named while the model or the setting keeps the screen out. An
+  unread or failed row offers the screen as before, and the worker's check at
+  the capture still decides.
 - **The link is best effort.** It opens only when pressed, and a link that opened proves only
   that something handled it, so the path in words, **System Settings › Privacy & Security ›
   Screen & System Audio Recording**, shows whenever System Settings is involved. After a link
@@ -883,8 +893,9 @@ After the terminal, or for any other lease, a lapse is ignored.
 
 | Class | Worker answers |
 |---|---|
-| `NotReady` | `Expired`, `Unsupported` (which also turns display capture off until the brain restarts, below), `NotPermitted` and `Layout` (which don't, since a grant or a display change can come later), `Busy`, a fault, a loss or the deadline, a lapsed lease, a recognition or release too old for its lease, a refused release, or still `Armed` when the words are; `Reused` too, with a `debug_assert`, because only a brain bug sends it |
+| `NotReady` | `Expired`, `Unsupported` (which also turns display capture off until the brain restarts, below), `Layout` (which doesn't, since a display change can come later), `Busy`, a fault, a loss or the deadline, a lapsed lease, a recognition or release too old for its lease, a refused release, or still `Armed` when the words are; `Reused` too, with a `debug_assert`, because only a brain bug sends it |
 | `Mirrored` | `Mirrored` (macOS) |
+| `NotPermitted` | `NotPermitted` (macOS), which leaves display capture on, since a grant can come later |
 | `NothingThere` | `NoWindow`, which no worker sends now |
 | `CantShare` | `Excluded` (macOS), and `Minimized`, `Cloaked`, `Elevated` and `Protected`, which no worker sends now |
 | `Unreadable` | `Ambiguous` and `Unmasked`, which no worker sends now |

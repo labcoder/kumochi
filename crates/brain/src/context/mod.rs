@@ -525,6 +525,11 @@ impl ModelRequest {
             Screen::PictureNotIncluded(ScreenClass::Mirrored) => {
                 localized_line("screen-display-mirrored", None)
             }
+            Screen::PictureNotIncluded(ScreenClass::NotPermitted) => {
+                let mut args = fluent_bundle::FluentArgs::new();
+                args.set("app", kumochi_protocol::constants::DISPLAY_NAME);
+                localized_line("screen-not-permitted", Some(&args))
+            }
             // A screen hold never closes with the last three, which describe one window.
             Screen::PictureNotIncluded(
                 ScreenClass::NotReady

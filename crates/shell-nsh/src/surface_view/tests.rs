@@ -597,6 +597,52 @@ fn a_cards_route_answers_every_entry_and_outlives_its_content() {
 /// H1: the box's Stop resolves its route first. With no visit to go with it does nothing: its
 /// hold keeps its input and nothing is posted. Control: once a visit shows, the same press revokes
 /// the hold's input and is posted with that visit. Mutation: revoke before the route is resolved.
+/// A reused panel can take focus before its host is admitted: the button's look has no visit to
+/// go with and is dropped, and the visit that follows mounts nothing and moves no focus. So the
+/// pump reads Screen Recording as that visit starts to show the button, once, without asking.
+/// Mutation: read only when the button asks for a look.
+#[test]
+fn a_visit_that_starts_after_its_panel_took_focus_reads_screen_recording_once() {
+    use kumochi_shell_core::grants::{self, Grant};
+
+    use crate::platform::shell::Shell;
+
+    let runtime = Runtime::default();
+    let _entered = runtime.enter();
+    let (natives, reports) = async_channel::unbounded();
+    let (mut shell, _kept) = Shell::screen_unvisited();
+    let state = ViewState::with_chat(Conversation::new(chat::Chat::default()), None);
+    let header = Header {
+        navigation: signal(Navigation::default()),
+        admitted: signal(false),
+        row: signal(None),
+        targets: None,
+    };
+    let stamp = state.claim();
+    let (_content, mount) = create_root(|| {
+        header.chat_mount(
+            state.chat.expect("a chat"),
+            state.tasks(),
+            move || state.owns(stamp).then_some(chat::Host::Panel(1)),
+            natives,
+            state.presses(),
+        )
+    });
+    let post = ChatMount::composing(Some(&mount), state.editors());
+    post(compose::Input::Looked);
+    assert!(reports.is_empty(), "no visit, so the look goes nowhere");
+
+    header.admitted.set(true);
+    let entered = reports.try_recv().expect("the admitted host entered Chat");
+    assert!(matches!(entered, NativeEvent::Chat(_, chat::Input::Enter)));
+    assert!(reports.is_empty(), "the visit asks for no look of its own");
+    assert!(shell.native(entered, Instant::now()).is_none());
+    assert!(matches!(
+        shell.settled_grant_asks()[..],
+        [grants::Effect::Read(Grant::Screen, _)]
+    ));
+}
+
 #[test]
 fn a_stop_with_no_visit_revokes_nothing_and_posts_nothing() {
     use kumochi_protocol::message::GestureId;

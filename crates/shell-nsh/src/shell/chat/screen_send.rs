@@ -11,13 +11,14 @@ use kumochi_protocol::constants::TYPED_SCREEN;
 use kumochi_protocol::geometry::{DisplayId, ReleasePointer};
 use kumochi_protocol::message::{CaptureFor, LeaseGeneration, RunOrigin, ThreadId};
 use kumochi_shell_core::custody::{EditorId, SlotKey, Source};
+use kumochi_shell_core::grants::{Access, Grant};
 use kumochi_shell_core::link::Outgoing;
 use kumochi_shell_core::platform::screen_watch::Changed;
 use kumochi_shell_core::presence::typing::{Decision, ScreenCheck, Ticked, Unpictured};
 use kumochi_shell_core::runs::{Claimed, ScreenNotice};
 use kumochi_shell_core::strings::Text;
 
-use super::super::{Admission, Scenes, Shell};
+use super::super::{Admission, KeysLoss, KeysState, Scenes, Shell};
 use super::boxed::{BoxTold, Covering, OwedPermit, Route, refusal};
 use super::{Model, Visit};
 
@@ -45,6 +46,12 @@ pub(crate) enum ScreenWhy {
     Window,
     /// The message has an image, or one is being chosen, and carries at most one picture.
     Image,
+    /// The system's Screen Recording permission read as off.
+    Recording,
+    /// The keys are lost for want of Input Monitoring, and no screen watch starts without them.
+    Keys,
+    /// As `Keys`, where Input Monitoring's row already reads on: only a reopen brings them back.
+    Reopen,
 }
 
 impl ScreenWhy {
@@ -55,6 +62,9 @@ impl ScreenWhy {
             Self::Setting => Text::TypedScreenSetting,
             Self::Window => Text::TypedScreenWindow,
             Self::Image => Text::TypedScreenImage,
+            Self::Recording => Text::TypedScreenRecording,
+            Self::Keys => Text::TypedScreenKeys,
+            Self::Reopen => Text::TypedScreenReopen,
         }
     }
 }
@@ -209,17 +219,36 @@ impl Shell {
         if !on {
             return None;
         }
-        let why = match self.chat.screen_runs() {
-            None => ScreenWhy::NotReady,
+        // `takes`: the model takes pictures and the setting is saved.
+        let (why, takes) = match self.chat.screen_runs() {
+            None => (ScreenWhy::NotReady, false),
             Some(runs) => match runs.typed_screen_notice(runs.screen_target(&self.prefs)) {
                 ScreenNotice::Hidden => return None,
-                ScreenNotice::ModelCantSee(_) | ScreenNotice::OwnModel => ScreenWhy::Model,
-                ScreenNotice::TurnedOff => ScreenWhy::Setting,
-                ScreenNotice::On(_) | ScreenNotice::NotReady => ScreenWhy::NotReady,
+                ScreenNotice::ModelCantSee(_) | ScreenNotice::OwnModel => (ScreenWhy::Model, false),
+                ScreenNotice::TurnedOff => (ScreenWhy::Setting, false),
+                ScreenNotice::On(_) => (ScreenWhy::NotReady, true),
+                ScreenNotice::NotReady => (ScreenWhy::NotReady, false),
             },
         };
         if self.popout().is_some() {
             return Some(Err(ScreenWhy::Window));
+        }
+        // A permission is named only where granting it would help, and only by a read that said
+        // off: unread or failed, the worker's own check decides at the send.
+        if takes {
+            let recording = self.grants.row(Grant::Screen);
+            if recording.is_some_and(|row| !row.failed && row.seen.access == Access::Off) {
+                return Some(Err(ScreenWhy::Recording));
+            }
+            if self.keys.state == KeysState::Lost(KeysLoss::NotGranted) {
+                let allowed = self.grants.row(Grant::Keys);
+                let allowed = allowed.is_some_and(|row| row.seen.access == Access::On);
+                return Some(Err(if allowed {
+                    ScreenWhy::Reopen
+                } else {
+                    ScreenWhy::Keys
+                }));
+            }
         }
         Some(self.screen_now().ok_or(why))
     }

@@ -41,6 +41,8 @@ pub(crate) enum Input {
     Pick(PickInput),
     /// The screen button and its chip.
     Screen(ScreenInput),
+    /// The screen button's window took focus.
+    Looked,
     /// The picture button and the image's chip.
     Attach(AttachInput),
     /// The remove button of the app the new task in that draft is linked to.
@@ -56,6 +58,7 @@ impl fmt::Debug for Input {
             Self::Stop(stop) => f.debug_tuple("Stop").field(stop).finish(),
             Self::Pick(input) => f.debug_tuple("Pick").field(input).finish(),
             Self::Screen(input) => f.debug_tuple("Screen").field(input).finish(),
+            Self::Looked => f.write_str("Looked"),
             Self::Attach(input) => f.debug_tuple("Attach").field(input).finish(),
             Self::Unlink(slot) => f.debug_tuple("Unlink").field(slot).finish(),
             Self::Box(input) => f.debug_tuple("Box").field(input).finish(),
@@ -423,6 +426,10 @@ impl Shell {
         if let Input::Box(input) = input {
             return self.box_input(visit, input, super::boxed::Route::Box, now);
         }
+        // The read is no visit's: whichever box draws the button may ask for it.
+        if matches!(input, Input::Looked) {
+            return self.screen_looked();
+        }
         let visited =
             self.admits_chat(visit.host()) && self.chat.0.borrow().visit.as_ref() == Some(visit);
         if let Input::Stop(stop) = input {
@@ -442,7 +449,7 @@ impl Shell {
             Input::Screen(input) => self.screen_input(input),
             Input::Attach(input) => self.attach_input(input),
             Input::Unlink(slot) => self.chat.0.borrow_mut().unlink(slot),
-            Input::Stop(_) | Input::Box(_) => {}
+            Input::Stop(_) | Input::Box(_) | Input::Looked => {}
         }
     }
 
@@ -852,8 +859,14 @@ impl Shell {
         // Told again on each visit, so no box shows what was true before it was hidden.
         let shown = m.visit.is_some().then_some(shown);
         let changed = shown.is_some() && m.compose.shown != shown;
+        // The box starts to show the screen button, with its visit or as the offer appears in one.
+        let screens = |shown: &Option<Composer>| shown.as_ref().is_some_and(|c| c.screen.is_some());
+        let looks = screens(&shown) && !screens(&m.compose.shown);
         m.compose.shown.clone_from(&shown);
         drop(m);
+        if looks {
+            self.screen_looked();
+        }
         self.carry_out(now);
         self.owed
             .extend(told.into_iter().map(|told| Owed::Next(Next::Compose(told))));

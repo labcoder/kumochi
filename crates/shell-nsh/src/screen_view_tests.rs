@@ -47,6 +47,38 @@ fn opacity(mounted: &Mounted, node: NodeId) -> f32 {
         .product()
 }
 
+/// The button asks the pump for a look as its window takes focus and at no other time: the pump
+/// reads on its own as the box starts to show it. Mutations: look as it shows; never look on
+/// focus; look as the focus leaves.
+#[test]
+fn the_screen_button_asks_for_a_look_only_as_its_window_takes_focus() {
+    use nsh_core::desktop::WindowState;
+
+    let mut mounted = mounted(boxed(Ok(OFFERED), None, None));
+    assert_eq!(LOOKED.take(), 0, "showing is the pump's to see");
+    mounted.project(boxed(Err(ScreenWhy::Recording), None, None));
+    assert_eq!(LOOKED.take(), 0, "a redraw is no new showing");
+    for (focused, looks) in [(false, 0), (true, 1), (false, 0)] {
+        let mut window = WindowState::default();
+        window.visible = true;
+        window.focused = focused;
+        mounted.core.set_environment(Environment {
+            window_state: Some(window),
+            ..Environment::default()
+        });
+        mounted.settle();
+        assert_eq!(LOOKED.take(), looks, "focused: {focused}");
+    }
+
+    let _unoffered = Mounted::sized(
+        composer(Some(shown(None, None, Press::Plain))),
+        "look",
+        [520.0, 600.0],
+        1.0,
+    );
+    assert_eq!(LOOKED.take(), 0, "no button, no look");
+}
+
 /// Mutations: leave the reason out of the name; let an off button be pressed; turn it off while
 /// the screen is included; leave the model out of what the chip says; drop the line;
 /// leave the row clear.

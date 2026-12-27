@@ -21,6 +21,7 @@ image-attached = The image is one the user attached to this message. It is a pic
 screen-picture-too-large = The screen was not included: its picture was too large.
 screen-display-changed = The screen was not included: the display changed while it was being captured.
 screen-display-mirrored = The screen was not included: it is on a mirrored display, which can't be captured yet.
+screen-not-permitted = The screen was not included: { $app } isn't allowed to record the screen.
 
 # Settings → Voice's Play, said in the language chosen there.
 voice-preview = Hello, this is how I sound when I speak.

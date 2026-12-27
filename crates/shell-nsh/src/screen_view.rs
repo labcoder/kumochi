@@ -7,6 +7,7 @@ use std::rc::Rc;
 
 use kumochi_shell_core::strings::Text;
 use nsh_base::theme;
+use nsh_core::element::desktop::current_window;
 use nsh_core::element::{
     Accessible, Element, Interactive, IntoElement, ParentElement, SharedString, Styled, View,
     canvas, computed, dynamic, element_ref, px, view, when,
@@ -29,6 +30,7 @@ use crate::words::catalog;
 pub(crate) fn screen_button(attaching: &Attaching) -> impl IntoElement {
     let (composer, admitted) = (attaching.composer, attaching.admitted);
     let (field, compose) = (attaching.field, Rc::clone(&attaching.compose));
+    let look = Rc::clone(&compose);
     let drawn = computed(move || composer.with(|c| c.screen.as_ref().map(asked)));
     let part = element_ref();
     hand_on_focus(part, move || drawn.with(|_| ()), move || field.focus());
@@ -52,7 +54,17 @@ pub(crate) fn screen_button(attaching: &Attaching) -> impl IntoElement {
     };
     when(
         move || drawn.with(Option::is_some),
-        move || view().element_ref(&part).child(dynamic(button.clone())),
+        move || {
+            // The pump reads Screen Recording as the box starts to show this button; the view
+            // adds only its window taking focus, never the box being typed in.
+            let look = Rc::clone(&look);
+            current_window().on_focus_change(move |now| {
+                if now {
+                    look(compose::Input::Looked);
+                }
+            });
+            view().element_ref(&part).child(dynamic(button.clone()))
+        },
     )
 }
 

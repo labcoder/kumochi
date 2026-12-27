@@ -250,6 +250,9 @@ typed-screen-not-ready = Your screen isn't ready to include yet.
 typed-screen-setting = Your screen can't be included until your screen setting is saved.
 typed-screen-window = Your screen can't be included while Chat is open as a window.
 typed-screen-image = Remove the image first to include your screen.
+typed-screen-recording = Your screen can't be included until you allow Screen Recording in Settings.
+typed-screen-keys = Your screen can't be included until you allow Input Monitoring in Settings.
+typed-screen-reopen = Your screen can't be included until you quit and reopen { $app }.
 typed-screen-other = Your screen was added or removed as you sent. Check it, then send again. Nothing was sent.
 typed-screen-removed = Your screen was removed from this message. To send it, include it again.
 # The screen button by what it does, and its chip. Its note and a screen reader say the -ready line.
@@ -810,6 +813,7 @@ screen-not-included-unreadable = Screen not included: something is drawn over th
 screen-not-included-too-large = Screen not included: the window image was too large
 screen-not-included-changed = Screen not included: the window changed
 screen-not-included-mirrored = Screen not included: screenshots don't work on a mirrored display yet
+screen-not-included-not-permitted = Screen not included: { $app } isn't allowed to record the screen
 screen-not-included-turned-off = Screen not included: you turned screen sharing off
 screen-history-attached = A screenshot of the window under your pointer may have been sent with this message. { $app } does not save the image in chat history.
 show-screen = { $assistant } can see what you see
