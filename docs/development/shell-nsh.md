@@ -2302,7 +2302,10 @@ The heading and the conversation share the page's viewport, and the box and its 
 scrolling one never moves the other. Both rest at their end, where the newest words and the box
 are, until the reader scrolls. A question or notice over the box is never shortened: where it and the
 smallest box don't fit together, the footer rests at its start instead, and typing brings the box
-back until something new is said (`FooterScroll::notice`). A notice taller than the footer scrolls. A move to another address
+back until something new is said (`FooterScroll::notice`). With “Delivery unknown; check history.”
+after reconnecting, the editor scrolls under the notice to leave up to three lines of history
+until the first edit, but only where those lines would not otherwise fit.
+A notice taller than the footer scrolls. A move to another address
 starts at the end again. Pressing the Tasks tab with a task open brings its heading back. A dock under about 400 points tall can't
 always give three lines: the box stays whole and the conversation takes what it leaves. The room
 below the header decides which viewport can scroll, and in a short dock the draft does too. Focusing the

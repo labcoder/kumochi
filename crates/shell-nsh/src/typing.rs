@@ -598,6 +598,20 @@ impl BoxState {
     fn minimum_room(&self) -> Points {
         self.composer_min() + px(2.0 * RING_REACH)
     }
+
+    fn checking_history(self) -> Signal<bool> {
+        use kumochi_shell_core::custody::SlotKey;
+        let unknown = computed(move || {
+            self.composer.with(|c| {
+                let (slot, _) = c.slot?;
+                (c.held == Some(Why::DeliveryUnknown) && !matches!(slot, SlotKey::New(_)))
+                    .then_some(slot)
+            })
+        });
+        let checking = signal(false);
+        effect(move || checking.set(unknown.get().is_some()));
+        checking
+    }
 }
 
 /// What a box's presses use on their way to the pump.
@@ -683,6 +697,7 @@ pub(crate) struct Room {
     height: Signal<Option<Points>>,
     /// What the box at its smallest and its rows leave, once laid out.
     spare: Memo<Option<Points>>,
+    checking_history: Signal<bool>,
     /// What the question and the kept message over the refusal take, and the linked app under it.
     rows: [Signal<Points>; 2],
     /// The refusal's line, whose empty room shrinks away while nothing is `refused`.
@@ -716,6 +731,7 @@ impl Room {
         let height = signal(None::<Points>);
         let rows = [signal(px(0.0)), signal(px(0.0))];
         let (refusal, refused) = (signal(px(0.0)), signal(false));
+        let checking_history = state.checking_history();
         let spare = computed(move || {
             let said = if refused.get() {
                 refusal.get()
@@ -723,7 +739,17 @@ impl Room {
                 px(0.0)
             };
             let rows = rows[0].get() + rows[1].get();
-            Some((height.get()? - state.minimum_room() - rows - said).max(px(0.0)))
+            let height = height.get()?;
+            let left = height - state.minimum_room() - rows - said;
+            if left < reading_min()
+                && checking_history.get()
+                && !refused.get()
+                && state.composer.with(|c| c.online && c.asking.is_none())
+            {
+                let footer = rows.max(field_min() + px(2.0 * RING_REACH));
+                return Some((height - footer).clamp(px(0.0), reading_min()));
+            }
+            Some(left.max(px(0.0)))
         });
         let (card, carded) = (signal(px(0.0)), signal(false));
         let under = computed(move || {
@@ -745,6 +771,7 @@ impl Room {
         let room = Self {
             height,
             spare,
+            checking_history,
             rows,
             refusal,
             refused,
@@ -1162,6 +1189,7 @@ pub(crate) fn field(
     let changed = closing_on_edit(composer, compose.clone(), changed);
     let events = BoxEvents {
         changed: move |words: &str| {
+            room.checking_history.set(false);
             footer.typed.set(true);
             footer.reveal_if_away();
             changed(words);

@@ -464,12 +464,11 @@ sequenceDiagram
   not. A queued pair declares its narration when it registers. A Plain pair has no conductor, so
   a speech-start step's `say` is announced there as an ordinary `Plain` segment with no speech
   promise, and the step keeps its authored timing.
-- **Chat text isn't paced to speech.** Ordinary reply text goes to Chat as it streams. Text
+- **Sending text to the shell isn't paced to speech.** The brain sends ordinary reply text as it streams. Text
   behind a drawing step waits for that step. A direct route's response after a reported tool
   error waits for a tool call or the response's end. It bypasses speech if it becomes a repair
-  note or is retained after a failure. Sentence timing decides when each sentence is handed
-  to speech, not when its text shows, so a short answer that streams in quickly shows whole
-  just before its first sentence plays.
+  note or is retained after a failure. With Talk-back on, the shell can receive a whole answer
+  before playback starts and still reveal it a sentence at a time (`shell-core::runs::pacing`).
 - **The narration log line.** A spoken run logs one `narration` line at info for each mark, with
   the run, a `kind` and, for a sentence, its segment, and never text; the line's own time says
   when. `text` is the first reply text sent to the shell and each release of text a drawing

@@ -125,9 +125,8 @@ impl Dock {
         else {
             return;
         };
-        let inside = path.iter().position(|&id| id == view).expect("around it") + 1;
         let (shown, clip) = (self.frame(node), self.frame(view));
-        let at = clip.top() - self.frame(path[inside]).top();
+        let at = self.offsets.get(&view).copied().unwrap_or_default();
         let by = delta(
             shown.top() - clip.top(),
             shown.bottom() - clip.top(),
@@ -333,6 +332,70 @@ fn a_tasks_heading_scrolls_away_for_a_draft_in_a_short_dock() {
     }
 }
 
+#[test]
+fn check_history_leaves_history_to_check_while_a_draft_fills_the_box() {
+    let mut dock = Dock::open([1280, 720], 2, 2.25, None);
+    let field = dock.field();
+    dock.focus(None, field);
+    dock.type_in(FIVE);
+    let stamp = dock.core.input_stamp(field);
+    dock.step(Redock::Offline);
+    dock.step(Redock::DeliveryUnknown);
+    let parts = dock.parts();
+    let notice = items_text(&dock.items, "Delivery unknown; check history.");
+    let restore = pressable(&dock.items, "Restore");
+    let page = dock.frame(parts.page.0);
+    assert!(dock.whole(notice, parts.footer));
+    assert!(dock.whole(restore, parts.footer));
+    assert!(dock.whole(parts.list, parts.page.0));
+    assert!(dock.frame(parts.list).size.height >= px(2.0 * 20.0 * 2.25));
+    let line = items_text(&dock.items, "Where does the river go?");
+    dock.step(Redock::ReadOlder);
+    dock.scroll_to(parts.list, px(0.0));
+    dock.settle();
+    let start = dock.frame(line).top() - dock.frame(parts.list).top();
+    dock.scroll_to(parts.list, start);
+    dock.settle();
+    assert!(dock.whole(line, parts.list));
+    let latest = pressable(&dock.items, "Latest ↓");
+    assert!(dock.frame(line).bottom() <= dock.frame(latest).top());
+    dock.bring(field, nsh_core::scroll::reveal_delta);
+    dock.settle();
+    assert!(dock.whole(field, parts.footer));
+    dock.focus(Some(field), restore);
+    assert!(dock.whole(restore, parts.footer));
+    dock.focus(Some(restore), field);
+    assert!(dock.whole(field, parts.footer));
+    assert_eq!(dock.frame(parts.page.0), page);
+    assert_eq!(dock.field(), field);
+    assert_eq!(dock.core.input_stamp(field), stamp);
+    for edit in ["one\ntwo\nthree\nfour\nfive!", "one", FIVE] {
+        dock.type_in(edit);
+        assert!(
+            dock.whole(parts.composer, parts.footer),
+            "{:?} in {:?}",
+            dock.frame(parts.composer),
+            dock.frame(parts.footer)
+        );
+    }
+}
+
+#[test]
+fn check_history_takes_no_extra_room_when_three_lines_fit() {
+    let mut dock = Dock::open([1280, 720], 2, 2.25, None);
+    dock.resize(520.0, 476.0);
+    dock.type_in(FIVE);
+    dock.step(Redock::DeliveryUnknown);
+    let parts = dock.parts();
+    let page = dock.frame(parts.page.0);
+    let plate = dock.frame(parts.composer);
+    assert!(page.size.height >= three_lines(2.25));
+    assert!(dock.whole(parts.composer, parts.footer));
+    dock.type_in("one\ntwo\nthree\nfour\nfive!");
+    assert_eq!(dock.frame(parts.page.0), page);
+    assert_eq!(dock.frame(parts.composer), plate);
+}
+
 /// Mutation: rest the footer at its end under a notice or a question.
 #[test]
 fn what_is_said_over_the_box_is_whole_in_a_short_dock() {
@@ -341,6 +404,7 @@ fn what_is_said_over_the_box_is_whole_in_a_short_dock() {
             for card in [false, true] {
                 for (step, button) in [
                     (Redock::NotSent, "Restore"),
+                    (Redock::DeliveryUnknown, "Restore"),
                     (Redock::Ask, "Send and stop it"),
                 ] {
                     let case =
@@ -371,10 +435,14 @@ fn what_is_said_over_the_box_is_whole_in_a_short_dock() {
                         "{case}: {clip:?} is past the dock"
                     );
                     let page = dock.frame(parts.page.0).size.height;
-                    assert!(
-                        page <= px(0.5) || dock.whole(parts.composer, parts.footer),
-                        "{case}: the box is cut beside {page:?} of the conversation"
-                    );
+                    if matches!(step, Redock::DeliveryUnknown) {
+                        assert!(page >= px(2.0 * 20.0 * text), "{case}: {page:?}");
+                    } else {
+                        assert!(
+                            page <= px(0.5) || dock.whole(parts.composer, parts.footer),
+                            "{case}: the box is cut beside {page:?} of the conversation"
+                        );
+                    }
                     dock.type_in("one");
                     let (shown, clip) = (dock.frame(parts.composer), dock.frame(parts.footer));
                     assert!(
@@ -500,7 +568,13 @@ fn tab_reaches_every_card_either_way_in_a_short_dock() {
                         MountItem::TreeOrder(order) => Some(order),
                         _ => None,
                     });
-                    let at = |id| order.and_then(|order| order.iter().position(|&of| of == id));
+                    let order = order.expect("mounted Tab order");
+                    let at = |id| {
+                        order
+                            .iter()
+                            .position(|&of| of == id)
+                            .expect("mounted Tab stop")
+                    };
                     assert_eq!(
                         at(button) < at(held),
                         back,
