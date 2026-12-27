@@ -429,6 +429,52 @@ fn a_busy_worker_is_temporary_but_an_unsupported_pair_cannot_retry() {
 }
 
 #[test]
+fn closing_or_escaping_after_commit_keeps_the_save_receipt() {
+    for close in [true, false] {
+        let mut row = Row::new();
+        let ticket = row.commit();
+        if close {
+            row.model.close();
+        } else {
+            row.model.cancel_key(&ticket);
+        }
+        row.outcome(Outcome::Failed(KeyCheckFailure::Unknown));
+        assert!(matches!(row.sent(), Op::ReconcileAnthropicKey { .. }));
+        assert!(row.controls.is_empty());
+    }
+}
+
+#[test]
+fn a_restart_mid_commit_retries_the_local_read_once_when_checking_settles() {
+    let mut row = Row::new();
+    row.commit();
+    row.model.set_session(None);
+    row.session = Session::detached(2, Incarnation(9));
+    row.model.set_session(Some(2));
+    row.model.admit_key_entry_for_test();
+    row.key_view(KeyView::Checking, None);
+    let Op::ReconcileAnthropicKey { request } = row.sent() else {
+        panic!("initial read")
+    };
+    row.reply(ControlToShell::AnthropicKeyReconciled {
+        request,
+        read: None,
+    });
+    row.key_view(KeyView::Checking, Some(5));
+    assert!(row.controls.is_empty());
+    row.snapshot(Some(5));
+    let Op::ReconcileAnthropicKey { request } = row.sent() else {
+        panic!("local retry")
+    };
+    row.reply(ControlToShell::AnthropicKeyReconciled {
+        request,
+        read: None,
+    });
+    row.snapshot(Some(5));
+    assert!(row.controls.is_empty());
+}
+
+#[test]
 fn losing_the_commit_answer_requires_reconciliation_not_another_commit() {
     for cause in ["deadline", "lost link", "unknown"] {
         for revision in [None, Some(4), Some(5)] {
@@ -688,6 +734,33 @@ fn begin_and_recovery_share_one_rising_request_sequence_on_the_same_connection()
         1 < read && read < next,
         "Begin 1, Reconcile {read}, Begin {next}"
     );
+}
+
+#[test]
+fn a_new_entry_clears_a_disconnect_that_could_not_be_sent() {
+    let mut row = Row::new();
+    let remove = row.action(ActionKind::Disconnect);
+    assert!(!row.model.disconnect_confirmed(&remove, |_| false));
+    assert_eq!(row.model.key_entry().failure, Some(PasteFailure::Offline));
+    assert!(row.lend().is_some());
+    assert_eq!(row.model.key_entry().failure, None);
+}
+
+#[test]
+fn checking_clears_a_disconnect_that_could_not_be_sent() {
+    let mut row = Row::new();
+    let remove = row.action(ActionKind::Disconnect);
+    assert!(!row.model.disconnect_confirmed(&remove, |_| false));
+    assert_eq!(row.model.key_entry().failure, Some(PasteFailure::Offline));
+    let check = row.action(ActionKind::Check);
+    assert!(
+        row.model
+            .check(&check, |m| row.link.send_control(&row.session, m))
+    );
+    assert_eq!(row.sent(), Op::CheckAnthropicKey);
+    assert_eq!(row.model.key_entry().failure, None);
+    row.snapshot(Some(4));
+    assert_eq!(row.model.key_entry().failure, None);
 }
 
 #[test]

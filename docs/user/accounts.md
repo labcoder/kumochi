@@ -146,9 +146,15 @@ the Anthropic Console. The eye shows only what you entered, never a saved key. E
 clears your draft. Press Enter or choose **Submit** to check it with Anthropic.
 **Kumochi checks the key before saving it.** If Anthropic refuses the new key or the
 check can't finish, your previous key stays in place.
+Escape or closing Connections cancels a check in progress. Switching to another app
+while the panel is open also cancels the check. Once saving starts, closing the panel
+won't undo the save.
 
-Kumochi stores the key in Windows Credential Manager or the Mac Keychain and checks it
+Kumochi stores the key in Windows Credential Manager or the macOS Keychain and checks it
 again at startup. Dots stand for a saved key; **Verified** means it passed the check.
+If a saved key fails its check, choose **Check connection** to try again.
+“Kumochi can't accept a key right now.” means the app can't reach its background
+process or can't protect the key on the way to it. Wait for it to reconnect or restart Kumochi.
 Anthropic bills your account for model usage.
 
 Once Anthropic accepts the key, the row says so and the key's models that Kumochi knows how to

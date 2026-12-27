@@ -1110,6 +1110,81 @@ fn only_the_submitting_host_can_cancel_and_quit_retires_before_a_late_check() {
 }
 
 #[test]
+fn only_a_check_cancelled_by_another_app_is_reported_when_the_panel_reopens() {
+    use kumochi_protocol::message::KeyCheckOutcome;
+    use kumochi_shell_core::connections::Taken;
+    let now = Instant::now();
+    for end in ["blur", "escape", "close", "committed"] {
+        let (mut shell, controls) = with_panel(now);
+        let owner = Arc::new(());
+        let mut loan = lend(&mut shell, &owner, now);
+        loan.frame.as_mut()[..MARKER.len()].copy_from_slice(MARKER.as_bytes());
+        loan.answer
+            .try_send(Some(Taken::Draft(loan.frame, MARKER.len())))
+            .unwrap();
+        shell.connections_settle(now);
+        let reply = |outcome| LinkEvent::KeyStage {
+            generation: 1,
+            reply: ControlToShell::AnthropicKeyCheck {
+                request: 1,
+                outcome,
+            },
+        };
+        shell.apply(reply(KeyCheckOutcome::ReadyToSubmit));
+        if end == "committed" {
+            shell.apply(reply(KeyCheckOutcome::Checked));
+        } else if end == "escape" {
+            shell.native(NativeEvent::Typing(TypingEvent::Escape(1)), now);
+        } else if end == "close" {
+            shell.connections_input(
+                PANEL,
+                Input::Leave(
+                    shell.connections.visits[PANEL.index()]
+                        .as_ref()
+                        .unwrap()
+                        .1
+                        .clone(),
+                ),
+                now,
+            );
+        }
+        shell.native(
+            NativeEvent::Typing(TypingEvent::Deactivated(1, Front::Other)),
+            now,
+        );
+        shell.connections_settle(now);
+        drop(owner);
+        assert_eq!(
+            sent(&controls)
+                .iter()
+                .filter(|op| matches!(
+                    op,
+                    ControlToBrain::Connection(ConnectionOp::CancelAnthropicKeyCheck { .. })
+                ))
+                .count(),
+            usize::from(end != "committed")
+        );
+        shell.native(NativeEvent::Typing(TypingEvent::Hidden(1)), now);
+        shell.native(NativeEvent::OpenTyping, now);
+        for event in [TypingEvent::Shown(2), TypingEvent::Activated(2)] {
+            shell.native(NativeEvent::Typing(event), now);
+        }
+        shell.connections_input(Host::Panel(2), Input::Enter(Visit::default()), now);
+        shell.connections_settle(now);
+        let attempt = shell.connections.last.inline.unwrap().attempt;
+        assert_eq!(
+            attempt,
+            match end {
+                "blur" => Some((1, KeyCheckOutcome::Unverified)),
+                "committed" => Some((1, KeyCheckOutcome::Checked)),
+                _ => None,
+            },
+            "{end}"
+        );
+    }
+}
+
+#[test]
 fn settle_expires_a_paste_at_its_deadline() {
     let now = Instant::now();
     let (mut shell, controls) = with_panel(now);

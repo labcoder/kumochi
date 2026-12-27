@@ -239,6 +239,7 @@ impl Connections {
     /// starts the automatic listing of the saved account's repositories.
     pub fn open(&mut self, surface: Surface, send: impl FnOnce(ControlToBrain) -> bool) {
         self.open = true;
+        self.resume_key_notice();
         if surface == Surface::Settings && !self.github_shown {
             self.github_shown = true;
             self.github.open_accounts_visit(self.session);
@@ -310,10 +311,11 @@ impl Connections {
                     self.invalidate(Provider::ClaudePlan);
                 }
                 self.seen(Provider::ClaudePlan, *generation, &mut send);
+                let previous = self.key.view();
                 if self.key.receive(view.anthropic, view.anthropic_revision) {
                     self.invalidate(Provider::ClaudeKey);
                 }
-                self.entry_snapshot(view.anthropic_revision, send);
+                self.entry_snapshot(view.anthropic_revision, previous, send);
             }
             LinkEvent::KeyStage { generation, reply } if self.session == Some(*generation) => {
                 if let ControlToShell::AnthropicKeyCheck { request, outcome } = *reply {
@@ -687,6 +689,7 @@ impl Connections {
                     if let SavedKey::At(revision) = self.saved_key()
                         && record(ConnectionOp::CheckAnthropicKey)
                     {
+                        self.key.clear_offline();
                         self.key.receive(KeyView::Checking, Some(revision));
                     } else {
                         self.entry.check_offline = true;

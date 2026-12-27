@@ -3,7 +3,7 @@
 use std::time::Instant;
 
 use kumochi_protocol::constants::ProductIdentity;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 #[cfg_attr(
     not(any(test, windows, target_os = "macos")),
@@ -30,6 +30,21 @@ pub enum ClipboardRefusal {
 }
 
 pub type KeyClipboardResult = Result<Zeroizing<String>, ClipboardRefusal>;
+
+pub fn entry_line(mut text: Zeroizing<String>) -> KeyClipboardResult {
+    if text.len() > MAX_KEY_CLIPBOARD_BYTES {
+        return Err(ClipboardRefusal::TooLong);
+    }
+    let endings = ['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}'];
+    let line = text.trim_end_matches(endings);
+    if line.is_empty() || line.contains('\0') || line.contains(endings) {
+        return Err(ClipboardRefusal::Invalid);
+    }
+    let end = line.len();
+    text[end..].zeroize();
+    text.truncate(end);
+    Ok(text)
+}
 
 /// Admission for the old staged paste, not a paste into the sensitive field.
 pub fn key_paste_admitted() -> bool {

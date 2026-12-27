@@ -12,13 +12,15 @@ use kumochi_shell_core::connections::{
     Action, ActionKind, Provider, Row, Status, Taken, Ticket as CheckTicket,
 };
 use kumochi_shell_core::key_paste::{PasteFailure, Removal, rejection_reason};
-use kumochi_shell_core::platform::clipboard::{KeyClipboardRead, MAX_KEY_CLIPBOARD_BYTES};
+use kumochi_shell_core::platform::clipboard::{
+    ClipboardRefusal, KeyClipboardRead, KeyClipboardResult, MAX_KEY_CLIPBOARD_BYTES, entry_line,
+};
 use kumochi_shell_core::strings::Text;
 use nsh_base::theme;
 use nsh_core::element::{
     Accessible, Element, ElementRef, Interactive, IntoElement, Memo, Owner, ParentElement, Signal,
     Stored, Styled, blocking, cleanup, computed, dynamic, effect, element_ref, px,
-    run_on_main_thread, signal, spawn, stored, timer, timer_until, view, when,
+    run_on_main_thread, signal, spawn, stored, timer, timer_until, untracked, view, when,
 };
 use nsh_core::sensitive::{self, SensitiveState, SensitiveText, Ticket, Took};
 use nsh_core::{LiveRegion, PasteBehavior, SubmitBehavior};
@@ -47,7 +49,7 @@ struct Editor {
     observed: Signal<Option<SensitiveState>>,
     binding: Stored<Option<KeyBinding>>,
     presented: Stored<Arc<AtomicU64>>,
-    paste_request: Stored<Option<async_channel::Receiver<Paste<KeyClipboardRead>>>>,
+    paste_request: Stored<Option<async_channel::Receiver<Paste<Stamp>>>>,
     submissions: Stored<Option<async_channel::Receiver<Submission>>>,
     intent: Stored<Option<async_channel::Receiver<Eye>>>,
     pending: Stored<Option<Pending>>,
@@ -61,35 +63,22 @@ struct Editor {
 
 #[derive(Clone, Copy)]
 struct Feedback {
-    owner: Owner,
     retry: Signal<u64>,
-    error: Signal<Option<(u64, Text)>>,
+    error: Signal<Option<Text>>,
     attempt: Stored<(u64, bool)>,
 }
 
 impl Feedback {
     fn new() -> Self {
         Self {
-            owner: Owner::current(),
             retry: signal(0),
             error: signal(None),
             attempt: stored((0, true)),
         }
     }
-
-    fn flash(self, reason: Text) {
-        let error = Some((sensitive::next_epoch(), reason));
-        self.error.set(error);
-        self.owner.run(|| {
-            drop(spawn(async move {
-                timer(Duration::from_secs(10)).await;
-                if self.error.get_untracked() == error {
-                    self.error.set(None);
-                }
-            }));
-        });
-    }
 }
+
+type Stamp = Result<KeyClipboardRead, ClipboardRefusal>;
 
 struct Paste<T> {
     epoch: u64,
@@ -367,7 +356,7 @@ impl Editor {
                         ),
                         move |epoch, lease| {
                             gestures.capture(epoch, lease, || {
-                                KeyClipboardRead::capture_for_entry().ok()
+                                Some(KeyClipboardRead::capture_for_entry())
                             })
                         },
                         move |state| press.eye(state),
@@ -408,7 +397,7 @@ impl Editor {
             self.ready.set(false);
             if self.binding.get().is_none_or(|b| b.live()) {
                 if old.is_some_and(|s| s.filled) {
-                    self.feedback.flash(Text::AnthropicTryAgain);
+                    self.feedback.error.set(Some(Text::AnthropicTryAgain));
                 }
                 self.feedback.retry.set(state.visit);
             }
@@ -500,21 +489,32 @@ impl Editor {
             return;
         };
         let read = request.clone();
-        let work = blocking(move || {
-            let mut text = stamp.read(read.deadline, || read.live()).ok()?;
-            let text = SensitiveText::new(std::mem::take(&mut *text));
-            valid_paste(text.as_str()).then_some(text)
-        });
+        let work =
+            blocking(move || paste_line(stamp.and_then(|s| s.read(read.deadline, || read.live()))));
         drop(spawn(async move {
-            let text = before(pin!(work), timer_until(request.deadline)).await;
-            let Some(Ok(Some(text))) = text.filter(|_| request.live()) else {
-                self.finish(&request, None);
-                return;
+            let result = match before(pin!(work), timer_until(request.deadline)).await {
+                Some(Ok(Ok(text))) if request.live() => {
+                    let fill = request.guarded().fill(text, request.deadline);
+                    match before(pin!(fill), timer_until(request.deadline)).await {
+                        Some(Ok(Ok(state))) => Ok(state),
+                        Some(Ok(Err(sensitive::Refused::TooLong))) => {
+                            Err(Text::AnthropicClipboardTooLong)
+                        }
+                        _ => Err(Text::AnthropicClipboardInvalid),
+                    }
+                }
+                Some(Ok(Err(reason))) => Err(reason),
+                _ => Err(Text::AnthropicClipboardInvalid),
             };
-            let reply = request
-                .reply(request.guarded().fill(text, request.deadline))
-                .await;
-            self.finish(&request, reply);
+            if self.finish(&request, result.ok())
+                && request
+                    .lease
+                    .as_ref()
+                    .is_none_or(|lease| lease.strong_count() != 0)
+                && let Err(reason) = result
+            {
+                self.feedback.error.set(Some(reason));
+            }
         }));
     }
 
@@ -539,7 +539,7 @@ impl Editor {
             }));
         }
         if !self.checking.get().is_some_and(|t| t.live()) {
-            self.feedback.flash(reason);
+            self.feedback.error.set(Some(reason));
         }
         true
     }
@@ -560,9 +560,9 @@ impl Editor {
             Rejected(KeyRejection::Credit | KeyRejection::RateLimited)
             | Unverified
             | Failed(KeyCheckFailure::Changed | KeyCheckFailure::Unavailable) => {
-                self.feedback.flash(Text::AnthropicTryAgain);
+                self.feedback.error.set(Some(Text::AnthropicTryAgain));
             }
-            Rejected(reason) => self.feedback.flash(rejection_reason(reason)),
+            Rejected(reason) => self.feedback.error.set(Some(rejection_reason(reason))),
             _ => self.feedback.error.set(None),
         }
     }
@@ -581,6 +581,7 @@ impl Editor {
         let Some(request) = self.accept_submit() else {
             return;
         };
+        self.feedback.error.set(None);
         self.checking.replace(None);
         self.taking.set(true);
         let (reply, receive) = async_channel::bounded(1);
@@ -614,6 +615,9 @@ impl Editor {
             };
             let current = match state {
                 Some(_) => self.finish(&request, state),
+                None if self.checking.get().is_some_and(|t| !t.live()) => {
+                    self.finish(&request, None)
+                }
                 None => self.refused(&request, None, Text::AnthropicTryAgain),
             };
             if current {
@@ -626,27 +630,45 @@ impl Editor {
     }
 }
 
-fn valid_paste(text: &str) -> bool {
-    !text.is_empty()
-        && text.len() <= MAX_KEY_CLIPBOARD_BYTES
-        && !text.contains(['\0', '\n', '\r', '\u{85}', '\u{2028}', '\u{2029}'])
+fn paste_line(read: KeyClipboardResult) -> Result<SensitiveText, Text> {
+    let mut text = read.and_then(entry_line).map_err(|failure| match failure {
+        ClipboardRefusal::TooLong => Text::AnthropicClipboardTooLong,
+        _ => Text::AnthropicClipboardInvalid,
+    })?;
+    Ok(SensitiveText::new(std::mem::take(&mut *text)))
 }
 
 #[cfg(test)]
 #[test]
 fn paste_is_one_whole_bounded_line_before_the_native_splice() {
-    assert!(valid_paste(&"é".repeat(1024)));
-    assert!(!valid_paste(&format!("{}a", "é".repeat(1024))));
+    let paste = |s: &str| paste_line(Ok(s.to_owned().into()));
+    for ending in ["\r\n", "\n", "\r", "\u{85}", "\u{2028}", "\u{2029}"] {
+        assert_eq!(paste(&format!("key{ending}")).unwrap().as_str(), "key");
+    }
+    assert!(paste(&"é".repeat(1024)).is_ok());
+    assert_eq!(
+        paste(&format!("{}a", "é".repeat(1024))).err(),
+        Some(Text::AnthropicClipboardTooLong)
+    );
+    assert_eq!(
+        paste_line(Err(ClipboardRefusal::TooLong)).err(),
+        Some(Text::AnthropicClipboardTooLong)
+    );
+    assert_eq!(
+        paste_line(Err(ClipboardRefusal::Invalid)).err(),
+        Some(Text::AnthropicClipboardInvalid)
+    );
     for invalid in [
         "",
         "\0",
         "a\rb",
         "a\nb",
-        "a\u{85}",
+        "a\u{85}b",
+        "\r\n",
         "\u{2028}a",
         "a\u{2029}b",
     ] {
-        assert!(!valid_paste(invalid));
+        assert_eq!(paste(invalid).err(), Some(Text::AnthropicClipboardInvalid));
     }
 }
 
@@ -734,7 +756,7 @@ fn indication(key: Inline) -> Indication {
     let outcome = key.attempt.map(|(_, outcome)| outcome);
     let pending = match key.removal {
         Removal::Waiting => Some(Text::AnthropicRemoving),
-        Removal::Retry => Some(Text::AnthropicRemovePending),
+        Removal::Retry => Some(Text::AnthropicDisconnectUnconfirmed),
         Removal::None => match outcome {
             Some(ReadyToSubmit | Checked) => Some(Text::AnthropicChecking),
             Some(Failed(KeyCheckFailure::Unknown)) => Some(Text::AnthropicCheckingSaved),
@@ -798,7 +820,23 @@ fn entry(
     let filled = move || editor.observed.get().is_some_and(|s| s.filled);
     let standing = move || !filled() && feedback.error.get().is_none();
     let dots = computed(move || standing() && status.get().is_some_and(|s| s.dots));
-    let verified = computed(move || standing() && status.get().is_some_and(|s| s.verified));
+    let previous = stored(None::<Inline>);
+    let verified = computed(move || {
+        let key = inline.get()?;
+        let old = previous.replace(Some(key));
+        (standing() && status.get().is_some_and(|s| s.verified)).then(|| {
+            if old.is_some_and(|old| {
+                old.view == KeyView::Checking
+                    || old.access == KeyAccess::Checking && key.revision > old.revision
+                    || matches!(old.attempt, Some((_, KeyCheckOutcome::Checked)))
+                        && key.attempt.is_none()
+            }) {
+                LiveRegion::Polite
+            } else {
+                LiveRegion::None
+            }
+        })
+    });
     let controls = controls(editor, dots, verified, filled);
     view()
         .key(sensitive::next_epoch().to_string())
@@ -808,7 +846,7 @@ fn entry(
             view()
                 .accessibility_live_region(|| LiveRegion::Polite)
                 .child(dynamic(move || {
-                    if let Some((_, reason)) = feedback.error.get() {
+                    if let Some(reason) = feedback.error.get() {
                         return muted(catalog().get(reason))
                             .text_color(|| theme().destructive)
                             .into_element();
@@ -836,7 +874,7 @@ mod tests;
 fn controls(
     editor: Editor,
     dots: Memo<bool>,
-    verified: Memo<bool>,
+    verified: Memo<Option<LiveRegion>>,
     filled: impl Fn() -> bool + Copy + 'static,
 ) -> impl IntoElement {
     let strings = catalog();
@@ -859,7 +897,15 @@ fn controls(
         .paste_behavior(PasteBehavior::Request)
         .submit_behavior(SubmitBehavior::Submit)
         .placeholder(move || placeholder.get())
-        .optional_hint(move || (!filled()).then(|| placeholder.get().into()))
+        .optional_hint(move || {
+            (!filled()).then(|| {
+                if dots.get() {
+                    catalog().get(Text::AnthropicSaved).into()
+                } else {
+                    placeholder.get().into()
+                }
+            })
+        })
         .on_sensitive_change(move |state: &SensitiveState| editor.observe(*state))
         .on_key_press(move |key: &str| {
             if key == "Escape"
@@ -910,21 +956,55 @@ fn controls(
                 .child(eye),
         )
         .child(when(
-            move || verified.get(),
-            || muted(catalog().get(Text::AnthropicVerified)),
+            move || verified.get().is_some(),
+            move || {
+                muted(catalog().get(Text::AnthropicVerified))
+                    .accessibility_live_region(move || verified.get().unwrap_or(LiveRegion::None))
+            },
         ))
-        .child(
-            view()
-                .focusable(false)
-                .style_with(move |s| if verified.get() { s.hidden() } else { s })
-                .child(
-                    action(
-                        catalog().get(Text::AnthropicSubmit),
-                        Kind::Primary,
-                        move || disabled() || !filled() || editor.reading.get(),
-                        move || editor.submit(),
-                    )
-                    .element_ref(&editor.button),
-                ),
-        )
+        .child(submit_button(editor, verified, move || {
+            disabled() || !filled() || editor.reading.get()
+        }))
+}
+
+fn submit_button(
+    editor: Editor,
+    verified: Memo<Option<LiveRegion>>,
+    unavailable: impl Fn() -> bool + Copy + 'static,
+) -> impl IntoElement {
+    let held = signal(false);
+    editor.button.on_focus_in(move || held.set(true));
+    editor.button.on_focus_out(move || held.set(false));
+    let dim = move || held.get() && unavailable();
+    let submit = action(
+        catalog().get(Text::AnthropicSubmit),
+        Kind::Primary,
+        move || !held.get() && unavailable(),
+        move || {
+            if !untracked(unavailable) {
+                editor.submit();
+            }
+        },
+    )
+    .opacity(move || if dim() { 0.5_f32 } else { 1.0 })
+    .accessibility_label(move || {
+        let name = catalog().get(Text::AnthropicSubmit);
+        let label = if dim() {
+            catalog().with_model(Text::LocalUnavailable, &name)
+        } else {
+            name
+        };
+        Some(label.into())
+    })
+    .element_ref(&editor.button);
+    view()
+        .focusable(false)
+        .style_with(move |s| {
+            if verified.get().is_some() && !held.get() {
+                s.hidden()
+            } else {
+                s
+            }
+        })
+        .child(submit)
 }

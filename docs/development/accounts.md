@@ -10,7 +10,7 @@ that can retry a previously authorized removal.
 NativeShell uses one masked field in Welcome and in Settings → Connections, in the panel or
 window. Enter or Submit checks the draft with Anthropic before saving it. Typing and Paste
 only edit the draft. The eye shows only that draft; a saved key is never read into the field.
-See the [signed Mac check](mac-dev-bundle.md#first-light-anthropic-api-key-check).
+See the [signed Mac check](mac-dev-bundle.md#anthropic-api-key-check).
 
 ### Clipboard and legacy staging
 
@@ -260,11 +260,13 @@ The shell's `Connections` owner has one attempt across hosts. It lends a wiping
 frame to one editor visit and rejects a different attempt's frame even with a current ticket.
 Returning a valid draft starts Begin. Only its Ready can hand off the frame; only its Checked
 can queue Commit. Changing the saved target, leaving the visit or cancelling retires work
-before Commit. Blur does not. Confirming Erase retires the draft before sending Erase, even
+before Commit. Field blur alone does not. Switching apps hides the panel and ends its visit;
+the next visit reports a cancelled check. Confirming Erase retires the draft before sending Erase, even
 if the brain then refuses it. After Commit is queued, closing the row can't undo the save.
 Paste (including typed entry), Check, Disconnect and removal retry wait for the save to
 settle or reach its deadline.
 Disconnect still targets exactly the revision shown. A changed revision needs new consent.
+Starting a new entry or queuing a Check clears an earlier unsent Disconnect notice.
 The model forgets a commit receipt as soon as its revision has been seen, even when a later
 snapshot already shows a different key or no key. Only snapshots establish Ready.
 
@@ -274,7 +276,8 @@ cases ask for a local read, never a second save. Only a revision newer than the 
 clears the uncertain Commit; an older or unchanged revision or no key gives `Unverified`.
 A busy save can outlive a link. A read refused while it is busy or a failed vault read
 doesn't mean the key is missing. The save stays unconfirmed and Check again asks for
-another local read. Reconnect also tries once, never on a timer. A definite write refusal
+another local read. Reconnect tries once. If a save is still unresolved when Checking
+settles, the shell asks again for a local read, never on a timer. A definite write refusal
 keeps the old revision but doesn't restore the old verified route.
 Neither the switch nor a pair without explicit admission can enable entry on its own.
 

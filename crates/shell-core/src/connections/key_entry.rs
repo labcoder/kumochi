@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use kumochi_protocol::key_submission::{Binding, Error, FRAME_LEN, draft_region};
 use kumochi_protocol::message::{
     ConnectionOp as Op, ControlToBrain, KeyCheckFailure, KeyCheckOutcome as Outcome, KeyRejection,
+    KeyView,
 };
 use zeroize::Zeroizing;
 
@@ -153,6 +154,7 @@ pub(super) struct KeyEntry {
     admitted: Option<u64>,
     check: Option<Box<Check>>,
     outcome: Option<(u64, Outcome)>,
+    interrupted: Option<u64>,
     recovery: Option<(u64, Option<u64>)>,
     reconnect: bool,
 }
@@ -165,6 +167,7 @@ impl Default for KeyEntry {
             admitted: None,
             check: None,
             outcome: None,
+            interrupted: None,
             recovery: None,
             reconnect: false,
         }
@@ -228,8 +231,10 @@ impl Connections {
             SavedKey::Unknown => return None,
         };
         let request = self.key.next_request()?;
+        self.key.clear_offline();
         let entry = &mut self.entry;
         entry.check_offline = false;
+        entry.interrupted = None;
         let permit = Arc::new(());
         let ticket = Ticket {
             attempt: Arc::downgrade(&permit),
@@ -273,6 +278,24 @@ impl Connections {
     pub fn cancel_key(&mut self, ticket: &Ticket) {
         if self.entry.check.as_ref().is_some_and(|c| c.owns(ticket)) {
             self.retire_key();
+        }
+    }
+
+    pub fn interrupt_key(&mut self, ticket: &Ticket) {
+        if let Some(c) = self
+            .entry
+            .check
+            .as_ref()
+            .filter(|c| c.owns(ticket) && !c.saving())
+        {
+            self.entry.interrupted = Some(c.request);
+            self.retire_key();
+        }
+    }
+
+    pub(super) fn resume_key_notice(&mut self) {
+        if let Some(request) = self.entry.interrupted.take() {
+            self.entry.outcome = Some((request, Outcome::Unverified));
         }
     }
 
@@ -341,10 +364,14 @@ impl Connections {
     pub(super) fn entry_snapshot(
         &mut self,
         revision: Option<u64>,
+        previous: Option<KeyView>,
         send: impl FnOnce(ControlToBrain) -> bool,
     ) {
         self.entry.check_offline = false;
-        if std::mem::take(&mut self.entry.reconnect) && self.entry_retry() {
+        let settled = previous == Some(KeyView::Checking) && self.key.view() != previous;
+        if (std::mem::take(&mut self.entry.reconnect) || settled && self.entry.recovery.is_some())
+            && self.entry_retry()
+        {
             self.key.check(|op| send(ControlToBrain::Connection(op)));
         }
         if let Some(c) = self.entry.check.as_mut() {

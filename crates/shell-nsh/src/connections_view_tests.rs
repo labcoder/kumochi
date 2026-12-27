@@ -244,7 +244,7 @@ fn inline_entry_replaces_only_the_key_actions_and_never_prefills_a_saved_key() {
             assert!(!words.contains(&"Only verified keys are saved."));
             assert!(!words.contains(&"Kumochi checks saved keys with Anthropic at startup."));
             assert!(items.iter().any(|item| matches!(item, MountItem::ViewProps { id, props }
-                if id == node && props.accessibility.hint.as_deref() == Some(config.placeholder.as_str()))));
+                if id == node && props.accessibility.hint.as_deref() == Some(if verified { "Key saved" } else { config.placeholder.as_str() }))));
             assert_eq!(words.contains(&"Verified"), verified);
         }
     }
@@ -377,8 +377,8 @@ fn disconnect_consent_retires_the_field_but_keeps_the_originating_button() {
     clock.advance_to(clock.now() + std::time::Duration::from_secs(10));
     core.run_component_tasks();
     assert!(!says(
-        &core.commit().expect("expired refusal").items,
-        refusal
+        &core.commit().map_or_default(|batch| batch.items),
+        "Verified"
     ));
     let field = items
         .iter()
@@ -423,7 +423,7 @@ fn disconnect_consent_retires_the_field_but_keeps_the_originating_button() {
         EventKind::Press,
         &nsh_core::EventPayload::Press(nsh_core::PressEvent::default())
     ));
-    assert!(!says(&core.commit().unwrap().items, refusal));
+    assert!(says(&core.commit().unwrap().items, refusal));
 }
 
 #[test]
@@ -561,7 +561,60 @@ fn saved_key_projection(
 }
 
 #[test]
-fn a_failed_replacement_restores_the_saved_placeholder_ten_seconds_after_the_last_failure() {
+fn verified_is_announced_only_on_the_transition_from_checking_to_ready() {
+    use crate::platform::shell::connections::KeyAccess;
+    use kumochi_protocol::message::KeyCheckOutcome;
+    let mut core = Core::new(TextEngine::default(), Size::new(Points(332.), Points(900.)));
+    core.set_tokens(crate::ui::theme::tokens().unwrap());
+    core.mount_root(&Root::new::<LiveRows>(|| ()));
+    let items = core.commit().unwrap().items;
+    let whole = items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Create { id, .. } if core.listens(*id, EventKind::Press) => Some(*id),
+            _ => None,
+        })
+        .unwrap();
+    let mut show =
+        |view, revision, attempt| {
+            let mut next = saved_key_projection(attempt);
+            let key = next.inline.as_mut().unwrap();
+            key.view = view;
+            key.revision = Some(revision);
+            if attempt.is_some() {
+                key.access = KeyAccess::Checking;
+            }
+            NEXT.set(Some(next));
+            assert!(core.component_event(
+                whole,
+                EventKind::Press,
+                &nsh_core::EventPayload::Press(nsh_core::PressEvent::default())
+            ));
+            let items = core.commit().map_or_default(|batch| batch.items);
+            items.iter().filter(|item| matches!(item, MountItem::Text { id, text, .. }
+            if text.text == "Verified" && items.iter().any(|item| matches!(item,
+                MountItem::ViewProps { id: node, props }
+                if id == node && props.accessibility.live_region == nsh_core::LiveRegion::Polite
+            )))).count()
+        };
+    assert_eq!(show(KeyView::Ready, 4, None), 0);
+    assert_eq!(show(KeyView::Checking, 4, None), 0);
+    assert_eq!(show(KeyView::Ready, 4, None), 1);
+    assert_eq!(show(KeyView::Ready, 4, None), 0);
+    assert_eq!(
+        show(KeyView::Ready, 4, Some((1, KeyCheckOutcome::ReadyToSubmit))),
+        0
+    );
+    assert_eq!(show(KeyView::Ready, 4, None), 0);
+    let saving = Some((2, KeyCheckOutcome::Checked));
+    assert_eq!(show(KeyView::Checking, 4, saving), 0);
+    assert_eq!(show(KeyView::Ready, 5, saving), 0);
+    assert_eq!(show(KeyView::Ready, 5, None), 1);
+    assert_eq!(show(KeyView::Ready, 5, None), 0);
+}
+
+#[test]
+fn a_failed_replacement_keeps_the_reason_instead_of_restoring_the_saved_placeholder() {
     use kumochi_protocol::message::{
         KeyCheckFailure,
         KeyCheckOutcome::{Failed, ReadyToSubmit, Rejected, Unverified},
@@ -623,7 +676,7 @@ fn a_failed_replacement_restores_the_saved_placeholder_ten_seconds_after_the_las
     }
     clock.advance_to(clock.now() + Duration::from_secs(1));
     core.run_component_tasks();
-    assert!(dots(&core.commit().unwrap().items));
+    assert!(!dots(&core.commit().map_or_default(|batch| batch.items)));
     let retry = "Couldn’t verify this key. Try again.";
     for (id, outcome, expected) in [
         (
@@ -644,11 +697,11 @@ fn a_failed_replacement_restores_the_saved_placeholder_ten_seconds_after_the_las
         core.run_component_tasks();
         clock.advance_to(clock.now() + Duration::from_secs(10));
         core.run_component_tasks();
-        assert!(dots(&core.commit().unwrap().items));
+        assert!(!dots(&core.commit().map_or_default(|batch| batch.items)));
         publish(&mut core, None);
         let admission = std::sync::Arc::new(());
         SESSION.set(Some(Admission(std::sync::Arc::downgrade(&admission))));
-        assert!(!says(&publish(&mut core, Some((id, outcome))), expected));
+        assert!(says(&publish(&mut core, Some((id, outcome))), expected));
     }
 }
 
@@ -747,7 +800,10 @@ fn removal_and_retry_override_the_saved_key_even_while_the_model_says_checking()
             _ => None,
         })
         .unwrap();
-    for notice in ["Removing key", "Removal not confirmed — retry"] {
+    for notice in [
+        "Removing key",
+        "Couldn't confirm the disconnect. Try again.",
+    ] {
         NEXT.set(Some(Projection {
             rows: model.rows(now),
             inline: Some(Inline {

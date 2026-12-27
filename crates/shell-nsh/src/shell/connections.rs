@@ -529,6 +529,16 @@ impl Shell {
 }
 
 impl Mounted {
+    pub(super) fn panel_blurred(&mut self, id: u64) {
+        if let Some(submission) = self
+            .submission
+            .as_ref()
+            .filter(|s| s.host == Host::Panel(id))
+        {
+            self.model.interrupt_key(&submission.ticket);
+        }
+    }
+
     fn retire_departed(&mut self) {
         if let Some(submission) = self.submission.take_if(|s| !s.binding.live()) {
             self.model.cancel_key(&submission.ticket);
