@@ -5193,9 +5193,9 @@ This hardens diagnostics before delivery; it does not enable a picker or change 
 `nsh-core` also has a dormant, single-file `element::pick_path_for` request, with a title and
 file types of its own. It requires
 the render-captured window and a separate, per-engine backend (`Core::set_pick_backend`, which a
-platform reaches through `EngineControl::set_pick_backend`). Windows registers one as its engine
-starts; macOS registers none, so it refuses there. The
-shell asks only for an attached image ("The box's image").
+platform reaches through `EngineControl::set_pick_backend`). Windows and macOS register one as
+each engine starts. The shell asks only for an attached image ("The box's image"); attaching is
+still off on Mac.
 Ordinary file-dialog support does not opt in, and refusal never opens a fallback.
 Copies of `FileRequest::OwnedOpen` share one start right. Cancellation before claim rules
 out a start even if a batch is lost. After claim it requests closure; only the running
@@ -5226,6 +5226,27 @@ while it waits. Quitting doesn't wait for the thread. The picked file isn't adde
 only: `with_com` turns an error into its code before the apartment closes, since the error can hold a
 COM object. COM is uninitialized by a guard, so a panic can't skip it, and the ticket is acknowledged
 only after the dialog is released.
+
+On macOS `file_requests::pick_owned` shows a single-file `NSOpenPanel` sheet on the requesting
+window only. A missing or hidden owner or an existing sheet means refusal, not another window.
+It disables alias resolution, automatic iCloud downloads and conflict resolution. Only a local
+file URL can give a path. Kumochi's picker code doesn't read the file. Before enabling attaching,
+check where AppKit remembers the last folder and cover any app-owned record in Delete everything.
+
+Switching apps doesn't dismiss Chat while it has a sheet. Hiding or closing the owner, stopping
+the surface or revoking the pick asks the main thread to end the sheet with Cancel. A late choice
+is discarded. The entry stays until completion so another close can try again. AppKit can call
+the handler while the sheet is still visible: it orders the sheet out and checks it has detached
+before hiding or closing the owner. Showing the owner again cancels a pending hide, not a close.
+If AppKit ignores the request, Chat stays on screen so the person can dismiss the sheet and
+reopen Chat; Quit doesn't wait for completion.
+
+With NativeShell's pinned gallery font under `examples/gallery/fonts/`,
+`cargo test -p nsh-platform-macos --lib -- file_requests::tests panels::tests` checks dismissal,
+late answers, pending window actions and URL conversion without showing a panel.
+
+Kumochi reads the file at the chosen path when it opens it, so a file replaced between the
+click and that moment is the one attached.
 
 In the runs on Windows Server 2025 and with OneDrive on Windows 11, the file window fetched an
 online-only file itself and answered once it was on the device; in the former a stopped or failed
