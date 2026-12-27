@@ -1357,9 +1357,9 @@ stages. A bad source leaves nothing staged. A
 copy of the test binary labelled low runs at low integrity and can't open the root, either staging
 folder or the DLL for write-attributes, write-data, delete, write-DAC or write-owner.
 
-The installer must not put a VC++ runtime beside `kumochid.exe`: the brain imports
-`VCRUNTIME140.dll` itself, so an app-local copy would load first and make speech input refuse with
-`Conflict`.
+The brain [links its C runtime statically](release.md#windows-installer). The voice DLLs
+still import the system's VC++ runtime. Don't install an app-local copy: the speech worker
+refuses a runtime loaded from outside the system folder with `Conflict`.
 
 ### The speech worker
 

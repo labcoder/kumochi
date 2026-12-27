@@ -39,9 +39,12 @@ One locked release build selects `kumochi-shell-nsh` and `kumochi-brain` (`SHIPP
 brain's dependencies resolve with NativeShell's feature requests, and the task stages `kumochi-nsh.exe`
 as `kumochi.exe`, the name the brain admits.
 
-The NativeShell shell needs nothing beside the installed files: its text, theme and shader
-sources are embedded, and like the brain it loads only Windows and graphics-driver components
-and the Visual C++ runtime (`VCRUNTIME140.dll`). Both of its Direct3D 12 renderers, NativeShell's
+The shell and brain link the C runtime statically on x64 MSVC, including Gate builds.
+Starting Kumochi needs no separate Visual C++ install. A security fix to the linked runtime
+requires rebuilding and updating Kumochi. The optional [voice DLLs](voice-natives.md)
+still need the system's Visual C++ Redistributable.
+
+The NativeShell shell embeds its text, theme and shader sources. Both of its Direct3D 12 renderers, NativeShell's
 shaders and the drawing renderer, compile with Windows' FXC (`d3dcompiler_47.dll`) only; a
 `dxcompiler.dll` on the DLL search path changes nothing.
 

@@ -42,7 +42,8 @@ Read with `dumpbin /dependents` on the reference machine, 2026-11-04:
 | `sherpa-onnx-c-api.dll` | `onnxruntime.dll`, `MSVCP140.dll`, `VCRUNTIME140.dll`, `VCRUNTIME140_1.dll`, UCRT `api-ms-win-crt-*` |
 | `onnxruntime.dll` | `MSVCP140.dll`, `MSVCP140_1.dll`, `VCRUNTIME140.dll`, `VCRUNTIME140_1.dll`, UCRT; Windows' `dbghelp.dll`, `SETUPAPI.dll`, `dxgi.dll` |
 
-The VC++ 2015–2022 runtime is a prerequisite, and slice 10's clean-machine rehearsal proves it.
+These DLLs still require the x64 Visual C++ Redistributable. The [shell and brain](release.md#windows-installer)
+link their own runtime statically, so check voice separately from startup on a clean machine.
 Import tables don't show libraries loaded with `LoadLibrary`, so the Parakeet measurement records
 the modules that appear after load, warm-up and decodes. On the reference machine (2026-11-04) every one besides the two
 pins came from `System32`: `combase`, `msvcp_win`, `win32u`, `gdi32`, `gdi32full`, `USER32`, `IMM32`,
