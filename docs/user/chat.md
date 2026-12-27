@@ -63,8 +63,9 @@ problem and each call with how it ended. Those notes are never spoken. If an ans
 breaks off while Kumo is working, the line opens by itself so you can see how far it got.
 
 With Talk-back on, each sentence or line of an answer appears as Kumo starts saying it. Text
-waits up to three seconds for speech to start and up to half a second between sentences. If
-either wait runs out, or the voice stops or can't speak, the whole answer so far appears at once
+waits up to three seconds for speech to start. After a sentence ends, that limit still applies
+until the next sentence is queued. Once it's queued, the wait is at most half a second.
+If either wait runs out, or the voice stops or can't speak, the whole answer so far appears at once
 and the rest streams as it arrives. With Talk-back off, text appears as it arrives.
 
 The chip at the start of the box's second row shows the model of the chat you're in and how hard
