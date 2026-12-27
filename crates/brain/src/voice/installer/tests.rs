@@ -1153,17 +1153,26 @@ fn a_cancelled_load_goes_back_and_its_late_success_is_dropped() {
         }]
     );
     assert_eq!(installer.view().speech_input, PartState::NotInstalled);
-    assert_eq!(installer.install(SpeechInput), [fetch(SpeechInput, 7)]);
+    assert_eq!(installer.install(SpeechInput), []);
     assert_eq!(
         installer.reported(SpeechInput, report(5, LoadEvent::Loaded)),
         [],
         "a stale success sends nothing, not even an unload"
+    );
+    assert_eq!(
+        installer.reported(SpeechInput, report(5, LoadEvent::Discarded)),
+        [fetch(SpeechInput, 7)]
     );
     assert_eq!(installer.view().speech_input, PartState::Verifying);
     installer.fetched(SpeechInput, 7, Ok(()));
     installer.reported(SpeechInput, report(7, LoadEvent::Loaded));
     installer.activated(SpeechInput, 7, Ok(()));
     assert!(installer.ready(SpeechInput));
+}
+
+#[test]
+fn a_speech_input_reinstall_waits_for_the_cancelled_workers_exit() {
+    reinstall_waits_for_the_workers_exit(SpeechInput);
 }
 
 #[test]

@@ -79,9 +79,13 @@ failed command can leave an incomplete output directory; it never reuses one.
 It prints three sizes in bytes, which track how lean Kumochi stays: the Setup download, the
 installed core (every file Setup copies; its uninstaller and install record come on top), and
 the voice-input add-on Setup doesn't carry, split into its pinned natives (the sherpa-onnx and
-ONNX Runtime pair) and its Parakeet models. Targets for the download are about 15 MB for the beta and, long-term, smaller than comparable desktop
-assistants; no build fails on them yet. The beta target is missed: the first NativeShell build's download is
-20,727,539 bytes. Its installed core is 52,922,734, and the voice-input natives would add 21,061,632. Setup is one solid bzip2 block: on the last GPUI release
+ONNX Runtime pair) and its Parakeet models. Packaging stops before compiling Setup if the
+installed core reaches **50,000,000 bytes**. The download targets (about 15 MB for the beta
+and, long-term, smaller than comparable desktop assistants) don't block packaging.
+
+The first NativeShell build, before the size check, was 20,727,539 bytes to download and
+52,922,734 installed. The voice-input natives would add 21,061,632 bytes. Setup is one solid
+bzip2 block: on the last GPUI release
 measured that was 15,342,367 bytes, against 16,714,606 with zlib, and a silent
 install on the reference machine took 1.7 to 3.1 s, against about 0.4 s. The
 license files are checked out with LF line endings (`.gitattributes`), so the installed
