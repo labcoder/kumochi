@@ -577,6 +577,7 @@ fn an_esc_retires_the_open_visits_previews() {
 /// A drawing that outlasts its answer (OSC-2089): the box's Stop is there for it, and a send isn't.
 mod drawing {
     use kumochi_shell_core::presenter::fixture::step;
+    use kumochi_shell_core::presenter::owner::Port as _;
 
     use super::*;
     use crate::drawing::tests::{Jobs, queued};
@@ -669,6 +670,12 @@ mod drawing {
         prepare(&mut chat.shell, &jobs);
         let now = Instant::now();
         assert!(chat.shows_stop(now), "it moves");
+        chat.shell.drive(|driver| {
+            let frames = driver.presenter().frames();
+            frames.borrow_mut().shown = true;
+            assert!(!frames.borrow().paint(|_, _| Ok::<_, ()>(())));
+            assert!(driver.presenter().begin_painted(now), "its first paint");
+        });
         let Scenes::Drawn(drawings) = &chat.shell.scenes else {
             panic!("a drawing shell");
         };
