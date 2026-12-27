@@ -5,9 +5,9 @@ is what you send to the services you set up.
 
 ## What stays on your computer
 
-- Your chat, tasks, drawings, settings, logs and downloaded voice models: in the `Kumochi` folders
-  under `%APPDATA%` and `%LOCALAPPDATA%` (on a Mac, under Application Support). **Settings → Privacy →
-  Open folder** shows them.
+- Your chat, tasks, drawings, logs and downloaded voice models: in `%LOCALAPPDATA%\Kumochi`, which
+  **Settings → Privacy → Open folder** shows. Your settings are in `config.toml` in
+  `%APPDATA%\Kumochi`. On a Mac, both are in `Kumochi` under Application Support.
 - Sign-ins and keys: in Windows Credential Manager (the Keychain on a Mac), never in the settings
   file. Claude Code keeps its sign-in in Kumochi's own Claude Code folder, or for some versions in
   Credential Manager.

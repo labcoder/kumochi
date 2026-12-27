@@ -27,7 +27,7 @@ box empty, choose **Retry** to send the message again, or Dismiss to keep the re
 ## Taking one down
 
 To remove one drawing or mark and keep the rest, open Chat and choose **Dismiss one…**. Point at
-it and press Enter, or Tab to the list and choose it there. Esc closes the list and dismisses
+it without clicking and press Enter, or Tab to the list and choose it there. Esc closes the list and dismisses
 nothing. On a very small panel the button is an icon or isn't there; Esc still clears everything.
 
 ## In your history

@@ -46,8 +46,8 @@ app.
   [local model](local-chat.md) that's ready. The shortcut never downloads anything.
 - The peek warns you after 55 seconds; the microphone stops at 60.
 - Releasing before **Listening**, pressing another key or pressing Esc cancels.
-- If your words can't be sent, the dock says so and puts them in the message box:
-  "Not sent. Your words are in the box."
+- If ChatGPT's list of models can't be loaded after a start, or your model isn't on it, the dock
+  says "Not sent. Your words are in the box." unless a model on your computer can answer instead.
 - Recognized words become chat history you can delete. The audio isn't saved.
 - A hold can also send a [screenshot](screen.md#when-you-hold-to-talk).
 
