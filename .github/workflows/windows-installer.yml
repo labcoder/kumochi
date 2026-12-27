@@ -88,7 +88,7 @@ jobs:
             Assert ($item.ExtendedProperty('System.AppUserModel.ID') -ceq $appId) "the shortcut has the shell's app ID $when"
           }
           # A profile's files, apart from its connections.
-          function Kept { ((Files $userData) -split "`n") + ((Files "$env:APPDATA\Kumochi") -split "`n") -notmatch '^\(claude-code|credentials\.db)' -join "`n" }
+          function Kept { ((Files $userData) -split "`n") + ((Files "$env:APPDATA\Kumochi") -split "`n") -notmatch '^.(claude-code|credentials[.]db)' -join "`n" }
           function Saved($name) { [bool]((cmdkey /list) -match [regex]::Escape($name)) }
           # The uninstaller's window: every part of it, by its text.
           Add-Type -AssemblyName System.Drawing, System.Windows.Forms
